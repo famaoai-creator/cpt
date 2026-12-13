@@ -223,6 +223,19 @@ else:
     with wave.open(str(folder / "translated.wav"), "rb") as wav:
         assert wav.readframes(320) == struct.pack("<h", 660) * 320
 
+    presentation = subprocess.run(
+        [bin_dir / "cpt-voice", "--settings", bin_dir / "cpt", "replay-cascade",
+         "live.wav", "integrated", "--events"],
+        env=env, capture_output=True, text=True, timeout=15,
+    )
+    assert presentation.returncode == 0, presentation.stderr
+    cues = [json.loads(line) for line in presentation.stdout.splitlines()]
+    states = [cue["state"] for cue in cues]
+    assert states[0] == "starting" and states[-1] == "ended"
+    assert {"listening", "thinking", "speaking", "checking", "interrupted"} <= set(states), states
+    assert any(c["mouth"] > 0 for c in cues)
+    assert all(set(c) == {"schema", "seq", "generation", "pts_us", "state", "mouth", "clock"} for c in cues)
+    assert all(c["generation"] == 1 for c in cues[states.index("interrupted"):])
     live = subprocess.run(
         [bin_dir / "cpt-voice", "--settings", bin_dir / "cpt", "replay-cascade",
          "live.wav", "integrated", "--output", "integrated.wav"],

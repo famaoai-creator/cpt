@@ -1,6 +1,7 @@
 //! Bounded recording using explicitly registered input devices, through the capture media
-//! seam's approved device driver (`crate::seam::audio`).
-use crate::seam::audio::Input;
+//! seam's approved device driver (`crate::seam::media`).
+mod video;
+use crate::seam::media::Input;
 use crate::{audit, platform, store, work};
 use cpt_adapter::driver::media::wav::{Stereo, BYTES_PER_SECOND};
 use cpt_services::capture::{Evidence, ScreenHistory};
@@ -25,6 +26,10 @@ struct Grant {
     end_unix: i64,
     #[serde(default)]
     camera: bool,
+    #[serde(default)]
+    camera_video: bool,
+    #[serde(default)]
+    window_video: bool,
     window: Option<WindowTarget>,
     #[serde(default)]
     stream: bool,
@@ -172,6 +177,8 @@ impl Adhoc {
             start_unix: self.from,
             end_unix: self.until,
             camera: false,
+            camera_video: false,
+            window_video: false,
             window: None,
             stream: false,
             playback: false,
@@ -417,7 +424,8 @@ pub fn run(
     window: bool,
     hook: Option<&RuleHook>,
 ) -> Result<Value, crate::CptError> {
-    let continuous_command = |command: &[&str]| matches!(command, ["stream", _, "--to", _] | ["stream-mono", _, _, "--to", _] | ["play-controlled", _]);
+    let continuous_command =
+        |command: &[&str]| matches!(command, ["stream", _, "--to", _] | ["stream-mono", _, _, "--to", _] | ["play-controlled" | "play-metered", _]);
     let (args, expected_authorization) = match args {
         [command @ .., "--authorization", slot, expires, revision] if !camera && !window && continuous_command(command) => (
             command,
@@ -460,23 +468,36 @@ pub fn run(
         return Err("capture settings need the current compartment folder".into());
     }
     if !camera && !window && args == ["outputs"] {
-        return Ok(crate::seam::audio::CaptureDevices::playback_outputs()?);
+        return Ok(crate::seam::media::CaptureDevices::playback_outputs()?);
     }
     // The programs the device driver's plans run, each under its tool's name.
-    let controlled_playback = matches!(args, ["play-controlled", _]);
+    let controlled_playback = matches!(args, ["play-controlled" | "play-metered", _]);
     let playing = controlled_playback || matches!(args, ["play", _]);
     let native = !camera && !window && backend.stream_input == StreamInput::Cpal;
     let native_selection = native && matches!(args, ["select", _, "--stream", ..]);
     let native_stream = native && matches!(args, ["stream" | "stream-mono", ..]);
     let inputs_only = !camera && !window && args == ["inputs"];
     let stream_probe = native && (matches!(args, ["probe", _, "--stream"]) || (default_input && matches!(args, ["probe", _])));
-    let needs_inventory = matches!(args.first(), Some(&("devices" | "select" | "probe" | "capture" | "stream" | "stream-mono")))
-        && !(native_selection || native_stream || stream_probe || window);
-    let programs = if needs_inventory { crate::seam::audio::programs(&reg.settings)? } else { crate::seam::audio::registered_programs(&reg.settings) };
+    let recording = match args {
+        ["record", _] if window || camera => Some(None),
+        ["record", _, "--seconds", seconds] if window || camera => Some(Some(
+            seconds
+                .parse::<u32>()
+                .ok()
+                .filter(|s| (1..=cpt_adapter::driver::media::LIVE_SECONDS_MAX).contains(s))
+                .ok_or("video duration must be 1 to 43200 seconds")?,
+        )),
+        ["record", ..] => return Err("expected capture-camera|capture-window record <event> [--seconds <n>]".into()),
+        _ => None,
+    };
+    let needs_inventory = recording.is_some()
+        || matches!(args.first(), Some(&("devices" | "select" | "probe" | "capture" | "stream" | "stream-mono")))
+            && !(native_selection || native_stream || stream_probe || window);
+    let programs = if needs_inventory { crate::seam::media::programs(&reg.settings)? } else { crate::seam::media::registered_programs(&reg.settings) };
     let seams = crate::seam::Config::load(Some(config))?;
-    let devices = || crate::seam::audio::CaptureDevices::here(config, seams.media.as_ref(), &programs, camera);
-    if window && !matches!(args, ["capture", _] | ["capture", _, "--window", _, _]) {
-        return Err("expected capture-window capture <event-id>".into());
+    let devices = || crate::seam::media::CaptureDevices::here(config, seams.media.as_ref(), &programs, camera);
+    if window && recording.is_none() && !matches!(args, ["capture", _] | ["capture", _, "--window", _, _]) {
+        return Err("expected capture-window capture <event-id> or record <event-id> [--seconds <n>]".into());
     }
     if args == ["devices"] || inputs_only {
         let inputs = if inputs_only { devices()?.native_inputs()? } else { devices()?.devices(camera)? };
@@ -495,7 +516,7 @@ pub fn run(
     if let Some(o) = own.as_object_mut() {
         o.remove("playback_output");
         o.remove("stream_input");
-        for tool in crate::seam::audio::program_settings() {
+        for tool in crate::seam::media::program_settings() {
             o.remove(&tool);
         }
     }
@@ -562,9 +583,10 @@ pub fn run(
         _ => None,
     };
     let (event, selection_options, probe, destination) = match args {
-        ["capture" | "stream" | "play" | "play-controlled" | "evidence", event] => {
+        ["capture" | "stream" | "play" | "play-controlled" | "play-metered" | "evidence", event] => {
             (*event, None, false, None)
         }
+        ["record", event, ..] if recording.is_some() => (*event,None,false,None),
         ["screen", event, ..] if !camera && !window => (*event, None, false, None),
         ["capture", event, "--window", _, _] => (*event, None, false, None),
         ["capture", event, "--window", _, _, "--after-window", _] if after_window.is_some() => {
@@ -673,6 +695,8 @@ pub fn run(
                 start_unix: (calendared.start_unix - start.lead).max(floor),
                 end_unix: (calendared.end_unix + start.overrun).min(ceiling),
                 camera: false,
+                camera_video: false,
+                window_video: false,
                 window: None,
                 stream: false,
                 playback: false,
@@ -714,6 +738,8 @@ pub fn run(
                 start_unix,
                 end_unix,
                 camera: false,
+                camera_video: false,
+                window_video: false,
                 window: None,
                 stream: false,
                 playback: false,
@@ -746,6 +772,8 @@ pub fn run(
                 start_unix,
                 end_unix,
                 camera: false,
+                camera_video: false,
+                window_video: false,
                 window: None,
                 stream: false,
                 playback: false,
@@ -800,6 +828,9 @@ pub fn run(
     }
     if camera && !grant.camera {
         return Err("this event does not have a camera grant (set camera = true on its grant)".into());
+    }
+    if recording.is_some() && !(if camera { grant.camera_video } else { grant.window_video }) {
+        return Err(format!("continuous recording requires {}_video = true on this event grant", if camera { "camera" } else { "window" }).into());
     }
     let destination_allowed = |label: &crate::label::Label| {
         destination.is_none_or(|host| {
@@ -1036,7 +1067,8 @@ pub fn run(
         return Ok(json!({"event":event,"status":"busy","usable":false}));
     };
     let now = crate::clock::now_unix();
-    let (slot, end) = if streaming || playing || stream_probe { event_window(grant, now)? } else { limit(grant, settings.segment_seconds, now)? };
+    let (slot, end) =
+        if streaming || playing || stream_probe || recording.is_some() { event_window(grant, now)? } else { limit(grant, settings.segment_seconds, now)? };
     if after_window.is_some_and(|confirmed| confirmed != slot) {
         return Ok(json!({"event":event,"status":"window-not-confirmed","slot":slot}));
     }
@@ -1062,22 +1094,10 @@ pub fn run(
             id,
         )?;
     }
-    let targets = if probe || streaming || playing {
+    let targets = if probe || streaming || playing || recording.is_some() {
         None
     } else {
-        let relative = &settings.output;
-        if !relative.starts_with("work") || !relative.components().all(|p| matches!(p, std::path::Component::Normal(_))) {
-            return Err("output must be an existing directory under work/".into());
-        }
-        let directory = place.dir.join(relative);
-        if directory.canonicalize().map_err(|e| format!("{}: {e}", directory.display()))? != directory || !directory.is_dir() {
-            return Err(crate::CptError::refused("the recording directory may not traverse a link"));
-        }
-        let destination = crate::locate::locate(&directory, &place.dir)?;
-        if destination.location.compartment() != Some(&place.compartment) || destination.location.root() != Some(place.root.as_path()) {
-            return Err("the recording directory must stay in the registered compartment".into());
-        }
-
+        let directory = output_directory(place, &settings.output)?;
         let names: Vec<(Option<&str>, String)> = if camera {
             vec![(None, format!("{event}-{slot}-camera.jpg"))]
         } else if window {
@@ -1170,15 +1190,31 @@ pub fn run(
         let evidence = capture_evidence(place, grant, &settings, Some((slot, &reg.sha256)))?;
         let verified = evidence["artifacts"].as_array().is_some_and(|artifacts| artifacts.iter().any(|artifact| artifact["status"] == "verified"));
         if !verified
-            || !crate::intake::confirm_front_window(
+            || !crate::seam::snapshot::confirm_front_window(
                 &expected.app,
                 &expected.title,
                 Duration::from_secs(((end - crate::clock::now_unix()).max(1) as u64).min(3)),
+                &authorize,
             )?
         {
             return Ok(json!({"event":event,"status":"window-not-confirmed","slot":slot}));
         }
         authorize()?;
+    }
+    if let Some(seconds) = recording {
+        let devices = crate::seam::media::CaptureDevices::video(config, seams.media.as_ref(), &programs, camera)?;
+        let selected = chosen.as_ref().and_then(|choice| choice.camera.as_ref());
+        let context = video::Recording {
+            place,
+            grant,
+            settings: &settings,
+            registration: &reg.sha256,
+            devices: &devices,
+            window: window_target.map(|target| seams.here("app-window").map(|b| (target, b))).transpose()?,
+            camera: selected,
+            tool,
+        };
+        return context.record(seconds, &running, &|| stopped(state, place, event));
     }
     let mut start_row = json!({"tool":tool,"access":if playing {"play"} else {"capture"},"event":if playing {"capture-audio-play-start"} else if streaming {"capture-audio-stream-start"} else if probe {"capture-device-probe-start"} else if camera {"capture-camera-start"} else if window {"capture-window-start"} else {"capture-audio-start"},
         "event_id":event,"compartment":place.compartment,"slot":slot,"expires":end,"registration_sha256":reg.sha256,"destination":destination});
@@ -1208,10 +1244,12 @@ pub fn run(
             if remaining <= 0 {
                 return Err("the authorized audio playback is ending".into());
             }
-            devices.play_with(&backend.playback_output, remaining as u32, controlled_playback, authorize).map(|(frames, report)| {
-                playback = report;
-                frames
-            })
+            devices.play_with(&backend.playback_output, remaining as u32, controlled_playback, matches!(args, ["play-metered", _]), authorize).map(
+                |(frames, report)| {
+                    playback = report;
+                    frames
+                },
+            )
         } else {
             (|| -> Result<usize, String> {
                 let inputs = if native { devices.native_inputs()? } else { devices.devices(false)? };
@@ -1305,7 +1343,7 @@ pub fn run(
     }
     let timeout = Duration::from_secs((budget - 1) as u64);
     if let Some(expected) = window_target {
-        let shot = crate::intake::capture_front_window(&expected.app, &expected.title, timeout.min(Duration::from_secs(6)))?;
+        let shot = crate::seam::snapshot::capture_front_window(&expected.app, &expected.title, timeout.min(Duration::from_secs(6)), &authorize)?;
         let Some(shot) = shot else {
             return Ok(json!({"event":event,"status":"window-mismatch","slot":slot}));
         };
@@ -1568,7 +1606,7 @@ fn screen(
     if left < 1 {
         return Err("capture authorization expired or was revoked".into());
     }
-    let Some(shot) = crate::intake::capture_app_window(app, title, Duration::from_secs(left.min(15) as u64))? else {
+    let Some(shot) = crate::seam::snapshot::capture_app_window(app, title, Duration::from_secs(left.min(15) as u64), &authorize)? else {
         return Ok(json!({"event":event,"status":"window-mismatch","slot":slot}));
     };
     authorize()?;
@@ -1585,6 +1623,7 @@ fn screen(
         audit::append(&place.root, &row)?;
         return Ok(json!({"event":event,"status":"unchanged","slot":slot,"same_as_slot":kept_slot,"distance":distance}));
     }
+    authorize()?;
     platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(|e| e.to_string())?;
     row["access"] = json!("write");
     row["event"] = json!("capture-screen-recorded");
@@ -1812,6 +1851,8 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
             Some("capture-audio-recorded") => ("audio", format!("-{track}.wav")),
             Some("capture-window-recorded") => ("window", "-window.png".into()),
             Some("capture-camera-recorded") => ("camera", "-camera.jpg".into()),
+            Some("capture-camera-video-recorded") => ("camera-video", "-camera-video.mp4".into()),
+            Some("capture-window-video-recorded") => ("window-video", "-window-video.mp4".into()),
             Some("capture-screen-recorded") => ("screen", "-screen.png".into()),
             _ => continue,
         };
@@ -1820,7 +1861,7 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
             continue;
         }
         // Screenshots have their own cadence ([screen] interval_seconds).
-        if !(grant.start_unix..grant.end_unix).contains(&slot) || (kind != "screen" && (slot - grant.start_unix) % segment != 0) {
+        if !(grant.start_unix..grant.end_unix).contains(&slot) || (kind != "screen" && !kind.ends_with("-video") && (slot - grant.start_unix) % segment != 0) {
             continue;
         }
         let filename = format!("{}-{slot}{suffix}", grant.event);
@@ -1858,6 +1899,11 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
                     return Err("capture request timestamp is outside the granted slot".into());
                 }
                 artifact["capture_requested_unix_ms"] = requested.clone();
+            }
+        }
+        if kind.ends_with("-video") {
+            for key in ["origin_unix_us", "pts_us", "frames", "fps", "repeated_frames"] {
+                artifact[key] = row[key].clone();
             }
         }
         if kind == "screen" {
@@ -1968,6 +2014,8 @@ mod tests {
             start_unix: 100,
             end_unix: 155,
             camera: false,
+            camera_video: false,
+            window_video: false,
             stream: false,
             playback: false,
             destinations: vec![],

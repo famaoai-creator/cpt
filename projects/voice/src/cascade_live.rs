@@ -110,12 +110,16 @@ async fn run(
     let mut finished = false;
     let mut job: Option<Job<'_>> = None;
     let mut response: Option<Response> = None;
+    let presentation = std::env::var_os("VOICE_PRESENTATION").is_some();
     let mut next_id = 1;
     let mut sequence = 0_u64;
     let mut conversation = reasoning.conversation();
     loop {
         if job.is_none() {
             if let Some((samples, voice_end, end_sample)) = queued.take() {
+                if presentation && response.is_none() {
+                    control(&mut output, json!({"type":"processing"})).await?;
+                }
                 reply_from = (voice_end, end_sample);
                 let turn_dir = tempfile::tempdir_in(scratch.path())?;
                 job = Some(Box::pin(async move { recognize(stt, &turn_dir.path().join("input.wav"), samples, timing.timeouts.transcription).await }));
@@ -176,12 +180,13 @@ async fn run(
                             response = None;
                         }
                         if !text.trim().is_empty() {
+                            if presentation {control(&mut output,json!({"type":"processing"})).await?;}
                             let request = conversation.request(&text);
                             let turn_dir = tempfile::tempdir_in(scratch.path())?;
                             job = Some(Box::pin(async move {
                                 make_reply(reasoning, tts, stt.language, &turn_dir.path().join("reply.wav"), request, timing.timeouts.response).await
                             }));
-                        }
+                        } else if presentation {control(&mut output,json!({"type":"listening"})).await?;}
                     }
                     JobResult::Synthesized { text, pcm } => {
                         let paused = !turn.is_empty() || queued.is_some();

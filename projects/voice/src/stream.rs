@@ -1,4 +1,5 @@
 use super::audio::MONO;
+use super::events;
 use super::turn::{Turns, Verdict};
 use super::{required, Result, MAX_SECONDS, SAMPLE_RATE};
 use cpt_client::Cpt;
@@ -48,6 +49,8 @@ pub(super) struct TranslationStages {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Event {
+    Processing,
+    Listening,
     Caption { seq: u64, text: String, source_window: Option<TranslationWindow>, source_text: Option<String>, response_id: Option<u64> },
     ResponseBegin { id: u64, last_voice_to_response_ms: Option<u64>, input_end_sample: Option<u64> },
     SpeechCandidate { id: u64 },
@@ -144,6 +147,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
         },
     };
     let mut native_mic = false;
+    let mut metered = false;
     let mut live_end = None;
     let (wav, device, deadline) = match source {
         Source::Recording { path: input, .. } => {
@@ -171,6 +175,8 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             }
             native_mic = info["stream_input"] == "cpal";
             let output = if play { info["playback_backend"].as_str().unwrap_or("unknown") } else { "off" };
+            metered = events::enabled() && output == "cpal";
+            events::meter(metered);
             let tail = info["stream_tail_seconds"].as_u64().unwrap_or(2);
             let capture_seconds = seconds.saturating_sub(tail);
             live_end = Some(checked_at + Duration::from_secs(capture_seconds));
@@ -199,6 +205,10 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                 let mut worker = Command::new(std::env::current_exe()?);
                 worker.args([worker_type, cpt, profile]);
                 worker.env_remove("VOICE_LIVE_STATUS");
+                worker.env_remove("VOICE_PRESENTATION");
+                if events::enabled() {
+                    worker.env("VOICE_PRESENTATION", "1");
+                }
                 if super::STATUS.get() == Some(&true) {
                     worker.env("VOICE_LIVE_STATUS", "1");
                 }
@@ -251,7 +261,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             };
 
             let mut player = if let Some((cpt, event, true)) = device {
-                let mut command = Cpt::new(cpt).async_command(&["capture-audio", "play-controlled", event]);
+                let mut command = Cpt::new(cpt).async_command(&["capture-audio", if metered { "play-metered" } else { "play-controlled" }, event]);
                 if let Some(authorization) = &authorized {
                     authorization.bind(&mut command);
                 }
@@ -350,7 +360,19 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             let report = async {
                 let Some(pipe) = report_pipe else { return Ok(None) };
                 let mut bytes = Vec::new();
-                pipe.take(16385).read_to_end(&mut bytes).await?;
+                let mut reader = tokio::io::BufReader::new(pipe);
+                if metered {
+                    use tokio::io::AsyncBufReadExt;
+                    while reader.fill_buf().await?.first() == Some(&b'@') {
+                        let mut line = String::new();
+                        (&mut reader).take(128).read_line(&mut line).await?;
+                        if !line.ends_with('\n') {
+                            return Err("oversized playback meter".into());
+                        }
+                        events::level(&line[1..])?;
+                    }
+                }
+                reader.take(16385).read_to_end(&mut bytes).await?;
                 playback_report(&bytes)
             };
             let session = join_streams(session, report);
@@ -722,6 +744,7 @@ async fn send_device(
                     return Err("CPT device seam returned incomplete PCM".into());
                 }
                 if seq == 0 {
+                    events::state("listening");
                     super::status("listening");
                 }
                 let pcm = if input_track.is_some() {
@@ -1022,8 +1045,11 @@ async fn receive(
                     }
                     captions.push(caption, length);
                 }
+                Event::Processing if cascade => events::state("thinking"),
+                Event::Listening if cascade => events::state("listening"),
                 Event::ResponseBegin { id, last_voice_to_response_ms, input_end_sample } if cascade => {
                     turns.begin(id)?;
+                    events::state("responding");
                     super::status("responding");
                     max_response_end = max_response_end.max(input_end_sample.unwrap_or(0));
                     if input_end_sample.is_some_and(|sample| sample == 0 || sample > u64::from(SAMPLE_RATE) * u64::from(max_seconds)) {
@@ -1045,11 +1071,13 @@ async fn receive(
                 Event::SpeechCandidate { id } if cascade => {
                     super::status("checking interruption");
                     turns.pause(id)?;
+                    events::state("checking");
                     candidate_at = Some(Instant::now());
                 }
                 Event::SpeechDecision { id, verdict } if cascade => {
                     let cancel = matches!(&verdict, Verdict::Cancel);
                     let resumed = turns.decide(id, verdict)?;
+                    events::state(if cancel { "interrupted" } else { "responding" });
                     super::status(if cancel { "response cancelled" } else { "response resumed" });
                     let candidate = candidate_at.take().ok_or("missing interruption candidate time")?;
                     let decided = Instant::now();
@@ -1102,6 +1130,7 @@ async fn receive(
                 Event::ResponseEnd { id } if cascade => {
                     super::status("response ended");
                     turns.finish(id)?;
+                    events::state("listening");
                     finish_response_captions(&mut captions, id, "completed");
                     if let Some(timing) = response_start.take().filter(|timing| timing.response_begin_to_pcm_ms.is_some()) {
                         response_timings.push(timing, 0);
@@ -1168,6 +1197,7 @@ async fn record(
 ) -> Result<()> {
     hash.update(pcm);
     write_playback(speaker, pcm).await?;
+    events::pcm(pcm);
     if let Some(sink) = sink {
         let mut samples = sink.get_i16_writer((pcm.len() / 2) as u32);
         for raw in pcm.as_chunks::<2>().0 {

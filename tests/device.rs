@@ -471,7 +471,7 @@ fn a_declared_input_lands_only_after_a_person_captures_it() {
     let config = base.join("cfg");
     fs::create_dir(&config).unwrap();
     let picture = base.join("image.png");
-    fs::write(&picture, PNG).unwrap();
+    image::GrayImage::new(2, 2).save(&picture).unwrap();
     fs::write(
         config.join("devices.toml"),
         format!(
@@ -503,7 +503,7 @@ fn a_declared_input_lands_only_after_a_person_captures_it() {
     assert!(captured.status.success(), "{}", String::from_utf8_lossy(&captured.stderr));
     let paths = t.pngs("company-b");
     assert_eq!(paths.len(), 1);
-    assert_eq!(fs::read(t.root.join("company-b/inbox").join(&paths[0])).unwrap(), PNG);
+    assert_eq!(fs::read(t.root.join("company-b/inbox").join(&paths[0])).unwrap(), fs::read(&picture).unwrap());
 
     fs::write(t.root.join("self/.label.toml"), format!("compartment = \"self\"\n{personal}every = \"5m\"\n")).unwrap();
     let rejected = out(&["which", "self"]);

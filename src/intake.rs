@@ -751,16 +751,7 @@ pub trait Reader {
     }
 }
 
-/// What a device capture brought.
-pub struct Capture {
-    pub bytes: Vec<u8>,
-    /// png, wav, jpg.
-    pub ext: &'static str,
-    pub window: Option<crate::platform::FrontWindow>,
-}
-
-/// The largest capture kept.
-pub const CAPTURE_BYTES: u64 = 64 << 20;
+pub use crate::seam::snapshot::{capture_here, Capture, CAPTURE_BYTES};
 
 /// Whether opening this input requires a person.
 pub fn manual_device(device: &str) -> bool {
@@ -773,130 +764,6 @@ fn device_uses_focus(source: &Source) -> bool {
         Some("window" | "microphone" | "camera") => source.focus != Some(false),
         Some(_) => source.focus == Some(true),
     }
-}
-
-/// Capture with this system's own tools (the device seam's backends, [`crate::seam`]).
-pub fn capture_here(device: &str, input: Option<&str>, seconds: u32) -> Result<Capture, String> {
-    capture_checked(device, input, seconds, None, false)?.ok_or_else(|| "capture did not match its window".into())
-}
-
-pub(crate) fn capture_front_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<Option<Capture>, String> {
-    capture_checked("window", None, 1, Some((app, title, timeout)), false)
-}
-
-pub(crate) fn confirm_front_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<bool, String> {
-    Ok(capture_checked("window", None, 1, Some((app, title, timeout)), true)?.is_some())
-}
-
-/// A window of `app` whose title holds `title`, in front or not, through the `app-window`
-/// seam (`devices.toml`): its PNG and the window the backend says it took. None when the
-/// backend took another app's window, or one whose title does not hold `title`.
-pub(crate) fn capture_app_window(app: &str, title: &str, timeout: std::time::Duration) -> Result<Option<Capture>, String> {
-    use crate::platform::{parse_front_window, Os};
-    let backend = crate::seam::Config::load(cpt_client::env::config_dir().as_deref())?.here("app-window")?;
-    let dir = crate::platform::fresh_private_dir("cpt-capture").map_err(|e| e.to_string())?;
-    let out = dir.join("c.png");
-    let r = (|| -> Result<Option<Capture>, String> {
-        let argv = backend.plan(&crate::seam::Req::ShotOf { app, title }, &out)?;
-        let mut c = std::process::Command::new(&argv[0]);
-        c.args(&argv[1..]);
-        let o = crate::runtime::output_within(c, timeout)?;
-        if !o.status.success() {
-            return Err(format!("the app-window backend '{}' failed: {}", backend.id, String::from_utf8_lossy(&o.stderr).trim()));
-        }
-        let took = parse_front_window(Os::host(), &String::from_utf8_lossy(&o.stdout))?;
-        if took.app != app || !took.title.contains(title) {
-            return Ok(None);
-        }
-        let m = fs::symlink_metadata(&out)
-            .map_err(|_| format!("the app-window backend '{}' wrote no file (a person may have to allow it: cpt device doctor)", backend.id))?;
-        if !m.is_file() || m.len() > CAPTURE_BYTES {
-            return Err("the capture is not a plain file of at most 64 MiB".into());
-        }
-        let bytes = fs::read(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err(format!("the app-window backend '{}' did not write a png file", backend.id));
-        }
-        Ok(Some(Capture { bytes, ext: "png", window: Some(took) }))
-    })();
-    let _ = fs::remove_dir_all(&dir);
-    r
-}
-
-fn capture_checked(
-    device: &str,
-    input: Option<&str>,
-    seconds: u32,
-    expected: Option<(&str, &str, std::time::Duration)>,
-    probe_only: bool,
-) -> Result<Option<Capture>, String> {
-    use crate::platform::{parse_front_window, Os, Shot};
-    use crate::seam::{Config, Req};
-    use std::process::Command;
-    use std::time::Duration;
-    let deadline = expected.map(|(_, _, timeout)| std::time::Instant::now() + timeout);
-    let run = |argv: &[String], secs: u64| -> Result<String, String> {
-        let mut c = Command::new(&argv[0]);
-        c.args(&argv[1..]);
-        let timeout = deadline.map_or(Duration::from_secs(secs), |end| end.saturating_duration_since(std::time::Instant::now()));
-        if timeout.is_zero() {
-            return Err("app window capture timed out".into());
-        }
-        let o = crate::runtime::output_within(c, timeout)?;
-        if !o.status.success() {
-            return Err(format!("{} failed: {}", argv[0], String::from_utf8_lossy(&o.stderr).trim()));
-        }
-        Ok(String::from_utf8_lossy(&o.stdout).into_owned())
-    };
-    let seams = Config::load(cpt_client::env::config_dir().as_deref())?;
-    let ext = seams.capture_ext(device).ok_or_else(|| format!("cpt does not capture '{device}'"))?;
-    let backend = seams.here(device)?;
-    let dir = crate::platform::fresh_private_dir("cpt-capture").map_err(|e| e.to_string())?;
-    let out = dir.join(format!("c.{ext}"));
-    let mut window = None;
-    let r = (|| -> Result<Option<Vec<u8>>, String> {
-        let argv = match device {
-            "screen" => backend.plan(&Req::Shot(&Shot::Screen), &out)?,
-            "window" => {
-                let w = parse_front_window(Os::host(), &run(&backend.plan(&Req::Probe, &out)?, 30)?)?;
-                if expected.is_some_and(|(app, title, _)| w.app != app || w.title != title) {
-                    return Ok(None);
-                }
-                window = Some(w.clone());
-                if probe_only {
-                    return Ok(Some(Vec::new()));
-                }
-                backend.plan(&Req::Shot(&Shot::Window(w)), &out)?
-            }
-            _ => backend.plan(&Req::Record { input, seconds }, &out)?,
-        };
-        run(&argv, u64::from(seconds) + 30)?;
-        // The window in front may have changed between the look and the shot: then the
-        // picture may show another compartment's window. Look again; drop it if so.
-        if let Some(before) = &window {
-            let after = parse_front_window(Os::host(), &run(&backend.plan(&Req::Probe, &out)?, 30)?)?;
-            if after != *before {
-                return Err("the window in front changed during the capture: nothing kept (capture again)".into());
-            }
-        }
-        let m = fs::symlink_metadata(&out)
-            .map_err(|_| format!("the {device} backend '{}' wrote no file (a person may have to allow it: cpt device doctor)", backend.id))?;
-        if !m.is_file() || m.len() > CAPTURE_BYTES {
-            return Err("the capture is not a plain file of at most 64 MiB".into());
-        }
-        let bytes = fs::read(&out).map_err(|e| format!("{}: {e}", out.display()))?;
-        let ok = match ext {
-            "png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
-            "wav" => bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WAVE",
-            _ => bytes.starts_with(&[0xFF, 0xD8, 0xFF]),
-        };
-        if !ok {
-            return Err(format!("the {device} backend '{}' did not write a {ext} file", backend.id));
-        }
-        Ok(Some(bytes))
-    })();
-    let _ = fs::remove_dir_all(&dir);
-    Ok(r?.map(|bytes| Capture { bytes, ext, window }))
 }
 
 /// The compartment the person says they work for now (`cpt focus`): what window captures go

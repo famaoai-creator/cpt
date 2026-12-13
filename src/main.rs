@@ -389,6 +389,9 @@ Documents and media (engines the data's label allows; checked and logged):
                                            than keep_days (media.toml); others' files stay
   cpt capture-camera devices | select <event-id> [<camera>] | probe <event-id> | capture <event-id>
                                            select and capture a camera frame (the system's approved profile)
+  cpt capture-camera record <event-id> [--seconds <n>]
+  cpt capture-window record <event-id> [--seconds <n>]
+                                           silent MP4 segments until stop or grant end (explicit video permission)
   cpt capture-window capture <event-id> --window <start> <end>
                                            a picture of the front window during a granted or scheduled agenda event
   cpt engines [<dir>]                      the perception engines, and which are installed

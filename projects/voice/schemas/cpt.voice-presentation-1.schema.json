@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-presentation/1",
+  "title": "Voice presentation cue",
+  "description": "Session-relative microseconds. Drop older generations immediately. Mouth is a normalized amplitude, never a phoneme.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "seq", "generation", "pts_us", "state", "mouth", "clock"],
+  "properties": {
+    "schema": {"const": "cpt.voice-presentation/1"},
+    "seq": {"type": "integer", "minimum": 0},
+    "generation": {"type": "integer", "minimum": 0},
+    "pts_us": {"type": "integer", "minimum": 0},
+    "mouth": {"type": "integer", "minimum": 0, "maximum": 1000},
+    "clock": {"enum": ["worker", "cpal"]},
+    "state": {"enum": ["starting", "listening", "thinking", "responding", "speaking", "checking", "interrupted", "ended"]}
+  }
+}
