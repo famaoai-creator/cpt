@@ -63,6 +63,21 @@
         }
       }
     },
+    "merge": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "by_person": {
+          "type": "array",
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/path" },
+          "description": "Files and folders whose merge waits for the person, whatever a rule says: what takes effect by being merged."
+        },
+        "test_files": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "A regular expression: the paths that hold tests (left out: names with test or spec as a word)." },
+        "test_lines": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "A regular expression: a line of a test, in whatever file; one taken out is pointed out to the second reader." },
+        "test_off": { "type": "string", "minLength": 1, "maxLength": 1000, "description": "A regular expression: a line that turns a test off, in whatever file; one added is pointed out to the second reader." }
+      }
+    },
     "skills": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/name" } },
     "documents": { "type": "array", "maxItems": 16, "items": { "$ref": "#/$defs/path" } }
   }

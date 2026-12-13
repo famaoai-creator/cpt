@@ -31,6 +31,11 @@
       "^error(?:\\[E\\d+\\])?: .*?(?=\\n\\n|\\Z)"
     ]
   },
+  "merge": {
+    "by_person": [".github"],
+    "test_lines": "#\\[test\\]|\\b(?:debug_)?assert(?:_eq|_ne)?!",
+    "test_off": "#!?\\[\\s*(?:ignore\\b|cfg_attr\\(.*\\bignore\\b)"
+  },
   "skills": ["rust-implementer"],
   "documents": ["docs/development-policy.md"]
 }

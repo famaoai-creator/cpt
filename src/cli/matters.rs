@@ -195,7 +195,15 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
         if f.shadowed {
             continue;
         }
-        let mctx = e.matter.as_deref().and_then(|m| cpt::act::matter_allows(root, config, state, &e.compartment, m, &e.action(), &e.args).ok());
+        // A write its matter has left behind is not made: no rule is asked (that would count
+        // toward its `daily`), no key turned.
+        let mctx = match e.matter.as_deref().map(|m| cpt::act::still_asked(root, config, state, &e, m)).transpose() {
+            Ok(m) => m,
+            Err(why) => {
+                out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why.message }));
+                continue;
+            }
+        };
         let subject = format!("{}:{}", e.compartment, e.id);
         // What a filter holds is the person's: no rule is asked, no key turned.
         if let Some(why) = cpt::filter::person_only_any(&cpt::act::filtered_now(state, &e)) {

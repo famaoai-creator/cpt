@@ -873,6 +873,51 @@ fn a_write_asked_in_an_earlier_stay_of_a_state_is_not_made_in_a_later_one() {
     assert_eq!(t.seen().iter().map(|s| s["args"].clone()).collect::<Vec<_>>(), [json!({ "title": "second" })], "only this stay's write is made");
 }
 
+/// A write its matter has left behind is not decided either: it would count toward the rule's
+/// `daily`, and turn its keys, for a write that cannot be made.
+#[test]
+fn a_write_its_matter_left_behind_takes_nothing_from_the_rules_daily() {
+    let t = T::new();
+    t.use_process(LOOP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.call("r1", "create_issue", json!({ "title": "first" }));
+    let c = cpt::intake::compartments(&t.root).unwrap().into_iter().find(|c| c.id.as_str() == "company-b").unwrap();
+    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "review", "", "person:test").unwrap();
+    t.launch("r2", None);
+    t.call("r2", "create_issue", json!({ "title": "second" }));
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\ndaily = 1\n");
+    let (ok, v, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen().iter().map(|s| s["args"].clone()).collect::<Vec<_>>(), [json!({ "title": "second" })], "{v}");
+    assert!(v["acts"].as_array().unwrap().iter().any(|a| a["not_done"].as_str().is_some_and(|w| w.contains("state review"))), "{v}");
+}
+
+/// An irreversible `do` (a merge) under a rule for it: a hold put on after it was asked for
+/// stops it at the last moment, and lifting the hold lets it go.
+#[test]
+fn a_waiting_irreversible_write_of_a_matter_is_not_made_under_a_hold() {
+    let t = T::new();
+    t.use_process(SHIP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\ntools = [\"create_*\"]\n");
+    t.call("r1", "create_issue", json!({ "title": "x" }));
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nirreversible = true\n");
+    let merges = || t.seen().iter().filter(|s| s["tool"] == "merge").count();
+    for scope in ["compartment:company-b", "decision:act"] {
+        let (ok, _, all) = t.cpt(&["hold", scope, "--reason", "look first"]);
+        assert!(ok, "{all}");
+        t.cpt(&["autonomy", "tick"]);
+        assert_eq!(merges(), 0, "{scope}");
+        assert!(cpt::autonomy::unhold(&t.root, &t.state, scope, "person:test").unwrap());
+    }
+    t.cpt(&["autonomy", "tick"]);
+    assert_eq!(merges(), 1);
+}
+
 #[test]
 fn a_states_do_is_not_asked_again_when_its_envelope_is_rewritten_or_deleted() {
     let t = T::new();
@@ -1003,6 +1048,32 @@ fn a_states_failed_do_is_asked_again_only_after_an_unhold_that_came_after_its_an
     assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m1", "test").unwrap());
     t.cpt(&["matter", "tick"]);
     assert_eq!(merges(), 2);
+}
+
+/// What a connector says of the write it did not make reaches the person: the hold's reason
+/// and the matter's record hold its `summary`, on one line and shortened, so that its
+/// beginning (the missing permission) is there however long the rest is.
+#[test]
+fn the_hold_for_a_states_failed_do_says_what_the_connector_said() {
+    let t = T::new();
+    t.use_process(SHIP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nirreversible = true\n");
+    t.call("r1", "create_issue", json!({ "title": "x" }));
+    let summary = format!("missing permission:\n\u{1b}[31mContents: write\u{202e} {}", "and more ".repeat(60));
+    let failed = format!("\"isError\": True, \"structuredContent\": {}", json!({ "status": "error", "summary": summary }));
+    fs::write(t.base.join("fake.py"), FAKE.replace("\"isError\": False", &failed)).unwrap();
+    for _ in 0..2 {
+        t.cpt(&["matter", "tick"]);
+    }
+    let (_, m, all) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert_eq!(m["state"], "merge", "{all}");
+    let reason = m["held"]["reason"].as_str().unwrap();
+    assert!(reason.contains("fake:merge said: missing permission: [31mContents: write and more"), "{reason}");
+    assert!(reason.ends_with('…') && reason.chars().count() < 350, "{reason}");
+    let recorded = m["acts"].as_array().unwrap().last().unwrap();
+    assert!(recorded["value"]["summary"].as_str().unwrap().starts_with("missing permission: "), "{recorded}");
 }
 
 /// The software-factory kit as its `[request]` is adopted: while it implements, the session

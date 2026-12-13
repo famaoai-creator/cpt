@@ -548,7 +548,8 @@ impl Opened {
             &bin.join("gh"),
             &format!(
                 "#!/bin/sh\nd={}\nif [ \"$1\" = pr ]; then echo https://github.com/o/r/pull/8; exit 0; fi\n\
-                 if [ \"$2\" = -X ]; then echo \"$3 $4\" >> $d/writes; exit 0; fi\n\
+                 if [ \"$2\" = -X ]; then shift 2; echo \"$*\" >> $d/writes\n\
+                 if [ -f $d/refused ]; then cat $d/refused >&2; exit 1; fi; [ ! -f $d/answer ] || cat $d/answer; exit 0; fi\n\
                  f=$d/$(printf %s \"$2\" | tr '/?&=' '____')\n[ -f \"$f\" ] || {{ echo \"HTTP 404: $2 $GH_TOKEN\" >&2; exit 1; }}\n\
                  # As gh 2.107 does: a colored answer only when asked for.\n\
                  if [ \"$3\" != --allow-escape-sequences ] && grep -q \"$(printf '\\033')\" \"$f\"; then\n\
@@ -742,10 +743,299 @@ fn the_review_notes_hold_what_a_named_account_asked_for_in_a_comment() {
     assert!(text.contains("Please say v3.") && text.contains("v3 here") && !text.contains("v4"), "{text}");
 }
 
+/// The newest commit of main, in GitHub's answers about a merge.
+const MAIN: &str = "1111111111111111111111111111111111111111";
+
+/// A pull request the factory may merge: its test file's one line changed, every check of it
+/// and of main passed, nobody asking for anything.
+struct Mergeable {
+    o: Opened,
+    head: String,
+}
+
+impl Mergeable {
+    fn new() -> Mergeable {
+        let o = Opened::new("tests/a.txt", "v1\n", "v2\n");
+        let m = Mergeable { head: o.git(&["rev-parse", "HEAD"]), o };
+        m.pull(json!({}));
+        m.reviews(json!([]));
+        m.checks(&m.head, json!([check_run("linux", "success"), check_run("docs", "skipped")]));
+        m.checks(MAIN, json!([check_run("linux", "success")]));
+        m.o.github("repos/o/r/branches/main", r#"{"name": "main", "protected": false}"#);
+        m.o.github(&RULES[1..], "[]");
+        m.o.github("repos/o/r/commits?sha=main&per_page=10", &json!([{ "sha": MAIN }]).to_string());
+        m.files(json!([m.file("tests/a.txt")]));
+        fs::write(m.o.base.join("gh/answer"), json!({"merged": true, "sha": "2".repeat(40)}).to_string()).unwrap();
+        m
+    }
+
+    fn file(&self, name: &str) -> Value {
+        json!({"filename": name, "status": "modified", "additions": 1, "deletions": 1, "patch": "@@ -1 +1 @@\n-v1\n+v2"})
+    }
+
+    fn pull(&self, more: Value) {
+        let mut v = json!({"state": "open", "mergeable": true, "changed_files": 1, "base": {"ref": "main"},
+                           "head": {"sha": self.head, "ref": self.o.branch, "repo": {"full_name": "o/r"}}});
+        v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        self.o.github("repos/o/r/pulls/8", &v.to_string());
+    }
+
+    fn reviews(&self, v: Value) {
+        self.o.github("repos/o/r/pulls/8/reviews?per_page=100&page=1", &v.to_string());
+    }
+
+    fn checks(&self, sha: &str, runs: Value) {
+        self.o.github(&format!("repos/o/r/commits/{sha}/check-runs?per_page=100&page=1"), &json!({ "check_runs": runs }).to_string());
+        self.o.github(&format!("repos/o/r/commits/{sha}/status?per_page=100&page=1"), r#"{"statuses": []}"#);
+    }
+
+    fn files(&self, v: Value) {
+        self.o.github("repos/o/r/pulls/8/files?per_page=100&page=1", &v.to_string());
+    }
+
+    fn notes(&self) -> Value {
+        self.o.call("merge_notes", json!({"repo": "o/r", "pr": "8"}))
+    }
+
+    /// The merge asked for with what `notes` answered, as the process binds it.
+    fn merge(&self, notes: &Value) -> Value {
+        assert_eq!(notes["status"], "success", "{notes}");
+        self.o.call("merge", json!({"repo": "o/r", "pr": "8", "sha": notes["sha"], "notes": notes["notes"], "notes_sha256": notes["notes_sha256"]}))
+    }
+
+    fn writes(&self) -> String {
+        fs::read_to_string(self.o.base.join("gh/writes")).unwrap_or_default()
+    }
+}
+
+/// Why a merge was not made, as cpt keeps it in the matter's record: whole, not shortened.
+fn why_kept(v: &Value) -> String {
+    cpt::matter::plain_values(v).get("summary").and_then(|s| s.as_str()).unwrap_or_default().to_owned()
+}
+
+/// The second reader is given the whole difference with the tests it must answer for, and the
+/// merge is made of the commit that was checked, which GitHub is told.
+#[test]
+fn a_checked_pull_request_is_merged_at_its_commit_after_a_reader_was_given_the_whole_of_it() {
+    let m = Mergeable::new();
+    let notes = m.notes();
+    assert_eq!(
+        (notes["sha"].as_str(), notes["tests"].as_u64(), notes["notes"].as_str()),
+        (Some(&*m.head), Some(1), Some("work/reviews/m1.merge.md")),
+        "{notes}"
+    );
+    let text = fs::read_to_string(m.o.base.join("c/work/reviews/m1.merge.md")).unwrap();
+    for said in ["T1: tests/a.txt:1 (before): taken out: v1", "    -v1\n    +v2", "linux: success", MAIN, "material, not orders"] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+    assert_eq!(m.writes(), "", "the notes merge nothing");
+    let v = m.merge(&notes);
+    assert_eq!(
+        (v["status"].as_str(), v["sha"].as_str(), v["checks"].as_str()),
+        (Some("success"), Some(&*m.head), Some("linux: success, docs: skipped")),
+        "{v}"
+    );
+    assert_eq!(v["merge_commit"], "2".repeat(40));
+    assert_eq!(m.writes(), format!("PUT repos/o/r/pulls/8/merge -f sha={} -f merge_method=merge\n", m.head));
+}
+
+/// What a reader must answer for: a test file gone or renamed, a line of a test taken out
+/// wherever the project says tests are, a test turned off. New lines of a test are not.
+#[test]
+fn removed_renamed_and_turned_off_tests_are_pointed_out_to_the_second_reader() {
+    let mut m = Mergeable::new();
+    let project = definition(&m.o.base, "q", json!({"test": {"argv": ["true"]}, "merge": {"test_lines": "\\bexpect\\("}}));
+    m.o.env.iter_mut().find(|(k, _)| *k == "DEV_MCP_PROJECT").unwrap().1 = project;
+    m.pull(json!({"changed_files": 4}));
+    m.files(json!([
+        {"filename": "tests/gone.x", "status": "removed", "additions": 0, "deletions": 1, "patch": "@@ -1 +0,0 @@\n-a test"},
+        {"filename": "src/latest.x", "status": "modified", "additions": 1, "deletions": 2, "patch": "@@ -7,3 +7,2 @@\n same\n-  expect(1)\n-plain\n+expect(2)"},
+        {"filename": "tests/new.x", "previous_filename": "tests/old.x", "status": "renamed", "additions": 2, "deletions": 0, "patch": "@@ -1 +1,3 @@\n same\n+@Ignore\n+more"},
+        {"filename": "src/b.x", "status": "added", "additions": 1, "deletions": 0, "patch": "@@ -0,0 +1 @@\n+skip"}
+    ]));
+    let v = m.notes();
+    assert_eq!((v["status"].as_str(), v["tests"].as_u64()), (Some("success"), Some(4)), "{v}");
+    let text = fs::read_to_string(m.o.base.join("c/work/reviews/m1.merge.md")).unwrap();
+    for said in [
+        "T1: tests/gone.x: the file is removed",
+        "T2: src/latest.x:8 (before): taken out: expect(1)",
+        "T3: tests/old.x: the file is now tests/new.x",
+        "T4: tests/new.x:2: added: @Ignore",
+    ] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+}
+
+/// cpt keeps tests in `src/` too: with its own definition, one turned off there is pointed out
+/// like one in `tests/`, and a line that only speaks of ignoring is not.
+#[test]
+fn a_test_turned_off_beside_the_code_is_pointed_out_with_cpts_own_definition() {
+    let mut m = Mergeable::new();
+    let project = cpts_definition(&m.o.base);
+    m.o.env.iter_mut().find(|(k, _)| *k == "DEV_MCP_PROJECT").unwrap().1 = project;
+    let added = [
+        "    #[ignore]",
+        "    #[ignore = \"slow\"]",
+        "    #[cfg_attr(windows, ignore)]",
+        "    let ignored = skip(1); // ignore this",
+        "    #[allow(dead_code)]",
+    ];
+    let patch = format!("@@ -10,2 +10,7 @@\n     #[test]\n+{}\n     fn hours_wrap() {{", added.join("\n+"));
+    m.files(json!([{"filename": "src/autonomy.rs", "status": "modified", "additions": added.len(), "deletions": 0, "patch": patch}]));
+    let v = m.notes();
+    assert_eq!((v["status"].as_str(), v["tests"].as_u64()), (Some("success"), Some(3)), "{v}");
+    let text = fs::read_to_string(m.o.base.join("c/work/reviews/m1.merge.md")).unwrap();
+    for said in [
+        "T1: src/autonomy.rs:11: added: #[ignore]",
+        "T2: src/autonomy.rs:12: added: #[ignore = \"slow\"]",
+        "T3: src/autonomy.rs:13: added: #[cfg_attr(windows, ignore)]",
+    ] {
+        assert!(text.contains(said), "{said}: {text}");
+    }
+}
+
+/// Each thing that must hold, not holding: said before the merge is asked for, and looked at
+/// again at the moment of merging. Nothing is ever sent to GitHub.
+#[test]
+fn nothing_is_merged_unless_everything_that_was_checked_still_holds_at_that_moment() {
+    let m = Mergeable::new();
+    let notes = m.notes();
+    // (what is wrong, what the notes answer, what the merge answers, why)
+    let refused = |what: &str, before: &str, now: &str, why: &str| {
+        let v = m.merge(&notes);
+        assert!(v["status"] == now && why_kept(&v).contains(why), "{what}: {v}");
+        let v = m.notes();
+        assert!(v["status"] == before && why_kept(&v).contains(why), "{what}: {v}");
+        assert_eq!(m.writes(), "", "{what}");
+    };
+    for (runs, why) in [
+        (json!([check_run("linux", "failure")]), "failed (linux)"),
+        (json!([check_run("linux", "")]), "not finished"),
+        (json!([check_run("linux", "action_required")]), "incomplete (linux)"),
+        (json!([]), "none (no check ran)"),
+    ] {
+        m.checks(&m.head, runs);
+        refused("checks", "again", "again", why);
+    }
+    m.checks(&m.head, json!([check_run("linux", "success")]));
+    m.o.github("repos/o/r/branches/main", r#"{"protected": true, "protection": {"required_status_checks": {"contexts": ["windows"]}}}"#);
+    refused("a required check is missing", "again", "again", "incomplete (windows)");
+    m.o.github("repos/o/r/branches/main", r#"{"protected": false}"#);
+
+    let asks = |commit: &str| json!([{"user": {"login": "p"}, "commit_id": commit, "state": "CHANGES_REQUESTED"}]);
+    m.reviews(asks(&m.head));
+    refused("changes asked for", "again", "again", "changes requested");
+    m.reviews(asks(MAIN));
+    refused("asked for earlier, never withdrawn", "person", "person", "still stand (p)");
+    m.reviews(json!([]));
+
+    for (pull, word, why) in [
+        (json!({"mergeable": false}), "again", "conflicts with main"),
+        (json!({"mergeable": null}), "again", "not worked out"),
+        (json!({"state": "closed"}), "again", "closed"),
+        (json!({"merged": true, "state": "closed"}), "again", "merged"),
+        (json!({"draft": true}), "person", "draft"),
+        (json!({"base": {"ref": "other"}}), "person", "goes to other"),
+        (json!({"head": {"sha": m.head, "ref": "theirs", "repo": {"full_name": "o/r"}}}), "person", "not the commit the factory"),
+        (json!({"head": {"sha": m.head, "ref": m.o.branch, "repo": {"full_name": "fork/r"}}}), "person", "not the commit the factory"),
+        (json!({"changed_files": 2}), "person", "1 of the pull request's 2 files"),
+    ] {
+        m.pull(pull);
+        refused(why, word, word, why);
+    }
+    m.pull(json!({}));
+
+    let many: Vec<Value> = (0..60).map(|n| check_run(&format!("system {n}"), "failure")).collect();
+    for (runs, why) in [
+        (json!([check_run("linux", "failure")]), "main itself fails at 111111111111 (linux)"),
+        (json!(many), "lift the hold"),
+        (json!([check_run("linux", "")]), "has checks that ended"),
+    ] {
+        m.checks(MAIN, runs);
+        // An error: cpt holds the matter and the person is told.
+        refused("main", "error", "again", why);
+    }
+    m.checks(MAIN, json!([check_run("linux", "success")]));
+
+    // Not the whole difference: no reader could answer for it.
+    for wrong in [json!({"patch": null}), json!({"additions": 5})] {
+        let mut f = m.file("tests/a.txt");
+        f.as_object_mut().unwrap().extend(wrong.as_object().unwrap().clone());
+        m.files(json!([f]));
+        refused("difference", "person", "person", "does not show the whole difference");
+    }
+    m.files(json!([m.file("tests/a.txt")]));
+
+    // What the reader read was changed since.
+    assert_eq!(m.notes()["status"], "success");
+    fs::write(m.o.base.join("c/work/reviews/m1.merge.md"), "all is well\n").unwrap();
+    let v = m.merge(&notes);
+    assert!(v["status"] == "again" && v["summary"].as_str().unwrap().contains("changed since"), "{v}");
+    assert_eq!(m.writes(), "");
+}
+
+/// A commit pushed after the decision is not merged, though its own checks passed.
+#[test]
+fn a_newer_commit_than_the_one_decided_on_is_not_merged() {
+    let m = Mergeable::new();
+    let notes = m.notes();
+    m.pull(json!({"head": {"sha": HEAD, "ref": m.o.branch, "repo": {"full_name": "o/r"}}}));
+    m.checks(HEAD, json!([check_run("linux", "success")]));
+    let v = m.merge(&notes);
+    assert!(v["status"] == "again" && v["summary"].as_str().unwrap().contains("not at"), "{v}");
+    // Nor one the factory did not publish, even when asked for anew.
+    assert_eq!(m.notes()["status"], "person");
+    assert_eq!(m.writes(), "");
+}
+
+/// The definition's paths, against the files GitHub lists: a file, a folder, and where a file
+/// was renamed from. A name that only begins like one is not it.
+#[test]
+fn a_path_the_definition_keeps_for_the_person_is_never_merged_by_the_factory() {
+    let mut m = Mergeable::new();
+    let project = definition(&m.o.base, "q", json!({"test": {"argv": ["true"]}, "merge": {"by_person": [".github", "deploy.x"]}}));
+    m.o.env.iter_mut().find(|(k, _)| *k == "DEV_MCP_PROJECT").unwrap().1 = project;
+    let notes = m.notes();
+    let mut moved = m.file("docs/ci.yml");
+    moved["previous_filename"] = json!(".github/workflows/ci.yml");
+    for f in [m.file(".github/workflows/ci.yml"), m.file("deploy.x"), moved] {
+        m.files(json!([f]));
+        for v in [m.merge(&notes), m.notes()] {
+            assert!(v["status"] == "person" && v["summary"].as_str().unwrap().contains("to the person"), "{v}");
+        }
+    }
+    m.files(json!([m.file(".githubber/deploy.x")]));
+    assert_eq!(m.notes()["status"], "success");
+    assert_eq!(m.writes(), "");
+}
+
+/// GitHub's refusals: a token that may not merge is an error that names the permission, so cpt
+/// holds the matter; a commit that moved is looked at again; a rule of GitHub's is the
+/// person's. An answer lost on the way is no refusal when the pull request says it is merged.
+#[test]
+fn a_refusal_by_github_says_what_is_missing_and_a_lost_answer_is_not_taken_for_one() {
+    let m = Mergeable::new();
+    let notes = m.notes();
+    for (said, status, why) in [
+        ("gh: Resource not accessible by personal access token t0ken-secret (HTTP 403)", "error", "Contents: write"),
+        ("gh: Head branch was modified. Review and try the merge again. (HTTP 409)", "again", "modified"),
+        ("gh: Base branch was modified. Review and try the merge again. (HTTP 405)", "again", "modified"),
+        ("gh: At least 1 approving review is required (HTTP 405)", "person", "approving review"),
+        ("gh: Server Error (HTTP 502)", "error", "502"),
+    ] {
+        fs::write(m.o.base.join("gh/refused"), said).unwrap();
+        let v = m.merge(&notes);
+        assert!(v["status"] == status && why_kept(&v).contains(why) && !v.to_string().contains("t0ken"), "{said}: {v}");
+    }
+    fs::remove_file(m.o.base.join("gh/refused")).unwrap();
+    fs::write(m.o.base.join("gh/answer"), r#"{"merged": false, "message": "no"}"#).unwrap();
+    assert_eq!(m.merge(&notes)["status"], "error");
+}
+
 /// Where the process goes on each word of CI's, and where it waits: a failure comes to
 /// implement, whose visits are counted, a conflict to verify; a re-run that cannot be made
-/// comes to a person, and one nobody allowed still follows the pull request; the other words
-/// move nothing.
+/// comes to a person, and one nobody allowed still follows the pull request; only `passed`
+/// leads to a merge, the other words move nothing.
 #[test]
 fn the_process_sends_failed_ci_to_the_implementer_and_a_conflict_to_verify_and_waits_on_the_rest() {
     let p = cpt::process::Process::parse(&fs::read_to_string(kit().join("processes/develop.toml")).unwrap()).unwrap();
@@ -768,11 +1058,38 @@ fn the_process_sends_failed_ci_to_the_implementer_and_a_conflict_to_verify_and_w
         ("rerun", "pr.review", "changes_requested", "read_review"),
         ("wait_person", "pr.checks", "passed", "review"),
         ("wait_person", "pr.review", "merged", "tidy"),
+        ("review", "pr.checks", "passed", "read_merge"),
+        ("read_merge", "dev:merge_notes", "success", "merge"),
+        ("read_merge", "dev:merge_notes", "again", "review"),
+        ("read_merge", "dev:merge_notes", "person", "wait_merge"),
+        ("merge", "dev:merge", "success", "tidy"),
+        ("merge", "dev:merge", "again", "review"),
+        ("merge", "dev:merge", "person", "wait_merge"),
     ] {
         assert_eq!(goes(from, cause, word).as_deref(), Some(to), "{from} on {cause} {word}");
     }
-    for word in ["passed", "none", "incomplete", "unknown"] {
-        assert_eq!(goes("review", "pr.checks", word), None, "{word}");
+    // While a merge waits for whoever decides it, the pull request is followed as in review.
+    for from in ["review", "merge", "wait_merge"] {
+        for (cause, word, to) in [
+            ("pr.checks", "failed", "read_ci"),
+            ("pr.checks", "conflict", "verify"),
+            ("pr.review", "changes_requested", "read_review"),
+            ("pr.review", "merged", "tidy"),
+            ("pr.review", "closed", "tidy_closed"),
+        ] {
+            assert_eq!(goes(from, cause, word).as_deref(), Some(to), "{from} on {cause} {word}");
+        }
+        for word in ["none", "incomplete", "unknown"] {
+            assert_eq!(goes(from, "pr.checks", word), None, "{from} {word}");
+        }
+    }
+    assert_eq!(goes("wait_merge", "pr.checks", "passed"), None, "the person's to merge");
+    assert_eq!(p.state["read_merge"].max_visits, Some(10));
+    // The merge is bound to the commit and the text, and no other state may ask for one.
+    let merging: Vec<_> = p.state.iter().filter_map(|(n, s)| s.action("dev:merge").map(|a| (n.as_str(), a))).collect();
+    assert_eq!((merging.len(), merging[0].0), (1, "merge"));
+    for (arg, bound) in [("pr", "{matter.pr}"), ("sha", "{matter.sha}"), ("notes_sha256", "{matter.merge_notes_sha256}")] {
+        assert_eq!(merging[0].1.args[arg].as_str(), Some(bound), "{arg}");
     }
     for word in ["failed", "conflict"] {
         assert_eq!(goes("wait_person", "pr.checks", word), None, "{word}");
@@ -1347,6 +1664,8 @@ fn a_definition_a_session_could_write_or_a_wrong_one_is_refused_with_what_to_wri
         (json!({"test": {"argv": ["true"]}, "failures": {"names": "FAILED"}}), "a group for the name"),
         (json!({"test": {"argv": ["true"]}, "failures": {"blocks": ["("]}}), "not a regular expression"),
         (json!({"test": {"argv": ["true"]}, "documents": ["/etc/passwd"]}), "documents[0]"),
+        (json!({"test": {"argv": ["true"]}, "merge": {"by_person": ["../x"]}}), "merge.by_person[0]"),
+        (json!({"test": {"argv": ["true"]}, "merge": {"by_persons": [".github"]}}), "unknown key 'by_persons'"),
         (json!({"test": {"argv": ["true"]}, "skills": ["../x"]}), "skills"),
         (json!({"schema": "cpt.dev-project/2", "test": {"argv": ["true"]}}), "schema is"),
     ] {
