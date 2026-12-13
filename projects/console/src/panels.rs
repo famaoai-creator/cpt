@@ -384,6 +384,7 @@ fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
                         Some("human_choice") => json!(a.t("本人の選択", "Your choice")),
                         Some("no_matching_rule") => json!(a.t("委任なし", "No delegation")),
                         Some("empty_answer") => json!(a.t("空回答のため保留", "Empty reply")),
+                        Some("no_verdict") => json!(a.t("回答の行が無いため保留", "No reply line")),
                         Some("policy_changed" | "authority_changed") => json!(a.t("権限が変更されました", "Authority changed")),
                         Some("role_not_found" | "role_must_only_read") => json!(a.t("回答役の設定を確認", "Check role settings")),
                         Some("in_progress") => json!(a.t("回答中", "In progress")),

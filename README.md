@@ -62,7 +62,7 @@ cpt check --as company-b write "$file"
 
 ## 人に残る判断
 
-日々の判断は `autonomy.toml` の規則に任せられます（[影モードと統制](docs/reference/autonomy.md)）。規則に任せられないのは次だけです。
+日々の判断は `autonomy.toml` の規則に任せられます（[影モードと統制](docs/reference/autonomy.md)）。規則の鍵（読むだけの役割）は、仕事のレビュー役と同じく、cpt がそのつど決める合言葉の付いた判定の行（`VERDICT <合言葉>: OK`）で答えます。最初の語が OK なだけの答えは、もう通りません。判定の行が無い答えは一度だけ尋ね直し、それでも無ければ「判定が無い」（the key gave no verdict）として人が決めます。質問に答える鍵も、同じく合言葉の付いた行（`ANSWER <合言葉>:`、`ESCALATE <合言葉>:`）で答えます。規則に任せられないのは次だけです。
 
 | 判断 | 理由 |
 |---|---|

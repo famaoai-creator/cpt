@@ -123,7 +123,7 @@ pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
                         to: Some("common"),
                         ..Default::default()
                     };
-                    let task = format!("Read the note knowledge/{note} of this compartment. It is about to be made common: every other compartment's sessions will read it. Start your answer with OK only if it holds nothing that is this compartment's alone (names, figures, systems, customers, incidents, contracts); otherwise start with NO and say why.");
+                    let task = format!("Read the note knowledge/{note} of this compartment. It is about to be made common: every other compartment's sessions will read it. Your verdict is OK only if it holds nothing that is this compartment's alone (names, figures, systems, customers, incidents, contracts); otherwise it is CONCERNS: say why.");
                     let (by, _) = person_or_rule("cpt knowledge promote", &a, env_session.as_deref(), &root, Some((&c, task)))?;
                     let config = config_dir().ok_or("HOME is not set")?;
                     print_json("cpt.knowledge-promote/1", &cpt::knowledge::promote(&root, &state, &config, &c, note, name, &by)?);
