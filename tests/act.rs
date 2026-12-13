@@ -707,6 +707,56 @@ fn a_rule_that_wants_its_keys_record_stays_in_the_shadow_asking_them_until_they_
     assert_eq!(t.seen().len(), 1);
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_keyed_act_rule_decides_at_the_matter_tick_and_a_key_that_says_no_leaves_the_write_to_the_person() {
+    let t = T::new();
+    let judges = |name: &str, body: &str| {
+        let (judge, sha) = script(&t, name, body);
+        fs::write(
+            t.config.join("judges.toml"),
+            format!("[judge.risk]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nkind = \"score\"\npass_at = 0.8\n", judge.display()),
+        )
+        .unwrap();
+    };
+    let judged = || cpt::audit::read(&t.root, None, None).unwrap().into_iter().filter(|l| l["access"] == "judgment").count();
+    judges("judge-yes", "echo '{\"value\": 0.9, \"reason\": \"routine\"}'");
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nkeys = [\"judge:risk\"]\n");
+    let (ok, v, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"a\"}"]);
+    assert!(ok && v["done"] == false, "{all}");
+    // What it waits for is said, in the list and in the person's queue.
+    assert!(t.acts()[0]["waits"].as_str().is_some_and(|w| w.contains("the keys of rule") && w.contains("next tick")), "{:?}", t.acts());
+    let qs = cpt::queue::sync(&t.root, &t.state, 1).unwrap();
+    assert!(qs.iter().any(|q| q.decision == "act" && q.title.contains("waits: the keys of rule")), "{qs:?}");
+    // Held: no key is turned, nothing is made.
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:company-b", "looking", "person:test").unwrap();
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!((judged(), t.seen().len()), (0, 0));
+    // Lifted: the matter tick turns the keys, and their OK makes the write once.
+    cpt::autonomy::unhold(&t.root, &t.state, "compartment:company-b", "person:test").unwrap();
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!((judged(), t.seen().len()), (1, 1), "{all}");
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!((judged(), t.seen().len()), (1, 1));
+    // A key that does not say OK leaves the next one to the person, and is not asked again.
+    judges("judge-no", "echo '{\"value\": 0.3, \"reason\": \"not this one\"}'");
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let (ok, _, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"b\"}"]);
+    assert!(ok, "{all}");
+    for _ in 0..2 {
+        let (ok, _, all) = t.cpt(&["matter", "tick"]);
+        assert!(ok, "{all}");
+    }
+    assert_eq!((judged(), t.seen().len()), (2, 1));
+    let waiting = t.acts().into_iter().find(|a| a["status"] == "pending").unwrap();
+    assert!(waiting["waits"].as_str().is_some_and(|w| w.contains("did not say OK") || w.contains("not asked again")), "{waiting}");
+    let qs = cpt::queue::sync(&t.root, &t.state, 2).unwrap();
+    assert!(qs.iter().any(|q| q.state == cpt::queue::State::Open && q.decision == "act" && !q.title.contains("next tick")), "{qs:?}");
+}
+
 #[test]
 fn the_persons_queue_shows_waiting_writes_and_what_a_filter_holds_and_answers_them() {
     let t = T::new();

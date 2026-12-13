@@ -88,7 +88,9 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
                                            replays one on every tick and audits where it differs
   cpt matter list [--compartment <c>]          the matters, their state and what they wait for
   cpt matter show <c>/<id>                 one matter: its path, facts, works and values
-  cpt matter tick                          open matters, ask the sources, pass edges (also in cpt autonomy tick)
+  cpt matter tick                          make the waiting writes live rules decide (their keys read them
+                                           first), open matters, ask the sources, pass edges (also in
+                                           cpt autonomy tick)
   cpt matter move <c>/<id> --to <state> [--reason <why>]
                                            along an edge declared for a person  [person or move rule]
   cpt matter abandon <c>/<id> --reason <why>

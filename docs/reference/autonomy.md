@@ -138,10 +138,16 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - 判定（`ok`、`concerns`、判定が無ければ `none`）は、監査ログに `key` として残ります（本文は残しません）。
   - release は鍵が 1 つ以上ないと規則として受け付けません。誰も読まずに印を消すことは「解放」と言えないからです。
   - パックの `keys_min = { share = 2 }` で、鍵の最低数を決められます。
+- **鍵のある規則が待つものを、誰が尋ねるか：** 待つ物がある判断は、tick が規則（と鍵）に尋ねます。誰かがコマンドを打つのを待ちません。
+  - act（待っている書き込み）：`cpt matter tick` と `cpt autonomy tick`（`cpt intake poll`/`watch` も）。セッションの書き込みは、鍵のある規則ならその場では作らず、待ちます。待ちの理由は「規則 r の鍵が次の tick で読む」です（`cpt act list` の `waits`、`cpt queue` の見出し）。tick は、書き込みそのものを鍵に読ませます（工程が渡す引数。factory の merge なら `notes` と `reader`）。全員が OK なら規則が決めて作り、そうでなければ人に残します。プログラムの `cpt act deliver` と同じ判定、同じ鍵の問いです。
+  - 鍵はエージェントなので、1つのコンパートメントで同時に1つの書き込みだけを決めます（tick どうし、tick とプログラムの `cpt act deliver` も。後から来た方は次の回に回すか、断ります）。hold の間は鍵を回しません。OK と言わなかった鍵には、変わっていない書き込みを二度と読ませません（人が決めます。待ちの理由がそう変わります）。規則の `daily` が数えるのは決めた数で、鍵に尋ねた回数ではありません。書き込みが作られるのは、tick と人の `cpt act deliver` が重なっても1回だけです（`docs/formal/work/keyed_act_tick.py`）。
+  - send：`cpt autonomy tick`（流れの1回）。dispatch：`cpt intake poll`/`watch`（振り分け役の案）。answer：`cpt autonomy tick`、`cpt ask`、`cpt queue auto`。handover：`cpt autonomy tick` は `end = "handover"` で猶予が終わったときだけ（その前は `cpt handover pack`）。
+  - share、release、knowledge promote：待つ物がありません。コマンドそのものが問いで、規則と鍵はその場で答えます。
 - **ひとりでに行うこと：** `cpt autonomy tick`（`cpt intake poll`/`watch` も毎回呼びます）は、規則があるときだけ次を行います。人が実行しても、規則の判定だけで動きます。
   - 終わった契約が残したものの廃棄。そのセッションが動いていれば見送ります。
   - `keep_days` を過ぎた封印済みログの削除。パックの `keep_days_min` が下限になります。
   - 期限と猶予の過ぎたコンパートメントのうち、ラベルが `end = "close"` のものを閉じること（`close` の規則があるときだけ。[期限と猶予](lifecycle.md#expiry)）。期限が近いこと・過ぎたことを人に知らせるのは、規則が無くても行います。
+  - 待っている書き込みを、live の規則（鍵があれば鍵の OK の後）で作ること。`cpt matter tick` も毎回行います。
 - **人に残すもの：** cpt の考え方は「責任は人が持ち、作業は AI に任せられる」です。人が必ず行うのは、責任を引き受ける行為と、人にしかできない行為だけです。
   - 規則を書く・承認する：方針（`autonomy.toml`、統制パック、gate）を書くこと（`cpt autonomy init`）、拡張の設定を受け入れること（`cpt ext accept`）、抜き取りの確認（`cpt autonomy check`）。
   - 人の代わりを作ること：コンソールに許可を与えること（`cpt console grant`）。

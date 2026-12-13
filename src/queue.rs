@@ -100,7 +100,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     // Writes that wait on the person (or a rule): deliver or withdraw. One a filter holds
     // is asked about as the filter's question first.
     let mut held_shas: Vec<(CompartmentId, String)> = Vec::new();
-    for (e, _) in crate::act::pending(root, state)? {
+    for (e, f) in crate::act::pending(root, state)? {
         let now = crate::act::filtered_now(state, &e);
         if crate::filter::person_only_any(&now).is_some() {
             held_shas.extend(now.iter().filter(|o| o.effective() >= crate::filter::Verdict::Hold).map(|o| (e.compartment.clone(), o.sha256.clone())));
@@ -109,12 +109,14 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         let carries = e.derived_from.iter().any(|x| x.owner != e.compartment);
         let flags = crate::filter::strongest(&now).1;
         let args = serde_json::to_string(&e.args).unwrap_or_default();
+        let waits = f.why.as_deref().map(|w| clip(w, 300));
         let question = Decision::Act {
             id: &e.id,
             effect: serde_json::to_value(e.effect).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
             action: e.action(),
             matter: e.matter.as_deref(),
             flags,
+            waits: waits.as_deref().unwrap_or_default(),
             args: clip(&args, 600),
             carries,
         };

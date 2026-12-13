@@ -88,6 +88,7 @@ fn decision_questions_preserve_subjects_choices_and_visibility() {
             action: "conn:post".into(),
             matter: Some("m1"),
             flags: vec!["pii".into()],
+            waits: "",
             args: "{}".into(),
             carries: true,
         },
