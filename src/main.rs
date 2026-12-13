@@ -418,6 +418,13 @@ Intake (what comes into the compartments: the labels' [intake.<name>] and [recip
   cpt intake dispatch <c>/<source>/<sid> <compartment>|--keep
                                            send it to a compartment that accepts it (the one proposed or
                                            another), or keep it where it came in  [person or dispatch rule]
+  cpt intake scout [list]                  proposals of next work a label's [scout] role made from the
+                                           compartment's own records, and what became of them
+  cpt intake scout records <c>             the records summary the scout reads (no agent): each
+                                           recipe's works, the compartment's holds, its record files
+  cpt intake scout take|drop <c> <id>      a proposal becomes an item of the [scout] into source (its
+                                           recipes work on it), or is dropped  [person, or dispatch rule
+                                           of source <c>/scout; a proposal of rules or rights: person]
   cpt intake triage [me|others|info|all] [--compartment <c>]
                                            what the classifier said items ask of whom: your own
                                            actions (me, the default; also in cpt queue), the actions of

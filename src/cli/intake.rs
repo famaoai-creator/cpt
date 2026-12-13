@@ -193,6 +193,9 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
     if let ["dispatch", args @ ..] = rest {
         return dispatch_cmd(args, env_session, cwd);
     }
+    if let ["scout", args @ ..] = rest {
+        return scout_cmd(args, env_session, cwd);
+    }
     if let ["triage", args @ ..] = rest {
         let root = root_of(None, cwd)?;
         let state = state_dir().ok_or("HOME is not set")?;
@@ -266,7 +269,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
     let state = state_dir().ok_or("HOME is not set")?;
     let now = cpt::clock::now_unix();
     // A poll, then the works that wait for their agents (recipes with run), unless --no-run.
-    type Round = (Vec<cpt::intake::Outcome>, Vec<cpt::classify::Classified>, Vec<cpt::handoff::Ran>, Vec<cpt::handoff::Waiting>);
+    type Round = (Vec<cpt::intake::Outcome>, Vec<cpt::classify::Classified>, Vec<cpt::handoff::Ran>, Vec<cpt::handoff::Waiting>, serde_json::Value);
     let poll_once = |force: bool| -> Result<Round, String> {
         let out = {
             let Some(_lock) = cpt::intake::lock(&state)? else {
@@ -301,6 +304,17 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 Err(e) => classified.push(failed(e)),
             }
         }
+        // The scouts that are due propose next work from their records; a live dispatch rule
+        // takes what is not the person's (no keys: there is no item yet for them to read).
+        let scouted = if no_run {
+            json!([])
+        } else {
+            let take = |a: &cpt::autonomy::Ask| by_rule("cpt intake scout take", a, &root, None).ok();
+            match cpt::scout::run(&root, &state, &ask_agent(), &caller(), cpt::clock::now_unix(), &take) {
+                Ok(s) => json!(s),
+                Err(e) => json!([{ "outcome": "error", "error": e }]),
+            }
+        };
         let ran = if no_run {
             Vec::new()
         } else {
@@ -313,7 +327,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         // What a recipe's daily limit keeps for the next day: said, so that nothing handed
         // has its reason. (A policy that cannot be read is the handoff's error above.)
         let waiting = if no_run { Vec::new() } else { cpt::handoff::waiting(&root, &state, compartment.as_ref()).unwrap_or_default() };
-        Ok((out, classified, ran, waiting))
+        Ok((out, classified, ran, waiting, scouted))
     };
     let autonomy_round = |no_run: bool| -> serde_json::Value {
         if no_run {
@@ -324,11 +338,11 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
     match words.as_slice() {
         ["status"] | [] => print_json("cpt.intake-status/1", &json!(cpt::intake::status(&root, &state, now)?)),
         ["poll"] => {
-            let (out, classified, ran, waiting) = poll_once(now_flag)?;
+            let (out, classified, ran, waiting, scouted) = poll_once(now_flag)?;
             let failed = out.iter().filter(|o| !o.ok).count() + ran.iter().filter(|r| r.outcome == "error").count();
             print_json(
                 "cpt.intake-poll/1",
-                &json!({ "sources": out, "classified": classified, "handed": ran, "waiting": waiting, "autonomy": autonomy_round(no_run) }),
+                &json!({ "sources": out, "classified": classified, "handed": ran, "waiting": waiting, "scouted": scouted, "autonomy": autonomy_round(no_run) }),
             );
             if failed > 0 {
                 eprintln!("cpt: {failed} source(s) or handoff(s) failed: cpt intake status and cpt work stats show why");
@@ -366,7 +380,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 let line = match gate {
                     Err(e) => json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "skipped": e }),
                     Ok(_) => match poll_once(false) {
-                        Ok((out, classified, ran, waiting)) => {
+                        Ok((out, classified, ran, waiting, scouted)) => {
                             for c in &classified {
                                 eprintln!(
                                     "cpt: {}/{} item {}: {}{}",
@@ -390,7 +404,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                                     o.error.as_deref().map(|e| format!(" — failed: {e}")).unwrap_or_default()
                                 );
                             }
-                            json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "sources": out.into_iter().filter(|o| o.ran).collect::<Vec<_>>(), "classified": classified, "handed": ran, "waiting": waiting, "autonomy": autonomy_round(no_run) })
+                            json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "sources": out.into_iter().filter(|o| o.ran).collect::<Vec<_>>(), "classified": classified, "handed": ran, "waiting": waiting, "scouted": scouted, "autonomy": autonomy_round(no_run) })
                         }
                         Err(e) => json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "skipped": e }),
                     },
@@ -418,6 +432,35 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             }
         }
         _ => return Err(usage()),
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `cpt intake scout`: proposals of next work a compartment's scout made from its own records
+/// (see `cpt::scout`); the person, or a live dispatch rule, takes or drops one.
+fn scout_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
+    let root = root_of(None, cwd)?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    match args {
+        [] | ["list"] => print_json("cpt.intake-scout/1", &json!(cpt::scout::list(&root, &state)?)),
+        ["records", c] => {
+            let c = cpt::CompartmentId::new(c)?;
+            let comp = cpt::intake::compartments(&root)?
+                .into_iter()
+                .find(|x| x.id == c)
+                .ok_or_else(|| CptError::not_found(format!("'{c}' is not an active compartment")))?;
+            print_json("cpt.scout-records/1", &json!(cpt::scout::records(&root, &state, &comp)?));
+        }
+        [w @ ("take" | "drop"), c, id] => {
+            let cid = cpt::CompartmentId::new(c)?;
+            let (subject, src) = (format!("{cid}/scout/{id}"), format!("{cid}/scout"));
+            let a =
+                cpt::autonomy::Ask { decision: "dispatch", compartment: cid.as_str(), source: Some(&src), subject: &subject, what: w, ..Default::default() };
+            let (by, _) = person_or_rule("cpt intake scout", &a, env_session, &root, None)?;
+            let d = if *w == "take" { cpt::scout::Decide::Take } else { cpt::scout::Decide::Drop };
+            print_json("cpt.intake-scout/1", &cpt::scout::decide(&root, &state, &cid, id, d, &by)?);
+        }
+        _ => return Err(usage_of(&["intake", "scout"])),
     }
     Ok(ExitCode::SUCCESS)
 }

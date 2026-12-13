@@ -87,6 +87,7 @@ pub mod queue;
 pub mod restore;
 pub mod run;
 pub mod runtime;
+pub mod scout;
 pub mod seam;
 pub mod secrets;
 pub mod skills;
