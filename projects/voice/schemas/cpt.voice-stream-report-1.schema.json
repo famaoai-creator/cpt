@@ -75,7 +75,22 @@
     },
     "output_clock": {},
     "played": {
+      "description": "Whether playback was requested for this session.",
       "type": "boolean"
+    },
+    "playback": {
+      "description": "Output callback statistics when available. These do not establish audibility.",
+      "type": ["object", "null"],
+      "properties": {
+        "backend": {"const": "cpal"},
+        "sample_rate": {"type": "integer", "minimum": 1},
+        "volume_percent": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+        "rendered_frames": {"type": "integer", "minimum": 0},
+        "nonzero_frames": {"type": ["integer", "null"], "minimum": 0},
+        "discarded_frames": {"type": "integer", "minimum": 0},
+        "queue_empty_transitions": {"type": "integer", "minimum": 0},
+        "resets": {"type": "integer", "minimum": 0}
+      }
     },
     "output_pcm_sha256": {
       "type": "string"

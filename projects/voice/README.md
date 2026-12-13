@@ -242,6 +242,12 @@ cpt-voice --settings /absolute/path/to/cpt live-duplex event-id realtime --outpu
 
 ライブコマンドに `--play` を付けると、応答 PCM を CPT の再生 seam へ送ります。イベントの `playback = true` と、`ffplay` の絶対パスまたは [CPAL の再生設定](../playground/README.md#cpal-での連続再生) が必要です。CPAL は応答の間も出力を維持します。発話の兆候で新規フレームを保留し、割り込み確定時は旧応答の再生待ち音声を破棄します。再生中にデバイスのバックエンドが終了した場合や、CPT が再生許可を取り消した場合は、応答の生成待ちも中断してセッションを失敗として終了します。OS とデバイスに渡った音声の実停止時間は実機での計測対象です。
 
+会話レポートの `played` は再生指定の有無を表します。CPAL が出力を開いた場合は `playback` に統計が入ります。統計がない場合は `null` です。
+
+- `volume_percent` が 0 ならアプリ側で消音しています。
+- `rendered_frames` は出力に渡したフレーム数、`nonzero_frames` はそのうち音量適用後、デバイス形式への変換前に値がゼロでなかった数です。どちらも出力側の `sample_rate` で数えます。実際に音が聞こえたかは別途確認が必要です。
+- `resets` と `discarded_frames` はリセット回数と破棄したフレーム数です。`queue_empty_transitions` には通常の応答間の休止も含みます。
+
 ライブでは `--play --output response.wav` を併用できます。再生経路に渡した応答 PCM を WAV に保存し、訳文の `source_window` から該当するサンプル範囲を確認できます。収音・生成・再生が正常終了した場合にだけ WAV が確定します。保存されるのは再生へ渡した PCM で、スピーカーから出た音をマイクで録ったものとは区別します。
 
 ### 外部モデルの送信先

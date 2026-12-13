@@ -160,7 +160,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
         })
         .transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let ((input_frames, input_samples, input_pcm_sha256, input_end_ms), output, worker_ready_ms) = runtime.block_on(async {
+    let ((input_frames, input_samples, input_pcm_sha256, input_end_ms), output, worker_ready_ms, playback) = runtime.block_on(async {
         let authorized = if let Some(permit) = &permit { Some(permit.check(true, None).await?) } else { None };
         let run_session = async {
             let mut worker = if let Some((worker_type, profile)) = local_worker {
@@ -219,10 +219,11 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                 if let Some(authorization) = &authorized {
                     authorization.bind(&mut command);
                 }
-                Some(command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn()?)
+                Some(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?)
             } else {
                 None
             };
+            let report_pipe = player.as_mut().and_then(|child| child.stdout.take());
             let mut speaker = player.as_mut().and_then(|child| child.stdin.take());
             let started = Instant::now();
 
@@ -302,14 +303,22 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                 }
                 result
             };
-            let (sent, received) = tokio::time::timeout(deadline, session).await.map_err(|_| "stream worker exceeded session deadline")??;
+            // Drain the report concurrently, under the same deadline as the worker.
+            let report = async {
+                let Some(pipe) = report_pipe else { return Ok(None) };
+                let mut bytes = Vec::new();
+                pipe.take(16385).read_to_end(&mut bytes).await?;
+                playback_report(&bytes)
+            };
+            let ((sent, received), playback) =
+                tokio::time::timeout(deadline, join_streams(session, report)).await.map_err(|_| "stream worker exceeded session deadline")??;
             if received.last_window_input_end.is_some_and(|end| end > sent.1) {
                 return Err("translation window exceeds the received input audio".into());
             }
             if received.response_timings.iter().any(|timing| timing.input_end_sample.is_some_and(|end| end > sent.1)) {
                 return Err("response timing exceeds the received input audio".into());
             }
-            Ok::<_, Box<dyn std::error::Error>>((sent, received, worker_ready_ms))
+            Ok::<_, Box<dyn std::error::Error>>((sent, received, worker_ready_ms, playback))
         };
         if let (Some(permit), Some(authorized)) = (&permit, &authorized) {
             let outcome = tokio::select! {
@@ -352,6 +361,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
         "provider_audio_seconds": output.provider_audio_seconds,
         "output_frames": output.frames,
         "output_clock": output.clock,
+        "playback": playback,
         "played": device.is_some_and(|(_, _, play)| play),
         "output_pcm_sha256": output.digest,
         "first_output_ms": output.first_audio_ms,
@@ -365,6 +375,61 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
         "resumptions": output.turns.resumptions,
         "dropped_frames": output.turns.dropped_frames,
     }))
+}
+
+// Only forward counters from the host, never device identifiers or arbitrary stdout.
+#[derive(Serialize, Deserialize)]
+struct PlaybackStats {
+    backend: String,
+    sample_rate: u32,
+    rendered_frames: u64,
+    discarded_frames: u64,
+    queue_empty_transitions: u64,
+    resets: u64,
+    volume_percent: Option<u8>,
+    nonzero_frames: Option<u64>,
+}
+
+fn playback_report(bytes: &[u8]) -> Result<Option<PlaybackStats>> {
+    if bytes.len() > 16384 {
+        return Err("CPT playback report exceeds 16 KiB".into());
+    }
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    #[derive(Deserialize)]
+    struct Report {
+        playback: Option<PlaybackStats>,
+    }
+    let report: Report = serde_json::from_slice(bytes)?;
+    if let Some(stats) = &report.playback {
+        if stats.backend != "cpal"
+            || stats.sample_rate == 0
+            || stats.volume_percent.is_some_and(|v| v > 100)
+            || stats.nonzero_frames.is_some_and(|n| n > stats.rendered_frames)
+        {
+            return Err("invalid CPT playback statistics".into());
+        }
+    }
+    Ok(report.playback)
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+
+    #[test]
+    fn report_keeps_counters_only_and_accepts_legacy_output() {
+        assert!(playback_report(br#"{"frames":20}"#).unwrap().is_none());
+        assert!(playback_report(&[32; 16385]).is_err());
+        let mut report = json!({"playback":{"backend":"cpal","sample_rate":48000,"rendered_frames":60,
+            "discarded_frames":0,"queue_empty_transitions":1,"resets":0,"volume_percent":0,"nonzero_frames":0,"device_id":"private"}});
+        let stats = playback_report(report.to_string().as_bytes()).unwrap().unwrap();
+        assert_eq!(stats.nonzero_frames, Some(0));
+        assert!(json!(stats).get("device_id").is_none());
+        report["playback"]["nonzero_frames"] = json!(61);
+        assert!(playback_report(report.to_string().as_bytes()).is_err());
+    }
 }
 
 #[derive(Deserialize)]

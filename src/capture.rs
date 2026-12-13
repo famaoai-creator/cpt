@@ -445,6 +445,9 @@ pub fn run(
     if !backend.folder.is_absolute() || backend.folder.canonicalize().map_err(|e| format!("{}: {e}", backend.folder.display()))? != place.dir {
         return Err("capture settings need the current compartment folder".into());
     }
+    if !camera && !window && args == ["outputs"] {
+        return Ok(crate::seam::audio::CaptureDevices::playback_outputs()?);
+    }
     // The programs the device driver's plans run, each under its tool's name.
     let controlled_playback = matches!(args, ["play-controlled", _]);
     let playing = controlled_playback || matches!(args, ["play", _]);

@@ -363,7 +363,7 @@ Documents and media (engines the data's label allows; checked and logged):
                                            any of these: only these engines, in this order; first (the
                                            default): the first usable one; chain: the next when one
                                            fails; all: every one (a file each, <name>.<engine>.<ext>)
-  cpt capture-audio devices | select <event-id> [<microphone> <loopback>] | probe <event-id> | capture <event-id> | stream <event-id> [--to <host>] | play <event-id> | stop <event-id> | done <event-id>
+  cpt capture-audio devices | outputs | select <event-id> [<microphone> <loopback>] | probe <event-id> | capture <event-id> | stream <event-id> [--to <host>] | play <event-id> | stop <event-id> | done <event-id>
                                            record a granted or scheduled agenda event from approved audio inputs; stop: stop recording
                                            (early, it holds the rule that started it); done: the event is over
   cpt capture-audio begin-stream|check-stream <event-id> --to <host> [--invocation <id>]

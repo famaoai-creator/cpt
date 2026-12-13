@@ -8,6 +8,17 @@ use std::time::{Duration, Instant};
 mod native;
 
 impl CaptureDevices {
+    pub(crate) fn playback_outputs() -> Result<serde_json::Value, String> {
+        #[cfg(feature = "cpal-playback")]
+        {
+            native::outputs()
+        }
+        #[cfg(not(feature = "cpal-playback"))]
+        {
+            Err("CPAL output inventory requires building cpt with --features cpal-playback".into())
+        }
+    }
+
     #[cfg(unix)]
     pub fn play(&self, seconds: u32, controlled: bool, authorize: impl FnMut() -> Result<(), String>) -> Result<usize, String> {
         self.play_with(&PlaybackOutput::default(), seconds, controlled, authorize).map(|(frames, _)| frames)

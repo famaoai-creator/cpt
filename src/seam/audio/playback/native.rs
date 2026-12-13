@@ -21,7 +21,8 @@ struct State {
     consumed: AtomicUsize,
     discarded: AtomicUsize,
     empty_transitions: AtomicUsize,
-    tail_ms: AtomicUsize,
+    presentation_ms: AtomicUsize,
+    nonzero: AtomicUsize,
 }
 
 // A reset invalidates queued frames without taking the device down. The
@@ -29,6 +30,7 @@ struct State {
 type Frame = (usize, f32);
 
 struct Renderer {
+    opened: Instant,
     queue: Consumer<Frame>,
     state: Arc<State>,
     channels: usize,
@@ -61,6 +63,11 @@ impl Renderer {
             self.active = available >= self.prefill || self.waiting >= self.prefill || self.state.finishing.load(Acquire);
             self.waiting = if self.active { 0 } else { self.waiting + data.len() / self.channels };
         }
+        if !self.active && consumed == 0 {
+            data.fill(T::EQUILIBRIUM);
+            return;
+        }
+        let mut nonzero = 0;
         let mut signal = false;
         for frame in data.chunks_exact_mut(self.channels) {
             let mut value = 0.0;
@@ -71,6 +78,7 @@ impl Renderer {
                         value = sample;
                         consumed += 1;
                         signal = true;
+                        nonzero += usize::from(sample != 0.0);
                     }
                 } else {
                     self.active = false;
@@ -80,7 +88,9 @@ impl Renderer {
             frame.fill(T::from_sample(value));
         }
         if signal {
-            self.state.tail_ms.store(latency.as_millis() as usize + 1, Relaxed);
+            let due = self.opened.elapsed().saturating_add(latency).as_millis().saturating_add(1);
+            self.state.presentation_ms.store(due.try_into().unwrap_or(usize::MAX), Relaxed);
+            self.state.nonzero.fetch_add(nonzero, Relaxed);
         }
         if consumed != 0 {
             self.state.consumed.fetch_add(consumed, Release);
@@ -90,10 +100,16 @@ impl Renderer {
 
 // Linear interpolation on the producer side. Keep the fractional position
 // across packets (in particular 16 kHz -> 44.1 kHz), including short packets.
-#[derive(Default)]
 struct Resampler {
     phase: u32,
     previous: Option<f32>,
+}
+
+impl Default for Resampler {
+    fn default() -> Self {
+        // Each interval ends at the current input sample, including the last one.
+        Self { phase: INPUT_RATE, previous: None }
+    }
 }
 
 impl Resampler {
@@ -101,7 +117,7 @@ impl Resampler {
         for pair in pcm.as_chunks::<2>().0 {
             let value = i16::from_le_bytes(*pair) as f32 * gain / 32768.;
             let prev = self.previous.replace(value).unwrap_or(value);
-            while self.phase < rate {
+            while self.phase <= rate {
                 emit(prev + (value - prev) * (self.phase as f32 / rate as f32));
                 self.phase += INPUT_RATE;
             }
@@ -110,7 +126,42 @@ impl Resampler {
     }
 }
 
+#[derive(Default)]
+struct Progress {
+    pending: Option<(usize, Instant)>,
+}
+
+impl Progress {
+    fn check(&mut self, submitted: usize, consumed: usize, now: Instant) -> Result<(), String> {
+        if consumed == submitted {
+            self.pending = None;
+        } else if let Some((last, since)) = self.pending.filter(|(last, _)| *last == consumed) {
+            if now.duration_since(since) >= STALL {
+                return Err(format!("CPAL output stalled after {last} frames"));
+            }
+        } else {
+            self.pending = Some((consumed, now));
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn outputs() -> Result<serde_json::Value, String> {
+    let host = cpal::default_host();
+    let default = host.default_output_device().and_then(|d| d.id().ok());
+    let mut items = Vec::new();
+    for device in host.output_devices().map_err(|e| format!("CPAL output inventory: {e}"))? {
+        let id = device.id().map_err(|e| format!("CPAL output identifier: {e}"))?;
+        let label = device.description().ok().map(|description| description.name().to_owned());
+        items.push(serde_json::json!({"device_id": id.to_string(), "label": label, "default": default.as_ref() == Some(&id)}));
+    }
+    Ok(serde_json::json!({"backend":"cpal", "items":items}))
+}
+
 struct Stream {
+    opened: Instant,
+    progress: Progress,
+    empty_transitions: usize,
     _stream: cpal::Stream,
     queue: Producer<Frame>,
     state: Arc<State>,
@@ -123,10 +174,10 @@ impl Stream {
     fn open(id: Option<&str>) -> Result<Self, String> {
         let host = cpal::default_host();
         let device = match id {
-            Some(id) => host.device_by_id(&id.parse().map_err(|_| "invalid CPAL output device id")?),
+            Some(id) => host.device_by_id(&id.parse().map_err(|_| "invalid CPAL output device id; run cpt capture-audio outputs")?),
             None => host.default_output_device(),
         }
-        .ok_or("CPAL output device unavailable")?;
+        .ok_or("CPAL output device unavailable; run cpt capture-audio outputs")?;
         let format = device.default_output_config().map_err(|e| format!("CPAL output configuration: {e}"))?;
         let config = format.config();
         let rate = config.sample_rate;
@@ -135,7 +186,9 @@ impl Stream {
         }
         let state = Arc::new(State::default());
         let (queue, consumer) = RingBuffer::new(rate as usize * 120 / 1000);
+        let opened = Instant::now();
         let renderer = Renderer {
+            opened,
             queue: consumer,
             state: state.clone(),
             channels: config.channels.into(),
@@ -153,14 +206,24 @@ impl Stream {
             other => return Err(format!("unsupported CPAL output format {other}")),
         }?;
         stream.play().map_err(|e| format!("CPAL start: {e}"))?;
-        Ok(Self { _stream: stream, queue, state, rate, submitted: 0, resampler: Resampler::default() })
+        Ok(Self {
+            opened,
+            progress: Progress::default(),
+            empty_transitions: 0,
+            _stream: stream,
+            queue,
+            state,
+            rate,
+            submitted: 0,
+            resampler: Resampler::default(),
+        })
     }
 
-    fn check(&self) -> Result<(), String> {
+    fn check(&mut self) -> Result<(), String> {
         if self.state.failed.load(Acquire) {
             return Err("CPAL output stream failed".into());
         }
-        Ok(())
+        self.progress.check(self.submitted, self.state.consumed.load(Acquire), Instant::now())
     }
 }
 
@@ -199,7 +262,7 @@ impl<'a> Player<'a> {
 
 impl Output for Player<'_> {
     fn check(&mut self) -> Result<(), String> {
-        self.stream.as_ref().map_or(Ok(()), Stream::check)
+        self.stream.as_mut().map_or(Ok(()), Stream::check)
     }
 
     fn report(&self) -> Option<serde_json::Value> {
@@ -208,6 +271,7 @@ impl Output for Player<'_> {
         let discarded = state.discarded.load(Relaxed);
         Some(serde_json::json!({
             "backend":"cpal", "sample_rate":stream.rate,
+            "volume_percent":(self.gain * 100.).round() as u8, "nonzero_frames":state.nonzero.load(Relaxed),
             "rendered_frames":stream.submitted - discarded, "discarded_frames":discarded,
             "queue_empty_transitions":state.empty_transitions.load(Relaxed),
             "resets":state.generation.load(Relaxed)
@@ -239,6 +303,12 @@ impl Output for Player<'_> {
         check()?;
         stream.check()?;
         let generation = stream.state.generation.load(Acquire);
+        let transitions = stream.state.empty_transitions.load(Acquire);
+        if transitions != stream.empty_transitions {
+            // Keep the fractional clock, but never interpolate across silence.
+            stream.resampler.previous = None;
+            stream.empty_transitions = transitions;
+        }
         stream.resampler.convert(pcm, stream.rate, self.gain, |sample| {
             // Space for the whole packet was reserved above, and there is one producer.
             stream.queue.push((generation, sample)).expect("reserved space");
@@ -248,7 +318,7 @@ impl Output for Player<'_> {
     }
 
     fn finish(&mut self, check: &mut Check<'_>) -> Result<(), String> {
-        let Some(stream) = &self.stream else { return Ok(()) };
+        let Some(stream) = &mut self.stream else { return Ok(()) };
         stream.state.finishing.store(true, Release);
         let deadline = Instant::now() + STALL;
         while stream.state.consumed.load(Acquire) < stream.submitted {
@@ -261,9 +331,8 @@ impl Output for Player<'_> {
         }
         // Callback completion precedes playback. Allow the last device buffer
         // to reach its predicted presentation time, still checking revocation.
-        let tail = Duration::from_millis(stream.state.tail_ms.load(Relaxed) as u64);
-        let start = Instant::now();
-        while start.elapsed() < tail {
+        let due = Duration::from_millis(stream.state.presentation_ms.load(Relaxed) as u64);
+        while stream.opened.elapsed() < due {
             check()?;
             stream.check()?;
             pause();
@@ -275,6 +344,29 @@ impl Output for Player<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resampling_preserves_native_samples_and_interpolation_endpoint() {
+        let pcm: Vec<_> = [i16::MIN, 0, i16::MAX].into_iter().flat_map(i16::to_le_bytes).collect();
+        let mut samples = Vec::new();
+        Resampler::default().convert(&pcm, INPUT_RATE, 1., |v| samples.push(v));
+        assert_eq!(samples, [-1., 0., 32767. / 32768.]);
+        samples.clear();
+        Resampler::default().convert(&pcm[..4], INPUT_RATE * 2, 1., |v| samples.push(v));
+        assert_eq!(samples, [-1., -1., -0.5, 0.]);
+    }
+
+    #[test]
+    fn watchdog_only_times_out_pending_frames_without_progress() {
+        let mut progress = Progress::default();
+        let t = Instant::now();
+        progress.check(2, 0, t).unwrap();
+        progress.check(2, 1, t + STALL).unwrap();
+        progress.check(2, 2, t + 2 * STALL).unwrap();
+        progress.check(2, 2, t + 100 * STALL).unwrap();
+        progress.check(3, 2, t + 101 * STALL).unwrap();
+        assert!(progress.check(4, 2, t + 102 * STALL).is_err());
+    }
 
     #[test]
     fn resampling_is_packet_independent_and_applies_gain() {
@@ -295,7 +387,7 @@ mod tests {
 
     fn renderer() -> (Producer<Frame>, Renderer) {
         let (tx, queue) = RingBuffer::new(64);
-        (tx, Renderer { queue, state: Arc::default(), channels: 2, prefill: 2, waiting: 0, active: false, generation: 0 })
+        (tx, Renderer { opened: Instant::now(), queue, state: Arc::default(), channels: 2, prefill: 2, waiting: 0, active: false, generation: 0 })
     }
 
     #[test]
@@ -320,6 +412,7 @@ mod tests {
         assert_eq!(out, [-0.25, -0.25, 0.5, 0.5]);
         assert_eq!(render.state.consumed.load(Acquire), 9);
         assert_eq!(render.state.discarded.load(Acquire), 1);
+        assert_eq!(render.state.nonzero.load(Acquire), 8);
         assert_eq!(render.state.empty_transitions.load(Acquire), 2);
     }
 
