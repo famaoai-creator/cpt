@@ -5,6 +5,8 @@ pub use crate::agenda::AgendaAction;
 use std::fmt::Display;
 
 /// For `Work`, `ended` says why the work's matter ended, if it did: nobody waits for it then.
+/// `Scout` is a proposal of next work made from the compartment's records: taken into its
+/// intake or dropped.
 pub enum Decision<'a> {
     Work { id: &'a str, goal: String, ended: Option<&'a str> },
     Send { id: &'a str, channel: &'a str, to: &'a str, thread: Option<&'a str>, text: &'a str, carries: bool },
@@ -14,6 +16,7 @@ pub enum Decision<'a> {
     Proposal { id: &'a str, decision: &'a str, title: String },
     Agenda { id: &'a str, action: AgendaAction, source: &'a str, title: &'a str, start: &'a str, end: Option<&'a str> },
     Dispatch { item: &'a str, proposed: &'a str, triage: Option<&'a str>, destinations: Vec<&'a str> },
+    Scout { id: &'a str, title: String },
 }
 
 impl Decision<'_> {
@@ -58,6 +61,7 @@ impl Decision<'_> {
                 destinations.push("keep");
                 ("dispatch", format!("dispatch:{item}"), format!("item {item}: proposed for {proposed}{triage}"), destinations, false)
             }
+            Self::Scout { id, title } => ("dispatch", format!("scout:{c}:{id}"), title, vec!["take", "drop"], false),
         };
         (c, decision.into(), subject, title, options.into_iter().map(String::from).collect(), carries, version)
     }

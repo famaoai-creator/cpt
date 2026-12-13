@@ -175,6 +175,10 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         };
         out.push(question.waiting(c, digest(&p)?));
     }
+    for (c, p) in crate::scout::waiting(root, state)? {
+        let question = Decision::Scout { id: &p.id, title: clip(&crate::scout::title(&c, &p), 1900) };
+        out.push(question.waiting(c, digest(&p)?));
+    }
     Ok(out)
 }
 
@@ -504,6 +508,11 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
         "dispatch" => {
             let d = if word == "keep" { crate::classify::Decide::Keep } else { crate::classify::Decide::To(CompartmentId::new(word)?) };
             crate::classify::decide(root, state, rest, d, by)
+        }
+        "scout" => {
+            let (c, id) = rest.split_once(':').ok_or("bad subject")?;
+            let d = if word == "take" { crate::scout::Decide::Take } else { crate::scout::Decide::Drop };
+            Ok(crate::scout::decide(root, state, &CompartmentId::new(c)?, id, d, by)?)
         }
         _ => Err(format!("{}: cpt does not know how to answer this", q.subject).into()),
     }
