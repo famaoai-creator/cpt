@@ -1,0 +1,266 @@
+//! Compare an independent list of obligations with one compartment's Work events.
+use cpt_client::{name, Cpt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::{self, IsTerminal, Read};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    compartment: String,
+    expected: Vec<String>,
+}
+
+struct Plan {
+    compartment: String,
+    expected: BTreeSet<String>,
+}
+
+fn plan(input: impl Read) -> Result<Plan, String> {
+    let mut bytes = Vec::new();
+    const MAX: usize = 1 << 20;
+    input.take(MAX as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+    if bytes.len() > MAX {
+        return Err("plan exceeds 1 MiB".into());
+    }
+    let p: Input = serde_json::from_slice(&bytes).map_err(|_| "expected JSON with compartment and expected references")?;
+    name::check("compartment", &p.compartment)?;
+    let mut expected = BTreeSet::new();
+    if p.expected.len() > 10000 {
+        return Err("split the plan into at most 10000 references per run".into());
+    }
+    for (i, r) in p.expected.into_iter().enumerate() {
+        if !name::reference_ok(&r) {
+            return Err(format!("expected[{i}] must be a Work reference (1-128 ASCII letters, digits or ._:/-)"));
+        }
+        if !expected.insert(r) {
+            return Err(format!("remove duplicate reference at expected[{i}]"));
+        }
+    }
+    Ok(Plan { compartment: p.compartment, expected })
+}
+
+// Borrow the inventory so the audit stream needs no copy of its hashes.
+// None marks an opening already observed (old logs can repeat an ID).
+type Openings<'a> = BTreeMap<&'a str, Option<&'a str>>;
+
+fn openings(items: &[Value]) -> Result<Openings<'_>, String> {
+    let mut out = BTreeMap::new();
+    for item in items {
+        let id = item["work"].as_str().filter(|s| name::id_ok(s)).ok_or("invalid inventory ID")?;
+        let hash = item["opened_sha256"].as_str().filter(|s| s.len() == 64).ok_or("invalid opening hash")?;
+        if out.insert(id, Some(hash)).is_some() {
+            return Err("duplicate inventory ID".into());
+        }
+    }
+    Ok(out)
+}
+
+fn report(p: &Plan, mut inventory: Openings<'_>, lines: impl Iterator<Item = Result<Value, String>>) -> Result<Value, String> {
+    let mut missing: BTreeSet<_> = p.expected.iter().map(String::as_str).collect();
+    let mut matched = BTreeMap::new();
+    let mut touched = BTreeSet::new();
+    let mut person_opened = 0;
+    let mut unreferenced = 0;
+    let mut last = 0;
+    for line in lines {
+        let line = line?;
+        last = line["line"].as_u64().filter(|n| *n > last).ok_or("invalid audit order")?;
+        let e = &line["event"];
+        if e["compartment"] != p.compartment {
+            return Err("unexpected audit compartment".into());
+        }
+        if e["tool"] != "cpt work" || e["allowed"] == false {
+            continue;
+        }
+        if e["access"] != "work" || e["allowed"] != true {
+            return Err("malformed Work activity".into());
+        }
+        let id = e["work"].as_str().filter(|s| name::id_ok(s)).ok_or("invalid Work ID")?;
+        let event = e["event"].as_str().ok_or("missing Work event")?;
+        let person = e["by"].as_str().ok_or("missing Work actor")?.starts_with("person:");
+        let opening = inventory.get_mut(id).ok_or("Work inventory changed or incomplete, retry the report")?;
+        if event == "open" {
+            let Some(hash) = opening.take() else { continue };
+            if e["hash"] != hash {
+                return Err("Work opening differs from inventory, check the audit log".into());
+            }
+            let Some(source) = e.get("source") else {
+                unreferenced += 1;
+                continue;
+            };
+            let reference = source["reference"].as_str().filter(|r| name::reference_ok(r)).ok_or("invalid Work source")?;
+            if let Some(key) = missing.take(reference) {
+                matched.insert(id.to_owned(), key);
+                person_opened += usize::from(person);
+            } else if p.expected.contains(reference) {
+                return Err("ambiguous Work reference".into());
+            }
+        } else if opening.is_some() {
+            return Err("Work activity precedes its opening, check audit retention".into());
+        } else if person {
+            if let Some(reference) = matched.get(id) {
+                touched.insert(*reference);
+            }
+        }
+    }
+    if inventory.values().any(Option::is_some) {
+        return Err("missing Work openings, check audit retention and retry".into());
+    }
+    let ratio = |n: usize, d: usize| (d > 0).then(|| n as f64 / d as f64);
+    Ok(json!({"schema":"cpt.work-coverage/1", "compartment":p.compartment,
+        "expected":p.expected.len(), "registered":matched.len(), "missing":missing,
+        "coverage":ratio(matched.len(),p.expected.len()), "person_opened":person_opened,
+        "unreferenced_work":unreferenced, "intervened_refs":touched, "intervened":touched.len(), "intervention_share":ratio(touched.len(),matched.len())}))
+}
+
+fn run() -> Result<Value, String> {
+    let p = plan(io::stdin().lock())?;
+    let cpt = Cpt::installed().map_err(|e| e.to_string())?;
+    let scope = cpt.call_bounded(&["work", "scope"], "cpt.work-scope/1", 65536).map_err(|e| e.to_string())?;
+    if !scope.held || scope.value["compartment"] != p.compartment {
+        return Err("run inside the plan's compartment".into());
+    }
+
+    let root = scope.value["managed_root"].as_str().filter(|s| !s.is_empty()).ok_or("missing managed root")?;
+    let answer = cpt.call_bounded(&["work", "inventory"], "cpt.work-inventory/1", 16 << 20).map_err(|e| e.to_string())?;
+    if !answer.held || answer.value["compartment"] != p.compartment || answer.value["managed_root"] != root {
+        return Err("Work inventory is outside the requested scope".into());
+    }
+    let inventory = openings(answer.value["items"].as_array().ok_or("missing inventory items")?)?;
+    if inventory.is_empty() {
+        return report(&p, inventory, std::iter::empty());
+    }
+    let lines = cpt
+        .lines(&["audit", "follow", "--from", "1", "--until-now", "--compartment", &p.compartment], "cpt.audit-follow/1", 4 << 20)
+        .map_err(|e| e.to_string())?;
+    report(&p, inventory, lines.map(|l| l.map_err(|e| e.to_string())))
+}
+
+fn main() {
+    const HELP: &str = r#"Usage: cpt-work-coverage [--check] < plan.json
+--check exits 3 for missing references or an empty plan. Errors exit 1, usage errors 2.
+Run in the target compartment. Example input:
+{"compartment":"company-a","expected":["board/2026-12"]}"#;
+    let mut args = std::env::args_os().skip(1);
+    let check = match (args.next(), args.next()) {
+        (None, None) => false,
+        (Some(arg), None) if arg == "--check" => true,
+        (Some(arg), None) if arg == "--help" || arg == "-h" => {
+            println!("{HELP}");
+            return;
+        }
+        _ => {
+            eprintln!("{HELP}");
+            std::process::exit(2);
+        }
+    };
+    if io::stdin().is_terminal() {
+        eprintln!("{HELP}");
+        std::process::exit(2);
+    }
+    match run() {
+        Ok(v) => {
+            println!("{v}");
+            if check && (v["expected"] == 0 || v["expected"] != v["registered"]) {
+                std::process::exit(3);
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(id: &str, event: &str, by: &str) -> Value {
+        json!({"event":{"hash":"a".repeat(64),"tool":"cpt work","access":"work","allowed":true,"compartment":"a",
+            "event":event,"work":id,"by":by,"source":{"reference":id}}})
+    }
+
+    fn sample(p: &Plan, ids: &[&str], events: impl IntoIterator<Item = Result<Value, String>>) -> Result<Value, String> {
+        let items: Vec<_> = ids.iter().map(|id| json!({"work":id,"opened_sha256":"a".repeat(64)})).collect();
+        report(
+            p,
+            openings(&items)?,
+            events.into_iter().enumerate().map(|(i, row)| {
+                row.map(|mut r| {
+                    r["line"] = json!(i + 1);
+                    r
+                })
+            }),
+        )
+    }
+
+    #[test]
+    fn count_each_expected_work_once_and_separate_opening() {
+        let p = plan(br#"{"compartment":"a","expected":["w1","w2","missing"]}"#.as_slice()).unwrap();
+        let events = [
+            row("w1", "open", "person:x"),
+            row("w2", "open", "agent"),
+            row("w2", "deliver", "person:x"),
+            row("w2", "verdict", "person:x"),
+            row("w3", "open", "person:x"),
+            row("w3", "deliver", "person:x"),
+        ];
+        let v = sample(&p, &["w1", "w2", "w3"], events.into_iter().map(Ok)).unwrap();
+        assert_eq!(v["missing"], json!(["missing"]));
+        assert_eq!(v["coverage"], 2.0 / 3.0);
+        assert_eq!(v["person_opened"], 1);
+        assert_eq!(v["intervened"], 1);
+        assert_eq!(v["intervened_refs"], json!(["w2"]));
+        assert_eq!(v["intervention_share"], 0.5);
+    }
+
+    #[test]
+    fn refuse_ambiguous_plans_or_partial_results() {
+        assert!(plan(br#"{"compartment":"a","expected":["x","x"]}"#.as_slice()).is_err());
+        assert!(plan(br#"{"compartment":"a","expected":["bad ref"]}"#.as_slice()).is_err());
+        assert!(plan(io::repeat(b' ')).is_err());
+        let p = Plan { compartment: "a".into(), expected: BTreeSet::from(["w1".into()]) };
+        let open = row("w1", "open", "agent");
+        let mut foreign = open.clone();
+        foreign["event"]["compartment"] = json!("b");
+        for bad in [Ok(foreign), Ok(row("w2", "open", "agent")), Err("read failed".into())] {
+            assert!(sample(&p, &["w1"], [Ok(open.clone()), bad]).is_err());
+        }
+    }
+
+    #[test]
+    fn inventory_selects_first_open_and_requires_complete_history() {
+        let p = Plan { compartment: "a".into(), expected: BTreeSet::from(["w1".into()]) };
+        let open = row("w1", "open", "agent");
+        let mut first = open.clone();
+        first["event"].as_object_mut().unwrap().remove("source");
+        let v = sample(&p, &["w1"], [Ok(first), Ok(open.clone())]).unwrap();
+        assert_eq!(v["unreferenced_work"], 1);
+        assert_eq!(v["missing"], json!(["w1"]));
+        assert!(sample(&p, &["w1"], []).is_err());
+        let mut wrong = open.clone();
+        wrong["event"]["hash"] = json!("b".repeat(64));
+        assert!(sample(&p, &["w1"], [Ok(wrong)]).is_err());
+        let mut duplicate = open.clone();
+        duplicate["event"]["work"] = json!("w2");
+        assert!(sample(&p, &["w1", "w2"], [Ok(open), Ok(duplicate)]).is_err());
+    }
+
+    #[test]
+    fn plan_limit_is_inclusive() {
+        for n in [10000, 10001] {
+            let input = json!({"compartment":"a","expected":(0..n).map(|i|format!("ref-{i}")).collect::<Vec<_>>()});
+            assert_eq!(plan(input.to_string().as_bytes()).is_ok(), n == 10000);
+        }
+    }
+
+    #[test]
+    fn empty_denominators_are_unknown() {
+        let p = Plan { compartment: "a".into(), expected: BTreeSet::new() };
+        let v = sample(&p, &[], std::iter::empty()).unwrap();
+        assert!(v["coverage"].is_null() && v["intervention_share"].is_null());
+    }
+}

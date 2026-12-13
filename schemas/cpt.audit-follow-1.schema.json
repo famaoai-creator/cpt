@@ -30,6 +30,58 @@
     }
   },
   "$defs": {
+    "work-activity": {
+      "description": "Work activity. An open event has source only for a Work opened with an external reference.",
+      "type": "object",
+      "required": [
+        "tool",
+        "access",
+        "allowed",
+        "compartment",
+        "work",
+        "event",
+        "by"
+      ],
+      "properties": {
+        "tool": {
+          "const": "cpt work"
+        },
+        "access": {
+          "const": "work"
+        },
+        "allowed": {
+          "const": true
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "work": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string",
+          "description": "A person at a terminal is recorded with the person: prefix."
+        },
+        "source": {
+          "type": "object",
+          "required": [
+            "reference",
+            "sha256"
+          ],
+          "properties": {
+            "reference": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
     "channel-received": {
       "description": "cpt took a message from a channel into a compartment's inbox (read it with cpt channel message <compartment> <line>).",
       "type": "object",
