@@ -1,7 +1,8 @@
+use super::audio::MONO;
 use super::turn::{Turns, Verdict};
 use super::{required, Result, MAX_SECONDS, SAMPLE_RATE};
 use cpt_client::Cpt;
-use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+use hound::{WavReader, WavWriter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -14,7 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::{sleep_until, Instant};
 
-const FRAME_SAMPLES: usize = 320;
+use cpt_client::pcm::{FRAME_MS, FRAME_SAMPLES};
 const AUDIO: u8 = 1;
 const CONTROL: u8 = 2;
 const RESPONSE_AUDIO: u8 = 3;
@@ -64,7 +65,7 @@ pub(super) enum Source<'a> {
 // relay readiness. After input ends, allow time for the active and queued turns.
 // Audio and captions renew this allowance while buffered translations drain.
 fn local_timeouts(mode: &str, stages: &Value) -> Result<(Duration, Duration)> {
-    use super::cascade::{cascade_timeouts, Worker};
+    use super::{cascade::cascade_timeouts, workers::Worker};
     let tts = Worker::new(&stages["tts"])?;
     let (other, processing) = if mode == "cascade" {
         let timeouts = cascade_timeouts(stages)?;
@@ -78,7 +79,7 @@ fn local_timeouts(mode: &str, stages: &Value) -> Result<(Duration, Duration)> {
 
 pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &str, output_path: Option<&Path>) -> Result<Value> {
     let config = &settings["streams"][provider];
-    let mut startup_timeout = super::cascade::timeout_seconds(config, "startup_timeout_seconds", 12, 120)?;
+    let mut startup_timeout = super::workers::timeout_seconds(config, "startup_timeout_seconds", 12, 120)?;
     let mut drain_timeout = Duration::ZERO;
     if !config["modes"].as_array().is_some_and(|modes| modes.iter().any(|value| value.as_str() == Some(mode))) {
         return Err("stream worker does not declare this mode".into());
@@ -137,13 +138,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
     let (wav, device, deadline) = match source {
         Source::Recording { path: input, .. } => {
             let wav = WavReader::open(input)?;
-            let spec = wav.spec();
-            if spec.channels != 1
-                || spec.sample_format != SampleFormat::Int
-                || spec.bits_per_sample != 16
-                || spec.sample_rate != SAMPLE_RATE
-                || !(1..=SAMPLE_RATE * MAX_SECONDS).contains(&wav.duration())
-            {
+            if wav.spec() != MONO || !(1..=SAMPLE_RATE * MAX_SECONDS).contains(&wav.duration()) {
                 return Err("expected nonempty 16 kHz mono PCM16 WAV of at most two hours".into());
             }
             let timeout = Duration::from_millis(u64::from(wav.duration()).div_ceil(16)) + Duration::from_secs(10);
@@ -166,15 +161,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
     let session = tempfile::Builder::new().prefix("voice-").tempdir()?;
     let id = session.path().file_name().and_then(|name| name.to_str()).ok_or("invalid session ID")?;
     let mut artifact = output_path.map(|path| tempfile::NamedTempFile::new_in(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)).transpose()?;
-    let sink = artifact
-        .as_mut()
-        .map(|file| {
-            WavWriter::new(
-                BufWriter::new(file.as_file_mut()),
-                WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int },
-            )
-        })
-        .transpose()?;
+    let sink = artifact.as_mut().map(|file| WavWriter::new(BufWriter::new(file.as_file_mut()), MONO)).transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let ((input_frames, input_samples, input_pcm_sha256, input_end_ms), output, worker_ready_ms, playback) = runtime.block_on(async {
         let authorized = if let Some(permit) = &permit { Some(permit.check(true, None).await?) } else { None };
@@ -259,7 +246,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                         if length == 0 {
                             break;
                         }
-                        let due = started + Duration::from_millis(seq * 20);
+                        let due = started + Duration::from_millis(seq * FRAME_MS);
                         sleep_until(due).await;
                         if Instant::now().duration_since(due) > Duration::from_millis(500) {
                             return Err("input stream fell more than 500 ms behind".into());
@@ -565,7 +552,7 @@ async fn send_audio(stdin: &mut tokio::process::ChildStdin, seq: u64, pcm: &[u8]
     frame[0] = AUDIO;
     frame[1..5].copy_from_slice(&((pcm.len() + 16) as u32).to_le_bytes());
     frame[5..13].copy_from_slice(&seq.to_le_bytes());
-    frame[13..21].copy_from_slice(&(seq * 20).to_le_bytes());
+    frame[13..21].copy_from_slice(&(seq * FRAME_MS).to_le_bytes());
     frame[21..21 + pcm.len()].copy_from_slice(pcm);
     tokio::time::timeout(Duration::from_millis(500), stdin.write_all(&frame[..21 + pcm.len()]))
         .await
@@ -798,7 +785,7 @@ async fn receive(
                 }
                 let seq = u64::from_le_bytes(body[..8].try_into()?);
                 let clock = u64::from_le_bytes(body[8..16].try_into()?);
-                if seq != wire_sequence || clock != seq * 20 || seq >= u64::from(MAX_SECONDS) * 50 {
+                if seq != wire_sequence || clock != seq * FRAME_MS || seq >= u64::from(MAX_SECONDS) * 1000 / FRAME_MS {
                     return Err("invalid output sequence or sample clock".into());
                 }
                 wire_sequence += 1;

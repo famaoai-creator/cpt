@@ -1,5 +1,5 @@
 use cpt_client::Cpt;
-use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+use hound::{WavReader, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -10,20 +10,23 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+mod audio;
 mod cascade;
 mod cascade_live;
+mod interruption;
 mod meeting;
 mod meeting_screen;
 mod meeting_summary;
 mod meeting_transcript;
+mod persistent_worker;
 mod stream;
-mod text_worker;
 mod translation_live;
 mod turn;
+mod workers;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const SAMPLE_RATE: u32 = 16_000;
+use cpt_client::pcm::SAMPLE_RATE;
 const MAX_SECONDS: u32 = 2 * 60 * 60;
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const TRACKS: [&str; 2] = ["microphone", "playback"];
@@ -45,7 +48,7 @@ struct Transcript {
 
 fn split(input: &Path, outputs: [&Path; 2]) -> Result<(u64, String)> {
     let mut reader = WavReader::open(input)?;
-    let mono = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+    let mono = audio::MONO;
     if reader.spec() != (WavSpec { channels: 2, ..mono }) || reader.len() % 2 != 0 || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * MAX_SECONDS {
         return Err("expected a nonempty 16 kHz stereo PCM16 recording of at most two hours".into());
     }
@@ -72,7 +75,7 @@ fn split(input: &Path, outputs: [&Path; 2]) -> Result<(u64, String)> {
 /// PCM16 mono of the same length. Its duration, and the SHA-256 of the PCM as one stereo
 /// recording of them would have it (left microphone, right playback).
 fn copy_tracks(inputs: [&Path; 2], outputs: [&Path; 2]) -> Result<(u64, String)> {
-    let mono = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+    let mono = audio::MONO;
     let [mut mic_in, mut playback_in] = [WavReader::open(inputs[0])?, WavReader::open(inputs[1])?];
     if [&mic_in, &playback_in].iter().any(|reader| reader.spec() != mono || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * MAX_SECONDS)
         || mic_in.duration() != playback_in.duration()
@@ -185,7 +188,26 @@ fn required<'a>(settings: &'a Value, key: &str) -> Result<&'a str> {
 /// an OCR program) starts with: where programs and libraries are, who and where the user
 /// is, the locale and a temporary folder. Nothing else: not cpt's variables (its state, a
 /// console grant) and not the person's other secrets.
-pub(crate) const WORKER_ENV: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TMPDIR", "TZ"];
+pub(crate) const WORKER_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "TMPDIR",
+    "TZ",
+    #[cfg(windows)]
+    "SystemRoot",
+    #[cfg(windows)]
+    "USERPROFILE",
+    #[cfg(windows)]
+    "TEMP",
+    #[cfg(windows)]
+    "TMP",
+];
 
 /// The variables a worker's setting adds to [`WORKER_ENV`] (`env = ["OPENAI_API_KEY"]`): at
 /// most 16 names of capitals, digits and `_`.
@@ -357,7 +379,7 @@ fn utterance(settings: &Value, provider: &str, wav: &[u8]) -> Result<Value> {
         return Err(format!("an utterance is at most {UTTERANCE_MAX_SECONDS} seconds").into());
     }
     let mut reader = WavReader::new(std::io::Cursor::new(wav)).map_err(|_| "expected a WAV file")?;
-    let spec = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+    let spec = audio::MONO;
     if reader.spec() != spec || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * UTTERANCE_MAX_SECONDS {
         return Err(format!("expected a nonempty 16 kHz mono PCM16 utterance of at most {UTTERANCE_MAX_SECONDS} seconds").into());
     }
@@ -458,7 +480,7 @@ fn check_problem(out: &mut Vec<Value>, key: &str, message: String) {
 fn check_worker(config: &Value, key: &str, out: &mut Vec<Value>) {
     if !config.is_object() {
         check_problem(out, key, "a table with command and model".into());
-    } else if let Err(e) = cascade::Worker::new(config) {
+    } else if let Err(e) = workers::Worker::new(config) {
         check_problem(out, key, e.to_string());
     }
 }
@@ -511,10 +533,13 @@ fn check_settings(settings: &Value) -> Vec<Value> {
                 check_provider_reference(settings, profile, &format!("{prefix}.stt"), &mut out);
                 check_worker(&profile["reasoning"], &format!("{prefix}.reasoning"), &mut out);
                 check_worker(&profile["tts"], &format!("{prefix}.tts"), &mut out);
-                if let Err(e) = cascade_live::VoiceActivity::from_settings(profile) {
+                if let Err(e) = audio::VoiceActivity::from_settings(profile) {
                     check_problem(&mut out, &prefix, e.to_string());
                 }
-                if let Err(e) = cascade_live::end_silence_ms(profile) {
+                if let Err(e) = audio::pre_roll_ms(profile) {
+                    check_problem(&mut out, &format!("{prefix}.pre_roll_ms"), e.to_string());
+                }
+                if let Err(e) = audio::end_silence_ms(profile) {
                     check_problem(&mut out, &format!("{prefix}.end_silence_ms"), e.to_string());
                 }
                 if let Err(e) = cascade::response_timeout_setting(profile) {
@@ -548,7 +573,7 @@ fn check_settings(settings: &Value) -> Vec<Value> {
                 if let Err(e) = translation_live::include_source_text_setting(profile, profile.get("translator").is_some()) {
                     check_problem(&mut out, &format!("{prefix}.include_source_text"), e.to_string());
                 }
-                if let Err(e) = cascade_live::VoiceActivity::from_settings(profile) {
+                if let Err(e) = audio::VoiceActivity::from_settings(profile) {
                     check_problem(&mut out, &prefix, e.to_string());
                 }
                 if let Err(e) = translation_live::validate_window(profile) {
@@ -706,7 +731,7 @@ fn transcribe_recording_as(settings: &Value, input: Recording, provider: &str, v
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let mut tracks = Vec::with_capacity(TRACKS.len());
     for (track, wav) in TRACKS.into_iter().zip([mic, playback]) {
-        let activity = vad.map(|threshold| meeting::activity(&wav, threshold)).transpose()?;
+        let activity = vad.map(|threshold| meeting::activity(&wav, audio::VoiceActivity::Peak(threshold))).transpose()?;
         let segments = if activity.as_ref().is_some_and(Vec::is_empty) {
             vec![]
         } else if let (Some(padding), Some(ranges)) = (padding, activity.as_deref()) {
@@ -795,7 +820,7 @@ mod whisper_tests {
     }
 
     fn stereo(path: &Path) {
-        let spec = WavSpec { channels: 2, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let spec = WavSpec { channels: 2, ..audio::MONO };
         let mut w = WavWriter::create(path, spec).unwrap();
         for _ in 0..SAMPLE_RATE * 2 {
             w.write_sample(0i16).unwrap();
@@ -804,7 +829,7 @@ mod whisper_tests {
     }
 
     fn mono(path: &Path, value: i16) {
-        let spec = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let spec = audio::MONO;
         let mut w = WavWriter::create(path, spec).unwrap();
         // One second, as long as `stereo`'s.
         for _ in 0..SAMPLE_RATE {
@@ -834,7 +859,7 @@ mod whisper_tests {
         assert_eq!((&split["source_pcm_sha256"], &split["duration_ms"]), (&stereo["source_pcm_sha256"], &stereo["duration_ms"]));
         // Tracks of different lengths, or a stereo file for a track, are refused.
         let short = dir.join("short.wav");
-        let spec = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let spec = audio::MONO;
         let mut w = WavWriter::create(&short, spec).unwrap();
         w.write_sample(0i16).unwrap();
         w.finalize().unwrap();
@@ -923,7 +948,7 @@ mod whisper_tests {
         let bad = json!({
             "providers": { "local": { "command": "/bin/stt", "model": "small", "language": "ja" } },
             "cascade": { "bad": {
-                "stt": "missing", "vad_peak": 100, "vad_rms": 100, "end_silence_ms": 99,
+                "stt": "missing", "vad_peak": 100, "vad_rms": 100, "end_silence_ms": 99, "pre_roll_ms": 1001,
                 "response_timeout_seconds": 0, "transcription_timeout_seconds": 121,
                 "reasoning": { "command": "/bin/reason", "model": "chat", "persistent": "yes" },
                 "tts": { "command": "relative-tts", "model": "voice" },
@@ -943,6 +968,7 @@ mod whisper_tests {
                 "cascade.bad.reasoning",
                 "cascade.bad.tts",
                 "cascade.bad",
+                "cascade.bad.pre_roll_ms",
                 "cascade.bad.end_silence_ms",
                 "cascade.bad.response_timeout_seconds",
                 "cascade.bad.transcription_timeout_seconds",

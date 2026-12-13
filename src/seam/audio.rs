@@ -1,9 +1,9 @@
 //! Host boundary for device capture. Devices propose commands and decode inventories.
 use crate::adapter::wasm::WasmDriver;
 pub use cpt_adapter::driver::media::Input;
-#[cfg(unix)]
 use cpt_adapter::driver::media::CAPTURE_MONO;
 use cpt_adapter::driver::media::{approved, CAMERAS, CAPTURE, FRAME, INVENTORY, KEEP_AWAKE, SEGMENTS_300, SEGMENT_SECONDS_LEGACY, SEGMENT_SECONDS_MAX};
+mod input;
 mod playback;
 use cpt_adapter::driver::{Driver, Host, Job};
 use serde::Deserialize;
@@ -373,7 +373,6 @@ impl CaptureDevices {
         Self::stream_command(self.mono_command(input, seconds)?, seconds, 2, authorize)
     }
 
-    #[cfg(unix)]
     fn can_stream_mono(&self) -> bool {
         self.driver.describe().verbs.iter().any(|verb| verb == CAPTURE_MONO)
     }

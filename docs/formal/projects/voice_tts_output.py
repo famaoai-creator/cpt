@@ -1,6 +1,6 @@
 """Voice TTS completion means a whole output WAV and never replaces existing output.
 
-Code: projects/voice/adapters/irodori-tts-mlx.py `write_wav`; projects/voice/src/cascade.rs `cpt.voice-tts-stream/1`
+Code: projects/voice/adapters/irodori-tts-mlx.py `write_wav`; projects/voice/src/workers.rs `cpt.voice-tts-stream/1`
 Property: when a worker prints the completion line, the output path holds the whole new WAV; an output that already existed is never replaced, even when another writer takes the name after the worker's first look
 Result: holds in all 9 states with an empty output path and all 2 states with an existing output. Printing completion before publishing gives a 3-step counterexample, and replacing an existing output gives a 3-step counterexample
 

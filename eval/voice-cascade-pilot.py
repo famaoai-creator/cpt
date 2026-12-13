@@ -19,7 +19,7 @@ def pilot(bin_dir, folder):
 
     with wave.open(str(folder / "live.wav"), "wb") as wav:
         wav.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
-        for marker, milliseconds in [(1000, 40), (0, 380), (2000, 40), (0, 400),
+        for marker, milliseconds in [(1000, 40), (0, 340), (30, 40), (2000, 40), (0, 400),
                                      (-1000, 40), (0, 300)]:
             wav.writeframes(struct.pack("<h", marker) * (milliseconds * 16))
 
@@ -44,8 +44,16 @@ if abi == "cpt.voice-transcribe/1":
     track, infile = args
     assert track == "microphone" and model in ("stt", "stt-live", "stt-queued", "stt-translate")
     with wave.open(infile) as wav:
-        marker, = struct.unpack("<h", wav.readframes(1))
-        assert wav.getnframes() == (5440 if model == "stt-translate" else 640 if model == "stt" else 3840)
+        n = wav.getnframes()
+        samples = struct.unpack(f"<{n}h", wav.readframes(n))
+        marker = next(value for value in samples if abs(value) >= 100)
+        if model == "stt-live" and marker == 2000:
+            assert samples[:2880] == (0,) * 2240 + (30,) * 640
+        if model in ("stt-translate", "stt"):
+            assert n == (5440 if model == "stt-translate" else 640)
+        else:
+            assert samples[-3840:] == (marker,) * 640 + (0,) * 3200
+            assert 0 <= n - 3840 <= 3840
     if model == "stt-queued" and marker == 2000:
         time.sleep(0.5)
     text = "田中" if model == "stt-translate" else {1000: "田中", 2000: "はい", -1000: "三件"}[marker]
@@ -117,7 +125,8 @@ else:
         ("broken", "reason-b", "failure"), ("structured-broken", "reason-b", "structured-failure"),
         ("early-structured-broken", "reason-b", "early-structured-failure"), ("timeout", "reason-a", "timeout-voice"),
     ]:
-        settings += f'[cascade.{profile}]\nstt = "local"\nvad_peak = 100\n'
+        detector = "vad_rms" if profile == "second" else "vad_peak"
+        settings += f'[cascade.{profile}]\nstt = "local"\n{detector} = 100\n'
         if profile == "timeout":
             settings += "response_timeout_seconds = 1\n"
         settings += (

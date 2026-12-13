@@ -10,7 +10,7 @@ use std::sync::atomic::{
 };
 use std::sync::Arc;
 
-const INPUT_RATE: u32 = 16_000;
+use cpt_client::pcm::{Resampler, SAMPLE_RATE as INPUT_RATE};
 const STALL: Duration = Duration::from_millis(400);
 
 #[derive(Default)]
@@ -94,34 +94,6 @@ impl Renderer {
         }
         if consumed != 0 {
             self.state.consumed.fetch_add(consumed, Release);
-        }
-    }
-}
-
-// Linear interpolation on the producer side. Keep the fractional position
-// across packets (in particular 16 kHz -> 44.1 kHz), including short packets.
-struct Resampler {
-    phase: u32,
-    previous: Option<f32>,
-}
-
-impl Default for Resampler {
-    fn default() -> Self {
-        // Each interval ends at the current input sample, including the last one.
-        Self { phase: INPUT_RATE, previous: None }
-    }
-}
-
-impl Resampler {
-    fn convert(&mut self, pcm: &[u8], rate: u32, gain: f32, mut emit: impl FnMut(f32)) {
-        for pair in pcm.as_chunks::<2>().0 {
-            let value = i16::from_le_bytes(*pair) as f32 * gain / 32768.;
-            let prev = self.previous.replace(value).unwrap_or(value);
-            while self.phase <= rate {
-                emit(prev + (value - prev) * (self.phase as f32 / rate as f32));
-                self.phase += INPUT_RATE;
-            }
-            self.phase -= rate;
         }
     }
 }
@@ -215,7 +187,7 @@ impl Stream {
             state,
             rate,
             submitted: 0,
-            resampler: Resampler::default(),
+            resampler: Resampler::new(INPUT_RATE, rate),
         })
     }
 
@@ -281,7 +253,7 @@ impl Output for Player<'_> {
     fn reset(&mut self) {
         if let Some(stream) = &mut self.stream {
             stream.state.generation.fetch_add(1, Release);
-            stream.resampler = Resampler::default();
+            stream.resampler = Resampler::new(INPUT_RATE, stream.rate);
         }
     }
 
@@ -306,10 +278,10 @@ impl Output for Player<'_> {
         let transitions = stream.state.empty_transitions.load(Acquire);
         if transitions != stream.empty_transitions {
             // Keep the fractional clock, but never interpolate across silence.
-            stream.resampler.previous = None;
+            stream.resampler.gap();
             stream.empty_transitions = transitions;
         }
-        stream.resampler.convert(pcm, stream.rate, self.gain, |sample| {
+        stream.resampler.pcm16(pcm, self.gain, |sample| {
             // Space for the whole packet was reserved above, and there is one producer.
             stream.queue.push((generation, sample)).expect("reserved space");
             stream.submitted += 1;
@@ -349,10 +321,10 @@ mod tests {
     fn resampling_preserves_native_samples_and_interpolation_endpoint() {
         let pcm: Vec<_> = [i16::MIN, 0, i16::MAX].into_iter().flat_map(i16::to_le_bytes).collect();
         let mut samples = Vec::new();
-        Resampler::default().convert(&pcm, INPUT_RATE, 1., |v| samples.push(v));
+        Resampler::new(INPUT_RATE, INPUT_RATE).pcm16(&pcm, 1., |v| samples.push(v));
         assert_eq!(samples, [-1., 0., 32767. / 32768.]);
         samples.clear();
-        Resampler::default().convert(&pcm[..4], INPUT_RATE * 2, 1., |v| samples.push(v));
+        Resampler::new(INPUT_RATE, INPUT_RATE * 2).pcm16(&pcm[..4], 1., |v| samples.push(v));
         assert_eq!(samples, [-1., -1., -0.5, 0.]);
     }
 
@@ -372,13 +344,13 @@ mod tests {
     fn resampling_is_packet_independent_and_applies_gain() {
         let input: Vec<_> = (0_i16..16000).flat_map(i16::to_le_bytes).collect();
         for rate in [16_000, 44_100, 48_000, 96_000] {
-            let mut converter = Resampler::default();
+            let mut converter = Resampler::new(INPUT_RATE, rate);
             let mut samples = Vec::new();
             for part in input.chunks(114) {
-                converter.convert(part, rate, 0.5, |v| samples.push(v));
+                converter.pcm16(part, 0.5, |v| samples.push(v));
             }
             let mut full = Vec::new();
-            Resampler::default().convert(&input, rate, 0.5, |v| full.push(v));
+            Resampler::new(INPUT_RATE, rate).pcm16(&input, 0.5, |v| full.push(v));
             assert_eq!(samples.len(), rate as usize);
             assert_eq!(samples, full);
             assert!((samples.last().unwrap() - 0.244).abs() < 0.001);

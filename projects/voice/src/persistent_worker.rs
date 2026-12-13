@@ -4,7 +4,7 @@ use std::{process::Stdio, time::Duration};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
-pub(super) struct PersistentTextWorker {
+pub(super) struct PersistentWorker {
     process: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
@@ -25,22 +25,22 @@ pub(super) fn structured_worker_error(line: &[u8]) -> Option<String> {
 }
 
 fn worker_error(line: &[u8]) -> Option<String> {
-    structured_worker_error(line).map(|message| format!("persistent text worker failed: {message}"))
+    structured_worker_error(line).map(|message| format!("persistent worker failed: {message}"))
 }
 
-impl PersistentTextWorker {
+impl PersistentWorker {
     pub(super) async fn start(command: &str, args: &[&str], env: &[String]) -> Result<Self> {
         let mut process =
             super::worker(command, env).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true).spawn()?;
-        let stdin = process.stdin.take().ok_or("text worker stdin unavailable")?;
-        let stdout = BufReader::new(process.stdout.take().ok_or("text worker stdout unavailable")?);
+        let stdin = process.stdin.take().ok_or("worker stdin unavailable")?;
+        let stdout = BufReader::new(process.stdout.take().ok_or("worker stdout unavailable")?);
         let mut worker = Self { process, stdin, stdout };
         let ready = worker.line().await?;
         if let Some(error) = worker_error(&ready) {
             return Err(error.into());
         }
         if serde_json::from_slice::<Value>(&ready)?["type"] != "ready" {
-            return Err("text worker did not confirm readiness".into());
+            return Err("worker did not confirm readiness".into());
         }
         Ok(worker)
     }
@@ -49,7 +49,7 @@ impl PersistentTextWorker {
         let mut line = Vec::new();
         let length = (&mut self.stdout).take(32 * 1024 + 1).read_until(b'\n', &mut line).await?;
         if length == 0 || length > 32 * 1024 || line.last() != Some(&b'\n') {
-            return Err("invalid persistent text worker response size or terminator".into());
+            return Err("invalid persistent worker response size or terminator".into());
         }
         Ok(line)
     }
@@ -57,7 +57,7 @@ impl PersistentTextWorker {
     pub(super) async fn exchange(&mut self, input: &Value, max_request: usize) -> Result<Vec<u8>> {
         let mut request = serde_json::to_vec(input)?;
         if request.len() > max_request {
-            return Err("persistent text worker request exceeded its size limit".into());
+            return Err("persistent worker request exceeded its size limit".into());
         }
         request.push(b'\n');
         if let Err(error) = self.stdin.write_all(&request).await {
@@ -83,14 +83,14 @@ impl PersistentTextWorker {
         let mut extra = [0];
         let status = tokio::time::timeout(Duration::from_secs(3), async {
             if stdout.read(&mut extra).await? != 0 {
-                return Err("persistent text worker sent an unexpected final result".into());
+                return Err("persistent worker sent an unexpected final result".into());
             }
             Ok::<_, Box<dyn std::error::Error>>(process.wait().await?)
         })
         .await
-        .map_err(|_| "persistent text worker did not exit")??;
+        .map_err(|_| "persistent worker did not exit")??;
         if !status.success() {
-            return Err("persistent text worker exited unsuccessfully".into());
+            return Err("persistent worker exited unsuccessfully".into());
         }
         Ok(())
     }
@@ -113,7 +113,7 @@ mod tests {
                     printf '{"turn":%s}\n' "$i"
                 done
             "#;
-            let mut worker = PersistentTextWorker::start("/bin/sh", &["-c", script], &[]).await.unwrap();
+            let mut worker = PersistentWorker::start("/bin/sh", &["-c", script], &[]).await.unwrap();
             for turn in [1, 2] {
                 let reply = worker.exchange(&json!({"text": "hi"}), 1024).await.unwrap();
                 assert_eq!(serde_json::from_slice::<Value>(&reply).unwrap(), json!({"turn": turn}));
@@ -121,7 +121,7 @@ mod tests {
             worker.finish().await.unwrap();
 
             let script = format!("{script}\nprintf 'unexpected\\n'");
-            let worker = PersistentTextWorker::start("/bin/sh", &["-c", &script], &[]).await.unwrap();
+            let worker = PersistentWorker::start("/bin/sh", &["-c", &script], &[]).await.unwrap();
             assert!(worker.finish().await.is_err());
         });
     }
@@ -131,7 +131,7 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let script = r#"printf '%s\n' '{"type":"ready"}' '{"type":"error","message":"model lost"}'; exit 7"#;
-            let mut worker = PersistentTextWorker::start("/bin/sh", &["-c", script], &[]).await.unwrap();
+            let mut worker = PersistentWorker::start("/bin/sh", &["-c", script], &[]).await.unwrap();
             worker.process.wait().await.unwrap();
             let error = worker.exchange(&json!({"text":"hi"}), 1024).await.unwrap_err();
             assert!(error.to_string().contains("model lost"), "{error}");
@@ -143,7 +143,7 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
             let startup = r#"printf '%s\n' '{"type":"error","message":"bad model"}'"#;
-            let error = match PersistentTextWorker::start("/bin/sh", &["-c", startup], &[]).await {
+            let error = match PersistentWorker::start("/bin/sh", &["-c", startup], &[]).await {
                 Ok(_) => panic!("a startup error unexpectedly started"),
                 Err(error) => error,
             };
@@ -155,7 +155,7 @@ mod tests {
                     printf '%s\n' '{"type":"error","message":"synthesis failed"}'
                 done
             "#;
-            let mut worker = PersistentTextWorker::start("/bin/sh", &["-c", runtime_error], &[]).await.unwrap();
+            let mut worker = PersistentWorker::start("/bin/sh", &["-c", runtime_error], &[]).await.unwrap();
             let error = worker.exchange(&json!({"text": "hi"}), 1024).await.unwrap_err();
             assert!(error.to_string().contains("synthesis failed"), "{error}");
         });

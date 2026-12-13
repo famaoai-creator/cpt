@@ -305,8 +305,11 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
     Ok(report)
 }
 
+use cpt_adapter::driver::media::StreamInput;
 #[derive(Deserialize)]
 struct Backend {
+    #[serde(default)]
+    stream_input: StreamInput,
     #[serde(default)]
     playback_output: cpt_adapter::driver::media::PlaybackOutput,
     folder: PathBuf,
@@ -451,8 +454,18 @@ pub fn run(
     // The programs the device driver's plans run, each under its tool's name.
     let controlled_playback = matches!(args, ["play-controlled", _]);
     let playing = controlled_playback || matches!(args, ["play", _]);
-    let programs = if playing && matches!(backend.playback_output, cpt_adapter::driver::media::PlaybackOutput::Cpal { .. }) {
-        // Native playback alone does not need an inventory executable.
+    let native = !camera && !window && backend.stream_input == StreamInput::Cpal;
+    let native_selection = native && matches!(args, ["select", _, "--stream", ..]);
+    let native_stream = native && matches!(args, ["stream" | "stream-mono", ..]);
+    let inputs_only = !camera && !window && args == ["inputs"];
+    let native_control = native && matches!(args, ["begin-stream" | "check-stream" | "stop" | "done", ..]);
+    let programs = if inputs_only
+        || native_selection
+        || native_stream
+        || native_control
+        || (playing && matches!(backend.playback_output, cpt_adapter::driver::media::PlaybackOutput::Cpal { .. }))
+    {
+        // Native audio paths do not use an inventory executable.
         Default::default()
     } else {
         crate::seam::audio::programs(&reg.settings)?
@@ -462,8 +475,8 @@ pub fn run(
     if window && !matches!(args, ["capture", _] | ["capture", _, "--window", _, _]) {
         return Err("expected capture-window capture <event-id>".into());
     }
-    if args == ["devices"] {
-        let inputs = devices()?.devices(camera)?;
+    if args == ["devices"] || inputs_only {
+        let inputs = if inputs_only { devices()?.native_inputs()? } else { devices()?.devices(camera)? };
         let items: Vec<Value> = inputs
             .iter()
             .map(|input| {
@@ -478,6 +491,7 @@ pub fn run(
     let mut own = reg.settings;
     if let Some(o) = own.as_object_mut() {
         o.remove("playback_output");
+        o.remove("stream_input");
         for tool in crate::seam::audio::program_settings() {
             o.remove(&tool);
         }
@@ -893,13 +907,19 @@ pub fn run(
     let lock_dir = state.join("capture-audio");
     platform::create_private_dir(&lock_dir).map_err(|e| format!("{}: {e}", lock_dir.display()))?;
     let identity = serde_json::to_vec(&(&place.root, &place.compartment, event)).map_err(|e| e.to_string())?;
-    let tag = if camera { "-camera" } else { "" };
+    let tag = if camera {
+        "-camera"
+    } else if native_selection || native_stream {
+        "-cpal"
+    } else {
+        ""
+    };
     let selection_path = lock_dir.join(format!("{}{tag}.json", audit::sha256_hex(&identity)));
     if let Some(options) = selection_options {
         if crate::clock::now_unix() >= grant.end_unix {
             return Err("the recording grant has already ended".into());
         }
-        let inputs = devices()?.devices(camera)?;
+        let inputs = if native_selection { devices()?.native_inputs()? } else { devices()?.devices(camera)? };
         let mut selected = Selection { registration: reg.sha256.clone(), microphone: None, loopback: None, camera: None };
         if camera {
             let lens = match options {
@@ -912,6 +932,24 @@ pub fn run(
             };
             select(&inputs, &lens)?;
             selected.camera = Some(lens);
+        } else if native_selection {
+            match options {
+                ["--stream", mic] => {
+                    let selector = selector_from_text(mic)?;
+                    select(&inputs, &selector)?;
+                    selected.microphone = Some(selector);
+                }
+                ["--stream", mic, monitor] => {
+                    let (a, b) = choose(&inputs, &[mic, monitor])?;
+                    selected.microphone = Some(a);
+                    selected.loopback = Some(b);
+                }
+                _ => return Err("expected select <event-id> --stream <microphone> [<loopback>]".into()),
+            }
+            // Bind to the UID even when the person entered a unique label.
+            for selector in [&mut selected.microphone, &mut selected.loopback].into_iter().flatten() {
+                *selector = selector_from_text(&selector_text(select(&inputs, selector)?))?;
+            }
         } else {
             let (microphone, loopback) = choose(&inputs, options)?;
             selected.microphone = Some(microphone);
@@ -1141,15 +1179,13 @@ pub fn run(
                 frames
             })
         } else {
-            #[cfg(not(unix))]
-            {
-                let _ = mono;
-                return Err("streaming audio requires the Unix PCM host seam".into());
-            }
-            #[cfg(unix)]
-            {
-                let inputs = devices.devices(false)?;
-                let choice = chosen.as_ref().ok_or("select both audio devices for this event first")?;
+            (|| -> Result<usize, String> {
+                let inputs = if native_stream { devices.native_inputs()? } else { devices.devices(false)? };
+                let choice = chosen.as_ref().ok_or(if native_stream {
+                    "select CPAL inputs with capture-audio select <event-id> --stream <microphone> [<loopback>]"
+                } else {
+                    "select both audio devices for this event first"
+                })?;
                 authorize()?;
                 let seconds = end - crate::clock::now_unix() - i64::from(stream_tail);
                 if seconds <= 0 {
@@ -1159,18 +1195,19 @@ pub fn run(
                     let selector = if track == "loopback" { &choice.loopback } else { &choice.microphone };
                     select(&inputs, selector.as_ref().ok_or("no input selected for the requested track")?)
                 };
-                if let Some(track) = mono {
-                    devices.stream_mono(input(track)?, seconds as u32, authorize)
-                } else {
-                    devices.stream(input("microphone")?, input("loopback")?, seconds as u32, authorize)
-                }
-            }
+                let first = input(mono.unwrap_or("microphone"))?;
+                let second = if mono.is_none() { Some(input("loopback")?) } else { None };
+                devices.stream_selected(native_stream, first, second, seconds as u32, authorize)
+            })()
         };
         let mut row = json!({
                 "tool": tool, "access": if playing {"play"} else {"capture"}, "event": if playing {"capture-audio-play-end"} else {"capture-audio-stream-end"},
                 "event_id": event, "compartment": place.compartment, "ok": result.is_ok(),
                 "frames": result.as_ref().ok(), "input_track": mono, "invocation": continuous_invocation,
         });
+        if streaming {
+            row["stream_input"] = json!(backend.stream_input);
+        }
         if let Some(report) = &playback {
             row["playback"] = report.clone();
         }

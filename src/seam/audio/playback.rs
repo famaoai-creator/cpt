@@ -89,7 +89,7 @@ fn with_input(run: impl FnOnce(&mut dyn Read) -> Result<usize, String>) -> Resul
     let (tx, rx) = sync_channel(2);
     std::thread::spawn(move || {
         let mut input = io::stdin().lock();
-        let mut buf = [0; 640];
+        let mut buf = [0; cpt_client::pcm::FRAME_BYTES];
         loop {
             let part = input.read(&mut buf).map(|n| buf[..n].to_vec());
             let end = !matches!(&part, Ok(data) if !data.is_empty());
@@ -162,7 +162,7 @@ fn run_playback(
         Ok(offset)
     };
 
-    let mut pcm = [0; 640];
+    let mut pcm = [0; cpt_client::pcm::FRAME_BYTES];
     let mut count = 0;
     loop {
         let size = if controlled {
@@ -197,7 +197,7 @@ fn run_playback(
             }
         };
         count += size;
-        if count > seconds as usize * 32000 {
+        if count > seconds as usize * cpt_client::pcm::SAMPLE_RATE as usize * 2 {
             return Err("playback exceeded its authorized sample count".into());
         }
         player.write(&pcm[..size], &mut check)?;

@@ -382,6 +382,24 @@ command = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "B
 
 Voice の `--play` は同じ再生 seam の `play-controlled` を使います。標準入力のパケットは2バイトの LE 長さと、その長さの PCM 本文です。正の偶数長は640バイトまで、長さ0は再生待ち音声の破棄（外部プレイヤーは停止）、65535は正常終了です。終了パケットなしの切断では再生を中止します。
 
+#### CPAL でのライブ入力
+
+macOS、Linux、Windows 用のライブ入出力をまとめてビルドするには `cargo build --locked -p cpt --bin cpt --features cpal-input,cpal-playback` を使います。Linux の前提パッケージは下の再生手順と同じです。入力だけなら `cpal-input` で足ります。
+
+`ext/media.toml` の先頭でライブ用の入力を選びます。既定値は `"ffmpeg"` です。CPAL の入出力を両方使う場合の例です。
+
+```toml
+stream_input = "cpal"
+playback_output = { backend = "cpal", volume_percent = 22 }
+```
+
+1. 対象イベントの許可に `stream = true` を設定します。再生も行う場合は `playback = true` を追加します。設定を確認して `cpt ext accept` を実行します。
+2. 登録先の区画で `cpt capture-audio inputs` を実行し、入力の `selector` を確認します。機器を開いて収音する操作は行いません。
+3. `cpt capture-audio select <event-id> --stream "<マイクのselector>"` を端末で実行します。Voice の `[streams.<profile>]` には `input_track = "microphone"` を指定します。
+4. ステレオ収音やループバック入力も必要なら、同じコマンドの末尾に別の入力の `selector` を追加します。ループバックには OS が入力として公開している機器が必要です。2 台の独立したクロックのずれは補正しません。
+
+通常録音の `devices` と `select` は従来どおりです。ライブ用の選択はイベントと設定にひも付き、入力の UID を保存します。入力の切断、キューのあふれ、許可失効時にはストリームを停止します。別のマイクに自動で切り替えることはありません。
+
 #### CPAL での連続再生
 
 `cargo build --locked -p cpt --bin cpt --features cpal-playback` でホストをビルドします。Linux では ALSA の開発用パッケージ（Ubuntu の `libasound2-dev`）と `pkg-config` が必要です。登録する `ext/media.toml` の先頭付近（最初のテーブルの前）に次の行を追加します。
@@ -390,11 +408,10 @@ Voice の `--play` は同じ再生 seam の `play-controlled` を使います。
 playback_output = { backend = "cpal", volume_percent = 22 }
 ```
 
-- 再生だけなら `ffmpeg` と `ffplay` は不要です。収音や入力デバイスの列挙には従来どおり `ffmpeg` を使います。イベントの `playback = true`、登録、時間枠、停止と失効の確認は共通です。出力を開けない場合は別の出力へ切り替えず失敗します。
+- 再生だけなら `ffmpeg` と `ffplay` は不要です。通常録音と `devices` による録音用デバイスの列挙には `ffmpeg` を使います。イベントの `playback = true`、登録、時間枠、停止と失効の確認は共通です。出力を開けない場合は別の出力へ切り替えず失敗します。
 - 区画内で `cpt capture-audio outputs` を実行すると、音を出さずに出力名、`device_id`、既定出力（`default: true`）を確認できます。ID の省略時は既定出力を使います。特定の出力に限定するには同じ表に CPAL の `device_id`（ホスト名を含む ID）を指定します。`volume_percent` は 0〜100、既定は100です。システム音量は変更しません。
-- 設定を変更したら内容を確認して `cpt ext accept` を実行し、収音を伴う場合は `cpt capture-audio select <event-id>` で入力を再選択してください。
+- 設定を変更したら内容を確認して `cpt ext accept` を実行し、使う入力を再選択してください。
 - 最初のデータで出力を開き、待機中は無音を送ります。デバイスのサンプルレートに変換し、最長120 msのキューに入れます。長さ0の指示でキュー内の前の応答を捨て、出力は維持します。OSに渡した分は取り消せません。正常終了時は末尾の再生予定時刻まで待ちます。キューにデータがある状態で400 ms以上出力が進まなければエラーになります。
 - 成功時の `frames` は受け付けた16 kHz入力のサンプル数です。CPALが出力を開くと、結果と監査記録の `playback` に出力レート、デバイスに渡したフレーム数、破棄数、キューが空になった回数（正常な発話の切れ目も含む）、リセット回数を記録します。実際の発音はマイクで別途確認してください。
-- Windows では CPAL の出力だけを対象にしています。マイクのストリーミングと `live-cascade` は引き続き Unix 用です。
 
 実機での測定には `python3 eval/voice-cpal-pilot.py --bin-dir target/debug --microphone 'label:マイク名' --loopback 'label:仮想入力名'` を使います。登録用に両方を指定します。開く入力はマイクだけです。約40秒のあいだに既定出力から3回音を出し、途中の停止と長い無音後の再開を調べます。録音ファイルは残しません。

@@ -49,6 +49,14 @@ pub enum PlaybackOutput {
     },
 }
 
+#[derive(Deserialize, Serialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamInput {
+    #[default]
+    Ffmpeg,
+    Cpal,
+}
+
 pub struct AvFoundation;
 
 /// Linux: audio through PulseAudio (or PipeWire's PulseAudio server), whose monitor
