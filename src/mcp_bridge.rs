@@ -193,15 +193,16 @@ fn agent(stream: bool) -> ureq::Agent {
 }
 
 /// Run the bridge until stdin closes. `secrets`: the values filled in, taken out of every
-/// error text.
-pub fn run(url: &str, transport: Transport, headers: &[(String, String)], secrets: &[String], policy: Arc<Policy>) -> Result<(), String> {
+/// error text. `own_call`: the caller is cpt itself (`cpt __mcp-bridge <c> --own-call`, see
+/// [`no_answer`]).
+pub fn run(url: &str, transport: Transport, headers: &[(String, String)], secrets: &[String], policy: Arc<Policy>, own_call: bool) -> Result<(), String> {
     if !may_carry_secret(url) {
         return Err(format!("the connector's URL is not https (or http to this machine): its secrets are not sent there ({})", redact(url, secrets)));
     }
     let out = Arc::new(Out(Mutex::new(std::io::stdout()), secrets.to_vec()));
     let r = match transport {
-        Transport::Http => http(url, headers, out, policy.clone()),
-        Transport::Sse => sse(url, headers, out, policy.clone()),
+        Transport::Http => http(url, headers, out, policy.clone(), own_call),
+        Transport::Sse => sse(url, headers, out, policy.clone(), own_call),
     };
     // However the transport ended: no answer is read after this.
     policy.ended();
@@ -213,7 +214,26 @@ fn answers(v: &Value) -> bool {
     v.get("result").is_some() || v.get("error").is_some()
 }
 
-fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Policy>) -> Result<(), String> {
+/// No answer of the connector to `msg` can come any more: whoever waits for one is told now.
+/// A session gets an error. cpt's own call (`own_call`) gets the bridge's end, which it reads
+/// as no answer (outcome unknown): the connector's lines are passed on as they are, so its
+/// words can say anything an error says, but they cannot close the bridge's output.
+/// Only a request waits for an answer: a notification has no id, and a response (the
+/// session's reply to the connector's own request, which has an id from the connector's
+/// count) has no method and is taken with 202 and nothing more.
+fn no_answer(out: &Out, policy: &Policy, own_call: bool, msg: &Value, why: &str) {
+    if msg.get("id").is_none() || msg.get("method").is_none() {
+        return;
+    }
+    if own_call {
+        policy.ended();
+        eprintln!("cpt: {}", redact(why, &out.1));
+        std::process::exit(1);
+    }
+    out.fail(msg, why);
+}
+
+fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Policy>, own_call: bool) -> Result<(), String> {
     let agent = agent(false);
     let session: Arc<Mutex<Option<String>>> = Arc::default();
     let mut workers = Vec::new();
@@ -237,12 +257,14 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
                     Verdict::Answer(text) => return out.answer(&msg, &text),
                 }
             }
-            // Every way on from here without an answer says so: the exchange is the only
-            // place its answer could come from.
-            let unanswered = |why: &str| {
+            // Every way on from here without an answer says so, and ends the wait for it: the
+            // exchange is the only place its answer could come from. `why` is recorded, `told`
+            // is said to whoever waits.
+            let unanswered = |why: &str, told: &str| {
                 if is_call {
                     policy.unanswered(id.as_ref(), &tool, why);
                 }
+                no_answer(&out, &policy, own_call, &msg, told);
             };
             let mut req = agent.post(&url).header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream");
             for (k, v) in &headers {
@@ -253,11 +275,8 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
             }
             let mut resp = match req.send(&line) {
                 Ok(r) => r,
-                Err(e) => {
-                    // It may have been sent before the connection failed.
-                    unanswered("cannot reach the connector");
-                    return out.fail(&msg, &format!("cannot reach the connector: {e}"));
-                }
+                // It may have been sent before the connection failed.
+                Err(e) => return unanswered("cannot reach the connector", &format!("cannot reach the connector: {e}")),
             };
             if let Some(s) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
                 if let Ok(mut g) = session.lock() {
@@ -266,17 +285,17 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
             }
             let status = resp.status().as_u16();
             if status == 202 || status == 204 {
-                return unanswered("the connector gave no answer");
+                return unanswered("the connector gave no answer", "the connector gave no answer");
             }
             if !(200..300).contains(&status) {
-                unanswered(&format!("the connector answered {status}"));
                 let body = resp.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
-                return out.fail(&msg, &format!("the connector answered {status}: {}", body.chars().take(300).collect::<String>()));
+                let told = format!("the connector answered {status}: {}", body.chars().take(300).collect::<String>());
+                return unanswered(&format!("the connector answered {status}"), &told);
             }
             let event_stream = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("text/event-stream"));
             // A notification has no answer to wait for.
             if id.is_none() {
-                return unanswered("the call asked for no answer");
+                return unanswered("the call asked for no answer", "");
             }
             if event_stream {
                 let reader = resp.into_body().into_reader();
@@ -292,23 +311,24 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
                     !answered
                 });
                 if !answered {
-                    unanswered("the connector's stream ended before its answer");
+                    let why = "the connector's stream ended before its answer";
+                    unanswered(why, why);
                 }
             } else {
                 match resp.body_mut().with_config().limit(64 << 20).read_to_string() {
                     Ok(b) if !b.trim().is_empty() => {
-                        if !serde_json::from_str(&b).is_ok_and(|v| answers(&v)) {
-                            unanswered("the connector's answer cannot be read");
-                        } else if is_call {
+                        let answer = serde_json::from_str(&b).is_ok_and(|v| answers(&v));
+                        if answer && is_call {
                             policy.outcome(id.as_ref(), &tool, b.as_bytes());
                         }
-                        out.line(&b)
+                        out.line(&b);
+                        if !answer {
+                            let why = "the connector's answer cannot be read";
+                            unanswered(why, why);
+                        }
                     }
-                    Ok(_) => unanswered("the connector gave no answer"),
-                    Err(e) => {
-                        unanswered("the connector's answer cannot be read");
-                        out.fail(&msg, &format!("the connector's answer: {e}"));
-                    }
+                    Ok(_) => unanswered("the connector gave no answer", "the connector gave no answer"),
+                    Err(e) => unanswered("the connector's answer cannot be read", &format!("the connector's answer: {e}")),
                 }
             }
         };
@@ -338,7 +358,7 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
     Ok(())
 }
 
-fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Policy>) -> Result<(), String> {
+fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Policy>, own_call: bool) -> Result<(), String> {
     let stream_agent = agent(true);
     let agent = agent(false);
     let mut req = stream_agent.get(url).header("Accept", "text/event-stream");
@@ -415,12 +435,13 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
                 p.insert(id.clone(), tool.clone());
             }
         }
-        // The session is told a call failed, so its write ends here too. If its answer came
+        // Whoever waits is told a call failed, so its write ends here too. If its answer came
         // on the stream first, that is how it ended.
-        let unanswered = |why: &str| {
+        let unanswered = |why: &str, told: &str| {
             if is_call {
                 policy.unanswered(msg.get("id"), &tool, why);
             }
+            no_answer(&out, &policy, own_call, &msg, told);
         };
         let mut req = agent.post(&target).header("Content-Type", "application/json");
         for (k, v) in headers {
@@ -429,17 +450,14 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
         match req.send(&line) {
             Ok(r) if r.status().is_success() => {
                 if msg.get("id").is_none() {
-                    unanswered("the call asked for no answer");
+                    unanswered("the call asked for no answer", "");
                 }
             }
             Ok(r) => {
-                unanswered(&format!("the connector answered {}", r.status()));
-                out.fail(&msg, &format!("the connector answered {}", r.status()));
+                let why = format!("the connector answered {}", r.status());
+                unanswered(&why, &why);
             }
-            Err(e) => {
-                unanswered("cannot reach the connector");
-                out.fail(&msg, &format!("cannot reach the connector: {e}"));
-            }
+            Err(e) => unanswered("cannot reach the connector", &format!("cannot reach the connector: {e}")),
         }
     }
     // As over HTTP: the answers to writes get a little time to come.

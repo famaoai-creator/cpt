@@ -871,7 +871,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["focus", rest @ ..] => focus_cmd(rest, env_session.as_deref(), &cwd),
         ["device", rest @ ..] => device_cmd(rest, env_session.as_deref(), &cwd),
         // A connector started with its compartment's secrets in its environment.
-        ["__mcp-bridge", compartment] => mcp_bridge(compartment),
+        ["__mcp-bridge", compartment] => mcp_bridge(compartment, false),
+        ["__mcp-bridge", compartment, "--own-call"] => mcp_bridge(compartment, true),
         ["__with-secrets", compartment, "--", program, args @ ..] => with_secrets(compartment, program, args),
         ["__egress-proxy"] => {
             // The one door out of a confined network: hidden, spawn it through `cpt run` only.

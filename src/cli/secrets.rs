@@ -152,7 +152,9 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
 /// is started as the bridge's child, its `{secret:}` values filled in its environment.
 /// Either way the bridge checks every `tools/call` against the launch's gate policies
 /// (`CPT_RUN`, `CPT_ROOT` name the launch) before it reaches the connector.
-pub(crate) fn mcp_bridge(compartment: &str) -> Result<ExitCode, CptError> {
+/// `own_call` (`--own-call`): cpt itself calls, for a write it makes; a remote connector's
+/// bridge then ends as soon as no answer can come (see `mcp_bridge::run`).
+pub(crate) fn mcp_bridge(compartment: &str, own_call: bool) -> Result<ExitCode, CptError> {
     let id = cpt::CompartmentId::new(compartment)?;
     if std::env::var("CPT_SESSION").as_deref() != Ok(id.as_str()) {
         return Err(format!("the secrets of '{id}' are for a connector of its own session").into());
@@ -247,7 +249,7 @@ pub(crate) fn mcp_bridge(compartment: &str) -> Result<ExitCode, CptError> {
         }
         headers.push((k.clone(), cpt::secrets::fill(&store, &id, v).map_err(|e| format!("header {k}: {e}"))?));
     }
-    cpt::mcp_bridge::run(&url, transport, &headers, &values, policy)?;
+    cpt::mcp_bridge::run(&url, transport, &headers, &values, policy, own_call)?;
     Ok(ExitCode::SUCCESS)
 }
 
