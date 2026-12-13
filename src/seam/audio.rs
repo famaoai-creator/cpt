@@ -1,9 +1,10 @@
 //! Host boundary for device capture. Devices propose commands and decode inventories.
 use crate::adapter::wasm::WasmDriver;
 pub use cpt_adapter::driver::media::Input;
+use cpt_adapter::driver::media::CAPTURE_MONO;
 use cpt_adapter::driver::media::{approved, CAMERAS, CAPTURE, FRAME, INVENTORY, KEEP_AWAKE, SEGMENTS_300, SEGMENT_SECONDS_LEGACY, SEGMENT_SECONDS_MAX};
-#[cfg(unix)]
-use cpt_adapter::driver::media::{CAPTURE_MONO, PLAY};
+mod input;
+mod playback;
 use cpt_adapter::driver::{Driver, Host, Job};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -33,15 +34,19 @@ pub struct CaptureDevices {
 pub fn programs(settings: &serde_json::Value) -> Result<BTreeMap<String, PathBuf>, String> {
     let os = crate::platform::Os::host().name();
     let reference = approved(os).ok_or("no approved capture device command profile for this OS")?;
-    let tools = reference.describe().tools;
-    let programs: BTreeMap<String, PathBuf> =
-        tools.iter().filter_map(|t| settings.get(t).and_then(|v| v.as_str()).map(|p| (t.clone(), PathBuf::from(p)))).collect();
+    let programs = registered_programs(settings);
     let job = Job { verb: INVENTORY.into(), host: Host { os: os.into(), ..Host::default() }, ..Job::default() };
     let needed = reference.plan(&job)?.steps.first().map(|s| s.tool.clone()).unwrap_or_default();
     if !programs.get(&needed).is_some_and(|p| p.is_absolute() && p.is_file()) {
         return Err(format!("capture settings need an absolute path of {needed} (\"{needed}\" = ...)"));
     }
     Ok(programs)
+}
+
+/// Collect paths without requiring the inventory tool. The approved command
+/// plan checks its own executable immediately before use.
+pub(crate) fn registered_programs(settings: &serde_json::Value) -> BTreeMap<String, PathBuf> {
+    program_settings().into_iter().filter_map(|tool| settings.get(&tool)?.as_str().map(|path| (tool, PathBuf::from(path)))).collect()
 }
 
 /// The names of the settings [`programs`] reads (for the settings' own check).
@@ -187,19 +192,22 @@ impl CaptureDevices {
         }
         #[cfg(unix)]
         if self.can_stream_mono() {
-            let inputs = self.split_commands(microphone, loopback, seconds)?.into_iter().map(CapturePipe::start).collect::<Result<Vec<_>, _>>()?;
+            let inputs = self.split_commands(false, microphone, loopback, seconds)?.into_iter().map(CapturePipe::start).collect::<Result<Vec<_>, _>>()?;
             let mut pcm = Vec::new();
             forward_pcm(inputs, &mut pcm, timeout, max, 4, authorize, finish)?;
             return Ok(pcm);
         }
-        collect_until(self.capture_command(microphone, loopback, seconds)?, false, max, timeout, authorize, finish)
+        collect_until(self.capture_command(false, microphone, loopback, seconds)?, false, max, timeout, authorize, finish)
     }
 
-    fn capture_command(&self, microphone: &Input, loopback: &Input, seconds: u32) -> Result<Command, String> {
+    fn capture_command(&self, live: bool, microphone: &Input, loopback: &Input, seconds: u32) -> Result<Command, String> {
         if microphone.index == loopback.index {
             return Err("microphone and loopback must be different inputs".into());
         }
         let mut job = self.job(CAPTURE);
+        if live && seconds > SEGMENT_SECONDS_MAX {
+            job.options.insert("live".into(), "true".into());
+        }
         job.options.extend([
             ("microphone".into(), microphone.index.to_string()),
             ("loopback".into(), loopback.index.to_string()),
@@ -359,9 +367,9 @@ impl CaptureDevices {
     #[cfg(unix)]
     pub fn stream(&self, microphone: &Input, loopback: &Input, seconds: u32, authorize: impl FnMut() -> Result<(), String>) -> Result<usize, String> {
         if self.can_stream_mono() {
-            return Self::stream_commands(self.split_commands(microphone, loopback, seconds)?, seconds, 4, authorize);
+            return Self::stream_commands(self.split_commands(true, microphone, loopback, seconds)?, seconds, 4, authorize);
         }
-        Self::stream_command(self.capture_command(microphone, loopback, seconds)?, seconds, 4, authorize)
+        Self::stream_command(self.capture_command(true, microphone, loopback, seconds)?, seconds, 4, authorize)
     }
 
     #[cfg(unix)]
@@ -369,28 +377,30 @@ impl CaptureDevices {
         if !self.can_stream_mono() {
             return Err("the device driver does not declare mono capture".into());
         }
-        Self::stream_command(self.mono_command(input, seconds)?, seconds, 2, authorize)
+        Self::stream_command(self.mono_command(true, input, seconds)?, seconds, 2, authorize)
     }
 
-    #[cfg(unix)]
     fn can_stream_mono(&self) -> bool {
         self.driver.describe().verbs.iter().any(|verb| verb == CAPTURE_MONO)
     }
 
     #[cfg(unix)]
-    fn mono_command(&self, input: &Input, seconds: u32) -> Result<Command, String> {
+    fn mono_command(&self, live: bool, input: &Input, seconds: u32) -> Result<Command, String> {
         let mut job = self.job(CAPTURE_MONO);
+        if live && seconds > SEGMENT_SECONDS_MAX {
+            job.options.insert("live".into(), "true".into());
+        }
         job.options.extend([("input".into(), input.index.to_string()), ("seconds".into(), seconds.to_string())]);
         named(&mut job, "input", input);
         self.command(&job)
     }
 
     #[cfg(unix)]
-    fn split_commands(&self, microphone: &Input, loopback: &Input, seconds: u32) -> Result<Vec<Command>, String> {
+    fn split_commands(&self, live: bool, microphone: &Input, loopback: &Input, seconds: u32) -> Result<Vec<Command>, String> {
         if microphone.index == loopback.index {
             return Err("microphone and loopback must be different inputs".into());
         }
-        Ok(vec![self.mono_command(microphone, seconds)?, self.mono_command(loopback, seconds)?])
+        Ok(vec![self.mono_command(live, microphone, seconds)?, self.mono_command(live, loopback, seconds)?])
     }
 
     #[cfg(unix)]
@@ -433,164 +443,6 @@ impl Drop for MediaChild {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-
-#[cfg(unix)]
-impl CaptureDevices {
-    pub fn play(&self, seconds: u32, controlled: bool, mut authorize: impl FnMut() -> Result<(), String>) -> Result<usize, String> {
-        use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
-        use std::io::IsTerminal;
-        let input = std::io::stdin().lock();
-        if input.is_terminal() {
-            return Err("PCM playback requires redirected stdin".into());
-        }
-        if !self.driver.describe().verbs.iter().any(|verb| verb == PLAY) {
-            return Err("the device driver does not declare playback".into());
-        }
-        let flags = fcntl_getfl(&input).map_err(|error| error.to_string())?;
-        let source = std::fs::File::from(rustix::io::dup(&input).map_err(|error| error.to_string())?);
-        fcntl_setfl(&input, flags | OFlags::NONBLOCK).map_err(|error| error.to_string())?;
-        let result = run_playback(source, controlled, seconds, &mut authorize, || self.command(&self.job(PLAY)));
-        let restored = fcntl_setfl(&input, flags).map_err(|error| error.to_string());
-        result.and_then(|samples| restored.map(|()| samples))
-    }
-}
-
-#[cfg(unix)]
-fn run_playback(
-    mut source: impl Read,
-    controlled: bool,
-    seconds: u32,
-    authorize: &mut impl FnMut() -> Result<(), String>,
-    command: impl Fn() -> Result<Command, String>,
-) -> Result<usize, String> {
-    use rustix::fs::{fcntl_getfl, fcntl_setfl, OFlags};
-    use std::io::{self, Write};
-    let deadline = Instant::now() + Duration::from_secs(u64::from(seconds));
-    let mut recheck = Instant::now();
-    let mut check = || {
-        let now = Instant::now();
-        if now >= deadline {
-            return Err("playback exceeded its authorized duration".into());
-        }
-        if now >= recheck {
-            authorize()?;
-            recheck = now + Duration::from_millis(100);
-        }
-        Ok::<(), String>(())
-    };
-    let retry = |error: &io::Error| matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted);
-    let pause = || std::thread::sleep(Duration::from_millis(5));
-    let mut read = |bytes: &mut [u8],
-                    full: bool,
-                    player: &mut Option<(MediaChild, std::process::ChildStdin)>,
-                    check: &mut dyn FnMut() -> Result<(), String>|
-     -> Result<usize, String> {
-        let mut offset = 0;
-        while offset < bytes.len() {
-            check()?;
-            if let Some((child, _)) = player {
-                if child.0.try_wait().map_err(|error| error.to_string())?.is_some() {
-                    return Err("audio playback backend exited before input finished".into());
-                }
-            }
-            match source.read(&mut bytes[offset..]) {
-                Ok(0) if full && offset != 0 => return Err("incomplete playback packet".into()),
-                Ok(0) => break,
-                Ok(size) => {
-                    offset += size;
-                    if !full {
-                        break;
-                    }
-                }
-                Err(error) if retry(&error) => pause(),
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-        Ok(offset)
-    };
-
-    let mut player: Option<(MediaChild, std::process::ChildStdin)> = None;
-    let mut pcm = [0; 640];
-    let mut count = 0;
-    loop {
-        let size = if controlled {
-            let mut header = [0; 2];
-            if read(&mut header, true, &mut player, &mut check)? == 0 {
-                return Err("playback control closed without a finish packet".into());
-            }
-            let size = usize::from(u16::from_le_bytes(header));
-            if size == usize::from(u16::MAX) {
-                break;
-            }
-            if size == 0 {
-                // Kill before closing the writer so the old backend cannot drain its queue.
-                drop(player.take());
-                continue;
-            }
-            if size > pcm.len() || !size.is_multiple_of(2) || read(&mut pcm[..size], true, &mut player, &mut check)? != size {
-                return Err("invalid playback PCM packet".into());
-            }
-            size
-        } else {
-            let size = read(&mut pcm, false, &mut player, &mut check)?;
-            if size == 0 {
-                break;
-            }
-            size
-        };
-        count += size;
-        if count > seconds as usize * 32000 {
-            return Err("playback exceeded its authorized sample count".into());
-        }
-        if player.is_none() {
-            let mut child = MediaChild(
-                command()?
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .spawn()
-                    .map_err(|error| format!("could not start playback backend: {error}"))?,
-            );
-            let pipe = child.0.stdin.take().ok_or("missing playback pipe")?;
-            let flags = fcntl_getfl(&pipe).map_err(|error| error.to_string())?;
-            fcntl_setfl(&pipe, flags | OFlags::NONBLOCK).map_err(|error| error.to_string())?;
-            player = Some((child, pipe));
-        }
-        let (_, pipe) = player.as_mut().ok_or("missing playback process")?;
-        let mut sent = 0;
-        let write_deadline = (Instant::now() + Duration::from_millis(400)).min(deadline);
-        while sent < size {
-            check()?;
-            if Instant::now() >= write_deadline {
-                return Err("playback backend stopped accepting PCM".into());
-            }
-            match pipe.write(&pcm[sent..size]) {
-                Ok(0) => return Err("playback backend stopped accepting PCM".into()),
-                Ok(bytes) => sent += bytes,
-                Err(error) if retry(&error) => pause(),
-                Err(error) => return Err(error.to_string()),
-            }
-        }
-    }
-    if !count.is_multiple_of(2) {
-        return Err("playback input ended mid-sample".into());
-    }
-    if let Some((mut child, pipe)) = player {
-        drop(pipe);
-        loop {
-            check()?;
-            if let Some(status) = child.0.try_wait().map_err(|error| error.to_string())? {
-                if !status.success() {
-                    return Err("audio playback backend failed".into());
-                }
-                break;
-            }
-            pause();
-        }
-    }
-    authorize()?;
-    Ok(count / 2)
 }
 
 #[cfg(unix)]

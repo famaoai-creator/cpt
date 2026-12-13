@@ -42,7 +42,7 @@ agenda         --all --compartment --here
 ask            --events --ref --role
 audit          --compartment --from --until-now
 autonomy       --since
-capture-audio  --after-window --authorization --file --invocation --to --window
+capture-audio  --after-window --authorization --file --invocation --to --track --watch --window
 capture-window --window
 console        --hours --pid
 cost           --by

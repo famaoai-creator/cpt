@@ -26,6 +26,7 @@ pub const SEGMENTS_300: &str = "meeting-audio-segments-300";
 /// assertion until the host ends it or the process `pid` exits (macOS: `caffeinate`).
 pub const KEEP_AWAKE: &str = "meeting-audio-keep-awake";
 pub const SEGMENT_SECONDS_MAX: u32 = 300;
+pub const LIVE_SECONDS_MAX: u32 = 12 * 3600;
 pub const SEGMENT_SECONDS_LEGACY: u32 = 60;
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -34,6 +35,41 @@ pub struct Input {
     pub index: u32,
     pub label: String,
     pub uid: Option<String>,
+}
+
+/// Only the registered host settings select the output. A driver cannot request
+/// a native device or change the permitted command line.
+#[derive(Debug, Default, Deserialize)]
+#[serde(tag = "backend", rename_all = "lowercase", deny_unknown_fields)]
+pub enum PlaybackOutput {
+    #[default]
+    Ffplay,
+    Cpal {
+        device_id: Option<String>,
+        volume_percent: Option<u8>,
+    },
+}
+
+impl PlaybackOutput {
+    pub fn backend_name(&self) -> &'static str {
+        match self {
+            Self::Cpal { .. } => "cpal",
+            Self::Ffplay => "ffplay",
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, Default, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamInput {
+    #[default]
+    Ffmpeg,
+    Cpal,
+}
+
+/// Explicit backend selection wins. Preserve pre-existing external registrations.
+pub fn audio_defaults(settings: &serde_json::Value) -> (bool, bool) {
+    (settings.get("ffmpeg").is_none(), settings.get("ffplay").is_none())
 }
 
 pub struct AvFoundation;
@@ -77,11 +113,12 @@ fn number(job: &Job, field: &str) -> Result<u32, String> {
 }
 
 fn seconds(job: &Job) -> Result<u32, String> {
+    let maximum = if job.options.get("live").is_some_and(|v| v == "true") { LIVE_SECONDS_MAX } else { SEGMENT_SECONDS_MAX };
     job.options
         .get("seconds")
         .and_then(|value| value.parse::<u32>().ok())
-        .filter(|seconds| (1..=SEGMENT_SECONDS_MAX).contains(seconds))
-        .ok_or_else(|| "a capture takes 1–300 seconds".to_owned())
+        .filter(|seconds| (1..=maximum).contains(seconds))
+        .ok_or_else(|| format!("a capture takes 1 to {maximum} seconds"))
 }
 
 /// The optional frame rate of a camera (1–120).
@@ -254,9 +291,9 @@ impl Driver for Pulse {
             CAMERAS => strings(&["-hide_banner", "-sources", "v4l2"]),
             CAPTURE => {
                 let (microphone, loopback) = (number(job, "microphone")?, number(job, "loopback")?);
-                let seconds = number(job, "seconds")?;
-                if microphone == loopback || !(1..=SEGMENT_SECONDS_MAX).contains(&seconds) {
-                    return Err("audio planning needs distinct devices and 1–300 seconds".into());
+                let seconds = seconds(job)?;
+                if microphone == loopback {
+                    return Err("audio planning needs distinct devices".into());
                 }
                 stereo([pulse("microphone")?, pulse("loopback")?], Length::Counted(seconds))
             }
@@ -328,9 +365,9 @@ impl Driver for DirectShow {
             INVENTORY | CAMERAS => strings(&["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]),
             CAPTURE => {
                 let (microphone, loopback) = (number(job, "microphone")?, number(job, "loopback")?);
-                let seconds = number(job, "seconds")?;
-                if microphone == loopback || !(1..=SEGMENT_SECONDS_MAX).contains(&seconds) {
-                    return Err("audio planning needs distinct devices and 1–300 seconds".into());
+                let seconds = seconds(job)?;
+                if microphone == loopback {
+                    return Err("audio planning needs distinct devices".into());
                 }
                 stereo([dshow("audio", "microphone")?, dshow("audio", "loopback")?], Length::Counted(seconds))
             }
@@ -436,9 +473,9 @@ impl Driver for AvFoundation {
             INVENTORY | CAMERAS => strings(&["-hide_banner", "-f", "avfoundation", "-list_devices", "true", "-i", ""]),
             CAPTURE => {
                 let (microphone, loopback) = (number(job, "microphone")?, number(job, "loopback")?);
-                let seconds = number(job, "seconds")?;
-                if microphone == loopback || !(1..=SEGMENT_SECONDS_MAX).contains(&seconds) {
-                    return Err("audio planning needs distinct devices and 1–300 seconds".into());
+                let seconds = seconds(job)?;
+                if microphone == loopback {
+                    return Err("audio planning needs distinct devices".into());
                 }
                 stereo([avfoundation(format!(":{microphone}")), avfoundation(format!(":{loopback}"))], Length::Timed(seconds))
             }
@@ -513,6 +550,13 @@ mod tests {
         job.host.os = "darwin".into();
         job.options.extend(options.iter().map(|(k, v)| ((*k).into(), (*v).into())));
         job
+    }
+
+    #[test]
+    fn native_defaults_preserve_registered_external_tools_independently() {
+        assert_eq!(audio_defaults(&serde_json::json!({})), (true, true));
+        assert_eq!(audio_defaults(&serde_json::json!({"ffmpeg":"path"})), (false, true));
+        assert_eq!(audio_defaults(&serde_json::json!({"ffplay":"path"})), (true, false));
     }
 
     #[test]
@@ -610,6 +654,8 @@ mod tests {
             assert!(Pulse.plan(&on("linux", CAPTURE_MONO, &[("input", "0"), ("seconds", "5"), ("input_uid", bad)])).is_err(), "{bad:?}");
         }
         assert!(Pulse.plan(&on("linux", CAPTURE_MONO, &[("input", "0"), ("seconds", "5")])).is_err());
+        let live = |duration| Pulse.plan(&on("linux", CAPTURE_MONO, &[("input", "0"), ("seconds", duration), ("live", "true"), ("input_uid", "a")]));
+        assert!(live("301").is_ok() && live("43200").is_ok() && live("43201").is_err());
         assert!(Pulse.plan(&on("linux", CAPTURE_MONO, &[("input", "0"), ("seconds", "301"), ("input_uid", "a")])).is_err());
     }
 

@@ -1,24 +1,20 @@
-use super::cascade::{Worker, MAX_TURN_SAMPLES, MONO};
-use super::cascade_live::{packet, read_input, VoiceActivity};
-use super::text_worker::PersistentTextWorker;
+use super::audio::{packet, read_input, read_synthesis, send_pcm, VoiceActivity, MONO};
+use super::workers::{timeout_message, timeout_seconds, Speech, Translator, Worker};
+
 use super::{
     required,
     stream::{join_streams, TranslationStages, TranslationWindow},
     validate, Result, Stt, SAMPLE_RATE,
 };
-use cpt_client::Cpt;
-use hound::{WavReader, WavWriter};
+use hound::WavWriter;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{
-    ffi::OsStr,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc;
 use tokio::time::{sleep_until, Instant as TokioInstant};
 
-const FRAME: usize = 320;
+use cpt_client::pcm::{FRAME_MS, FRAME_SAMPLES as FRAME};
 
 #[derive(Clone, Copy)]
 struct WindowBoundary {
@@ -53,6 +49,42 @@ impl WindowBoundary {
     }
 }
 
+fn window_boundary(config: &Value) -> Result<WindowBoundary> {
+    let frames = config["window_ms"]
+        .as_u64()
+        .filter(|ms| (1000..=8000).contains(ms) && ms.is_multiple_of(FRAME_MS))
+        .ok_or("translation window_ms must be a multiple of 20 between 1000 and 8000")? as usize
+        / FRAME_MS as usize;
+    let extension = config
+        .get("window_extension_ms")
+        .map_or(Some(0), Value::as_u64)
+        .filter(|ms| *ms <= 4000 && ms.is_multiple_of(FRAME_MS))
+        .ok_or("translation window_extension_ms must be a multiple of 20 between 0 and 4000")?;
+    let early_quiet_frames = config
+        .get("early_commit_silence_ms")
+        .map(|value| {
+            value
+                .as_u64()
+                .filter(|ms| (300..=2000).contains(ms) && ms.is_multiple_of(FRAME_MS))
+                .map(|ms| (ms / FRAME_MS) as usize)
+                .ok_or("translation early_commit_silence_ms must be a multiple of 20 between 300 and 2000")
+        })
+        .transpose()?;
+    Ok(WindowBoundary { nominal: frames, maximum: frames + (extension / FRAME_MS) as usize, quiet_frames: 12, early_quiet_frames })
+}
+
+pub(super) fn validate_window(config: &Value) -> Result<()> {
+    window_boundary(config).map(|_| ())
+}
+
+pub(super) fn include_source_text_setting(config: &Value, has_translator: bool) -> Result<bool> {
+    let include = config.get("include_source_text").map_or(Some(false), Value::as_bool).ok_or("translation include_source_text must be boolean")?;
+    if include && !has_translator {
+        return Err("translation include_source_text requires separate transcription and translation".into());
+    }
+    Ok(include)
+}
+
 struct Translation {
     text: String,
     audio: Vec<i16>,
@@ -66,8 +98,8 @@ struct Translation {
 
 struct Models<'a> {
     stt: Stt<'a>,
-    translator: Option<Translator<'a>>,
-    tts: Worker<'a>,
+    translator: Option<Translator<'a, 'a>>,
+    tts: Speech<'a, 'a>,
     target: &'a str,
     include_source_text: bool,
 }
@@ -79,71 +111,57 @@ struct TextTranslation {
     text: String,
 }
 
-enum Translator<'a> {
-    PerWindow(Worker<'a>),
-    Persistent(Box<PersistentTextWorker>),
+pub(super) fn validate_direct_stt(stt: &Stt<'_>) -> Result<()> {
+    if stt.weights.is_none() {
+        return Err("direct local translation requires a whisper-cpp profile".into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_direct_target(target: &str) -> Result<()> {
+    if target != "en" {
+        return Err("direct local translation requires English output".into());
+    }
+    Ok(())
+}
+
+pub(super) fn processing_timeout_setting(config: &Value) -> Result<Duration> {
+    timeout_seconds(config, "processing_timeout_seconds", 12, 300)
 }
 
 pub(super) fn worker(settings: &Value, profile: &str, target: &str) -> Result<()> {
     let config = &settings["translation"][profile];
     let stt = Stt::new(&settings["providers"][required(config, "stt")?])?;
     let translator_config = config.get("translator");
-    let include_source_text = config.get("include_source_text").map_or(Some(false), Value::as_bool).ok_or("translation include_source_text must be boolean")?;
-    if include_source_text && translator_config.is_none() {
-        return Err("translation include_source_text requires separate transcription and translation".into());
+    let include_source_text = include_source_text_setting(config, translator_config.is_some())?;
+    if translator_config.is_none() {
+        validate_direct_stt(&stt)?;
+        validate_direct_target(target)?;
     }
-    if translator_config.is_none() && (stt.weights.is_none() || target != "en") {
-        return Err("direct local translation requires a whisper-cpp profile and English output".into());
-    }
+    let translator_worker = translator_config.map(Worker::new).transpose()?;
     let tts = Worker::new(&config["tts"])?;
     let vad = VoiceActivity::from_settings(config)?;
-    let frames = config["window_ms"]
-        .as_u64()
-        .filter(|ms| (1000..=8000).contains(ms) && ms.is_multiple_of(20))
-        .ok_or("translation window_ms must be a multiple of 20 between 1000 and 8000")? as usize
-        / 20;
-    let extension = config
-        .get("window_extension_ms")
-        .map_or(Some(0), Value::as_u64)
-        .filter(|ms| *ms <= 4000 && ms.is_multiple_of(20))
-        .ok_or("translation window_extension_ms must be a multiple of 20 between 0 and 4000")?;
-    let early_quiet_frames = config
-        .get("early_commit_silence_ms")
-        .map(|value| {
-            value
-                .as_u64()
-                .filter(|ms| (300..=2000).contains(ms) && ms.is_multiple_of(20))
-                .map(|ms| (ms / 20) as usize)
-                .ok_or("translation early_commit_silence_ms must be a multiple of 20 between 300 and 2000")
-        })
-        .transpose()?;
-    let window = WindowBoundary { nominal: frames, maximum: frames + (extension / 20) as usize, quiet_frames: 12, early_quiet_frames };
+    let processing_timeout = processing_timeout_setting(config)?;
+    let window = window_boundary(config)?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let result = runtime.block_on(async {
-        let translator = match translator_config {
-            Some(config) if config["persistent"].as_bool() == Some(true) => Some(Translator::Persistent(Box::new(
-                tokio::time::timeout(
-                    Duration::from_secs(10),
-                    PersistentTextWorker::start(
-                        Cpt::path_setting(config, "command")?,
-                        &["cpt.voice-text-translate-stream/1", required(config, "model")?, stt.language, target],
-                        &super::worker_env(config)?,
-                    ),
-                )
-                .await
-                .map_err(|_| "persistent translator startup timed out")??,
-            ))),
-            Some(config) => Some(Translator::PerWindow(Worker::new(config)?)),
-            None => None,
+        let translator = async {
+            match &translator_worker {
+                Some(worker) => Ok(Some(worker.translator(stt.language, target).await?)),
+                None => Ok(None),
+            }
         };
+        let (translator, tts) = tokio::try_join!(translator, tts.speech(target))?;
         let models = Models { stt, translator, tts, target, include_source_text };
         let (pcm_tx, pcm_rx) = mpsc::channel(window.maximum * 2);
         let (result_tx, result_rx) = mpsc::channel(2);
         let mut output = tokio::io::stdout();
         packet(&mut output, 2, br#"{"type":"ready"}"#).await?;
-        let ((), ((), ())) =
-            join_streams(read_input(tokio::io::stdin(), pcm_tx), join_streams(translate(pcm_rx, result_tx, models, window, vad), emit(output, result_rx)))
-                .await?;
+        let ((), ((), ())) = join_streams(
+            read_input(tokio::io::stdin(), pcm_tx),
+            join_streams(translate(pcm_rx, result_tx, models, window, vad, processing_timeout), emit(output, result_rx)),
+        )
+        .await?;
         Ok::<(), Box<dyn std::error::Error>>(())
     });
     runtime.shutdown_background();
@@ -153,18 +171,20 @@ pub(super) fn worker(settings: &Value, profile: &str, target: &str) -> Result<()
 async fn translate(
     mut pcm: mpsc::Receiver<Vec<i16>>,
     output: mpsc::Sender<Translation>,
-    mut models: Models<'_>,
+    models: Models<'_>,
     window: WindowBoundary,
     vad: VoiceActivity,
+    processing_timeout: Duration,
 ) -> Result<()> {
     let scratch = tempfile::tempdir()?;
     let mut input_cursor = 0;
     loop {
         let (samples, speech_end) = window.read(&mut pcm, vad).await;
         if samples.is_empty() {
-            if let Some(Translator::Persistent(worker)) = models.translator {
+            if let Some(worker) = models.translator {
                 worker.finish().await?;
             }
+            models.tts.finish().await?;
             return Ok(());
         }
         let start = input_cursor;
@@ -182,7 +202,7 @@ async fn translate(
             wav.write_sample(sample)?;
         }
         wav.finalize()?;
-        let result = tokio::time::timeout(Duration::from_secs(12), async {
+        let result = tokio::time::timeout(processing_timeout, async {
             let stage = Instant::now();
             let segments =
                 if models.translator.is_some() { models.stt.run(&input, "microphone").await? } else { models.stt.translate_to_english(&input).await? };
@@ -194,13 +214,8 @@ async fn translate(
             let text = segments.into_iter().map(|segment| segment.text).collect::<Vec<_>>().join(" ");
             let source_text = (models.include_source_text && text.len() <= 2048).then(|| text.clone());
             let stage = Instant::now();
-            let text = if let Some(translator) = &mut models.translator {
-                let response = match translator {
-                    Translator::PerWindow(worker) => {
-                        worker.call("cpt.voice-text-translate/1", models.stt.language, &text, &[OsStr::new(models.target)], true).await?
-                    }
-                    Translator::Persistent(worker) => worker.exchange(&json!({"text": text}), 32 * 1024).await?,
-                };
+            let text = if let Some(translator) = &models.translator {
+                let response = translator.translate(models.stt.language, models.target, &text).await?;
                 let translated: TextTranslation = serde_json::from_slice(&response)?;
                 if translated.schema != "cpt.voice-text-translation/1" || translated.text.trim().is_empty() {
                     return Err("invalid text translation response".into());
@@ -211,13 +226,9 @@ async fn translate(
             };
             let text_translation_ms = models.translator.is_some().then(|| stage.elapsed().as_millis() as u64);
             let stage = Instant::now();
-            models.tts.call("cpt.voice-tts/1", models.target, &text, &[spoken.as_os_str()], false).await?;
+            models.tts.synthesize(models.target, &text, &spoken).await?;
             let synthesis_ms = stage.elapsed().as_millis() as u64;
-            let wav = WavReader::open(spoken)?;
-            if wav.spec() != MONO || !(1..=MAX_TURN_SAMPLES).contains(&wav.duration()) {
-                return Err("invalid translation synthesis output".into());
-            }
-            let audio = wav.into_samples::<i16>().collect::<std::result::Result<_, _>>()?;
+            let audio = read_synthesis(&spoken)?;
             Ok::<_, Box<dyn std::error::Error>>(Some(Translation {
                 text,
                 audio,
@@ -230,7 +241,7 @@ async fn translate(
             }))
         })
         .await
-        .map_err(|_| "local translation window timed out")??;
+        .map_err(|_| timeout_message("local translation window", processing_timeout))??;
         if let Some(result) = result {
             output.send(result).await.map_err(|_| "translation output closed")?;
         }
@@ -263,18 +274,12 @@ async fn emit(mut output: impl AsyncWriteExt + Unpin, mut translations: mpsc::Re
         let mut due = TokioInstant::now();
         for chunk in translation.audio.chunks(FRAME) {
             sleep_until(due).await;
-            let mut body = [0; 16 + FRAME * 2];
-            body[..8].copy_from_slice(&sequence.to_le_bytes());
-            body[8..16].copy_from_slice(&(sequence * 20).to_le_bytes());
-            for (bytes, sample) in body[16..].as_chunks_mut::<2>().0.iter_mut().zip(chunk) {
-                *bytes = sample.to_le_bytes();
-            }
-            packet(&mut output, 1, &body[..16 + chunk.len() * 2]).await?;
+            send_pcm(&mut output, sequence, None, chunk).await?;
             sequence += 1;
             let frame_duration = Duration::from_micros(chunk.len() as u64 * 1_000_000 / u64::from(SAMPLE_RATE));
             due += frame_duration;
             let now = TokioInstant::now();
-            if due + Duration::from_millis(20) <= now {
+            if due + Duration::from_millis(FRAME_MS) <= now {
                 due = now + frame_duration;
             }
         }

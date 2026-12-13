@@ -8,7 +8,7 @@ use tokio_tungstenite::tungstenite::{client::IntoClientRequest, http::header::AU
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 const HOST: &str = "api.openai.com";
 const INPUT_CHUNK: usize = 9600; // 200 ms at 24 kHz, PCM16 mono.
-const OUTPUT_CHUNK: usize = 640; // 20 ms at 16 kHz, PCM16 mono.
+const OUTPUT_CHUNK: usize = FRAME_BYTES; // 20 ms at 16 kHz, PCM16 mono.
 
 #[derive(Clone, Copy)]
 enum Session<'a> {
@@ -77,7 +77,7 @@ fn main() -> Result<()> {
             .map_err(|_| "OpenAI voice WebSocket connection timed out")?
             .map_err(|_| "OpenAI voice WebSocket connection rejected")?;
         let (sink, stream) = socket.split();
-        tokio::time::timeout(Duration::from_secs(70), bridge(sink, stream, tokio::io::stdin(), tokio::io::stdout(), session))
+        tokio::time::timeout(Duration::from_secs(12 * 3600 + 60), bridge(sink, stream, tokio::io::stdin(), tokio::io::stdout(), session))
             .await
             .map_err(|_| "OpenAI voice session timed out")?
     });
@@ -93,44 +93,13 @@ fn identifier(value: &str, max: usize) -> bool {
     (1..=max).contains(&value.len()) && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
 }
 
-// Preserve the fractional phase across wire frames. Linear interpolation suffices
-// for the initial speech adapter; it does not provide a band-limited conversion.
-struct Resample {
-    input: u64,
-    output: u64,
-    previous: i16,
-    next: u64,
-    index: u64,
-}
-
-impl Resample {
-    fn new(input: u64, output: u64) -> Self {
-        Self { input, output, previous: 0, next: 0, index: 0 }
+use cpt_client::pcm::{Resampler as Resample, FRAME_BYTES, FRAME_MS, PACKET_BYTES, SAMPLE_RATE};
+fn append(rate: &mut Resample, pcm: &[u8], result: &mut Vec<u8>) -> Result<()> {
+    if !pcm.len().is_multiple_of(2) {
+        return Err("incomplete PCM16 sample".into());
     }
-
-    fn append(&mut self, pcm: &[u8], result: &mut Vec<u8>) -> Result<()> {
-        if !pcm.len().is_multiple_of(2) {
-            return Err("incomplete PCM16 sample".into());
-        }
-        for pair in pcm.as_chunks::<2>().0 {
-            let current = i16::from_le_bytes(*pair);
-            let at = self.index * self.output;
-            while self.next <= at {
-                let distance = (at - self.next) as i32;
-                let sample = if distance == 0 {
-                    current
-                } else {
-                    let output = self.output as i32;
-                    ((i32::from(current) * (output - distance) + i32::from(self.previous) * distance) / output) as i16
-                };
-                result.extend_from_slice(&sample.to_le_bytes());
-                self.next += self.input;
-            }
-            self.index += 1;
-            self.previous = current;
-        }
-        Ok(())
-    }
+    rate.pcm16(pcm, 1., |sample| result.extend_from_slice(&((sample * 32768.) as i16).to_le_bytes()));
+    Ok(())
 }
 
 async fn bridge(
@@ -154,22 +123,22 @@ async fn bridge(
     let closing = Cell::new(false);
     let send = async {
         let mut samples = Vec::with_capacity(INPUT_CHUNK + OUTPUT_CHUNK * 2);
-        let mut rate = Resample::new(16_000, 24_000);
+        let mut rate = Resample::at_zero(SAMPLE_RATE, 24_000);
         let mut expected = 0;
         loop {
             let kind = input.read_u8().await?;
             let size = input.read_u32_le().await? as usize;
             match (kind, size) {
-                (1, 18..=656) => {
+                (1, 18..=PACKET_BYTES) => {
                     let seq = input.read_u64_le().await?;
                     let clock = input.read_u64_le().await?;
-                    if seq != expected || clock != seq * 20 || !size.is_multiple_of(2) {
+                    if seq != expected || clock != seq * FRAME_MS || !size.is_multiple_of(2) {
                         return Err("invalid CPT input sequence or format".into());
                     }
                     expected += 1;
                     let mut pcm = [0; OUTPUT_CHUNK];
                     input.read_exact(&mut pcm[..size - 16]).await?;
-                    rate.append(&pcm[..size - 16], &mut samples)?;
+                    append(&mut rate, &pcm[..size - 16], &mut samples)?;
                     let batch = match session {
                         Session::Duplex { .. } => samples.len(),
                         Session::Translation { .. } if samples.len() >= INPUT_CHUNK => INPUT_CHUNK,
@@ -198,7 +167,7 @@ async fn bridge(
         }
     };
     let receive = async {
-        let mut rate = Resample::new(24_000, 16_000);
+        let mut rate = Resample::at_zero(24_000, SAMPLE_RATE);
         let mut audio = Vec::with_capacity(INPUT_CHUNK);
         let mut sequence = 0_u64;
         let mut caption = 0_u64;
@@ -213,7 +182,7 @@ async fn bridge(
                         return Err("unsupported translation audio format".into());
                     }
                     let pcm = STANDARD.decode(event["delta"].as_str().ok_or("missing audio delta")?)?;
-                    rate.append(&pcm, &mut audio)?;
+                    append(&mut rate, &pcm, &mut audio)?;
                     let split = audio.len() / OUTPUT_CHUNK * OUTPUT_CHUNK;
                     for chunk in audio[..split].as_chunks::<OUTPUT_CHUNK>().0 {
                         emit_audio(&mut output, sequence, chunk).await?;
@@ -282,7 +251,7 @@ fn message(body: Value) -> Message {
 async fn emit_audio(output: &mut (impl AsyncWrite + Unpin), seq: u64, pcm: &[u8]) -> Result<()> {
     let mut frame = [0; 16 + OUTPUT_CHUNK];
     frame[..8].copy_from_slice(&seq.to_le_bytes());
-    frame[8..16].copy_from_slice(&(seq * 20).to_le_bytes());
+    frame[8..16].copy_from_slice(&(seq * FRAME_MS).to_le_bytes());
     frame[16..16 + pcm.len()].copy_from_slice(pcm);
     packet(output, 1, &frame[..16 + pcm.len()]).await
 }

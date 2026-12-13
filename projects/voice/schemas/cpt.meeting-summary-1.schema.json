@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.meeting-summary/1",
   "title": "Meeting summary worker reply",
-  "description": "Protocol of the meeting summary worker: the name is argv[1] (`cpt.meeting-summary/1 <model> <language>`, {\"excerpts\":[{id,text}]} on stdin) and the schema of its stdout reply (adapters/meeting-summary-mlx.py).",
+  "description": "Protocol of the meeting summary worker: the name is argv[1] (`cpt.meeting-summary/1 <model> <language>`, {\"excerpts\":[{id,text}]} on stdin) and the schema of its stdout reply (adapters/meeting-summary-mlx.py). On failure it may instead print one {\"type\":\"error\",\"message\":...} line; the host fails with that message.",
   "x-owner": "projects/voice",
   "type": "object",
   "required": [

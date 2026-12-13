@@ -56,7 +56,7 @@ cpt-voice --settings "$CPT" transcribe-utterance local < instruction.wav
 
 ## 設定の検査（コンソールのフォーム）
 
-`cpt-voice check-settings` は、標準入力の `cpt.settings-check-request/1` の `settings`（`voice.toml` の新しい値）を、各コマンドが読むときと同じに確かめ、`cpt.settings-check/1` を返します（`folder` は絶対パス、`meeting_trim_padding_ms` は 0〜2000、プロバイダーごとに `command`・`model`・`language`、whisper-cpp なら `weights`、`timeout_seconds` は 1〜3600 など）。何も動かさず、何も読み書きしません。コンソールの `[[form]]` の `check` に登録すると、フォームの保存の前に尋ねられます（[projects/console/README.md](../console/README.md)）。
+`cpt-voice check-settings` は、標準入力の `cpt.settings-check-request/1` の `settings`（`voice.toml` の新しい値）を、各コマンドが読むときと同じに確かめ、`cpt.settings-check/1` を返します（`folder` は絶対パス、`meeting_trim_padding_ms` は 0〜2000、プロバイダーごとに `command`・`model`・`language`、whisper-cpp なら `weights`、`timeout_seconds` は 1〜3600、段階型対話と通訳の STT 参照・推論/TTS ワーカー・VAD・窓・タイムアウトなど）。何も動かさず、何も読み書きしません。コンソールの `[[form]]` の `check` に登録すると、フォームの保存の前に尋ねられます（[projects/console/README.md](../console/README.md)）。
 
 ## ワーカー契約
 
@@ -230,6 +230,54 @@ Apple Silicon でローカル推論を使う場合は、`mlx-lm` が入った Py
 
 推論設定に `persistent = true` を加えると、セッションの開始時にモデルを一度だけ読み込みます。対応ワーカーは `cpt.voice-reason-stream/1 <model> <language>` で起動し、準備後に `{"type":"ready"}` を1行で返します。その後は既存の要求と応答をそれぞれ JSON 1行でやり取りし、入力が閉じたら終了します。既定では従来の `cpt.voice-reason/1` を使い、リクエストごとにプロセスを起動します。
 
+TTS設定にも `persistent = true` を指定できます。対応ワーカーは `cpt.voice-tts-stream/1 <model> <language>` で起動し、準備後に `{"type":"ready"}` を1行で返します。その後は `{"text":"…","output":"/absolute/path.wav"}` を1行ずつ読み、指定先に従来と同じ16 kHzモノラルPCM16 WAVを書いてから `{"schema":"cpt.voice-tts-done/1"}` を1行で返します。入力が閉じたら終了します。これはプロセスとモデルの再利用であり、合成途中の音声ストリーミングではありません。既定では従来の `cpt.voice-tts/1` を使い、リクエストごとにプロセスを起動します。
+
+持続ワーカーの起動上限は、推論、テキスト翻訳、TTSの各表に `startup_timeout_seconds` を指定して調整できます。既定は30秒、指定範囲は1〜300秒です。大きなモデルの読み込みで打ち切られる場合だけ増やしてください。
+
+ローカルの段階型対話と通訳では、各ワーカーを並行して起動します。ストリームは、持続ワーカーの最長の起動上限に準備通知用の2秒を加えた時間と、ストリーム側の起動上限のうち長い方まで待ちます。収音の制限は変わりません。入力終了後も処理中と待機中の2件分の処理上限に終了処理用の10秒を加えた時間を確保し、音声や字幕などのパケットを受け取ると待ち時間を更新します。各発話や翻訳窓の処理上限は引き続き適用されます。
+
+従来の1回契約でも、失敗時は応答の代わりに `{"type":"error","message":"…"}` を1行で返せます。持続ワーカーでは、準備または各応答の代わりに同じ行を返せます。Voice はそのメッセージをセッションの失敗理由として返します。制御文字を含まない1024バイト以内にしてください。
+
+推論と音声合成を合わせた1応答の上限は `[cascade.<profile>]` の `response_timeout_seconds` で調整できます。既定は30秒、指定範囲は1〜300秒です。ローカルモデルの初回生成や長文応答で打ち切られる場合だけ増やしてください。上限を超えた応答はセッションの失敗になります。
+
+### Irodori-TTS v5 Small（Apple Silicon）
+
+[Irodori-TTS v5 Small の MLX 8-bit版](https://huggingface.co/mlx-community/Irodori-TTS-v5-Small-8bit) を、日本語の段階型対話と通訳のTTSに使えます。Python 3.11の仮想環境とモデルはチェックアウトの外に置けます。以下のリビジョンで導入を確認しています。
+
+```sh
+uv venv --python 3.11 /absolute/path/to/irodori-venv
+uv pip install --python /absolute/path/to/irodori-venv/bin/python \
+  'mlx-audio @ git+https://github.com/Blaizzy/mlx-audio.git@60d9b4a8707ce03233988fc9fd15f08107b8b669'
+/absolute/path/to/irodori-venv/bin/hf download mlx-community/Irodori-TTS-v5-Small-8bit \
+  --revision c8e0136652c970e9426f37dc6444bbfce0372f5e \
+  --local-dir /absolute/path/to/irodori-tts-v5-small-8bit
+```
+
+次のラッパーを実行可能にし、`ext/voice.toml` の `command` にその絶対パスを指定します。声の説明と話し方を指定しない場合は、この例と同じ既定値を使います。応答ごとに声が変わるのを防ぐため、参照音声を使わない Rectified Flow モデルでは既定の声の説明を必ず付けます。参照音声を使う場合は、声の説明の代わりに `CPT_IRODORI_REF_AUDIO` へ既存音声ファイルの絶対パスを指定します。
+
+```sh
+#!/bin/sh
+export CPT_IRODORI_VOICE_CAPTION='自然で明瞭な日本語の声。落ち着いた話し手。'
+export CPT_IRODORI_STYLE_CAPTION='落ち着いた丁寧な話し方。一定のペースで、明瞭に語る。'
+exec /absolute/path/to/irodori-venv/bin/python \
+  /absolute/path/to/cpt/projects/voice/adapters/irodori-tts-mlx.py "$@"
+```
+
+```toml
+[cascade.local.tts]
+command = "/absolute/path/to/irodori-tts"
+model = "/absolute/path/to/irodori-tts-v5-small-8bit"
+persistent = true
+```
+
+`model` はダウンロード済みモデルディレクトリの絶対パスです。アダプターは `HF_HUB_OFFLINE` と `TRANSFORMERS_OFFLINE` を立て、同梱の `dacvae/` と `tokenizer/` だけを使います。`language` は `ja` に限ります。48 kHzの出力は16 kHzモノラルPCM16に変換し、30秒を超える音声と無音は失敗にします。参照音声は起動時に一度だけ符号化し、各ターンで再利用します。合成後には MLX の再利用バッファーを返し、待機中のメモリを抑えます（合成中のピークは数GiBです）。モデルの読み込みには数秒かかるため、`persistent = true` を指定してください。指定しない従来契約でも動きますが、リクエストごとの読み込み時間が応答に加わります。
+
+ラッパーで `CPT_IRODORI_NUM_STEPS` に1〜100の整数を指定すると、Rectified Flow モデルの推論ステップ数を変えられます。小さくすると応答は速くなりますが音質が下がります。未指定時はチェックポイントの既定（v5 Small 8-bitでは40）です。MeanFlow（`-MF`）チェックポイントは声の説明を受け付けないため、このアダプターでは `CPT_IRODORI_REF_AUDIO` を必須にして声を固定します。
+
+アダプターの仮想環境で `python eval/voice-irodori-pilot.py` を実行すると、モデルを読み込まずにPCM16変換後の無音判定を確認できます。
+
+確認環境では、モデル準備が約3.5秒、短い応答の合成が1回3秒前後、2ターン目以降の待機中メモリが約2 GiBでした。合成時間はテキスト長とステップ数で増えます。最初の応答までの時間には推論モデルの時間も加わります。
+
 ## デバイスからのライブ入力
 
 `live-cascade`、`live-duplex`、`live-translation` は、WAV の代わりに CPT のイベント ID を受け取ります。ワーカーの `[streams.<profile>]` に `live = true` を追加し、CPT 側でイベントのストリームを許可して音源を選択します。登録コンパートメントから実行してください。 [CPT のイベント別収音](../playground/README.md#連続-pcm-の取得)
@@ -238,15 +286,31 @@ Apple Silicon でローカル推論を使う場合は、`mlx-lm` が入った Py
 cpt-voice --settings /absolute/path/to/cpt live-duplex event-id realtime --output answer.wav
 ```
 
-`[streams.<profile>]` に `input_track = "microphone"` または `input_track = "loopback"` を指定すると、登録した対応デバイスだけをモノラルで開き、20ミリ秒ずつワーカーに渡します。WASM ドライバーには単独収音を含むビルドが必要です。未指定時は既存のステレオ収音の左チャンネルを使用します。収音が正常終了した場合に限りワーカーへ終了イベントを渡します。許可失効やデバイス障害はセッション失敗になり、途中の応答 WAV は確定しません。出力はレポートと任意の WAV です。
+`[streams.<profile>]` に `input_track = "microphone"` または `input_track = "loopback"` を指定すると、登録した対応デバイスだけをモノラルで開き、20ミリ秒ずつワーカーに渡します。WASM ドライバーには単独収音を含むビルドが必要です。未指定時は CPAL ならマイクだけを開きます。外部入力では従来どおりステレオの左チャンネルを使います。収音が正常終了した場合に限りワーカーへ終了イベントを渡します。許可失効やデバイス障害はセッション失敗になり、途中の応答 WAV は確定しません。出力はレポートと任意の WAV です。
 
-ライブコマンドに `--play` を付けると、応答 PCM を CPT の再生 seam へ送ります。CPT の会議設定で `ffplay` の絶対パスと、イベントの `playback = true` が必要です。再生先はこの実装では macOS の既定の出力です。発話の兆候で新規フレームを保留し、割り込み確定時は旧応答を破棄して再生プロセスを終了します。次の応答で再生を再開します。再生中にデバイスのバックエンドが終了した場合や、CPT が再生許可を取り消した場合は、応答の生成待ちも中断してセッションを失敗として終了します。OS とデバイスに渡った音声の実停止時間は実機での計測対象です。
+標準ビルドには Windows を含めて [CPAL のライブ入出力](../playground/README.md#cpal-でのライブ入力) が含まれます。CPAL の入出力を両方使うライブ会話に FFmpeg と ffplay は不要です。
+
+ライブは保存用の300秒区切りをまたいで、イベントの許可時間（最大12時間）内で継続します。収音は終了の `stream_tail_seconds` 秒前（既定2秒）に止まります。接続先サービスやワーカーの独自の制限は別途適用されます。端末では起動や収音の状態を標準エラーに表示します。リダイレクト時も `--status` で有効になります。ローカルの会話では認識、応答生成、合成の所要時間も表示します。発話内容は進捗表示に含めません。
+
+- モデルを起動する前に、選択した入力が現在の登録と機器一覧に一致するか確認します。進捗表示では入力と再生の方式、収音と許可の残り時間を確認できます。収音終了の5分、1分、10秒前に予告します。起動時にすでに過ぎた予告は省きます。
+- 入力が15秒間ずっとゼロなら、入力先やミュートの確認を促します。音声が戻ると再開を表示します。信号の有無だけで機器故障の判定はしません。
+- ローカル会話の処理中に次の発話が重なった場合、待機音声を時系列で最大30秒分まとめます。追加で30秒を超える場合は最新の発話を優先して、それ以前の待機音声を破棄します。処理中の発話と待機中の発話は別に扱います。
+
+応答時間、割り込み時間、字幕はそれぞれ最新4,096件までをレポートに残します。字幕はさらに受信パケット本文の合計4 MiB以内に収めます。各項目の総数は `history` の `total`、省略した件数は `omitted` で確認できます。すべての字幕を保存する用途ではこのレポートだけでは不足する場合があります。WAVの `output_clock` は100ミリ秒間隔から始め、最大8,192点に収まるように間隔を倍にして全期間をカバーします。最終的な間隔は `resolution_ms` です。
+
+ライブコマンドに `--play` を付けると、応答 PCM を CPT の再生 seam へ送ります。イベントの `playback = true` が必要です。標準の [CPAL 再生](../playground/README.md#cpal-での連続再生) と、絶対パスで登録した `ffplay` に対応しています。CPAL は応答の間も出力を維持します。発話の兆候で新規フレームを保留し、割り込み確定時は旧応答の再生待ち音声を破棄します。再生中にデバイスのバックエンドが終了した場合や、CPT が再生許可を取り消した場合は、応答の生成待ちも中断してセッションを失敗として終了します。OS とデバイスに渡った音声の実停止時間は実機での計測対象です。
+
+会話レポートの `played` は再生指定の有無を表します。CPAL が出力を開いた場合は `playback` に統計が入ります。統計がない場合は `null` です。
+
+- `volume_percent` が 0 ならアプリ側で消音しています。
+- `rendered_frames` は出力に渡したフレーム数、`nonzero_frames` はそのうち音量適用後、デバイス形式への変換前に値がゼロでなかった数です。どちらも出力側の `sample_rate` で数えます。実際に音が聞こえたかは別途確認が必要です。
+- `resets` と `discarded_frames` はリセット回数と破棄したフレーム数です。`queue_empty_transitions` には通常の応答間の休止も含みます。
 
 ライブでは `--play --output response.wav` を併用できます。再生経路に渡した応答 PCM を WAV に保存し、訳文の `source_window` から該当するサンプル範囲を確認できます。収音・生成・再生が正常終了した場合にだけ WAV が確定します。保存されるのは再生へ渡した PCM で、スピーカーから出た音をマイクで録ったものとは区別します。
 
 ### 外部モデルの送信先
 
-運用者が信頼するストリームワーカーを外部モデルにつなぐ場合、`[streams.<profile>]` に `destination = "audio.example"` を指定します。同じ完全一致のホスト名を会議設定の該当イベントの `destinations` と、コンパートメントラベルの `allow` の両方に追加します。Voice は送信前に `begin-stream`（ライブ）または `begin-replay`（ファイル）で bounded invocation を開き、送信先を `CPT_VOICE_DESTINATION` として渡します。外部接続では、ワーカーの起動待ちから収音終了後の応答待ちまで、その invocation を定期的に再確認し、終了時には `end-io` で閉じます。ライブでは開始時と同じ登録版・収録枠・有効期限・invocation が必要です。ワーカーの起動が遅れて枠をまたいだときも、CPT が収音・再生デバイスを開く前に拒否します。`cpt capture-audio end-io <invocation>` で invocation が終わった場合や、許可が取り消された場合、枠が終了した場合はワーカーを停止し、途中の応答 WAV を確定しません。
+運用者が信頼するストリームワーカーを外部モデルにつなぐ場合、`[streams.<profile>]` に `destination = "audio.example"` を指定します。同じ完全一致のホスト名を会議設定の該当イベントの `destinations` と、コンパートメントラベルの `allow` の両方に追加します。Voice は送信前に `begin-stream`（ライブ）または `begin-replay`（ファイル）で bounded invocation を開き、送信先を `CPT_VOICE_DESTINATION` として渡します。外部接続では、ワーカーの起動待ちから収音終了後の応答待ちまで、1つの監視プロセスに250ミリ秒おきに再照合を要求します。1秒以内に承認応答が届かなければ停止します。ワーカーの起動失敗や処理エラーでも `end-io` を試み、正常終了時は最終照合と終了処理に成功してから WAV を確定します。ライブでは開始時と同じ登録版・イベント許可枠・有効期限・invocation が必要です。`cpt capture-audio end-io <invocation>` で invocation が終わった場合や、許可が取り消された場合、枠が終了した場合はワーカーを停止し、途中の応答 WAV を確定しません。
 
 ライブ収音に加え、下記の対象ファイルを許可したイベントでリプレイできます。送信先照合は CPT からワーカーへ音声を引き渡す条件です。ワーカーのネットワークプロセスは運用者権限で実行されるため、ワーカー側でも指定先に接続先を固定してください。
 
@@ -305,9 +369,11 @@ language = "ja"
 live = true
 ```
 
-マイク入力を20ミリ秒ずつ処理し、既定で500ミリ秒の無音で発話を区切ります。`[cascade.<profile>]` の `end_silence_ms`（100〜1500）で調整できます。応答音声の送出は、発話の兆候があれば保留します。確定した STT が空、所定の相づち、または応答テキストの一部なら再開し、別の発話を認識したら旧応答を取り消して次の応答へ進みます。この判定はテキスト照合による簡易方式です。音響エコーキャンセルと、環境別の誤停止率や実再生の停止時間は別途計測します。
+`live-cascade` と `replay-cascade` は、音声検知前の最大240ミリ秒を発話の先頭に加えます。`[cascade.<profile>]` の `pre_roll_ms` に0〜1000の20ミリ秒単位の値を指定できます。0で無効になります。待機中の音声はこの範囲だけメモリで保持し、無音だけでは発話を作りません。割り込みの相づちは STT の言語設定に合わせて日本語と英語で判定します。
 
-段階型のストリーム対話と通訳では、`vad_peak` に代えて `vad_rms` を指定できます。20ミリ秒フレーム全体の RMS を PCM16 の振幅（1〜32768）で評価するため、短いクリックがピークしきい値を超える環境で比較できます。
+マイク入力を20ミリ秒ずつ処理し、既定で500ミリ秒の無音で発話を区切ります。`[cascade.<profile>]` の `end_silence_ms`（100〜1500）で調整できます。1発話の STT 上限は `transcription_timeout_seconds`（既定6秒、1〜120）で調整できます。応答音声の送出は、発話の兆候があれば保留します。確定した STT が空、所定の相づち、または応答テキストの一部なら再開し、別の発話を認識したら旧応答を取り消して次の応答へ進みます。この判定はテキスト照合による簡易方式です。音響エコーキャンセルと、環境別の誤停止率や実再生の停止時間は別途計測します。
+
+半二重リプレイ、段階型のストリーム対話、通訳では、`vad_peak` に代えて `vad_rms` を指定できます。20ミリ秒フレーム全体の RMS を PCM16 の振幅（1〜32768）で評価するため、短いクリックがピークしきい値を超える環境で比較できます。
 
 段階型ストリームのレポートには `response_timings` と `interruption_timings` が含まれます。応答ごとに最後の音声検知フレームの終端（`input_end_sample`）、応答生成完了までの時間（`last_voice_to_response_ms`）、応答開始から最初の PCM までの時間、最初の有信号 PCM をホストが受け取った時刻（`first_signal_at_ms`）を記録します。`last_voice_to_signal_ms` は最後の検知フレームから最初の有信号 PCM までの概算です。割り込みでは候補から判定までと、再生使用時は停止要求をパイプに書くまでの時間を記録します。ヘッドセットやスピーカーで音が出る、または止まる時刻は、機材を含む別の計測値です。
 
@@ -361,6 +427,8 @@ live = true
 入力が翻訳窓の境界まで続く場合、`window_extension_ms` を指定すると、240ミリ秒の無音が続くか延長上限に達するまで待ちます。指定範囲は0〜4000ミリ秒の20ミリ秒刻みで、既定値は0です。発話を長く保てる分、最初の訳出が遅くなる場合があります。
 
 短い発話を基準窓の終わりまで待たずに訳出する場合は、`early_commit_silence_ms = 500` を指定できます。発話を検知したあと、指定時間の無音が続いた時点で処理を始めます。設定範囲は300〜2000ミリ秒の20ミリ秒刻みです。省略時は基準窓の途中では確定しません。話し手が文の途中で間を置く場合は、その位置で分かれることがあります。
+
+1窓の認識・翻訳・音声合成を合わせた上限は `processing_timeout_seconds` で調整できます。既定は12秒、指定範囲は1〜300秒です。ローカルの翻訳モデルや Irodori-TTS を使う構成で打ち切られる場合だけ増やしてください。
 
 ローカル通訳の字幕には `source_window` が付きます。入力 PCM と出力 WAV の範囲は、どちらも16 kHz のサンプル番号で終了位置は範囲外です。`processing_ms` は入力窓の確定から訳音声の生成完了まで、`output_queue_ms` は生成完了から送出開始までの待ち時間です。`received_at_ms` はホストが字幕を受信した時刻で、スピーカーから音が出た時刻とは異なります。
 

@@ -44,9 +44,8 @@ pub(super) fn recording(folder: &Path, relative: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub(super) fn activity(wav: &Path, threshold: u16) -> Result<Vec<Activity>> {
-    const FRAME_MS: u64 = 20;
-    const FRAME_SAMPLES: usize = SAMPLE_RATE as usize * FRAME_MS as usize / 1000;
+pub(super) fn activity(wav: &Path, vad: super::audio::VoiceActivity) -> Result<Vec<Activity>> {
+    use cpt_client::pcm::{FRAME_MS, FRAME_SAMPLES};
     const HANGOVER_MS: u64 = 200;
 
     let mut reader = WavReader::open(wav)?;
@@ -54,11 +53,13 @@ pub(super) fn activity(wav: &Path, threshold: u16) -> Result<Vec<Activity>> {
     let mut samples = reader.samples::<i16>();
     let mut activity: Vec<Activity> = Vec::new();
     for start_ms in (0..duration).step_by(FRAME_MS as usize) {
-        let mut peak = 0;
+        let mut frame = [0i16; FRAME_SAMPLES];
+        let mut len = 0;
         for sample in samples.by_ref().take(FRAME_SAMPLES) {
-            peak = peak.max(sample?.unsigned_abs());
+            frame[len] = sample?;
+            len += 1;
         }
-        if peak < threshold {
+        if !vad.detects(&frame[..len]) {
             continue;
         }
         let end_ms = (start_ms + FRAME_MS).min(duration);
