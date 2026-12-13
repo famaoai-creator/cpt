@@ -307,6 +307,8 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
 
 #[derive(Deserialize)]
 struct Backend {
+    #[serde(default)]
+    playback_output: cpt_adapter::driver::media::PlaybackOutput,
     folder: PathBuf,
 }
 
@@ -444,7 +446,14 @@ pub fn run(
         return Err("capture settings need the current compartment folder".into());
     }
     // The programs the device driver's plans run, each under its tool's name.
-    let programs = crate::seam::audio::programs(&reg.settings)?;
+    let controlled_playback = matches!(args, ["play-controlled", _]);
+    let playing = controlled_playback || matches!(args, ["play", _]);
+    let programs = if playing && matches!(backend.playback_output, cpt_adapter::driver::media::PlaybackOutput::Cpal { .. }) {
+        // Native playback alone does not need an inventory executable.
+        Default::default()
+    } else {
+        crate::seam::audio::programs(&reg.settings)?
+    };
     let seams = crate::seam::Config::load(Some(config))?;
     let devices = || crate::seam::audio::CaptureDevices::here(config, seams.media.as_ref(), &programs, camera);
     if window && !matches!(args, ["capture", _] | ["capture", _, "--window", _, _]) {
@@ -465,6 +474,7 @@ pub fn run(
     }
     let mut own = reg.settings;
     if let Some(o) = own.as_object_mut() {
+        o.remove("playback_output");
         for tool in crate::seam::audio::program_settings() {
             o.remove(&tool);
         }
@@ -508,8 +518,6 @@ pub fn run(
     if args == ["recordings"] && !camera && !window {
         return Ok(adhoc_recordings(state, place, crate::clock::now_unix())?);
     }
-    let controlled_playback = matches!(args, ["play-controlled", _]);
-    let playing = controlled_playback || matches!(args, ["play", _]);
     let streaming = matches!(args, ["stream" | "stream-mono", ..]);
     let mono = match args {
         ["stream-mono", _, track] | ["stream-mono", _, track, "--to", _] => match *track {
@@ -1117,23 +1125,26 @@ pub fn run(
         return Err("the authorized recording segment is ending".into());
     }
     if streaming || playing {
-        #[cfg(not(unix))]
-        {
-            // Read only by the Unix branch.
-            let _ = mono;
-            return Err("streaming audio requires the Unix PCM host seam".into());
-        }
-        #[cfg(unix)]
-        {
-            let devices = devices()?;
-            authorize()?;
-            let remaining = end - crate::clock::now_unix();
-            let result = if playing {
-                if remaining <= 0 {
-                    return Err("the authorized audio playback is ending".into());
-                }
-                devices.play(remaining as u32, controlled_playback, authorize)
-            } else {
+        let devices = devices()?;
+        authorize()?;
+        let remaining = end - crate::clock::now_unix();
+        let mut playback = None;
+        let result = if playing {
+            if remaining <= 0 {
+                return Err("the authorized audio playback is ending".into());
+            }
+            devices.play_with(&backend.playback_output, remaining as u32, controlled_playback, authorize).map(|(frames, report)| {
+                playback = report;
+                frames
+            })
+        } else {
+            #[cfg(not(unix))]
+            {
+                let _ = mono;
+                return Err("streaming audio requires the Unix PCM host seam".into());
+            }
+            #[cfg(unix)]
+            {
                 let inputs = devices.devices(false)?;
                 let choice = chosen.as_ref().ok_or("select both audio devices for this event first")?;
                 authorize()?;
@@ -1150,17 +1161,22 @@ pub fn run(
                 } else {
                     devices.stream(input("microphone")?, input("loopback")?, seconds as u32, authorize)
                 }
-            };
-            audit::append(
-                &place.root,
-                &json!({
-                    "tool": tool, "access": if playing {"play"} else {"capture"}, "event": if playing {"capture-audio-play-end"} else {"capture-audio-stream-end"},
-                    "event_id": event, "compartment": place.compartment, "ok": result.is_ok(),
-                    "frames": result.as_ref().ok(), "input_track": mono, "invocation": continuous_invocation,
-                }),
-            )?;
-            return Ok(result.map(|frames| json!({"frames": frames}))?);
+            }
+        };
+        let mut row = json!({
+                "tool": tool, "access": if playing {"play"} else {"capture"}, "event": if playing {"capture-audio-play-end"} else {"capture-audio-stream-end"},
+                "event_id": event, "compartment": place.compartment, "ok": result.is_ok(),
+                "frames": result.as_ref().ok(), "input_track": mono, "invocation": continuous_invocation,
+        });
+        if let Some(report) = &playback {
+            row["playback"] = report.clone();
         }
+        audit::append(&place.root, &row)?;
+        let mut report = json!({"frames": result?});
+        if let Some(stats) = playback {
+            report["playback"] = stats;
+        }
+        return Ok(report);
     }
     let timeout = Duration::from_secs((budget - 1) as u64);
     if let Some(expected) = window_target {

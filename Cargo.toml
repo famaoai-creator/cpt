@@ -8,7 +8,12 @@ license = "MIT"
 [workspace]
 members = [".", "crates/cpt-core", "crates/cpt-work", "crates/cpt-services", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "crates/cpt-perception", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/desk", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser", "projects/box", "adapters/channel-slack", "adapters/bundle-put-folder"]
 
+[features]
+cpal-playback = ["dep:cpal", "dep:rtrb"]
+
 [dependencies]
+cpal = { version = "0.17.3", optional = true }
+rtrb = { version = "0.4", optional = true }
 cpt-services = { path = "crates/cpt-services" }
 cpt-work = { path = "crates/cpt-work" }
 cpt-core = { path = "crates/cpt-core" }

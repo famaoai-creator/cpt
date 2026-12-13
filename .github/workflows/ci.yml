@@ -59,6 +59,13 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo +stable test --locked --workspace
 
+      - name: Install ALSA development headers for CPAL
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+
+      - name: Test CPAL playback without opening an audio device
+        run: cargo +stable test --locked -p cpt --features cpal-playback --lib seam::audio::playback
+
       - name: Test scheduled intake with the built CPT CLI
         if: runner.os != 'Windows'
         shell: bash

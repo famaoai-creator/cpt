@@ -36,6 +36,19 @@ pub struct Input {
     pub uid: Option<String>,
 }
 
+/// Only the registered host settings select the output. A driver cannot request
+/// a native device or change the permitted command line.
+#[derive(Debug, Default, Deserialize)]
+#[serde(tag = "backend", rename_all = "lowercase", deny_unknown_fields)]
+pub enum PlaybackOutput {
+    #[default]
+    Ffplay,
+    Cpal {
+        device_id: Option<String>,
+        volume_percent: Option<u8>,
+    },
+}
+
 pub struct AvFoundation;
 
 /// Linux: audio through PulseAudio (or PipeWire's PulseAudio server), whose monitor
