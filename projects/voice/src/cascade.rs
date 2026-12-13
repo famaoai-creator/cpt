@@ -103,12 +103,16 @@ pub(super) async fn synthesize(
     timeout: Duration,
 ) -> Result<Reply> {
     tokio::time::timeout(timeout, async {
+        let done = crate::stage("generating reply");
         let response = reasoning.reason(language, request).await?;
+        done();
         let reply: Reply = serde_json::from_slice(&response)?;
         if reply.schema != "cpt.voice-reply/1" || reply.text.trim().is_empty() {
             return Err("invalid reasoning response".into());
         }
+        let done = crate::stage("synthesizing speech");
         tts.synthesize(language, &reply.text, synth).await?;
+        done();
         Ok::<_, Box<dyn std::error::Error>>(reply)
     })
     .await

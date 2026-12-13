@@ -135,6 +135,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
         },
         Source::Device { cpt, event, .. } => destination.map(|host| ExternalPermit { cpt, event, host, path: None }),
     };
+    let mut native_mic = false;
     let (wav, device, deadline) = match source {
         Source::Recording { path: input, .. } => {
             let wav = WavReader::open(input)?;
@@ -148,16 +149,26 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             if config["live"].as_bool() != Some(true) {
                 return Err("stream worker profile requires live = true to receive device audio".into());
             }
-            (None, Some((cpt, event, play)), Duration::from_secs(72))
+            let info = Cpt::new(cpt).call_bounded(&["capture-audio", "check-stream", event], "cpt.capture-audio/1", 65536)?.value;
+            if info["event"] != event || info["authorized"] != true {
+                return Err("invalid audio stream grant".into());
+            }
+            let seconds = info["remaining_seconds"].as_u64().filter(|v| (1..=43200).contains(v)).ok_or("invalid live duration")?;
+            if play && info["playback_granted"] != true {
+                return Err("this event does not have an audio playback grant".into());
+            }
+            native_mic = info["stream_input"] == "cpal";
+            (None, Some((cpt, event, play)), Duration::from_secs(seconds + 10))
         }
     };
     let input_track = match config.get("input_track") {
-        None => None,
+        None => native_mic.then_some("microphone"),
         Some(value) => match value.as_str() {
             Some(track @ ("microphone" | "loopback")) => Some(track),
             _ => return Err("input_track must be microphone or loopback".into()),
         },
     };
+    super::status("starting worker");
     let session = tempfile::Builder::new().prefix("voice-").tempdir()?;
     let id = session.path().file_name().and_then(|name| name.to_str()).ok_or("invalid session ID")?;
     let mut artifact = output_path.map(|path| tempfile::NamedTempFile::new_in(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)).transpose()?;
@@ -169,6 +180,10 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             let mut worker = if let Some((worker_type, profile)) = local_worker {
                 let mut worker = Command::new(std::env::current_exe()?);
                 worker.args([worker_type, cpt, profile]);
+                worker.env_remove("VOICE_LIVE_STATUS");
+                if super::STATUS.get() == Some(&true) {
+                    worker.env("VOICE_LIVE_STATUS", "1");
+                }
                 if mode == "translation" {
                     worker.arg(target);
                 }
@@ -230,6 +245,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             let mut speaker = player.as_mut().and_then(|child| child.stdin.take());
             let started = Instant::now();
 
+            let input_done = tokio::sync::Notify::new();
             let send = async {
                 let ((seq, sent_samples), digest) = if let Some(wav) = wav {
                     let mut sent_samples = 0;
@@ -264,6 +280,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                     let (cpt, event, _) = device.ok_or("missing capture source")?;
                     (send_device(&mut stdin, cpt, event, destination, input_track, authorized.as_ref()).await?, None)
                 };
+                input_done.notify_one();
                 let input_end_ms = started.elapsed().as_millis() as u64;
                 stdin.write_u8(CONTROL).await?;
                 stdin.write_u32_le(14).await?;
@@ -277,7 +294,9 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             let session = async move {
                 // Poll both directions concurrently so neither pipe can deadlock the other.
                 let send = async { tokio::time::timeout(deadline, send).await.map_err(|_| "stream worker exceeded session deadline")? };
-                let paired = join_streams(send, receive(stdout, started, mode, sink, &mut speaker, progress)).await?;
+                let paired =
+                    join_streams(send, receive(stdout, started, mode, sink, &mut speaker, progress, if device.is_some() { 43200 } else { MAX_SECONDS }))
+                        .await?;
                 if !child.wait().await?.success() {
                     return Err("stream worker exited unsuccessfully".into());
                 }
@@ -323,8 +342,15 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             let input_deadline = started + deadline;
             let mut until = input_deadline + drain_timeout;
             let ((sent, received), playback) = loop {
-                if let Ok(result) = tokio::time::timeout_at(until, &mut session).await {
-                    break result?;
+                tokio::select! {
+                    result=&mut session=>break result?,
+                    // An input can finish well before its grant (e.g. a file-backed
+                    // device). A stuck worker must not inherit the rest of the event.
+                    _=input_done.notified(), if device.is_some()=>{
+                        until=until.min(Instant::now()+Duration::from_secs(10)+drain_timeout);
+                        continue;
+                    }
+                    _=sleep_until(until)=>{}
                 }
                 let next = last_output.get() + drain_timeout;
                 if drain_timeout.is_zero() || next <= until {
@@ -361,6 +387,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
     if let (Some(file), Some(path)) = (artifact, output_path) {
         file.persist_noclobber(path)?;
     }
+    super::status("finished");
     Ok(json!({
         "schema": "cpt.voice-stream-report/1",
         "session_id": id,
@@ -408,6 +435,10 @@ struct PlaybackStats {
     resets: u64,
     volume_percent: Option<u8>,
     nonzero_frames: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_callback_to_buffer_end_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peak_queue_frames: Option<u64>,
 }
 
 fn playback_report(bytes: &[u8]) -> Result<Option<PlaybackStats>> {
@@ -608,6 +639,9 @@ async fn send_device(
                 if !filled.is_multiple_of(sample_bytes) {
                     return Err("CPT device seam returned incomplete PCM".into());
                 }
+                if seq == 0 {
+                    super::status("listening");
+                }
                 if input_track.is_some() {
                     send_audio(stdin, seq, &frame[..filled]).await?;
                 } else {
@@ -636,8 +670,16 @@ fn device_stream_failure(diagnostic: &[u8]) -> &'static str {
     let text = String::from_utf8_lossy(diagnostic);
     if text.contains("audio input ended before the authorized stream finished") {
         "CPT device stream failed: audio input ended early"
-    } else if text.contains("meeting capture authorization expired or was revoked") {
+    } else if text.contains("capture authorization expired or was revoked") {
         "CPT device stream failed: capture authorization expired or was revoked"
+    } else if text.contains("CPAL input queue overflow") {
+        "CPT device stream failed: CPAL input queue overflow"
+    } else if text.contains("CPAL input device failed") || text.contains("CPAL input stalled") {
+        "CPT device stream failed: check the selected CPAL input and microphone permission"
+    } else if text.contains("select CPAL inputs") || text.contains("no loopback selected") {
+        "CPT device stream failed: run cpt capture-audio inputs and select <event> --stream <mic> [<loopback>]"
+    } else if text.contains("CPAL output consumer stalled") {
+        "CPT device stream failed: the downstream audio consumer stalled"
     } else if text.contains("audio stream exceeded its time limit") {
         "CPT device stream failed: audio input timed out"
     } else {
@@ -743,6 +785,7 @@ async fn receive(
     mut sink: Option<WavWriter<BufWriter<&mut File>>>,
     speaker: &mut Option<tokio::process::ChildStdin>,
     last_output: &std::cell::Cell<Instant>,
+    max_seconds: u32,
 ) -> Result<Output> {
     let cascade = mode == "cascade";
     let mut committed_samples = 0_u64;
@@ -785,8 +828,11 @@ async fn receive(
                 }
                 let seq = u64::from_le_bytes(body[..8].try_into()?);
                 let clock = u64::from_le_bytes(body[8..16].try_into()?);
-                if seq != wire_sequence || clock != seq * FRAME_MS || seq >= u64::from(MAX_SECONDS) * 1000 / FRAME_MS {
+                if seq != wire_sequence || clock != seq * FRAME_MS || seq >= u64::from(max_seconds) * 1000 / FRAME_MS {
                     return Err("invalid output sequence or sample clock".into());
+                }
+                if wire_sequence == 0 && !tagged {
+                    super::status("receiving audio");
                 }
                 wire_sequence += 1;
                 let pcm = &body[header..length];
@@ -831,7 +877,7 @@ async fn receive(
                     if let Some(window) = source_window {
                         if mode != "translation"
                             || window.input_end_sample <= window.input_start_sample
-                            || window.input_end_sample > u64::from(SAMPLE_RATE) * u64::from(MAX_SECONDS)
+                            || window.input_end_sample > u64::from(SAMPLE_RATE) * u64::from(max_seconds)
                             || window.output_start_sample != committed_samples
                             || window.output_end_sample <= window.output_start_sample
                             || window.stages.as_ref().is_some_and(|stages| {
@@ -857,11 +903,12 @@ async fn receive(
                 }
                 Event::ResponseBegin { id, last_voice_to_response_ms, input_end_sample } if cascade => {
                     turns.begin(id)?;
+                    super::status("responding");
                     response_caption_start = captions.len();
                     if response_timings.len() >= 4096 {
                         return Err("too many response timings".into());
                     }
-                    if input_end_sample.is_some_and(|sample| sample == 0 || sample > u64::from(SAMPLE_RATE) * u64::from(MAX_SECONDS)) {
+                    if input_end_sample.is_some_and(|sample| sample == 0 || sample > u64::from(SAMPLE_RATE) * u64::from(max_seconds)) {
                         return Err("invalid response input sample".into());
                     }
                     response_start = Some(ResponseTiming {
@@ -878,6 +925,7 @@ async fn receive(
                     });
                 }
                 Event::SpeechCandidate { id } if cascade => {
+                    super::status("checking interruption");
                     if interruption_timings.len() >= 4096 {
                         return Err("too many interruption timings".into());
                     }
@@ -887,6 +935,7 @@ async fn receive(
                 Event::SpeechDecision { id, verdict } if cascade => {
                     let cancel = matches!(&verdict, Verdict::Cancel);
                     let resumed = turns.decide(id, verdict)?;
+                    super::status(if cancel { "response cancelled" } else { "response resumed" });
                     let candidate = candidate_at.take().ok_or("missing interruption candidate time")?;
                     let decided = Instant::now();
                     let mut stop_packet_ms = None;
@@ -931,6 +980,7 @@ async fn receive(
                     provider_audio_seconds = Some(seconds);
                 }
                 Event::ResponseEnd { id } if cascade => {
+                    super::status("response ended");
                     turns.finish(id)?;
                     finish_response_captions(&mut captions[response_caption_start..], id, "completed");
                     response_timings.extend(response_start.take().filter(|timing| timing.response_begin_to_pcm_ms.is_some()));

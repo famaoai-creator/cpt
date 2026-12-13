@@ -83,6 +83,7 @@ pathlib.Path({str(base / "played.pcm")!r}).write_bytes(first + sys.stdin.buffer.
             'output = "work/clips"\nsegment_seconds = 60\ncamera_fps = 60\n'
             f'[[grants]]\nevent = "pilot"\nstart_unix = {now - 1}\nend_unix = {now + 40}\ncamera = true\nstream = true\nplayback = true\ndestinations = ["audio.example", "not-allowed.example"]\n'
             'window = { app = "Test Browser", title = "Release Meeting" }\n'
+            f'[[grants]]\nevent = "long"\nstart_unix = {now - 1}\nend_unix = {now + 420}\nstream = true\nstream_tail_seconds = 65\n'
             f'[[grants]]\nevent = "audio-only"\nstart_unix = {now - 1}\nend_unix = {now + 25}\n'
             f'[[grants]]\nevent = "expired"\nstart_unix = {now - 30}\nend_unix = {now - 10}\nstream = true\n'
             f'[[grants]]\nevent = "replay"\nstart_unix = {now - 1}\nend_unix = {now + 40}\n'
@@ -313,6 +314,15 @@ else:
                 cwd=compartment, env=env, capture_output=True, timeout=12,
             )
 
+        # The fixture generates PCM faster than wall time. Cross the 300 s
+        # recording boundary without making CI wait five minutes.
+        terminal([cpt, "capture-audio", "select", "long", "uid:mic", "uid:loop"], compartment, env)
+        grant = call("check-stream", "long")
+        assert grant["expires"] == now + 420 and grant["remaining_seconds"] > 365
+        assert grant["stream_input"] == "ffmpeg" and not grant["playback_granted"]
+        continuous = voice("long", "--status")
+        assert continuous.returncode == 0 and b"[voice] listening" in continuous.stderr, continuous.stderr
+        assert json.loads(continuous.stdout)["input_samples"] > 300 * 16000
         live = voice("pilot", "--output", "voice.wav")
         assert live.returncode == 0, live.stderr
         report = json.loads(live.stdout)

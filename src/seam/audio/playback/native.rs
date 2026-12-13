@@ -21,6 +21,8 @@ struct State {
     consumed: AtomicUsize,
     discarded: AtomicUsize,
     empty_transitions: AtomicUsize,
+    peak_queue: AtomicUsize,
+    max_latency: AtomicUsize,
     presentation_ms: AtomicUsize,
     nonzero: AtomicUsize,
 }
@@ -59,6 +61,8 @@ impl Renderer {
         }
         // A single packet must not wait forever for a second packet.
         let available = self.queue.slots();
+        self.state.peak_queue.fetch_max(available, Relaxed);
+        self.state.max_latency.fetch_max(latency.as_millis() as usize, Relaxed);
         if !self.active && available > 0 {
             self.active = available >= self.prefill || self.waiting >= self.prefill || self.state.finishing.load(Acquire);
             self.waiting = if self.active { 0 } else { self.waiting + data.len() / self.channels };
@@ -246,6 +250,8 @@ impl Output for Player<'_> {
             "volume_percent":(self.gain * 100.).round() as u8, "nonzero_frames":state.nonzero.load(Relaxed),
             "rendered_frames":stream.submitted - discarded, "discarded_frames":discarded,
             "queue_empty_transitions":state.empty_transitions.load(Relaxed),
+            "max_callback_to_buffer_end_ms":state.max_latency.load(Relaxed),
+            "peak_queue_frames":state.peak_queue.load(Relaxed),
             "resets":state.generation.load(Relaxed)
         }))
     }

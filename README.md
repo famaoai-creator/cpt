@@ -8,7 +8,7 @@
 
 ## 10 分で試す — A 社の資料を B 社に開示する
 
-Rust と Cargo がある環境で、リポジトリのルートから `cargo install --locked --path .` を実行します。初回ビルドには時間がかかります。`cpt --version` で起動を確認してください。
+Rust と Cargo がある環境で、リポジトリのルートから `cargo install --locked --path .` を実行します。Linux では標準の音声入出力用に ALSA の開発パッケージ（Ubuntu では `libasound2-dev`）と `pkg-config` を先にインストールしてください。CPAL を含めない場合は `--no-default-features` を追加します。初回ビルドには時間がかかります。`cpt --version` で起動を確認してください。
 
 この例は macOS または Linux のシェル用です。エージェントへのログインも顧客データも使いません。次の 3 つを同じシェルで順に実行します。
 

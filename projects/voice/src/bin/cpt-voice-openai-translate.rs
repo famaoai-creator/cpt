@@ -77,7 +77,7 @@ fn main() -> Result<()> {
             .map_err(|_| "OpenAI voice WebSocket connection timed out")?
             .map_err(|_| "OpenAI voice WebSocket connection rejected")?;
         let (sink, stream) = socket.split();
-        tokio::time::timeout(Duration::from_secs(70), bridge(sink, stream, tokio::io::stdin(), tokio::io::stdout(), session))
+        tokio::time::timeout(Duration::from_secs(12 * 3600 + 60), bridge(sink, stream, tokio::io::stdin(), tokio::io::stdout(), session))
             .await
             .map_err(|_| "OpenAI voice session timed out")?
     });

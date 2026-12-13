@@ -188,19 +188,22 @@ impl CaptureDevices {
         }
         #[cfg(unix)]
         if self.can_stream_mono() {
-            let inputs = self.split_commands(microphone, loopback, seconds)?.into_iter().map(CapturePipe::start).collect::<Result<Vec<_>, _>>()?;
+            let inputs = self.split_commands(false, microphone, loopback, seconds)?.into_iter().map(CapturePipe::start).collect::<Result<Vec<_>, _>>()?;
             let mut pcm = Vec::new();
             forward_pcm(inputs, &mut pcm, timeout, max, 4, authorize, finish)?;
             return Ok(pcm);
         }
-        collect_until(self.capture_command(microphone, loopback, seconds)?, false, max, timeout, authorize, finish)
+        collect_until(self.capture_command(false, microphone, loopback, seconds)?, false, max, timeout, authorize, finish)
     }
 
-    fn capture_command(&self, microphone: &Input, loopback: &Input, seconds: u32) -> Result<Command, String> {
+    fn capture_command(&self, live: bool, microphone: &Input, loopback: &Input, seconds: u32) -> Result<Command, String> {
         if microphone.index == loopback.index {
             return Err("microphone and loopback must be different inputs".into());
         }
         let mut job = self.job(CAPTURE);
+        if live && seconds > SEGMENT_SECONDS_MAX {
+            job.options.insert("live".into(), "true".into());
+        }
         job.options.extend([
             ("microphone".into(), microphone.index.to_string()),
             ("loopback".into(), loopback.index.to_string()),
@@ -360,9 +363,9 @@ impl CaptureDevices {
     #[cfg(unix)]
     pub fn stream(&self, microphone: &Input, loopback: &Input, seconds: u32, authorize: impl FnMut() -> Result<(), String>) -> Result<usize, String> {
         if self.can_stream_mono() {
-            return Self::stream_commands(self.split_commands(microphone, loopback, seconds)?, seconds, 4, authorize);
+            return Self::stream_commands(self.split_commands(true, microphone, loopback, seconds)?, seconds, 4, authorize);
         }
-        Self::stream_command(self.capture_command(microphone, loopback, seconds)?, seconds, 4, authorize)
+        Self::stream_command(self.capture_command(true, microphone, loopback, seconds)?, seconds, 4, authorize)
     }
 
     #[cfg(unix)]
@@ -370,7 +373,7 @@ impl CaptureDevices {
         if !self.can_stream_mono() {
             return Err("the device driver does not declare mono capture".into());
         }
-        Self::stream_command(self.mono_command(input, seconds)?, seconds, 2, authorize)
+        Self::stream_command(self.mono_command(true, input, seconds)?, seconds, 2, authorize)
     }
 
     fn can_stream_mono(&self) -> bool {
@@ -378,19 +381,22 @@ impl CaptureDevices {
     }
 
     #[cfg(unix)]
-    fn mono_command(&self, input: &Input, seconds: u32) -> Result<Command, String> {
+    fn mono_command(&self, live: bool, input: &Input, seconds: u32) -> Result<Command, String> {
         let mut job = self.job(CAPTURE_MONO);
+        if live && seconds > SEGMENT_SECONDS_MAX {
+            job.options.insert("live".into(), "true".into());
+        }
         job.options.extend([("input".into(), input.index.to_string()), ("seconds".into(), seconds.to_string())]);
         named(&mut job, "input", input);
         self.command(&job)
     }
 
     #[cfg(unix)]
-    fn split_commands(&self, microphone: &Input, loopback: &Input, seconds: u32) -> Result<Vec<Command>, String> {
+    fn split_commands(&self, live: bool, microphone: &Input, loopback: &Input, seconds: u32) -> Result<Vec<Command>, String> {
         if microphone.index == loopback.index {
             return Err("microphone and loopback must be different inputs".into());
         }
-        Ok(vec![self.mono_command(microphone, seconds)?, self.mono_command(loopback, seconds)?])
+        Ok(vec![self.mono_command(live, microphone, seconds)?, self.mono_command(live, loopback, seconds)?])
     }
 
     #[cfg(unix)]

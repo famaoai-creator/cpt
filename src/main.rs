@@ -370,6 +370,9 @@ Documents and media (engines the data's label allows; checked and logged):
   cpt capture-audio devices | select <event-id> [<microphone> <loopback>] | probe <event-id> | capture <event-id> | stream <event-id> [--to <host>] | play <event-id> | stop <event-id> | done <event-id>
                                            record a granted or scheduled agenda event from approved audio inputs; stop: stop recording
                                            (early, it holds the rule that started it); done: the event is over
+  cpt capture-audio probe <event-id> --stream    check selected CPAL inputs for one second without saving audio
+  cpt capture-audio check-stream <event-id>     inspect the live grant without opening devices
+  cpt capture-audio stream-mono <event-id> microphone|loopback [--to <host>]
   cpt capture-audio begin-stream|check-stream <event-id> --to <host> [--invocation <id>]
   cpt capture-audio begin-replay|check-replay <event-id> --to <host> --file <path> [--invocation <id>]
   cpt capture-audio end-io <invocation>     begin, re-check or end one bounded continuous-I/O invocation

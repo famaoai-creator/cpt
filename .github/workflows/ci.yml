@@ -51,6 +51,10 @@ jobs:
       - name: Install stable Rust and Clippy
         run: rustup toolchain install stable --profile minimal --component clippy
 
+      - name: Install ALSA development headers for CPAL
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+
       - name: Clippy (Linux and macOS)
         if: runner.os != 'Windows'
         run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
@@ -59,12 +63,11 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo +stable test --locked --workspace
 
-      - name: Install ALSA development headers for CPAL
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
-
       - name: Test CPAL input and playback without opening an audio device
         run: cargo +stable test --locked -p cpt --features cpal-input,cpal-playback --lib seam::audio
+
+      - name: Check external audio backends without CPAL
+        run: cargo +stable check --locked -p cpt --no-default-features
 
       - name: Test scheduled intake with the built CPT CLI
         if: runner.os != 'Windows'

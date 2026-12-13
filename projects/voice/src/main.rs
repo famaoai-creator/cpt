@@ -241,10 +241,25 @@ pub(crate) fn worker(program: impl AsRef<std::ffi::OsStr>, extra: &[String]) -> 
     command
 }
 
+// Each CLI process owns a single session. Keep progress off both PCM and JSON pipes.
+static STATUS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn status(message: &str) {
+    if STATUS.get() == Some(&true) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr().lock(), "[voice] {message}");
+    }
+}
+fn stage(name: &'static str) -> impl FnOnce() {
+    status(name);
+    let start = std::time::Instant::now();
+    move || status(&format!("{name} completed in {} ms", start.elapsed().as_millis()))
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [worker, exe, profile] if worker == "cascade-worker" => {
+            let _ = STATUS.set(std::env::var_os("VOICE_LIVE_STATUS").is_some());
             return cascade_live::worker(&Cpt::new(exe).extension_settings("voice")?, profile);
         }
         [worker, exe, profile, target] if worker == "translation-worker" => {
@@ -282,7 +297,7 @@ fn main() -> Result<()> {
         _ => {}
     }
     let [flag, exe, verb, input, provider, rest @ ..] = args.as_slice() else {
-        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play for live commands] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>\n       cpt-voice --settings <absolute-cpt> transcribe-utterance <provider>   (a 16 kHz mono WAV of at most 60 s on stdin)\n       cpt-voice check-settings   (cpt.settings-check-request/1 on stdin)".into());
+        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play] [--status for live commands] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>\n       cpt-voice --settings <absolute-cpt> transcribe-utterance <provider>   (a 16 kHz mono WAV of at most 60 s on stdin)\n       cpt-voice check-settings   (cpt.settings-check-request/1 on stdin)".into());
     };
     if flag != "--settings" {
         return Err("expected --settings".into());
@@ -329,6 +344,16 @@ fn main() -> Result<()> {
                 [flag, event, rest @ ..] if flag == "--event" && matches!(verb, "replay-duplex" | "replay-translation") => (Some(event.as_str()), rest),
                 _ => (None, args),
             };
+            let mut options = args.to_vec();
+            if verb.starts_with("live-") {
+                use std::io::IsTerminal;
+                let flag = options.iter().position(|arg| arg == "--status");
+                if let Some(index) = flag {
+                    options.remove(index);
+                }
+                let _ = STATUS.set(flag.is_some() || std::io::stderr().is_terminal());
+            }
+            let args = options.as_slice();
             let (play, args) = if verb.starts_with("live-") {
                 match args {
                     [flag, rest @ ..] if flag == "--play" => (true, rest),

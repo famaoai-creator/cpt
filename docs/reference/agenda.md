@@ -282,7 +282,7 @@ device = "camera"
     - **Linux：** PulseAudio の源（`ffmpeg -sources pulse`）。`uid` は源の名前です。相手の声は、出力の「モニター」（`<出力>.monitor`）を選びます。カメラは Video4Linux2（`uid` は `/dev/video0` など）。PipeWire の機械は pipewire-pulse があれば同じです。
     - **Windows：** DirectShow（`ffmpeg -list_devices true -f dshow -i dummy`）。`uid` は機器の別名（`@device_cm_…`）、無ければ名前です。名前に `:` や `"` があれば開きません（別の機器を名指しできるため）。相手の声は、ループバックの機器（サウンドの設定で有効にした「ステレオ ミキサー」、または VB-CABLE などの仮想ケーブル）を選びます。ffmpeg の DirectShow は、出力そのものは録れません。
     - **長さ：** PulseAudio と DirectShow の時刻は壁時計なので、区間の長さは時刻（`-t`）ではなくサンプルの数（`atrim=end_sample`）で決めます。AVFoundation は今までどおりです。
-    - **配信（`stream`・`stream-mono`）** は、既定の外部プログラム経由では Unix 用です。Windows を含むライブ入力には [CPAL](../../projects/playground/README.md#cpal-でのライブ入力) を選べます。録音用の選択とは別に `inputs` で一覧を取得し、`select <event-id> --stream` で機器を指定します。
+    - **配信（`stream`・`stream-mono`）** は、Windows を含めて [CPAL](../../projects/playground/README.md#cpal-でのライブ入力) が標準です。外部プログラム経由の入力は Unix 用です。配信は保存用の区間をまたいで許可時間内で継続します。録音用の選択とは別に `inputs` で一覧を取得し、`select <event-id> --stream` で機器を指定します。
   - **選び方：** `<config>/devices.toml` の `[use]` に書いたものを使います。書いていなければ、その機械で動くもののうち、運用者が足した backend を優先し、その次に優先度の高い組み込みを使います。Wayland では `grim` が X11 の `import` より先です。
   - **運用者が足す：** `devices.toml` に、機器ごとに決まった置き換えだけを使う命令として書きます。命令の各語は、そのまま1つの引数になります（シェルを通しません）。
 

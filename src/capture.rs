@@ -396,10 +396,14 @@ fn valid_destination(host: &str) -> bool {
         })
 }
 
-fn limit(grant: &Grant, seconds: u32, now: i64) -> Result<(i64, i64), String> {
+fn event_window(grant: &Grant, now: i64) -> Result<(i64, i64), String> {
     if !(grant.start_unix..grant.end_unix).contains(&now) {
         return Err("the recording grant is outside its approved time window".into());
     }
+    Ok((grant.start_unix, grant.end_unix))
+}
+fn limit(grant: &Grant, seconds: u32, now: i64) -> Result<(i64, i64), String> {
+    event_window(grant, now)?;
     let slot = grant.start_unix + (now - grant.start_unix) / i64::from(seconds) * i64::from(seconds);
     Ok((slot, grant.end_unix.min(slot.saturating_add(i64::from(seconds)))))
 }
@@ -444,7 +448,14 @@ pub fn run(
         return Err("capture requires a compartment".into());
     };
     crate::expiry::allows_now(&place.root, &label, crate::expiry::Use::Any).map_err(|why| format!("capture requires an active compartment: {why}"))?;
-    let backend: Backend = serde_json::from_value(reg.settings.clone()).map_err(|e| e.to_string())?;
+    let mut backend: Backend = serde_json::from_value(reg.settings.clone()).map_err(|e| e.to_string())?;
+    let (default_input, default_output) = cpt_adapter::driver::media::audio_defaults(&reg.settings);
+    if cfg!(feature = "cpal-input") && default_input && reg.settings.get("stream_input").is_none() {
+        backend.stream_input = StreamInput::Cpal;
+    }
+    if cfg!(feature = "cpal-playback") && default_output && reg.settings.get("playback_output").is_none() {
+        backend.playback_output = cpt_adapter::driver::media::PlaybackOutput::Cpal { device_id: None, volume_percent: None };
+    }
     if !backend.folder.is_absolute() || backend.folder.canonicalize().map_err(|e| format!("{}: {e}", backend.folder.display()))? != place.dir {
         return Err("capture settings need the current compartment folder".into());
     }
@@ -458,8 +469,10 @@ pub fn run(
     let native_selection = native && matches!(args, ["select", _, "--stream", ..]);
     let native_stream = native && matches!(args, ["stream" | "stream-mono", ..]);
     let inputs_only = !camera && !window && args == ["inputs"];
+    let stream_probe = native && (matches!(args, ["probe", _, "--stream"]) || (default_input && matches!(args, ["probe", _])));
     let native_control = native && matches!(args, ["begin-stream" | "check-stream" | "stop" | "done", ..]);
     let programs = if inputs_only
+        || stream_probe
         || native_selection
         || native_stream
         || native_control
@@ -567,6 +580,7 @@ pub fn run(
         ["capture", event, "--window", _, _, "--after-window", _] if after_window.is_some() => {
             (*event, None, false, None)
         }
+        ["check-stream", event] if !camera && !window => (*event, None, false, None),
         ["stream" | "begin-stream" | "check-stream", event, "--to", host] => (*event, None, false, Some(*host)),
         ["check-stream", event, "--to", host, "--invocation", _] => (*event, None, false, Some(*host)),
         ["stream-mono", event, _] => (*event, None, false, None),
@@ -577,10 +591,11 @@ pub fn run(
         ["check-replay", event, "--to", host, "--file", _, "--invocation", _] => {
             (*event, None, false, Some(*host))
         }
+        ["probe", event, "--stream"] if stream_probe => (*event, None, true, None),
         ["probe", event] => (*event, None, true, None),
         ["select", event, options @ ..] => (*event, Some(options), false, None),
         ["start", event] | ["start", event, "--minutes", _] if !camera && !window => (*event, None, false, None),
-        _ => return Err("expected devices | recordings | start <event> [--minutes <n>] | select <event> | probe <event> | capture <event> | stream <event> | play <event> | stop <event> | done <event> | screen <event> | evidence <event> (cpt help capture-audio)".into()),
+        _ => return Err("expected devices | inputs | outputs | recordings | start <event> [--minutes <n>] | select <event> [--stream <mic> [<loopback>]] | probe <event> [--stream] | capture <event> | check-stream <event> | stream <event> | stream-mono <event> <track> | play <event> | stop <event> | done <event> | screen <event> | evidence <event> (cpt help capture-audio)".into()),
     };
     if !crate::name::id_ok(event) {
         return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})").into());
@@ -766,7 +781,11 @@ pub fn run(
             return Err("calendar window does not match the approved recording grant".into());
         }
     }
-    if grants.next().is_some() || grant.start_unix < 0 || grant.end_unix <= grant.start_unix || grant.end_unix - grant.start_unix > 12 * 3600 {
+    if grants.next().is_some()
+        || grant.start_unix < 0
+        || grant.end_unix <= grant.start_unix
+        || grant.end_unix - grant.start_unix > i64::from(cpt_adapter::driver::media::LIVE_SECONDS_MAX)
+    {
         return Err("an event requires a unique recording grant of at most 12 hours".into());
     }
     if matches!(args, ["evidence", _]) {
@@ -779,12 +798,15 @@ pub fn run(
     if playing && (camera || !grant.playback) {
         return Err("this event does not have an audio playback grant".into());
     }
-    if (streaming || (checking && replay.is_none())) && (camera || !grant.stream) {
+    if (streaming || stream_probe || (checking && replay.is_none())) && (camera || !grant.stream) {
         return Err("this event does not have an audio stream grant (set stream = true on its grant)".into());
     }
     let stream_tail = grant.stream_tail_seconds.unwrap_or(2);
-    if (streaming || (checking && replay.is_none())) && grant.stream_tail_seconds.is_some() && !(2..settings.segment_seconds).contains(&stream_tail) {
-        return Err("stream_tail_seconds must be at least 2 and shorter than the segment".into());
+    if (streaming || (checking && replay.is_none()))
+        && grant.stream_tail_seconds.is_some()
+        && !(2..(grant.end_unix - grant.start_unix) as u32).contains(&stream_tail)
+    {
+        return Err("stream_tail_seconds must be at least 2 and shorter than the event grant".into());
     }
     if camera && !grant.camera {
         return Err("this event does not have a camera grant (set camera = true on its grant)".into());
@@ -818,19 +840,19 @@ pub fn run(
             }
             replay_file = Some(relative.to_string_lossy().into_owned());
         }
-        // Live device I/O is rebound at every recording segment. A file replay is one use of
-        // the event's grant instead: Voice may replay up to two hours, so tying it to the
-        // current segment would revoke authorized long files early.
-        let (slot, expires) = if replay.is_some() {
-            if !(grant.start_unix..grant.end_unix).contains(&now) {
-                return Err("the recording grant is outside its approved time window".into());
-            }
-            (grant.start_unix, grant.end_unix)
-        } else {
-            limit(grant, settings.segment_seconds, now)?
-        };
+        // Only saved files are split at recording boundaries. A live invocation
+        // remains bound to the original event, registration and destination.
+        let (slot, expires) = event_window(grant, now)?;
         if crate::autonomy::held(state, &[format!("compartment:{}", place.compartment)])?.is_some() {
             return Err("the recording compartment is held".into());
+        }
+        if replay.is_none() {
+            if stopped(state, place, event)? {
+                return Err("this audio event was stopped".into());
+            }
+            if requested_invocation.is_none() && expires - now <= i64::from(stream_tail) {
+                return Err("the authorized audio stream is ending".into());
+            }
         }
         let beginning = matches!(args.first(), Some(&"begin-stream") | Some(&"begin-replay"));
         let mut invocation = if beginning {
@@ -892,6 +914,12 @@ pub fn run(
         }
         let mut response = json!({"event":event,"destination":destination,"authorized":true,
             "slot":slot,"expires":expires,"registration_sha256":reg.sha256});
+        if replay.is_none() {
+            response["remaining_seconds"] = json!(expires - now);
+            response["stream_input"] = json!(backend.stream_input);
+            response["stream_tail_seconds"] = json!(stream_tail);
+            response["playback_granted"] = json!(grant.playback);
+        }
         if let Some(opened) = invocation.take() {
             response["invocation"] = json!(opened.id);
         }
@@ -909,7 +937,7 @@ pub fn run(
     let identity = serde_json::to_vec(&(&place.root, &place.compartment, event)).map_err(|e| e.to_string())?;
     let tag = if camera {
         "-camera"
-    } else if native_selection || native_stream {
+    } else if native_selection || native_stream || stream_probe {
         "-cpal"
     } else {
         ""
@@ -989,7 +1017,8 @@ pub fn run(
         }
         return Ok(json!({"event":event,"status":"busy","usable":false}));
     };
-    let (slot, end) = limit(grant, settings.segment_seconds, crate::clock::now_unix())?;
+    let now = crate::clock::now_unix();
+    let (slot, end) = if streaming || playing || stream_probe { event_window(grant, now)? } else { limit(grant, settings.segment_seconds, now)? };
     if after_window.is_some_and(|confirmed| confirmed != slot) {
         return Ok(json!({"event":event,"status":"window-not-confirmed","slot":slot}));
     }
@@ -1049,7 +1078,7 @@ pub fn run(
     };
     let target = targets.as_ref().map(|targets| targets[0].1.clone());
 
-    let chosen = if window {
+    let chosen = if window || playing {
         None
     } else {
         match std::fs::read(&selection_path) {
@@ -1165,7 +1194,8 @@ pub fn run(
     if budget < if playing { 1 } else { 3 } {
         return Err("the authorized recording segment is ending".into());
     }
-    if streaming || playing {
+    if streaming || playing || stream_probe {
+        let mut capture = None;
         let devices = devices()?;
         authorize()?;
         let remaining = end - crate::clock::now_unix();
@@ -1180,26 +1210,63 @@ pub fn run(
             })
         } else {
             (|| -> Result<usize, String> {
-                let inputs = if native_stream { devices.native_inputs()? } else { devices.devices(false)? };
-                let choice = chosen.as_ref().ok_or(if native_stream {
+                let inputs = if native { devices.native_inputs()? } else { devices.devices(false)? };
+                let choice = chosen.as_ref().ok_or(if native {
                     "select CPAL inputs with capture-audio select <event-id> --stream <microphone> [<loopback>]"
                 } else {
                     "select both audio devices for this event first"
                 })?;
                 authorize()?;
-                let seconds = end - crate::clock::now_unix() - i64::from(stream_tail);
+                let seconds = if stream_probe { 1 } else { end - crate::clock::now_unix() - i64::from(stream_tail) };
                 if seconds <= 0 {
                     return Err("the authorized audio stream is ending".into());
                 }
                 let input = |track| {
                     let selector = if track == "loopback" { &choice.loopback } else { &choice.microphone };
-                    select(&inputs, selector.as_ref().ok_or("no input selected for the requested track")?)
+                    let missing = if native && track == "loopback" {
+                        "no loopback selected. Use stream-mono <event-id> microphone or select <event-id> --stream <mic> <loopback>"
+                    } else {
+                        "no input selected for the requested track"
+                    };
+                    select(&inputs, selector.as_ref().ok_or(missing)?)
                 };
                 let first = input(mono.unwrap_or("microphone"))?;
-                let second = if mono.is_none() { Some(input("loopback")?) } else { None };
-                devices.stream_selected(native_stream, first, second, seconds as u32, authorize)
+                let second = if mono.is_none() && (!stream_probe || choice.loopback.is_some()) { Some(input("loopback")?) } else { None };
+                devices.stream_selected(native, first, second, seconds as u32, stream_probe, authorize).map(|(frames, stats)| {
+                    capture = stats;
+                    frames
+                })
             })()
         };
+        if stream_probe {
+            authorize()?;
+            let mut report = match result {
+                Ok(frames) => {
+                    let mut details = capture.ok_or("missing input statistics")?;
+                    let mut usable = true;
+                    for (i, label) in ["microphone", "loopback"].into_iter().enumerate() {
+                        if let Some(peak) = details["tracks"][i]["peak_pcm"].as_u64() {
+                            details["peak_pcm"][label] = json!(peak);
+                            details["signal_detected"][label] = json!(peak > 0);
+                            usable &= peak > 0;
+                        }
+                    }
+                    details["frames"] = json!(frames);
+                    details["usable"] = json!(usable);
+                    details["status"] = json!(if usable { "ready" } else { "no-signal" });
+                    details
+                }
+                Err(reason) => json!({"status":"unavailable","usable":false,"reason":reason}),
+            };
+            report["event"] = json!(event);
+            report["slot"] = json!(slot);
+            audit::append(
+                &place.root,
+                &json!({"tool":tool,"access":"capture","event":"capture-device-probe",
+                "event_id":event,"compartment":place.compartment,"slot":slot,"status":report["status"],"saved":false,"stream_input":"cpal"}),
+            )?;
+            return Ok(report);
+        }
         let mut row = json!({
                 "tool": tool, "access": if playing {"play"} else {"capture"}, "event": if playing {"capture-audio-play-end"} else {"capture-audio-stream-end"},
                 "event_id": event, "compartment": place.compartment, "ok": result.is_ok(),
@@ -1207,6 +1274,20 @@ pub fn run(
         });
         if streaming {
             row["stream_input"] = json!(backend.stream_input);
+        }
+        if let Some(stats) = capture {
+            row["capture"] = stats;
+        }
+        if let Err(error) = &result {
+            row["failure"] = json!(match error.as_str() {
+                "CPAL input device failed"
+                | "CPAL input queue overflow"
+                | "CPAL input stalled"
+                | "CPAL output consumer stalled"
+                | "CPAL input start skew exceeds buffer"
+                | "capture authorization expired or was revoked" => error.as_str(),
+                _ => "stream failed",
+            });
         }
         if let Some(report) = &playback {
             row["playback"] = report.clone();

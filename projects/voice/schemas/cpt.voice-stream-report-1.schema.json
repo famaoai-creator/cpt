@@ -85,6 +85,8 @@
         "backend": {"const": "cpal"},
         "sample_rate": {"type": "integer", "minimum": 1},
         "volume_percent": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+        "max_callback_to_buffer_end_ms": {"type":"integer","minimum":0},
+        "peak_queue_frames": {"type":"integer","minimum":0},
         "rendered_frames": {"type": "integer", "minimum": 0},
         "nonzero_frames": {"type": ["integer", "null"], "minimum": 0},
         "discarded_frames": {"type": "integer", "minimum": 0},

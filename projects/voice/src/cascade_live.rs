@@ -62,7 +62,9 @@ async fn recognize(stt: &Stt<'_>, wav: &Path, samples: Vec<i16>, timeout: Durati
         writer.write_sample(sample)?;
     }
     writer.finalize()?;
+    let done = crate::stage("transcribing");
     let segments = tokio::time::timeout(timeout, stt.run(wav, "microphone")).await.map_err(|_| timeout_message("live turn transcription", timeout))??;
+    done();
     validate(&segments, "microphone", duration.div_ceil(16))?;
     let text = segments.into_iter().map(|segment| segment.text).collect::<Vec<_>>().join(" ");
     Ok(JobResult::Recognized(text))
@@ -119,6 +121,7 @@ async fn run(
                         last_voice = Instant::now();
                         last_voice_sample = input_samples;
 
+                        if turn.is_empty(){crate::status("speech detected");}
                         if turn.is_empty() && job.is_none() {
                             if let Some(response) = response.as_mut().filter(|response| !response.paused) {
                                 control(&mut output, json!({"type":"speech_candidate","id":response.id})).await?;
