@@ -319,6 +319,25 @@ cpt kit list
 - **入れないもの**：ラベル、接続の `effects`、autonomy の規則は書きません。`cpt kit status` が、工程の固定（`[process.<名前>]` の sha256）まで埋めた文を示し、すべて採られたら終了コード0です。要求文の `<config>` はこの機械の設定フォルダに、`--compartment` を付けたときの `<compartment>` はそのコンパートメント名に置き換えます。ラベルの `allow` は必要な名前を含んでいれば採られたと見なし、ほかの許可が既にあっても消させません。
 - **上書きしない**：同じ名前で中身の違う工程や源があれば、何も書かずに断ります。
 
+<a id="kit-placement"></a>
+
+#### キットを退避・復帰する
+
+先に、キットのプログラムを参照する源・接続・定期実行を確認し、必要な仕事を止めてください。管理ルート内で運用者が実行します。
+
+```sh
+cpt kit detach software-factory
+cpt kit list detached
+cpt ext status
+# 再び使うとき
+cpt kit reattach software-factory
+cpt ext status
+```
+
+退避では `<config>/kits/<名前>` を `<config>/detached-kits/<名前>` に移し、復帰では逆に移します。移動の予定と結果は監査記録に残ります。`cpt.kit-placement/1` の `shared` には、キットが宣言した源・工程・Skill を示します。ほかのキットや人が使っている可能性があるため、共有ファイル、採用済みの許可や規則は変更しません。実行中の仕事も停止しません。変更を自動承認することはありません。`cpt ext status` でほかの変更も含めて確認し、すべて受け入れてよい場合にだけ `cpt ext accept` を実行してください。
+
+退避中の同名キットの再インストールや `cpt config` からの再作成、移動先の上書きは拒否します。移動のたびに `kit.toml` の名前とサイズ（1 MiB 以下）を確認し、各ファイルに `kits/<名前>/…` のパスで `config` の禁止規則を適用します。通常のファイルとディレクトリだけを使い、パスは `cpt config` と同じ制限内に収めてください。退避中の手編集もそのまま復帰するので、内容を確認してから戻してください。
+
 #### 必要な定義を宣言する（`cpt.kit/2` の `[requires]`）
 
 キットが、コンパートメントごとの定義（[定義](agenda.md#def)、`cpt def`）のうち、どの型を使うかを宣言できます。`schema = "cpt.kit/2"` にして `[requires]` を書きます（`cpt.kit/2` は `cpt.kit/1` に `[requires]` を足しただけで、ほかは同じです。`cpt.kit/1` のキットはそのまま使え、`[requires]` を書くと断ります）。

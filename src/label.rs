@@ -266,7 +266,18 @@ impl fmt::Display for Status {
 }
 
 impl Label {
+    /// Admission of a new label checks both policy and optional service settings.
     pub fn parse(text: &str) -> Result<Self, String> {
+        Self::parse_with(text, crate::scout::check)
+    }
+
+    /// An invalid service cadence must not hide a compartment. Keep every
+    /// authority, role, source and record-path check on this path.
+    pub(crate) fn for_location(text: &str) -> Result<Self, String> {
+        Self::parse_with(text, crate::scout::check_access)
+    }
+
+    fn parse_with(text: &str, check_scout: fn(&Self) -> Result<(), String>) -> Result<Self, String> {
         let l: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         if let Some(bad) = l.allow.iter().find(|n| !crate::name::word_ok(n, 253)) {
             return Err(format!("allow has an invalid name {bad:?}"));
@@ -305,7 +316,7 @@ impl Label {
             }
         }
         crate::intake::check(&l)?;
-        crate::scout::check(&l)?;
+        check_scout(&l)?;
         crate::channel::check(&l)?;
         crate::keep::check(&l)?;
         crate::expiry::check(&l)?;
@@ -422,7 +433,7 @@ fn holds(cid: &CompartmentId, before: &str, text: &str, known: &dyn Fn(&str) -> 
     if &l.compartment != cid {
         return Err(format!("the label says compartment {:?}: a label's compartment is not changed here", l.compartment.as_str()));
     }
-    if l.personal != Label::parse(before).map(|b| b.personal).unwrap_or(l.personal) {
+    if l.personal != Label::for_location(before).map(|b| b.personal).unwrap_or(l.personal) {
         return Err("whether a compartment is the person's own (personal) is not changed here".into());
     }
     if let Some(n) = l.allow.iter().find(|n| !known(n)) {
@@ -530,6 +541,11 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
     }
     if !kept(&new.intake, &old.intake) {
         return say("intake");
+    }
+    if let Some(s) = &new.scout {
+        if !old.scout.as_ref().is_some_and(|prior| s.narrows(prior)) {
+            return say("scout");
+        }
     }
     if !kept(&new.recipe, &old.recipe) {
         return say("recipe");

@@ -76,7 +76,9 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
                                            pinned sources; what would grant it only requests
   cpt kit status <name> [--compartment <c>]    each request, whether the person's files say it, and its text;
                                            for cpt.kit/2, which required/optional definitions <c> has
-  cpt kit list
+  cpt kit list [detached]
+  cpt kit detach <name> | reattach <name>  move the private kit folder only. Shared processes, sources,
+                                           skills and adopted settings stay in place. Check cpt ext status.
   cpt filter check <c> <file> [--stage intake|fact|act|send]
                                            what cpt's filters say about a content (filters.toml)
   cpt filter list [--compartment <c>]          what filters flagged, hold or refused
@@ -412,7 +414,8 @@ Intake (what comes into the compartments: the labels' [intake.<name>] and [recip
                                            read the sources that are due (--now: all), land new items
                                            in inbox/, open the recipes' works and hand those of recipes
                                            with run to their agents (--no-run: not); exit 1 if one failed
-  cpt intake watch [--tick <dur>] [<dir>]  poll again and again in this terminal (one JSON line a round)
+                                           --compartment limits origins, keeps allowed routes and skips global autonomy
+  cpt intake watch [--tick <dur>] [--compartment <c>] [<dir>]  poll again and again in this terminal (one JSON line a round)
   cpt intake put <compartment> <source> --name <file> (--text <t> | --file <path>)
                                            a program places an item in a drop source, as a person
                                            would in inbox/<source>/: checked (a drop source of the

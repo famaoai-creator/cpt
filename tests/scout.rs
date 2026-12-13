@@ -201,3 +201,91 @@ fn labels_check_the_scout() {
     let s = parse(&on).unwrap().scout.expect("uncommented, it is on");
     assert_eq!((s.role.as_str(), s.into.as_str(), s.daily), ("scout", "issues", 3));
 }
+
+#[test]
+fn only_a_person_can_expand_the_scout() {
+    let label = format!("compartment = \"dev\"\n{DEV}");
+    let off = label.split_once("[scout]").unwrap().0;
+    let wider = cpt::label::widens;
+    assert_eq!(wider(off, &label).as_deref(), Some("scout"));
+    assert_eq!(wider(&label, off), None);
+    for expanded in [
+        label.replace("daily = 2", "daily = 3"),
+        format!("{label}every = \"1h\"\n"),
+        label.replace("work/failures", "work"),
+        label.replace("[\"checks\"]", "[]"),
+    ] {
+        assert_eq!(wider(&label, &expanded).as_deref(), Some("scout"), "{expanded}");
+    }
+    let narrower = label.replace("daily = 2", "daily = 1").replace("[\"work/failures\"]", "[]").replace("[\"checks\"]", "[\"checks\", \"test\"]");
+    assert_eq!(wider(&label, &format!("{narrower}every = \"2d\"\n")), None);
+}
+
+#[test]
+fn pending_proposals_keep_original_and_current_reservations() {
+    tree::no_own_config("scout-reservations");
+    let t = T::new();
+    t.labels(&[("dev", DEV)]);
+    t.write("dev/work/failures/m3.md", "m3: test_x failed on linux");
+    let dev = CompartmentId::new("dev").unwrap();
+    let agent = Scout(Mutex::new(Vec::new()));
+    scout::run(&t.root, &t.state, &agent, "cpt", 1000, &|_| None).unwrap();
+    t.labels(&[("dev", &DEV.replace("checks", "flaky"))]);
+    let pending = scout::waiting(&t.root, &t.state).unwrap();
+    assert_eq!(pending.len(), 2);
+    for (_, p) in pending {
+        assert!(p.person.is_some());
+        assert!(scout::decide(&t.root, &t.state, &dev, &p.id, Decide::Take, "policy:r-test").unwrap_err().contains("person's"));
+    }
+    t.labels(&[("dev", &DEV.replace("daily = 2", "daily = 0"))]);
+    assert!(scout::decide(&t.root, &t.state, &dev, "s1", Decide::Take, "person:test").unwrap_err().contains("daily"));
+    t.labels(&[("dev", DEV)]);
+    scout::decide(&t.root, &t.state, &dev, "s1", Decide::Take, "person:test").unwrap();
+}
+
+#[test]
+fn invalid_schedule_stops_only_the_scout_but_invalid_authority_still_rejects_the_label() {
+    tree::no_own_config("scout-schedule");
+    let t = T::new();
+    let agent = Scout(Mutex::new(Vec::new()));
+    for bad in [DEV.replace("daily = 2", "daily = 0"), format!("{DEV}every = \"5m\"\n")] {
+        t.labels(&[("dev", &bad)]);
+        let found = cpt::locate(&t.root.join("dev"), &t.root).unwrap();
+        assert!(matches!(found.location, cpt::Location::Compartment { .. }));
+        let repaired = format!("compartment = \"dev\"\npersonal = true\n{DEV}");
+        assert!(cpt::label::check(&t.root, "dev", &repaired, &|_| true).unwrap_err().to_string().contains("personal"));
+        let rows = scout::run(&t.root, &t.state, &agent, "cpt", 1000, &|_| panic!("no rule")).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].outcome, "error");
+        assert!(rows[0].error.as_ref().unwrap().contains("[scout]"));
+        assert!(agent.0.lock().unwrap().is_empty());
+    }
+    for bad in
+        [DEV.replace("shell = false", "shell = true"), DEV.replace("work/failures", "inbox/issues"), DEV.replace("into = \"issues\"", "into = \"missing\"")]
+    {
+        t.labels(&[("dev", &bad)]);
+        assert!(cpt::locate(&t.root.join("dev"), &t.root).is_err());
+    }
+}
+
+#[test]
+fn scoped_poll_reports_only_the_selected_scout_and_fails_on_bad_timing() {
+    let t = T::new();
+    let bad = DEV.replace("daily = 2", "daily = 0");
+    t.labels(&[("dev", &bad), ("other", &bad), ("quiet", "")]);
+    let poll = |name| t.cpt("").args(["intake", "poll", "--compartment", name]).output().unwrap();
+    let quiet = poll("quiet");
+    assert!(quiet.status.success(), "{}", String::from_utf8_lossy(&quiet.stderr));
+    let output: Value = serde_json::from_slice(&quiet.stdout).unwrap();
+    assert_eq!(output["scouted"], serde_json::json!([]));
+    assert_eq!(output.get("autonomy"), Some(&Value::Null));
+    let dev = poll("dev");
+    assert_eq!(dev.status.code(), Some(1), "{}", String::from_utf8_lossy(&dev.stderr));
+    let output: Value = serde_json::from_slice(&dev.stdout).unwrap();
+    let rows = output["scouted"].as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["compartment"], "dev");
+    assert!(rows[0]["error"].as_str().unwrap().contains("daily"));
+    assert!(String::from_utf8_lossy(&dev.stderr).contains("scouted"));
+    assert!(!poll("unknown").status.success());
+}

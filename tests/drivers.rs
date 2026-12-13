@@ -138,6 +138,10 @@ fn rounds_machine_mode(tesseract: Option<&str>, ffmpeg: &str, mode: Option<&str>
     add_ffprobe(&m, "for a; do out=$a; done; printf round-two > \"$out\"");
     if let Some(body) = tesseract {
         script(&reg.env_dir(reg.get("tesseract").unwrap()).join("bin/tesseract"), body);
+    } else {
+        // The operator's PATH may have a real tesseract. Never run it on the test input.
+        let missing = runtime_record::record("tesseract", "system", "cpt-test-missing-ocr", &["--version"], &["any"]);
+        fs::write(m.config.join("tool-runtimes/tesseract.json"), missing).unwrap();
     }
     fs::create_dir_all(m.config.join("drivers")).unwrap();
     fs::copy(rounds_fixture(), m.config.join("drivers/rounds.wasm")).unwrap();

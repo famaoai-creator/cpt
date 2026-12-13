@@ -291,7 +291,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             error: Some(e),
         };
         // What a filter kept back and a person let through goes on (no agent is asked).
-        let mut classified = cpt::classify::release_held(&root, &state).unwrap_or_else(|e| vec![failed(e)]);
+        let mut classified = cpt::classify::release_held_for(&root, &state, compartment.as_ref()).unwrap_or_else(|e| vec![failed(e)]);
         if !no_run {
             // A dispatch rule's keys read the item where it came in, before it is sent on.
             let by_rule = |a: &cpt::autonomy::Ask, item: &Path| {
@@ -299,7 +299,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 let task = key_task(item, &format!("it is sent on to the compartment '{}', as that compartment's own", a.what));
                 by_rule("cpt intake dispatch", a, &root, Some((&c, task))).ok()
             };
-            match cpt::classify::run(&root, &state, &ask_agent(), &caller(), cpt::clock::now_unix(), &by_rule) {
+            match cpt::classify::run_for(&root, &state, &ask_agent(), &caller(), cpt::clock::now_unix(), &by_rule, compartment.as_ref()) {
                 Ok(c) => classified.extend(c),
                 Err(e) => classified.push(failed(e)),
             }
@@ -310,7 +310,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             json!([])
         } else {
             let take = |a: &cpt::autonomy::Ask| by_rule("cpt intake scout take", a, &root, None).ok();
-            match cpt::scout::run(&root, &state, &ask_agent(), &caller(), cpt::clock::now_unix(), &take) {
+            match cpt::scout::run_for(&root, &state, &ask_agent(), &caller(), cpt::clock::now_unix(), &take, compartment.as_ref()) {
                 Ok(s) => json!(s),
                 Err(e) => json!([{ "outcome": "error", "error": e }]),
             }
@@ -330,7 +330,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         Ok((out, classified, ran, waiting, scouted))
     };
     let autonomy_round = |no_run: bool| -> serde_json::Value {
-        if no_run {
+        if no_run || compartment.is_some() {
             return serde_json::Value::Null;
         }
         autonomy_tick(&root).unwrap_or_else(|e| json!({ "error": e.message }))
@@ -339,13 +339,22 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         ["status"] | [] => print_json("cpt.intake-status/1", &json!(cpt::intake::status(&root, &state, now)?)),
         ["poll"] => {
             let (out, classified, ran, waiting, scouted) = poll_once(now_flag)?;
-            let failed = out.iter().filter(|o| !o.ok).count() + ran.iter().filter(|r| r.outcome == "error").count();
+            let autonomy = autonomy_round(no_run);
+            let failures = [
+                ("sources", out.iter().filter(|o| !o.ok).count()),
+                ("classified", classified.iter().filter(|c| c.outcome == "error").count()),
+                ("scouted", scouted.as_array().into_iter().flatten().filter(|s| s["outcome"] == "error").count()),
+                ("handed", ran.iter().filter(|r| r.outcome == "error").count()),
+                ("autonomy", usize::from(autonomy.get("error").is_some())),
+            ];
             print_json(
                 "cpt.intake-poll/1",
-                &json!({ "sources": out, "classified": classified, "handed": ran, "waiting": waiting, "scouted": scouted, "autonomy": autonomy_round(no_run) }),
+                &json!({ "sources": out, "classified": classified, "handed": ran, "waiting": waiting, "scouted": scouted, "autonomy": autonomy }),
             );
-            if failed > 0 {
-                eprintln!("cpt: {failed} source(s) or handoff(s) failed: cpt intake status and cpt work stats show why");
+            if failures.iter().any(|(_, n)| *n > 0) {
+                for (stage, n) in failures.into_iter().filter(|(_, n)| *n > 0) {
+                    eprintln!("cpt: {stage}: {n} failed. See the {stage} field in the poll result.");
+                }
                 return Ok(ExitCode::from(1));
             }
         }
@@ -381,6 +390,9 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                     Err(e) => json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "skipped": e }),
                     Ok(_) => match poll_once(false) {
                         Ok((out, classified, ran, waiting, scouted)) => {
+                            for s in scouted.as_array().into_iter().flatten().filter(|s| s["outcome"] == "error") {
+                                eprintln!("cpt: {} / scout: {}", s["compartment"].as_str().unwrap_or("intake"), s["error"]);
+                            }
                             for c in &classified {
                                 eprintln!(
                                     "cpt: {}/{} item {}: {}{}",

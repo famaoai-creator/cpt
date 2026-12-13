@@ -3,4 +3,5 @@
 #![forbid(unsafe_code)]
 pub mod matter;
 pub mod process;
+pub mod scout;
 pub mod work;

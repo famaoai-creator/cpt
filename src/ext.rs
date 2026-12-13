@@ -546,9 +546,14 @@ pub fn governed_path(config: &Path, file: &str) -> Result<std::path::PathBuf, cr
     Ok(at)
 }
 
+pub fn config_lock(state: &Path) -> Result<crate::platform::Locked, String> {
+    std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    crate::platform::lock_file(&state.join("config-put.lock"))
+}
+
 /// The gate's answer at its `config` point for a write of `file`: `Some(reason)` when a
 /// forbid of `<config>/gate.cedar` stops it. A gate.cedar cpt cannot read refuses.
-fn config_forbidden(config: &Path, file: &str, by: &str, exists: bool, was_sha256: &str, sha256: &str) -> Result<Option<String>, crate::CptError> {
+pub(crate) fn config_forbidden(config: &Path, file: &str, by: &str, exists: bool, was_sha256: &str, sha256: &str) -> Result<Option<String>, crate::CptError> {
     let path = config.join(crate::gate::CEDAR_FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
@@ -612,8 +617,12 @@ pub fn config_put(
     check_config_text(file, text).map_err(|e| crate::CptError::usage(format!("{file}: not written, cpt would not read it: {e}")))?;
     // One writer at a time from the check to the rename: two with the same `if_sha256`
     // would both pass the check otherwise, and the later rename would drop the earlier change.
-    std::fs::create_dir_all(state).map_err(|e| format!("{}: {e}", state.display()))?;
-    let _lock = crate::platform::lock_file(&state.join("config-put.lock"))?;
+    let _lock = config_lock(state)?;
+    // A write queued before detach must not recreate the private folder.
+    let mut parts = file.split('/');
+    if let (Some(crate::kit::DIR), Some(name)) = (parts.next(), parts.next()) {
+        crate::kit::check_install(config, name).map_err(crate::CptError::refused)?;
+    }
     let was = match std::fs::read(&p) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
