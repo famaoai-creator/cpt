@@ -8,7 +8,7 @@ use std::{
     io::Write,
     sync::{Arc, Mutex},
     thread,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 thread_local! {static BUS: RefCell<Option<Bus>>=const {RefCell::new(None)};}
@@ -55,10 +55,25 @@ pub fn meter(on: bool) {
 pub fn finish() -> Result<()> {
     if let Some(mut bus) = BUS.with(|b| b.take()) {
         bus.publish("ended", 0, 0);
-        bus.writer.join().map_err(|_| "voice event writer stopped")??;
+        wait_writer(bus.writer, Duration::from_secs(1))?;
     }
     Ok(())
 }
+
+fn wait_writer(writer: thread::JoinHandle<std::io::Result<()>>, timeout: Duration) -> Result<()> {
+    // A redirected stdout can be full even after all devices have closed.
+    // Do not let a stalled viewer keep the CLI alive forever.
+    let deadline = Instant::now() + timeout;
+    while !writer.is_finished() {
+        if Instant::now() >= deadline {
+            return Err("voice event consumer stalled while draining --events".into());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    writer.join().map_err(|_| "voice event writer stopped")?.map_err(|e| format!("voice event output failed: {e}"))?;
+    Ok(())
+}
+
 impl Bus {
     fn event(&mut self, state: &str, peak: u64, delay_ms: u64) -> Value {
         let seq = self.seq;
@@ -125,6 +140,18 @@ fn enqueue(queue: &mut VecDeque<Value>, event: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stalled_viewer_cannot_block_shutdown() {
+        let (release, blocked) = std::sync::mpsc::channel();
+        let writer = thread::spawn(move || {
+            let _ = blocked.recv_timeout(Duration::from_secs(2));
+            Ok(())
+        });
+        let result = wait_writer(writer, Duration::from_millis(20));
+        release.send(()).unwrap();
+        assert!(result.unwrap_err().to_string().contains("stalled"));
+    }
+
     #[test]
     fn a_slow_display_cannot_resurrect_cancelled_levels() {
         let mut queue = VecDeque::new();

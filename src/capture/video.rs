@@ -49,7 +49,9 @@ impl Recording<'_> {
         if duration < Duration::from_secs(1) {
             return Err("video grant is ending".into());
         }
-        let deadline = Instant::now() + duration;
+        let began = Instant::now();
+        let deadline = began + duration;
+        let grant_limited = seconds.is_none_or(|s| Duration::from_secs(s.into()) > budget);
         let mut row = json!({"tool":self.tool,"access":"capture","event":format!("capture-{kind}-video-start"),"event_id":event,
             "compartment":self.place.compartment,"registration_sha256":self.registration,"expires":self.grant.end_unix,"fps":fps});
         audit::append(&self.place.root, &row)?;
@@ -59,11 +61,11 @@ impl Recording<'_> {
             return Err("video stopped before opening the source".into());
         }
         let source = match (&self.window, camera) {
-            (Some((w, backend)), _) => Source::window(backend.clone(), w.app.clone(), w.title.clone(), deadline + Duration::from_millis(100)),
+            (Some((w, backend)), _) => Source::window(backend.clone(), w.app.clone(), w.title.clone(), deadline),
             (_, Some(input)) => Source::camera(self.devices, input, self.settings.camera_fps, duration.as_secs() as u32 + 1)?,
             _ => return Err("missing video input".into()),
         };
-        eprintln!("cpt: recording {kind} video for {event} (no audio). Stop with cpt capture-audio stop {event}");
+        eprintln!("cpt: waiting for {kind} video ({fps} fps, no audio, up to {} s). Stop all tracks with cpt capture-audio stop {event}", duration.as_secs());
         let mut latest = None;
         let mut origin = None;
         let mut origin_us = 0;
@@ -73,14 +75,30 @@ impl Recording<'_> {
         let mut repeated = 0;
         let mut count = 0;
         let mut path = None;
+        let mut repeated_total = 0u64;
+        let mut stopped = false;
         let mut recheck = Instant::now();
         let mut source = Some(source);
+        // Bound device lifetime while an encoder is busy. Only an ordinary
+        // stop/deadline may finalize frames already accepted by the host.
+        let during_encoding = |source: &mut Option<Source>, stopped: &mut bool| -> Result<(), String> {
+            check()?;
+            if source.is_some() {
+                *stopped |= stop()?;
+                if *stopped || Instant::now() >= deadline {
+                    source.take();
+                }
+            }
+            Ok(())
+        };
+        let tolerance = Duration::from_micros(position(1) / 3);
         loop {
             let now = Instant::now();
-            let mut done = now >= deadline;
+            let mut done = source.is_none() || now >= deadline;
             if done || now >= recheck {
                 check()?;
-                done |= stop()?;
+                stopped |= stop()?;
+                done |= stopped;
                 recheck = now + Duration::from_millis(100);
             }
             if done {
@@ -89,25 +107,27 @@ impl Recording<'_> {
                     break;
                 }
             } else {
-                let due = origin.map_or(deadline, |start: Instant| start + Duration::from_micros(position(total)));
+                let due = origin.map_or(deadline, |start: Instant| start + Duration::from_micros(position(total)) + tolerance);
                 let wait = deadline.min(due).min(recheck).saturating_duration_since(now);
-                if let Some(frame) = source.as_ref().unwrap().poll(wait)? {
+                let input = source.as_ref().unwrap().poll(wait);
+                if Instant::now() >= deadline {
+                    continue;
+                }
+                if let Some(frame) = input? {
                     if origin.is_none() {
+                        eprintln!("cpt: recording {kind} video for {event}");
                         origin = Some(frame.received);
                         origin_us = now_unix_us()?.saturating_sub(frame.received.elapsed().as_micros() as u64);
                     }
                     latest = Some(frame);
                 }
-                if Instant::now() >= deadline {
-                    continue;
-                }
                 let Some(start) = origin else {
-                    if duration.saturating_sub(deadline.saturating_duration_since(Instant::now())) > Duration::from_secs(8) {
+                    if began.elapsed() > Duration::from_secs(8) {
                         return Err("no video frame received within 8 seconds".into());
                     }
                     continue;
                 };
-                if start.elapsed() < Duration::from_micros(position(total)) {
+                if total > 0 && start.elapsed() < Duration::from_micros(position(total)) + tolerance {
                     continue;
                 }
                 let frame = latest.as_ref().unwrap();
@@ -121,7 +141,7 @@ impl Recording<'_> {
                 if encoder.is_none() {
                     encoder = Some(Encoder::start(self.devices, kind)?);
                 }
-                encoder.as_ref().unwrap().push(&frame.bytes, check)?;
+                encoder.as_ref().unwrap().push(&frame.bytes, &mut || during_encoding(&mut source, &mut stopped))?;
                 total += 1;
                 if total - saved < segment_frames {
                     continue;
@@ -130,7 +150,7 @@ impl Recording<'_> {
             let pts = position(saved);
             let slot = (origin_us + pts) / 1_000_000;
             let target = folder.join(format!("{event}-{slot}-{kind}-video.mp4"));
-            let bytes = encoder.take().unwrap().finish(check)?;
+            let bytes = encoder.take().unwrap().finish(total - saved, &mut || during_encoding(&mut source, &mut stopped))?;
             let hash = audit::sha256_hex(&bytes);
             check()?;
             platform::publish_new_work_file(&self.place.root, &target, &bytes).map_err(|e| e.to_string())?;
@@ -144,18 +164,30 @@ impl Recording<'_> {
             row["path"] = json!(target);
             row["sha256"] = json!(hash);
             audit::append(&self.place.root, &row)?;
+            repeated_total += repeated;
+            if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
+                eprintln!("cpt: saved {} ({repeated} repeated frames)", target.display());
+            }
             path = Some(target);
             saved = total;
             count += 1;
             repeated = 0;
-            if done {
+            if source.is_none() {
                 break;
             }
         }
         if saved == 0 {
             return Err("video ended before a frame could be recorded".into());
         }
-        Ok(json!({"event":event,"status":"recorded","source":kind,"frames":saved,"fps":fps,"segments":count,"last_path":path,"origin_unix_us":origin_us}))
+        let reason = if stopped {
+            "stopped"
+        } else if grant_limited {
+            "grant-limit"
+        } else {
+            "duration"
+        };
+        Ok(json!({"event":event,"status":"recorded","source":kind,"frames":saved,"fps":fps,"segments":count,
+            "last_path":path,"origin_unix_us":origin_us,"duration_us":position(saved),"repeated_frames":repeated_total,"end_reason":reason}))
     }
 }
 fn now_unix_us() -> Result<u64, String> {

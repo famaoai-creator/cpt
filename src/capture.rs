@@ -490,9 +490,8 @@ pub fn run(
         ["record", ..] => return Err("expected capture-camera|capture-window record <event> [--seconds <n>]".into()),
         _ => None,
     };
-    let needs_inventory = recording.is_some()
-        || matches!(args.first(), Some(&("devices" | "select" | "probe" | "capture" | "stream" | "stream-mono")))
-            && !(native_selection || native_stream || stream_probe || window);
+    let needs_inventory = matches!(args.first(), Some(&("devices" | "select" | "probe" | "capture" | "stream" | "stream-mono")))
+        && !(native_selection || native_stream || stream_probe || window);
     let programs = if needs_inventory { crate::seam::media::programs(&reg.settings)? } else { crate::seam::media::registered_programs(&reg.settings) };
     let seams = crate::seam::Config::load(Some(config))?;
     let devices = || crate::seam::media::CaptureDevices::here(config, seams.media.as_ref(), &programs, camera);
@@ -1061,6 +1060,9 @@ pub fn run(
         "capture.lock"
     };
     let Some(_lock) = platform::try_lock_file(&lock_dir.join(lock_name))? else {
+        if recording.is_some() {
+            return Err(format!("{} is busy. Wait for the current capture to finish", if camera { "camera" } else { "window capture" }).into());
+        }
         if streaming || playing {
             return Err("audio device is busy".into());
         }
@@ -1141,7 +1143,7 @@ pub fn run(
             return Err("capture tree changed".into());
         }
         let crate::locate::Location::Compartment { label, .. } = current.location else {
-            return Err("audio compartment is unavailable".into());
+            return Err("capture compartment is unavailable".into());
         };
         if !crate::expiry::open_now(&place.root, &label)?
             || label.compartment != place.compartment

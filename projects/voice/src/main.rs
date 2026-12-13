@@ -346,12 +346,12 @@ fn main() -> Result<()> {
                 _ => (None, args),
             };
             let mut options = args.to_vec();
-            if let Some(index) = options.iter().position(|x| x == "--events") {
+            let presentation = options.iter().position(|x| x == "--events");
+            if let Some(index) = presentation {
                 if verb == "replay-half-duplex" {
                     return Err("--events requires a streaming voice command".into());
                 }
                 options.remove(index);
-                events::start();
             }
             if verb.starts_with("live-") {
                 use std::io::IsTerminal;
@@ -382,6 +382,9 @@ fn main() -> Result<()> {
                 }
                 _ => return Err("expected --output <wav-filename>".into()),
             };
+            if presentation.is_some() {
+                events::start();
+            }
             if let Some(mode) = verb.strip_prefix("live-") {
                 stream::run(mode, &settings, stream::Source::Device { cpt: exe, event: input, play }, provider, output.as_deref())?
             } else {

@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    mpsc, Arc,
+    mpsc, Arc, Mutex,
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -59,7 +59,8 @@ pub(crate) struct Source {
     worker: Option<Worker>,
     cancel: Arc<AtomicBool>,
     reader: Option<thread::JoinHandle<()>>,
-    frames: mpsc::Receiver<Result<Frame, String>>,
+    latest: Arc<Mutex<Option<Result<Frame, String>>>>,
+    ready: mpsc::Receiver<()>,
 }
 
 impl Drop for Source {
@@ -67,8 +68,6 @@ impl Drop for Source {
         self.cancel.store(true, Ordering::Release);
         let window = self.worker.take().is_none();
         if let Some(reader) = self.reader.take() {
-            // Disconnect a producer waiting for the last frame to be consumed.
-            self.frames = mpsc::sync_channel(1).1;
             if window || reader.is_finished() {
                 let _ = reader.join();
             }
@@ -77,23 +76,29 @@ impl Drop for Source {
 }
 impl Source {
     fn start(worker: Option<Worker>, mut next: impl FnMut(&AtomicBool) -> Result<Vec<u8>, String> + Send + 'static) -> Self {
-        let (send, frames) = mpsc::sync_channel(1);
+        // Keep reading during encoder rollover. Only the latest frame is
+        // useful when the consumer resumes. A terminal error replaces it.
+        let (send, ready) = mpsc::sync_channel(1);
+        let latest = Arc::new(Mutex::new(None));
+        let slot = latest.clone();
         let cancel = Arc::new(AtomicBool::new(false));
         let stop = cancel.clone();
         let reader = thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
                 let frame = next(&stop).map(|bytes| Frame { received: Instant::now(), bytes: Arc::new(bytes) });
                 let failed = frame.is_err();
-                if send.send(frame).is_err() || failed {
+                let old = slot.lock().unwrap().replace(frame);
+                drop(old);
+                if matches!(send.try_send(()), Err(mpsc::TrySendError::Disconnected(_))) || failed {
                     break;
                 }
             }
         });
-        Self { worker, cancel, reader: Some(reader), frames }
+        Self { worker, cancel, reader: Some(reader), latest, ready }
     }
     pub fn poll(&self, wait: Duration) -> Result<Option<Frame>, String> {
-        match self.frames.recv_timeout(wait) {
-            Ok(frame) => frame.map(Some),
+        match self.ready.recv_timeout(wait) {
+            Ok(()) => self.latest.lock().unwrap().take().transpose(),
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
             Err(_) => Err("video source stopped".into()),
         }
@@ -121,7 +126,8 @@ impl Source {
                 thread::sleep(Duration::from_millis(10));
             }
             check()?;
-            due = Instant::now() + Duration::from_millis(200);
+            // Absolute cadence avoids accumulating sleep and scheduler jitter.
+            due = (due + Duration::from_millis(200)).max(Instant::now());
             let shot = super::snapshot::app_picture(&backend, &app, &title, Duration::from_secs(4), &check)?.ok_or("recording window mismatch")?;
             let window = shot.window.ok_or("missing recorded window")?;
             let current = window.id.ok_or("window video requires a stable window id")?;
@@ -136,6 +142,7 @@ impl Source {
 pub(crate) struct Encoder {
     worker: Worker,
     send: Option<mpsc::SyncSender<Arc<Vec<u8>>>>,
+    written: mpsc::Receiver<std::io::Result<()>>,
     result: mpsc::Receiver<Result<Vec<u8>, String>>,
 }
 impl Encoder {
@@ -146,12 +153,11 @@ impl Encoder {
         let mut stdin = worker.0.stdin.take().unwrap();
         let stdout = worker.0.stdout.take().unwrap();
         let (send, frames) = mpsc::sync_channel::<Arc<Vec<u8>>>(2);
+        let (done, written) = mpsc::channel();
         thread::spawn(move || {
-            for frame in frames {
-                if stdin.write_all(&frame).is_err() {
-                    break;
-                }
-            }
+            let result = frames.into_iter().try_for_each(|frame| stdin.write_all(&frame));
+            drop(stdin);
+            let _ = done.send(result);
         });
         let (out, result) = mpsc::channel();
         thread::spawn(move || {
@@ -159,9 +165,9 @@ impl Encoder {
             let read = stdout.take(super::snapshot::CAPTURE_BYTES + 1).read_to_end(&mut bytes);
             let _ = out.send(read.map(|_| bytes).map_err(|e| e.to_string()));
         });
-        Ok(Self { worker, send: Some(send), result })
+        Ok(Self { worker, send: Some(send), written, result })
     }
-    pub fn push(&self, bytes: &Arc<Vec<u8>>, check: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    pub fn push(&self, bytes: &Arc<Vec<u8>>, check: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
         let start = Instant::now();
         loop {
             match self.send.as_ref().unwrap().try_send(bytes.clone()) {
@@ -174,7 +180,7 @@ impl Encoder {
             }
         }
     }
-    pub fn finish(mut self, check: &dyn Fn() -> Result<(), String>) -> Result<Vec<u8>, String> {
+    pub fn finish(mut self, expected: u64, check: &mut dyn FnMut() -> Result<(), String>) -> Result<Vec<u8>, String> {
         self.send.take();
         let start = Instant::now();
         loop {
@@ -190,37 +196,100 @@ impl Encoder {
             }
             thread::sleep(Duration::from_millis(10));
         }
+        self.written
+            .recv_timeout(Duration::from_millis(500))
+            .map_err(|_| "video input writer did not finish")?
+            .map_err(|_| "encoder closed before all video frames were written")?;
         let bytes = self.result.recv_timeout(Duration::from_millis(500)).map_err(|_| "video encoder output missing")??;
-        if bytes.len() as u64 > super::snapshot::CAPTURE_BYTES || !complete_mp4(&bytes) {
-            return Err("invalid or oversized MP4 segment".into());
+        if bytes.len() as u64 > super::snapshot::CAPTURE_BYTES {
+            return Err("MP4 exceeds 64 MiB. Reduce segment_seconds in media.toml".into());
+        }
+        let actual = mp4_frames(&bytes).ok_or("incomplete or malformed fragmented MP4")?;
+        if actual != expected {
+            return Err(format!("video frame count mismatch: submitted {expected}, encoded {actual}"));
         }
         Ok(bytes)
     }
 }
 
-fn complete_mp4(mut bytes: &[u8]) -> bool {
-    let mut boxes = 0;
-    while bytes.len() >= 8 {
-        let n = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
-        if n < 8 || n > bytes.len() {
-            return false;
+// The approved encoder writes one video track in fragmented MP4 with
+// 32-bit box sizes. Parse bounded slices, never search inside encoded data.
+fn next_box<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
+    let size = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
+    let payload = bytes.get(8..size)?;
+    let name = &bytes[4..8];
+    *bytes = &bytes[size..];
+    Some((name, payload))
+}
+
+fn fragment_frames(mut fragment: &[u8]) -> Option<u64> {
+    let mut frames = 0u64;
+    let mut track = false;
+    while !fragment.is_empty() {
+        let (name, mut data) = next_box(&mut fragment)?;
+        if name != b"traf" {
+            continue;
         }
-        match &bytes[4..8] {
-            b"ftyp" if boxes == 0 => boxes = 1,
-            b"moov" if boxes == 1 => boxes = 2,
-            b"moof" if boxes == 2 || boxes == 4 => boxes = 3,
-            b"mdat" if boxes == 3 && n > 8 => boxes = 4,
-            b"mfra" if boxes == 4 => boxes = 5,
-            _ => return false,
+        if track {
+            return None;
         }
-        bytes = &bytes[n..];
+        track = true;
+        while !data.is_empty() {
+            let (name, body) = next_box(&mut data)?;
+            if name == b"trun" {
+                // FullBox version/flags, then sample_count.
+                let samples = u32::from_be_bytes(body.get(4..8)?.try_into().ok()?);
+                frames = frames.checked_add(u64::from(samples))?;
+            }
+        }
     }
-    bytes.is_empty() && boxes == 5
+    (frames > 0).then_some(frames)
+}
+
+fn mp4_frames(mut bytes: &[u8]) -> Option<u64> {
+    for expected in [b"ftyp", b"moov"] {
+        if next_box(&mut bytes)?.0 != expected {
+            return None;
+        }
+    }
+    let mut total = 0u64;
+    loop {
+        match next_box(&mut bytes)? {
+            (b"moof", fragment) => {
+                total = total.checked_add(fragment_frames(fragment)?)?;
+                let (name, data) = next_box(&mut bytes)?;
+                if name != b"mdat" || data.is_empty() {
+                    return None;
+                }
+            }
+            (b"mfra", _) if bytes.is_empty() && total > 0 => return Some(total),
+            _ => return None,
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_slow_encoder_cannot_block_the_input_or_hide_its_failure() {
+        let (finished, wait) = mpsc::channel();
+        let mut n = 0;
+        let source = Source::start(None, move |_| {
+            n += 1;
+            if n == 100 {
+                finished.send(()).unwrap();
+                return Err("window changed".into());
+            }
+            Ok(vec![n])
+        });
+        wait.recv_timeout(Duration::from_secs(2)).unwrap();
+        while !source.reader.as_ref().unwrap().is_finished() {
+            thread::yield_now();
+        }
+        assert_eq!(source.poll(Duration::ZERO).err().as_deref(), Some("window changed"));
+    }
+
     #[test]
     fn framed_camera_rejects_oversize_and_truncated_inputs() {
         for bad in [b"--boundary\r\nContent-Length: 16777217\r\n\r\n".as_slice(), b"Content-length: 10\r\n\r\nshort", b"Content-length: 0\r\n\r\n"] {
@@ -231,15 +300,18 @@ mod tests {
 
     #[test]
     fn mp4_publication_requires_a_complete_fragment_and_trailer() {
-        let mut bytes = Vec::new();
-        for name in [b"ftyp", b"moov", b"moof", b"mdat", b"mfra"] {
-            assert!(!complete_mp4(&bytes));
-            bytes.extend_from_slice(&9u32.to_be_bytes());
-            bytes.extend_from_slice(name);
-            bytes.push(1);
+        fn atom(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            [((body.len() + 8) as u32).to_be_bytes().as_slice(), name, body].concat()
         }
-        assert!(complete_mp4(&bytes));
-        bytes.pop();
-        assert!(!complete_mp4(&bytes));
+        let run = atom(b"trun", &[0, 0, 0, 0, 0, 0, 0, 5]);
+        let fragment = atom(b"moof", &atom(b"traf", &run));
+        let pair = [fragment, atom(b"mdat", b"trun")].concat();
+        let bytes = [atom(b"ftyp", &[]), atom(b"moov", &[]), pair.clone(), pair, atom(b"mfra", &[])].concat();
+        for n in 0..bytes.len() {
+            assert_eq!(mp4_frames(&bytes[..n]), None);
+        }
+        assert_eq!(mp4_frames(&bytes), Some(10));
+        assert_eq!(fragment_frames(&atom(b"traf", &atom(b"trun", &[0; 7]))), None);
+        assert_eq!(fragment_frames(&[0; 8]), None);
     }
 }

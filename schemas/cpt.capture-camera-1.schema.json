@@ -53,6 +53,21 @@
     },
     "last_path": {
       "type": "string"
+    },
+    "duration_us": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "repeated_frames": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "end_reason": {
+      "enum": [
+        "duration",
+        "grant-limit",
+        "stopped"
+      ]
     }
   }
 }

@@ -531,7 +531,18 @@ Each --submit starts a new job. Use results[0].payload.id and repeat the origina
     };
     let found = (words.len() >= 2).then(|| find(2)).filter(|f| !f.is_empty()).or_else(|| (!words.is_empty()).then(|| find(1)).filter(|f| !f.is_empty()));
     match found {
-        Some(ls) => format!("usage: {}", ls.join("\n       ")),
+        Some(ls) => {
+            let mut text = format!("usage: {}", ls.join("\n       "));
+            if matches!(words.as_slice(), ["capture-camera" | "capture-window"] | ["capture-camera" | "capture-window", "record"]) {
+                text.push_str(if words[0] == "capture-camera" {
+                    "\nRequires camera = true and camera_video = true. Select the camera for this event first."
+                } else {
+                    "\nRequires window_video = true, an exact window app and title, and an app-window backend with stable IDs."
+                });
+                text.push_str("\nSilent MP4 (libx264). --seconds 1..43200 includes startup and is limited by the grant.\nWithout --seconds, record until the grant ends or cpt capture-audio stop <event-id> stops all tracks.\nInspect saved segments with cpt capture-audio evidence <event-id>.");
+            }
+            text
+        }
         None => match words.first() {
             Some(w) => format!("unknown command '{w}'; see cpt help"),
             None => "see cpt help".into(),
