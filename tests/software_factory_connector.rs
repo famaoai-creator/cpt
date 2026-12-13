@@ -404,6 +404,11 @@ fn the_review_source_answers_what_the_person_did_on_the_newest_commit() {
 /// The source's facts for an open pull request o/r#8 at commit `HEAD`, GitHub's answers
 /// recorded: `pull` adds to the pull request, `more` to (or over) the other answers.
 fn source_says(pull: Value, more: Value, options: &[&str]) -> Vec<(String, Value)> {
+    source_asked(pull, more, options, &["pr.review", "pr.checks"])
+}
+
+/// The same, with the facts the matter's state asks for.
+fn source_asked(pull: Value, more: Value, options: &[&str], wanted: &[&str]) -> Vec<(String, Value)> {
     let t = tempfile::tempdir().unwrap();
     let mut pr = json!({"state": "open", "mergeable": true, "head": {"sha": HEAD}, "base": {"ref": "main"}});
     pr.as_object_mut().unwrap().extend(pull.as_object().unwrap().clone());
@@ -419,7 +424,7 @@ fn source_says(pull: Value, more: Value, options: &[&str]) -> Vec<(String, Value
     answers.as_object_mut().unwrap().retain(|_, v| !v.is_null());
     let (file, req) = (t.path().join("answers.json"), t.path().join("req.json"));
     fs::write(&file, answers.to_string()).unwrap();
-    fs::write(&req, json!({"schema": "cpt.fact/1", "facts": ["pr.review", "pr.checks"], "vars": {"id": "m1", "repo": "o/r", "pr": "8"}}).to_string()).unwrap();
+    fs::write(&req, json!({"schema": "cpt.fact/1", "facts": wanted, "vars": {"id": "m1", "repo": "o/r", "pr": "8"}}).to_string()).unwrap();
     let o = Command::new("python3").arg(kit().join("bin/gh-review.py")).arg("--recorded").arg(&file).args(options).arg(&req).output().unwrap();
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
@@ -946,14 +951,16 @@ fn nothing_is_merged_unless_everything_that_was_checked_still_holds_at_that_mome
     m.pull(json!({}));
 
     let many: Vec<Value> = (0..60).map(|n| check_run(&format!("system {n}"), "failure")).collect();
-    for (runs, why) in [
-        (json!([check_run("linux", "failure")]), "main itself fails at 111111111111 (linux)"),
-        (json!(many), "lift the hold"),
-        (json!([check_run("linux", "")]), "has checks that ended"),
+    for (runs, notes, why) in [
+        (json!([check_run("linux", "failure")]), "error", "main itself fails at 111111111111 (linux)"),
+        (json!(many), "base", "(system 0, system 1"),
+        (json!([check_run("linux", "")]), "error", "has checks that ended"),
     ] {
         m.checks(MAIN, runs);
-        // An error: cpt holds the matter and the person is told.
-        refused("main", "error", "again", why);
+        // Known to fail: the first to see the commit is held to tell the person; after that,
+        // the matter waits for the base, not held. Not to be known: an error, so cpt holds the
+        // matter and the person is told.
+        refused("main", notes, "again", why);
     }
     m.checks(MAIN, json!([check_run("linux", "success")]));
 
@@ -1032,6 +1039,74 @@ fn a_refusal_by_github_says_what_is_missing_and_a_lost_answer_is_not_taken_for_o
     assert_eq!(m.merge(&notes)["status"], "error");
 }
 
+/// After the factory's merge, the commit it made on main is followed until its checks end: the
+/// source says nothing while one runs or none has started; a failure is said with the commit
+/// and the checks, and the connector's answer for it is an error that names them (cpt holds
+/// that one matter: the person is told). The base as a merge looks at it is a fact too, for
+/// the matters that wait. Nothing is written to GitHub.
+#[test]
+fn a_base_broken_by_the_factorys_merge_is_told_with_its_commit_and_checks_once_they_ended() {
+    let ran = |runs: &[(&str, &str)]| json!({RUNS: {"check_runs": runs.iter().map(|(n, c)| check_run(n, c)).collect::<Vec<_>>()}});
+    let merged = json!({"merged": true, "state": "closed", "merge_commit_sha": HEAD});
+    let said = |pull: &Value, more: Value, fact: &str| -> Value {
+        let facts = source_asked(pull.clone(), more, &[], &[fact]);
+        assert!(facts.len() <= 1 && facts.iter().all(|(n, _)| n == fact), "{facts:?}");
+        facts.into_iter().next().map_or(Value::Null, |(_, v)| v)
+    };
+    for (runs, word) in [(vec![("linux", "")], Value::Null), (vec![], Value::Null), (vec![("linux", "success"), ("docs", "skipped")], json!("passed"))] {
+        assert_eq!(said(&merged, ran(&runs[..]), "merge.checks")["state"], word, "{runs:?}");
+    }
+    let v = said(&merged, ran(&[("linux", "failure"), ("windows", "success"), ("macos", "cancelled")]), "merge.checks");
+    assert_eq!((v["state"].as_str(), v["names"].as_str(), v["commit"].as_str()), (Some("failed"), Some("linux, macos"), Some(HEAD)), "{v}");
+    assert_eq!(said(&json!({}), ran(&[("linux", "failure")]), "merge.checks"), Value::Null, "not merged: nothing to follow");
+    // The base now: a failure counts at once; what cannot be read is never passed.
+    let commits = json!({"/repos/o/r/commits?sha=main&per_page=10": [{"sha": HEAD}]});
+    let with = |mut a: Value, b: &Value| {
+        a.as_object_mut().unwrap().extend(b.as_object().unwrap().clone());
+        a
+    };
+    for (runs, word) in [(vec![("linux", "failure"), ("docs", "")], "failed"), (vec![("linux", "success")], "passed"), (vec![("linux", "")], "unknown")] {
+        assert_eq!(said(&json!({}), with(ran(&runs[..]), &commits), "base.checks")["state"], word, "{runs:?}");
+    }
+    assert_eq!(said(&json!({}), json!({}), "base.checks")["state"], "unknown", "the commits cannot be read");
+
+    // The connector, asked in base_broken: the same commit, read again.
+    let m = Mergeable::new();
+    let at = "2".repeat(40);
+    let pr = json!({"repo": "o/r", "pr": "8"});
+    let newest = |shas: &[&str]| {
+        let list: Vec<Value> = shas.iter().map(|s| json!({ "sha": s })).collect();
+        m.o.github("repos/o/r/commits?sha=main&per_page=10", &json!(list).to_string());
+    };
+    m.pull(json!({"merged": true, "state": "closed", "merge_commit_sha": at}));
+    newest(&[at.as_str(), MAIN]);
+    m.checks(&at, json!([check_run("linux", "failure"), check_run("docs", "success")]));
+    let v = m.o.call("base_checks", pr.clone());
+    let why = why_kept(&v);
+    assert!(v["status"] == "error" && v["commit"] == at.as_str() && why.starts_with("main fails at 222222222222"), "{v}");
+    assert!(why.contains("o/r#8: linux.") && why.contains("Nothing is reverted"), "{why}");
+    // Told once: asked again (the hold lifted), it ends; a matter about to be merged waits.
+    let v = m.o.call("base_checks", pr.clone());
+    assert!(v["status"] == "success" && v["summary"].as_str().unwrap().contains("told already"), "{v}");
+    m.pull(json!({}));
+    let v = m.notes();
+    assert!(v["status"] == "base" && why_kept(&v).contains("main itself fails at 222222222222 (linux)"), "{v}");
+    m.pull(json!({"merged": true, "state": "closed", "merge_commit_sha": at}));
+    // Repaired since (the hold lifted, it is asked again): a newer commit of main passes.
+    newest(&[MAIN, at.as_str()]);
+    let v = m.o.call("base_checks", pr.clone());
+    assert!(v["status"] == "success" && v["summary"].as_str().unwrap().contains("passes again at 111111111111"), "{v}");
+    // Not ended: an older commit that passed is no answer.
+    newest(&[at.as_str(), MAIN]);
+    m.checks(&at, json!([check_run("linux", "")]));
+    assert!(why_kept(&m.o.call("base_checks", pr.clone())).contains("not all ended"));
+    m.checks(&at, json!([check_run("linux", "success")]));
+    assert_eq!(m.o.call("base_checks", pr.clone())["status"], "success");
+    m.pull(json!({}));
+    assert!(why_kept(&m.o.call("base_checks", pr)).contains("is not merged"));
+    assert_eq!(m.writes(), "");
+}
+
 /// Where the process goes on each word of CI's, and where it waits: a failure comes to
 /// implement, whose visits are counted, a conflict to verify; a re-run that cannot be made
 /// comes to a person, and one nobody allowed still follows the pull request; only `passed`
@@ -1062,12 +1137,32 @@ fn the_process_sends_failed_ci_to_the_implementer_and_a_conflict_to_verify_and_w
         ("read_merge", "dev:merge_notes", "success", "merge"),
         ("read_merge", "dev:merge_notes", "again", "review"),
         ("read_merge", "dev:merge_notes", "person", "wait_merge"),
-        ("merge", "dev:merge", "success", "tidy"),
+        ("merge", "dev:merge", "success", "tidy_merged"),
         ("merge", "dev:merge", "again", "review"),
         ("merge", "dev:merge", "person", "wait_merge"),
+        // The base fails: the matter waits for it, and goes on by itself once it passes.
+        ("read_merge", "dev:merge_notes", "base", "wait_base"),
+        ("wait_base", "base.checks", "passed", "review"),
+        ("wait_base", "pr.review", "merged", "tidy"),
+        ("wait_base", "pr.review", "closed", "tidy_closed"),
+        ("wait_base", "pr.review", "changes_requested", "read_review"),
+        // The factory's own merge: its commit on the base is followed, a failure told.
+        ("tidy_merged", "dev:tidy", "success", "follow_base"),
+        ("follow_base", "merge.checks", "passed", "done"),
+        ("follow_base", "merge.checks", "failed", "base_broken"),
+        ("follow_base", "merge.checks", "unknown", "base_broken"),
+        ("base_broken", "dev:base_checks", "success", "done"),
     ] {
         assert_eq!(goes(from, cause, word).as_deref(), Some(to), "{from} on {cause} {word}");
     }
+    for word in ["failed", "unknown"] {
+        assert_eq!(goes("wait_base", "base.checks", word), None, "{word}: it waits");
+    }
+    assert_eq!(goes("wait_base", "pr.checks", "passed"), None, "a merge only after the base passed");
+    // Only base_broken tells, on entering it: once per merge that broke the base.
+    let telling: Vec<_> = p.state.iter().filter(|(_, s)| s.action("dev:base_checks").is_some()).map(|(n, s)| (n.as_str(), s.on_enter.as_deref())).collect();
+    assert_eq!(telling, [("base_broken", Some("dev:base_checks"))]);
+    assert_eq!(goes("tidy", "dev:tidy", "success").as_deref(), Some("done"), "a merge by the person is not followed");
     // While a merge waits for whoever decides it, the pull request is followed as in review.
     for from in ["review", "merge", "wait_merge"] {
         for (cause, word, to) in [
@@ -1084,7 +1179,7 @@ fn the_process_sends_failed_ci_to_the_implementer_and_a_conflict_to_verify_and_w
         }
     }
     assert_eq!(goes("wait_merge", "pr.checks", "passed"), None, "the person's to merge");
-    assert_eq!(p.state["read_merge"].max_visits, Some(10));
+    assert_eq!(p.state["read_merge"].max_visits, Some(20));
     // The merge is bound to the commit and the text, and no other state may ask for one.
     let merging: Vec<_> = p.state.iter().filter_map(|(n, s)| s.action("dev:merge").map(|a| (n.as_str(), a))).collect();
     assert_eq!((merging.len(), merging[0].0), (1, "merge"));

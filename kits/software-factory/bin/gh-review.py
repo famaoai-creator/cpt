@@ -31,6 +31,16 @@ asks for changes, and the lines after it say which. Nobody else's comment is loo
 While a check is pending (or GitHub has not worked out whether the PR merges): no fact. Nor
 is there one once the person spoke (merged, closed, changes asked for): that word goes first.
 
+Two facts are of the base branch, not of the pull request's own commit:
+
+`merge.checks`: the checks of the commit a merged pull request made on its base (GitHub's
+`merge_commit_sha`), once every one ended: `passed`, or `failed` (`names`), or `unknown`
+(`why`). While one is pending, or none has started yet: no fact. With `commit`.
+
+`base.checks`: the base branch now, as the dev connector's merge looks at it: the newest of
+its last BASE_COMMITS commits whose checks ended. `passed`, `failed` (a failure counts at
+once, `names`), or `unknown` (`why`). With `commit`.
+
 cpt runs it in its box: no files but the request, the network only to api.github.com through
 cpt's door, the token as CPT_SOURCE_TOKEN (the compartment's secret).
 
@@ -54,6 +64,8 @@ ANSWER_BYTES = 8 << 20
 ASK = re.compile(r"^/changes ([0-9a-f]{7,40})$")
 # How a check run may end and still count as passed, as GitHub's merge button counts it.
 PASSED = ("success", "neutral", "skipped")
+# How far back the base is looked at for a commit whose checks have ended.
+BASE_COMMITS = 10
 
 
 def login(v):
@@ -193,6 +205,41 @@ def checks_of(get, repo, pull):
     return {**word, "head": head[:12]} if word else None
 
 
+def commit_word(get, repo, sha, ended):
+    """The word for the checks of a commit on the base: passed, failed (`names`) or unknown
+    (`why`), with the commit; None while it is not known. `ended`: only once at least one
+    check ran and every one ended (else a failure counts at once)."""
+    checks, whole = observed(get, repo, sha)
+    failed = [c["name"] for c in checks if c["state"] == "failed"]
+    pending = not checks or any(c["state"] == "pending" for c in checks)
+    if ended and pending:
+        return None
+    if failed:
+        return {"state": "failed", "names": line(", ".join(failed)), "commit": sha}
+    if not whole:
+        return {"state": "unknown", "why": "more checks than are read", "commit": sha}
+    return None if pending else {"state": "passed", "commit": sha}
+
+
+def base_of(get, repo, base):
+    """The base branch as a merge looks at it: the word of the newest of its last BASE_COMMITS
+    commits whose checks ended (or failed already). Unknown when none has."""
+    at = urllib.parse.quote(base, safe="")
+    for c in get(f"/repos/{repo}/commits?sha={at}&per_page={BASE_COMMITS}"):
+        word = commit_word(get, repo, c["sha"], False)
+        if word:
+            return word
+    return {"state": "unknown", "why": f"none of the newest {BASE_COMMITS} commits of {line(base)} has checks that ended"}
+
+
+def or_unknown(word):
+    """`word()`, or what could not be read as unknown: never as passed."""
+    try:
+        return word()
+    except (OSError, ValueError, AttributeError, TypeError, KeyError) as e:
+        return {"state": "unknown", "why": line(f"{type(e).__name__}: {e}")}
+
+
 def github(token):
     def get(path):
         req = urllib.request.Request(API + path, headers={"Accept": "application/vnd.github+json", "User-Agent": "cpt-gh-review"})
@@ -219,22 +266,31 @@ def recorded(path):
 
 
 def answer(get, req, askers):
-    want = req.get("facts") or []
+    want = set(req.get("facts") or [])
     repo, pr = (req.get("vars") or {}).get("repo", ""), (req.get("vars") or {}).get("pr", "")
     facts = []
-    if not {"pr.review", "pr.checks"} & set(want) or repo.count("/") != 1 or not pr.isdigit():
+    if not {"pr.review", "pr.checks", "merge.checks", "base.checks"} & want or repo.count("/") != 1 or not pr.isdigit():
         return facts
     pull = get(f"/repos/{repo}/pulls/{pr}")
-    head = (pull.get("head") or {}).get("sha", "")
-    reviews = get(f"/repos/{repo}/pulls/{pr}/reviews?per_page=100")
-    asked = asks(pages(get, f"/repos/{repo}/issues/{pr}/comments", None, 10)[0], head, askers) if askers else []
-    word = decide(pull, reviews, asked)
-    if word and "pr.review" in want:
-        facts.append({"name": "pr.review", "value": {"state": word, "head": head[:12]}})
-    if "pr.checks" in want and word in (None, "approved"):
-        checks = checks_of(get, repo, pull)
-        if checks:
-            facts.append({"name": "pr.checks", "value": checks})
+    if {"pr.review", "pr.checks"} & want:
+        head = (pull.get("head") or {}).get("sha", "")
+        reviews = get(f"/repos/{repo}/pulls/{pr}/reviews?per_page=100")
+        asked = asks(pages(get, f"/repos/{repo}/issues/{pr}/comments", None, 10)[0], head, askers) if askers else []
+        word = decide(pull, reviews, asked)
+        if word and "pr.review" in want:
+            facts.append({"name": "pr.review", "value": {"state": word, "head": head[:12]}})
+        if "pr.checks" in want and word in (None, "approved"):
+            checks = checks_of(get, repo, pull)
+            if checks:
+                facts.append({"name": "pr.checks", "value": checks})
+    merged = pull.get("merge_commit_sha") if pull.get("merged") or pull.get("merged_at") else None
+    if "merge.checks" in want and isinstance(merged, str) and re.fullmatch(r"[0-9a-f]{40,64}", merged):
+        word = or_unknown(lambda: commit_word(get, repo, merged, True))
+        if word:
+            facts.append({"name": "merge.checks", "value": word})
+    if "base.checks" in want:
+        base = (pull.get("base") or {}).get("ref", "")
+        facts.append({"name": "base.checks", "value": or_unknown(lambda: base_of(get, repo, base))})
     return facts
 
 

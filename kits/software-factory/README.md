@@ -37,8 +37,12 @@ process develop (one matter)
              once per commit (the person, or a rule they wrote) → review
   wait_person  that re-run was used already, or cannot be made: the person decides
   merge      cpt asks for the merge (dev:merge, irreversible; the person, or a rule they wrote
-             that says irreversible = true) → tidy. Merging on GitHub yourself works as well
+             that says irreversible = true) → tidy_merged → follow_base. Merging on GitHub
+             yourself works as well (→ tidy)
   wait_merge this one is the person's to merge, on GitHub
+  wait_base  the base's own checks fail: the merge waits until they pass, then → review
+  follow_base the checks of the commit the factory's merge made on the base, until they end:
+             passed → done; failed → base_broken: the matter is held, and its reason tells you
   Without that rule cpt merges nothing on its own. A matter enters implement at most 5 times, then waits for the person.
   `slots` (3) matters go at once; the rest wait to open.
 ```
@@ -182,7 +186,7 @@ at the moment of merging:
 | it is the factory's own: the commit its `publish` pushed for this matter, to `DEV_MCP_BASE`, not a draft | yours |
 | none of its files, by their names now or before, is under `merge.by_person` | yours |
 | GitHub shows the whole difference, and it fits a reader (300 kB) | yours |
-| the newest commit of the base whose checks ended (of the last 10) passed | the matter is held, with the reason |
+| the newest commit of the base whose checks ended (of the last 10) passed | failed: it waits for the base (`wait_base`), the first to see that commit held to tell you; not to be known: the matter is held, with the reason |
 | what the second reader was given is unchanged | back to `review` |
 
 `cpt matter show <compartment>/<id>` says which one it was: the hold's reason, or the `summary` of
@@ -200,11 +204,28 @@ the last of its `acts`.
   with no second reader.
 - **Stopping it**: `cpt hold` on the compartment, the matter, the process or `decision:act`
   stops a merge up to the moment the connector is called.
-- **When the base breaks**: no merge is made by the factory while the base's newest ended checks
-  failed (a cancelled run counts as failed). The next matter that would be merged is held, and the reason names the commit and the
-  checks. You are told then, not at the moment the base breaks: with no other matter waiting,
-  GitHub's own notice comes first. Merge the repair yourself on GitHub, then lift the hold. A
-  base without checks on its commits has no such net, so nothing is merged there automatically.
+- **After the factory's merge**: the matter follows the checks of the commit its merge made on
+  the base (`follow_base`; the source's fact `merge.checks`, every 10 minutes) until every one
+  ended. All passed: `done`. One failed (a cancelled run counts as failed), or they cannot be
+  read: `base_broken`, where `dev:base_checks` reads them again and cpt holds that one matter.
+  The hold's reason names the commit and the checks that failed: that is how you are told.
+  Nothing is reverted or repaired by the factory. Lift the hold (the matter then ends), or move
+  it to `done`. Checks that have not ended after 12 hours (CI that never starts) hold the
+  matter too, with cpt's own reason.
+- **While the base fails**: no merge is made by the factory while the base's newest ended checks
+  failed. A matter whose merge would be asked for waits in `wait_base`, not held: the source's
+  fact `base.checks` looks at the base as `merge_notes` does, and once it passes the matter goes
+  back to `review` and on to its merge by itself. `merge` still looks at the base at the moment
+  of merging. A base whose state cannot be known (no commit of the last 10 with checks that
+  ended, or more checks than are read) holds the matter, with the reason: a base without checks
+  has no such net, so nothing is merged there automatically.
+- **Told once per failing commit, whoever broke it.** The first to see a commit of the base fail,
+  `base_checks` after the factory's merge or `merge_notes` of a matter about to be merged (a base
+  broken by a push or a merge on GitHub), holds its matter with the commit and the checks; every
+  other matter waits without a hold. The commits told of are kept in
+  `work/reviews/base.told` (the newest 100). Lift that hold and the matter waits like the others.
+  A base broken by someone else with no matter about to be merged is told by GitHub only.
+- Each time the base breaks while a matter waits to be merged takes one of `read_merge`'s 20 visits.
 - **Undoing a merge**: `git log` of the base or the log entry gives `merge_commit`. On a new
   branch `git revert -m 1 <merge_commit>` (without `-m 1` after a squash; after a rebase, each
   commit), open a pull request and merge it yourself. Or use GitHub's "Revert" button. Put
@@ -317,6 +338,24 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MIN_FREE_GB`, `DEV_MCP_MIN_FREE_MEM_GB`, `DEV_MCP_JOBS`, `DEV_MCP_NICE`,
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
+
+## Moving from version 5 of the kit
+
+Version 6 of the kit (version 7 of the process `develop`) follows the base's checks after its
+own merge (`follow_base`, `base_broken`) and lets matters wait for a failing base (`wait_base`)
+instead of holding each. An installed version 5 runs as it did until you move.
+
+1. Move the installed files aside and install: step 1 of "Moving from version 2 of the kit"
+   (`dev-mcp.py` and `gh-review.py` go together: the connector reads the base by the source's
+   functions).
+2. Connection `dev`: add `"base_checks" = "reversible"` to `effects`; without it cpt holds a
+   matter whose merge broke the base with a reason that does not name the checks.
+3. Rules: add `"base_checks"` to the rule of `workspace`, `test`, … (it only reads); without it
+   it waits in `cpt queue`.
+4. Pin the new `[process.develop] sha256`. Matters under way go on from the state they are in.
+   One held because the base failed under version 5 stays held: lift the hold, and its
+   `read_merge` holds it once more if it is the first to see that commit fail (the record is
+   new), then, lifted again, it waits in `wait_base`.
 
 ## Moving from version 4 of the kit
 

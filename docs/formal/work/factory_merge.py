@@ -1,7 +1,7 @@
 """The software factory merges by a rule: only what was checked and read, never under a hold.
 
-Code: kits/software-factory/processes/develop.toml (the states `review`, `read_merge`, `merge`
-  and `wait_merge`), kits/software-factory/bin/dev-mcp.py `merge_notes`, `merge`, src/act.rs
+Code: kits/software-factory/processes/develop.toml (the states `review`, `read_merge`, `merge`,
+  `wait_merge` and `wait_base`), kits/software-factory/bin/dev-mcp.py `merge_notes`, `merge`, src/act.rs
   `deliver`
 Property: what the rule merges is a commit whose checks passed (F1) and that the second reader
   read (F3); no merge is begun while a hold is on (F2), and none is sent when the base's checks
@@ -77,9 +77,12 @@ def model(look=True, told=True, hold=True, bound=True, base=True):
             if ci != "passed":
                 go("merge_notes: again", at="review")
             elif broken and base:
-                go("merge_notes: an error, cpt holds", held=True)
+                go("merge_notes: base, it waits", at="wait_base")
+                go("merge_notes: the first to see it, an error, cpt holds", held=True)
             else:
                 go("merge_notes: success", at="merge", sha=commit, read=None)
+        elif at == "wait_base" and not broken and not held:
+            go("source: the base passed", at="review")
         elif at == "merge":
             if call is None:
                 if read is None:

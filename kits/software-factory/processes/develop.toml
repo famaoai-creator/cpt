@@ -1,6 +1,6 @@
 schema = "cpt.process/1"
 name = "develop"
-version = 6
+version = 7
 start = "prepare"
 final = ["done", "dropped"]
 open_on = { inbox = "issues" }
@@ -13,6 +13,9 @@ open_on = { inbox = "issues" }
 # wait_merge): by the person, or by a rule of theirs that says irreversible = true.
 # Version 6: in implement, the implementer removes and renames files of its tree (dev:remove,
 # dev:rename), as it could not with tools that only write.
+# Version 7: after the factory's merge, the checks of the commit it made on the base are
+# followed until they end (tidy_merged, follow_base); a failure is told once (base_broken).
+# While the base fails, a matter about to be merged waits for it (wait_base), not held.
 # The states of the versions before keep their names, so a matter under way goes on from the
 # state it is in once the person pins this version.
 #
@@ -296,8 +299,13 @@ cause = { fact = "pr.review", is = { state = "closed" } }
 # checks, the reviews, its files against the definition's merge.by_person, the base's own
 # checks), and writes the whole difference, with the tests it removes or changes, to
 # work/reviews/<matter>.merge.md for a second reader. It merges nothing. The base itself fails:
-# an error, so cpt holds the matter and the person is told; asked again once the hold is lifted.
-# max_visits ends a round of merges refused because something moved each time.
+# `base`, and the matter waits in wait_base. The person is told once per failing commit of the
+# base, whoever broke it: the first matter to see it (here, or base_broken) answers an error
+# instead, so cpt holds that one matter with the commit and the checks; lifting the hold sends
+# it to wait like the others. Whether the base passes cannot be known: an error, so cpt holds
+# the matter; asked again once the hold is lifted.
+# max_visits ends a round of merges refused because something moved each time. Each time the
+# base breaks while the matter waits to be merged takes one visit too, so it is 20.
 [[edge]]
 from = "review"
 to = "read_merge"
@@ -311,7 +319,7 @@ cause = { person = true }
 [state.read_merge]
 actions = [{ tool = "dev:merge_notes", args = { matter = "{matter.id}", repo = "{matter.repo}", pr = "{matter.pr}" } }]
 do = "dev:merge_notes"
-max_visits = 10
+max_visits = 20
 timeout = "1h"
 
 [[edge]]
@@ -335,6 +343,45 @@ from = "read_merge"
 to = "wait_merge"
 cause = { person = true }
 
+[[edge]]
+from = "read_merge"
+to = "wait_base"
+cause = { act = "dev:merge_notes", is = { status = "base" } }
+
+# wait_base: the base's own checks fail. The matter takes no slot and is not held: the source
+# looks at the base as merge_notes does (base.checks), and once it passes the matter goes back
+# to review, from where its merge is asked for again. Nothing is reverted or repaired here.
+# What the person does on the pull request is followed as in review.
+[state.wait_base]
+
+[fact."base.checks"]
+from = "source:gh-review"
+
+[[edge]]
+from = "wait_base"
+to = "review"
+cause = { fact = "base.checks", is = { state = "passed" } }
+
+[[edge]]
+from = "wait_base"
+to = "review"
+cause = { person = true }
+
+[[edge]]
+from = "wait_base"
+to = "read_review"
+cause = { fact = "pr.review", is = { state = "changes_requested" } }
+
+[[edge]]
+from = "wait_base"
+to = "tidy"
+cause = { fact = "pr.review", is = { state = "merged" } }
+
+[[edge]]
+from = "wait_base"
+to = "tidy_closed"
+cause = { fact = "pr.review", is = { state = "closed" } }
+
 # merge: the one write that cannot be taken back. It waits in cpt queue for the person, unless a
 # rule of theirs says irreversible = true (kit.toml shows one); a hold stops either. The call is
 # bound to the pull request, the commit that was checked and the text the second reader read;
@@ -348,7 +395,7 @@ do = "dev:merge"
 
 [[edge]]
 from = "merge"
-to = "tidy"
+to = "tidy_merged"
 cause = { act = "dev:merge", is = { status = "success" } }
 
 [[edge]]
@@ -447,6 +494,68 @@ cause = { act = "dev:tidy", is = { status = "success" } }
 actions = [{ tool = "dev:tidy", args = { matter = "{matter.id}" } }]
 do = "dev:tidy"
 timeout = "1h"
+
+# tidy_merged: the factory merged it. The tree goes as in tidy; then the base is followed.
+[state.tidy_merged]
+actions = [{ tool = "dev:tidy", args = { matter = "{matter.id}" } }]
+do = "dev:tidy"
+timeout = "1h"
+
+[[edge]]
+from = "tidy_merged"
+to = "follow_base"
+cause = { act = "dev:tidy", is = { status = "success" } }
+
+# follow_base: the checks of the commit the factory's merge made on the base, followed by the
+# source (merge.checks) until every one ended. Passed: done. Failed, or not to be read:
+# base_broken, where the person is told. Running past the timeout (CI that never starts, a base
+# with no checks), cpt holds the matter and says so. A merge on GitHub by the person goes to
+# tidy, not here: only the factory's own merge is followed.
+[state.follow_base]
+timeout = "12h"
+
+[fact."merge.checks"]
+from = "source:gh-review"
+
+[[edge]]
+from = "follow_base"
+to = "done"
+cause = { fact = "merge.checks", is = { state = "passed" } }
+
+[[edge]]
+from = "follow_base"
+to = "base_broken"
+cause = { fact = "merge.checks", is = { state = "failed" } }
+
+[[edge]]
+from = "follow_base"
+to = "base_broken"
+cause = { fact = "merge.checks", is = { state = "unknown" } }
+
+[[edge]]
+from = "follow_base"
+to = "done"
+cause = { person = true }
+
+# base_broken: the connector reads the commit's checks again and answers an error that names the
+# commit and the checks that failed: cpt holds this matter, and the hold's reason tells the
+# person, once. Told already of that commit (a matter about to be merged saw it first): success,
+# done. The matters about to be merged wait in wait_base meanwhile, and go on by themselves once
+# the base passes. Nothing is reverted or repaired. Lifting the hold asks again: told already,
+# done; the person may also move it to done.
+[state.base_broken]
+actions = [{ tool = "dev:base_checks", args = { matter = "{matter.id}", repo = "{matter.repo}", pr = "{matter.pr}" } }]
+do = "dev:base_checks"
+
+[[edge]]
+from = "base_broken"
+to = "done"
+cause = { act = "dev:base_checks", is = { status = "success" } }
+
+[[edge]]
+from = "base_broken"
+to = "done"
+cause = { person = true }
 
 [[edge]]
 from = "tidy_closed"
