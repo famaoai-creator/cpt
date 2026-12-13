@@ -264,6 +264,33 @@ pub fn verdict_of(answer: &str, token: &str, alone: bool) -> Option<&'static str
     (!both).then_some(first)
 }
 
+/// What a key that answers a question replied, asked for a line carrying `token` as a verdict
+/// is (see [`verdict_of`]): `("answer", the text after the line ANSWER <token>: to the end)`,
+/// or `("escalate", "")` for a line ESCALATE <token>:, which wins over an answer. None without
+/// either line: a first word or a line without this token is not a reply.
+pub fn reply_of(answer: &str, token: &str) -> Option<(&'static str, String)> {
+    if token.is_empty() {
+        return None;
+    }
+    let (said, escalate) = (format!("answer {token}:"), format!("escalate {token}:"));
+    let mut found = None;
+    let lines: Vec<&str> = answer.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let after = |p: &str| line.get(..p.len()).filter(|h| h.eq_ignore_ascii_case(p)).map(|_| &line[p.len()..]);
+        if after(&escalate).is_some() {
+            return Some(("escalate", String::new()));
+        }
+        if let (None, Some(rest)) = (&found, after(&said)) {
+            found = Some((rest, i));
+        }
+    }
+    found.map(|(rest, i)| {
+        let body = std::iter::once(rest).chain(lines[i + 1..].iter().copied()).collect::<Vec<_>>().join("\n");
+        ("answer", body.trim_start_matches(['*', ' ']).trim().to_owned())
+    })
+}
+
 /// How much of an advice is kept, in characters.
 const ADVICE_KEPT: usize = 20_000;
 /// How much of that the answer to the second ask may take (it was asked for one line).
