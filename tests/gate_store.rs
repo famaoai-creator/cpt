@@ -12,7 +12,6 @@ use tree::w;
 #[cfg(unix)]
 #[test]
 fn the_gate_reads_its_store_with_its_grant_and_writes_only_at_launch() {
-    tree::apart_here();
     let tmp = tempfile::tempdir().unwrap();
     let base = tmp.path().canonicalize().unwrap();
     let (root, state, config) = (base.join("tree"), base.join("state"), base.join("config"));
@@ -29,7 +28,7 @@ fn the_gate_reads_its_store_with_its_grant_and_writes_only_at_launch() {
     }
 
     // The operator's program makes its table and records an approval.
-    let cpt = Cpt::new(env!("CARGO_BIN_EXE_cpt")).in_dir(&root).env("CPT_STATE_DIR", &state).env("CPT_CONFIG_DIR", &config);
+    let cpt = Cpt::new(env!("CARGO_BIN_EXE_cpt")).apart().in_dir(&root).env("CPT_STATE_DIR", &state).env("CPT_CONFIG_DIR", &config);
     let store = cpt.store("control", OPERATOR);
     store.migrate(&[(1, Sql::same("CREATE TABLE approvals (reference TEXT PRIMARY KEY, run TEXT)"))]).unwrap();
     store.exec(Sql::same("INSERT INTO approvals VALUES ('one', NULL)"), &[]).unwrap();

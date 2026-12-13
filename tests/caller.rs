@@ -19,7 +19,6 @@ struct T {
 
 impl T {
     fn new() -> T {
-        tree::apart_here();
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let (root, state, config) = (base.join("work"), base.join("state"), base.join("config"));
@@ -50,6 +49,7 @@ impl T {
 
     fn client(&self) -> cpt_client::Cpt {
         cpt_client::Cpt::new(env!("CARGO_BIN_EXE_cpt"))
+            .apart()
             .in_dir(self.root.join("b"))
             .env(cpt_client::env::STATE_DIR, &self.state)
             .env(cpt_client::env::CONFIG_DIR, &self.config)

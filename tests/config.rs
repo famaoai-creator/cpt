@@ -19,7 +19,6 @@ struct T {
 
 impl T {
     fn new() -> T {
-        tree::apart_here();
         let tmp = tempfile::tempdir().unwrap();
         let base = tmp.path().canonicalize().unwrap();
         let (root, state, config) = (base.join("work"), base.join("state"), base.join("config"));
@@ -149,7 +148,7 @@ fn only_the_operators_files_from_an_operator_process_and_not_over_a_newer_change
 #[test]
 fn the_client_reads_and_writes_through_cpt() {
     let t = T::new();
-    let c = cpt_client::Cpt::new(env!("CARGO_BIN_EXE_cpt")).in_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config);
+    let c = cpt_client::Cpt::new(env!("CARGO_BIN_EXE_cpt")).apart().in_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config);
     let v = c.config_put("models.toml", "[model.\"m\"]\ncontext = 1000\n", Some("")).unwrap();
     assert_eq!(c.config_get("models.toml").unwrap()["sha256"], v["sha256"]);
     let e = c.config_put("../x.toml", "", None).unwrap_err();
