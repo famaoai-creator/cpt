@@ -4,8 +4,9 @@ use super::Waiting;
 pub use crate::agenda::AgendaAction;
 use std::fmt::Display;
 
+/// For `Work`, `ended` says why the work's matter ended, if it did: nobody waits for it then.
 pub enum Decision<'a> {
-    Work { id: &'a str, goal: String },
+    Work { id: &'a str, goal: String, ended: Option<&'a str> },
     Send { id: &'a str, channel: &'a str, to: &'a str, thread: Option<&'a str>, text: &'a str, carries: bool },
     Act { id: &'a str, effect: String, action: String, matter: Option<&'a str>, flags: Vec<String>, args: String, carries: bool },
     Filter { sha256: &'a str, stage: &'a str, findings: Vec<(&'a str, &'a str, &'a str)> },
@@ -18,7 +19,10 @@ pub enum Decision<'a> {
 impl Decision<'_> {
     pub fn waiting<C: Display>(self, c: C, version: String) -> Waiting<C> {
         let (decision, subject, title, options, carries) = match self {
-            Self::Work { id, goal } => ("accept", format!("work:{c}:{id}"), format!("work {id}: {goal}"), vec!["accept", "rework", "reject"], false),
+            Self::Work { id, goal, ended } => {
+                let ended = ended.map(|why| format!(" — {why}: nobody waits for it")).unwrap_or_default();
+                ("accept", format!("work:{c}:{id}"), format!("work {id}: {goal}{ended}"), vec!["accept", "rework", "reject"], false)
+            }
             Self::Send { id, channel, to, thread, text, carries } => {
                 // The person approves the entire message, including line breaks.
                 let thread = thread.map(|t| format!(" (thread {t})")).unwrap_or_default();

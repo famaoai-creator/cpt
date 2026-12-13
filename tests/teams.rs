@@ -401,6 +401,7 @@ fn a_directing_session_delegates_only_to_its_team_and_only_so_often() {
         team: vec!["researcher".into(), "writer".into()],
         left: 2,
         until: cpt::clock::now_unix() + 60,
+        matter_ended: false,
     };
     assert!(orchestrate::check_delegation(c, &g, "planner", "x", &["work/reports/a.html".into()]).unwrap_err().contains("not of the team"));
     assert!(orchestrate::check_delegation(c, &g, "writer", "x", &["work/notes/a.md".into()]).unwrap_err().contains("does not write"));

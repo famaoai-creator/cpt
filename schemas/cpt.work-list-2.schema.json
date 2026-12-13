@@ -72,6 +72,13 @@
               "null"
             ]
           },
+          "why": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "for open or delivered work whose matter ended (was abandoned, or reached a final state): why it waits for nobody. It is not handed on by itself, and only a person reviews its delivery"
+          },
           "waits": {
             "type": [
               "object",

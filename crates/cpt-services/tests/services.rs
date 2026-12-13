@@ -80,7 +80,7 @@ fn decision_questions_preserve_subjects_choices_and_visibility() {
     use cpt_services::queue::{AgendaAction, Decision::*, ReplyScope::*};
     let message = format!("{}\nlast line", "あ".repeat(640));
     let questions = [
-        Work { id: "w1", goal: "Review".into() },
+        Work { id: "w1", goal: "Review".into(), ended: None },
         Send { id: "s1", channel: "mail", to: "c", thread: Some("thread"), text: &message, carries: true },
         Act {
             id: "a1",
@@ -129,7 +129,7 @@ fn a_redelivery_replaces_the_question_even_when_its_preview_is_unchanged() {
     use cpt_services::queue::Decision;
     let mut store = Store::<String>::default();
     for version in ["v1", "v1", "v2"] {
-        let pending = Decision::Work { id: "w", goal: "Review".into() }.waiting("b".to_owned(), version.into());
+        let pending = Decision::Work { id: "w", goal: "Review".into(), ended: None }.waiting("b".to_owned(), version.into());
         store.sync("tree", vec![pending], &HashMap::new(), 1);
     }
     assert_eq!(store.questions.len(), 2);
@@ -137,4 +137,17 @@ fn a_redelivery_replaces_the_question_even_when_its_preview_is_unchanged() {
     assert_eq!(store.questions[1].state, State::Open);
     assert_eq!(store.questions[1].id, "q2");
     assert_eq!(store.questions[1].target_sha256.as_deref(), Some("v2"));
+}
+
+#[test]
+fn the_question_about_a_delivered_work_says_that_its_matter_ended() {
+    use cpt_services::queue::Decision;
+    let ask = |ended| Decision::Work { id: "w", goal: "Review".into(), ended }.waiting("b".to_owned(), "v1".into());
+    let mut store = Store::<String>::default();
+    store.sync("tree", vec![ask(Some("its matter m1 was abandoned"))], &HashMap::new(), 1);
+    assert_eq!(store.questions[0].title, "work w: Review — its matter m1 was abandoned: nobody waits for it");
+    assert_eq!(store.questions[0].options.join(" "), "accept rework reject");
+    let mut store = Store::<String>::default();
+    store.sync("tree", vec![ask(None)], &HashMap::new(), 1);
+    assert_eq!(store.questions[0].title, "work w: Review", "a work of a matter under way is asked about as before");
 }
