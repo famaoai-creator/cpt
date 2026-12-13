@@ -589,7 +589,7 @@ fn hand_one(
         if outcome == "delivered" {
             decided = Some(match &ended {
                 Some(why) => json!({ "as": "person", "why": why }),
-                None => delegated_verdict(place, state, policy, id, false)?,
+                None => delegated_verdict(place, state, policy, id, false, false)?,
             });
         }
     }
@@ -667,7 +667,7 @@ fn review_again(
         return Ok(None);
     }
     let (handed, advice) = review(place, c, state, policy, id, rr, agent, by)?;
-    let decided = delegated_verdict(place, state, policy, id, false)?;
+    let decided = delegated_verdict(place, state, policy, id, false, false)?;
     let now = work::show(place, id)?;
     tell_rounds_spent(&now, place, state);
     Ok(Some(Ran {
@@ -688,14 +688,58 @@ pub fn review_delivered(place: &Place, state: &Path, policy: &crate::autonomy::P
     let _run = lock(state, &place.compartment)?.ok_or("a handoff is in progress")?;
     let c = compartments(&place.root)?.into_iter().find(|c| c.id == place.compartment && c.dir == place.dir).ok_or("review requires an active compartment")?;
     crate::expiry::allows_now(&place.root, &c.label, crate::expiry::Use::Any)?;
-    delegated_verdict(place, state, policy, id, true)
+    delegated_verdict(place, state, policy, id, true, false)
+}
+
+/// From the tick: [`review_delivered`] for every delivery left waiting (a hold since lifted,
+/// a rule written after it came) that a live rule with `review_waiting = true` takes now.
+/// Nothing is recorded for the others, so a poll where nothing changed writes nothing: no
+/// shadow decision, no day's count used. Without such a rule, the person reviews as before.
+pub fn review_delivered_by_rules(root: &Path, state: &Path, policy: &crate::autonomy::Policy) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    if !policy.rules.iter().any(|e| e.rule.review_waiting && e.rule.mode == crate::autonomy::Mode::Live) {
+        return Ok(out);
+    }
+    for c in compartments(root)? {
+        if crate::expiry::allows_now(root, &c.label, crate::expiry::Use::Any).is_err() {
+            continue;
+        }
+        let place = Place { compartment: c.id.clone(), dir: c.dir.clone(), root: root.to_path_buf() };
+        for w in work::load(root, &c.id)?.values().filter(|w| reconsiderable(w)) {
+            let Some(_run) = lock(state, &c.id)? else { break };
+            match delegated_verdict(&place, state, policy, &w.id, true, true) {
+                Ok(d) if d["as"] == "live" => out.push(json!({ "decision": "review", "compartment": c.id.as_str(), "work": w.id, "result": d })),
+                Ok(_) => {}
+                Err(e) => out.push(json!({ "decision": "review", "compartment": c.id.as_str(), "work": w.id, "error": e })),
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A delivery a `review_delivered` rule could decide: its recipe's reviewer answered ok or
+/// concerns without error, and its artifacts are as delivered.
+fn reconsiderable(w: &Work) -> bool {
+    w.status == Status::Delivered
+        && w.matter_ended.is_none()
+        && w.from.as_ref().is_some_and(|f| f.review.is_some())
+        && w.advice.as_ref().is_some_and(|a| a["error"].is_null() && matches!(a["verdict"].as_str(), Some("ok" | "concerns")))
+        && work::artifact_gaps(w).is_empty()
 }
 
 /// The verdict on a delivered work, when the person's policy delegates it: accept when the
 /// reviewer said ok (or as the rule says), send back when it had concerns. Otherwise, and
-/// in the shadow, the person reviews as before.
-fn delegated_verdict(place: &Place, state: &Path, policy: &crate::autonomy::Policy, id: &str, review_delivered: bool) -> Result<Value, String> {
-    use crate::autonomy::{decide, Ask, Outcome};
+/// in the shadow, the person reviews as before. `live_only`: decide only when a live rule
+/// takes it now, recording nothing otherwise (`null`).
+fn delegated_verdict(
+    place: &Place,
+    state: &Path,
+    policy: &crate::autonomy::Policy,
+    id: &str,
+    review_delivered: bool,
+    live_only: bool,
+) -> Result<Value, String> {
+    use crate::autonomy::{consider, decide, Ask, Considered, Mode, Outcome};
     let acceptance = work::lock_acceptance(place, id)?;
     let w = work::show(place, id)?;
     if w.status != Status::Delivered || w.matter_ended.is_some() {
@@ -732,7 +776,14 @@ fn delegated_verdict(place: &Place, state: &Path, policy: &crate::autonomy::Poli
         advice: advice.as_deref(),
         ..Default::default()
     };
-    let o = decide(&place.root, state, policy, &ask, crate::clock::now_unix())?;
+    let now = crate::clock::now_unix();
+    // The rule that would decide must have opted in (`review_waiting`): an earlier rule that
+    // did not keeps the delivery the person's, as before.
+    let opted_in = |id: &str| policy.rules.iter().any(|e| e.id == id && e.rule.review_waiting);
+    if live_only && !matches!(consider(state, policy, &ask, now)?, Considered::Rule(r) if r.mode == Mode::Live && opted_in(&r.rule)) {
+        return Ok(Value::Null);
+    }
+    let o = decide(&place.root, state, policy, &ask, now)?;
     if let Outcome::Live { by, rule, .. } = &o {
         if rework {
             let text = w.advice.as_ref().map(|a| work::advice_text(state, &place.compartment, a).unwrap_or_default()).unwrap_or_default();

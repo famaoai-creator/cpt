@@ -147,7 +147,7 @@ python3 e16_newest_base.py
 
 - **利用上限は、コンパートメントごとに数える**：断りを受けたコンパートメントの作業だけを止めます。同じ契約を別のコンパートメントが使っていれば、そこでも1回ずつ断られてから止まります（どれも `rounds` は使いません）。明ける時刻は `autonomy.toml` の `tz` の時計で読むので、エージェントの時計と違うと、6時間までずれます（6時間より先になる時刻は使わず、1時間後に試します）。
 
-- **hold の間に提出された作業を、hold を解いた後に規則がひとりでに判定し直さない**：規則による受理と差し戻しを cpt が自分で試すのは、ターンの直後の1回だけです（`delegated_verdict`）。そのときコンパートメントかレシピに hold がかかっていると判定は人のものになり、hold を解いても、その作業は `delivered` のまま人のレビューを待ちます（`cpt work list` に出ます）。頼めば判定し直せます：`cpt work review <id> --auto`（`src/handoff.rs` の `review_delivered`）は、`review_delivered = true` と書いた規則に、残っているレビュー役の助言で判定させます。誰も頼まなければ待ったままです。ひとりでに試し直すには、「hold で見送った」ことを作業の行に残す必要があり（残さずに毎回試すと、shadow の記録と規則の `daily` を何度も使います）、保存の形を変えるので、ここでは直していません。
+- **hold の間に提出された作業を、hold を解いた後に規則がひとりでに判定し直さない**：規則による受理と差し戻しを cpt が自分で試すのは、ターンの直後の1回だけです（`delegated_verdict`）。そのときコンパートメントかレシピに hold がかかっていると判定は人のものになり、hold を解いても、その作業は `delivered` のまま人のレビューを待ちます（`cpt work list` に出ます）。頼めば判定し直せます：`cpt work review <id> --auto`（`src/handoff.rs` の `review_delivered`）は、`review_delivered = true` と書いた規則に、残っているレビュー役の助言で判定させます。規則に `review_waiting = true` も書けば、`cpt autonomy tick` が頼まれずに判定し直します（`review_delivered_by_rules`）。作業の行は変えません。tick は先に `consider`（何も記録しない）で、判定する規則が live で `review_waiting` を書いているかを確かめ、そうでなければ何も記録しないので、毎回試しても shadow の記録と規則の `daily` を使いません。書いていない規則では、誰も頼まなければ待ったままです。
 
 - **送る封筒（`out/send/`）も同じ形でした（直しました）**：`cpt send` の封筒も `out/` にあり、キューの答えで `deliver` するときに読み直していたので、人がキューで見た後にセッションが本文を書き換えると、書き換えた本文が送られました。いまは書いたときの sha256 を fate（`<state>/send/<c>.json`）に残し、送る前に一致を確かめます。この版より前に書かれた待ちの封筒は sha256 が無いので送りません（取り下げて送り直します）。テスト：`an_envelope_rewritten_in_its_folder_after_cpt_send_wrote_it_is_not_sent`。
 

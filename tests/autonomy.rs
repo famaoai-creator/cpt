@@ -426,6 +426,47 @@ fn a_verdict_found_by_asking_again_is_decided_by_the_rule_after_the_run_is_over(
 }
 
 #[test]
+fn the_tick_asks_only_a_live_rule_that_opted_in_of_a_waiting_delivery_and_records_nothing_otherwise() {
+    let t = tree();
+    t.drop_doc("q.txt");
+    t.run(&Fake::new(&["OK"]), &Policy::default());
+    let tick = |p: &Policy| handoff::review_delivered_by_rules(&t.root, &t.state, p).unwrap();
+    // No rule: the person reviews as before.
+    assert!(tick(&Policy::default()).is_empty());
+    // review_waiting is opt-in on a review_delivered rule of accept or rework.
+    fs::write(t.config.join(autonomy::POLICY_FILE), "owner='P'\n[[rule]]\ndecision='accept'\nreview_waiting=true\n").unwrap();
+    assert!(autonomy::load(&t.config).unwrap_err().contains("review_waiting needs review_delivered"));
+    fs::write(t.config.join(autonomy::POLICY_FILE), "owner='P'\n[[rule]]\ndecision='share'\nreview_waiting=true\n").unwrap();
+    assert!(autonomy::load(&t.config).unwrap_err().contains("review_waiting is for accept/rework"));
+    // A live review_delivered rule written before, without the opt-in: the tick leaves it to the person.
+    let before = autonomy::ledger(&t.state).unwrap().len();
+    let before_opt_in = t.policy("owner='P'\n[[rule]]\ndecision='accept'\nreview_delivered=true\nmode='live'\n");
+    assert!(tick(&before_opt_in).is_empty());
+    // The rule that would decide is the first that takes it: one without the opt-in before
+    // one with it keeps the delivery the person's.
+    let first_not = t.policy(
+        "owner='P'\n[[rule]]\ndecision='accept'\nreview_delivered=true\nmode='live'\n[[rule]]\ndecision='accept'\nreview_delivered=true\nreview_waiting=true\nmode='live'\n",
+    );
+    assert!(tick(&first_not).is_empty());
+    // A rule in the shadow, or a live one under a hold: nothing decided, nothing recorded, poll after poll.
+    let shadow = t.policy("owner='P'\n[[rule]]\ndecision='accept'\nreview_delivered=true\nreview_waiting=true\n");
+    let live = t.policy("owner='P'\n[[rule]]\ndecision='accept'\nreview_delivered=true\nreview_waiting=true\nmode='live'\n");
+    autonomy::hold(&t.root, &t.state, "decision:accept", "check", "person:me").unwrap();
+    for p in [&shadow, &shadow, &live, &live] {
+        assert!(tick(p).is_empty());
+    }
+    assert_eq!(autonomy::ledger(&t.state).unwrap().len(), before);
+    assert_eq!(t.work("w1").status, Status::Delivered);
+    // The hold lifted: the live rule decides it at the next tick, once.
+    autonomy::unhold(&t.root, &t.state, "decision:accept", "person:me").unwrap();
+    let done = tick(&live);
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0]["result"]["as"], "live", "{done:?}");
+    assert_eq!(t.work("w1").status, Status::Accepted);
+    assert!(tick(&live).is_empty());
+}
+
+#[test]
 fn an_old_review_cannot_decide_changed_bytes() {
     let t = tree();
     t.drop_doc("q.txt");
