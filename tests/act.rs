@@ -130,6 +130,12 @@ impl T {
     /// The bridge of `name` run by stand-in `program`, given one tools/call: its answer if
     /// one came, and everything the bridge wrote.
     fn try_call(&self, name: &str, program: &str, run: &str, tool: &str, args: Value) -> (Option<Value>, String) {
+        let args_of = json!([self.base.join(program), self.base.join("seen.jsonl")]).to_string();
+        self.talk(name, &[("CPT_MCP_COMMAND", "python3"), ("CPT_MCP_ARGS", &args_of), ("CPT_MCP_ENV", "{}")], run, tool, args)
+    }
+
+    /// The same of a bridge whose connector is the one `connector` (its environment) names.
+    fn talk(&self, name: &str, connector: &[(&str, &str)], run: &str, tool: &str, args: Value) -> (Option<Value>, String) {
         let mut c = tree::cpt();
         c.args(["__mcp-bridge", "company-b"]);
         self.env(&mut c);
@@ -137,9 +143,7 @@ impl T {
             .env("CPT_MCP_NAME", name)
             .env("CPT_RUN", run)
             .env("CPT_ROOT", &self.root)
-            .env("CPT_MCP_COMMAND", "python3")
-            .env("CPT_MCP_ARGS", json!([self.base.join(program), self.base.join("seen.jsonl")]).to_string())
-            .env("CPT_MCP_ENV", "{}")
+            .envs(connector.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -1237,6 +1241,169 @@ fn a_bridge_whose_connector_ended_decides_no_more_writes() {
     let v = bridge.decide(Some(&json!(9)), "create_issue", &json!({ "title": "x" }));
     assert!(matches!(&v, cpt::mcp_bridge::Verdict::Refuse(why) if why.contains("the connector ended")), "{v:?}");
     assert!(t.acts().is_empty(), "nothing is recorded as being made");
+}
+
+/// A remote connector on this machine: streamable HTTP at `/http/<how>`, the older SSE
+/// transport at `/sse/<how>`; `<how>` says what becomes of a tools/call. Its port, and how
+/// many of them it got.
+fn remote() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Read};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::{atomic::AtomicUsize, atomic::Ordering, Arc, Mutex};
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let calls: Arc<AtomicUsize> = Arc::default();
+    let counted = calls.clone();
+    let stream: Arc<Mutex<Option<TcpStream>>> = Arc::default();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(mut c) = c else { continue };
+            let (calls, stream) = (counted.clone(), stream.clone());
+            std::thread::spawn(move || {
+                let mut r = BufReader::new(c.try_clone().unwrap());
+                let (mut first, mut len) = (String::new(), 0);
+                r.read_line(&mut first).unwrap();
+                loop {
+                    let mut h = String::new();
+                    r.read_line(&mut h).unwrap();
+                    let Some((k, v)) = h.trim_end().split_once(':') else { break };
+                    if k.eq_ignore_ascii_case("content-length") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                r.read_exact(&mut body).unwrap();
+                let msg: Value = serde_json::from_slice(&body).unwrap_or_default();
+                let path = first.split_whitespace().nth(1).unwrap_or_default().to_owned();
+                let (transport, how) = path.trim_start_matches('/').split_once('/').unwrap_or_default();
+                let reply = |c: &mut TcpStream, status: &str, ctype: &str, b: &str| {
+                    let _ = write!(c, "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{b}", b.len());
+                };
+                let answer = |is_error: bool| {
+                    json!({ "jsonrpc": "2.0", "id": msg["id"], "result": { "content": [{ "type": "text", "text": "{\"number\": 7}" }], "isError": is_error } })
+                        .to_string()
+                };
+                let is_call = msg["method"] == "tools/call";
+                if is_call {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                }
+                const JSON: &str = "application/json";
+                const EVENTS: &str = "text/event-stream";
+                match (transport, how) {
+                    ("http", _) if !is_call => reply(&mut c, "200 OK", JSON, &answer(false)),
+                    ("http", "ok") => reply(&mut c, "200 OK", JSON, &answer(false)),
+                    ("http", "error") => reply(&mut c, "200 OK", EVENTS, &format!("data: {}\n\n", answer(true))),
+                    ("http", "status") => reply(&mut c, "502 Bad Gateway", "text/plain", "no"),
+                    ("http", "accepted") => reply(&mut c, "202 Accepted", "text/plain", ""),
+                    ("http", "empty") => reply(&mut c, "200 OK", JSON, ""),
+                    ("http", "no-json") => reply(&mut c, "200 OK", JSON, "<html>busy</html>"),
+                    ("http", "no-answer") => reply(&mut c, "200 OK", JSON, "{\"message\":\"busy\"}"),
+                    ("http", "stream-ends") => reply(&mut c, "200 OK", EVENTS, "data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\"}\n\n"),
+                    ("http", "hangs") => std::thread::sleep(std::time::Duration::from_secs(60)),
+                    // "drops": the connection closes with nothing said.
+                    ("http", _) => {}
+                    ("sse", _) => {
+                        let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: {EVENTS}\r\n\r\nevent: endpoint\ndata: /messages/{how}\n\n");
+                        *stream.lock().unwrap() = Some(c);
+                    }
+                    ("messages", "status") if is_call => reply(&mut c, "502 Bad Gateway", "text/plain", "no"),
+                    ("messages", _) => {
+                        reply(&mut c, "202 Accepted", "text/plain", "");
+                        if msg.get("id").is_none() || is_call && how == "silent" {
+                            return;
+                        }
+                        if is_call && how == "late" {
+                            // After the session closed its side (T::talk does so sooner).
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                        }
+                        if let Some(s) = stream.lock().unwrap().as_mut() {
+                            if is_call && how == "stream-ends" {
+                                let _ = s.shutdown(Shutdown::Both);
+                            } else {
+                                let _ = write!(s, "event: message\ndata: {}\n\n", answer(is_call && how == "error"));
+                            }
+                        }
+                    }
+                    _ => reply(&mut c, "404 Not Found", "text/plain", ""),
+                }
+            });
+        }
+    });
+    (port, calls)
+}
+
+impl T {
+    /// One inline write through the bridge of a remote connector at `url`: how it stands
+    /// once the bridge ended (its status and outcome), and the answer the session got.
+    fn remote_write(&self, transport: &str, url: &str) -> (String, String, Option<Value>) {
+        let before: Vec<Value> = self.acts().into_iter().map(|a| a["act"].clone()).collect();
+        let (answer, all) = self.talk("fake", &[("CPT_MCP_URL", url), ("CPT_MCP_TYPE", transport)], "r1", "create_issue", json!({ "title": "x" }));
+        let new: Vec<Value> = self.acts().into_iter().filter(|a| !before.contains(&a["act"])).collect();
+        assert_eq!(new.len(), 1, "{url}: {new:?} {all}");
+        assert_eq!(new[0]["inline"], true, "{url}: {new:?}");
+        let word = |k: &str| new[0][k].as_str().unwrap_or_default().to_owned();
+        (word("status"), word("outcome"), answer)
+    }
+}
+
+#[test]
+fn a_write_over_http_ends_with_its_answer_or_as_unknown_when_none_came() {
+    let t = T::new();
+    t.policy(LIVE);
+    t.launch("r1", None);
+    let (port, calls) = remote();
+    let mut wrong = Vec::new();
+    let ways = [
+        ("ok", "ok"),
+        ("error", "error"),
+        ("status", "unknown"),
+        ("accepted", "unknown"),
+        ("empty", "unknown"),
+        ("no-json", "unknown"),
+        ("no-answer", "unknown"),
+        ("stream-ends", "unknown"),
+        ("drops", "unknown"),
+        ("hangs", "unknown"),
+    ];
+    for (how, want) in ways {
+        let (status, outcome, answer) = t.remote_write("http", &format!("http://127.0.0.1:{port}/http/{how}"));
+        if (status.as_str(), outcome.as_str()) != ("done", want) {
+            wrong.push(format!("{how}: {status} {outcome}"));
+        }
+        assert!(want != "unknown" || answer.is_none_or(|a| a.get("result").is_none()), "{how}: no answer is made up");
+    }
+    // Nobody listens there.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (status, outcome, _) = t.remote_write("http", &format!("http://127.0.0.1:{gone}/http/ok"));
+    if (status.as_str(), outcome.as_str()) != ("done", "unknown") {
+        wrong.push(format!("unreachable: {status} {outcome}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    // None is made again by itself.
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), ways.len());
+}
+
+#[test]
+fn a_write_over_sse_ends_with_its_answer_or_as_unknown_when_none_came() {
+    let t = T::new();
+    t.policy(LIVE);
+    t.launch("r1", None);
+    let (port, calls) = remote();
+    let mut wrong = Vec::new();
+    let ways = [("ok", "ok"), ("error", "error"), ("late", "ok"), ("status", "unknown"), ("stream-ends", "unknown"), ("silent", "unknown")];
+    for (how, want) in ways {
+        let (status, outcome, answer) = t.remote_write("sse", &format!("http://127.0.0.1:{port}/sse/{how}"));
+        if (status.as_str(), outcome.as_str()) != ("done", want) {
+            wrong.push(format!("{how}: {status} {outcome}"));
+        }
+        assert!(want != "unknown" || answer.is_none_or(|a| a.get("result").is_none()), "{how}: no answer is made up");
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), ways.len());
 }
 
 #[test]

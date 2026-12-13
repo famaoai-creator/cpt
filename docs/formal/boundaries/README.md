@@ -27,6 +27,8 @@ uv run --no-project --with z3-solver python c8_expiry_z3.py   # Z3 を使いま�
 
 ## モデルと結果
 
+番号の無いモデルは、この表でなく自分のファイルの先頭に説明があります（[一覧の出し方](../README.md#モデルの一覧と新しいモデルの足し方)）。
+
 | モデル | 対象 | 性質 | 結果 |
 |---|---|---|---|
 | C1 | `src/work.rs` の `open_artifact`（evidence、accept、share、channel、act が使う）、`src/knowledge.rs` の `promote` と `promote_skill`、`src/platform.rs` の `open_in_place` | セッションが自分のフォルダの中でリンクを差し替えても、人の側の cpt が読むのはそのコンパートメントのファイルで、別のコンパートメント B のファイルではない | 誤りを2つ見つけて直しました（下記）。直した後は 64 状態すべてで成り立ちます |

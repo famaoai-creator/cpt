@@ -20,6 +20,35 @@ uv run --no-project --with z3-solver python m3_m4_z3.py   # Z3 を使います
 
 どれも、期待どおりなら終了コード0です。期待どおりとは、直す前のコードで反例が見つかり、今のコードで性質が成り立つことです。
 
+番号の無いモデルの動かし方は、次の節の一覧に出ます。
+
+## モデルの一覧と、新しいモデルの足し方
+
+番号の付いたモデル（M1、E14 など）は、各フォルダの README の表にあります。名前も番号もそのまま残します。それより後のモデルは、対象のコード、性質、結果をモデルのファイルの先頭に書いています。一覧は次で出ます（モデルは動かしません）。
+
+```sh
+python3 docs/formal/check_all.py --list
+```
+
+新しいモデルは、ファイルを1つ足すだけです。README にも `check_all.py` にも行を足しません。同時に進む2つの変更が、同じ番号を取ったり同じ場所に書いたりして、ぶつかるのを避けるためです。
+
+- 範囲のフォルダに、番号を付けず、題材の名前で置きます（例：`work/lease_renewal.py`）。Z3 を使うものは、名前を `_z3.py` で終えます。ほかから参照するときは、番号でなくパスで書きます。
+- ファイルの先頭の docstring に、次の形で書きます。`Code:`、`Property:`、`Result:` は行の先頭に置き、どれも要ります。次の項目か空行まで、複数の行に書けます。
+
+  ```python
+  """What the model is about, in a line.
+
+  Code: src/work.rs `deliver`, `verdict`
+  Property: an accepted work stays accepted (W1)
+  Result: holds in all 20 states. Before the fix, a late delivery reopened it (5 steps)
+
+  The steps and the mutations, what was found and fixed, what is not fixed, the limits.
+  """
+  ```
+
+- 見つけた誤り、直していないもの、前提と限界も、README でなくこの docstring に書きます。README に書くのは、フォルダ全体に一度だけ書くこと（読み方、モデルにしていない範囲）です。
+- 一覧の出力はコミットしません（同じ場所でぶつかるため）。`check_all.py` は、この形の無い新しいモデルと、番号の付いた新しいモデルを断ります。2つの変更がそのままマージできることは `tests/formal_models.rs` が確かめます。
+
 ## ほかの範囲
 
 コードの残りの部分も、範囲ごとに同じ方法で検査しました。それぞれのフォルダに、モデル、結果、直したこと、直していない設計上の問題があります。
