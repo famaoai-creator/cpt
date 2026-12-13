@@ -232,6 +232,17 @@ pub fn matter_allows(
     })
 }
 
+/// The state of `matter` when its waiting write `e` is still one to make; why not otherwise.
+pub fn still_asked(root: &Path, config: &Path, state: &Path, e: &Envelope, matter: &str) -> Result<MatterCtx, crate::CptError> {
+    let (c, id) = (&e.compartment, &e.id);
+    let now_in = matter_allows(root, config, state, c, matter, &e.action(), &e.args)?;
+    // Asked in an earlier entry of its state (or another state): this entry asks anew.
+    if e.matter_state.as_ref().is_some_and(|s| s != &now_in.state) || e.matter_entry.is_some_and(|s| s != now_in.entered_seq) {
+        return Err(format!("action {id} was asked in an earlier stay of matter {matter} in its state; it is not made now (cpt act withdraw {c}/{id})").into());
+    }
+    Ok(now_in)
+}
+
 /// The decision for one write, before anything is called.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
@@ -740,11 +751,7 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
         return Err(crate::CptError::refused(format!("action {id} carries another compartment's information: it is not called")));
     }
     if let Some(m) = &e.matter {
-        let now_in = matter_allows(root, config, state, c, m, &e.action(), &e.args)?;
-        // Asked in an earlier entry of its state (or another state): this entry asks anew.
-        if e.matter_state.as_ref().is_some_and(|s| s != &now_in.state) || e.matter_entry.is_some_and(|s| s != now_in.entered_seq) {
-            return Err(format!("action {id} was asked in an earlier stay of matter {m} in its state; it is not made now (cpt act withdraw {c}/{id})").into());
-        }
+        still_asked(root, config, state, &e, m)?;
     }
     // What a filter holds is let through by the person first (cpt filter pass); a delivery,
     // whoever decides it, does not step over it.

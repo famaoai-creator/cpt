@@ -1,4 +1,4 @@
-# cpt を連続で直す（窓口 → issue → 実装 → 検証 → PR → 人がマージ）
+# cpt を連続で直す（窓口 → issue → 実装 → 検証 → PR → 人か、人の書いた規則がマージ）
 
 cpt の改善を、人の言葉から PR まで、1本のループで回すための組み合わせです。新しい仕組みはありません。窓口（[cpt-desk](../projects/desk/README.md)）、[software-factory キット](../kits/software-factory/README.md)、cpt の判断（規則か人）をつなぐだけです。
 
@@ -25,6 +25,7 @@ software-factory の工程 develop（キットの README）── cpt のプロ�
 | 検査（`dev:checks`） | `fmt`（`cargo fmt --all --check`）、`clippy`（`cargo clippy --offline --workspace --all-targets -- -D warnings`）、`formal`（`python3 docs/formal/check_all.py`）。`core-churn` は入れません：検査は変更をコミットする前に流れるので `origin/main..HEAD` が空で、何も言えません。PR で CI が流します |
 | ビルドの環境 | 出力は `.sf-target`（`CARGO_TARGET_DIR`）、コア数は `CARGO_BUILD_JOBS` と `RUST_TEST_THREADS`。軽いビルド（`CARGO_PROFILE_DEV_DEBUG=line-tables-only`、`CARGO_PROFILE_TEST_DEBUG=line-tables-only`、`CARGO_INCREMENTAL=0`。`DEV_MCP_LEAN=0` で通常） |
 | 失敗の読み方 | `test … FAILED` の行が落ちたテストの名前。`---- … ----` の区切りごとの出力、無ければコンパイラの `error` を見せる。どちらも無ければ出力の末尾 |
+| マージ（`merge`） | `.github` に触る PR のマージは、規則があっても人が行う（マージした時点で効くため）。テストは `src/` の中にもあるので、`#[test]` と `assert` の行が消えたとき、`#[ignore]`（`cfg_attr` の中のものも）が足されたときは、どのファイルでも2人目の読み手に示す |
 | 実装役の skill | `rust-implementer`（[self-improvement/skills/rust-implementer/](self-improvement/skills/rust-implementer/SKILL.md)）。キットの `implementer` に足す、cpt だけの部分 |
 | 従う文書 | [docs/development-policy.md](development-policy.md) |
 
@@ -68,6 +69,7 @@ software-factory の工程 develop（キットの README）── cpt のプロ�
    - スリープ：アダプターがあり `DEV_MCP_AWAKE=1` なら、ビルドと検査の間はマシンを眠らせません（macOS は caffeinate、Linux は systemd-inhibit）。窓口の長いターンの間も眠らせないなら、窓口の設定に `stay_awake = "<アダプターの絶対パス>"` を書きます。
 8. 回し続けるもの（`cpt loop`）：取り込み（`cpt intake poll`）、工程の tick、窓口の tick。チャンネルで話すなら `cpt channel poll` も。
 9. PR を開くことまで任せるなら、キットの例の規則（`tools = ["publish"]`、`mode = "live"`）を足します。足さなければ、PR を開く前に cpt queue で人を待ちます。
+10. マージも任せるなら、`tools = ["merge"]`、`irreversible = true`、`keys`、`daily`、`hours` を書いた規則を足します（[条件と取り消し方](../kits/software-factory/README.md#merging-by-a-rule)）。秘密 `github` に `Contents: write` が要ります。足さなければ、検査が通った PR のマージは cpt queue で人を待ちます。
 
 ## 前の版（キットの版 1）から移す
 

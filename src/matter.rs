@@ -63,7 +63,15 @@ pub fn record_act(
     value: &Value,
     asked_in: Option<&str>,
 ) -> Result<(), String> {
-    let value = plain_values(value);
+    let mut plain = plain_values(value);
+    // Too long, or of more lines than one: shortened, so why a write was not made is never
+    // lost. What an edge looks at is left out as before.
+    if !plain.contains_key("summary") {
+        if let Some(s) = value["summary"].as_str().map(one_line).filter(|s| !s.is_empty()) {
+            plain.insert("summary".into(), json!(s));
+        }
+    }
+    let value = plain;
     record(root, c, matter, "act", json!({ "act": act, "action": action, "outcome": outcome, "value": value, "asked_in": asked_in }))
 }
 
@@ -95,6 +103,14 @@ pub fn plain_values(v: &Value) -> Map<String, Value> {
         }
     }
     out
+}
+
+/// A connector's words as a record or a hold's reason holds them: one line of at most 256
+/// characters, without control characters or ones that change how the line is shown.
+fn one_line(s: &str) -> String {
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    let s = s.replace(hidden, " ");
+    cpt_client::clip(&s.split_whitespace().collect::<Vec<_>>().join(" "), 255)
 }
 
 /// The matter a launch works for: its record's `ref` names a work (`work:<c>/<id>`, as
@@ -670,9 +686,9 @@ fn enter(root: &Path, c: &Compartment, p: &Process, m: &Matter, note: Option<&st
 
 /// What a stay's `do` has recorded, and what cannot be told apart from it.
 struct DoActs {
-    /// Writes of this stay, with the effect they are read as (the verifiable envelope's,
-    /// else irreversible).
-    matched: Vec<(crate::act::Fate, crate::act::Effect)>,
+    /// Writes of this stay (their ids), with the effect they are read as (the verifiable
+    /// envelope's, else irreversible).
+    matched: Vec<(String, crate::act::Fate, crate::act::Effect)>,
     /// Writes from before the keys whose envelope cannot be verified: any of them may have
     /// been this stay's.
     ambiguous: Vec<crate::act::Fate>,
@@ -704,7 +720,7 @@ fn do_acts(state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<DoAc
             MatterKey::Entry { matter, state, entry, tool: action } => {
                 if matter == &m.id && state == &m.state && *entry == m.entered_seq && action == tool {
                     let effect = verified_effect(c, &id, &fate);
-                    out.push((fate, effect));
+                    out.push((id, fate, effect));
                 }
                 continue;
             }
@@ -734,7 +750,7 @@ fn do_acts(state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<DoAc
         // the old records allow.
         if e.matter_entry == Some(m.entered_seq) || (e.matter_entry.is_none() && e.created >= entered_at) {
             let effect = e.effect;
-            out.push((fate, effect));
+            out.push((id, fate, effect));
         }
     }
     Ok(DoActs { matched: out, ambiguous })
@@ -776,7 +792,7 @@ fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool
     if ambiguous.iter().any(|f| !f.settled.as_ref().is_some_and(|s| !s.made)) {
         return Ok(true);
     }
-    for (f, effect) in matched {
+    for (_, f, effect) in matched {
         let retriable = f.status == crate::act::Status::Done
             && match f.outcome.as_deref() {
                 Some("error") => effect == crate::act::Effect::Reversible && unheld_after(root, c, m, f.at)?,
@@ -822,24 +838,29 @@ fn unaccounted_cleared(root: &Path, c: &Compartment, m: &Matter) -> Result<bool,
 }
 
 /// Why the matter is held for its state's write, if it is: the write ended in error or its
-/// answer is unknown; or a write of the compartment cannot be told apart from it.
-fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<Option<&'static str>, String> {
+/// answer is unknown; or a write of the compartment cannot be told apart from it. An error is
+/// told in the connector's own words (its answer's `summary`), as the matter's record has them.
+fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<Option<String>, String> {
     let DoActs { matched, ambiguous } = do_acts(state, c, m, tool)?;
-    for (f, _) in &matched {
+    for (id, f, _) in &matched {
         // An unknown outcome someone has spoken of (made or not) is no longer one to hold for.
         if f.status == crate::act::Status::Done
             && matches!(f.outcome.as_deref(), Some("error" | "unknown"))
             && f.settled.is_none()
             && !unheld_after(root, c, m, f.at)?
         {
-            return Ok(Some("its state's write (do) ended in error or its answer is unknown"));
+            let said = m.acts.iter().rev().find(|a| &a.act == id && a.outcome == "error").and_then(|a| a.value.get("summary")?.as_str());
+            return Ok(Some(match said.map(one_line).filter(|s| !s.is_empty()) {
+                Some(s) => format!("its state's write (do) ended in error; {tool} said: {s}"),
+                None => "its state's write (do) ended in error or its answer is unknown".into(),
+            }));
         }
     }
     // A write that cannot be told apart is held for a person once: the hold says so, and
     // when the person lifts it after being told — or says what became of the write — the
     // matter is not held for it again. (It is not asked again either: see do_already_asked.)
     if ambiguous.iter().any(|f| f.settled.is_none()) && !unaccounted_cleared(root, c, m)? {
-        return Ok(Some(DO_UNACCOUNTABLE));
+        return Ok(Some(DO_UNACCOUNTABLE.into()));
     }
     Ok(None)
 }
@@ -980,7 +1001,7 @@ fn tick_one(
             None => None,
         };
         if let Some(reason) = blocked {
-            hold(root, state, &c.id, &id, reason)?;
+            hold(root, state, &c.id, &id, &reason)?;
             errors.push(json!({ "matter": id, "error": reason }));
             continue;
         }

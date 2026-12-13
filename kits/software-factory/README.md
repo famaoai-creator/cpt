@@ -1,4 +1,4 @@
-# software-factory: issue → implementation → verification → pull request → a person merges
+# software-factory: issue → implementation → verification → pull request → merge (a person's, or a rule of theirs)
 
 A way of working for any project that lives in a git repository and has a test command. The
 kit names no language and no project. What is particular to one project (its test command,
@@ -29,20 +29,25 @@ process develop (one matter)
     │                     work/reviews/<matter>.ci.md → implement
     ├ conflict          → verify: the change is brought onto the newest base and tested again;
     │                     what conflicts there → implement
+    ├ CI passed         → read_merge: may it be merged as it is? the whole difference goes to
+    │                     work/reviews/<matter>.merge.md → merge
     ├ merged            → tidy: the tree is removed → done
     └ closed            → tidy_closed: the tree is removed → dropped
   rerun      the implementer says the failure is not its change's: the failed jobs run again,
              once per commit (the person, or a rule they wrote) → review
   wait_person  that re-run was used already, or cannot be made: the person decides
-  cpt never merges. A matter enters implement at most 5 times, then waits for the person.
+  merge      cpt asks for the merge (dev:merge, irreversible; the person, or a rule they wrote
+             that says irreversible = true) → tidy. Merging on GitHub yourself works as well
+  wait_merge this one is the person's to merge, on GitHub
+  Without that rule cpt merges nothing on its own. A matter enters implement at most 5 times, then waits for the person.
   `slots` (3) matters go at once; the rest wait to open.
 ```
 
 | Who | May | May not |
 | --- | --- | --- |
 | The implementer | write its matter's `trees/<matter>/` and `work/`; ask the connector for tests and checks | use a shell or the network; change the project definition (what tests and checks it) |
-| cpt | ask for the tests, the checks and the pull request when a matter enters the state | write without a rule or the person |
-| The person | review and merge; ask for changes; decide whether a rule may open pull requests | — |
+| cpt | ask for the tests, the checks, the pull request and the merge when a matter enters the state | write without a rule or the person |
+| The person | review and merge; ask for changes; decide whether a rule may open pull requests, or merge them | — |
 
 - When a run cpt asked for fails, the connector writes what failed to `work/failures/<matter>.md`
   (`DEV_MCP_FAILURES`); the implementer reads it in the next round. It goes when a run passes.
@@ -64,7 +69,8 @@ process develop (one matter)
 - Builds, tests and checks run the checkout's code: they get neither `GH_TOKEN`/`GITHUB_TOKEN`
   nor cpt's own variables (`CPT_*`). Only the pull request tools use the token.
 - The tests themselves are in the checkout and the implementer can change them. A change that
-  weakens a test shows in the pull request's diff, for the person.
+  weakens a test shows in the pull request's diff, for the person, and is pointed out to the
+  second reader of a merge (below).
 
 ## Following the pull request's CI
 
@@ -77,7 +83,7 @@ pull request's newest commit (check runs and commit statuses):
 | (nothing) | a check is pending, or GitHub has not worked out whether the pull request merges | the next look, 10 minutes later |
 | `failed` | every check ended and at least one failed, was cancelled or timed out | `read_ci`, then the implementer, on the same branch and pull request |
 | `conflict` | it conflicts with its base (GitHub runs no checks then) | `verify`: the newest base is brought in and the tests run; what really conflicts goes to the implementer |
-| `passed` | every check passed, every one the base requires among them | it waits for your review |
+| `passed` | every check passed, every one the base requires among them | `read_merge`, then the merge is asked for ("Merging by a rule") |
 | `incomplete` | none failed, but a required check did not run, or one waits for a person's approval | it waits for you |
 | `none` | there are no checks at all | it waits for your review |
 | `unknown` | GitHub did not show enough to say `passed`; `why` says what | it waits for you |
@@ -130,6 +136,87 @@ GitHub refuses a review that asks for changes from the account that opened the p
   Several logins are separated by commas. Anyone who can edit your comments on the repository
   can ask in your name this way.
 
+## Merging by a rule
+
+Merging is yours. Once every check passed, the merge waits in `cpt queue`; allow it there,
+or press GitHub's button as before. You can hand it to a rule (`kit.toml` shows it as a comment):
+
+```toml
+[[rule]]
+decision = "act"
+compartment = "<compartment>"
+tools = ["merge"]
+irreversible = true            # without it no rule merges
+keys = ["implementer-check"]   # the second reader: a read-only role, not the implementer
+daily = 10
+hours = "09:00-18:00"
+mode = "live"
+```
+
+Merging is not adopting: the running factory uses the kit, the project definition and the cpt
+you installed, not what is in the checkout. Keep for yourself what takes effect by being
+merged: list it in the definition's `merge.by_person` (for cpt: `.github`).
+
+**What must hold.** `merge_notes` looks before the merge is asked for, and `merge` looks again
+at the moment of merging:
+
+| It must hold that | Otherwise |
+| --- | --- |
+| the pull request is open and at the commit the decision was about (GitHub is told it too) | back to `review` |
+| every check of that commit passed, every required one among them (`passed`; never `none`, `incomplete`, `unknown`) | back to `review` |
+| nobody asks for changes on that commit | back to `review` |
+| it merges with its base without a conflict | back to `review` |
+| no review asking for changes on an earlier commit still stands: whoever asked approves, or dismisses it | yours (`wait_merge`) |
+| it is the factory's own: the commit its `publish` pushed for this matter, to `DEV_MCP_BASE`, not a draft | yours |
+| none of its files, by their names now or before, is under `merge.by_person` | yours |
+| GitHub shows the whole difference, and it fits a reader (300 kB) | yours |
+| the newest commit of the base whose checks ended (of the last 10) passed | the matter is held, with the reason |
+| what the second reader was given is unchanged | back to `review` |
+
+`cpt matter show <compartment>/<id>` says which one it was: the hold's reason, or the `summary` of
+the last of its `acts`.
+
+- **"Up to date" is not asked for.** Where the base moves faster than CI runs, a pull request
+  would be brought up to date and tested for ever. Asked for is: the commit holds the newest
+  base of its last `verify` and was tested there, its own checks passed, and git merges it with today's
+  base without a conflict. Two changes that each pass and break together can get through;
+  the check of the base's own CI is the net for that. To ask for more, turn on "require
+  branches to be up to date" on GitHub: its refusal then leaves the merge to you.
+- **The second reader** reads `work/reviews/<matter>.merge.md`: the checks, the whole difference,
+  and the tests taken out or changed (T1, T2, …), each of which it must answer for. cpt counts
+  its first word only: anything but OK leaves the merge to you. A rule without `keys` merges
+  with no second reader.
+- **Stopping it**: `cpt hold` on the compartment, the matter, the process or `decision:act`
+  stops a merge up to the moment the connector is called.
+- **When the base breaks**: no merge is made by the factory while the base's newest ended checks
+  failed (a cancelled run counts as failed). The next matter that would be merged is held, and the reason names the commit and the
+  checks. You are told then, not at the moment the base breaks: with no other matter waiting,
+  GitHub's own notice comes first. Merge the repair yourself on GitHub, then lift the hold. A
+  base without checks on its commits has no such net, so nothing is merged there automatically.
+- **Undoing a merge**: `git log` of the base or the log entry gives `merge_commit`. On a new
+  branch `git revert -m 1 <merge_commit>` (without `-m 1` after a squash; after a rebase, each
+  commit), open a pull request and merge it yourself. Or use GitHub's "Revert" button. Put
+  `cpt hold decision:act` on first if more must not follow.
+- **The token**: the secret `github` needs `Contents: write` (and `Workflows: write` where files in
+  `.github/workflows` change). If GitHub does not let it merge, the matter is held and the
+  reason says this. Give the permission, lift the hold, and
+  `cpt matter move <compartment>/<id> --to review --reason …`.
+- **How**: `DEV_MCP_MERGE_METHOD` = `merge` (default), `squash` or `rebase`, as the repository allows.
+- **The audit log** holds the decision (the rule, its keys or the person), the commit, the checks read and the
+  merge's commit. The list of checks is cut at 200 characters (it then ends in `...`);
+  `checks_read` says how many there were, and `work/reviews/<matter>.merge.md` names them all.
+
+**Not pointed out to the reader** (it is in the difference, but no T-item asks about it):
+
+- a test weakened only by added lines that no pattern names: an early return, a condition that
+  leaves the test out of the build or of one system, a wider tolerance on a new line;
+- a mark that turns a test off written over several lines, as patterns are matched line by line;
+- a change outside the tests that makes them check less: a shared helper, the test data, the
+  settings of the test run;
+- without `merge.test_lines` and `merge.test_off`: anything about tests kept beside the code.
+
+Not shown at all: a file's mode changed together with its text (GitHub's list does not say it).
+
 ## The project definition
 
 A JSON file, schema `cpt.dev-project/1`
@@ -173,6 +260,10 @@ connector reads it at every call from the absolute path in `DEV_MCP_PROJECT` (th
 | `build.lean_env` | More of the same, set unless `DEV_MCP_LEAN=0`: what makes this project's builds small. |
 | `failures.names` | A regular expression (multi-line); its first group is a failed test's name. |
 | `failures.blocks` | Regular expressions (multi-line, `.` matches a line's end), tried in order: what the first one that matches anything matched is the failure's text. None declared, or none matches: the end of the output (3500 characters). |
+| `merge.by_person` | Files and folders (no `/` at the end) whose merge waits for you, whatever a rule says. At most 32. |
+| `merge.test_files` | A regular expression for the paths that hold tests. Left out: a name with `test`, `tests`, `spec` or `specs` as a word. |
+| `merge.test_lines` | A regular expression for a line of a test, for projects that keep tests beside the code. One taken out of any file is pointed out to the second reader. |
+| `merge.test_off` | A regular expression for a line that turns a test off. One added to any file is pointed out. Left out: only words such as `skip`, `ignore` or `disabled` added to a file of `merge.test_files` are. |
 | `skills` | The skills that go with the project, by name. `dev:project` tells the implementer to use them. A session gets a skill from `<compartment>/knowledge/skills/<name>/` (or `common/`); the label's `[role.implementer] skills` may narrow them. |
 | `documents` | Paths in the checkout the implementer must read and follow. `dev:project` lists them and says which the tree lacks. |
 
@@ -206,13 +297,29 @@ Rules the connector holds:
    project's, write `skills = ["implementer", "<name>"]` in the label's `[role.implementer]`.
 6. Keep `cpt loop` going: `cpt intake poll`, the process tick.
 7. To let pull requests open on their own, add the rule the kit shows as an example
-   (`tools = ["publish"]`, `mode = "live"`). Without it, each waits in `cpt queue`.
+   (`tools = ["publish"]`, `mode = "live"`). Without it, each waits in `cpt queue`. The same for
+   merging ("Merging by a rule").
 
 Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_BASE`,
 `DEV_MCP_REMOTE`), and what matters may use of the machine (`DEV_MCP_TARGET_BUDGET_GB`,
 `DEV_MCP_MIN_FREE_GB`, `DEV_MCP_MIN_FREE_MEM_GB`, `DEV_MCP_JOBS`, `DEV_MCP_NICE`,
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
+
+## Moving from version 3 of the kit
+
+Version 4 of the kit (version 5 of the process `develop`) asks for the merge once every check
+passed. An installed version 3 runs as it did until you move.
+
+1. Move the installed files aside and install: step 1 of "Moving from version 2 of the kit".
+2. Connection `dev`: add `"merge_notes" = "reversible"` and `"merge" = "irreversible"` to
+   `effects`; without them cpt holds a matter whose checks passed.
+3. Rules: add `"merge_notes"` to the rule of `workspace`, `test`, …. Look at your other `act`
+   rules: one with `irreversible = true` and no `tools` lets every merge go from now on.
+4. The project definition, after the new connector is in place (the old one refuses the key):
+   add `merge.by_person`, and `merge.test_lines` and `merge.test_off` if tests stand beside the code.
+5. Pin the new `[process.develop] sha256`. A matter waiting in `review` whose checks passed asks
+   for its merge at the next look.
 
 ## Moving from version 2 of the kit
 
@@ -232,10 +339,12 @@ and the new programs answer a label that still pins `develop` version 2 as befor
    the tree as it is): pin the new `[process.develop] sha256` (`cpt kit status` shows it). Matters under way
    go on from the state they are in. One waiting in `review` is followed at once: a pull
    request that fails now starts a round.
+5. If you install the newest kit straight away, also do steps 2 to 4 of "Moving from version 3 of
+   the kit" before you pin.
 
 ## Moving from version 1 of the kit
 
-Steps 2 to 4 above apply as well.
+The steps after the first of both sections above apply as well.
 
 Version 1 ran one build tool's tests (`dev:cargo_test`) and took the checks from
 `DEV_MCP_CHECKS`. An installed version 1 is not touched by this change and runs as it did
