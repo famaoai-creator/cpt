@@ -256,13 +256,14 @@ mod conversation_tests {
         assert_eq!(timeout_seconds(&json!({"response_timeout_seconds": 45}), "response_timeout_seconds", 30, 300).unwrap(), Duration::from_secs(45));
         assert!(timeout_seconds(&json!({"response_timeout_seconds": 0}), "response_timeout_seconds", 30, 300).is_err());
         assert!(timeout_seconds(&json!({"response_timeout_seconds": 301}), "response_timeout_seconds", 30, 300).is_err());
-        let worker = json!({"command": "/bin/sh", "model": "model", "persistent": true});
-        assert!(Worker::new(&worker).is_ok());
-        let mut slow = worker.clone();
-        slow["startup_timeout_seconds"] = json!(300);
-        assert!(Worker::new(&slow).is_ok());
-        slow["startup_timeout_seconds"] = json!(0);
-        assert!(Worker::new(&slow).is_err());
+        let mut worker = json!({"command": std::env::current_exe().unwrap(), "model": "model"});
+        assert_eq!(Worker::new(&worker).unwrap().startup_budget(), Duration::ZERO);
+        worker["persistent"] = json!(true);
+        assert_eq!(Worker::new(&worker).unwrap().startup_budget(), Duration::from_secs(30));
+        worker["startup_timeout_seconds"] = json!(300);
+        assert_eq!(Worker::new(&worker).unwrap().startup_budget(), Duration::from_secs(300));
+        worker["startup_timeout_seconds"] = json!(0);
+        assert!(Worker::new(&worker).is_err());
     }
 
     #[test]
