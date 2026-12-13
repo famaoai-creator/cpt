@@ -200,10 +200,17 @@ pub fn run(url: &str, transport: Transport, headers: &[(String, String)], secret
     }
     let out = Arc::new(Out(Mutex::new(std::io::stdout()), secrets.to_vec()));
     let r = match transport {
-        Transport::Http => http(url, headers, out, policy),
-        Transport::Sse => sse(url, headers, out, policy),
+        Transport::Http => http(url, headers, out, policy.clone()),
+        Transport::Sse => sse(url, headers, out, policy.clone()),
     };
+    // However the transport ended: no answer is read after this.
+    policy.ended();
     r.map_err(|e| redact(&e, secrets))
+}
+
+/// Whether a message from the connector answers a request (its result, or an error).
+fn answers(v: &Value) -> bool {
+    v.get("result").is_some() || v.get("error").is_some()
 }
 
 fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Policy>) -> Result<(), String> {
@@ -219,15 +226,24 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
         let initialize = line.contains("\"initialize\"");
         let work = move || {
             let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
-            if msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call") {
-                let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
+            let id = msg.get("id").cloned();
+            let is_call = msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call");
+            let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
+            if is_call {
                 let args = msg["params"].get("arguments").cloned().unwrap_or(serde_json::Value::Object(Default::default()));
-                match policy.decide(msg.get("id"), &tool, &args) {
+                match policy.decide(id.as_ref(), &tool, &args) {
                     Verdict::Pass => {}
                     Verdict::Refuse(why) => return out.fail(&msg, &why),
                     Verdict::Answer(text) => return out.answer(&msg, &text),
                 }
             }
+            // Every way on from here without an answer says so: the exchange is the only
+            // place its answer could come from.
+            let unanswered = |why: &str| {
+                if is_call {
+                    policy.unanswered(id.as_ref(), &tool, why);
+                }
+            };
             let mut req = agent.post(&url).header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream");
             for (k, v) in &headers {
                 req = req.header(k, v);
@@ -237,7 +253,11 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
             }
             let mut resp = match req.send(&line) {
                 Ok(r) => r,
-                Err(e) => return out.fail(&msg, &format!("cannot reach the connector: {e}")),
+                Err(e) => {
+                    // It may have been sent before the connection failed.
+                    unanswered("cannot reach the connector");
+                    return out.fail(&msg, &format!("cannot reach the connector: {e}"));
+                }
             };
             if let Some(s) = resp.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()) {
                 if let Ok(mut g) = session.lock() {
@@ -246,41 +266,49 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
             }
             let status = resp.status().as_u16();
             if status == 202 || status == 204 {
-                return;
+                return unanswered("the connector gave no answer");
             }
             if !(200..300).contains(&status) {
+                unanswered(&format!("the connector answered {status}"));
                 let body = resp.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
                 return out.fail(&msg, &format!("the connector answered {status}: {}", body.chars().take(300).collect::<String>()));
             }
             let event_stream = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|c| c.starts_with("text/event-stream"));
-            let id = msg.get("id").cloned();
             // A notification has no answer to wait for.
             if id.is_none() {
-                return;
+                return unanswered("the call asked for no answer");
             }
-            let is_call = msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call");
-            let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
             if event_stream {
                 let reader = resp.into_body().into_reader();
+                let mut answered = false;
                 sse_events(reader, |_, data| {
-                    out.line(data);
-                    // The stream may stay open: stop at the answer to this message.
                     let v: serde_json::Value = serde_json::from_str(data).unwrap_or_default();
-                    if is_call && id.is_some() && v.get("id") == id.as_ref() && (v.get("result").is_some() || v.get("error").is_some()) {
+                    answered = v.get("id") == id.as_ref() && answers(&v);
+                    if answered && is_call {
                         policy.outcome(id.as_ref(), &tool, data.as_bytes());
                     }
-                    !(id.is_some() && v.get("id") == id.as_ref() && (v.get("result").is_some() || v.get("error").is_some()))
+                    out.line(data);
+                    // The stream may stay open: stop at the answer to this message.
+                    !answered
                 });
+                if !answered {
+                    unanswered("the connector's stream ended before its answer");
+                }
             } else {
                 match resp.body_mut().with_config().limit(64 << 20).read_to_string() {
                     Ok(b) if !b.trim().is_empty() => {
-                        if is_call {
+                        if !serde_json::from_str(&b).is_ok_and(|v| answers(&v)) {
+                            unanswered("the connector's answer cannot be read");
+                        } else if is_call {
                             policy.outcome(id.as_ref(), &tool, b.as_bytes());
                         }
                         out.line(&b)
                     }
-                    Ok(_) => {}
-                    Err(e) => out.fail(&msg, &format!("the connector's answer: {e}")),
+                    Ok(_) => unanswered("the connector gave no answer"),
+                    Err(e) => {
+                        unanswered("the connector's answer cannot be read");
+                        out.fail(&msg, &format!("the connector's answer: {e}"));
+                    }
                 }
             }
         };
@@ -298,6 +326,8 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
     while workers.iter().any(|w| !w.is_finished()) && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
+    // Before the goodbye below, which a connector that hangs can hold up for minutes.
+    policy.ended();
     if let Some(s) = session.lock().ok().and_then(|s| s.clone()) {
         let mut req = agent.delete(url).header("Mcp-Session-Id", &s);
         for (k, v) in headers {
@@ -320,8 +350,10 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
         return Err(format!("the connector answered {}", resp.status()));
     }
     let endpoint: Arc<(Mutex<Option<String>>, std::sync::Condvar)> = Arc::default();
+    // The calls sent, by id: their answers come on the stream, not with the POST.
+    let pending: Arc<Mutex<std::collections::HashMap<Value, String>>> = Arc::default();
     {
-        let (endpoint, out, base) = (endpoint.clone(), out.clone(), url.to_owned());
+        let (endpoint, out, base, pending, policy) = (endpoint.clone(), out.clone(), url.to_owned(), pending.clone(), policy.clone());
         let reader = resp.into_body().into_reader();
         std::thread::spawn(move || {
             sse_events(reader, |event, data| {
@@ -336,11 +368,20 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
                         endpoint.1.notify_all();
                     }
                 } else {
+                    let v: Value = serde_json::from_str(data).unwrap_or_default();
+                    // The connector's own requests have ids too: only an answer takes the call.
+                    if let Some(id) = v.get("id").filter(|_| answers(&v)) {
+                        if let Some(tool) = pending.lock().ok().and_then(|mut p| p.remove(id)) {
+                            policy.outcome(Some(id), &tool, data.as_bytes());
+                        }
+                    }
                     out.line(data);
                 }
                 true
             });
-            // The stream ended: so does the bridge.
+            // The stream ended: so does the bridge, once the writes no answer can come for
+            // any more are recorded.
+            policy.ended();
             std::process::exit(0);
         });
     }
@@ -355,8 +396,9 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
             continue;
         }
         let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
-        if msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call") {
-            let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
+        let is_call = msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call");
+        let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
+        if is_call {
             let args = msg["params"].get("arguments").cloned().unwrap_or(serde_json::Value::Object(Default::default()));
             match policy.decide(msg.get("id"), &tool, &args) {
                 Verdict::Pass => {}
@@ -369,16 +411,41 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
                     continue;
                 }
             }
+            if let (Some(id), Ok(mut p)) = (msg.get("id"), pending.lock()) {
+                p.insert(id.clone(), tool.clone());
+            }
         }
+        // The session is told a call failed, so its write ends here too. If its answer came
+        // on the stream first, that is how it ended.
+        let unanswered = |why: &str| {
+            if is_call {
+                policy.unanswered(msg.get("id"), &tool, why);
+            }
+        };
         let mut req = agent.post(&target).header("Content-Type", "application/json");
         for (k, v) in headers {
             req = req.header(k, v);
         }
         match req.send(&line) {
-            Ok(r) if r.status().is_success() => {}
-            Ok(r) => out.fail(&msg, &format!("the connector answered {}", r.status())),
-            Err(e) => out.fail(&msg, &format!("cannot reach the connector: {e}")),
+            Ok(r) if r.status().is_success() => {
+                if msg.get("id").is_none() {
+                    unanswered("the call asked for no answer");
+                }
+            }
+            Ok(r) => {
+                unanswered(&format!("the connector answered {}", r.status()));
+                out.fail(&msg, &format!("the connector answered {}", r.status()));
+            }
+            Err(e) => {
+                unanswered("cannot reach the connector");
+                out.fail(&msg, &format!("cannot reach the connector: {e}"));
+            }
         }
+    }
+    // As over HTTP: the answers to writes get a little time to come.
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while policy.awaits() && std::time::Instant::now() < until {
+        std::thread::sleep(std::time::Duration::from_millis(50));
     }
     Ok(())
 }
@@ -815,14 +882,7 @@ impl Policy {
     /// so nothing is the bridge's to say).
     pub fn outcome(&self, call: Option<&Value>, tool: &str, response: &[u8]) {
         let Mode::Enforce(e) = &self.mode else { return };
-        let key = call_key(call, tool);
-        let act = self.inline.lock().ok().and_then(|mut l| l.awaited.iter().position(|(t, _)| *t == key).map(|i| l.awaited.remove(i).1));
-        if let Some(act) = act {
-            let answer: Result<Value, String> = serde_json::from_slice(response).map_err(|x| x.to_string());
-            if let (Ok(c), Some(state)) = (crate::label::CompartmentId::new(&e.compartment), cpt_client::env::state_dir()) {
-                let _ = crate::act::finish(&e.root, &state, &c, &act, &answer, crate::clock::now_unix());
-            }
-        }
+        self.finish(e, call, tool, &serde_json::from_slice(response).map_err(|x| x.to_string()));
         let event = json!({
             "tool": "mcp-bridge", "access": "bridge-outcome", "connection": self.connection, "ctool": tool,
             "run": e.run, "session": e.compartment, "compartment": e.compartment,
@@ -832,21 +892,43 @@ impl Policy {
         let _ = crate::audit::append(&e.root, &event);
     }
 
+    /// A call to which no answer will come, for the reason `why`: if it is a write made
+    /// inline, its outcome is unknown (it may have happened), and that is recorded now. A
+    /// write whose end is recorded already keeps it.
+    pub fn unanswered(&self, call: Option<&Value>, tool: &str, why: &str) {
+        if let Mode::Enforce(e) = &self.mode {
+            self.finish(e, call, tool, &Err(why.to_owned()));
+        }
+    }
+
+    /// Record how the awaited write of `call` ended, if it is one. The lock is held until
+    /// it is recorded: the bridge exits only after [`Policy::ended`], on whichever thread,
+    /// so never between taking a write from the awaited ones and recording its end.
+    fn finish(&self, e: &Enforce, call: Option<&Value>, tool: &str, answer: &Result<Value, String>) {
+        let key = call_key(call, tool);
+        let Ok(mut inline) = self.inline.lock() else { return };
+        let Some(i) = inline.awaited.iter().position(|(t, _)| *t == key) else { return };
+        let (_, act) = inline.awaited.remove(i);
+        if let (Ok(c), Some(state)) = (crate::label::CompartmentId::new(&e.compartment), cpt_client::env::state_dir()) {
+            let _ = crate::act::finish(&e.root, &state, &c, &act, answer, crate::clock::now_unix());
+        }
+    }
+
+    /// Whether the answer to a write made inline is still to come.
+    fn awaits(&self) -> bool {
+        self.inline.lock().is_ok_and(|l| !l.awaited.is_empty())
+    }
+
     /// The connector ended with calls unanswered: the writes made inline among them are
     /// recorded as having no answer (outcome unknown: each may have happened), now and not
-    /// left as being made for ever. No write is decided after it.
+    /// left as being made for ever. No write is decided after it. Under the lock throughout,
+    /// as [`Policy::finish`].
     pub fn ended(&self) {
         let Mode::Enforce(e) = &self.mode else { return };
-        let acts: Vec<String> = self
-            .inline
-            .lock()
-            .map(|mut l| {
-                l.over = true;
-                l.awaited.drain(..).map(|(_, act)| act).collect()
-            })
-            .unwrap_or_default();
+        let Ok(mut inline) = self.inline.lock() else { return };
+        inline.over = true;
         if let (Ok(c), Some(state)) = (crate::label::CompartmentId::new(&e.compartment), cpt_client::env::state_dir()) {
-            for act in acts {
+            for (_, act) in inline.awaited.drain(..) {
                 let _ = crate::act::finish(&e.root, &state, &c, &act, &Err("the connector ended before it answered".into()), crate::clock::now_unix());
             }
         }
