@@ -386,6 +386,10 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("\"ollama\"", "a local server"),
         ("\"lmstudio\"", "a local server"),
         ("\"llamacpp\"", "a local server"),
+        ("\"thread/start\"", "agent session creation belongs to cpt-adapter"),
+        ("\"thread/resume\"", "agent session resumption belongs to cpt-adapter"),
+        ("\"clientCapabilities\"", "ACP client initialization belongs to cpt-adapter"),
+        ("\"text_elements\"", "agent turn encoding belongs to cpt-adapter"),
         // The LLM APIs' wire protocols are cpt_adapter::llm_api's.
         ("anthropic-version", "a protocol's header"),
         ("/v1/messages", "a protocol's path"),

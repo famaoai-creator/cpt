@@ -88,11 +88,6 @@ impl Config {
     }
 }
 
-fn short(v: &Value) -> String {
-    let s = v.to_string();
-    s.chars().take(300).collect()
-}
-
 // ---- the hook ---------------------------------------------------------------------------
 
 /// What the hook said.
@@ -437,8 +432,7 @@ impl Agent {
     }
 
     fn post(&self) -> Result<Value, String> {
-        let (url, body) = self.protocol.request(&self.endpoint, &self.system, &self.tools, &self.messages);
-        let text = body.to_string();
+        let (url, text) = self.protocol.encode(&self.endpoint, &self.system, &self.tools, &self.messages);
         let mut wait = Duration::from_secs(2);
         for attempt in 0..5 {
             let mut req = self.http.post(&url).header("content-type", "application/json");
@@ -448,28 +442,23 @@ impl Agent {
             match req.send(text.as_str()) {
                 Ok(mut resp) => {
                     let status = resp.status().as_u16();
-                    let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
-                    let out = resp.body_mut().with_config().limit(64 << 20).read_to_string().map_err(|e| format!("{url}: {e}"))?;
                     if status == 200 {
-                        return serde_json::from_str(&out).map_err(|e| format!("{url}: {e}"));
+                        let out = resp.body_mut().with_config().limit(64 << 20).read_to_string().map_err(|_| "could not read API response (64 MiB limit)")?;
+                        return self.protocol.decode(&out);
                     }
-                    let again = matches!(status, 408 | 409 | 429 | 500..=599) && attempt < 4;
-                    if !again {
-                        let v: Value = serde_json::from_str(&out).unwrap_or(json!(out));
-                        let msg = v["error"]["message"].as_str().map(str::to_owned).unwrap_or_else(|| short(&v));
-                        return Err(format!("{url}: {status}: {msg}"));
+                    if !matches!(status, 408 | 409 | 429 | 500..=599) || attempt == 4 {
+                        return Err(self.protocol.http_error(status));
                     }
+                    let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+                    drop(resp);
                     std::thread::sleep(retry_after.map(Duration::from_secs).unwrap_or(wait).min(Duration::from_secs(60)));
                 }
-                Err(e) if attempt < 4 => {
-                    let _ = e;
-                    std::thread::sleep(wait);
-                }
-                Err(e) => return Err(format!("{url}: {e}")),
+                Err(_) if attempt < 4 => std::thread::sleep(wait),
+                Err(_) => return Err("API request failed: check the endpoint and network connection".into()),
             }
             wait *= 2;
         }
-        Err(format!("{url}: no answer"))
+        Err("API returned no answer".into())
     }
 
     /// One task, to the end of the model's turn: its last words.
@@ -494,12 +483,12 @@ impl Agent {
             if let Err(e) = reply.compactions.iter().chain([&reply.usage]).try_for_each(|u| self.record(u)) {
                 eprintln!("cpt agent: what this call used is not kept: {e}");
             }
-            self.messages.push(reply.message.clone());
-            if !reply.text.trim().is_empty() {
-                last = reply.text.clone();
-            }
             if let Some(r) = reply.refused {
                 return Err(r);
+            }
+            self.messages.push(reply.message);
+            if !reply.text.trim().is_empty() {
+                last = reply.text;
             }
             if reply.paused {
                 continue;
