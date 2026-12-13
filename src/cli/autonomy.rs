@@ -294,6 +294,12 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
     cpt::judgment::refresh(root, &state)?;
     let acts = acts_tick(root, &config, &state)?;
     let matters = cpt::matter::tick(root, &config, &state, cpt::clock::now_unix())?;
+    // Deliveries left waiting (a hold since lifted, a rule written later) that a live
+    // review_delivered rule takes now: as `cpt work review --auto` would, without anyone running it.
+    match cpt::handoff::review_delivered_by_rules(root, &state, &policy) {
+        Ok(reviewed) => done.extend(reviewed),
+        Err(e) => done.push(json!({ "decision": "review", "error": e })),
+    }
     // Sessions' questions an answer rule takes (after the flows: answers read from channels
     // first). A failure here is reported and does not stop the rest of the tick.
     match answer_by_rules(root, None, false) {

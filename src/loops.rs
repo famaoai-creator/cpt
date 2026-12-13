@@ -296,7 +296,21 @@ fn check_loops(state: &Path, loops: &[Loop], now: i64) -> Result<(Vec<String>, V
             informed.push(id);
         }
     }
+    // What was told of a stall that is over no longer waits for the person. The records are
+    // read again under the queue's lock: a stall another run told meanwhile is not ended.
+    crate::queue::end_loop_informs(state, || stall_subjects(state, loops, now), now)?;
     Ok((stalled, informed))
+}
+
+/// The subjects of the loops' stalls at `now`.
+fn stall_subjects(state: &Path, loops: &[Loop], now: i64) -> std::collections::HashSet<String> {
+    loops
+        .iter()
+        .filter_map(|l| {
+            let r = record(state, &l.name);
+            l.stall(&r, now).map(|_| r.notice(&l.name, l.compartment.as_str(), crate::clock::rfc3339).0)
+        })
+        .collect()
 }
 
 fn watch_path(state: &Path) -> PathBuf {

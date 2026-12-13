@@ -200,6 +200,49 @@ fn a_loop_that_stops_is_told_once_in_its_compartments_queue() {
 }
 
 #[test]
+fn a_loop_notice_ends_by_itself_when_the_loop_runs_again() {
+    let t = T::new();
+    t.define("exit 3", "");
+    for _ in 0..2 {
+        t.cpt(&["loop", "run", "x"]);
+    }
+    let notice = |t: &T| cpt::queue::all(&t.state).unwrap().into_iter().find(|q| q.title.contains("loop x")).unwrap();
+    assert_eq!(notice(&t).state, cpt::queue::State::Open);
+    // A look while it still stalls ends nothing.
+    cpt::loops::inform_stalled(&t.state, &t.config, cpt::clock::now_unix()).unwrap();
+    assert_eq!(notice(&t).state, cpt::queue::State::Open);
+    // It runs fine: the notice no longer waits, and says why.
+    t.define("exit 0", "");
+    let (ok, v, err) = t.cpt(&["loop", "run", "x"]);
+    assert!(ok, "{err} {v}");
+    let q = notice(&t);
+    assert_eq!(q.state, cpt::queue::State::Closed, "{q:?}");
+    let a = q.answer.unwrap();
+    assert!(a.by == "cpt" && a.note.contains("no longer stalls"), "{a:?}");
+    // Not told again for the stall that is over.
+    assert!(cpt::loops::inform_stalled(&t.state, &t.config, cpt::clock::now_unix()).unwrap().is_empty());
+}
+
+#[test]
+fn a_hold_notice_ends_by_itself_when_the_hold_is_lifted() {
+    let t = T::new();
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:acme", "the base broke", "program:factory").unwrap();
+    let now = cpt::clock::now_unix();
+    assert_eq!(cpt::queue::inform_holds(&t.root, &t.state, now).unwrap().len(), 1);
+    let notice = |t: &T| cpt::queue::all(&t.state).unwrap().into_iter().find(|q| q.subject.starts_with("hold:")).unwrap();
+    // Held still: it waits.
+    cpt::queue::sync(&t.root, &t.state, now).unwrap();
+    assert_eq!(notice(&t).state, cpt::queue::State::Open);
+    cpt::autonomy::unhold(&t.root, &t.state, "compartment:acme", "person:test").unwrap();
+    cpt::queue::sync(&t.root, &t.state, now).unwrap();
+    let q = notice(&t);
+    assert_eq!(q.state, cpt::queue::State::Closed, "{q:?}");
+    assert_eq!(q.answer.unwrap().note, "the hold was lifted");
+    // Told once: a look after it ended does not tell it again.
+    assert!(cpt::queue::inform_holds(&t.root, &t.state, now).unwrap().is_empty());
+}
+
+#[test]
 fn the_watch_tells_a_stalled_loop_with_no_other_cpt_run_coming_by() {
     let t = T::new();
     t.define("exit 0", "");

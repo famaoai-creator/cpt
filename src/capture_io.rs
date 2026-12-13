@@ -3,7 +3,7 @@
 //! An invocation is not a capability and carries no secret: it only names one bounded use of
 //! permissions the caller already has. Keeping it public lets an operator end it without
 //! handling a bearer token; ending only narrows what may continue. The records live in
-//! `<state>/capture-io/`, outside the managed tree; live uses expire with the recording segment and file replays with the event grant.
+//! `<state>/capture-io/`, outside the managed tree; live uses and file replays expire with the event grant.
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};

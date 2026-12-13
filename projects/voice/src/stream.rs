@@ -1,10 +1,12 @@
+use super::audio::MONO;
 use super::turn::{Turns, Verdict};
 use super::{required, Result, MAX_SECONDS, SAMPLE_RATE};
 use cpt_client::Cpt;
-use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+use hound::{WavReader, WavWriter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::Path;
@@ -14,7 +16,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::{sleep_until, Instant};
 
-const FRAME_SAMPLES: usize = 320;
+use cpt_client::pcm::{FRAME_MS, FRAME_SAMPLES};
 const AUDIO: u8 = 1;
 const CONTROL: u8 = 2;
 const RESPONSE_AUDIO: u8 = 3;
@@ -60,13 +62,26 @@ pub(super) enum Source<'a> {
     Device { cpt: &'a str, event: &'a str, play: bool },
 }
 
+// Local stages start concurrently. Allow the child time to load its settings and
+// relay readiness. After input ends, allow time for the active and queued turns.
+// Audio and captions renew this allowance while buffered translations drain.
+fn local_timeouts(mode: &str, stages: &Value) -> Result<(Duration, Duration)> {
+    use super::{cascade::cascade_timeouts, workers::Worker};
+    let tts = Worker::new(&stages["tts"])?;
+    let (other, processing) = if mode == "cascade" {
+        let timeouts = cascade_timeouts(stages)?;
+        (Some(Worker::new(&stages["reasoning"])?), timeouts.transcription + timeouts.response)
+    } else {
+        (stages.get("translator").map(Worker::new).transpose()?, super::translation_live::processing_timeout_setting(stages)?)
+    };
+    let startup = tts.startup_budget().max(other.as_ref().map_or(Duration::ZERO, Worker::startup_budget));
+    Ok((startup + Duration::from_secs(2), processing * 2 + Duration::from_secs(10)))
+}
+
 pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &str, output_path: Option<&Path>) -> Result<Value> {
     let config = &settings["streams"][provider];
-    let startup_timeout = config
-        .get("startup_timeout_seconds")
-        .map(|value| value.as_u64().filter(|seconds| (1..=120).contains(seconds)).ok_or("startup_timeout_seconds must be between 1 and 120"))
-        .transpose()?
-        .unwrap_or(12);
+    let mut startup_timeout = super::workers::timeout_seconds(config, "startup_timeout_seconds", 12, 120)?;
+    let mut drain_timeout = Duration::ZERO;
     if !config["modes"].as_array().is_some_and(|modes| modes.iter().any(|value| value.as_str() == Some(mode))) {
         return Err("stream worker does not declare this mode".into());
     }
@@ -81,6 +96,9 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
     let language = required(config, "language")?;
     let (model, stage_models) = if let Some((_, profile)) = local_worker {
         let stages = &settings[mode][profile];
+        let (startup, drain) = local_timeouts(mode, stages)?;
+        startup_timeout = startup_timeout.max(startup);
+        drain_timeout = drain;
         let stt = &settings["providers"][required(stages, "stt")?];
         if required(stt, "language")? != language {
             return Err("stream language must match its local STT provider".into());
@@ -118,16 +136,19 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
         },
         Source::Device { cpt, event, .. } => destination.map(|host| ExternalPermit { cpt, event, host, path: None }),
     };
+    let selected_track = match config.get("input_track") {
+        None => None,
+        Some(value) => match value.as_str() {
+            Some(track @ ("microphone" | "loopback")) => Some(track),
+            _ => return Err("input_track must be microphone or loopback".into()),
+        },
+    };
+    let mut native_mic = false;
+    let mut live_end = None;
     let (wav, device, deadline) = match source {
         Source::Recording { path: input, .. } => {
             let wav = WavReader::open(input)?;
-            let spec = wav.spec();
-            if spec.channels != 1
-                || spec.sample_format != SampleFormat::Int
-                || spec.bits_per_sample != 16
-                || spec.sample_rate != SAMPLE_RATE
-                || !(1..=SAMPLE_RATE * MAX_SECONDS).contains(&wav.duration())
-            {
+            if wav.spec() != MONO || !(1..=SAMPLE_RATE * MAX_SECONDS).contains(&wav.duration()) {
                 return Err("expected nonempty 16 kHz mono PCM16 WAV of at most two hours".into());
             }
             let timeout = Duration::from_millis(u64::from(wav.duration()).div_ceil(16)) + Duration::from_secs(10);
@@ -137,35 +158,50 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             if config["live"].as_bool() != Some(true) {
                 return Err("stream worker profile requires live = true to receive device audio".into());
             }
-            (None, Some((cpt, event, play)), Duration::from_secs(72))
+            let checked_at = Instant::now();
+            let info = Cpt::new(cpt)
+                .call_bounded(&["capture-audio", "check-stream", event, "--track", selected_track.unwrap_or("auto")], "cpt.capture-audio/1", 65536)?
+                .value;
+            if info["event"] != event || info["authorized"] != true {
+                return Err("invalid audio stream grant".into());
+            }
+            let seconds = info["remaining_seconds"].as_u64().filter(|v| (1..=43200).contains(v)).ok_or("invalid live duration")?;
+            if play && info["playback_granted"] != true {
+                return Err("this event does not have an audio playback grant".into());
+            }
+            native_mic = info["stream_input"] == "cpal";
+            let output = if play { info["playback_backend"].as_str().unwrap_or("unknown") } else { "off" };
+            let tail = info["stream_tail_seconds"].as_u64().unwrap_or(2);
+            let capture_seconds = seconds.saturating_sub(tail);
+            live_end = Some(checked_at + Duration::from_secs(capture_seconds));
+            super::status(&format!(
+                "input {} / {} · playback {} · capture {} s remaining, grant {} s",
+                info["stream_input"].as_str().unwrap_or("unknown"),
+                selected_track.unwrap_or(if native_mic { "microphone" } else { "stereo left" }),
+                output,
+                capture_seconds,
+                seconds
+            ));
+            (None, Some((cpt, event, play)), Duration::from_secs(seconds + 10))
         }
     };
-    let input_track = match config.get("input_track") {
-        None => None,
-        Some(value) => match value.as_str() {
-            Some(track @ ("microphone" | "loopback")) => Some(track),
-            _ => return Err("input_track must be microphone or loopback".into()),
-        },
-    };
+    let input_track = selected_track.or_else(|| native_mic.then_some("microphone"));
+    super::status("starting worker");
     let session = tempfile::Builder::new().prefix("voice-").tempdir()?;
     let id = session.path().file_name().and_then(|name| name.to_str()).ok_or("invalid session ID")?;
     let mut artifact = output_path.map(|path| tempfile::NamedTempFile::new_in(path.parent().ok_or(std::io::ErrorKind::InvalidInput)?)).transpose()?;
-    let sink = artifact
-        .as_mut()
-        .map(|file| {
-            WavWriter::new(
-                BufWriter::new(file.as_file_mut()),
-                WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int },
-            )
-        })
-        .transpose()?;
+    let sink = artifact.as_mut().map(|file| WavWriter::new(BufWriter::new(file.as_file_mut()), MONO)).transpose()?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let ((input_frames, input_samples, input_pcm_sha256, input_end_ms), output, worker_ready_ms) = runtime.block_on(async {
+    let ((input_frames, input_samples, input_pcm_sha256, input_end_ms), output, worker_ready_ms, playback) = runtime.block_on(async {
         let authorized = if let Some(permit) = &permit { Some(permit.check(true, None).await?) } else { None };
         let run_session = async {
             let mut worker = if let Some((worker_type, profile)) = local_worker {
                 let mut worker = Command::new(std::env::current_exe()?);
                 worker.args([worker_type, cpt, profile]);
+                worker.env_remove("VOICE_LIVE_STATUS");
+                if super::STATUS.get() == Some(&true) {
+                    worker.env("VOICE_LIVE_STATUS", "1");
+                }
                 if mode == "translation" {
                     worker.arg(target);
                 }
@@ -189,7 +225,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
             let mut stdin = child.stdin.take().ok_or("missing stream stdin")?;
             let mut stdout = child.stdout.take().ok_or("missing stream stdout")?;
             let worker_ready_ms = if local_worker.is_some() || config["await_ready"].as_bool() == Some(true) {
-                tokio::time::timeout(Duration::from_secs(startup_timeout), async {
+                tokio::time::timeout(startup_timeout, async {
                     let kind = stdout.read_u8().await.map_err(|_| "voice worker exited before confirming readiness")?;
                     let size = stdout.read_u32_le().await? as usize;
                     let mut body = [0; 256];
@@ -219,13 +255,15 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                 if let Some(authorization) = &authorized {
                     authorization.bind(&mut command);
                 }
-                Some(command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::inherit()).spawn()?)
+                Some(command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn()?)
             } else {
                 None
             };
+            let report_pipe = player.as_mut().and_then(|child| child.stdout.take());
             let mut speaker = player.as_mut().and_then(|child| child.stdin.take());
             let started = Instant::now();
 
+            let input_done = tokio::sync::Notify::new();
             let send = async {
                 let ((seq, sent_samples), digest) = if let Some(wav) = wav {
                     let mut sent_samples = 0;
@@ -242,7 +280,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                         if length == 0 {
                             break;
                         }
-                        let due = started + Duration::from_millis(seq * 20);
+                        let due = started + Duration::from_millis(seq * FRAME_MS);
                         sleep_until(due).await;
                         if Instant::now().duration_since(due) > Duration::from_millis(500) {
                             return Err("input stream fell more than 500 ms behind".into());
@@ -260,6 +298,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                     let (cpt, event, _) = device.ok_or("missing capture source")?;
                     (send_device(&mut stdin, cpt, event, destination, input_track, authorized.as_ref()).await?, None)
                 };
+                input_done.notify_one();
                 let input_end_ms = started.elapsed().as_millis() as u64;
                 stdin.write_u8(CONTROL).await?;
                 stdin.write_u32_le(14).await?;
@@ -268,9 +307,14 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                 drop(stdin);
                 Ok::<_, Box<dyn std::error::Error>>((seq, sent_samples, digest, input_end_ms))
             };
+            let last_output = std::cell::Cell::new(started);
+            let progress = &last_output;
             let session = async move {
                 // Poll both directions concurrently so neither pipe can deadlock the other.
-                let paired = join_streams(send, receive(stdout, started, mode, sink, &mut speaker)).await?;
+                let send = async { tokio::time::timeout(deadline, send).await.map_err(|_| "stream worker exceeded session deadline")? };
+                let paired =
+                    join_streams(send, receive(stdout, started, mode, sink, &mut speaker, progress, if device.is_some() { 43200 } else { MAX_SECONDS }))
+                        .await?;
                 if !child.wait().await?.success() {
                     return Err("stream worker exited unsuccessfully".into());
                 }
@@ -302,29 +346,70 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                 }
                 result
             };
-            let (sent, received) = tokio::time::timeout(deadline, session).await.map_err(|_| "stream worker exceeded session deadline")??;
+            // Drain the report concurrently, under the same deadline as the worker.
+            let report = async {
+                let Some(pipe) = report_pipe else { return Ok(None) };
+                let mut bytes = Vec::new();
+                pipe.take(16385).read_to_end(&mut bytes).await?;
+                playback_report(&bytes)
+            };
+            let session = join_streams(session, report);
+            // Keep the original input deadline. Only local workers get a renewable
+            // drain period, and only complete packets count as progress.
+            tokio::pin!(session);
+            let input_deadline = started + deadline;
+            let mut until = input_deadline + drain_timeout;
+            let ((sent, received), playback) = loop {
+                tokio::select! {
+                    result=&mut session=>break result?,
+                    // An input can finish well before its grant (e.g. a file-backed
+                    // device). A stuck worker must not inherit the rest of the event.
+                    _=input_done.notified(), if device.is_some()=>{
+                        until=until.min(Instant::now()+Duration::from_secs(10)+drain_timeout);
+                        continue;
+                    }
+                    _=sleep_until(until)=>{}
+                }
+                let next = last_output.get() + drain_timeout;
+                if drain_timeout.is_zero() || next <= until {
+                    return Err("stream worker exceeded session deadline".into());
+                }
+                until = next;
+            };
             if received.last_window_input_end.is_some_and(|end| end > sent.1) {
                 return Err("translation window exceeds the received input audio".into());
             }
-            if received.response_timings.iter().any(|timing| timing.input_end_sample.is_some_and(|end| end > sent.1)) {
+            if received.max_response_end > sent.1 {
                 return Err("response timing exceeds the received input audio".into());
             }
-            Ok::<_, Box<dyn std::error::Error>>((sent, received, worker_ready_ms))
+            Ok::<_, Box<dyn std::error::Error>>((sent, received, worker_ready_ms, playback))
+        };
+        let run_session = async {
+            tokio::select! {
+                result=run_session=>result,
+                _=capture_warnings(live_end)=>unreachable!(),
+            }
         };
         if let (Some(permit), Some(authorized)) = (&permit, &authorized) {
             let outcome = tokio::select! {
                 biased;
                 revoked = permit.watch(authorized) => revoked,
                 completed = run_session => {
-                    let value = completed?;
-                    permit.recheck(authorized).await?;
-                    Ok(value)
+                    // Keep failures inside this branch until end-io has run.
+                    match completed {
+                        Ok(value)=>permit.recheck(authorized).await.map(|()|value),
+                        Err(error)=>Err(error),
+                    }
                 }
             };
             let ended = permit.end(authorized).await;
-            let value = outcome?;
-            ended?;
-            Ok(value)
+            match (outcome, ended) {
+                (Err(error), Err(end)) => Err(format!("{error}; cleanup failed: {end}").into()),
+                (outcome, end) => {
+                    end?;
+                    outcome
+                }
+            }
         } else {
             run_session.await
         }
@@ -332,6 +417,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
     if let (Some(file), Some(path)) = (artifact, output_path) {
         file.persist_noclobber(path)?;
     }
+    super::status("finished");
     Ok(json!({
         "schema": "cpt.voice-stream-report/1",
         "session_id": id,
@@ -352,6 +438,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
         "provider_audio_seconds": output.provider_audio_seconds,
         "output_frames": output.frames,
         "output_clock": output.clock,
+        "playback": playback,
         "played": device.is_some_and(|(_, _, play)| play),
         "output_pcm_sha256": output.digest,
         "first_output_ms": output.first_audio_ms,
@@ -361,10 +448,82 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
         "interruption_timings": output.interruption_timings,
         "response_timings": output.response_timings,
         "captions": output.captions,
+        "history": output.history,
         "interruptions": output.turns.interruptions,
         "resumptions": output.turns.resumptions,
         "dropped_frames": output.turns.dropped_frames,
     }))
+}
+
+// Only forward counters from the host, never device identifiers or arbitrary stdout.
+#[derive(Serialize, Deserialize)]
+struct PlaybackStats {
+    backend: String,
+    sample_rate: u32,
+    rendered_frames: u64,
+    discarded_frames: u64,
+    queue_empty_transitions: u64,
+    resets: u64,
+    volume_percent: Option<u8>,
+    nonzero_frames: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_callback_to_buffer_end_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    peak_queue_frames: Option<u64>,
+}
+
+fn playback_report(bytes: &[u8]) -> Result<Option<PlaybackStats>> {
+    if bytes.len() > 16384 {
+        return Err("CPT playback report exceeds 16 KiB".into());
+    }
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    #[derive(Deserialize)]
+    struct Report {
+        playback: Option<PlaybackStats>,
+    }
+    let report: Report = serde_json::from_slice(bytes)?;
+    if let Some(stats) = &report.playback {
+        if stats.backend != "cpal"
+            || stats.sample_rate == 0
+            || stats.volume_percent.is_some_and(|v| v > 100)
+            || stats.nonzero_frames.is_some_and(|n| n > stats.rendered_frames)
+        {
+            return Err("invalid CPT playback statistics".into());
+        }
+    }
+    Ok(report.playback)
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+    #[test]
+    fn clock_covers_twelve_hours_with_bounded_storage() {
+        let mut clock = OutputClock::default();
+        for bucket in 0..432000 {
+            clock.mark(bucket * 100, 1600);
+            assert!(clock.points.len() <= 8192);
+        }
+        assert_eq!(clock.points[0], [0, 0]);
+        assert!(clock.points.windows(2).all(|p| p[0][0] < p[1][0] && p[0][1] < p[1][1]));
+        assert!(43200000 - clock.points.last().unwrap()[0] <= clock.resolution_ms);
+        assert!(!clock.truncated);
+    }
+
+    #[test]
+    fn report_keeps_counters_only_and_accepts_legacy_output() {
+        assert!(playback_report(br#"{"frames":20}"#).unwrap().is_none());
+        assert!(playback_report(&[32; 16385]).is_err());
+        let mut report = json!({"playback":{"backend":"cpal","sample_rate":48000,"rendered_frames":60,
+            "discarded_frames":0,"queue_empty_transitions":1,"resets":0,"volume_percent":0,"nonzero_frames":0,"device_id":"private"}});
+        let stats = playback_report(report.to_string().as_bytes()).unwrap().unwrap();
+        assert_eq!(stats.nonzero_frames, Some(0));
+        assert!(json!(stats).get("device_id").is_none());
+        report["playback"]["nonzero_frames"] = json!(61);
+        assert!(playback_report(report.to_string().as_bytes()).is_err());
+    }
 }
 
 #[derive(Deserialize)]
@@ -454,11 +613,49 @@ impl ExternalPermit<'_> {
     }
 
     async fn watch<T>(&self, authorized: &AudioAuthorization) -> Result<T> {
+        let verb = if self.path.is_some() { "check-replay" } else { "check-stream" };
+        let mut command = Cpt::new(self.cpt).async_command(&["capture-audio", verb, self.event, "--to", self.host]);
+        if let Some(path) = self.path {
+            command.arg("--file").arg(path);
+        }
+        let mut child = command
+            .args(["--invocation", &authorized.invocation, "--watch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()?;
+        let mut input = child.stdin.take().ok_or("missing authorization watch stdin")?;
+        let mut output = child.stdout.take().ok_or("missing authorization watch stdout")?;
         loop {
+            let check = async {
+                input.write_u8(1).await?;
+                output.read_u8().await
+            };
+            if !matches!(tokio::time::timeout(Duration::from_secs(1), check).await, Ok(Ok(1))) {
+                return Err(if self.path.is_some() {
+                    "CPT refused or revoked authorization for this external replay or its monitor stopped"
+                } else {
+                    "CPT revoked live authorization or its monitor stopped"
+                }
+                .into());
+            }
             tokio::time::sleep(Duration::from_millis(250)).await;
-            self.recheck(authorized).await?;
         }
     }
+}
+
+async fn capture_warnings(end: Option<Instant>) {
+    if let Some(end) = end {
+        for seconds in [300, 60, 10] {
+            let at = end - Duration::from_secs(seconds);
+            if at > Instant::now() {
+                sleep_until(at).await;
+                super::status(&format!("capture ends in {seconds} s"));
+            }
+        }
+    }
+    std::future::pending::<()>().await;
 }
 
 async fn send_audio(stdin: &mut tokio::process::ChildStdin, seq: u64, pcm: &[u8]) -> Result<()> {
@@ -467,7 +664,7 @@ async fn send_audio(stdin: &mut tokio::process::ChildStdin, seq: u64, pcm: &[u8]
     frame[0] = AUDIO;
     frame[1..5].copy_from_slice(&((pcm.len() + 16) as u32).to_le_bytes());
     frame[5..13].copy_from_slice(&seq.to_le_bytes());
-    frame[13..21].copy_from_slice(&(seq * 20).to_le_bytes());
+    frame[13..21].copy_from_slice(&(seq * FRAME_MS).to_le_bytes());
     frame[21..21 + pcm.len()].copy_from_slice(pcm);
     tokio::time::timeout(Duration::from_millis(500), stdin.write_all(&frame[..21 + pcm.len()]))
         .await
@@ -511,6 +708,7 @@ async fn send_device(
         Ok(prefix)
     };
     let relay = async {
+        let mut quiet = 0u64;
         loop {
             let read = tokio::time::timeout(Duration::from_secs(6), stdout.read(&mut frame[filled..]))
                 .await
@@ -523,14 +721,29 @@ async fn send_device(
                 if !filled.is_multiple_of(sample_bytes) {
                     return Err("CPT device seam returned incomplete PCM".into());
                 }
-                if input_track.is_some() {
-                    send_audio(stdin, seq, &frame[..filled]).await?;
+                if seq == 0 {
+                    super::status("listening");
+                }
+                let pcm = if input_track.is_some() {
+                    &frame[..filled]
                 } else {
                     for (out, pair) in mono.as_chunks_mut::<2>().0.iter_mut().zip(frame[..filled].as_chunks::<4>().0) {
                         out.copy_from_slice(&pair[..2]);
                     }
-                    send_audio(stdin, seq, &mono[..filled / 2]).await?;
+                    &mono[..filled / 2]
+                };
+                if pcm.iter().all(|b| *b == 0) {
+                    quiet += 1;
+                    if quiet == 15000 / FRAME_MS {
+                        super::status("15 s of digital silence. Check the selected input and mute setting");
+                    }
+                } else {
+                    if quiet >= 15000 / FRAME_MS {
+                        super::status("input signal restored");
+                    }
+                    quiet = 0;
                 }
+                send_audio(stdin, seq, pcm).await?;
                 seq += 1;
                 sent_samples += (filled / sample_bytes) as u64;
                 filled = 0;
@@ -551,8 +764,16 @@ fn device_stream_failure(diagnostic: &[u8]) -> &'static str {
     let text = String::from_utf8_lossy(diagnostic);
     if text.contains("audio input ended before the authorized stream finished") {
         "CPT device stream failed: audio input ended early"
-    } else if text.contains("meeting capture authorization expired or was revoked") {
+    } else if text.contains("capture authorization expired or was revoked") {
         "CPT device stream failed: capture authorization expired or was revoked"
+    } else if text.contains("CPAL input queue overflow") {
+        "CPT device stream failed: CPAL input queue overflow"
+    } else if text.contains("CPAL input device failed") || text.contains("CPAL input stalled") {
+        "CPT device stream failed: check the selected CPAL input and microphone permission"
+    } else if text.contains("select CPAL inputs") || text.contains("no loopback selected") {
+        "CPT device stream failed: run cpt capture-audio inputs and select <event> --stream <mic> [<loopback>]"
+    } else if text.contains("CPAL output consumer stalled") {
+        "CPT device stream failed: the downstream audio consumer stalled"
     } else if text.contains("audio stream exceeded its time limit") {
         "CPT device stream failed: audio input timed out"
     } else {
@@ -592,24 +813,56 @@ struct OutputClock {
     // Each point records a 100 ms host-time bucket and its first WAV sample.
     points: Vec<[u64; 2]>,
     truncated: bool,
+    resolution_ms: u64,
     samples: u64,
 }
 
 impl OutputClock {
     fn mark(&mut self, elapsed_ms: u64, samples: u64) {
-        let bucket_ms = elapsed_ms / 100 * 100;
-        if !self.truncated && self.points.last().is_none_or(|point| point[0] != bucket_ms) {
-            if self.points.len() == 8192 {
-                self.truncated = true;
-            } else {
-                self.points.push([bucket_ms, self.samples]);
-            }
+        self.resolution_ms = self.resolution_ms.max(100);
+        if self.points.len() == 8192 {
+            // Coarsen the whole range, retaining the first actual timestamp
+            // in each bucket. Keep room for the rest of the session.
+            self.resolution_ms *= 2;
+            self.points.dedup_by_key(|point| point[0] / self.resolution_ms);
+        }
+        if self.points.last().is_none_or(|p| p[0] / self.resolution_ms != elapsed_ms / self.resolution_ms) {
+            self.points.push([elapsed_ms / 100 * 100, self.samples]);
         }
         self.samples += samples;
     }
 }
 
+// Retain the recent tail, bounding both row count and caption wire bytes.
+// Validation and totals continue across evictions.
+struct History<T> {
+    rows: VecDeque<(usize, T)>,
+    bytes: usize,
+    omitted: u64,
+}
+impl<T> History<T> {
+    fn new() -> Self {
+        Self { rows: VecDeque::new(), bytes: 0, omitted: 0 }
+    }
+    fn push(&mut self, item: T, size: usize) {
+        self.rows.push_back((size, item));
+        self.bytes += size;
+        while self.rows.len() > 4096 || self.bytes > super::MAX_RESPONSE {
+            self.bytes -= self.rows.pop_front().unwrap().0;
+            self.omitted += 1;
+        }
+    }
+    fn values(self) -> Vec<T> {
+        self.rows.into_iter().map(|(_, item)| item).collect()
+    }
+    fn summary(&self) -> Value {
+        json!({"total":self.omitted+self.rows.len() as u64,"omitted":self.omitted})
+    }
+}
+
 struct Output {
+    history: Value,
+    max_response_end: u64,
     frames: u64,
     clock: Option<OutputClock>,
     digest: String,
@@ -657,6 +910,8 @@ async fn receive(
     mode: &str,
     mut sink: Option<WavWriter<BufWriter<&mut File>>>,
     speaker: &mut Option<tokio::process::ChildStdin>,
+    last_output: &std::cell::Cell<Instant>,
+    max_seconds: u32,
 ) -> Result<Output> {
     let cascade = mode == "cascade";
     let mut committed_samples = 0_u64;
@@ -665,8 +920,8 @@ async fn receive(
     let mut turns = Turns::default();
     let mut candidate_at: Option<Instant> = None;
     let mut response_start: Option<ResponseTiming> = None;
-    let mut interruption_timings = Vec::new();
-    let mut response_timings = Vec::new();
+    let mut interruption_timings = History::new();
+    let mut response_timings = History::new();
     let mut wire_sequence = 0;
     let mut hash = Sha256::new();
     let mut frames = 0;
@@ -674,9 +929,8 @@ async fn receive(
     let mut first_audio_ms = None;
     let mut first_signal_ms = None;
     let mut provider_audio_seconds = None;
-    let mut captions = Vec::new();
-    let mut response_caption_start = 0;
-    let mut caption_bytes = 0;
+    let mut captions = History::new();
+    let mut max_response_end = 0;
     let mut last_caption = None;
     let mut body = [0; MAX_CONTROL];
     let mut kind = [0];
@@ -689,6 +943,7 @@ async fn receive(
             return Err("invalid stream packet length".into());
         }
         stdout.read_exact(&mut body[..length]).await?;
+        last_output.set(Instant::now());
         match kind[0] {
             AUDIO | RESPONSE_AUDIO => {
                 let tagged = kind[0] == RESPONSE_AUDIO;
@@ -698,8 +953,11 @@ async fn receive(
                 }
                 let seq = u64::from_le_bytes(body[..8].try_into()?);
                 let clock = u64::from_le_bytes(body[8..16].try_into()?);
-                if seq != wire_sequence || clock != seq * 20 || seq >= u64::from(MAX_SECONDS) * 50 {
+                if seq != wire_sequence || clock != seq * FRAME_MS || seq >= u64::from(max_seconds) * 1000 / FRAME_MS {
                     return Err("invalid output sequence or sample clock".into());
+                }
+                if wire_sequence == 0 && !tagged {
+                    super::status("receiving audio");
                 }
                 wire_sequence += 1;
                 let pcm = &body[header..length];
@@ -723,10 +981,6 @@ async fn receive(
             }
             CONTROL => match serde_json::from_slice::<Event>(&body[..length])? {
                 Event::Caption { seq, text, source_window, source_text, response_id } => {
-                    caption_bytes += length;
-                    if caption_bytes > super::MAX_RESPONSE {
-                        return Err("invalid caption size".into());
-                    }
                     let mut caption = json!({"seq": seq, "text": text});
                     if let Some(response_id) = response_id {
                         if !cascade {
@@ -744,7 +998,7 @@ async fn receive(
                     if let Some(window) = source_window {
                         if mode != "translation"
                             || window.input_end_sample <= window.input_start_sample
-                            || window.input_end_sample > u64::from(SAMPLE_RATE) * u64::from(MAX_SECONDS)
+                            || window.input_end_sample > u64::from(SAMPLE_RATE) * u64::from(max_seconds)
                             || window.output_start_sample != committed_samples
                             || window.output_end_sample <= window.output_start_sample
                             || window.stages.as_ref().is_some_and(|stages| {
@@ -766,15 +1020,13 @@ async fn receive(
                         }
                         caption["source_text"] = json!(source);
                     }
-                    captions.push(caption);
+                    captions.push(caption, length);
                 }
                 Event::ResponseBegin { id, last_voice_to_response_ms, input_end_sample } if cascade => {
                     turns.begin(id)?;
-                    response_caption_start = captions.len();
-                    if response_timings.len() >= 4096 {
-                        return Err("too many response timings".into());
-                    }
-                    if input_end_sample.is_some_and(|sample| sample == 0 || sample > u64::from(SAMPLE_RATE) * u64::from(MAX_SECONDS)) {
+                    super::status("responding");
+                    max_response_end = max_response_end.max(input_end_sample.unwrap_or(0));
+                    if input_end_sample.is_some_and(|sample| sample == 0 || sample > u64::from(SAMPLE_RATE) * u64::from(max_seconds)) {
                         return Err("invalid response input sample".into());
                     }
                     response_start = Some(ResponseTiming {
@@ -791,34 +1043,38 @@ async fn receive(
                     });
                 }
                 Event::SpeechCandidate { id } if cascade => {
-                    if interruption_timings.len() >= 4096 {
-                        return Err("too many interruption timings".into());
-                    }
+                    super::status("checking interruption");
                     turns.pause(id)?;
                     candidate_at = Some(Instant::now());
                 }
                 Event::SpeechDecision { id, verdict } if cascade => {
                     let cancel = matches!(&verdict, Verdict::Cancel);
                     let resumed = turns.decide(id, verdict)?;
+                    super::status(if cancel { "response cancelled" } else { "response resumed" });
                     let candidate = candidate_at.take().ok_or("missing interruption candidate time")?;
                     let decided = Instant::now();
                     let mut stop_packet_ms = None;
                     if cancel {
-                        finish_response_captions(&mut captions[response_caption_start..], id, "cancelled");
-                        response_timings.extend(response_start.take().filter(|timing| timing.response_begin_to_pcm_ms.is_some()));
+                        finish_response_captions(&mut captions, id, "cancelled");
+                        if let Some(timing) = response_start.take().filter(|timing| timing.response_begin_to_pcm_ms.is_some()) {
+                            response_timings.push(timing, 0);
+                        }
                         if speaker.is_some() {
                             write_playback(speaker, &[]).await?;
                             stop_packet_ms = Some(decided.elapsed().as_millis());
                         }
                     }
-                    interruption_timings.push(json!({
-                        "response":id,
-                        "decision": if cancel { "cancel" } else { "resume" },
-                        "candidate_at_ms": candidate.duration_since(start).as_millis(),
-                        "decision_at_ms": decided.duration_since(start).as_millis(),
-                        "candidate_to_decision_ms": decided.duration_since(candidate).as_millis(),
-                        "decision_to_playback_pipe_ms": stop_packet_ms,
-                    }));
+                    interruption_timings.push(
+                        json!({
+                            "response":id,
+                            "decision": if cancel { "cancel" } else { "resume" },
+                            "candidate_at_ms": candidate.duration_since(start).as_millis(),
+                            "decision_at_ms": decided.duration_since(start).as_millis(),
+                            "candidate_to_decision_ms": decided.duration_since(candidate).as_millis(),
+                            "decision_to_playback_pipe_ms": stop_packet_ms,
+                        }),
+                        0,
+                    );
                     for pcm in resumed {
                         let received = Instant::now();
                         let signal = has_signal(&pcm);
@@ -844,9 +1100,12 @@ async fn receive(
                     provider_audio_seconds = Some(seconds);
                 }
                 Event::ResponseEnd { id } if cascade => {
+                    super::status("response ended");
                     turns.finish(id)?;
-                    finish_response_captions(&mut captions[response_caption_start..], id, "completed");
-                    response_timings.extend(response_start.take().filter(|timing| timing.response_begin_to_pcm_ms.is_some()));
+                    finish_response_captions(&mut captions, id, "completed");
+                    if let Some(timing) = response_start.take().filter(|timing| timing.response_begin_to_pcm_ms.is_some()) {
+                        response_timings.push(timing, 0);
+                    }
                 }
                 Event::End => {
                     turns.drain()?;
@@ -873,16 +1132,24 @@ async fn receive(
         first_audio_ms,
         first_signal_ms,
         provider_audio_seconds,
-        captions,
+        history: json!({"captions":captions.summary(),"response_timings":response_timings.summary(),"interruption_timings":interruption_timings.summary()}),
+        max_response_end,
+        captions: captions.values(),
         last_window_input_end: last_window.map(|window| window.input_end_sample),
         turns,
-        interruption_timings,
-        response_timings,
+        interruption_timings: interruption_timings.values(),
+        response_timings: response_timings.values(),
     })
 }
 
-fn finish_response_captions(captions: &mut [Value], response_id: u64, status: &str) {
-    for caption in captions.iter_mut().filter(|caption| caption["response_id"] == response_id) {
+fn finish_response_captions(captions: &mut History<Value>, response_id: u64, status: &str) {
+    for (_, caption) in captions
+        .rows
+        .iter_mut()
+        .rev()
+        .take_while(|(_, caption)| caption["response_id"].as_u64().is_none_or(|id| id >= response_id))
+        .filter(|(_, caption)| caption["response_id"] == response_id)
+    {
         caption["response_status"] = json!(status);
     }
 }

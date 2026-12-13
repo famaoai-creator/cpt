@@ -518,6 +518,24 @@ fn a_person_gives_a_work_whose_rounds_ran_out_more_with_a_reason_up_to_a_bound()
 }
 
 #[test]
+fn a_rounds_notice_ends_by_itself_when_the_work_is_given_more_rounds() {
+    let t = tree(LABEL);
+    spent(&t, &Fake::new(true));
+    let (p, now) = (t.place(), cpt::clock::now_unix());
+    // The note the handoff puts when the rounds ran out.
+    let subject = format!("rounds:{}:w1:{}", p.compartment, t.work("w1").handoffs);
+    cpt::queue::inform_once(&t.root, &t.state, &p.compartment, &subject, "work w1 used its rounds", now).unwrap().unwrap();
+    let notice = || cpt::queue::all(&t.state).unwrap().into_iter().find(|q| q.subject == subject).unwrap();
+    cpt::queue::sync(&t.root, &t.state, now).unwrap();
+    assert_eq!(notice().state, cpt::queue::State::Open, "spent still: it waits");
+    work::more_rounds(&p, "w1", 1, "two small points are left", "person:test").unwrap();
+    cpt::queue::sync(&t.root, &t.state, now).unwrap();
+    let q = notice();
+    assert_eq!(q.state, cpt::queue::State::Closed, "{q:?}");
+    assert!(q.answer.unwrap().note.contains("rounds again"));
+}
+
+#[test]
 fn a_program_gives_more_rounds_only_by_a_live_rule_that_names_them() {
     let t = tree(LABEL);
     spent(&t, &Fake::new(true));

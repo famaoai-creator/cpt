@@ -1,5 +1,5 @@
 use cpt_client::Cpt;
-use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+use hound::{WavReader, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -10,20 +10,23 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 
+mod audio;
 mod cascade;
 mod cascade_live;
+mod interruption;
 mod meeting;
 mod meeting_screen;
 mod meeting_summary;
 mod meeting_transcript;
+mod persistent_worker;
 mod stream;
-mod text_worker;
 mod translation_live;
 mod turn;
+mod workers;
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const SAMPLE_RATE: u32 = 16_000;
+use cpt_client::pcm::SAMPLE_RATE;
 const MAX_SECONDS: u32 = 2 * 60 * 60;
 const MAX_RESPONSE: usize = 4 * 1024 * 1024;
 const TRACKS: [&str; 2] = ["microphone", "playback"];
@@ -45,7 +48,7 @@ struct Transcript {
 
 fn split(input: &Path, outputs: [&Path; 2]) -> Result<(u64, String)> {
     let mut reader = WavReader::open(input)?;
-    let mono = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+    let mono = audio::MONO;
     if reader.spec() != (WavSpec { channels: 2, ..mono }) || reader.len() % 2 != 0 || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * MAX_SECONDS {
         return Err("expected a nonempty 16 kHz stereo PCM16 recording of at most two hours".into());
     }
@@ -72,7 +75,7 @@ fn split(input: &Path, outputs: [&Path; 2]) -> Result<(u64, String)> {
 /// PCM16 mono of the same length. Its duration, and the SHA-256 of the PCM as one stereo
 /// recording of them would have it (left microphone, right playback).
 fn copy_tracks(inputs: [&Path; 2], outputs: [&Path; 2]) -> Result<(u64, String)> {
-    let mono = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+    let mono = audio::MONO;
     let [mut mic_in, mut playback_in] = [WavReader::open(inputs[0])?, WavReader::open(inputs[1])?];
     if [&mic_in, &playback_in].iter().any(|reader| reader.spec() != mono || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * MAX_SECONDS)
         || mic_in.duration() != playback_in.duration()
@@ -185,7 +188,26 @@ fn required<'a>(settings: &'a Value, key: &str) -> Result<&'a str> {
 /// an OCR program) starts with: where programs and libraries are, who and where the user
 /// is, the locale and a temporary folder. Nothing else: not cpt's variables (its state, a
 /// console grant) and not the person's other secrets.
-pub(crate) const WORKER_ENV: &[&str] = &["PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES", "TMPDIR", "TZ"];
+pub(crate) const WORKER_ENV: &[&str] = &[
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "TMPDIR",
+    "TZ",
+    #[cfg(windows)]
+    "SystemRoot",
+    #[cfg(windows)]
+    "USERPROFILE",
+    #[cfg(windows)]
+    "TEMP",
+    #[cfg(windows)]
+    "TMP",
+];
 
 /// The variables a worker's setting adds to [`WORKER_ENV`] (`env = ["OPENAI_API_KEY"]`): at
 /// most 16 names of capitals, digits and `_`.
@@ -219,10 +241,25 @@ pub(crate) fn worker(program: impl AsRef<std::ffi::OsStr>, extra: &[String]) -> 
     command
 }
 
+// Each CLI process owns a single session. Keep progress off both PCM and JSON pipes.
+static STATUS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+fn status(message: &str) {
+    if STATUS.get() == Some(&true) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr().lock(), "[voice] {message}");
+    }
+}
+fn stage(name: &'static str) -> impl FnOnce() {
+    status(name);
+    let start = std::time::Instant::now();
+    move || status(&format!("{name} completed in {} ms", start.elapsed().as_millis()))
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [worker, exe, profile] if worker == "cascade-worker" => {
+            let _ = STATUS.set(std::env::var_os("VOICE_LIVE_STATUS").is_some());
             return cascade_live::worker(&Cpt::new(exe).extension_settings("voice")?, profile);
         }
         [worker, exe, profile, target] if worker == "translation-worker" => {
@@ -260,7 +297,7 @@ fn main() -> Result<()> {
         _ => {}
     }
     let [flag, exe, verb, input, provider, rest @ ..] = args.as_slice() else {
-        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play for live commands] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>\n       cpt-voice --settings <absolute-cpt> transcribe-utterance <provider>   (a 16 kHz mono WAV of at most 60 s on stdin)\n       cpt-voice check-settings   (cpt.settings-check-request/1 on stdin)".into());
+        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play] [--status for live commands] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>\n       cpt-voice --settings <absolute-cpt> transcribe-utterance <provider>   (a 16 kHz mono WAV of at most 60 s on stdin)\n       cpt-voice check-settings   (cpt.settings-check-request/1 on stdin)".into());
     };
     if flag != "--settings" {
         return Err("expected --settings".into());
@@ -307,6 +344,16 @@ fn main() -> Result<()> {
                 [flag, event, rest @ ..] if flag == "--event" && matches!(verb, "replay-duplex" | "replay-translation") => (Some(event.as_str()), rest),
                 _ => (None, args),
             };
+            let mut options = args.to_vec();
+            if verb.starts_with("live-") {
+                use std::io::IsTerminal;
+                let flag = options.iter().position(|arg| arg == "--status");
+                if let Some(index) = flag {
+                    options.remove(index);
+                }
+                let _ = STATUS.set(flag.is_some() || std::io::stderr().is_terminal());
+            }
+            let args = options.as_slice();
             let (play, args) = if verb.starts_with("live-") {
                 match args {
                     [flag, rest @ ..] if flag == "--play" => (true, rest),
@@ -357,7 +404,7 @@ fn utterance(settings: &Value, provider: &str, wav: &[u8]) -> Result<Value> {
         return Err(format!("an utterance is at most {UTTERANCE_MAX_SECONDS} seconds").into());
     }
     let mut reader = WavReader::new(std::io::Cursor::new(wav)).map_err(|_| "expected a WAV file")?;
-    let spec = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+    let spec = audio::MONO;
     if reader.spec() != spec || reader.duration() == 0 || reader.duration() > SAMPLE_RATE * UTTERANCE_MAX_SECONDS {
         return Err(format!("expected a nonempty 16 kHz mono PCM16 utterance of at most {UTTERANCE_MAX_SECONDS} seconds").into());
     }
@@ -451,35 +498,129 @@ fn with_hint(settings: &Value, provider: &str, folder: &Path, hint: &[String]) -
     Ok(out)
 }
 
+fn check_problem(out: &mut Vec<Value>, key: &str, message: String) {
+    out.push(json!({ "key": key, "message": message }));
+}
+
+fn check_worker(config: &Value, key: &str, out: &mut Vec<Value>) {
+    if !config.is_object() {
+        check_problem(out, key, "a table with command and model".into());
+    } else if let Err(e) = workers::Worker::new(config) {
+        check_problem(out, key, e.to_string());
+    }
+}
+
+fn check_provider_reference(settings: &Value, profile: &Value, key: &str, out: &mut Vec<Value>) {
+    match profile.get("stt").and_then(Value::as_str) {
+        Some(provider) if settings["providers"].get(provider).is_some_and(Value::is_object) => {}
+        _ => check_problem(out, key, "the name of a configured provider".into()),
+    }
+}
+
 /// What does not hold in voice.toml's values (as JSON): the same checks its commands make
 /// when they read it, each `{key, message}`.
 fn check_settings(settings: &Value) -> Vec<Value> {
     let mut out = Vec::new();
-    let mut bad = |key: &str, message: String| out.push(json!({ "key": key, "message": message }));
     if !settings.is_object() {
-        bad("", "voice.toml is a table".into());
+        check_problem(&mut out, "", "voice.toml is a table".into());
         return out;
     }
     if settings.get("folder").is_some() {
         if let Err(e) = Cpt::path_setting(settings, "folder") {
-            bad("folder", e.to_string());
+            check_problem(&mut out, "folder", e.to_string());
         }
     }
     if let Some(v) = settings.get("meeting_trim_padding_ms") {
         if v.as_u64().is_none_or(|ms| ms > 2000) {
-            bad("meeting_trim_padding_ms", "an integer from 0 to 2000".into());
+            check_problem(&mut out, "meeting_trim_padding_ms", "an integer from 0 to 2000".into());
         }
     }
     match settings.get("providers") {
         None => {}
         Some(Value::Object(providers)) => {
-            for (name, p) in providers {
-                if let Err(e) = Stt::new(p) {
-                    bad(&format!("providers.{name}"), e.to_string());
+            for (name, provider) in providers {
+                if let Err(e) = Stt::new(provider) {
+                    check_problem(&mut out, &format!("providers.{name}"), e.to_string());
                 }
             }
         }
-        Some(_) => bad("providers", "a table of named providers".into()),
+        Some(_) => check_problem(&mut out, "providers", "a table of named providers".into()),
+    }
+    match settings.get("cascade") {
+        None => {}
+        Some(Value::Object(profiles)) => {
+            for (name, profile) in profiles {
+                let prefix = format!("cascade.{name}");
+                if !profile.is_object() {
+                    check_problem(&mut out, &prefix, "a table of cascade settings".into());
+                    continue;
+                }
+                check_provider_reference(settings, profile, &format!("{prefix}.stt"), &mut out);
+                check_worker(&profile["reasoning"], &format!("{prefix}.reasoning"), &mut out);
+                check_worker(&profile["tts"], &format!("{prefix}.tts"), &mut out);
+                if let Err(e) = audio::VoiceActivity::from_settings(profile) {
+                    check_problem(&mut out, &prefix, e.to_string());
+                }
+                if let Err(e) = audio::pre_roll_ms(profile) {
+                    check_problem(&mut out, &format!("{prefix}.pre_roll_ms"), e.to_string());
+                }
+                if let Err(e) = audio::end_silence_ms(profile) {
+                    check_problem(&mut out, &format!("{prefix}.end_silence_ms"), e.to_string());
+                }
+                if let Err(e) = cascade::response_timeout_setting(profile) {
+                    check_problem(&mut out, &format!("{prefix}.response_timeout_seconds"), e.to_string());
+                }
+                if let Err(e) = cascade::transcription_timeout_setting(profile) {
+                    check_problem(&mut out, &format!("{prefix}.transcription_timeout_seconds"), e.to_string());
+                }
+            }
+        }
+        Some(_) => check_problem(&mut out, "cascade", "a table of named cascade profiles".into()),
+    }
+    match settings.get("translation") {
+        None => {}
+        Some(Value::Object(profiles)) => {
+            for (name, profile) in profiles {
+                let prefix = format!("translation.{name}");
+                if !profile.is_object() {
+                    check_problem(&mut out, &prefix, "a table of translation settings".into());
+                    continue;
+                }
+                check_provider_reference(settings, profile, &format!("{prefix}.stt"), &mut out);
+                check_worker(&profile["tts"], &format!("{prefix}.tts"), &mut out);
+                if let Some(translator) = profile.get("translator") {
+                    check_worker(translator, &format!("{prefix}.translator"), &mut out);
+                } else if let Some(stt) = profile["stt"].as_str().and_then(|id| Stt::new(&settings["providers"][id]).ok()) {
+                    if let Err(e) = translation_live::validate_direct_stt(&stt) {
+                        check_problem(&mut out, &format!("{prefix}.stt"), e.to_string());
+                    }
+                }
+                if let Err(e) = translation_live::include_source_text_setting(profile, profile.get("translator").is_some()) {
+                    check_problem(&mut out, &format!("{prefix}.include_source_text"), e.to_string());
+                }
+                if let Err(e) = audio::VoiceActivity::from_settings(profile) {
+                    check_problem(&mut out, &prefix, e.to_string());
+                }
+                if let Err(e) = translation_live::validate_window(profile) {
+                    check_problem(&mut out, &prefix, e.to_string());
+                }
+                if let Err(e) = translation_live::processing_timeout_setting(profile) {
+                    check_problem(&mut out, &format!("{prefix}.processing_timeout_seconds"), e.to_string());
+                }
+            }
+        }
+        Some(_) => check_problem(&mut out, "translation", "a table of named translation profiles".into()),
+    }
+    if let Some(streams) = settings["streams"].as_object() {
+        for (id, stream) in streams {
+            let Some(name) = stream["translation_profile"].as_str() else { continue };
+            let profile = &settings["translation"][name];
+            if profile.is_object() && profile.get("translator").is_none() {
+                if let Err(e) = required(stream, "target_language").and_then(translation_live::validate_direct_target) {
+                    check_problem(&mut out, &format!("streams.{id}.target_language"), e.to_string());
+                }
+            }
+        }
     }
     out
 }
@@ -615,7 +756,7 @@ fn transcribe_recording_as(settings: &Value, input: Recording, provider: &str, v
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let mut tracks = Vec::with_capacity(TRACKS.len());
     for (track, wav) in TRACKS.into_iter().zip([mic, playback]) {
-        let activity = vad.map(|threshold| meeting::activity(&wav, threshold)).transpose()?;
+        let activity = vad.map(|threshold| meeting::activity(&wav, audio::VoiceActivity::Peak(threshold))).transpose()?;
         let segments = if activity.as_ref().is_some_and(Vec::is_empty) {
             vec![]
         } else if let (Some(padding), Some(ranges)) = (padding, activity.as_deref()) {
@@ -704,7 +845,7 @@ mod whisper_tests {
     }
 
     fn stereo(path: &Path) {
-        let spec = WavSpec { channels: 2, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let spec = WavSpec { channels: 2, ..audio::MONO };
         let mut w = WavWriter::create(path, spec).unwrap();
         for _ in 0..SAMPLE_RATE * 2 {
             w.write_sample(0i16).unwrap();
@@ -713,7 +854,7 @@ mod whisper_tests {
     }
 
     fn mono(path: &Path, value: i16) {
-        let spec = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let spec = audio::MONO;
         let mut w = WavWriter::create(path, spec).unwrap();
         // One second, as long as `stereo`'s.
         for _ in 0..SAMPLE_RATE {
@@ -743,7 +884,7 @@ mod whisper_tests {
         assert_eq!((&split["source_pcm_sha256"], &split["duration_ms"]), (&stereo["source_pcm_sha256"], &stereo["duration_ms"]));
         // Tracks of different lengths, or a stereo file for a track, are refused.
         let short = dir.join("short.wav");
-        let spec = WavSpec { channels: 1, sample_rate: SAMPLE_RATE, bits_per_sample: 16, sample_format: SampleFormat::Int };
+        let spec = audio::MONO;
         let mut w = WavWriter::create(&short, spec).unwrap();
         w.write_sample(0i16).unwrap();
         w.finalize().unwrap();
@@ -798,6 +939,73 @@ mod whisper_tests {
         let keys: Vec<String> = check_settings(&bad).iter().map(|p| p["key"].as_str().unwrap().to_owned()).collect();
         assert_eq!(keys, ["folder", "meeting_trim_padding_ms", "providers.a", "providers.b"]);
         assert_eq!(check_settings(&json!({ "providers": [] }))[0]["key"], "providers");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn conversation_and_translation_settings_are_checked_before_they_are_saved() {
+        let provider = json!({ "command": "/bin/stt", "model": "small", "language": "ja" });
+        let reasoning = json!({ "command": "/bin/reason", "model": "chat" });
+        let tts = json!({ "command": "/bin/tts", "model": "voice", "persistent": true });
+        let mut ok = json!({
+            "providers": { "local": provider },
+            "cascade": { "local": {
+                "stt": "local", "vad_peak": 100, "end_silence_ms": 500,
+                "response_timeout_seconds": 45, "transcription_timeout_seconds": 8,
+                "reasoning": reasoning, "tts": tts,
+            } },
+            "translation": { "local": {
+                "stt": "local", "vad_peak": 100, "window_ms": 2000, "processing_timeout_seconds": 20,
+                "translator": { "command": "/bin/translate", "model": "translate" },
+                "tts": { "command": "/bin/tts", "model": "voice" },
+            } },
+        });
+        assert!(check_settings(&ok).is_empty(), "{:?}", check_settings(&ok));
+        ok["translation"]["local"].as_object_mut().unwrap().remove("translator");
+        assert_eq!(check_settings(&ok)[0]["key"], "translation.local.stt");
+        ok["providers"]["local"]["adapter"] = json!("whisper-cpp");
+        ok["providers"]["local"]["weights"] = json!("/models/small.bin");
+        ok["streams"] = json!({"direct":{"translation_profile":"local","target_language":"ja"}});
+        assert_eq!(check_settings(&ok)[0]["key"], "streams.direct.target_language");
+        ok["streams"]["direct"]["target_language"] = json!("en");
+        assert!(check_settings(&ok).is_empty());
+
+        let bad = json!({
+            "providers": { "local": { "command": "/bin/stt", "model": "small", "language": "ja" } },
+            "cascade": { "bad": {
+                "stt": "missing", "vad_peak": 100, "vad_rms": 100, "end_silence_ms": 99, "pre_roll_ms": 1001,
+                "response_timeout_seconds": 0, "transcription_timeout_seconds": 121,
+                "reasoning": { "command": "/bin/reason", "model": "chat", "persistent": "yes" },
+                "tts": { "command": "relative-tts", "model": "voice" },
+            } },
+            "translation": { "bad": {
+                "stt": "missing", "vad_peak": 100, "vad_rms": 100, "window_ms": 999,
+                "include_source_text": "yes", "processing_timeout_seconds": 0,
+                "tts": { "command": "/bin/tts", "model": "voice", "persistent": "yes" },
+                "translator": { "command": "/bin/translate", "model": "translator", "history_turns": 17 },
+            } },
+        });
+        let keys: Vec<String> = check_settings(&bad).iter().map(|problem| problem["key"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(
+            keys,
+            [
+                "cascade.bad.stt",
+                "cascade.bad.reasoning",
+                "cascade.bad.tts",
+                "cascade.bad",
+                "cascade.bad.pre_roll_ms",
+                "cascade.bad.end_silence_ms",
+                "cascade.bad.response_timeout_seconds",
+                "cascade.bad.transcription_timeout_seconds",
+                "translation.bad.stt",
+                "translation.bad.tts",
+                "translation.bad.translator",
+                "translation.bad.include_source_text",
+                "translation.bad",
+                "translation.bad",
+                "translation.bad.processing_timeout_seconds",
+            ]
+        );
     }
 
     #[cfg(unix)]

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-tts-done/1",
+  "title": "Voice persistent TTS completion",
+  "description": "One-line completion answer of a cpt.voice-tts-stream/1 worker after it has written the requested WAV.",
+  "x-owner": "projects/voice",
+  "type": "object",
+  "required": [
+    "schema"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.voice-tts-done/1"
+    }
+  },
+  "additionalProperties": true
+}

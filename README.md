@@ -8,7 +8,7 @@
 
 ## 10 分で試す — A 社の資料を B 社に開示する
 
-Rust と Cargo がある環境で、リポジトリのルートから `cargo install --locked --path .` を実行します。初回ビルドには時間がかかります。`cpt --version` で起動を確認してください。
+Rust と Cargo がある環境で、リポジトリのルートから `cargo install --locked --path .` を実行します。Linux では標準の音声入出力用に ALSA の開発パッケージ（Ubuntu では `libasound2-dev`）と `pkg-config` を先にインストールしてください。CPAL を含めない場合は `--no-default-features` を追加します。初回ビルドには時間がかかります。`cpt --version` で起動を確認してください。
 
 この例は macOS または Linux のシェル用です。エージェントへのログインも顧客データも使いません。次の 3 つを同じシェルで順に実行します。
 
@@ -59,6 +59,19 @@ cpt check --as company-b write "$file"
 - 開示後のコピーや要約には[由来の制約](docs/reference/access.md#origin)が関わります。自動判断を任せる前に[影モードと統制](docs/reference/autonomy.md)を確認してください。
 
 人向けの操作が拒否されたときは `cpt caller` の `unclear` を確認します。`launches` なら管理ルートの印と監査ディレクトリの種類・読み取り権限を、`parents` なら OS が親プロセスを照会できるかを確認してください。`.cpt` が通常ファイルやリンク切れになっている場合は、元の監査ディレクトリを復旧してください。判定できない間はセッションとして扱います。
+
+## 人に残る判断
+
+日々の判断は `autonomy.toml` の規則に任せられます（[影モードと統制](docs/reference/autonomy.md)）。規則に任せられないのは次だけです。
+
+| 判断 | 理由 |
+|---|---|
+| 規則そのものを書く・承認する（`cpt autonomy init`、`cpt autonomy check`） | 規則が自分を縛る制限を外せないようにするため |
+| 制限と許可を宣言するファイルの変更を受け入れる（`cpt ext accept`、`cpt ext generation register`） | 同上。誰も自分に権限を足せないようにするため |
+| 人の代わりを作る（`cpt console grant`） | 権限を広げることになるため |
+| OS の管理者権限が要る作業（ハッシュで固定されていないツールの導入など） | cpt の外の権限のため |
+| 安全のために止めた後の再開（すべてを止める hold `all`、hold の解除への hold `decision:unhold`、hold を解く規則への hold を解くこと） | 止められた規則が、自分を止めたものを自分で外せないようにするため |
+| 外部のアカウント、お金、契約の締結 | cpt の外の権限のため |
 
 ## 目的別に読む
 

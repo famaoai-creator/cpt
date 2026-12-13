@@ -73,9 +73,44 @@
     "output_frames": {
       "type": "integer"
     },
-    "output_clock": {},
+    "output_clock": {
+      "type": ["object", "null"],
+      "properties": {
+        "resolution_ms": {"type": "integer", "minimum": 0},
+        "points": {"type": "array", "maxItems": 8192}
+      }
+    },
+    "history": {
+      "type": "object",
+      "required": ["response_timings", "interruption_timings", "captions"],
+      "additionalProperties": {
+        "type": "object",
+        "required": ["total", "omitted"],
+        "properties": {
+          "total": {"type": "integer", "minimum": 0},
+          "omitted": {"type": "integer", "minimum": 0}
+        }
+      }
+    },
     "played": {
+      "description": "Whether playback was requested for this session.",
       "type": "boolean"
+    },
+    "playback": {
+      "description": "Output callback statistics when available. These do not establish audibility.",
+      "type": ["object", "null"],
+      "properties": {
+        "backend": {"const": "cpal"},
+        "sample_rate": {"type": "integer", "minimum": 1},
+        "volume_percent": {"type": ["integer", "null"], "minimum": 0, "maximum": 100},
+        "max_callback_to_buffer_end_ms": {"type":"integer","minimum":0},
+        "peak_queue_frames": {"type":"integer","minimum":0},
+        "rendered_frames": {"type": "integer", "minimum": 0},
+        "nonzero_frames": {"type": ["integer", "null"], "minimum": 0},
+        "discarded_frames": {"type": "integer", "minimum": 0},
+        "queue_empty_transitions": {"type": "integer", "minimum": 0},
+        "resets": {"type": "integer", "minimum": 0}
+      }
     },
     "output_pcm_sha256": {
       "type": "string"

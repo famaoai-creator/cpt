@@ -185,6 +185,11 @@ pub struct Rule {
     /// Also allow a program to request a verdict after the handoff has ended.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_delivered: bool,
+    /// With `review_delivered`: `cpt autonomy tick` also asks this rule about deliveries left
+    /// waiting (a hold since lifted, a rule written later), unasked. Opt-in, so a rule written
+    /// before does not start deciding on its own (docs/development-policy.md §7).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_waiting: bool,
     /// Intake source, or the one extension allowed to ask text questions (`<compartment>/ext:<name>`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
@@ -782,6 +787,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         let d = r.decision.as_str();
         let misplaced = [
             ("review_delivered", r.review_delivered, &["accept", "rework"][..]),
+            ("review_waiting", r.review_waiting, &["accept", "rework"][..]),
             ("recipe", r.recipe.is_some(), &["accept", "rework"][..]),
             ("source", r.source.is_some(), &["dispatch", "capture", "record", "answer"][..]),
             ("keys", !r.keys.is_empty(), KEYED),
@@ -804,6 +810,9 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         ];
         if let Some((f, _, for_)) = misplaced.iter().find(|(_, set, for_)| *set && !for_.contains(&d)) {
             return Err(format!("{}: {f} is for {}, not {d}", path.display(), for_.join("/")));
+        }
+        if r.review_waiting && !r.review_delivered {
+            return Err(format!("{}: review_waiting needs review_delivered = true (it re-judges a delivery as --auto does)", path.display()));
         }
         if d == "release" && r.keys.is_empty() {
             return Err(format!("{}: a release rule names keys: roles whose agents read the file first (nobody reading it is no release)", path.display()));
@@ -883,6 +892,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 compartment: spec.compartment.clone(),
                 recipe: None,
                 review_delivered: false,
+                review_waiting: false,
                 source: None,
                 mode,
                 advice: None,
