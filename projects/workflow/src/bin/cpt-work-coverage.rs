@@ -61,6 +61,8 @@ fn openings(items: &[Value]) -> Result<Openings<'_>, String> {
     Ok(out)
 }
 
+#[path = "coverage/advice.rs"]
+mod advice;
 #[path = "coverage/lifecycle.rs"]
 mod lifecycle;
 
@@ -151,16 +153,20 @@ fn report(p: &Plan, inventory: Openings<'_>, lines: impl Iterator<Item = Result<
 enum Mode {
     Coverage { check: bool },
     Lifecycle { compartment: String, summary: bool },
+    Propose { compartment: String, role: String },
 }
 
 fn run(mode: &Mode) -> Result<Value, String> {
     let input = match mode {
         Mode::Coverage { .. } => plan(io::stdin().lock())?,
-        Mode::Lifecycle { compartment, .. } => {
+        Mode::Lifecycle { compartment, .. } | Mode::Propose { compartment, .. } => {
             name::check("compartment", compartment)?;
             Plan { compartment: compartment.clone(), expected: BTreeSet::new() }
         }
     };
+    if let Mode::Propose { role, .. } = mode {
+        name::check("role", role)?;
+    }
     let compartment = &input.compartment;
     let cpt = Cpt::installed().map_err(|e| e.to_string())?;
     let scope = cpt.call_bounded(&["work", "scope"], "cpt.work-scope/1", 65536).map_err(|e| e.to_string())?;
@@ -188,12 +194,21 @@ fn run(mode: &Mode) -> Result<Value, String> {
         )
     };
     let lines = lines.into_iter().flatten().map(|l| l.map_err(|e| e.to_string()));
-    let Mode::Lifecycle { summary, .. } = mode else {
-        return report(&input, inventory, lines);
+    let summary = match mode {
+        Mode::Coverage { .. } => return report(&input, inventory, lines),
+        Mode::Lifecycle { summary, .. } => *summary,
+        Mode::Propose { .. } => true,
     };
-    let result = lifecycle::report(compartment, items, inventory, lines, *summary)?;
+    let result = lifecycle::report(compartment, items, inventory, lines, summary)?;
     if !items.is_empty() && snapshot()?["items"] != answer["items"] {
         return Err("Work status changed during the scan, retry the report".into());
+    }
+    if let Mode::Propose { role, .. } = mode {
+        let advice = advice::propose(&cpt, compartment, role, &result)?;
+        if !advice["run"].is_null() && snapshot()?["items"] != answer["items"] {
+            return Err("Work inventory changed during AI analysis; use --summary to review current counts before retrying".into());
+        }
+        return Ok(advice);
     }
     Ok(result)
 }
@@ -202,6 +217,8 @@ fn main() {
     const HELP: &str = r#"Usage: cpt-work-coverage [--check] < plan.json
        cpt-work-coverage --lifecycle <compartment>
        cpt-work-coverage --summary <compartment>
+       cpt-work-coverage --propose <compartment> <read-only-role>
+--propose asks the configured AI for advice using only aggregate counts.
 --summary returns lifecycle counts without individual Work IDs.
 --lifecycle reports all Work in this compartment without reading a plan.
 --check exits 3 for missing references or an empty plan. Errors exit 1, usage errors 2.
@@ -211,6 +228,13 @@ Run in the target compartment. Example input:
     let mode = match (args.next(), args.next()) {
         (Some(arg), Some(c)) if (arg == "--lifecycle" || arg == "--summary") && args.next().is_none() => {
             Mode::Lifecycle { compartment: c.to_string_lossy().into_owned(), summary: arg == "--summary" }
+        }
+        (Some(arg), Some(c)) if arg == "--propose" => {
+            let (Some(role), None) = (args.next(), args.next()) else {
+                eprintln!("{HELP}");
+                std::process::exit(2);
+            };
+            Mode::Propose { compartment: c.to_string_lossy().into_owned(), role: role.to_string_lossy().into_owned() }
         }
         (None, None) => Mode::Coverage { check: false },
         (Some(arg), None) if arg == "--check" => Mode::Coverage { check: true },

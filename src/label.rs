@@ -333,6 +333,21 @@ impl Label {
         crate::expiry::phase(self, today)
     }
 
+    /// A qualified request must still match the label when the launch is planned.
+    /// Older hosts reject the selector as an unknown role (':' is not a name character).
+    pub(crate) fn launch_role_name<'a>(&self, selector: &'a str) -> Result<&'a str, String> {
+        let Some(pair) = selector.strip_prefix("read-only:") else { return Ok(selector) };
+        let (company, name) = pair.split_once(':').ok_or("expected read-only:<compartment>:<role>")?;
+        if company != self.compartment.as_str() || !crate::name::ok(name) {
+            return Err("read-only role does not match this compartment or has an invalid name".into());
+        }
+        let r = self.role(name)?;
+        if !crate::intake::reads_only(r) || r.devices.as_deref() != Some(&[]) || r.subagents != Some(false) {
+            return Err(format!("read-only role '{name}' requires write = [], shell = false, connections = [], devices = [] and subagents = false"));
+        }
+        Ok(name)
+    }
+
     /// The role `name` of this label.
     pub fn role(&self, name: &str) -> Result<&Role, String> {
         self.role.get(name).ok_or_else(|| {

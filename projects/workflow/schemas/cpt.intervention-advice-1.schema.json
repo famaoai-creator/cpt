@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.intervention-advice/1",
+  "title": "Recorded intervention counts and optional AI advice",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "cpt.intervention-advice/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "evidence": {
+      "type": "object",
+      "properties": {
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "with_recorded_person": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "interventions": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "enum": [
+              "item_put",
+              "proposal_taken",
+              "manual_open",
+              "manual_delivery",
+              "manual_handoff",
+              "extra_rounds",
+              "acceptance_withdrawn",
+              "evidence_or_check",
+              "review_accept",
+              "review_reject",
+              "review_rework",
+              "other_person_action",
+              "after_handoff_error"
+            ]
+          },
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "description": "Distinct Work count per recorded intervention. Counts can overlap."
+        }
+      },
+      "required": [
+        "total",
+        "with_recorded_person",
+        "interventions"
+      ]
+    },
+    "proposals": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "signal": {
+            "type": "string",
+            "enum": [
+              "item_put",
+              "proposal_taken",
+              "manual_open",
+              "manual_delivery",
+              "manual_handoff",
+              "extra_rounds",
+              "acceptance_withdrawn",
+              "evidence_or_check",
+              "review_accept",
+              "review_reject",
+              "review_rework",
+              "other_person_action",
+              "after_handoff_error"
+            ]
+          },
+          "hypothesis": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "experiment": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "measure": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 300
+          },
+          "affected_work": {
+            "type": "integer",
+            "minimum": 1
+          }
+        },
+        "required": [
+          "signal",
+          "hypothesis",
+          "experiment",
+          "measure",
+          "affected_work"
+        ],
+        "additionalProperties": false
+      },
+      "maxItems": 3
+    },
+    "run": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "status": {
+      "enum": [
+        "no_interventions",
+        "no_safe_proposal",
+        "proposed"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "compartment",
+    "evidence",
+    "proposals",
+    "run",
+    "status"
+  ]
+}

@@ -87,6 +87,9 @@
         "item": {
           "type": "string",
           "description": "Compartment-relative intake path at opening, when recorded."
+        },
+        "error": {
+          "description": "On a handoff, a string records an error and null means no error."
         }
       },
       "if": {

@@ -233,6 +233,9 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if let Some(d) = delegated_by {
                 more.insert("delegated_by".into(), json!(d));
             }
+            if plan.scoped_read_only {
+                more.insert("scoped_read_only".into(), json!(true));
+            }
             if let Some(r) = &plan.role {
                 more.insert("role".into(), json!(r));
             }

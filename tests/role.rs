@@ -183,3 +183,25 @@ fn the_role_instructions_come_with_cpt_and_carry_their_origin() {
     let last = audit::read(&t.root, None, Some(1)).unwrap().remove(0);
     assert_eq!(last["derived_from"], json!([{ "agreement": "nda-ab", "owner": "company-a" }]));
 }
+
+#[test]
+fn a_scoped_launch_stays_read_only_after_a_label_change() {
+    let t = Tree::new();
+    let id = CompartmentId::new("company-b").unwrap();
+    let run = "run-1-2";
+    let label = "compartment = \"company-b\"\nallow = [\"claude\"]";
+    t.w("b/.label.toml", &format!("{label}\n[role.limited]\nwrite=[]\nshell=false\nconnections=[]\ndevices=[]\nsubagents=false\n"));
+    let p = plan(&t, Some("read-only:company-b:limited")).unwrap();
+    assert!(p.scoped_read_only);
+    let more = json!({"role":p.role,"scoped_read_only":p.scoped_read_only});
+    life::start_with(&t.root, &id, run, "claude", std::process::id(), more.as_object().unwrap().clone()).unwrap();
+    t.w("b/.label.toml", &format!("{label}\n[role.limited]\n"));
+    let env = hook::HookEnv { session: Some("company-b"), role: Some("limited"), run: Some(run), root: Some(&t.root), ..Default::default() };
+    for tool in ["Read", "Write", "Bash", "Task"] {
+        let request = json!({"cwd":t.p("b"),"session_id":"s","hook_event_name":"PreToolUse","tool_name":tool,
+            "tool_input":{"file_path":t.p("b/work/check.md"),"command":"pwd"}});
+        let denial = hook::pre_tool_use(&request.to_string(), &env);
+        assert_eq!(denial.is_none(), tool == "Read", "{tool}: {denial:?}");
+    }
+    assert_eq!(ask::facts(&t.root, run).unwrap().denied.len(), 3);
+}

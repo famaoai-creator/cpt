@@ -710,7 +710,7 @@ pub fn agent_for(
     };
     let allowed = connections.resolve(&label)?;
     let by_role = match role {
-        Some(r) => Some(label.role(r)?.clone()),
+        Some(r) => Some(label.role(label.launch_role_name(r)?)?.clone()),
         None => None,
     };
     let chosen = allowed
