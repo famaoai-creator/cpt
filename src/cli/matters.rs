@@ -248,7 +248,15 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
         if cpt::act::fates(state, &e.compartment)?.get(&e.id).is_none_or(|f| f.status != cpt::act::Status::Pending) {
             continue;
         }
-        match by_rule_keyed("act", &a, root, Some((&e.compartment, cpt::act::key_task(&e)))) {
+        // The keys judge with what the person said and answered about the matter's works.
+        let task = match cpt::act::key_task(root, state, &e) {
+            Ok(t) => t,
+            Err(why) => {
+                out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why }));
+                continue;
+            }
+        };
+        match by_rule_keyed("act", &a, root, Some((&e.compartment, task))) {
             Ok(Keyed::Decided(by, _)) => {
                 let r = cpt::act::deliver(root, config, state, &e.compartment, &e.id, &by, cpt::clock::now_unix());
                 out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "by": by, "outcome": cpt::act::outcome_of(&r) }));
@@ -453,8 +461,10 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e));
             // A program's delivery is a rule's decision, as at a tick: the same keys, the same task,
             // and not while a tick decides a write of this compartment.
-            let _deciding = if person(env_session) {
-                None
+            // The keys' task (with what is on record about the matter) is built only for them: a
+            // person's delivery neither reads nor depends on it.
+            let (_deciding, keys) = if person(env_session) {
+                (None, None)
             } else {
                 let busy = || CptError::refused(format!("a tick is deciding a write of '{c}' now: try again when it ends (cpt act show {r})"));
                 let lock = cpt::act::keys_lock(&state, &c)?.ok_or_else(busy)?;
@@ -462,9 +472,9 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 if cpt::act::fates(&state, &c)?.get(&id).is_none_or(|f| f.status != cpt::act::Status::Pending) {
                     return Err(CptError::refused(format!("{r} is not pending (cpt act show {r})")));
                 }
-                Some(lock)
+                (Some(lock), Some((&c, cpt::act::key_task(&root, &state, &e)?)))
             };
-            let (by, _) = person_or_rule("cpt act deliver", &a, env_session, &root, Some((&c, cpt::act::key_task(&e))))?;
+            let (by, _) = person_or_rule("cpt act deliver", &a, env_session, &root, keys)?;
             let answer = cpt::act::deliver(&root, &config, &state, &c, &id, &by, cpt::clock::now_unix());
             let outcome = cpt::act::outcome_of(&answer);
             print_json("cpt.act-deliver/1", &json!({ "act": r, "by": by, "outcome": outcome, "answer": answer.as_ref().ok(), "error": answer.as_ref().err() }));

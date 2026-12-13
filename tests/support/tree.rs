@@ -141,6 +141,16 @@ pub fn program(p: &Path, text: &str) {
     }
 }
 
+/// The person's console for a cpt this test process starts in `root` (no terminal in tests):
+/// a grant kept in `state`, and the value of `CPT_CONSOLE_GRANT` that names it.
+pub fn console_grant(state: &Path, root: &Path) -> String {
+    let now = cpt::clock::now_unix();
+    let g = serde_json::json!({ "id": "g-0a1b", "sha256": cpt::audit::sha256_hex(b"s3cret"), "pid": std::process::id(),
+        "pid_started": cpt::life::process_started(std::process::id()), "root": root, "by": "person:t", "created": now, "expires": now + 600 });
+    w(&state.join("console-grants/g-0a1b.json"), &g.to_string());
+    "g-0a1b.s3cret".to_owned()
+}
+
 /// Call tool `name` of cpt's MCP server `s`, as an agent calls it: whether it worked, and
 /// the text it answered.
 pub fn mcp_call(s: &cpt::mcp::Server, name: &str, args: serde_json::Value) -> (bool, String) {
