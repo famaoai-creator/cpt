@@ -146,7 +146,7 @@ fn capture_checked(
                 return Err(format!("the {device} backend '{}' did not write a wav file", backend.id));
             }
         } else {
-            // Scheduled app windows are decoded once by the fingerprint step.
+            // Scheduled app windows are decoded by the fingerprint step; window video is validated by the encoder and frame-count check.
             super::visual::validate_image(&bytes, ext, device != "app-window").map_err(|e| format!("the {device} backend '{}': {e}", backend.id))?;
         }
         Ok(Some(bytes))

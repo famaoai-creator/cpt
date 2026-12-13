@@ -139,6 +139,8 @@ impl Source {
     }
 }
 
+const PUSH_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub(crate) struct Encoder {
     worker: Worker,
     send: Option<mpsc::SyncSender<Arc<Vec<u8>>>>,
@@ -172,44 +174,65 @@ impl Encoder {
         loop {
             match self.send.as_ref().unwrap().try_send(bytes.clone()) {
                 Ok(()) => return Ok(()),
-                Err(mpsc::TrySendError::Full(_)) if start.elapsed() < Duration::from_millis(500) => {
+                Err(mpsc::TrySendError::Full(_)) if start.elapsed() < PUSH_TIMEOUT => {
                     check()?;
                     thread::sleep(Duration::from_millis(10));
                 }
-                _ => return Err("video encoder stalled or unavailable (check libx264 support)".into()),
+                Err(mpsc::TrySendError::Disconnected(_)) => {
+                    if let Ok(Ok(ref out)) = self.result.try_recv() {
+                        check_mp4_size(out)?;
+                    }
+                    return Err("video encoder stalled or unavailable (check H.264 encoder support)".into());
+                }
+                Err(mpsc::TrySendError::Full(_)) => return Err("video encoder stalled or unavailable (check H.264 encoder support)".into()),
             }
         }
     }
     pub fn finish(mut self, expected: u64, check: &mut dyn FnMut() -> Result<(), String>) -> Result<Vec<u8>, String> {
         self.send.take();
         let start = Instant::now();
-        loop {
+        let status = loop {
             check()?;
             if let Some(status) = self.worker.0.try_wait().map_err(|e| e.to_string())? {
-                if !status.success() {
-                    return Err("video encoding failed (check input images and libx264 support)".into());
-                }
-                break;
+                break status;
             }
             if start.elapsed() > Duration::from_secs(3) {
                 return Err("video encoder did not finish".into());
             }
             thread::sleep(Duration::from_millis(10));
-        }
-        self.written
-            .recv_timeout(Duration::from_millis(500))
-            .map_err(|_| "video input writer did not finish")?
-            .map_err(|_| "encoder closed before all video frames were written")?;
-        let bytes = self.result.recv_timeout(Duration::from_millis(500)).map_err(|_| "video encoder output missing")??;
-        if bytes.len() as u64 > super::snapshot::CAPTURE_BYTES {
-            return Err("MP4 exceeds 64 MiB. Reduce segment_seconds in media.toml".into());
-        }
-        let actual = mp4_frames(&bytes).ok_or("incomplete or malformed fragmented MP4")?;
-        if actual != expected {
-            return Err(format!("video frame count mismatch: submitted {expected}, encoded {actual}"));
-        }
-        Ok(bytes)
+        };
+        let output = self.result.recv_timeout(Duration::from_millis(500));
+        let written = self.written.recv_timeout(Duration::from_millis(500));
+        finalize_output(status.success(), written, output, expected)
     }
+}
+
+fn check_mp4_size(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 > super::snapshot::CAPTURE_BYTES {
+        return Err("MP4 exceeds 64 MiB. Reduce segment_seconds in media.toml".into());
+    }
+    Ok(())
+}
+
+fn finalize_output(
+    success: bool,
+    written: Result<std::io::Result<()>, mpsc::RecvTimeoutError>,
+    output: Result<Result<Vec<u8>, String>, mpsc::RecvTimeoutError>,
+    expected: u64,
+) -> Result<Vec<u8>, String> {
+    if let Ok(Ok(ref bytes)) = output {
+        check_mp4_size(bytes)?;
+    }
+    if !success {
+        return Err("video encoding failed (check input images and H.264 encoder support)".into());
+    }
+    written.map_err(|_| "video input writer did not finish")?.map_err(|_| "encoder closed before all video frames were written")?;
+    let bytes = output.map_err(|_| "video encoder output missing")??;
+    let actual = mp4_frames(&bytes).ok_or("incomplete or malformed fragmented MP4")?;
+    if actual != expected {
+        return Err(format!("video frame count mismatch: submitted {expected}, encoded {actual}"));
+    }
+    Ok(bytes)
 }
 
 // The approved encoder writes one video track in fragmented MP4 with
@@ -313,5 +336,12 @@ mod tests {
         assert_eq!(mp4_frames(&bytes), Some(10));
         assert_eq!(fragment_frames(&atom(b"traf", &atom(b"trun", &[0; 7]))), None);
         assert_eq!(fragment_frames(&[0; 8]), None);
+    }
+
+    #[test]
+    fn oversize_mp4_is_reported_even_when_encoder_exits_from_closed_pipe() {
+        let oversized = vec![0u8; super::super::snapshot::CAPTURE_BYTES as usize + 1];
+        let err = finalize_output(false, Ok(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe))), Ok(Ok(oversized)), 10).unwrap_err();
+        assert!(err.contains("64 MiB"), "{err}");
     }
 }

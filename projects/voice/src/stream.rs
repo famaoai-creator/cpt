@@ -295,6 +295,9 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                         if Instant::now().duration_since(due) > Duration::from_millis(500) {
                             return Err("input stream fell more than 500 ms behind".into());
                         }
+                        if seq == 0 {
+                            events::state("listening");
+                        }
                         send_audio(&mut stdin, seq, &pcm[..length]).await?;
                         hash.update(&pcm[..length]);
                         sent_samples += (length / 2) as u64;

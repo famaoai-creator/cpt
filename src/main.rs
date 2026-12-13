@@ -539,7 +539,7 @@ Each --submit starts a new job. Use results[0].payload.id and repeat the origina
                 } else {
                     "\nRequires window_video = true, an exact window app and title, and an app-window backend with stable IDs."
                 });
-                text.push_str("\nSilent MP4 (libx264). --seconds 1..43200 includes startup and is limited by the grant.\nWithout --seconds, record until the grant ends or cpt capture-audio stop <event-id> stops all tracks.\nInspect saved segments with cpt capture-audio evidence <event-id>.");
+                text.push_str("\nSilent H.264 MP4. --seconds 1..43200 includes startup and is limited by the grant.\nWithout --seconds, record until the grant ends or cpt capture-audio stop <event-id> stops all tracks.\nInspect saved segments with cpt capture-audio evidence <event-id>.");
             }
             text
         }

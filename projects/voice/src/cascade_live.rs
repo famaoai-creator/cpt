@@ -180,13 +180,17 @@ async fn run(
                             response = None;
                         }
                         if !text.trim().is_empty() {
-                            if presentation {control(&mut output,json!({"type":"processing"})).await?;}
+                            if presentation {
+                                control(&mut output, json!({"type":"processing"})).await?;
+                            }
                             let request = conversation.request(&text);
                             let turn_dir = tempfile::tempdir_in(scratch.path())?;
                             job = Some(Box::pin(async move {
                                 make_reply(reasoning, tts, stt.language, &turn_dir.path().join("reply.wav"), request, timing.timeouts.response).await
                             }));
-                        } else if presentation {control(&mut output,json!({"type":"listening"})).await?;}
+                        } else if presentation {
+                            control(&mut output, json!({"type":"listening"})).await?;
+                        }
                     }
                     JobResult::Synthesized { text, pcm } => {
                         let paused = !turn.is_empty() || queued.is_some();

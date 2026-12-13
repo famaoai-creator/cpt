@@ -2,9 +2,14 @@
 use super::media::{collect_until, named};
 pub use super::media::{program_settings, programs, Awake, CaptureDevices, Definition, Input};
 use cpt_adapter::driver::media::{CAPTURE, CAPTURE_MONO, SEGMENTS_300, SEGMENT_SECONDS_LEGACY, SEGMENT_SECONDS_MAX};
+#[cfg(unix)]
 use std::io::Read;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+#[cfg(unix)]
+use std::process::Stdio;
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 mod input;
 mod playback;
 impl CaptureDevices {
@@ -306,14 +311,17 @@ fn forward_pcm(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seam::media::{collect, device_failure};
-    use cpt_adapter::driver::media::{AvFoundation, KEEP_AWAKE};
+    #[cfg(unix)]
+    use crate::seam::media::collect;
+    use crate::seam::media::device_failure;
+    use cpt_adapter::driver::media::AvFoundation;
+    #[cfg(unix)]
+    use cpt_adapter::driver::media::KEEP_AWAKE;
     use cpt_adapter::driver::{media::INVENTORY, Driver, Host, Job};
     use cpt_adapter::driver::{DriverDescribe, Plan};
-    use std::{
-        collections::BTreeMap,
-        path::{Path, PathBuf},
-    };
+    #[cfg(unix)]
+    use std::path::Path;
+    use std::{collections::BTreeMap, path::PathBuf};
 
     struct ChangedPlan;
 
@@ -438,8 +446,10 @@ mod tests {
     }
 
     /// A driver built before segments of 300 s and keeping awake.
+    #[cfg(unix)]
     struct Legacy;
 
+    #[cfg(unix)]
     impl Driver for Legacy {
         fn describe(&self) -> DriverDescribe {
             let mut describe = AvFoundation.describe();
