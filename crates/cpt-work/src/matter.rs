@@ -28,7 +28,8 @@ pub struct ActRec {
     pub act: String,
     /// `<connection>:<tool>`.
     pub action: String,
-    /// ok, error (the connector said no) or unknown (the call was cut off).
+    /// ok, error (the connector said no), unknown (the call was cut off) or refused (a key of
+    /// the rule said no: it was not made).
     pub outcome: String,
     /// The plain values of its answer (for `is` and `binds`).
     pub value: Map<String, Value>,

@@ -225,16 +225,21 @@ the last of its `acts`.
   branches to be up to date" on GitHub: its refusal then leaves the merge to you.
 - **The second reader** reads `work/reviews/<matter>.merge.md`: the checks, the whole difference,
   and the tests taken out or changed (T1, T2, …), each of which it must answer for. cpt reads
-  only the verdict line it asked for (`VERDICT <token>: OK`, with a token cpt chose; a
-  verdict written in the notes is not one). An answer without that line is asked once more for
-  it; anything but OK then leaves the merge to you. A rule without `keys` merges with no
-  second reader.
+  only the verdict line it asked for (`VERDICT <token>: OK` or `VERDICT <token>: CONCERNS`,
+  with a token cpt chose; a verdict written in the notes is not one). An answer without that
+  line is asked once more for it. OK: the merge goes on. CONCERNS: nothing is merged, and the
+  matter goes back to `implement` (from version 9 of the process): the implementer's next task
+  holds the reader's whole answer, marked as the reader's view and not as orders (cpt keeps it
+  in its state, the log has its hash). Each time is a visit of `implement`'s, so after its 5
+  visits cpt holds the matter for you. No verdict line even when asked again is no verdict:
+  the merge waits for you as before. A rule without `keys` merges with no second reader.
 - **Who asks the second reader**: the loop's ticks, nobody by hand. A merge whose rule has keys
   waits (`cpt queue` says it waits for the keys of that rule, at the next tick); the next
   `cpt matter tick` (or `cpt autonomy tick`, which `cpt intake poll` runs) has the second reader
-  read it, once: on OK the rule merges, otherwise the merge is yours and the queue says why. One
-  write of a compartment is decided at a time, nothing is asked while a hold stands, and
-  `daily` counts merges, not questions.
+  read it, once: on OK the rule merges; on CONCERNS the matter goes back to `implement` as
+  above; with no verdict the merge is yours and the queue says why. One write of a compartment
+  is decided at a time, nothing is asked while a hold stands, and `daily` counts merges, not
+  questions.
 - **Stopping it**: `cpt hold` on the compartment, the matter, the process or `decision:act`
   stops a merge up to the moment the connector is called.
 - **After the factory's merge**: the matter follows the checks of the commit its merge made on
@@ -398,6 +403,18 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MIN_FREE_GB`, `DEV_MCP_MIN_FREE_MEM_GB`, `DEV_MCP_JOBS`, `DEV_MCP_NICE`,
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
+
+## Moving from version 8 of the kit
+
+Version 9 of the kit (version 9 of the process `develop`) sends a merge the second reader refused
+back to `implement` with the reader's words ("Merging by a rule"). An installed version 8 runs as
+it did until you move: a refused merge waits for you in `cpt queue`.
+
+1. Move the installed `<config>/processes/develop.toml` aside and install (step 1 of "Moving
+   from version 2 of the kit"). The programs are the same.
+2. Pin the new `[process.develop] sha256`. Matters under way go on from the state they are in.
+   A merge refused before you moved still waits for you: deliver it, or withdraw it and move
+   the matter (`cpt matter move <c>/<id> --to review`).
 
 ## Moving from version 7 of the kit
 

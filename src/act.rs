@@ -98,7 +98,7 @@ impl Envelope {
 }
 
 use cpt_services::act::ANSWER_WAIT;
-pub use cpt_services::act::{Fate, MatterKey, Settled, Status, MADE, NOT_MADE};
+pub use cpt_services::act::{Fate, KeyNo, MatterKey, Settled, Status, MADE, NOT_MADE};
 /// Whether a write was left as being made: its fate says `executing`, but what was making
 /// it is gone (cpt was stopped in the middle, a session's bridge was killed), so no answer
 /// will be recorded. A write a session's bridge makes (inline, in a launch) is left once
@@ -444,6 +444,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
                         sha256: sha256.clone(),
                         settled: None,
                         matter_key: matter_key.clone(),
+                        refused: None,
                     },
                 );
                 Ok(())
@@ -469,6 +470,7 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
                         sha256: sha256.clone(),
                         settled: None,
                         matter_key: matter_key.clone(),
+                        refused: None,
                     },
                 );
                 Ok(())
@@ -849,6 +851,53 @@ pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str
     })?;
     Ok(log(root, &e, "withdrawn", json!({ "by": by }))?)
 }
+
+/// How much of a key's words a refusal keeps (characters); more is cut, and says so.
+pub const KEY_WORDS: usize = 8000;
+
+/// End a matter's waiting write that a key of the rule refused, its call not made: the
+/// matter is told (`refused`, an outcome its process may name). Under the fates' lock, as
+/// [`deliver`] and [`withdraw`]: of the three, the first ends it and the others find it not
+/// pending. The key's words stay in cpt's state; the log has their hash and length only.
+pub fn refuse(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, no: &KeyNo, now: i64) -> Result<(), crate::CptError> {
+    let e = load(root, c, id)?;
+    let asked = pin(&e)?;
+    let Some(m) = &e.matter else {
+        return Err(format!("action {id} was asked for in no matter: a person decides it").into());
+    };
+    still_asked(root, config, state, &e, m)?;
+    let mut text: String = no.text.trim().chars().take(KEY_WORDS).collect();
+    if no.text.trim().chars().count() > KEY_WORDS {
+        text.push_str("\n[cut here]");
+    }
+    let no = KeyNo { text, ..no.clone() };
+    with_fates(state, c, |f| {
+        let fate = f.get_mut(id).ok_or_else(|| crate::CptError::not_found(format!("no action {id}")))?;
+        if fate.status != Status::Pending {
+            return Err(crate::CptError::refused(format!("action {id} is {:?}, not pending", fate.status).to_lowercase()));
+        }
+        if fate.sha256.as_deref() != Some(asked.as_str()) {
+            return Err(format!("action {id} is not what was asked: its envelope in out/act changed since; no matter is told").into());
+        }
+        fate.status = Status::Refused;
+        fate.outcome = Some(REFUSED.into());
+        fate.at = Some(now);
+        fate.by = Some(format!("policy:{}", no.rule));
+        fate.refused = Some(no.clone());
+        Ok(())
+    })?;
+    log(
+        root,
+        &e,
+        "refused",
+        json!({ "by": format!("policy:{}", no.rule), "key": no.key, "words_sha256": audit::sha256_hex(no.text.as_bytes()), "words_chars": no.text.chars().count() }),
+    )?;
+    crate::matter::record_act(root, c, m, id, &e.action(), REFUSED, &Value::Null, e.matter_state.as_deref())?;
+    Ok(())
+}
+
+/// The outcome of a write a key refused ([`refuse`]).
+pub const REFUSED: &str = "refused";
 
 /// Say whether a write whose outcome is unknown was made, once someone has looked (the
 /// person, or a rule the person delegated it to: the caller decides which). cpt never

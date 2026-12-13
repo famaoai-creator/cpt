@@ -730,7 +730,12 @@ fn hand_one(
             }
             Err(e) => Handed { role: o, error: Some(e), ..Default::default() },
         },
-        None => agent.ask(&c.dir, role, w.conversation.as_deref().filter(|_| continuing), &task_of(&w, continuing), &ext),
+        None => {
+            // A key refused the write that brought the matter back here: its words go with the
+            // task, as the reader's.
+            let task = task_of(&w, continuing) + &crate::matter::reader_note(&place.root, state, &c.id, &w).unwrap_or_default();
+            agent.ask(&c.dir, role, w.conversation.as_deref().filter(|_| continuing), &task, &ext)
+        }
     };
     h.role = role.to_owned();
     note_limit(&mut h, place, state, policy);

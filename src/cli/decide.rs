@@ -226,6 +226,23 @@ pub(crate) fn by_rule(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Opt
 /// [`by_rule`], and whether the rule's decision was taken already (another process started
 /// the same event at once: its decision stands, this one decided nothing new).
 fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<(String, bool), CptError> {
+    match by_rule_keyed(what, a, root, keys)? {
+        Keyed::Decided(by, again) => Ok((by, again)),
+        Keyed::Refused(_, person_decides) => Err(person_decides.into()),
+    }
+}
+
+/// What a live rule and its keys made of a decision.
+pub(crate) enum Keyed {
+    /// The rule decided it (by whom), and whether that was taken already.
+    Decided(String, bool),
+    /// A key said no: not done. The caller says where that goes; where it goes nowhere, the
+    /// person decides, as the text says.
+    Refused(cpt::act::KeyNo, String),
+}
+
+/// [`by_rule_again`], with a key's no told apart from every other reason it was not done.
+pub(crate) fn by_rule_keyed(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<Keyed, CptError> {
     use cpt::autonomy::{Considered, Mode, Outcome};
     // The decision goes into a tree's audit log: outside one, only the person decides.
     if !root.join(ROOT_FILE).is_file() {
@@ -246,16 +263,18 @@ fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(
     };
     if ready.mode == Mode::Live && !ready.keys.is_empty() {
         let (compartment, task) = keys.ok_or_else(|| format!("rule {} names keys, but nothing here is for them to read", ready.rule))?;
-        turn_keys(root, compartment, &ready, &task, a, false)?;
+        if let Some((no, person_decides)) = turn_keys(root, compartment, &ready, &task, a, false)? {
+            return Ok(Keyed::Refused(no, person_decides));
+        }
     } else if ready.record_keys && !ready.keys.is_empty() {
         // In the shadow, a rule that wants its keys' record asks them anyway (once per
-        // question): the person decides, and the record compares.
+        // question): the person decides, and the record compares. No key refuses there.
         if let Some((compartment, task)) = keys {
             turn_keys(root, compartment, &ready, &task, a, true)?;
         }
     }
     match cpt::autonomy::record(root, &state, &policy, a, &ready, cpt::clock::now_unix())? {
-        Outcome::Live { by, again, .. } => Ok((by, again)),
+        Outcome::Live { by, again, .. } => Ok(Keyed::Decided(by, again)),
         Outcome::Shadow { rule, why } => Err(CptError::people_only(format!("{what} is for a person at a terminal: rule {rule} runs in the shadow ({why}), and what it would do is recorded; cpt autonomy digest shows how often it agreed with you, and mode = \"live\" in autonomy.toml lets it decide"))),
         Outcome::Person { why } => Err(CptError::people_only(format!("{what} is for a person at a terminal ({why})"))),
     }
@@ -263,8 +282,10 @@ fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(
 
 /// The keys of a rule: each role, read-only in `compartment`'s label, reads in a conversation of
 /// its own and must end its answer with the verdict line OK (see [`cpt::work::verdict_of`]); one
-/// with no verdict is asked once more for it, then the person decides. Every answer is in the
-/// log (its word, not its text).
+/// with no verdict is asked once more for it. Every answer is in the log (its word, not its text).
+/// A key whose verdict says no (CONCERNS, a judge that does not pass) is a refusal: its words
+/// and the text that says the person decides, for the caller. A key that gave no verdict one
+/// can read is no refusal: the person decides (an error).
 pub(crate) fn turn_keys(
     root: &Path,
     compartment: &cpt::CompartmentId,
@@ -272,7 +293,7 @@ pub(crate) fn turn_keys(
     task: &str,
     a: &cpt::autonomy::Ask,
     shadow: bool,
-) -> Result<(), CptError> {
+) -> Result<Option<(cpt::act::KeyNo, String)>, CptError> {
     use cpt::handoff::Agent;
     let c = cpt::intake::compartments(root)?
         .into_iter()
@@ -288,24 +309,30 @@ pub(crate) fn turn_keys(
     // says OK would make the key a matter of chance. The person decides it.
     let state = state_dir().ok_or("HOME is not set")?;
     let said_path = state.join("autonomy").join("keys-refused.json");
-    let mut said: std::collections::BTreeMap<String, String> = std::fs::read(&said_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut said_before: std::collections::BTreeMap<String, String> =
+        std::fs::read(&said_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let about = audit::sha256_hex(format!("{}\n{}\n{}\n{task}", r.rule, a.decision, a.subject).as_bytes());
     if shadow {
         let asked_path = state.join("autonomy").join("keys-shadow-asked.json");
         let mut asked: std::collections::BTreeSet<String> = std::fs::read(&asked_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         if !asked.insert(about.clone()) {
-            return Ok(());
+            return Ok(None);
         }
         cpt::channel::write_json(&asked_path, &json!(asked))?;
-    } else if let Some(w) = said.get(&about) {
+    } else if let Some(w) = said_before.get(&about) {
         return Err(format!("a key of rule {} said {w} about this before: not asked again; a person decides", r.rule).into());
     }
     let config = config_dir().ok_or("HOME is not set")?;
     for role in &r.keys {
         // The launch that was asked once more for the verdict alone, if one was.
         let mut verdict_run = None;
-        let j = match role.strip_prefix("judge:") {
-            Some(id) => cpt::judgment::ask(root, &config, &state, compartment, id, a.decision, a.subject, task),
+        // What it said, besides its verdict: a role's answer, a judge's reason.
+        let (j, said) = match role.strip_prefix("judge:") {
+            Some(id) => {
+                let j = cpt::judgment::ask(root, &config, &state, compartment, id, a.decision, a.subject, task);
+                let said = j.reason.clone().unwrap_or_default();
+                (j, said)
+            }
             None => {
                 // As a work's reviewer: the verdict is a line with a token chosen now, so that
                 // what the key read cannot give it; an answer without one is asked once more.
@@ -326,7 +353,7 @@ pub(crate) fn turn_keys(
                 }
                 let mut j = cpt::judgment::of_word(role, verdict.unwrap_or("none"), task, h.run.clone(), error);
                 j.engine = cpt::judgment::engine_of_run(root, h.run.as_deref());
-                j
+                (j, h.answer)
             }
         };
         cpt::judgment::record(root, compartment, a.decision, a.subject, Some(&r.rule), &j)?;
@@ -351,9 +378,14 @@ pub(crate) fn turn_keys(
                 (None, None) => ("no verdict".to_owned(), "the key gave no verdict".to_owned()),
                 (_, e) => (word.to_owned(), format!("did not say OK ({})", e.as_deref().unwrap_or(word))),
             };
-            said.insert(about.clone(), format!("{said_word} ({role})"));
-            cpt::channel::write_json(&said_path, &json!(said))?;
-            return Err(format!("key '{role}' of rule {}: {why}: not done; a person decides", r.rule).into());
+            said_before.insert(about.clone(), format!("{said_word} ({role})"));
+            cpt::channel::write_json(&said_path, &json!(said_before))?;
+            let person_decides = format!("key '{role}' of rule {}: {why}: not done; a person decides", r.rule);
+            // Only a verdict that says no is a refusal; no verdict at all is not.
+            if j.passed == Some(false) {
+                return Ok(Some((cpt::act::KeyNo { rule: r.rule.clone(), key: role.clone(), text: said }, person_decides)));
+            }
+            return Err(person_decides.into());
         }
         // The rule read the record of what judged here before: a key that another model (or
         // program) now runs has not earned it. The person decides, and the record starts again.
@@ -367,7 +399,7 @@ pub(crate) fn turn_keys(
             }
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Session questions and explicitly scoped extension text questions that a live `answer` rule takes: its keys, read-only
