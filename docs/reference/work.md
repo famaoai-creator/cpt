@@ -31,7 +31,7 @@ review_delivered = true
 mode = "shadow"
 ```
 
-この規則は引き渡し直後の判定にも使われます。差し戻しには別途 `decision = "rework"` を指定します。既存の規則は `review_delivered = true` を追記するまで再判定を行いません。shadow では記録だけ残り、live で初めて状態を変えます。実行後は JSON の `status` で結果を確認します。未確認の条件を自動で合格にすることはできません。受理を取り消すと以前の助言は再利用できません。
+この規則は引き渡し直後の判定にも使われます。差し戻しには別途 `decision = "rework"` を指定します。既存の規則は `review_delivered = true` を追記するまで再判定を行いません。shadow では記録だけ残り、live で初めて状態を変えます。規則に `review_waiting = true` も書くと、live の規則は、頼まれなくても `cpt autonomy tick` のたびに、そのとき決められる提出を判定します（hold が解けた後、規則を書いた後に残っていた提出も含みます）。書かなければ、これまでどおり頼まれたときだけです。tick は影モードの規則には何も聞かず、何も記録しません。実行後は JSON の `status` で結果を確認します。未確認の条件を自動で合格にすることはできません。受理を取り消すと以前の助言は再利用できません。
 
 - `work open` は `cpt.work-open/1`（`work` に作業の id）、`work deliver` は `cpt.work-deliver/1` の JSON で答えます。以前の `--json` も受け付けます。
 

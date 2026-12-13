@@ -75,7 +75,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - 自律判断は `record` が Live を返した時点で確定します。その後の hold は次の判断から適用され、確定済みの作用は取り消しません。
   - hold した範囲では、規則による判断も自動の受け渡しも、分類役も止まります。
   - 自動の受け渡し（`cpt intake poll`・`watch`・`cpt work run`）は、作業を選ぶときと、それぞれのエージェントを起動する直前に hold を読みます。見る範囲はコンパートメントとレシピ、案件が開いた作業ならその案件（`matter:<c>/<id>`）と工程（`process:<c>/<名前>`）です。1回の poll が選んだ作業は1つずつ順に渡すので、前の作業のエージェントが動いている間に hold をかけると、残りの作業は起動しません。その作業は `open`・`due` のままで、`rounds` も `daily` も使いません。
-  - すでに動いているエージェントは、hold では止まりません（止めるには `--stop`）。そのターンは終わりまで行われ、書いたものはこれまでどおり提出になり、レシピのレビュー役も起動します。その提出への規則による受理と差し戻しは、`all`、そのコンパートメント、そのレシピ、`decision:accept`・`decision:rework`、その規則のどれかに hold がかかっていれば行いません。その作業は `delivered` のまま人のレビューを待ちます。案件や工程だけの hold（`matter:`・`process:`）は、すでに動いていたエージェントの提出への規則の判定を止めません。hold を解いても、規則がひとりでに判定し直すことはありません。`cpt work review <id> --auto` で頼めば、`review_delivered = true` と書いた規則が、残っているレビュー役の助言で判定し直します。
+  - すでに動いているエージェントは、hold では止まりません（止めるには `--stop`）。そのターンは終わりまで行われ、書いたものはこれまでどおり提出になり、レシピのレビュー役も起動します。その提出への規則による受理と差し戻しは、`all`、そのコンパートメント、そのレシピ、`decision:accept`・`decision:rework`、その規則のどれかに hold がかかっていれば行いません。その作業は `delivered` のまま人のレビューを待ちます。案件や工程だけの hold（`matter:`・`process:`）は、すでに動いていたエージェントの提出への規則の判定を止めません。hold を解いても、規則がひとりでに判定し直すのは、`review_delivered = true` に加えて `review_waiting = true` と書いた live の規則だけです。その規則は、次の `cpt autonomy tick` で、残っているレビュー役の助言で判定し直します（`cpt work review <id> --auto` で頼んだときと同じ判定です）。tick は、その時点で判定する規則が live で `review_waiting` を書いているときだけ判定します。影モードの規則、hold、時間帯や `daily` の外では何も記録しないので、何も変わらない poll で影の判定や1日の件数を使いません。そのため、統制パックの `shadow_agreed_min` で影モードにとどまっている規則は、tick では一致の記録が増えません（記録が増えるのは、引き渡し直後の判定と `--auto` です）。`review_waiting` を書いていない規則は、これまでどおり `--auto` で頼んだときだけ判定し直します（既存の規則の動きは変わりません）。
   - 人が `cpt work run <id>` で名指しした作業は、hold の中でも渡します（人の選択です）。
   - 範囲は `all`、`compartment:<c>`、`recipe:<c>/<r>`、`source:<c>/<s>`、`decision:<d>`、`rule:<id>`、`loop:<名前>`、`ext:<拡張>/<c>[/<id>]` です。`loop:` は `cpt loop` のループを1つ止めます（[ループ](work.md#loop)）。`ext:` は拡張が自分で確かめる範囲です（`cpt hold list` を読みます。たとえば cpt-desk は `ext:desk/<c>` で窓口ごと、`ext:desk/<c>/<スレッド>` でスレッドを1つ止めます）。
 - **ブレーカー：** 失敗の連続や抜き取りでの不同意が上限に達すると、cpt が自分で hold をかけます（`by = "breaker"`）。hold は、上限に達した失敗や不同意を書くのと同じロックの中で、それより先に書きます。そのため、その間に規則が live で決めることはなく、途中でプロセスが落ちても hold は残ります。
@@ -98,7 +98,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
 
   | decision | コマンド | 規則に書ける条件 |
   |---|---|---|
-  | accept / rework | 作業の引き渡し時、`cpt work review <id> --auto` | `recipe`、`advice`。再判定には `review_delivered = true` が必要 |
+  | accept / rework | 作業の引き渡し時、`cpt work review <id> --auto` | `recipe`、`advice`。再判定には `review_delivered = true` が必要。tick にも再判定させるときは `review_waiting = true` も |
   | share | `cpt share` | `to`（送り先）、`keys` |
   | dispatch | `cpt intake dispatch`、`cpt intake poll`/`watch`（振り分け役の案） | `source`（`<c>/<源>`）、`keys`（項目が来たコンパートメントの役割が、送る前に項目を読む） |
   | handover | `cpt handover pack`、`cpt handover ack`、`cpt autonomy tick`（`end = "handover"`） | `to`（ラベルの `[handover.<名前>]`）、`keys`（束に入るファイルを全部読み、全員が OK のときだけ置く） |
