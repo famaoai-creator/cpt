@@ -144,7 +144,10 @@ def pcm16(audio, sample_rate):
         raise ValueError("Irodori-TTS output is silent")
     if peak > 1.0:
         converted = converted / peak
-    return np.clip(converted * 32767.0, -32768.0, 32767.0).astype("<i2")
+    pcm = np.clip(converted * 32767.0, -32768.0, 32767.0).astype("<i2")
+    if not pcm.any():
+        raise ValueError("Irodori-TTS output is silent after PCM16 conversion")
+    return pcm
 
 
 def write_wav(path, pcm):

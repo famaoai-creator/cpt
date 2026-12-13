@@ -65,7 +65,7 @@ elif abi == "cpt.voice-tts/1":
     assert reply[:8] in ("reason-a", "reason-b") or reply.startswith("translated ")
     marker = 660 if reply.endswith("田中") else 770
     if model == "slow-voice" and marker == 660:
-        time.sleep(0.35)
+        time.sleep(12)  # Exceeds the recording duration plus the old ten-second grace period.
     if model == "timeout-voice":
         time.sleep(1.2)
     assert not os.path.exists(outfile)
@@ -87,7 +87,7 @@ elif abi == "cpt.voice-text-translate-stream/1":
         print(json.dumps({"schema": "cpt.voice-text-translation/1", "text": "translated " + request["text"]}), flush=True)
 elif abi == "cpt.voice-tts-stream/1":
     assert not args and model in ("voice-persistent", "voice-startup-slow", "voice-en-persistent")
-    if model == "voice-startup-slow":
+    if model in ("voice-startup-slow", "voice-en-persistent"):
         time.sleep(2)
     with open(sys.argv[0] + ".tts-pids", "a") as pids:
         print(os.getpid(), file=pids)
@@ -134,7 +134,7 @@ else:
         f'[cascade.live.reasoning]\ncommand = {executable}\nmodel = "reason-a"\n'
         f'[cascade.live.tts]\ncommand = {executable}\nmodel = "long-voice"\n'
         '[streams.integrated]\ncascade_profile = "live"\nmodes = ["cascade"]\nlanguage = "ja"\n'
-        '[cascade.slow]\nstt = "live"\nend_silence_ms = 200\nvad_peak = 100\n'
+        '[cascade.slow]\nresponse_timeout_seconds = 60\nstt = "live"\nend_silence_ms = 200\nvad_peak = 100\n'
         f'[cascade.slow.reasoning]\ncommand = {executable}\nmodel = "reason-a"\n'
         f'[cascade.slow.tts]\ncommand = {executable}\nmodel = "slow-voice"\n'
         '[streams.slow]\ncascade_profile = "slow"\nmodes = ["cascade"]\nlanguage = "ja"\n'
@@ -150,8 +150,8 @@ else:
         f'[providers.translate]\ncommand = {executable}\nmodel = "stt-translate"\nlanguage = "ja"\n'
         '[translation.persistent]\nstt = "translate"\nvad_peak = 100\nwindow_ms = 1000\ninclude_source_text = true\n'
         f'[translation.persistent.translator]\ncommand = {executable}\nmodel = "translator-persistent"\npersistent = true\n'
-        f'[translation.persistent.tts]\ncommand = {executable}\nmodel = "voice-en-persistent"\npersistent = true\n'
-        '[streams.translation-persistent]\ntranslation_profile = "persistent"\nmodes = ["translation"]\nlanguage = "ja"\ntarget_language = "en"\n'
+        f'[translation.persistent.tts]\ncommand = {executable}\nmodel = "voice-en-persistent"\nstartup_timeout_seconds = 5\npersistent = true\n'
+        '[streams.translation-persistent]\nstartup_timeout_seconds = 1\ntranslation_profile = "persistent"\nmodes = ["translation"]\nlanguage = "ja"\ntarget_language = "en"\n'
     )
     (config / "ext/voice.toml").write_text(settings)
     env = {k: v for k, v in os.environ.items() if not k.startswith("CPT_")}
@@ -249,7 +249,7 @@ else:
     delayed = subprocess.run(
         [bin_dir / "cpt-voice", "--settings", bin_dir / "cpt", "replay-cascade",
          "during-synthesis.wav", "slow", "--output", "after-correction.wav"],
-        env=env, capture_output=True, text=True, timeout=15,
+        env=env, capture_output=True, text=True, timeout=25,
     )
     assert delayed.returncode == 0, delayed.stderr
     assert json.loads(delayed.stdout)["interruptions"] == 1

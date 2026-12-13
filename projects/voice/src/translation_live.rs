@@ -119,17 +119,36 @@ enum Translator<'a> {
     Persistent(Box<PersistentTextWorker>),
 }
 
+pub(super) fn validate_direct_stt(stt: &Stt<'_>) -> Result<()> {
+    if stt.weights.is_none() {
+        return Err("direct local translation requires a whisper-cpp profile".into());
+    }
+    Ok(())
+}
+
+pub(super) fn validate_direct_target(target: &str) -> Result<()> {
+    if target != "en" {
+        return Err("direct local translation requires English output".into());
+    }
+    Ok(())
+}
+
+pub(super) fn processing_timeout_setting(config: &Value) -> Result<Duration> {
+    timeout_seconds(config, "processing_timeout_seconds", 12, 300)
+}
+
 pub(super) fn worker(settings: &Value, profile: &str, target: &str) -> Result<()> {
     let config = &settings["translation"][profile];
     let stt = Stt::new(&settings["providers"][required(config, "stt")?])?;
     let translator_config = config.get("translator");
     let include_source_text = include_source_text_setting(config, translator_config.is_some())?;
-    if translator_config.is_none() && (stt.weights.is_none() || target != "en") {
-        return Err("direct local translation requires a whisper-cpp profile and English output".into());
+    if translator_config.is_none() {
+        validate_direct_stt(&stt)?;
+        validate_direct_target(target)?;
     }
     let tts = Worker::new(&config["tts"])?;
     let vad = VoiceActivity::from_settings(config)?;
-    let processing_timeout = timeout_seconds(config, "processing_timeout_seconds", 12, 300)?;
+    let processing_timeout = processing_timeout_setting(config)?;
     let window = window_boundary(config)?;
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let result = runtime.block_on(async {

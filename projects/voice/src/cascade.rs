@@ -74,6 +74,14 @@ impl<'a> Worker<'a> {
         })
     }
 
+    pub(super) fn startup_budget(&self) -> Duration {
+        if self.persistent {
+            self.startup_timeout
+        } else {
+            Duration::ZERO
+        }
+    }
+
     pub(super) async fn start_persistent(&self, abi: &str, extra_args: &[&str], kind: &str) -> Result<Option<PersistentTextWorker>> {
         if !self.persistent {
             return Ok(None);

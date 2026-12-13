@@ -540,6 +540,10 @@ fn check_settings(settings: &Value) -> Vec<Value> {
                 check_worker(&profile["tts"], &format!("{prefix}.tts"), &mut out);
                 if let Some(translator) = profile.get("translator") {
                     check_worker(translator, &format!("{prefix}.translator"), &mut out);
+                } else if let Some(stt) = profile["stt"].as_str().and_then(|id| Stt::new(&settings["providers"][id]).ok()) {
+                    if let Err(e) = translation_live::validate_direct_stt(&stt) {
+                        check_problem(&mut out, &format!("{prefix}.stt"), e.to_string());
+                    }
                 }
                 if let Err(e) = translation_live::include_source_text_setting(profile, profile.get("translator").is_some()) {
                     check_problem(&mut out, &format!("{prefix}.include_source_text"), e.to_string());
@@ -550,12 +554,23 @@ fn check_settings(settings: &Value) -> Vec<Value> {
                 if let Err(e) = translation_live::validate_window(profile) {
                     check_problem(&mut out, &prefix, e.to_string());
                 }
-                if let Err(e) = cascade::timeout_seconds(profile, "processing_timeout_seconds", 12, 300) {
+                if let Err(e) = translation_live::processing_timeout_setting(profile) {
                     check_problem(&mut out, &format!("{prefix}.processing_timeout_seconds"), e.to_string());
                 }
             }
         }
         Some(_) => check_problem(&mut out, "translation", "a table of named translation profiles".into()),
+    }
+    if let Some(streams) = settings["streams"].as_object() {
+        for (id, stream) in streams {
+            let Some(name) = stream["translation_profile"].as_str() else { continue };
+            let profile = &settings["translation"][name];
+            if profile.is_object() && profile.get("translator").is_none() {
+                if let Err(e) = required(stream, "target_language").and_then(translation_live::validate_direct_target) {
+                    check_problem(&mut out, &format!("streams.{id}.target_language"), e.to_string());
+                }
+            }
+        }
     }
     out
 }
@@ -882,7 +897,7 @@ mod whisper_tests {
         let provider = json!({ "command": "/bin/stt", "model": "small", "language": "ja" });
         let reasoning = json!({ "command": "/bin/reason", "model": "chat" });
         let tts = json!({ "command": "/bin/tts", "model": "voice", "persistent": true });
-        let ok = json!({
+        let mut ok = json!({
             "providers": { "local": provider },
             "cascade": { "local": {
                 "stt": "local", "vad_peak": 100, "end_silence_ms": 500,
@@ -891,10 +906,19 @@ mod whisper_tests {
             } },
             "translation": { "local": {
                 "stt": "local", "vad_peak": 100, "window_ms": 2000, "processing_timeout_seconds": 20,
+                "translator": { "command": "/bin/translate", "model": "translate" },
                 "tts": { "command": "/bin/tts", "model": "voice" },
             } },
         });
         assert!(check_settings(&ok).is_empty(), "{:?}", check_settings(&ok));
+        ok["translation"]["local"].as_object_mut().unwrap().remove("translator");
+        assert_eq!(check_settings(&ok)[0]["key"], "translation.local.stt");
+        ok["providers"]["local"]["adapter"] = json!("whisper-cpp");
+        ok["providers"]["local"]["weights"] = json!("/models/small.bin");
+        ok["streams"] = json!({"direct":{"translation_profile":"local","target_language":"ja"}});
+        assert_eq!(check_settings(&ok)[0]["key"], "streams.direct.target_language");
+        ok["streams"]["direct"]["target_language"] = json!("en");
+        assert!(check_settings(&ok).is_empty());
 
         let bad = json!({
             "providers": { "local": { "command": "/bin/stt", "model": "small", "language": "ja" } },

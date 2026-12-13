@@ -60,7 +60,16 @@ impl PersistentTextWorker {
             return Err("persistent text worker request exceeded its size limit".into());
         }
         request.push(b'\n');
-        self.stdin.write_all(&request).await?;
+        if let Err(error) = self.stdin.write_all(&request).await {
+            // A worker can report failure and close stdin immediately after ready.
+            // Only a structured error can supersede the failed write.
+            if error.kind() == std::io::ErrorKind::BrokenPipe {
+                if let Some(message) = self.line().await.ok().as_deref().and_then(worker_error) {
+                    return Err(message.into());
+                }
+            }
+            return Err(error.into());
+        }
         let response = self.line().await?;
         if let Some(error) = worker_error(&response) {
             return Err(error.into());
@@ -114,6 +123,18 @@ mod tests {
             let script = format!("{script}\nprintf 'unexpected\\n'");
             let worker = PersistentTextWorker::start("/bin/sh", &["-c", &script], &[]).await.unwrap();
             assert!(worker.finish().await.is_err());
+        });
+    }
+
+    #[test]
+    fn error_after_ready_survives_a_closed_input_pipe() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let script = r#"printf '%s\n' '{"type":"ready"}' '{"type":"error","message":"model lost"}'; exit 7"#;
+            let mut worker = PersistentTextWorker::start("/bin/sh", &["-c", script], &[]).await.unwrap();
+            worker.process.wait().await.unwrap();
+            let error = worker.exchange(&json!({"text":"hi"}), 1024).await.unwrap_err();
+            assert!(error.to_string().contains("model lost"), "{error}");
         });
     }
 
