@@ -910,7 +910,9 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
     // No run: the bridge only fills secrets and carries; the decision was made here.
     let spec = crate::connect::for_session(connection, &def, &config.join("secrets").join(c.as_str()), c, &exe, &pass, "", root)?;
     let mut cmd = std::process::Command::new(spec["command"].as_str().ok_or("no command")?);
-    cmd.args(spec["args"].as_array().into_iter().flatten().filter_map(Value::as_str));
+    // `--own-call`: a remote connector's bridge ends once no answer can come, which `wait`
+    // below reads as no answer; an error the bridge wrote could be the connector's own words.
+    cmd.args(spec["args"].as_array().into_iter().flatten().filter_map(Value::as_str)).arg("--own-call");
     cmd.env_remove("CPT_SESSION").env_remove("CPT_RUN");
     for (k, v) in spec["env"].as_object().into_iter().flatten() {
         if let Some(v) = v.as_str() {

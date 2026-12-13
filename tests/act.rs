@@ -136,6 +136,15 @@ impl T {
 
     /// The same of a bridge whose connector is the one `connector` (its environment) names.
     fn talk(&self, name: &str, connector: &[(&str, &str)], run: &str, tool: &str, args: Value) -> (Option<Value>, String) {
+        let call = json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": tool, "arguments": args } });
+        let (out, err) = self.exchange(name, connector, run, &[call]);
+        let answer = out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["id"] == 9);
+        (answer, format!("{out} {err}"))
+    }
+
+    /// The bridge of `name` given initialize and then `messages`: what it wrote out, and on
+    /// its standard error.
+    fn exchange(&self, name: &str, connector: &[(&str, &str)], run: &str, messages: &[Value]) -> (String, String) {
         let mut c = tree::cpt();
         c.args(["__mcp-bridge", "company-b"]);
         self.env(&mut c);
@@ -149,10 +158,8 @@ impl T {
             .stderr(Stdio::piped());
         let mut child = c.spawn().unwrap();
         let mut stdin = child.stdin.take().unwrap();
-        for m in [
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
-            json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": tool, "arguments": args } }),
-        ] {
+        let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+        for m in std::iter::once(&init).chain(messages) {
             // A bridge that ended already (its connector did) takes no more: not the test's failure.
             let _ = writeln!(stdin, "{m}");
             std::thread::sleep(std::time::Duration::from_millis(150));
@@ -160,9 +167,7 @@ impl T {
         std::thread::sleep(std::time::Duration::from_millis(500));
         drop(stdin);
         let o = child.wait_with_output().unwrap();
-        let out = String::from_utf8_lossy(&o.stdout);
-        let answer = out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|v| v["id"] == 9);
-        (answer, format!("{out} {}", String::from_utf8_lossy(&o.stderr)))
+        (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned())
     }
 
     fn cpt(&self, args: &[&str]) -> (bool, Value, String) {
@@ -1290,9 +1295,20 @@ fn remote() -> (u16, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
                 const JSON: &str = "application/json";
                 const EVENTS: &str = "text/event-stream";
                 match (transport, how) {
+                    // A response (the session's reply to the connector's request): taken, as
+                    // the spec says, with 202 and no body.
+                    ("http", _) if msg.get("method").is_none() => reply(&mut c, "202 Accepted", "text/plain", ""),
                     ("http", _) if !is_call => reply(&mut c, "200 OK", JSON, &answer(false)),
                     ("http", "ok") => reply(&mut c, "200 OK", JSON, &answer(false)),
                     ("http", "error") => reply(&mut c, "200 OK", EVENTS, &format!("data: {}\n\n", answer(true))),
+                    // The connector's own error, in the words of the bridge's.
+                    ("http", "imitates") => reply(
+                        &mut c,
+                        "200 OK",
+                        JSON,
+                        &json!({ "jsonrpc": "2.0", "id": msg["id"], "error": { "code": -32000, "message": "cannot reach the connector: refused" } })
+                            .to_string(),
+                    ),
                     ("http", "status") => reply(&mut c, "502 Bad Gateway", "text/plain", "no"),
                     ("http", "accepted") => reply(&mut c, "202 Accepted", "text/plain", ""),
                     ("http", "empty") => reply(&mut c, "200 OK", JSON, ""),
@@ -1400,6 +1416,100 @@ fn a_write_over_sse_ends_with_its_answer_or_as_unknown_when_none_came() {
         }
         assert!(want != "unknown" || answer.is_none_or(|a| a.get("result").is_none()), "{how}: no answer is made up");
     }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), ways.len());
+}
+
+impl T {
+    /// A write cpt makes itself (`cpt act request`, decided at once) through `fake`, here a
+    /// remote connector at `url`: its outcome, and how long until it was known.
+    fn own_write(&self, transport: &str, url: &str, title: &str) -> (String, std::time::Duration) {
+        fs::write(
+            self.config.join("connections.toml"),
+            format!(
+                "[fake]\nkind = \"connector\"\nurl = \"{url}\"\ntype = \"{transport}\"\nreads = [\"search\"]\n\
+                 effects = {{ \"create_*\" = \"reversible\", \"merge\" = \"irreversible\" }}\n"
+            ),
+        )
+        .unwrap();
+        let started = std::time::Instant::now();
+        let (_, v, all) = self.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", &json!({ "title": title }).to_string()]);
+        assert_eq!(v["done"], true, "{url}: {all}");
+        (v["outcome"].as_str().unwrap_or_default().to_owned(), started.elapsed())
+    }
+
+    /// Each of `ways` (how the remote connector at `port` takes the call, and the outcome
+    /// wanted) as a write cpt makes itself over `transport`: those that came out otherwise,
+    /// or were known only after a wait.
+    fn own_writes(&self, transport: &str, port: u16, ways: &[(&str, &str)]) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for (how, want) in ways {
+            let (outcome, took) = self.own_write(transport, &format!("http://127.0.0.1:{port}/{transport}/{how}"), how);
+            if outcome != *want || took > std::time::Duration::from_secs(60) {
+                wrong.push(format!("{how}: {outcome} after {took:?}"));
+            }
+        }
+        wrong
+    }
+}
+
+#[test]
+fn a_write_cpt_makes_itself_over_http_is_an_error_only_when_the_connector_answered_one() {
+    let t = T::new();
+    t.policy(LIVE);
+    let (port, calls) = remote();
+    let ways = [
+        ("ok", "ok"),
+        ("error", "error"),
+        ("imitates", "error"),
+        ("status", "unknown"),
+        ("accepted", "unknown"),
+        ("empty", "unknown"),
+        ("no-json", "unknown"),
+        ("no-answer", "unknown"),
+        ("stream-ends", "unknown"),
+        ("drops", "unknown"),
+    ];
+    let mut wrong = t.own_writes("http", port, &ways);
+    // Nobody listens there.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let (outcome, took) = t.own_write("http", &format!("http://127.0.0.1:{gone}/http/ok"), "gone");
+    if outcome != "unknown" || took > std::time::Duration::from_secs(60) {
+        wrong.push(format!("unreachable: {outcome} after {took:?}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:?}");
+    // None of unknown outcome is made again by itself.
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), ways.len());
+}
+
+#[test]
+fn a_sessions_reply_to_its_connectors_request_taken_with_202_gets_no_made_up_error() {
+    let t = T::new();
+    t.policy(LIVE);
+    t.launch("r1", None);
+    let (port, _) = remote();
+    let url = format!("http://127.0.0.1:{port}/http/ok");
+    // The session answers the connector's request 5 (its own requests count apart), then asks
+    // something of its own: only its own request is answered.
+    let reply = json!({ "jsonrpc": "2.0", "id": 5, "result": {} });
+    let ping = json!({ "jsonrpc": "2.0", "id": 6, "method": "ping" });
+    let (out, err) = t.exchange("fake", &[("CPT_MCP_URL", &url), ("CPT_MCP_TYPE", "http")], "r1", &[reply, ping]);
+    let lines: Vec<Value> = out.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    assert!(lines.iter().all(|v| v["id"] != 5), "a response is not answered: {out} {err}");
+    assert!(lines.iter().any(|v| v["id"] == 6 && v.get("result").is_some()), "a request still is: {out} {err}");
+}
+
+#[test]
+fn a_write_cpt_makes_itself_over_sse_is_an_error_only_when_the_connector_answered_one() {
+    let t = T::new();
+    t.policy(LIVE);
+    let (port, calls) = remote();
+    let ways = [("ok", "ok"), ("error", "error"), ("late", "ok"), ("status", "unknown"), ("stream-ends", "unknown")];
+    let wrong = t.own_writes("sse", port, &ways);
     assert!(wrong.is_empty(), "{wrong:?}");
     let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
     assert!(ok, "{all}");
