@@ -16,6 +16,12 @@ Tools:
               the remote's newest DEV_MCP_BASE, and that is what is tested: a conflict is a
               failure (both sides in the report and in the tree), a remote that cannot be
               reached an error (nothing is tested, the tree is as it was). Git 2.38 or later.
+              A full run that passes notes the tree it was of (answered as `tree`); with
+              `tested` (the process's verify), a matter's tree that differs from that note is a
+              failure and nothing is run: only the tree that was tested and reviewed goes on.
+              No note (a matter from before notes were kept) is tested as it is, and noted;
+              the answer's `tested` says which note it matched (null: none). A tree git
+              cannot name is an error.
   checks      the operator's checks, in order, each a command (the definition's `checks`).
               The commands are the operator's, never the checkout's or an agent's: the
               implementer changes the code, not what checks it.
@@ -334,7 +340,8 @@ TOOLS = [{
             "target": {"type": "string", "description": "one test target, as the project names them (dev:project says how it is passed): the name alone, no option"},
             "filter": {"type": "string", "description": "only the tests the project's test command selects by this text"},
             "matter": {"type": "string"},
-            "newest_base": {"type": "boolean", "description": "first bring the matter's change onto the remote's newest base branch (cpt's own full run asks for it); a conflict is a failure, with both sides in the report and in the tree"}
+            "newest_base": {"type": "boolean", "description": "first bring the matter's change onto the remote's newest base branch (cpt's own full run asks for it); a conflict is a failure, with both sides in the report and in the tree"},
+            "tested": {"type": "boolean", "description": "first make sure the matter's tree is the one its last full run that passed was of (cpt's own full run asks for it): one written since is a failure, and nothing is run; with none noted, the run is the test"}
         },
     }
 }, {
@@ -655,6 +662,7 @@ def checks(args):
         return bad
     env = build_env(real, p["build"])
     ran = []
+    tree = content_tree(real, output)
     with Building(real, output):
         for c in p["checks"]:
             code, out = run(c["argv"], real, env=env, low=True)
@@ -664,9 +672,9 @@ def checks(args):
             if code != 0:
                 tail = out[-3500:]
                 kept = keep_failure(args, f"checks: {c['name']}", out[-REPORT:])
-                return {"status": "failure", "failed": c["name"], "checks": ran, "summary": tail[-240:], "output_tail": tail, "report": kept}, True
+                return {"status": "failure", "failed": c["name"], "checks": ran, "summary": tail[-240:], "output_tail": tail, "report": kept, **tree}, True
     keep_failure(args, "checks", None)
-    result = {"status": "success", "checks": ran, "summary": (", ".join(c["name"] for c in ran) + " passed") if ran else "the project declares no checks"}
+    result = {"status": "success", "checks": ran, "summary": (", ".join(c["name"] for c in ran) + " passed") if ran else "the project declares no checks", **tree}
     if args.get("matter"):
         result["review_scope"] = review_scope(real, output, env)
         empty = left_empty(real, output)
@@ -738,6 +746,51 @@ def publish(args):
 def apart_from(output):
     """What git is told to leave out of a change: the build's output folder and its lock."""
     return [f":(exclude){output}", f":(exclude){output}.lock"]
+
+def content_tree(real, output):
+    """What a run is of: the checkout's files as git names them (a tree hash; untracked files
+    in, ignored ones and the build's output apart), as {"tree": <hash>}, or {} where git cannot
+    say. cpt compares the runs it asks for before a review by it. An index of its own, so the
+    checkout's index is left as it was."""
+    if not os.path.exists(os.path.join(real, ".git")):
+        return {}
+    with tempfile.TemporaryDirectory() as d:
+        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(d, "index")}
+        code, _ = run(["git", "add", "-A", "--", ".", *apart_from(output)], real, timeout=300, env=env)
+        if code != 0:
+            return {}
+        code, out = run(["git", "write-tree"], real, timeout=120, env=env)
+    tree = out.strip()
+    return {"tree": tree} if code == 0 and re.fullmatch(r"[0-9a-f]{40,64}", tree) else {}
+
+# The tree the matter's last full run that passed was of: in the tree's own git folder, so it
+# goes with the tree, and the tree object is kept while it is named.
+TESTED = "refs/worktree/cpt-sf/tested"
+
+def remember_tested(real, tree):
+    """Note the tree a full run of a matter passed on, for a later run that asks for `tested`."""
+    if tree:
+        run(["git", "update-ref", TESTED, tree], real, timeout=60)
+
+def same_as_tested(args, real, output):
+    """(None, what was noted) when the matter's tree is the one its last full run that passed
+    was of, or when none is noted; else (the answer, None). The implementer's turn ends before
+    cpt's own runs on the delivery, so that run is the one its reviewer was told of; a write
+    since (by hand, by anything) is not tested. Nothing noted is a tree from before the note
+    was kept (a matter under way when the kit was moved on): the run that follows is the test,
+    and notes it. The note is in the checkout's git folder (repo/.git/worktrees/<matter>/),
+    which the implementer can neither write nor remove, so it is never taken away to pass."""
+    now = content_tree(real, output).get("tree")
+    if not now:
+        return ({"status": "error", "summary": "git cannot name the matter's tree, so it cannot say it is the one that was tested and reviewed"}, True), None
+    code, was = run(["git", "rev-parse", "--verify", "-q", TESTED], real, timeout=60)
+    was = was.strip() if code == 0 else ""
+    if was and now != was:
+        text = (f"The matter's tree changed since its last full run passed (tested {was}, now {now}): "
+                "only the tree that was tested and reviewed goes on. Nothing was run; deliver again, and cpt tests it again.")
+        kept = keep_failure(args, "test (tested)", text)
+        return ({"status": "failure", "summary": clipped(text, 240), "tree": now, "tested": was, "report": kept}, True), None
+    return None, was or None
 
 def publish_tree(args):
     real, bad = checkout(args)
@@ -1701,6 +1754,13 @@ def run_tests(args):
     if bad:
         return bad
     on = {}
+    if args.get("tested"):
+        if args.get("matter") is None:
+            return {"status": "error", "summary": "tested is for a matter's tree: give matter"}, True
+        bad, was = same_as_tested(args, real, output)
+        if bad:
+            return bad
+        on["tested"] = was
     if args.get("newest_base"):
         if args.get("matter") is None:
             return {"status": "error", "summary": "newest_base is for a matter's tree: give matter"}, True
@@ -1710,7 +1770,8 @@ def run_tests(args):
             return {"status": "error", "summary": clipped(f"not brought onto the newest {BASE}, so not tested: {e}", 600)}, True
         if bad:
             return bad
-        on = {"base": newest}
+        on["base"] = newest
+    on.update(content_tree(real, output))
     with Building(real, output):
         code, out = run(cmd, real, env=build_env(real, p["build"]), low=True)
     if code == 124:
@@ -1723,6 +1784,8 @@ def run_tests(args):
     if code == 0:
         if full:
             keep_failure(args, command, None)
+            if args.get("matter") is not None:
+                remember_tested(real, on.get("tree"))
         return {"status": "success", "summary": out[-240:], "command": command, "exit": code, "output_tail": out[-3500:], **on}, False
     names, text = failures_of(out, p["failures"])
     kept = keep_failure(args, command, text) if full else None

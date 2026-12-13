@@ -229,6 +229,14 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
     assert_eq!(v["status"], "success", "{v}");
     assert!(trees.join("m1/.sf-target/blob").is_file());
     assert_eq!(fs::read_to_string(trees.join("m1/.sf-target/given")).unwrap().trim(), "jobs=2 lean=yes");
+    // test and checks say which tree they ran on (the build's output apart): the same files,
+    // the same tree; a file more, another.
+    let tested = call(&e, &path, "test", json!({"matter": "m1"}));
+    let checked = call(&e, &path, "checks", json!({"matter": "m1"}));
+    assert!(tested["tree"].is_string() && tested["tree"] == checked["tree"], "{tested} {checked}");
+    fs::write(trees.join("m1/new.txt"), "new\n").unwrap();
+    assert_ne!(call(&e, &path, "test", json!({"matter": "m1"}))["tree"], tested["tree"]);
+    fs::remove_file(trees.join("m1/new.txt")).unwrap();
     // DEV_MCP_LEAN=0: the usual build, without the definition's lean settings.
     let v = call(&env(&[("DEV_MCP_LEAN", "0")]), &path, "checks", json!({"matter": "m1"}));
     assert_eq!(v["status"], "success", "{v}");
@@ -1636,6 +1644,34 @@ fn the_full_run_tests_the_change_on_the_newest_main() {
     assert_eq!(said(&m.m1, &["rev-parse", "HEAD"]), main);
     // It is a matter's tree that is brought over, never the shared checkout.
     assert_eq!(m.call("test", json!({"newest_base": true}))["status"], "error");
+}
+
+/// With `tested` (the process's verify) only the tree the last full run that passed was of goes
+/// on: a tree written since is a failure for the implementer, and nothing is run or brought
+/// over. A matter with nothing noted (under way before the note was kept, an open pull request
+/// among them) is tested as it is, and noted from then on.
+#[test]
+fn verify_goes_on_only_with_the_tree_the_last_full_run_passed_on() {
+    let m = Moving::new();
+    let verify = || m.call("test", json!({"matter": "m1", "newest_base": true, "tested": true}));
+    tree::write(&m.m1, "news.txt", "news\n");
+    let v = verify();
+    assert!(v["status"] == "success" && v["tested"].is_null() && v["tree"].is_string(), "nothing noted: the run is the test: {v}");
+    let first = v["tree"].clone();
+    // A full run that passes (cpt's own, before the review) notes its tree: that tree goes on.
+    tree::write(&m.m1, "more.txt", "more\n");
+    let tested = m.call("test", json!({"matter": "m1"}));
+    assert!(tested["status"] == "success" && tested["tree"].is_string() && tested["tree"] != first, "{tested}");
+    let v = verify();
+    assert_eq!((v["status"].as_str(), v["tree"].as_str(), v["tested"].as_str()), (Some("success"), tested["tree"].as_str(), tested["tree"].as_str()), "{v}");
+    // A write since that run (by hand, by anything) is refused, and said why.
+    tree::write(&m.m1, "late.txt", "late\n");
+    let v = verify();
+    assert!(v["status"] == "failure" && v["command"].is_null() && v["tested"] == tested["tree"], "{v}");
+    assert!(fs::read_to_string(m.report()).unwrap().contains("changed since its last full run passed"));
+    // Tested again (delivered again): it goes on.
+    assert_eq!(m.call("test", json!({"matter": "m1"}))["status"], "success");
+    assert_eq!(verify()["status"], "success");
 }
 
 #[test]
