@@ -45,7 +45,7 @@ process develop (one matter)
 
 | Who | May | May not |
 | --- | --- | --- |
-| The implementer | write its matter's `trees/<matter>/` and `work/`; ask the connector for tests and checks | use a shell or the network; change the project definition (what tests and checks it) |
+| The implementer | write its matter's `trees/<matter>/` and `work/`; ask the connector for tests and checks, and to remove or rename one file of its tree | use a shell or the network; change the project definition (what tests and checks it) |
 | cpt | ask for the tests, the checks, the pull request and the merge when a matter enters the state | write without a rule or the person |
 | The person | review and merge; ask for changes; decide whether a rule may open pull requests, or merge them | — |
 
@@ -68,6 +68,18 @@ process develop (one matter)
     that only falls behind, without a conflict, is left alone.
 - Builds, tests and checks run the checkout's code: they get neither `GH_TOKEN`/`GITHUB_TOKEN`
   nor cpt's own variables (`CPT_*`). Only the pull request tools use the token.
+- **Removing and renaming.** The implementer's file tools only write, so the connector removes
+  (`dev:remove`) and renames (`dev:rename`) one file of the matter's tree, in `implement` only.
+  - Never a folder or a link, nothing outside the tree, in `.git`, or in the build's output and
+    its lock; no link on the way is followed. A rename never replaces another file.
+  - A file git holds as it is (HEAD has the same content) is only removed: git has it.
+  - A file git does not hold (never committed, or changed since) is first copied to
+    `work/removed/<matter>/<time>/<path>` (`DEV_MCP_KEPT`), where it can be read again; the
+    answer's `kept` says where. Without `DEV_MCP_KEPT`, or for a file over 64 MiB, it is not
+    removed. The copies stay until you remove them.
+  - `dev:checks` and `dev:publish` name the files the change left empty that the base had with
+    content, or did not have (`left_empty`; publish also writes them in the commit and the pull
+    request): an emptied file passes every check.
 - The tests themselves are in the checkout and the implementer can change them. A change that
   weakens a test shows in the pull request's diff, for the person, and is pointed out to the
   second reader of a merge (below).
@@ -305,6 +317,21 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MIN_FREE_GB`, `DEV_MCP_MIN_FREE_MEM_GB`, `DEV_MCP_JOBS`, `DEV_MCP_NICE`,
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
+
+## Moving from version 4 of the kit
+
+Version 5 of the kit (version 6 of the process `develop`) lets the implementer remove and rename
+files of its tree. An installed version 4 runs as it did until you move: a connection whose
+`effects` do not list `remove` and `rename` has cpt refuse them, and the process you pinned
+does not offer them.
+
+1. Move the installed files aside and install: step 1 of "Moving from version 2 of the kit"
+   (the skill `implementer` says to use the new tools).
+2. Connection `dev`: add `"remove" = "reversible"` and `"rename" = "reversible"` to `effects`,
+   and `DEV_MCP_KEPT = "{compartment}/work/removed"` to `env`.
+3. Rules: add `"remove"` and `"rename"` to the rule of `workspace`, `test`, …; without them
+   each call waits in `cpt queue`.
+4. Pin the new `[process.develop] sha256`. Matters under way go on from the state they are in.
 
 ## Moving from version 3 of the kit
 

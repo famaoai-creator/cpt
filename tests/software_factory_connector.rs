@@ -1109,6 +1109,102 @@ fn the_kits_develop_process_passes_the_check() {
     assert!(o.status.success() && v["ok"] == true, "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
 }
 
+/// The implementer's file tools only write: the connector removes and renames one file of the
+/// matter's own tree, and nothing outside it, in git's folder, in the build's output or through
+/// a link. What git does not hold as it is is copied first, or not removed; checks name the files
+/// the change left empty. Only the implement state offers the two tools.
+#[test]
+fn the_implementer_removes_and_renames_files_of_its_own_tree_and_nothing_git_lacks_is_lost() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let (repo, trees, kept) = (base.join("c/repo"), base.join("c/trees"), base.join("c/work/removed"));
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for (f, text) in [("README.md", "readme\n"), ("docs/old.md", "model\n"), ("changed.md", "v1\n"), ("notes.md", "notes\n"), ("blank.txt", "")] {
+        tree::w(&repo.join(f), text);
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base"]);
+    let project = definition(&base, "p", json!({"test": {"argv": ["true"]}}));
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    let mut env = vec![
+        ("DEV_MCP_ALLOWED_ROOT", s(&repo)),
+        ("DEV_MCP_DEFAULT_DIR", s(&repo)),
+        ("DEV_MCP_TREES", s(&trees)),
+        ("DEV_MCP_PROJECT", project),
+        ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
+        ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
+    ];
+    let path = std::env::var("PATH").unwrap();
+    assert_eq!(call(&env, &path, "workspace", json!({"matter": "m1"}))["status"], "success");
+    let m1 = trees.join("m1");
+    let refused = |env: &[(&str, String)], tool: &str, args: Value| {
+        let v = call(env, &path, tool, args.clone());
+        assert_eq!(v["status"], "error", "{tool} {args}: {v}");
+    };
+
+    // Without a place for copies: a file git holds is removed, one it does not hold stays.
+    tree::w(&m1.join("draft.md"), "never committed\n");
+    refused(&env, "remove", json!({"matter": "m1", "path": "draft.md"}));
+    assert!(m1.join("draft.md").is_file());
+    let v = call(&env, &path, "remove", json!({"matter": "m1", "path": "README.md"}));
+    assert!(v["status"] == "success" && v["kept"].is_null() && !m1.join("README.md").exists(), "{v}");
+    env.push(("DEV_MCP_KEPT", s(&kept)));
+
+    // Never committed, or changed since: copied first, where it can be read again.
+    tree::w(&m1.join("changed.md"), "v2, not committed\n");
+    for (f, text) in [("draft.md", "never committed\n"), ("changed.md", "v2, not committed\n")] {
+        let v = call(&env, &path, "remove", json!({"matter": "m1", "path": f}));
+        assert_eq!(v["status"], "success", "{v}");
+        let copy = Path::new(v["kept"].as_str().unwrap());
+        assert!(copy.starts_with(kept.join("m1")) && copy.ends_with(f), "{v}");
+        assert_eq!(fs::read_to_string(copy).unwrap(), text);
+        assert!(!m1.join(f).exists());
+    }
+
+    // A rename makes the folders it needs, removes the ones it empties, and replaces nothing.
+    let v = call(&env, &path, "rename", json!({"matter": "m1", "path": "docs/old.md", "to": "models/new/model.md"}));
+    assert_eq!(v["status"], "success", "{v}");
+    assert_eq!(fs::read_to_string(m1.join("models/new/model.md")).unwrap(), "model\n");
+    assert!(!m1.join("docs").exists(), "the folder it emptied goes");
+    refused(&env, "rename", json!({"matter": "m1", "path": "notes.md", "to": "blank.txt"}));
+    assert_eq!(fs::read_to_string(m1.join("blank.txt")).unwrap(), "");
+
+    // Outside the tree, git's own folder, the build's output, a folder, a link, the shared
+    // base, another matter's tree: refused, and nothing is changed.
+    fs::create_dir_all(base.join("outside")).unwrap();
+    tree::w(&base.join("outside/x.md"), "x\n");
+    std::os::unix::fs::symlink(base.join("outside"), m1.join("out")).unwrap();
+    std::os::unix::fs::symlink(base.join("outside/x.md"), m1.join("link.md")).unwrap();
+    tree::w(&m1.join(".sf-target/blob"), "built\n");
+    for p in ["../repo/notes.md", "/etc/hosts", "./notes.md", "", ".git", ".git/HEAD", ".sf-target/blob", ".sf-target.lock", "models", "out/x.md", "link.md"] {
+        refused(&env, "remove", json!({"matter": "m1", "path": p}));
+        refused(&env, "rename", json!({"matter": "m1", "path": "notes.md", "to": p}));
+        refused(&env, "rename", json!({"matter": "m1", "path": p, "to": "moved.md"}));
+    }
+    refused(&env, "remove", json!({"matter": "m1", "path": "none.md"}));
+    refused(&env, "remove", json!({"path": "notes.md"}));
+    refused(&env, "remove", json!({"matter": "m2", "path": "notes.md"}));
+    assert!(base.join("outside/x.md").is_file() && m1.join("notes.md").is_file() && repo.join("notes.md").is_file());
+    assert!(m1.join(".sf-target/blob").is_file() && m1.join("link.md").exists());
+
+    // Checks name what the change left empty: emptied, or new and empty; not a file the base
+    // had empty.
+    tree::w(&m1.join("notes.md"), "");
+    tree::w(&m1.join("new_empty.md"), "");
+    let v = call(&env, &path, "checks", json!({"matter": "m1"}));
+    assert_eq!(v["status"], "success", "{v}");
+    assert_eq!(v["left_empty"], json!(["new_empty.md", "notes.md"]), "{v}");
+
+    // The process offers the two tools in implement only, bound to the matter's own tree.
+    let p = cpt::process::Process::parse(&fs::read_to_string(kit().join("processes/develop.toml")).unwrap()).unwrap();
+    for tool in ["dev:remove", "dev:rename"] {
+        let who: Vec<&str> = p.state.iter().filter(|(_, s)| s.action(tool).is_some()).map(|(n, _)| n.as_str()).collect();
+        assert_eq!(who, ["implement"], "{tool}");
+        assert_eq!(p.state["implement"].action(tool).unwrap().args["matter"].as_str(), Some("{matter.id}"));
+    }
+}
+
 /// cpt's own project definition (docs/self-improvement/cpt.json, apart from the kit), as the
 /// operator's file: the kit's schema and the connector take it as it is.
 fn cpts_definition(base: &Path) -> String {
