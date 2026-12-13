@@ -320,6 +320,32 @@ fn the_orchestrator_plans_and_cpt_runs_the_steps() {
 }
 
 #[test]
+fn the_planner_and_the_steps_of_an_orchestrated_work_are_told_what_is_on_record_about_it() {
+    let t = team_tree();
+    let a = Team::new(&t.state, 0);
+    run(&t, &a);
+    assert!(a.seen.lock().unwrap().iter().all(|s| !s.1.contains("On record")), "nothing on record adds nothing");
+    let c = CompartmentId::new("company-b").unwrap();
+    let p = Place { compartment: c.clone(), dir: t.root.join("company-b"), root: t.root.clone() };
+    // A step's session asked; the person answered after the round, and sent the work back.
+    let q = cpt::queue::put(&t.root, &t.state, &c, cpt::queue::Kind::Answer, "Which year's figures?", &[], "run:run-researcher", false, 1000).unwrap();
+    cpt::queue::answer(&t.root, &t.state, &t.config, &q, "", "2026", "person:test", "terminal", 1001).unwrap();
+    work::verdict(&p, "w1", work::Verdict::Rework, "Use the 2026 figures", "person:test").unwrap();
+    if !t.works("company-b")[0].due {
+        work::more_rounds(&p, "w1", 1, "one more round", "person:test").unwrap();
+    }
+    run(&t, &a);
+    // The planner, the steps and (the steps here writing the same bytes again, so planned
+    // again until it directs) the directing planner: each is told.
+    let seen = a.seen.lock().unwrap()[3..].to_vec();
+    assert!(seen.iter().any(|s| s.0 == "researcher") && seen.iter().any(|s| s.2.starts_with("orch:")), "{seen:?}");
+    for (role, task, _) in &seen {
+        assert!(task.contains("Which year's figures?") && task.contains("by person:test via terminal: 2026"), "{role}: {task}");
+        assert!(task.contains("person:test (verdict of work w1): Use the 2026 figures"), "{role}: {task}");
+    }
+}
+
+#[test]
 fn a_failed_step_is_planned_again_and_done_steps_stay_done() {
     let t = team_tree();
     let a = Team::new(&t.state, 1);

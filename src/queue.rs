@@ -22,7 +22,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use cpt_services::queue::{Answer, Kind, Posted, State, KEEP_DAYS};
+pub use cpt_services::queue::{Answer, Decides, Kind, Posted, State, KEEP_DAYS};
 use cpt_services::queue::{Decision, ReplyScope};
 pub type Question = cpt_services::queue::Question<CompartmentId>;
 type Store = cpt_services::queue::Store<CompartmentId>;
@@ -378,8 +378,80 @@ fn put_locked(
         carries,
         reminded: None,
         person_only,
+        decides: None,
     });
     Ok(id)
+}
+
+/// The issue `spec` (`<case>/<issue>` of `c`'s decisions ledger) as a question would decide
+/// it: the decision that stands on it now is the one the answer replaces.
+pub fn decides(root: &Path, c: &CompartmentId, spec: &str) -> Result<(Decides, String), String> {
+    let (case, issue) = spec.split_once('/').ok_or(format!("decides {spec:?}: <case>/<issue>, as cpt decisions lists them"))?;
+    let issues = crate::ledger::issues(root, c, Some(case), crate::ledger::View::default())?;
+    let i = issues.into_iter().find(|i| i.issue == issue).ok_or(format!("no issue {issue} in case {case} of '{c}': raise it first (raise_issue)"))?;
+    if i.state == "withdrawn" {
+        return Err(format!("{case}/{issue} was withdrawn: only the person reopens it"));
+    }
+    let d = Decides { case: case.into(), issue: issue.into(), replaces: i.current.map(|x| x.event), recorded: None, not_decided: None };
+    Ok((d, i.title))
+}
+
+/// Put a session's question whose answer decides `d`: the person's only (no rule and no
+/// channel answers it), and its title starts with what the answer will do, so wherever it is
+/// shown (the queue, a channel, the console, the terminal) the person sees it first.
+#[allow(clippy::too_many_arguments)]
+pub fn put_decides(
+    root: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    question: &str,
+    options: &[String],
+    from: &str,
+    carries: bool,
+    d: Decides,
+    issue_title: &str,
+    now: i64,
+) -> Result<String, crate::CptError> {
+    let tree = Some(crate::store::tree_identity(root)?);
+    let title = format!("{}\n{question}", d.notice(&clip(issue_title, 200)));
+    locked(state, |s| {
+        let id = put_locked(s, tree, c, Kind::Answer, &title, options, from, carries, true, now, None, false)?;
+        // In the same lock as the question: it is never seen without what it decides.
+        if let Some(q) = s.questions.iter_mut().find(|q| q.id == id) {
+            q.decides = Some(d);
+        }
+        Ok(id)
+    })
+}
+
+/// Record the person's answer `text` to `q` as the decision it decides. Only the person, at
+/// the terminal, decides; and only over the decision they were shown. Otherwise the answer is
+/// kept and decides nothing: the reason is what the asker is told.
+#[allow(clippy::too_many_arguments)]
+fn record_decision(root: &Path, config: &Path, q: &Question, d: &Decides, text: &str, by: &str, via: &str, now: i64) -> Result<String, String> {
+    if via != "terminal" || !by.starts_with("person:") {
+        return Err(format!("only the person decides it, at the terminal; this answer came from {by} via {via}"));
+    }
+    let (now_d, _) = decides(root, &q.compartment, &format!("{}/{}", d.case, d.issue))?;
+    if now_d.replaces != d.replaces {
+        let (was, is) = (d.replaces.as_deref().unwrap_or("none"), now_d.replaces.as_deref().unwrap_or("none"));
+        return Err(format!("the decision that stands changed since it was asked (from {was} to {is}): ask again"));
+    }
+    let c = crate::intake::compartments(root)?.into_iter().find(|x| x.id == q.compartment).ok_or("the compartment is not active")?;
+    let place = work::Place { compartment: c.id.clone(), dir: c.dir, root: root.to_path_buf() };
+    let pol = crate::ledger::policy(Some(config), &c.id)?;
+    let decision = crate::ledger::Decide {
+        value: crate::ledger::value(text)?,
+        options: (!q.options.is_empty()).then(|| json!(q.options)),
+        decided_by: crate::ledger::Actor::parse(by, None)?,
+        decided_at: crate::clock::rfc3339(now),
+        via: None,
+        evidence: Vec::new(),
+        supersedes: d.replaces.clone(),
+        change: d.replaces.as_ref().map(|_| "change".to_owned()),
+        reason: Some(format!("the person's answer to question {} (cpt queue)", q.id)),
+    };
+    Ok(crate::ledger::decide(&place, &pol, &d.case, &d.issue, decision, by)?.0)
 }
 
 pub fn get(state: &Path, id: &str) -> Result<Question, crate::CptError> {
@@ -389,6 +461,20 @@ pub fn get(state: &Path, id: &str) -> Result<Question, crate::CptError> {
 /// Every question (open ones first when listed).
 pub fn all(state: &Path) -> Result<Vec<Question>, String> {
     Ok(load(state)?.questions)
+}
+
+/// The answer to `q` as its asker reads it: the word and the note, and, for a question that
+/// decides an issue, whether it was recorded as the decision. `None` until there is an answer
+/// to tell: a deciding question's answer is saved before the ledger is written and what came
+/// of it after, so between the two it is held back (told then, it would be told without the
+/// outcome, and not again).
+pub fn answer_text(q: &Question) -> Option<String> {
+    let a = q.answer.as_ref()?;
+    let mut t = format!("{} {}", a.word, a.note).trim().to_owned();
+    if let Some(d) = &q.decides {
+        t.push_str(&format!(" ({})", d.outcome()?));
+    }
+    Some(t)
 }
 
 /// The questions a run asked, with their answers.
@@ -448,7 +534,7 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
         Kind::Answer => Ok(json!({ "answer": if word.is_empty() { note } else { format!("{word} {note}").trim().to_owned() } })),
         Kind::Decide => decide(root, state, config, &q, &word, &note, by, now),
     };
-    let done = match done {
+    let mut done = match done {
         Ok(d) => d,
         Err(e) => {
             // Not done: the question waits again.
@@ -462,11 +548,29 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
             return Err(e);
         }
     };
-    crate::audit::append(
-        root,
-        &json!({ "tool": "cpt queue", "access": "queue", "allowed": true, "event": "answered", "question": id, "compartment": q.compartment,
-                 "decision": q.decision, "subject": q.subject, "word": word, "by": by, "via": via }),
-    )?;
+    // The answer stands either way; whether it decided its issue is what the asker is told.
+    let mut decided = None;
+    if let (Kind::Answer, Some(d)) = (q.kind, &q.decides) {
+        let mut d = d.clone();
+        match record_decision(root, config, &q, &d, done["answer"].as_str().unwrap_or_default(), by, via, now) {
+            Ok(e) => d.recorded = Some(e),
+            Err(why) => d.not_decided = Some(why),
+        }
+        done["decision"] = json!(d.outcome());
+        decided = d.recorded.clone();
+        locked(state, |s| {
+            if let Some(x) = s.questions.iter_mut().find(|x| x.id == id) {
+                x.decides = Some(d);
+            }
+            Ok(())
+        })?;
+    }
+    let mut row = json!({ "tool": "cpt queue", "access": "queue", "allowed": true, "event": "answered", "question": id, "compartment": q.compartment,
+                          "decision": q.decision, "subject": q.subject, "word": word, "by": by, "via": via });
+    if let Some(e) = decided {
+        row["decided"] = json!(e);
+    }
+    crate::audit::append(root, &row)?;
     Ok(json!({ "question": id, "word": word, "by": by, "via": via, "done": done }))
 }
 

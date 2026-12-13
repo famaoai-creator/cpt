@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use cpt_work::work::{Criterion, Evidence, FromRecipe, SourceReference, Standing, Status, Verdict};
+pub use cpt_work::work::{Criterion, Evidence, FromRecipe, Said, SourceReference, Standing, Status, Verdict};
 pub type Work = cpt_work::work::Work<CompartmentId>;
 
 /// Who acts: a person at a terminal, or an agent (named by its run).

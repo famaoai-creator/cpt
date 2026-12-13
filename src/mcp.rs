@@ -36,12 +36,15 @@ pub struct Server {
     pub terminals: crate::terminal::Terminals,
 }
 
-/// Sessions a session started to talk with (`talk_start`), each driven on its own thread.
+/// Sessions a session started to talk with (`talk_start`), each driven on its own thread,
+/// and its questions to the person whose answers it was not told yet.
 #[derive(Default)]
 pub struct Talks {
     peers: Mutex<Peers>,
     /// Peers told to end, still closing their sessions.
     ending: Mutex<Vec<std::thread::JoinHandle<()>>>,
+    /// Questions this session asked (`ask_person`) whose answer it has not seen.
+    untold: Mutex<Vec<String>>,
 }
 
 #[derive(Default)]
@@ -610,7 +613,8 @@ impl Server {
             list.push(tool(
                 "ask_person",
                 "Ask a question you cannot answer from the files you can read. It waits in the person's queue (and on this compartment's channels, if any take questions); where the person's policy lets an agent of this compartment answer from the compartment's files, that usually comes within minutes. Then call ask_answers with wait_seconds to wait for it (again, if none yet), and go on; if no answer comes, finish with what you have and say what is missing.",
-                json!({ "question": { "type": "string" }, "options": { "type": "array", "items": { "type": "string" }, "description": "possible answers (optional)" } }),
+                json!({ "question": { "type": "string" }, "options": { "type": "array", "items": { "type": "string" }, "description": "possible answers (optional)" },
+                        "decides": { "type": "string", "description": "optional: <case>/<issue> of this compartment's decisions ledger. The person's answer is then recorded there as its decision (replacing the one that stands); only the person answers such a question, at the terminal, and you are told whether it was recorded. Leave it out for questions that decide nothing." } }),
                 &["question"],
             ));
             list.push(tool(
@@ -1515,19 +1519,24 @@ impl Server {
                 let me = self.session.as_ref().expect("checked");
                 let run = self.run.as_deref().ok_or("ask_person needs a cpt run launch")?;
                 // A session that read another compartment's information may put it in its question.
-                let carries = crate::origin::of_session(&self.root()?, run)?.iter().any(|x| &x.owner != me);
-                let id = crate::queue::put(
-                    &self.root()?,
-                    &self.state_dir,
-                    me,
-                    crate::queue::Kind::Answer,
-                    s("question")?,
-                    &strings("options"),
-                    &format!("run:{run}"),
-                    carries,
-                    crate::clock::now_unix(),
-                )?;
-                Ok(format!("asked as {id}; the answer is not here yet (ask_answers shows it when it comes)"))
+                let root = self.root()?;
+                let carries = crate::origin::of_session(&root, run)?.iter().any(|x| &x.owner != me);
+                let (from, now) = (format!("run:{run}"), crate::clock::now_unix());
+                let (id, told) = match a["decides"].as_str().filter(|d| !d.is_empty()) {
+                    Some(spec) => {
+                        let (d, issue) = crate::queue::decides(&root, me, spec)?;
+                        let told = format!("; only the person answers it, at the terminal, and the answer is recorded as the decision of {spec}");
+                        let id = crate::queue::put_decides(&root, &self.state_dir, me, s("question")?, &strings("options"), &from, carries, d, &issue, now)?;
+                        (id, told)
+                    }
+                    None => {
+                        let q = s("question")?;
+                        let id = crate::queue::put(&root, &self.state_dir, me, crate::queue::Kind::Answer, q, &strings("options"), &from, carries, now)?;
+                        (id, String::new())
+                    }
+                };
+                self.talks.untold.lock().unwrap_or_else(|e| e.into_inner()).push(id.clone());
+                Ok(format!("asked as {id}{told}; the answer is not here yet (ask_answers shows it when it comes)"))
             }
             "ask_answers" => {
                 let run = self.run.as_deref().ok_or("ask_answers needs a cpt run launch")?;
@@ -1545,9 +1554,13 @@ impl Server {
                 }
                 let root = self.root()?;
                 let mut batch = self.config_dir.as_deref().and_then(|cfg| crate::queue::AnswerBatch::load(&root, &self.state_dir, cfg).ok());
-                let rows: Vec<Value> = crate::queue::of_run(&tree,&self.state_dir, run)?
-                    .into_iter()
-                    .map(|q| json!({ "id": q.id, "question": q.title, "state": q.state, "automation": crate::queue::automation(batch.as_mut(),&q,crate::clock::now_unix()), "answer": q.answer.map(|x| if x.note.is_empty() { x.word } else { format!("{} {}", x.word, x.note).trim().to_owned() }) }))
+                let qs = crate::queue::of_run(&tree, &self.state_dir, run)?;
+                // What is shown here is told: no call's result repeats it.
+                let told = |id: &String| qs.iter().any(|q| &q.id == id && crate::queue::answer_text(q).is_some());
+                self.talks.untold.lock().unwrap_or_else(|e| e.into_inner()).retain(|id| !told(id));
+                let rows: Vec<Value> = qs
+                    .iter()
+                    .map(|q| json!({ "id": q.id, "question": q.title, "state": q.state, "automation": crate::queue::automation(batch.as_mut(),q,crate::clock::now_unix()), "answer": crate::queue::answer_text(q) }))
                     .collect();
                 Ok(pretty(&rows))
             }
@@ -1649,6 +1662,32 @@ impl Server {
         }
     }
 
+    /// The answers to this session's questions that came since it last saw them, each once:
+    /// added to the result of a call that went through, so a session that does not wait for
+    /// them still reads them (an error keeps its own text alone). The queue is read only while
+    /// a question waits.
+    fn untold_answers(&self) -> Option<String> {
+        let mut untold = self.talks.untold.lock().unwrap_or_else(|e| e.into_inner());
+        if untold.is_empty() {
+            return None;
+        }
+        let tree = crate::store::tree_identity(&self.root().ok()?).ok()?;
+        let qs = crate::queue::of_run(&tree, &self.state_dir, self.run.as_deref()?).ok()?;
+        let answered: Vec<&crate::queue::Question> = qs.iter().filter(|q| untold.contains(&q.id) && crate::queue::answer_text(q).is_some()).collect();
+        if answered.is_empty() {
+            return None;
+        }
+        untold.retain(|id| !answered.iter().any(|q| &q.id == id));
+        let lines: Vec<String> = answered
+            .iter()
+            .filter_map(|q| {
+                let a = q.answer.as_ref()?;
+                Some(format!("- {} ({}, {}): {}", q.id, a.by, crate::clock::rfc3339(a.at), crate::queue::answer_text(q)?))
+            })
+            .collect();
+        Some(format!("[cpt] Answers to your questions (ask_person) came:\n{}", lines.join("\n")))
+    }
+
     /// Answer one JSON-RPC message; `None` for notifications.
     pub fn handle(&self, msg: &Value) -> Option<Value> {
         let id = msg.get("id")?.clone();
@@ -1667,7 +1706,13 @@ impl Server {
                 let r =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(name, args))).unwrap_or_else(|_| Err("cpt crashed on this call".into()));
                 Ok(match r {
-                    Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
+                    Ok(text) => {
+                        let text = match self.untold_answers() {
+                            Some(more) => format!("{text}\n\n{more}"),
+                            None => text,
+                        };
+                        json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+                    }
                     Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
                 })
             }

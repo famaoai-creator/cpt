@@ -254,6 +254,11 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
         ["answer", id, word, note @ ..] => {
             people_only("cpt queue answer", env_session)?;
             cpt::queue::sync(&root, &state, now)?;
+            // Its answer is recorded under ledger.toml: told when that file changed since it
+            // was accepted, as cpt decisions decide tells.
+            if cpt::queue::get(&state, id).is_ok_and(|q| q.decides.is_some()) {
+                crate::extensions_ok(cwd, env_session)?;
+            }
             let by = cpt::work::actor(true, None);
             let v = cpt::queue::answer(&root, &state, &config, id, word, &note.join(" "), &by, "terminal", now)?;
             print_json("cpt.queue-answer/1", &v);
