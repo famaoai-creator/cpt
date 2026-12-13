@@ -769,7 +769,10 @@ impl Registry {
             return Err(format!("{} has sha256 {digest}, but the record pins {}; nothing was installed", a.url, a.sha256));
         }
         let staging = dir.join(format!(".download.{}", std::process::id()));
-        std::fs::write(&staging, &data).map_err(|e| format!("{}: {e}", staging.display()))?;
+        // A left-over from an install that was stopped: write_program writes a new file only.
+        let _ = std::fs::remove_file(&staging);
+        // `install` probes the program right after: it must not be open for writing anywhere.
+        cpt_client::pinned::write_program(&staging, &mut data.as_slice())?;
         let result = match mb.archive.as_deref() {
             None | Some("pkg") => std::fs::rename(&staging, &target).map_err(|e| e.to_string()),
             Some(kind) => mb.driver(kind, self.facts.os).and_then(|driver| extract(&driver, &staging, &dir)),

@@ -140,8 +140,7 @@ fn the_error_file_gets_the_same_line_and_is_not_passed_on() {
     // What cpt starts does not get it: an agent's own failures are not cpt's.
     let agent = t.state.join("agent.sh");
     let seen = t.state.join("seen");
-    fs::write(&agent, format!("#!/bin/sh\necho \"${{CPT_ERROR_FILE:-unset}}\" > '{}'\n", seen.display())).unwrap();
-    fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    tree::program(&agent, &format!("#!/bin/sh\necho \"${{CPT_ERROR_FILE:-unset}}\" > '{}'\n", seen.display()));
     assert!(t.command(&["run"]).env("CPT_ERROR_FILE", &file).env("CPT_CLAUDE", &agent).status().unwrap().success());
     assert_eq!(fs::read_to_string(&seen).unwrap().trim(), "unset");
 }

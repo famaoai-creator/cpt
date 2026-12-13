@@ -2766,7 +2766,9 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("cpt-desk-awake-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             let (adapter, asked) = (dir.join("machine"), dir.join("asked"));
-            std::fs::write(&adapter, "#!/bin/sh\nasked=$1\nshift\nprintf '%s\\n' \"$@\" > \"$asked\"\nexec sleep 30\n").unwrap();
+            let _ = std::fs::remove_file(&adapter);
+            let script = "#!/bin/sh\nasked=$1\nshift\nprintf '%s\\n' \"$@\" > \"$asked\"\nexec sleep 30\n";
+            cpt_client::pinned::write_program(&adapter, &mut script.as_bytes()).unwrap();
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&adapter, std::fs::Permissions::from_mode(0o755)).unwrap();
             let settings = with("stay_awake", json!([adapter, asked, "argument with spaces"])).unwrap();

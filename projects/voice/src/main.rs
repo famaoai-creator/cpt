@@ -692,15 +692,13 @@ mod whisper_tests {
     fn stub(dir: &Path) -> std::path::PathBuf {
         use std::os::unix::fs::PermissionsExt;
         let exe = dir.join("whisper-stub");
-        std::fs::write(
-            &exe,
-            format!(
-                "#!/bin/sh\nprev=\"\"; out=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"-of\" ] && out=\"$a\"; prev=\"$a\"; done\n\
-                 printf '%s\\n' \"$@\" >> {}\nprintf '{{\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":500}},\"text\":\"はい\"}}]}}' > \"$out.json\"\n",
-                dir.join("args.txt").display()
-            ),
-        )
-        .unwrap();
+        let script = format!(
+            "#!/bin/sh\nprev=\"\"; out=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"-of\" ] && out=\"$a\"; prev=\"$a\"; done\n\
+             printf '%s\\n' \"$@\" >> {}\nprintf '{{\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":500}},\"text\":\"はい\"}}]}}' > \"$out.json\"\n",
+            dir.join("args.txt").display()
+        );
+        let _ = std::fs::remove_file(&exe);
+        cpt_client::pinned::write_program(&exe, &mut script.as_bytes()).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         exe
     }
