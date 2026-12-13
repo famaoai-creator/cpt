@@ -51,7 +51,7 @@ fn directory(state: &Path, root: &Path) -> PathBuf {
 }
 
 fn checked_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
-    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')) {
         return Err("invalid generation job ID".into());
     }
     Ok(dir.join(format!("{id}.json")))
@@ -181,12 +181,14 @@ impl Handle {
         Ok(Self { path, job, _worker })
     }
     pub fn failure(&self, reason: String) -> String {
-        if self.job.remote.is_empty() {
-            format!("{reason}. Job {} has no confirmed provider ID. Check the provider before submitting again", self.job.id)
-        } else if self.job.terminal() {
-            format!("{reason}. Job {} is {}", self.job.id, self.job.status)
+        let latest = read(&self.path).ok();
+        let job = latest.as_ref().unwrap_or(&self.job);
+        if job.terminal() {
+            format!("{reason}. Job {} is {}", job.id, job.status)
+        } else if job.remote.is_empty() {
+            format!("{reason}. Job {} has no confirmed provider ID. Check the provider before submitting again", job.id)
         } else {
-            format!("{reason}. Check cpt generate jobs and use --poll {} with the original arguments to avoid another submission", self.job.id)
+            format!("{reason}. Check cpt generate jobs and use --poll {} with the original arguments to avoid another submission", job.id)
         }
     }
     pub fn remote(&self) -> &str {
@@ -201,9 +203,29 @@ impl Handle {
         }
         Ok(())
     }
+    pub fn record_submitted(&mut self, remote: &str) -> Result<(), String> {
+        let _lock = platform::lock_file(&self.path.with_extension("lock"))?;
+        let mut current = read(&self.path)?;
+        if current.remote.is_empty() && !remote.is_empty() {
+            current.remote = remote.into();
+        }
+        if current.terminal() {
+            save(&self.path, &current)?;
+            self.job = current;
+            return Err("generation job is no longer active".into());
+        }
+        current.status = "submitted".into();
+        save(&self.path, &current)?;
+        self.job = current;
+        Ok(())
+    }
     pub fn update(&mut self, remote: &str, status: &str, progress: Option<u64>) -> Result<(), String> {
         let _lock = platform::lock_file(&self.path.with_extension("lock"))?;
-        self.active()?;
+        let current = read(&self.path)?;
+        if current.terminal() {
+            self.job = current;
+            return Err("generation job is no longer active".into());
+        }
         self.job.remote = remote.into();
         self.job.status = status.into();
         self.job.progress = progress;
@@ -211,7 +233,11 @@ impl Handle {
     }
     pub fn finish(&mut self, deliver: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let _lock = platform::lock_file(&self.path.with_extension("lock"))?;
-        self.active()?;
+        let current = read(&self.path)?;
+        if current.terminal() {
+            self.job = current;
+            return Err("generation job is no longer active".into());
+        }
         deliver()?;
         self.job.status = "delivered".into();
         save(&self.path, &self.job)

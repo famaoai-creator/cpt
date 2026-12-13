@@ -1349,7 +1349,7 @@ impl Server {
                 if name == "generate" && !verb.generates() {
                     return Err("kind is image, video or music".into());
                 }
-                let engines = if name == "generate" && a.get("engine").is_some() {
+                let engines = if name == "generate" && a.get("engine").is_some_and(|v| !v.is_null()) {
                     match &a["engine"] {
                         serde_json::Value::String(n) if !n.is_empty() => vec![n.clone()],
                         serde_json::Value::Array(names) if !names.is_empty() && names.iter().all(|n| n.as_str().is_some_and(|s| !s.is_empty())) => {
@@ -1371,18 +1371,20 @@ impl Server {
                     }
                 }
                 let path = Path::new(s("path")?);
+                let opt = |k: &str| a.get(k).filter(|v| !v.is_null());
+                let opt_str = |k: &str| opt(k).map(|v| v.as_str().ok_or(format!("missing '{k}'"))).transpose();
                 let acted = if name == "generate" {
                     let options = perceive::GenerationOptions {
-                        source_video: a.get("source_video").map(|_| s("source_video").map(PathBuf::from)).transpose()?,
+                        source_video: opt_str("source_video")?.map(PathBuf::from),
                         action: crate::generation_jobs::Action::parse(
-                            a.get("submit").map(|v| v.as_bool().ok_or("submit must be boolean")).transpose()?.unwrap_or_default(),
-                            a.get("poll").map(|_| s("poll")).transpose()?,
-                            a.get("resume").map(|_| s("resume")).transpose()?,
+                            opt("submit").map(|v| v.as_bool().ok_or("submit must be boolean")).transpose()?.unwrap_or_default(),
+                            opt_str("poll")?,
+                            opt_str("resume")?,
                         )?,
-                        reference: a.get("reference").map(|_| s("reference").map(PathBuf::from)).transpose()?,
-                        prefer: a.get("prefer").map(|_| s("prefer")?.parse::<perceive::Preference>()).transpose()?.unwrap_or_default(),
-                        local: a.get("local").map(|v| v.as_bool().ok_or("local must be a boolean")).transpose()?.unwrap_or_default(),
-                        max_estimate_microusd: a.get("max_estimate_microusd").map(|v| v.as_u64().ok_or("invalid max_estimate_microusd")).transpose()?,
+                        reference: opt_str("reference")?.map(PathBuf::from),
+                        prefer: opt_str("prefer")?.map(str::parse).transpose()?.unwrap_or_default(),
+                        local: opt("local").map(|v| v.as_bool().ok_or("local must be a boolean")).transpose()?.unwrap_or_default(),
+                        max_estimate_microusd: opt("max_estimate_microusd").map(|v| v.as_u64().ok_or("invalid max_estimate_microusd")).transpose()?,
                     };
                     perceive::generate(verb, path, out.as_deref(), &self.cwd, &self.who(), &env, &pick, options)?
                 } else {

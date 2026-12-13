@@ -402,10 +402,10 @@ fn cli_engine(agent: &str, kind: &str) -> String {
 
 #[test]
 fn built_in_agents_declare_media_explicitly() {
-    for (agent, verb) in [("codex", "image"), ("grok", "image"), ("grok", "video")] {
+    for (agent, verb) in [("codex", "image"), ("grok", "image"), ("grok", "video"), ("agy", "image")] {
         connect::Connections::parse(&cli_engine(agent, verb)).unwrap();
     }
-    for (agent, verb) in [("codex", "video"), ("claude", "image"), ("agy", "image"), ("cursor", "video"), ("devin", "image")] {
+    for (agent, verb) in [("codex", "video"), ("claude", "image"), ("agy", "video"), ("cursor", "video"), ("devin", "image")] {
         assert!(connect::Connections::parse(&cli_engine(agent, verb)).is_err());
     }
 }
@@ -415,13 +415,46 @@ fn built_in_agents_declare_media_explicitly() {
 fn cli_generation_uses_only_scoped_sign_in_and_fresh_job_output() {
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgb8(2, 2).write_to(&mut png, image::ImageFormat::Png).unwrap();
-    for (agent, verb, ext, auth, check) in [
-        (
-            "codex",
-            "image",
-            "png",
-            "company-b.codex/auth.json",
-            r#"
+    let darwin_home_check = if cfg!(target_os = "macos") { "test \"$CFFIXED_USER_HOME\" = \"$HOME\"" } else { "true" };
+    let agy_check = format!(
+        r#"
+test "${{AGY_CLI_FORCE_FILE_TOKEN_STORAGE:-}}" = true
+{darwin_home_check}
+grep -q '"includeDefaultCustomizations": false' "$HOME/.gemini/antigravity-cli/settings.json"
+grep -q '"mcpServers": {{}}' "$HOME/.gemini/config/mcp_config.json"
+grep -q '\\"decision\\":\\"deny\\"' "$HOME/.gemini/config/hooks.json"
+hook_bin=$(sed -n 's/.*"command": "\([^"]*\) || printf.*/\1/p' "$HOME/.gemini/config/hooks.json")
+test -n "$hook_bin"
+deny_out=$(printf '%s' '{{"hookEventName":"PreToolUse","cwd":"'"$PWD"'","toolCall":{{"name":"run_command","args":{{"CommandLine":"ls"}}}}}}' | eval "$hook_bin")
+printf '%s' "$deny_out" | grep -q '"deny"'
+allow_out=$(printf '%s' '{{"hookEventName":"PreToolUse","cwd":"'"$PWD"'","toolCall":{{"name":"invoke_subagent","args":{{"TypeName":"image-generator"}}}}}}' | eval "$hook_bin")
+test -z "$allow_out"
+test -s reference.png
+grep -q 'quiet harbour' prompt.txt
+case "$*" in *--dangerously-skip-permissions*--disable-slash-commands*--output-format*json*--print*) ;; *) exit 4;; esac
+mkdir -p "$HOME/.gemini/antigravity-cli/builtin" "$HOME/.gemini/antigravity-cli/brain/c1/.system_generated/logs/media"
+printf 'decoy' > "$HOME/.gemini/antigravity-cli/builtin/decoy.png"
+printf 'media-log-preview' > "$HOME/.gemini/antigravity-cli/brain/c1/.system_generated/logs/media/step_2_media_0.jpg"
+dest="$HOME/.gemini/antigravity-cli/brain/c1/generated.png""#
+    );
+    struct CliCase<'a> {
+        agent: &'a str,
+        verb: &'a str,
+        ext: &'a str,
+        auths: Vec<&'a str>,
+        missing_hint: &'a str,
+        with_ref: bool,
+        check: String,
+    }
+    let cases = vec![
+        CliCase {
+            agent: "codex",
+            verb: "image",
+            ext: "png",
+            auths: vec!["company-b.codex/auth.json"],
+            missing_hint: "auth.json",
+            with_ref: true,
+            check: r#"
 test "$(cat "$CODEX_HOME/auth.json")" = fixture
 test ! -f "$CODEX_HOME/config.toml"
 test -s reference.png
@@ -429,31 +462,63 @@ case "$*" in *"--image reference.png -- -"*) ;; *) exit 5;; esac
 grep -q 'quiet harbour'
 case "$*" in *--ignore-user-config*--disable*shell_tool*image_generation*) ;; *) exit 4;; esac
 mkdir -p "$CODEX_HOME/generated_images/run"
-dest="$CODEX_HOME/generated_images/run/img.png""#,
-        ),
-        (
-            "grok",
-            "image",
-            "png",
-            "company-b.grok/.grok/auth.json",
-            r#"
+dest="$CODEX_HOME/generated_images/run/img.png""#
+                .into(),
+        },
+        CliCase {
+            agent: "grok",
+            verb: "image",
+            ext: "png",
+            auths: vec!["company-b.grok/.grok/auth.json"],
+            missing_hint: "auth.json",
+            with_ref: false,
+            check: r#"
 test "$(cat "$GROK_HOME/auth.json")" = fixture
 grep -q 'quiet harbour' prompt.txt
 case "$*" in *"--tools image_gen --allow image_gen"*) ;; *) exit 4;; esac
-dest=result.png"#,
-        ),
-        (
-            "grok",
-            "video",
-            "mp4",
-            "company-b.grok/.grok/auth.json",
-            r#"
+dest=result.png"#
+                .into(),
+        },
+        CliCase {
+            agent: "grok",
+            verb: "video",
+            ext: "mp4",
+            auths: vec!["company-b.grok/.grok/auth.json"],
+            missing_hint: "auth.json",
+            with_ref: false,
+            check: r#"
 test "$(cat "$GROK_HOME/auth.json")" = fixture
 grep -q 'quiet harbour' prompt.txt
 case "$*" in *"--tools video_gen --allow video_gen"*) ;; *) exit 4;; esac
-dest=result.mp4"#,
-        ),
-    ] {
+dest=result.mp4"#
+                .into(),
+        },
+        CliCase {
+            agent: "agy",
+            verb: "image",
+            ext: "png",
+            auths: vec!["company-b.agy/.gemini/antigravity-cli/antigravity-oauth-token"],
+            missing_hint: "antigravity-oauth-token",
+            with_ref: true,
+            check: format!("test \"$(cat \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token\")\" = fixture\n{agy_check}"),
+        },
+        CliCase {
+            agent: "agy",
+            verb: "image",
+            ext: "png",
+            auths: vec![
+                "company-b.agy/.gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+                "company-b.agy/.gemini/antigravity-cli/antigravity-oauth-token-unified",
+            ],
+            missing_hint: "antigravity-oauth-token",
+            with_ref: true,
+            check: format!(
+                "test \"$(cat \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified-session\")\" = fixture\n\
+                 test \"$(cat \"$HOME/.gemini/antigravity-cli/antigravity-oauth-token-unified\")\" = fixture\n{agy_check}"
+            ),
+        },
+    ];
+    for CliCase { agent, verb, ext, auths, missing_hint, with_ref, check } in cases {
         let m = machine();
         let bytes: &[u8] = if ext == "png" {
             png.get_ref()
@@ -470,7 +535,7 @@ dest=result.mp4"#,
         let call = || {
             tree::cpt()
                 .args(["generate", verb, "work/prompt.txt", "-o", &dest, "--engine", "art"])
-                .args(if agent == "codex" { vec!["--reference", "work/original.png"] } else { vec![] })
+                .args(if with_ref { vec!["--reference", "work/original.png"] } else { vec![] })
                 .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
                 .env("INHERITED_SECRET", "hidden")
                 .env("CPT_CONFIG_DIR", &m.config)
@@ -480,15 +545,19 @@ dest=result.mp4"#,
                 .unwrap()
         };
         let missing = call();
-        assert!(!missing.status.success() && String::from_utf8_lossy(&missing.stderr).contains("auth.json"), "{missing:?}");
-        let credential = m.state.join("agents").join(auth);
-        fs::create_dir_all(credential.parent().unwrap()).unwrap();
-        fs::write(&credential, "fixture").unwrap();
-        fs::write(credential.with_file_name("config.toml"), "private").unwrap();
+        assert!(!missing.status.success() && String::from_utf8_lossy(&missing.stderr).contains(missing_hint), "{missing:?}");
+        for auth in &auths {
+            let credential = m.state.join("agents").join(auth);
+            fs::create_dir_all(credential.parent().unwrap()).unwrap();
+            fs::write(&credential, "fixture").unwrap();
+            fs::write(credential.with_file_name("config.toml"), "private").unwrap();
+        }
         let output = call();
         assert!(output.status.success(), "{agent} {verb}: {output:?}");
         assert_eq!(fs::read(m.root.join("b").join(dest)).unwrap(), bytes);
-        assert_eq!(fs::read_to_string(&credential).unwrap(), "fixture");
+        for auth in &auths {
+            assert_eq!(fs::read_to_string(m.state.join("agents").join(auth)).unwrap(), "fixture");
+        }
         assert_eq!(fs::read_dir(m.state.join("engines")).unwrap().count(), 0);
     }
 }
@@ -869,4 +938,122 @@ fn generation_help_includes_limits_and_recovery_and_rejects_prompt_overwrite() {
     assert!(m.act(Pick::default(), "b/work/prompt.txt").unwrap_err().contains("distinct"));
     assert_eq!(fs::read(prompt).unwrap(), original);
     assert!(m.engine_rows().is_empty());
+}
+
+#[test]
+fn mcp_generate_ignores_null_optional_fields() {
+    let m = machine();
+    let s = mcp::Server {
+        session: Some(CompartmentId::new("company-b").unwrap()),
+        run: Some("media".into()),
+        cwd: m.root.join("b"),
+        config_dir: Some(m.config.clone()),
+        state_dir: m.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+        terminals: Default::default(),
+    };
+    let (ok, text) = tree::mcp_call(
+        &s,
+        "generate",
+        serde_json::json!({
+            "kind": "image",
+            "path": "work/prompt.txt",
+            "out": "work/nulls.png",
+            "engine": null,
+            "try": null,
+            "reference": null,
+            "source_video": null,
+            "submit": null,
+            "poll": null,
+            "resume": null,
+            "prefer": null,
+            "local": null,
+            "max_estimate_microusd": null
+        }),
+    );
+    assert!(ok, "{text}");
+    assert_eq!(fs::read_to_string(m.root.join("b/work/nulls.png")).unwrap(), "A");
+}
+
+#[test]
+fn generation_job_rejects_uppercase_hex_id() {
+    let m = model_machine("http://127.0.0.1:1/v1", "video", "videos");
+    let upper = "0123456789ABCDEF0123456789ABCDEF";
+    let err = generation_jobs::cancel(&m.state, &m.root, upper).unwrap_err();
+    assert!(err.contains("invalid generation job ID"), "{err}");
+    let out = m.video_action(&["--poll", upper]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid generation job ID"), "{out:?}");
+}
+
+#[test]
+fn cancel_during_submit_preserves_provider_id_and_reports_cancelled() {
+    let m = machine();
+    let dir = m.state.join("generation-jobs").join(audit::sha256_hex(m.root.as_os_str().as_encoded_bytes()));
+    let state_clone = m.state.clone();
+    let root_clone = m.root.clone();
+    let dir_clone = dir.clone();
+    let (url, server) = media_server_with_hook(vec![br#"{"id":"video_cancel_1","status":"queued"}"#.to_vec()], move |request| {
+        if request.starts_with("POST /v1/videos ") {
+            let entry = fs::read_dir(&dir_clone)
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|e| e == "json"))
+                .expect("submitting receipt");
+            let id = entry.file_stem().unwrap().to_string_lossy().into_owned();
+            generation_jobs::cancel(&state_clone, &root_clone, &id).unwrap();
+        }
+    });
+    fs::write(m.config.join("connections.toml"), model_config(&url, "video", "videos")).unwrap();
+    fs::write(m.root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"art\",\"provider\"]\n").unwrap();
+    let submit = m.video_action(&["--submit"]);
+    assert!(!submit.status.success());
+    let stderr = String::from_utf8_lossy(&submit.stderr);
+    assert!(stderr.contains("cancelled"), "{stderr}");
+    assert!(!stderr.contains("no confirmed provider ID"), "{stderr}");
+    server.join().unwrap();
+    let entry = fs::read_dir(&dir).unwrap().filter_map(Result::ok).map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "json")).unwrap();
+    let saved: Value = serde_json::from_slice(&fs::read(entry).unwrap()).unwrap();
+    assert_eq!(saved["status"], "cancelled");
+    assert_eq!(saved["remote"], "video_cancel_1");
+}
+
+#[test]
+fn chat_image_transport_accepts_jpeg_data_uri() {
+    use base64::Engine as _;
+    let mut jpeg = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(2, 2).write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(jpeg.get_ref());
+    let reply = serde_json::json!({"choices":[{"message":{"images":[{"image_url":{"url":format!("data:image/jpeg;base64,{encoded}")}}]}}]});
+    let (url, server) = media_server(vec![reply.to_string().into_bytes()]);
+    let m = model_machine(&url, "image", "chat");
+    let out = m.generate_cli(&["--engine", "art"]);
+    assert!(out.status.success(), "{out:?}");
+    let written = fs::read(m.root.join("b/work/result.png")).unwrap();
+    assert!(written.starts_with(b"\x89PNG\r\n\x1a\n"));
+    server.join().unwrap();
+}
+
+#[test]
+fn llms_omits_generation_source_for_non_adapter_without_model_list() {
+    let m = machine();
+    let out = tree::cpt()
+        .args(["llms"])
+        .current_dir(&m.root)
+        .env("CPT_CONFIG_DIR", &m.config)
+        .env("CPT_STATE_DIR", &m.state)
+        .env("OPENAI_API_KEY", "sk-test-123456")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let schema: Value = serde_json::from_str(include_str!("../schemas/cpt.llms-1.schema.json")).unwrap();
+    assert!(jsonschema::is_valid(&schema, &doc), "{doc}");
+    let items = doc["items"].as_array().unwrap();
+    let env_item = items.iter().find(|i| i["found"]["name"] == "openai").expect("detected env key");
+    assert_eq!(env_item["generation"], serde_json::json!([]));
+    assert!(env_item.get("generation_source").is_none());
 }

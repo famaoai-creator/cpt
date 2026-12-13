@@ -256,14 +256,16 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                         missing.push_str(c);
                         missing.push('\n');
                     }
+                    let has_adapter = cpt::adapter::by_name(&f.name).is_some();
                     let generation: Vec<_> =
                         ["image", "video"].into_iter().filter(|kind| cpt::adapter::by_name(&f.name).is_some_and(|a| a.media_job(kind).is_some())).collect();
-                    let (generation, source) = if !f.advertised_generation.is_empty() {
-                        (f.advertised_generation.iter().map(String::as_str).collect(), "model-list")
+                    if !f.advertised_generation.is_empty() {
+                        json!({ "found": f, "defined_in_connections": known, "generation": f.advertised_generation, "generation_source": "model-list" })
+                    } else if has_adapter {
+                        json!({ "found": f, "defined_in_connections": known, "generation": generation, "generation_source": "adapter" })
                     } else {
-                        (generation, "adapter")
-                    };
-                    json!({ "found": f, "defined_in_connections": known, "generation":generation,"generation_source":source })
+                        json!({ "found": f, "defined_in_connections": known, "generation": generation })
+                    }
                 })
                 .collect();
             print_json("cpt.llms/1", &json!(rows));

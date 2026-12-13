@@ -32,7 +32,7 @@ pub struct GenerationOptions {
 }
 
 pub fn accepts_reference(e: &Engine) -> bool {
-    e.generation_model.is_some() || generation_cli::adapter(e).and_then(|a| a.media_job(e.verb.name())).is_some_and(|job| !job.reference_args.is_empty())
+    e.generation_model.is_some() || generation_cli::adapter(e).and_then(|a| a.media_job(e.verb.name())).is_some_and(|job| job.accepts_reference)
 }
 
 pub fn accepts_video(e: &Engine) -> bool {

@@ -122,7 +122,7 @@ cpt generate video work/motion.txt --reference work/edited.png -o work/clip.mp4 
 入力時と変換後の上限はそれぞれ 16 MiB です。画像内に写っている情報は送信されます。
 
 `cpt engines work` の `reference_image` は、CPT がその経路で画像を渡せるかを示します。
-実際に編集できるかはモデルによります。Codex、Chat、Responses、Images（`images/edits`）、
+実際に編集できるかはモデルによります。Codex、Antigravity CLI（`agy`）、Chat、Responses、Images（`images/edits`）、
 Gemini、Videos、Veo に対応しています。参照画像を受け取れないエンジンは
 `chain` でも除外します。Grok CLI とコマンド型エンジンは現在テキスト入力のみです。
 
@@ -167,7 +167,7 @@ MCP の `generate` には `reference`、`prefer`、`local`、`max_estimate_micro
 {"kind":"image","path":"work/edit.txt","reference":"work/photo.jpg","out":"work/edited.png","prefer":"quality","max_estimate_microusd":50000}
 ```
 
-### 既存の Codex・Grok CLI を使う
+### 既存の Codex・Grok・Antigravity CLI を使う
 
 `cpt llms` の `generation` に、各 CLI のアダプターが対応する出力を表示します。
 利用中のアカウントの契約やツールの有効化状況は表示に含みません。
@@ -177,6 +177,13 @@ MCP の `generate` には `reference`、`prefer`、`local`、`max_estimate_micro
 [codex-image]
 kind = "engine"
 model_ref = "codex"
+verb = "image"
+exts = ["txt", "md"]
+network = true
+
+[agy-image]
+kind = "engine"
+model_ref = "agy"
 verb = "image"
 exts = ["txt", "md"]
 network = true
@@ -197,23 +204,25 @@ network = true
 ```
 
 `allow` にはエンジン名と参照先の両方が必要です。例えば Codex の画像なら
-`"codex-image"` と `"codex"` を許可します。CLI はコンパートメントにサインイン済みの
-既定モデルで動きます。通常のエージェントセッションに対するツール制限は変わりません。
+`"codex-image"` と `"codex"`、Antigravity CLI なら `"agy-image"` と `"agy"` を許可します。
+CLI はコンパートメントにサインイン済みの既定モデルで動きます。
+通常のエージェントセッションに対するツール制限は変わりません（Antigravity CLI は画像生成のみ対応し、動画生成には対応しません）。
 
 ```sh
 cpt engines work
 cpt generate image work/prompt.txt -o work/cover.png --engine codex-image
+cpt generate image work/prompt.txt -o work/agy.png --engine agy-image
 cpt generate image work/prompt.txt -o work/other.png --engine grok-image
 cpt generate video work/prompt.txt -o work/clip.mp4 --engine grok-video
 ```
 
 - Unix のネイティブサンドボックスで、ジョブごとに空のホームと作業ディレクトリを作ります。
-  認証には CPT の状態ディレクトリにある `agents/<id>.codex/auth.json` または
-  `agents/<id>.grok/.grok/auth.json` の読み取りだけを許可します。個人用ログインは引き継ぎません。
+  認証には CPT の状態ディレクトリにある `agents/<id>.codex/auth.json`、`agents/<id>.grok/.grok/auth.json`、
+  または `agents/<id>.agy/.gemini/antigravity-cli/antigravity-oauth-token`（unified スロットの場合は `-unified` と `-unified-session`）の読み取りだけを許可します。個人用ログインや OS キーチェーンは引き継ぎません。
   `cpt engines work` で対象コンパートメントに必要なファイルがあるか確認できます。
 - Codex は画像生成を有効にし、シェルや Web 検索等を無効にします。Grok は
-  `image_gen` または `video_gen` を指定します。CLI のバージョンやプランによっては実行に失敗します。
-- ジョブ内に画像（PNG/JPEG）または動画（MP4）がちょうど 1 ファイル必要です。
+  `image_gen` または `video_gen` を指定します。Antigravity CLI（`agy`）は `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` と隔離された `settings.json`・空の `mcp_config.json`・fail-closed の `PreToolUse` フック（`cpt __media-hook agy`）を置き、`image-generator` / `generate_image` と作業ディレクトリの `prompt.txt`・`reference.png` の読み取りだけを許可します。CLI のバージョンやプランによっては実行に失敗します。
+- ジョブの作業ディレクトリと宣言された出力ディレクトリ内に画像（PNG/JPEG）または動画（MP4）がちょうど 1 ファイル必要です。
   JPEG は PNG に変換します。テキストや URL だけの応答、複数ファイル、リンクは採用しません。
   CLI が選んだモデルは推測せず、結果に `adapter` と `tool` を記録します。
 

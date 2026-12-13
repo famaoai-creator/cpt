@@ -13,10 +13,11 @@
 //! refuse with `{"decision": "deny"}`.
 
 use crate::{
-    strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Refusals, Rules, Usage, UsageSource,
+    strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, MediaAuthFile, MediaFile, MediaJob, Reach, Refusals,
+    Rules, Usage, UsageSource,
 };
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Component, Path};
 
 #[derive(Debug)]
 pub struct Agy;
@@ -39,11 +40,98 @@ const SUBAGENTS: &[&str] = &["invoke_subagent", "manage_subagents", "browser_sub
 /// Plans, questions, task lists, and what the agent says to the person.
 const INSIDE: &[&str] = &["task_boundary", "notify_user", "ask_user", "ask_user_question", "todo_write", "update_plan", "list_resources"];
 
+const UNIFIED_AUTH: &[MediaAuthFile] = &[
+    MediaAuthFile {
+        source: ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+        target: ".gemini/antigravity-cli/antigravity-oauth-token-unified-session",
+        optional: false,
+    },
+    MediaAuthFile {
+        source: ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+        target: ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+        optional: false,
+    },
+];
+const STANDARD_AUTH: &[MediaAuthFile] =
+    &[MediaAuthFile { source: ".gemini/antigravity-cli/antigravity-oauth-token", target: ".gemini/antigravity-cli/antigravity-oauth-token", optional: false }];
+
 fn gemini(r: &Rules) -> String {
     format!("{}/.gemini", r.agent_home)
 }
 
 impl Adapter for Agy {
+    fn media_job(&self, output: &str) -> Option<MediaJob> {
+        if output != "image" {
+            return None;
+        }
+        let settings = json!({
+            "permissions": { "allow": [], "ask": [], "deny": ["command(*)", "read_url(*)", "mcp(*)"] },
+            "trustedWorkspaces": [],
+            "allowNonWorkspaceAccess": false,
+            "includeDefaultCustomizations": false,
+        });
+        let mcp = json!({ "mcpServers": {} });
+        let hooks_doc = json!({ "cpt": {
+            "enabled": true,
+            "PreToolUse": [{ "matcher": ".*", "hooks": [{ "type": "command", "timeout": 30, "command":
+                "{hook} || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"the media check could not run\"}'"
+            }] }],
+        }});
+        Some(MediaJob {
+            accepts_reference: true,
+            reference_args: &[],
+            home_var: "HOME",
+            env: &[("AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "true")],
+            auth_sets: &[UNIFIED_AUTH, STANDARD_AUTH],
+            files: vec![
+                MediaFile { path: ".gemini/antigravity-cli/settings.json".into(), content: crate::pretty(&settings) },
+                MediaFile { path: ".gemini/config/mcp_config.json".into(), content: crate::pretty(&mcp) },
+                MediaFile { path: ".gemini/config/hooks.json".into(), content: crate::pretty(&hooks_doc) },
+            ],
+            output_dirs: &[".gemini/antigravity-cli/brain"],
+            tool: "image-generator",
+            args: &[
+                "--dangerously-skip-permissions",
+                "--disable-slash-commands",
+                "--output-format",
+                "json",
+                "--print",
+                "Read prompt.txt in the current directory and use only the image-generator subagent (generate_image) to generate one image matching it. If reference.png exists in the current directory, use it as the reference image. Save the result as result.png in the current directory if the tool allows it.",
+            ],
+        })
+    }
+
+    fn check_media_tool(&self, payload: &Value) -> Option<String> {
+        let Some(tool) = payload["toolCall"]["name"].as_str().or_else(|| payload["tool_name"].as_str()) else {
+            return Some("missing tool name in media hook payload".into());
+        };
+        let args = payload.get("toolCall").and_then(|c| c.get("args")).or_else(|| payload.get("tool_input")).unwrap_or(&Value::Null);
+        match tool {
+            "generate_image" => None,
+            "invoke_subagent" if args["TypeName"].as_str() == Some("image-generator") => None,
+            "read_file" | "view_file" => {
+                let Some(path) = crate::path_in(args, &["Path", "AbsolutePath", "File", "TargetFile"]) else {
+                    return Some(format!("{tool} without a path"));
+                };
+                if path.components().any(|c| matches!(c, Component::ParentDir)) {
+                    return Some("media job may read only prompt.txt or reference.png in its work folder".into());
+                }
+                let mut cs = path.components().filter(|c| !matches!(c, Component::CurDir));
+                let rel_ok = matches!((cs.next(), cs.next()), (Some(Component::Normal(n)), None) if n == "prompt.txt" || n == "reference.png");
+                let cwd_ok = payload["cwd"].as_str().filter(|c| !c.is_empty()).is_some_and(|c| {
+                    let base = Path::new(c);
+                    path == base.join("prompt.txt") || path == base.join("reference.png")
+                });
+                if rel_ok || cwd_ok {
+                    None
+                } else {
+                    Some("media job may read only prompt.txt or reference.png in its work folder".into())
+                }
+            }
+            _ => Some(format!("tool '{tool}' is not allowed in an isolated media job")),
+        }
+    }
+
     fn describe(&self) -> Describe {
         Describe {
             can_disable_subagents: true,
@@ -133,7 +221,7 @@ impl Adapter for Agy {
             (format!("{g}/config/hooks.json"), pretty(&hooks(&hook))),
             (format!("{g}/config/mcp_config.json"), pretty(&mcp)),
         ];
-        let env = vec![("HOME".to_owned(), r.agent_home.clone())];
+        let env = vec![("HOME".to_owned(), r.agent_home.clone()), ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(), "true".to_owned())];
         let mut args = vec!["--dangerously-skip-permissions".to_owned()];
         if let Some(e) = &r.effort {
             args.extend(["--effort".to_owned(), e.clone()]);
@@ -159,6 +247,7 @@ impl Adapter for Agy {
             "find_by_name" => crate::glob_reach(path(&["SearchDirectory", "Path"]).unwrap_or_else(|| cwd.to_path_buf()), a["Pattern"].as_str()),
             "list_dir" => Reach::Files(vec![(Access::Read, path(&["DirectoryPath", "Path"]).unwrap_or_else(|| cwd.to_path_buf()))]),
             "read_url_content" | "search_web" | "read_url" => Reach::Connection(crate::WEB.into()),
+            "generate_image" => Reach::Refuse("image generation sends the session's data to a service outside the compartment's connections; use cpt generate".into()),
             "mcp_tool" | "call_mcp_tool" | "read_mcp_resource" | "list_mcp_resources" => match a["ServerName"].as_str().or_else(|| a["serverName"].as_str()) {
                 Some("cpt") => Reach::Inside,
                 other => Reach::McpServer(other.map(str::to_owned)),

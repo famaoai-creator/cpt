@@ -596,7 +596,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
     // in its agent's own form (cpt::hook); the egress door is cpt's own child and only
     // records under the name.
     let launch = match a.as_slice() {
-        ["hook", ..] | ["__egress-proxy"] => None,
+        ["hook", ..] | ["__media-hook", ..] | ["__egress-proxy"] => None,
         _ => claimed_launch(&cwd, env_session.as_deref())?,
     };
     // What starts agents or runs extensions uses the operator's files only as the person
@@ -889,6 +889,33 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let ok =
                 addr.parse::<std::net::SocketAddr>().ok().is_some_and(|a| std::net::TcpStream::connect_timeout(&a, std::time::Duration::from_secs(2)).is_ok());
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
+        }
+        // Fail-closed hook for an isolated CLI media job.
+        ["__media-hook", name] => {
+            use std::io::Read;
+            let Some(adapter) = cpt::adapter::by_name(name) else {
+                let reason = format!("unknown media adapter '{name}'");
+                println!("{}", hook::deny(&reason));
+                eprintln!("{reason}");
+                return Ok(ExitCode::from(2));
+            };
+            let mut input = String::new();
+            let deny = match std::io::stdin().take(65537).read_to_string(&mut input) {
+                Err(e) => Some(format!("cannot read media hook input: {e}")),
+                Ok(_) if input.len() > 65536 => Some("media hook input exceeds 64 KiB".into()),
+                Ok(_) => match serde_json::from_str::<serde_json::Value>(&input) {
+                    Ok(value) => adapter.check_media_tool(&value),
+                    Err(e) => Some(format!("invalid media hook input: {e}")),
+                },
+            };
+            let out = adapter.render(deny.as_deref());
+            if let Some(s) = out.stdout {
+                println!("{s}");
+            }
+            if let Some(s) = out.stderr {
+                eprintln!("{s}");
+            }
+            Ok(ExitCode::from(out.exit))
         }
         ["secret", rest @ ..] => secret_cmd(rest, env_session.as_deref(), &cwd),
         ["connectors", rest @ ..] => connectors_cmd(rest, env_session.as_deref(), &cwd),

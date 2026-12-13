@@ -73,8 +73,10 @@ struct Client<'a> {
     deadline: Instant,
 }
 
-fn multipart(model: &str, prompt: &str, reference: Option<&[u8]>, field: &str) -> (String, Vec<u8>) {
-    let boundary = format!("cpt-{}", crate::audit::sha256_hex(prompt.as_bytes()));
+fn multipart(model: &str, prompt: &str, reference: Option<&[u8]>, field: &str) -> Result<(String, Vec<u8>), String> {
+    let mut random = [0u8; 16];
+    getrandom::getrandom(&mut random).map_err(|e| e.to_string())?;
+    let boundary = format!("cpt-{}", random.iter().map(|b| format!("{b:02x}")).collect::<String>());
     let mut body = Vec::new();
     for (name, value) in [("model", model), ("prompt", prompt)] {
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
@@ -88,7 +90,7 @@ fn multipart(model: &str, prompt: &str, reference: Option<&[u8]>, field: &str) -
         body.extend_from_slice(b"\r\n");
     }
     body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
-    (format!("multipart/form-data; boundary={boundary}"), body)
+    Ok((format!("multipart/form-data; boundary={boundary}"), body))
 }
 
 impl Client<'_> {
@@ -143,7 +145,7 @@ impl Client<'_> {
             MediaApi::Videos | MediaApi::Veo => unreachable!(),
         };
         let result = if model.api == MediaApi::Images && reference.is_some() {
-            let (mime, data) = multipart(&model.model, prompt, reference, "image");
+            let (mime, data) = multipart(&model.model, prompt, reference, "image")?;
             self.json("images/edits", Some((&mime, &data)), 48 << 20)?
         } else {
             if let Some(bytes) = reference {
@@ -169,9 +171,9 @@ impl Client<'_> {
                     matches!(blob["mimeType"].as_str(), Some("image/png" | "image/jpeg")).then(|| blob["data"].as_str()).flatten()
                 })
             }),
-            MediaApi::Chat => {
-                result["choices"][0]["message"]["images"][0]["image_url"]["url"].as_str().and_then(|data| data.strip_prefix("data:image/png;base64,"))
-            }
+            MediaApi::Chat => result["choices"][0]["message"]["images"][0]["image_url"]["url"]
+                .as_str()
+                .and_then(|data| data.strip_prefix("data:image/png;base64,").or_else(|| data.strip_prefix("data:image/jpeg;base64,"))),
             MediaApi::Responses => result["output"]
                 .as_array()
                 .and_then(|items| items.iter().find(|item| item["type"] == "image_generation_call" && item["status"] == "completed"))
@@ -200,7 +202,7 @@ impl Client<'_> {
             self.json(&format!("models/{model}:predictLongRunning"), Some(("application/json", body.as_bytes())), 1 << 20)
         } else {
             let (field, path) = if edit { ("video", "videos/edits") } else { ("input_reference", "videos") };
-            let (mime, body) = multipart(model, prompt, reference, field);
+            let (mime, body) = multipart(model, prompt, reference, field)?;
             self.json(path, Some((&mime, &body)), 1 << 20)
         }
     }
@@ -232,7 +234,7 @@ impl Client<'_> {
         let path = self.operation_path(model, &id)?;
         // Preserve a valid operation ID even when the provider introduces a new status.
         if *action == Action::Submit {
-            handle.as_deref_mut().ok_or("missing generation receipt")?.update(&id, "submitted", None)?;
+            handle.as_deref_mut().ok_or("missing generation receipt")?.record_submitted(&id)?;
         }
         let mut delay = 1;
         loop {

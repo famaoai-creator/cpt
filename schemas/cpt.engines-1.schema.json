@@ -39,6 +39,8 @@
           "quality_rank": {"type":["integer","null"],"minimum":0,"maximum":65535},
           "source_video":{"type":"boolean"},
           "reference_image": {"type":"boolean"},
+          "model_ref": {"type": ["string", "null"]},
+          "model": {"type": ["string", "null"]},
           "exts": {
             "type": "array"
           },

@@ -44,7 +44,7 @@ fn a_launch_keeps_antigravity_to_the_compartment() {
     assert_eq!(h["cpt"]["Stop"][0]["command"], "CPT_SESSION='b' '/bin/cpt' hook agy");
     assert!(h["cpt"]["Stop"].is_array() && h["cpt"]["SessionStart"].is_array());
     assert_eq!(file("/.gemini/config/mcp_config.json")["mcpServers"]["cpt"]["command"], "/bin/cpt");
-    assert_eq!(l.env, [("HOME".to_owned(), "/s/agents/b.agy".to_owned())]);
+    assert_eq!(l.env, [("HOME".to_owned(), "/s/agents/b.agy".to_owned()), ("AGY_CLI_FORCE_FILE_TOKEN_STORAGE".to_owned(), "true".to_owned())]);
     assert_eq!(l.args, ["--dangerously-skip-permissions", "--effort", "high"]);
 }
 
@@ -65,6 +65,7 @@ fn each_tool_reaches_what_it_names() {
     assert_eq!(c("grep_search", json!({ "Query": "x" })), Reach::Files(vec![(Access::Read, PathBuf::from("/t/b"))]));
     assert_eq!(c("list_dir", json!({ "DirectoryPath": "/t/a" })), Reach::Files(vec![(Access::Read, PathBuf::from("/t/a"))]));
     assert_eq!(c("search_web", json!({ "query": "x" })), Reach::Connection("web".into()));
+    assert!(matches!(c("generate_image", json!({})), Reach::Refuse(r) if r.contains("cpt generate")));
     assert_eq!(c("mcp_tool", json!({ "ServerName": "cpt" })), Reach::Inside);
     assert_eq!(c("mcp_tool", json!({ "ServerName": "gmail" })), Reach::McpServer(Some("gmail".into())));
     assert_eq!(c("something_new", json!({})), Reach::Unknown);
@@ -114,4 +115,44 @@ fn what_a_conversation_used_comes_from_its_transcript() {
     assert_eq!((u[0].input, u[0].cache_read, u[0].output), (2182, 7797, 418));
     assert_eq!((u[0].conversation.as_deref(), u[0].id.as_deref(), u[0].model.as_deref()), (Some("c-1"), Some("c-1:1"), Some("gemini-4-neon-high")));
     assert_eq!(u[0].time, Some(1796480858));
+}
+
+#[test]
+fn media_job_and_hook_allow_only_image_generation_and_job_inputs() {
+    let job = Agy.media_job("image").expect("agy supports image media_job");
+    assert!(job.accepts_reference);
+    assert!(Agy.media_job("video").is_none());
+
+    let call = |name: &str, args: Value| {
+        Agy.check_media_tool(&json!({
+            "hookEventName": "PreToolUse",
+            "cwd": "/job/work",
+            "toolCall": { "name": name, "args": args }
+        }))
+    };
+
+    assert_eq!(call("generate_image", json!({ "Prompt": "sunset" })), None);
+    assert_eq!(call("invoke_subagent", json!({ "TypeName": "image-generator", "Prompt": "sunset" })), None);
+    assert_eq!(call("read_file", json!({ "Path": "prompt.txt" })), None);
+    assert_eq!(call("read_file", json!({ "Path": "./reference.png" })), None);
+    assert_eq!(call("view_file", json!({ "AbsolutePath": "/job/work/prompt.txt" })), None);
+    assert_eq!(call("view_file", json!({ "AbsolutePath": "/job/work/reference.png" })), None);
+
+    for (name, args) in [
+        ("run_command", json!({ "CommandLine": "ls" })),
+        ("search_web", json!({ "query": "x" })),
+        ("read_url_content", json!({ "Url": "https://example.com" })),
+        ("write_file", json!({ "Path": "result.png" })),
+        ("browser_subagent", json!({})),
+        ("mcp_tool", json!({ "ServerName": "cpt" })),
+        ("invoke_subagent", json!({ "TypeName": "self" })),
+        ("invoke_subagent", json!({ "TypeName": "research" })),
+        ("read_file", json!({ "Path": "../secret.txt" })),
+        ("read_file", json!({ "Path": "/etc/passwd" })),
+        ("read_file", json!({ "Path": "/other/prompt.txt" })),
+        ("read_file", json!({ "Path": "sub/prompt.txt" })),
+    ] {
+        assert!(call(name, args).is_some(), "{name} should be refused");
+    }
+    assert!(Agy.check_media_tool(&json!({})).is_some());
 }

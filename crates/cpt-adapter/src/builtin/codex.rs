@@ -52,9 +52,13 @@ const INSIDE: &[&str] = &[
 impl Adapter for Codex {
     fn media_job(&self, output: &str) -> Option<crate::MediaJob> {
         (output == "image").then_some(crate::MediaJob {
+            accepts_reference: true,
             reference_args: &["--image", "reference.png", "--"],
             home_var: "CODEX_HOME",
-            auth: "auth.json",
+            env: &[],
+            auth_sets: &[&[crate::MediaAuthFile { source: "auth.json", target: "auth.json", optional: false }]],
+            files: Vec::new(),
+            output_dirs: &["generated_images"],
             tool: "image_generation",
             args: &[
                 "exec",

@@ -74,9 +74,13 @@ impl Adapter for Grok {
             _ => return None,
         };
         Some(crate::MediaJob {
+            accepts_reference: false,
             reference_args: &[],
             home_var: "GROK_HOME",
-            auth: ".grok/auth.json",
+            env: &[],
+            auth_sets: &[&[crate::MediaAuthFile { source: ".grok/auth.json", target: "auth.json", optional: false }]],
+            files: Vec::new(),
+            output_dirs: &[],
             tool,
             args: &[
                 "--prompt-file",
