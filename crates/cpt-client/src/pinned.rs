@@ -3,8 +3,12 @@
 //! folder, the copy is hashed, and only the copy runs — replacing or rewriting the
 //! original afterwards, or in the middle of a slow read, changes nothing.
 
+use crate::files::Locked;
+use std::fs::File;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// Keep the verified file until the child exits: an interpreter may still need
 /// to open a script after spawn, and Windows can lock a running executable.
@@ -61,6 +65,48 @@ fn command(path: &Path, original: &str) -> Command {
     }
 }
 
+/// How long a copy may stay open for writing in children that have not exec'd yet. A fork
+/// reaches its exec in milliseconds; the rest is for a machine that is very busy.
+const WRITERS_GONE: Duration = Duration::from_secs(10);
+
+/// A new file at `path`, open for writing and locked. The OS keeps the lock until every copy
+/// of this open file is closed, the ones in children being started on other threads too:
+/// [`wait_for_writers`] sees them by it. So it is not a [`Locked`], which unlocks at once.
+fn writer(path: &Path) -> io::Result<File> {
+    let file = File::options().write(true).create_new(true).open(path)?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Wait until no copy of the open file [`writer`] made for `path` is left, at most `limit`.
+fn wait_for_writers(path: &Path, limit: Duration) -> io::Result<()> {
+    let until = Instant::now() + limit;
+    while Locked::take(File::open(path)?)?.is_none() {
+        if Instant::now() >= until {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, format!("still open for writing after {limit:?}; try again")));
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    Ok(())
+}
+
+/// Copy `src` to the new file `copy`, which can be executed when this returns. Linux refuses
+/// to execute a file that anyone has open for writing ("Text file busy"), and a child started
+/// on another thread has a copy of our open file until it execs. The wait is here and not a
+/// retry at the spawn, because a sandbox may be what executes the copy.
+fn copy_to_run(src: &Path, copy: &Path) -> Result<(), String> {
+    // The fault was not seen on these, and the system's own copy keeps what it notes beside
+    // the bytes (macOS: quarantine), which a copy of the bytes alone would drop.
+    if cfg!(any(windows, target_os = "macos")) {
+        return std::fs::copy(src, copy).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()));
+    }
+    let mut from = File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    let mut to = writer(copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+    io::copy(&mut from, &mut to).map_err(|e| format!("{} to {}: {e}", src.display(), copy.display()))?;
+    drop(to);
+    wait_for_writers(copy, WRITERS_GONE).map_err(|e| format!("{}: {e}", copy.display()))
+}
+
 /// The pinned program as a command that runs its own bytes: `prog` is copied to a private
 /// folder, the copy is hashed against `sha256`, and the command runs that copy — what the
 /// pin was checked on. Selected macOS system programs on the read-only OS volume
@@ -82,7 +128,7 @@ pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), Str
     let dir = crate::platform::fresh_private_dir("cpt-pinned").map_err(|e| format!("no private folder for the pinned program: {e}"))?;
     let copy = dir.join(src.file_name().unwrap_or_else(|| std::ffi::OsStr::new("program")));
     let pinned = Pinned { dir: Some(dir.clone()), program: copy.clone() };
-    std::fs::copy(&src, &copy).map_err(|e| format!("{}: {e}", src.display()))?;
+    copy_to_run(&src, &copy)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -127,6 +173,20 @@ mod tests {
         let place = pinned.program.clone();
         drop(pinned);
         assert!(!pinned_dir_remains(&place));
+    }
+
+    #[test]
+    fn a_copy_is_ready_only_when_nobody_has_it_open_for_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("copy");
+        let file = writer(&p).unwrap();
+        // What a child that has not exec'd yet holds: the same open file.
+        let in_child = file.try_clone().unwrap();
+        drop(file);
+        let e = wait_for_writers(&p, Duration::from_millis(20)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+        drop(in_child);
+        wait_for_writers(&p, WRITERS_GONE).unwrap();
     }
 
     #[test]
