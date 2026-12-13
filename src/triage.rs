@@ -16,124 +16,10 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Kind {
-    Action,
-    Info,
-    Noise,
-}
+pub use cpt_services::triage::{is_triage_line, line, Filter, Kind, Triage, Who, ASK};
 
-/// Who does an action.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Who {
-    /// The person whose inbox it came into.
-    Me,
-    /// Someone named: a person in charge, by name or role.
-    Person(String),
-    /// The organisation, a team, no one named.
-    Org,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Triage {
-    pub kind: Kind,
-    #[serde(default)]
-    pub who: Option<Who>,
-    #[serde(default)]
-    pub todo: Option<String>,
-    /// YYYY-MM-DD.
-    #[serde(default)]
-    pub due: Option<String>,
-}
-
-impl Triage {
-    pub fn mine(&self) -> bool {
-        self.kind == Kind::Action && self.who == Some(Who::Me)
-    }
-}
-
-/// What the classifier is asked to add to its answer.
-pub const ASK: &str = "\nThen, on their own lines:\n\
-KIND: action | info | noise   (action: someone has to do something about it; info: worth keeping to read; noise: nothing to keep, such as advertising or automatic notices)\n\
-WHO: me | <name or role of the person in charge> | org   (for an action: me when the person this inbox belongs to must do it themselves, \
-such as a request addressed to them, a reply only they can give, an approval in their name; the name or role when someone else is in charge; \
-org when the team or the organisation does it and no one is named)\n\
-TODO: what is to be done, in one line, in the language of the item (for an action)\n\
-DUE: the date it is due, YYYY-MM-DD, or none";
-
-const KEYS: [&str; 4] = ["kind", "who", "todo", "due"];
-
-/// Whether a line of the answer is one of the triage lines.
-pub fn is_triage_line(line: &str) -> bool {
-    key_of(line).is_some()
-}
-
-fn key_of(line: &str) -> Option<(&'static str, String)> {
-    let l = line.trim().trim_start_matches(['-', '*', ' ']).trim_matches('*');
-    let (k, v) = l.split_once(':').or_else(|| l.split_once('：'))?;
-    let k = k.trim().trim_matches('*').to_lowercase();
-    KEYS.iter().find(|x| **x == k).map(|x| (*x, v.trim().trim_matches('*').trim().to_owned()))
-}
-
-fn kind_of(v: &str) -> Option<Kind> {
-    let v = v.to_lowercase();
-    let first = v.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).unwrap_or_default().to_owned();
-    match first.as_str() {
-        "action" | "要対応" | "対応" => Some(Kind::Action),
-        "info" | "information" | "情報" => Some(Kind::Info),
-        "noise" | "none" | "不要" => Some(Kind::Noise),
-        _ => None,
-    }
-}
-
-fn who_of(v: &str) -> Option<Who> {
-    let t = v.trim().trim_matches(['"', '\'', '「', '」']);
-    if t.is_empty() {
-        return None;
-    }
-    let first = t.split(|c: char| c.is_whitespace() || c == '(' || c == '（').next().unwrap_or_default().to_lowercase();
-    match first.as_str() {
-        "me" | "自分" | "私" | "本人" => Some(Who::Me),
-        "org" | "organisation" | "organization" | "team" | "組織" | "チーム" => Some(Who::Org),
-        "none" | "n/a" | "-" => None,
-        _ => Some(Who::Person(t.chars().take(80).collect())),
-    }
-}
-
-fn due_of(v: &str) -> Option<String> {
-    // The first YYYY-MM-DD in the value.
-    let b: Vec<char> = v.chars().collect();
-    (0..b.len().saturating_sub(9)).map(|i| b[i..i + 10].iter().collect::<String>()).find(|s| {
-        let c: Vec<char> = s.chars().collect();
-        c.iter().enumerate().all(|(i, ch)| if i == 4 || i == 7 { *ch == '-' } else { ch.is_ascii_digit() })
-    })
-}
-
-/// The triage in a classifier's answer, if it gave one.
 pub fn parse(answer: &str) -> Option<Triage> {
-    let mut t = Triage { kind: Kind::Info, who: None, todo: None, due: None };
-    let mut kind = None;
-    for (k, v) in answer.lines().filter_map(key_of) {
-        match k {
-            "kind" => kind = kind.or(kind_of(&v)),
-            "who" => t.who = t.who.or(who_of(&v)),
-            "todo" => {
-                let v: String = v.chars().take(300).collect();
-                if !v.is_empty() && !matches!(v.to_lowercase().as_str(), "none" | "n/a" | "-") {
-                    t.todo.get_or_insert(v);
-                }
-            }
-            "due" => t.due = t.due.or(due_of(&v)),
-            _ => {}
-        }
-    }
-    t.kind = kind?;
-    if t.kind != Kind::Action {
-        t.who = None;
-    }
-    Some(t)
+    cpt_services::triage::parse(answer, |date| crate::clock::parse(date).is_some())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -159,19 +45,25 @@ fn file(state: &Path, c: &CompartmentId) -> PathBuf {
     state.join("intake").join(c.as_str()).join("triage.json")
 }
 
-fn with<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut Vec<Entry>) -> Result<T, String>) -> Result<T, String> {
+fn with_entries<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&Path, Vec<Entry>) -> Result<T, String>) -> Result<T, String> {
     let p = file(state, c);
     let dir = p.parent().expect("in a folder");
     crate::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let _lock = crate::platform::lock_file(&dir.join(".triage.lock"))?;
-    let mut v: Vec<Entry> = match fs::read_to_string(&p) {
+    let v: Vec<Entry> = match fs::read_to_string(&p) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(e) => return Err(format!("{}: {e}", p.display())),
     };
-    let out = f(&mut v)?;
-    crate::channel::write_json(&p, &serde_json::to_value(&v).map_err(|e| e.to_string())?)?;
-    Ok(out)
+    f(&p, v)
+}
+
+fn update<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut Vec<Entry>) -> Result<T, String>) -> Result<T, String> {
+    with_entries(state, c, |p, mut v| {
+        let out = f(&mut v)?;
+        crate::channel::write_json(p, &serde_json::to_value(&v).map_err(|e| e.to_string())?)?;
+        Ok(out)
+    })
 }
 
 /// The subject of the queue note of an action.
@@ -205,7 +97,7 @@ pub fn record(root: &Path, state: &Path, c: &CompartmentId, item: &str, path: &s
     } else {
         None
     };
-    with(state, c, |v| {
+    update(state, c, |v| {
         v.retain(|e| e.tree != tree || e.item != item);
         v.push(Entry {
             tree,
@@ -222,50 +114,19 @@ pub fn record(root: &Path, state: &Path, c: &CompartmentId, item: &str, path: &s
     Ok(question)
 }
 
-/// Which entries to list.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Filter {
-    /// Open actions of the person's own.
-    Mine,
-    /// Open actions of someone named or of the organisation: to follow up.
-    Others,
-    Info,
-    /// Everything, done and noise included.
-    All,
-}
-
-impl Filter {
-    pub fn parse(s: &str) -> Result<Filter, String> {
-        Ok(match s {
-            "me" | "mine" => Filter::Mine,
-            "others" | "follow" => Filter::Others,
-            "info" => Filter::Info,
-            "all" => Filter::All,
-            _ => return Err(format!("{s:?}: me, others, info or all")),
-        })
-    }
-}
-
 /// The triage of every compartment (or of `only`), soonest due first.
 pub fn list(root: &Path, state: &Path, only: Option<&CompartmentId>, f: Filter) -> Result<Vec<Value>, String> {
     let tree = crate::store::tree_identity(root)?;
-    let mut rows: Vec<(String, Value)> = Vec::new();
+    let mut rows = Vec::new();
     for c in crate::intake::compartments(root)? {
         if only.is_some_and(|o| o != &c.id) || !file(state, &c.id).is_file() {
             continue;
         }
-        for e in with(state, &c.id, |v| Ok(v.clone()))? {
+        for e in with_entries(state, &c.id, |_, v| Ok(v))? {
             if e.tree != tree {
                 continue;
             }
-            let open = e.done.is_none();
-            let keep = match f {
-                Filter::Mine => open && e.triage.mine(),
-                Filter::Others => open && e.triage.kind == Kind::Action && !e.triage.mine(),
-                Filter::Info => e.triage.kind == Kind::Info,
-                Filter::All => true,
-            };
-            if !keep {
+            if !f.includes(&e.triage, e.done.is_none()) {
                 continue;
             }
             let who = match &e.triage.who {
@@ -274,7 +135,7 @@ pub fn list(root: &Path, state: &Path, only: Option<&CompartmentId>, f: Filter) 
                 Some(Who::Person(p)) => json!(p),
                 None => Value::Null,
             };
-            let sort = format!("{}{}", e.triage.due.clone().unwrap_or_else(|| "9999".into()), e.at);
+            let sort = (e.triage.due.is_none(), e.triage.due.clone(), e.at);
             rows.push((
                 sort,
                 json!({ "compartment": c.id, "item": e.item, "path": c.dir.join(&e.path), "came_from": e.came_from, "kind": e.triage.kind, "who": who,
@@ -290,7 +151,7 @@ pub fn list(root: &Path, state: &Path, only: Option<&CompartmentId>, f: Filter) 
 pub fn done(root: &Path, state: &Path, item: &str, by: &str, now: i64) -> Result<Value, String> {
     let c = CompartmentId::new(item.split('/').next().unwrap_or_default())?;
     let tree = crate::store::tree_identity(root)?;
-    let q = with(state, &c, |v| {
+    let q = update(state, &c, |v| {
         let e = v.iter_mut().find(|e| e.tree == tree && e.item == item).ok_or(format!("no triage of {item} (cpt intake triage all lists them)"))?;
         e.done = Some(by.into());
         Ok(e.question.clone())
@@ -313,44 +174,4 @@ pub fn logged(t: Option<&Triage>) -> Value {
         json!({ "kind": t.kind, "who": who, "due": t.due })
     })
     .unwrap_or(Value::Null)
-}
-
-/// A short line of the triage, for the person reading a proposal.
-pub fn line(t: &Triage) -> String {
-    let who = match &t.who {
-        Some(Who::Me) => " by you".to_owned(),
-        Some(Who::Org) => " by the organisation".to_owned(),
-        Some(Who::Person(p)) => format!(" by {p}"),
-        None => String::new(),
-    };
-    let kind = match t.kind {
-        Kind::Action => "action",
-        Kind::Info => "info",
-        Kind::Noise => "noise",
-    };
-    let todo = t.todo.as_deref().map(|x| format!(": {x}")).unwrap_or_default();
-    let due = t.due.as_deref().map(|d| format!(" (due {d})")).unwrap_or_default();
-    format!("{kind}{who}{todo}{due}")
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_answer_says_what_is_to_be_done_by_whom() {
-        let t = parse("sample Proposal for the bank\nKIND: action\nWHO: me\nTODO: 提案書をレビューして返信\nDUE: 2026-12-10").unwrap();
-        assert!(t.mine());
-        assert_eq!(t.todo.as_deref(), Some("提案書をレビューして返信"));
-        assert_eq!(t.due.as_deref(), Some("2026-12-10"));
-        let t = parse("x\n- **KIND**: 要対応\n- WHO：田中（営業担当）\nDUE: by 2026-01-05 noon").unwrap();
-        assert_eq!(t.who, Some(Who::Person("田中（営業担当）".into())));
-        assert_eq!(t.due.as_deref(), Some("2026-01-05"));
-        assert!(!t.mine());
-        assert_eq!(parse("x\nKIND: action\nWHO: org\nDUE: none").unwrap().who, Some(Who::Org));
-        let t = parse("x\nKIND: info\nWHO: me\nTODO: none").unwrap();
-        assert_eq!((t.kind, t.who, t.todo), (Kind::Info, None, None));
-        assert!(parse("company-b because it is an invoice").is_none());
-        assert!(is_triage_line("TODO: x") && !is_triage_line("company-b: invoice"));
-    }
 }
