@@ -896,17 +896,97 @@ fn on_enter(root: &Path, config: &Path, state: &Path, c: &Compartment, p: &Proce
     Ok(Some(v))
 }
 
+/// A matter outside an `exclusive` key with a recorded cause to enter it: it is already
+/// under way, so it goes before an item not yet opened (see [`full`]).
+struct Waiter {
+    key: String,
+    /// When it entered the state it waits in (`entered_seq`), then its id: who waited longest.
+    since: (u64, String),
+}
+
+fn key_of<'a>(p: &'a Process, state: &str) -> Option<&'a String> {
+    p.state.get(state).and_then(|s| s.exclusive.as_ref())
+}
+
+/// The active matters of process `name` that wait to enter a key from outside it: not held,
+/// with a recorded cause for an edge into one of the key's states that would not hold them
+/// (`max_visits`).
+fn waiters(
+    root: &Path,
+    state: &Path,
+    p: &Process,
+    name: &str,
+    c: &CompartmentId,
+    all: &BTreeMap<String, Matter>,
+    works: &BTreeMap<String, crate::work::Work>,
+) -> Result<Vec<Waiter>, String> {
+    let mut out = Vec::new();
+    for m in all.values().filter(|m| m.process == name && m.status == Status::Active) {
+        let Some((_, e, _, _)) = cause_for(root, p, m, works) else { continue };
+        let Some(k) = key_of(p, &e.to).filter(|k| key_of(p, &m.state) != Some(*k)) else { continue };
+        let max = p.state.get(&e.to).and_then(|s| s.max_visits);
+        if max.is_some_and(|max| m.visits.get(&e.to).copied().unwrap_or(0) >= max) || crate::autonomy::held(state, &scopes(c, name, &m.id))?.is_some() {
+            continue;
+        }
+        out.push(Waiter { key: k.clone(), since: (m.entered_seq, m.id.clone()) });
+    }
+    Ok(out)
+}
+
 /// Whether state `to` has no room for matter `id` ("" for one not yet open): the active
-/// matters of the process in the states of its `exclusive` key, besides `id`, fill its
-/// `slots`. Counted under the compartment's matter lock (model E7).
-fn full(p: &Process, name: &str, all: &BTreeMap<String, Matter>, id: &str, to: &str) -> bool {
+/// matters of the process in the states of its `exclusive` key, besides `id`, and the
+/// matters that wait to enter the key ahead of it fill its `slots`. Ahead of an item not yet
+/// opened is every waiter; ahead of a waiter, those that waited longer; ahead of a matter
+/// moving inside its key, nobody (it keeps its place, so two matters never wait for each
+/// other). Counted under the compartment's matter lock (model E7).
+fn full(p: &Process, name: &str, all: &BTreeMap<String, Matter>, id: &str, to: &str, waiting: &[Waiter]) -> bool {
     let Some(target) = p.state.get(to) else { return false };
     let Some(k) = &target.exclusive else { return false };
-    let inside = all
+    let inside = all.values().filter(|o| o.id != id && o.status == Status::Active && o.process == name && key_of(p, &o.state) == Some(k)).count();
+    let ahead = match all.get(id) {
+        Some(m) if key_of(p, &m.state) == Some(k) => 0,
+        Some(m) => waiting.iter().filter(|w| &w.key == k && w.since < (m.entered_seq, m.id.clone())).count(),
+        None => waiting.iter().filter(|w| &w.key == k).count(),
+    };
+    inside + ahead >= target.slots.unwrap_or(1) as usize
+}
+
+/// Where a matter waits for a free place (see [`waits_for_place`]).
+#[derive(Debug, serde::Serialize)]
+pub struct Place {
+    /// The state its recorded cause would move it to.
+    pub state: String,
+    pub key: String,
+    pub slots: u32,
+    /// The matters in the key's states now.
+    pub taken_by: Vec<String>,
+    /// The matters that waited longer for the same key, and go first.
+    pub ahead: Vec<String>,
+}
+
+/// Whether matter `m` has its cause recorded and waits only for a free place in a key.
+pub fn waits_for_place(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter) -> Result<Option<Place>, String> {
+    if m.status != Status::Active {
+        return Ok(None);
+    }
+    let (p, _) = declaration(config, c, &m.process)?;
+    let all = load(root, &c.id)?;
+    let works = crate::work::load(root, &c.id)?;
+    let Some((_, e, _, _)) = cause_for(root, &p, m, &works) else { return Ok(None) };
+    let waiting = waiters(root, state, &p, &m.process, &c.id, &all, &works)?;
+    let (Some(k), Some(target)) = (key_of(&p, &e.to), p.state.get(&e.to)) else { return Ok(None) };
+    if !full(&p, &m.process, &all, &m.id, &e.to, &waiting) {
+        return Ok(None);
+    }
+    let taken_by = all
         .values()
-        .filter(|o| o.id != id && o.status == Status::Active && o.process == name && p.state.get(&o.state).and_then(|s| s.exclusive.as_ref()) == Some(k))
-        .count();
-    inside >= target.slots.unwrap_or(1) as usize
+        .filter(|o| o.id != m.id && o.status == Status::Active && o.process == m.process && key_of(&p, &o.state) == Some(k))
+        .map(|o| format!("{}/{}", c.id, o.id))
+        .collect();
+    let mine = (m.entered_seq, m.id.clone());
+    let outside = key_of(&p, &m.state) != Some(k);
+    let ahead = waiting.iter().filter(|w| outside && &w.key == k && w.since < mine).map(|w| format!("{}/{}", c.id, w.since.1)).collect();
+    Ok(Some(Place { state: e.to.clone(), key: k.clone(), slots: target.slots.unwrap_or(1), taken_by, ahead }))
 }
 
 fn hold(root: &Path, state: &Path, c: &CompartmentId, m: &str, reason: &str) -> Result<(), String> {
@@ -956,8 +1036,11 @@ fn tick_one(
     let taken: BTreeSet<String> = ms.values().filter(|m| m.process == name).map(|m| m.item.clone()).collect();
     let mut count = ms.len();
     for item in items(c, &p.open_on.inbox).into_iter().filter(|i| !taken.contains(i)) {
-        // A start state whose key is full: the item waits (opened at a later tick).
-        if full(&p, name, &load(root, &c.id)?, "", &p.start) {
+        // A start state whose key is full, or whose free places matters under way wait to
+        // enter: the item waits (opened at a later tick).
+        let all = load(root, &c.id)?;
+        let waiting = waiters(root, state, &p, name, &c.id, &all, &crate::work::load(root, &c.id)?)?;
+        if full(&p, name, &all, "", &p.start, &waiting) {
             break;
         }
         count += 1;
@@ -1077,7 +1160,7 @@ fn tick_one(
                     break;
                 }
             }
-            if full(&p, name, &all, &id, &e.to) {
+            if full(&p, name, &all, &id, &e.to, &waiters(root, state, &p, name, &c.id, &all, &works)?) {
                 break;
             }
             let mut vars = Map::new();

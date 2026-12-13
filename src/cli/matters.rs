@@ -31,6 +31,12 @@ pub(crate) fn matter_ref(s: &str, root: &Path) -> Result<(cpt::intake::Compartme
     Ok((c, m.to_owned()))
 }
 
+/// A matter whose cause is recorded and that waits only for a free place, in words.
+fn place_words(p: &cpt::matter::Place) -> String {
+    let list = |v: &[String]| if v.is_empty() { "none".to_owned() } else { v.join(", ") };
+    format!("a free place in state {} (key {}, {} at once): taken by {}; waiting longer: {}", p.state, p.key, p.slots, list(&p.taken_by), list(&p.ahead))
+}
+
 /// `cpt process check | list`.
 pub(crate) fn process_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt process", env_session)?;
@@ -128,7 +134,13 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
                 for m in cpt::matter::load(&root, &c.id)?.into_values() {
                     let held = cpt::autonomy::held(&state, &cpt::matter::scopes(&c.id, &m.process, &m.id))?.map(|h| h.scope);
                     let (acts, reason) = writes.waiting(&m, held.as_deref());
+                    // Its cause recorded, only a place missing: say so, not that it waits for one.
+                    let place = match reason {
+                        Wait::Cause | Wait::Work(_) => cpt::matter::waits_for_place(&root, &config, &state, &c, &m).ok().flatten(),
+                        _ => None,
+                    };
                     let waits_for = match reason {
+                        _ if place.is_some() => place.as_ref().map(place_words).unwrap_or_default(),
                         Wait::Settle(unknown) => format!(
                             "someone to say whether write {} was made, no answer to it was recorded (cpt act settle <write> {}|{} --reason <text>){}",
                             unknown.join(", "),
@@ -143,7 +155,8 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
                         Wait::None => String::new(),
                     };
                     out.push(json!({ "matter": format!("{}/{}", c.id, m.id), "process": m.process, "version": m.version, "state": m.state,
-                                     "status": m.status, "since": m.entered_at, "work": m.work, "held": held, "waits_for": waits_for, "acts_waiting": acts, "vars": m.vars }));
+                                     "status": m.status, "since": m.entered_at, "work": m.work, "held": held, "waits_for": waits_for,
+                                     "waits_for_place": place, "acts_waiting": acts, "vars": m.vars }));
                 }
             }
             print_json("cpt.matter-list/1", &json!(out));
@@ -153,8 +166,10 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             let (c, id) = matter_ref(r, &root)?;
             let m = cpt::matter::load(&root, &c.id)?.remove(&id).ok_or_else(|| CptError::not_found(format!("no matter {r}")))?;
             let held = cpt::autonomy::held(&state, &cpt::matter::scopes(&c.id, &m.process, &m.id))?;
+            let place = cpt::matter::waits_for_place(&root, &config, &state, &c, &m).ok().flatten();
             let mut v = json!(m);
             v["held"] = json!(held.map(|h| json!({ "scope": h.scope, "reason": h.reason })));
+            v["waits_for_place"] = json!(place);
             print_json("cpt.matter/1", &v);
             Ok(ExitCode::SUCCESS)
         }
