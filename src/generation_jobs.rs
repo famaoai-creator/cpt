@@ -133,7 +133,7 @@ pub(crate) struct Handle {
     path: PathBuf,
     job: Job,
     // One polling process, independent of the brief cancellation/commit lock.
-    _worker: fs::File,
+    _worker: platform::Locked,
 }
 impl Handle {
     pub fn open(state: &Path, root: &Path, action: &Action, engine: &str, binding: String) -> Result<Self, String> {
