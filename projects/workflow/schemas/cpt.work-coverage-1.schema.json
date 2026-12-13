@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work-coverage/1",
+  "title": "Expected Work coverage and recorded person activity after opening",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "expected",
+    "registered",
+    "missing",
+    "coverage",
+    "person_opened",
+    "intervened",
+    "intervention_share"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.work-coverage/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "expected": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "registered": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "missing": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string"
+      }
+    },
+    "coverage": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "person_opened": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "intervened": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "intervention_share": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "unreferenced_work": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "All Work in the compartment opened without an external reference, across all periods."
+    },
+    "intervened_refs": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string"
+      },
+      "description": "Expected references with person activity after opening."
+    }
+  }
+}

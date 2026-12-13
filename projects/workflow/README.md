@@ -162,3 +162,31 @@ cpt-kyberion-migrate tenants apply   /path/to/kyberion /path/to/cpt/tree /absolu
 - **作る：** `cpt new` と同じく、端末の人か、方針の `new` の live な規則があるプログラムだけが作れます。
 - **出してよい先（allow）：** テナントの `provider_attestations` で学習利用なし（`training_use = "none"`）と証明された LLM（いまは `claude`）と、`writer` 役割（シェルなし・接続なし・`work/` だけ書く）を足したラベルを、`cpt label propose` で案として出します。ラベルの `allow` を広げるのは人の判断なので、移行 CLI はラベルを書きません。人が `cpt queue` で `apply` と一語答えると適用されます。`cpt new` が作ったままでないラベル（すでに編集されたもの）には案を出しません。
 - 証明の根拠（`basis`）と表示名は、案のラベルのコメントと理由に残ります。改行などの制御文字は空白に置き換え、コメントから設定の行が生まれないようにします。
+
+## 予定業務の登録率と本人介入率
+
+`cargo install --locked --path projects/workflow --bin cpt-work-coverage` で導入します。
+会社ごとに、カレンダーや案件台帳から今回の対象を用意します。月次業務は月を含めて、毎回別の参照にします。
+Work の登録時に `cpt work open` の `--ref` と `--source-sha256` に参照と元資料の SHA-256 を渡します。
+
+その会社のコンパートメント内で、セッションの外から実行します。
+
+```sh
+echo '{"compartment":"company-a","expected":["board/2026-12","close/2026-12"]}' | cpt-work-coverage
+```
+
+入力は 1 MiB 以内、参照は重複なしで最大 10,000 件です。参照には英数字と `._:/-` を 1〜128 文字使えます。
+出力は [cpt.work-coverage/1](schemas/cpt.work-coverage-1.schema.json) です。
+
+- `coverage` は予定件数のうち同じ参照で Work が登録された割合です。`missing` は未登録の参照です。完了や AI による発見の有無は判定しません。
+- `person_opened` は本人が登録した件数です。`intervened` は登録後に本人の Work 操作（納品や判定など）が一度でも記録された件数です。`intervention_share` はこの件数を登録済み件数で割ります。未完了も含みます。
+- 割合は 0〜1 で、分母が 0 なら null です。本人の判定には監査上の `person:` を使います。口頭の指示や別の経路での介入は含みません。
+
+実行ごとに対象会社の監査記録を先頭から読みます。期間は予定リストで決まります。
+参照のない Work や保存期間外の記録とは照合できません。監査行が 4 MiB を超えた場合や読み取りエラー時は集計を中止します。
+
+定期実行には `cpt-work-coverage --check < plan.json` を使います。未登録がある場合と予定が空の場合は JSON を出して終了コード 3 を返します。通常は集計成功で 0、入力や取得の失敗で 1、引数や呼び出し方の誤りで 2 です。
+
+- `intervened_refs` は登録後に本人が操作した予定業務の参照一覧です。
+- `unreferenced_work` はその会社の Work 全体で参照を持たない件数です。予定期間外も含み、未登録件数には加算しません。
+- `work inventory`（応答上限 16 MiB）で Work がなければ監査走査を省きます。登録時のハッシュが一致しない場合や集計中に新しい Work を検出した場合は再実行してください。繰り返す場合は監査記録の保持範囲と整合性を確認してください。

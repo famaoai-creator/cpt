@@ -4,6 +4,8 @@
 
 [10 分で試す](#demo) · [運用リファレンス](docs/operations.md) · [設計と保証範囲](docs/core-model.md) · [公開 API](docs/core-surface.md)
 
+会社ごとの予定業務と登録済みの Work を照合し、未登録の業務と登録後の本人介入率を確認するには、[Workflow の集計コマンド](projects/workflow/README.md#予定業務の登録率と本人介入率)を使います。
+
 <a id="demo"></a>
 
 ## 10 分で試す — A 社の資料を B 社に開示する
