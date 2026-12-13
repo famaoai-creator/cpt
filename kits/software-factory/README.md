@@ -224,9 +224,11 @@ the last of its `acts`.
   the check of the base's own CI is the net for that. To ask for more, turn on "require
   branches to be up to date" on GitHub: its refusal then leaves the merge to you.
 - **The second reader** reads `work/reviews/<matter>.merge.md`: the checks, the whole difference,
-  and the tests taken out or changed (T1, T2, …), each of which it must answer for. cpt counts
-  its first word only: anything but OK leaves the merge to you. A rule without `keys` merges
-  with no second reader.
+  and the tests taken out or changed (T1, T2, …), each of which it must answer for. cpt reads
+  only the verdict line it asked for (`VERDICT <token>: OK`, with a token cpt chose; a
+  verdict written in the notes is not one). An answer without that line is asked once more for
+  it; anything but OK then leaves the merge to you. A rule without `keys` merges with no
+  second reader.
 - **Stopping it**: `cpt hold` on the compartment, the matter, the process or `decision:act`
   stops a merge up to the moment the connector is called.
 - **After the factory's merge**: the matter follows the checks of the commit its merge made on

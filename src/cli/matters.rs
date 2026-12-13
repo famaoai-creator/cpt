@@ -227,7 +227,7 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
         }
         let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(state, &e));
         let task = format!(
-            "Read this write cpt would make for {} and answer OK if it should be made, else say why not:\n{}",
+            "Read this write cpt would make for {}. Your verdict is OK if it should be made, else CONCERNS: say why not.\n{}",
             e.compartment,
             serde_json::to_string_pretty(&e).unwrap_or_default()
         );
@@ -414,8 +414,10 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let mctx = e.matter.as_deref().map(|m| cpt::act::matter_allows(&root, &config, &state, &c, m, &e.action(), &e.args)).transpose()?;
             let subject = format!("{c}:{id}");
             let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e));
-            let task =
-                format!("Read this write and answer OK if it should be made, else say why not:\n{}", serde_json::to_string_pretty(&e).unwrap_or_default());
+            let task = format!(
+                "Read this write. Your verdict is OK if it should be made, else CONCERNS: say why not.\n{}",
+                serde_json::to_string_pretty(&e).unwrap_or_default()
+            );
             let (by, _) = person_or_rule("cpt act deliver", &a, env_session, &root, Some((&c, task)))?;
             let answer = cpt::act::deliver(&root, &config, &state, &c, &id, &by, cpt::clock::now_unix());
             let outcome = cpt::act::outcome_of(&answer);
