@@ -238,6 +238,8 @@ pub fn run(
     let ext = format!("work:{}/{}", c.id, w.id);
     let mut last = Handed { role: orchestrator.to_owned(), ..Default::default() };
     let mut failed: Option<String> = None;
+    // What the person said and answered about the work goes to whoever plans or does it.
+    let record = crate::on_record::for_next_task(&place.root, state, w)?;
     loop {
         // Its matter ended: nobody waits for the work, so nobody plans or directs it again.
         // What the steps wrote stays, and the book keeps them for a person who hands it on.
@@ -260,7 +262,7 @@ pub fn run(
                 book.replans += 1;
             }
             let bounds = Bounds { compartment: c, team, steps, artifacts: artifacts.clone(), done: done.clone() };
-            let task = plan_task(w, c, team, steps, failed.as_deref(), &done);
+            let task = format!("{}{record}", plan_task(w, c, team, steps, failed.as_deref(), &done));
             let h = agent.ask(&c.dir, orchestrator, book.conversation.as_deref(), &task, &format!("{ext}:plan"));
             if h.conversation.is_some() {
                 book.conversation = h.conversation.clone();
@@ -319,7 +321,7 @@ pub fn run(
             }
             let files: Vec<PathBuf> = s.writes.iter().map(|f| c.dir.join(f)).collect();
             let before: Vec<Option<String>> = files.iter().map(|f| hash_of(f)).collect();
-            let h = agent.ask(&c.dir, &s.role, None, &step_task(w, c, s, &plan), &format!("{ext}:step:{}", s.id));
+            let h = agent.ask(&c.dir, &s.role, None, &format!("{}{record}", step_task(w, c, s, &plan)), &format!("{ext}:step:{}", s.id));
             let after: Vec<Option<String>> = files.iter().map(|f| hash_of(f)).collect();
             let outcome = if after.iter().any(Option::is_none) {
                 "no_evidence"
@@ -469,6 +471,7 @@ fn direct(
     if let Some(n) = w.rework_note.as_deref().filter(|n| !n.trim().is_empty()) {
         t.push_str(&format!("A person sent it back: {n}\n"));
     }
+    t.push_str(&crate::on_record::for_next_task(&place.root, state, w)?);
     let h = agent.ask(&c.dir, orchestrator, book.conversation.as_deref(), &t, &grant_ref(&c.id, &w.id, &nonce));
     let _ = fs::remove_file(&gp);
     let _ = fs::remove_file(gp.with_extension("lock"));

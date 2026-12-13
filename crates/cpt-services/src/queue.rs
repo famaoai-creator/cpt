@@ -79,6 +79,49 @@ pub struct Question<C> {
     /// It may be shown elsewhere; an answer from elsewhere is refused.
     #[serde(default)]
     pub person_only: bool,
+    /// The person's answer is recorded as the decision of this issue of the decisions
+    /// ledger (a session asked so). Such a question is the person's only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decides: Option<Decides>,
+}
+
+/// The issue a question decides, and what came of its answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decides {
+    pub case: String,
+    pub issue: String,
+    /// The decision that stood when it was asked (`E-0003`), which the answer replaces;
+    /// `None`: none stood. One that changed since is not replaced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+    /// The decision the answer was recorded as.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded: Option<String>,
+    /// Why the answer was recorded as no decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_decided: Option<String>,
+}
+
+impl Decides {
+    /// What the person is shown before the question: which issue the answer decides, and
+    /// what it replaces.
+    pub fn notice(&self, title: &str) -> String {
+        let replaces = match &self.replaces {
+            Some(e) => format!("replaces the decision that stands ({e})"),
+            None => "no decision stands yet".to_owned(),
+        };
+        let (case, issue) = (&self.case, &self.issue);
+        format!("[Your answer is recorded as the decision of {case}/{issue} ({title}) in the decisions ledger; it {replaces}. Answer at the terminal.]")
+    }
+
+    /// What came of the answer, for the session that asked.
+    pub fn outcome(&self) -> Option<String> {
+        match (&self.recorded, &self.not_decided) {
+            (Some(e), _) => Some(format!("recorded as decision {e} of {}/{}", self.case, self.issue)),
+            (None, Some(why)) => Some(format!("{}/{} was not decided: {why}", self.case, self.issue)),
+            (None, None) => None,
+        }
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -172,6 +215,7 @@ impl<C: Eq + std::hash::Hash> Store<C> {
                 carries,
                 reminded: None,
                 person_only,
+                decides: None,
             });
         }
     }

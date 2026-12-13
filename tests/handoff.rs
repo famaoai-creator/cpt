@@ -744,6 +744,87 @@ fn a_review_whose_second_ask_for_the_verdict_failed_is_asked_again_too() {
     }
 }
 
+/// A session's question to the person, put as `ask_person` puts it.
+fn ask(t: &T, question: &str, run: &str) -> String {
+    let c = CompartmentId::new("company-b").unwrap();
+    cpt::queue::put(&t.root, &t.state, &c, cpt::queue::Kind::Answer, question, &[], &format!("run:{run}"), false, 1000).unwrap()
+}
+
+/// The person answers it at the terminal, as `cpt queue answer` does.
+fn answer(t: &T, q: &str, text: &str) {
+    cpt::queue::answer(&t.root, &t.state, &t.config, q, "", text, "person:test", "terminal", 1001).unwrap();
+}
+
+#[test]
+fn the_persons_answers_and_notes_about_a_work_come_with_its_next_task_with_who_and_when() {
+    let t = tree(LABEL);
+    let (a, p) = (Fake::new(true), t.place());
+    t.drop_doc("q.txt", "hello");
+    t.run(Pick::Due(3), &a);
+    assert!(!a.seen.lock().unwrap()[0].2.contains("On record"), "nothing on record adds nothing to the task");
+    // Its session (run r1) asked twice; the person answered one after it ended. Another
+    // run's question is not this work's.
+    let (q1, _) = (ask(&t, "Formal or casual?", "r1"), ask(&t, "Which date?", "r1"));
+    ask(&t, "Unrelated?", "r-other");
+    answer(&t, &q1, "formal");
+    work::verdict(&p, "w1", Verdict::Rework, "Be shorter", "person:test").unwrap();
+    t.run(Pick::Due(3), &a);
+    let task = a.seen.lock().unwrap()[1].2.clone();
+    assert!(task.contains("On record about work w1"), "{task}");
+    assert!(task.contains("run:r1 asked the person (q1, work w1): Formal or casual?") && task.contains("by person:test via terminal: formal"), "{task}");
+    assert!(task.contains("Which date?") && task.contains("not answered yet") && !task.contains("Unrelated?"), "{task}");
+    assert!(task.contains("person:test (verdict of work w1): Be shorter"), "{task}");
+    // The reason the person gave for more rounds is told to the next task too.
+    work::verdict(&p, "w1", Verdict::Rework, "sign as the sales team", "person:test").unwrap();
+    work::more_rounds(&p, "w1", 1, "Person: the date is the 20th", "person:test").unwrap();
+    t.run(Pick::Due(3), &a);
+    let task = a.seen.lock().unwrap()[2].2.clone();
+    assert!(task.contains("person:test (rounds of work w1): Person: the date is the 20th"), "{task}");
+}
+
+#[test]
+fn the_reviewer_is_told_what_is_on_record_about_the_work_or_that_nothing_is() {
+    let label = LABEL.replace("[intake.docs]", REVIEWED).replace("rounds = 2", "rounds = 2\nreview = \"checker\"");
+    let t = tree(&label);
+    /// Its first session asks while it runs, and the person answers then.
+    struct Asks<'a>(Fake, &'a T);
+    impl Agent for Asks<'_> {
+        fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
+            let mut h = self.0.ask(dir, role, resume, task, ext);
+            if role == "writer" && h.run.as_deref() == Some("r1") {
+                answer(self.1, &ask(self.1, "Formal or casual?", "r1"), "formal");
+            }
+            if role == "checker" {
+                h.answer = tree::verdict_line(task, "OK");
+            }
+            h
+        }
+    }
+    t.drop_doc("a.txt", "one");
+    t.drop_doc("b.txt", "two");
+    let a = Asks(Fake::new(true), &t);
+    t.run(Pick::Due(3), &a);
+    let seen = a.0.seen.lock().unwrap().clone();
+    let reviews: Vec<&String> = seen.iter().filter(|s| s.0 == "checker").map(|s| &s.2).collect();
+    assert_eq!(reviews.len(), 2);
+    assert!(reviews[0].contains("Formal or casual?") && reviews[0].contains("by person:test via terminal: formal"), "{}", reviews[0]);
+    assert!(reviews[1].contains("On record about work w2: nothing"), "{}", reviews[1]);
+    assert!(!reviews[0].contains("after the agent's turn"), "what cpt settled is not the person's word: {}", reviews[0]);
+}
+
+#[test]
+fn a_rules_keys_read_what_is_on_record_about_the_works_a_matter_opened() {
+    let t = tree(LABEL);
+    let p = t.place();
+    let record = |m: &str| cpt::on_record::of_matter(&t.root, &t.state, &p.compartment, m).unwrap().text(&format!("matter {m}"));
+    assert!(record("m1").contains("On record about matter m1: nothing"), "{}", record("m1"));
+    let w = work::open(&p, "fix it", vec![work::Criterion::Artifact(t.root.join("company-b/work/replies/x.md"))], "matter:m1").unwrap();
+    work::handoff(&p, &w, &Handed { role: "writer".into(), run: Some("r9".into()), ..Default::default() }, "matter:m1").unwrap();
+    answer(&t, &ask(&t, "Option A or B?", "r9"), "A");
+    assert!(record("m1").contains("Option A or B?") && record("m1").contains("by person:test via terminal: A"), "{}", record("m1"));
+    assert!(!record("m2").contains("Option A"), "another matter's works are not on its record");
+}
+
 #[test]
 fn works_opened_at_once_get_numbers_of_their_own() {
     let t = tree(LABEL);

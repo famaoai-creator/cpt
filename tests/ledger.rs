@@ -214,6 +214,102 @@ fn the_policy_is_an_operator_file_and_every_record_names_it() {
     assert!(ledger::policy(Some(&config), &p.compartment).is_err(), "unknown keys are refused");
 }
 
+/// A session's question may decide an issue: the person is shown that first, only the person
+/// answers it (at the terminal), and the answer is recorded as the issue's decision, replacing
+/// the one shown. Any other answer decides nothing. The running session is told the answer
+/// and what came of it once, with the next call that goes through.
+#[test]
+fn a_question_that_decides_an_issue_is_the_persons_and_its_answer_is_recorded_as_the_decision() {
+    let t = tree();
+    let (p, tr) = (&t.p, &t._t);
+    let i = ledger::raise(p, "req", "delivery date", None, None, PERSON, Default::default()).unwrap();
+    let server = cpt::mcp::Server {
+        session: Some(p.compartment.clone()),
+        run: Some("r-ask".into()),
+        cwd: p.dir.clone(),
+        config_dir: Some(tr.config.clone()),
+        state_dir: tr.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+        terminals: Default::default(),
+    };
+    let call = |name: &str, args: serde_json::Value| tree::mcp_call(&server, name, args);
+    let (ok, out) = call("ask_person", json!({ "question": "Which delivery date?", "decides": "req/I-0099" }));
+    assert!(!ok && out.contains("no issue I-0099"), "{out}");
+    let (ok, out) = call("ask_person", json!({ "question": "Which delivery date?", "decides": format!("req/{i}") }));
+    assert!(ok && out.contains("asked as q1") && out.contains("only the person answers it"), "{out}");
+    // Wherever it is shown, it starts with what the answer does; no rule and no channel answers it.
+    let q = cpt::queue::get(&tr.state, "q1").unwrap();
+    assert!(q.title.starts_with("[Your answer is recorded as the decision of req/I-0001 (delivery date)"), "{}", q.title);
+    assert!(q.title.contains("no decision stands yet") && q.title.ends_with("Which delivery date?"), "{}", q.title);
+    assert!(q.person_only && !q.answer_candidate());
+    let refused = cpt::queue::answer(&p.root, &tr.state, &tr.config, "q1", "", "2027-03-31", PERSON, "company-b/ops", 1).unwrap_err();
+    assert!(refused.message.contains("the person's to answer"), "{refused}");
+    let now = cpt::clock::now_unix();
+    let v = cpt::queue::answer(&p.root, &tr.state, &tr.config, "q1", "2027-03-31", "", PERSON, "terminal", now).unwrap();
+    assert_eq!(v["done"]["decision"], "recorded as decision E-0002 of req/I-0001", "{v}");
+    let current = || ledger::issues(&p.root, &p.compartment, Some("req"), View::default()).unwrap().remove(0).current.unwrap();
+    let d = current();
+    assert_eq!((d.event.as_str(), d.value.clone(), d.decided_by.to_string()), ("E-0002", json!("2027-03-31"), PERSON.to_owned()));
+    // A call that fails tells its error alone; the next that goes through tells the answer, once.
+    let (ok, out) = call("work_show", json!({ "id": "w9" }));
+    assert!(!ok && !out.contains("2027-03-31"), "{out}");
+    let (ok, out) = call("work_list", json!({}));
+    assert!(ok && out.contains("q1 (person:t, ") && out.contains("2027-03-31 (recorded as decision E-0002 of req/I-0001)"), "{out}");
+    assert!(!call("work_list", json!({})).1.contains("q1"), "told once");
+    // The next question shows the decision it would replace; an answer that is not the
+    // person's at the terminal is kept, decides nothing, and the session is told so.
+    let (ok, out) = call("ask_person", json!({ "question": "Still the 31st?", "decides": format!("req/{i}") }));
+    assert!(ok, "{out}");
+    let q = cpt::queue::get(&tr.state, "q2").unwrap();
+    assert!(q.title.contains("replaces the decision that stands (E-0002)"), "{}", q.title);
+    let v = cpt::queue::answer(&p.root, &tr.state, &tr.config, "q2", "", "2027-04-30", "policy:r-x", "terminal", now).unwrap();
+    assert!(v["done"]["decision"].as_str().unwrap().contains("was not decided: only the person decides it"), "{v}");
+    assert_eq!(current().event, "E-0002", "nothing was recorded");
+    let answers = call("ask_answers", json!({})).1;
+    assert!(answers.contains("2027-04-30 (req/I-0001 was not decided"), "{answers}");
+}
+
+/// A deciding question's answer is saved before the ledger is written, and what came of it
+/// after. A session that calls in between is not told the answer yet: told then, it would be
+/// told without whether its issue was decided, and never again.
+#[test]
+fn a_session_is_told_a_deciding_answer_only_with_whether_it_decided() {
+    let t = tree();
+    let (p, tr) = (&t.p, &t._t);
+    let i = ledger::raise(p, "req", "delivery date", None, None, PERSON, Default::default()).unwrap();
+    let server = cpt::mcp::Server {
+        session: Some(p.compartment.clone()),
+        run: Some("r-gap".into()),
+        cwd: p.dir.clone(),
+        config_dir: Some(tr.config.clone()),
+        state_dir: tr.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+        terminals: Default::default(),
+    };
+    let call = |name: &str, args: serde_json::Value| tree::mcp_call(&server, name, args);
+    assert!(call("ask_person", json!({ "question": "Which delivery date?", "decides": format!("req/{i}") })).0);
+    // The queue as it is between the two writes: answered, nothing known of the decision yet.
+    let path = tr.state.join("queue").join("queue.json");
+    let mut queue: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    queue["questions"][0]["state"] = json!("answered");
+    queue["questions"][0]["answer"] = json!({ "word": "", "note": "2027-03-31", "by": PERSON, "via": "terminal", "at": 1 });
+    fs::write(&path, serde_json::to_vec(&queue).unwrap()).unwrap();
+    let (ok, out) = call("work_list", json!({}));
+    assert!(ok && !out.contains("2027-03-31"), "{out}");
+    let answers = call("ask_answers", json!({})).1;
+    assert!(!answers.contains("2027-03-31"), "{answers}");
+    // Once what came of it is saved, it is told, with it, once.
+    queue["questions"][0]["decides"]["not_decided"] = json!("the ledger refused it");
+    fs::write(&path, serde_json::to_vec(&queue).unwrap()).unwrap();
+    let out = call("work_list", json!({})).1;
+    assert!(out.contains("2027-03-31 (req/I-0001 was not decided: the ledger refused it)"), "{out}");
+    assert!(!call("work_list", json!({})).1.contains("2027-03-31"), "told once");
+}
+
 /// What a person records (decided, ...) a program records by a `decisions` rule naming the
 /// event, in the rule's name; a session never does.
 #[test]

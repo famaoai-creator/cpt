@@ -882,6 +882,51 @@ fn a_keyed_act_rule_decides_at_the_matter_tick_and_a_key_that_says_no_leaves_the
     assert!(qs.iter().any(|q| q.state == cpt::queue::State::Open && q.decision == "act" && !q.title.contains("next tick")), "{qs:?}");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn a_programs_delivery_gives_the_keys_what_is_on_record_about_the_matter_and_a_persons_does_not_need_it() {
+    let t = T::new();
+    t.opened();
+    // The judge says OK only when its question carries the matter's record.
+    let (judge, sha) = script(
+        &t,
+        "judge-record",
+        "q=$(/usr/bin/sed 's/.*\"question\":\"\\([^\"]*\\)\".*/\\1/' \"$1\")\n\
+         if /usr/bin/grep -q 'On record about matter m1' \"$q\"; then echo '{\"value\": 0.9}'; else echo '{\"value\": 0.1}'; fi",
+    );
+    fs::write(
+        t.config.join("judges.toml"),
+        format!("[judge.risk]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nkind = \"score\"\npass_at = 0.8\n", judge.display()),
+    )
+    .unwrap();
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nkeys = [\"judge:risk\"]\n");
+    let request = |title: &str| {
+        let (ok, v, all) =
+            t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", &json!({ "title": title }).to_string(), "--matter", "m1"]);
+        assert!(ok && v["done"] == false, "{all}");
+        v["act"].as_str().unwrap().to_owned()
+    };
+    // A program's delivery: the keys read the record, and their OK makes the write.
+    let a = request("a");
+    let (ok, v, all) = t.cpt(&["act", "deliver", &a]);
+    assert!(ok && v["outcome"] == "ok", "{all}");
+    assert_eq!(t.seen().len(), 1);
+    // The record cannot be read: a program's delivery is refused (fail closed) ...
+    let b = request("b");
+    tree::w(&t.state.join("queue/queue.json"), "not json");
+    let (ok, _, all) = t.cpt(&["act", "deliver", &b]);
+    assert!(!ok && all.contains("what is on record about matter m1"), "{all}");
+    assert_eq!(t.seen().len(), 1);
+    // ... and the person's, which no key reads, is made all the same.
+    let grant = tree::console_grant(&t.state, &t.root);
+    let mut c = tree::cpt();
+    c.args(["act", "deliver", &b]).current_dir(&t.root).stdin(Stdio::null());
+    t.env(&mut c);
+    let o = c.env("CPT_CONSOLE_GRANT", grant).output().unwrap();
+    assert!(o.status.success(), "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert_eq!(t.seen().len(), 2);
+}
+
 #[test]
 fn the_persons_queue_shows_waiting_writes_and_what_a_filter_holds_and_answers_them() {
     let t = T::new();

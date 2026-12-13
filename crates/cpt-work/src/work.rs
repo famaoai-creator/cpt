@@ -137,6 +137,23 @@ pub struct Work<C> {
     /// stands, `cpt decisions affected` names the work.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<String>,
+    /// What a person wrote when deciding about it (a verdict's note, the reason for more
+    /// rounds), in log order: told to the agents that work on it or judge it as the person's.
+    #[serde(skip)]
+    pub said: Vec<Said>,
+    /// The launches (`cpt run`) that worked on it or reviewed it: what they asked the person
+    /// is on record with it.
+    #[serde(skip)]
+    pub runs: Vec<String>,
+}
+
+/// A person's words about a work: the event they came with, who, when (the log's time).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Said {
+    pub event: String,
+    pub by: String,
+    pub at: String,
+    pub note: String,
 }
 
 /// One externally owned revision imported into CPT Work.
@@ -308,6 +325,8 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                         steps: Vec::new(),
                         out: Vec::new(),
                         decisions: Vec::new(),
+                        said: Vec::new(),
+                        runs: Vec::new(),
                     },
                 );
             }
@@ -315,6 +334,15 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                 let w = works.get_mut(&id).ok_or_else(|| format!("audit log names unknown work {id}"))?;
                 if let Some(n) = l["note"].as_str().filter(|n| !n.is_empty()) {
                     w.notes.push(format!("{ev} by {by}: {n}"));
+                    // Only what the person decided: cpt records the evidence and delivery it
+                    // settles after an agent's turn under the name of who handed the work on.
+                    if by.starts_with("person:") && matches!(ev, "verdict" | "rounds" | "retract") {
+                        let at = l["time"].as_str().unwrap_or_default().to_owned();
+                        w.said.push(Said { event: ev.to_owned(), by: by.clone(), at, note: n.to_owned() });
+                    }
+                }
+                if let Some(r) = l["run"].as_str().filter(|r| !r.is_empty() && !w.runs.iter().any(|x| x == r)) {
+                    w.runs.push(r.to_owned());
                 }
                 // Whether an agent may still be started for it by itself: a recipe's work
                 // with a round left.

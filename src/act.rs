@@ -804,13 +804,19 @@ pub fn keys_wait(rule: &str) -> String {
 
 /// What a rule's keys read about a waiting write, whoever asks them (a tick, or a program's
 /// `cpt act deliver`): one text, so that what a key said about an unchanged write is
-/// remembered whichever way it is asked again.
-pub fn key_task(e: &Envelope) -> String {
-    format!(
+/// remembered whichever way it is asked again. The keys judge with what the person said and
+/// answered about the matter's works (when that changes, the text does, and they read it anew).
+pub fn key_task(root: &Path, state: &Path, e: &Envelope) -> Result<String, String> {
+    let mut task = format!(
         "Read this write cpt would make for {}. Your verdict is OK if it should be made, else CONCERNS: say why not.\n{}",
         e.compartment,
         serde_json::to_string_pretty(e).unwrap_or_default()
-    )
+    );
+    if let Some(m) = e.matter.as_deref() {
+        let r = crate::on_record::of_matter(root, state, &e.compartment, m).map_err(|why| format!("what is on record about matter {m}: {why}"))?;
+        task.push_str(&format!("\n\n{}", r.text(&format!("matter {m}"))));
+    }
+    Ok(task)
 }
 
 /// The writes of `c` a rule decides, one decision at a time: keys are agents, and two ticks

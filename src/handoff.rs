@@ -230,6 +230,7 @@ pub fn task_of(w: &Work, continuing: bool) -> String {
 }
 
 /// The task for the reviewing agent: judge the delivery against the goal; advise only.
+/// `record`: what is on record about the work (see [`crate::on_record`]).
 ///
 /// The verdict is asked for as a line of its own that carries `token` (see
 /// [`work::verdict_of`]): where it stands in the answer does not matter, and no file
@@ -237,7 +238,7 @@ pub fn task_of(w: &Work, continuing: bool) -> String {
 ///
 /// `ran`: what cpt itself ran on the delivery before this review (a recipe's `before_review`),
 /// as cpt recorded it. `after`: what happens after an OK (the recipe's `after_review`).
-pub fn review_task_of(w: &Work, token: &str, ran: &[Value], after: Option<&str>) -> String {
+pub fn review_task_of(w: &Work, token: &str, ran: &[Value], after: Option<&str>, record: &str) -> String {
     let mut t = format!(
         "Work {} was delivered for a person's review. You advise that person; you decide nothing and change nothing.\nGoal: {}\nIt is done when:\n",
         w.id, w.goal
@@ -272,6 +273,7 @@ pub fn review_task_of(w: &Work, token: &str, ran: &[Value], after: Option<&str>)
     }
     t.push_str("Use the report as a guide. Verify its claims independently. Use cpt search for symbols and read relevant ranges before expanding scope.\n");
     t.push_str("Read the files and judge them against the goal: is it correct, complete, clear? Say briefly why, and what to change if anything.\n");
+    t.push_str(record);
     t.push_str(&verdict_ask_of(token));
     t
 }
@@ -731,9 +733,15 @@ fn hand_one(
             Err(e) => Handed { role: o, error: Some(e), ..Default::default() },
         },
         None => {
-            // A key refused the write that brought the matter back here: its words go with the
-            // task, as the reader's.
-            let task = task_of(&w, continuing) + &crate::matter::reader_note(&place.root, state, &c.id, &w).unwrap_or_default();
+            // What the person said and answered about it comes with the task, apart from it; and
+            // when a key refused the write that brought the matter back here, its words go with
+            // the task, as the reader's.
+            let task = format!(
+                "{}{}{}",
+                task_of(&w, continuing),
+                crate::on_record::for_next_task(&place.root, state, &w)?,
+                crate::matter::reader_note(&place.root, state, &c.id, &w).unwrap_or_default()
+            );
             agent.ask(&c.dir, role, w.conversation.as_deref().filter(|_| continuing), &task, &ext)
         }
     };
@@ -816,7 +824,12 @@ fn review(
     let name = w.from.as_ref().and_then(|f| f.recipe.split('@').next()).unwrap_or_default();
     let after = c.label.recipe.get(name).and_then(|r| r.after_review.clone());
     let mut a = match c.label.role(&rr) {
-        Ok(_) => agent.ask(&c.dir, &rr, None, &review_task_of(&w, &token, ran, after.as_deref()), &ext),
+        Ok(_) => {
+            // The reviewer is told what is on record, or that nothing is.
+            let record = crate::on_record::of_work(&place.root, &w, &crate::on_record::questions(&place.root, state)?)?;
+            let record = record.text(&format!("work {id}"));
+            agent.ask(&c.dir, &rr, None, &review_task_of(&w, &token, ran, after.as_deref(), &record), &ext)
+        }
         Err(e) => Handed { error: Some(e), ..Default::default() },
     };
     note_limit(&mut a, place, state, policy);
