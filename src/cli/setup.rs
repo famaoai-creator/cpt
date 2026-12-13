@@ -447,9 +447,12 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 }
             }
             for d in since.iter().chain(until.iter()) {
-                if !cpt::clock::is_date(d) {
-                    return Err(format!("'{d}' is not a date (YYYY-MM-DD)").into());
+                if !cpt::clock::is_date(d) || cpt::clock::parse(d).is_none() {
+                    return Err(CptError::usage(format!("'{d}' is not a date (YYYY-MM-DD)")));
                 }
+            }
+            if since.zip(until).is_some_and(|(start, end)| start > end) {
+                return Err(CptError::usage("use a --since date on or before --until"));
             }
             let keys: Vec<&str> = by.split(',').map(str::trim).filter(|k| !k.is_empty()).collect();
             if let Some(k) = keys.iter().find(|k| !["compartment", "llm", "model", "effort", "role", "work", "run", "day", "month"].contains(k)) {
@@ -478,7 +481,10 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             let mut unpriced = std::collections::BTreeSet::new();
             for r in &rows {
                 total.add(&r.tokens);
-                cost += r.cost.unwrap_or(0.0);
+                cost += r.priced_subtotal;
+                if !cost.is_finite() {
+                    return Err("usage cost overflow: narrow the report date range".into());
+                }
                 unpriced.extend(r.unpriced.iter().cloned());
             }
             print_json(

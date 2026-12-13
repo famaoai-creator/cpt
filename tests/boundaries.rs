@@ -434,6 +434,8 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("claude-opus", "a model's window"),
         ("claude-sonnet", "a model's window"),
         ("claude-haiku", "a model's window"),
+        ("starts_with(\"claude-\")", "provider-specific model pricing"),
+        ("haiku55", "a model's long-context price"),
         // Where an agent loads MCP servers from is its adapter's (Describe::mcp).
         (".mcp.json", "an agent's project MCP file"),
         ("\"--mcp-config", "an agent's MCP argument"),

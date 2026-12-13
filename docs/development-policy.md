@@ -34,6 +34,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
 |---|---|
 | 画面・ウィンドウの撮影コマンド | `cpt_adapter::driver::devices` の撮影ドライバー（`capturers`、`capture_argv`、`window_probe`） |
 | エージェントが読み込む指示ファイル | アダプターの `Describe::instructions`（中核は組み込みアダプターの和を使う） |
+| 料金表のモデル名・別名の照合、事業者ごとの料金計算 | `cpt_adapter::pricing`（設定の読み込みと予算判定はホスト） |
 | モデルごとのコンテキストの上限 | アダプターの `Describe::model_limits`（`models.toml` で上書き可） |
 | エージェント固有の MCP 設定の扱い | アダプターの `Describe::mcp`（宣言の無いアダプターは起動しない） |
 | どの設定が呼び先の URL か | アダプターの `Describe::endpoint_setting` |

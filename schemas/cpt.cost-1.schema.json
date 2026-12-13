@@ -19,7 +19,17 @@
       "description":"Delivered generation outputs priced separately from session token totals."
     },
     "rows": {
-      "type": "array"
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "priced_subtotal": {
+            "type": "number",
+            "minimum": 0,
+            "description": "Sum of priced usage, including when cost is null because other usage lacks a rate."
+          }
+        }
+      }
     },
     "total": {
       "type": "object",

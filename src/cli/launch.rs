@@ -201,9 +201,10 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 if !b.unpriced.is_empty() {
                     return Err(CptError::budget(format!(
                         "compartment '{}' has a budget but used models without a price this month ({}): add them to the \
-                         price list (prices.toml), then start again",
+                         price list ({}), then start again",
                         plan.compartment,
-                        b.unpriced.join(", ")
+                        b.unpriced.join(", "),
+                        cpt::prices::PRICES_FILE
                     )));
                 }
                 if b.left <= 0.0 {

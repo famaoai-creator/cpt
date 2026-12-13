@@ -10,6 +10,12 @@
 
 本人が差し戻した業務や、引き渡し失敗後に対応した業務を集計できます。`cpt-work-coverage --propose company-a advisor` で[本人の介入を調べて AI に改善案を依頼](projects/workflow/README.md#本人の介入を調べて-ai-に改善案を依頼する)できます。提案は自動適用しません。
 
+会社別・月別の AI 利用コストは `cpt cost --by compartment,month` で確認できます。[料金表に基づく見積もり](docs/reference/agents.md#使った分とコストcpt-cost)で、定額契約などの実際の請求額とは異なる場合があります。
+
+単価不明のモデルが混ざる場合も、`cpt cost` の各行の `priced_subtotal` と月次支出には判明分が入ります。`total.complete` が false の場合は `total.unpriced` を確認してください。月次予算を設定した会社では、単価不明の間は起動できません。
+
+既存の `model-prices.json` の基本料金・段階料金に負の単価があると読み込みに失敗します。エラーに示された項目を正しい 0 以上の単価に直してください。`--since` と `--until` には実在する日付を開始日から終了日の順で指定してください。
+
 <a id="demo"></a>
 
 ## 10 分で試す — A 社の資料を B 社に開示する
