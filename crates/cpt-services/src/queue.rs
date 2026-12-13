@@ -169,6 +169,21 @@ impl<C: Eq + std::hash::Hash> Store<C> {
             });
         }
     }
+
+    /// Close each open note that `ended` gives a reason for: what it told of no longer
+    /// stands (a hold lifted, a loop that ran again). The reason is its answer's note, by
+    /// `cpt`. The ids closed.
+    pub fn end_informs(&mut self, ended: impl Fn(&Question<C>) -> Option<String>, now: i64) -> Vec<String> {
+        let mut closed = Vec::new();
+        for q in self.questions.iter_mut().filter(|q| q.state == State::Open && q.kind == Kind::Inform) {
+            if let Some(why) = ended(q) {
+                q.state = State::Closed;
+                q.answer = Some(Answer { word: String::new(), note: why, by: "cpt".into(), via: String::new(), at: now });
+                closed.push(q.id.clone());
+            }
+        }
+        closed
+    }
 }
 
 /// Minimum restrictions on a question. The host still checks the caller and policy.

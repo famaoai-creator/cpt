@@ -18,6 +18,7 @@ use crate::channel;
 use crate::label::CompartmentId;
 use crate::work::{self, Status as WorkStatus, Verdict};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -178,8 +179,45 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     Ok(out)
 }
 
+/// The subjects of cpt's own notes whose cause stands now: a hold not lifted, a work whose
+/// rounds are still spent. Each is the subject its note was put under.
+fn standing(root: &Path, state: &Path) -> Result<HashSet<String>, String> {
+    let mut out: HashSet<String> = crate::autonomy::holds(state)?.into_iter().map(|h| hold_subject(&h)).collect();
+    for c in crate::intake::compartments(root)? {
+        for w in work::load(root, &c.id)?.values().filter(|w| w.rounds_spent()) {
+            out.insert(rounds_subject(&c.id, &w.id, w.handoffs));
+        }
+    }
+    Ok(out)
+}
+
+/// Why cpt's own note of `q` no longer waits, if it does not. Only the notes cpt puts of
+/// itself (put from their subject, [`inform_once`]): an extension's or a session's are not
+/// cpt's to end.
+fn ended(standing: &HashSet<String>, q: &Question) -> Option<String> {
+    if q.from != q.subject || standing.contains(&q.subject) {
+        return None;
+    }
+    if q.subject.starts_with("hold:") {
+        Some("the hold was lifted".into())
+    } else if q.subject.starts_with("rounds:") {
+        Some("the work has rounds again, or was decided".into())
+    } else {
+        None
+    }
+}
+
+fn hold_subject(h: &crate::autonomy::Hold) -> String {
+    format!("hold:{}:{}", h.scope, h.at)
+}
+
+pub(crate) fn rounds_subject(c: &CompartmentId, id: &str, handoffs: u32) -> String {
+    format!("rounds:{c}:{id}:{handoffs}")
+}
+
 /// Bring the queue up to date with what waits: a new decision gets a question; a decision
-/// made elsewhere (a person at `cpt work review`, a rule) closes its question.
+/// made elsewhere (a person at `cpt work review`, a rule) closes its question; a note whose
+/// cause is gone (a hold lifted, rounds given) is closed, with why.
 pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, crate::CptError> {
     let tree = crate::store::tree_identity(root)?;
     let w = waiting(root, state)?;
@@ -187,7 +225,23 @@ pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, crate:
         crate::intake::compartments(root)?.into_iter().map(|c| (c.id, crate::keep::queue_secs(&c.label))).collect();
     locked(state, |s| {
         s.sync(&tree, w, &keep, now);
+        // Read under the queue's lock: a note put after a read outside it would be ended
+        // with its cause standing, and never told again (docs/formal/work/inform_ends.py).
+        let standing = standing(root, state)?;
+        s.end_informs(|q| q.tree.as_deref().is_some_and(|t| t == tree).then(|| ended(&standing, q)).flatten(), now);
         Ok(s.questions.iter().filter(|q| q.in_tree(&tree)).cloned().collect())
+    })
+}
+
+/// Close the loops' notes whose stall is over: the loop has run since, or stalls otherwise
+/// now (that is told as a new note), or is no longer defined. `stalled` gives the subjects
+/// of the stalls now; it is read under the queue's lock, as in [`sync`].
+pub(crate) fn end_loop_informs(state: &Path, stalled: impl FnOnce() -> HashSet<String>, now: i64) -> Result<Vec<String>, crate::CptError> {
+    locked(state, |s| {
+        let stalled = stalled();
+        let why =
+            |q: &Question| (q.tree.is_none() && q.from == "cpt loop" && !stalled.contains(&q.subject)).then(|| "the loop no longer stalls as told".to_owned());
+        Ok(s.end_informs(why, now))
     })
 }
 
@@ -633,7 +687,7 @@ pub fn inform_holds(root: &Path, state: &Path, now: i64) -> Result<Vec<String>, 
     let compartments = crate::intake::compartments(root)?;
     for h in crate::autonomy::holds(state)? {
         let Some(c) = h.scope.strip_prefix("compartment:").and_then(|c| compartments.iter().find(|x| x.id.as_str() == c)) else { continue };
-        let subject = format!("hold:{}:{}", h.scope, h.at);
+        let subject = hold_subject(&h);
         let title = format!("{} is held by {}: {} (cpt unhold {} at the terminal)", c.id, h.by, h.reason, h.scope);
         out.extend(inform_once(root, state, &c.id, &subject, &title, now)?);
     }

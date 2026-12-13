@@ -265,7 +265,7 @@ fn tell_rounds_spent(w: &Work, place: &Place, state: &Path) {
     let Some(f) = w.from.as_ref().filter(|_| w.rounds_spent()) else { return };
     let (c, id) = (&place.compartment, &w.id);
     let title = format!("work {id} used its {} rounds and its reviewer still has concerns (cpt work list shows them): {}", f.rounds, more_rounds_hint(id));
-    let _ = crate::queue::inform_once(&place.root, state, c, &format!("rounds:{c}:{id}:{}", w.handoffs), &title, crate::clock::now_unix());
+    let _ = crate::queue::inform_once(&place.root, state, c, &crate::queue::rounds_subject(c, id, w.handoffs), &title, crate::clock::now_unix());
 }
 
 /// A turn the agent's plan refused for its usage limit: say in the handoff's record until
