@@ -1187,6 +1187,10 @@ fn the_process_sends_failed_ci_to_the_implementer_and_a_conflict_to_verify_and_w
         }
     }
     assert_eq!(goes("wait_merge", "pr.checks", "passed"), None, "the person's to merge");
+    // A merge the second reader refused goes back to the implementer, as a visit of implement's.
+    let refused = |e: &&cpt::process::Edge| e.cause.act_end() == cpt::process::ActEnd::Refused;
+    let back: Vec<_> = p.edge.iter().filter(refused).map(|e| (e.from.as_str(), e.cause.act.as_deref(), e.to.as_str())).collect();
+    assert_eq!(back, [("merge", Some("dev:merge"), "implement")]);
     assert_eq!(p.state["read_merge"].max_visits, Some(20));
     // The merge is bound to the commit and the text, and no other state may ask for one.
     let merging: Vec<_> = p.state.iter().filter_map(|(n, s)| s.action("dev:merge").map(|a| (n.as_str(), a))).collect();

@@ -157,6 +157,11 @@ pub struct Cause {
     /// A write of the matter (`<connection>:<tool>`), asked for in the `from` state, was done.
     #[serde(default)]
     pub act: Option<String>,
+    /// How the write ended (an act only): `ok`, the connector answered without an error (what
+    /// an act cause waits for when it says nothing), or `refused`, a key of the rule that
+    /// would have made it said no and it was not made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ActEnd>,
     /// A decision of the compartment's ledger (`<case>/<issue>`) was decided, and stands.
     #[serde(default)]
     pub decision: Option<String>,
@@ -178,6 +183,25 @@ pub struct Cause {
 pub enum WorkEnd {
     Accepted,
     Rejected,
+}
+
+/// How a write of the matter ended, as an act cause names it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActEnd {
+    #[default]
+    Ok,
+    Refused,
+}
+
+impl ActEnd {
+    /// The outcome a write's record has (`ok`, `refused`).
+    pub fn word(self) -> &'static str {
+        match self {
+            ActEnd::Ok => "ok",
+            ActEnd::Refused => "refused",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -222,7 +246,15 @@ impl Cause {
         if (self.by.is_some() || self.confirmed || self.evidence_from.is_some()) && kind != Kind::Decision {
             return Err(format!("by, confirmed and evidence_from apply to a decision; {CAUSES}"));
         }
+        if self.outcome.is_some() && kind != Kind::Act {
+            return Err(format!("outcome applies to an act; {CAUSES}"));
+        }
         Ok(kind)
+    }
+
+    /// How the write an act cause waits for must have ended (`ok` unless it says).
+    pub fn act_end(&self) -> ActEnd {
+        self.outcome.unwrap_or_default()
     }
 
     /// Whether a decision by `who` (`<kind>:<id>`), confirmed or only stated, with evidence
@@ -264,7 +296,7 @@ fn by_ok(by: &str) -> bool {
     kind_ok && id_ok
 }
 
-const CAUSES: &str = "a cause is one of: work = \"accepted\"|\"rejected\", fact = \"<name>\" (with is), act = \"<connection>:<tool>\" (with is), decision = \"<case>/<issue>\" (with by, confirmed, evidence_from), person = true";
+const CAUSES: &str = "a cause is one of: work = \"accepted\"|\"rejected\", fact = \"<name>\" (with is), act = \"<connection>:<tool>\" (with is, or outcome = \"refused\"), decision = \"<case>/<issue>\" (with by, confirmed, evidence_from), person = true";
 
 fn a_dup(a: &[Action]) -> bool {
     let set: BTreeSet<&str> = a.iter().map(|x| x.tool.as_str()).collect();
@@ -563,6 +595,10 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
         if !e.binds.is_empty() && !matches!(kind, Kind::Fact | Kind::Act) {
             bad(format!("{at}: binds takes values from a fact or an act only"));
         }
+        // A refused write was not made: no answer, so no values to look at or keep.
+        if e.cause.act_end() == ActEnd::Refused && (!e.cause.is.is_empty() || !e.binds.is_empty()) {
+            bad(format!("{at}: a refused write has no answer: is and binds do not apply to outcome = \"refused\""));
+        }
         for (var, key) in &e.binds {
             if var == "id" {
                 bad(format!("{at}: binds id: the matter's own id is {{matter.id}}, not bound"));
@@ -649,7 +685,7 @@ fn overlap(a: &Cause, b: &Cause) -> bool {
     match (&a.work, &b.work, &a.fact, &b.fact, &a.act, &b.act, &a.decision, &b.decision) {
         (Some(x), Some(y), ..) => x == y,
         (_, _, Some(f), Some(g), ..) => f == g && values(),
-        (_, _, _, _, Some(f), Some(g), ..) => f == g && values(),
+        (_, _, _, _, Some(f), Some(g), ..) => f == g && a.act_end() == b.act_end() && values(),
         (.., Some(x), Some(y)) => x == y && !a.by.as_deref().zip(b.by.as_deref()).is_some_and(|(p, q)| by_apart(p, q)),
         _ => false,
     }
@@ -796,5 +832,27 @@ cause = { act = "gh:merge" }
         assert!(check(&send, None).unwrap().failed.iter().any(|f| f.contains("does not write messages itself")));
         let bad = text.replace("{matter.pr}", "pr-{matter.pr}");
         assert!(check(&bad, None).unwrap().failed.iter().any(|f| f.contains("exactly {matter.<name>}")));
+    }
+
+    #[test]
+    fn a_write_a_key_refused_is_a_cause_of_its_own_with_no_values() {
+        let text = |refused: &str| {
+            format!(
+                "schema = \"cpt.process/1\"\nname = \"m\"\nversion = 1\nstart = \"a\"\nfinal = [\"y\", \"z\"]\nopen_on = {{ inbox = \"i\" }}\n\
+                 [state.a]\nactions = [\"gh:merge\"]\ndo = \"gh:merge\"\n\
+                 [[edge]]\nfrom = \"a\"\nto = \"y\"\ncause = {{ act = \"gh:merge\" }}\n[[edge]]\nfrom = \"a\"\nto = \"z\"\ncause = {{ {refused} }}\n"
+            )
+        };
+        let failed = |refused: &str| check(&text(refused), None).unwrap().failed;
+        // Beside the write that was made, the refused one leaves no choice.
+        assert!(failed("act = \"gh:merge\", outcome = \"refused\"").is_empty());
+        let p = Process::parse(&text("act = \"gh:merge\", outcome = \"refused\"")).unwrap();
+        assert_eq!((p.edge[0].cause.act_end(), p.edge[1].cause.act_end()), (ActEnd::Ok, ActEnd::Refused));
+        assert!(failed("act = \"gh:merge\", outcome = \"ok\"").iter().any(|f| f.contains("cpt would have to choose")));
+        // It has no answer: nothing to look at or keep.
+        assert!(failed("act = \"gh:merge\", outcome = \"refused\", is = { status = \"x\" }").iter().any(|f| f.contains("has no answer")));
+        // An outcome is a write's only.
+        assert!(failed("person = true, outcome = \"refused\"").iter().any(|f| f.contains("outcome applies to an act")));
+        assert!(Process::parse(&text("act = \"gh:merge\", outcome = \"maybe\"")).is_err());
     }
 }
