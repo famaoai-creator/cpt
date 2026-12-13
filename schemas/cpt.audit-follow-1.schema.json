@@ -63,7 +63,7 @@
         },
         "by": {
           "type": "string",
-          "description": "A person at a terminal is recorded with the person: prefix."
+          "description": "A person at a terminal is recorded with the person: prefix. An intake actor is intake:<origin compartment>/<source>."
         },
         "source": {
           "type": "object",
@@ -78,6 +78,36 @@
             "sha256": {
               "type": "string"
             }
+          }
+        },
+        "item_sha256": {
+          "type": "string",
+          "description": "SHA-256 of the intake item at opening, when recorded."
+        },
+        "item": {
+          "type": "string",
+          "description": "Compartment-relative intake path at opening, when recorded."
+        }
+      },
+      "if": {
+        "properties": {
+          "event": {
+            "const": "verdict"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "verdict"
+        ],
+        "properties": {
+          "verdict": {
+            "enum": [
+              "accept",
+              "reject",
+              "rework"
+            ],
+            "description": "For verdict events only."
           }
         }
       }
@@ -189,6 +219,46 @@
           "type": "string"
         },
         "content_sha256": {
+          "type": "string"
+        }
+      }
+    },
+    "scout-taken": {
+      "type": "object",
+      "description": "A Scout proposal was taken into a local drop source. sha256 identifies the proposed text.",
+      "required": [
+        "tool",
+        "access",
+        "event",
+        "allowed",
+        "compartment",
+        "into",
+        "sha256",
+        "by"
+      ],
+      "properties": {
+        "tool": {
+          "const": "cpt intake"
+        },
+        "access": {
+          "const": "intake"
+        },
+        "event": {
+          "const": "scout-taken"
+        },
+        "allowed": {
+          "const": true
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "into": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "by": {
           "type": "string"
         }
       }

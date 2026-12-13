@@ -1,0 +1,179 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work-lifecycle/1",
+  "title": "Recorded origins, handoff attempts and person activity per Work",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "total",
+    "origins",
+    "accepted",
+    "accepted_without_recorded_person",
+    "share_of_accepted",
+    "handoff_attempted",
+    "person_after_open",
+    "with_recorded_person",
+    "summary",
+    "statuses"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.work-lifecycle/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "total": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "origins": {
+      "type": "object",
+      "required": [
+        "scout",
+        "intake",
+        "other"
+      ],
+      "properties": {
+        "scout": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "intake": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "other": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "accepted": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "accepted_without_recorded_person": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "share_of_accepted": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "works": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "origin",
+          "status",
+          "person_took_proposal",
+          "person_opened",
+          "person_after_open",
+          "handoff_attempted",
+          "person_put"
+        ],
+        "properties": {
+          "origin": {
+            "enum": [
+              "scout",
+              "intake",
+              "other"
+            ]
+          },
+          "status": {
+            "enum": [
+              "open",
+              "delivered",
+              "accepted",
+              "rejected"
+            ]
+          },
+          "person_took_proposal": {
+            "type": "boolean"
+          },
+          "person_opened": {
+            "type": "boolean"
+          },
+          "person_after_open": {
+            "type": "boolean"
+          },
+          "handoff_attempted": {
+            "type": "boolean"
+          },
+          "person_put": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "handoff_attempted": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "person_after_open": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "with_recorded_person": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "summary": {
+      "type": "boolean"
+    },
+    "statuses": {
+      "type": "object",
+      "required": [
+        "open",
+        "delivered",
+        "accepted",
+        "rejected"
+      ],
+      "properties": {
+        "open": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "delivered": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "accepted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "rejected": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  },
+  "if": {
+    "properties": {
+      "summary": {
+        "const": true
+      }
+    }
+  },
+  "then": {
+    "not": {
+      "required": [
+        "works"
+      ]
+    }
+  },
+  "else": {
+    "required": [
+      "works"
+    ]
+  }
+}
