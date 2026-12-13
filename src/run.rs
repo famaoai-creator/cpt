@@ -59,6 +59,8 @@ pub struct Plan {
     pub contract: connect::Contract,
     /// The role of the label it runs as (`cpt run --role`).
     pub role: Option<String>,
+    /// Keep the launch read-only even if the label changes later.
+    pub scoped_read_only: bool,
     /// Settings in the agent's folder sessions may not write (see
     /// [`crate::adapter::Describe::protected`]), with the files cpt writes there.
     pub protected: Vec<PathBuf>,
@@ -294,6 +296,9 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     let grace = phase == crate::expiry::Phase::Grace;
     let mut allowed = i.connections.resolve(&label)?;
     // A role uses part of what the label allows.
+    let role_name = i.role.map(|r| label.launch_role_name(r)).transpose()?;
+    let scoped_read_only = role_name != i.role;
+    let i = &Input { role: role_name, ..*i };
     let role = match i.role {
         Some(r) => Some(label.role(r)?.clone()),
         None => None,
@@ -572,7 +577,13 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     for (k, v) in i.pass_env {
         mcp_env[k] = json!(v);
     }
-    servers.insert("cpt".into(), json!({ "command": &exe, "args": ["mcp"], "env": mcp_env }));
+    if !scoped_read_only {
+        servers.insert("cpt".into(), json!({ "command": &exe, "args": ["mcp"], "env": mcp_env }));
+    } else {
+        // A read-only selector must not offer stateful MCP actions such as opening Work.
+        servers.clear();
+        notes.push("read-only request: no MCP servers".into());
+    }
     let private_text = private.iter().map(|p| s(p)).collect::<Vec<_>>().join("\n");
     let mut hook_env = vec![
         ("CPT_SESSION".to_owned(), me.to_string()),
@@ -684,6 +695,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         effort,
         contract,
         role: i.role.map(str::to_owned),
+        scoped_read_only,
         protected,
         agent_home,
         files,

@@ -434,3 +434,41 @@ fn a_local_endpoint_gets_the_role_model_without_unsupported_reasoning_fields() {
     assert!(ok, "{err}");
     assert_eq!(cost["rows"][0]["key"], json!({"work":"company-b/w1","role":"worker","model":"local-1"}));
 }
+
+#[test]
+fn a_scoped_read_only_request_is_checked_by_ask_and_run() {
+    let (port, seen) = serve(
+        |body| json!({"id":"msg","model":body["model"],"content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}),
+    );
+    let t = T::new(&format!(
+        r#"[b-api]
+kind = "llm"
+agent = "api"
+model = "claude-opus-5-5"
+settings = {{ protocol = "anthropic", url = "http://127.0.0.1:{port}", key_command = ["echo", "k-123"] }}
+"#
+    ));
+    let label = t.root.join("company-b/.label.toml");
+    let safe =
+        "compartment = \"company-b\"\nallow = [\"b-api\"]\n[role.reader]\nwrite = []\nshell = false\nconnections = []\ndevices = []\nsubagents = false\n";
+    let role = "read-only:company-b:reader";
+    for field in ["write", "shell", "connections", "devices", "subagents"] {
+        let broad = safe.lines().filter(|l| !l.starts_with(field)).collect::<Vec<_>>().join("\n");
+        fs::write(&label, broad).unwrap();
+        for args in [["ask", "--role", role, "go"], ["run", "--role", role, "--print"]] {
+            let (ok, _, err) = t.cpt(&args);
+            assert!(!ok && (err.contains("read-only role") || (field == "shell" && err.contains("shell = false"))), "{field}: {err}");
+        }
+    }
+    fs::write(&label, safe).unwrap();
+    assert!(!t.cpt(&["ask", "--role", "read-only:company-a:reader", "go"]).0);
+    assert!(seen.lock().unwrap().is_empty());
+    let (ok, v, err) = t.cpt(&["ask", "--role", role, "go"]);
+    assert!(ok, "{err} {v}");
+    // The index compacts completed launches. Check the original start event.
+    let events = cpt::audit::read(&t.root, None, None).unwrap();
+    let start = events.iter().find(|e| e["event"] == "start" && e["run"] == v["run"]).unwrap();
+    assert_eq!(start["scoped_read_only"], true);
+    assert!(seen.lock().unwrap()[0].1["tools"].as_array().unwrap().iter().all(|t| !t["name"].as_str().unwrap().starts_with("mcp__")));
+    assert_eq!(v["turns"][0]["answer"], "ok");
+}

@@ -8,6 +8,8 @@
 
 予定リストがなくても、対象会社のフォルダで `cpt-work-coverage --summary company-a` を実行すると、状態別の件数が分かります。`--lifecycle company-a` に切り替えると、[登録経路・本人の操作・受理状況](projects/workflow/README.md#会社ごとに業務の登録経路と受理状況を確認する)を Work ごとに確認できます。
 
+本人が差し戻した業務や、引き渡し失敗後に対応した業務を集計できます。`cpt-work-coverage --propose company-a advisor` で[本人の介入を調べて AI に改善案を依頼](projects/workflow/README.md#本人の介入を調べて-ai-に改善案を依頼する)できます。提案は自動適用しません。
+
 <a id="demo"></a>
 
 ## 10 分で試す — A 社の資料を B 社に開示する

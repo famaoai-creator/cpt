@@ -219,3 +219,50 @@ cpt-work-coverage --lifecycle company-a
 取込前の資料作成、外部での承認、保持期間外の操作などは見えません。この値だけでは AI が自律完了したかを判断できません。
 
 走査前後で Work 一覧が変わった場合は再実行してください。保持中の投入先は同一会社で最大 10 万パスです。同じパスと内容で監査を経ずにファイルを置き直した場合は区別できません。サマリーも監査記録を走査します。
+
+## 本人の介入を調べて AI に改善案を依頼する
+
+`cpt-work-coverage --summary company-a` の `interventions` で、本人が関わった業務を操作別に集計します。
+`--lifecycle company-a` では Work ごとの内訳も確認できます。ここまでは AI を呼びません。
+
+| 操作の記録 | 確認する点 |
+|---|---|
+| `proposal_taken`、`item_put`、`manual_open` | 提案の採用、資料の投入、業務の登録に人手が必要だったか |
+| `manual_handoff`、`extra_rounds` | 本人が引き渡しを開始したか、作業回数を追加したか |
+| `evidence_or_check`、`manual_delivery` | 証跡の登録・受入条件の確認や納品を本人が行ったか |
+| `review_accept`、`review_reject`、`review_rework`、`acceptance_withdrawn` | 本人が受理・却下・差し戻し・受理取消を行ったか |
+| `after_handoff_error` | 直前の引き渡しにエラーがあり、その後に本人が操作したか |
+| `other_person_action` | その他の本人による Work 操作 |
+
+同じ操作を繰り返した場合も 1 Work につき種類ごとに 1 件です。複数の操作に該当するため、各件数の合計は業務数を超えることがあります。操作の順序だけでは本人が介入した動機は分かりません。
+
+AI に仮説と改善案を依頼する場合は、対象会社のラベルに次のような役割を用意します。会社で許可された LLM 接続が必要です。
+
+```toml
+[role.advisor]
+write = []
+connections = []
+shell = false
+devices = []
+subagents = false
+skills = []
+```
+
+対象会社のフォルダで、セッションの外から実行します。
+
+```sh
+cpt-work-coverage --propose company-a advisor
+```
+
+監査記録から依頼文に入れるのは業務総数、本人が関わった業務数、操作別の件数です。目標、ID、メモ、エラー本文は含めません。通常のエージェント起動に伴う作業ディレクトリや設定などは別途エージェントに渡ります。読み取り専用でも所属先のファイルを読む権限は残ります。
+
+出力は [cpt.intervention-advice/1](schemas/cpt.intervention-advice-1.schema.json) です。
+`evidence` は集計結果です。`proposals` には観測した操作 `signal`、その操作を記録した業務数 `affected_work`、原因の仮説 `hypothesis`、試す変更 `experiment`、効果と撤回条件の確認方法 `measure` が最大 3 件入ります。本人の判断が必要な業務では判断材料の準備を改善対象にします。提案は未検証の文章で、権限変更・規則変更・自動実行には使いません。
+
+`status` で結果を区別できます。
+
+- `no_interventions` では介入記録がないため AI を呼ばず、`run` は null です。
+- `no_safe_proposal` では AI が提案を見送りました。根拠が弱い場合などが該当します。
+- `proposed` では 1〜3 件の提案を返します。`affected_work` は監査集計から付けます。同じ業務が複数の提案に含まれることがあります。
+
+介入があれば新しいセッションで 1 ターン依頼します。実行ごとに LLM の利用料が発生し得ます。AI の応答前後で業務一覧に差がある場合や、AI の回答が不正、実行記録が不足、書き込み・拒否・他社参照・他社由来の記録がある場合は終了コード 1 で提案を返しません。集計だけを確認するには `--summary` を使います。

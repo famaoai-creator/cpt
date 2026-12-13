@@ -2,9 +2,13 @@
 //! name, source path or content digest belongs in the report.
 use super::{digest, json, name, scan, Activity, BTreeMap, Openings, Value};
 use serde::Serialize;
+use std::collections::BTreeSet;
 
 #[derive(Serialize)]
 struct Trace {
+    interventions: BTreeSet<&'static str>,
+    #[serde(skip)]
+    failed_handoff: bool,
     origin: &'static str,
     person_took_proposal: bool,
     person_put: bool,
@@ -98,10 +102,19 @@ pub(super) fn report(
                         }
                     }
                 }
+                let mut interventions = BTreeSet::new();
+                if person_put {
+                    interventions.insert(if origin == "scout" { "proposal_taken" } else { "item_put" });
+                }
+                if person {
+                    interventions.insert("manual_open");
+                }
                 traces.insert(
                     id.to_owned(),
                     Trace {
                         origin,
+                        interventions,
+                        failed_handoff: false,
                         person_took_proposal: origin == "scout" && person_put,
                         person_put,
                         person_opened: person,
@@ -113,18 +126,32 @@ pub(super) fn report(
             }
             Activity::Work { id, event, person, row } => {
                 let trace = traces.get_mut(id).ok_or("missing opening")?;
-                trace.person_after_open |= person;
-                trace.handoff_attempted |= event == "handoff";
-                trace.status = match event {
-                    "deliver" | "retract" => "delivered",
+                let (status, signal) = match event {
+                    "deliver" => ("delivered", "manual_delivery"),
+                    "retract" => ("delivered", "acceptance_withdrawn"),
                     "verdict" => match row["verdict"].as_str() {
-                        Some("accept") => "accepted",
-                        Some("reject") => "rejected",
-                        Some("rework") => "open",
+                        Some("accept") => ("accepted", "review_accept"),
+                        Some("reject") => ("rejected", "review_reject"),
+                        Some("rework") => ("open", "review_rework"),
                         _ => return Err("invalid Work verdict".into()),
                     },
-                    _ => trace.status,
+                    "rounds" => (trace.status, "extra_rounds"),
+                    "evidence" => (trace.status, "evidence_or_check"),
+                    "handoff" => (trace.status, "manual_handoff"),
+                    _ => (trace.status, "other_person_action"),
                 };
+                if person {
+                    trace.interventions.insert(signal);
+                    if trace.failed_handoff {
+                        trace.interventions.insert("after_handoff_error");
+                    }
+                }
+                if event == "handoff" {
+                    trace.failed_handoff = row["error"].is_string();
+                }
+                trace.person_after_open |= person;
+                trace.handoff_attempted |= event == "handoff";
+                trace.status = status;
             }
         }
         Ok(())
@@ -133,6 +160,7 @@ pub(super) fn report(
     let mut statuses = BTreeMap::from([("open", 0), ("delivered", 0), ("accepted", 0), ("rejected", 0)]);
     let mut origins = BTreeMap::from([("scout", 0), ("intake", 0), ("other", 0)]);
     let mut without_person = 0;
+    let mut signals = BTreeMap::new();
     let mut with_person = 0usize;
     let mut intervened = 0;
     let mut handed = 0;
@@ -145,7 +173,10 @@ pub(super) fn report(
         *origins.entry(trace.origin).or_default() += 1usize;
         intervened += usize::from(trace.person_after_open);
         handed += usize::from(trace.handoff_attempted);
-        if trace.person_put || trace.person_opened || trace.person_after_open {
+        for signal in &trace.interventions {
+            *signals.entry(*signal).or_insert(0usize) += 1;
+        }
+        if !trace.interventions.is_empty() {
             with_person += 1;
         } else if trace.status == "accepted" {
             without_person += 1usize;
@@ -156,7 +187,7 @@ pub(super) fn report(
         "origins":origins,"statuses":statuses,"with_recorded_person":with_person,"handoff_attempted":handed,"person_after_open":intervened,
         "accepted":accepted,"accepted_without_recorded_person":without_person,
         "share_of_accepted":(accepted>0).then(||without_person as f64/accepted as f64),
-        "summary":summary});
+        "summary":summary,"interventions":signals});
     if !summary {
         out["works"] = json!(traces);
     }
@@ -243,6 +274,18 @@ mod tests {
         second["path"] = json!("/private/inbox/issues/second.md");
         let v = sample("open", vec![put("rule"), second, take("rule"), open]).unwrap();
         assert_eq!(v["origins"]["scout"], 0);
+    }
+
+    #[test]
+    fn distinguish_review_from_recovery_and_count_each_work_once() {
+        let mut failed = work("handoff", "agent");
+        failed["error"] = json!("private failure details");
+        let mut rework = work("verdict", "person:x");
+        rework["verdict"] = json!("rework");
+        let v = sample("open", vec![work("open", "agent"), failed, work("rounds", "person:x"), work("rounds", "person:x"), rework]).unwrap();
+        assert_eq!(v["interventions"], json!({"extra_rounds":1,"after_handoff_error":1,"review_rework":1}));
+        assert_eq!(v["with_recorded_person"], 1);
+        assert!(!v.to_string().contains("private"));
     }
 
     #[test]

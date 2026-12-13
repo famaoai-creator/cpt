@@ -110,6 +110,28 @@
           },
           "person_put": {
             "type": "boolean"
+          },
+          "interventions": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "item_put",
+                "proposal_taken",
+                "manual_open",
+                "manual_delivery",
+                "manual_handoff",
+                "extra_rounds",
+                "acceptance_withdrawn",
+                "evidence_or_check",
+                "review_accept",
+                "review_reject",
+                "review_rework",
+                "other_person_action",
+                "after_handoff_error"
+              ]
+            }
           }
         }
       }
@@ -155,6 +177,32 @@
           "minimum": 0
         }
       }
+    },
+    "interventions": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "enum": [
+          "item_put",
+          "proposal_taken",
+          "manual_open",
+          "manual_delivery",
+          "manual_handoff",
+          "extra_rounds",
+          "acceptance_withdrawn",
+          "evidence_or_check",
+          "review_accept",
+          "review_reject",
+          "review_rework",
+          "other_person_action",
+          "after_handoff_error"
+        ]
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "description": "Distinct Work count per recorded intervention. Counts can overlap."
     }
   },
   "if": {

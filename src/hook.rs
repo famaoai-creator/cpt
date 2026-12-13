@@ -447,7 +447,23 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
             })
             .clone()
     };
-    if let Some(refused) = tool_call(adapter, tool, ti, env, claude_session, &cwd, &ask_gate)? {
+    let reach = adapter.classify(tool, ti, &cwd)?;
+    if let (Some(launch), Some(root)) = (&launch, &root) {
+        // A later label edit cannot grant a scoped read-only launch a write,
+        // a connection, a shell or a delegation through an internal tool.
+        if launch.start["scoped_read_only"] == true
+            && !matches!(&reach, Reach::Files(files) if !files.is_empty() && files.iter().all(|(access,_)| *access == Access::Read))
+        {
+            let reason = "this read-only launch permits only file reads";
+            audit::append(
+                root,
+                &json!({"tool":tool,"access":"session","event":"tool-refused","allowed":false,
+                "run":env.run,"compartment":launch.start["compartment"],"reason":reason}),
+            )?;
+            return Ok(Some(reason.into()));
+        }
+    }
+    if let Some(refused) = tool_call(reach, tool, ti, env, claude_session, &cwd, &ask_gate)? {
         return Ok(Some(refused));
     }
     if let Some(refused) = ask_gate() {
@@ -501,7 +517,7 @@ fn reach_summary(adapter: &dyn Adapter, tool: &str, ti: &Value, cwd: &Path) -> V
 
 /// The compartment's rules for one tool call. `Ok(Some(reason))` means deny.
 fn tool_call(
-    adapter: &dyn Adapter,
+    reach: Reach,
     tool: &str,
     ti: &Value,
     env: &HookEnv,
@@ -510,7 +526,7 @@ fn tool_call(
     gate: &dyn Fn() -> Option<String>,
 ) -> Result<Option<String>, String> {
     let cwd = cwd.to_path_buf();
-    let checks: Vec<(Access, PathBuf)> = match adapter.classify(tool, ti, &cwd)? {
+    let checks: Vec<(Access, PathBuf)> = match reach {
         Reach::Files(files) => {
             // `~` is the agent's to expand (to a home cpt would not judge): refused, not guessed.
             let tilde = |p: &Path| p.components().next().is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('~'));
