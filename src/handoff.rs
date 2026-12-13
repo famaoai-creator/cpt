@@ -550,7 +550,11 @@ fn hand_one(
             }
             Err(e) => Handed { role: o, error: Some(e), ..Default::default() },
         },
-        None => agent.ask(&c.dir, role, w.conversation.as_deref().filter(|_| continuing), &task_of(&w, continuing), &ext),
+        None => {
+            // What the person answered or wrote since the last turn is in no conversation yet.
+            let task = format!("{}{}", task_of(&w, continuing), crate::heard::told(&place.root, state, &c.id, &w));
+            agent.ask(&c.dir, role, w.conversation.as_deref().filter(|_| continuing), &task, &ext)
+        }
     };
     h.role = role.to_owned();
     note_limit(&mut h, place, state, policy);
@@ -624,7 +628,11 @@ fn review(
     let token = work::verdict_token()?;
     let ext = format!("work:{}/{id}:review", c.id);
     let mut a = match c.label.role(&rr) {
-        Ok(_) => agent.ask(&c.dir, &rr, None, &review_task_of(&work::show(place, id)?, &token), &ext),
+        Ok(_) => {
+            let w = work::show(place, id)?;
+            let task = format!("{}{}", review_task_of(&w, &token), crate::heard::told(&place.root, state, &c.id, &w));
+            agent.ask(&c.dir, &rr, None, &task, &ext)
+        }
         Err(e) => Handed { error: Some(e), ..Default::default() },
     };
     note_limit(&mut a, place, state, policy);

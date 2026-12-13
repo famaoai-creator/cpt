@@ -226,11 +226,16 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
             continue;
         }
         let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(state, &e));
-        let task = format!(
+        let mut task = format!(
             "Read this write cpt would make for {} and answer OK if it should be made, else say why not:\n{}",
             e.compartment,
             serde_json::to_string_pretty(&e).unwrap_or_default()
         );
+        // What the person answered and wrote about the matter's works: a key that looks for
+        // the person's decision finds it here, so nothing here means nothing on record.
+        if let Some(m) = e.matter.as_deref() {
+            task.push_str(&format!("\nThe matter {m} that asks for this write:\n{}", cpt::heard::of_matter(root, state, &e.compartment, m)));
+        }
         match by_rule("act", &a, root, Some((&e.compartment, task))) {
             Ok(by) => {
                 let r = cpt::act::deliver(root, config, state, &e.compartment, &e.id, &by, cpt::clock::now_unix());

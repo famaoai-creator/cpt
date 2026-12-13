@@ -477,7 +477,7 @@ pub struct Correct {
     pub evidence: Option<Vec<Evidence>>,
 }
 
-fn is_person(by: &str) -> bool {
+pub(crate) fn is_person(by: &str) -> bool {
     by.starts_with("person:")
 }
 

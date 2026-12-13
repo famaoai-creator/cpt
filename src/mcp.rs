@@ -516,6 +516,23 @@ impl Server {
         crate::locate::find_root(&self.cwd).ok_or_else(|| "not inside a managed tree".to_owned())
     }
 
+    /// The answers to this session's questions (`ask_person`) it has not been told yet:
+    /// said once, after the result of whatever tool it calls next. A session that never
+    /// calls ask_answers still hears them while it runs; once it has ended, the next task of
+    /// its work carries them (see [`crate::heard`]).
+    fn answers_since(&self) -> String {
+        let Some(run) = self.run.as_deref() else { return String::new() };
+        let Ok(tree) = self.root().and_then(|r| crate::store::tree_identity(&r)) else { return String::new() };
+        let Ok(qs) = crate::queue::of_run(&tree, &self.state_dir, run) else { return String::new() };
+        let mut t = String::new();
+        for q in qs.iter().filter(|q| q.state == crate::queue::State::Answered) {
+            let Some(a) = q.answer.as_ref().filter(|_| first_telling(run, &q.id)) else { continue };
+            let said = crate::heard::answer_text(q).unwrap_or_default();
+            t.push_str(&format!("\n\n[cpt] Your question {} was answered by {} at {}: {said}", q.id, a.by, crate::clock::rfc3339(a.at)));
+        }
+        t
+    }
+
     /// The tools offered: talk only where the label allows it.
     fn tool_list(&self) -> Value {
         let mut list = tools().as_array().cloned().unwrap_or_default();
@@ -610,7 +627,8 @@ impl Server {
             list.push(tool(
                 "ask_person",
                 "Ask a question you cannot answer from the files you can read. It waits in the person's queue (and on this compartment's channels, if any take questions); where the person's policy lets an agent of this compartment answer from the compartment's files, that usually comes within minutes. Then call ask_answers with wait_seconds to wait for it (again, if none yet), and go on; if no answer comes, finish with what you have and say what is missing.",
-                json!({ "question": { "type": "string" }, "options": { "type": "array", "items": { "type": "string" }, "description": "possible answers (optional)" } }),
+                json!({ "question": { "type": "string" }, "options": { "type": "array", "items": { "type": "string" }, "description": "possible answers (optional)" },
+                        "decides": { "type": "string", "description": "optional: the issue of this compartment's decisions ledger the answer decides (<case>/<I-id>, see the decisions tool): a person's answer is recorded there as its decision" } }),
                 &["question"],
             ));
             list.push(tool(
@@ -1516,17 +1534,13 @@ impl Server {
                 let run = self.run.as_deref().ok_or("ask_person needs a cpt run launch")?;
                 // A session that read another compartment's information may put it in its question.
                 let carries = crate::origin::of_session(&self.root()?, run)?.iter().any(|x| &x.owner != me);
-                let id = crate::queue::put(
-                    &self.root()?,
-                    &self.state_dir,
-                    me,
-                    crate::queue::Kind::Answer,
-                    s("question")?,
-                    &strings("options"),
-                    &format!("run:{run}"),
-                    carries,
-                    crate::clock::now_unix(),
-                )?;
+                let (root, from, now) = (self.root()?, format!("run:{run}"), crate::clock::now_unix());
+                let id = match a["decides"].as_str().filter(|d| !d.is_empty()) {
+                    Some(issue) => crate::queue::put_deciding(&root, &self.state_dir, me, s("question")?, &strings("options"), &from, carries, issue, now)?,
+                    None => {
+                        crate::queue::put(&root, &self.state_dir, me, crate::queue::Kind::Answer, s("question")?, &strings("options"), &from, carries, now)?
+                    }
+                };
                 Ok(format!("asked as {id}; the answer is not here yet (ask_answers shows it when it comes)"))
             }
             "ask_answers" => {
@@ -1547,7 +1561,13 @@ impl Server {
                 let mut batch = self.config_dir.as_deref().and_then(|cfg| crate::queue::AnswerBatch::load(&root, &self.state_dir, cfg).ok());
                 let rows: Vec<Value> = crate::queue::of_run(&tree,&self.state_dir, run)?
                     .into_iter()
-                    .map(|q| json!({ "id": q.id, "question": q.title, "state": q.state, "automation": crate::queue::automation(batch.as_mut(),&q,crate::clock::now_unix()), "answer": q.answer.map(|x| if x.note.is_empty() { x.word } else { format!("{} {}", x.word, x.note).trim().to_owned() }) }))
+                    .map(|q| {
+                        // Shown here: not said again after the next tool's result.
+                        if q.state == crate::queue::State::Answered {
+                            first_telling(run, &q.id);
+                        }
+                        json!({ "id": q.id, "question": q.title, "state": q.state, "automation": crate::queue::automation(batch.as_mut(),&q,crate::clock::now_unix()), "answer": q.answer.map(|x| if x.note.is_empty() { x.word } else { format!("{} {}", x.word, x.note).trim().to_owned() }) })
+                    })
                     .collect();
                 Ok(pretty(&rows))
             }
@@ -1666,10 +1686,12 @@ impl Server {
                 let args = &msg["params"]["arguments"];
                 let r =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(name, args))).unwrap_or_else(|_| Err("cpt crashed on this call".into()));
-                Ok(match r {
-                    Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-                    Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
-                })
+                let (text, error) = match r {
+                    Ok(text) => (text, false),
+                    Err(e) => (e, true),
+                };
+                let text = format!("{text}{}", self.answers_since());
+                Ok(json!({ "content": [{ "type": "text", "text": text }], "isError": error }))
             }
             m => Err(json!({ "code": -32601, "message": format!("method not found: {m}") })),
         };
@@ -1698,6 +1720,15 @@ impl Server {
         self.end_talks();
         Ok(())
     }
+}
+
+/// The answers this process told its session of, by `<run>/<question>`: one server serves
+/// one session, so a session is told each answer once (ask_answers counts as telling).
+static TOLD: std::sync::OnceLock<Mutex<std::collections::BTreeSet<String>>> = std::sync::OnceLock::new();
+
+/// Whether the answer to `question` of `run` is told now for the first time (and note it).
+fn first_telling(run: &str, question: &str) -> bool {
+    TOLD.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert(format!("{run}/{question}"))
 }
 
 fn pretty<T: serde::Serialize>(v: &T) -> String {

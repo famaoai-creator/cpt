@@ -79,6 +79,10 @@ pub struct Question<C> {
     /// It may be shown elsewhere; an answer from elsewhere is refused.
     #[serde(default)]
     pub person_only: bool,
+    /// The issue of the compartment's decisions ledger (`<case>/<I-id>`) the asker said this
+    /// question decides: the person's answer is recorded there as its decision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decides: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -166,6 +170,7 @@ impl<C: Eq + std::hash::Hash> Store<C> {
                 carries,
                 reminded: None,
                 person_only,
+                decides: None,
             });
         }
     }

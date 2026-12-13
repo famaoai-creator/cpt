@@ -378,8 +378,65 @@ fn put_locked(
         carries,
         reminded: None,
         person_only,
+        decides: None,
     });
     Ok(id)
+}
+
+/// [`put`] of a session's question whose answer, when a person gives it, is recorded as the
+/// decision of issue `issue` (`<case>/<I-id>`) of the compartment's decisions ledger. Only
+/// the questions an asker marks so go there: most questions decide nothing for good.
+#[allow(clippy::too_many_arguments)]
+pub fn put_deciding(
+    root: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    title: &str,
+    options: &[String],
+    from: &str,
+    carries: bool,
+    issue: &str,
+    now: i64,
+) -> Result<String, crate::CptError> {
+    let (case, i) = issue.split_once('/').ok_or_else(|| crate::CptError::usage(format!("{issue:?}: name the issue as <case>/<I-id>")))?;
+    match crate::ledger::issues(root, c, Some(case), crate::ledger::View::default())?.iter().find(|x| x.issue == i) {
+        None => return Err(crate::CptError::not_found(format!("no issue {i} in case {case} of '{c}': raise it first (raise_issue)"))),
+        Some(x) if x.state == "withdrawn" => return Err(format!("{issue} was withdrawn: a person reopens it first").into()),
+        Some(_) => {}
+    }
+    let tree = crate::store::tree_identity(root)?;
+    locked(state, |s| {
+        let id = put_locked(s, Some(tree), c, Kind::Answer, title, options, from, carries, false, now, None, false)?;
+        if let Some(q) = s.questions.iter_mut().find(|q| q.id == id) {
+            q.decides = Some(issue.to_owned());
+        }
+        Ok(id)
+    })
+}
+
+/// Record the person's answer to `q` as the decision of the ledger issue it decides: who
+/// answered is who decided, when they answered is when, the answer is the value. A decision
+/// that stands on the issue is superseded (a change), so what stood before stays on record.
+fn record_answer_as_decision(root: &Path, config: &Path, q: &Question, issue: &str, answer: &Answer) -> Result<String, String> {
+    let (case, i) = issue.split_once('/').ok_or("bad issue")?;
+    let c = crate::intake::compartments(root)?.into_iter().find(|x| x.id == q.compartment).ok_or("the compartment is not active")?;
+    let place = work::Place { compartment: c.id.clone(), dir: c.dir.clone(), root: root.to_path_buf() };
+    let pol = crate::ledger::policy(Some(config), &c.id)?;
+    let current = crate::ledger::issues(root, &c.id, Some(case), crate::ledger::View::default())?.into_iter().find(|x| x.issue == i).and_then(|x| x.current);
+    let value = format!("{} {}", answer.word, answer.note).trim().to_owned();
+    let d = crate::ledger::Decide {
+        value: json!(value),
+        options: (!q.options.is_empty()).then(|| json!(q.options)),
+        decided_by: crate::ledger::Actor::parse(&answer.by, None)?,
+        decided_at: crate::clock::rfc3339(answer.at),
+        via: None,
+        evidence: Vec::new(),
+        change: current.as_ref().map(|_| "change".to_owned()),
+        supersedes: current.map(|x| x.event),
+        reason: Some(format!("the person's answer to question {} ({})", q.id, clip(&q.title, 300))),
+    };
+    let (event, _) = crate::ledger::decide(&place, &pol, case, i, d, &answer.by)?;
+    Ok(event)
 }
 
 pub fn get(state: &Path, id: &str) -> Result<Question, crate::CptError> {
@@ -442,10 +499,26 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
         q.answer = Some(given.clone());
         Ok(q.clone())
     })?;
+    // A person's answer to a question that decides a ledger issue is that issue's decision.
+    // Its recording is apart from the answer: the answer stands even when the ledger's policy
+    // keeps no decision without evidence, and the person is told what to record by hand.
+    let ledger = match (&q.decides, crate::ledger::is_person(by)) {
+        (Some(issue), true) => Some(match record_answer_as_decision(root, config, &q, issue, &given) {
+            Ok(event) => json!({ "issue": issue, "decided": event }),
+            Err(e) => json!({ "issue": issue, "error": e, "next": "cpt decisions decide (in the compartment's folder) records it by hand" }),
+        }),
+        _ => None,
+    };
     let Answer { word, note, .. } = given;
     let done = match q.kind {
         Kind::Inform => Ok(json!({ "seen": true })),
-        Kind::Answer => Ok(json!({ "answer": if word.is_empty() { note } else { format!("{word} {note}").trim().to_owned() } })),
+        Kind::Answer => {
+            let mut d = json!({ "answer": if word.is_empty() { note } else { format!("{word} {note}").trim().to_owned() } });
+            if let Some(l) = &ledger {
+                d["ledger"] = l.clone();
+            }
+            Ok(d)
+        }
         Kind::Decide => decide(root, state, config, &q, &word, &note, by, now),
     };
     let done = match done {

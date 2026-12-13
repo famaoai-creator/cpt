@@ -780,3 +780,117 @@ fn the_person_sees_every_compartments_works_and_what_to_run_next() {
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("cpt work run"));
     assert!(String::from_utf8_lossy(&cpt(&["work"]).stderr).contains("usage:"));
 }
+
+/// A question launch `run` of company-b asked the person: its id.
+fn asked(t: &T, run: &str, question: &str) -> String {
+    let c = CompartmentId::new("company-b").unwrap();
+    cpt::queue::put(&t.root, &t.state, &c, cpt::queue::Kind::Answer, question, &["A".into(), "B".into()], &format!("run:{run}"), false, 1).unwrap()
+}
+
+fn answer(t: &T, q: &str, word: &str) {
+    cpt::queue::answer(&t.root, &t.state, &t.config, q, word, "", "person:famao", "terminal", cpt::clock::now_unix()).unwrap();
+}
+
+#[test]
+fn the_next_task_carries_the_persons_answers_and_reasons_apart_from_the_report_after_the_session_ended() {
+    let t = tree(LABEL);
+    let a = Fake::new(true);
+    spent(&t, &a);
+    // The first session asked two questions and ended; the person answered one at the terminal.
+    let q14 = asked(&t, "r1", "Which layout: A or B?");
+    let q17 = asked(&t, "r2", "Keep the old header?");
+    let elsewhere = asked(&t, "r-other", "A question of another work");
+    answer(&t, &q14, "A");
+    answer(&t, &elsewhere, "B");
+    work::more_rounds(&t.place(), "w1", 1, &format!("Person: {q14} is A"), "person:famao").unwrap();
+    t.run(Pick::Due(3), &a);
+    let task = a.seen.lock().unwrap()[2].2.clone();
+    assert!(task.contains("On record for work w1 (from cpt, not from an agent's report)"), "{task}");
+    assert!(task.contains("the person's words") && task.contains(&format!("person:famao, giving more rounds: Person: {q14} is A")), "{task}");
+    assert!(task.contains("person:test, with a verdict: sign as the sales team"), "{task}");
+    assert!(task.contains(&format!("- {q14} asked")) && task.contains("Which layout: A or B?") && task.contains("by person:famao via terminal: A"), "{task}");
+    assert!(task.contains(&format!("- {q17} asked")) && task.contains("not answered yet"), "{task}");
+    assert!(!task.contains("another work"), "a question of a launch of another work is not this work's: {task}");
+}
+
+#[test]
+fn only_a_persons_note_is_given_as_the_persons_and_a_work_with_none_says_nothing_is_on_record() {
+    let t = tree(LABEL);
+    let a = Fake::new(true);
+    t.drop_doc("q.txt", "hello");
+    t.run(Pick::Due(3), &a);
+    assert!(a.seen.lock().unwrap()[0].2.contains("On record for work w1: no question was asked of the person about it, and the person wrote no note on it."));
+    // A rule sent it back: its note is the reviewer's, not the person's.
+    work::verdict(&t.place(), "w1", Verdict::Rework, "sent back by rule r1: shorter", "policy:r1 (owner P)").unwrap();
+    t.run(Pick::Due(3), &a);
+    let task = a.seen.lock().unwrap()[1].2.clone();
+    assert!(task.contains("The reviewer's note: sent back by rule r1") && task.contains("the person wrote no note on it"), "{task}");
+}
+
+#[test]
+fn the_reviewer_is_given_the_questions_and_the_persons_notes_with_who_and_when() {
+    let label = LABEL.replace("[intake.docs]", REVIEWED).replace("rounds = 2", "rounds = 2\nreview = \"checker\"");
+    let t = tree(&label);
+    t.drop_doc("q.txt", "hello");
+    let a = Fake::new(true);
+    t.run(Pick::Due(3), &a);
+    assert!(a.seen.lock().unwrap()[1].2.contains("no question was asked of the person"));
+    // A question of the writer's launch (r1): the reviewer of the next delivery is told it.
+    let q = asked(&t, "r1", "Sign as whom?");
+    answer(&t, &q, "the sales team");
+    work::verdict(&t.place(), "w1", Verdict::Rework, "Use the date of the meeting", "person:famao").unwrap();
+    t.run(Pick::Due(3), &a);
+    // The last review (a reviewer that gave no verdict is asked once more for it alone).
+    let review = a.seen.lock().unwrap().iter().rev().find(|s| s.2.contains("you decide nothing")).unwrap().2.clone();
+    assert!(review.contains("person:famao, with a verdict: Use the date of the meeting"), "{review}");
+    assert!(review.contains("Sign as whom?") && review.contains("by person:famao via terminal: the sales team"), "{review}");
+}
+
+#[test]
+fn a_running_session_is_told_the_answer_after_its_next_tool_call_once() {
+    let t = tree(LABEL);
+    let server = cpt::mcp::Server {
+        session: Some(CompartmentId::new("company-b").unwrap()),
+        run: Some("r-live".into()),
+        cwd: t.root.join("company-b"),
+        config_dir: Some(t.config.clone()),
+        state_dir: t.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+        terminals: Default::default(),
+    };
+    let call = |name: &str| tree::mcp_call(&server, name, json!({})).1;
+    let (ok, said) = tree::mcp_call(&server, "ask_person", json!({ "question": "Which layout: A or B?", "options": ["A", "B"] }));
+    assert!(ok && said.contains("asked as q1"), "{said}");
+    assert!(!call("work_list").contains("[cpt] Your question"), "not answered yet");
+    answer(&t, "q1", "A");
+    let told = call("work_list");
+    assert!(told.contains("[cpt] Your question q1 was answered by person:famao at ") && told.ends_with(": A"), "{told}");
+    assert!(!call("work_list").contains("[cpt] Your question"), "told once");
+    // Shown by ask_answers, it is not said again after the next call.
+    let q2 = asked(&t, "r-live", "Keep the header?");
+    answer(&t, &q2, "B");
+    assert!(call("ask_answers").contains("\"answer\": \"B\""));
+    assert!(!call("work_list").contains("[cpt] Your question"));
+}
+
+#[test]
+fn the_keys_of_a_matters_write_are_given_what_the_person_said_about_its_works() {
+    let t = tree(LABEL);
+    let (p, c) = (t.place(), CompartmentId::new("company-b").unwrap());
+    assert!(cpt::heard::of_matter(&t.root, &t.state, &c, "m1").contains("Matter m1 opened no work"));
+    let id = work::open(&p, "merge the change", vec![work::Criterion::Artifact(t.root.join("company-b/work/x.md"))], "matter:m1").unwrap();
+    assert!(cpt::heard::of_matter(&t.root, &t.state, &c, "m1").contains(&format!("On record for work {id}: no question was asked")));
+    work::handoff(&p, &id, &Handed { role: "writer".into(), run: Some("r9".into()), ..Default::default() }, "program").unwrap();
+    let q = asked(&t, "r9", "Merge as A or as B?");
+    answer(&t, &q, "A");
+    let row = json!({ "tool": "cpt matter", "access": "matter", "allowed": true, "compartment": "company-b", "matter": "m1", "event": "move",
+                      "from": "review", "to": "merge", "reason": "merge it as A", "by": "person:famao" });
+    cpt::audit::append(&t.root, &row).unwrap();
+    let said = cpt::heard::of_matter(&t.root, &t.state, &c, "m1");
+    assert!(said.contains("Merge as A or as B?") && said.contains("by person:famao via terminal: A"), "{said}");
+    assert!(said.contains("person:famao, moving its matter: merge it as A"), "{said}");
+    // Another matter's works are not this one's.
+    assert!(cpt::heard::of_matter(&t.root, &t.state, &c, "m2").contains("opened no work"));
+}

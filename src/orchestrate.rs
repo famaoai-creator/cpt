@@ -260,7 +260,7 @@ pub fn run(
                 book.replans += 1;
             }
             let bounds = Bounds { compartment: c, team, steps, artifacts: artifacts.clone(), done: done.clone() };
-            let task = plan_task(w, c, team, steps, failed.as_deref(), &done);
+            let task = plan_task(w, c, team, steps, failed.as_deref(), &done) + &crate::heard::told(&place.root, state, &c.id, w);
             let h = agent.ask(&c.dir, orchestrator, book.conversation.as_deref(), &task, &format!("{ext}:plan"));
             if h.conversation.is_some() {
                 book.conversation = h.conversation.clone();
@@ -319,7 +319,8 @@ pub fn run(
             }
             let files: Vec<PathBuf> = s.writes.iter().map(|f| c.dir.join(f)).collect();
             let before: Vec<Option<String>> = files.iter().map(|f| hash_of(f)).collect();
-            let h = agent.ask(&c.dir, &s.role, None, &step_task(w, c, s, &plan), &format!("{ext}:step:{}", s.id));
+            let task = step_task(w, c, s, &plan) + &crate::heard::told(&place.root, state, &c.id, w);
+            let h = agent.ask(&c.dir, &s.role, None, &task, &format!("{ext}:step:{}", s.id));
             let after: Vec<Option<String>> = files.iter().map(|f| hash_of(f)).collect();
             let outcome = if after.iter().any(Option::is_none) {
                 "no_evidence"
@@ -469,6 +470,7 @@ fn direct(
     if let Some(n) = w.rework_note.as_deref().filter(|n| !n.trim().is_empty()) {
         t.push_str(&format!("A person sent it back: {n}\n"));
     }
+    t.push_str(&crate::heard::told(&place.root, state, &c.id, w));
     let h = agent.ask(&c.dir, orchestrator, book.conversation.as_deref(), &t, &grant_ref(&c.id, &w.id, &nonce));
     let _ = fs::remove_file(&gp);
     let _ = fs::remove_file(gp.with_extension("lock"));

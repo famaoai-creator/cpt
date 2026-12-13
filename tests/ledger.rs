@@ -255,3 +255,40 @@ fn a_decisions_rule_records_only_the_events_it_names() {
     assert!(line["by"].as_str().unwrap().starts_with("policy:r-"), "{line}");
     assert_eq!(line["event"], "decided");
 }
+
+/// A session marks the question whose answer decides an issue; the person's answer is then
+/// that issue's decision (who, when, the answer, the question), and a later answer
+/// supersedes it as a change. Other questions, and answers no person gave, record nothing.
+#[test]
+fn a_persons_answer_to_a_question_that_decides_an_issue_is_recorded_as_its_decision() {
+    use cpt::queue::{self, Kind};
+    let t = tree();
+    let (p, state, config) = (&t.p, t._t.state.clone(), t._t.config.clone());
+    let (root, c) = (&p.root, p.compartment.clone());
+    let i = ledger::raise(p, "req", "layout of the report", None, None, "agent:r1", Default::default()).unwrap();
+    let ask = |title: &str, issue: &str| queue::put_deciding(root, &state, &c, title, &["A".into(), "B".into()], "run:r1", false, issue, 1);
+    assert!(ask("A or B?", "req/I-0099").unwrap_err().message.contains("no issue I-0099"));
+    assert!(ask("A or B?", "I-0001").is_err(), "named with its case");
+    let q = ask("Layout A or B?", &format!("req/{i}")).unwrap();
+    let plain = queue::put(root, &state, &c, Kind::Answer, "Anything else?", &[], "run:r1", false, 1).unwrap();
+    let now = cpt::clock::now_unix();
+    let v = queue::answer(root, &state, &config, &q, "A", "", "person:famao", "terminal", now).unwrap();
+    assert_eq!(v["done"]["ledger"]["decided"], "E-0002", "{v}");
+    queue::answer(root, &state, &config, &plain, "no", "", "person:famao", "terminal", now).unwrap();
+    let issue = ledger::issues(root, &c, Some("req"), View::default()).unwrap().remove(0);
+    let d = issue.current.unwrap();
+    assert_eq!((d.value, d.decided_by.to_string(), d.recorded_by.as_str()), (json!("A"), "person:famao".to_owned(), "person:famao"));
+    assert_eq!(d.decided_at, cpt::clock::rfc3339(now));
+    assert!(d.reason.unwrap().contains(&q), "the question is named");
+    assert_eq!(ledger::lines(root, &c, None).unwrap().len(), 2, "the plain question decides nothing");
+    // An answer no person gave (a rule's key) records nothing.
+    let by_rule = ask("Layout again?", &format!("req/{i}")).unwrap();
+    queue::answer(root, &state, &config, &by_rule, "B", "", "policy:r-1 (owner P)", "rule:k", now).unwrap();
+    assert_eq!(ledger::lines(root, &c, None).unwrap().len(), 2);
+    // The person answers again: it supersedes, and what stood before stays in the history.
+    let again = ask("Layout, now that the customer saw it?", &format!("req/{i}")).unwrap();
+    queue::answer(root, &state, &config, &again, "B", "", "person:famao", "terminal", now).unwrap();
+    let issue = ledger::issues(root, &c, Some("req"), View::default()).unwrap().remove(0);
+    let d = issue.current.unwrap();
+    assert_eq!((d.value, d.supersedes.as_deref(), d.change.as_deref(), issue.changes), (json!("B"), Some("E-0002"), Some("change"), 1));
+}
