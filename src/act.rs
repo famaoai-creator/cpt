@@ -805,7 +805,7 @@ pub fn keys_wait(rule: &str) -> String {
 /// remembered whichever way it is asked again.
 pub fn key_task(e: &Envelope) -> String {
     format!(
-        "Read this write cpt would make for {} and answer OK if it should be made, else say why not:\n{}",
+        "Read this write cpt would make for {}. Your verdict is OK if it should be made, else CONCERNS: say why not.\n{}",
         e.compartment,
         serde_json::to_string_pretty(e).unwrap_or_default()
     )
