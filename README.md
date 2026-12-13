@@ -6,6 +6,8 @@
 
 会社ごとの予定業務と登録済みの Work を照合し、未登録の業務と登録後の本人介入率を確認するには、[Workflow の集計コマンド](projects/workflow/README.md#予定業務の登録率と本人介入率)を使います。
 
+予定リストがなくても、対象会社のフォルダで `cpt-work-coverage --summary company-a` を実行すると、状態別の件数が分かります。`--lifecycle company-a` に切り替えると、[登録経路・本人の操作・受理状況](projects/workflow/README.md#会社ごとに業務の登録経路と受理状況を確認する)を Work ごとに確認できます。
+
 <a id="demo"></a>
 
 ## 10 分で試す — A 社の資料を B 社に開示する

@@ -45,11 +45,15 @@ fn plan(input: impl Read) -> Result<Plan, String> {
 // None marks an opening already observed (old logs can repeat an ID).
 type Openings<'a> = BTreeMap<&'a str, Option<&'a str>>;
 
+fn digest(v: &Value) -> Option<&str> {
+    v.as_str().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
 fn openings(items: &[Value]) -> Result<Openings<'_>, String> {
     let mut out = BTreeMap::new();
     for item in items {
         let id = item["work"].as_str().filter(|s| name::id_ok(s)).ok_or("invalid inventory ID")?;
-        let hash = item["opened_sha256"].as_str().filter(|s| s.len() == 64).ok_or("invalid opening hash")?;
+        let hash = digest(&item["opened_sha256"]).ok_or("invalid opening hash")?;
         if out.insert(id, Some(hash)).is_some() {
             return Err("duplicate inventory ID".into());
         }
@@ -57,19 +61,32 @@ fn openings(items: &[Value]) -> Result<Openings<'_>, String> {
     Ok(out)
 }
 
-fn report(p: &Plan, mut inventory: Openings<'_>, lines: impl Iterator<Item = Result<Value, String>>) -> Result<Value, String> {
-    let mut missing: BTreeSet<_> = p.expected.iter().map(String::as_str).collect();
-    let mut matched = BTreeMap::new();
-    let mut touched = BTreeSet::new();
-    let mut person_opened = 0;
-    let mut unreferenced = 0;
+#[path = "coverage/lifecycle.rs"]
+mod lifecycle;
+
+enum Activity<'a> {
+    Intake(&'a Value),
+    Work { id: &'a str, event: &'a str, person: bool, row: &'a Value },
+}
+
+// Both reports consume the same scoped stream and canonical opening per ID.
+fn scan(
+    compartment: &str,
+    mut inventory: Openings<'_>,
+    lines: impl Iterator<Item = Result<Value, String>>,
+    mut visit: impl FnMut(Activity<'_>) -> Result<(), String>,
+) -> Result<(), String> {
     let mut last = 0;
     for line in lines {
         let line = line?;
         last = line["line"].as_u64().filter(|n| *n > last).ok_or("invalid audit order")?;
         let e = &line["event"];
-        if e["compartment"] != p.compartment {
+        if e["compartment"] != compartment {
             return Err("unexpected audit compartment".into());
+        }
+        if e["tool"] == "cpt intake" && e["allowed"] == true {
+            visit(Activity::Intake(e))?;
+            continue;
         }
         if e["tool"] != "cpt work" || e["allowed"] == false {
             continue;
@@ -79,16 +96,36 @@ fn report(p: &Plan, mut inventory: Openings<'_>, lines: impl Iterator<Item = Res
         }
         let id = e["work"].as_str().filter(|s| name::id_ok(s)).ok_or("invalid Work ID")?;
         let event = e["event"].as_str().ok_or("missing Work event")?;
-        let person = e["by"].as_str().ok_or("missing Work actor")?.starts_with("person:");
+        let person = e["by"].as_str().filter(|s| !s.is_empty()).ok_or("missing Work actor")?.starts_with("person:");
         let opening = inventory.get_mut(id).ok_or("Work inventory changed or incomplete, retry the report")?;
         if event == "open" {
             let Some(hash) = opening.take() else { continue };
             if e["hash"] != hash {
                 return Err("Work opening differs from inventory, check the audit log".into());
             }
+        } else if opening.is_some() {
+            return Err("Work activity precedes its opening, check audit retention".into());
+        }
+        visit(Activity::Work { id, event, person, row: e })?;
+    }
+    if inventory.values().any(Option::is_some) {
+        return Err("missing Work openings, check audit retention and retry".into());
+    }
+    Ok(())
+}
+
+fn report(p: &Plan, inventory: Openings<'_>, lines: impl Iterator<Item = Result<Value, String>>) -> Result<Value, String> {
+    let mut missing: BTreeSet<_> = p.expected.iter().map(String::as_str).collect();
+    let mut matched = BTreeMap::new();
+    let mut touched = BTreeSet::new();
+    let mut person_opened = 0;
+    let mut unreferenced = 0;
+    scan(&p.compartment, inventory, lines, |activity| {
+        let Activity::Work { id, event, person, row: e } = activity else { return Ok(()) };
+        if event == "open" {
             let Some(source) = e.get("source") else {
                 unreferenced += 1;
-                continue;
+                return Ok(());
             };
             let reference = source["reference"].as_str().filter(|r| name::reference_ok(r)).ok_or("invalid Work source")?;
             if let Some(key) = missing.take(reference) {
@@ -97,17 +134,13 @@ fn report(p: &Plan, mut inventory: Openings<'_>, lines: impl Iterator<Item = Res
             } else if p.expected.contains(reference) {
                 return Err("ambiguous Work reference".into());
             }
-        } else if opening.is_some() {
-            return Err("Work activity precedes its opening, check audit retention".into());
         } else if person {
             if let Some(reference) = matched.get(id) {
                 touched.insert(*reference);
             }
         }
-    }
-    if inventory.values().any(Option::is_some) {
-        return Err("missing Work openings, check audit retention and retry".into());
-    }
+        Ok(())
+    })?;
     let ratio = |n: usize, d: usize| (d > 0).then(|| n as f64 / d as f64);
     Ok(json!({"schema":"cpt.work-coverage/1", "compartment":p.compartment,
         "expected":p.expected.len(), "registered":matched.len(), "missing":missing,
@@ -115,38 +148,72 @@ fn report(p: &Plan, mut inventory: Openings<'_>, lines: impl Iterator<Item = Res
         "unreferenced_work":unreferenced, "intervened_refs":touched, "intervened":touched.len(), "intervention_share":ratio(touched.len(),matched.len())}))
 }
 
-fn run() -> Result<Value, String> {
-    let p = plan(io::stdin().lock())?;
+enum Mode {
+    Coverage { check: bool },
+    Lifecycle { compartment: String, summary: bool },
+}
+
+fn run(mode: &Mode) -> Result<Value, String> {
+    let input = match mode {
+        Mode::Coverage { .. } => plan(io::stdin().lock())?,
+        Mode::Lifecycle { compartment, .. } => {
+            name::check("compartment", compartment)?;
+            Plan { compartment: compartment.clone(), expected: BTreeSet::new() }
+        }
+    };
+    let compartment = &input.compartment;
     let cpt = Cpt::installed().map_err(|e| e.to_string())?;
     let scope = cpt.call_bounded(&["work", "scope"], "cpt.work-scope/1", 65536).map_err(|e| e.to_string())?;
-    if !scope.held || scope.value["compartment"] != p.compartment {
-        return Err("run inside the plan's compartment".into());
+    if !scope.held || scope.value["compartment"] != compartment.as_str() {
+        return Err("run inside the requested compartment".into());
     }
 
     let root = scope.value["managed_root"].as_str().filter(|s| !s.is_empty()).ok_or("missing managed root")?;
-    let answer = cpt.call_bounded(&["work", "inventory"], "cpt.work-inventory/1", 16 << 20).map_err(|e| e.to_string())?;
-    if !answer.held || answer.value["compartment"] != p.compartment || answer.value["managed_root"] != root {
-        return Err("Work inventory is outside the requested scope".into());
+    let snapshot = || -> Result<Value, String> {
+        let answer = cpt.call_bounded(&["work", "inventory"], "cpt.work-inventory/1", 16 << 20).map_err(|e| e.to_string())?;
+        if !answer.held || answer.value["compartment"] != compartment.as_str() || answer.value["managed_root"] != root {
+            return Err("Work inventory is outside the requested scope".into());
+        }
+        Ok(answer.value)
+    };
+    let answer = snapshot()?;
+    let items = answer["items"].as_array().ok_or("missing inventory items")?;
+    let inventory = openings(items)?;
+    let lines = if inventory.is_empty() {
+        None
+    } else {
+        Some(
+            cpt.lines(&["audit", "follow", "--from", "1", "--until-now", "--compartment", compartment], "cpt.audit-follow/1", 4 << 20)
+                .map_err(|e| e.to_string())?,
+        )
+    };
+    let lines = lines.into_iter().flatten().map(|l| l.map_err(|e| e.to_string()));
+    let Mode::Lifecycle { summary, .. } = mode else {
+        return report(&input, inventory, lines);
+    };
+    let result = lifecycle::report(compartment, items, inventory, lines, *summary)?;
+    if !items.is_empty() && snapshot()?["items"] != answer["items"] {
+        return Err("Work status changed during the scan, retry the report".into());
     }
-    let inventory = openings(answer.value["items"].as_array().ok_or("missing inventory items")?)?;
-    if inventory.is_empty() {
-        return report(&p, inventory, std::iter::empty());
-    }
-    let lines = cpt
-        .lines(&["audit", "follow", "--from", "1", "--until-now", "--compartment", &p.compartment], "cpt.audit-follow/1", 4 << 20)
-        .map_err(|e| e.to_string())?;
-    report(&p, inventory, lines.map(|l| l.map_err(|e| e.to_string())))
+    Ok(result)
 }
 
 fn main() {
     const HELP: &str = r#"Usage: cpt-work-coverage [--check] < plan.json
+       cpt-work-coverage --lifecycle <compartment>
+       cpt-work-coverage --summary <compartment>
+--summary returns lifecycle counts without individual Work IDs.
+--lifecycle reports all Work in this compartment without reading a plan.
 --check exits 3 for missing references or an empty plan. Errors exit 1, usage errors 2.
 Run in the target compartment. Example input:
 {"compartment":"company-a","expected":["board/2026-12"]}"#;
     let mut args = std::env::args_os().skip(1);
-    let check = match (args.next(), args.next()) {
-        (None, None) => false,
-        (Some(arg), None) if arg == "--check" => true,
+    let mode = match (args.next(), args.next()) {
+        (Some(arg), Some(c)) if (arg == "--lifecycle" || arg == "--summary") && args.next().is_none() => {
+            Mode::Lifecycle { compartment: c.to_string_lossy().into_owned(), summary: arg == "--summary" }
+        }
+        (None, None) => Mode::Coverage { check: false },
+        (Some(arg), None) if arg == "--check" => Mode::Coverage { check: true },
         (Some(arg), None) if arg == "--help" || arg == "-h" => {
             println!("{HELP}");
             return;
@@ -156,14 +223,14 @@ Run in the target compartment. Example input:
             std::process::exit(2);
         }
     };
-    if io::stdin().is_terminal() {
+    if matches!(mode, Mode::Coverage { .. }) && io::stdin().is_terminal() {
         eprintln!("{HELP}");
         std::process::exit(2);
     }
-    match run() {
+    match run(&mode) {
         Ok(v) => {
             println!("{v}");
-            if check && (v["expected"] == 0 || v["expected"] != v["registered"]) {
+            if matches!(mode, Mode::Coverage { check: true }) && (v["expected"] == 0 || v["expected"] != v["registered"]) {
                 std::process::exit(3);
             }
         }
