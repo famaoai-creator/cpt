@@ -460,6 +460,12 @@ impl Server {
         let all = crate::intake::compartments(&root)?;
         let c = all.iter().find(|x| x.id == g.compartment).ok_or("the compartment is not active")?;
         let files = crate::orchestrate::check_delegation(c, &g, role, task, writes)?;
+        let place = work::Place { compartment: c.id.clone(), dir: c.dir.clone(), root: root.clone() };
+        // Its matter ended while the session directs: nobody waits for the work, so no more
+        // members start (the ones that ran are not cut off, and what they wrote stays).
+        if let Some(why) = work::show(&place, &g.work)?.matter_ended.filter(|_| !g.matter_ended) {
+            return Err(format!("work {} waits for nobody now ({why}): no more members are started; answer STUCK", g.work));
+        }
         let left = crate::orchestrate::take(&self.state_dir, &nonce, &g, role)?;
         let hash = |p: &Path| work::read_artifact(p).ok().map(|b| crate::audit::sha256_hex(&b));
         let before: Vec<Option<String>> = files.iter().map(|f| hash(f)).collect();
@@ -482,7 +488,6 @@ impl Server {
         } else {
             "unchanged"
         };
-        let place = work::Place { compartment: c.id.clone(), dir: c.dir.clone(), root: root.clone() };
         work::event(
             &place,
             &g.work,

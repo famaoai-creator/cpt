@@ -118,6 +118,10 @@
     "due": {
       "type": "boolean"
     },
+    "matter_ended": {
+      "type": "string",
+      "description": "for open or delivered work whose matter ended (was abandoned, or reached a final state): why it waits for nobody. Such work is never due, and only a person reviews its delivery"
+    },
     "rework_note": {
       "type": "string"
     },

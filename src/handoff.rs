@@ -541,9 +541,13 @@ fn hand_one(
         let r = c.label.recipe.get(&name)?;
         Some((o.to_owned(), r.team.clone(), r.steps))
     });
+    let mut stopped = false;
     let mut h = match orchestrated {
         Some((o, team, steps)) => match crate::orchestrate::run(place, c, state, &w, &o, &team, steps, agent, by) {
-            Ok(x) => x.handed,
+            Ok(x) => {
+                stopped = x.mode == "ended";
+                x.handed
+            }
             Err(e) => Handed { role: o, error: Some(e), ..Default::default() },
         },
         None => agent.ask(&c.dir, role, w.conversation.as_deref().filter(|_| continuing), &task_of(&w, continuing), &ext),
@@ -573,8 +577,9 @@ fn hand_one(
     let mut decided = None;
     if let Some(name) = w.from.as_ref().and_then(|f| f.recipe.split('@').next()) {
         // A turn the usage limit refused says nothing of the recipe: it is no failure for
-        // the breaker, and the wait for the limit is what stops the handoffs.
-        let tripped = match outcome != "delivered" && h.limited_until.is_some() {
+        // the breaker, and the wait for the limit is what stops the handoffs. Nor does a
+        // round whose steps cpt stopped because its matter ended.
+        let tripped = match outcome != "delivered" && (h.limited_until.is_some() || stopped) {
             true => None,
             false => crate::autonomy::handoff_outcome(&place.root, state, policy, c.id.as_str(), name, outcome == "delivered")?,
         };

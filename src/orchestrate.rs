@@ -202,8 +202,15 @@ pub fn step_task(w: &Work, c: &Compartment, s: &Step, plan: &Plan) -> String {
 pub struct Orchestrated {
     /// The orchestrator's last launch, for the work's handoff row.
     pub handed: Handed,
-    /// plan or direct.
+    /// plan or direct; ended when the work's matter ended during the round, so the steps
+    /// that remained were not started.
     pub mode: &'static str,
+}
+
+/// Whether the work's matter ended since `w` was read at the round's start. A round a
+/// person started for a work whose matter had already ended goes on as they asked.
+fn ended_since(place: &Place, w: &Work) -> Result<bool, String> {
+    Ok(w.matter_ended.is_none() && work::show(place, &w.id)?.matter_ended.is_some())
 }
 
 /// Run one round of an orchestrated work: plan (or take the round's plan up again), run
@@ -232,6 +239,12 @@ pub fn run(
     let mut last = Handed { role: orchestrator.to_owned(), ..Default::default() };
     let mut failed: Option<String> = None;
     loop {
+        // Its matter ended: nobody waits for the work, so nobody plans or directs it again.
+        // What the steps wrote stays, and the book keeps them for a person who hands it on.
+        if ended_since(place, w)? {
+            save(state, &c.id, &w.id, &book)?;
+            return Ok(Orchestrated { handed: last, mode: "ended" });
+        }
         // Steps done stay done while their files are unchanged.
         book.done.retain(|(id, hashes)| {
             let plan_writes = book.plan.as_ref().and_then(|p| p.steps.iter().find(|s| &s.id == id)).map(|s| s.writes.clone()).unwrap_or_default();
@@ -299,6 +312,11 @@ pub fn run(
         let mut step_failed = None;
         let todo: Vec<Step> = plan.steps.iter().filter(|s| !book.done.iter().any(|(i, _)| i == &s.id)).cloned().collect();
         for s in &todo {
+            // A step that runs is not cut off; the ones after it do not start.
+            if ended_since(place, w)? {
+                save(state, &c.id, &w.id, &book)?;
+                return Ok(Orchestrated { handed: last, mode: "ended" });
+            }
             let files: Vec<PathBuf> = s.writes.iter().map(|f| c.dir.join(f)).collect();
             let before: Vec<Option<String>> = files.iter().map(|f| hash_of(f)).collect();
             let h = agent.ask(&c.dir, &s.role, None, &step_task(w, c, s, &plan), &format!("{ext}:step:{}", s.id));
@@ -356,6 +374,10 @@ pub struct Grant {
     pub team: Vec<String>,
     pub left: u32,
     pub until: i64,
+    /// The work's matter had ended when the session started (a person handed it on all
+    /// the same): its end then stops no delegation.
+    #[serde(default)]
+    pub matter_ended: bool,
 }
 
 fn grant_path(state: &Path, c: &CompartmentId, nonce: &str) -> PathBuf {
@@ -425,6 +447,7 @@ fn direct(
         team: team.to_vec(),
         left: DELEGATIONS,
         until: crate::clock::now_unix() + GRANT_SECS,
+        matter_ended: w.matter_ended.is_some(),
     };
     let gp = grant_path(state, &c.id, &nonce);
     crate::platform::create_private_dir(gp.parent().expect("in a folder")).map_err(|e| format!("{}: {e}", gp.parent().expect("in a folder").display()))?;

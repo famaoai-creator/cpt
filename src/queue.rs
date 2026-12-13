@@ -83,7 +83,8 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     let mut out = Vec::new();
     for c in crate::intake::compartments(root)? {
         for w in work::load(root, &c.id)?.values().filter(|w| w.status == WorkStatus::Delivered) {
-            out.push(Decision::Work { id: &w.id, goal: clip(&w.goal, 160) }.waiting(c.id.clone(), work_version(w)?));
+            let question = Decision::Work { id: &w.id, goal: clip(&w.goal, 160), ended: w.matter_ended.as_deref() };
+            out.push(question.waiting(c.id.clone(), work_version(w)?));
         }
     }
     for (e, _) in channel::pending(root, state)? {

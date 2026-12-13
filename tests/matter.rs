@@ -764,6 +764,87 @@ fn a_work_of_a_matter_that_ended_goes_to_no_agent_on_its_own_and_the_list_says_w
     assert!(handoff::run(&t.root, &t.state, None, Pick::Due(3), &a, "person:test").unwrap().is_empty());
 }
 
+/// An orchestrator that plans notes, then the fix; its first member abandons the matter (once)
+/// while it writes.
+struct Team<'a> {
+    t: &'a T,
+    abandon: std::sync::Mutex<Option<&'static str>>,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+
+impl cpt::handoff::Agent for Team<'_> {
+    fn ask(&self, dir: &std::path::Path, role: &str, _resume: Option<&str>, task: &str, _ext: &str) -> work::Handed {
+        let turn = {
+            let mut asked = self.asked.lock().unwrap();
+            asked.push(role.to_owned());
+            asked.len()
+        };
+        let mut h = work::Handed { llm: "claude".into(), conversation: Some(format!("conv-{role}")), run: Some(format!("run-{role}")), ..Default::default() };
+        if role == "planner" {
+            let fix = task.lines().find(|l| l.starts_with("  work/fix/")).unwrap().trim();
+            h.answer = serde_json::json!({ "steps": [
+                { "id": "notes", "role": "researcher", "task": "Collect the facts", "writes": ["work/notes/n.md"] },
+                { "id": "fix", "role": "writer", "task": "Write the fix", "writes": [fix], "after": ["notes"] }
+            ] })
+            .to_string();
+            return h;
+        }
+        if let Some(m) = self.abandon.lock().unwrap().take() {
+            let (ok, _, all) = self.t.cpt(&["matter", "abandon", m, "--reason", "while its team works"], None);
+            assert!(ok, "{all}");
+        }
+        for f in task.lines().find_map(|l| l.strip_prefix("Write: ")).unwrap().split(", ") {
+            fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            // Each turn writes something new: a step that leaves its file as it was failed.
+            fs::write(dir.join(f), format!("by {role} in turn {turn}")).unwrap();
+        }
+        h
+    }
+}
+
+/// A matter that ends during an orchestrated round: the step that runs is not cut off and
+/// what it wrote stays, but the steps after it do not start and nobody plans again. A person
+/// who names the work after the end hands it on all the same.
+#[test]
+fn a_matter_that_ends_during_an_orchestrated_round_starts_none_of_its_remaining_steps() {
+    use cpt::handoff::{self, Pick};
+    tree::no_own_config("matter");
+    let t = T::new();
+    let sha = cpt::audit::sha256_hex(PROCESS.as_bytes());
+    let role = |name: &str, write: &str| format!("[role.{name}]\nllms = [\"claude\"]\nconnections = []\nwrite = [{write}]\nshell = false\n");
+    fs::write(
+        t.root.join("b/.label.toml"),
+        format!(
+            "compartment = \"company-b\"\nallow = [\"claude\"]\n{}{}{}\
+             [intake.issues]\nkind = \"drop\"\n\
+             [recipe.fix]\ngoal = \"fix {{path}} ({{matter}}) {{why}}\"\nartifact = [\"work/fix/{{sid}}.md\"]\n\
+             orchestrate = \"planner\"\nteam = [\"researcher\", \"writer\"]\nrounds = 2\n\
+             [process.fix-issue]\nfile = \"fix-issue.toml\"\nsha256 = \"{sha}\"\n",
+            role("planner", ""),
+            role("researcher", "\"work/notes\""),
+            role("writer", "\"work/fix\"")
+        ),
+    )
+    .unwrap();
+    t.issue("1");
+    t.tick();
+    let a = Team { t: &t, abandon: std::sync::Mutex::new(Some("company-b/m1")), asked: Default::default() };
+    let ran = handoff::run(&t.root, &t.state, None, Pick::Due(3), &a, "person:test").unwrap();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(a.asked.lock().unwrap().as_slice(), ["planner", "researcher"], "the writer's step was not started");
+    assert_eq!((ran[0].outcome, ran[0].status), ("no_evidence", work::Status::Open), "{ran:?}");
+    let p = work::Place { compartment: cpt::CompartmentId::new("company-b").unwrap(), dir: t.root.join("b"), root: t.root.clone() };
+    let w = work::show(&p, "w1").unwrap();
+    assert_eq!((w.due, w.matter_ended.as_deref()), (false, Some("its matter m1 was abandoned")));
+    assert_eq!(fs::read_to_string(t.root.join("b/work/notes/n.md")).unwrap(), "by researcher in turn 2", "what the step wrote stays");
+    assert!(handoff::run(&t.root, &t.state, None, Pick::Due(3), &a, "person:test").unwrap().is_empty());
+    // A person names it after the end: the round goes on as they asked.
+    let c = cpt::CompartmentId::new("company-b").unwrap();
+    let ran = handoff::run(&t.root, &t.state, Some(&c), Pick::These(&["w1".into()], None), &a, "person:test").unwrap();
+    assert_eq!((ran[0].outcome, ran[0].status), ("delivered", work::Status::Delivered), "{ran:?}");
+    assert_eq!(a.asked.lock().unwrap().last().map(String::as_str), Some("writer"));
+}
+
 /// A hold on a matter (as cpt places one itself) or on its process stops the automatic
 /// handoff of that matter's work, also when it is placed while the poll that chose the work
 /// runs another's agent. The work stays open and due, and goes on when the hold is lifted.
