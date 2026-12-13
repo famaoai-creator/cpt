@@ -397,6 +397,88 @@ pub fn report(root: &Path, prices: Option<&Prices>, by: &[&str], since: Option<&
     Ok(rows.into_values().collect())
 }
 
+/// Completed media outputs have their own totals. A session may also have token
+/// usage, so media prices never silently change session budgets or token totals.
+pub fn generation_report(root: &Path, prices: Option<&Prices>, by: &[&str], since: Option<&str>, until: Option<&str>) -> Result<Value, String> {
+    use crate::prices::MediaRate;
+    #[derive(Default, serde::Serialize)]
+    struct Summary {
+        outputs: u64,
+        reported_seconds: u64,
+        reported_input_tokens: u64,
+        reported_output_tokens: u64,
+        unpriced: u64,
+        priced_subtotal: f64,
+    }
+    let mut rows: BTreeMap<BTreeMap<String, String>, Summary> = BTreeMap::new();
+    let mut total = Summary::default();
+    let mut seen = BTreeSet::new();
+    crate::audit::scan(root, 0, &mut |_, line| {
+        if !line.contains("generation-usage") {
+            return Ok(true);
+        }
+        let v: Value = serde_json::from_str(line).map_err(|e| e.to_string())?;
+        if v["event"] != "generation-usage" {
+            return Ok(true);
+        }
+        let day = v["time"].as_str().and_then(|t| t.get(..10)).filter(|d| crate::clock::is_date(d)).ok_or("invalid generation audit time")?;
+        if since.is_some_and(|s| day < s) || until.is_some_and(|u| day > u) {
+            return Ok(true);
+        }
+        if let Some(job) = v["job"].as_str() {
+            if !seen.insert(job.to_owned()) {
+                return Ok(true);
+            }
+        }
+        let engine = v["engine"].as_str().ok_or("missing generation engine")?;
+        let kind = v["kind"].as_str().ok_or("missing generation kind")?;
+        let mut key = BTreeMap::from([("engine".to_string(), engine.to_owned()), ("kind".to_string(), kind.to_owned())]);
+        for k in by {
+            let value = match *k {
+                "day" => day,
+                "month" => &day[..7],
+                _ => v[*k].as_str().unwrap_or("unknown"),
+            };
+            key.insert((*k).to_owned(), value.to_owned());
+        }
+        let usage = &v["usage"];
+        let input = usage["input_tokens"].as_u64();
+        let output = usage["output_tokens"].as_u64();
+        let seconds = usage["seconds"].as_u64();
+        let cost = prices
+            .and_then(|p| match p.generation.get(engine)? {
+                MediaRate::PerImage(rate) if kind == "image" => Some(*rate),
+                MediaRate::PerVideo(rate) if kind == "video" => Some(*rate),
+                MediaRate::PerSecond(rate) if kind == "video" => Some(*rate * seconds? as f64),
+                MediaRate::Tokens => {
+                    let tokens = Tokens { input: input?, output: output?, ..Default::default() };
+                    tokens.input.checked_add(tokens.output)?;
+                    p.cost(v["model"].as_str()?, &tokens, crate::prices::Mode { per_call: true, ..Default::default() }).map(|r| r.cost)
+                }
+                _ => None,
+            })
+            .filter(|n| n.is_finite() && *n >= 0.0);
+        for item in [&mut total, rows.entry(key).or_default()] {
+            item.outputs += 1;
+            item.reported_seconds = item.reported_seconds.checked_add(seconds.unwrap_or(0)).ok_or("generation seconds overflow")?;
+            item.reported_input_tokens = item.reported_input_tokens.checked_add(input.unwrap_or(0)).ok_or("generation input overflow")?;
+            item.reported_output_tokens = item.reported_output_tokens.checked_add(output.unwrap_or(0)).ok_or("generation output overflow")?;
+            if let Some(price) = cost {
+                item.priced_subtotal += price;
+                if !item.priced_subtotal.is_finite() {
+                    return Err("generation cost overflow".into());
+                }
+            } else {
+                item.unpriced += 1;
+            }
+        }
+        Ok(true)
+    })?;
+    let rows: Vec<_> = rows.into_iter().map(|(key, summary)| json!({"key":key,"summary":summary})).collect();
+    Ok(json!({"basis":"delivered outputs at configured generation rates","rows":rows,"total":total,
+        "complete":total.unpriced==0,"currency":prices.map(|p|&p.currency)}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

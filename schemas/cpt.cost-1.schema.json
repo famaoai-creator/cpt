@@ -13,6 +13,11 @@
     "schema": {
       "const": "cpt.cost/1"
     },
+    "generation": {
+      "type":"object",
+      "required":["rows","total","complete","currency","basis"],
+      "description":"Delivered generation outputs priced separately from session token totals."
+    },
     "rows": {
       "type": "array"
     },

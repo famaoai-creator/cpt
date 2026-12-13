@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.generation-job/1",
+  "title": "CPT video operation receipt",
+  "x-owner": "core",
+  "type": "object",
+  "required": ["schema","id","engine","status","progress","created","remote_cancelled"],
+  "properties": {
+    "schema":{"const":"cpt.generation-job/1"},
+    "id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+    "engine":{"type":"string"},
+    "created":{"type":"integer"},
+    "progress":{"type":["integer","null"],"minimum":0,"maximum":100},
+    "next_action":{"enum":["check_provider","poll","resume","none"]},
+    "status":{"enum":["submitting","submitted","queued","in_progress","completed","failed","cancelled","delivered"]},
+    "remote_cancelled":{"const":false}
+  }
+}

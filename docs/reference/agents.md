@@ -194,12 +194,13 @@ cpt run --llm agy                          # 初回だけ：このコンパー�
 cpt run --llm agy -- -p "見積書を作って"     # 一回きり
 ```
 
-ラベルの `allow` に `agy` を入れると使えます。コンパートメントごとに専用の `HOME` を渡すので、`~/.gemini` 以下（サインイン、設定、会話、MCP）はコンパートメントごとに分かれます。
+ラベルの `allow` に `agy` を入れると使えます。コンパートメントごとに専用の `HOME` と `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` を渡すので、`~/.gemini` 以下（OAuth サインイン、設定、会話、MCP）は OS のキーチェーンを共有・変更せずにコンパートメントごとに分かれます。これまで macOS のキーチェーン経由でサインインしていたコンパートメントは、一度 `cpt run --llm agy` でサインインし直してください。
 
 | 仕組み | Antigravity での形 |
 |---|---|
+| サインイン | `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` で `~/.gemini/antigravity-cli/antigravity-oauth-token`（または unified スロット）にコンパートメント単位で保存 |
 | フック | `~/.gemini/config/hooks.json`：すべてのツールの前、開始時、止まる前。止めるときは `{"decision": "deny"}` を返す。Antigravity の入力（`toolCall {name, args}`）は、cpt が Claude Code の形に読み替えて判断する。ツールの前のフックは、cpt が動かないときも拒否を返す |
-| シェル・サブエージェント | **使わせない**。Antigravity のサンドボックスはシェルにしかかからず、モデルが `BypassSandbox` で外れることを求められ、隠す場所も cpt から指定できないため。ブラウザを含むサブエージェントも止める |
+| シェル・サブエージェント | **使わせない**。Antigravity のサンドボックスはシェルにしかかからず、モデルが `BypassSandbox` で外れることを求められ、隠す場所も cpt から指定できないため。ブラウザを含むサブエージェントと組み込みの `generate_image`（`cpt generate` 経由のみ）も止める |
 | ファイル操作 | `read_file`・`write_file`・`view_file` などを、1回ずつフックで判断する。`settings.json` の拒否ルールにも同じ範囲を書く |
 | プロジェクト設定 | `.agents/` などがあると起動を断る（フック、プラグイン、スキルを持ち込めるため） |
 | 終了の記録 | Antigravity には終了時のフックがない。`cpt ask` では cpt が終了を記録する |

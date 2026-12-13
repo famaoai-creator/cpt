@@ -107,6 +107,322 @@ cpt generate video|music ...                                               # 動
 - **記録：** エンジンを動かすたびに、監査ログに、エンジンの名前、プロンプトのファイルの場所、書いたファイルを残します。プロンプトの本文は残しません。
 - **セッションからは** MCP の `generate`（`kind`、`path`、`out`、`engine`、`try`）で頼みます。役割の `write` の外には書けません。`read`・`listen`・`speak` も、`--engine` と `--try` を同じように受け付けます。
 
+### 参照画像を使って編集・動画生成する
+
+```sh
+cpt generate image work/edit.txt --reference work/photo.jpg -o work/edited.png --engine codex-image
+cpt generate video work/motion.txt --reference work/edited.png -o work/clip.mp4 --engine veo-video
+```
+
+`--reference` に PNG または JPEG を 1 枚指定できます。プロンプトと参照画像は同じ
+管理ツリー内に置きます。両方の読み取り権限を判定し、両方の由来が許可する
+エンジンだけを候補にします。出力には両方の由来が残ります。入力と異なる出力名を指定してください。
+
+画像は外部に送る前に PNG に再エンコードし、元のファイル名や EXIF を渡しません。
+入力時と変換後の上限はそれぞれ 16 MiB です。画像内に写っている情報は送信されます。
+
+`cpt engines work` の `reference_image` は、CPT がその経路で画像を渡せるかを示します。
+実際に編集できるかはモデルによります。Codex、Antigravity CLI（`agy`）、Chat、Responses、Images（`images/edits`）、
+Gemini、Videos、Veo に対応しています。参照画像を受け取れないエンジンは
+`chain` でも除外します。Grok CLI とコマンド型エンジンは現在テキスト入力のみです。
+
+### エンジンを選ぶ条件と見積額
+
+```sh
+# 外部通信を許可しない
+cpt generate image work/prompt.txt -o work/cover.png --local
+
+# ローカルを先に試し、失敗したら許可されたネットワーク経路も試す
+cpt generate image work/prompt.txt -o work/cover.png --prefer local --try chain
+
+# 見積額が 0.05 USD 以下の候補から、最も安いものを使う
+cpt generate image work/prompt.txt -o work/cover.png --prefer cheapest --max-estimate-microusd 50000
+```
+
+運用者は `connections.toml` の各生成エンジンに次の任意項目を追加できます。
+生成拡張のマニフェストでも同じキーを使えます。数値は設定例です。
+
+```toml
+estimate_microusd = 40000
+quality_rank = 5
+```
+
+| 指定 | 動作 |
+|---|---|
+| `--local` | `network = true` または `hosts` 指定のエンジンを除外。ループバック HTTP も除外 |
+| `--prefer local` | 通信しないエンジンを優先。通信を禁止したい場合は `--local` を使用 |
+| `--prefer cheapest` | 1 回の見積額が低い順。未設定は最後 |
+| `--prefer quality` | 運用者が付けた `quality_rank`（0〜65535）が高い順。未設定は最後 |
+| `--max-estimate-microusd` | 1 USD を 100 万単位として見積額に上限を設定。未設定・単独で上限超過の候補は除外 |
+
+同順位では元の順序を保ちます。`--engine` と併用すると指定された候補の中で並べ替えます。
+`chain` と `all` は実行する可能性のある全候補の合計を事前確認し、上限を超えれば
+どのエンジンも実行しません。CLI の `estimated_microusd` は失敗を含め実際に試した
+候補の見積額合計です。未設定の候補を試した場合は省略します。プロバイダーの請求額や
+月間予算を制限する機能はありません。
+
+MCP の `generate` には `reference`、`prefer`、`local`、`max_estimate_microusd` を渡せます。
+
+```json
+{"kind":"image","path":"work/edit.txt","reference":"work/photo.jpg","out":"work/edited.png","prefer":"quality","max_estimate_microusd":50000}
+```
+
+### 既存の Codex・Grok・Antigravity CLI を使う
+
+`cpt llms` の `generation` に、各 CLI のアダプターが対応する出力を表示します。
+利用中のアカウントの契約やツールの有効化状況は表示に含みません。
+次のうち使うエンジンだけを `connections.toml` に追加します。
+
+```toml
+[codex-image]
+kind = "engine"
+model_ref = "codex"
+verb = "image"
+exts = ["txt", "md"]
+network = true
+
+[agy-image]
+kind = "engine"
+model_ref = "agy"
+verb = "image"
+exts = ["txt", "md"]
+network = true
+
+[grok-image]
+kind = "engine"
+model_ref = "grok"
+verb = "image"
+exts = ["txt", "md"]
+network = true
+
+[grok-video]
+kind = "engine"
+model_ref = "grok"
+verb = "video"
+exts = ["txt", "md"]
+network = true
+```
+
+`allow` にはエンジン名と参照先の両方が必要です。例えば Codex の画像なら
+`"codex-image"` と `"codex"`、Antigravity CLI なら `"agy-image"` と `"agy"` を許可します。
+CLI はコンパートメントにサインイン済みの既定モデルで動きます。
+通常のエージェントセッションに対するツール制限は変わりません（Antigravity CLI は画像生成のみ対応し、動画生成には対応しません）。
+
+```sh
+cpt engines work
+cpt generate image work/prompt.txt -o work/cover.png --engine codex-image
+cpt generate image work/prompt.txt -o work/agy.png --engine agy-image
+cpt generate image work/prompt.txt -o work/other.png --engine grok-image
+cpt generate video work/prompt.txt -o work/clip.mp4 --engine grok-video
+```
+
+- Unix のネイティブサンドボックスで、ジョブごとに空のホームと作業ディレクトリを作ります。
+  認証には CPT の状態ディレクトリにある `agents/<id>.codex/auth.json`、`agents/<id>.grok/.grok/auth.json`、
+  または `agents/<id>.agy/.gemini/antigravity-cli/antigravity-oauth-token`（unified スロットの場合は `-unified` と `-unified-session`）の読み取りだけを許可します。個人用ログインや OS キーチェーンは引き継ぎません。
+  `cpt engines work` で対象コンパートメントに必要なファイルがあるか確認できます。
+- Codex は画像生成を有効にし、シェルや Web 検索等を無効にします。Grok は
+  `image_gen` または `video_gen` を指定します。Antigravity CLI（`agy`）は `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` と隔離された `settings.json`・空の `mcp_config.json`・fail-closed の `PreToolUse` フック（`cpt __media-hook agy`）を置き、`image-generator` / `generate_image` と作業ディレクトリの `prompt.txt`・`reference.png` の読み取りだけを許可します。CLI のバージョンやプランによっては実行に失敗します。
+- ジョブの作業ディレクトリと宣言された出力ディレクトリ内に画像（PNG/JPEG）または動画（MP4）がちょうど 1 ファイル必要です。
+  JPEG は PNG に変換します。テキストや URL だけの応答、複数ファイル、リンクは採用しません。
+  CLI が選んだモデルは推測せず、結果に `adapter` と `tool` を記録します。
+
+### LLM 接続を画像・動画生成に使う
+
+`connections.toml` の API 接続にモデルごとの出力形式と呼び出し方を宣言し、
+`kind = "engine"` の `model_ref` で接続名を指定します。画像を入力できるだけの
+モデルが生成に選ばれることはありません。以下の URL、モデル名、秘密の名前は例です。
+利用先に合わせて置き換えてください。モデル名は `model` と `settings.generation` の両方で一致させます。
+
+```toml
+[visual]
+kind = "llm"
+agent = "api"
+model = "my-image-model"
+settings.protocol = "openai"
+settings.url = "https://provider.example/v1"
+settings.key_secret = "media-key"
+settings.generation."my-image-model".image = "responses"
+
+[image-llm]
+kind = "engine"
+verb = "image"
+model_ref = "visual"
+network = true
+exts = ["txt", "md"]
+
+[motion]
+kind = "llm"
+agent = "api"
+model = "my-video-model"
+settings.protocol = "openai"
+settings.url = "https://provider.example/v1"
+settings.key_secret = "media-key"
+settings.generation."my-video-model".video = "videos"
+
+[video-llm]
+kind = "engine"
+verb = "video"
+model_ref = "motion"
+network = true
+exts = ["txt", "md"]
+```
+
+画像なら `image-llm` と `visual`、動画なら `video-llm` と `motion` の両方を、
+プロンプトとその由来のラベルの `allow` に含めます。LLM 接続を許可すると通常の
+推論でもその接続を選べるため、許可する範囲を確認してください。
+認証はセッションのコンパートメント（セッション外では入力元）の `key_secret` を
+Bearer として使います。無認証のローカル API では省略できます。
+
+```sh
+cpt secret set company-b media-key
+cpt engines work
+cpt generate image work/prompt.txt -o work/cover.png --engine image-llm
+cpt generate video work/prompt.txt -o work/clip.mp4 --engine video-llm
+```
+
+| 宣言値 | API ベース URL からの相対パス | 受け取る結果 |
+|---|---|---|
+| `image = "chat"` | `chat/completions` | `modalities = ["image", "text"]` を指定し、最初の選択肢の `message.images[0].image_url.url` から PNG の Base64 データ URI を読む |
+| `image = "responses"` | `responses` | `image_generation` ツールを指定し、完了した最初の `image_generation_call.result` を読む |
+| `image = "images"` | `images/generations` | `data[0].b64_json` を読む |
+| `video = "videos"` | `videos` | multipart で作成し、`videos/{id}` の完了を待って `videos/{id}/content` を取得する |
+
+- 固定モデルの OpenAI 互換 API が対象です。各形式への対応は接続先に依存します。
+  `routing = true`、`key_command`、カスタムヘッダーは使えません。推論用の `settings.body` は転送しません。
+  接続先は HTTPS またはループバック HTTP に限ります。リダイレクトや応答内の外部 URL は追いません。
+- 入力は空でない UTF-8 の txt/md（最大 256 KiB）です。画像は PNG としてデコードし、
+  動画は MP4 の映像トラックとメディアデータの存在を確認してから保存します。
+  画像の JSON 応答は 48 MiB、動画ファイルは 256 MiB までです。
+- 呼び出しは最大約 30 分待機します。中断やタイムアウトでもサーバー側のジョブは
+  継続する場合があります。`--try chain` や再実行で追加費用が発生する場合があります。
+- CLI の `results[].payload` は [生成結果のメタデータ](../../schemas/cpt.generated-media-1.schema.json)
+  を返します。トークン数や動画の秒数は取得できた場合のみ値が入り、単価の設定は下記の `cpt cost` で使います。
+
+### 既存の MP4 を編集する
+
+```sh
+cpt generate video work/edit.txt --source-video work/original.mp4 -o work/edited.mp4 --engine video-llm
+```
+
+`video = "videos"` の接続で、[Videos API の編集形式](https://developers.openai.com/api/docs/guides/video-generation)
+に合わせて `videos/edits` に MP4 を送ります。アップロードに対応する契約とモデルが必要です。
+`cpt engines work` の `source_video` は CPT の送信機能を示します。
+入力は映像トラックを含む 64 MiB 以下の MP4 です。**音声やメタデータを含む元のファイル全体が送信されます。**
+参照画像と同じ読み取り・送信・由来の規則を適用します。`--reference` と併用できません。
+MCP の引数名は `source_video` です。
+
+### 動画の完了を後で確認する
+
+`videos` と `veo` で使えます。エンジンを 1 つ指定し、`--try` は既定の `first` を使います。
+
+```sh
+cpt generate video work/motion.txt -o work/movie.mp4 --engine video-llm --submit
+cpt generate jobs
+# JOB に submit の results[0].payload.id を指定
+cpt generate video work/motion.txt -o work/movie.mp4 --engine video-llm --poll "$JOB"
+cpt generate video work/motion.txt -o work/movie.mp4 --engine video-llm --resume "$JOB"
+```
+
+- `--submit` は 1 回の新規依頼です。動画ファイルはまだ書きません。
+  受付結果には CPT が発行したジョブ ID、状態、次の操作を示す `next_action`、取得できる場合は進捗率が入ります。
+  `--submit` を繰り返すと別の依頼として課金される可能性があります。
+- `--poll` は状態を 1 回問い合わせます。`completed` は取得可能な状態です。
+  `--resume` は完了を待ち、検証した MP4 を保存して `delivered` にします。
+  どちらも新しい生成依頼を送りません。再開中の通信失敗後も同じ ID を指定します。
+- 元の引数（参照画像や入力動画を含む）を再指定します。入力内容や由来、コンパートメント、
+  出力先、接続先、モデルが変わった場合や、現在のラベルが許可しない場合は拒否します。
+  MCP では `submit: true`、`poll: "<id>"`、`resume: "<id>"` のいずれかを指定します。
+- 運用者の `cpt generate jobs` は現在の管理ツリーで最後に確認した状態を一覧にします。
+  `cpt generate cancel "$JOB"` は CPT 側の待機・取得・保存を取り消します。
+  通信中ならその応答を待つ場合があります。プロバイダーのジョブや課金は止まりません。
+- 受付記録は `<state>/generation-jobs/` に保存されます。送信した本文、画像、動画、API キーは含みません。
+  送信後にプロバイダーの ID を保存できず `submitting` のままの場合は、自動的に再発注しません。
+  新規依頼の前にプロバイダー側の状況を確認してください。
+- 一覧の `unreadable` は読み込めなかった記録の件数です。読み込めたジョブは引き続き操作できます。
+
+| `next_action` | 次の操作 |
+|---|---|
+| `check_provider` | 受付を確認できていません。送信処理が終わってもこの状態が続く場合はプロバイダー側で確認します。 |
+| `poll` | 元の引数に `--poll "$JOB"` を付けます。`submitted` は受付 ID を保存済みで、状態をまだ判定できていないことを示します。 |
+| `resume` | `--resume "$JOB"` で動画を保存します。保存前に出力先と権限を再確認します。 |
+| `none` | 保存済み、失敗、取り消しのいずれかです。`status` で結果を確認します。 |
+
+### 生成分の使用量と費用
+
+`cpt cost` の `generation` 欄に、保存に成功した生成物の数、報告された秒数・トークン数と
+設定単価による小計を表示します。既存のセッションの `total` と月間予算には加算しません。
+集計日は保存日で、`--since`、`--until`、`--by` の指定を使い、エンジンと出力種別でも分けます。
+利用情報にない項目は `unknown` になります。
+
+`model-prices.json` の `generation` でエンジン名ごとに 1 種類の計算方法を設定できます。
+次の値は架空の設定例です。`tokens` は `models` の既存の 1,000 トークン単価を使います。
+
+```json
+{
+  "currency": "USD",
+  "models": {"my-image-model": {"prompt": 0.001, "completion": 0.002}},
+  "generation": {
+    "image-llm": "tokens",
+    "gemini-image": {"per_image": 0.04},
+    "video-llm": {"per_second": 0.05},
+    "veo-video": {"per_video": 0.4}
+  }
+}
+```
+
+`generation.total.priced_subtotal` は計算できた分だけです。必要な単価や使用量が不明な件数は
+`unpriced` に入り、`generation.complete` は false になります。未取得、失敗、中断などで発生しうる
+請求は含まれません。`estimate_microusd` は実行前の条件であり、この集計には使いません。
+
+`cpt llms` はローカルサーバーのモデル一覧に `output_modalities` があれば画像・動画の出力を
+`generation_source = "model-list"` として表示します。入力対応やモデル名からは推測しません。
+モデル一覧に基づくエンジンの登録や外部通信の許可は自動では行いません。
+
+### Gemini と Veo の API 接続
+
+Google の OpenAI 互換接続に、生成時だけ使う呼び出し形式を指定できます。
+接続ごとに既定モデルを選びます。以下のモデル名は契約で利用できる ID に置き換えてください。
+
+```toml
+[google-image]
+kind = "llm"
+agent = "api"
+model = "my-gemini-model"
+settings.protocol = "openai"
+settings.url = "https://generativelanguage.googleapis.com/v1beta/openai"
+settings.key_secret = "google-key"
+settings.generation."my-gemini-model".image = "gemini"
+
+[gemini-image]
+kind = "engine"
+model_ref = "google-image"
+verb = "image"
+exts = ["txt", "md"]
+network = true
+
+[google-video]
+kind = "llm"
+agent = "api"
+model = "my-veo-model"
+settings.protocol = "openai"
+settings.url = "https://generativelanguage.googleapis.com/v1beta/openai"
+settings.key_secret = "google-key"
+settings.generation."my-veo-model".video = "veo"
+
+[veo-video]
+kind = "engine"
+model_ref = "google-video"
+verb = "video"
+exts = ["txt", "md"]
+network = true
+```
+
+生成時はベース URL 末尾の `/openai` を外し、`key_secret` を `x-goog-api-key` ヘッダーで送ります。
+`gemini` は `generateContent` のインライン PNG/JPEG を PNG として保存します。
+`veo` は `predictLongRunning` の完了後、同じ API ベースにある `files/{id}:download`
+の MP4 だけを取得します。別ホストやリダイレクトが必要な応答は拒否します。
+Antigravity や Gemini CLI のログイン情報は利用しません。
+
 ### Apple Siliconで画像を生成する
 
 付属の [MFLUXアダプター](../../adapters/generation/macos/mflux.py) は、事前に用意した

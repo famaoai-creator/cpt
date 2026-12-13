@@ -883,10 +883,14 @@ pub const OUTPUT_LIMIT: usize = 64 << 20;
 
 /// Run `c`, stopping it and what it started if it takes longer than `limit`. Each stream
 /// keeps at most [`OUTPUT_LIMIT`] bytes.
-pub fn output_within(mut c: Command, limit: Duration) -> Result<std::process::Output, String> {
+pub fn output_within(c: Command, limit: Duration) -> Result<std::process::Output, String> {
+    output_with_stdin(c, limit, std::process::Stdio::null())
+}
+
+pub(crate) fn output_with_stdin(mut c: Command, limit: Duration, stdin: std::process::Stdio) -> Result<std::process::Output, String> {
     use std::io::Read;
     use std::process::Stdio;
-    c.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
     crate::platform::isolate(&mut c);
     let mut child = c.spawn().map_err(|e| format!("cannot run {:?}: {e}", c.get_program()))?;
     let pid = child.id();

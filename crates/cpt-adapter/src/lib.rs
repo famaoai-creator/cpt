@@ -415,7 +415,55 @@ pub struct UsageLimit {
     pub resets: Option<(u8, u8)>,
 }
 
+/// One credential file to expose read-only inside an isolated media job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MediaAuthFile {
+    /// Path relative to the compartment's agent home (`<state>/agents/<id><suffix>`).
+    pub source: &'static str,
+    /// Path relative to the job's fresh home (`$<home_var>`).
+    pub target: &'static str,
+    /// When true, link only if present.
+    pub optional: bool,
+}
+
+/// One static file written inside the job's fresh home (`$<home_var>`) before launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaFile {
+    /// Path relative to `$<home_var>`.
+    pub path: String,
+    pub content: String,
+}
+
+/// A single media-only invocation in a fresh home. The host owns the prompt,
+/// credential isolation, sandbox, timeout and validation of the output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MediaJob {
+    /// Whether this job accepts a normalized `reference.png` in the job's work directory.
+    pub accepts_reference: bool,
+    /// Arguments inserted at `{reference}` when the caller supplies a normalized PNG.
+    pub reference_args: &'static [&'static str],
+    pub home_var: &'static str,
+    /// Extra environment variables for the isolated media job.
+    pub env: &'static [(&'static str, &'static str)],
+    /// Alternative credential sets (first set whose required files all exist wins).
+    pub auth_sets: &'static [&'static [MediaAuthFile]],
+    /// Config/hook files written under `$<home_var>` before execution (`{hook}` is substituted).
+    pub files: Vec<MediaFile>,
+    /// Subdirectories under `$<home_var>` searched for generated media in addition to `work/`.
+    pub output_dirs: &'static [&'static str],
+    pub args: &'static [&'static str],
+    pub tool: &'static str,
+}
+
 pub trait Adapter: Send + Sync + std::fmt::Debug {
+    fn media_job(&self, _output: &str) -> Option<MediaJob> {
+        None
+    }
+    /// Decide one PreToolUse hook payload inside an isolated media job.
+    /// `None` allows the call; `Some(reason)` denies it (fail-closed by default).
+    fn check_media_tool(&self, _payload: &Value) -> Option<String> {
+        Some("tool is not allowed in an isolated media job".into())
+    }
     fn describe(&self) -> Describe;
     fn launch(&self, rules: &Rules) -> Result<Launch, String>;
     /// What a tool call reaches. `cwd` is the session's directory.

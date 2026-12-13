@@ -1264,3 +1264,13 @@ pub(crate) fn publish_new_work_file(root: &Path, target: &Path, bytes: &[u8]) ->
 pub(crate) fn publish_new_work_file(_root: &Path, _target: &Path, _bytes: &[u8]) -> std::io::Result<()> {
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "artifact publication requires directory handles"))
 }
+
+// Reopen a single read-only agent credential in an isolated media job.
+#[cfg(unix)]
+pub(crate) fn link_media_auth(auth: &Path, dest: &Path) -> Result<(), String> {
+    std::os::unix::fs::symlink(auth, dest).map_err(|e| e.to_string())
+}
+#[cfg(not(unix))]
+pub(crate) fn link_media_auth(_: &Path, _: &Path) -> Result<(), String> {
+    Err("CLI generation requires Unix credential isolation".into())
+}

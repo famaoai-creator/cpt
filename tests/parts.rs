@@ -198,6 +198,10 @@ fn fake(name: &str, builtin: bool) -> Engine {
         hosts: Vec::new(),
         builtin,
         roles: Vec::new(),
+        model_ref: None,
+        estimate_microusd: None,
+        quality_rank: None,
+        generation_model: None,
         generation_registration: None,
     }
 }

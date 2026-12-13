@@ -35,6 +35,9 @@ pub enum Kind {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Found {
+    /// Advertised output modalities only. A model list never authorizes a connection.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub advertised_generation: Vec<String>,
     pub name: String,
     pub kind: Kind,
     pub detail: String,
@@ -109,6 +112,7 @@ pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
         // The agents `cpt run` can start, under their built-in names.
         let builtin = crate::adapter::by_name(name).is_some();
         out.push(Found {
+            advertised_generation: Vec::new(),
             name: name.to_owned(),
             kind: Kind::AgentCli,
             detail: format!("{} ({})", if ver.is_empty() { "available" } else { &ver }, bin.display()),
@@ -156,7 +160,7 @@ fn pasteable(v: &str) -> bool {
 /// information).
 fn found(name: String, kind: Kind, detail: String, connection: Option<String>) -> Found {
     let usable = connection.is_some();
-    Found { allow_name: usable.then(|| name.clone()), name, kind, detail, usable_by_cpt_run: usable, connection }
+    Found { advertised_generation: Vec::new(), allow_name: usable.then(|| name.clone()), name, kind, detail, usable_by_cpt_run: usable, connection }
 }
 
 /// Keys and cloud settings in the environment (`env`, by name only) and cloud profiles in
@@ -206,9 +210,25 @@ fn local_get(port: u16, path: &str) -> Option<String> {
 
 /// Model names from a model list: `{"models": [{"name"}]}` or OpenAI-style `{"data": [{"id"}]}`.
 pub fn model_names(body: &str) -> Vec<String> {
+    model_outputs(body).into_iter().map(|(name, _)| name).collect()
+}
+
+fn model_outputs(body: &str) -> Vec<(String, Vec<String>)> {
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    let list = v["models"].as_array().or_else(|| v["data"].as_array()).cloned().unwrap_or_default();
-    list.iter().filter_map(|m| m["name"].as_str().or_else(|| m["id"].as_str()).map(str::to_owned)).collect()
+    let list = v["models"].as_array().or_else(|| v["data"].as_array());
+    list.into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let name = m["name"].as_str().or_else(|| m["id"].as_str())?;
+            let advertised = m["output_modalities"].as_array().or_else(|| m["architecture"]["output_modalities"].as_array());
+            let outputs = ["image", "video"]
+                .into_iter()
+                .filter(|kind| advertised.is_some_and(|items| items.iter().any(|item| item.as_str().or_else(|| item["type"].as_str()) == Some(*kind))))
+                .map(str::to_owned)
+                .collect();
+            Some((name.to_owned(), outputs))
+        })
+        .collect()
 }
 
 /// LLM servers on this machine, as the adapters declare them: one connection per model.
@@ -218,11 +238,11 @@ pub fn local_servers(get: &dyn Fn(u16, &str) -> Option<String>) -> Vec<Found> {
         let Sign::Server { name: server, port, path, detail, connection } = s else { continue };
         let Some(body) = get(port, &path) else { continue };
         // A name that is not plain is left out: the server is not trusted to write TOML.
-        let models: Vec<String> = model_names(&body).into_iter().filter(|m| pasteable(m)).collect();
+        let models: Vec<_> = model_outputs(&body).into_iter().filter(|(m, _)| pasteable(m)).collect();
         if models.is_empty() {
             out.push(found(server.clone(), Kind::LocalServer, format!("answers on localhost:{port}, no models listed"), None));
         }
-        for m in models {
+        for (m, advertised_generation) in models {
             let name = format!("{server}-{}", detect::slug(&m));
             let fill = |t: &str| {
                 detect::fill(t, &|k| match k {
@@ -234,7 +254,9 @@ pub fn local_servers(get: &dyn Fn(u16, &str) -> Option<String>) -> Vec<Found> {
                     _ => None,
                 })
             };
-            out.push(found(name.clone(), Kind::LocalServer, fill(&detail), Some(fill(&connection))));
+            let mut server_model = found(name.clone(), Kind::LocalServer, fill(&detail), Some(fill(&connection)));
+            server_model.advertised_generation = advertised_generation;
+            out.push(server_model);
         }
     }
     out
