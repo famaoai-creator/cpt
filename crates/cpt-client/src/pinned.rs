@@ -90,10 +90,20 @@ fn wait_for_writers(path: &Path, limit: Duration) -> io::Result<()> {
     Ok(())
 }
 
-/// Copy `src` to the new file `copy`, which can be executed when this returns. Linux refuses
-/// to execute a file that anyone has open for writing ("Text file busy"), and a child started
-/// on another thread has a copy of our open file until it execs. The wait is here and not a
-/// retry at the spawn, because a sandbox may be what executes the copy.
+/// Write what `from` reads as the new file `path` (it must not exist), which can be executed
+/// when this returns: the one way to write a program and then run it. Linux refuses to
+/// execute a file that anyone has open for writing ("Text file busy"), and a child started on
+/// another thread has a copy of our open file until it execs. The wait is here and not a
+/// retry at the spawn, because a sandbox may be what executes the file. The caller makes it
+/// executable (its mode is the caller's choice).
+pub fn write_program(path: &Path, from: &mut dyn io::Read) -> Result<(), String> {
+    let mut to = writer(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    io::copy(from, &mut to).map_err(|e| format!("{}: {e}", path.display()))?;
+    drop(to);
+    wait_for_writers(path, WRITERS_GONE).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// Copy `src` to the new file `copy`, which can be executed when this returns ([`write_program`]).
 fn copy_to_run(src: &Path, copy: &Path) -> Result<(), String> {
     // The fault was not seen on these, and the system's own copy keeps what it notes beside
     // the bytes (macOS: quarantine), which a copy of the bytes alone would drop.
@@ -101,10 +111,7 @@ fn copy_to_run(src: &Path, copy: &Path) -> Result<(), String> {
         return std::fs::copy(src, copy).map(|_| ()).map_err(|e| format!("{}: {e}", src.display()));
     }
     let mut from = File::open(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    let mut to = writer(copy).map_err(|e| format!("{}: {e}", copy.display()))?;
-    io::copy(&mut from, &mut to).map_err(|e| format!("{} to {}: {e}", src.display(), copy.display()))?;
-    drop(to);
-    wait_for_writers(copy, WRITERS_GONE).map_err(|e| format!("{}: {e}", copy.display()))
+    write_program(copy, &mut from)
 }
 
 /// The pinned program as a command that runs its own bytes: `prog` is copied to a private
@@ -200,6 +207,20 @@ mod tests {
         assert_ne!(pinned.program, p);
         assert_eq!(pinned.program.parent().unwrap().metadata().unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(pinned.program.metadata().unwrap().permissions().mode() & 0o777, 0o500);
+    }
+
+    #[test]
+    fn a_written_program_runs_at_once_and_an_existing_file_is_not_overwritten() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("prog.sh");
+        write_program(&p, &mut "#!/bin/sh\necho written\n".as_bytes()).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = Command::new(&p).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "written");
+        assert!(write_program(&p, &mut "#!/bin/sh\necho other\n".as_bytes()).is_err());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "#!/bin/sh\necho written\n");
     }
 
     fn pinned_dir_remains(p: &Path) -> bool {

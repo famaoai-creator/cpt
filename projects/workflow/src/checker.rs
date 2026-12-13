@@ -206,7 +206,8 @@ mod tests {
 
         let program = directory.join("checker");
         let definition = directory.join("format.json");
-        fs::write(&program, script).unwrap();
+        let _ = fs::remove_file(&program);
+        cpt_client::pinned::write_program(&program, &mut script.as_bytes()).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(&definition, "{}").unwrap();
         Spec { program, definition, schema: "checker-test/1".into(), human: "Inspect the source".into(), criterion: 0, dependencies: Vec::new() }

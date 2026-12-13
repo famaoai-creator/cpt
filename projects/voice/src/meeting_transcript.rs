@@ -796,7 +796,9 @@ mod tests {
         }
 
         fn executable(path: &Path, body: &str) {
-            std::fs::write(path, body).unwrap();
+            // Rewritten by some tests: a new file each time, written to be run at once.
+            let _ = std::fs::remove_file(path);
+            cpt_client::pinned::write_program(path, &mut body.as_bytes()).unwrap();
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 

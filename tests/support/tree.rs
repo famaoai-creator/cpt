@@ -147,8 +147,13 @@ pub fn w(p: &Path, text: &str) {
 }
 
 /// A program at `p` (a script: `#!/bin/sh` and the rest), runnable: a stand-in for a tool.
+/// Written the way cpt writes a program it runs next (`cpt_client::pinned::write_program`),
+/// so that a test started on another thread cannot leave it busy; one written before at `p`
+/// is replaced.
 pub fn program(p: &Path, text: &str) {
-    w(p, text);
+    fs::create_dir_all(p.parent().unwrap()).unwrap();
+    let _ = fs::remove_file(p);
+    cpt_client::pinned::write_program(p, &mut text.as_bytes()).unwrap();
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

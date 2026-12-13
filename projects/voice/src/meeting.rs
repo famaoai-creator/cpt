@@ -463,7 +463,8 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().canonicalize().unwrap();
         let exe = dir.join("whisper-stub");
-        std::fs::write(&exe, "#!/bin/sh\nprev=\"\"; out=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"-of\" ] && out=\"$a\"; prev=\"$a\"; done\nprintf '{\"transcription\":[]}' > \"$out.json\"\n").unwrap();
+        let script = "#!/bin/sh\nprev=\"\"; out=\"\"\nfor a in \"$@\"; do [ \"$prev\" = \"-of\" ] && out=\"$a\"; prev=\"$a\"; done\nprintf '{\"transcription\":[]}' > \"$out.json\"\n";
+        cpt_client::pinned::write_program(&exe, &mut script.as_bytes()).unwrap();
         std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
         std::fs::write(dir.join("weights.bin"), b"w").unwrap();
         let settings = json!({ "providers": { "local": { "adapter": "whisper-cpp", "command": exe, "weights": dir.join("weights.bin"),

@@ -89,16 +89,14 @@ fn removing_the_variables_does_not_hide_a_running_agent() {
     // the caller's parents.
     let agent = t.state.join("agent.sh");
     let seen = t.state.join("seen.json");
-    fs::write(
+    tree::program(
         &agent,
-        format!(
+        &format!(
             "#!/bin/sh\nenv -u CPT_SESSION -u CPT_RUN -u CPT_ROOT -u CPT_ROLE -u CPT_AGENT_HOME '{}' caller > '{}'\n",
             env!("CARGO_BIN_EXE_cpt"),
             seen.display()
         ),
-    )
-    .unwrap();
-    fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    );
     // The first use accepts the operator's files as they are.
     let status = t.command(&["run"]).env("CPT_CLAUDE", &agent).status().unwrap();
     assert!(status.success());
