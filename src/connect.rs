@@ -457,6 +457,28 @@ impl Connections {
             };
             defs.insert(name, k);
         }
+        // Resolve after parsing so declaration order cannot affect model selection.
+        let mut resolved = Vec::new();
+        for (name, kind) in &defs {
+            if let Kind::Engine(engine) = kind {
+                if let Some(reference) = &engine.model_ref {
+                    if let Some(adapter) = crate::adapter::by_name(reference).filter(|_| built_in_llms().contains(&reference.as_str())) {
+                        if adapter.media_job(engine.verb.name()).is_none() {
+                            return Err(format!("engine '{name}': {reference} does not support {} generation", engine.verb.name()).into());
+                        }
+                        continue;
+                    }
+                    let model = crate::generation_api::resolve(defs.get(reference), engine.verb)
+                        .map_err(|e| format!("engine '{name}', model_ref '{reference}': {e}"))?;
+                    resolved.push((name.clone(), model));
+                }
+            }
+        }
+        for (name, model) in resolved {
+            if let Some(Kind::Engine(engine)) = defs.get_mut(&name) {
+                engine.generation_model = Some(Box::new(model));
+            }
+        }
         Ok(Self { defs, personal, reads, effects, confirm })
     }
 

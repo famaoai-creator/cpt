@@ -356,7 +356,10 @@ Documents and media (engines the data's label allows; checked and logged):
   cpt document diff <before> <after>      compare two documents as cpt reads them
   cpt document check <file>               preflight: empty/dense slides, missing title, uneven tables
   cpt speak <file> -o <audio>              synthesize a text file into an audio file (speaker playback is device_speak)
+  cpt generate jobs | cancel <id>           list video receipts or cancel local retrieval
+  cpt generate video <prompt file> -o <file> --engine <name> [--source-video <mp4>] [--submit | --poll <id> | --resume <id>]
   cpt generate image|video|music <prompt file> -o <file>
+     [--reference <png|jpeg>] [--local] [--prefer local|cheapest|quality] [--max-estimate-microusd <integer>]
                                            make an image, a video or music from a prompt (engines the
                                            operator adds in connections.toml, verb = image|video|music)
      ... [--engine <a,b>] [--try first|chain|all]
@@ -491,6 +494,18 @@ fn usage_of(a: &[&str]) -> CptError {
 
 /// The usage line of the command `a` starts.
 fn usage_text(a: &[&str]) -> String {
+    if matches!(a, ["generate"] | ["generate", "image" | "video" | "movie" | "music", ..]) {
+        return "usage: cpt generate image|video|music <prompt file> -o <file> [--engine <a,b>] [--try first|chain|all]
+       [--local] [--prefer local|cheapest|quality] [--max-estimate-microusd <integer>]
+       [--reference <png|jpeg> | --source-video <mp4>]
+       cpt generate video <prompt file> -o <file> --engine <name> [--submit | --poll <id> | --resume <id>]
+       cpt generate jobs
+       cpt generate cancel <id>
+Use --reference for image or video. --source-video uploads the entire MP4 including audio and metadata.
+Each --submit starts a new job. Use results[0].payload.id and repeat the original arguments with
+--poll to check progress or --resume to save the MP4. Cancel stops local retrieval only. Provider charges may continue."
+            .into();
+    }
     let words: Vec<&str> = a.iter().take(2).copied().collect();
     let lines: Vec<&str> = USAGE.lines().filter(|l| l.trim_start().starts_with("cpt ")).collect();
     let find = |n: usize| -> Vec<&str> {
@@ -810,6 +825,17 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["agent", rest @ ..] => cpt::agent::main(rest).map(|_| ExitCode::SUCCESS),
         ["run", ..] => run_cmd(&a, &cwd, env_session.as_deref()),
         [verb @ ("read" | "listen" | "watch" | "speak"), rest @ ..] if !rest.is_empty() => perceive_cmd(verb, rest, &cwd, env_session.as_deref()),
+        ["generate", "jobs"] | ["generate", "cancel", _] => {
+            operator_program("cpt generate jobs/cancel", env_session.as_deref())?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let root = root_of(None, &cwd)?;
+            if let Some(id) = a.get(2) {
+                print_json("cpt.generation-job/1", &cpt::generation_jobs::cancel(&state, &root, id)?);
+            } else {
+                print_json("cpt.generation-jobs/1", &cpt::generation_jobs::list(&state, &root)?);
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         ["generate", verb @ ("image" | "video" | "movie" | "music"), rest @ ..] if !rest.is_empty() => perceive_cmd(verb, rest, &cwd, env_session.as_deref()),
         ["document", rest @ ..] if !rest.is_empty() => document_cmd(rest, &cwd, env_session.as_deref()),
         ["tools", rest @ ..] => tools_cmd(rest, env_session.as_deref(), &cwd),

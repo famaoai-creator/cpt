@@ -68,6 +68,9 @@ pub struct Tier {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Prices {
+    /// One billing basis per generation engine. Token rates remain in models.
+    #[serde(default)]
+    pub generation: BTreeMap<String, MediaRate>,
     #[serde(default = "usd")]
     pub currency: String,
     #[serde(default = "per_1k")]
@@ -75,6 +78,15 @@ pub struct Prices {
     pub models: BTreeMap<String, Entry>,
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum MediaRate {
+    PerImage(f64),
+    PerVideo(f64),
+    PerSecond(f64),
+    Tokens,
 }
 
 fn usd() -> String {
@@ -148,6 +160,14 @@ impl Prices {
         let p: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if p.unit != "per_1k_tokens" {
             return Err(format!("unit {:?}: cpt reads per_1k_tokens", p.unit));
+        }
+        for (name, rate) in &p.generation {
+            match rate {
+                MediaRate::PerImage(n) | MediaRate::PerVideo(n) | MediaRate::PerSecond(n) if !n.is_finite() || *n < 0.0 => {
+                    return Err(format!("invalid generation rate for {name}"))
+                }
+                _ => {}
+            }
         }
         Ok(p)
     }

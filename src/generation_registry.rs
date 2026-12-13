@@ -40,6 +40,8 @@ struct Manifest {
     id: String,
     backend: Backend,
     capability: Verb,
+    estimate_microusd: Option<u64>,
+    quality_rank: Option<u16>,
     network: bool,
     #[serde(default = "prompt_extensions")]
     exts: Vec<String>,
@@ -105,6 +107,10 @@ impl Entry {
             driver: None,
             driver_sha256: None,
             options: BTreeMap::new(),
+            model_ref: None,
+            estimate_microusd: manifest.estimate_microusd,
+            quality_rank: manifest.quality_rank,
+            generation_model: None,
             generation_registration: Some(Registration { manifest_sha256: crate::audit::sha256_hex(&bytes), command_sha256: None }),
         };
 

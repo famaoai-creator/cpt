@@ -35,6 +35,10 @@
             "type": "string",
             "description": "this machine or a connection"
           },
+          "estimate_microusd": {"type":["integer","null"],"minimum":0},
+          "quality_rank": {"type":["integer","null"],"minimum":0,"maximum":65535},
+          "source_video":{"type":"boolean"},
+          "reference_image": {"type":"boolean"},
           "exts": {
             "type": "array"
           },

@@ -9,6 +9,8 @@
     "verb": { "enum": ["read", "listen", "speak", "image", "video", "music"] },
     "strategy": { "enum": ["first", "chain", "all"] },
     "input": { "type": "string" },
+    "reference": {"type":"string","description":"Resolved path of the optional reference image or source video"},
+    "estimated_microusd": {"type":"integer","minimum":0,"description":"Sum of operator estimates for attempted engines when all are priced"},
     "compartment": { "type": ["string", "null"] },
     "derived_from": { "type": "array", "items": { "type": "object", "required": ["owner", "agreement"] } },
     "results": {

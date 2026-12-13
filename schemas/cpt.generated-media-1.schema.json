@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.generated-media/1",
+  "title": "Generated media metadata in a cpt.act result",
+  "x-owner": "core",
+  "type": "object",
+  "anyOf": [{"required":["model"]},{"required":["adapter","tool"]}],
+  "required": ["schema", "format", "bytes", "usage"],
+  "properties": {
+    "schema": {"const": "cpt.generated-media/1"},
+    "adapter": {"type":"string"},
+    "tool": {"type":"string"},
+    "model": {"type": "string"},
+    "format": {"enum": ["png", "mp4"]},
+    "bytes": {"type": "integer", "minimum": 1},
+    "usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {"type": ["integer", "null"], "minimum": 0},
+        "output_tokens": {"type": ["integer", "null"], "minimum": 0},
+        "seconds": {"type": ["integer", "null"], "minimum": 0}
+      }
+    }
+  }
+}

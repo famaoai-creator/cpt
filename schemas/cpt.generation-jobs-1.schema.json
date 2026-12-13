@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.generation-jobs/1",
+  "title": "CPT video operation receipts for a managed tree",
+  "x-owner": "core",
+  "type": "object",
+  "required":["schema","items"],
+  "properties":{
+    "schema":{"const":"cpt.generation-jobs/1"},
+    "unreadable":{"type":"integer","minimum":0},
+    "items":{"type":"array","items":{"type":"object","required":["id","status","engine"],"properties":{"schema":{"const":"cpt.generation-job/1"}}}}
+  }
+}

@@ -415,7 +415,21 @@ pub struct UsageLimit {
     pub resets: Option<(u8, u8)>,
 }
 
+/// A single media-only invocation in a fresh home. The host owns the prompt,
+/// credential isolation, sandbox, timeout and validation of the output.
+pub struct MediaJob {
+    /// Arguments inserted at {reference} when the caller supplies a normalized PNG.
+    pub reference_args: &'static [&'static str],
+    pub home_var: &'static str,
+    pub auth: &'static str,
+    pub args: &'static [&'static str],
+    pub tool: &'static str,
+}
+
 pub trait Adapter: Send + Sync + std::fmt::Debug {
+    fn media_job(&self, _output: &str) -> Option<MediaJob> {
+        None
+    }
     fn describe(&self) -> Describe;
     fn launch(&self, rules: &Rules) -> Result<Launch, String>;
     /// What a tool call reaches. `cwd` is the session's directory.

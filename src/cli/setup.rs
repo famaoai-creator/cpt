@@ -160,10 +160,9 @@ pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             let state = state_dir().ok_or("HOME is not set")?;
             let reg = cpt::runtime::Registry::load(config_dir().as_deref(), &state)?;
             let mut rows = Vec::new();
-            let rule = match rest.first() {
-                Some(dir) => Some(merge_traced(&[locate(Path::new(dir), &cwd)?])?),
-                None => None,
-            };
+            let target = rest.first().map(|dir| locate(Path::new(dir), &cwd)).transpose()?;
+            let rule = target.as_ref().map(|t| merge_traced(std::slice::from_ref(t))).transpose()?;
+            let session = env_session.as_deref().map(cpt::CompartmentId::new).transpose()?;
             for e in &all {
                 let usable = match (&rule, e.exts.first()) {
                     (Some(r), Some(x)) => Some(cpt::perceive::choose_with(std::slice::from_ref(e), e.verb, x, r, Some(&reg)).is_ok()),
@@ -174,10 +173,15 @@ pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                         .err()
                         .map(|e| e.message)
                 });
+                let pending = pending.or_else(|| {
+                    target.as_ref().and_then(|t| cpt::perceive::check_media_sign_in(e, &state, session.as_ref().or(t.location.compartment())).err())
+                });
                 let usable = if pending.is_some() { Some(false) } else { usable };
                 let why_not = pending.or_else(|| cpt::perceive::usable(e, Some(&reg)).err());
                 let runs = if e.builtin { "this machine" } else { "a connection" };
-                rows.push(json!({ "name": e.name, "verb": e.verb, "runs_on": runs, "exts": e.exts, "tools": e.tools,
+                rows.push(json!({ "name": e.name, "verb": e.verb, "runs_on": runs,
+                                  "source_video":cpt::perceive::accepts_video(e),"reference_image": cpt::perceive::accepts_reference(e),"quality_rank":e.quality_rank,"estimate_microusd":e.estimate_microusd,
+                                  "model_ref": e.model_ref, "model": e.generation_model.as_ref().map(|m| &m.model), "exts": e.exts, "tools": e.tools,
                                   "optional_tools": e.optional_tools, "platforms": e.platforms, "usable": usable, "unusable_here": why_not }));
             }
             print_json("cpt.engines/1", &json!(rows));
@@ -252,7 +256,14 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                         missing.push_str(c);
                         missing.push('\n');
                     }
-                    json!({ "found": f, "defined_in_connections": known })
+                    let generation: Vec<_> =
+                        ["image", "video"].into_iter().filter(|kind| cpt::adapter::by_name(&f.name).is_some_and(|a| a.media_job(kind).is_some())).collect();
+                    let (generation, source) = if !f.advertised_generation.is_empty() {
+                        (f.advertised_generation.iter().map(String::as_str).collect(), "model-list")
+                    } else {
+                        (generation, "adapter")
+                    };
+                    json!({ "found": f, "defined_in_connections": known, "generation":generation,"generation_source":source })
                 })
                 .collect();
             print_json("cpt.llms/1", &json!(rows));
@@ -449,6 +460,7 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             let settled = cpt::usage::settle(&root, &config, &state, None)?;
             let prices = cpt::prices::Prices::load(&config)?;
             let rows = cpt::usage::report(&root, prices.as_ref(), &keys, since, until)?;
+            let generation = cpt::usage::generation_report(&root, prices.as_ref(), &keys, since, until)?;
             let today = cpt::clock::date(cpt::clock::now_unix());
             let mut budgets = Vec::new();
             for c in cpt::budget::load(&config)?.keys() {
@@ -471,6 +483,7 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 "cpt.cost/1",
                 &json!({
                     "schema": "cpt.cost/1",
+                    "generation":generation,
                     "budgets": budgets,
                     "rows": rows,
                     "total": { "tokens": total, "cost": if prices.is_some() { json!(cost) } else { serde_json::Value::Null },
