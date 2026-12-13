@@ -220,17 +220,18 @@ pub fn by_model(usages: &[Usage], prices: Option<&Prices>) -> Value {
         totals: bool,
         derived: BTreeSet<&'static str>,
     }
-    let mut m: BTreeMap<(String, Option<String>, Option<String>), Part> = BTreeMap::new();
+    let mut m = BTreeMap::new();
     for u in usages {
         let name = u.model.clone().unwrap_or_else(|| "unknown".into());
         let speed = u.speed.clone().filter(|s| s != "standard");
         let geo = u.geo.clone().filter(|g| g != "global");
-        let e = m.entry((name.clone(), speed.clone(), geo.clone())).or_insert_with(|| Part { cost: Some(0.0), ..Part::default() });
         let t = tokens_of(u);
-        e.calls += 1;
-        e.tokens.add(&t);
         let mode = crate::prices::Mode { per_call: !u.cumulative, speed: speed.as_deref(), geo: geo.as_deref() };
         let priced = prices.and_then(|p| p.cost(&name, &t, mode));
+        // A missing cache rate on one call must not discard priced calls of the same model.
+        let e = m.entry((name, speed, geo, priced.is_none())).or_insert_with(|| Part { cost: Some(0.0), ..Part::default() });
+        e.calls += 1;
+        e.tokens.add(&t);
         if let Some(p) = &priced {
             e.derived.extend(p.derived.iter().copied());
         }
@@ -239,7 +240,7 @@ pub fn by_model(usages: &[Usage], prices: Option<&Prices>) -> Value {
     }
     Value::Array(
         m.into_iter()
-            .map(|((model, speed, geo), p)| {
+            .map(|((model, speed, geo, _), p)| {
                 let mut v = json!({ "model": model, "tokens": p.tokens,
                                     "cost": if prices.is_some() { json!(p.cost) } else { Value::Null },
                                     "calls": if p.totals { Value::Null } else { json!(p.calls) } });
@@ -344,6 +345,8 @@ pub struct Row {
     pub tokens: Tokens,
     /// The list price, with every part priced; `None` when some part has none.
     pub cost: Option<f64>,
+    /// Known spending still counts when other parts have no rate.
+    pub priced_subtotal: f64,
     /// Models without a price in this row.
     pub unpriced: BTreeSet<String>,
 }
@@ -380,16 +383,24 @@ pub fn report(root: &Path, prices: Option<&Prices>, by: &[&str], since: Option<&
                     ((*k).to_owned(), v)
                 })
                 .collect();
-            let t: Tokens = serde_json::from_value(m["tokens"].clone()).unwrap_or_default();
+            let tokens = serde_json::from_value::<Tokens>(m["tokens"].clone()).ok();
             let mode = crate::prices::Mode { per_call: false, speed: m["speed"].as_str(), geo: m["geo"].as_str() };
-            let cost = m["cost"].as_f64().or_else(|| prices.and_then(|p| p.cost(&model, &t, mode)).map(|p| p.cost));
+            let cost = m["cost"].as_f64().filter(|n| *n >= 0.0).or_else(|| prices.and_then(|p| p.cost(&model, tokens.as_ref()?, mode)).map(|p| p.cost));
             let r = rows.entry(key.values().cloned().collect()).or_insert_with(|| Row { key, cost: Some(0.0), ..Row::default() });
             if counted.insert(r.key.values().cloned().collect::<Vec<_>>()) {
                 r.launches += 1;
             }
-            r.tokens.add(&t);
-            r.cost = r.cost.zip(cost).map(|(a, b)| a + b);
-            if cost.is_none() {
+            if let Some(t) = tokens {
+                r.tokens.add(&t);
+            }
+            if let Some(amount) = cost {
+                r.priced_subtotal += amount;
+                if !r.priced_subtotal.is_finite() {
+                    return Err("usage cost overflow: check model rates and usage counts".into());
+                }
+                r.cost = r.cost.map(|_| r.priced_subtotal);
+            } else {
+                r.cost = None;
                 r.unpriced.insert(model);
             }
         }

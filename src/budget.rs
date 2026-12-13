@@ -64,7 +64,7 @@ pub fn standing(root: &Path, config_dir: &Path, compartment: &str, today: &str) 
     let mut spent = 0.0;
     let mut unpriced = std::collections::BTreeSet::new();
     for r in rows.iter().filter(|r| r.key.get("compartment").map(String::as_str) == Some(compartment)) {
-        spent += r.cost.unwrap_or(0.0);
+        spent += r.priced_subtotal;
         unpriced.extend(r.unpriced.iter().cloned());
     }
     Ok(Some(Standing {

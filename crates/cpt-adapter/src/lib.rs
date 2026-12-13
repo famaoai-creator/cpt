@@ -37,6 +37,7 @@ pub mod driver;
 pub mod hosted;
 pub mod llm_api;
 pub mod mcp_configs;
+pub mod pricing;
 pub mod wire;
 
 /// The `allow` name of WebFetch, WebSearch and their kin.

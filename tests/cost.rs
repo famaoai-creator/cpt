@@ -430,7 +430,8 @@ fn a_compartment_that_spent_its_budget_starts_nothing_this_month() {
     cpt::audit::append(
         &t.root,
         &json!({ "tool": "cpt run", "access": "usage", "event": "usage", "compartment": "company-b", "run": "r1", "llm": "claude",
-        "models": [{ "model": "claude-opus-5-5", "tokens": { "input": 1000, "output": 1000 }, "cost": 30.0 }] }),
+        "models": [{ "model": "claude-opus-5-5", "tokens": Tokens { input: 1000, output: 1000, ..Default::default() }, "cost": 30.0 },
+                   { "model": "unlisted", "tokens": Tokens { input: 17, ..Default::default() }, "cost": null }] }),
     )
     .unwrap();
     let today = cpt::clock::date(cpt::clock::now_unix());
@@ -440,6 +441,20 @@ fn a_compartment_that_spent_its_budget_starts_nothing_this_month() {
     fs::write(t.config.join(cpt::budget::BUDGETS_FILE), "[company-b]\nmonthly = 50.0\n").unwrap();
     let s = cpt::budget::standing(&t.root, &t.config, "company-b", &today).unwrap().unwrap();
     assert!(close(s.spent, 30.0) && close(s.left, 20.0), "{s:?}");
+    assert_eq!(s.unpriced, ["unlisted"]);
+    for by in ["compartment", "model"] {
+        let (ok, out, err) = t.cpt(&["cost", "--by", by]);
+        assert!(ok, "{err}");
+        let report: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(report["total"]["cost"], 30.0);
+        assert_eq!(report["total"]["complete"], false);
+        assert_eq!(report["total"]["unpriced"], json!(["unlisted"]));
+        assert_eq!(report["total"]["tokens"]["input"], 1017);
+        if by == "compartment" {
+            assert!(report["rows"][0]["cost"].is_null());
+            assert_eq!(report["rows"][0]["priced_subtotal"], 30.0);
+        }
+    }
     // Last month's spending is last month's.
     let next_month = if &today[5..7] == "12" {
         format!("{}-01-15", today[..4].parse::<u32>().unwrap() + 1)
@@ -449,15 +464,24 @@ fn a_compartment_that_spent_its_budget_starts_nothing_this_month() {
     assert!(close(cpt::budget::standing(&t.root, &t.config, "company-b", &next_month).unwrap().unwrap().spent, 0.0));
 
     fs::write(t.config.join(cpt::budget::BUDGETS_FILE), "[company-b]\nmonthly = 25.0\n").unwrap();
-    let out = tree::cpt()
-        .args(["run"])
-        .current_dir(t.root.join("b"))
-        .env("CPT_STATE_DIR", &t.state)
-        .env("CPT_CONFIG_DIR", &t.config)
-        .env("CPT_CLAUDE", "/usr/bin/true")
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
+    let run = || {
+        tree::cpt()
+            .args(["run"])
+            .current_dir(t.root.join("b"))
+            .env("CPT_STATE_DIR", &t.state)
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env("CPT_CLAUDE", "/usr/bin/true")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let out = run();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("unlisted") && err.contains("model-prices.json"), "{err}");
+    let mut prices: serde_json::Value = serde_json::from_str(PRICES).unwrap();
+    prices["models"]["unlisted"] = json!({"prompt":0,"completion":0});
+    fs::write(t.config.join(cpt::prices::PRICES_FILE), prices.to_string()).unwrap();
+    let out = run();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success() && err.contains("has spent its budget"), "{err}");
     let (ok, out, err) = t.cpt(&["cost"]);
@@ -560,4 +584,50 @@ fn a_tier_respects_the_agent_and_model_list_and_requires_a_known_minimum_window(
     for role in ["model_tier='cheap'", "min_context=0", "model='m'\nmodel_tier='fast'", "reasoning='low'\neffort='high'"] {
         assert!(cpt::label::Label::parse(&format!("compartment='demo'\n[role.worker]\n{role}")).is_err());
     }
+}
+
+#[test]
+fn invalid_rates_identify_the_model_and_field() {
+    for (extra, field) in [(r#""cache_read":-1"#, "cache_read"), (r#""tiers":[{"input_tokens_above":1,"prompt":0,"completion":-1}]"#, "tiers[0].completion")] {
+        let text = format!(r#"{{"models":{{"demo":{{"prompt":0,"completion":0,{extra}}}}}}}"#);
+        let err = Prices::parse(&text).unwrap_err();
+        assert!(err.contains("demo") && err.contains(field) && err.contains("0 or more"), "{err}");
+    }
+}
+
+#[test]
+fn cost_rejects_impossible_and_reversed_dates() {
+    let t = T::new("\"claude\"", "");
+    for args in [vec!["cost", "--since", "2026-02-29"], vec!["cost", "--since", "2026-03-02", "--until", "2026-03-01"]] {
+        let (ok, _, err) = t.cpt(&args);
+        assert!(!ok && (err.contains("YYYY-MM-DD") || err.contains("on or before")), "{err}");
+    }
+}
+
+#[test]
+fn a_missing_cache_rate_does_not_erase_priced_calls_of_the_same_model() {
+    let call = Usage { model: Some("gpt-6-luna".into()), input: 1000, ..Default::default() };
+    let cached = Usage { cache_read: 10, ..call.clone() };
+    let rows = cpt::usage::by_model(&[cached, call], Some(&Prices::parse(PRICES).unwrap()));
+    assert_eq!(rows.as_array().unwrap().len(), 2);
+    assert_eq!(rows[0]["cost"], 0.0001);
+    assert!(rows[1]["cost"].is_null());
+    assert_eq!(rows[1]["tokens"]["cache_read"], 10);
+}
+
+#[test]
+fn missing_counts_cannot_be_repriced_as_zero() {
+    let t = T::new("\"claude\"", "");
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    cpt::life::start(&t.root, &b, "r1", "claude", 1).unwrap();
+    cpt::life::end(&t.root, "r1", "other").unwrap();
+    cpt::audit::append(
+        &t.root,
+        &json!({"tool":"cpt run","access":"usage","event":"usage","compartment":"company-b","run":"r1","llm":"claude",
+        "models":[{"model":"claude-opus-5-5","tokens":{},"cost":null}]}),
+    )
+    .unwrap();
+    let rows = cpt::usage::report(&t.root, Some(&Prices::parse(PRICES).unwrap()), &["compartment"], None, None).unwrap();
+    assert_eq!(rows[0].cost, None);
+    assert!(rows[0].unpriced.contains("claude-opus-5-5"));
 }
