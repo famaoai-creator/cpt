@@ -78,7 +78,7 @@ cpt check --as company-b write "$file"
 | やりたいこと | 参照先 |
 |---|---|
 | 日々の確認やトラブル対応 | [運用リファレンスと機能別の仕様一覧](docs/operations.md) · [定期実行の監視](docs/reference/work.md#loop) |
-| 作業を渡して結果を確認する | [Work と Intake](docs/reference/work.md) · [Queue](docs/reference/queue.md) · [案件と工程](docs/reference/process.md) |
+| 作業を渡して結果を確認する | [Work と Intake](docs/reference/work.md) · [Queue](docs/reference/queue.md) · [案件と工程](docs/reference/process.md) · [記録から次の仕事の案を出す（`[scout]`）](docs/reference/work.md#scout) |
 | 文書を読む、会議を録音する | [文書・音声・画像](docs/reference/media.md) · [予定と機器](docs/reference/agenda.md) |
 | 契約終了時にデータを引き渡す | [期限と引き渡し](docs/reference/lifecycle.md) |
 | 実例を探す | [利用レシピ（英語）](docs/recipes.md) |
