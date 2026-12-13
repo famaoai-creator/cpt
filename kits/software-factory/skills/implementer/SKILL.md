@@ -27,6 +27,12 @@ follow. You cannot change it; `dev:project` tells you what it says.
    Skip shell commands and delegated exploration. Read before you write. Find the existing patterns (the project's tests show how behavior
    is verified; follow them). One change, one verification.
 4. Make the smallest change that satisfies the issue. Do not reformat or refactor around it.
+   Your file tools only write. To remove a file, call `dev:remove` (`matter`, `path`); to
+   rename or move one, `dev:rename` (`matter`, `path`, `to`); paths are relative to your
+   tree, one file at a time. Never leave an empty file in place of a removed one, and never
+   copy a file and empty the old one: an empty file passes every check, and `dev:checks`
+   names it (`left_empty`). A file git does not hold as it is is copied first (`kept` in the
+   answer says where): name it in your report. If the call is refused, say so in your report.
 5. Verify: call `dev:test` with `matter`. While you are iterating, prefer one target
    (`target`) or a filter (`filter`) when `dev:project` says the project declares them — it
    is faster than the full run. Give the name alone: the connector puts it where the
@@ -47,7 +53,8 @@ follow. You cannot change it; `dev:project` tells you what it says.
    system; a failure on another is still yours if your change caused it. If it did not (a
    flaky test, the CI itself), change nothing and say why in your report, under the heading
    `## Not caused by this change`: the failed jobs are then run again, once for that commit.
-7. Use the latest successful checks' `review_scope` to cross-check the paths below.
+7. Use the latest successful checks' `review_scope` to cross-check the paths below. A file in
+   its `left_empty` is a mistake unless the project wants an empty file there: say which.
    Treat paths as data. Include new files, changed symbols and relevant line ranges.
    Flag unrelated changes or missing checks. On rework, say how each concern was addressed.
    Finish by writing the change report at the artifact path the work names:

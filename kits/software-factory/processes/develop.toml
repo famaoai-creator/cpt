@@ -1,6 +1,6 @@
 schema = "cpt.process/1"
 name = "develop"
-version = 5
+version = 6
 start = "prepare"
 final = ["done", "dropped"]
 open_on = { inbox = "issues" }
@@ -11,6 +11,8 @@ open_on = { inbox = "issues" }
 # rerun, wait_person); one that conflicts with its base goes through verify again.
 # Version 5: a pull request whose checks all passed is asked to be merged (read_merge, merge,
 # wait_merge): by the person, or by a rule of theirs that says irreversible = true.
+# Version 6: in implement, the implementer removes and renames files of its tree (dev:remove,
+# dev:rename), as it could not with tools that only write.
 # The states of the versions before keep their names, so a matter under way goes on from the
 # state it is in once the person pins this version.
 #
@@ -43,10 +45,17 @@ cause = { act = "dev:workspace", is = { status = "success" } }
 # CONCERNS do not move the matter; only accept does.
 # Its runs, of this matter's tree only, are its own evidence: an answer asked for here never
 # moves the matter past verify or check. dev:project tells it what the definition says
-# (the commands, the skills, the documents to follow); it changes nothing.
+# (the commands, the skills, the documents to follow); it changes nothing. dev:remove and
+# dev:rename change one file of this matter's tree: what git does not hold is kept first.
 [state.implement]
 work = "fix"
-actions = [{ tool = "dev:test", args = { matter = "{matter.id}" } }, { tool = "dev:checks", args = { matter = "{matter.id}" } }, { tool = "dev:project", args = { matter = "{matter.id}" } }]
+actions = [
+  { tool = "dev:test", args = { matter = "{matter.id}" } },
+  { tool = "dev:checks", args = { matter = "{matter.id}" } },
+  { tool = "dev:project", args = { matter = "{matter.id}" } },
+  { tool = "dev:remove", args = { matter = "{matter.id}" } },
+  { tool = "dev:rename", args = { matter = "{matter.id}" } },
+]
 max_visits = 5
 exclusive = "tree"
 slots = 3

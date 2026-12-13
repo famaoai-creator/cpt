@@ -21,6 +21,16 @@ Tools:
               implementer changes the code, not what checks it.
   project     what the definition in force says (its commands, the skills and the documents
               the implementer follows), for the implementer to read. It changes nothing.
+  remove      one file of a matter's tree removed, for the implementer (who has file tools
+  rename      that only write); rename moves one file to a new path of the same tree, never
+              over another file. Never outside the tree, in git's own folder or the build's
+              output and its lock (the definition's build.output), never through a link. A
+              file git holds as it is (HEAD has the same content) is in git; one git does not
+              hold (never committed, or changed since) is first copied to
+              DEV_MCP_KEPT/<matter>/<time>/<path>, where it can be read again (without
+              DEV_MCP_KEPT, it is not removed). Folders left empty go too.
+              checks and publish name the files the change left empty that the base had with
+              content or did not have (`left_empty`): an emptied file passes every check.
   publish     the change as a pull request: a new branch from the checkout's changes, one
               commit, pushed, a PR opened with `gh` (title and body from the change note:
               DEV_MCP_NOTES/<matter>.md; without a matter, the newest one there). It goes to the person's review; this
@@ -111,7 +121,7 @@ The machine adapter: DEV_MCP_MACHINE = the absolute path of adapters/machine/cpt
 (contract cpt.machine/1). It holds everything that depends on the OS (memory, sleep,
 priority); this connector knows none of it. Without it, only the disk is watched (Python's
 portable disk_usage) and builds run as they are."""
-import datetime, fcntl, glob, hashlib, importlib.util, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.parse
+import datetime, fcntl, glob, hashlib, importlib.util, json, os, re, shutil, stat, subprocess, sys, tempfile, threading, time, urllib.parse
 
 ALLOWED = os.environ.get("DEV_MCP_ALLOWED_ROOT", "")
 DEFAULT_DIR = os.environ.get("DEV_MCP_DEFAULT_DIR", "")
@@ -121,6 +131,7 @@ REMOTE = os.environ.get("DEV_MCP_REMOTE", "origin")
 TREES = os.environ.get("DEV_MCP_TREES", "")
 REVIEWS = os.environ.get("DEV_MCP_REVIEWS", "")
 FAILURES = os.environ.get("DEV_MCP_FAILURES", "")
+KEPT = os.environ.get("DEV_MCP_KEPT", "")
 SHARED_TARGET = os.environ.get("DEV_MCP_SHARED_TARGET", "")
 ASK_BY = [a.strip() for a in os.environ.get("DEV_MCP_ASK_BY", "").split(",") if a.strip()]
 GB = 1 << 30
@@ -259,7 +270,8 @@ def project():
     # Where a session of the compartment writes (the kit's layout: the trees and work/ lie in
     # the compartment's folder), and the kit's own folder: a definition there is not the operator's.
     for what, d in (("the checkout", ALLOWED), ("the base checkout", DEFAULT_DIR), ("the folder that holds the matters' trees", TREES and os.path.dirname(os.path.realpath(TREES))),
-                    ("the change notes", NOTES), ("the review notes", REVIEWS), ("the failure notes", FAILURES), ("the kit's own folder", KIT)):
+                    ("the change notes", NOTES), ("the review notes", REVIEWS), ("the failure notes", FAILURES), ("the removed files' copies", KEPT),
+                    ("the kit's own folder", KIT)):
         if d and under(real, d):
             return no(f"{PROJECT} is inside {what} ({os.path.realpath(d)}): keep it where no session writes, such as cpt's config folder")
     try:
@@ -324,6 +336,14 @@ TOOLS = [{
     "name": "project",
     "description": "What the operator's project definition says: the test command and how one target or a filter is added, the checks, the skills to use and the documents to follow (with matter: which of them its tree lacks). Read-only.",
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}}}
+}, {
+    "name": "remove",
+    "description": "Remove one file of the matter's own tree (path relative to it). Never a folder, a link, git's own folder or the build's output. A file git does not hold as it is (never committed, or changed since) is first copied where it can be read again (`kept`). Use it, not an emptied file. Returns status, removed, kept.",
+    "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "path": {"type": "string"}}, "required": ["matter", "path"]}
+}, {
+    "name": "rename",
+    "description": "Move one file of the matter's own tree from `path` to `to` (both relative to it; folders are made). Never over another file, never a folder, a link, git's own folder or the build's output. Use it, not a copy and an emptied file. Returns status, renamed, to.",
+    "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "path": {"type": "string"}, "to": {"type": "string"}}, "required": ["matter", "path", "to"]}
 }, {
     "name": "publish",
     "description": "Open a pull request from the checkout's changes: a new branch, one commit, pushed, a PR for the person to review (never merged here). Title and body from the matter's own change note. Returns status success/failure and the PR's url.",
@@ -636,6 +656,10 @@ def checks(args):
     result = {"status": "success", "checks": ran, "summary": (", ".join(c["name"] for c in ran) + " passed") if ran else "the project declares no checks"}
     if args.get("matter"):
         result["review_scope"] = review_scope(real, output, env)
+        empty = left_empty(real, output)
+        if empty:
+            result["left_empty"] = empty
+            result["summary"] += "; " + said_empty(empty)
     return result, False
 
 def note(matter):
@@ -736,10 +760,13 @@ def publish_tree(args):
                 return {"status": "rerun", "branch": current, "why": why, "summary": "no change: the note says the failed checks are not this change's: " + why}, False
             return {"status": "failure", "summary": "nothing to publish: the checkout has no changes"}, True
     title, body = note(args.get("matter"))
+    # Named for the reviewer, in the commit and the pull request: an emptied file passes every check.
+    empty = left_empty(real, p["build"]["output"]) if tree else []
+    told = [] if not empty else ["-m", said_empty(empty)]
     branch = current if again else "cpt-sf/" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
     steps = ([] if again else [("switch", ["switch", "-c", branch])]) + ([] if not changed else [
         ("add", ["add", "-A", "--", ".", *apart]),
-        ("commit", [*AUTHOR, "commit", "-m", title, "-m", "Opened by cpt's software-factory kit after the project's tests and the operator's checks passed."]),
+        ("commit", [*AUTHOR, "commit", "-m", title, "-m", "Opened by cpt's software-factory kit after the project's tests and the operator's checks passed.", *told]),
     ]) + [
         ("push", [*CREDENTIAL, "push", REMOTE, branch]),
     ]
@@ -755,11 +782,15 @@ def publish_tree(args):
         body += "\n\n---\nOpened by cpt's software-factory kit: the project's tests and the operator's checks passed. A person reviews and merges it, unless a rule of theirs lets the factory merge."
         if tree:
             body += f" In a later round, when {BASE} has moved, it is merged into this branch (a merge commit); the branch is never force-pushed."
+        if empty:
+            body += "\n\n" + said_empty(empty)
         code, out = run(["gh", "pr", "create", "--base", BASE, "--head", branch, "--title", title, "--body", body], real, timeout=300)
         if code != 0:
             return {"status": "failure", "failed": "pr", "branch": branch, "summary": out[-240:], "output_tail": out[-3500:]}, True
     url = next((l.strip() for l in out.splitlines() if l.strip().startswith("http")), "")
     done = {"status": "success", "branch": branch, "url": url, "summary": url or out[-240:], "updated": bool(again)}
+    if empty:
+        done["left_empty"] = empty
     # The PR's number and repository, for the process to follow its review (binds).
     m = re.match(r"https://[^/]+/([^/]+/[^/]+)/pull/(\d+)", url)
     if m:
@@ -837,6 +868,168 @@ def tidy(args):
         return {"status": "failure", "pr_state": state[-40:], "summary": f"the pull request is {state.lower() or 'unknown'}: the tree stays"}, True
     removed = remove_tree(args["matter"])
     return {"status": "success", "removed": removed, "pr_state": state.lower(), "summary": "removed"}, False
+
+# --- one file of the matter's tree removed or renamed -------------------------------------
+
+KEPT_MOST = 64 << 20  # the largest file a copy is kept of; a larger one git does not hold stays
+
+class Refused(Exception):
+    """Why a file is not removed or renamed (nothing was changed)."""
+
+def own_tree(args):
+    """(the matter's tree, its build's output folder, None), or the error answer last. Only a
+    matter's own tree: never the shared base."""
+    if args.get("matter") is None:
+        return None, None, ({"status": "error", "summary": "give matter: a file is removed or renamed only in a matter's own tree"}, True)
+    real, bad = checkout(args)
+    if bad:
+        return None, None, bad
+    p, bad = project()
+    if bad:
+        return None, None, bad
+    return real, p["build"]["output"], None
+
+def own_path(real, path, output, what):
+    """`path`, from a session, as a path in the tree `real`: relative, inside it, not in git's
+    own folder nor the build's output or its lock, and through no link (a link in the tree is
+    not followed out of it). Raises Refused."""
+    if not isinstance(path, str) or not 0 < len(path) <= 1000 or any(ord(c) < 32 or ord(c) == 127 for c in path):
+        raise Refused(f"{what} is a path in your tree of at most 1000 characters, without control characters")
+    parts = path.split("/")
+    if any(p in ("", ".", "..") for p in parts):
+        raise Refused(f"{what} is a path relative to your tree, without '.', '..' or empty parts, not {path!r}")
+    # Compared without case: the file systems of macOS and Windows do not tell them apart.
+    low = path.lower()
+    if any(p.lower() == ".git" for p in parts):
+        raise Refused(f"{what} {path!r} is in git's own folder: not yours to change")
+    kept = output.lower()
+    if low == kept or low.startswith(kept + "/") or low == kept + ".lock":
+        raise Refused(f"{what} {path!r} is the build's output or its lock ({output}): the connector's, not the change's")
+    at = real
+    for p in parts[:-1]:
+        at = os.path.join(at, p)
+        if os.path.islink(at):
+            raise Refused(f"{what} {path!r} goes through the link {os.path.relpath(at, real)}: a link is not followed")
+        if os.path.lexists(at) and not os.path.isdir(at):
+            raise Refused(f"{what} {path!r}: {os.path.relpath(at, real)} is not a folder")
+    return os.path.join(real, *parts)
+
+def a_file(at, path):
+    """What the file at `at` is (lstat): a file, not a folder or a link. Raises Refused."""
+    try:
+        st = os.lstat(at)
+    except FileNotFoundError:
+        raise Refused(f"there is no {path!r} in your tree")
+    if stat.S_ISLNK(st.st_mode):
+        raise Refused(f"{path!r} is a link: only files are removed or renamed here")
+    if not stat.S_ISREG(st.st_mode):
+        raise Refused(f"{path!r} is not a file: one file at a time (a folder goes when its last file does)")
+    return st
+
+def held_by_git(real, path):
+    """Whether git holds the file as it is now: HEAD has it with the same content, so removing
+    it loses nothing. Tracked is not enough: a change since the last commit would be lost."""
+    code, have = run(["git", "rev-parse", "--verify", "-q", f"HEAD:{path}"], real, timeout=60)
+    if code != 0:
+        return False
+    code, now = run(["git", "hash-object", "--", path], real, timeout=60)
+    return code == 0 and now.strip() == have.strip()
+
+def keep_copy(matter, at, path, st):
+    """A copy of a file git does not hold, where it can be read again:
+    DEV_MCP_KEPT/<matter>/<time>/<path>. Its path. Raises Refused when there is no such place."""
+    if not KEPT:
+        raise Refused(f"git does not hold {path!r} as it is (never committed, or changed since), and no place to keep a copy "
+                      "is set (DEV_MCP_KEPT, the operator's): it is not removed. Say so in your report")
+    if st.st_size > KEPT_MOST:
+        raise Refused(f"git does not hold {path!r} as it is, and it is larger than {KEPT_MOST >> 20} MiB, the most a copy is kept of: "
+                      "it is not removed. Say so in your report")
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+    copy = os.path.join(os.path.realpath(KEPT), matter, stamp, path)
+    os.makedirs(os.path.dirname(copy), exist_ok=True)
+    shutil.copy2(at, copy, follow_symlinks=False)
+    return copy
+
+def drop_empty(real, at):
+    """The folders the file at `at` leaves empty, up to the tree (git keeps no empty folder)."""
+    d = os.path.dirname(at)
+    while d != real and d.startswith(real + os.sep):
+        try:
+            os.rmdir(d)
+        except OSError:
+            return
+        d = os.path.dirname(d)
+
+def remove(args):
+    real, output, bad = own_tree(args)
+    if bad:
+        return bad
+    path = args.get("path")
+    try:
+        at = own_path(real, path, output, "path")
+        st = a_file(at, path)
+        kept = None if held_by_git(real, path) else keep_copy(args["matter"], at, path, st)
+        os.remove(at)
+    except Refused as e:
+        return {"status": "error", "summary": str(e)}, True
+    drop_empty(real, at)
+    said = f"removed {path}: " + (f"git did not hold it as it was, a copy is kept at {kept}" if kept else "git holds it as it was (HEAD)")
+    return {"status": "success", "removed": path, "kept": kept, "summary": said}, False
+
+def rename(args):
+    real, output, bad = own_tree(args)
+    if bad:
+        return bad
+    path, to = args.get("path"), args.get("to")
+    try:
+        at = own_path(real, path, output, "path")
+        st = a_file(at, path)
+        dest = own_path(real, to, output, "to")
+        if to == path:
+            raise Refused("path and to are the same")
+        try:
+            there = os.lstat(dest)
+        except FileNotFoundError:
+            there = None
+        # The same file under another case of its name (macOS, Windows) is renamed, not replaced.
+        if there is not None and (there.st_dev, there.st_ino) != (st.st_dev, st.st_ino):
+            raise Refused(f"{to!r} is there already: rename never replaces a file (remove it first)")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        os.rename(at, dest)
+    except Refused as e:
+        return {"status": "error", "summary": str(e)}, True
+    drop_empty(real, at)
+    return {"status": "success", "renamed": path, "to": to, "summary": f"renamed {path} to {to}"}, False
+
+def left_empty(real, output):
+    """The files the change left empty that the base had with content, or did not have: an
+    emptied file in place of a removed one passes every check, so it is named. The base is
+    where the change forks from the newest base fetched (the matter's commits are the change),
+    or HEAD before any was. At most 50 paths; [] when git cannot say."""
+    git = lambda *a: run(["git", *a], real, timeout=60)
+    base = "HEAD"
+    for ref in ("FETCH_HEAD", NEWEST):
+        code, fork = git("merge-base", "HEAD", ref)
+        if code == 0 and re.fullmatch(r"[0-9a-f]{40,64}", fork.strip()):
+            base = fork.strip()
+            break
+    code, changed = git("diff", "--name-only", "--no-renames", "-z", base, "--", ".", *apart_from(output))
+    code2, new = git("ls-files", "--others", "--exclude-standard", "-z", "--", ".", *apart_from(output))
+    if code or code2:
+        return []
+    empty = []
+    for path in sorted({p for p in (changed + "\0" + new).split("\0") if p}):
+        at = os.path.join(real, path)
+        if os.path.islink(at) or not os.path.isfile(at) or os.path.getsize(at) != 0:
+            continue
+        code, size = git("cat-file", "-s", f"{base}:{path}")
+        if code != 0 or size.strip() != "0":
+            empty.append(path)
+    return empty[:50]
+
+def said_empty(paths):
+    return ("Left empty by the change (the base had them with content, or not at all): " + ", ".join(paths)
+            + ". A file to remove is removed (dev:remove), not emptied.")
 
 def review_notes(args):
     """What the reviewer asked for, on the PR's newest commit, written for the implementer:
@@ -1500,7 +1693,8 @@ def call(rid, params):
     before the tool ran, an error (nothing was done); a tool that raised, an error that says
     so; an answer that cannot be written, the tool's own status with the reason."""
     name = params.get("name")
-    tool = {"test": run_tests, FORMER_TEST: former_test, "checks": checks, "project": about, "publish": publish, "workspace": workspace,
+    tool = {"test": run_tests, FORMER_TEST: former_test, "checks": checks, "project": about, "remove": remove, "rename": rename,
+            "publish": publish, "workspace": workspace,
             "release": release, "tidy": tidy, "review_notes": review_notes, "ci_notes": ci_notes,
             "rerun_failed": rerun_failed, "merge_notes": merge_notes, "merge": merge}.get(name) if isinstance(name, str) else None
     if tool is None:
