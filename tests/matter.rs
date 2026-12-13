@@ -619,6 +619,40 @@ fn slots_let_a_few_matters_in_at_once_and_the_rest_wait_to_open() {
     }
 }
 
+/// A matter under way whose cause to re-enter a full key is recorded goes before a new item:
+/// the item does not take the place the matter waits for, and the list says it waits for a
+/// free place (in which state, taken by whom).
+#[cfg(target_os = "macos")]
+#[test]
+fn a_matter_that_comes_back_goes_before_a_new_item_and_is_shown_waiting_for_a_place() {
+    let t = T::new();
+    let p = PROCESS.replace("[state.implement]\nwork = \"fix\"", "[state.implement]\nwork = \"fix\"\nexclusive = \"tree\"");
+    fs::write(t.config.join("processes/fix-issue.toml"), &p).unwrap();
+    t.label(&cpt::audit::sha256_hex(p.as_bytes()));
+    t.issue("1");
+    t.tick();
+    t.accept("m1");
+    t.answer("failure");
+    t.tick(); // m1: implement -> wait_ci, the place is free
+    t.issue("2");
+    t.tick(); // m2 opens into implement; m1's CI fails: it waits for m2's place
+    assert_eq!((t.matter("m1")["state"].as_str(), t.matter("m2")["state"].as_str()), (Some("wait_ci"), Some("implement")));
+    let (_, list, _) = t.cpt(&["matter", "list"], None);
+    let m1 = list["items"].as_array().unwrap().iter().find(|m| m["matter"] == "company-b/m1").unwrap().clone();
+    assert_eq!(m1["waits_for"], "a free place in state implement (key tree, 1 at once): taken by company-b/m2; waiting longer: none", "{list}");
+    assert_eq!(t.matter("m1")["waits_for_place"]["taken_by"], serde_json::json!(["company-b/m2"]));
+    // m2 leaves the key while a new item comes in: m1 takes the place, the item waits.
+    t.accept("m2");
+    t.issue("3");
+    t.tick();
+    t.tick();
+    let (_, list, _) = t.cpt(&["matter", "list"], None);
+    assert_eq!(list["items"].as_array().unwrap().len(), 2, "issue 3 is not opened: {list}");
+    assert_eq!(t.matter("m1")["state"], "implement");
+    assert!(t.matter("m1")["waits_for_place"].is_null());
+    assert_eq!(t.matter("m2")["state"], "wait_ci");
+}
+
 /// An agent for a matter's work: writes the files its task names; before it writes, it may
 /// have the matter abandoned (what a person does while the agent runs).
 struct Writer<'a> {
