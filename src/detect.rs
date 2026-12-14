@@ -132,30 +132,6 @@ fn signs() -> Vec<Sign> {
     out
 }
 
-/// The names of the sections `[<prefix><name>]` of an INI-style file, and `[default]`.
-pub fn profiles(text: &str, prefix: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|l| {
-            let l = l.trim();
-            let inner = l.strip_prefix('[')?.strip_suffix(']')?.trim();
-            match inner.strip_prefix(prefix) {
-                Some(p) if !prefix.is_empty() => Some(p.trim().to_owned()),
-                _ if inner == "default" => Some("default".to_owned()),
-                _ => None,
-            }
-        })
-        .collect()
-}
-
-/// Whether `v` may be filled into a connection's TOML for the person to paste: a model or
-/// profile name from a local server or a file, which could otherwise close the string and
-/// add keys of its own.
-fn pasteable(v: &str) -> bool {
-    // A space is a plain character inside a TOML string (AWS profiles have them); a quote,
-    // a backslash or a control character (a new line) is what could end it.
-    !v.is_empty() && v.len() <= 256 && v.chars().all(|c| c.is_ascii_alphanumeric() || "._:/@+- ".contains(c))
-}
-
 /// A found sign that `cpt run` can use through `connection` (or, without one, listed for
 /// information).
 fn found(name: String, kind: Kind, detail: String, connection: Option<String>) -> Found {
@@ -171,12 +147,12 @@ pub fn cloud(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> Vec<Found> {
     for s in signs() {
         match s {
             Sign::Env { name, any, detail, connection } if any.iter().any(|k| set(k)) => {
-                let fill = |t: &str| detect::fill(t, &|k| env(k).filter(|v| pasteable(v)));
+                let fill = |t: &str| detect::fill(t, &|k| env(k).filter(|v| detect::pasteable(v)));
                 out.push(found(name, Kind::Cloud, fill(&detail), connection.map(|c| fill(&c))));
             }
             Sign::Profiles { name, file, prefix, detail, connection } => {
                 let Ok(text) = std::fs::read_to_string(home.join(&file)) else { continue };
-                for p in profiles(&text, &prefix).into_iter().filter(|p| pasteable(p)) {
+                for p in detect::profiles(&text, &prefix).into_iter().filter(|p| detect::pasteable(p)) {
                     let n = format!("{name}-{}", detect::slug(&p));
                     let fill = |t: &str| {
                         detect::fill(t, &|k| match k {
@@ -208,29 +184,6 @@ fn local_get(port: u16, path: &str) -> Option<String> {
     head.lines().next()?.contains(" 200").then(|| body.to_owned())
 }
 
-/// Model names from a model list: `{"models": [{"name"}]}` or OpenAI-style `{"data": [{"id"}]}`.
-pub fn model_names(body: &str) -> Vec<String> {
-    model_outputs(body).into_iter().map(|(name, _)| name).collect()
-}
-
-fn model_outputs(body: &str) -> Vec<(String, Vec<String>)> {
-    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    let list = v["models"].as_array().or_else(|| v["data"].as_array());
-    list.into_iter()
-        .flatten()
-        .filter_map(|m| {
-            let name = m["name"].as_str().or_else(|| m["id"].as_str())?;
-            let advertised = m["output_modalities"].as_array().or_else(|| m["architecture"]["output_modalities"].as_array());
-            let outputs = ["image", "video"]
-                .into_iter()
-                .filter(|kind| advertised.is_some_and(|items| items.iter().any(|item| item.as_str().or_else(|| item["type"].as_str()) == Some(*kind))))
-                .map(str::to_owned)
-                .collect();
-            Some((name.to_owned(), outputs))
-        })
-        .collect()
-}
-
 /// LLM servers on this machine, as the adapters declare them: one connection per model.
 pub fn local_servers(get: &dyn Fn(u16, &str) -> Option<String>) -> Vec<Found> {
     let mut out = Vec::new();
@@ -238,7 +191,7 @@ pub fn local_servers(get: &dyn Fn(u16, &str) -> Option<String>) -> Vec<Found> {
         let Sign::Server { name: server, port, path, detail, connection } = s else { continue };
         let Some(body) = get(port, &path) else { continue };
         // A name that is not plain is left out: the server is not trusted to write TOML.
-        let models: Vec<_> = model_outputs(&body).into_iter().filter(|(m, _)| pasteable(m)).collect();
+        let models: Vec<_> = detect::models(&body).into_iter().filter(|(m, _)| detect::pasteable(m)).collect();
         if models.is_empty() {
             out.push(found(server.clone(), Kind::LocalServer, format!("answers on localhost:{port}, no models listed"), None));
         }
