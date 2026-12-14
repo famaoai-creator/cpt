@@ -1121,6 +1121,19 @@ fn shared_services_have_no_host_or_extension_dependencies() {
     }
 }
 
+/// No workspace crate is published: `cpt_client::endpoint` compiles cpt-adapter's file with
+/// `#[path]`, which `cargo package` cannot ship, and the crates depend on each other by path.
+#[test]
+fn no_workspace_crate_is_published() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace: toml::Table = toml::from_str(&fs::read_to_string(root.join("Cargo.toml")).unwrap()).unwrap();
+    for member in workspace["workspace"]["members"].as_array().unwrap() {
+        let path = root.join(member.as_str().unwrap()).join("Cargo.toml");
+        let manifest: toml::Table = toml::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(manifest["package"].get("publish"), Some(&toml::Value::Boolean(false)), "{}: write publish = false", path.display());
+    }
+}
+
 /// A program on PATH is found by one implementation, `cpt_client::platform::find_on`: what
 /// cpt checks before it lets a program run (an extension grant's words, a pin) is then what
 /// it starts. Splitting PATH elsewhere is allowed only where nothing is looked up.

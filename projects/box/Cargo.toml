@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "A read-only Box connector for cpt: an MCP server with box_search and box_download, limited to the folders a compartment's grant names"
 license = "MIT"
+publish = false
 
 [dependencies]
 serde_json = "1"

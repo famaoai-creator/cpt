@@ -2,6 +2,7 @@
 name = "cpt-operator"
 version = "0.1.0"
 edition = "2021"
+publish = false
 
 [dependencies]
 cpt-client = { path = "../../crates/cpt-client" }
