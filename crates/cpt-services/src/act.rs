@@ -1,5 +1,6 @@
 //! A missing result cannot authorize another execution.
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Status {
@@ -103,5 +104,15 @@ impl Fate {
             && self.settled.is_none()
             && self.at.is_some_and(|at| now - at > LEFT_AFTER)
             && run.filter(|_| self.inline).is_none_or(ended)
+    }
+}
+
+/// The outcome of a call: `ok` when the connector answered without an error, `error` when
+/// it answered with one, `unknown` when no answer came.
+pub fn outcome_of<E>(answer: &Result<Value, E>) -> &'static str {
+    match answer {
+        Ok(v) if v.get("error").is_some() || v["result"]["isError"] == true => "error",
+        Ok(_) => "ok",
+        Err(_) => "unknown",
     }
 }

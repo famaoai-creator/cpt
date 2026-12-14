@@ -185,3 +185,12 @@ fn an_answer_is_taken_only_while_open_from_where_the_question_allows_and_with_on
     assert_eq!(Refused::PersonOnly.message(&carries), "q-1 is the person's to answer: at the terminal (cpt queue answer q-1 <word>)");
     assert!(Refused::Hidden.message(&carries).starts_with("q-1 is about another compartment's information: answer it at the terminal"));
 }
+
+#[test]
+fn a_calls_outcome_is_ok_error_or_unknown() {
+    use cpt_services::act::outcome_of;
+    assert_eq!(outcome_of::<()>(&Ok(json!({ "result": { "isError": false } }))), "ok");
+    assert_eq!(outcome_of::<()>(&Ok(json!({ "result": { "isError": true } }))), "error");
+    assert_eq!(outcome_of::<()>(&Ok(json!({ "error": null }))), "error");
+    assert_eq!(outcome_of(&Err::<serde_json::Value, _>(())), "unknown");
+}

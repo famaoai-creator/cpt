@@ -98,7 +98,7 @@ impl Envelope {
 }
 
 use cpt_services::act::ANSWER_WAIT;
-pub use cpt_services::act::{Fate, KeyNo, MatterKey, Settled, Status, MADE, NOT_MADE};
+pub use cpt_services::act::{outcome_of, Fate, KeyNo, MatterKey, Settled, Status, MADE, NOT_MADE};
 /// Whether a write was left as being made: its fate says `executing`, but what was making
 /// it is gone (cpt was stopped in the middle, a session's bridge was killed), so no answer
 /// will be recorded. A write a session's bridge makes (inline, in a launch) is left once
@@ -509,16 +509,6 @@ pub fn declared(config: &Path, connection: &str, tool: &str) -> Result<Effect, S
             "'{tool}' of '{connection}' is not among its declared effects (connections.toml effects = {{ \"{tool}\" = \"reversible\" | \"irreversible\" }})"
         )
     })
-}
-
-/// The outcome of a call: `ok` when the connector answered without an error, `error` when
-/// it answered with one, `unknown` when no answer came.
-pub fn outcome_of<E>(answer: &Result<Value, E>) -> &'static str {
-    match answer {
-        Ok(v) if v.get("error").is_some() || v["result"]["isError"] == true => "error",
-        Ok(_) => "ok",
-        Err(_) => "unknown",
-    }
 }
 
 /// The plain values of a tool's answer: its `structuredContent`, else its first text
