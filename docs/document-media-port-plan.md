@@ -70,7 +70,10 @@ macOS でなくても、`textutil` なしで Office の文書を読めます。
 
 - `cpt document digest <file>` → `cpt.document-digest/1`：形式、タイトル、節の種類ごとの数、見出し、表、画像、OCR の数、警告、`truncated`、文字の統計、入力の hash。
 - `cpt document check <file>` → `cpt.document-check/1`：読み取りの結果に対する決まった検査です。`empty-slide`、`dense-slide`（1200字を目安）、`untitled-slide`、`uneven-table`、`missing-title`、`image-no-alt`。重さは error / warning / info で、どこのことか（スライド N など）を付けます。warning がなければ `ok: true` です。
-- `cpt document diff <before> <after>` → `cpt.document-diff/1`：両方を cpt が読むとおりに比べます。hash の一致、形式とタイトル、節・表・画像の数、canonical Markdown の行の差分（塊は50まで、片側2000行まで。大きすぎれば数だけ）。
+- `cpt document diff <before> <after>` → `cpt.document-diff/1`：両方を cpt が読むとおりに比べます。hash の一致、形式とタイトル、節・表・画像の数、canonical Markdown の行の差分を返します。ホストが両方の読み取りを判定・記録し、`cpt-document` が読み取り結果を比較します。
+  - `identical` はファイル全体のバイト列が同じかを示します。差分が0件でも、書式だけが違う場合や比較範囲外に変更がある場合があります。
+  - `read_truncated` は文書の読み取り段階での省略を、`text.line_limit_reached` は先頭2000行を超えて比較しなかった部分の有無を、それぞれ `before` と `after` で示します。片方でも2000行を超えると `text.truncated_input` が true になります。
+  - 3行以上の一致で差分を区切り、`text.total_hunks` 件のうち最初の50件を表示します。残りがあれば `text.hunks_omitted` が true になります。追加・削除の行数には表示を省いた差分も含みます。
 
 どれも読むだけで、入力は判定して監査に残します。
 

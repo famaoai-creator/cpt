@@ -8,6 +8,7 @@ use crate::access::{judge, Access};
 use crate::hook::{self, Who};
 use crate::origin::{self, Origin, Source};
 use serde_json::{json, Value};
+use std::io::Read;
 use std::path::Path;
 
 /// Largest input a document operation reads (must agree with cpt-document's cap).
@@ -39,9 +40,18 @@ fn check_input(input: &Path, tool: &str, cwd: &Path, who: &Who) -> Result<(crate
     if !target.path.is_file() {
         return Err(format!("{} is not a file", target.path.display()).into());
     }
-    let bytes = std::fs::read(&target.path).map_err(|e| format!("{}: {e}", target.path.display()))?;
+    let io_error = |e: std::io::Error| format!("{}: {e}", target.path.display());
+    let too_large = || format!("{} exceeds 256 MiB — too large for a document operation", target.path.display());
+    let file = std::fs::File::open(&target.path).map_err(io_error)?;
+    let size = file.metadata().map_err(io_error)?.len();
+    if size > MAX_INPUT_BYTES as u64 {
+        return Err(too_large().into());
+    }
+    // The file can grow after metadata was checked.
+    let mut bytes = Vec::with_capacity(size as usize);
+    file.take(MAX_INPUT_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(io_error)?;
     if bytes.len() > MAX_INPUT_BYTES {
-        return Err(format!("{} exceeds 256 MiB — too large for a document operation", target.path.display()).into());
+        return Err(too_large().into());
     }
     Ok((target, decision, bytes))
 }
@@ -162,66 +172,6 @@ pub fn digest(input: &Path, cwd: &Path, who: &Who) -> Result<Value, String> {
         "text": { "lines": read.markdown.lines().count(), "words": read.markdown.split_whitespace().count(), "chars": read.markdown.chars().count() },
     }))
 }
-/// A line in a diff hunk: what was removed (before) and added (after), grouped.
-fn diff_hunks(before: &[&str], after: &[&str], max_hunks: usize) -> (usize, usize, Vec<Value>) {
-    // LCS over lines; both sides capped by the caller. O(n*m) in the cap.
-    let n = before.len();
-    let m = after.len();
-    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
-    for i in (0..n).rev() {
-        for j in (0..m).rev() {
-            lcs[i][j] = if before[i] == after[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
-        }
-    }
-    let (mut removed, mut added) = (0usize, 0usize);
-    let mut hunks: Vec<Value> = Vec::new();
-    let mut current: Option<(usize, usize, Vec<String>, Vec<String>)> = None;
-    let mut gap = 0usize;
-    let flush = |hunks: &mut Vec<Value>, cur: &mut Option<(usize, usize, Vec<String>, Vec<String>)>, max: usize| {
-        if let Some((bs, as_, rem, add)) = cur.take() {
-            if hunks.len() < max {
-                hunks.push(json!({ "before_line": bs + 1, "after_line": as_ + 1, "removed": rem, "added": add }));
-            }
-        }
-    };
-    let (mut i, mut j) = (0usize, 0usize);
-    while i < n && j < m {
-        if before[i] == after[j] {
-            gap += 1;
-            if gap >= 3 {
-                flush(&mut hunks, &mut current, max_hunks);
-            }
-            i += 1;
-            j += 1;
-        } else if lcs[i + 1][j] >= lcs[i][j + 1] {
-            let cur = current.get_or_insert((i, j, Vec::new(), Vec::new()));
-            cur.2.push(before[i].to_string());
-            removed += 1;
-            gap = 0;
-            i += 1;
-        } else {
-            let cur = current.get_or_insert((i, j, Vec::new(), Vec::new()));
-            cur.3.push(after[j].to_string());
-            added += 1;
-            gap = 0;
-            j += 1;
-        }
-    }
-    while i < n {
-        let cur = current.get_or_insert((i, j, Vec::new(), Vec::new()));
-        cur.2.push(before[i].to_string());
-        removed += 1;
-        i += 1;
-    }
-    while j < m {
-        let cur = current.get_or_insert((i, j, Vec::new(), Vec::new()));
-        cur.3.push(after[j].to_string());
-        added += 1;
-        j += 1;
-    }
-    flush(&mut hunks, &mut current, max_hunks);
-    (removed, added, hunks)
-}
 
 /// Compare two documents as cpt reads them: identity, structure and a line diff of
 /// their canonical Markdown. Both reads are judged and logged.
@@ -229,45 +179,21 @@ pub fn diff(before: &Path, after: &Path, cwd: &Path, who: &Who) -> Result<Value,
     let tool = "cpt document diff";
     let (before_target, _, before_bytes) = check_input(before, tool, cwd, who)?;
     let (after_target, _, after_bytes) = check_input(after, tool, cwd, who)?;
+    let identical = before_bytes == after_bytes;
+    let before_hash = crate::audit::sha256_hex(&before_bytes);
+    let after_hash = if identical { before_hash.clone() } else { crate::audit::sha256_hex(&after_bytes) };
+    drop((before_bytes, after_bytes));
+
     let before_read = cpt_document::read_path(&before_target.path)?;
     let after_read = cpt_document::read_path(&after_target.path)?;
-
-    const MAX_DIFF_LINES: usize = 2_000;
-    let before_lines: Vec<&str> = before_read.markdown.lines().take(MAX_DIFF_LINES + 1).collect();
-    let after_lines: Vec<&str> = after_read.markdown.lines().take(MAX_DIFF_LINES + 1).collect();
-    let truncated = before_lines.len() > MAX_DIFF_LINES || after_lines.len() > MAX_DIFF_LINES;
-    let before_lines = &before_lines[..before_lines.len().min(MAX_DIFF_LINES)];
-    let after_lines = &after_lines[..after_lines.len().min(MAX_DIFF_LINES)];
-    let (removed, added, hunks) = if before_lines.len() * after_lines.len() > 4_000_000 {
-        // LCS is quadratic; huge inputs get counts only, no hunks.
-        (usize::MAX, usize::MAX, Vec::new())
-    } else {
-        diff_hunks(before_lines, after_lines, 50)
-    };
-    let b = &before_read.document;
-    let a = &after_read.document;
-    Ok(json!({
-        "schema": "cpt.document-diff/1",
-        "before": { "path": before_target.path, "sha256": crate::audit::sha256_hex(&before_bytes), "compartment": before_target.location.compartment() },
-        "after": { "path": after_target.path, "sha256": crate::audit::sha256_hex(&after_bytes), "compartment": after_target.location.compartment() },
-        "identical": before_bytes == after_bytes,
-        "format": { "before": b.format, "after": a.format, "same": b.format == a.format },
-        "title": { "before": b.title, "after": a.title, "same": b.title == a.title },
-        "counts": {
-            "sections": [b.sections.len(), a.sections.len()],
-            "tables": [b.tables.len(), a.tables.len()],
-            "images": [b.images.len(), a.images.len()],
-        },
-        "text": {
-            "lines": [before_lines.len(), after_lines.len()],
-            "removed": if removed == usize::MAX { Value::Null } else { json!(removed) },
-            "added": if added == usize::MAX { Value::Null } else { json!(added) },
-            "hunks": hunks,
-            "hunks_omitted": removed == usize::MAX,
-            "truncated_input": truncated,
-        },
-    }))
+    let mut result = cpt_document::compare_reads(&before_read, &after_read);
+    result["schema"] = json!("cpt.document-diff/1");
+    result["before"] = json!({ "path": before_target.path, "sha256": before_hash, "compartment": before_target.location.compartment() });
+    result["after"] = json!({ "path": after_target.path, "sha256": after_hash, "compartment": after_target.location.compartment() });
+    result["identical"] = json!(identical);
+    Ok(result)
 }
+
 /// Preflight a document as cpt reads it: deterministic checks over the canonical
 /// form, output as `cpt.document-check/1`. Read-only; the input is a judged read.
 pub fn check(file: &Path, cwd: &Path, who: &Who) -> Result<Value, String> {
