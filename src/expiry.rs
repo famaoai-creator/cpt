@@ -383,8 +383,21 @@ mod tests {
             assert!(allows(&l, Phase::Open, u).is_ok(), "{u:?} while open");
             assert!(allows(&l, Phase::Ended, u).unwrap_err().contains("ended on 2027-03-31"), "{u:?} once ended");
         }
-        for (u, ok) in [(Use::OwnRead, true), (Use::Tool("inspect"), true), (Use::Session, true), (Use::Tool("write"), false), (Use::Any, false)] {
+        for (u, ok) in [
+            (Use::OwnRead, true),
+            (Use::Tool("list"), true),
+            (Use::Tool("inspect"), true),
+            (Use::Session, true),
+            (Use::Tool("write"), false),
+            (Use::Tool(""), false),
+            (Use::Any, false),
+        ] {
             assert_eq!(allows(&l, Phase::Grace, u).is_ok(), ok, "{u:?} in the grace");
+        }
+        for p in [Phase::Closing, Phase::Closed] {
+            for u in [Use::OwnRead, Use::Tool("list"), Use::Session, Use::Any] {
+                assert!(allows(&l, p, u).unwrap_err().contains("no session uses it"), "{u:?} while {p:?}");
+            }
         }
     }
 
