@@ -362,6 +362,22 @@ fn hints_name_what_was_meant_and_what_each_secret_is_for() {
 }
 
 #[test]
+fn no_connection_or_suggested_server_takes_a_name_cpt_gives_a_meaning() {
+    // Every sign-in's connectors (`chatgpt` included) and cpt's own names: refused in
+    // `connections.toml`, and a found server named so is suggested under another name.
+    let mut taken: Vec<String> = cpt::hosted::kinds();
+    assert!(taken.iter().any(|k| k == "chatgpt"), "{taken:?}");
+    taken.extend(cpt::connect::built_in_names().into_iter().map(str::to_owned));
+    for name in taken {
+        assert!(cpt::connect::reserved(&name), "{name}");
+        let e = cpt::connect::Connections::parse(&format!("[{name}]\nkind = \"connector\"\nurl = \"https://mcp.example.com/mcp\"\n")).unwrap_err();
+        assert!(e.to_string().contains("cannot be defined"), "{name}: {e}");
+        assert_eq!(mcp_find::conn_name(&name), format!("{name}-mcp"));
+    }
+    assert!(cpt::connect::reserved("chatgpt:Gmail") && !cpt::connect::reserved("chatgpt-mcp") && !cpt::connect::reserved("chatgptx"));
+}
+
+#[test]
 fn a_remote_connector_without_a_type_is_streamable_http_and_codex_gets_http_headers() {
     use cpt::adapter::{builtin::codex::Codex, Adapter, Rules};
     let def = serde_json::json!({ "url": "https://mcp.example.com/mcp", "type": "http", "headers": { "X-Team": "t1" } });

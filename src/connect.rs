@@ -76,6 +76,14 @@ pub fn built_in_names() -> Vec<&'static str> {
     built_in_llms().into_iter().chain([WEB, "cpt"]).collect()
 }
 
+/// Whether cpt gives `name` a meaning of its own, so nothing else may take it: a built-in
+/// name, or a sign-in's connectors (`claude-ai`, `chatgpt`, or one of them, `claude-ai:Gmail`).
+/// The one answer for connections, suggested servers and loaded adapters, so a sign-in a
+/// built-in adapter adds is reserved everywhere at once.
+pub fn reserved(name: &str) -> bool {
+    built_in_names().contains(&name) || crate::hosted::kind_of(name).is_some()
+}
+
 /// The agent program `cpt run` starts for an LLM: a built-in adapter's, by the adapter's
 /// name (`agent = "codex"` in `connections.toml`; the set is the adapters'), or the
 /// agent of a WebAssembly adapter the connection pins.
@@ -363,7 +371,7 @@ impl Connections {
             return Err(format!("confirm.{k}: {what}").into());
         }
         for (name, v) in table {
-            if !crate::name::ok(&name) || built_in_names().contains(&name.as_str()) || crate::hosted::kind_of(&name).is_some() {
+            if !crate::name::ok(&name) || reserved(&name) {
                 return Err(format!(
                     "'{name}' cannot be defined: use lowercase letters, digits, '-' and '_', a letter or digit first, at most 63, and not a built-in name"
                 )

@@ -42,6 +42,28 @@ fn an_adapter_names_its_home_places_only_inside_the_home() {
 }
 
 #[test]
+fn a_loaded_adapter_takes_no_name_cpt_gives_a_meaning() {
+    // A loaded adapter is described as a built-in would be, under a name of its own.
+    let mut d = adapter::by_name("claude").unwrap().describe();
+    d.home_suffix = ".my-agent".into();
+    d.program_var = "CPT_MY_AGENT".into();
+    d.name = "my-agent".into();
+    adapter::check_describe(&d, false).unwrap();
+    // Every sign-in's connectors (`chatgpt` was once missed), cpt's own names and a kind.
+    let mut taken: Vec<String> = cpt::hosted::kinds();
+    assert!(taken.iter().any(|k| k == "chatgpt") && taken.iter().any(|k| k == "claude-ai"), "{taken:?}");
+    taken.extend(cpt::connect::built_in_names().into_iter().map(str::to_owned));
+    taken.push("llm".into());
+    for name in taken {
+        assert!(cpt::connect::reserved(&name) || name == "llm", "{name}");
+        d.name = name.clone();
+        let e = adapter::check_describe(&d, false).unwrap_err();
+        // It says what happened and how to fix it.
+        assert!(e.contains(&format!("'{name}' is taken")) && e.contains("another name in its Describe"), "{name}: {e}");
+    }
+}
+
+#[test]
 fn every_rule_of_a_launch_is_set_by_the_plan_not_left_to_its_default() {
     // `run::plan` fills `Rules` field by field and leaves only the sign-ins to their default
     // (off), which `Rules::allow_sign_ins` then sets. A field added to `Rules` would be left
