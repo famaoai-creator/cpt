@@ -61,21 +61,25 @@ enum Line {
     TooLong,
 }
 
-/// One program and its session. See the module's notes.
-pub struct Session {
+/// One program on its stdio, a line at a time: what [`Session`] speaks JSON-RPC over.
+///
+/// It holds the process, a thread that reads the program's lines (each at most
+/// [`LINE_LIMIT`] bytes) and a thread that writes cpt's (at most [`WRITE_QUEUE`] waiting).
+/// Neither [`Lines::send_line`] nor [`Lines::next`] waits on the program past the caller's
+/// deadline. Dropping it stops the program.
+pub struct Lines {
     child: Child,
-    /// To the thread that writes the program's stdin; `None` once the session is over.
+    /// To the thread that writes the program's stdin; `None` once the input is closed.
     writes: Option<SyncSender<Vec<u8>>>,
     lines: Receiver<Line>,
-    next: u64,
     /// The program was stopped and reaped: its id may name another process now.
     stopped: bool,
 }
 
-impl Session {
-    /// Start `cmd` with its stdin and stdout piped to the session (its stderr and the rest
-    /// as the caller set them).
-    pub fn start(mut cmd: Command) -> std::io::Result<Session> {
+impl Lines {
+    /// Start `cmd` with its stdin and stdout piped here (its stderr and the rest as the
+    /// caller set them).
+    pub fn start(mut cmd: Command) -> std::io::Result<Lines> {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             stop(&mut child);
@@ -85,34 +89,80 @@ impl Session {
         std::thread::spawn(move || read_lines(stdout, &tx));
         let (writes, queue) = mpsc::sync_channel(WRITE_QUEUE);
         std::thread::spawn(move || write_lines(stdin, queue));
-        Ok(Session { child, writes: Some(writes), lines, next: 0, stopped: false })
+        Ok(Lines { child, writes: Some(writes), lines, stopped: false })
     }
 
-    /// Hand `v` to the writer: never waits for the program to read it.
-    fn send(&mut self, v: &Value) -> Result<(), Failure> {
+    /// The program's process id.
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Hand `v`, as one line, to the writer: never waits for the program to read it. A
+    /// full queue (the program is not reading) or a closed input is a [`Failure::Write`];
+    /// the program is left as it is.
+    pub fn send_line(&mut self, v: &Value) -> Result<(), Failure> {
         let writes = self.writes.as_ref().ok_or(Failure::Ended)?;
         let mut line = v.to_string().into_bytes();
         line.push(b'\n');
         match writes.try_send(line) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(self.fail(Failure::Write(format!("it left {WRITE_QUEUE} lines unread, so cpt stopped it")))),
-            Err(TrySendError::Disconnected(_)) => Err(self.fail(Failure::Write("its input is closed".into()))),
+            Err(TrySendError::Full(_)) => Err(Failure::Write(format!("it left {WRITE_QUEUE} lines unread, so cpt stopped it"))),
+            Err(TrySendError::Disconnected(_)) => Err(Failure::Write("its input is closed".into())),
         }
     }
 
-    /// The session is over: the program is stopped and no more is written.
-    fn fail(&mut self, why: Failure) -> Failure {
-        self.end();
-        why
+    /// The program's next line (without its newline), waiting until `until` at most:
+    /// [`Failure::Late`] then, [`Failure::Ended`] once its output is closed,
+    /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it).
+    pub fn next(&mut self, until: Instant) -> Result<Vec<u8>, Failure> {
+        let left = until.saturating_duration_since(Instant::now());
+        match self.lines.recv_timeout(left) {
+            Ok(Line::Text(l)) => Ok(l),
+            Ok(Line::TooLong) => Err(Failure::TooLong),
+            Err(RecvTimeoutError::Timeout) => Err(Failure::Late),
+            Err(RecvTimeoutError::Disconnected) => Err(Failure::Ended),
+        }
     }
 
-    fn end(&mut self) {
+    /// Stop the program, with what it started, and reap it; no more is written. Once only.
+    pub fn stop(&mut self) {
         // The writer ends once its queue is gone, or (blocked on a full pipe) once the
         // program is stopped below and the pipe breaks.
         self.writes = None;
         if !std::mem::replace(&mut self.stopped, true) {
             stop(&mut self.child);
         }
+    }
+}
+
+impl Drop for Lines {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// One program and its session. See the module's notes.
+pub struct Session {
+    lines: Lines,
+    next: u64,
+}
+
+impl Session {
+    /// Start `cmd` with its stdin and stdout piped to the session (its stderr and the rest
+    /// as the caller set them).
+    pub fn start(cmd: Command) -> std::io::Result<Session> {
+        Ok(Session { lines: Lines::start(cmd)?, next: 0 })
+    }
+
+    /// Hand `v` to the writer: never waits for the program to read it.
+    fn send(&mut self, v: &Value) -> Result<(), Failure> {
+        self.lines.send_line(v).map_err(|why| self.fail(why))
+    }
+
+    /// The session is over: the program is stopped and no more is written.
+    fn fail(&mut self, why: Failure) -> Failure {
+        self.lines.stop();
+        why
     }
 
     /// Send a notification.
@@ -127,13 +177,7 @@ impl Session {
         let id = Value::from(self.next);
         self.send(&mcp::request(self.next, method, params))?;
         loop {
-            let left = until.saturating_duration_since(Instant::now());
-            let line = match self.lines.recv_timeout(left) {
-                Ok(Line::Text(l)) => l,
-                Ok(Line::TooLong) => return Err(self.fail(Failure::TooLong)),
-                Err(RecvTimeoutError::Timeout) => return Err(self.fail(Failure::Late)),
-                Err(RecvTimeoutError::Disconnected) => return Err(self.fail(Failure::Ended)),
-            };
+            let line = self.lines.next(until).map_err(|why| self.fail(why))?;
             match mcp::read(&line) {
                 Some(Incoming::Response { id: got, message }) if got == id => return Ok(message),
                 Some(Incoming::Request { id }) => self.send(&mcp::no_such_method(&id))?,
@@ -155,12 +199,6 @@ impl Session {
             self.notify(mcp::INITIALIZED)?;
         }
         Ok(init)
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        self.end();
     }
 }
 
@@ -267,7 +305,7 @@ mod tests {
         let t = Instant::now();
         assert_eq!(s.call("initialize", json!({}), Instant::now() + Duration::from_millis(300)), Err(Failure::Late));
         assert!(t.elapsed() < Duration::from_secs(5));
-        assert!(s.child.try_wait().unwrap().is_some(), "the program was stopped");
+        assert!(s.lines.child.try_wait().unwrap().is_some(), "the program was stopped");
         assert_eq!(s.call("tools/list", json!({}), soon()), Err(Failure::Ended), "no more requests");
     }
 
@@ -288,7 +326,7 @@ mod tests {
         let big = json!({ "text": "x".repeat(4 << 20) });
         assert_eq!(s.call("tools/call", big, Instant::now() + Duration::from_millis(500)), Err(Failure::Late));
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
-        assert!(s.child.try_wait().unwrap().is_some(), "the program was stopped");
+        assert!(s.lines.child.try_wait().unwrap().is_some(), "the program was stopped");
         // One that asks requests of its own without reading the declines: stopped at once
         // when they pile up, not at the deadline.
         let mut s =
@@ -304,7 +342,7 @@ mod tests {
     fn a_line_over_the_limit_is_refused_not_cut() {
         let mut s = sh(&format!("read a; head -c {} /dev/zero; echo; sleep 30", LINE_LIMIT + 1));
         assert_eq!(s.call("initialize", json!({}), soon()), Err(Failure::TooLong));
-        assert!(s.child.try_wait().unwrap().is_some(), "the program was stopped");
+        assert!(s.lines.child.try_wait().unwrap().is_some(), "the program was stopped");
         assert!(Failure::TooLong.text("p", "m").contains("64 MiB"));
     }
 }
