@@ -5,7 +5,8 @@ pub mod act;
 pub mod agenda;
 pub mod calendar;
 pub mod capture;
-pub mod clock;
+/// The date arithmetic lives once, at the bottom, in cpt-core; this name keeps its callers.
+pub use cpt_core::clock;
 pub mod dialog;
 pub mod intake;
 pub mod judgment;

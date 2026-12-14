@@ -872,11 +872,13 @@ fn live_audio_devices_are_reached_only_through_the_cpal_driver() {
 
 /// The shared crates the host moved its pure computation into depend on no host, extension
 /// or runtime crate: `cpt-adapter` (pricing, usage globs) only on Serde, serde_json and toml.
+/// Siblings never depend on each other; both service crates may depend on `cpt-core`, the
+/// bottom crate, which holds the one date arithmetic (`cpt_core::clock`) they share.
 #[test]
 fn shared_services_have_no_host_or_extension_dependencies() {
     for (service, allowed) in [
         ("cpt-work", &["cpt-client", "cpt-core", "serde", "serde_json", "toml"][..]),
-        ("cpt-services", &["serde", "serde_json"][..]),
+        ("cpt-services", &["cpt-core", "serde", "serde_json"][..]),
         ("cpt-adapter", &["serde", "serde_json", "toml"][..]),
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates").join(service).join("Cargo.toml");

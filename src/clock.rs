@@ -3,7 +3,7 @@
 /// Now, in seconds since 1970 (UTC).
 pub use cpt_client::now_unix;
 
-pub use cpt_services::clock::{date, days_of, is_date, parse, rfc3339};
+pub use cpt_core::clock::{date, days_of, is_date, parse, rfc3339};
 
 /// Today (`YYYY-MM-DD`, UTC) for the rules of the tree at `root`: never earlier than the
 /// day of the last line of its audit log, so a clock set back does not bring an ended
@@ -20,7 +20,7 @@ mod tests {
     use super::*;
 
     /// cpt-adapter keeps its own copy of the day count (it may depend on nothing of cpt's):
-    /// it must agree with the clock's on every day, and refuse the days the clock refuses.
+    /// it must agree with `cpt_core::clock`'s on every day, and refuse the days it refuses.
     #[test]
     fn the_adapters_day_count_is_the_clocks() {
         for day in days_of("1600-01-01").unwrap()..=days_of("2400-12-31").unwrap() {

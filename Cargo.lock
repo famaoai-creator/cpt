@@ -1061,6 +1061,7 @@ dependencies = [
 name = "cpt-services"
 version = "0.1.0"
 dependencies = [
+ "cpt-core",
  "serde",
  "serde_json",
 ]

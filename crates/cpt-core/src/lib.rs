@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 use std::collections::BTreeSet;
 
+pub mod clock;
 pub mod expiry;
 pub mod pattern;
 pub use pattern::matches_operation;
