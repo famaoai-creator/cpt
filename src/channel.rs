@@ -291,23 +291,24 @@ impl Programs {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(format!("cannot read {e}")),
         };
-        let mut me: Self = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+        Self::parse(&text).map_err(|e| format!("{}: {e}", p.display()))
+    }
+
+    /// The text of `channels.toml` as [`Programs::load`] reads it (`cpt config put` checks a
+    /// new one so): every pin 64 hex digits, kept lowercase, and no variable a backend may
+    /// not set.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut me: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         for (id, b) in &mut me.backend {
             // A pin that is no sha256 would only be refused when the backend is launched,
             // a send later: it is refused here, with the whole file.
             if let Some(h) = &b.sha256 {
-                b.sha256 = Some(
-                    cpt_client::sha256_pin(h)
-                        .ok_or_else(|| format!("{}: [backend.{id}] sha256 {h:?}: 64 hex digits (shasum -a 256 <program>)", p.display()))?,
-                );
+                b.sha256 = Some(cpt_client::sha256_pin(h).ok_or_else(|| format!("[backend.{id}] sha256 {h:?}: 64 hex digits (shasum -a 256 <program>)"))?);
             }
             if let Some(k) =
                 b.env.keys().find(|k| k.is_empty() || k.as_str() == TOKEN_VAR || !k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
             {
-                return Err(format!(
-                    "{}: [backend.{id}] env {k:?}: names are A-Z, 0-9 and '_', and {TOKEN_VAR} is cpt's own (the label's token = \"<secret>\")",
-                    p.display()
-                ));
+                return Err(format!("[backend.{id}] env {k:?}: names are A-Z, 0-9 and '_', and {TOKEN_VAR} is cpt's own (the label's token = \"<secret>\")"));
             }
             // What would load or find other code than the pinned program: the loader's
             // variables, PATH, and cpt's own. The channel program of the id keeps its own
@@ -315,8 +316,7 @@ impl Programs {
             let own = format!("CPT_{}_", id.to_ascii_uppercase().replace('-', "_"));
             if let Some(k) = b.env.keys().find(|k| crate::ext::loads_code(k) && !k.starts_with(&own)) {
                 return Err(format!(
-                    "{}: [backend.{id}] env {k:?}: a backend may not set PATH, PYTHONPATH, LD_*, DYLD_*, XDG_* or CPT_* (they change which code runs, past its sha256); its program's own settings are {own}*",
-                    p.display()
+                    "[backend.{id}] env {k:?}: a backend may not set PATH, PYTHONPATH, LD_*, DYLD_*, XDG_* or CPT_* (they change which code runs, past its sha256); its program's own settings are {own}*"
                 ));
             }
         }

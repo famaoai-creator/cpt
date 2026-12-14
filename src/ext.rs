@@ -571,6 +571,7 @@ pub(crate) fn config_forbidden(config: &Path, file: &str, by: &str, exists: bool
 pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
     match file {
         crate::connect::CONNECTIONS_FILE => crate::connect::Connections::parse(text).map(|_| ()).map_err(String::from),
+        crate::channel::CHANNELS_FILE => crate::channel::Programs::parse(text).map(|_| ()),
         crate::context::LIMITS_FILE => crate::context::Limits::parse(text).map(|_| ()),
         crate::gate::CEDAR_FILE => crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, text, file).map(|_| ()),
         crate::analyze::SOLVERS_FILE => crate::analyze::check_solver_config(text),
@@ -696,6 +697,20 @@ mod config_tests {
         assert_eq!(config_get(d.path(), "models.toml").unwrap()["text"], "[model.\"x\"]\ncontext = 1000\n");
         let stale = config_put(None, d.path(), s.path(), "models.toml", "", Some(""), "program").unwrap_err();
         assert_eq!(stale.kind, crate::ErrorKind::Refused);
+    }
+
+    #[test]
+    fn a_channels_file_with_a_pin_that_is_no_sha256_is_not_written() {
+        let d = tempfile::tempdir().unwrap();
+        let s = tempfile::tempdir().unwrap();
+        let e = config_put(None, d.path(), s.path(), "channels.toml", "[backend.x]\nsha256 = \"abc\"\n", None, "program").unwrap_err();
+        assert!(e.kind == crate::ErrorKind::Usage && e.to_string().contains("[backend.x] sha256"), "{e}");
+        assert!(!d.path().join("channels.toml").exists());
+        let pin = "A".repeat(64);
+        let v = config_put(None, d.path(), s.path(), "channels.toml", &format!("[backend.x]\nsha256 = \"{pin}\"\n"), None, "program").unwrap();
+        assert_eq!(v["written"], true);
+        let read = crate::channel::Programs::load(d.path()).unwrap();
+        assert_eq!(read.backend["x"].sha256.as_deref(), Some("a".repeat(64).as_str()));
     }
 
     #[test]
