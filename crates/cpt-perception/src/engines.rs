@@ -106,3 +106,104 @@ pub fn helper(name: &str) -> Option<Helper> {
         _ => None,
     }
 }
+
+/// The engines that may do one action, in order, and those that may not, with why.
+pub struct Candidates<'a> {
+    /// Never empty.
+    pub usable: Vec<&'a crate::Engine>,
+    pub excluded: Vec<Failed>,
+}
+
+/// An engine left out or failed, and why.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Failed {
+    pub engine: String,
+    pub why: String,
+}
+
+/// The engines of `all` for `verb` and `ext`: those `named`, in that order, or else all of
+/// them in the order given. An engine is left out, with why, when it is not built in and
+/// `allows` refuses its name, when `allows` refuses its `model_ref`, or when `check` (the
+/// host's admission and installation checks) refuses it.
+pub fn select<'a>(
+    all: &'a [crate::Engine],
+    verb: crate::Verb,
+    ext: &str,
+    named: &[String],
+    allows: impl Fn(&str) -> bool,
+    check: impl Fn(&crate::Engine) -> Result<(), String>,
+) -> Result<Candidates<'a>, String> {
+    use crate::{Engine, Verb};
+    let fits_verb = |e: &&Engine| e.verb == verb && e.exts.iter().any(|x| x == ext);
+    let fits: Vec<&Engine> = if named.is_empty() {
+        all.iter().filter(fits_verb).collect()
+    } else {
+        let mut v = Vec::new();
+        for n in named {
+            let e = all.iter().filter(fits_verb).find(|e| &e.name == n).ok_or_else(|| {
+                let can: Vec<&str> = all.iter().filter(fits_verb).map(|e| e.name.as_str()).collect();
+                format!("no engine '{n}' can {} .{ext} files (those that can: {})", verb.name(), if can.is_empty() { "none".into() } else { can.join(", ") })
+            })?;
+            if !v.iter().any(|x: &&Engine| x.name == e.name) {
+                v.push(e);
+            }
+        }
+        v
+    };
+    if fits.is_empty() {
+        return Err(if verb.generates() {
+            format!(
+                "no engine makes {} from .{ext} files: the operator adds one in connections.toml (kind = \"engine\", verb = \"{}\", exts = [\"txt\"], command = [..., \"{{in}}\", \"{{out}}\"])",
+                match verb {
+                    Verb::Image => "an image",
+                    Verb::Video => "a video",
+                    _ => "music",
+                },
+                verb.name()
+            )
+        } else {
+            format!("no engine can {verb:?} .{ext} files").to_lowercase()
+        });
+    }
+    let (mut ok, mut excluded) = (Vec::new(), Vec::new());
+    for e in fits {
+        if !e.builtin && !allows(&e.name) {
+            excluded.push(Failed { engine: e.name.clone(), why: "not in the data's allow list".into() });
+        } else if let Some(reference) = e.model_ref.as_ref().filter(|n| !allows(n)) {
+            excluded.push(Failed { engine: e.name.clone(), why: format!("model_ref '{reference}' is not in the data's allow list") });
+        } else if let Err(why) = check(e) {
+            excluded.push(Failed { engine: e.name.clone(), why });
+        } else {
+            ok.push(e);
+        }
+    }
+    if ok.is_empty() {
+        let names: Vec<String> = excluded.iter().map(|f| format!("{} ({})", f.engine, f.why)).collect();
+        return Err(format!("no usable engine for .{ext}: {}", names.join(", ")));
+    }
+    Ok(Candidates { usable: ok, excluded })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Engine, Verb};
+
+    #[test]
+    fn selection_keeps_the_named_order_and_says_why_each_is_left_out() {
+        let engine = |name: &str, model_ref: Option<&str>| -> Engine {
+            serde_json::from_value(serde_json::json!({"name": name, "verb": "image", "exts": ["txt"], "model_ref": model_ref})).unwrap()
+        };
+        let mut builtin = engine("own", None);
+        builtin.builtin = true;
+        let all = [engine("a", None), engine("b", Some("m")), builtin];
+        let named = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let c = select(&all, Verb::Image, "txt", &named(&["own", "b", "a", "own"]), |n| n == "b", |_| Ok(())).unwrap();
+        assert_eq!(c.usable.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["own"]);
+        let why: Vec<_> = c.excluded.iter().map(|f| format!("{}: {}", f.engine, f.why)).collect();
+        assert_eq!(why, ["b: model_ref 'm' is not in the data's allow list", "a: not in the data's allow list"]);
+        let refused = select(&all, Verb::Image, "txt", &[], |_| true, |_| Err("down".into())).err().unwrap();
+        assert_eq!(refused, "no usable engine for .txt: a (down), b (down), own (down)");
+        assert_eq!(select(&all, Verb::Read, "txt", &[], |_| true, |_| Ok(())).err().unwrap(), "no engine can read .txt files");
+    }
+}

@@ -198,19 +198,7 @@ pub fn choose_with<'a>(all: &'a [Engine], verb: Verb, ext: &str, rule: &Merged, 
     Ok(candidates(all, verb, ext, rule, tools, &[])?.usable[0])
 }
 
-/// The engines that may do one action, in order, and those that may not, with why.
-pub struct Candidates<'a> {
-    /// Never empty.
-    pub usable: Vec<&'a Engine>,
-    pub excluded: Vec<Failed>,
-}
-
-/// An engine left out or failed, and why.
-#[derive(Debug, Clone, Serialize)]
-pub struct Failed {
-    pub engine: String,
-    pub why: String,
-}
+pub use cpt_perception::engines::{Candidates, Failed};
 
 /// The engines for `verb` and `ext` that are installed and that `rule` lets the data go
 /// to: those `named`, in that order, or else all of them (the operator's first).
@@ -227,54 +215,7 @@ fn candidates_admitted<'a>(
     named: &[String],
     admit: impl Fn(&Engine) -> Result<(), String>,
 ) -> Result<Candidates<'a>, String> {
-    let fits_verb = |e: &&Engine| e.verb == verb && e.exts.iter().any(|x| x == ext);
-    let fits: Vec<&Engine> = if named.is_empty() {
-        all.iter().filter(fits_verb).collect()
-    } else {
-        let mut v = Vec::new();
-        for n in named {
-            let e = all.iter().filter(fits_verb).find(|e| &e.name == n).ok_or_else(|| {
-                let can: Vec<&str> = all.iter().filter(fits_verb).map(|e| e.name.as_str()).collect();
-                format!("no engine '{n}' can {} .{ext} files (those that can: {})", verb.name(), if can.is_empty() { "none".into() } else { can.join(", ") })
-            })?;
-            if !v.iter().any(|x: &&Engine| x.name == e.name) {
-                v.push(e);
-            }
-        }
-        v
-    };
-    if fits.is_empty() {
-        return Err(if verb.generates() {
-            format!(
-                "no engine makes {} from .{ext} files: the operator adds one in connections.toml (kind = \"engine\", verb = \"{}\", exts = [\"txt\"], command = [..., \"{{in}}\", \"{{out}}\"])",
-                match verb {
-                    Verb::Image => "an image",
-                    Verb::Video => "a video",
-                    _ => "music",
-                },
-                verb.name()
-            )
-        } else {
-            format!("no engine can {verb:?} .{ext} files").to_lowercase()
-        });
-    }
-    let (mut ok, mut excluded) = (Vec::new(), Vec::new());
-    for e in fits {
-        if !e.builtin && !rule.allows(&e.name) {
-            excluded.push(Failed { engine: e.name.clone(), why: "not in the data's allow list".into() });
-        } else if let Some(reference) = e.model_ref.as_ref().filter(|n| !rule.allows(n)) {
-            excluded.push(Failed { engine: e.name.clone(), why: format!("model_ref '{reference}' is not in the data's allow list") });
-        } else if let Err(why) = admit(e).and_then(|_| usable(e, tools)) {
-            excluded.push(Failed { engine: e.name.clone(), why });
-        } else {
-            ok.push(e);
-        }
-    }
-    if ok.is_empty() {
-        let names: Vec<String> = excluded.iter().map(|f| format!("{} ({})", f.engine, f.why)).collect();
-        return Err(format!("no usable engine for .{ext}: {}", names.join(", ")));
-    }
-    Ok(Candidates { usable: ok, excluded })
+    cpt_perception::engines::select(all, verb, ext, named, |name| rule.allows(name), |e| admit(e).and_then(|_| usable(e, tools)))
 }
 
 /// What one action did: each engine's result, those that failed, those left out.
