@@ -914,17 +914,31 @@ pub fn loaded_files(root: &Path, cwd: &Path, session: Option<&CompartmentId>) ->
                 d.reason
             ));
         }
-        if depth < 5 {
-            if let Ok(text) = std::fs::read_to_string(&target.path) {
-                let base = f.parent().unwrap_or(root).to_path_buf();
-                for import in imports(&text) {
-                    let p = match import.strip_prefix("~/") {
-                        Some(rest) => cpt_client::env::home().unwrap_or_default().join(rest),
-                        None => base.join(&import),
-                    };
-                    if p.exists() {
-                        todo.push((p, depth + 1));
-                    }
+        if depth < 5 && !target.path.is_dir() {
+            let text = match cpt_client::files::read_text_at_most(&target.path, crate::ext::MAX_CONFIG_TEXT as u64) {
+                Ok(text) => text,
+                // A file in an instruction folder that is not markdown (a skill's picture or
+                // script): the agent imports nothing from it.
+                Err(_) if depth == 0 && !imports_from(&f) => String::new(),
+                // Its imports would be loaded unchecked.
+                Err(e) => {
+                    return Err(format!(
+                        "{} is loaded by the agent at its start, but cpt cannot check what it imports: {e}. \
+                         cpt refuses the start (before, such a file was skipped unchecked): a person makes it UTF-8 text of at most {} MiB, \
+                         or removes it or the @ import of it",
+                        f.display(),
+                        crate::ext::MAX_CONFIG_TEXT >> 20
+                    ))
+                }
+            };
+            let base = f.parent().unwrap_or(root).to_path_buf();
+            for import in imports(&text) {
+                let p = match import.strip_prefix("~/") {
+                    Some(rest) => cpt_client::env::home().unwrap_or_default().join(rest),
+                    None => base.join(&import),
+                };
+                if p.exists() {
+                    todo.push((p, depth + 1));
                 }
             }
         }
@@ -932,6 +946,12 @@ pub fn loaded_files(root: &Path, cwd: &Path, session: Option<&CompartmentId>) ->
     }
     out.sort();
     Ok(out)
+}
+
+/// Whether the agent reads `@` imports from an instruction file it loads: a markdown file, or
+/// one an adapter names itself (`.cursorrules`), not any file of an instruction folder.
+fn imports_from(f: &Path) -> bool {
+    f.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) || instruction_names().iter().any(|n| f.ends_with(n))
 }
 
 /// `@path` imports of an instruction file: a word that starts with `@` and names a path.

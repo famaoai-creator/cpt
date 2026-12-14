@@ -166,6 +166,32 @@ fn instructions_that_lead_to_another_compartment_stop_the_start() {
 }
 
 #[test]
+fn an_instruction_import_cpt_cannot_check_stops_the_start() {
+    let t = Tree::new();
+    let b = CompartmentId::new("company-b").unwrap();
+    t.w("b/CLAUDE.md", "Be brief. See @notes/more.md\n");
+    t.w("b/notes/more.md", "More.\n");
+    assert!(hook::loaded_files(&t.root, &t.p("b"), Some(&b)).is_ok());
+    // An import that is not text, or larger than cpt reads: its own imports would go unchecked.
+    fs::write(t.p("b/notes/more.md"), b"\xff\xfe").unwrap();
+    let err = hook::loaded_files(&t.root, &t.p("b"), Some(&b)).unwrap_err();
+    assert!(err.contains("more.md") && err.contains("not UTF-8") && err.contains("refuses the start"), "{err}");
+    fs::write(t.p("b/notes/more.md"), "x".repeat(ext::MAX_CONFIG_TEXT + 1)).unwrap();
+    let err = hook::loaded_files(&t.root, &t.p("b"), Some(&b)).unwrap_err();
+    assert!(err.contains("limit of 1048576 bytes") && err.contains("at most 1 MiB"), "{err}");
+    // So is an instruction file itself.
+    fs::write(t.p("b/notes/more.md"), "More.\n").unwrap();
+    fs::write(t.p("b/CLAUDE.md"), b"\xff See @notes/more.md\n").unwrap();
+    assert!(hook::loaded_files(&t.root, &t.p("b"), Some(&b)).is_err());
+    // A picture in an instruction folder is no instruction text: the start goes on.
+    t.w("b/CLAUDE.md", "Be brief.\n");
+    fs::create_dir_all(t.p("b/.claude/skills/s")).unwrap();
+    fs::write(t.p("b/.claude/skills/s/logo.png"), b"\x89PNG\xff\x00").unwrap();
+    let files = hook::loaded_files(&t.root, &t.p("b"), Some(&b)).unwrap();
+    assert!(files.iter().any(|f| f.ends_with("logo.png")), "{files:?}");
+}
+
+#[test]
 fn the_launch_record_outweighs_the_session_variables() {
     let t = Tree::new();
     let b = CompartmentId::new("company-b").unwrap();
