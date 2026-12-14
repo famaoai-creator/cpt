@@ -164,6 +164,19 @@ fn a_run_past_its_timeout_is_stopped_with_its_descendants() {
 }
 
 #[test]
+fn a_run_past_its_timeout_is_asked_to_end_before_it_is_killed() {
+    let t = T::new();
+    let mark = t.mark();
+    // It cleans up when asked, taking a moment for it.
+    t.define("trap 'sleep 1; echo cleaned >> ran; exit 0' TERM; echo start >> ran; while :; do sleep 0.1; done", "timeout = \"1s\"\n");
+    let started = std::time::Instant::now();
+    let (ok, v, err) = t.cpt(&["loop", "run", "x"]);
+    assert!(!ok && v["run"]["error"].as_str().unwrap().contains("timeout"), "{err} {v}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1 + 10), "{:?}", started.elapsed());
+    assert_eq!(fs::read_to_string(&mark).unwrap(), "start\ncleaned\n");
+}
+
+#[test]
 fn a_loop_that_stops_is_told_once_in_its_compartments_queue() {
     let t = T::new();
     t.define("exit 3", "");

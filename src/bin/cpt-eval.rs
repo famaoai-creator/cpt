@@ -379,10 +379,11 @@ fn launch(
         }
     }
     cmd.env("CPT_STATE_DIR", base.join("state")).env("CPT_CONFIG_DIR", base.join("config"));
-    // At the limit it is stopped with what it started; what it wrote is kept (to the limit
-    // of a bounded run) in `dir` as well as returned.
-    let ran =
-        cpt::runtime::run_bounded(cmd, cpt::runtime::Bounds::new(Some(limit), cpt::runtime::OUTPUT_LIMIT)).map_err(|e| format!("cannot start cpt: {e}"))?;
+    // At the limit it is asked to end (cpt ask then ends its agent), and stopped with what it
+    // started after the stop grace; what it wrote is kept (to the limit of a bounded run) in
+    // `dir` as well as returned.
+    let bounds = cpt::runtime::Bounds { ask: cpt::runtime::STOP_GRACE, ..cpt::runtime::Bounds::new(Some(limit), cpt::runtime::OUTPUT_LIMIT) };
+    let ran = cpt::runtime::run_bounded(cmd, bounds).map_err(|e| format!("cannot start cpt: {e}"))?;
     let o = &ran.output;
     fs::write(&out_file, &o.stdout).map_err(|e| format!("{}: {e}", out_file.display()))?;
     fs::write(&err_file, &o.stderr).map_err(|e| format!("{}: {e}", err_file.display()))?;

@@ -2,11 +2,16 @@
 
 Code: src/runtime.rs `run_bounded` and `Ran::truncated` (used by `output_within`,
 `output_while`, src/boxed.rs `Prepared::output_within`, src/detect.rs `version`,
-src/gate.rs `Gate::answer`, src/agent.rs `hook` and `key_from`, src/channel.rs `Prog::run`)
+src/gate.rs `Gate::answer`, src/agent.rs `hook` and `key_from`, src/channel.rs `Prog::run`,
+src/bin/cpt-eval.rs `launch`, the one with an ask), src/platform.rs `end`
 Property: however the program behaves (ends at once or never; leaves a program running in
 its group, or one that escaped it and holds the pipes for ever; never reads the bytes given
-on its stdin), the call returns by the deadline plus the grace plus the last wait (B1).
-Result: holds in every reachable state. The copies before (boxed and runtime joined their
+on its stdin), the call returns by the deadline plus the ask plus the grace plus the last
+wait (B1). The ask (`Bounds::ask`, zero but for cpt-eval's launches) is the time the
+program is given at the deadline to end once its group is asked (TERM): with zero the bound
+is what it always was, and `timed_out` keeps its meaning (the deadline stopped it).
+Result: holds in every reachable state, with an ask of zero and of ASK (the variant that
+keeps the bound without the ask, with one given, fails B1). The copies before (boxed and runtime joined their
 readers after killing the group; detect::version read stdout to its end once the program
 ended) wait for ever on a program that escaped the group with the pipes. A caller that
 writes all of stdin itself before it waits (channel.rs `Prog::run` before) waits for ever on
@@ -34,13 +39,16 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 from explore import check, report  # noqa: E402
 
-DEADLINE, GRACE, EXTRA = 3, 2, 1
-BOUND = DEADLINE + GRACE + EXTRA
+DEADLINE, ASK, GRACE, EXTRA = 3, 2, 2, 1
 
 
-def model(fixed, end_leftovers, stdin=False, write_first=False):
+def model(fixed, end_leftovers, stdin=False, write_first=False, ask=0, bound=None):
     """`stdin`: bytes are given on its stdin. `write_first`: the caller writes them itself
-    before it waits (before); otherwise a writer thread of their own does."""
+    before it waits (before); otherwise a writer thread of their own does. `ask`: the time
+    given at the deadline once the group is asked to end (`platform::end`); a program reaped
+    in it has its group stopped at once. `bound`: the B1 bound checked (deadline + ask +
+    grace + extra unless given)."""
+    bound = DEADLINE + ask + GRACE + EXTRA if bound is None else bound
     # state: time, program, helper, caller's pc, when the caller's wait began, the writer
     writer = "writing" if stdin else "none"
     init = (0, "run", "none", "write" if write_first else "poll", 0, writer)
@@ -60,14 +68,31 @@ def model(fixed, end_leftovers, stdin=False, write_first=False):
             if prog == "exited":
                 pass
             elif t >= DEADLINE:
+                if ask:
+                    return ("C: the deadline: ask the group to end (TERM)", (t, prog, helper, "ask", t, w))
                 prog, helper = kill_group(prog, helper)
             else:
                 return None
-            if not fixed:
-                return ("C: join the readers", (t, prog, helper, "join", t, w))
-            if end_leftovers:
+            return waited(t, prog, helper, w)
+        if pc == "ask":
+            # `end`: reaped in the ask, its group is stopped at once; else killed at its end.
+            if prog == "exited" or t - since >= ask:
                 prog, helper = kill_group(prog, helper)
-            return ("C: wait for the readers, up to the grace", (t, prog, helper, "grace", t, w))
+                return waited(t, prog, helper, w)
+            return None
+        return after(st)
+
+    def waited(t, prog, helper, w):
+        """The caller's step once the program was reaped (`run_bounded` after its loop)."""
+        if not fixed:
+            return ("C: join the readers", (t, prog, helper, "join", t, w))
+        if end_leftovers:
+            prog, helper = kill_group(prog, helper)
+        return ("C: wait for the readers, up to the grace", (t, prog, helper, "grace", t, w))
+
+    def after(st):
+        """The caller's step while it waits for the readers."""
+        t, prog, helper, pc, since, w = st
         if pc == "join":
             return None if pipes_open(prog, helper) else ("C: readers done; return", (t, prog, helper, "done", t, w))
         if pc == "grace":
@@ -101,13 +126,13 @@ def model(fixed, end_leftovers, stdin=False, write_first=False):
             out.append(("H: ends", (t, prog, "gone", pc, since, w)))
         if w == "writing" and not pipes_open(prog, helper):
             out.append(("W: the pipe broke; the writer ends", (t, prog, helper, pc, since, "done")))
-        if not c and t <= BOUND:
+        if not c and t <= bound:
             out.append(("time passes", (t + 1, prog, helper, pc, since, w)))
         return out
 
     def invariant(st):
         t, _, _, pc, _, _ = st
-        return f"the call has not returned at time {t}" if pc != "done" and t > BOUND else None
+        return f"the call has not returned at time {t}" if pc != "done" and t > bound else None
 
     return init, actions, invariant
 
@@ -163,7 +188,7 @@ def decision_model(flag_over, flag_held):
 
 if __name__ == "__main__":
     ok = True
-    print("B1 a bounded run returns by deadline + grace + the last wait")
+    print("B1 a bounded run returns by deadline + ask + grace + the last wait")
     ok &= not report("before: join the readers (expect a counterexample)", check(*model(fixed=False, end_leftovers=False)))
     ok &= report("run_bounded, leftovers given the grace (runtime)", check(*model(fixed=True, end_leftovers=False)))
     ok &= report("run_bounded, leftovers ended at once (boxed)", check(*model(fixed=True, end_leftovers=True)))
@@ -173,6 +198,12 @@ if __name__ == "__main__":
     )
     ok &= report("run_bounded, Stdin::Bytes by a writer never waited for", check(*model(fixed=True, end_leftovers=False, stdin=True)))
     ok &= report("run_bounded, Stdin::Bytes, leftovers ended at once", check(*model(fixed=True, end_leftovers=True, stdin=True)))
+    ok &= report("run_bounded with an ask (cpt-eval's launches)", check(*model(fixed=True, end_leftovers=False, ask=ASK)))
+    ok &= report("run_bounded with an ask, Stdin::Bytes, leftovers ended at once", check(*model(fixed=True, end_leftovers=True, stdin=True, ask=ASK)))
+    ok &= not report(
+        "variant: an ask, checked against the bound without it (expect a counterexample)",
+        check(*model(fixed=True, end_leftovers=False, ask=ASK, bound=DEADLINE + GRACE + EXTRA)),
+    )
     print("B2 a truncated output is never read as a decision")
     ok &= not report("before: neither marked (expect a counterexample)", check(*decision_model(False, False)))
     ok &= not report(
