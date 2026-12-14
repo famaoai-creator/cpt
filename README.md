@@ -97,6 +97,8 @@ cpt が起動するプログラムは、すべて一つの関数で絶対パス�
 - Windows では、名前だけの `npx` は PATH の `npx.cmd` を起動します。以前は OS に名前を渡していたので、`.exe` しか試されませんでした。
 - エージェントのプログラムを指す変数（`CPT_CLAUDE` など）は、`cpt run` に加えて、サインインを使う読み取りでも使います。どちらも同じ方法でプログラムを決めます。
 
+拡張の許可（`<config>/ext/<名前>.toml`）の案で、プログラムの設定（`command`、`program`、`executable`、`keep_awake`、`ffmpeg` など）を名前だけで書いたものは断るようにしました。名前のままだと、拡張が動くときの PATH で行き先が決まり、セッションが同じ名前のプログラムを先に置けば、それが人の権限で動くためです。エラーに cpt が PATH で見つけた絶対パスが出るので（`ffmpeg names /opt/homebrew/bin/ffmpeg: write that path instead`）、そのパスで `cpt ext propose` し直してください。すでに受け入れた許可はそのまま動きます。`cpt ext check` の `warnings` に書き直すパスが出るので、出し直すか書き直してください。PATH 上のプログラムと同じ名前の普通の語（`stream_input = "ffmpeg"` など）は断りません。[どの設定がプログラムか](docs/extending.md)
+
 ## 人に残る判断
 
 会社や役割ごとの[統制テンプレート](docs/reference/autonomy.md#external-templates)は `<config>/templates/autonomy/<名前>/` に置くと、再ビルドせずに `cpt autonomy templates` で選択肢を確認できます。一覧の `invalid` に表示されたひな形は、該当ファイルを修正してから使います。登録だけでは方針は変わりません。外部テンプレートによる初期化では、`--replace` を付けても既存の方針や同名の統制パックを置き換えません。
@@ -169,10 +171,6 @@ Scout の新設、役割・受け取り先の変更、記録の追加、頻度�
 受信項目の分類依頼、分類の回答がどの候補を指すかの判定、担当者・期限の読み取りは `cpt-services` にあります。振り分け先の候補選定、区画ごとの保存と監査はホストが担います。
 
 `cpt read` が URL を読むときのリダイレクト先は、RFC 3986 のとおりに組み立てます。これまで読めなかった `//cdn.example/x` のようなスキームを省いた行き先や、`HTTPS://` のような大文字のスキームも追えます。パスの無い URL からの相対の行き先はホストを保ち、`?x` は最後のパスを保ち、問い合わせの中の `/` はパスの区切りとして扱いません。行き先はこれまでどおり、つなぐ前に公開アドレスかどうかを確かめます。https の URL から平文の http へのリダイレクトは追わずに断ります（`redirects from https to plain http`）。その http の URL を読むつもりなら、その URL を直接指定してください。
-
-## 名前からパスへ
-
-拡張の許可（`<config>/ext/<名前>.toml`）の案で、プログラムの設定（`command`、`program`、`executable`、`keep_awake`、`ffmpeg` など）を名前だけで書いたものは断るようにしました。名前のままだと、拡張が動くときの PATH で行き先が決まり、セッションが同じ名前のプログラムを先に置けば、それが人の権限で動くためです。エラーに cpt が PATH で見つけた絶対パスが出るので（`ffmpeg names /opt/homebrew/bin/ffmpeg: write that path instead`）、そのパスで `cpt ext propose` し直してください。すでに受け入れた許可はそのまま動きます。`cpt ext check` の `warnings` に書き直すパスが出るので、出し直すか書き直してください。PATH 上のプログラムと同じ名前の普通の語（`stream_input = "ffmpeg"` など）は断りません。[どの設定がプログラムか](docs/extending.md)
 
 ## 目的別に読む
 
