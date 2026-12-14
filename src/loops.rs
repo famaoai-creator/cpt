@@ -261,17 +261,21 @@ fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
     command.args(l.argv(cpt)).stdin(std::process::Stdio::null());
     crate::platform::isolate(&mut command);
     let mut child = command.spawn().map_err(|e| format!("cannot start {}: {e}", l.program.display()))?;
-    let status = if l.timeout > 0 {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(l.timeout as u64);
-        match crate::platform::wait_until(&mut child, deadline) {
-            Some(s) => s,
-            None => {
-                let _ = crate::platform::end(&mut child);
-                return Err(format!("stopped after its timeout of {}", words(l.timeout)));
-            }
+    let deadline = (l.timeout > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(l.timeout as u64));
+    // One wait, a slice at a time: until the timeout when it has one.
+    let status = loop {
+        let slice = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        if let Some(s) = crate::platform::wait_until(&mut child, deadline.map_or(slice, |d| d.min(slice))) {
+            break s;
         }
-    } else {
-        child.wait().map_err(|e| e.to_string())?
+        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+            let _ = crate::platform::end(&mut child);
+            return Err(format!("stopped after its timeout of {}", words(l.timeout)));
+        }
+        // A state that cannot be read is an error, as it was for a plain wait.
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
     };
     Ok(status.code().unwrap_or(-1))
 }

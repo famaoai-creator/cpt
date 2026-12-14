@@ -382,6 +382,12 @@ pub fn stop(pid: u32, how: Stop) -> bool {
 /// Wait for `child` to end, until `until`: its status, or `None` if it had not ended by
 /// then (or its state could not be read). Asked at least once, even when `until` has passed.
 pub fn wait_until(child: &mut std::process::Child, until: std::time::Instant) -> Option<std::process::ExitStatus> {
+    wait_for(child, until)
+}
+
+/// [`wait_until`]'s wait itself: the status, or `None` if `child` had not ended by `until`
+/// (or its state could not be read). Asked at least once, even when `until` has passed.
+fn wait_for(child: &mut std::process::Child, until: std::time::Instant) -> Option<std::process::ExitStatus> {
     loop {
         if let Some(s) = child.try_wait().ok()? {
             return Some(s);
