@@ -55,7 +55,7 @@ converse = "assistant"       # スレッドに答える読み取り専用の役�
 **Slack も中核の外のプログラムです。** cpt の中核は Slack の API を知りません。`kind = "slack"` は、cpt に同梱のプログラム `cpt-channel-slack`（`adapters/channel-slack/`）を、運用者のプログラムと同じ `cpt.channel/1` で動かします。
 
 - **探す場所：** 動いている cpt と同じフォルダだけです。コンパートメントのトークンを渡すので、PATH は探しません（先にある別のフォルダや相対のフォルダに、別のプログラムを置けるためです）。別の場所のプログラムを使うときは、`[backend.<名前>] command` と `sha256` を書きます。cpt とは別のクレートなので、`cargo install --path adapters/channel-slack` で `~/.cargo/bin/cpt-channel-slack`（cpt の隣）に入れます。一般に `kind = "<名前>"` は `cpt-channel-<名前>` を動かします。
-- **設定：** `<config>/channels.toml` に `[backend.slack]` を書けば、`command`（別のプログラム）、`sha256`（ピン留め）、`env`（プログラムに渡す設定）を変えられます。書かなければ同梱のものをそのまま使います。
+- **設定：** `<config>/channels.toml` に `[backend.slack]` を書けば、`command`（別のプログラム）、`sha256`（ピン留め）、`env`（プログラムに渡す設定）を変えられます。書かなければ同梱のものをそのまま使います。`sha256` は 16 進 64 桁（`shasum -a 256 <プログラム>` の値、大文字も可で小文字として扱います）で、ファイルを読むときに確かめます。形の違う `sha256` が1つでもあると `channels.toml` 全体を読みません（以前は送るときに初めて断っていました）。
 
   ```toml
   # <config>/channels.toml

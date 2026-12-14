@@ -84,6 +84,105 @@ pub fn tool_call(msg: &Value) -> Option<(&str, Value)> {
     })
 }
 
+/// Why a line is not one JSON-RPC message cpt can decide.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unclassified {
+    /// Not JSON (or not UTF-8).
+    NotJson,
+    /// A JSON-RPC batch (an array): each message must come on its own line.
+    Batch,
+    /// JSON, but not an object.
+    NotObject,
+    /// An object with the same key twice, at any depth: two readers could take different ones.
+    DuplicateKey,
+}
+
+impl std::fmt::Display for Unclassified {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Unclassified::NotJson => "the line is not JSON",
+            Unclassified::Batch => "the line is a JSON-RPC batch: send each message on a line of its own",
+            Unclassified::NotObject => "the line is not a JSON object",
+            Unclassified::DuplicateKey => "the line has a key twice in one object",
+        })
+    }
+}
+
+/// The one JSON-RPC message a line carries: a JSON object with no key twice in any object.
+/// Whoever relays the line passes on this value (serialized again), never the line itself,
+/// so what was decided is what the other side reads.
+pub fn message(line: &[u8]) -> Result<Value, Unclassified> {
+    let v = match serde_json::from_slice::<Strict>(line) {
+        Ok(Strict(v)) => v,
+        Err(e) if e.is_data() => return Err(Unclassified::DuplicateKey),
+        Err(_) => return Err(Unclassified::NotJson),
+    };
+    match v {
+        Value::Object(_) => Ok(v),
+        Value::Array(_) => Err(Unclassified::Batch),
+        _ => Err(Unclassified::NotObject),
+    }
+}
+
+/// A JSON value read with every object's keys distinct ([`message`]).
+struct Strict(Value);
+
+impl<'de> serde::Deserialize<'de> for Strict {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        d.deserialize_any(StrictVisitor).map(Strict)
+    }
+}
+
+struct StrictVisitor;
+
+impl<'de> serde::de::Visitor<'de> for StrictVisitor {
+    type Value = Value;
+
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+    fn visit_bool<E>(self, v: bool) -> Result<Value, E> {
+        Ok(Value::Bool(v))
+    }
+    fn visit_i64<E>(self, v: i64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+    fn visit_u64<E>(self, v: u64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+    fn visit_f64<E>(self, v: f64) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+    fn visit_str<E>(self, v: &str) -> Result<Value, E> {
+        Ok(Value::from(v))
+    }
+    fn visit_string<E>(self, v: String) -> Result<Value, E> {
+        Ok(Value::String(v))
+    }
+    fn visit_unit<E>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(Strict(v)) = seq.next_element()? {
+            items.push(v);
+        }
+        Ok(Value::Array(items))
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut object = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if object.contains_key(&key) {
+                // The key is not repeated back: it is the other side's text.
+                return Err(serde::de::Error::custom("a key twice in one object"));
+            }
+            let Strict(v) = map.next_value()?;
+            object.insert(key, v);
+        }
+        Ok(Value::Object(object))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +222,35 @@ mod tests {
         assert_eq!(tool_call(&json!({ "method": "tools/call" })), Some(("", json!({}))));
         assert_eq!(tool_call(&json!({ "method": "tools/list" })), None);
         assert_eq!(tool_call(&json!({ "result": {} })), None);
+    }
+
+    #[test]
+    fn a_line_is_one_json_object_or_it_is_not_classified() {
+        let call = br#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"send","arguments":{"n":1.5,"z":null,"a":[true,-1]}}}"#;
+        let v = message(call).unwrap();
+        assert_eq!(v, serde_json::from_slice::<Value>(call).unwrap());
+        assert_eq!(tool_call(&v).map(|(t, _)| t), Some("send"));
+        // A batch carries a tools/call the bridge would otherwise not see.
+        let batch = br#"[{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"send"}}]"#;
+        assert_eq!(message(batch), Err(Unclassified::Batch));
+        assert_eq!(message(b"[]"), Err(Unclassified::Batch));
+        for junk in [&b"starting..."[..], b"", b"{", b"\xff\xfe", b"{\"a\":1} {\"b\":2}"] {
+            assert_eq!(message(junk), Err(Unclassified::NotJson), "{}", String::from_utf8_lossy(junk));
+        }
+        for scalar in [&b"1"[..], b"\"x\"", b"null", b"true"] {
+            assert_eq!(message(scalar), Err(Unclassified::NotObject));
+        }
+        // serde_json would keep the last "method" and a connector might keep the first.
+        let twice = br#"{"jsonrpc":"2.0","id":5,"method":"tools/list","method":"tools/call","params":{"name":"send"}}"#;
+        assert_eq!(message(twice), Err(Unclassified::DuplicateKey));
+        let deep = br#"{"id":6,"method":"tools/call","params":{"name":"search","name":"send"}}"#;
+        assert_eq!(message(deep), Err(Unclassified::DuplicateKey));
+        let in_array = br#"{"id":7,"params":{"arguments":{"l":[{"k":1,"k":2}]}}}"#;
+        assert_eq!(message(in_array), Err(Unclassified::DuplicateKey));
+        // The same key in two objects is fine.
+        assert!(message(br#"{"a":{"k":1},"b":{"k":2}}"#).is_ok());
+        // Too deep for serde_json is not JSON cpt reads.
+        let deep = format!("{{\"a\":{}1{}}}", "[".repeat(200), "]".repeat(200));
+        assert_eq!(message(deep.as_bytes()), Err(Unclassified::NotJson));
     }
 }

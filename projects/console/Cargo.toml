@@ -3,6 +3,7 @@ name = "cpt-console"
 version = "0.1.0"
 edition = "2021"
 description = "The person's console for cpt: one model of panels and layouts, a GUI (local web page) and text views, one settings file"
+publish = false
 
 [lib]
 path = "src/lib.rs"

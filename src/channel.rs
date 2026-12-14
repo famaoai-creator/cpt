@@ -270,7 +270,8 @@ pub struct Program {
     /// `cpt-channel-<id>` (beside cpt, else on PATH).
     #[serde(default)]
     pub command: Vec<String>,
-    /// The program's sha256: when given, cpt runs it only while it matches.
+    /// The program's sha256: when given, cpt runs it only while it matches. Checked when
+    /// the file is read (64 hex digits) and kept lowercase ([`cpt_client::sha256_pin`]).
     #[serde(default)]
     pub sha256: Option<String>,
     /// Settings for the program, set in its otherwise cleared environment (an API's base
@@ -285,19 +286,29 @@ pub const TOKEN_VAR: &str = "CPT_CHANNEL_TOKEN";
 impl Programs {
     pub fn load(config: &Path) -> Result<Self, String> {
         let p = config.join(CHANNELS_FILE);
-        let me: Self = match fs::read_to_string(&p) {
-            Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?,
+        let text = match cpt_client::files::read_text_at_most(&p, crate::ext::MAX_CONFIG_TEXT as u64) {
+            Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
+            Err(e) => return Err(format!("cannot read {e}")),
         };
-        for (id, b) in &me.backend {
+        Self::parse(&text).map_err(|e| format!("{}: {e}", p.display()))
+    }
+
+    /// The text of `channels.toml` as [`Programs::load`] reads it (`cpt config put` checks a
+    /// new one so): every pin 64 hex digits, kept lowercase, and no variable a backend may
+    /// not set.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut me: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        for (id, b) in &mut me.backend {
+            // A pin that is no sha256 would only be refused when the backend is launched,
+            // a send later: it is refused here, with the whole file.
+            if let Some(h) = &b.sha256 {
+                b.sha256 = Some(cpt_client::sha256_pin(h).ok_or_else(|| format!("[backend.{id}] sha256 {h:?}: 64 hex digits (shasum -a 256 <program>)"))?);
+            }
             if let Some(k) =
                 b.env.keys().find(|k| k.is_empty() || k.as_str() == TOKEN_VAR || !k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
             {
-                return Err(format!(
-                    "{}: [backend.{id}] env {k:?}: names are A-Z, 0-9 and '_', and {TOKEN_VAR} is cpt's own (the label's token = \"<secret>\")",
-                    p.display()
-                ));
+                return Err(format!("[backend.{id}] env {k:?}: names are A-Z, 0-9 and '_', and {TOKEN_VAR} is cpt's own (the label's token = \"<secret>\")"));
             }
             // What would load or find other code than the pinned program: the loader's
             // variables, PATH, and cpt's own. The channel program of the id keeps its own
@@ -305,8 +316,7 @@ impl Programs {
             let own = format!("CPT_{}_", id.to_ascii_uppercase().replace('-', "_"));
             if let Some(k) = b.env.keys().find(|k| crate::ext::loads_code(k) && !k.starts_with(&own)) {
                 return Err(format!(
-                    "{}: [backend.{id}] env {k:?}: a backend may not set PATH, PYTHONPATH, LD_*, DYLD_*, XDG_* or CPT_* (they change which code runs, past its sha256); its program's own settings are {own}*",
-                    p.display()
+                    "[backend.{id}] env {k:?}: a backend may not set PATH, PYTHONPATH, LD_*, DYLD_*, XDG_* or CPT_* (they change which code runs, past its sha256); its program's own settings are {own}*"
                 ));
             }
         }
@@ -586,6 +596,22 @@ fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<S
     let out = f(&mut all)?;
     save_fates(state, c, &all)?;
     Ok(out)
+}
+
+/// The most [`read_json`] reads.
+pub const MAX_JSON: u64 = 16 << 20;
+
+/// Read what [`write_json`] wrote to `p`: no file (not found) is `T`'s default; a file that
+/// cannot be read, is larger than [`MAX_JSON`] or does not parse as `T` is an error, never
+/// read as the default (what cpt keeps there would be lost, or a decision that reads it
+/// would read nothing kept).
+pub fn read_json<T: serde::de::DeserializeOwned + Default>(p: &Path) -> Result<T, String> {
+    let bytes = match cpt_client::files::read_file_at_most(p, MAX_JSON) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(format!("cannot read {e}")),
+    };
+    serde_json::from_slice(&bytes).map_err(|e| format!("{}: not as cpt keeps it ({e})", p.display()))
 }
 
 /// Write `v` as JSON to `p` (readable by its owner only), through a temp file of this

@@ -571,6 +571,7 @@ pub(crate) fn config_forbidden(config: &Path, file: &str, by: &str, exists: bool
 pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
     match file {
         crate::connect::CONNECTIONS_FILE => crate::connect::Connections::parse(text).map(|_| ()).map_err(String::from),
+        crate::channel::CHANNELS_FILE => crate::channel::Programs::parse(text).map(|_| ()),
         crate::context::LIMITS_FILE => crate::context::Limits::parse(text).map(|_| ()),
         crate::gate::CEDAR_FILE => crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, text, file).map(|_| ()),
         crate::analyze::SOLVERS_FILE => crate::analyze::check_solver_config(text),
@@ -587,14 +588,12 @@ pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
 /// One operator's file as it is (`cpt config get`): its text, or that there is none.
 pub fn config_get(config: &Path, file: &str) -> Result<Value, crate::CptError> {
     let p = governed_path(config, file)?;
-    match std::fs::read(&p) {
-        Ok(b) if b.len() > MAX_CONFIG_TEXT => Err(format!("{}: larger than 1 MiB", p.display()).into()),
-        Ok(b) => {
-            let text = String::from_utf8(b).map_err(|_| format!("{}: not UTF-8", p.display()))?;
-            Ok(json!({ "file": file, "path": p, "exists": true, "sha256": crate::audit::sha256_hex(text.as_bytes()), "text": text }))
-        }
+    // Bounded as it is read: a file grown past the limit is not read whole first.
+    match cpt_client::files::read_text_at_most(&p, MAX_CONFIG_TEXT as u64) {
+        Ok(text) => Ok(json!({ "file": file, "path": p, "exists": true, "sha256": crate::audit::sha256_hex(text.as_bytes()), "text": text })),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({ "file": file, "path": p, "exists": false, "sha256": null, "text": null })),
-        Err(e) => Err(format!("{}: {e}", p.display()).into()),
+        Err(e) if cpt_client::files::too_large(&e).is_some() => Err(format!("{}: larger than 1 MiB", p.display()).into()),
+        Err(e) => Err(e.to_string().into()),
     }
 }
 
@@ -698,5 +697,31 @@ mod config_tests {
         assert_eq!(config_get(d.path(), "models.toml").unwrap()["text"], "[model.\"x\"]\ncontext = 1000\n");
         let stale = config_put(None, d.path(), s.path(), "models.toml", "", Some(""), "program").unwrap_err();
         assert_eq!(stale.kind, crate::ErrorKind::Refused);
+    }
+
+    #[test]
+    fn a_channels_file_with_a_pin_that_is_no_sha256_is_not_written() {
+        let d = tempfile::tempdir().unwrap();
+        let s = tempfile::tempdir().unwrap();
+        let e = config_put(None, d.path(), s.path(), "channels.toml", "[backend.x]\nsha256 = \"abc\"\n", None, "program").unwrap_err();
+        assert!(e.kind == crate::ErrorKind::Usage && e.to_string().contains("[backend.x] sha256"), "{e}");
+        assert!(!d.path().join("channels.toml").exists());
+        let pin = "A".repeat(64);
+        let v = config_put(None, d.path(), s.path(), "channels.toml", &format!("[backend.x]\nsha256 = \"{pin}\"\n"), None, "program").unwrap();
+        assert_eq!(v["written"], true);
+        let read = crate::channel::Programs::load(d.path()).unwrap();
+        assert_eq!(read.backend["x"].sha256.as_deref(), Some("a".repeat(64).as_str()));
+    }
+
+    #[test]
+    fn a_file_over_the_limit_or_not_text_is_not_got() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(config_get(d.path(), "models.toml").unwrap()["exists"], false);
+        std::fs::write(d.path().join("models.toml"), "#".repeat(MAX_CONFIG_TEXT)).unwrap();
+        assert_eq!(config_get(d.path(), "models.toml").unwrap()["text"].as_str().map(str::len), Some(MAX_CONFIG_TEXT));
+        std::fs::write(d.path().join("models.toml"), "#".repeat(MAX_CONFIG_TEXT + 1)).unwrap();
+        assert!(config_get(d.path(), "models.toml").unwrap_err().to_string().contains("larger than 1 MiB"));
+        std::fs::write(d.path().join("models.toml"), b"\xff").unwrap();
+        assert!(config_get(d.path(), "models.toml").unwrap_err().to_string().contains("not UTF-8"));
     }
 }
