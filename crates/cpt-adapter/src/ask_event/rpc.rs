@@ -1,0 +1,102 @@
+//! Client messages for an agent on stdio. The host checks hooks before opening
+//! a Codex thread and keeps request ids, deadlines and process ownership.
+use crate::AskProtocol;
+use serde_json::{json, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Codex,
+    Acp,
+}
+
+impl Kind {
+    pub fn protocol(self) -> AskProtocol {
+        match self {
+            Self::Codex => AskProtocol::CodexAppServer,
+            Self::Acp => AskProtocol::Acp,
+        }
+    }
+
+    pub fn initialize(self, version: &str) -> Value {
+        let client = json!({"name":"cpt", "version":version});
+        match self {
+            Self::Codex => json!({"clientInfo":client}),
+            Self::Acp => json!({"protocolVersion":1, "clientInfo":client,
+                "clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}}),
+        }
+    }
+
+    pub fn open(self, cwd: &str, resume: Option<&str>, init: &Value, display: &str) -> Result<(&'static str, Value), String> {
+        Ok(match (self, resume) {
+            (Self::Codex, None) => ("thread/start", json!({"cwd":cwd, "approvalPolicy":"never"})),
+            (Self::Codex, Some(id)) => ("thread/resume", json!({"threadId":id, "cwd":cwd, "approvalPolicy":"never"})),
+            (Self::Acp, None) => ("session/new", json!({"cwd":cwd, "mcpServers":[]})),
+            (Self::Acp, Some(id)) => {
+                if init["agentCapabilities"]["loadSession"] != true {
+                    return Err(format!("{display} cannot resume a session over ACP"));
+                }
+                ("session/load", json!({"sessionId":id, "cwd":cwd, "mcpServers":[]}))
+            }
+        })
+    }
+
+    pub fn session_id(self, resume: Option<&str>, result: &Value) -> Result<String, String> {
+        match self {
+            Self::Codex => result["thread"]["id"].as_str().or_else(|| result["threadId"].as_str()).ok_or("Codex gave no thread id"),
+            Self::Acp => resume.or_else(|| result["sessionId"].as_str()).ok_or("the agent gave no session id"),
+        }
+        .map(str::to_owned)
+        .map_err(str::to_owned)
+    }
+
+    pub fn prompt(self, session: &str, task: &str) -> (&'static str, Value) {
+        match self {
+            Self::Codex => ("turn/start", json!({"threadId":session,"input":[{"type":"text","text":task,"text_elements":[]}]})),
+            Self::Acp => ("session/prompt", json!({"sessionId":session,"prompt":[{"type":"text","text":task}]})),
+        }
+    }
+
+    pub fn answer(self, response: &Value, text: String) -> Result<String, String> {
+        match (self, response["stopReason"].as_str()) {
+            (Self::Acp, Some("refusal")) => Err("the agent refused".into()),
+            (Self::Acp, Some("cancelled")) => Err("the turn was cancelled".into()),
+            (Self::Acp, Some("max_tokens" | "max_turn_requests")) => Err("the agent reached its turn limit; check the partial work before continuing".into()),
+            _ => Ok(text),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Kind::*, *};
+
+    #[test]
+    fn codex_never_requests_approval_and_uses_the_returned_thread() {
+        for (resume, method) in [(None, "thread/start"), (Some("old"), "thread/resume")] {
+            let (name, params) = Codex.open("/work", resume, &Value::Null, "test").unwrap();
+            assert_eq!(name, method);
+            assert_eq!(params["approvalPolicy"], "never");
+            assert_eq!(params["threadId"].as_str(), resume);
+        }
+        for reply in [json!({"thread":{"id":"new"}}), json!({"threadId":"new"})] {
+            let id = Codex.session_id(Some("old"), &reply).unwrap();
+            assert_eq!(Codex.prompt(&id, "task"), ("turn/start", json!({"threadId":"new","input":[{"type":"text","text":"task","text_elements":[]}]})));
+        }
+        assert!(Codex.session_id(Some("old"), &Value::Null).is_err());
+    }
+
+    #[test]
+    fn acp_offers_no_files_or_terminal_and_only_loads_when_supported() {
+        assert_eq!(Acp.initialize("1")["clientCapabilities"], json!({"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false}));
+        assert!(Acp.open("/work", Some("id"), &Value::Null, "test").is_err());
+        let init = json!({"agentCapabilities":{"loadSession":true}});
+        assert_eq!(Acp.open("/work", None, &init, "test").unwrap(), ("session/new", json!({"cwd":"/work","mcpServers":[]})));
+        assert_eq!(Acp.open("/work", Some("id"), &init, "test").unwrap(), ("session/load", json!({"cwd":"/work","mcpServers":[],"sessionId":"id"})));
+        assert!(Acp.session_id(None, &Value::Null).is_err());
+        let id = Acp.session_id(Some("id"), &Value::Null).unwrap();
+        assert_eq!(Acp.prompt(&id, "task"), ("session/prompt", json!({"sessionId":"id","prompt":[{"type":"text","text":"task"}]})));
+        for reason in ["cancelled", "refusal", "max_tokens", "max_turn_requests"] {
+            assert!(Acp.answer(&json!({"stopReason":reason}), "partial".into()).is_err());
+        }
+    }
+}

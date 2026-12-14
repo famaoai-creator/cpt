@@ -64,8 +64,8 @@ pub struct Asked {
     pub facts: Facts,
 }
 
-use cpt_adapter::ask_event as wire;
 pub use cpt_adapter::ask_event::AskEvent;
+use cpt_adapter::ask_event::{self as wire, rpc::Kind as RpcKind};
 
 /// What [`ask`] needs.
 pub struct Request<'a> {
@@ -223,13 +223,11 @@ fn start(r: &Request, agent_args: &[&str], gate: Option<&str>) -> Result<Child, 
     cmd.spawn().map_err(|e| format!("cannot start cpt run: {e}"))
 }
 
-/// One JSON-RPC exchange with Codex: send `method`, answer what Codex asks meanwhile,
-/// collect the turn's text, and return the response (or, with `until_turn_done`, wait
-/// for `turn/completed` too).
+/// The host owns the agent process and refuses all incoming requests.
 struct Rpc {
     stdin: ChildStdin,
     id: u64,
-    protocol: AskProtocol,
+    kind: RpcKind,
 }
 
 impl Rpc {
@@ -239,53 +237,38 @@ impl Rpc {
         method: &str,
         params: Value,
         deadline: Instant,
-        text: &mut String,
-        until_turn_done: bool,
+        mut on: Option<&mut dyn FnMut(AskEvent)>,
     ) -> Result<Value, String> {
-        self.call_with(rx, method, params, deadline, text, until_turn_done, &mut |_| {})
-    }
-
-    /// [`Rpc::call`], saying what the agent does as it does it ([`AskEvent`]).
-    #[allow(clippy::too_many_arguments)]
-    fn call_with(
-        &mut self,
-        rx: &Receiver<String>,
-        method: &str,
-        params: Value,
-        deadline: Instant,
-        text: &mut String,
-        until_turn_done: bool,
-        on: &mut dyn FnMut(AskEvent),
-    ) -> Result<Value, String> {
+        let until_turn_done = on.is_some() && self.kind == RpcKind::Codex;
         self.id += 1;
         let id = self.id;
         send(&mut self.stdin, &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
         let mut response = None;
         loop {
-            let v = next(rx, deadline)?;
+            let mut v = next(rx, deadline)?;
             match (v.get("id"), v.get("method")) {
                 // A request from Codex: nobody here may answer for a person.
                 (Some(rid), Some(m)) => {
                     let reply = wire::decline(rid, m, &v);
                     send(&mut self.stdin, &reply)?;
                 }
-                (Some(rid), None) if rid == &json!(id) => {
+                (Some(rid), None) if rid.as_u64() == Some(id) => {
                     if let Some(e) = v.get("error") {
                         return Err(format!("{method}: {e}"));
                     }
-                    response = Some(v["result"].clone());
+                    let result = v.get_mut("result").map(Value::take).unwrap_or_default();
                     if !until_turn_done {
-                        return Ok(v["result"].clone());
+                        return Ok(result);
                     }
+                    response = Some(result);
                 }
                 (None, Some(_)) => {
-                    for event in wire::of(self.protocol, &v) {
-                        if let AskEvent::Text(delta) = &event {
-                            text.push_str(delta);
-                        }
-                        on(event);
+                    // Discard replay during session/load without accumulating its text.
+                    let Some(emit) = on.as_mut() else { continue };
+                    for event in wire::of(self.kind.protocol(), &v) {
+                        emit(event);
                     }
-                    if until_turn_done && wire::done(self.protocol, &v)? {
+                    if until_turn_done && wire::done(self.kind.protocol(), &v)? {
                         return Ok(response.unwrap_or(Value::Null));
                     }
                 }
@@ -300,17 +283,22 @@ impl Rpc {
 /// compartment's own `CODEX_HOME`), so it trusts exactly those, by their current hash, and
 /// checks: a session whose cpt hooks would not run does not start.
 fn trust_cpt_hooks(rpc: &mut Rpc, rx: &Receiver<String>, cwd: &str, deadline: Instant) -> Result<(), String> {
-    let mut sink = String::new();
-    let cpt_hooks = |list: &Value| -> Vec<Value> {
+    fn cpt_hooks(list: &Value) -> Vec<&Value> {
         list["data"]
             .as_array()
             .into_iter()
             .flatten()
-            .flat_map(|d| d["hooks"].as_array().cloned().unwrap_or_default())
+            .flat_map(|d| d["hooks"].as_array().into_iter().flatten())
             .filter(|h| h["source"] == "user" && h["command"].as_str().is_some_and(is_cpt_hook))
             .collect()
-    };
-    let list = rpc.call(rx, "hooks/list", json!({ "cwd": cwd }), deadline, &mut sink, false)?;
+    }
+    // Only trust status may change. Listing order is not significant.
+    fn identities<'a>(hooks: &[&'a Value]) -> Vec<[Option<&'a str>; 3]> {
+        let mut ids: Vec<_> = hooks.iter().map(|h| ["command", "key", "currentHash"].map(|k| h[k].as_str())).collect();
+        ids.sort_unstable();
+        ids
+    }
+    let list = rpc.call(rx, "hooks/list", json!({ "cwd": cwd }), deadline, None)?;
     let hooks = cpt_hooks(&list);
     if hooks.is_empty() {
         return Err("Codex lists none of cpt's hooks; the session does not start".into());
@@ -322,9 +310,13 @@ fn trust_cpt_hooks(rpc: &mut Rpc, rx: &Receiver<String>, cwd: &str, deadline: In
     }
     if !state.is_empty() {
         let edit = json!({ "keyPath": "hooks.state", "value": state, "mergeStrategy": "upsert" });
-        rpc.call(rx, "config/batchWrite", json!({ "edits": [edit], "reloadUserConfig": true }), deadline, &mut sink, false)?;
+        rpc.call(rx, "config/batchWrite", json!({ "edits": [edit], "reloadUserConfig": true }), deadline, None)?;
     }
-    let after = cpt_hooks(&rpc.call(rx, "hooks/list", json!({ "cwd": cwd }), deadline, &mut sink, false)?);
+    let verified = rpc.call(rx, "hooks/list", json!({ "cwd": cwd }), deadline, None)?;
+    let after = cpt_hooks(&verified);
+    if identities(&hooks) != identities(&after) {
+        return Err("Codex hooks changed during verification; the session does not start. Check the hook configuration and retry.".into());
+    }
     if let Some(h) = after.iter().find(|h| h["trustStatus"] != "trusted") {
         return Err(format!("Codex does not trust cpt's hook {} ({}); the session does not start", h["key"], h["trustStatus"]));
     }
@@ -375,8 +367,7 @@ pub fn facts(root: &Path, run: &str) -> Result<Facts, String> {
 /// How a session talks to its agent.
 enum Wire {
     Claude { stdin: Option<ChildStdin>, conversation: Option<String> },
-    Codex { rpc: Rpc, thread: String },
-    Acp { rpc: Rpc, session: String },
+    Rpc { rpc: Rpc, session: String },
 }
 
 /// One agent in one `cpt run` launch, spoken to a turn at a time.
@@ -420,63 +411,23 @@ impl Session {
             AskProtocol::ClaudeStreamJson => {
                 Wire::Claude { stdin: Some(child.stdin.take().ok_or("agent has no stdin")?), conversation: r.resume.map(str::to_owned) }
             }
-            AskProtocol::CodexAppServer => {
+            AskProtocol::CodexAppServer | AskProtocol::Acp => {
                 let stdin = child.stdin.take().ok_or("agent has no stdin")?;
-                let mut rpc = Rpc { stdin, id: 0, protocol };
+                let kind = if protocol == AskProtocol::CodexAppServer { RpcKind::Codex } else { RpcKind::Acp };
+                let mut rpc = Rpc { stdin, id: 0, kind };
                 let opened = (|| {
-                    let boot = Instant::now() + Duration::from_secs(60);
-                    let mut sink = String::new();
-                    rpc.call(&rx, "initialize", json!({ "clientInfo": { "name": "cpt", "version": env!("CARGO_PKG_VERSION") } }), boot, &mut sink, false)?;
+                    let boot = Instant::now() + Duration::from_secs(if kind == RpcKind::Codex { 60 } else { 90 });
+                    let init = rpc.call(&rx, "initialize", kind.initialize(env!("CARGO_PKG_VERSION")), boot, None)?;
                     let cwd = r.cwd.to_string_lossy();
-                    trust_cpt_hooks(&mut rpc, &rx, &cwd, boot)?;
-                    let thread = match r.resume {
-                        Some(id) => rpc.call(&rx, "thread/resume", json!({ "threadId": id, "cwd": cwd, "approvalPolicy": "never" }), boot, &mut sink, false)?,
-                        None => rpc.call(&rx, "thread/start", json!({ "cwd": cwd, "approvalPolicy": "never" }), boot, &mut sink, false)?,
-                    };
-                    thread["thread"]["id"]
-                        .as_str()
-                        .or_else(|| thread["threadId"].as_str())
-                        .map(str::to_owned)
-                        .ok_or_else(|| "Codex gave no thread id".to_owned())
-                })();
-                match opened {
-                    Ok(thread) => Wire::Codex { rpc, thread },
-                    Err(e) => return Err(failed_to_open(&mut child, &said, e)),
-                }
-            }
-            AskProtocol::Acp => {
-                let stdin = child.stdin.take().ok_or("agent has no stdin")?;
-                let mut rpc = Rpc { stdin, id: 0, protocol };
-                let opened = (|| {
-                    let boot = Instant::now() + Duration::from_secs(90);
-                    // What a session/load replays is history, not this call's answer.
-                    let mut sink = String::new();
-                    let caps = json!({ "fs": { "readTextFile": false, "writeTextFile": false }, "terminal": false });
-                    let init = rpc.call(
-                        &rx,
-                        "initialize",
-                        json!({ "protocolVersion": 1, "clientCapabilities": caps, "clientInfo": { "name": "cpt", "version": env!("CARGO_PKG_VERSION") } }),
-                        boot,
-                        &mut sink,
-                        false,
-                    )?;
-                    let cwd = r.cwd.to_string_lossy();
-                    match r.resume {
-                        Some(id) => {
-                            if init["agentCapabilities"]["loadSession"] != true {
-                                return Err(format!("{} cannot resume a session over ACP", described.display));
-                            }
-                            rpc.call(&rx, "session/load", json!({ "sessionId": id, "cwd": cwd, "mcpServers": [] }), boot, &mut sink, false)?;
-                            Ok(id.to_owned())
-                        }
-                        None => {
-                            let s = rpc.call(&rx, "session/new", json!({ "cwd": cwd, "mcpServers": [] }), boot, &mut sink, false)?;
-                            s["sessionId"].as_str().map(str::to_owned).ok_or_else(|| "the agent gave no session id".to_owned())
-                        }
+                    if kind == RpcKind::Codex {
+                        trust_cpt_hooks(&mut rpc, &rx, &cwd, boot)?;
                     }
+                    let (method, params) = kind.open(&cwd, r.resume, &init, &described.display)?;
+                    let result = rpc.call(&rx, method, params, boot, None)?;
+                    kind.session_id(r.resume, &result)
                 })();
                 match opened {
-                    Ok(session) => Wire::Acp { rpc, session },
+                    Ok(session) => Wire::Rpc { rpc, session },
                     Err(e) => return Err(failed_to_open(&mut child, &said, e)),
                 }
             }
@@ -550,20 +501,23 @@ impl Session {
                         }
                     }
                 })(),
-                Wire::Codex { rpc, thread } => {
+                Wire::Rpc { rpc, session } => (|| {
                     let mut text = String::new();
-                    let params = json!({ "threadId": thread, "input": [{ "type": "text", "text": task, "text_elements": [] }] });
-                    rpc.call_with(&self.rx, "turn/start", params, deadline, &mut text, true, on).map(|_| text)
-                }
-                Wire::Acp { rpc, session } => {
-                    let mut text = String::new();
-                    let params = json!({ "sessionId": session, "prompt": [{ "type": "text", "text": task }] });
-                    rpc.call_with(&self.rx, "session/prompt", params, deadline, &mut text, false, on).and_then(|r| match r["stopReason"].as_str() {
-                        Some("refusal") => Err("the agent refused".to_owned()),
-                        Some("cancelled") => Err("the turn was cancelled".to_owned()),
-                        _ => Ok(text),
-                    })
-                }
+                    let (method, params) = rpc.kind.prompt(session, task);
+                    let response = rpc.call(
+                        &self.rx,
+                        method,
+                        params,
+                        deadline,
+                        Some(&mut |event| {
+                            if let AskEvent::Text(delta) = &event {
+                                text.push_str(delta);
+                            }
+                            on(event);
+                        }),
+                    )?;
+                    rpc.kind.answer(&response, text)
+                })(),
             }
         };
         let (answer, error) = match result {
@@ -604,8 +558,7 @@ impl Session {
     pub fn conversation(&self) -> Option<String> {
         match &self.wire {
             Wire::Claude { conversation, .. } => conversation.clone(),
-            Wire::Codex { thread, .. } => Some(thread.clone()),
-            Wire::Acp { session, .. } => Some(session.clone()),
+            Wire::Rpc { session, .. } => Some(session.clone()),
         }
     }
 
@@ -616,7 +569,7 @@ impl Session {
         // Closing its input ends the agent (Claude Code, an ACP agent); Codex is stopped.
         match std::mem::replace(&mut self.wire, Wire::Claude { stdin: None, conversation: None }) {
             Wire::Claude { stdin, .. } => drop(stdin),
-            Wire::Codex { rpc, .. } | Wire::Acp { rpc, .. } => drop(rpc.stdin),
+            Wire::Rpc { rpc, .. } => drop(rpc.stdin),
         }
         let end = Instant::now() + Duration::from_secs(10);
         while Instant::now() < end && self.child.try_wait().ok().flatten().is_none() {

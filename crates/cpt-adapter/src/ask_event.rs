@@ -2,6 +2,8 @@
 //! protocol (`cpt.ask-event/1`): the wire of each [`AskProtocol`] is read here, beside the
 //! protocols themselves, so the core and its readers never parse an agent's own messages.
 
+pub mod rpc;
+
 use crate::AskProtocol;
 use serde_json::{json, Value};
 
@@ -182,6 +184,9 @@ pub fn done(protocol: AskProtocol, v: &Value) -> Result<bool, String> {
         return Ok(false);
     }
     let turn = &v["params"]["turn"];
+    if turn["status"] == "interrupted" {
+        return Err("the agent turn was interrupted; check the work before retrying".into());
+    }
     if turn["status"] == "failed" {
         return Err(turn["error"]["message"].as_str().unwrap_or("the turn failed").to_owned());
     }
@@ -268,6 +273,8 @@ mod tests {
         let failure = json!({"method":"turn/completed","params":{"turn":{"status":"failed"}}});
         assert!(done(AskProtocol::CodexAppServer, &failure).is_err());
         assert!(!done(AskProtocol::Acp, &failure).unwrap());
+        let stopped = json!({"method":"turn/completed","params":{"turn":{"status":"interrupted"}}});
+        assert!(done(AskProtocol::CodexAppServer, &stopped).is_err());
         let mut id = None;
         let final_line = json!({"type":"result","session_id":"s","result":"done"});
         assert_eq!(stream_line(&final_line, &mut id, &mut |_| {}), Some(Ok("done".into())));

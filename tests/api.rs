@@ -14,6 +14,10 @@ type Seen = Arc<Mutex<Vec<(Vec<(String, String)>, Value)>>>;
 
 /// A stand-in API: each request's body goes to `answer`; every request is kept.
 fn serve(answer: fn(&Value) -> Value) -> (u16, Seen) {
+    serve_status("200 OK", answer)
+}
+
+fn serve_status(status: &'static str, answer: fn(&Value) -> Value) -> (u16, Seen) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     let seen: Seen = Arc::default();
@@ -44,7 +48,12 @@ fn serve(answer: fn(&Value) -> Value) -> (u16, Seen) {
             let out = answer(&body).to_string();
             kept.lock().unwrap().push((headers, body));
             let mut s = s;
-            write!(s, "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}", out.len()).unwrap();
+            write!(
+                s,
+                "HTTP/1.1 {status}\r\nretry-after: 0\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}",
+                out.len()
+            )
+            .unwrap();
         }
     });
     (port, seen)
@@ -246,6 +255,22 @@ fn openai(body: &Value) -> Value {
     let finish = if message["tool_calls"].is_null() { "stop" } else { "tool_calls" };
     json!({ "id": "chat-1", "model": body["model"], "choices": [{ "index": 0, "message": message, "finish_reason": finish }],
             "usage": { "prompt_tokens": 90, "completion_tokens": 10, "prompt_tokens_details": { "cached_tokens": 40 } } })
+}
+
+#[test]
+fn api_diagnostics_explain_the_failure_without_echoing_the_response() {
+    for (status, hint, attempts) in [("401 Unauthorized", "401", 1), ("200 OK", "API returned an error", 1), ("429 Too Many Requests", "429", 5)] {
+        let (port, seen) = serve_status(status, |_| json!({"error":{"message":"private-response-marker"}}));
+        let t = T::new(&format!(
+            "[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"local-1\"\nsettings = {{ protocol = \"openai\", url = \"http://127.0.0.1:{port}/v1\" }}\n"
+        ));
+        let (ok, out, err) = t.cpt_raw(&["ask", "--llm", "b-api", "go"]);
+        assert!(!ok && (out.contains(hint) || err.contains(hint)), "{out} {err}");
+        assert!(!out.contains("private-response-marker") && !err.contains("private-response-marker"));
+        let requests = seen.lock().unwrap();
+        assert_eq!(requests.len(), attempts);
+        assert!(requests.iter().all(|(_, body)| body == &requests[0].1));
+    }
 }
 
 #[test]
@@ -471,4 +496,73 @@ settings = {{ protocol = "anthropic", url = "http://127.0.0.1:{port}", key_comma
     assert_eq!(start["scoped_read_only"], true);
     assert!(seen.lock().unwrap()[0].1["tools"].as_array().unwrap().iter().all(|t| !t["name"].as_str().unwrap().starts_with("mcp__")));
     assert_eq!(v["turns"][0]["answer"], "ok");
+}
+
+#[test]
+fn codex_opens_only_after_hook_verification_and_waits_for_turn_completion() {
+    let t = tree::Tree::new();
+    t.label("company-b", "company-b", "allow = [\"codex\"]\n");
+    let bin = t.base.join("codex");
+    let empty = r#"{"data":[]}"#;
+    let hooks = r#"{"data":[{"hooks":[{"source":"user","command":"cpt hook codex","trustStatus":"trusted","key":"key","currentHash":"hash1"}]}]}"#;
+    let changed = hooks.replace("hash1", "hash2");
+    for (first, second, trusted) in [(empty, empty, false), (hooks, empty, false), (hooks, changed.as_str(), false), (hooks, hooks, true)] {
+        tree::program(
+            &bin,
+            &r#"#!/bin/sh
+while IFS= read -r msg; do
+    id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    case "$msg" in
+        *'"method":"initialize"'*) r='{}' ;;
+        *'"method":"hooks/list"'*) if [ -z "$listed" ]; then r='FIRST_LIST'; listed=1; else r='SECOND_LIST'; fi ;;
+        *'"method":"thread/start"'*) echo opened > "$0.opened"; r='{"thread":{"id":"thread1"}}' ;;
+        *'"method":"turn/start"'*)
+            printf '{"id":%s,"result":{}}\n' "$id"
+            echo '{"method":"item/agentMessage/delta","params":{"delta":"answer"}}'
+            echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
+            continue ;;
+        *) exit 1 ;;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$r"
+done
+"#
+            .replace("FIRST_LIST", first)
+            .replace("SECOND_LIST", second),
+        );
+        let out = t.cpt("company-b").env("CPT_CODEX", &bin).args(["ask", "--llm", "codex", "go"]).output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), trusted, "{text} {err}");
+        assert_eq!(bin.with_extension("opened").exists(), trusted, "{text} {err}");
+        if trusted {
+            assert_eq!(serde_json::from_slice::<Value>(&out.stdout).unwrap()["turns"][0]["answer"], "answer");
+        } else {
+            assert!(err.contains("session does not start") || text.contains("session does not start"), "{text} {err}");
+        }
+    }
+}
+
+#[test]
+fn an_incomplete_call_batch_never_writes_its_first_file_but_records_usage() {
+    let (port, seen) = serve(|body| {
+        let mut response = openai(body);
+        if last(body)["role"] != "tool" {
+            response["choices"][0]["message"]["tool_calls"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"c2","type":"function","function":{"name":"Write","arguments":"PRIVATE-invalid-json"}}));
+        }
+        response
+    });
+    let t = T::new(&format!(
+        "[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"local-1\"\nsettings = {{ protocol = \"openai\", url = \"http://127.0.0.1:{port}/v1\" }}\n"
+    ));
+    let (ok, out, err) = t.cpt_raw(&["ask", "--llm", "b-api", "go"]);
+    assert!(!t.root.join("company-b/work/note.md").exists());
+    assert!(!ok && (out.contains("tool call") || err.contains("tool call")), "{out} {err}");
+    assert!(!out.contains("PRIVATE") && !err.contains("PRIVATE"));
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    let (ok, cost, err) = t.cpt(&["cost", "--by", "llm"]);
+    assert!(ok, "{err}");
+    assert_eq!(cost["rows"][0]["tokens"]["input"], 50, "{cost}");
 }

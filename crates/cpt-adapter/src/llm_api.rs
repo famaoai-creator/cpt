@@ -19,11 +19,6 @@ pub struct Endpoint {
     pub body: Map<String, Value>,
 }
 
-fn short(v: &Value) -> String {
-    let s = v.to_string();
-    s.chars().take(300).collect()
-}
-
 /// A tool the model may call.
 #[derive(Debug, Clone)]
 pub struct ToolDef {
@@ -58,10 +53,58 @@ pub struct Reply {
     pub compactions: Vec<Usage>,
 }
 
+const TRUNCATED: &str = "API output was truncated: shorten the task or increase the model output limit";
+
+impl Reply {
+    // Reject the entire batch before any call can run. Keep usage for billing.
+    fn checked(mut self, expected_calls: bool) -> Self {
+        if self.refused.is_none() {
+            let mut ids = std::collections::HashSet::new();
+            if expected_calls && self.calls.is_empty() {
+                self.refused = Some("API omitted tool calls: check the endpoint protocol".into());
+            } else if let Some(index) =
+                self.calls.iter().position(|c| c.id.trim().is_empty() || !ids.insert(&c.id) || c.name.trim().is_empty() || !c.input.is_object())
+            {
+                self.refused =
+                    Some(format!("invalid tool call #{}: expected a unique ID, a name and JSON object arguments. No calls from this reply ran.", index + 1));
+            }
+        }
+        if self.refused.is_some() {
+            self.calls.clear();
+        }
+        self
+    }
+}
+
 /// A wire protocol: how one call is written and its answer read.
 pub trait Protocol: Send + Sync {
     /// The URL and body of the next call.
     fn request(&self, c: &Endpoint, system: &str, tools: &[ToolDef], messages: &[Value]) -> (String, Value);
+    /// Encode once so the host can retry the same bytes.
+    fn encode(&self, c: &Endpoint, system: &str, tools: &[ToolDef], messages: &[Value]) -> (String, String) {
+        let (url, body) = self.request(c, system, tools, messages);
+        (url, body.to_string())
+    }
+    /// Never echo response bodies. An upstream error can include a key or prompt.
+    fn decode(&self, body: &str) -> Result<Value, String> {
+        let value: Value =
+            serde_json::from_str(body).map_err(|e| format!("invalid API JSON at line {}, column {}: check the endpoint", e.line(), e.column()))?;
+        if value.get("error").is_some_and(|error| !error.is_null()) {
+            return Err("API returned an error: check the model and connection settings".into());
+        }
+        Ok(value)
+    }
+    fn http_error(&self, status: u16) -> String {
+        let hint = match status {
+            401 | 403 => "check credentials and model access",
+            404 => "check the endpoint and model",
+            413 => "reduce the request size",
+            429 => "check quota and rate limits",
+            500..=599 => "check service availability",
+            _ => "check the model and connection settings",
+        };
+        format!("API HTTP {status}: {hint}")
+    }
     /// The call's headers, the key (if any) among them as `c.auth` says.
     fn headers(&self, c: &Endpoint, key: Option<&str>) -> Vec<(String, String)>;
     /// The person's (or cpt's) words, as a message.
@@ -140,7 +183,7 @@ impl Protocol for Anthropic {
     fn reply(&self, v: &Value, conversation: &str, now: i64, run: Option<String>) -> Result<Reply, String> {
         let mut usage = Usage { conversation: Some(conversation.to_owned()), time: Some(now), run, ..Usage::default() };
         let t = |x: &Value| x.as_u64().unwrap_or(0);
-        let content = v["content"].as_array().ok_or_else(|| format!("no content in the answer: {}", short(v)))?;
+        let content = v["content"].as_array().ok_or("no content array in the API answer: check the protocol")?;
         let text = content.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("");
         let calls = content
             .iter()
@@ -182,10 +225,11 @@ impl Protocol for Anthropic {
             })
             .collect();
         let stop = v["stop_reason"].as_str().unwrap_or_default();
-        let refused = (stop == "refusal").then(|| {
-            let d = &v["stop_details"];
-            format!("the model declined ({})", d["category"].as_str().or(d["explanation"].as_str()).unwrap_or("refusal"))
-        });
+        let refused = match stop {
+            "refusal" => Some("the model declined the request".into()),
+            "max_tokens" | "model_context_window_exceeded" => Some(TRUNCATED.into()),
+            _ => None,
+        };
         // `compaction`: paused after a summary (pause_after_compaction); asked again.
         Ok(Reply {
             message: json!({ "role": "assistant", "content": content }),
@@ -195,7 +239,8 @@ impl Protocol for Anthropic {
             paused: stop == "pause_turn" || stop == "compaction",
             usage,
             compactions,
-        })
+        }
+        .checked(stop == "tool_use"))
     }
 }
 
@@ -205,7 +250,7 @@ impl Protocol for OpenAi {
         body["model"] = json!(c.model);
         let mut all = vec![json!({ "role": "system", "content": system })];
         all.extend(messages.iter().cloned());
-        body["messages"] = json!(all);
+        body["messages"] = Value::Array(all);
         if !tools.is_empty() {
             body["tools"] = tools
                 .iter()
@@ -231,8 +276,8 @@ impl Protocol for OpenAi {
         let t = |x: &Value| x.as_u64().unwrap_or(0);
         let choice = &v["choices"][0];
         let m = &choice["message"];
-        if m.is_null() {
-            return Err(format!("no message in the answer: {}", short(v)));
+        if !m.is_object() {
+            return Err("no message object in the API answer: check the protocol".into());
         }
         let calls = m["tool_calls"]
             .as_array()
@@ -241,7 +286,7 @@ impl Protocol for OpenAi {
             .map(|c| {
                 let args = &c["function"]["arguments"];
                 let input = match args {
-                    Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({ "_unparsed": s })),
+                    Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
                     other => other.clone(),
                 };
                 Call { id: c["id"].as_str().unwrap_or_default().to_owned(), name: c["function"]["name"].as_str().unwrap_or_default().to_owned(), input }
@@ -259,7 +304,61 @@ impl Protocol for OpenAi {
             o.retain(|_, v| !v.is_null());
             o.entry("content").or_insert(json!(""));
         }
-        let refused = (choice["finish_reason"] == "content_filter").then(|| "the API filtered the answer".to_owned());
-        Ok(Reply { message, text: m["content"].as_str().unwrap_or_default().to_owned(), calls, refused, paused: false, usage, compactions: Vec::new() })
+        let refused = match choice["finish_reason"].as_str() {
+            Some("content_filter") => Some("the API filtered the answer".into()),
+            Some("length") => Some(TRUNCATED.into()),
+            _ if m["refusal"].as_str().is_some_and(|s| !s.trim().is_empty()) => Some("the model declined the request".into()),
+            _ if !m["tool_calls"].is_null() && !m["tool_calls"].is_array() => Some("invalid tool calls: expected an array".into()),
+            _ => None,
+        };
+        Ok(Reply { message, text: m["content"].as_str().unwrap_or_default().to_owned(), calls, refused, paused: false, usage, compactions: Vec::new() }
+            .checked(choice["finish_reason"] == "tool_calls"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_and_duplicate_calls_are_not_dispatched() {
+        let tool = json!({"type":"tool_use","id":"one","name":"Write","input":{}});
+        for (stop, content) in [
+            ("max_tokens", json!([tool])),
+            ("tool_use", json!([tool, tool])),
+            ("tool_use", json!([])),
+            ("tool_use", json!([{"type":"tool_use","name":"Write","input":{}}])),
+            ("tool_use", json!([{"type":"tool_use","name":"Write","id":"one","input":[]}])),
+        ] {
+            let v = json!({"stop_reason":stop,"content":content,"usage":{"input_tokens":7}});
+            let r = Anthropic.reply(&v, "c", 0, None).unwrap();
+            assert!(r.refused.is_some() && r.calls.is_empty());
+            assert_eq!(r.usage.input, 7);
+        }
+        let call = json!({"id":"one","function":{"name":"Write","arguments":{}}});
+        for (reason, calls) in [("length", json!([call])), ("tool_calls", json!([call, call])), ("tool_calls", json!([])), ("stop", json!({}))] {
+            let v = json!({"choices":[{"message":{"tool_calls":calls},"finish_reason":reason}]});
+            let r = OpenAi.reply(&v, "c", 0, None).unwrap();
+            assert!(r.refused.is_some() && r.calls.is_empty());
+        }
+        let v = json!({"choices":[{"message":{"tool_calls":[call]},"finish_reason":"tool_calls"}]});
+        let r = OpenAi.reply(&v, "c", 0, None).unwrap();
+        assert!(r.refused.is_none() && r.calls.len() == 1);
+    }
+
+    #[test]
+    fn invalid_responses_and_refusals_do_not_quote_remote_text() {
+        for name in PROTOCOLS {
+            let p = protocol(name).unwrap();
+            for body in [r#"{"error":{"message":"PRIVATE"}}"#, r#"{"PRIVATE":broken}"#] {
+                assert!(!p.decode(body).unwrap_err().contains("PRIVATE"));
+            }
+            let bad = json!({"content":"PRIVATE","choices":[{"message":"PRIVATE"}]});
+            assert!(!p.reply(&bad, "c", 0, None).unwrap_err().contains("PRIVATE"));
+            assert!(p.decode(r#"{"error":null}"#).is_ok());
+        }
+        let v = json!({"content":[],"stop_reason":"refusal","stop_details":{"explanation":"PRIVATE"}});
+        let reply = Anthropic.reply(&v, "c", 0, None).unwrap();
+        assert!(!reply.refused.unwrap().contains("PRIVATE"));
     }
 }
