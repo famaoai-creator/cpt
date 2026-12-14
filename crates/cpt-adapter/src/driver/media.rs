@@ -10,8 +10,11 @@
 use super::{Driver, DriverDescribe, Job, Plan, Step, STDOUT};
 use serde::{Deserialize, Serialize};
 
+mod failure;
 pub mod mp4;
 pub mod wav;
+
+pub use failure::{diagnose, Diagnosis, STDERR_BYTES};
 
 pub const INVENTORY: &str = "meeting-audio-inventory";
 pub const CAPTURE: &str = "meeting-audio-capture";

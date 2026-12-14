@@ -339,8 +339,8 @@ mod tests {
 
     #[test]
     fn device_diagnostics_are_mapped_without_exposing_backend_output() {
-        assert_eq!(device_failure("Selected framerate (30.000000) is not supported by the device."), "camera does not support the configured frame rate");
-        assert_eq!(device_failure("Error opening input: Permission denied"), "the operating system refused device access");
+        assert_eq!(device_failure(b"Selected framerate (30.000000) is not supported by the device."), "camera does not support the configured frame rate");
+        assert_eq!(device_failure(b"Error opening input: Permission denied"), "the operating system refused device access");
     }
 
     #[cfg(unix)]

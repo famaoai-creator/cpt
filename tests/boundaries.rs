@@ -455,6 +455,13 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("b\"ftyp\"", "an MP4 box read by the core"),
         ("b\"moof\"", "an MP4 box read by the core"),
         ("b\"mdat\"", "an MP4 box read by the core"),
+        // Why ffmpeg failed is cpt_adapter::driver::media::diagnose's: the core words the message.
+        // ("not authorized" and "in use" are left out: the core says them of other things.)
+        ("\"selected framerate\"", "ffmpeg's error read by the core"),
+        ("\"permission denied\"", "ffmpeg's error read by the core"),
+        ("\"access denied\"", "ffmpeg's error read by the core"),
+        ("\"operation not permitted\"", "ffmpeg's error read by the core"),
+        ("\"device or resource busy\"", "ffmpeg's error read by the core"),
         // How a local LLM server lists its models is cpt_adapter::detect's.
         ("output_modalities", "a model list's format"),
         // Where an agent keeps its sign-in in the person's home is its adapter's (Describe::home_private).

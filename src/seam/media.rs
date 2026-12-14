@@ -1,7 +1,7 @@
 //! Host boundary for device capture. Devices propose commands and decode inventories.
 use crate::adapter::wasm::WasmDriver;
 pub use cpt_adapter::driver::media::Input;
-use cpt_adapter::driver::media::{approved, CAMERAS, CAMERA_VIDEO, CAPTURE, ENCODE_VIDEO, FRAME, INVENTORY, KEEP_AWAKE};
+use cpt_adapter::driver::media::{approved, diagnose, Diagnosis, CAMERAS, CAMERA_VIDEO, CAPTURE, ENCODE_VIDEO, FRAME, INVENTORY, KEEP_AWAKE, STDERR_BYTES};
 use cpt_adapter::driver::{Driver, Host, Job};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -239,7 +239,7 @@ pub(super) fn collect_until(
     let diagnostics = child.stderr.take().map(|mut stderr| {
         std::thread::spawn(move || {
             let mut bounded = Vec::new();
-            (&mut stderr).take(16 * 1024).read_to_end(&mut bounded)?;
+            (&mut stderr).take(STDERR_BYTES as u64).read_to_end(&mut bounded)?;
             std::io::copy(&mut stderr, &mut std::io::sink())?;
             Ok::<_, std::io::Error>(bounded)
         })
@@ -285,21 +285,18 @@ pub(super) fn collect_until(
     }
     bytes.extend(stdout.unwrap_or_default());
     if !listing && status.is_some_and(|status| !status.success()) {
-        let message = diagnostics.as_deref().map(String::from_utf8_lossy).unwrap_or_default();
-        return Err(device_failure(&message).into());
+        return Err(device_failure(diagnostics.as_deref().unwrap_or_default()).into());
     }
     Ok(bytes)
 }
 
-pub(super) fn device_failure(diagnostics: &str) -> &'static str {
-    let message = diagnostics.to_ascii_lowercase();
-    if message.contains("selected framerate") && message.contains("not supported") {
-        "camera does not support the configured frame rate"
-    } else if ["permission denied", "not authorized", "access denied", "operation not permitted"].iter().any(|reason| message.contains(reason)) {
-        "the operating system refused device access"
-    } else if message.contains("device or resource busy") || message.contains("in use") {
-        "the selected device is busy"
-    } else {
-        "device backend could not open the input or return a valid sample"
+/// The message shown to the person for a failed capture; the media driver reads why from
+/// the tool's standard error (`driver::media::diagnose`). None of that output is shown.
+pub(super) fn device_failure(diagnostics: &[u8]) -> &'static str {
+    match diagnose(diagnostics) {
+        Diagnosis::FrameRate => "camera does not support the configured frame rate",
+        Diagnosis::Refused => "the operating system refused device access",
+        Diagnosis::Busy => "the selected device is busy",
+        Diagnosis::Unknown => "device backend could not open the input or return a valid sample",
     }
 }
