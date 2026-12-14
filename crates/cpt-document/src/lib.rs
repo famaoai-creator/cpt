@@ -16,6 +16,7 @@ mod pdf_edit;
 mod pdf_lowlevel;
 mod pptx_filter;
 mod render;
+pub mod summary;
 mod text;
 mod url;
 

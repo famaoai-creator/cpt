@@ -83,20 +83,13 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
     };
 
     match rest[0] {
-        "digest" => {
-            if !pairs.is_empty() || !cells.is_empty() || !sets.is_empty() || pages.is_some() || degrees.is_some() || out.is_some() {
-                return Err("cpt document digest takes only a file".into());
+        "digest" | "check" => {
+            if positional.len() != 1 || rest.len() != 2 {
+                return Err(format!("usage: cpt document {} <file> (exactly one file, no options)", rest[0]).into());
             }
-            let file = positional.first().ok_or_else(|| usage_of(&["document"]))?;
-            let digest = cpt::document::digest(Path::new(file), cwd, &who)?;
-            print_json("", &digest);
-        }
-        "check" => {
-            if out.is_some() || pages.is_some() || degrees.is_some() || !pairs.is_empty() || !cells.is_empty() || !sets.is_empty() {
-                return Err("cpt document check takes only a file".into());
-            }
-            let file = positional.first().ok_or_else(|| usage_of(&["document"]))?;
-            let result = cpt::document::check(Path::new(file), cwd, &who)?;
+            let file = positional[0];
+            let result =
+                if rest[0] == "digest" { cpt::document::digest(Path::new(file), cwd, &who)? } else { cpt::document::check(Path::new(file), cwd, &who)? };
             print_json("", &result);
         }
         "pptx" => {

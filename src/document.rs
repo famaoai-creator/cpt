@@ -145,32 +145,14 @@ pub fn receipt(receipt: Value) -> Value {
 /// was complete. The read is judged and logged like any other.
 pub fn digest(input: &Path, cwd: &Path, who: &Who) -> Result<Value, String> {
     let (target, _, bytes) = check_input(input, "cpt document digest", cwd, who)?;
+    let sha256 = crate::audit::sha256_hex(&bytes);
+    let size = bytes.len();
+    drop(bytes);
     let read = cpt_document::read_path(&target.path)?;
-    let document = &read.document;
-    let headings: Vec<Value> = document
-        .sections
-        .iter()
-        .filter_map(|s| s.title.as_ref().map(|t| json!({ "kind": s.kind, "index": s.index, "title": t, "hidden": s.hidden })))
-        .collect();
-    let mut kinds: serde_json::Map<String, Value> = serde_json::Map::new();
-    for section in &document.sections {
-        let count = kinds.entry(section.kind.clone()).or_insert_with(|| json!(0));
-        *count = json!(count.as_u64().unwrap_or(0) + 1);
-    }
-    Ok(json!({
-        "schema": "cpt.document-digest/1",
-        "input": { "path": target.path, "sha256": crate::audit::sha256_hex(&bytes), "bytes": bytes.len(), "compartment": target.location.compartment() },
-        "format": document.format,
-        "title": document.title,
-        "sections": kinds,
-        "headings": headings,
-        "tables": document.tables.len(),
-        "images": document.images.len(),
-        "ocr_segments": document.ocr.len(),
-        "warnings": document.warnings,
-        "truncated": document.truncated,
-        "text": { "lines": read.markdown.lines().count(), "words": read.markdown.split_whitespace().count(), "chars": read.markdown.chars().count() },
-    }))
+    let mut result = cpt_document::summary::digest(&read);
+    result["schema"] = json!("cpt.document-digest/1");
+    result["input"] = json!({ "path": target.path, "sha256": sha256, "bytes": size, "compartment": target.location.compartment() });
+    Ok(result)
 }
 
 /// Compare two documents as cpt reads them: identity, structure and a line diff of
@@ -198,16 +180,11 @@ pub fn diff(before: &Path, after: &Path, cwd: &Path, who: &Who) -> Result<Value,
 /// form, output as `cpt.document-check/1`. Read-only; the input is a judged read.
 pub fn check(file: &Path, cwd: &Path, who: &Who) -> Result<Value, String> {
     let (target, _, bytes) = check_input(file, "cpt document check", cwd, who)?;
+    let sha256 = crate::audit::sha256_hex(&bytes);
+    drop(bytes);
     let read = cpt_document::read_path(&target.path)?;
-    let findings = cpt_document::check_read(&read);
-    let errors = findings.iter().filter(|f| f.severity == "error").count();
-    let warnings = findings.iter().filter(|f| f.severity == "warning").count();
-    Ok(json!({
-        "schema": "cpt.document-check/1",
-        "input": { "path": target.path, "sha256": crate::audit::sha256_hex(&bytes), "format": read.document.format },
-        "ok": errors == 0 && warnings == 0,
-        "counts": { "error": errors, "warning": warnings, "info": findings.iter().filter(|f| f.severity == "info").count() },
-        "findings": findings,
-        "reader_warnings": read.document.warnings,
-    }))
+    let mut result = cpt_document::summary::check(&read);
+    result["schema"] = json!("cpt.document-check/1");
+    result["input"] = json!({ "path": target.path, "sha256": sha256, "format": read.document.format });
+    Ok(result)
 }

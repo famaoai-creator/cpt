@@ -409,6 +409,25 @@ fn document_operations_are_judged_atomic_and_audited() {
 }
 
 #[test]
+fn document_reports_reject_extra_inputs_and_options_before_reading() {
+    let t = Tree::new();
+    for op in ["digest", "check"] {
+        for extra in ["extra.txt", "--force"] {
+            let output = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+                .env_clear()
+                .env("CPT_STATE_DIR", &t.state)
+                .current_dir(t.p("b"))
+                .args(["document", op, "missing.txt", extra])
+                .output()
+                .unwrap();
+            assert!(!output.status.success());
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert!(message.contains(&format!("cpt document {op} <file>")), "{message}");
+        }
+    }
+}
+
+#[test]
 fn document_digest_reports_structure_and_is_audited() {
     let t = Tree::new();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/japanese-table.pdf");
@@ -421,8 +440,13 @@ fn document_digest_reports_structure_and_is_audited() {
     assert_eq!(digest["format"], "pdf");
     assert_eq!(digest["title"], "PDF題名");
     assert_eq!(digest["tables"], 1);
+    let check = cpt::document::check(&input, &t.p("b"), &who).unwrap();
+    assert_eq!(check["schema"], "cpt.document-check/1");
+    assert_eq!(check["input"]["sha256"], digest["input"]["sha256"]);
+    assert_eq!(check["truncated"], digest["truncated"]);
     assert!(digest["input"]["sha256"].as_str().unwrap().len() == 64);
     let log = audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|e| e["tool"] == "cpt document check" && e["access"] == "read"));
     assert!(log.iter().any(|e| e["tool"] == "cpt document digest" && e["access"] == "read"));
 }
 
