@@ -66,7 +66,8 @@ Tools:
               passes. The first to see a commit of the base fail (this, or base_checks) answers
               an error instead, so cpt holds that one matter and the person is told once
               (DEV_MCP_REVIEWS/base.told). Where whether they pass cannot be known, an error:
-              cpt holds the matter.
+              cpt holds the matter. Where they did not run (cancelled, no runner), `not_run`
+              with the commit: no merge, no hold, and the process asks for rerun_not_run.
   merge       the PR merged at the commit `sha`, by DEV_MCP_MERGE_METHOD (merge, squash or
               rebase; default merge). Irreversible: only the person, or a rule of theirs that
               says so. Everything merge_notes looked at is looked at again first.
@@ -75,6 +76,16 @@ Tools:
               that commit already; else an error that names the commit and the checks that
               failed, so cpt holds that one matter and the person is told. Nothing is
               reverted or repaired.
+  rerun_not_run the checks of a commit that ended without running (cancelled, no runner:
+              gh-review's not_run) run again: the pull request's head, or with `commit` the
+              base's newest ended commit or the factory's merge commit. A write outside the
+              machine, decided like rerun_failed. At most DEV_MCP_NOT_RUN_RERUNS times per
+              commit (default 2; GitHub's count of a run's attempts, whoever asked), and not
+              before DEV_MCP_NOT_RUN_WAIT_MINUTES (default 10, at most 20) since they ended: it
+              waits that long first. Ran again (`success`); ran or moved meanwhile (`again`);
+              no more to ask (used up, or nothing GitHub Actions can run again): the person is
+              told once per commit, with the provider's words, by an error (cpt holds the
+              matter), and every later ask answers `told`.
 
 With `matter` (the process passes {matter.id}), test, checks and publish work in that
 matter's tree. Its first publish opens the PR; a later one (after review) adds a commit to the
@@ -400,6 +411,10 @@ TOOLS = [{
     "name": "base_checks",
     "description": "After the factory merged the matter's pull request: whether the checks of the commit the merge made on the base passed. Writes nothing to GitHub. Returns status success (passed, passes again, or told already), or error naming the commit and the checks that failed (cpt holds the matter: the person is told, once per commit).",
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}}, "required": ["matter", "repo", "pr"]}
+}, {
+    "name": "rerun_not_run",
+    "description": "Run again the GitHub Actions jobs of a commit whose checks ended without running (cancelled, no runner): the pull request's head, or `commit` (the base's newest ended commit, or the factory's merge commit). At most DEV_MCP_NOT_RUN_RERUNS times per commit, after DEV_MCP_NOT_RUN_WAIT_MINUTES. Returns status success, again (ran or moved meanwhile), told (no more to ask, the person was told) or error (no more to ask: the person is told now).",
+    "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}, "commit": {"type": "string"}}, "required": ["matter", "repo", "pr"]}
 }]
 
 def tree_of(matter):
@@ -1333,8 +1348,10 @@ def told(text):
 class Stop(Exception):
     """Why the pull request is not merged now, and what that means: `again` (something moved:
     the review looks anew), `person` (it is theirs to merge), `base` (the base itself fails:
-    the matter waits until it passes again), `hold` (nothing is merged by the factory until
-    they looked). `commit`: for `base`, the base's commit that fails."""
+    the matter waits until it passes again), `not_run` (the base's checks did not run: they are
+    asked to run again, and the matter waits as for a base still running), `hold` (nothing is
+    merged by the factory until they looked). `commit`: for `base` and `not_run`, the base's
+    commit."""
     def __init__(self, what, why, commit=None):
         super().__init__(why)
         self.what = what
@@ -1365,13 +1382,17 @@ def first_to_tell(commit):
 
 def base_passes(rules, repo, base):
     """The newest commit of the base whose checks have ended, all passed. Failed stops every
-    automatic merge, not this one alone, until it passes again; not to be known, until the
-    person looked. The same word as the source's fact base.checks."""
+    automatic merge, not this one alone, until it passes again; not run, until they ran; not to
+    be known, until the person looked. The same word as the source's fact base.checks."""
     word = rules.base_of(gh_get, repo, base)
     if word["state"] == "passed":
         return word["commit"]
     if word["state"] == "failed":
         raise Stop("base", f"{base} itself fails at {word['commit'][:12]} ({short(word['names'])}): no automatic merge until it passes again", word["commit"])
+    if word["state"] == "not_run":
+        said = f": {word['says']}" if word.get("says") else ""
+        raise Stop("not_run", f"the checks of {base} at {word['commit'][:12]} did not run ({short(word['names'])}{said}): "
+                   "no automatic merge until they ran; they are asked to run again", word["commit"])
     raise Stop("hold", f"automatic merging is held: {word['why']}, so nothing would tell of a merge that breaks it; lift the hold once it does")
 
 def changed_files(rules, repo, pull, pr, merge):
@@ -1506,7 +1527,8 @@ def merge_notes(args):
         if e.what == "base" and first_to_tell(e.commit):
             return {"status": "error", "summary": told(f"{e}. Told once, here: the other matters wait and go on when it passes. "
                                                        "Nothing is reverted. Lift this hold: this one waits too")}, True
-        return {"status": "error" if e.what == "hold" else e.what, "summary": told(str(e))}, e.what == "hold"
+        commit = {"commit": e.commit} if e.what == "not_run" else {}
+        return {"status": "error" if e.what == "hold" else e.what, "summary": told(str(e)), **commit}, e.what == "hold"
     os.makedirs(REVIEWS, exist_ok=True)
     with open(merge_path(matter), "wb") as f:
         f.write(text)
@@ -1600,8 +1622,94 @@ def base_checks(args):
         return {"status": "error", "commit": sha, "failed": word["names"], "summary": told(
             f"{base} fails at {sha[:12]}, {merged}: {short(word['names'])}. No automatic merge until it passes; the others wait. "
             "Nothing is reverted: repair it or undo the merge (the kit's README)")}, True
-    why = word["why"] if word else "its checks have not all ended"
+    # Not run is no failure: the process asks rerun_not_run for it, not this.
+    why = (word.get("why") or f"they did not run ({short(word.get('names', ''))})") if word else "its checks have not all ended"
     return {"status": "error", "commit": sha, "summary": told(f"whether {base} passes at {sha[:12]}, {merged}, is not known: {why}")}, True
+
+SHA = re.compile(r"[0-9a-f]{40,64}")
+
+def ended_at(run):
+    """When a GitHub Actions run last changed (its end, once completed), in seconds; 0 unknown."""
+    try:
+        return datetime.datetime.fromisoformat(str(run.get("updated_at")).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0
+
+def rerun_not_run(args):
+    """The checks of one commit that ended without running, run again: a bounded number of
+    times (GitHub's own count of a run's attempts, so whoever asked counts), the set wait after
+    they ended. Then no more: the person is told once per commit (an error, so cpt holds this
+    matter, with the provider's words); every later ask answers `told`, and the matters wait.
+    Not run is never sent to the implementer: it said nothing of the change."""
+    _, repo, pull, bad = pull_of(args)
+    if bad:
+        return bad
+    rules = gh_review()
+    base = str((pull.get("base") or {}).get("ref", ""))
+    commit = args.get("commit")
+    if commit is None:
+        # The pull request's own checks.
+        commit, where = pull["head"]["sha"], f"{repo}#{args['pr']}"
+        if pull.get("state") != "open":
+            return {"status": "again", "commit": commit, "summary": "the pull request is not open"}, False
+        word_of = lambda: rules.commit_word(gh_get, repo, commit, True)
+    elif not isinstance(commit, str) or not SHA.fullmatch(commit):
+        return {"status": "error", "summary": "commit is a commit's full hash"}, True
+    elif commit == pull.get("merge_commit_sha"):
+        where = f"{rules.line(base)} (the factory's merge of {repo}#{args['pr']})"
+        word_of = lambda: rules.commit_word(gh_get, repo, commit, True)
+    else:
+        # The base as merge_notes looks at it: only its newest commit whose checks ended.
+        where = rules.line(base)
+        word_of = lambda: rules.base_of(gh_get, repo, base)
+    most = int(num("DEV_MCP_NOT_RUN_RERUNS", 2))
+    wait = min(num("DEV_MCP_NOT_RUN_WAIT_MINUTES", 10), 20) * 60
+
+    def now():
+        """(the word, the GitHub Actions runs of the commit that did not run, whether these are
+        all, how many times they were asked to run again), or None when it is not_run no more."""
+        word = word_of()
+        if not word or word.get("state") != "not_run" or word.get("commit") != commit:
+            return None
+        runs, whole = rules.pages(gh_get, f"/repos/{repo}/actions/runs?head_sha={commit}", "workflow_runs", 5)
+        stopped = [r for r in runs if rules.state_of(r) == "not_run"]
+        return word, stopped, whole, max((int(r.get("run_attempt") or 1) for r in stopped), default=1) - 1
+
+    moved = {"status": "again", "commit": commit, "summary": f"the checks of {where} at {commit[:12]} run, or ended, or the base moved on: looked at anew"}, False
+    seen = now()
+    if seen is None:
+        return moved
+    word, stopped, whole, asked = seen
+    if whole and stopped and asked < most:
+        left = wait - (time.time() - max(ended_at(r) for r in stopped))
+        if left > 0:
+            time.sleep(left)
+            # Another matter may have asked meanwhile: GitHub's count says so.
+            seen = now()
+            if seen is None:
+                return moved
+            word, stopped, whole, asked = seen
+    if whole and stopped and asked < most:
+        started, why = 0, None
+        for r in stopped:
+            try:
+                gh(["api", "-X", "POST", f"repos/{repo}/actions/runs/{int(r['id'])}/rerun-failed-jobs"])
+                started += 1
+            except (OSError, ValueError) as e:
+                why = e
+        if not started:
+            if now() is None:
+                return moved
+            raise why
+        return {"status": "success", "commit": commit, "runs": started, "attempt": asked + 1,
+                "summary": f"the checks of {where} at {commit[:12]} that did not run ({short(word['names'])}) run again: time {asked + 1} of {most}"}, False
+    said = word.get("says") or "the provider said nothing more"
+    why = (f"they were run again {asked} time(s), the most (DEV_MCP_NOT_RUN_RERUNS {most})" if whole and stopped
+           else "none of them is a GitHub Actions run this can run again")
+    text = f"the checks of {where} at {commit[:12]} did not run ({short(word['names'])}): {said}. {why}. Nothing is merged by the factory until they ran"
+    if first_to_tell(f"{commit}.not-run"):
+        return {"status": "error", "commit": commit, "summary": told(f"{text}. Told once, here: run them on GitHub, then lift this hold")}, True
+    return {"status": "told", "commit": commit, "summary": told(f"{text}: you were told already")}, False
 
 # --- the matter's change on the newest base ----------------------------------------------
 
@@ -1832,7 +1940,8 @@ def call(rid, params):
     tool = {"test": run_tests, FORMER_TEST: former_test, "checks": checks, "project": about, "remove": remove, "rename": rename,
             "publish": publish, "workspace": workspace,
             "release": release, "tidy": tidy, "review_notes": review_notes, "ci_notes": ci_notes,
-            "rerun_failed": rerun_failed, "merge_notes": merge_notes, "merge": merge, "base_checks": base_checks}.get(name) if isinstance(name, str) else None
+            "rerun_failed": rerun_failed, "merge_notes": merge_notes, "merge": merge, "base_checks": base_checks,
+            "rerun_not_run": rerun_not_run}.get(name) if isinstance(name, str) else None
     if tool is None:
         error(rid, -32602, "unknown tool")
         return
