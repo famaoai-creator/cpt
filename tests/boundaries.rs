@@ -499,6 +499,21 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("toolCallId", "an ACP field"),
         ("\"tool_call_update\"", "an ACP update"),
         ("\"end_turn\"", "an ACP stop reason"),
+        // How each OS's answers about processes read is cpt_adapter::driver::process's.
+        ("tasklist", "a process listing's tool and format"),
+        ("/proc/", "a process file's path and format"),
+        ("CFFIXED_USER_HOME", "an OS's home variable (driver::process::home_aliases)"),
+        // Installer packages are cpt_adapter::driver::packages's.
+        ("pkgutil", "a package tool"),
+        ("/usr/sbin/installer", "a package tool"),
+        ("notary service", "a package signature's format"),
+        // The OS credential stores are cpt_adapter::driver::secrets's. The calls into the
+        // store (`keyring::`) are the core's I/O and stay.
+        ("Library/Keychains", "a credential store's files"),
+        (".local/share/keyrings", "a credential store's files"),
+        ("kwalletd", "a credential store's files"),
+        ("login keychain", "a credential store chosen by the core"),
+        ("Credential Manager", "a credential store chosen by the core"),
     ];
     // Lines that may still say one of them, and why.
     // None today. Still named in the core because no extension point serves them yet:

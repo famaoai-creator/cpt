@@ -124,7 +124,7 @@ options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0
 | 録音中のスリープ止め | `caffeinate -i -w` | `systemd-inhibit` と `tail --pid` | PowerShell の `SetThreadExecutionState` と `Wait-Process` |
 | 前面のウィンドウ | `osascript` | `xdotool` と `xprop`（X11） | PowerShell と user32 |
 
-コマンド行を組み立てる部分と、出力を読む部分（`/proc` の読み方、`tasklist` の読み方）は、OS を引数に取る関数にしてあります。そのため、3つの OS の分をこの Mac の上で試験しています。ただし、Linux と Windows の実機ではまだ動かしておらず、Linux と Windows 向けのビルドも試していません。
+コマンド行を組み立てる部分と、出力を読む部分（`/proc` の読み方、`tasklist` の読み方、PowerShell の親の一覧の読み方）は、`cpt_adapter::driver::process` の OS を引数に取る純粋な関数にしてあります。中核はコマンドを動かし、ファイルを読み、時間を区切って、答えの意味（動いているか、親の連なりを最後まで読めたか）を決めるだけです。macOS のインストーラーパッケージの署名確認と導入（`pkgutil`、`installer`）は `driver::packages`、秘密を置く OS の保管庫（Mac のログインキーチェーン、Windows の資格情報マネージャー）と囲いで閉じる保管庫のファイルは `driver::secrets`、Foundation がホームを引く `CFFIXED_USER_HOME` は `driver::process::home_aliases` にあります。そのため、3つの OS の分をこの Mac の上で試験しています。ただし、Linux と Windows の実機ではまだ動かしておらず、Linux と Windows 向けのビルドも試していません。
 
 会議の録音とカメラのツール（ffmpeg）の出力の読み方も `driver::media` にあります。失敗したときの標準エラーから理由（フレームレート、OS の拒否、使用中、そのほか）を見分けるのは `driver::media::diagnose`（先頭の 16 KiB だけを読みます）、カメラの映像の区切り（mpjpeg の見出しと `Content-Length`）を読むのは `driver::media::mpjpeg`、MP4 の箱を読むのは `driver::media::mp4` です。CPT 本体はプロセスと時間・大きさの上限を持ち、人に見せる文を決めます。ツールの出力そのものは見せません。
 
