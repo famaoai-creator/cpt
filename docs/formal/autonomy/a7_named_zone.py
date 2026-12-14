@@ -1,4 +1,4 @@
-"""A7: a named time zone (src/autonomy.rs `Zone::offset_at`, `Policy::local`): the local
+"""A7: a named time zone (src/autonomy/zone.rs `Zone::offset_at`, `Policy::local`): the local
 day and minute a rule is judged by (`daily`, `hours`) come from the zone's offset at the
 moment of the decision, also in a process that loaded the policy before summer time began.
 

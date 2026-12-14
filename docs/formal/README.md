@@ -74,10 +74,10 @@ python3 docs/formal/check_all.py --list
 | モデル | 対象 | 性質 | 結果 |
 |---|---|---|---|
 | M1 | `projects/voice/src/meeting_transcript.rs`（文字起こしのロックと `transcripts-expire`） | 1つの会議の文字起こしは同時に1つだけ | 誤りを見つけたので直しました（下記）。直した後は、1,319 状態すべてで成り立ちます |
-| M2 | `src/autonomy.rs` の `consider` と `record`、`src/cli/decide.rs` | 2つの tick が同じ予定を同時に始めても、次の I1〜I6 が成り立つ | 382 状態すべてで成り立ちます。直す前は、開始の行が2つになる反例が出ます |
+| M2 | `src/autonomy/decide.rs` の `consider` と `record`、`src/cli/decide.rs` | 2つの tick が同じ予定を同時に始めても、次の I1〜I6 が成り立つ | 382 状態すべてで成り立ちます。直す前は、開始の行が2つになる反例が出ます |
 | M3 | `src/capture.rs` の `running()`、`src/seam/media.rs` と `src/seam/audio.rs` の取り込みの繰り返し | 録音中に `decision:record` や規則への hold、Cedar の forbid が入ったら、1,110 ms 以内に `goes_on` がそれを見る | どの呼び出し間隔でも成り立つことを証明しました。直す前は、区間の終わり（最大300秒）まで誰も見ません |
 | M5 | `src/capture.rs` の `start_adhoc`・`run`・`stop`、`src/cli/decide.rs` の `adhoc_start` | 人のその場の録音と、規則のその場の録音と、カレンダーの会議の開始が同時に起きても、次の I1〜I5 が成り立つ | 245,772 状態すべてで成り立ちます。開始の確かめと開始の行を1つのロックで囲まない場合、カレンダーの会議の開始だけがそのロックを取らない場合は、2つの録音が同時に録る反例が出ます。区間が自分の時間だけを確かめる場合は、停止や人の許可の取り下げの後に録る反例が出ます |
-| M4 | `src/autonomy.rs` の `goes_on` が Cedar に渡す `decided_today` | ほかの live の決定のうち今日の数に等しい（日付をまたぐ予定でも） | 成り立つことを証明しました。直す前は、昨日始めた予定で1つ少なく数える反例が出ます |
+| M4 | `src/autonomy/decide.rs` の `goes_on` が Cedar に渡す `decided_today` | ほかの live の決定のうち今日の数に等しい（日付をまたぐ予定でも） | 成り立つことを証明しました。直す前は、昨日始めた予定で1つ少なく数える反例が出ます |
 | M6 | `src/capture_io.rs`、`src/capture.rs` の continuous I/O invocation | 終了または期限切れの invocation を次の validation point が通さない | 87 状態すべてで成り立ちます。開くときだけ確かめる版、期限を確かめない版では反例が出ます |
 | M7 | `crates/cpt-services/src/capture.rs` の `ScreenHistory` | 画面の保存・スキップを監査順に読み、対象枠の処理済み判定、直近の保存画像、破損時の拒否が従来の一覧方式と一致する | 最大3行の履歴と対象枠の組み合わせ16,842通りで一致。スキップ画像を比較元にする版と、対象枠で読み取りを打ち切る版には反例が出ます |
 | M8 | `cpt_client::files::Locked`（`platform::lock_file`・`try_lock_file`、`device`、`src/capture.rs`、`meeting_transcript.rs` が使うロック） | 持ち主が手放した後は、別のスレッドがプログラムを起動している途中（fork から exec まで）でも、ロックを取れる。同時に2者は持たない | 到達できるすべての状態で成り立ちます。ファイルを閉じるだけで手放す直す前のコードでは、手放した後に断られる反例が出ます |

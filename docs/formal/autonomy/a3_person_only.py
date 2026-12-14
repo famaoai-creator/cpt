@@ -14,7 +14,7 @@ Part 1, who may act (every combination, exhaustively):
     a proposal (policy rule, extension grant, label that widens) applied from the queue
       (src/queue.rs answer -> src/proposal.rs decide): answered at the terminal
       (cpt queue answer: people_only, by person:<name>), on a channel (src/cli/matters.rs:
-      only decisions [[via]] names, which src/autonomy.rs load keeps to ASKED; by
+      only decisions [[via]] names, which src/autonomy/load.rs load keeps to ASKED; by
       person:<user>@<channel>, which decide refuses for these), by a surface (src/dialog.rs:
       by "person via <name>", refused: not person:), or by an answer rule (answer_by_rules:
       only Kind::Answer questions; by policy:..., refused).

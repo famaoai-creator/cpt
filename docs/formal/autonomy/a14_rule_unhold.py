@@ -1,5 +1,5 @@
-"""A14: a rule lifts a hold (src/main.rs `cpt unhold`, src/autonomy.rs consider/unhold_refused/
-unhold_by_rule, src/cli/decide.rs person_or_rule).
+"""A14: a rule lifts a hold (src/main.rs `cpt unhold`, src/autonomy/decide.rs consider,
+src/autonomy/holds.rs unhold_refused/unhold_by_rule, src/cli/decide.rs person_or_rule).
 
 `unhold` is delegable: a program outside sessions lifts a hold by a live `unhold` rule. The
 person keeps the brakes: no rule lifts every hold (`all`), the hold on lifting

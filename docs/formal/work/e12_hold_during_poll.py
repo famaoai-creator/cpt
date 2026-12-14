@@ -1,5 +1,5 @@
 """E12: a hold placed while a poll hands its works on (src/handoff.rs `run_with`
-(Pick::Due), `hand_one`, `hold_scopes`; src/autonomy.rs `hold`, `held`).
+(Pick::Due), `hand_one`, `hold_scopes`; src/autonomy/holds.rs `hold`, `held`).
 
 A poll chooses the due works of a compartment once, then hands them on one after another
 under the compartment's handoff lock. Each agent's turn may take many minutes, so a hold

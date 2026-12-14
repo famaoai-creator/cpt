@@ -1,6 +1,6 @@
 """Bound signed time offsets before computing seconds.
 
-Code: src/autonomy.rs parse_tz; src/templates.rs check_inputs
+Code: src/autonomy/zone.rs parse_tz; src/templates.rs check_inputs
 Property: Once the outer sign has been consumed, the decimal components
     are nonnegative. Conversion to seconds fits in i64 and preserves sign.
 Result: Unsat for validated components. Previously the parsed hour could

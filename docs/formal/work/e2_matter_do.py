@@ -4,7 +4,7 @@ src/act.rs: request_now, finish, deliver).
 
 E2a  retries. Two ticks of one matter, each under the matter lock (src/matter.rs `lock`): a
 tick is one locked section, but the call it makes inline is long, and the person's hold and
-unhold (src/autonomy.rs hold/unhold, not under the matter lock) and the clock run meanwhile.
+unhold (src/autonomy/holds.rs hold/unhold, not under the matter lock) and the clock run meanwhile.
 A tick, holding the lock:
   check    held? -> stop. do_errored: a Done error|unknown fate nobody has spoken of, with no
            unhold after its `at` -> hold the matter, stop. do_already_asked: a fate that is
