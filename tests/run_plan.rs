@@ -77,6 +77,22 @@ fn the_sandbox_opens_own_and_common_but_keeps_granted_folders_from_the_shell() {
     assert_eq!(s["permissions"]["deny"][0].as_str().unwrap(), format!("Read(/{}/.claude/**)", home.display()));
     assert!(s["permissions"]["deny"].to_string().contains("/state/agents/company-a/**"));
     assert!(s["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().contains("'/bin/cpt' hook claude"));
+    // Every built-in agent's own places in the home (`Describe::home_private`), whichever
+    // agent runs: closed to the sandbox and to the file tools, and named in the plan.
+    let tool_deny = s["permissions"]["deny"].to_string();
+    let closed_note = p.notes.iter().find(|n| n.starts_with("closed:") && n.contains("(cpt config)")).unwrap();
+    let mut places = 0;
+    for a in cpt::adapter::all() {
+        for place in a.describe().home_private {
+            let at = home.join(place.trim_end_matches('/')).to_string_lossy().into_owned();
+            assert!(deny.contains(&at), "{at} closed to the sandbox");
+            let rule = if place.ends_with('/') { format!("Read(/{at}/**)") } else { format!("Read(/{at})") };
+            assert!(tool_deny.contains(&rule), "{rule}");
+            assert!(closed_note.contains(&format!("~/{}", place.trim_end_matches('/'))), "{closed_note}");
+            places += 1;
+        }
+    }
+    assert!(places >= 5, "Claude Code's, Codex's and Devin's places");
 }
 
 #[test]
@@ -230,6 +246,8 @@ fn keeping_claude_ai_connectors_drops_the_strict_mcp_flag_only_when_no_other_ser
     // Without claude.ai: only cpt's servers, and the connectors off.
     let p = run::plan(&i).unwrap();
     assert!(p.args.iter().any(|a| a == "--strict-mcp-config"));
+    // The adapter's own line on the sign-in is left out: the core says it once, from the label.
+    assert!(!p.notes.iter().any(|n| n.starts_with("claude.ai:")), "{:?}", p.notes);
     assert!(p.env.iter().any(|(k, v)| k == "ENABLE_CLAUDEAI_MCP_SERVERS" && v == "false"));
     // One connector kept: no strict flag (it would drop them), and Claude waits for them.
     fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"claude\", \"claude-ai:Gmail\"]\n").unwrap();

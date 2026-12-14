@@ -448,6 +448,18 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("--strict-mcp-config", "an agent's MCP argument"),
         // How a local LLM server lists its models is cpt_adapter::detect's.
         ("output_modalities", "a model list's format"),
+        // Where an agent keeps its sign-in in the person's home is its adapter's (Describe::home_private).
+        (".claude.json", "an agent's settings in the home"),
+        ("\".claude\"", "an agent's folder in the home"),
+        ("\".codex", "an agent's folder in the home"),
+        (".config/devin", "an agent's folder in the home"),
+        (".local/share/devin", "an agent's folder in the home"),
+        // Which sign-ins' connectors a launch opens, and their lines, are the adapters'
+        // (Rules::allow_sign_ins, sign_in_note).
+        ("CLAUDE_AI", "a sign-in named by the core"),
+        ("CHATGPT", "a sign-in named by the core"),
+        ("\"claude.ai:", "an adapter's line on a sign-in"),
+        ("\"chatgpt:", "an adapter's line on a sign-in"),
         // How each program writes its MCP servers is cpt_adapter::mcp_configs's.
         ("httpUrl", "a program's MCP server key"),
         ("serverUrl", "a program's MCP server key"),
