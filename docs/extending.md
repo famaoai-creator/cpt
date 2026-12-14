@@ -30,7 +30,7 @@ Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API 
 | `spilled_result(text)` | エージェントが大きすぎる道具の答えを渡さずにファイルへ逃がしたとき、その置き場所を返す（任意。既定は「逃がしていない」）。cpt は、エージェント用に cpt が作ったフォルダの中の普通のファイルだけを、16 MiB まで読み戻して消す。Claude Code の adapter は「Output has been saved to …」の案内を読む。WASM の adapter にも同じ要求が届く |
 | `hosted()` / `hosted_step(op, so_far, run_dir)` | そのエージェントのサインインが届く、ベンダーのコネクタ（claude.ai のコネクタ、ChatGPT のアプリ）の扱い方（任意。既定は「無し」）。`hosted()` は `allow` の名前（`claude-ai`）、データが通る先、サインインのフォルダを示す変数、起動前に確かめるファイルを返す。`hosted_step` は、一覧・道具の一覧・道具を探す・1回呼ぶの各操作について、それまでの結果を受けて次の一手（プログラムを1回起動する、JSON-RPC の要求を1つ送る、逃がした答えを読み戻す）か答えを返す。起動と読み戻しは cpt がし（`src/hosted.rs`）、許すかどうかと「読む道具だけ呼ぶ」判断も cpt に残る。WASM の adapter にも同じ要求が届き、知らない古いモジュールは「無し」として扱う |
 | `hosted_allow(wanted)` / `hosted_guard(name, path, home, text)` | 頼まれた名前をラベルの名前に直す（ChatGPT は `chatgpt:<slug>`）。サインインのフォルダのファイルが起動を妨げないか（Claude Code は自分の MCP サーバやプラグイン、Codex は `config.toml` の MCP サーバ）を判定する |
-| `translate_hook(payload)` / `translate_answer(event, out)` | フックの入力を cpt の読む形に直す（1回だけ当てる）。ツールの呼び出し以外のイベント（開始・終了・止まる前）への答えを、cpt が書いた Claude Code の形からエージェントの読む形に直す（Cursor は `followup_message` など。既定は直さない）。WASM の adapter にも同じ要求が届き、知らない古いモジュールは答えをそのままにする |
+| `translate_hook(payload)` / `translate_answer(event, out)` | フックの入力を cpt の読む形に直す（1回だけ当てる）。ツールの呼び出し以外のイベント（開始・終了・止まる前）への答えを、cpt が書いた Claude Code の形からエージェントの読む形に直す（Cursor は `followup_message`、Antigravity は止まる前の `decision` を `continue` にするなど。既定は直さない）。Antigravity の入力（`hookEventName`・`conversationId`・`toolCall`）を Claude Code の形に読むのも Antigravity の adapter の `translate_hook` で、中核はエージェントの形を見分けません。cpt が書く Claude Code の形（拒否、開始で止める、止まる前に伝える）は `cpt_adapter` の `claude_deny`・`claude_stop`・`claude_block` の一か所にあります。WASM の adapter にも同じ要求が届き、知らない古いモジュールは答えをそのままにする |
 
 `install_paths()` は、PATH に無いときにプログラムを探す場所です（`~/` は本人のホーム。絶対パスでも `~/` でもないものと `..` を含むものは使いません）。`cpt llms` とコネクタの読み取りが使います（Claude Code は `~/.local/bin/claude` など）。エージェント自身のセッションが置く変数（Claude Code の `CLAUDECODE`・`CLAUDE_`、Cursor の `CURSOR_` など）は、adapter が `Describe` の `own_env` で示し、cpt はそれで始まる変数を起動元のシェルから渡しません（LLM のキーなどの変数も同じく渡しません）。`cpt connectors` が読む MCP の設定ファイルの場所と書き方（アドレスやヘッダーのキー、`type` が無いときの通信方式、プロジェクトごとの表）は、`cpt-adapter` の `mcp_configs` にまとめてあり、プログラムを足すときは表に1行足します（新しいキーを使うプログラムなら、同じファイルのキーの一覧にも足します）。
 
@@ -67,6 +67,7 @@ adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列で�
   - `CPT_*` などの環境変数を上書きしない。
 - **adapter が失敗・暴走したとき**：フックはツールの呼び出しを拒否します。
 - **プログラムの上書き**：起動するプログラムは adapter が名乗る `CPT_*` 変数で差し替えられます。
+- **Antigravity の WASM を作り直す**：Antigravity の入力（`hookEventName`・`toolCall`）を読むのと、止まる前の答えを `continue` にするのは、中核ではなく Antigravity の adapter（`translate_hook`・`translate_answer`）になりました。この変更より前に `--features agy` で作ったモジュールは入力を直さないので、ツールの呼び出しがすべて「missing tool_name」で拒否されます（閉じる側に倒れます）。`adapters/builtin-wasm` から作り直してください。ほかのエージェントのモジュールは作り直さなくても同じ答えです。
 
 組み込みの6つ（Claude Code・Codex・Devin・Grok Build・Antigravity CLI・API）は、どれも WASM にしても同じ答えを返します。Cursor Agent も `adapters/builtin-wasm`（`--features cursor`）で WASM にビルドできます。試験で、名乗り・起動・`cpt ask`・各エージェントのツール名の判定・拒否の形・使用量の読み取りを、組み込み版と1つずつ突き合わせています。`cpt run --print` の起動計画も、6つとも、エージェントの種類とコンパートメントごとのフォルダ名を除いて同じでした。WASM 版はコンパートメントごとのフォルダが別になるので、サインインも別に要ります。
 

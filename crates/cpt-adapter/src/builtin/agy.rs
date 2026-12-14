@@ -9,8 +9,8 @@
 //! call at a time, the cpt tools, and the connectors the label allows. Subagents (its
 //! browser among them) are refused too: cpt does not see whether its hooks reach them.
 //!
-//! Its hooks get the call as `toolCall {name, args}` (cpt reads them as Claude Code's) and
-//! refuse with `{"decision": "deny"}`.
+//! Its hooks get the call as `toolCall {name, args}` (cpt reads them as Claude Code's),
+//! refuse with `{"decision": "deny"}`, and at `Stop` go on with `{"decision": "continue"}`.
 
 use crate::{
     strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, MediaAuthFile, MediaFile, MediaJob, Reach, Refusals,
@@ -266,6 +266,37 @@ impl Adapter for Agy {
         match deny {
             Some(reason) => HookOut { stdout: Some(json!({ "decision": "deny", "reason": reason }).to_string()), stderr: Some(reason.to_owned()), exit: 0 },
             None => HookOut::default(),
+        }
+    }
+
+    /// A payload in its terms (`hookEventName`, `conversationId`, `toolCall {name, args}`)
+    /// read as Claude Code's; what Claude Code's terms already name is kept.
+    fn translate_hook(&self, v: &mut Value) {
+        let Value::Object(m) = v else { return };
+        let copy = |m: &mut serde_json::Map<String, Value>, from: Value, to: &str| {
+            if !m.contains_key(to) && !from.is_null() {
+                m.insert(to.to_owned(), from);
+            }
+        };
+        let (event, conv, call) = (m.get("hookEventName").cloned(), m.get("conversationId").cloned(), m.get("toolCall").cloned());
+        copy(m, event.unwrap_or(Value::Null), "hook_event_name");
+        copy(m, conv.unwrap_or(Value::Null), "session_id");
+        if let Some(c) = call {
+            copy(m, c["name"].clone(), "tool_name");
+            copy(m, c["args"].clone(), "tool_input");
+        }
+    }
+
+    /// At `Stop` it goes on with `continue` where Claude Code takes `block`; the rest of
+    /// cpt's answers it reads as Claude Code does.
+    fn translate_answer(&self, event: &str, out: &mut HookOut) {
+        if event != "Stop" {
+            return;
+        }
+        let Some(mut said) = out.stdout.as_deref().and_then(|s| serde_json::from_str::<Value>(s).ok()) else { return };
+        if said["decision"] == "block" {
+            said["decision"] = json!("continue");
+            out.stdout = Some(said.to_string());
         }
     }
 

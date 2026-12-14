@@ -184,3 +184,36 @@ fn the_stop_hook_tells_a_session_of_new_messages_once() {
     assert_eq!(cpt::hook::stop(&input, &env, &cwd).unwrap().stdout, None, "told once, even if not read");
     assert!(cpt::hook::stop(&json!({ "hook_event_name": "PreToolUse" }).to_string(), &env, &cwd).is_none(), "only Stop");
 }
+
+/// What each agent reads at `Stop` when messages came, byte for byte: Claude Code's
+/// `block` (which Codex, Devin and Grok share), Antigravity's `continue` for a payload in
+/// its own terms, Cursor's `followup_message`. Said by the adapter, decided by cpt.
+#[test]
+fn each_agent_reads_the_stop_answer_in_its_own_terms() {
+    let t = T::new("[talk]\n");
+    t.launch("company-b", "run-1-1");
+    t.launch("company-b", "run-2-2");
+    let env = cpt::hook::HookEnv { run: Some("run-2-2"), ..Default::default() };
+    let cwd = t.root.join("company-b");
+    let text = "1 message(s) from other agent sessions of this compartment arrived. \
+                Read them with the cpt tool talk_inbox, and answer if they need it, before you finish.";
+    let claude = json!({ "hook_event_name": "Stop", "cwd": cwd, "session_id": "c" }).to_string();
+    let agy = json!({ "hookEventName": "Stop", "cwd": cwd, "conversationId": "c" }).to_string();
+    let cursor = json!({ "hook_event_name": "stop", "cwd": cwd, "conversation_id": "c" }).to_string();
+    for (name, input, said) in [
+        ("claude", &claude, format!(r#"{{"decision":"block","reason":"{text}"}}"#)),
+        ("codex", &claude, format!(r#"{{"decision":"block","reason":"{text}"}}"#)),
+        ("devin", &claude, format!(r#"{{"decision":"block","reason":"{text}"}}"#)),
+        ("grok", &claude, format!(r#"{{"decision":"block","reason":"{text}"}}"#)),
+        ("agy", &agy, format!(r#"{{"decision":"continue","reason":"{text}"}}"#)),
+        ("cursor", &cursor, format!(r#"{{"followup_message":"{text}"}}"#)),
+    ] {
+        cpt::mail::send(&t.root, &t.b, "run-1-1", "x", "run-2-2", "hi").unwrap();
+        let a = cpt::adapter::by_name(name).unwrap();
+        let out = cpt::hook::run(a, input, &env, &cwd);
+        assert_eq!(out, cpt::adapter::HookOut { stdout: Some(said), stderr: None, exit: 0 }, "{name}");
+        // Told once: then it stops, with nothing to say (Cursor answers its empty object).
+        let quiet = cpt::hook::run(a, input, &env, &cwd);
+        assert_eq!(quiet.stdout.as_deref().unwrap_or("{}"), "{}", "{name}");
+    }
+}

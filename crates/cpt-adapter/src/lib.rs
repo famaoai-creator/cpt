@@ -641,6 +641,28 @@ pub fn claude_allow(reason: &str) -> String {
     .to_string()
 }
 
+/// The reason of a refusal [`claude_deny`] wrote; `None` for any other answer.
+pub fn claude_denied_reason(out: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(out).ok()?;
+    let h = &v["hookSpecificOutput"];
+    (h["permissionDecision"] == "deny").then(|| h["permissionDecisionReason"].as_str().unwrap_or("refused").to_owned())
+}
+
+/// cpt's answer that stops the session (at `SessionStart`, or after a shell command it
+/// could not record), in Claude Code's terms: `{"continue": false, "stopReason"}`, with
+/// `why` on stderr. [`Adapter::translate_answer`] puts it in the agent's.
+pub fn claude_stop(why: &str) -> HookOut {
+    let stop = serde_json::json!({ "continue": false, "stopReason": format!("cpt stopped this session: {why}") });
+    HookOut { stdout: Some(stop.to_string()), stderr: Some(why.to_owned()), exit: 0 }
+}
+
+/// cpt's answer at `Stop` that keeps the session going to tell it `reason` first, in
+/// Claude Code's terms: `{"decision": "block", "reason"}`. [`Adapter::translate_answer`]
+/// puts it in the agent's.
+pub fn claude_block(reason: &str) -> HookOut {
+    HookOut { stdout: Some(serde_json::json!({ "decision": "block", "reason": reason }).to_string()), stderr: None, exit: 0 }
+}
+
 /// `mcp__<server>__<tool>`: the server.
 pub fn mcp_server_of(tool: &str) -> Option<&str> {
     tool.strip_prefix("mcp__").map(|t| t.split("__").next().unwrap_or_default())

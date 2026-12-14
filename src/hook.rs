@@ -114,16 +114,10 @@ pub fn devin(input: &str, env: &HookEnv, cwd: &Path) -> Option<String> {
 pub fn run(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -> HookOut {
     let translated = translated(adapter, input);
     let input = translated.as_str();
-    // Antigravity (whose payload has only `hookEventName`) goes on with `continue`; the
-    // others with Claude Code's `block`. Told by the payload, not by the adapter's name, so
-    // a loaded adapter answers as the built-in one.
-    let antigravity = serde_json::from_str::<Value>(input).is_ok_and(|v| v.get("hook_event_name").is_none() && v.get("hookEventName").is_some());
-    let go_on = if antigravity { "continue" } else { "block" };
-    let event = serde_json::from_str::<Value>(input).ok().and_then(|mut v| {
-        as_claude(&mut v);
-        v["hook_event_name"].as_str().map(str::to_owned)
-    });
-    let mut out = stop_with(input, env, hook_cwd, go_on).unwrap_or_else(|| decide(adapter, input, event.as_deref(), env, hook_cwd));
+    let event = serde_json::from_str::<Value>(input).ok().and_then(|v| v["hook_event_name"].as_str().map(str::to_owned));
+    // cpt's answers to events other than a tool call are in Claude Code's terms; the
+    // adapter puts them in its agent's below.
+    let mut out = stop(input, env, hook_cwd).unwrap_or_else(|| decide(adapter, input, event.as_deref(), env, hook_cwd));
     // Said the way the agent reads an answer to this event (see [`Adapter::translate_answer`]).
     if let Some(e) = event.as_deref() {
         adapter.translate_answer(e, &mut out);
@@ -145,8 +139,7 @@ fn decide(adapter: &dyn Adapter, input: &str, event: Option<&str>, env: &HookEnv
                 let _ = std::fs::create_dir_all(mark.parent().unwrap_or(&mark));
                 let _ = std::fs::write(&mark, &why);
             }
-            let stop = json!({ "continue": false, "stopReason": format!("cpt stopped this session: {why}") });
-            HookOut { stdout: Some(stop.to_string()), stderr: Some(why), exit: 0 }
+            crate::adapter::claude_stop(&why)
         }
         (_, Verdict::Deny(why)) => adapter.render(Some(&why)),
         // An agent with no way to say "allow" keeps its own question.
@@ -170,13 +163,9 @@ enum Verdict {
 /// `Stop` (Claude Code's form, which Codex shares): when messages from other sessions came
 /// that it has not been told of, it does not stop yet but is told to read them. Each
 /// message is told once, so a session is never held for long. Anything else: `None`.
+/// The answer is in Claude Code's terms; [`run`] has the adapter put it in its agent's.
 pub fn stop(input: &str, env: &HookEnv, hook_cwd: &Path) -> Option<HookOut> {
-    stop_with(input, env, hook_cwd, "block")
-}
-
-fn stop_with(input: &str, env: &HookEnv, hook_cwd: &Path, go_on: &str) -> Option<HookOut> {
-    let mut v: Value = serde_json::from_str(input).ok()?;
-    as_claude(&mut v);
+    let v: Value = serde_json::from_str(input).ok()?;
     if v["hook_event_name"] != "Stop" {
         return None;
     }
@@ -187,13 +176,7 @@ fn stop_with(input: &str, env: &HookEnv, hook_cwd: &Path, go_on: &str) -> Option
     if let Some(Ok(me)) = env.session.map(CompartmentId::new) {
         let told = match crate::mail::take_outside(&root, &me, run) {
             Ok(t) => t,
-            Err(e) => {
-                return Some(HookOut {
-                    stdout: Some(json!({ "decision": go_on, "reason": format!("a message from outside could not be given: {e}") }).to_string()),
-                    stderr: None,
-                    exit: 0,
-                })
-            }
+            Err(e) => return Some(crate::adapter::claude_block(&format!("a message from outside could not be given: {e}"))),
         };
         if !told.is_empty() {
             let text = format!(
@@ -203,20 +186,14 @@ fn stop_with(input: &str, env: &HookEnv, hook_cwd: &Path, go_on: &str) -> Option
                 crate::mail::FENCE_RULE,
                 told.iter().map(crate::mail::render).collect::<Vec<_>>().join("\n\n")
             );
-            return Some(HookOut { stdout: Some(json!({ "decision": go_on, "reason": text }).to_string()), stderr: None, exit: 0 });
+            return Some(crate::adapter::claude_block(&text));
         }
     }
     match crate::mail::announce(&root, run) {
-        Ok(n) if n > 0 => Some(HookOut {
-            stdout: Some(
-                json!({ "decision": go_on,
-                        "reason": format!("{n} message(s) from other agent sessions of this compartment arrived. \
-                                           Read them with the cpt tool talk_inbox, and answer if they need it, before you finish.") })
-                .to_string(),
-            ),
-            stderr: None,
-            exit: 0,
-        }),
+        Ok(n) if n > 0 => Some(crate::adapter::claude_block(&format!(
+            "{n} message(s) from other agent sessions of this compartment arrived. \
+             Read them with the cpt tool talk_inbox, and answer if they need it, before you finish."
+        ))),
         _ => Some(quiet),
     }
 }
@@ -244,7 +221,6 @@ fn verdict_of(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path
         if translate {
             adapter.translate_hook(&mut v);
         }
-        as_claude(&mut v);
         if v["cwd"].as_str().is_none_or(str::is_empty) {
             let dir = adapter.describe().cwd_env.and_then(std::env::var_os).map(PathBuf::from).unwrap_or_else(|| hook_cwd.to_path_buf());
             v["cwd"] = json!(dir);
@@ -279,29 +255,9 @@ fn translated(adapter: &dyn Adapter, input: &str) -> String {
     }
 }
 
-/// A payload in Antigravity's terms (`hookEventName`, `conversationId`, `toolCall {name,
-/// args}`) read as Claude Code's; one in Claude Code's terms is left as it is.
-fn as_claude(v: &mut Value) {
-    let Value::Object(m) = v else { return };
-    let copy = |m: &mut serde_json::Map<String, Value>, from: Value, to: &str| {
-        if !m.contains_key(to) && !from.is_null() {
-            m.insert(to.to_owned(), from);
-        }
-    };
-    let (event, conv, call) = (m.get("hookEventName").cloned(), m.get("conversationId").cloned(), m.get("toolCall").cloned());
-    copy(m, event.unwrap_or(Value::Null), "hook_event_name");
-    copy(m, conv.unwrap_or(Value::Null), "session_id");
-    if let Some(c) = call {
-        copy(m, c["name"].clone(), "tool_name");
-        copy(m, c["args"].clone(), "tool_input");
-    }
-}
-
 /// The reason of a denial [`deny`] wrote.
 pub fn denied_reason(out: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(out).ok()?;
-    let h = &v["hookSpecificOutput"];
-    (h["permissionDecision"] == "deny").then(|| h["permissionDecisionReason"].as_str().unwrap_or("refused").to_owned())
+    crate::adapter::claude_denied_reason(out)
 }
 
 pub fn deny(reason: &str) -> String {

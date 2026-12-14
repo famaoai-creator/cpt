@@ -514,6 +514,18 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("kwalletd", "a credential store's files"),
         ("login keychain", "a credential store chosen by the core"),
         ("Credential Manager", "a credential store chosen by the core"),
+        // How a hook's answer is written, and how an agent's hook payload reads, are the
+        // adapters' (Adapter::render, translate_hook, translate_answer; cpt_adapter::claude_*).
+        ("\"hookSpecificOutput\"", "a hook answer's shape"),
+        ("\"permissionDecision", "a hook answer's shape"),
+        ("\"continue\": false", "a hook answer's shape"),
+        ("\"decision\": \"block\"", "a hook answer's shape"),
+        ("\"decision\": \"continue\"", "an agent's hook answer"),
+        ("\"decision\": go_on", "an agent's hook answer chosen by the core"),
+        ("\"hookEventName\"", "an agent's hook payload"),
+        ("\"conversationId\"", "an agent's hook payload"),
+        ("\"toolCall\"", "an agent's hook payload"),
+        ("antigravity", "an agent told apart by the core"),
     ];
     // Lines that may still say one of them, and why.
     // None today. Still named in the core because no extension point serves them yet:

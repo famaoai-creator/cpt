@@ -1,0 +1,70 @@
+//! The bytes each agent's hook prints, now that the adapters say them: a refusal, a
+//! session stopped at its start, and the refusal's reason read back. What is decided stays
+//! cpt's; only the way it is said is the adapter's (see `the_stop_hook_*` in mail.rs for
+//! `Stop`).
+use cpt::adapter::{by_name, HookOut};
+use cpt::hook::{self, HookEnv};
+use serde_json::json;
+#[path = "support/tree.rs"]
+mod tree;
+
+/// A JSON string, escaped as serde_json writes it.
+fn s(text: &str) -> String {
+    serde_json::to_string(text).unwrap()
+}
+
+/// A start that cannot be checked stops the session: Claude Code's `continue: false` (which
+/// Antigravity and the others read as it is), Cursor's own fields and exit 2.
+#[test]
+fn a_session_that_cannot_start_is_stopped_in_each_agents_terms() {
+    let t = tree::Tree::new();
+    t.write("b/.label.toml", "compartment = \"b\"\n");
+    let cwd = t.root.join("b");
+    // A compartment that is no name: the start cannot be pinned.
+    let env = HookEnv { session: Some("Not A Name"), ..HookEnv::default() };
+    let claude = json!({ "hook_event_name": "SessionStart", "cwd": cwd, "session_id": "c" }).to_string();
+    let agy = json!({ "hookEventName": "SessionStart", "cwd": cwd, "conversationId": "c" }).to_string();
+    let cursor = json!({ "hook_event_name": "sessionStart", "cwd": cwd }).to_string();
+    for (name, input) in [("claude", &claude), ("codex", &claude), ("devin", &claude), ("grok", &claude), ("agy", &agy), ("cursor", &cursor)] {
+        let out = hook::run(by_name(name).unwrap(), input, &env, &cwd);
+        let why = out.stderr.clone().expect(name);
+        assert!(why.starts_with("compartment check failed, refusing: "), "{name}: {why}");
+        let said = format!("cpt stopped this session: {why}");
+        let want = if name == "cursor" {
+            HookOut { stdout: Some(format!(r#"{{"continue":false,"user_message":{}}}"#, s(&said))), stderr: Some(why), exit: 2 }
+        } else {
+            HookOut { stdout: Some(format!(r#"{{"continue":false,"stopReason":{}}}"#, s(&said))), stderr: Some(why), exit: 0 }
+        };
+        assert_eq!(out, want, "{name}");
+    }
+}
+
+/// A refused tool call, byte for byte: Claude Code's `hookSpecificOutput` (Codex's, Devin's
+/// and Grok's too, as their adapters say it) and Antigravity's `decision: deny`, for a
+/// payload in its own terms; the reason reads back from Claude Code's form.
+#[test]
+fn a_refused_call_is_said_in_each_agents_terms() {
+    let t = tree::Tree::new();
+    t.write("b/.label.toml", "compartment = \"b\"\n");
+    let cwd = t.root.join("b");
+    let env = HookEnv { session: Some("b"), ..HookEnv::default() };
+    let claude = json!({ "hook_event_name": "PreToolUse", "cwd": cwd, "session_id": "c", "tool_name": "NoSuchTool", "tool_input": {} }).to_string();
+    let out = hook::run(by_name("claude").unwrap(), &claude, &env, &cwd);
+    let stdout = out.stdout.unwrap();
+    let why = hook::denied_reason(&stdout).expect("refused");
+    assert_eq!(
+        stdout,
+        format!(r#"{{"hookSpecificOutput":{{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":{}}}}}"#, s(&why))
+    );
+    assert_eq!((out.stderr, out.exit), (None, 0));
+    assert_eq!(hook::pre_tool_use(&claude, &env), Some(stdout.clone()), "the Claude Code hook says the same");
+    assert_eq!(hook::denied_reason(r#"{"decision":"block"}"#), None);
+
+    let agy = json!({ "hookEventName": "PreToolUse", "cwd": cwd, "conversationId": "c", "toolCall": { "name": "no_such_tool", "args": {} } }).to_string();
+    let out = hook::run(by_name("agy").unwrap(), &agy, &env, &cwd);
+    let why = out.stderr.clone().expect("refused");
+    assert_eq!(out, HookOut { stdout: Some(format!(r#"{{"decision":"deny","reason":{}}}"#, s(&why))), stderr: Some(why), exit: 0 });
+    // Read by the Claude adapter, the same payload names no tool: refused all the same.
+    let out = hook::run(by_name("claude").unwrap(), &agy, &env, &cwd);
+    assert!(hook::denied_reason(&out.stdout.unwrap()).unwrap().contains("missing tool_name"));
+}
