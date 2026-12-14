@@ -941,7 +941,7 @@ pub struct Ran {
     pub output: std::process::Output,
     pub timed_out: bool,
     /// The streams whose kept output is not all the program wrote: over [`Bounds::output`],
-    /// or still open when the call returned. A cut stream is never read as an answer.
+    /// or held open past [`Bounds::grace`]. A cut stream is never read as an answer.
     pub truncated: Truncated,
 }
 
@@ -960,7 +960,7 @@ impl Ran {
             return Err("it did not end within its deadline".into());
         }
         if self.truncated.stdout {
-            return Err("its output was cut (over the limit, or still open after it ended)".into());
+            return Err("its output was cut (over the limit, or held open after it ended)".into());
         }
         Ok(&self.output.stdout)
     }
@@ -1050,6 +1050,9 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     while !finished() && grace.elapsed() < b.grace {
         std::thread::sleep(Duration::from_millis(20));
     }
+    // A stream held open past the grace is cut: what holds it is stopped, and what it
+    // would have written is not there.
+    let held = (!out_reader.is_finished(), !err_reader.is_finished());
     if !finished() {
         crate::platform::stop(pid, crate::platform::Stop::Tree);
         let more = std::time::Instant::now();
@@ -1057,13 +1060,12 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    // A stream still open is cut too: what was read of it may not be all it says.
-    let take = |k: &Arc<Mutex<(Vec<u8>, bool)>>, ended: bool| {
+    let take = |k: &Arc<Mutex<(Vec<u8>, bool)>>, held: bool| {
         let (kept, over) = std::mem::take(&mut *k.lock().unwrap_or_else(|e| e.into_inner()));
-        (kept, over || !ended)
+        (kept, over || held)
     };
-    let (stdout, out_cut) = take(&out, out_reader.is_finished());
-    let (stderr, err_cut) = take(&err, err_reader.is_finished());
+    let (stdout, out_cut) = take(&out, held.0);
+    let (stderr, err_cut) = take(&err, held.1);
     Ok(Ran { output: std::process::Output { status, stdout, stderr }, timed_out, truncated: Truncated { stdout: out_cut, stderr: err_cut } })
 }
 
@@ -1156,6 +1158,18 @@ mod tests {
         let ran = run_bounded(sh("sleep 30"), b).unwrap();
         assert!(ran.timed_out);
         assert!(started.elapsed() < Duration::from_secs(10), "the stuck writer is not waited for");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_a_helper_in_its_group_holds_past_the_grace_is_cut() {
+        let b = || Bounds { grace: Duration::from_millis(200), ..Bounds::new(Some(Duration::from_secs(20)), 1024) };
+        // Stopped after the grace, its helper wrote no more: what was read is not all of it.
+        let ran = run_bounded(sh("echo answer; (sleep 30; echo more) & exit 0"), b()).unwrap();
+        assert!(!ran.timed_out && ran.truncated.stdout);
+        // Ended at once by the caller's choice, its output is whole.
+        let ran = run_bounded(sh("echo answer; (sleep 30; echo more) & exit 0"), Bounds { end_leftovers: true, ..b() }).unwrap();
+        assert_eq!(ran.whole_stdout().unwrap(), b"answer\n");
     }
 
     #[cfg(target_os = "linux")]
