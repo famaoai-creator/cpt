@@ -5,10 +5,13 @@
 //!
 //! What it holds to, for every caller:
 //! * a line is at most [`LINE_LIMIT`] bytes: a longer one is not cut, the session fails;
-//! * every request has a deadline: an answer not there by then fails the session. Lines are
-//!   written by a thread of their own, so a program that does not read what cpt writes holds
-//!   only that thread, never the deadline; one that lets [`WRITE_QUEUE`] lines pile up
-//!   unread fails the session at once;
+//! * at most [`READ_QUEUE`] lines read from the program wait for the caller: a program that
+//!   writes more than that while nobody reads (between requests) is held back by its full
+//!   pipe, not kept in memory;
+//! * every request has a deadline: an answer not there by then fails the session, however
+//!   many other lines keep coming before it. Lines are written by a thread of their own,
+//!   so a program that does not read what cpt writes holds only that thread, never the
+//!   deadline; one that lets [`WRITE_QUEUE`] lines pile up unread fails the session at once;
 //! * a request of the program's own is declined (`-32601`): nobody here answers for a person;
 //! * a session that failed (too long, too late, the program ended, a write failed) has its
 //!   program stopped, with what it started, and takes no more requests;
@@ -23,6 +26,10 @@ use std::time::Instant;
 
 /// The most bytes of one line read from the program (a tool's whole answer is one line).
 pub const LINE_LIMIT: usize = 64 << 20;
+
+/// The most lines read from the program that wait for the caller to take them. More: the
+/// reader waits, and the program with it once its pipe is full.
+pub const READ_QUEUE: usize = 16;
 
 /// The most lines written to the program that may wait for it to read them (cpt's own
 /// requests and its declines of the program's). More: the program is not reading.
@@ -85,7 +92,7 @@ impl Lines {
             stop(&mut child);
             return Err(std::io::Error::other("the program's stdio is not piped"));
         };
-        let (tx, lines) = mpsc::channel();
+        let (tx, lines) = mpsc::sync_channel(READ_QUEUE);
         std::thread::spawn(move || read_lines(stdout, &tx));
         let (writes, queue) = mpsc::sync_channel(WRITE_QUEUE);
         std::thread::spawn(move || write_lines(stdin, queue));
@@ -114,8 +121,13 @@ impl Lines {
     /// The program's next line (without its newline), waiting until `until` at most:
     /// [`Failure::Late`] then, [`Failure::Ended`] once its output is closed,
     /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it).
+    /// Past `until` it is late even with lines waiting: a program that never stops writing
+    /// cannot hold the caller past its deadline.
     pub fn next(&mut self, until: Instant) -> Result<Vec<u8>, Failure> {
         let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(Failure::Late);
+        }
         match self.lines.recv_timeout(left) {
             Ok(Line::Text(l)) => Ok(l),
             Ok(Line::TooLong) => Err(Failure::TooLong),
@@ -221,7 +233,8 @@ fn write_lines(mut stdin: ChildStdin, queue: Receiver<Vec<u8>>) {
 }
 
 /// The program's lines, each at most [`LINE_LIMIT`] bytes; a longer one ends the reading.
-fn read_lines(out: ChildStdout, tx: &mpsc::Sender<Line>) {
+/// Each waits for room in the queue: the program is held back while the caller does not read.
+fn read_lines(out: ChildStdout, tx: &SyncSender<Line>) {
     let mut r = BufReader::new(out);
     loop {
         let mut buf = Vec::new();
@@ -336,6 +349,49 @@ mod tests {
         assert!(matches!(&e, Failure::Write(w) if w.contains("unread")), "{e:?}");
         assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
         assert!(e.text("MCP server 'x'", "initialize").contains("cpt stopped it"));
+    }
+
+    #[test]
+    fn a_program_that_never_stops_writing_cannot_hold_a_request_past_its_deadline() {
+        // Notifications without end, faster than they are read, and no answer: there is
+        // always a line waiting.
+        let mut s = sh(r#"read a; exec yes '{"jsonrpc":"2.0","method":"notifications/progress"}'"#);
+        let t = Instant::now();
+        assert_eq!(s.call("initialize", json!({}), Instant::now() + Duration::from_millis(500)), Err(Failure::Late));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(s.lines.child.try_wait().unwrap().is_some(), "the program was stopped");
+    }
+
+    #[test]
+    fn what_the_program_writes_while_nobody_reads_waits_in_its_pipe_not_in_memory() {
+        let dir = std::env::temp_dir().join(format!("cpt-stdio-rpc-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let done = dir.join("done");
+        // Far more than the queue, the reader's buffer and a pipe hold together.
+        let n = 20_000;
+        let mut c = Command::new("sh");
+        c.args([
+            "-c",
+            &format!(r#"i=0; while [ $i -lt {n} ]; do echo '{{"jsonrpc":"2.0","method":"n"}}'; i=$((i+1)); done; : > '{}'; sleep 30"#, done.display()),
+        ])
+        .stderr(Stdio::null());
+        let mut lines = Lines::start(c).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!done.exists(), "the program was held back while nobody read");
+        // The queue is full, and the caller's time is up: it is late, lines or not.
+        assert_eq!(lines.next(Instant::now()), Err(Failure::Late));
+        let mut read = 0;
+        // Read, it goes on to its end.
+        let until = soon();
+        while read < n {
+            lines.next(until).unwrap();
+            read += 1;
+        }
+        while !done.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(done.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
