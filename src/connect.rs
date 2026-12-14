@@ -21,7 +21,7 @@
 //! [b-gemini]                       # an agent cpt has no adapter for built in: a
 //! kind = "llm"                     # WebAssembly adapter, pinned by its hash
 //! adapter = "adapters/gemini.wasm"   # relative to this folder
-//! adapter_sha256 = "<64 hex digits>"
+//! adapter_sha256 = "<64 lowercase hex digits>"
 //!
 //! [gmail]                          # a connector (an MCP server), started per compartment
 //! kind = "connector"
@@ -399,10 +399,10 @@ impl Connections {
                             if p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
                                 return Err(format!("'{name}': the adapter lives in cpt's config folder (a relative path without ..)").into());
                             }
-                            if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-                                return Err(format!("'{name}': adapter_sha256 must be 64 hex digits").into());
+                            if !cpt_client::is_sha256(&sha256) {
+                                return Err(format!("'{name}': adapter_sha256 must be 64 lowercase hex digits").into());
                             }
-                            (Agent::Wasm, Some(WasmRef { path, sha256: sha256.to_ascii_lowercase() }))
+                            (Agent::Wasm, Some(WasmRef { path, sha256 }))
                         }
                         _ => return Err(format!("'{name}': an adapter needs both adapter and adapter_sha256").into()),
                     };

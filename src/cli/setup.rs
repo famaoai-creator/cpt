@@ -55,7 +55,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     // One file as it is now (its sha256: what the caller wrote or saw), by the
                     // person, or for a program by a live `config` rule that names the file.
                     // The files that declare limits or grants stay the person's.
-                    if !valid_sha256(sha) {
+                    if !cpt_client::is_sha256(sha) {
                         return Err(CptError::usage("--sha256 takes the file's sha256 (64 lowercase hex)"));
                     }
                     cpt::ext::governed_path(&config, file)?;

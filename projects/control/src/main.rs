@@ -109,10 +109,6 @@ fn token(s: &str) -> bool {
     cpt_client::name::reference_ok(s)
 }
 
-fn valid_hash(hash: &str) -> bool {
-    hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// Every Work an approval was bound to is still bound, with the same opening, to the
 /// approval's project (`a`: the approval, `p`: its project).
 const WORK_STILL_BOUND: &str = "NOT EXISTS (
@@ -134,7 +130,7 @@ fn decide(db: &dyn Db, req: &Request, time: i64) -> Result<bool> {
     };
     match req.point {
         Point::Launch => {
-            let Some(task_sha256) = req.task_sha256.as_deref().filter(|hash| valid_hash(hash)) else {
+            let Some(task_sha256) = req.task_sha256.as_deref().filter(|hash| cpt_client::is_sha256(hash)) else {
                 return Ok(false);
             };
             // One conditional write both takes the one-time approval and reserves the
@@ -265,7 +261,7 @@ fn work_owner(db: &dyn Db, root: &str, compartment: &str, work: &str) -> Result<
 }
 
 fn bind_work(db: &dyn Db, project: &str, work: &str, hash: &str, actor: &str, time: i64) -> Result<Value> {
-    if !work.strip_prefix('w').is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())) || !valid_hash(hash) {
+    if !work.strip_prefix('w').is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())) || !cpt_client::is_sha256(hash) {
         return Err("expected a Work ID and its opening audit hash".into());
     }
     let p = project_row(db, project)?;
@@ -311,7 +307,7 @@ impl WorkApproval<'_> {
 }
 
 fn approve_work(db: &dyn Db, a: WorkApproval<'_>, time: i64) -> Result<Value> {
-    if !valid_hash(a.task_sha256) || !valid_hash(a.opening) {
+    if !cpt_client::is_sha256(a.task_sha256) || !cpt_client::is_sha256(a.opening) {
         return Err("planned task and Work opening hashes must be lowercase SHA-256".into());
     }
     let identity = cpt_client::sha256_hex(serde_json::to_vec(&(a.project, a.opening))?);
@@ -459,7 +455,7 @@ fn main() -> Result<()> {
             if reference.starts_with("workflow:project:") {
                 return Err("project execution references require a Work-bound approval".into());
             }
-            if !valid_hash(task_sha256) {
+            if !cpt_client::is_sha256(task_sha256) {
                 return Err("invalid task SHA-256".into());
             }
             let expires = positive_expiry(expires, time)?;

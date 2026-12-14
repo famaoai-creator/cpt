@@ -48,7 +48,6 @@ use crate::model::Panel;
 use crate::source::Source;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
@@ -159,47 +158,24 @@ fn resolve_panel_file(file: &Path, base: Option<&Path>) -> Result<PathBuf, Strin
     Ok(base.join(file))
 }
 
-fn valid_pin(pin: &str) -> bool {
-    pin.len() == 64 && pin.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
 fn settings_file_base(v: &Value) -> Option<PathBuf> {
     v["file"].as_str().and_then(|file| Path::new(file).parent()).map(Path::to_path_buf)
 }
 
-pub fn sha256_file(p: &Path) -> Result<String, String> {
-    let mut f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let mut h = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        h.update(&buf[..n]);
-    }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
+pub use cpt_client::sha256_file;
 
 /// Read a static panel once, hashing exactly the bytes that will be parsed. Reading and
 /// hashing separately would let a changed file pass the pin but supply different bytes.
 fn read_static_panel(p: &Path) -> Result<(Vec<u8>, String), String> {
-    let mut f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let mut h = Sha256::new();
+    const MAX: u64 = 1 << 20;
+    let f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
     let mut bytes = Vec::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = f.read(&mut buf).map_err(|e| format!("{}: {e}", p.display()))?;
-        if n == 0 {
-            break;
-        }
-        if bytes.len() + n > 1 << 20 {
-            return Err(format!("{} exceeds 1 MiB", p.display()));
-        }
-        h.update(&buf[..n]);
-        bytes.extend_from_slice(&buf[..n]);
+    f.take(MAX + 1).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+    if bytes.len() as u64 > MAX {
+        return Err(format!("{} exceeds 1 MiB", p.display()));
     }
-    Ok((bytes, h.finalize().iter().map(|b| format!("{b:02x}")).collect()))
+    let digest = cpt_client::sha256_hex(&bytes);
+    Ok((bytes, digest))
 }
 
 impl Extensions {
@@ -241,8 +217,8 @@ impl Extensions {
                 x.problems.push(format!("panel {:?}: a name of a-z, 0-9, -", p.name));
                 continue;
             }
-            if !valid_pin(&p.sha256) {
-                x.problems.push(format!("panel {}: sha256 is 64 hexadecimal digits", p.name));
+            if !cpt_client::is_sha256(&p.sha256) {
+                x.problems.push(format!("panel {}: sha256 is 64 lowercase hexadecimal digits", p.name));
                 continue;
             }
             match source {
@@ -256,8 +232,8 @@ impl Extensions {
             }
         }
         for w in s.view {
-            if !valid_pin(&w.sha256) {
-                x.problems.push(format!("view {}: sha256 is 64 hexadecimal digits", w.name));
+            if !cpt_client::is_sha256(&w.sha256) {
+                x.problems.push(format!("view {}: sha256 is 64 lowercase hexadecimal digits", w.name));
             } else if !cpt_client::name::ok(&w.name) || crate::model::VIEWS.contains(&w.name.as_str()) {
                 x.problems.push(format!("view {:?}: a new type's name (a-z, 0-9, -), not one the console draws", w.name));
             } else if !w.script.is_absolute() {
@@ -267,17 +243,18 @@ impl Extensions {
             }
         }
         for mut f in s.form {
-            if !cpt_client::name::ok(&f.name) || !valid_pin(&f.sha256) {
-                x.problems.push(format!("form {:?}: a name of a-z, 0-9, - and a sha256 of 64 hexadecimal digits", f.name));
+            if !cpt_client::name::ok(&f.name) || !cpt_client::is_sha256(&f.sha256) {
+                x.problems.push(format!("form {:?}: a name of a-z, 0-9, - and a sha256 of 64 lowercase hexadecimal digits", f.name));
                 continue;
             }
             let check_ok = match (&f.check, &f.check_sha256) {
                 (None, None) => true,
-                (Some(c), Some(pin)) => c.first().is_some_and(|c| Path::new(c).is_absolute()) && valid_pin(pin),
+                (Some(c), Some(pin)) => c.first().is_some_and(|c| Path::new(c).is_absolute()) && cpt_client::is_sha256(pin),
                 _ => false,
             };
             if !check_ok {
-                x.problems.push(format!("form {}: check[0] is an absolute path and check_sha256 its 64 hexadecimal digits (both, or neither)", f.name));
+                x.problems
+                    .push(format!("form {}: check[0] is an absolute path and check_sha256 its 64 lowercase hexadecimal digits (both, or neither)", f.name));
                 continue;
             }
             match resolve_panel_file(&f.file, base) {
@@ -289,9 +266,9 @@ impl Extensions {
             }
         }
         x.voice = match s.voice {
-            Some(v) if v.command.first().is_some_and(|c| Path::new(c).is_absolute()) && valid_pin(&v.sha256) => Some(v),
+            Some(v) if v.command.first().is_some_and(|c| Path::new(c).is_absolute()) && cpt_client::is_sha256(&v.sha256) => Some(v),
             Some(_) => {
-                x.problems.push("voice: command[0] is an absolute path and sha256 its 64 hexadecimal digits".into());
+                x.problems.push("voice: command[0] is an absolute path and sha256 its 64 lowercase hexadecimal digits".into());
                 None
             }
             None => None,

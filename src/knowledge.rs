@@ -129,8 +129,8 @@ pub fn flag(
     }
     let target = if target.trim() == "missing" { "missing".to_owned() } else { clean(target)? };
     if let Some(h) = sha256 {
-        if h.len() != 64 || !h.chars().all(|x| x.is_ascii_hexdigit()) {
-            return Err("sha256: the version read, 64 hex digits (or leave it out)".into());
+        if !cpt_client::is_sha256(h) {
+            return Err("sha256: the version read, 64 lowercase hex digits (or leave it out)".into());
         }
     }
     let one_line = |s: &str| s.lines().next().unwrap_or_default().chars().take(300).collect::<String>();

@@ -23,10 +23,8 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     ["--print", tail @ ..] => (print_only, rest) = (true, tail),
                     // Internal: `cpt ask` is the client (see below).
                     ["--client-cpt-ask", tail @ ..] => (from_ask, rest) = (true, tail),
-                    ["--require-gate-sha256", hash, tail @ ..] if from_ask && valid_sha256(hash) => (required_gate, rest) = (Some(*hash), tail),
-                    ["--ask-task-sha256", hash, tail @ ..] if from_ask && hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                        (ask_task_sha256, rest) = (Some(*hash), tail)
-                    }
+                    ["--require-gate-sha256", hash, tail @ ..] if from_ask && cpt_client::is_sha256(hash) => (required_gate, rest) = (Some(*hash), tail),
+                    ["--ask-task-sha256", hash, tail @ ..] if from_ask && cpt_client::is_sha256(hash) => (ask_task_sha256, rest) = (Some(*hash), tail),
                     // Internal: a session's cpt server starts this one to talk with (see cpt::mail).
                     ["--talk-peer-of", r, tail @ ..] if cpt::mail::valid_run(r) => (peer_of, rest) = (Some(*r), tail),
                     // Internal: a directing session's cpt server starts a member of its team.
@@ -340,7 +338,7 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             loop {
                 match rest {
                     ["--events", tail @ ..] => (events, rest) = (true, tail),
-                    ["--require-gate-sha256", hash, tail @ ..] if valid_sha256(hash) => (required_gate, rest) = (Some(*hash), tail),
+                    ["--require-gate-sha256", hash, tail @ ..] if cpt_client::is_sha256(hash) => (required_gate, rest) = (Some(*hash), tail),
                     ["--require-gate-sha256", ..] => return Err("expected a lowercase gate SHA-256".into()),
                     ["--ref", r, tail @ ..] => (ext_ref, rest) = (Some(*r), tail),
                     ["--carries", c, tail @ ..] => (carries, rest) = ([carries, vec![c.to_string()]].concat(), tail),

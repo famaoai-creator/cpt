@@ -64,8 +64,8 @@ impl Worker {
         if self.command.iter().any(|a| a.chars().any(crate::name::control)) {
             return say("command has a control character".into());
         }
-        if self.sha256.len() != 64 || !self.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return say("sha256 is the program's SHA-256, 64 hex digits (cpt runs no worker unpinned)".into());
+        if !cpt_client::is_sha256(&self.sha256) {
+            return say("sha256 is the program's SHA-256, 64 lowercase hex digits (cpt runs no worker unpinned)".into());
         }
         for (k, v) in &self.env {
             let plain = !k.is_empty() && k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');

@@ -168,8 +168,8 @@ pub fn load(config: &Path) -> Result<BTreeMap<String, Filter>, String> {
         if d.command.first().is_none_or(|c| !Path::new(c).is_absolute()) {
             return bad("command starts with an absolute path");
         }
-        if d.sha256.as_deref().is_none_or(|s| s.len() != 64 || !s.chars().all(|c| c.is_ascii_hexdigit())) {
-            return bad("sha256 pins its program (64 hex digits): a filter runs only pinned");
+        if !d.sha256.as_deref().is_some_and(cpt_client::is_sha256) {
+            return bad("sha256 pins its program (64 lowercase hex digits): a filter runs only pinned");
         }
     }
     Ok(f.filter)

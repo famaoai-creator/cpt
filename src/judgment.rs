@@ -94,8 +94,8 @@ pub fn load(config: &Path) -> Result<BTreeMap<String, Judge>, String> {
         if j.command.first().is_none_or(|c| !Path::new(c).is_absolute()) {
             return bad("command starts with an absolute path");
         }
-        if j.sha256.len() != 64 || !j.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-            return bad("sha256 pins its program (64 hex digits)");
+        if !cpt_client::is_sha256(&j.sha256) {
+            return bad("sha256 pins its program (64 lowercase hex digits)");
         }
         match j.kind {
             Kind::Bool if j.pass_at.is_some() || !j.options.is_empty() || !j.pass.is_empty() => {

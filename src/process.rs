@@ -40,8 +40,8 @@ impl Use {
         if self.file.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
             return bad("file is a name in the operator's processes folder, without '..'");
         }
-        if self.sha256.len() != 64 || !self.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-            return bad("sha256 pins the declaration (64 hex digits; cpt process check prints it)");
+        if !cpt_client::is_sha256(&self.sha256) {
+            return bad("sha256 pins the declaration (64 lowercase hex digits; cpt process check prints it)");
         }
         if let Some(s) = &self.shadow {
             s.as_use().check(name).map_err(|e| format!("{e} (its shadow)"))?;

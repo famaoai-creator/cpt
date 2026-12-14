@@ -227,8 +227,8 @@ pub fn sources(config: &Path) -> Result<BTreeMap<String, Source>, String> {
         if s.command.first().is_none_or(|c| !Path::new(c).is_absolute()) {
             return bad("command starts with the program's absolute path");
         }
-        if s.sha256.len() != 64 || !s.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-            return bad("sha256 pins the program (64 hex digits)");
+        if !cpt_client::is_sha256(&s.sha256) {
+            return bad("sha256 pins the program (64 lowercase hex digits)");
         }
         for h in &s.hosts {
             crate::egress::check_host(h).map_err(|e| format!("source '{id}': {e}"))?;

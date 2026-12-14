@@ -137,7 +137,7 @@ fn compare(cpt: &str, folder: &str, baseline: &str, candidate: &str, start: u64,
 pub(super) fn run(cpt: &str, folder: &str, action: &str, rest: &[String]) -> Result<()> {
     let client = cpt_client::Cpt::new(cpt).in_dir(folder);
     let load = |scope: &str, digest: &str| -> Result<Value> {
-        if digest.len() != 64 || !digest.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
+        if !cpt_client::is_sha256(digest) {
             return Err("expected a lowercase comparison SHA-256".into());
         }
         let saved = client

@@ -137,8 +137,8 @@ pub fn parse(text: &str) -> Result<Vec<Loop>, String> {
             return Err(bad("timeout is 1s at least, or \"none\""));
         }
         let sha256 = s("sha256").map(str::to_owned);
-        if sha256.as_ref().is_some_and(|h| h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit())) {
-            return Err(bad("sha256 is 64 hex digits"));
+        if sha256.as_deref().is_some_and(|h| !cpt_client::is_sha256(h)) {
+            return Err(bad("sha256 is 64 lowercase hex digits"));
         }
         out.push(Loop { name: name.clone(), compartment, program, args, every, stall_after, timeout, sha256 });
     }

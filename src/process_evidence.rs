@@ -57,13 +57,9 @@ pub fn measure(p: &Place, recipe: &str) -> Result<Value, String> {
     observations(p, recipe, start, Some(index.lines()))
 }
 
-fn valid_sha(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 pub fn adopt(p: &Place, recipe: &str, definition: &str, evaluation: &str, cutoff: u64, by: &str) -> Result<Value, String> {
     let (name, version) = recipe_ref(recipe)?;
-    if !valid_sha(definition) || !valid_sha(evaluation) {
+    if !cpt_client::is_sha256(definition) || !cpt_client::is_sha256(evaluation) {
         return Err("recipe definition and evaluation need lowercase SHA-256 digests".into());
     }
     let lock_dir = p.root.join(crate::audit::AUDIT_DIR);

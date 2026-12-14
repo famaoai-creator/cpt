@@ -46,7 +46,7 @@ fn plan(input: impl Read) -> Result<Plan, String> {
 type Openings<'a> = BTreeMap<&'a str, Option<&'a str>>;
 
 fn digest(v: &Value) -> Option<&str> {
-    v.as_str().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+    v.as_str().filter(|s| cpt_client::is_sha256(s))
 }
 
 fn openings(items: &[Value]) -> Result<Openings<'_>, String> {

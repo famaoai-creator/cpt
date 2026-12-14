@@ -63,6 +63,7 @@ pub fn log_path(root: &Path) -> PathBuf {
     root.join(AUDIT_DIR).join(LOG)
 }
 
+/// [`cpt_client::sha256_hex`], for byte slices (the one implementation).
 pub fn sha256_hex(bytes: &[u8]) -> String {
     cpt_client::sha256_hex(bytes)
 }

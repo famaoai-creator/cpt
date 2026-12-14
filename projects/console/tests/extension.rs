@@ -87,7 +87,7 @@ fn a_static_panel_loads_through_the_pinned_file_extension() {
     let x = ext(json!([{
         "name": "project-documents",
         "file": file,
-        "sha256": sha256_file(&file).unwrap().to_uppercase(),
+        "sha256": sha256_file(&file).unwrap(),
     }]));
     assert!(x.problems.is_empty(), "{:?}", x.problems);
     let panel = x.run_panel(&src, "project-documents", &json!({})).unwrap();
@@ -165,7 +165,11 @@ fn a_static_panel_pin_is_of_the_whole_file_and_the_size_limit_still_holds() {
 fn a_malformed_pin_is_a_settings_problem_before_anything_runs() {
     let x = ext(json!([{ "name": "bad-pin", "command": ["/bin/x"], "sha256": "00" }]));
     assert!(x.panels.is_empty());
-    assert!(x.problems.iter().any(|p| p.contains("64 hexadecimal digits")));
+    assert!(x.problems.iter().any(|p| p.contains("64 lowercase hexadecimal digits")));
+    // Uppercase is another spelling of the pin: refused, with the fix in the problem.
+    let x = ext(json!([{ "name": "bad-pin", "command": ["/bin/x"], "sha256": cpt_client::sha256_hex(b"x").to_uppercase() }]));
+    assert!(x.panels.is_empty());
+    assert!(x.problems.iter().any(|p| p.contains("bad-pin") && p.contains("lowercase")), "{:?}", x.problems);
 }
 
 #[test]

@@ -74,6 +74,8 @@ cpt check --as company-b write "$file"
 - 開示後のコピーや要約には[由来の制約](docs/reference/access.md#origin)が関わります。自動判断を任せる前に[影モードと統制](docs/reference/autonomy.md)を確認してください。鍵（読むだけの役割）のある規則が待たせた書き込みは、`cpt matter tick` と `cpt autonomy tick` が鍵に読ませて決めます。手でコマンドを打つ必要はありません（[鍵のある規則が待つもの](docs/reference/autonomy.md)）。
 - 仕事について人が書いたことと、セッションの質問・回答は、次のエージェントのタスク、レビュー役、鍵に伝わります。ただし、他の区画の情報を含む質問（`carries`）とその回答は伝わらず、そういう質問があることと、端末（`cpt queue`）で読めることだけが伝わります。Queue のファイルが読めないときも仕事は止まらず、タスクにはそのことが書かれます。鍵だけは記録が読めないと判定しません。
 
+設定に書く SHA-256 のピン（`tool-runtimes/*.json` の `sha256`、`filters.toml`・`judges.toml`・`sources.toml`・`loops.toml`・`backup.toml` の `[put.*]` の `sha256`、ラベルの `[process.*]` の `sha256`、`connections.toml` の `adapter_sha256`・`driver_sha256`、Console の `ext/console.toml` の `sha256`・`check_sha256`）は、小文字の16進64桁だけを受け付けます。以前は大文字も通りました。大文字のピンは `64 lowercase hex digits` のエラーで読み込まれないので、小文字に直してください（例：`tr A-F a-f`。Windows の `Get-FileHash` は大文字で出力します）。
+
 人向けの操作が拒否されたときは `cpt caller` の `unclear` を確認します。`launches` なら管理ルートの印と監査ディレクトリの種類・読み取り権限を、`parents` なら OS が親プロセスを照会できるかを確認してください。`.cpt` が通常ファイルやリンク切れになっている場合は、元の監査ディレクトリを復旧してください。判定できない間はセッションとして扱います。
 
 ## 人に残る判断

@@ -219,8 +219,8 @@ fn parse(text: &str, from: &str) -> Result<Vec<Record>, String> {
                 if !a.url.starts_with("https://") {
                     return Err(format!("{from}: artifact {k} must be fetched over https"));
                 }
-                if a.sha256.len() != 64 || !a.sha256.bytes().all(|b| b.is_ascii_hexdigit()) || a.sha256.bytes().all(|b| b == b'0') {
-                    return Err(format!("{from}: artifact {k} has no real sha256 pin"));
+                if !cpt_client::is_sha256(&a.sha256) || a.sha256.bytes().all(|b| b == b'0') {
+                    return Err(format!("{from}: artifact {k} has no real sha256 pin (64 lowercase hex digits)"));
                 }
                 if let Some(rp) = &a.relative_path {
                     inside(rp).map_err(|e| format!("{from}: artifact {k} relative_path {e}"))?;
@@ -295,13 +295,7 @@ pub struct Used {
     pub sha256: Option<String>,
 }
 
-pub fn sha256_file(p: &Path) -> Result<String, String> {
-    use sha2::{Digest, Sha256};
-    let mut file = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let mut hash = Sha256::new();
-    std::io::copy(&mut file, &mut hash).map_err(|e| format!("{}: {e}", p.display()))?;
-    Ok(format!("{:x}", hash.finalize()))
-}
+pub use cpt_client::sha256_file;
 
 impl Registry {
     /// The bundled records, then the operator's (`<config>/tool-runtimes/*.json`).

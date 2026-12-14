@@ -58,10 +58,6 @@ fn identifier(text: &str) -> bool {
     crate::name::ok(text)
 }
 
-fn sha256(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 pub struct Entry {
     pub engine: Engine,
     backend: Backend,
@@ -116,7 +112,7 @@ impl Entry {
 
         match manifest.transport {
             Transport::Command { argv, sha256: pin } => {
-                if !sha256(&pin)
+                if !cpt_client::is_sha256(&pin)
                     || !argv.first().is_some_and(|p| Path::new(p).is_absolute() && !p.contains(['{', '}']))
                     || argv.iter().any(|arg| arg.chars().any(char::is_control))
                     || !argv.iter().skip(1).any(|arg| arg.contains("{in}"))
@@ -135,7 +131,7 @@ impl Entry {
             Transport::Wasm { path, sha256: pin, tools, optional_tools, options } => {
                 if path.is_empty()
                     || !Path::new(&path).components().all(|part| matches!(part, Component::Normal(_)))
-                    || !sha256(&pin)
+                    || !cpt_client::is_sha256(&pin)
                     || tools.iter().any(|id| !crate::name::id_ok(id))
                     || optional_tools.iter().any(|id| !crate::name::id_ok(id))
                 {

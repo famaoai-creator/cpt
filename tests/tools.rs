@@ -126,6 +126,11 @@ fn records_that_could_escape_or_skip_the_hash_are_refused() {
     m.add("x", &bad.to_string());
     let e = Registry::load(Some(&m.config), &m.state).err().unwrap();
     assert!(e.contains("no real sha256 pin"), "{e}");
+    // Uppercase is another spelling of the hash: refused, and the error says how to write it.
+    bad["tools"][0]["managed_binary"]["artifacts"]["darwin-arm64"]["sha256"] = "A".repeat(64).into();
+    m.add("x", &bad.to_string());
+    let e = Registry::load(Some(&m.config), &m.state).err().unwrap();
+    assert!(e.contains("no real sha256 pin (64 lowercase hex digits)"), "{e}");
     bad["tools"][0]["managed_binary"]["artifacts"]["darwin-arm64"] = serde_json::json!({ "url": "http://example.invalid/x", "sha256": "a".repeat(64) });
     m.add("x", &bad.to_string());
     let e = Registry::load(Some(&m.config), &m.state).err().unwrap();

@@ -278,8 +278,8 @@ impl Engine {
                     return Err(format!("engine '{name}': the driver lives in cpt's config folder (a relative path without ..)"));
                 }
                 match &self.driver_sha256 {
-                    Some(h) if h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()) => {}
-                    _ => return Err(format!("engine '{name}': a driver module needs driver_sha256 (64 hex digits)")),
+                    Some(h) if cpt_client::is_sha256(h) => {}
+                    _ => return Err(format!("engine '{name}': a driver module needs driver_sha256 (64 lowercase hex digits)")),
                 }
             }
         }
