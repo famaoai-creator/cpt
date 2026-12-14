@@ -1,6 +1,6 @@
 schema = "cpt.kit/1"
 name = "software-factory"
-version = 10
+version = 11
 description = "Continuous development loop for any project: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; before the reviewer reads a delivery and again after accept, cpt runs the project's full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, on failed CI and on a conflict with the base, asks for the merge once every check passed (the person's, unless they write a rule for it), follows the base's checks after its own merge and tells the person at once when they fail, and removes the worktree once the PR is merged or closed. What the tests and checks are is the operator's project definition, apart from the kit."
 processes = ["processes/develop.toml"]
 skills = ["skills/implementer", "skills/scout"]
@@ -136,12 +136,23 @@ tools = ["workspace", "test", "checks", "project", "remove", "rename", "review_n
 mode = "live"
 
 # Removing a matter's tree once its pull request is merged or closed: the connector checks
-# the PR's state itself and refuses otherwise, so nothing still wanted is lost. (release,
-# which removes a tree whatever its PR, stays the person's.)
+# the PR's state itself and refuses otherwise, so nothing still wanted is lost.
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
 tools = ["tidy"]
+irreversible = true
+mode = "live"
+
+# Releasing an ended matter's tree (develop.toml's end, asked once the matter ended however
+# it ended): what the tree held uncommitted is saved first as work/removed/<matter>.patch with
+# its base commit, and without that folder the connector removes nothing. A matter's session
+# asks only for what its state lists, and no state lists release: an ended matter asks for its
+# own tree only. Without this rule each ended matter's release waits for you (cpt queue).
+[[rule]]
+decision = "act"
+compartment = "<compartment>"
+tools = ["release"]
 irreversible = true
 mode = "live"
 

@@ -209,8 +209,10 @@ fn each_matter_works_in_its_own_tree_and_idle_build_output_is_pruned() {
         assert!(trees.join(m).join("MERGED.md").is_file(), "from origin/main: {v}");
     }
     assert!(call(&e, &path, "workspace", json!({"matter": "m1"}))["summary"].as_str().unwrap().contains("kept"));
+    // Every tree in use: no error, a wait that says when to ask again.
     let v = call(&e, &path, "workspace", json!({"matter": "m3"}));
-    assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains("DEV_MCP_MAX_TREES"), "{v}");
+    assert!(v["status"] == "full" && v["again_after"] == 300 && v["summary"].as_str().unwrap().contains("DEV_MCP_MAX_TREES"), "{v}");
+    assert!(!v["summary"].as_str().unwrap().contains("release the trees of"), "names no matter as dropped: {v}");
     for bad in ["../x", "M1", ""] {
         assert_eq!(call(&e, &path, "workspace", json!({"matter": bad}))["status"], "error", "{bad}");
     }
@@ -1286,6 +1288,10 @@ fn the_process_sends_failed_ci_to_the_implementer_and_a_conflict_to_verify_and_w
         ("follow_base", "merge.checks", "failed", "base_broken"),
         ("follow_base", "merge.checks", "unknown", "base_broken"),
         ("base_broken", "dev:base_checks", "success", "done"),
+        // Every tree in use: the matter waits, and goes on by itself once one is free.
+        ("prepare", "dev:workspace", "success", "implement"),
+        ("prepare", "dev:workspace", "full", "wait_tree"),
+        ("wait_tree", "dev:workspace", "success", "implement"),
         // Checks that did not run are asked to run again, never sent to the implementer nor
         // told as a broken base; no more to ask, the person is told and the matter waits.
         ("review", "pr.checks", "not_run", "rerun_ci"),
@@ -1313,6 +1319,13 @@ fn the_process_sends_failed_ci_to_the_implementer_and_a_conflict_to_verify_and_w
     let rerunning: std::collections::BTreeSet<&str> =
         p.state.iter().filter(|(_, s)| s.action("dev:rerun_not_run").is_some()).map(|(n, _)| n.as_str()).collect();
     assert_eq!(rerunning, ["rerun_base", "rerun_ci", "rerun_merged"].into());
+    assert_eq!(goes("wait_tree", "dev:workspace", "full"), None, "it waits, asked again after again_after");
+    let w = &p.state["wait_tree"];
+    assert!(w.exclusive.is_none() && w.timeout.is_none() && w.on_enter.as_deref() == Some("dev:workspace"), "no slot, no hold");
+    // However a matter ends, its tree is released: the end write, bound to its own tree.
+    let end = p.end.as_ref().expect("an end");
+    assert_eq!((end.tool.as_str(), end.args["matter"].as_str()), ("dev:release", Some("{matter.id}")));
+    assert!(!p.state.values().any(|s| s.action("dev:release").is_some()), "no state's session asks for it");
     for word in ["failed", "unknown"] {
         assert_eq!(goes("wait_base", "base.checks", word), None, "{word}: it waits");
     }
@@ -1364,6 +1377,73 @@ fn the_kits_develop_process_passes_the_check() {
     let o = tree::cpt().args(["process", "check", p.to_str().unwrap()]).output().unwrap();
     let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
     assert!(o.status.success() && v["ok"] == true, "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+}
+
+/// An ended matter's tree is released (the process's end asks): one with nothing uncommitted
+/// goes; one with changes never committed is saved first as a patch named after the matter,
+/// with its base commit, or not removed at all without a place for it. Every tree in use is a
+/// wait, and a released one lets the waiting matter have its own.
+#[test]
+fn an_ended_matters_tree_is_released_saving_what_was_not_committed_and_frees_a_place() {
+    let t = tempfile::tempdir().unwrap();
+    let base = t.path().canonicalize().unwrap();
+    let (repo, trees, kept) = (base.join("c/repo"), base.join("c/trees"), base.join("c/work/removed"));
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    for (f, text) in [("README.md", "readme\n"), ("old.md", "old\n")] {
+        tree::w(&repo.join(f), text);
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base"]);
+    let s = |p: &Path| p.to_str().unwrap().to_owned();
+    let mut env = vec![
+        ("DEV_MCP_ALLOWED_ROOT", s(&repo)),
+        ("DEV_MCP_DEFAULT_DIR", s(&repo)),
+        ("DEV_MCP_TREES", s(&trees)),
+        ("DEV_MCP_PROJECT", definition(&base, "p", json!({"test": {"argv": ["true"]}}))),
+        ("DEV_MCP_MIN_FREE_GB", "0".to_owned()),
+        ("DEV_MCP_MIN_FREE_MEM_GB", "0".to_owned()),
+        ("DEV_MCP_MAX_TREES", "2".to_owned()),
+    ];
+    let path = std::env::var("PATH").unwrap();
+    for m in ["m1", "m2"] {
+        assert_eq!(call(&env, &path, "workspace", json!({"matter": m}))["status"], "success");
+    }
+    // The limit reached: m3 waits.
+    assert_eq!(call(&env, &path, "workspace", json!({"matter": "m3"}))["status"], "full");
+
+    // m1 holds changes never committed: changed, new and removed files, its build output apart.
+    let m1 = trees.join("m1");
+    tree::w(&m1.join("README.md"), "changed\n");
+    tree::w(&m1.join("docs/new.md"), "new\n");
+    fs::remove_file(m1.join("old.md")).unwrap();
+    tree::w(&m1.join(".sf-target/blob"), "built\n");
+    // Without a place to save them, nothing is removed.
+    let v = call(&env, &path, "release", json!({"matter": "m1"}));
+    assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains("DEV_MCP_KEPT"), "{v}");
+    assert!(m1.join("docs/new.md").is_file());
+    env.push(("DEV_MCP_KEPT", s(&kept)));
+    let v = call(&env, &path, "release", json!({"matter": "m1"}));
+    assert_eq!((v["status"].as_str(), v["removed"].as_bool()), (Some("success"), Some(true)), "{v}");
+    assert!(!m1.exists());
+    let patch = kept.join("m1.patch");
+    assert_eq!(v["saved"].as_str(), Some(s(&patch).as_str()), "{v}");
+    let text = fs::read_to_string(&patch).unwrap();
+    let head = String::from_utf8_lossy(&Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&repo).output().unwrap().stdout).trim().to_owned();
+    assert!(text.contains(&format!("Base commit: {head}")), "{text}");
+    assert!(text.contains("+changed") && text.contains("docs/new.md") && text.contains("deleted file") && !text.contains(".sf-target"), "{text}");
+    // It applies to its base as it was.
+    let check = Command::new("git").args(["apply", "--check", s(&patch).as_str()]).current_dir(&repo).output().unwrap();
+    assert!(check.status.success(), "{}", String::from_utf8_lossy(&check.stderr));
+
+    // The place is free: m3 has its tree.
+    assert_eq!(call(&env, &path, "workspace", json!({"matter": "m3"}))["status"], "success");
+    // m2 has nothing uncommitted: it goes, nothing saved. Released again: no tree, no error.
+    let v = call(&env, &path, "release", json!({"matter": "m2"}));
+    assert!(v["status"] == "success" && v["removed"] == true && v["saved"].is_null(), "{v}");
+    let v = call(&env, &path, "release", json!({"matter": "m2"}));
+    assert_eq!((v["status"].as_str(), v["removed"].as_bool()), (Some("success"), Some(false)), "{v}");
+    assert!(!kept.join("m2.patch").exists());
 }
 
 /// The implementer's file tools only write: the connector removes and renames one file of the

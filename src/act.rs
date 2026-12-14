@@ -210,17 +210,25 @@ pub fn matter_allows(
     args: &Value,
 ) -> Result<MatterCtx, crate::CptError> {
     let m = crate::matter::load(root, c)?.remove(matter).ok_or_else(|| crate::CptError::not_found(format!("no matter {matter} in {c}")))?;
-    if m.status != crate::matter::Status::Active {
-        return Err(format!("matter {matter} is no longer active").into());
-    }
-    if let Some(h) = crate::autonomy::held(state, &crate::matter::scopes(c, &m.process, &m.id))? {
-        return Err(format!("matter {matter} is held ({}): {}", h.scope, h.reason).into());
+    let ended = m.status != crate::matter::Status::Active;
+    let held = crate::autonomy::held(state, &crate::matter::scopes(c, &m.process, &m.id))?;
+    let held_err = |h: &crate::autonomy::Hold| crate::CptError::from(format!("matter {matter} is held ({}): {}", h.scope, h.reason));
+    if let Some(h) = held.as_ref().filter(|_| !ended) {
+        return Err(held_err(h));
     }
     let compartment = crate::intake::compartments(root)?.into_iter().find(|x| &x.id == c).ok_or_else(|| format!("'{c}' is not active"))?;
     let (p, _) = crate::matter::declaration(config, &compartment, &m.process)?;
-    let Some(allowed) = p.state.get(&m.state).and_then(|s| s.action(action)) else {
+    // An ended matter asks for one write only: its process's end, never a state's.
+    let allowed = if ended { p.end.as_ref().filter(|a| a.tool == action) } else { p.state.get(&m.state).and_then(|s| s.action(action)) };
+    let Some(allowed) = allowed else {
+        if ended {
+            return Err(format!("matter {matter} is no longer active").into());
+        }
         return Err(format!("matter {matter} is in state {}, where {action} is not one of its actions", m.state).into());
     };
+    if let Some(h) = &held {
+        return Err(held_err(h));
+    }
     crate::process::args_bound(&allowed.args, args, &m.vars).map_err(|why| format!("matter {matter}, state {}: {action}: {why}", m.state))?;
     Ok(MatterCtx {
         id: m.id.clone(),
