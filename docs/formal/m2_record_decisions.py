@@ -1,7 +1,9 @@
-"""M2: a record rule's decisions (src/autonomy/decide.rs consider/record, src/cli/decide.rs).
+"""M2: a record rule's decisions (src/autonomy/decide.rs consider = gather + src/autonomy/kernel.rs
+decide, src/autonomy/decide.rs record, src/cli/decide.rs).
 
 Processes (ticks) decide events concurrently. Each:
-  consider  (no lock): held? -> person; not_after_rule_accept? -> person; today's live >= daily? -> person
+  consider  (no lock; gather reads the facts, kernel::decide decides on them):
+            held? -> person; not_after_rule_accept? -> person; today's live >= daily? -> person
   record    (under the autonomy lock, atomic): held? -> person;
             a live decision on this subject already? -> Live again (nothing written);
             today's live >= daily? -> person; else append Live + one "decided" audit row -> Live fresh

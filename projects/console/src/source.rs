@@ -28,9 +28,9 @@ pub fn find_cpt(named: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(beside) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(exe))).filter(|p| p.is_file()) {
         return Ok(beside);
     }
-    std::env::var_os("PATH")
-        .and_then(|p| std::env::split_paths(&p).map(|d| d.join(exe)).find(|p| p.is_file() && p.is_absolute()))
-        .ok_or_else(|| "cpt was not found: give it (--cpt /absolute/path/cpt), or put it beside cpt-console or on PATH".into())
+    std::env::var_os("PATH").and_then(|p| cpt_client::platform::find_on(exe, &p)).ok_or_else(|| {
+        format!("cpt was not found: give it (--cpt /absolute/path/cpt), or put it beside cpt-console or on PATH ({})", cpt_client::platform::SEARCHED)
+    })
 }
 
 /// The managed tree: the one named, else the one `from` is in (cpt's rule, `cpt_client::layout`).

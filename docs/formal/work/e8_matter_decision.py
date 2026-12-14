@@ -1,7 +1,7 @@
 """E8: an edge that waits for a decision by a named one, confirmed, is passed only by such a
 decision (crates/cpt-work/src/matter.rs: the `Kind::Decision` arm of `cause_for`; src/matter.rs:
-its ledger reading in `cause_for`; src/ledger.rs: fold, standing; crates/cpt-work/src/process.rs:
-Cause::takes_decision).
+its ledger reading in `cause_for`; crates/cpt-work/src/ledger.rs: fold; src/ledger.rs: issues,
+standing; crates/cpt-work/src/process.rs: Cause::takes_decision).
 
 One issue of the ledger, and one matter waiting in a state whose edge is
     cause = { decision = "<case>/<issue>", by = "<X>", confirmed = true }

@@ -149,6 +149,7 @@ pub use cpt_work::work::word_of;
 mod cedar_text;
 mod decide;
 mod holds;
+mod kernel;
 mod load;
 mod matching;
 mod oversight;
@@ -158,8 +159,9 @@ mod tests;
 mod zone;
 
 pub use cedar_text::{as_cedar, binding};
-pub use decide::{consider, decide, goes_on, ledger, live_on, person_decided, record, still_live, Ask, Considered, Decided, Outcome, Ready};
+pub use decide::{consider, decide, gather, goes_on, ledger, live_on, person_decided, record, still_live, Ask, Considered, Decided, Outcome, Ready};
 pub use holds::{check_scope, held, hold, holds, unhold, unhold_by_rule, Hold};
+pub use kernel::Facts;
 pub use load::load;
 pub use matching::{scope_compartment, scopes_of};
 pub use oversight::{check, digest, handoff_outcome, rule_outcome, samples};

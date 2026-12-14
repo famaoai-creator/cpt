@@ -6,6 +6,8 @@ description = "An MCP server that drives an installed Chrome or Edge over the De
 license = "MIT"
 
 [dependencies]
+# The one PATH lookup (cpt_client::platform::find_on).
+cpt-client = { path = "../../crates/cpt-client" }
 serde_json = "1"
 sha2 = "0.10"
 getrandom = "0.2"

@@ -39,19 +39,27 @@ use crate::label::CompartmentId;
 use crate::locate::locate;
 use crate::origin::Origin;
 use crate::work::Place;
+use cpt_work::ledger::text;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-pub const ACCESS: &str = "ledger";
+pub use cpt_work::ledger::{fold, Actor, View, ACCESS};
+/// A file that shows a decision was taken (see [`cpt_work::ledger::Evidence`]), its marks
+/// the host's [`Origin`], checked as they are read.
+pub type Evidence = cpt_work::ledger::Evidence<Origin>;
+/// The decision that stands on an issue (see [`cpt_work::ledger::Decision`]).
+pub type Decision = cpt_work::ledger::Decision<Origin>;
+/// One issue, folded (see [`cpt_work::ledger::Issue`]).
+pub type Issue = cpt_work::ledger::Issue<Origin>;
+
 pub const POLICY_FILE: &str = "ledger.toml";
 pub const TYPES: &[&str] = &["raised", "proposed", "decided", "confirmed", "reopened", "withdrawn", "corrected"];
 /// Events only a person records, or a program by a live `decisions` rule (`policy:` by).
 pub const PERSON_ONLY: &[&str] = &["decided", "confirmed", "reopened", "withdrawn", "corrected"];
 /// The most a decision's value (as JSON) may take.
 const VALUE_LIMIT: usize = 16 * 1024;
-const TEXT_LIMIT: usize = 2000;
 
 // ---- policy ----
 
@@ -129,44 +137,6 @@ pub fn policy(config: Option<&Path>, c: &CompartmentId) -> Result<Policy, String
 
 // ---- the parts of an event ----
 
-/// Who decided: `<kind>:<id>` (member:famao, customer:acme/suzuki), and their role then.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Actor {
-    pub kind: String,
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub role: Option<String>,
-}
-
-impl std::fmt::Display for Actor {
-    /// `<kind>:<id>`, as it was given.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}:{}", self.kind, self.id)
-    }
-}
-
-impl Actor {
-    pub fn parse(s: &str, role: Option<&str>) -> Result<Actor, String> {
-        let (kind, id) = s.split_once(':').ok_or(format!("{s:?}: who decided is <kind>:<id>, e.g. customer:acme/suzuki or member:taro"))?;
-        // The id is the owner's own (a customer's person, `acme/suzuki`): one line, as written.
-        if !crate::name::ok(kind) || !crate::name::line_ok(id, 128) {
-            return Err(format!("{s:?}: who decided is <kind>:<id> (the kind: {})", crate::name::RULE));
-        }
-        Ok(Actor { kind: kind.into(), id: id.into(), role: role.map(|r| text(r, "role")).transpose()? })
-    }
-}
-
-/// A file that shows a decision was taken: where it is in the compartment, its SHA-256
-/// when recorded, its kind, and what other compartments' information it carries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Evidence {
-    pub path: String,
-    pub sha256: String,
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Origin::is_empty")]
-    pub carries: Origin,
-}
-
 /// Fix evidence: `<path>[=<kind>]`, a file of the compartment. The kind defaults to `document`.
 pub fn evidence(p: &Place, pol: &Policy, spec: &str) -> Result<Evidence, String> {
     let (path, kind) = match spec.rsplit_once('=') {
@@ -196,17 +166,6 @@ pub fn value(s: &str) -> Result<Value, String> {
     Ok(v)
 }
 
-fn text(s: &str, what: &str) -> Result<String, String> {
-    let t = s.trim();
-    if t.is_empty() {
-        return Err(format!("{what} is empty"));
-    }
-    if t.chars().count() > TEXT_LIMIT {
-        return Err(format!("{what} is longer than {TEXT_LIMIT} characters"));
-    }
-    Ok(t.to_owned())
-}
-
 fn case_ok(case: &str) -> Result<(), String> {
     // The case's id is its owner's (a customer's ticket): an id as written, never a path.
     if !crate::name::id_ok(case) || !case.as_bytes()[0].is_ascii_alphanumeric() {
@@ -225,221 +184,6 @@ pub fn when(s: &str) -> Result<(String, i64), String> {
 }
 
 // ---- the fold ----
-
-/// Which view of the record to fold.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct View {
-    /// What stood at this time in the world (by `decided_at` and `at`).
-    pub as_of: Option<i64>,
-    /// What the record said at this time (by when lines were written).
-    pub known_at: Option<i64>,
-}
-
-/// The decision that stands on an issue.
-#[derive(Debug, Clone, Serialize)]
-pub struct Decision {
-    pub event: String,
-    pub value: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub options: Option<Value>,
-    pub decided_by: Actor,
-    pub decided_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
-    pub evidence: Vec<Evidence>,
-    /// `stated` (no evidence that confirms it) or `confirmed`.
-    pub assurance: String,
-    pub recorded_by: String,
-    pub recorded_at: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub supersedes: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub change: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub confirmed_by: Vec<Value>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub corrected_by: Vec<String>,
-}
-
-/// One issue, folded.
-#[derive(Debug, Clone, Serialize)]
-pub struct Issue {
-    pub case: String,
-    pub issue: String,
-    pub title: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subject: Option<String>,
-    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
-    pub reference: Option<String>,
-    /// open | proposed | decided | reopened | withdrawn
-    pub state: String,
-    pub current: Option<Decision>,
-    /// Proposals since the issue was raised, reopened or last decided.
-    pub proposals: Vec<Value>,
-    /// How often a decision was superseded.
-    pub changes: u32,
-    pub raised_by: String,
-    pub raised_at: String,
-    /// What other compartments' information its events carry.
-    pub carries: Origin,
-    pub history: Vec<Value>,
-}
-
-fn recorded(l: &Value) -> i64 {
-    l["time"].as_str().and_then(crate::clock::parse).unwrap_or(0)
-}
-
-/// When an event happened in the world: `decided_at` or `at`, else when it was recorded.
-fn happened(l: &Value) -> i64 {
-    l["decided_at"].as_str().or(l["at"].as_str()).and_then(crate::clock::parse).unwrap_or_else(|| recorded(l))
-}
-
-/// What a history row shows of a line: the event, without the log's own fields.
-fn row_of(l: &Value) -> Value {
-    let mut m: Map<String, Value> = l.as_object().cloned().unwrap_or_default();
-    for k in ["tool", "access", "allowed", "compartment", "case", "seq", "prev", "hash"] {
-        m.remove(k);
-    }
-    if let Some(t) = m.remove("time") {
-        m.insert("recorded_at".into(), t);
-    }
-    if let Some(e) = m.remove("event") {
-        m.insert("type".into(), e);
-    }
-    Value::Object(m)
-}
-
-/// Fold the lines of one compartment's ledger (in log order) into its issues.
-pub fn fold(lines: &[Value], view: View) -> Result<Vec<Issue>, String> {
-    let known: Vec<Value> = lines.iter().filter(|l| l["access"] == ACCESS && view.known_at.is_none_or(|k| recorded(l) <= k)).cloned().collect();
-    // Corrections first: they say what a line should have said from the start.
-    let mut by_id: BTreeMap<(String, String), Value> = BTreeMap::new();
-    for l in &known {
-        if l["event"] != "corrected" {
-            let key = (l["case"].as_str().unwrap_or_default().to_owned(), l["id"].as_str().unwrap_or_default().to_owned());
-            by_id.insert(key, l.clone());
-        }
-    }
-    for l in known.iter().filter(|l| l["event"] == "corrected") {
-        let key = (l["case"].as_str().unwrap_or_default().to_owned(), l["target"].as_str().unwrap_or_default().to_owned());
-        if let Some(t) = by_id.get_mut(&key) {
-            if let (Some(t), Some(f)) = (t.as_object_mut(), l["fields"].as_object()) {
-                for (k, v) in f {
-                    t.insert(k.clone(), v.clone());
-                }
-                let mut c = t.get("corrected_by").and_then(Value::as_array).cloned().unwrap_or_default();
-                c.push(l["id"].clone());
-                t.insert("corrected_by".into(), Value::Array(c));
-            }
-        }
-    }
-    let mut issues: BTreeMap<(String, String), Issue> = BTreeMap::new();
-    let mut flags: BTreeMap<(String, String), (bool, bool)> = BTreeMap::new(); // (reopened, withdrawn)
-    for raw in &known {
-        let case = raw["case"].as_str().unwrap_or_default().to_owned();
-        let kind = raw["event"].as_str().unwrap_or_default();
-        let l = if kind == "corrected" {
-            raw.clone()
-        } else {
-            by_id.get(&(case.clone(), raw["id"].as_str().unwrap_or_default().to_owned())).cloned().unwrap_or_else(|| raw.clone())
-        };
-        // `as_of` looks at what happened in the world. Raising a question has no time there
-        // (past decisions are often written down later), and a correction fixes the record.
-        let when = match kind {
-            "raised" | "corrected" => None,
-            "proposed" => Some(recorded(&l)),
-            _ => Some(happened(&l)),
-        };
-        if view.as_of.zip(when).is_some_and(|(a, w)| w > a) {
-            continue;
-        }
-        let key = (case.clone(), l["issue"].as_str().unwrap_or_default().to_owned());
-        let carries: Origin = serde_json::from_value(l["carries"].clone()).unwrap_or_default();
-        if kind == "raised" {
-            issues.insert(
-                key.clone(),
-                Issue {
-                    case: case.clone(),
-                    issue: key.1.clone(),
-                    title: l["title"].as_str().unwrap_or_default().into(),
-                    subject: l["subject"].as_str().map(str::to_owned),
-                    reference: l["ref"].as_str().map(str::to_owned),
-                    state: "open".into(),
-                    current: None,
-                    proposals: Vec::new(),
-                    changes: 0,
-                    raised_by: l["by"].as_str().unwrap_or_default().into(),
-                    raised_at: l["time"].as_str().unwrap_or_default().into(),
-                    carries: Origin::new(),
-                    history: Vec::new(),
-                },
-            );
-            flags.insert(key.clone(), (false, false));
-        }
-        let Some(issue) = issues.get_mut(&key) else {
-            continue;
-        };
-        let f = flags.entry(key.clone()).or_default();
-        issue.carries.extend(carries);
-        match kind {
-            "proposed" => issue.proposals.push(row_of(&l)),
-            "decided" => {
-                if let Some(old) = &issue.current {
-                    issue.changes += 1;
-                    if let Some(h) = issue.history.iter_mut().find(|h| h["id"] == old.event.as_str()) {
-                        h["superseded_by"] = l["id"].clone();
-                    }
-                }
-                let evidence: Vec<Evidence> = serde_json::from_value(l["evidence"].clone()).unwrap_or_default();
-                issue.current = Some(Decision {
-                    event: l["id"].as_str().unwrap_or_default().into(),
-                    value: l["value"].clone(),
-                    options: l.get("options").filter(|o| !o.is_null()).cloned(),
-                    decided_by: serde_json::from_value(l["decided_by"].clone()).map_err(|e| format!("{}: decided_by: {e}", l["id"]))?,
-                    decided_at: l["decided_at"].as_str().unwrap_or_default().into(),
-                    via: l["via"].as_str().map(str::to_owned),
-                    evidence,
-                    assurance: l["assurance"].as_str().unwrap_or("stated").into(),
-                    recorded_by: l["by"].as_str().unwrap_or_default().into(),
-                    recorded_at: l["time"].as_str().unwrap_or_default().into(),
-                    supersedes: l["supersedes"].as_str().map(str::to_owned),
-                    change: l["change"].as_str().map(str::to_owned),
-                    reason: l["reason"].as_str().map(str::to_owned),
-                    confirmed_by: Vec::new(),
-                    corrected_by: serde_json::from_value(l["corrected_by"].clone()).unwrap_or_default(),
-                });
-                issue.proposals.clear();
-                *f = (false, false);
-            }
-            "confirmed" => {
-                if let Some(d) = issue.current.as_mut().filter(|d| l["decision"] == d.event.as_str()) {
-                    d.assurance = "confirmed".into();
-                    d.evidence.extend(serde_json::from_value::<Vec<Evidence>>(l["evidence"].clone()).unwrap_or_default());
-                    d.confirmed_by.push(json!({ "event": l["id"], "by": l["confirmed_by"], "at": l["at"], "via": l["via"] }));
-                }
-            }
-            "reopened" => {
-                issue.proposals.clear();
-                *f = (true, false);
-            }
-            "withdrawn" => f.1 = true,
-            _ => {}
-        }
-        issue.history.push(row_of(&l));
-        issue.state = match (*f, &issue.current) {
-            ((_, true), _) => "withdrawn",
-            ((true, _), _) => "reopened",
-            (_, Some(_)) => "decided",
-            _ if !issue.proposals.is_empty() => "proposed",
-            _ => "open",
-        }
-        .into();
-    }
-    Ok(issues.into_values().collect())
-}
-
 /// The ledger lines of `c` (of one case, when given), in log order.
 pub fn lines(root: &Path, c: &CompartmentId, case: Option<&str>) -> Result<Vec<Value>, String> {
     crate::index::load(root)?.ledger(c.as_str(), case)
@@ -837,98 +581,27 @@ pub fn digest(root: &Path, c: &CompartmentId) -> Result<Option<(String, Origin)>
 mod tests {
     use super::*;
 
-    fn line(seq: u64, time: &str, kind: &str, issue: &str, id: &str, extra: Value) -> Value {
-        let mut v = json!({ "access": ACCESS, "seq": seq, "time": time, "case": "req", "issue": issue, "event": kind, "id": id, "by": "person:t" });
-        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
-        v
-    }
-
-    fn who(id: &str) -> Value {
-        json!({ "kind": "customer", "id": id })
-    }
-
-    fn sample() -> Vec<Value> {
-        vec![
-            line(1, "2026-11-01T00:00:00Z", "raised", "I-0001", "E-0001", json!({ "title": "CSV columns" })),
-            line(2, "2026-11-02T00:00:00Z", "proposed", "I-0001", "E-0002", json!({ "value": "a,b" })),
-            line(
-                3,
-                "2026-11-22T00:00:00Z",
-                "decided",
-                "I-0001",
-                "E-0003",
-                json!({ "value": "a,b", "decided_by": who("acme/suzuki"), "decided_at": "2026-11-20", "assurance": "stated" }),
-            ),
-            line(
-                4,
-                "2026-11-23T00:00:00Z",
-                "confirmed",
-                "I-0001",
-                "E-0004",
-                json!({ "decision": "E-0003", "at": "2026-11-23", "evidence": [{ "path": "inbox/m.pdf", "sha256": "x", "kind": "minutes" }] }),
-            ),
-            line(
-                5,
-                "2026-12-02T00:00:00Z",
-                "decided",
-                "I-0001",
-                "E-0005",
-                json!({ "value": "a,b,c", "decided_by": who("acme/sato"), "decided_at": "2026-12-01", "assurance": "stated", "supersedes": "E-0003", "change": "overturn", "reason": "accounting" }),
-            ),
-            line(
-                6,
-                "2026-12-03T00:00:00Z",
-                "corrected",
-                "I-0001",
-                "E-0006",
-                json!({ "target": "E-0005", "fields": { "decided_at": "2026-11-30" }, "reason": "typo" }),
-            ),
-        ]
+    /// The fold reads each mark with the host's own check (`Origin`): an owner that is not a
+    /// compartment name stops the fold, as a malformed line does, rather than being dropped.
+    /// The rest of the fold's tests are cpt-work's (`crates/cpt-work/src/ledger.rs`).
+    #[test]
+    fn an_owner_the_origin_refuses_stops_the_fold() {
+        let lines = |carries: Value| {
+            vec![
+                json!({ "access": ACCESS, "seq": 1, "time": "2026-11-01T00:00:00Z", "case": "req", "issue": "I-0001", "event": "raised", "id": "E-0001", "by": "person:t", "title": "t" }),
+                json!({ "access": ACCESS, "seq": 2, "time": "2026-11-02T00:00:00Z", "case": "req", "issue": "I-0001", "event": "proposed", "id": "E-0002", "by": "person:t", "carries": carries }),
+            ]
+        };
+        let e = fold::<Origin>(&lines(json!([{ "agreement": "nda-bc", "owner": "../company-c" }])), View::default()).unwrap_err();
+        for part in ["`carries` is malformed", "event E-0002", "case req", "cpt audit verify", "cpt audit restore"] {
+            assert!(e.contains(part), "{part}: {e}");
+        }
+        let kept: Vec<Issue> = fold(&lines(json!([{ "agreement": "nda-bc", "owner": "company-c" }])), View::default()).unwrap();
+        assert_eq!(kept[0].carries.len(), 1);
     }
 
     #[test]
-    fn folds_overturns_and_corrections() {
-        let f = fold(&sample(), View::default()).unwrap();
-        assert_eq!(f.len(), 1);
-        let i = &f[0];
-        assert_eq!(i.state, "decided");
-        assert_eq!(i.changes, 1);
-        let d = i.current.as_ref().unwrap();
-        assert_eq!(d.event, "E-0005");
-        assert_eq!(d.value, json!("a,b,c"));
-        assert_eq!(d.decided_at, "2026-11-30");
-        assert_eq!(d.corrected_by, vec!["E-0006".to_owned()]);
-        assert_eq!(i.history.iter().find(|h| h["id"] == "E-0003").unwrap()["superseded_by"], "E-0005");
-    }
-
-    #[test]
-    fn as_of_and_known_at() {
-        // In the world on 11-25: the first decision stood, confirmed.
-        let f = fold(&sample(), View { as_of: crate::clock::parse("2026-11-25"), known_at: None }).unwrap();
-        let d = f[0].current.as_ref().unwrap();
-        assert_eq!((d.event.as_str(), d.assurance.as_str()), ("E-0003", "confirmed"));
-        // As recorded on 12-02 (before the correction): the overturn, with its first date.
-        let f = fold(&sample(), View { as_of: None, known_at: crate::clock::parse("2026-12-02T12:00:00Z") }).unwrap();
-        assert_eq!(f[0].current.as_ref().unwrap().decided_at, "2026-12-01");
-        // On 11-21, the decision existed in the world but was not yet recorded.
-        let f = fold(&sample(), View { as_of: None, known_at: crate::clock::parse("2026-11-21") }).unwrap();
-        assert_eq!(f[0].state, "proposed");
-    }
-
-    #[test]
-    fn reopen_and_withdraw() {
-        let mut l = sample();
-        l.push(line(7, "2026-12-04T00:00:00Z", "reopened", "I-0001", "E-0007", json!({ "at": "2026-12-04", "reason": "r" })));
-        assert_eq!(fold(&l, View::default()).unwrap()[0].state, "reopened");
-        l.push(line(8, "2026-12-05T00:00:00Z", "withdrawn", "I-0001", "E-0008", json!({ "at": "2026-12-05", "reason": "r" })));
-        assert_eq!(fold(&l, View::default()).unwrap()[0].state, "withdrawn");
-    }
-
-    #[test]
-    fn actors() {
-        assert_eq!(Actor::parse("customer:acme/suzuki", Some("owner")).unwrap().kind, "customer");
-        assert!(Actor::parse("suzuki", None).is_err());
-        assert!(Actor::parse("Customer:x", None).is_err());
+    fn decision_refs() {
         assert!(decision_ref("req-x/E-0031").is_ok());
         assert!(decision_ref("req-x/31").is_err());
     }

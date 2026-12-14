@@ -685,7 +685,10 @@ impl Registry {
                 self.fetch_binary(r)?;
             } else {
                 for step in &plan.steps {
-                    let program = self.facts.find(&step[0]).ok_or_else(|| format!("'{}' is not installed on this machine; install it first", step[0]))?;
+                    let program = self
+                        .facts
+                        .find(&step[0])
+                        .ok_or_else(|| format!("'{}' is not installed on this machine; install it first ({})", step[0], cpt_client::platform::SEARCHED))?;
                     let mut c = Command::new(program);
                     c.args(&step[1..]).envs(&plan.env);
                     let o = output_within(c, Duration::from_secs(1800))?;

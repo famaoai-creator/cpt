@@ -27,9 +27,9 @@ pub fn builtin(name: &str) -> Option<Solver> {
     }
 }
 
-pub fn default_name() -> &'static str {
-    let cvc5_on_path = std::env::var_os("PATH").is_some_and(|path| std::env::split_paths(&path).any(|d| d.join("cvc5").is_file()));
-    if std::env::var_os("CVC5").is_some() || cvc5_on_path {
+/// cvc5 when `CVC5` is set or it is on PATH (`on_path`: the host's lookup), else z3.
+pub fn default_name(on_path: &dyn Fn(&str) -> bool) -> &'static str {
+    if std::env::var_os("CVC5").is_some() || on_path("cvc5") {
         "cvc5"
     } else {
         "z3"

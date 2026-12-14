@@ -227,8 +227,13 @@ fn write_pos(c: &Connection, p: &Pos) -> Result<(), String> {
     set_meta(c, "last_time", &p.last_time)
 }
 
-fn origin_of(text: &str) -> Origin {
-    serde_json::from_str(text).unwrap_or_default()
+/// The origin the index kept for a file or a session. One that does not read is refused,
+/// never read as none: that would drop another compartment's mark (as the decisions
+/// ledger's fold refuses a malformed `carries`).
+fn origin_of(text: &str) -> Result<Origin, String> {
+    serde_json::from_str(text).map_err(|e| {
+        format!("the audit log's index: a kept origin does not read ({e}); run `cpt audit verify`, which reads the log again and replaces the index")
+    })
 }
 
 fn to_text<T: Serialize>(v: &T) -> Result<String, String> {
@@ -243,10 +248,11 @@ fn sources_of(line: &Value) -> Result<Origin, String> {
 }
 
 fn file_tags(c: &Connection, p: &str) -> Result<Option<Origin>, String> {
-    Ok(c.prepare_cached("SELECT origin FROM files WHERE path = ?1")
+    c.prepare_cached("SELECT origin FROM files WHERE path = ?1")
         .and_then(|mut s| s.query_row([p], |r| r.get::<_, String>(0)).optional())
         .map_err(sql)?
-        .map(|t| origin_of(&t)))
+        .map(|t| origin_of(&t))
+        .transpose()
 }
 
 fn written(c: &Connection, p: &str, tags: &Origin) -> Result<(), String> {
@@ -287,6 +293,7 @@ fn session_in(c: &Connection, key: &str) -> Result<Origin, String> {
         .and_then(|mut s| s.query_row([key], |r| r.get::<_, String>(0)).optional())
         .map_err(sql)?
         .map(|t| origin_of(&t))
+        .transpose()?
         .unwrap_or_default())
 }
 
@@ -739,7 +746,7 @@ impl Index {
                 .map_err(sql)?;
             let mut rows = stmt.query([owner.as_str()]).map_err(sql)?;
             while let Some(row) = rows.next().map_err(sql)? {
-                let tags: Origin = serde_json::from_str(&row.get::<_, String>(1).map_err(sql)?).map_err(|e| e.to_string())?;
+                let tags = origin_of(&row.get::<_, String>(1).map_err(sql)?)?;
                 if tags.iter().any(|s| &s.owner != owner) {
                     return Ok(Some(row.get(0).map_err(sql)?));
                 }
@@ -756,7 +763,7 @@ impl Index {
             let mut s = c.prepare_cached("SELECT path, origin, released FROM files WHERE path >= ?1 AND path < ?2").map_err(sql)?;
             let rows =
                 s.query_map([path, upper.as_str()], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))).map_err(sql)?;
-            rows.map(|r| r.map(|(p, o, rel)| (p, origin_of(&o), rel)).map_err(sql)).collect()
+            rows.map(|r| r.map_err(sql).and_then(|(p, o, rel)| Ok((p, origin_of(&o)?, rel)))).collect()
         })
     }
 

@@ -32,18 +32,9 @@ fn resolve(prog: &str) -> Result<PathBuf, String> {
     if prog.contains('/') || prog.contains(std::path::MAIN_SEPARATOR) {
         return Ok(PathBuf::from(prog));
     }
-    let ext = if cfg!(windows) { ".exe" } else { "" };
-    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
-        let p = dir.join(format!("{prog}{ext}"));
-        if p.is_file() {
-            return Ok(p);
-        }
-        let bare = dir.join(prog);
-        if bare.is_file() {
-            return Ok(bare);
-        }
-    }
-    Err(format!("{prog} is not found"))
+    std::env::var_os("PATH")
+        .and_then(|path| crate::platform::find_on(prog, &path))
+        .ok_or_else(|| format!("{prog} is not found ({})", crate::platform::SEARCHED))
 }
 
 fn command(path: &Path, original: &str) -> Command {

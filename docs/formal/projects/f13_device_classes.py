@@ -1,7 +1,7 @@
 """Enumerate the authorization rules for custom input and output classes.
 
 An input that hears or sees other people (a microphone, a camera) is opened by the person, or
-by a live capture rule that names its source (src/autonomy/decide.rs consider: `bystanders`), never
+by a live capture rule that names its source (src/autonomy/kernel.rs decide: `bystanders`), never
 by a rule for every source, a Cedar rule, a rule in the shadow or a held one.
 """
 from itertools import product

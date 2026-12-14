@@ -152,10 +152,6 @@ pub fn engines(config_dir: Option<&Path>) -> Result<Vec<Engine>, String> {
     Ok(out)
 }
 
-fn on_path(program: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(program).is_file()))
-}
-
 /// Whether `e` can run here: its platform, its tools (through `tools`, when given), the
 /// programs it needs on PATH. `Err` says why not.
 pub fn usable(e: &Engine, tools: Option<&Registry>) -> Result<(), String> {
@@ -182,8 +178,8 @@ pub fn usable(e: &Engine, tools: Option<&Registry>) -> Result<(), String> {
     } else {
         Vec::new()
     };
-    match needs.iter().find(|p| !on_path(p)) {
-        Some(p) => Err(format!("'{p}' is not installed")),
+    match needs.iter().find(|p| crate::platform::Facts::host().find(p).is_none()) {
+        Some(p) => Err(format!("'{p}' is not installed ({})", cpt_client::platform::SEARCHED)),
         None => Ok(()),
     }
 }
@@ -1793,7 +1789,7 @@ mod tests {
 
         let c = candidates(&all, Verb::Image, "txt", &open, None, &[]).unwrap();
         assert_eq!(names(&c), ["a", "b", "c"]);
-        assert_eq!(why(&c), ["d: 'cpt-no-such-program' is not installed"]);
+        assert_eq!(why(&c), [format!("d: 'cpt-no-such-program' is not installed ({})", cpt_client::platform::SEARCHED)]);
         let c = candidates(&all, Verb::Image, "txt", &rule(&["a", "b", "c"]), None, &named(&["c", "a", "c", "b"])).unwrap();
         assert_eq!(names(&c), ["c", "a"]);
         assert_eq!(why(&c), ["b: model_ref 'm' is not in the data's allow list"]);

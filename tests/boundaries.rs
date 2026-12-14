@@ -410,6 +410,7 @@ fn generation_and_pricing_rules_have_one_implementation_in_the_crates() {
         "outside its approved time window",
         "fn tally(",
         "fn full(",
+        "cpt reads no issue of the case until it is fixed",
     ];
     let found: Vec<String> =
         core_code().into_iter().filter_map(|(f, n, line)| rules.iter().find(|r| line.contains(*r)).map(|r| format!("src/{f}:{n}: {r}"))).collect();
@@ -877,6 +878,46 @@ fn pure_policy_reads_no_clock_and_decides_the_grace_alone() {
     assert!(!host.contains("GRACE_TOOLS.contains"), "src/expiry.rs decides the grace again: call cpt_core::expiry::allows");
 }
 
+/// `cpt-work` restores state from what the host passes in: the decisions ledger's lines come
+/// from the host's reading of the audit log, and the views' times as values. The crate reads
+/// no clock, file, environment or process (a line's own times are read by `cpt_core::clock`).
+#[test]
+fn work_replay_reads_no_clock_or_file() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for entry in fs::read_dir(root.join("crates/cpt-work/src")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        for io in ["std::time", "SystemTime", "Instant", "now_unix", "std::fs", "std::env", "std::process", "std::net"] {
+            assert!(!text.contains(io), "{} uses {io}: the host reads the ledger and passes the times in", path.display());
+        }
+    }
+}
+
+/// Whether a rule decides is one pure function, `cpt::autonomy` kernel's `decide`, of the
+/// policy, the ask, the facts the host gathered (`gather`: the ledger, the holds, the keys'
+/// records) and the time as a value; the host records under the lock (`record`). The
+/// kernel and the matching and hours it calls read no file or clock and take no lock: they
+/// name no path, no `fs`, no environment, no process, no platform, no clock reading and no
+/// lock, and call none of the host's readers. Comments are not code.
+#[test]
+fn the_autonomy_kernel_decides_from_values_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    for file in ["src/autonomy/kernel.rs", "src/autonomy/matching.rs", "src/autonomy/zone.rs"] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        let code: String = text.lines().map(|l| l.split("//").next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
+        let words: BTreeSet<&str> = code.split(|c: char| !ident(c)).collect();
+        for io in ["Path", "PathBuf", "fs", "env", "Command", "platform", "lock", "lock_file", "now_unix", "SystemTime", "Instant"] {
+            assert!(!words.contains(io), "{file} names {io}: the host gathers the facts and passes the time in (src/autonomy/decide.rs gather)");
+        }
+        for reader in ["ledger", "holds", "held", "kept", "records", "weakest"] {
+            let call = format!("{reader}(");
+            let called = code.match_indices(&call).any(|(i, _)| !code[..i].chars().next_back().is_some_and(ident));
+            assert!(!called, "{file} calls {reader}(: read it in gather and pass it in Facts");
+        }
+    }
+}
+
 /// The CPAL device driver is the only crate that knows CPAL. The host reaches it through
 /// the features `cpal-input` and `cpal-playback` (on by default), and names neither CPAL nor
 /// its queues in any dependency table, so the core cannot use them even without `use cpal`.
@@ -936,4 +977,28 @@ fn shared_services_have_no_host_or_extension_dependencies() {
             assert!(allowed.contains(&package), "unexpected {service} dependency {package}");
         }
     }
+}
+
+/// A program on PATH is found by one implementation, `cpt_client::platform::find_on`: what
+/// cpt checks before it lets a program run (an extension grant's words, a pin) is then what
+/// it starts. Splitting PATH elsewhere is allowed only where nothing is looked up.
+#[test]
+fn a_program_on_path_is_found_by_one_implementation() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let allowed = [
+        ("crates/cpt-client/src/platform.rs", "the lookup itself"),
+        ("src/runtime.rs", "`path_for` builds a PATH; it looks nothing up"),
+        ("projects/browser/src/cdp.rs", "walks PATH folder by folder, each name through find_on"),
+    ];
+    let mut files = Vec::new();
+    for dir in ["src", "crates", "projects", "adapters"] {
+        sources(&root.join(dir), &mut files);
+    }
+    let found: Vec<String> = files
+        .iter()
+        .filter(|f| fs::read_to_string(f).unwrap().contains("split_paths("))
+        .map(|f| f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
+        .filter(|f| !allowed.iter().any(|(a, _)| a == f))
+        .collect();
+    assert!(found.is_empty(), "PATH is split outside cpt_client::platform::find_on: {found:?}");
 }

@@ -73,10 +73,6 @@ fn version(bin: &Path, args: &[&str], limit: Duration) -> Option<String> {
     Some(String::from_utf8_lossy(&ran.output.stdout).lines().next().unwrap_or("").trim().to_owned())
 }
 
-fn on_path(program: &str, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-    std::env::split_paths(path_var?).map(|d| d.join(program)).find(|p| p.is_file())
-}
-
 pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
@@ -92,7 +88,7 @@ pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
         if out.iter().any(|f| f.name == name) {
             continue;
         }
-        let mut candidates: Vec<PathBuf> = on_path(program, path_var).into_iter().collect();
+        let mut candidates: Vec<PathBuf> = crate::platform::Facts::host().find_on(program, path_var).into_iter().collect();
         // Where the agent installs itself, as its adapter says (a daemon's PATH is short).
         if let Some(a) = crate::adapter::by_name(name) {
             candidates.extend(crate::adapter::install_paths(a, Some(home)).into_iter().filter(|p| p.is_file()));

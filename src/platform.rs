@@ -119,7 +119,7 @@ const LINUX: Facts = Facts {
 const WIN32: Facts = Facts {
     os: Os::Win32,
     exe_suffix: ".exe",
-    path_exts: &[".exe", ".cmd", ".bat", ".com"],
+    path_exts: cpt_client::platform::WINDOWS_PATH_EXTS,
     venv_bin_dir: "Scripts",
     venv_python_names: &["python.exe", "python3.exe"],
     shell: "cmd.exe",
@@ -166,22 +166,14 @@ impl Facts {
     }
 
     /// Program `name` as found on `path` (a PATH value), without running anything: a name
-    /// with a folder in it is taken as it is.
+    /// with a folder in it is taken as it is. The search is `cpt_client::platform::find_on`'s,
+    /// with this platform's extensions.
     pub fn find_on(&self, name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
         let p = Path::new(name);
         if p.components().count() > 1 || p.is_absolute() {
             return p.is_file().then(|| p.to_path_buf());
         }
-        let has_ext = Path::new(name).extension().is_some();
-        for dir in std::env::split_paths(path?) {
-            for ext in self.path_exts {
-                let candidate = dir.join(if has_ext { name.to_owned() } else { format!("{name}{ext}") });
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-        None
+        cpt_client::platform::find_on_exts(name, path?, self.path_exts)
     }
 
     /// Program `name` on this process's PATH.
@@ -934,6 +926,30 @@ mod tests {
         assert!(open_in_place(&base.join("a/notes/n.md")).is_err());
         std::os::unix::fs::symlink(base.join("b/notes/n.md"), base.join("a/kept/m.md")).unwrap();
         assert!(open_in_place(&base.join("a/kept/m.md")).is_err(), "nor the file itself as a link");
+    }
+
+    /// A PATH of three folders: `p` is a folder in the first, a file without an execute bit
+    /// in the second and a program in the third.
+    #[cfg(unix)]
+    fn path_layout(dir: &Path) -> std::ffi::OsString {
+        use std::os::unix::fs::PermissionsExt;
+        let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+        std::fs::create_dir_all(a.join("p")).unwrap();
+        std::fs::create_dir_all(&b).unwrap();
+        std::fs::create_dir_all(&c).unwrap();
+        std::fs::write(b.join("p"), "#!/bin/sh\n").unwrap();
+        std::fs::write(c.join("p"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(b.join("p"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(c.join("p"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::join_paths([a, b, c]).unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_on_path_is_the_first_file_of_its_name_that_can_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = path_layout(dir.path());
+        assert_eq!(Facts::host().find_on("p", Some(&path)), Some(dir.path().join("c/p")));
     }
 
     #[test]

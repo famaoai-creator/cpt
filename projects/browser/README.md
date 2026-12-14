@@ -10,7 +10,7 @@ cpt-browser --profile <dir> --out <dir> [--proxy <url>] [--browser <path>] [--he
 - `--profile`：このブラウザだけのプロファイル（必須）。本人が普段使うプロファイルは使いません。
 - `--out`：画面の画像を置く場所（必須）。ダウンロードは `<out>/downloads/` に入ります。
 - `--proxy`：すべての要求をここに送ります（この機械の番地も）。WebRTC が代理を通らずに UDP を送ることも止めます。cpt では `{proxy}` を渡します。
-- `--browser`：ブラウザの場所。書かなければ、OS ごとの決まった場所（Windows は Program Files と LocalAppData、Linux は PATH）を探します。
+- `--browser`：ブラウザの場所。書かなければ、OS ごとの決まった場所（Windows は Program Files と LocalAppData、Linux は PATH。cpt と同じく、絶対パスのフォルダにある実行ビットの付いたファイルだけ）を探します。
 
 cpt での使い方（コンパートメントごとのブラウザ、`hosts` と `{proxy}`、Windows では `personal = true`）は、cpt の README の「ブラウザ（`cpt-browser`）」にあります。
 
