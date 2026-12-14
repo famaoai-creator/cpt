@@ -446,6 +446,10 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         (".mcp.json", "an agent's project MCP file"),
         ("\"--mcp-config", "an agent's MCP argument"),
         ("--strict-mcp-config", "an agent's MCP argument"),
+        // How each program writes its MCP servers is cpt_adapter::mcp_configs's.
+        ("httpUrl", "a program's MCP server key"),
+        ("serverUrl", "a program's MCP server key"),
+        ("http_headers", "a program's MCP server key"),
         // The setting that says where an agent's calls go is its adapter's (Describe::endpoint_setting).
         ("builtin::api::Api", "an agent picked out by the core"),
     ];
