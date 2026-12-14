@@ -297,6 +297,14 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_on_path_is_the_first_file_of_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = crate::platform::path_layout(dir.path());
+        assert_eq!(on_path("p", Some(&path)), Some(dir.path().join("b/p")));
+    }
+
     /// A server on this machine that answers one request with `answer` (written by `send`).
     fn serve(send: impl FnOnce(TcpStream) + Send + 'static) -> u16 {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();

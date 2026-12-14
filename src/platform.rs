@@ -881,6 +881,22 @@ fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: O
     result
 }
 
+/// A PATH of three folders: `p` is a folder in the first, a file without an execute bit
+/// in the second and a program in the third.
+#[cfg(all(test, unix))]
+pub(crate) fn path_layout(dir: &Path) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+    let (a, b, c) = (dir.join("a"), dir.join("b"), dir.join("c"));
+    std::fs::create_dir_all(a.join("p")).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::create_dir_all(&c).unwrap();
+    std::fs::write(b.join("p"), "#!/bin/sh\n").unwrap();
+    std::fs::write(c.join("p"), "#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(b.join("p"), std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(c.join("p"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::join_paths([a, b, c]).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -934,6 +950,14 @@ mod tests {
         assert!(open_in_place(&base.join("a/notes/n.md")).is_err());
         std::os::unix::fs::symlink(base.join("b/notes/n.md"), base.join("a/kept/m.md")).unwrap();
         assert!(open_in_place(&base.join("a/kept/m.md")).is_err(), "nor the file itself as a link");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_on_path_is_the_first_file_of_its_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = super::path_layout(dir.path());
+        assert_eq!(Facts::host().find_on("p", Some(&path)), Some(dir.path().join("b/p")));
     }
 
     #[test]
