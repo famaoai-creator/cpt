@@ -1,6 +1,7 @@
 """A malformed origin on a decisions ledger line never widens what an issue may be sent to.
 
-Code: src/ledger.rs `fold` (`field`, `malformed`), `issues`, `note_read`, `record`;
+Code: crates/cpt-work/src/ledger.rs `fold` (`field`, `malformed`); src/ledger.rs `issues`,
+    `note_read`, `record` and `Origin` (each mark checked as it is read);
     src/mcp.rs `decisions` and the session digest; src/channel.rs `refusal` as the send
 Property: a session shown an issue has taken in the owner of every line it was shown,
     so it never sends another compartment's information where that owner did not agree
