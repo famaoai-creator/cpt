@@ -293,3 +293,76 @@ mod image_tests {
         as_png(encoded(image::ImageFormat::Png, 8192, 1)).unwrap();
     }
 }
+
+#[cfg(test)]
+mod resolve_tests {
+    use super::*;
+
+    fn resolved(provider: &str, verb: Verb) -> Result<GenerationModel, String> {
+        let text = format!("[provider]\nkind=\"llm\"\nagent=\"api\"\n{provider}\n");
+        let connections = crate::connect::Connections::parse(&text).map_err(|e| e.to_string())?;
+        resolve(connections.kind("provider").as_ref(), verb)
+    }
+
+    #[test]
+    fn an_api_connection_resolves_to_a_model_without_credentials() {
+        let m = resolved("settings.protocol=\"openai\"\nmodel=\"m.1\"\nsettings.generation.\"m.1\".image=\"responses\"", Verb::Image).unwrap();
+        assert_eq!(
+            m,
+            GenerationModel { model: "m.1".into(), url: "https://api.openai.com/v1".into(), key_secret: None, api: cpt_perception::MediaApi::Responses }
+        );
+        let m = resolved(
+            "settings.protocol=\"openai\"\nmodel=\"veo-3\"\nsettings.url=\"https://g.example/v1beta/openai/\"\nsettings.key_secret=\"gkey\"\nsettings.auth=\"bearer\"\nsettings.generation.veo-3.video=\"veo\"",
+            Verb::Video,
+        )
+        .unwrap();
+        assert_eq!((m.url.as_str(), m.key_secret.as_deref(), m.api), ("https://g.example/v1beta", Some("gkey"), cpt_perception::MediaApi::Veo));
+        let m = resolved(
+            "settings.protocol=\"openai\"\nmodel=\"m\"\nsettings.url=\"http://localhost:8080/v1\"\nsettings.generation.m.video=\"videos\"",
+            Verb::Video,
+        )
+        .unwrap();
+        assert_eq!(m.url, "http://localhost:8080/v1");
+        for host in ["127.0.0.1", "[::1]"] {
+            let m = resolved(
+                &format!("settings.protocol=\"openai\"\nmodel=\"m\"\nsettings.url=\"http://{host}/v1\"\nsettings.generation.m.image=\"images\""),
+                Verb::Image,
+            )
+            .unwrap();
+            assert_eq!(m.url, format!("http://{host}/v1"));
+        }
+    }
+
+    #[test]
+    fn every_unsafe_or_unsupported_connection_is_refused() {
+        assert_eq!(resolve(None, Verb::Image).unwrap_err(), "expected an API LLM connection");
+        let gen = "settings.generation.m.image=\"images\"";
+        let openai = "settings.protocol=\"openai\"";
+        let url = "use HTTPS or loopback HTTP without credentials, query or fragment";
+        let cases = [
+            (format!("model=\"m\"\n{gen}\nsettings.protocol=\"anthropic\""), "requires a supported generation protocol and a fixed model"),
+            (gen.to_string(), "missing concrete model"),
+            (format!("model=\" \"\nsettings.generation.\" \".image=\"images\""), "missing concrete model"),
+            (format!("model=\"m*\"\nsettings.generation.\"m*\".image=\"images\""), "missing concrete model"),
+            ("model=\"m\"".to_string(), "declare settings.generation for m output image"),
+            ("model=\"m\"\nsettings.generation.m.image=\"videos\"".to_string(), "use gemini, chat, responses or images for image, veo or videos for video"),
+            ("model=\"m\"\nsettings.generation.m.image=\"gemini\"".to_string(), "Gemini and Veo require an explicit API base URL and a simple model ID"),
+            (format!("model=\"m\"\n{gen}\nsettings.url=\"http://example.com/v1\""), url),
+            (format!("model=\"m\"\n{gen}\nsettings.url=\"http://localhost.example.com/v1\""), url),
+            (format!("model=\"m\"\n{gen}\nsettings.url=\"https://u:p@example.com/v1\""), url),
+            (format!("model=\"m\"\n{gen}\nsettings.url=\"https://example.com/v1?x=1\""), url),
+            (format!("model=\"m\"\n{gen}\nsettings.url=\"https://example.com/v1#f\""), url),
+            (format!("model=\"m\"\n{gen}\nsettings.url=\"https://example.com/a\\\\b\""), url),
+            (format!("model=\"m\"\n{gen}\nsettings.url=\"/v1\""), url),
+            (format!("model=\"m\"\n{gen}\nsettings.key_command=[\"k\"]"), "generation supports bearer key_secret without custom headers"),
+            (format!("model=\"m\"\n{gen}\nsettings.headers.x=\"y\""), "generation supports bearer key_secret without custom headers"),
+            (format!("model=\"m\"\n{gen}\nsettings.auth=\"x-api-key\""), "generation supports bearer key_secret without custom headers"),
+            (format!("model=\"m\"\n{gen}\nsettings.key_secret=\"Bad Name\""), "secret name \"Bad Name\": use "),
+        ];
+        for (provider, message) in cases {
+            let provider = if provider.contains("protocol") { provider } else { format!("{openai}\n{provider}") };
+            let error = resolved(&provider, Verb::Image).unwrap_err();
+            assert!(error.starts_with(message), "{provider}: {error}");
+        }
+    }
+}
