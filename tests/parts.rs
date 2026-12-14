@@ -815,7 +815,7 @@ fn detection_suggests_connections_without_revealing_secrets() {
     let home = tempfile::tempdir().unwrap();
     fs::create_dir_all(home.path().join(".aws")).unwrap();
     fs::write(home.path().join(".aws/config"), "[default]\nregion = x\n[profile Company A]\nregion = ap-northeast-1\n[sso-session s]\n").unwrap();
-    assert_eq!(detect::profiles(&fs::read_to_string(home.path().join(".aws/config")).unwrap(), "profile "), ["default", "Company A"]);
+    assert_eq!(cpt::adapter::detect::profiles(&fs::read_to_string(home.path().join(".aws/config")).unwrap(), "profile "), ["default", "Company A"]);
 
     let env = |k: &str| match k {
         "ANTHROPIC_API_KEY" => Some("sk-secret-value".to_owned()),
@@ -838,7 +838,7 @@ fn detection_suggests_connections_without_revealing_secrets() {
     assert_eq!(local.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["ollama-qwen3-coder-30b", "ollama-gpt-oss-20b"]);
     let c = connect::Connections::parse(local[0].connection.as_ref().unwrap()).unwrap();
     assert!(matches!(c.kind("ollama-qwen3-coder-30b"), Some(connect::Kind::Llm { .. })));
-    assert_eq!(detect::model_names(r#"{"data":[{"id":"m1"}]}"#), ["m1"]);
+    assert_eq!(cpt::adapter::detect::model_names(r#"{"data":[{"id":"m1"}]}"#), ["m1"]);
 
     // Agent CLIs by --version, with Claude Code's own install place as a fallback.
     let bin = home.path().join(".local/bin");

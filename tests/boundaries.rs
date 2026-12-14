@@ -446,6 +446,8 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         (".mcp.json", "an agent's project MCP file"),
         ("\"--mcp-config", "an agent's MCP argument"),
         ("--strict-mcp-config", "an agent's MCP argument"),
+        // How a local LLM server lists its models is cpt_adapter::detect's.
+        ("output_modalities", "a model list's format"),
         // Where an agent keeps its sign-in in the person's home is its adapter's (Describe::home_private).
         (".claude.json", "an agent's settings in the home"),
         ("\".claude\"", "an agent's folder in the home"),
