@@ -196,14 +196,15 @@ pub(super) fn run(
         return Err(format!("expected one generated {ext} file, found {}", files.len()));
     };
     let meta = fs::symlink_metadata(file).map_err(|e| e.to_string())?;
-    if !meta.is_file()
-        || multiply_linked(&meta, file)?
-        || !file.canonicalize().is_ok_and(|p| p.starts_with(dir))
-        || meta.len() > if ext == "png" { 36 << 20 } else { 256 << 20 }
-    {
+    let limit: usize = if ext == "png" { 36 << 20 } else { 256 << 20 };
+    if !meta.is_file() || multiply_linked(&meta, file)? || !file.canonicalize().is_ok_and(|p| p.starts_with(dir)) || meta.len() > limit as u64 {
         return Err("invalid or oversized generated file".into());
     }
-    let bytes = fs::read(file).map_err(|e| e.to_string())?;
+    // The file may change after the check above: read no more than its limit.
+    let bytes = cpt_document::read_at_most(fs::File::open(file).map_err(|e| e.to_string())?, limit).map_err(|e| match e.kind() {
+        std::io::ErrorKind::FileTooLarge => "invalid or oversized generated file".to_string(),
+        _ => e.to_string(),
+    })?;
     let bytes = if ext == "png" {
         generation_api::as_png(bytes)?
     } else if !cpt_adapter::driver::media::mp4::is_video(&bytes) {

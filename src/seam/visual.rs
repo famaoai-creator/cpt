@@ -16,31 +16,22 @@ impl CaptureDevices {
     }
 }
 
-/// Limit compressed input separately from decoder memory. Some decoders
-/// accept a truncated stream, so require the end marker as well.
+/// Limit compressed input separately from decoder memory: at most 256 MiB for the
+/// decoder; a frame that is not decoded has at most 16 MiPixels. The checks themselves
+/// are `cpt_document::inspect_image`'s.
 pub(super) fn validate_image(bytes: &[u8], ext: &str, decode: bool) -> Result<(), String> {
-    use image::ImageFormat;
+    use cpt_document::{ImageLimits, Raster};
     let format = match ext {
-        "png" if bytes.ends_with(b"\0\0\0\0IEND\xaeB`\x82") => ImageFormat::Png,
-        "jpg" if bytes.ends_with(&[0xff, 0xd9]) => ImageFormat::Jpeg,
+        "png" => Raster::Png,
+        "jpg" => Raster::Jpeg,
         _ => return Err(format!("incomplete {ext} image")),
     };
-    if image::guess_format(bytes).ok() != Some(format) {
-        return Err(format!("expected a {ext} image"));
-    }
-    {
-        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(bytes), format);
-        let mut limits = image::Limits::default();
-        limits.max_alloc = Some(256 << 20);
-        reader.limits(limits);
-        if decode {
-            reader.decode().map_err(|e| format!("invalid {ext} image: {e}"))?;
-        } else {
-            let (w, h) = reader.into_dimensions().map_err(|e| format!("invalid {ext} header: {e}"))?;
-            if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 16_777_216 {
-                return Err("frame dimensions exceed 16 MiPixels or are empty".into());
-            }
-        }
+    if decode {
+        let limits = ImageLimits { max_pixels: u64::MAX, max_side: u32::MAX, max_alloc: 256 << 20, require_end: true };
+        cpt_document::decode_image(bytes, Some(format), &limits)?;
+    } else {
+        let limits = ImageLimits { max_pixels: 16_777_216, max_side: u32::MAX, max_alloc: 256 << 20, require_end: true };
+        cpt_document::inspect_image(bytes, Some(format), &limits)?;
     }
     Ok(())
 }
@@ -60,5 +51,18 @@ mod tests {
             let broken = [&bytes[..8], &bytes[bytes.len() - 12..]].concat();
             assert!(validate_image(&broken, ext, true).is_err());
         }
+    }
+
+    #[test]
+    fn frames_read_only_by_header_are_bounded_at_16_mipixels() {
+        let png = |w, h| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::GrayImage::new(w, h).write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        validate_image(&png(4096, 4096), "png", false).unwrap();
+        let err = validate_image(&png(4097, 4096), "png", false).unwrap_err();
+        assert!(err.contains("larger than 16777216 pixels"), "{err}");
+        assert!(validate_image(&png(4, 4), "gif", false).is_err());
     }
 }
