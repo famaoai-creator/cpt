@@ -363,13 +363,22 @@ fn append_proposal(p: &Place, id: &str, carries: serde_json::Value) {
 }
 
 #[test]
-fn a_malformed_origin_in_the_log_is_read_as_none() {
-    // Pinned before the change: the issue is read, and what it carries is lost.
+fn a_malformed_origin_in_the_log_stops_the_case_and_says_how_to_fix_it() {
+    // A line in the chained log whose owner does not read: the case is refused (to read and
+    // to record), rather than read without what the line carries.
     let t = tree();
     let p = &t.p;
     ledger::raise(p, "req-x", "CSV columns", None, None, PERSON, Default::default()).unwrap();
+    ledger::raise(p, "other", "kept apart", None, None, PERSON, Default::default()).unwrap();
     append_proposal(p, "E-0002", json!([{ "agreement": "nda-bc", "owner": "../company-c" }]));
     cpt::audit::verify(&p.root).unwrap();
-    let now = ledger::issues(&p.root, &p.compartment, Some("req-x"), View::default()).unwrap();
-    assert!(now[0].carries.is_empty());
+    let err = ledger::issues(&p.root, &p.compartment, Some("req-x"), View::default()).unwrap_err();
+    for part in ["'company-b'", "case req-x", "issue I-0001", "event E-0002", "`carries` is malformed", "cpt audit verify", "cpt audit restore"] {
+        assert!(err.contains(part), "{part}: {err}");
+    }
+    assert!(ledger::issues(&p.root, &p.compartment, None, View::default()).is_err(), "the compartment's list folds every case");
+    assert!(ledger::propose(p, "req-x", "I-0001", json!("w"), None, "agent:r1", Default::default()).is_err(), "nothing is recorded on it");
+    assert!(ledger::digest(&p.root, &p.compartment).is_err());
+    // Another case of the compartment still reads.
+    assert_eq!(ledger::issues(&p.root, &p.compartment, Some("other"), View::default()).unwrap().len(), 1);
 }

@@ -311,7 +311,36 @@ fn row_of(l: &Value) -> Value {
     Value::Object(m)
 }
 
-/// Fold the lines of one compartment's ledger (in log order) into its issues.
+/// Why `fold` refuses a line whose field `k` it cannot read: which line, what, and how to fix
+/// it. A field that says where information came from (`carries`, the evidence) is never read
+/// as empty instead: that would drop another compartment's mark and let what the issue
+/// carries go where its owner did not agree to.
+fn malformed(l: &Value, k: &str, e: impl std::fmt::Display) -> String {
+    let s = |k: &str| l[k].as_str().unwrap_or("?").to_owned();
+    format!(
+        "decisions ledger of '{}', case {}, issue {}, event {} (audit line {}): `{k}` is malformed ({e}). \
+         cpt reads no issue of the case until it is fixed, so that no other compartment's mark is lost. \
+         Run `cpt audit verify`: if the chain is broken, the log was changed after it was written: compare it with the operator's copy \
+         (`cpt audit verify --against <place>`) and restore that copy into a new tree (`cpt audit restore <place>`). \
+         If the chain holds, the line was written so (the log is append-only, so no command rewrites it): keep the log as it is and report the line",
+        s("compartment"),
+        s("case"),
+        s("issue"),
+        s("id"),
+        l["seq"],
+    )
+}
+
+/// Field `k` of a ledger line: absent or null is the empty value; anything else must read.
+fn field<T: serde::de::DeserializeOwned + Default>(l: &Value, k: &str) -> Result<T, String> {
+    match l.get(k) {
+        None | Some(Value::Null) => Ok(T::default()),
+        Some(v) => serde_json::from_value(v.clone()).map_err(|e| malformed(l, k, e)),
+    }
+}
+
+/// Fold the lines of one compartment's ledger (in log order) into its issues. A line whose
+/// `decided_by`, `carries` or evidence does not read stops the fold (see [`malformed`]).
 pub fn fold(lines: &[Value], view: View) -> Result<Vec<Issue>, String> {
     let known: Vec<Value> = lines.iter().filter(|l| l["access"] == ACCESS && view.known_at.is_none_or(|k| recorded(l) <= k)).cloned().collect();
     // Corrections first: they say what a line should have said from the start.
@@ -356,7 +385,7 @@ pub fn fold(lines: &[Value], view: View) -> Result<Vec<Issue>, String> {
             continue;
         }
         let key = (case.clone(), l["issue"].as_str().unwrap_or_default().to_owned());
-        let carries: Origin = serde_json::from_value(l["carries"].clone()).unwrap_or_default();
+        let carries: Origin = field(&l, "carries")?;
         if kind == "raised" {
             issues.insert(
                 key.clone(),
@@ -392,12 +421,12 @@ pub fn fold(lines: &[Value], view: View) -> Result<Vec<Issue>, String> {
                         h["superseded_by"] = l["id"].clone();
                     }
                 }
-                let evidence: Vec<Evidence> = serde_json::from_value(l["evidence"].clone()).unwrap_or_default();
+                let evidence: Vec<Evidence> = field(&l, "evidence")?;
                 issue.current = Some(Decision {
                     event: l["id"].as_str().unwrap_or_default().into(),
                     value: l["value"].clone(),
                     options: l.get("options").filter(|o| !o.is_null()).cloned(),
-                    decided_by: serde_json::from_value(l["decided_by"].clone()).map_err(|e| format!("{}: decided_by: {e}", l["id"]))?,
+                    decided_by: serde_json::from_value(l["decided_by"].clone()).map_err(|e| malformed(&l, "decided_by", e))?,
                     decided_at: l["decided_at"].as_str().unwrap_or_default().into(),
                     via: l["via"].as_str().map(str::to_owned),
                     evidence,
@@ -414,9 +443,10 @@ pub fn fold(lines: &[Value], view: View) -> Result<Vec<Issue>, String> {
                 *f = (false, false);
             }
             "confirmed" => {
+                let evidence: Vec<Evidence> = field(&l, "evidence")?;
                 if let Some(d) = issue.current.as_mut().filter(|d| l["decision"] == d.event.as_str()) {
                     d.assurance = "confirmed".into();
-                    d.evidence.extend(serde_json::from_value::<Vec<Evidence>>(l["evidence"].clone()).unwrap_or_default());
+                    d.evidence.extend(evidence);
                     d.confirmed_by.push(json!({ "event": l["id"], "by": l["confirmed_by"], "at": l["at"], "via": l["via"] }));
                 }
             }
@@ -932,18 +962,35 @@ mod tests {
     }
 
     #[test]
-    fn a_malformed_origin_or_evidence_is_read_as_none() {
-        // Pinned before the change: what fold does today with a line it cannot read.
+    fn a_malformed_origin_or_evidence_stops_the_fold() {
+        // Read as empty, a bad owner would drop another compartment's mark (the boundary
+        // would open), so the fold refuses the line, as it does a bad decided_by.
+        let refused = |l: Vec<Value>, k: &str, id: &str| {
+            let e = fold(&l, View::default()).unwrap_err();
+            for part in [format!("`{k}` is malformed"), format!("event {id}"), "case req".into(), "cpt audit verify".into(), "cpt audit restore".into()] {
+                assert!(e.contains(&part), "{part}: {e}");
+            }
+        };
         let bad_owner = json!({ "carries": [{ "agreement": "nda-bc", "owner": "../company-c" }] });
-        assert!(fold(&with(2, bad_owner), View::default()).unwrap()[0].carries.is_empty());
-        assert!(fold(&with(2, json!({ "carries": "company-c" })), View::default()).unwrap()[0].carries.is_empty());
-        let bad_evidence = json!({ "evidence": [{ "path": "inbox/m.pdf" }] });
-        assert!(fold(&with(3, bad_evidence), View { as_of: crate::clock::parse("2026-11-21"), known_at: None }).unwrap()[0]
-            .current
-            .as_ref()
-            .unwrap()
-            .evidence
-            .is_empty());
+        refused(with(2, bad_owner), "carries", "E-0002");
+        refused(with(2, json!({ "carries": "company-c" })), "carries", "E-0002");
+        // A raised line's carries too, and a correction's own.
+        refused(with(1, json!({ "carries": {} })), "carries", "E-0001");
+        refused(with(6, json!({ "carries": 3 })), "carries", "E-0006");
+        // Evidence: of a decision, of a confirmation, and one a correction wrote.
+        let bad_evidence = json!([{ "path": "inbox/m.pdf" }]);
+        refused(with(3, json!({ "evidence": bad_evidence })), "evidence", "E-0003");
+        refused(with(4, json!({ "evidence": bad_evidence })), "evidence", "E-0004");
+        refused(with(6, json!({ "fields": { "evidence": "m.pdf" } })), "evidence", "E-0005");
+        refused(with(3, json!({ "decided_by": "suzuki" })), "decided_by", "E-0003");
+        // Absent or null is no origin, as before; a good one is kept.
+        assert!(fold(&with(2, json!({ "carries": null, "evidence": null })), View::default()).is_ok());
+        let good = json!({ "carries": [{ "agreement": "nda-bc", "owner": "company-c" }] });
+        assert_eq!(fold(&with(2, good), View::default()).unwrap()[0].carries.len(), 1);
+        // A line past `known_at` is not read, so it stops nothing.
+        let mut l = sample();
+        l.push(line(7, "2026-12-09T00:00:00Z", "proposed", "I-0001", "E-0007", json!({ "carries": "x" })));
+        assert!(fold(&l, View { as_of: None, known_at: crate::clock::parse("2026-12-08") }).is_ok());
     }
 
     #[test]
