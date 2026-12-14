@@ -198,6 +198,7 @@ effects = { "create_pull_request" = "reversible", "create_*" = "reversible", "me
 ```
 
 - **宣言のない道具は断る**：`reads` にも `effects` にもない道具は、bridge が接続先に渡さずに断ります。
+- **道具の書き方（`reads`、`effects`、`[reads]`、`[confirm]`、`act` の規則の `tools`、キットの `effects`）**：道具の名前、すべての道具の `*`、そこから始まる道具の `<始め>*`（`get_*`）、そこで終わる道具の `*<終わり>`（`*_list`）のどれかです。大文字と小文字は区別します。照合は一つの実装（`cpt_core::pattern`）で、どの場所でも同じ意味です。空の名前、`**`、途中の `*`（`get*issue`）、2つ以上の `*`（`*merge*`）は、読み込むときに断ります。以前はこれらを `*` の文字そのものとして照合していました（`**` は `*` で始まる名前、`get*issue` はその名前だけ）。断られたら、道具の名前を並べるか、上の形に分けて書きます（`*merge*` なら、`merge_*` と `*_merge` など）。キットの検査も、起動時と同じく `*<終わり>` を `effects` として数えるようになりました。
 - **すぐ（inline）**：本人の方針の live な規則（`decision = "act"`）が鍵なしでその場で決め、セッションに他のコンパートメントの情報が入っていなければ、bridge がそのまま接続先へ渡し、答えは同じターンでエージェントに返ります。
 - **後で（deferred）**：それ以外（規則がない、影、鍵がある、他のコンパートメントの情報を読んだセッション、Cedar の forbid）は、作用の封筒（`<コンパートメント>/out/act/<id>.json`）に書いて、エージェントには「待っている」と答えます。接続先には届きません。人（`cpt act deliver`）か live な規則（`cpt matter tick` と `cpt autonomy tick`。鍵があれば、tick が鍵に書き込みを読ませ、OK の後）が決めたときに、cpt がセッションの外で同じ bridge を通して呼びます。鍵を待つ書き込みは、`cpt act list` と `cpt queue` に「規則の鍵が次の tick で読む」と出ます。鍵が OK と言わなければ人のものになり、待ちの理由がそう変わります（[鍵のある規則が待つもの](autonomy.md)）。
 - **戻せないもの**：`irreversible` の道具は、規則に `irreversible = true`（Cedar なら `@irreversible("true")`）があるときだけ規則で決めます。

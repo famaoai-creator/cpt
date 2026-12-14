@@ -201,6 +201,7 @@ fn tool_patterns(table: &mut toml::Table, key: &str) -> Result<BTreeMap<String, 
         let toml::Value::Table(r) = r else { return Err(format!("{key} is a table of tool patterns per connection")) };
         for (k, v) in r {
             let list: Vec<String> = v.try_into().map_err(|_| format!("{key}.{k}: a list of tool names or patterns"))?;
+            check_patterns(&format!("{key}.{k}"), &list)?;
             out.insert(k, list);
         }
     }
@@ -217,13 +218,18 @@ pub fn patterns_of(table: &Value, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// Whether the tool `tool` (its own name) is among `patterns`.
+/// Whether the tool `tool` (its own name) is among `patterns` ([`cpt_core::pattern`]: a
+/// name, `*`, `<start>*` or `*<end>`; anything else takes nothing).
 pub fn reads_tool(patterns: &[String], tool: &str) -> bool {
-    patterns.iter().any(|p| match (p.strip_suffix('*'), p.strip_prefix('*')) {
-        (Some(pre), _) => tool.starts_with(pre),
-        (_, Some(suf)) => tool.ends_with(suf),
-        _ => p == tool,
-    })
+    cpt_core::pattern::any_matches(patterns, tool)
+}
+
+/// Refuses a tool pattern of `key` that is none ([`cpt_core::pattern::Pattern::parse`]).
+fn check_patterns<'a>(key: &str, patterns: impl IntoIterator<Item = &'a String>) -> Result<(), String> {
+    for p in patterns {
+        cpt_core::pattern::Pattern::parse(p).map_err(|e| format!("{key} has {p:?}: {e}"))?;
+    }
+    Ok(())
 }
 
 /// A WebAssembly adapter: its module (relative to cpt's config folder) and the module's
@@ -428,15 +434,17 @@ impl Connections {
                 "connector" => {
                     if let Some(r) = t.remove("reads") {
                         let list: Vec<String> = r.try_into().map_err(|_| format!("'{name}': reads is a list of tool names or patterns"))?;
+                        check_patterns(&format!("'{name}': reads"), &list)?;
                         reads.insert(name.clone(), list);
                     }
                     if let Some(e) = t.remove("effects") {
                         let table: BTreeMap<String, crate::act::Effect> = e
                             .try_into()
                             .map_err(|_| format!("'{name}': effects is a table of tool names (or patterns) and \"reversible\" or \"irreversible\""))?;
-                        if let Some(bad) = table.keys().find(|k| k.is_empty() || k.contains(':')) {
+                        if let Some(bad) = table.keys().find(|k| k.contains(':')) {
                             return Err(format!("'{name}': effects names {bad:?}: a tool name, or a pattern with * at its start or end").into());
                         }
+                        check_patterns(&format!("'{name}': effects"), table.keys())?;
                         effects.insert(name.clone(), table);
                     }
                     if !t.contains_key("command") && !t.contains_key("url") {

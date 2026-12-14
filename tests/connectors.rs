@@ -493,3 +493,33 @@ fn a_persons_own_connector_is_allowed_by_the_personal_compartment_only() {
     assert!(c.resolve(&label("compartment = \"self\"\npersonal = true\nallow = [\"browser\"]\n")).is_ok());
     assert!(Connections::parse("[browser]\nkind = \"connector\"\ncommand = \"x\"\npersonal = \"yes\"\n").unwrap_err().message.contains("true or false"));
 }
+
+/// One wildcard for every tool pattern (`cpt_core::pattern`): a name, `*`, `<start>*` or
+/// `*<end>`. What once matched by a literal `*`, or nothing but itself, is refused with the
+/// fix, wherever connections.toml writes a pattern.
+#[test]
+fn a_tool_pattern_means_the_same_everywhere_and_one_that_changed_is_refused() {
+    let c = cpt::connect::Connections::parse(
+        "[reads]\n\"claude-ai:Gmail\" = [\"search_*\", \"*_thread\"]\n[confirm]\n\"claude-ai\" = [\"*\"]\n\
+         [gh]\nkind = \"connector\"\ncommand = \"x\"\nreads = [\"get_*\", \"*_list\", \"search\"]\neffects = { \"create_*\" = \"reversible\", \"*_merge\" = \"irreversible\" }\n",
+    )
+    .unwrap();
+    let reads = &c.reads["gh"];
+    for (tool, read) in [("get_issue", true), ("repos_list", true), ("search", true), ("searches", false), ("Get_issue", false), ("create_x", false)] {
+        assert_eq!(cpt::connect::reads_tool(reads, tool), read, "{tool}");
+    }
+    assert_eq!(cpt::act::effect_of(&c.effects["gh"], "pr_merge"), Some(cpt::act::Effect::Irreversible));
+    assert_eq!(cpt::act::effect_of(&c.effects["gh"], "create_pr"), Some(cpt::act::Effect::Reversible));
+    for (bad, at) in [
+        ("[gh]\nkind = \"connector\"\ncommand = \"x\"\nreads = [\"**\"]\n", "'gh': reads has \"**\""),
+        ("[gh]\nkind = \"connector\"\ncommand = \"x\"\nreads = [\"get*thing\"]\n", "'gh': reads has \"get*thing\""),
+        ("[gh]\nkind = \"connector\"\ncommand = \"x\"\nreads = [\"\"]\n", "'gh': reads has \"\""),
+        ("[gh]\nkind = \"connector\"\ncommand = \"x\"\neffects = { \"*merge*\" = \"irreversible\" }\n", "'gh': effects has \"*merge*\""),
+        ("[gh]\nkind = \"connector\"\ncommand = \"x\"\neffects = { \"\" = \"irreversible\" }\n", "'gh': effects has \"\""),
+        ("[reads]\n\"claude-ai:Gmail\" = [\"get_**\"]\n", "reads.claude-ai:Gmail has \"get_**\""),
+        ("[confirm]\n\"claude-ai\" = [\"send*mail\"]\n", "confirm.claude-ai has \"send*mail\""),
+    ] {
+        let e = cpt::connect::Connections::parse(bad).unwrap_err().to_string();
+        assert!(e.contains(at) && (e.contains("\"get_*\", \"*_list\"") || e.contains("empty pattern")), "{bad}: {e}");
+    }
+}

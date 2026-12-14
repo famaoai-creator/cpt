@@ -821,6 +821,18 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         if let Some((f, _, for_)) = misplaced.iter().find(|(_, set, for_)| *set && !for_.contains(&d)) {
             return Err(format!("{}: {f} is for {}, not {d}", path.display(), for_.join("/")));
         }
+        // One wildcard for every pattern (cpt_core::pattern); a filter rule's `what` holds
+        // kinds of findings, checked below.
+        if d != "filter" {
+            if let Some((w, e)) = r.what.iter().find_map(|w| cpt_core::pattern::Pattern::operation(w).err().map(|e| (w, e))) {
+                return Err(format!("{}: what has {w:?}: {e}", path.display()));
+            }
+        }
+        if d == "act" {
+            if let Some((t, e)) = r.tools.iter().find_map(|t| cpt_core::pattern::Pattern::parse(t).err().map(|e| (t, e))) {
+                return Err(format!("{}: tools has {t:?}: {e}", path.display()));
+            }
+        }
         if r.review_waiting && !r.review_delivered {
             return Err(format!("{}: review_waiting needs review_delivered = true (it re-judges a delivery as --auto does)", path.display()));
         }
@@ -2205,6 +2217,40 @@ mod tests {
         // `what` is for the decisions that have operations to name.
         write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nwhat = [\"x\"]\n");
         assert!(load(&d).unwrap_err().contains("what is for"));
+    }
+
+    /// `what` and an act rule's `tools` take the one wildcard of permissions
+    /// (`cpt_core::pattern`). A `*<end>` in `what` named only itself before, so it is refused
+    /// rather than widened, and so is a `*` that matched by a literal `*`.
+    #[test]
+    fn a_rules_patterns_are_the_one_wildcard_and_one_that_changed_is_refused() {
+        let (state, noon, d) = (tmp("pattern-state"), 1_765_368_000, tmp("pattern"));
+        for (rule, why) in [
+            ("decision = \"move\"\nwhat = [\"*-done\"]\n", "what has \"*-done\""),
+            ("decision = \"move\"\nwhat = [\"**\"]\n", "what has \"**\""),
+            ("decision = \"unhold\"\nwhat = [\"matter:a*/1\"]\n", "what has \"matter:a*/1\""),
+            ("decision = \"move\"\nwhat = [\"\"]\n", "what has \"\""),
+            ("decision = \"act\"\ntools = [\"*merge*\"]\n", "tools has \"*merge*\""),
+        ] {
+            write(&d, POLICY_FILE, &format!("owner = \"P\"\n[[rule]]\n{rule}"));
+            let e = load(&d).unwrap_err();
+            assert!(e.contains(why) && e.contains("write the"), "{rule}: {e}");
+        }
+        write(&d, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"unhold\"\nwhat = [\"matter:company-b/*\"]\n[[rule]]\ndecision = \"act\"\ntools = [\"create_*\", \"*_comment\"]\n");
+        let p = load(&d).unwrap();
+        let took = |a: &Ask| matches!(consider(&state, &p, a, noon).unwrap(), Considered::Rule(_));
+        let unhold = |what| Ask { decision: "unhold", compartment: "company-b", subject: "company-b", what, actor: Some("program"), ..Default::default() };
+        assert!(took(&unhold("matter:company-b/1")) && !took(&unhold("matter:company-c/1")));
+        let act = |tool| Ask {
+            decision: "act",
+            compartment: "company-b",
+            subject: "company-b",
+            what: "act",
+            tool: Some(tool),
+            actor: Some("program"),
+            ..Default::default()
+        };
+        assert!(took(&act("create_issue")) && took(&act("pr_comment")) && !took(&act("merge")) && !took(&act("Create_issue")));
     }
 
     #[test]

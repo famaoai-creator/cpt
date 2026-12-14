@@ -246,8 +246,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
                                 continue;
                             }
                             let effects = c.get("effects").and_then(toml::Value::as_table);
-                            let covered =
-                                effects.is_some_and(|es| es.keys().any(|p| p == tool || (p.ends_with('*') && tool.starts_with(p.trim_end_matches('*')))));
+                            let covered = effects.is_some_and(|es| es.keys().any(|p| cpt_core::pattern::matches(p, tool)));
                             if !covered {
                                 return Err(format!(
                                     "kit.toml: process '{}' may ask for {}, but connector '{cname}' declares no effect covering '{tool}'",

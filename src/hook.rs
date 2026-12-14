@@ -461,7 +461,9 @@ fn approved(adapter: &dyn Adapter, tool: &str, ti: &Value, env: &HookEnv, claude
             &from_config
         }
     };
-    if crate::connect::reads_tool(&crate::connect::patterns_of(confirm, &name), own) {
+    // A pattern that is none (a launch from before cpt refused them) keeps the person deciding.
+    let patterns = crate::connect::patterns_of(confirm, &name);
+    if patterns.iter().any(|p| cpt_core::pattern::Pattern::parse(p).is_err()) || crate::connect::reads_tool(&patterns, own) {
         return None;
     }
     Some(format!("compartment '{session}' allows '{name}', and '{own}' is among its tools that only read: cpt's settings decide this call"))
