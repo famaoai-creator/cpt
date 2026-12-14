@@ -412,6 +412,44 @@ fn long_names_never_share_one_secret() {
     assert!(f.connection.contains("# review: taken as secrets because their values are not plainly safe"), "{}", f.connection);
 }
 
+/// Each program's way of writing a server (Codex's `http_headers`, `serverUrl`, a project's
+/// own `.mcp.json`) is read, and its secrets become references as with any other.
+#[test]
+fn each_programs_own_keys_and_a_projects_file_are_read_and_their_secrets_kept_out() {
+    let h = tempfile::tempdir().unwrap();
+    let w = |p: &std::path::Path, t: &str| {
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, t).unwrap();
+    };
+    w(
+        &h.path().join(".codex/config.toml"),
+        "[mcp_servers.api]\nurl = \"https://api.example.com/mcp\"\n[mcp_servers.api.http_headers]\nAuthorization = \"Bearer SECRETHEADER\"\nX-Team = \"t1\"\n",
+    );
+    w(&h.path().join(".gemini/settings.json"), r#"{"mcpServers": {"wind": {"serverUrl": "https://w.example/mcp?token=SECRETQUERY"}}}"#);
+    let work = tempfile::tempdir().unwrap();
+    let inner = work.path().join("sub");
+    w(&work.path().join(".mcp.json"), r#"{"mcpServers": {"proj": {"url": "https://p.example/mcp", "headers": {"X-Api-Key": "s3cr3tPASS"}}}}"#);
+    fs::create_dir_all(&inner).unwrap();
+    let found = mcp_find::local(h.path(), Some(&inner));
+    let all = serde_json::to_string(&found).unwrap();
+    for s in SECRETS {
+        assert!(!all.contains(s), "{s} leaked: {all}");
+    }
+    let by = |n: &str| found.iter().find(|f| f.name == n).unwrap_or_else(|| panic!("{n} in {all}"));
+    let api = by("api");
+    assert_eq!((api.source.as_str(), api.transport.as_str(), api.project.as_deref()), ("codex", "http", None));
+    assert!(api.connection.contains("Authorization = \"Bearer {secret:api-authorization}\""), "{}", api.connection);
+    assert!(api.connection.contains("X-Team = \"t1\""), "{}", api.connection);
+    let wind = by("wind");
+    assert_eq!((wind.transport.as_str(), wind.target.as_str()), ("http", "https://w.example/mcp"), "serverUrl is HTTP, not Gemini's sse");
+    assert!(wind.connection.contains("token={secret:wind-token}"), "{}", wind.connection);
+    let proj = by("proj");
+    assert_eq!(proj.source, "claude-code");
+    assert_eq!(proj.project.as_deref(), Some(work.path().to_string_lossy().as_ref()), "a project's file belongs to its folder");
+    assert_eq!(proj.file, work.path().join(".mcp.json"));
+    assert!(proj.connection.contains("X-Api-Key = \"{secret:proj-x-api-key}\""), "{}", proj.connection);
+}
+
 #[test]
 fn a_connectors_hosts_are_checked_and_reach_its_bridge() {
     use cpt::connect::{Connections, Kind};
