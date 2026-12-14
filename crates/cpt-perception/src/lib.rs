@@ -10,6 +10,7 @@
 
 pub mod builtin_driver;
 pub mod engines;
+pub mod generation;
 pub mod media;
 
 use serde::{Deserialize, Serialize};
