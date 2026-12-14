@@ -220,6 +220,7 @@ use cpt_adapter::driver::process as answers;
 
 fn quiet(argv: &[String]) -> Option<std::process::Output> {
     let (program, args) = argv.split_first()?;
+    let program = cpt_client::platform::program_on_path(program).ok()?;
     std::process::Command::new(program).args(args).env("LC_ALL", "C").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()
 }
 

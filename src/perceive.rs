@@ -1481,7 +1481,8 @@ fn helper(env: &Env, name: &str) -> Result<PathBuf, String> {
     std::fs::write(&src, source).map_err(|e| format!("{}: {e}", src.display()))?;
     let argv: Vec<String> = h.compile.iter().map(|a| a.replace("{bin}", &tmp.to_string_lossy()).replace("{src}", &src.to_string_lossy())).collect();
     let (compiler, args) = argv.split_first().ok_or("the helper names no compiler")?;
-    let o = Command::new(compiler).args(args).output().map_err(|e| format!("cannot run {compiler}: {e}"));
+    let o = cpt_client::platform::program_on_path(compiler)
+        .and_then(|program| Command::new(program).args(args).output().map_err(|e| format!("cannot run {compiler}: {e}")));
     let _ = std::fs::remove_file(&src);
     let o = o?;
     if !o.status.success() {

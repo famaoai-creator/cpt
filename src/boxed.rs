@@ -293,8 +293,12 @@ pub fn session_main(tty: bool, argv: &[String]) -> String {
         }
     }
     let Some((program, args)) = argv.split_first() else { return "cpt __session: no program".into() };
+    let resolved = match cpt_client::platform::program_on_path(program) {
+        Ok(p) => p,
+        Err(e) => return format!("cpt __session: {e}"),
+    };
     // Only returns if it could not run.
-    let e = Command::new(program).args(args).exec();
+    let e = Command::new(resolved).args(args).exec();
     format!("cpt __session: {program}: {e}")
 }
 
