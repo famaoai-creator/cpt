@@ -242,6 +242,151 @@ fn scale(r: &Rate, k: f64) -> Rate {
     }
 }
 
+/// A model cost registry (`model-prices.json`): token rates by model, their aliases, and
+/// one billing basis per generation engine. Checked once, by [`Prices::parse`].
+#[derive(Debug, Clone, Deserialize)]
+pub struct Prices {
+    /// One billing basis per generation engine. Token rates remain in models.
+    #[serde(default)]
+    pub generation: BTreeMap<String, MediaRate>,
+    #[serde(default = "usd")]
+    pub currency: String,
+    #[serde(default = "per_1k")]
+    pub unit: String,
+    pub models: BTreeMap<String, Entry>,
+    #[serde(default)]
+    pub aliases: BTreeMap<String, String>,
+}
+
+/// How a generation engine's delivered outputs are billed.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum MediaRate {
+    PerImage(f64),
+    PerVideo(f64),
+    PerSecond(f64),
+    Tokens,
+}
+
+fn usd() -> String {
+    "USD".into()
+}
+fn per_1k() -> String {
+    "per_1k_tokens".into()
+}
+
+impl Prices {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let p: Self = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        if p.unit != "per_1k_tokens" {
+            return Err(format!("unit {:?}: cpt reads per_1k_tokens", p.unit));
+        }
+        for (model, entry) in &p.models {
+            entry.validate(model)?;
+        }
+        for (name, rate) in &p.generation {
+            match rate {
+                MediaRate::PerImage(n) | MediaRate::PerVideo(n) | MediaRate::PerSecond(n) if !n.is_finite() || *n < 0.0 => {
+                    return Err(format!("invalid generation rate for {name}"))
+                }
+                _ => {}
+            }
+        }
+        Ok(p)
+    }
+
+    /// The registry's id for `model`, if it has one.
+    pub fn find(&self, model: &str) -> Option<&str> {
+        find(&self.models, &self.aliases, model)
+    }
+
+    /// What `t` costs with `model`, in the registry's currency; `None`: no price.
+    pub fn cost(&self, model: &str, t: &Tokens, mode: Mode) -> Option<Priced> {
+        let key = self.find(model)?;
+        cost(key, self.models.get(key)?, &self.currency, t, mode)
+    }
+
+    /// What one delivered output of `engine` costs: `kind` (`image`, `video`) and what the
+    /// output reported. `None`: no rate for it, or a usage the rate needs is missing.
+    pub fn media_cost(&self, engine: &str, kind: &str, model: Option<&str>, input: Option<u64>, output: Option<u64>, seconds: Option<u64>) -> Option<f64> {
+        match self.generation.get(engine)? {
+            MediaRate::PerImage(rate) if kind == "image" => Some(*rate),
+            MediaRate::PerVideo(rate) if kind == "video" => Some(*rate),
+            MediaRate::PerSecond(rate) if kind == "video" => Some(*rate * seconds? as f64),
+            MediaRate::Tokens => {
+                let tokens = Tokens { input: input?, output: output?, ..Default::default() };
+                tokens.input.checked_add(tokens.output)?;
+                self.cost(model?, &tokens, Mode { per_call: true, ..Default::default() }).map(|r| r.cost)
+            }
+            _ => None,
+        }
+        .filter(|n| n.is_finite() && *n >= 0.0)
+    }
+}
+
+/// The tokens of one recorded call.
+pub fn tokens_of(u: &crate::Usage) -> Tokens {
+    Tokens {
+        input: u.input,
+        output: u.output,
+        cache_read: u.cache_read,
+        cache_write: u.cache_write,
+        cache_write_1h: u.cache_write_1h,
+        web_searches: u.web_searches,
+    }
+}
+
+/// By model (and how it ran: fast mode, US-only inference): calls, tokens and their list
+/// price, each call priced alone, so a long-context tier applies to the calls that reach
+/// it; and the published rules used where the price file gave no rate.
+pub fn by_model(usages: &[crate::Usage], prices: Option<&Prices>) -> serde_json::Value {
+    #[derive(Default)]
+    struct Part {
+        calls: u64,
+        tokens: Tokens,
+        cost: Option<f64>,
+        totals: bool,
+        derived: std::collections::BTreeSet<&'static str>,
+    }
+    let mut m = BTreeMap::new();
+    for u in usages {
+        let name = u.model.clone().unwrap_or_else(|| "unknown".into());
+        let speed = u.speed.clone().filter(|s| s != "standard");
+        let geo = u.geo.clone().filter(|g| g != "global");
+        let t = tokens_of(u);
+        let mode = Mode { per_call: !u.cumulative, speed: speed.as_deref(), geo: geo.as_deref() };
+        let priced = prices.and_then(|p| p.cost(&name, &t, mode));
+        // A missing cache rate on one call must not discard priced calls of the same model.
+        let e = m.entry((name, speed, geo, priced.is_none())).or_insert_with(|| Part { cost: Some(0.0), ..Part::default() });
+        e.calls += 1;
+        e.tokens.add(&t);
+        if let Some(p) = &priced {
+            e.derived.extend(p.derived.iter().copied());
+        }
+        e.cost = e.cost.zip(priced.map(|p| p.cost)).map(|(a, b)| a + b);
+        e.totals |= u.cumulative;
+    }
+    serde_json::Value::Array(
+        m.into_iter()
+            .map(|((model, speed, geo, _), p)| {
+                let mut v = serde_json::json!({ "model": model, "tokens": p.tokens,
+                                    "cost": if prices.is_some() { serde_json::json!(p.cost) } else { serde_json::Value::Null },
+                                    "calls": if p.totals { serde_json::Value::Null } else { serde_json::json!(p.calls) } });
+                if let Some(s) = speed {
+                    v["speed"] = serde_json::json!(s);
+                }
+                if let Some(g) = geo {
+                    v["geo"] = serde_json::json!(g);
+                }
+                if !p.derived.is_empty() {
+                    v["derived"] = serde_json::json!(p.derived);
+                }
+                v
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -269,5 +414,24 @@ mod tests {
         assert!(price(true).derived.is_empty());
         let web = Tokens { web_searches: 1, ..t };
         assert!(cost("claude-haiku-5-5", &entry, "JPY", &web, Mode::default()).is_none());
+    }
+
+    #[test]
+    fn outputs_are_priced_only_by_the_rate_their_kind_and_usage_fit() {
+        let p = Prices::parse(
+            r#"{"models":{"draw":{"prompt":1,"completion":2}},"generation":{"t":"tokens","i":{"per_image":0.1},"v":{"per_video":3},"s":{"per_second":0.5}}}"#,
+        )
+        .unwrap();
+        assert_eq!(p.media_cost("i", "image", None, None, None, None), Some(0.1));
+        assert_eq!(p.media_cost("i", "video", None, None, None, None), None);
+        assert_eq!(p.media_cost("v", "video", None, None, None, None), Some(3.0));
+        assert_eq!(p.media_cost("s", "video", None, None, None, Some(4)), Some(2.0));
+        assert_eq!(p.media_cost("s", "video", None, None, None, None), None);
+        assert_eq!(p.media_cost("t", "image", Some("draw"), Some(1000), Some(500), None), Some(2.0));
+        assert_eq!(p.media_cost("t", "image", Some("draw"), Some(1000), None, None), None);
+        assert_eq!(p.media_cost("t", "image", None, Some(1000), Some(500), None), None);
+        assert_eq!(p.media_cost("t", "image", Some("draw"), Some(u64::MAX), Some(1), None), None);
+        assert_eq!(p.media_cost("unknown", "image", None, None, None, None), None);
+        assert_eq!(Prices::parse(r#"{"models":{},"generation":{"x":{"per_image":-1}}}"#).unwrap_err(), "invalid generation rate for x");
     }
 }

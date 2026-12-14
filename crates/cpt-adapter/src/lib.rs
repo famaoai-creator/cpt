@@ -385,6 +385,26 @@ pub struct UsageSource {
     pub sqlite: Option<String>,
 }
 
+/// Whether `path` (split at `/`) matches a [`UsageSource::glob`] split the same way: `**`
+/// for any folders, `*` within a name.
+pub fn usage_glob(p: &[&str], path: &[&str]) -> bool {
+    match (p.first(), path.first()) {
+        (None, None) => true,
+        (Some(&"**"), _) => usage_glob(&p[1..], path) || (!path.is_empty() && usage_glob(p, &path[1..])),
+        (Some(a), Some(b)) => name_glob(a.as_bytes(), b.as_bytes()) && usage_glob(&p[1..], &path[1..]),
+        _ => false,
+    }
+}
+
+fn name_glob(p: &[u8], s: &[u8]) -> bool {
+    match (p.first(), s.first()) {
+        (None, None) => true,
+        (Some(b'*'), _) => name_glob(&p[1..], s) || (!s.is_empty() && name_glob(p, &s[1..])),
+        (Some(a), Some(b)) if a == b => name_glob(&p[1..], &s[1..]),
+        _ => false,
+    }
+}
+
 /// Tokens of one model call (or, `cumulative`, a conversation's running total so far).
 /// Token buckets are disjoint: `input` is the input not read from or written to a cache.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -747,5 +767,21 @@ pub fn sorted(v: &serde_json::Value) -> serde_json::Value {
         }
         serde_json::Value::Array(a) => serde_json::Value::Array(a.iter().map(sorted).collect()),
         x => x.clone(),
+    }
+}
+
+#[cfg(test)]
+mod usage_glob_tests {
+    use super::usage_glob;
+
+    #[test]
+    fn globs() {
+        let g = |p: &str, s: &str| usage_glob(&p.split('/').collect::<Vec<_>>(), &s.split('/').collect::<Vec<_>>());
+        assert!(g("projects/**/*.jsonl", "projects/a/b.jsonl"));
+        assert!(g("projects/**/*.jsonl", "projects/a/b/subagents/c.jsonl"));
+        assert!(!g("projects/**/*.jsonl", "projects/a/b.json"));
+        assert!(!g("projects/**/*.jsonl", "other/a/b.jsonl"));
+        assert!(g("data/devin/cli/sessions.db", "data/devin/cli/sessions.db"));
+        assert!(!g("data/devin/cli/sessions.db", "data/devin/cli/sessions.db-wal"));
     }
 }

@@ -348,7 +348,7 @@ fn a_launch_is_settled_once_and_summed_by_compartment_and_model() {
     fs::remove_file(&budget).unwrap();
     assert!(cpt::usage::settle(&t.root, &t.config, &t.state, None).unwrap().is_empty(), "once");
     assert!(cpt::audit::verify(&t.root).is_ok());
-    let rows = cpt::usage::report(&t.root, Prices::load(&t.config).unwrap().as_ref(), &["compartment", "model"], None, None).unwrap();
+    let rows = cpt::usage::report(&t.root, cpt::prices::load(&t.config).unwrap().as_ref(), &["compartment", "model"], None, None).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!((rows[0].key["compartment"].as_str(), rows[0].key["model"].as_str(), rows[0].launches), ("company-b", "claude-opus-5-5", 1));
     assert!(close(rows[0].cost.unwrap(), (1000.0 * 0.004 + 1000.0 * 0.02) / 1000.0));
@@ -377,7 +377,7 @@ fn a_url_setting_on_this_machine_makes_calls_free_only_for_the_agent_that_calls_
     cpt::life::end(&t.root, "r1", "other").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(10));
     assert_eq!(cpt::usage::settle(&t.root, &t.config, &t.state, None).unwrap(), ["r1"]);
-    let rows = cpt::usage::report(&t.root, Prices::load(&t.config).unwrap().as_ref(), &["compartment"], None, None).unwrap();
+    let rows = cpt::usage::report(&t.root, cpt::prices::load(&t.config).unwrap().as_ref(), &["compartment"], None, None).unwrap();
     assert!(close(rows[0].cost.unwrap(), 0.024), "{:?}", rows[0].cost);
 }
 

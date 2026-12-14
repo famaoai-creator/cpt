@@ -85,7 +85,7 @@ fn files(home: &Path, source: &UsageSource, since: i64) -> Vec<(PathBuf, String)
             let r = if rel.is_empty() { name } else { format!("{rel}/{name}") };
             if meta.is_dir() {
                 stack.push((e.path(), r));
-            } else if meta.is_file() && glob(&pattern, &r.split('/').collect::<Vec<_>>()) {
+            } else if meta.is_file() && cpt_adapter::usage_glob(&pattern, &r.split('/').collect::<Vec<_>>()) {
                 let secs = |m: std::io::Result<std::time::SystemTime>| {
                     m.ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs() as i64)
                 };
@@ -100,25 +100,6 @@ fn files(home: &Path, source: &UsageSource, since: i64) -> Vec<(PathBuf, String)
     }
     out.sort();
     out
-}
-
-/// `**` for any folders, `*` within a name.
-fn glob(p: &[&str], path: &[&str]) -> bool {
-    match (p.first(), path.first()) {
-        (None, None) => true,
-        (Some(&"**"), _) => glob(&p[1..], path) || (!path.is_empty() && glob(p, &path[1..])),
-        (Some(a), Some(b)) => name_glob(a.as_bytes(), b.as_bytes()) && glob(&p[1..], &path[1..]),
-        _ => false,
-    }
-}
-
-fn name_glob(p: &[u8], s: &[u8]) -> bool {
-    match (p.first(), s.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => name_glob(&p[1..], s) || (!s.is_empty() && name_glob(p, &s[1..])),
-        (Some(a), Some(b)) if a == b => name_glob(&p[1..], &s[1..]),
-        _ => false,
-    }
 }
 
 /// The records of one file: its lines, or the rows of the source's query.
@@ -197,67 +178,7 @@ pub fn collect(adapter: &dyn Adapter, home: &Path, from: i64, to: i64, conversat
     Ok(out)
 }
 
-fn tokens_of(u: &Usage) -> Tokens {
-    Tokens {
-        input: u.input,
-        output: u.output,
-        cache_read: u.cache_read,
-        cache_write: u.cache_write,
-        cache_write_1h: u.cache_write_1h,
-        web_searches: u.web_searches,
-    }
-}
-
-/// By model (and how it ran: fast mode, US-only inference): calls, tokens and their list
-/// price, each call priced alone, so a long-context tier applies to the calls that reach
-/// it; and the published rules used where the price file gave no rate.
-pub fn by_model(usages: &[Usage], prices: Option<&Prices>) -> Value {
-    #[derive(Default)]
-    struct Part {
-        calls: u64,
-        tokens: Tokens,
-        cost: Option<f64>,
-        totals: bool,
-        derived: BTreeSet<&'static str>,
-    }
-    let mut m = BTreeMap::new();
-    for u in usages {
-        let name = u.model.clone().unwrap_or_else(|| "unknown".into());
-        let speed = u.speed.clone().filter(|s| s != "standard");
-        let geo = u.geo.clone().filter(|g| g != "global");
-        let t = tokens_of(u);
-        let mode = crate::prices::Mode { per_call: !u.cumulative, speed: speed.as_deref(), geo: geo.as_deref() };
-        let priced = prices.and_then(|p| p.cost(&name, &t, mode));
-        // A missing cache rate on one call must not discard priced calls of the same model.
-        let e = m.entry((name, speed, geo, priced.is_none())).or_insert_with(|| Part { cost: Some(0.0), ..Part::default() });
-        e.calls += 1;
-        e.tokens.add(&t);
-        if let Some(p) = &priced {
-            e.derived.extend(p.derived.iter().copied());
-        }
-        e.cost = e.cost.zip(priced.map(|p| p.cost)).map(|(a, b)| a + b);
-        e.totals |= u.cumulative;
-    }
-    Value::Array(
-        m.into_iter()
-            .map(|((model, speed, geo, _), p)| {
-                let mut v = json!({ "model": model, "tokens": p.tokens,
-                                    "cost": if prices.is_some() { json!(p.cost) } else { Value::Null },
-                                    "calls": if p.totals { Value::Null } else { json!(p.calls) } });
-                if let Some(s) = speed {
-                    v["speed"] = json!(s);
-                }
-                if let Some(g) = geo {
-                    v["geo"] = json!(g);
-                }
-                if !p.derived.is_empty() {
-                    v["derived"] = json!(p.derived);
-                }
-                v
-            })
-            .collect(),
-    )
-}
+pub use cpt_adapter::pricing::by_model;
 
 /// The launch's LLM is on this machine: its adapter names the setting that says where the
 /// agent's calls go (`Describe::endpoint_setting`, the API agent's `url`), and the contract
@@ -287,7 +208,7 @@ pub(crate) fn agent_of(l: &Launch, config_dir: &Path, state_dir: &Path) -> Resul
 /// Record what every ended launch under `root` (of `only`, if given) used, once. Returns
 /// the launches settled; one whose records cannot be read is left for later.
 pub fn settle(root: &Path, config_dir: &Path, state_dir: &Path, only: Option<&CompartmentId>) -> Result<Vec<String>, String> {
-    let prices = Prices::load(config_dir)?;
+    let prices = crate::prices::load(config_dir)?;
     let mut done = Vec::new();
     for l in launches(root)? {
         let Some(end) = l.end else { continue };
@@ -411,7 +332,6 @@ pub fn report(root: &Path, prices: Option<&Prices>, by: &[&str], since: Option<&
 /// Completed media outputs have their own totals. A session may also have token
 /// usage, so media prices never silently change session budgets or token totals.
 pub fn generation_report(root: &Path, prices: Option<&Prices>, by: &[&str], since: Option<&str>, until: Option<&str>) -> Result<Value, String> {
-    use crate::prices::MediaRate;
     #[derive(Default, serde::Serialize)]
     struct Summary {
         outputs: u64,
@@ -456,19 +376,7 @@ pub fn generation_report(root: &Path, prices: Option<&Prices>, by: &[&str], sinc
         let input = usage["input_tokens"].as_u64();
         let output = usage["output_tokens"].as_u64();
         let seconds = usage["seconds"].as_u64();
-        let cost = prices
-            .and_then(|p| match p.generation.get(engine)? {
-                MediaRate::PerImage(rate) if kind == "image" => Some(*rate),
-                MediaRate::PerVideo(rate) if kind == "video" => Some(*rate),
-                MediaRate::PerSecond(rate) if kind == "video" => Some(*rate * seconds? as f64),
-                MediaRate::Tokens => {
-                    let tokens = Tokens { input: input?, output: output?, ..Default::default() };
-                    tokens.input.checked_add(tokens.output)?;
-                    p.cost(v["model"].as_str()?, &tokens, crate::prices::Mode { per_call: true, ..Default::default() }).map(|r| r.cost)
-                }
-                _ => None,
-            })
-            .filter(|n| n.is_finite() && *n >= 0.0);
+        let cost = prices.and_then(|p| p.media_cost(engine, kind, v["model"].as_str(), input, output, seconds));
         for item in [&mut total, rows.entry(key).or_default()] {
             item.outputs += 1;
             item.reported_seconds = item.reported_seconds.checked_add(seconds.unwrap_or(0)).ok_or("generation seconds overflow")?;
@@ -488,20 +396,4 @@ pub fn generation_report(root: &Path, prices: Option<&Prices>, by: &[&str], sinc
     let rows: Vec<_> = rows.into_iter().map(|(key, summary)| json!({"key":key,"summary":summary})).collect();
     Ok(json!({"basis":"delivered outputs at configured generation rates","rows":rows,"total":total,
         "complete":total.unpriced==0,"currency":prices.map(|p|&p.currency)}))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn globs() {
-        let g = |p: &str, s: &str| glob(&p.split('/').collect::<Vec<_>>(), &s.split('/').collect::<Vec<_>>());
-        assert!(g("projects/**/*.jsonl", "projects/a/b.jsonl"));
-        assert!(g("projects/**/*.jsonl", "projects/a/b/subagents/c.jsonl"));
-        assert!(!g("projects/**/*.jsonl", "projects/a/b.json"));
-        assert!(!g("projects/**/*.jsonl", "other/a/b.jsonl"));
-        assert!(g("data/devin/cli/sessions.db", "data/devin/cli/sessions.db"));
-        assert!(!g("data/devin/cli/sessions.db", "data/devin/cli/sessions.db-wal"));
-    }
 }
