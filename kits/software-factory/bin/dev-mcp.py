@@ -45,9 +45,12 @@ Tools:
   workspace   this matter's own checkout: a git worktree of the base checkout at
               DEV_MCP_TREES/<matter>, from the remote's newest DEV_MCP_BASE (fetched; the
               local one when the remote cannot be reached). Matters run at once, each in its own
-              tree (the process's `slots` say how many).
-  release     a matter's tree and its build output removed whatever its PR (a dropped
-              matter's: the person's).
+              tree (the process's `slots` say how many). With DEV_MCP_MAX_TREES trees in use it
+              answers `full` with `again_after` (no error): the matter waits, and cpt asks again.
+  release     a matter's tree and its build output removed whatever its PR (an ended matter's:
+              the process's `end` asks for it, or the person). What the tree holds uncommitted
+              is saved first as DEV_MCP_KEPT/<matter>.patch, which names its base commit
+              (without DEV_MCP_KEPT, such a tree is not removed: an error).
   tidy        the same, only once its PR is merged or closed (a rule may let it go).
   review_notes what the reviewer asked for on the PR's newest commit, written to
               DEV_MCP_REVIEWS/<matter>.md for the implementer's next round. With
@@ -135,7 +138,8 @@ What it uses of the machine, so that matters at once do not fill it (builds do):
           first; still short, it waits (DEV_MCP_WAIT_MINUTES, default 20) and then answers
           an error (cpt holds the matter for the person). DEV_MCP_SHARED_TARGET=<dir>: one
           build output for all trees (for a build tool that shares it safely).
-          At most DEV_MCP_MAX_TREES (default 8) trees.
+          At most DEV_MCP_MAX_TREES (default 8) trees; a matter's tree is released when
+          the matter ends (see release).
   cpu     each build uses DEV_MCP_JOBS cores (default: the cores / 2); with the machine
           adapter, at lower priority DEV_MCP_NICE (default 10).
   memory  with the machine adapter, a build starts only with DEV_MCP_MIN_FREE_MEM_GB
@@ -377,11 +381,11 @@ TOOLS = [{
     "inputSchema": {"type": "object", "properties": {"dir": {"type": "string"}, "matter": {"type": "string"}}}
 }, {
     "name": "workspace",
-    "description": "This matter's own checkout: a git worktree of the base at DEV_MCP_TREES/<matter> (made once; kept after). Waits for disk room first. Returns status and dir.",
+    "description": "This matter's own checkout: a git worktree of the base at DEV_MCP_TREES/<matter> (made once; kept after). Waits for disk room first. Returns status and dir; status full (with again_after, seconds) when DEV_MCP_MAX_TREES trees are in use.",
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}}, "required": ["matter"]}
 }, {
     "name": "release",
-    "description": "Remove a matter's tree and its build output whatever its pull request (a dropped matter's; a person's). Returns status.",
+    "description": "Remove a matter's tree and its build output whatever its pull request (an ended matter's: asked by the process, or the person). What it holds uncommitted is first saved as DEV_MCP_KEPT/<matter>.patch with its base commit; without DEV_MCP_KEPT such a tree is not removed. Returns status, removed and saved.",
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}}, "required": ["matter"]}
 }, {
     "name": "tidy",
@@ -893,6 +897,9 @@ def remove_tree(matter):
     run(["git", "worktree", "prune"], os.path.realpath(DEFAULT_DIR), timeout=300)
     return True
 
+# How long a matter that found every tree in use waits before workspace is asked again (s).
+TREES_AGAIN = 300
+
 def workspace(args):
     """The matter's own tree, made from the base when it has none."""
     t = tree_of(args.get("matter"))
@@ -909,8 +916,12 @@ def workspace(args):
     trees = [d for d in glob.glob(os.path.join(os.path.realpath(TREES), "*")) if os.path.isdir(d)]
     most = int(num("DEV_MCP_MAX_TREES", 8))
     if len(trees) >= most:
-        idle = sorted(trees, key=os.path.getmtime)[:5]
-        return {"status": "error", "summary": f"{len(trees)} trees already (DEV_MCP_MAX_TREES {most}); release the trees of dropped matters: " + ", ".join(os.path.basename(d) for d in idle)}, True
+        # Not an error: the matter waits (develop.toml's wait_tree) and cpt asks again after
+        # again_after. A tree is freed when its matter ends (release, tidy). Which of these
+        # matters ended the connector cannot know, so none is named as one to release.
+        using = sorted(os.path.basename(d) for d in trees)
+        return {"status": "full", "again_after": TREES_AGAIN, "trees": len(trees),
+                "summary": f"{len(trees)} trees in use (DEV_MCP_MAX_TREES {most}): {', '.join(using[:20])}; waits for one to be released (its matter ending) and asks again in {TREES_AGAIN // 60} minutes"}, False
     bad = room(os.path.realpath(TREES), None, p["build"]["output"], build=False)
     if bad:
         return bad
@@ -924,12 +935,64 @@ def workspace(args):
         return {"status": "error", "summary": "git worktree add: " + out[-240:]}, True
     return {"status": "success", "dir": t, "from": f"{REMOTE}/{BASE}" if start == "FETCH_HEAD" else BASE, "summary": t}, False
 
+def save_uncommitted(matter, t):
+    """What the tree `t` holds that is not committed (changed, new or removed files; the
+    build's output apart), saved as a patch DEV_MCP_KEPT/<matter>.patch that says the commit
+    it applies to. (None, None) when there is nothing; (path, None) once saved; (None, the
+    error answer) when it cannot be, and then nothing may be removed."""
+    p, bad = project()
+    output = p["build"]["output"] if not bad else ".sf-target"
+    apart = [f":(exclude){output}", f":(exclude){output}.lock"]
+    code, out = run(["git", "status", "--porcelain", "--untracked-files=all", "--", ".", *apart], t, timeout=300)
+    if code != 0:
+        return None, ({"status": "error", "summary": "git status: " + out[-240:]}, True)
+    if not out.strip():
+        return None, None
+    if not KEPT:
+        return None, ({"status": "error", "summary": f"the tree of {matter} holds changes never committed, and DEV_MCP_KEPT is not set to save them: nothing was removed"}, True)
+    code, base = run(["git", "rev-parse", "HEAD"], t, timeout=60)
+    if code != 0:
+        return None, ({"status": "error", "summary": "git rev-parse HEAD: " + base[-240:]}, True)
+    base = base.strip()
+    os.makedirs(KEPT, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=KEPT) as tmp:
+        # New files too, through an index of its own: the tree's own index is left as it was.
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+        diff = os.path.join(tmp, "diff")
+        for a in (["read-tree", "HEAD"], ["add", "-A", "--", ".", *apart], ["diff", "--cached", "--binary", f"--output={diff}", "HEAD"]):
+            code, out = run(["git", *a], t, timeout=600, env=env)
+            if code != 0:
+                return None, ({"status": "error", "summary": f"git {a[0]}: " + out[-240:]}, True)
+        if os.path.getsize(diff) > KEPT_MOST:
+            return None, ({"status": "error", "summary": f"what the tree of {matter} holds uncommitted is larger than {KEPT_MOST >> 20} MiB: nothing was removed"}, True)
+        name = os.path.join(KEPT, f"{matter}.patch")
+        if os.path.exists(name):
+            name = os.path.join(KEPT, f"{matter}-{datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%d-%H%M%S')}.patch")
+        part = os.path.join(tmp, "patch")
+        with open(part, "wb") as f, open(diff, "rb") as d:
+            # Lines before the first diff are skipped by git apply.
+            f.write(f"Uncommitted changes of matter {matter}'s tree, saved before it was released.\n"
+                    f"Base commit: {base}\nApply: git checkout {base} && git apply --binary <this file>\n\n".encode())
+            shutil.copyfileobj(d, f)
+        os.replace(part, name)
+    return name, None
+
 def release(args):
-    """A person's: the matter's tree removed whatever its PR (a dropped matter's)."""
-    if tree_of(args.get("matter")) is None:
+    """The matter's tree removed whatever its PR: asked by the process when the matter ended
+    (its end), or by the person. What is not committed is saved first (save_uncommitted)."""
+    t = tree_of(args.get("matter"))
+    if t is None:
         return {"status": "error", "summary": "matter is a matter id and DEV_MCP_TREES is set"}, True
+    if not os.path.isdir(t):
+        return {"status": "success", "removed": False, "summary": "no tree"}, False
+    saved, bad = save_uncommitted(args["matter"], t)
+    if bad:
+        return bad
     removed = remove_tree(args["matter"])
-    return {"status": "success", "removed": removed, "summary": "removed" if removed else "no tree"}, False
+    done = {"status": "success", "removed": removed, "summary": ("removed" if removed else "no tree") + (f"; what was not committed is in {saved}" if saved else "")}
+    if saved:
+        done["saved"] = saved
+    return done, False
 
 def tidy(args):
     """The matter's tree removed only when nothing in it is still wanted: its PR merged or

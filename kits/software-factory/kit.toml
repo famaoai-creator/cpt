@@ -136,12 +136,23 @@ tools = ["workspace", "test", "checks", "project", "remove", "rename", "review_n
 mode = "live"
 
 # Removing a matter's tree once its pull request is merged or closed: the connector checks
-# the PR's state itself and refuses otherwise, so nothing still wanted is lost. (release,
-# which removes a tree whatever its PR, stays the person's.)
+# the PR's state itself and refuses otherwise, so nothing still wanted is lost.
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
 tools = ["tidy"]
+irreversible = true
+mode = "live"
+
+# Releasing an ended matter's tree (develop.toml's end, asked once the matter ended however
+# it ended): what the tree held uncommitted is saved first as work/removed/<matter>.patch with
+# its base commit, and without that folder the connector removes nothing. A matter's session
+# asks only for what its state lists, and no state lists release: an ended matter asks for its
+# own tree only. Without this rule each ended matter's release waits for you (cpt queue).
+[[rule]]
+decision = "act"
+compartment = "<compartment>"
+tools = ["release"]
 irreversible = true
 mode = "live"
 
