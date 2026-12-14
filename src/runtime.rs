@@ -1034,10 +1034,12 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     let (status, timed_out) = loop {
         match (b.check)().and_then(|()| child.try_wait().map_err(|e| e.to_string())) {
             Ok(Some(s)) => break (s, false),
-            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => break (crate::platform::end(&mut child).map_err(|e| e.to_string())?, true),
+            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => {
+                break (crate::platform::end(&mut child, std::time::Instant::now()).map_err(|e| e.to_string())?, true)
+            }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => {
-                let _ = crate::platform::end(&mut child);
+                let _ = crate::platform::end(&mut child, std::time::Instant::now());
                 return Err(e);
             }
         }

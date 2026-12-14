@@ -269,7 +269,7 @@ fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
             break s;
         }
         if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            let _ = crate::platform::end(&mut child);
+            let _ = crate::platform::end(&mut child, std::time::Instant::now());
             return Err(format!("stopped after its timeout of {}", words(l.timeout)));
         }
         // A state that cannot be read is an error, as it was for a plain wait.

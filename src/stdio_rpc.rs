@@ -93,7 +93,7 @@ impl Lines {
     pub fn start(mut cmd: Command) -> std::io::Result<Lines> {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            let _ = crate::platform::end(&mut child);
+            let _ = crate::platform::end(&mut child, Instant::now());
             return Err(std::io::Error::other("the program's stdio is not piped"));
         };
         let (tx, lines) = mpsc::sync_channel(READ_QUEUE);
@@ -181,7 +181,7 @@ impl Lines {
         // program is stopped below and the pipe breaks.
         self.writes = None;
         if !std::mem::replace(&mut self.stopped, true) {
-            let _ = crate::platform::end(&mut self.child);
+            let _ = crate::platform::end(&mut self.child, Instant::now());
         }
     }
 }

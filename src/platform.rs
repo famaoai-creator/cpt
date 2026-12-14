@@ -370,6 +370,7 @@ pub fn stop(pid: u32, how: Stop) -> bool {
             Stop::Ask => kill_process(pid, Signal::TERM),
             Stop::Force => kill_process(pid, Signal::KILL),
             Stop::Tree => kill_process_group(pid, Signal::KILL),
+            Stop::AskTree => kill_process_group(pid, Signal::TERM),
         }
         .is_ok()
     }
@@ -400,14 +401,41 @@ fn wait_for(child: &mut std::process::Child, until: std::time::Instant) -> Optio
     }
 }
 
-/// End `child` and what it started, and reap it: its tree is stopped (its process group
-/// when it heads one, see [`isolate`]; a child that heads none has no group by its pid,
-/// so nothing else is touched), then it is killed and waited for. The group is stopped
-/// before the reaping, while its id still names it.
-pub fn end(child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+/// End `child` and what it started, and reap it, asking first: by `until` at the latest it
+/// is killed. Its tree is stopped (its process group when it heads one, see [`isolate`]; a
+/// child that heads none has no group by its pid, so nothing else is touched), then it is
+/// killed and waited for. The group is stopped before the reaping, while its id still names it.
+///
+/// With time left before `until`, on unix the group is asked first ([`Stop::AskTree`],
+/// SIGTERM) and given until `until` to end. A child reaped in that time has its group
+/// stopped at once, while its id still names it (as `stdio_rpc::Lines` does). A child that
+/// heads no group is not asked (the group signal finds none) and not waited for. Windows has
+/// no polite signal for a group: the caller's closing of its input is the only request, and
+/// it is given until `until` before the tree is killed. An `until` already past kills at once.
+pub fn end(child: &mut std::process::Child, until: std::time::Instant) -> std::io::Result<std::process::ExitStatus> {
+    if std::time::Instant::now() < until && matches!(child.try_wait(), Ok(None)) && ask_tree(child.id()) {
+        if let Some(s) = wait_for(child, until) {
+            stop(child.id(), Stop::Tree);
+            return Ok(s);
+        }
+    }
     stop(child.id(), Stop::Tree);
     let _ = child.kill();
     child.wait()
+}
+
+/// Ask the group `pid` heads to end: true if there is one and it took the order. Windows
+/// sends nothing (see [`end`]) and waits all the same.
+fn ask_tree(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        stop(pid, Stop::AskTree)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
 }
 
 /// Start `cmd` as the head of its own group, so [`Stop::Tree`] ends what it starts too.
@@ -926,10 +954,60 @@ mod tests {
         assert!(started.elapsed() < Duration::from_secs(5));
         // A time already past still asks once.
         assert_eq!(wait_until(&mut slow, started), None);
-        assert!(!end(&mut slow).unwrap().success());
+        assert!(!end(&mut slow, Instant::now()).unwrap().success());
         std::thread::sleep(Duration::from_secs(2));
         assert!(!marker.exists(), "the helper in its group ended with it");
         assert!(slow.try_wait().unwrap().is_some(), "it was reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn end_asks_the_group_first_and_kills_it_by_the_time_given() {
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n);
+        let grouped = |script: String| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", &script]).stderr(std::process::Stdio::null());
+            isolate(&mut c);
+            let child = c.spawn().unwrap();
+            // The shell has set its traps once it says so.
+            let until = Instant::now() + Duration::from_secs(10);
+            while !p("ready").exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::fs::remove_file(p("ready")).unwrap();
+            child
+        };
+        // One that ends when asked: it writes its mark and its own status is kept. A helper
+        // in its group that does not take the request is stopped at once once it is reaped.
+        let mut polite = grouped(format!(
+            "(trap '' TERM; sleep 2; : > '{left}') & trap ': > {asked}; exit 5' TERM; : > '{ready}'; while :; do sleep 0.05; done",
+            left = p("left").display(),
+            asked = p("asked").display(),
+            ready = p("ready").display()
+        ));
+        let t = Instant::now();
+        assert_eq!(end(&mut polite, Instant::now() + Duration::from_secs(10)).unwrap().code(), Some(5));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(p("asked").exists(), "it was asked before it was killed");
+        // One that does not take the request: killed at the time given, not before.
+        let mut deaf = grouped(format!("trap '' TERM; : > '{}'; while :; do sleep 0.05; done", p("ready").display()));
+        let t = Instant::now();
+        assert!(end(&mut deaf, Instant::now() + Duration::from_millis(600)).unwrap().code().is_none());
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(550) && took < Duration::from_secs(5), "{took:?}");
+        // A time already past kills at once, as it always did.
+        let mut now = grouped(format!("trap ': > {}' TERM; : > '{}'; while :; do sleep 0.05; done", p("now").display(), p("ready").display()));
+        assert!(end(&mut now, Instant::now()).unwrap().code().is_none());
+        assert!(!p("now").exists(), "not asked");
+        // One that heads no group is not asked (there is no group by its pid) nor waited for.
+        let mut alone = std::process::Command::new("/bin/sh").args(["-c", "trap '' TERM; sleep 30"]).spawn().unwrap();
+        let t = Instant::now();
+        assert!(end(&mut alone, Instant::now() + Duration::from_secs(10)).unwrap().code().is_none());
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!(!p("left").exists(), "the helper was stopped when its head was reaped");
     }
 
     #[test]
@@ -1049,6 +1127,9 @@ mod tests {
         assert_eq!(stop_argv(Os::Linux, 42, Stop::Tree), ["/bin/kill", "-KILL", "-42"]);
         assert_eq!(stop_argv(Os::Win32, 42, Stop::Tree), ["taskkill", "/F", "/T", "/PID", "42"]);
         assert_eq!(stop_argv(Os::Win32, 42, Stop::Ask), ["taskkill", "/PID", "42"]);
+        assert_eq!(stop_argv(Os::Linux, 42, Stop::AskTree), ["/bin/kill", "-TERM", "-42"]);
+        assert_eq!(stop_argv(Os::Darwin, 42, Stop::AskTree), ["/bin/kill", "-TERM", "-42"]);
+        assert_eq!(stop_argv(Os::Win32, 42, Stop::AskTree), ["taskkill", "/T", "/PID", "42"]);
         assert_eq!(started_argv(Os::Darwin, 7)[..3], ["/bin/ps", "-o", "lstart="]);
         assert!(started_argv(Os::Win32, 7)[4].contains("Get-Process -Id 7"));
         assert!(parents_argv(Os::Win32, 7)[4].contains("ParentProcessId"));

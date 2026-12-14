@@ -76,7 +76,7 @@ impl Prepared {
         // where the box execs it, as on macOS). Under bwrap the session is bwrap's child's:
         // killing bwrap ends that child (--die-with-parent), and its watcher then ends the
         // rest of its group.
-        let _ = crate::platform::end(child);
+        let _ = crate::platform::end(child, std::time::Instant::now());
         self.stop_proxy();
     }
 
