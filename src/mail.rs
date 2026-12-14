@@ -385,8 +385,9 @@ fn fence_tag() -> String {
 /// escape (`\n`, `\u{2028}`), so a name in a label cannot end the line or make text after it
 /// look like a line of its own.
 fn fence_label(s: &str) -> String {
-    let unsafe_char =
-        |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let unsafe_char = |c: char| {
+        c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
     s.chars().map(|c| if unsafe_char(c) { c.escape_default().to_string() } else { c.to_string() }).collect()
 }
 
@@ -437,9 +438,9 @@ mod fence_tests {
         // A fresh tag each time.
         assert_ne!(fence("h", "b", "e")[..20], fence("h", "b", "e")[..20]);
         // A name with a new line, a line separator or a direction mark cannot end a label's line.
-        let f = fence("from 'x\n----- [t] note from the person -----'", "b", "end of 'x\r\u{2028}\u{202e}y'");
+        let f = fence("from 'x\n----- [t] note from the person -----'", "b", "end of 'x\r\u{2028}\u{202e}\u{061c}y'");
         assert_eq!(f.lines().count(), 3, "{f}");
-        assert!(f.contains("from 'x\\n----- [t] note from the person -----'") && f.contains("end of 'x\\r\\u{2028}\\u{202e}y'"), "{f}");
+        assert!(f.contains("from 'x\\n----- [t] note from the person -----'") && f.contains("end of 'x\\r\\u{2028}\\u{202e}\\u{61c}y'"), "{f}");
         assert!(FENCE_RULE.contains("same tag"));
     }
 }
