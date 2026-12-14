@@ -258,7 +258,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
         let _lock = cpt::label::lock(root, id.as_str())?;
         let (l, phase) = cpt::expiry::of(root, id)?;
         if phase != cpt::expiry::Phase::Ended {
-            return Err(format!("not closed: '{id}' is {} now (until {})", serde_json::json!(phase), l.until.as_deref().unwrap_or("none")));
+            return Err(format!("not closed: '{id}' is {} now (until {})", serde_json::json!(phase.as_str()), l.until.as_deref().unwrap_or("none")));
         }
         let handed_over = cpt::handover::handed_over(root, id)?;
         if l.end == cpt::expiry::End::Handover && !handed_over {

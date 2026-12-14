@@ -28,7 +28,7 @@ Handoff の作業・レビュー依頼文の組み立て、Scout の依頼文の
 
 料金表（`model-prices.json`）はホストが読み込み、`cpt-adapter::pricing` がモデル名と別名を照合し、トークンの種類・呼び出し条件に応じた金額と計算根拠を返す。ホストが区画別に集計し、予算を判定する。アダプターには区画の履歴や設定ファイルのパスを渡さない。
 
-- `crates/cpt-core` は許可先の積集合と、権限を決める名前の照合（`pattern`：道具の `reads`・`effects`・`confirm`、規則の `what`・`tools`、Process の `by`）を扱う。外部依存はない。`cpt-work` も `by` の照合にこれを使う。
+- `crates/cpt-core` は許可先の積集合と、権限を決める名前の照合（`pattern`：道具の `reads`・`effects`・`confirm`、規則の `what`・`tools`、Process の `by`）、期限の判定（`expiry`：区画の段階ごとに許す使い方、最終日を含む `until` が今日も有効か）を扱う。今日の日付はホストが渡し、時計は読まない。外部依存はない。`cpt-work` も `by` の照合にこれを使う。
 - `cpt-adapter::ask_event::rpc` は Codex・ACP の開始・再開・依頼の形式を、`cpt-adapter::ask_event::acp_server` は cpt 自身のエージェント（`cpt agent acp`）が受ける ACP の要求の読み取りと応答・通知の形式を、`cpt-adapter::llm_api` は API の送受信形式とエラーの解釈を、`cpt-adapter::mcp` は MCP の stdio JSON-RPC のメッセージの形とプロトコルの版を担う。stdio の JSON-RPC の通信（起動、1行の上限、答えの期限、失敗したときにプログラムを止めること）はホストの `stdio_rpc` が一つだけ持つ。ホストがフックの信頼を確認し、通信の制限時間と再試行を管理する。
 - `crates/cpt-work` は検証済みの履歴から Work と Matter の状態を復元し、未確認の受入条件、作業の次の操作候補、案件の待ち理由を求める。Process の宣言を読み、遷移や引数を検査する。ここで状態を計算しても実行権限は得られない。
 - `crates/cpt-services` は Queue の判断ごとの質問作成と同期、Dialog の質問形式と回答表示、Intake の取り込み候補と振り分け、分類の依頼文・担当者と期限の解釈・一覧の絞り込み、Act の結果が未確定かどうか、Agenda の履歴復元・期限判定・表示順、録音の欠落と画面撮影の重複判定を扱う。依存は Serde と serde_json に限る。
@@ -51,6 +51,7 @@ Handoff の作業・レビュー依頼文の組み立て、Scout の依頼文の
 | Queue（移行済み） | 判断の種類ごとに対象識別子、質問文、選択肢を組み立てる | 対象の版の検査、回答権限、ロックと記録、設定ファイルを参照する提案の説明 | 8種類の選択肢と表示範囲を `crates/cpt-services/tests/services.rs` で、再納品前の質問への回答拒否を `tests/autonomy_cli.rs` で確認 |
 | Work・Matter（一覧の判定を移行済み） | 作業の表示状態と次の操作候補を求め、区画・案件ごとに書き込みをまとめて待ち理由を選ぶ | 証跡の検証、実行時の再確認、状態変更と外部操作 | [E13](formal/work/README.md) で従来の走査と比較し、`tests/matter.rs` と `tests/handoff.rs` で一覧の表示と保留の維持を確認 |
 | 定期実行（Loop の状態判定を移行済み） | `cpt-services` が実行結果を履歴に反映し、停止理由、監視の遅れ、通知の識別子と文面を決める | 設定の検証、hold の確認、実行と停止、時刻の取得、ロック、永続化と監査 | [A6・A9](formal/autonomy/README.md) と `tests/loops.rs` で停止判定、同時通知、連続失敗中の終了コード変更を確認 |
+| 区画の期限（許可の判定を移行済み） | `cpt-core::expiry` が段階（期限前・猶予・期限切れ・閉鎖中・閉鎖）ごとに許す使い方と、合意の `until` が今日も有効かを判定 | ラベルの読み取りと検査、今日の日付（監査記録の最終日より戻さない）、段階の算出、拒否の文面、記録 | [C8](formal/boundaries/README.md) で使い方ごとに日が進むほど減るだけと証明し、`cpt-core` の単体テストと `tests/restore.rs` で段階の名前を確認 |
 
 各段階で [公開 API と変更行数](core-surface.md#測る)を確認する。外部プロセスが必要な場合は、既存の[ワーカー契約と拡張の入口](extending.md)を使い、入出力の上限・権限・失敗時の扱いを個別に検証する。
 

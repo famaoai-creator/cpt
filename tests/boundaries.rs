@@ -778,6 +778,23 @@ fn pure_policy_builds_without_the_runtime_or_extensions() {
     }
 }
 
+/// `cpt-core` decides from what the host passes in: the day comes from the host's clock
+/// (`clock::today`, never earlier than the audit log), so the crate reads no clock, file,
+/// environment or process. What the grace allows is decided there only.
+#[test]
+fn pure_policy_reads_no_clock_and_decides_the_grace_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for entry in fs::read_dir(root.join("crates/cpt-core/src")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        for io in ["std::time", "SystemTime", "Instant", "std::fs", "std::env", "std::process", "std::net"] {
+            assert!(!text.contains(io), "{} uses {io}: the host passes the day and the data in", path.display());
+        }
+    }
+    let host = fs::read_to_string(root.join("src/expiry.rs")).unwrap();
+    assert!(!host.contains("GRACE_TOOLS.contains"), "src/expiry.rs decides the grace again: call cpt_core::expiry::allows");
+}
+
 /// The CPAL device driver is the only crate that knows CPAL. The host reaches it through
 /// the features `cpal-input` and `cpal-playback` (on by default), and names neither CPAL nor
 /// its queues in any dependency table, so the core cannot use them even without `use cpal`.

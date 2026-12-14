@@ -38,25 +38,13 @@ impl End {
     }
 }
 
-/// Where a compartment is, on a given day.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Phase {
-    /// Active, and not past its `until`.
-    Open,
-    /// Past its `until`, within its `grace`: its own sessions read it, nothing more.
-    Grace,
-    /// Past its `until` and its grace: nobody uses it.
-    Ended,
-    Closing,
-    Closed,
-}
+/// Where a compartment is on a given day, and what each place allows: decided in
+/// `cpt-core`, from the phase this module works out of the label and the day.
+pub use cpt_core::expiry::{Phase, Use, GRACE_TOOLS};
 
-impl Phase {
-    /// Whether anything may use it as an open compartment (write, connect, agreements).
-    pub fn open(self) -> bool {
-        self == Phase::Open
-    }
+/// Writes a [`Phase`] out by its name (`open`, `grace`, ...), for a `serialize_with`.
+pub fn serialize_phase<S: serde::Serializer>(p: &Phase, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_str(p.as_str())
 }
 
 /// The default `warn`: two weeks.
@@ -130,12 +118,11 @@ pub fn phase(l: &Label, today: &str) -> Phase {
         Status::Closed => return Phase::Closed,
         Status::Active => {}
     }
-    let Some(until) = l.until.as_deref() else { return Phase::Open };
-    if today <= until {
+    if cpt_core::expiry::within(l.until.as_deref(), today) {
         return Phase::Open;
     }
     match grace_end(l) {
-        Some(g) if today <= g.as_str() => Phase::Grace,
+        Some(g) if cpt_core::expiry::within(Some(&g), today) => Phase::Grace,
         _ => Phase::Ended,
     }
 }
@@ -306,35 +293,10 @@ pub fn tick(
     Ok(out)
 }
 
-/// The cpt tools a session uses within its compartment's grace: those that only read.
-pub const GRACE_TOOLS: &[&str] = &["list", "inspect"];
-
-/// What is asked of a compartment, for [`allows`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Use<'a> {
-    /// A session of the compartment reads its own files.
-    OwnRead,
-    /// A session of the compartment calls a cpt tool by name.
-    Tool(&'a str),
-    /// A session of the compartment starts, or goes on, narrowed in its grace.
-    Session,
-    /// Anything else: a write, a reach out, another compartment's read, a share into it.
-    Any,
-}
-
-/// Whether the compartment in phase `p` allows `u`; the refusal is [`why`]. The one place
-/// that says what the grace keeps: its own reads, [`GRACE_TOOLS`] and a narrowed session.
+/// Whether the compartment in phase `p` allows `u` (see [`cpt_core::expiry::allows`]); the
+/// refusal is [`why`].
 pub fn allows(l: &Label, p: Phase, u: Use) -> Result<(), String> {
-    let ok = match p {
-        Phase::Open => true,
-        Phase::Grace => match u {
-            Use::OwnRead | Use::Session => true,
-            Use::Tool(name) => GRACE_TOOLS.contains(&name),
-            Use::Any => false,
-        },
-        Phase::Ended | Phase::Closing | Phase::Closed => false,
-    };
-    if ok {
+    if cpt_core::expiry::allows(p, u) {
         Ok(())
     } else {
         Err(why(l, p))

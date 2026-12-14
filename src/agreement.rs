@@ -73,7 +73,7 @@ impl Agreement {
 
     /// In force on `today` (`YYYY-MM-DD`).
     pub fn in_force(&self, today: &str) -> bool {
-        self.until.as_deref().is_none_or(|u| today <= u)
+        cpt_core::expiry::within(self.until.as_deref(), today)
     }
 
     /// Does this agreement cover `target` in the owner's folder `owner_dir`? Both are real
