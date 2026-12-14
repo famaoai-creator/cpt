@@ -22,7 +22,11 @@ asks for changes, and the lines after it say which. Nobody else's comment is loo
 `pr.checks`: what CI says of the newest commit, as one word:
 
   conflict    the PR conflicts with its base: GitHub runs no checks on it
-  failed      every check ended and at least one failed (`names`)
+  failed      every check ended and at least one failed (`names`): it ran and said no
+  not_run     every check ended, none failed, and at least one ended without running
+              (cancelled, never started, no runner, stale: `names`; `says`, what the provider
+              wrote of it, such as GitHub's "The job was not acquired by Runner ..."). Not a
+              failure of the change: the dev connector asks for it to run again
   passed      every check passed, every required one among them
   incomplete  none failed, but a required check did not run, or one waits for a person
   none        no checks at all
@@ -34,12 +38,17 @@ is there one once the person spoke (merged, closed, changes asked for): that wor
 Two facts are of the base branch, not of the pull request's own commit:
 
 `merge.checks`: the checks of the commit a merged pull request made on its base (GitHub's
-`merge_commit_sha`), once every one ended: `passed`, or `failed` (`names`), or `unknown`
-(`why`). While one is pending, or none has started yet: no fact. With `commit`.
+`merge_commit_sha`), once every one ended: `passed`, or `failed` (`names`), or `not_run`
+(`names`, `says`), or `unknown` (`why`). While one is pending, or none has started yet: no
+fact. With `commit`.
 
 `base.checks`: the base branch now, as the dev connector's merge looks at it: the newest of
 its last BASE_COMMITS commits whose checks ended. `passed`, `failed` (a failure counts at
-once, `names`), or `unknown` (`why`). With `commit`.
+once, `names`), `not_run` (`names`, `says`), or `unknown` (`why`). With `commit`.
+
+Failed, not run and passed are three words for any CI: a check run says which by its
+conclusion (NOT_RUN below). A commit status cannot tell "not run" from "failed" (its `error`
+is either), so it stays `failed`, as it was.
 
 cpt runs it in its box: no files but the request, the network only to api.github.com through
 cpt's door, the token as CPT_SOURCE_TOKEN (the compartment's secret).
@@ -64,6 +73,13 @@ ANSWER_BYTES = 8 << 20
 ASK = re.compile(r"^/changes ([0-9a-f]{7,40})$")
 # How a check run may end and still count as passed, as GitHub's merge button counts it.
 PASSED = ("success", "neutral", "skipped")
+# How a check run may end without having run: cancelled (GitHub cancels a job no runner took,
+# "not acquired by Runner ... even after multiple attempts"; or a person, a newer push), never
+# started, stale. It said nothing of the code, so it is no failure. `timed_out` is not here: a job
+# that ran past its time limit ran, and a test that hangs may be the change's.
+NOT_RUN = ("cancelled", "startup_failure", "stale")
+# The checks that did not run whose annotations are read for the provider's words.
+ANNOTATED = 3
 # How far back the base is looked at for a commit whose checks have ended.
 BASE_COMMITS = 10
 
@@ -120,13 +136,26 @@ def pages(get, path, key, most):
 
 
 def state_of(run):
-    """A check run (or a job) as one word: pending, passed, failed or waits (for a person)."""
+    """A check run (or a job, a workflow run) as one word: pending, passed, failed, not_run
+    (ended without running: NOT_RUN) or waits (for a person)."""
     if run.get("status") != "completed":
         return "pending"
     if run.get("conclusion") == "action_required":
         return "waits"
-    # Cancelled, timed out, stale, or a word not known here: not passed.
+    if run.get("conclusion") in NOT_RUN:
+        return "not_run"
+    # Failure, timed out, or a word not known here: not passed.
     return "passed" if run.get("conclusion") in PASSED else "failed"
+
+
+def annotations(get, repo, run):
+    """The messages of a check run's annotations: where GitHub says why a job did not run.
+    None, when they cannot be read: the word does not depend on them."""
+    try:
+        notes = get(f"/repos/{repo}/check-runs/{int(run['id'])}/annotations?per_page=10")
+        return [str(a.get("message") or "") for a in notes if isinstance(a, dict)]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return []
 
 
 def observed(get, repo, sha):
@@ -134,11 +163,15 @@ def observed(get, repo, sha):
     all of them."""
     runs, all_runs = pages(get, f"/repos/{repo}/commits/{sha}/check-runs", "check_runs", 5)
     statuses, all_statuses = pages(get, f"/repos/{repo}/commits/{sha}/status", "statuses", 5)
-    checks = []
+    checks, annotated = [], 0
     for r in runs:
-        output = r.get("output") or {}
-        checks.append({"name": r.get("name") or "?", "app": (r.get("app") or {}).get("id"), "state": state_of(r), "ended": r.get("conclusion"),
-                       "url": r.get("details_url") or r.get("html_url") or "", "says": f"{output.get('title') or ''}\n{output.get('summary') or ''}".strip()})
+        output, state = r.get("output") or {}, state_of(r)
+        says = f"{output.get('title') or ''}\n{output.get('summary') or ''}".strip()
+        if state == "not_run" and output.get("annotations_count") and annotated < ANNOTATED:
+            annotated += 1
+            says = " ".join([says, *annotations(get, repo, r)]).strip()
+        checks.append({"name": r.get("name") or "?", "app": (r.get("app") or {}).get("id"), "state": state, "ended": r.get("conclusion"),
+                       "url": r.get("details_url") or r.get("html_url") or "", "says": says})
     for s in statuses:
         word = {"success": "passed", "pending": "pending"}.get(s.get("state"), "failed")
         checks.append({"name": s.get("context") or "?", "app": None, "state": word, "ended": s.get("state"),
@@ -170,6 +203,14 @@ def line(text):
     return text if len(text) <= 200 else text[:197] + "..."
 
 
+def not_run(checks):
+    """What the word not_run holds: the checks that did not run, and what the provider said of
+    them (`says`, when it said anything)."""
+    stopped = [c for c in checks if c["state"] == "not_run"]
+    said = line(" ".join(dict.fromkeys(c["says"] for c in stopped if c["says"])))
+    return {"names": line(", ".join(c["name"] for c in stopped)), **({"says": said} if said else {})}
+
+
 def judge(checks, whole, mergeable, need):
     """The word for the checks of a commit (with what it names), or None while something is
     pending. `need()`: the required checks, asked for only when all that ran passed."""
@@ -181,6 +222,8 @@ def judge(checks, whole, mergeable, need):
         return None
     if named("failed"):
         return {"state": "failed", "failed": len(named("failed")), "names": line(", ".join(named("failed")))}
+    if named("not_run"):
+        return {"state": "not_run", **not_run(checks)}
     if mergeable is None:
         return None
     if not checks:
@@ -206,9 +249,10 @@ def checks_of(get, repo, pull):
 
 
 def commit_word(get, repo, sha, ended):
-    """The word for the checks of a commit on the base: passed, failed (`names`) or unknown
-    (`why`), with the commit; None while it is not known. `ended`: only once at least one
-    check ran and every one ended (else a failure counts at once)."""
+    """The word for the checks of a commit on the base: passed, failed (`names`), not_run
+    (`names`, `says`) or unknown (`why`), with the commit; None while it is not known.
+    `ended`: only once at least one check ran and every one ended (else a failure counts at
+    once; not run, only once none is pending)."""
     checks, whole = observed(get, repo, sha)
     failed = [c["name"] for c in checks if c["state"] == "failed"]
     pending = not checks or any(c["state"] == "pending" for c in checks)
@@ -218,7 +262,11 @@ def commit_word(get, repo, sha, ended):
         return {"state": "failed", "names": line(", ".join(failed)), "commit": sha}
     if not whole:
         return {"state": "unknown", "why": "more checks than are read", "commit": sha}
-    return None if pending else {"state": "passed", "commit": sha}
+    if pending:
+        return None
+    if any(c["state"] == "not_run" for c in checks):
+        return {"state": "not_run", **not_run(checks), "commit": sha}
+    return {"state": "passed", "commit": sha}
 
 
 def base_of(get, repo, base):
