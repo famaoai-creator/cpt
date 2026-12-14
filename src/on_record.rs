@@ -10,7 +10,7 @@
 //! record where the text came from.
 
 use crate::label::CompartmentId;
-use crate::queue::{self, Question, State};
+use crate::queue::{self, Question, Said, State};
 use crate::work::Work;
 use serde_json::Value;
 use std::path::Path;
@@ -110,17 +110,18 @@ fn entries(w: &Work, qs: &[Question]) -> Vec<String> {
     let mut out: Vec<String> = w.said.iter().map(|s| format!("- {} {} ({} of work {id}): {}", s.at, s.by, s.event, line(&s.note))).collect();
     for q in qs.iter().filter(|q| q.from.strip_prefix("run:").is_some_and(|r| w.runs.iter().any(|x| x == r))) {
         let at = crate::clock::rfc3339(q.created);
-        if q.carries {
+        // Carried text cannot be put into a task: none of the receivers read where it came from.
+        let Some(title) = q.title.own() else {
             out.push(format!(
                 "- {at} {} asked the person ({}, work {id}) a question that carries another compartment's information: its text and answer are shown only at the person's terminal (cpt queue), not here",
                 q.from, q.id
             ));
             continue;
-        }
-        let asked = format!("- {at} {} asked the person ({}, work {id}): {}", q.from, q.id, line(&q.title));
-        let answer = match (&q.answer, queue::answer_text(q)) {
+        };
+        let asked = format!("- {at} {} asked the person ({}, work {id}): {}", q.from, q.id, line(title));
+        let answer = match (&q.answer, queue::answer_text(q).as_ref().and_then(Said::own)) {
             (Some(a), Some(text)) if q.state == State::Answered => {
-                format!("answered {} by {} via {}: {}", crate::clock::rfc3339(a.at), a.by, a.via, line(&text))
+                format!("answered {} by {} via {}: {}", crate::clock::rfc3339(a.at), a.by, a.via, line(text))
             }
             (Some(_), None) => "answered; whether it decided its issue is not recorded yet".to_owned(),
             _ if q.state == State::Open => "not answered yet".to_owned(),

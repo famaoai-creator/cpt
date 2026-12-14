@@ -241,7 +241,7 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
             let items: Vec<_> = qs
                 .iter()
                 .map(|q| {
-                    let mut row = json!(q);
+                    let mut row = cpt::queue::at_terminal(q);
                     if q.kind == cpt::queue::Kind::Answer {
                         row["automation"] = cpt::queue::automation(batch.as_mut(), q, now);
                     }

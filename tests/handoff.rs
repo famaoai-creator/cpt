@@ -532,7 +532,7 @@ fn a_rounds_notice_ends_by_itself_when_the_work_is_given_more_rounds() {
     cpt::queue::sync(&t.root, &t.state, now).unwrap();
     let q = notice();
     assert_eq!(q.state, cpt::queue::State::Closed, "{q:?}");
-    assert!(q.answer.unwrap().note.contains("rounds again"));
+    assert!(q.answer.unwrap().note.own().is_some_and(|n| n.contains("rounds again")));
 }
 
 #[test]
@@ -596,7 +596,7 @@ fn a_usage_limit_uses_no_round_and_stops_the_handoffs_until_it_ends() {
     let works = work::load(&t.root, &t.place().compartment).unwrap();
     assert_eq!(handoff::limited_until(&works, now), ran[0].handed.limited_until);
     assert_eq!(handoff::limited_until(&works, until), None, "it ends by itself");
-    assert!(cpt::queue::all(&t.state).unwrap().iter().any(|q| q.title.contains("usage limit") && q.title.contains("5-hour limit")));
+    assert!(cpt::queue::all(&t.state).unwrap().iter().any(|q| q.title.own().is_some_and(|t| t.contains("usage limit") && t.contains("5-hour limit"))));
     let o = tree::cpt().args(["work", "list"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).output().unwrap();
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     for i in v["items"].as_array().unwrap() {
@@ -683,7 +683,7 @@ fn the_person_is_told_once_when_a_rule_sends_back_a_work_with_no_round_left() {
         let policy = cpt::autonomy::load(&t.config).unwrap();
         let a = Concerned { fake: Fake::new(true), fails: Mutex::new(fails) };
         let run = || handoff::run_with(&t.root, &t.state, None, Pick::Due(3), &a, "program", &policy).unwrap();
-        let told = || cpt::queue::all(&t.state).unwrap().iter().filter(|q| q.title.contains("cpt work rounds w1 --more")).count();
+        let told = || cpt::queue::all(&t.state).unwrap().iter().filter(|q| q.title.own().is_some_and(|t| t.contains("cpt work rounds w1 --more"))).count();
         t.drop_doc("q.txt", "hello");
         let ran = run();
         if fails {
@@ -872,6 +872,32 @@ fn a_question_that_carries_another_compartments_information_is_told_to_no_task_r
     answer(&t, &ask_carrying(&t, "Take company-c's offer 0815?", "r9"), "take 0815");
     let record = cpt::on_record::of_matter(&t.root, &t.state, &p.compartment, "m1").unwrap().text("matter m1");
     assert!(!record.contains("0815") && record.contains("carries another compartment's information"), "{record}");
+}
+
+#[test]
+fn a_session_is_given_carried_text_only_once_recorded_as_having_read_where_it_came_from() {
+    let t = tree(LABEL);
+    let b = CompartmentId::new("company-b").unwrap();
+    let id = ask_carrying(&t, "Use company-c's price 4711?", "r1");
+    answer(&t, &id, "yes, 4711");
+    let q = cpt::queue::get(&t.state, &id).unwrap();
+    let said = cpt::queue::answer_text(&q).unwrap();
+    assert_eq!((q.title.own(), said.own()), (None, None), "the question and its answer are carried text");
+    let read = |run: &str, s: &cpt::queue::Said| cpt::carried::read_by(&t.root, &b, run, "r1", "ask_answers", s);
+    // Nothing on record of where it came from: not given, and r2 took in nothing.
+    let refused = read("r2", &q.title).unwrap_err();
+    assert!(refused.contains("only at the person's terminal (cpt queue)") && !refused.contains("4711"), "{refused}");
+    assert!(cpt::origin::of_session(&t.root, "r2").unwrap().is_empty());
+    // r1 read company-c: r2 is given the text, and its origin holds company-c as if it had read it.
+    let c = cpt::origin::Source { agreement: "nda-c".into(), owner: CompartmentId::new("company-c").unwrap() };
+    cpt::ledger::note_read(&t.root, &b, Some("r1"), "test", &cpt::Origin::from([c.clone()])).unwrap();
+    assert_eq!(read("r2", &q.title).unwrap(), "Use company-c's price 4711?");
+    assert_eq!(read("r2", &said).unwrap(), "yes, 4711");
+    assert!(cpt::origin::of_session(&t.root, "r2").unwrap().contains(&c));
+    // The compartment's own text is given as it is, and records nothing.
+    let own = cpt::queue::get(&t.state, &ask(&t, "Formal or casual?", "r3")).unwrap();
+    assert_eq!(cpt::carried::read_by(&t.root, &b, "r4", "r3", "ask_answers", &own.title).unwrap(), "Formal or casual?");
+    assert!(cpt::origin::of_session(&t.root, "r4").unwrap().is_empty());
 }
 
 #[test]

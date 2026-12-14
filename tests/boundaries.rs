@@ -346,6 +346,41 @@ fn core_code() -> Vec<(String, usize, String)> {
     out
 }
 
+/// Text that carries another compartment's information (`cpt_core::carried`) cannot be
+/// formatted or serialized (the doc tests there and in `cpt_services::queue::Said` show it does
+/// not compile); it comes out only through named functions, each called only where it may be:
+/// the person's terminal (`Terminal::person()`), a receiver once recorded as having read where
+/// it came from (`.read_by(`, only in `cpt::carried::read_by`), the queue's own file (`.kept()`).
+#[test]
+fn carried_text_comes_out_only_where_it_may() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut code: Vec<(String, usize, String)> = core_code().into_iter().map(|(f, i, l)| (format!("src/{f}"), i, l)).collect();
+    for dir in ["crates/cpt-core/src", "crates/cpt-services/src"] {
+        let mut files = Vec::new();
+        sources(&root.join(dir), &mut files);
+        for f in files {
+            let rel = f.strip_prefix(root).unwrap().display().to_string();
+            let text = fs::read_to_string(&f).unwrap();
+            code.extend(text.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with("//")).map(|(i, l)| (rel.clone(), i + 1, l.to_owned())));
+        }
+    }
+    let allowed: [(&str, &[&str]); 3] = [
+        ("Terminal::person()", &["src/queue.rs", "src/dialog.rs", "crates/cpt-services/src/dialog.rs"]),
+        (".read_by(", &["src/carried.rs"]),
+        (".kept()", &["crates/cpt-services/src/queue.rs"]),
+    ];
+    let mut found = Vec::new();
+    for (f, i, line) in &code {
+        let f = f.replace('\\', "/");
+        for (call, places) in &allowed {
+            if line.contains(call) && !places.contains(&f.as_str()) {
+                found.push(format!("{f}:{i}: {call}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "carried text comes out where it may not; give it to a session with cpt::carried::read_by:\n{}", found.join("\n"));
+}
+
 /// The engine declarations and the registry order of the bundled perception engines are
 /// the extension's (`crates/cpt-perception`), not the core's. The core admits, audits,
 /// sandboxes and runs what the registry returns; it does not spell the bundled `internal:*`

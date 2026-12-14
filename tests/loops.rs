@@ -186,7 +186,7 @@ fn a_loop_that_stops_is_told_once_in_its_compartments_queue() {
     let (ok, v, err) = t.cpt(&["loop", "watch"]);
     assert!(ok && v["informed"].as_array().unwrap().is_empty(), "{err} {v}");
     let q = cpt::queue::all(&t.state).unwrap();
-    assert!(q.iter().any(|q| q.compartment.as_str() == "acme" && q.title.contains("loop x") && q.title.contains("has stopped")), "{q:?}");
+    assert!(q.iter().any(|q| q.compartment.as_str() == "acme" && q.title.own().is_some_and(|t| t.contains("loop x") && t.contains("has stopped"))), "{q:?}");
 
     // Installed and never started by the OS: told after two of its turns (and a minute),
     // not only after stall_after.
@@ -206,7 +206,7 @@ fn a_loop_notice_ends_by_itself_when_the_loop_runs_again() {
     for _ in 0..2 {
         t.cpt(&["loop", "run", "x"]);
     }
-    let notice = |t: &T| cpt::queue::all(&t.state).unwrap().into_iter().find(|q| q.title.contains("loop x")).unwrap();
+    let notice = |t: &T| cpt::queue::all(&t.state).unwrap().into_iter().find(|q| q.title.own().is_some_and(|t| t.contains("loop x"))).unwrap();
     assert_eq!(notice(&t).state, cpt::queue::State::Open);
     // A look while it still stalls ends nothing.
     cpt::loops::inform_stalled(&t.state, &t.config, cpt::clock::now_unix()).unwrap();
@@ -218,7 +218,7 @@ fn a_loop_notice_ends_by_itself_when_the_loop_runs_again() {
     let q = notice(&t);
     assert_eq!(q.state, cpt::queue::State::Closed, "{q:?}");
     let a = q.answer.unwrap();
-    assert!(a.by == "cpt" && a.note.contains("no longer stalls"), "{a:?}");
+    assert!(a.by == "cpt" && a.note.own().is_some_and(|n| n.contains("no longer stalls")), "{a:?}");
     // Not told again for the stall that is over.
     assert!(cpt::loops::inform_stalled(&t.state, &t.config, cpt::clock::now_unix()).unwrap().is_empty());
 }
@@ -237,7 +237,7 @@ fn a_hold_notice_ends_by_itself_when_the_hold_is_lifted() {
     cpt::queue::sync(&t.root, &t.state, now).unwrap();
     let q = notice(&t);
     assert_eq!(q.state, cpt::queue::State::Closed, "{q:?}");
-    assert_eq!(q.answer.unwrap().note, "the hold was lifted");
+    assert_eq!(q.answer.unwrap().note.own(), Some("the hold was lifted"));
     // Told once: a look after it ended does not tell it again.
     assert!(cpt::queue::inform_holds(&t.root, &t.state, now).unwrap().is_empty());
 }
@@ -262,11 +262,11 @@ fn the_watch_tells_a_stalled_loop_with_no_other_cpt_run_coming_by() {
     // Once per stall.
     let (_, v, _) = t.cpt(&["loop", "watch"]);
     assert!(v["informed"].as_array().unwrap().is_empty(), "{v}");
-    assert!(cpt::queue::all(&t.state).unwrap().iter().any(|q| q.title.contains("loop x") && q.title.contains("has stopped")));
+    assert!(cpt::queue::all(&t.state).unwrap().iter().any(|q| q.title.own().is_some_and(|t| t.contains("loop x") && t.contains("has stopped"))));
     // The inform sends the person to the status, which says where the output is: the
     // state's log, or the place the install kept (macOS keeps a job's log off an external disk).
     let log = t.state.join("loops/x.log");
-    assert!(cpt::queue::all(&t.state).unwrap().iter().any(|q| q.title.contains("cpt loop status x")));
+    assert!(cpt::queue::all(&t.state).unwrap().iter().any(|q| q.title.own().is_some_and(|t| t.contains("cpt loop status x"))));
     let (_, v, _) = t.cpt(&["loop", "status", "x"]);
     assert_eq!(v["items"][0]["log"], &*log.to_string_lossy(), "{v}");
     cpt::loops::mark_log(&t.state, "x", Some(Path::new("/Users/me/Library/Logs/cpt/loop-x-1234abcd.log"))).unwrap();
