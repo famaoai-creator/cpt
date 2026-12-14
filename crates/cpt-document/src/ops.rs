@@ -269,7 +269,7 @@ pub fn pdf_stamp_png(input: &[u8], png: &[u8], x: f32, y: f32, width: f32, heigh
 
 /// The dimensions of a PNG, for aspect-preserving stamp placement.
 pub fn png_dimensions(png: &[u8]) -> Option<(u32, u32)> {
-    if png.len() < 33 || !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+    if png.len() < 33 || !crate::Raster::Png.matches(png) {
         return None;
     }
     let ihdr_len = u32::from_be_bytes([png[8], png[9], png[10], png[11]]);

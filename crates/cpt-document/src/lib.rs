@@ -23,7 +23,9 @@ mod url;
 pub use check::{check_read, Finding};
 pub use design::{parse_design, render_design, DesignDocument, DesignSection};
 pub use diff::compare_reads;
-pub use images::{extract_images, image_fingerprint, ExtractedImage, ExtractedImages};
+pub use images::{
+    decode_image, extract_images, image_fingerprint, inspect_image, read_at_most, ExtractedImage, ExtractedImages, ImageHeader, ImageLimits, Raster,
+};
 pub use model::{DocumentImage, DocumentOcr, DocumentRead, DocumentSection, DocumentTable, ReadOutput};
 pub use render::{render_markdown, RenderReport, RenderTarget};
 pub use url::url_extension;
