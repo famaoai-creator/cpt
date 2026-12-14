@@ -448,6 +448,10 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("--strict-mcp-config", "an agent's MCP argument"),
         // How a local LLM server lists its models is cpt_adapter::detect's.
         ("output_modalities", "a model list's format"),
+        // How each program writes its MCP servers is cpt_adapter::mcp_configs's.
+        ("httpUrl", "a program's MCP server key"),
+        ("serverUrl", "a program's MCP server key"),
+        ("http_headers", "a program's MCP server key"),
         // The setting that says where an agent's calls go is its adapter's (Describe::endpoint_setting).
         ("builtin::api::Api", "an agent picked out by the core"),
     ];

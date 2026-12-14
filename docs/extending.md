@@ -32,7 +32,7 @@ Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API 
 | `hosted_allow(wanted)` / `hosted_guard(name, path, home, text)` | 頼まれた名前をラベルの名前に直す（ChatGPT は `chatgpt:<slug>`）。サインインのフォルダのファイルが起動を妨げないか（Claude Code は自分の MCP サーバやプラグイン、Codex は `config.toml` の MCP サーバ）を判定する |
 | `translate_hook(payload)` / `translate_answer(event, out)` | フックの入力を cpt の読む形に直す（1回だけ当てる）。ツールの呼び出し以外のイベント（開始・終了・止まる前）への答えを、cpt が書いた Claude Code の形からエージェントの読む形に直す（Cursor は `followup_message` など。既定は直さない）。WASM の adapter にも同じ要求が届き、知らない古いモジュールは答えをそのままにする |
 
-`install_paths()` は、PATH に無いときにプログラムを探す場所です（`~/` は本人のホーム。絶対パスでも `~/` でもないものと `..` を含むものは使いません）。`cpt llms` とコネクタの読み取りが使います（Claude Code は `~/.local/bin/claude` など）。エージェント自身のセッションが置く変数（Claude Code の `CLAUDECODE`・`CLAUDE_`、Cursor の `CURSOR_` など）は、adapter が `Describe` の `own_env` で示し、cpt はそれで始まる変数を起動元のシェルから渡しません（LLM のキーなどの変数も同じく渡しません）。`cpt connectors` が読む MCP の設定ファイルの場所は、`cpt-adapter` の `mcp_configs` の表にまとめてあり、プログラムを足すときは表に1行足します。
+`install_paths()` は、PATH に無いときにプログラムを探す場所です（`~/` は本人のホーム。絶対パスでも `~/` でもないものと `..` を含むものは使いません）。`cpt llms` とコネクタの読み取りが使います（Claude Code は `~/.local/bin/claude` など）。エージェント自身のセッションが置く変数（Claude Code の `CLAUDECODE`・`CLAUDE_`、Cursor の `CURSOR_` など）は、adapter が `Describe` の `own_env` で示し、cpt はそれで始まる変数を起動元のシェルから渡しません（LLM のキーなどの変数も同じく渡しません）。`cpt connectors` が読む MCP の設定ファイルの場所と書き方（アドレスやヘッダーのキー、`type` が無いときの通信方式、プロジェクトごとの表）は、`cpt-adapter` の `mcp_configs` にまとめてあり、プログラムを足すときは表に1行足します（新しいキーを使うプログラムなら、同じファイルのキーの一覧にも足します）。
 
 adapter は入出力をしません。ファイルを読まず、何も起動せず、何も書きません。判断（パスごとの可否、記録、由来の印）も本体に残します。受け渡すデータはすべてシリアライズできるので、adapter を WebAssembly などで外から渡す形にも広げられます。ただし adapter は信頼される側です。翻訳を間違えればコンパートメントのフォルダが開いてしまうので、新しい adapter は `cpt-eval` を通してから採用します。`cpt-eval` がプロンプト1つを画面なしで流すときの引数も adapter が `Describe` の `headless` で示します（`{prompt}` がプロンプトに置き換わります。Claude Code は `-p {prompt} --permission-mode acceptEdits --output-format json`、Codex は `exec --skip-git-repo-check {prompt}`）。示さないエージェントは、シナリオで `turns`（`cpt ask`）を使います。
 
@@ -59,7 +59,7 @@ adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列で�
   - ABI 版が同じ。
 - **呼び出しのたびに**：新しいインスタンスで動かし、メモリは 64MB、計算量は 2 億 fuel を上限にします。
 - **cpt が確かめること**：
-  - 名前が組み込みと重ならない。
+  - 名前が、cpt が意味を持たせた名前と重ならない：組み込みの adapter と LLM の名前、`web`、`cpt`、サインイン経由のコネクタ（`claude-ai`、`chatgpt` と、その `<種類>:<名前>`）、`llm`。判定は `connect::reserved` の一か所で、`connections.toml` の名前と、見つけた MCP サーバーの提案の名前も同じ規則です。
   - コンパートメントごとのフォルダ名（接尾辞）がほかのエージェントと重ならない。
   - 書くファイルが、そのエージェントのフォルダか cpt の run フォルダの中にある。
   - `CPT_*` などの環境変数を上書きしない。

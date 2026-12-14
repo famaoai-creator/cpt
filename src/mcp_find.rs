@@ -40,12 +40,6 @@ pub struct FoundServer {
     pub review: Vec<String>,
 }
 
-/// Names cpt gives a meaning of its own (a found server is never suggested under one): the
-/// built-in names and the sign-ins' connectors.
-fn built_in(name: &str) -> bool {
-    crate::connect::built_in_names().contains(&name) || crate::hosted::kinds().iter().any(|k| k == name)
-}
-
 /// A name usable in `connections.toml` and a label's allow: lower case letters, digits and
 /// `-`, at most 40. A name that comes out empty (`メール`) becomes `mcp-<hash>`; a built-in
 /// name gets `-mcp`.
@@ -59,7 +53,7 @@ pub fn conn_name(s: &str) -> String {
     if out.is_empty() {
         return format!("mcp-{}", &crate::audit::sha256_hex(s.as_bytes())[..8]);
     }
-    if built_in(&out) {
+    if crate::connect::reserved(&out) {
         out.push_str("-mcp");
     }
     out
@@ -173,7 +167,8 @@ fn secret_name_for(conn: &str, part: &str) -> String {
 }
 
 /// One server definition (`command`/`args`/`env`, or `url`/`type`/`headers`) as found.
-fn server(source: &str, url_type: &str, file: &Path, project: Option<&str>, name: &str, def: &Map<String, Value>) -> FoundServer {
+fn server(cfg: &McpConfig, file: &Path, project: Option<&str>, name: &str, def: &Map<String, Value>) -> FoundServer {
+    let source = cfg.source.as_str();
     let conn = conn_name(name);
     let mut review = Vec::new();
     let mut secrets = Vec::new();
@@ -182,15 +177,12 @@ fn server(source: &str, url_type: &str, file: &Path, project: Option<&str>, name
         .and_then(Value::as_object)
         .map(|e| e.iter().map(|(k, v)| (k.clone(), v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()))).collect())
         .unwrap_or_default();
-    let headers: Vec<(String, String)> = def
-        .get("headers")
-        .or_else(|| def.get("http_headers"))
-        .and_then(Value::as_object)
+    let headers: Vec<(String, String)> = crate::adapter::mcp_configs::headers_of(def)
         .map(|h| h.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect())
         .unwrap_or_default();
     let header_names: Vec<String> = headers.iter().map(|(k, _)| k.clone()).collect();
-    // `url` is the program's own default transport (`url_type`); `httpUrl` streamable HTTP.
-    let (url, url_key) = ["httpUrl", "url", "serverUrl"].iter().find_map(|k| def.get(*k).and_then(Value::as_str).map(|u| (Some(u), *k))).unwrap_or((None, ""));
+    // Where the address is and what transport it means are the program's (McpConfig::url_of).
+    let (url, url_transport) = cfg.url_of(def).map_or((None, String::new()), |(u, t)| (Some(u), t));
     let mut lines = Vec::new();
     if name != conn {
         lines.push(format!("# from {source}'s \"{}\"", name.replace(['"', '\n'], "")));
@@ -261,13 +253,7 @@ fn server(source: &str, url_type: &str, file: &Path, project: Option<&str>, name
                 }
             };
             lines.push(format!("url = {}", toml_str(&full)));
-            let t = def.get("type").and_then(Value::as_str).map(str::to_owned).unwrap_or_else(|| {
-                if url_key == "url" {
-                    url_type.to_owned()
-                } else {
-                    "http".to_owned()
-                }
-            });
+            let t = url_transport;
             lines.push(format!("type = {}", toml_str(&t)));
             (t, shown)
         }
@@ -356,11 +342,11 @@ fn body(connection: &str) -> String {
     connection.lines().filter(|l| !l.starts_with('[') && !l.starts_with('#')).collect::<Vec<_>>().join("\n")
 }
 
-fn servers_of(cfg: &McpConfig, file: &Path, project: Option<&str>, m: Option<&Value>, out: &mut Vec<FoundServer>) {
-    if let Some(Value::Object(servers)) = m {
+fn servers_of(cfg: &McpConfig, file: &Path, project: Option<&str>, m: &Value, out: &mut Vec<FoundServer>) {
+    if let Value::Object(servers) = m {
         for (name, def) in servers {
             if let Value::Object(d) = def {
-                out.push(server(&cfg.source, &cfg.url_type, file, project, name, d));
+                out.push(server(cfg, file, project, name, d));
             }
         }
     }
@@ -386,13 +372,8 @@ pub fn local(home: &Path, project: Option<&Path>) -> Vec<FoundServer> {
         };
         for (f, in_project) in files {
             let Some(c) = config_file(&f, cfg.format) else { continue };
-            servers_of(&cfg, &f, in_project.as_deref(), c.get(&cfg.key), &mut out);
-            if cfg.per_project {
-                if let Some(Value::Object(projects)) = c.get("projects") {
-                    for (p, v) in projects {
-                        servers_of(&cfg, &f, Some(p), v.get(&cfg.key), &mut out);
-                    }
-                }
+            for (p, table) in cfg.tables(&c) {
+                servers_of(&cfg, &f, p.or(in_project.as_deref()), table, &mut out);
             }
         }
     }
