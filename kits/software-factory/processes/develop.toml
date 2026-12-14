@@ -1,6 +1,6 @@
 schema = "cpt.process/1"
 name = "develop"
-version = 9
+version = 10
 start = "prepare"
 final = ["done", "dropped"]
 open_on = { inbox = "issues" }
@@ -21,6 +21,9 @@ open_on = { inbox = "issues" }
 # a tree written since that run is a failure of verify.
 # Version 9: a merge the rule's key refused goes back to implement, the key's words given to the
 # implementer as the reader's (a visit of implement's, so the person decides after the bound).
+# Version 10: a check that did not run (cancelled, no runner: the word not_run) is no failure. It
+# is asked to run again (rerun_ci, rerun_base, rerun_merged), a bounded number of times; then the
+# person is told once and the matter waits. Never sent to the implementer, never "the base fails".
 # The states of the versions before keep their names, so a matter under way goes on from the
 # state it is in once the person pins this version.
 #
@@ -173,6 +176,56 @@ cause = { fact = "pr.checks", is = { state = "failed" } }
 from = "review"
 to = "verify"
 cause = { fact = "pr.checks", is = { state = "conflict" } }
+
+[[edge]]
+from = "review"
+to = "rerun_ci"
+cause = { fact = "pr.checks", is = { state = "not_run" } }
+
+# rerun_ci: checks of the pull request's commit ended without running (cancelled, no runner).
+# Nothing to fix: they are asked to run again, a write decided like rerun (a rule or the
+# person). The connector waits DEV_MCP_NOT_RUN_WAIT_MINUTES after they ended and asks at most
+# DEV_MCP_NOT_RUN_RERUNS times per commit; then it tells the person once (an error: cpt holds
+# the matter, with the provider's words; lifting the hold asks again, `told`, wait_person).
+[state.rerun_ci]
+actions = [{ tool = "dev:rerun_not_run", args = { matter = "{matter.id}", repo = "{matter.repo}", pr = "{matter.pr}" } }]
+do = "dev:rerun_not_run"
+max_visits = 10
+
+[[edge]]
+from = "rerun_ci"
+to = "review"
+cause = { act = "dev:rerun_not_run", is = { status = "success" } }
+
+[[edge]]
+from = "rerun_ci"
+to = "review"
+cause = { act = "dev:rerun_not_run", is = { status = "again" } }
+
+[[edge]]
+from = "rerun_ci"
+to = "wait_person"
+cause = { act = "dev:rerun_not_run", is = { status = "told" } }
+
+[[edge]]
+from = "rerun_ci"
+to = "wait_person"
+cause = { person = true }
+
+[[edge]]
+from = "rerun_ci"
+to = "read_review"
+cause = { fact = "pr.review", is = { state = "changes_requested" } }
+
+[[edge]]
+from = "rerun_ci"
+to = "tidy"
+cause = { fact = "pr.review", is = { state = "merged" } }
+
+[[edge]]
+from = "rerun_ci"
+to = "tidy_closed"
+cause = { fact = "pr.review", is = { state = "closed" } }
 
 [[edge]]
 from = "review"
@@ -357,6 +410,12 @@ from = "read_merge"
 to = "wait_base"
 cause = { act = "dev:merge_notes", is = { status = "base" } }
 
+[[edge]]
+from = "read_merge"
+to = "rerun_base"
+cause = { act = "dev:merge_notes", is = { status = "not_run" } }
+binds = { base_commit = "commit" }
+
 # wait_base: the base's own checks fail. The matter takes no slot and is not held: the source
 # looks at the base as merge_notes does (base.checks), and once it passes the matter goes back
 # to review, from where its merge is asked for again. Nothing is reverted or repaired here.
@@ -388,6 +447,89 @@ cause = { fact = "pr.review", is = { state = "merged" } }
 
 [[edge]]
 from = "wait_base"
+to = "tidy_closed"
+cause = { fact = "pr.review", is = { state = "closed" } }
+
+[[edge]]
+from = "wait_base"
+to = "rerun_base"
+cause = { fact = "base.checks", is = { state = "not_run" } }
+binds = { base_commit = "commit" }
+
+# rerun_base: the base's newest ended checks did not run (cancelled, no runner). The base is not
+# broken: nobody is held for it, nothing is merged until they ran, and they are asked to run
+# again (a write decided like rerun: a rule or the person), as rerun_ci does. Asked again, they
+# run, and the matter waits in wait_base as for a base still running. No more to ask: the person
+# is told once per commit, whoever saw it first (an error, so cpt holds that one matter; lifting
+# the hold asks again, `told`); the matters wait in wait_base_told. Every matter that sees the
+# base not run may ask: GitHub's count of attempts is one for all of them.
+[state.rerun_base]
+actions = [{ tool = "dev:rerun_not_run", args = { matter = "{matter.id}", repo = "{matter.repo}", pr = "{matter.pr}", commit = "{matter.base_commit}" } }]
+do = "dev:rerun_not_run"
+max_visits = 20
+
+[[edge]]
+from = "rerun_base"
+to = "wait_base"
+cause = { act = "dev:rerun_not_run", is = { status = "success" } }
+
+[[edge]]
+from = "rerun_base"
+to = "review"
+cause = { act = "dev:rerun_not_run", is = { status = "again" } }
+
+[[edge]]
+from = "rerun_base"
+to = "wait_base_told"
+cause = { act = "dev:rerun_not_run", is = { status = "told" } }
+
+[[edge]]
+from = "rerun_base"
+to = "review"
+cause = { person = true }
+
+[[edge]]
+from = "rerun_base"
+to = "read_review"
+cause = { fact = "pr.review", is = { state = "changes_requested" } }
+
+[[edge]]
+from = "rerun_base"
+to = "tidy"
+cause = { fact = "pr.review", is = { state = "merged" } }
+
+[[edge]]
+from = "rerun_base"
+to = "tidy_closed"
+cause = { fact = "pr.review", is = { state = "closed" } }
+
+# wait_base_told: the base's checks still did not run after the re-runs, and the person was told.
+# The matter waits as in wait_base, without asking again: once the base passes (they ran it, or
+# a newer commit passes), back to review. The person may move it to review.
+[state.wait_base_told]
+
+[[edge]]
+from = "wait_base_told"
+to = "review"
+cause = { fact = "base.checks", is = { state = "passed" } }
+
+[[edge]]
+from = "wait_base_told"
+to = "review"
+cause = { person = true }
+
+[[edge]]
+from = "wait_base_told"
+to = "read_review"
+cause = { fact = "pr.review", is = { state = "changes_requested" } }
+
+[[edge]]
+from = "wait_base_told"
+to = "tidy"
+cause = { fact = "pr.review", is = { state = "merged" } }
+
+[[edge]]
+from = "wait_base_told"
 to = "tidy_closed"
 cause = { fact = "pr.review", is = { state = "closed" } }
 
@@ -553,6 +695,40 @@ cause = { fact = "merge.checks", is = { state = "unknown" } }
 
 [[edge]]
 from = "follow_base"
+to = "done"
+cause = { person = true }
+
+[[edge]]
+from = "follow_base"
+to = "rerun_merged"
+cause = { fact = "merge.checks", is = { state = "not_run" } }
+binds = { merged_commit = "commit" }
+
+# rerun_merged: checks of the factory's merge commit did not run. Not a broken base: they are
+# asked to run again, as in rerun_base, and followed again. No more to ask: the person is told
+# once (an error, cpt holds the matter; lifting the hold asks again, `told`, done).
+[state.rerun_merged]
+actions = [{ tool = "dev:rerun_not_run", args = { matter = "{matter.id}", repo = "{matter.repo}", pr = "{matter.pr}", commit = "{matter.merged_commit}" } }]
+do = "dev:rerun_not_run"
+max_visits = 5
+
+[[edge]]
+from = "rerun_merged"
+to = "follow_base"
+cause = { act = "dev:rerun_not_run", is = { status = "success" } }
+
+[[edge]]
+from = "rerun_merged"
+to = "follow_base"
+cause = { act = "dev:rerun_not_run", is = { status = "again" } }
+
+[[edge]]
+from = "rerun_merged"
+to = "done"
+cause = { act = "dev:rerun_not_run", is = { status = "told" } }
+
+[[edge]]
+from = "rerun_merged"
 to = "done"
 cause = { person = true }
 

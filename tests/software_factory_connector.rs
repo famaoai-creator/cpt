@@ -1064,8 +1064,9 @@ fn a_base_broken_by_the_factorys_merge_is_told_with_its_commit_and_checks_once_t
     for (runs, word) in [(vec![("linux", "")], Value::Null), (vec![], Value::Null), (vec![("linux", "success"), ("docs", "skipped")], json!("passed"))] {
         assert_eq!(said(&merged, ran(&runs[..]), "merge.checks")["state"], word, "{runs:?}");
     }
+    // A check that ran and said no wins; one that was cancelled did not run, and is not named.
     let v = said(&merged, ran(&[("linux", "failure"), ("windows", "success"), ("macos", "cancelled")]), "merge.checks");
-    assert_eq!((v["state"].as_str(), v["names"].as_str(), v["commit"].as_str()), (Some("failed"), Some("linux, macos"), Some(HEAD)), "{v}");
+    assert_eq!((v["state"].as_str(), v["names"].as_str(), v["commit"].as_str()), (Some("failed"), Some("linux"), Some(HEAD)), "{v}");
     assert_eq!(said(&json!({}), ran(&[("linux", "failure")]), "merge.checks"), Value::Null, "not merged: nothing to follow");
     // The base now: a failure counts at once; what cannot be read is never passed.
     let commits = json!({"/repos/o/r/commits?sha=main&per_page=10": [{"sha": HEAD}]});
@@ -1115,6 +1116,131 @@ fn a_base_broken_by_the_factorys_merge_is_told_with_its_commit_and_checks_once_t
     assert_eq!(m.writes(), "");
 }
 
+/// Main's CI of 2026-12-14: `Rust (macos-latest)` cancelled because no runner took it, every
+/// other job passed. The source says `not_run`, with GitHub's own words, never `failed`, of the
+/// pull request, the base and a merge's commit alike. A check that ran and said no still wins, a
+/// time limit run out is still a failure, and a commit status, which cannot tell the two apart,
+/// stays `failed`.
+#[test]
+fn a_check_that_did_not_run_is_told_apart_from_one_that_failed_with_the_providers_words() {
+    let mut macos = check_run("Rust (macos-latest)", "cancelled");
+    macos["id"] = json!(7);
+    macos["output"] = json!({"title": null, "summary": null, "annotations_count": 2});
+    let notes = json!({"/repos/o/r/check-runs/7/annotations?per_page=10": [
+        {"message": "The job was not acquired by Runner of type hosted even after multiple attempts"},
+        {"message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times"}
+    ]});
+    let with = |mut a: Value, b: &Value| {
+        a.as_object_mut().unwrap().extend(b.as_object().unwrap().clone());
+        a
+    };
+    let runs = |runs: Vec<Value>| json!({RUNS: {"check_runs": runs}});
+    let checks = |more: Value| -> Value {
+        let facts = source_says(json!({}), more, &[]);
+        assert!(facts.len() <= 1 && facts.iter().all(|(n, _)| n == "pr.checks"), "{facts:?}");
+        facts.into_iter().next().map_or(Value::Null, |(_, v)| v)
+    };
+    let v = checks(with(runs(vec![check_run("Rust (ubuntu-latest)", "success"), macos.clone()]), &notes));
+    assert_eq!((v["state"].as_str(), v["names"].as_str()), (Some("not_run"), Some("Rust (macos-latest)")), "{v}");
+    assert!(v["says"].as_str().unwrap().starts_with("The job was not acquired by Runner of type hosted"), "{v}");
+    // Without its annotations it is still not run, with nothing said.
+    let v = checks(runs(vec![macos.clone()]));
+    assert!(v["state"] == "not_run" && v["says"].is_null(), "{v}");
+    for end in ["stale", "startup_failure"] {
+        assert_eq!(checks(runs(vec![check_run("linux", end)]))["state"], "not_run", "{end}");
+    }
+    let v = checks(runs(vec![check_run("linux", "failure"), macos.clone()]));
+    assert_eq!((v["state"].as_str(), v["names"].as_str()), (Some("failed"), Some("linux")), "{v}");
+    assert_eq!(checks(runs(vec![check_run("linux", "timed_out")]))["state"], "failed");
+    assert_eq!(checks(runs(vec![check_run("linux", ""), macos.clone()])), Value::Null, "one still runs");
+    let errored = json!({STATUS: {"statuses": [{"context": "ext/build", "state": "error"}]}});
+    assert_eq!(checks(with(runs(vec![macos.clone()]), &errored))["state"], "failed", "a status cannot say it did not run");
+
+    // The base, and the commit a merge made on it.
+    let commits = json!({"/repos/o/r/commits?sha=main&per_page=10": [{"sha": HEAD}]});
+    let base = source_asked(json!({}), with(with(runs(vec![macos.clone()]), &notes), &commits), &[], &["base.checks"]);
+    assert_eq!((base[0].1["state"].as_str(), base[0].1["commit"].as_str()), (Some("not_run"), Some(HEAD)), "{base:?}");
+    assert!(base[0].1["says"].as_str().unwrap().contains("not acquired by Runner"), "{base:?}");
+    let merged = json!({"merged": true, "state": "closed", "merge_commit_sha": HEAD});
+    let after = source_asked(merged, runs(vec![check_run("linux", "success"), macos]), &[], &["merge.checks"]);
+    assert_eq!(after[0].1["state"], "not_run", "{after:?}");
+}
+
+/// Main's checks did not run: merge_notes answers `not_run` with main's commit, holds nobody and
+/// tells nobody that main fails; the merge is not made. rerun_not_run asks GitHub to run them
+/// again, at most DEV_MCP_NOT_RUN_RERUNS times by GitHub's own count of attempts, then tells the
+/// person once, with GitHub's words. The same for the pull request's own checks and for the
+/// factory's merge commit; a check nothing here can run again is told at once.
+#[test]
+fn checks_that_did_not_run_are_asked_to_run_again_a_set_number_of_times_and_then_told_once() {
+    let mut m = Mergeable::new();
+    m.o.env.push(("DEV_MCP_NOT_RUN_WAIT_MINUTES", "0".to_owned()));
+    let notes = m.notes();
+    let cancelled = |name: &str| {
+        let mut r = check_run(name, "cancelled");
+        r["id"] = json!(9);
+        r["output"] = json!({"annotations_count": 1});
+        r
+    };
+    m.o.github("repos/o/r/check-runs/9/annotations?per_page=10", r#"[{"message": "The job was not acquired by Runner of type hosted"}]"#);
+    m.checks(MAIN, json!([check_run("linux", "success"), cancelled("macos")]));
+    let v = m.notes();
+    let why = why_kept(&v);
+    assert!(v["status"] == "not_run" && v["commit"] == MAIN, "{v}");
+    assert!(why.contains("did not run (macos: The job was not acquired by Runner") && !why.contains("fails"), "{why}");
+    assert!(!m.o.base.join("c/work/reviews/base.told").exists(), "nobody is told that main fails");
+    assert_eq!(m.merge(&notes)["status"], "again");
+
+    let pr = json!({"repo": "o/r", "pr": "8"});
+    let again = |more: Value| {
+        let mut args = pr.clone();
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        m.o.call("rerun_not_run", args)
+    };
+    let runs = |sha: &str, attempt: u32| {
+        let run = json!({"id": 90, "status": "completed", "conclusion": "cancelled", "run_attempt": attempt, "updated_at": "2020-01-01T00:00:00Z"});
+        m.o.github(&format!("repos/o/r/actions/runs?head_sha={sha}&per_page=100&page=1"), &json!({ "workflow_runs": [run] }).to_string());
+    };
+    let main = json!({ "commit": MAIN });
+    assert_eq!(again(json!({"commit": "main"}))["status"], "error", "a commit is a hash");
+    assert_eq!(again(json!({"commit": "3".repeat(40)}))["status"], "again", "not the base's newest ended commit");
+    runs(MAIN, 1);
+    let v = again(main.clone());
+    assert_eq!((v["status"].as_str(), v["attempt"].as_u64()), (Some("success"), Some(1)), "{v}");
+    assert_eq!(m.writes(), "POST repos/o/r/actions/runs/90/rerun-failed-jobs\n");
+    runs(MAIN, 2);
+    assert_eq!(again(main.clone())["attempt"], 2);
+    // Used up: told once, with GitHub's words; after that the matters only wait.
+    runs(MAIN, 3);
+    let v = again(main.clone());
+    let why = why_kept(&v);
+    assert!(v["status"] == "error" && why.contains("The job was not acquired by Runner") && why.contains("run again 2 time(s)"), "{v}");
+    let v = again(main.clone());
+    assert!(v["status"] == "told" && why_kept(&v).contains("told already"), "{v}");
+    assert_eq!(m.writes().lines().count(), 2);
+    // They ran meanwhile: nothing to ask.
+    m.checks(MAIN, json!([check_run("linux", "success")]));
+    assert_eq!(again(main)["status"], "again");
+
+    // The pull request's own checks: asked again, never a failure of the change.
+    m.checks(&m.head, json!([check_run("linux", "success"), cancelled("macos")]));
+    runs(&m.head, 1);
+    assert_eq!(again(json!({}))["status"], "success");
+    assert_eq!(m.writes().lines().count(), 3);
+    // A check of another service: nothing here runs it again, so the person is told at once.
+    m.o.github(&format!("repos/o/r/actions/runs?head_sha={}&per_page=100&page=1", m.head), r#"{"workflow_runs": []}"#);
+    let v = again(json!({}));
+    assert!(v["status"] == "error" && why_kept(&v).contains("none of them is a GitHub Actions run"), "{v}");
+
+    // The factory's merge commit.
+    let at = "2".repeat(40);
+    m.pull(json!({"merged": true, "state": "closed", "merge_commit_sha": at}));
+    m.checks(&at, json!([cancelled("macos")]));
+    runs(&at, 1);
+    assert_eq!(again(json!({ "commit": at }))["status"], "success");
+    assert_eq!(m.writes().lines().count(), 4);
+}
+
 /// Where the process goes on each word of CI's, and where it waits: a failure comes to
 /// implement, whose visits are counted, a conflict to verify; a re-run that cannot be made
 /// comes to a person, and one nobody allowed still follows the pull request; only `passed`
@@ -1160,9 +1286,33 @@ fn the_process_sends_failed_ci_to_the_implementer_and_a_conflict_to_verify_and_w
         ("follow_base", "merge.checks", "failed", "base_broken"),
         ("follow_base", "merge.checks", "unknown", "base_broken"),
         ("base_broken", "dev:base_checks", "success", "done"),
+        // Checks that did not run are asked to run again, never sent to the implementer nor
+        // told as a broken base; no more to ask, the person is told and the matter waits.
+        ("review", "pr.checks", "not_run", "rerun_ci"),
+        ("rerun_ci", "dev:rerun_not_run", "success", "review"),
+        ("rerun_ci", "dev:rerun_not_run", "again", "review"),
+        ("rerun_ci", "dev:rerun_not_run", "told", "wait_person"),
+        ("rerun_ci", "pr.review", "merged", "tidy"),
+        ("read_merge", "dev:merge_notes", "not_run", "rerun_base"),
+        ("wait_base", "base.checks", "not_run", "rerun_base"),
+        ("rerun_base", "dev:rerun_not_run", "success", "wait_base"),
+        ("rerun_base", "dev:rerun_not_run", "again", "review"),
+        ("rerun_base", "dev:rerun_not_run", "told", "wait_base_told"),
+        ("rerun_base", "pr.review", "merged", "tidy"),
+        ("wait_base_told", "base.checks", "passed", "review"),
+        ("wait_base_told", "pr.review", "closed", "tidy_closed"),
+        ("follow_base", "merge.checks", "not_run", "rerun_merged"),
+        ("rerun_merged", "dev:rerun_not_run", "success", "follow_base"),
+        ("rerun_merged", "dev:rerun_not_run", "told", "done"),
     ] {
         assert_eq!(goes(from, cause, word).as_deref(), Some(to), "{from} on {cause} {word}");
     }
+    for word in ["not_run", "failed"] {
+        assert_eq!(goes("wait_base_told", "base.checks", word), None, "{word}: told already, it waits");
+    }
+    let rerunning: std::collections::BTreeSet<&str> =
+        p.state.iter().filter(|(_, s)| s.action("dev:rerun_not_run").is_some()).map(|(n, _)| n.as_str()).collect();
+    assert_eq!(rerunning, ["rerun_base", "rerun_ci", "rerun_merged"].into());
     for word in ["failed", "unknown"] {
         assert_eq!(goes("wait_base", "base.checks", word), None, "{word}: it waits");
     }
