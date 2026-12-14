@@ -120,11 +120,12 @@ mod tests {
 
     #[test]
     fn a_name_is_pasteable_only_when_it_cannot_end_a_toml_string() {
-        for ok in ["llama3.2:3b", "Company A", "org/model@v1+x", "a-b_c"] {
+        let longest = "a".repeat(256);
+        for ok in ["llama3.2:3b", "Company A", "org/model@v1+x", "a-b_c", longest.as_str()] {
             assert!(pasteable(ok), "{ok}");
         }
         let long = "a".repeat(257);
-        for bad in ["", "a\"b", "a\\b", "a\nb", "a\tb", "é", long.as_str()] {
+        for bad in ["", "a\"b", "a\\b", "a\nb", "a\rb", "a\tb", "a'b", "a=b", "a]b", "é", long.as_str()] {
             assert!(!pasteable(bad), "{bad:?}");
         }
     }
@@ -136,6 +137,11 @@ mod tests {
         assert_eq!(models(openai), [("i".to_owned(), vec!["image".to_owned()]), ("v".to_owned(), vec!["video".to_owned()])]);
         assert!(models("not json").is_empty() && models(r#"{"models":"no"}"#).is_empty());
         assert_eq!(model_names(r#"{"data":[{"id":"m1"}]}"#), ["m1"]);
+        // Only `image` and `video` are said, once each; a name that is not a string is no model.
+        let odd = r#"{"models":[{"name":"t","output_modalities":["text","audio"]},{"name":"e","output_modalities":["image","image","junk"]},{"name":7}]}"#;
+        assert_eq!(models(odd), [("t".to_owned(), Vec::<String>::new()), ("e".to_owned(), vec!["image".to_owned()])]);
+        // A list under `models` is the list, even when `data` is there too.
+        assert!(models(r#"{"models":[],"data":[{"id":"d"}]}"#).is_empty());
     }
 
     #[test]
@@ -143,5 +149,7 @@ mod tests {
         let text = "[default]\nregion=x\n[profile Company A]\n[sso-session s]\n  [ profile b ]\n";
         assert_eq!(profiles(text, "profile "), ["default", "Company A", "b"]);
         assert_eq!(profiles(text, ""), ["default"]);
+        // Neither a bare prefix, a near miss of `default`, nor an unclosed section is a profile.
+        assert!(profiles("[profile]\n[profile ]\n[defaults]\n[profile x\nprofile y]\n", "profile ").is_empty());
     }
 }
