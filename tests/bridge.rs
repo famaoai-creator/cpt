@@ -57,6 +57,8 @@ for line in sys.stdin:
     elif method == "tools/call":
         seen.write(json.dumps({"tool": msg["params"]["name"], "args": msg["params"].get("arguments")}) + "\n")
         seen.flush()
+        if os.environ.get("FAKE_ASK"):
+            print(compact({"jsonrpc": "2.0", "id": msg["id"], "method": "ping"}), flush=True)
         print(compact({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "ok"}], "isError": False}}), flush=True)
     elif msg.get("id") is not None:
         print(compact({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
@@ -199,6 +201,19 @@ fn what_the_connector_writes_reaches_the_agent_only_as_one_json_object() {
     assert!(out.lines().any(|l| l.contains("\"id\":3") && l.contains("ok")), "{out}");
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(stderr.contains("not passed on") && !stderr.contains("starting"), "{stderr}");
+}
+
+#[test]
+fn a_request_of_the_connector_with_a_calls_id_is_not_its_answer() {
+    let t = tree("");
+    // The connector asks the agent something with the id of the call before it answers it.
+    let (o, out) = run_bridge(&t, &[("FAKE_ASK", "1")], &[INIT, CALL_SEARCH].join("\n"));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(out.lines().any(|l| l.contains("\"ping\"")), "its request is passed on: {out}");
+    let outcomes: Vec<Value> = audit_lines(&t).into_iter().filter(|l| l["access"] == "bridge-outcome").collect();
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    let ping = r#"{"id":3,"jsonrpc":"2.0","method":"ping"}"#.len();
+    assert!(outcomes[0]["response_bytes"].as_u64().unwrap() > ping as u64, "the outcome is the answer's: {outcomes:?}");
 }
 
 const LINE_LIMIT: usize = 64 << 20;

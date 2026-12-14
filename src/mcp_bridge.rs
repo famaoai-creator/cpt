@@ -212,6 +212,12 @@ fn from_connector(data: &str) -> Option<(Value, String)> {
     }
 }
 
+/// Whether `msg` is the agent's `initialize`, read from the message and not its text: a call
+/// whose arguments say "initialize" is not one, and does not hold up the lines after it.
+fn initializes(msg: &Value) -> bool {
+    msg.get("method").and_then(Value::as_str) == Some("initialize")
+}
+
 /// An HTTP client that follows no redirect. `stream`: for a long-lived event stream (no
 /// overall time limit); otherwise each exchange ends within 10 minutes.
 fn agent(stream: bool) -> ureq::Agent {
@@ -283,7 +289,7 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
         let Some(msg) = from_agent(&out, &line) else { continue };
         let line = msg.to_string();
         let (agent, session, out, url, headers, policy) = (agent.clone(), session.clone(), out.clone(), url.to_owned(), headers.to_vec(), policy.clone());
-        let initialize = line.contains("\"initialize\"");
+        let initialize = initializes(&msg);
         let work = move || {
             let id = msg.get("id").cloned();
             let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
@@ -1071,7 +1077,8 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
                     continue;
                 }
                 let Some((v, line)) = from_connector(&line) else { continue };
-                if let Some(id) = v.get("id").cloned() {
+                // The connector's own requests have ids too: only an answer takes the call.
+                if let Some(id) = v.get("id").filter(|_| answers(&v)).cloned() {
                     if let Some(tool) = pending.lock().ok().and_then(|mut p| p.remove(&id)) {
                         policy.outcome(Some(&id), &tool, line.as_bytes());
                     }
@@ -1156,5 +1163,18 @@ fn call_key(call: Option<&Value>, tool: &str) -> String {
     match call {
         Some(id) if !id.is_null() => format!("id:{id}"),
         _ => format!("tool:{tool}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_initialize_request_is_initialize() {
+        assert!(initializes(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
+        let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "search", "arguments": { "q": "initialize" } } });
+        assert!(!initializes(&call));
+        assert!(!initializes(&json!({ "id": 3, "result": { "method": "initialize" } })));
     }
 }
