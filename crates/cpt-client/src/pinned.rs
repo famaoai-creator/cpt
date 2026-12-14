@@ -37,6 +37,17 @@ fn resolve(prog: &str) -> Result<PathBuf, String> {
         .ok_or_else(|| format!("{prog} is not found ({})", crate::platform::SEARCHED))
 }
 
+/// Whether the bytes of `file` are the program pinned by `sha256`: the one comparison of a
+/// pin. `shown` names the program in the error (the original, when `file` is its copy).
+pub fn holds_at(file: &Path, shown: &Path, sha256: &str) -> Result<(), String> {
+    let h = crate::sha256_file(file)?;
+    if h.eq_ignore_ascii_case(sha256) {
+        Ok(())
+    } else {
+        Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", shown.display()))
+    }
+}
+
 fn command(path: &Path, original: &str) -> Command {
     #[cfg(unix)]
     {
@@ -113,10 +124,7 @@ pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), Str
     if let Some(src) = crate::platform::system_program(&src) {
         // Not writable, not replaceable: the pin is checked all the same (the file is
         // read now, and what is read is what runs — nothing can switch it after).
-        let h = crate::sha256_file(&src)?;
-        if !h.eq_ignore_ascii_case(sha256) {
-            return Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", src.display()));
-        }
+        holds_at(&src, &src, sha256)?;
         return Ok((command(&src, prog), Pinned { dir: None, program: src }));
     }
     let dir = crate::platform::fresh_private_dir("cpt-pinned").map_err(|e| format!("no private folder for the pinned program: {e}"))?;
@@ -129,10 +137,7 @@ pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), Str
         // Never inherit special bits or broader write permissions.
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o500)).map_err(|e| e.to_string())?;
     }
-    let h = crate::sha256_file(&copy)?;
-    if !h.eq_ignore_ascii_case(sha256) {
-        return Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", src.display()));
-    }
+    holds_at(&copy, &src, sha256)?;
     Ok((command(&copy, prog), pinned))
 }
 

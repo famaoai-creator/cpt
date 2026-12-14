@@ -207,12 +207,7 @@ pub fn pin_holds(prog: &str, sha256: &str) -> Result<(), String> {
     } else {
         crate::platform::Facts::host().find(prog).ok_or_else(|| format!("{prog} is not found ({})", cpt_client::platform::SEARCHED))?
     };
-    let h = crate::runtime::sha256_file(&p)?;
-    if h.eq_ignore_ascii_case(sha256) {
-        Ok(())
-    } else {
-        Err(format!("{} is {h}, pinned {sha256}: not run", p.display()))
-    }
+    cpt_client::pinned::holds_at(&p, &p, sha256)
 }
 
 /// Whether setting variable `k` could make a program load other code than its own (as
