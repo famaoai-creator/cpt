@@ -101,7 +101,7 @@ impl Reference {
             return Err(format!("reference exceeds {} MiB", limit >> 20));
         }
         if video {
-            if !crate::generation_api::mp4(&data) {
+            if !cpt_adapter::driver::media::mp4::is_video(&data) {
                 return Err("source video requires a valid MP4 container with a video track".into());
             }
             return Ok(Self { path: path.to_owned(), bytes: data, video });

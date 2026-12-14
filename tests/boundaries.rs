@@ -446,6 +446,10 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         (".mcp.json", "an agent's project MCP file"),
         ("\"--mcp-config", "an agent's MCP argument"),
         ("--strict-mcp-config", "an agent's MCP argument"),
+        // Reading MP4 boxes is cpt_adapter::driver::media::mp4's: one reader for every video.
+        ("b\"ftyp\"", "an MP4 box read by the core"),
+        ("b\"moof\"", "an MP4 box read by the core"),
+        ("b\"mdat\"", "an MP4 box read by the core"),
         // The setting that says where an agent's calls go is its adapter's (Describe::endpoint_setting).
         ("builtin::api::Api", "an agent picked out by the core"),
     ];
