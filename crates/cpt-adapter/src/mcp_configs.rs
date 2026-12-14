@@ -112,6 +112,8 @@ mod tests {
         assert_eq!(gemini.url_of(&def(json!({"serverUrl": "https://w"}))), Some(("https://w", "http".to_owned())));
         assert_eq!(gemini.url_of(&def(json!({"url": "https://u", "type": "http"}))), Some(("https://u", "http".to_owned())));
         assert_eq!(claude.url_of(&def(json!({"command": "x"}))), None);
+        // A key that is not text is passed over, and a `type` that is not text says nothing.
+        assert_eq!(gemini.url_of(&def(json!({"httpUrl": 1, "url": "https://u", "type": 2}))), Some(("https://u", "sse".to_owned())));
     }
 
     #[test]
