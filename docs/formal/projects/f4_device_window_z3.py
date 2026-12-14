@@ -1,5 +1,6 @@
 """F4: a device grant (microphone, camera, the meeting's window) is used only inside its
-window, proved with Z3 (src/capture.rs `limit`, `run`, `screen`).
+window, proved with Z3 (src/capture.rs `limit`, `run`, `screen`; the window's arithmetic is
+crates/cpt-services/src/capture.rs `event_window` and `slot_window`).
 
 Times are Unix seconds (as `clock::now_unix()`); `t0 <= t1 <= t2` are the successive reads of
 the clock in one call.

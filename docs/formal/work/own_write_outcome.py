@@ -1,7 +1,7 @@
 """A write cpt makes itself over HTTP/SSE is an error only when the connector answered one.
 
-Code: src/mcp_bridge.rs `no_answer` (with `http`, `sse`), src/act.rs `call`, `outcome_of`,
-src/stdio_rpc.rs `Session::request`
+Code: src/mcp_bridge.rs `no_answer` (with `http`, `sse`), src/act.rs `call`,
+crates/cpt-services/src/act.rs `outcome_of`, src/stdio_rpc.rs `Session::request`
 Property: a reversible write that cpt asks again after an `error` is never made twice (I1);
 cpt does not wait out its time limit for an answer the bridge knows cannot come (I2); an error
 the connector itself answered is recorded `error`, whatever its words (I3); a request of the
