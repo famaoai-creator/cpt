@@ -18,6 +18,7 @@
 
 use crate::adapter::builtin::api::{CONFIG_FILE, CONVERSATIONS};
 use crate::adapter::Usage;
+use cpt_adapter::ask_event::{acp_server as acp, AskEvent};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -466,16 +467,15 @@ impl Agent {
         self.turn_with(task, &mut |_| {})
     }
 
-    /// [`Agent::turn`], telling each tool call as it starts and ends (an ACP `tool_call` /
-    /// `tool_call_update` update).
-    pub fn turn_with(&mut self, task: &str, on: &mut dyn FnMut(Value)) -> Result<String, String> {
+    /// [`Agent::turn`], telling each tool call as it starts and ends.
+    pub fn turn_with(&mut self, task: &str, on: &mut dyn FnMut(AskEvent)) -> Result<String, String> {
         self.messages.push(self.protocol.user(task));
         let result = self.run_turn(on);
         self.save()?;
         result
     }
 
-    fn run_turn(&mut self, on: &mut dyn FnMut(Value)) -> Result<String, String> {
+    fn run_turn(&mut self, on: &mut dyn FnMut(AskEvent)) -> Result<String, String> {
         let mut last = String::new();
         for _ in 0..MAX_STEPS {
             let v = self.post()?;
@@ -503,9 +503,9 @@ impl Agent {
             }
             let mut done = Vec::new();
             for c in reply.calls {
-                on(json!({ "sessionUpdate": "tool_call", "toolCallId": c.id, "title": c.name, "status": "pending" }));
+                on(AskEvent::Tool { id: c.id.clone(), title: c.name.clone(), status: "started".into() });
                 let (out, err) = self.use_tool(&c);
-                on(json!({ "sessionUpdate": "tool_call_update", "toolCallId": c.id, "status": if err { "failed" } else { "completed" } }));
+                on(AskEvent::Tool { id: c.id.clone(), title: c.name.clone(), status: if err { "failed" } else { "completed" }.into() });
                 done.push((c, out, err));
             }
             self.messages.extend(self.protocol.results(&done));
@@ -855,51 +855,49 @@ fn launched_by_cpt_run(path: &str, c: &Config) -> Result<(), String> {
     Ok(())
 }
 
-/// The Agent Client Protocol on stdio, for `cpt ask`: one session at a time.
+/// The Agent Client Protocol on stdio, for `cpt ask`: one session at a time. How its
+/// messages are read and written is the adapter crate's (`cpt_adapter::ask_event::acp_server`).
 fn serve_acp(agent: &mut Agent) -> Result<(), String> {
     let stdin = std::io::stdin();
     let mut out = std::io::stdout();
     let mut send = |v: Value| -> Result<(), String> { writeln!(out, "{v}").and_then(|_| out.flush()).map_err(|e| e.to_string()) };
     for line in stdin.lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
-        let Ok(m) = serde_json::from_str::<Value>(&line) else { continue };
-        let (Some(method), id) = (m["method"].as_str(), m.get("id").cloned()) else { continue };
-        let p = &m["params"];
-        let result: Result<Value, String> = match method {
-            "initialize" => Ok(json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true }, "authMethods": [],
-                                       "agentInfo": { "name": "cpt-agent", "version": env!("CARGO_PKG_VERSION") } })),
-            "session/new" => {
+        let Some(acp::Incoming { id, request }) = acp::parse(&line) else { continue };
+        let result: Result<Value, String> = match request {
+            acp::Request::Initialize => Ok(acp::initialized("cpt-agent", env!("CARGO_PKG_VERSION"), true)),
+            acp::Request::NewSession => {
                 agent.close("other");
-                agent.open(None).map(|_| json!({ "sessionId": agent.conversation }))
+                agent.open(None).map(|_| acp::session_opened(&agent.conversation))
             }
-            "session/load" => {
+            acp::Request::LoadSession { session } => {
                 agent.close("other");
-                agent.open(p["sessionId"].as_str()).map(|_| Value::Null)
+                agent.open(session.as_deref()).map(|_| acp::session_loaded())
             }
-            "session/prompt" => {
-                if p["sessionId"].as_str() != Some(agent.conversation.as_str()) {
+            acp::Request::Prompt { session, task } => {
+                if session.as_deref() != Some(agent.conversation.as_str()) {
                     Err("no such session".into())
                 } else {
-                    let task: Vec<&str> = p["prompt"].as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect();
                     let session = agent.conversation.clone();
-                    let told = &mut |u: Value| {
-                        let _ = send(json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": u } }));
+                    let told = &mut |e: AskEvent| {
+                        if let Some(u) = acp::update(&session, &e) {
+                            let _ = send(u);
+                        }
                     };
-                    let turned = agent.turn_with(&task.join("\n"), told);
+                    let turned = agent.turn_with(&task, told);
                     turned.and_then(|answer| {
-                        send(cpt_adapter::ask_event::acp_answer(&agent.conversation, &answer))?;
-                        Ok(json!({ "stopReason": "end_turn" }))
+                        if let Some(u) = acp::update(&agent.conversation, &AskEvent::Text(answer)) {
+                            send(u)?;
+                        }
+                        Ok(acp::turn_ended())
                     })
                 }
             }
-            "session/cancel" => continue,
-            _ => Err(format!("{method} is not offered")),
+            acp::Request::Cancel => continue,
+            acp::Request::Other(method) => Err(format!("{method} is not offered")),
         };
         if let Some(id) = id {
-            send(match result {
-                Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
-                Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": e } }),
-            })?;
+            send(acp::response(&id, result))?;
         }
     }
     agent.close("other");

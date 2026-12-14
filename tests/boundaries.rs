@@ -475,6 +475,20 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("http_headers", "a program's MCP server key"),
         // The setting that says where an agent's calls go is its adapter's (Describe::endpoint_setting).
         ("builtin::api::Api", "an agent picked out by the core"),
+        // The ACP that cpt's own agent serves is read and written by cpt_adapter::ask_event::acp_server.
+        ("\"session/new\"", "an ACP method"),
+        ("\"session/load\"", "an ACP method"),
+        ("\"session/prompt\"", "an ACP method"),
+        ("\"session/update\"", "an ACP method"),
+        ("\"session/cancel\"", "an ACP method"),
+        ("agentCapabilities", "an ACP field"),
+        ("loadSession", "an ACP field"),
+        ("authMethods", "an ACP field"),
+        ("agentInfo", "an ACP field"),
+        ("sessionUpdate", "an ACP field"),
+        ("toolCallId", "an ACP field"),
+        ("\"tool_call_update\"", "an ACP update"),
+        ("\"end_turn\"", "an ACP stop reason"),
     ];
     // Lines that may still say one of them, and why.
     // None today. Still named in the core because no extension point serves them yet:

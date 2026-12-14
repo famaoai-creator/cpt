@@ -2,6 +2,7 @@
 //! protocol (`cpt.ask-event/1`): the wire of each [`AskProtocol`] is read here, beside the
 //! protocols themselves, so the core and its readers never parse an agent's own messages.
 
+pub mod acp_server;
 pub mod rpc;
 
 use crate::AskProtocol;
@@ -58,11 +59,6 @@ pub fn of(protocol: AskProtocol, message: &Value) -> Vec<AskEvent> {
         AskProtocol::CodexAppServer => codex(message).into_iter().collect(),
         AskProtocol::ClaudeStreamJson => claude(message),
     }
-}
-
-pub fn acp_answer(session: &str, answer: &str) -> Value {
-    json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session,
-                                     "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": answer } } } })
 }
 
 /// ACP `session/update`: the answer's text, and tool calls.
