@@ -40,6 +40,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
 | どの設定が呼び先の URL か | アダプターの `Describe::endpoint_setting` |
 | CPAL によるライブの音声入力と再生（機器の列挙、ストリーム、再サンプル、ずれの補正） | `crates/cpt-cpal`（許可、時間と量の上限、標準入出力のパイプ、監査はホスト。機能 `cpal-input`・`cpal-playback` で組み込む） |
 | cpt 自身のエージェント（`cpt agent acp`）が話す ACP のメソッド名・項目名 | `cpt_adapter::ask_event::acp_server`（何をするか、許すかはホスト） |
+| MCP の stdio JSON-RPC のメッセージの形とプロトコルの版（`MCP_PROTOCOL_VERSION`） | `cpt_adapter::mcp`（プログラムの起動、行の上限、期限、止めることはホストの `src/stdio_rpc.rs` だけ） |
 | 同梱するツールのレシピ | `crates/cpt-adapter/tool-runtimes/` と `cpt_adapter::driver::runtimes::BUNDLED`（形式は中核のまま） |
 | 知覚エンジンの宣言と組み込みの登録順 | `crates/cpt-perception`（ツールごとの呼び方の表、OCR helper、組み込みの知覚ドライバーを含む） |
 
