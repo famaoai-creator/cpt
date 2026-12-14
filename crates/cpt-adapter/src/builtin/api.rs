@@ -85,6 +85,7 @@ impl Adapter for Api {
             mcp: Some(McpLoading::default()),
             // Where its calls go: a server on this machine is not priced.
             memory: Vec::new(),
+            home_private: Vec::new(),
             endpoint_setting: Some("url".into()),
         }
     }

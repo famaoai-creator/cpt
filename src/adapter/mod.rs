@@ -163,6 +163,11 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
             return Err(format!("adapter '{}': memory {f:?} must be a file or folder inside the agent's folder", d.name));
         }
     }
+    for f in &d.home_private {
+        if !inside_folder(f) {
+            return Err(format!("adapter '{}': home place {f:?} must be a file or folder inside the person's home", d.name));
+        }
+    }
     for f in &d.skills {
         if !inside_folder(f) {
             return Err(format!("adapter '{}': skills folder {f:?} must be a folder inside the agent's folder", d.name));

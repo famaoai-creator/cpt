@@ -27,6 +27,20 @@ fn every_agent_has_one_adapter_under_its_own_name() {
 }
 
 #[test]
+fn an_adapter_names_its_home_places_only_inside_the_home() {
+    let mut d = adapter::by_name("claude").unwrap().describe();
+    assert_eq!(d.home_private, [".claude/", ".claude.json"]);
+    d.name = "my-agent".into();
+    d.home_suffix = ".my-agent".into();
+    d.program_var = "CPT_MY_AGENT".into();
+    adapter::check_describe(&d, false).unwrap();
+    for bad in ["../.ssh/", "/etc/passwd", "", ".config/*"] {
+        d.home_private = vec![bad.into()];
+        assert!(adapter::check_describe(&d, false).unwrap_err().contains("home place"), "{bad}");
+    }
+}
+
+#[test]
 fn an_adapter_refuses_what_it_does_not_know_and_says_no_its_own_way() {
     let cwd = Path::new("/w/b");
     for a in adapter::all() {
