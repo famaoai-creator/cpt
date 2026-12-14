@@ -22,9 +22,11 @@ pub(crate) fn resolve(connection: Option<&Kind>, verb: Verb) -> Result<Generatio
     if !media::supported(settings) || contract.routing {
         return Err("requires a supported generation protocol and a fixed model".into());
     }
-    let model =
-        choice.pick(None, None)?.0.filter(|m| !m.trim().is_empty() && m.len() <= 256 && !m.contains(['*', '\r', '\n'])).ok_or("missing concrete model")?;
-    let (api, url) = media::resolve(settings, &model, verb)?;
+    media::resolve(settings, choice.pick(None, None)?.0, verb, check_base)
+}
+
+/// An API base URL: HTTPS, or HTTP to this machine, with no credentials, query or fragment.
+fn check_base(url: &str) -> Result<(), String> {
     let uri: ureq::http::Uri = url.parse().map_err(|_| "invalid API URL")?;
     let local = matches!(uri.host(), Some("127.0.0.1" | "localhost" | "[::1]"));
     if uri.authority().is_none_or(|a| a.as_str().contains('@'))
@@ -34,18 +36,7 @@ pub(crate) fn resolve(connection: Option<&Kind>, verb: Verb) -> Result<Generatio
     {
         return Err("use HTTPS or loopback HTTP without credentials, query or fragment".into());
     }
-    if settings.contains_key("key_command") || settings.contains_key("headers") || settings.get("auth").is_some_and(|a| a != "bearer") {
-        return Err("generation supports bearer key_secret without custom headers".into());
-    }
-    let key_secret = settings
-        .get("key_secret")
-        .map(|v| {
-            let name = v.as_str().ok_or("invalid key_secret")?;
-            crate::secrets::valid_name(name)?;
-            Ok::<_, String>(name.to_owned())
-        })
-        .transpose()?;
-    Ok(GenerationModel { model, url, api, key_secret })
+    Ok(())
 }
 
 struct Client<'a> {
