@@ -1,7 +1,7 @@
-"""E7: `exclusive` with `slots` (src/matter.rs `full`, `waiters`, `tick_one`): at most
-`slots` active matters of a process are in the states of one key at once, including matters
-that open into a start state of the key; a matter under way that waits to come back into
-the key is not passed by new items or by matters that began waiting after it.
+"""E7: `exclusive` with `slots` (crates/cpt-work/src/matter.rs `full`; src/matter.rs `waiters`,
+`tick_one`): at most `slots` active matters of a process are in the states of one key at once,
+including matters that open into a start state of the key; a matter under way that waits to come
+back into the key is not passed by new items or by matters that began waiting after it.
 
 Steps (each a `cpt matter tick` step under the compartment's matter lock, so atomic):
   open:   an item opens a matter in the start state (in the key).

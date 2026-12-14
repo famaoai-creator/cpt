@@ -1,4 +1,6 @@
 //! Replay the verified events of one compartment, in sequence.
+use crate::process::{Edge, Kind, Process, WorkEnd};
+use crate::work::{Status as WorkStatus, Work};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -247,6 +249,166 @@ pub fn ended_why(matters: &BTreeMap<String, Matter>, opened_by: &str) -> Option<
     }
 }
 
+/// `{matter.<var>}` in `s` filled with the matter's value; `None` when it has none.
+pub fn subst(m: &Matter, s: &str) -> Option<String> {
+    match s.strip_prefix("{matter.").and_then(|v| v.strip_suffix('}')) {
+        Some(var) => m.vars.get(var).cloned(),
+        None => Some(s.to_owned()),
+    }
+}
+
+/// Whether `value` has every value `is` asks for (`{matter.<var>}` is the matter's value; a
+/// number matches its text).
+pub fn matches(m: &Matter, is: &BTreeMap<String, Value>, value: &Map<String, Value>) -> bool {
+    is.iter().all(|(k, want)| {
+        let want = match want.as_str().and_then(|s| s.strip_prefix("{matter.")).and_then(|s| s.strip_suffix('}')) {
+            Some(var) => match m.vars.get(var) {
+                Some(v) => Value::String(v.clone()),
+                None => return false,
+            },
+            None => want.clone(),
+        };
+        value.get(k).is_some_and(|got| got == &want || (got.is_number() && want.as_str() == Some(&got.to_string())))
+    })
+}
+
+/// An edge (its index and itself), the key of the cause that passes it, and the fact's
+/// value when the cause is a fact.
+pub type Passing<'a> = (usize, &'a Edge, String, Option<Map<String, Value>>);
+
+/// The cause that passes one of the edges leaving the matter's state, if one is recorded.
+///
+/// `works`: the compartment's works. `decided`: the host's reading of the ledger for a
+/// decision edge, given the edge, its case and its issue (`{matter.<var>}` filled): the key of
+/// the decision that passes it (`Some(Some(key))`), none that does (`Some(None)`, the next edge
+/// is tried), or `None` when the ledger cannot be read (no cause at all).
+pub fn cause_for<'a, C>(
+    p: &'a Process,
+    m: &'a Matter,
+    works: &BTreeMap<String, Work<C>>,
+    mut decided: impl FnMut(&'a Edge, &str, &str) -> Option<Option<String>>,
+) -> Option<Passing<'a>> {
+    for (i, e) in p.leaving(&m.state) {
+        match e.cause.kind().ok()? {
+            Kind::Person => continue,
+            Kind::Work => {
+                let Some(w) = m.work.as_ref().and_then(|w| works.get(w)) else { continue };
+                let end = match w.status {
+                    WorkStatus::Accepted => WorkEnd::Accepted,
+                    WorkStatus::Rejected => WorkEnd::Rejected,
+                    _ => continue,
+                };
+                let key = format!("work:{}:{end:?}", w.id).to_lowercase();
+                if e.cause.work == Some(end) && !m.used.contains(&key) {
+                    return Some((i, e, key, None));
+                }
+            }
+            Kind::Act => {
+                let name = e.cause.act.as_deref()?;
+                let end = e.cause.act_end().word();
+                // A write asked in an earlier state, answered late, does not move this one.
+                for a in m
+                    .acts
+                    .iter()
+                    .filter(|a| a.seq > m.entered_seq && a.action == name && a.outcome == end && a.asked_in.as_deref().is_none_or(|s| s == m.state))
+                {
+                    let key = format!("act:{}", a.act);
+                    if !m.used.contains(&key) && matches(m, &e.cause.is, &a.value) {
+                        return Some((i, e, key, Some(a.value.clone())));
+                    }
+                }
+            }
+            Kind::Decision => {
+                let (case, issue) = e.cause.decision.as_deref()?.split_once('/')?;
+                let issue = subst(m, issue)?;
+                if let Some(key) = decided(e, case, &issue)? {
+                    return Some((i, e, key, None));
+                }
+            }
+            Kind::Fact => {
+                let name = e.cause.fact.as_deref()?;
+                for f in m.facts.iter().filter(|f| f.seq > m.entered_seq && f.name == name) {
+                    let key = format!("fact:{}", f.id);
+                    if !m.used.contains(&key) && matches(m, &e.cause.is, &f.value) {
+                        return Some((i, e, key, Some(f.value.clone())));
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The state the candidate's edges send a recorded cause to, from `from`; `None` when none
+/// of them would pass (the matter would have waited there).
+///
+/// `decided`: the host's reading of the ledger for a recorded decision cause, given the edge,
+/// the decision's case and its id: whether the edge takes that decision.
+pub fn would_pass(p: &Process, m: &Matter, from: &str, to: &str, cause: &str, mut decided: impl FnMut(&Edge, &str, &str) -> bool) -> Option<String> {
+    if !p.names().contains(from) {
+        return None;
+    }
+    let (kind, rest) = cause.split_once(':')?;
+    for (_, e) in p.leaving(from) {
+        let passes = match kind {
+            "person" => e.cause.person && e.to == to,
+            "work" => {
+                let end = rest.rsplit(':').next()?;
+                e.cause.work.is_some_and(|w| format!("{w:?}").eq_ignore_ascii_case(end))
+            }
+            "fact" => {
+                m.facts.iter().find(|f| f.id == rest).is_some_and(|f| e.cause.fact.as_deref() == Some(f.name.as_str()) && matches(m, &e.cause.is, &f.value))
+            }
+            "act" => m
+                .acts
+                .iter()
+                .find(|a| a.act == rest && a.outcome == e.cause.act_end().word())
+                .is_some_and(|a| e.cause.act.as_deref() == Some(a.action.as_str()) && matches(m, &e.cause.is, &a.value)),
+            "decision" => {
+                let (case, id) = rest.split_once('/')?;
+                decided(e, case, id)
+            }
+            _ => false,
+        };
+        if passes {
+            return Some(e.to.clone());
+        }
+    }
+    None
+}
+
+/// A matter outside an `exclusive` key with a recorded cause to enter it: it is already
+/// under way, so it goes before an item not yet opened (see [`full`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiter {
+    pub key: String,
+    /// When it entered the state it waits in (`entered_seq`), then its id: who waited longest.
+    pub since: (u64, String),
+}
+
+/// The `exclusive` key of state `state`, if it has one.
+pub fn key_of<'a>(p: &'a Process, state: &str) -> Option<&'a String> {
+    p.state.get(state).and_then(|s| s.exclusive.as_ref())
+}
+
+/// Whether state `to` has no room for matter `id` ("" for one not yet open): the active
+/// matters of the process in the states of its `exclusive` key, besides `id`, and the
+/// matters that wait to enter the key ahead of it fill its `slots`. Ahead of an item not yet
+/// opened is every waiter; ahead of a waiter, those that waited longer; ahead of a matter
+/// moving inside its key, nobody (it keeps its place, so two matters never wait for each
+/// other). The host counts under the compartment's matter lock (model E7).
+pub fn full(p: &Process, name: &str, all: &BTreeMap<String, Matter>, id: &str, to: &str, waiting: &[Waiter]) -> bool {
+    let Some(target) = p.state.get(to) else { return false };
+    let Some(k) = &target.exclusive else { return false };
+    let inside = all.values().filter(|o| o.id != id && o.status == Status::Active && o.process == name && key_of(p, &o.state) == Some(k)).count();
+    let ahead = match all.get(id) {
+        Some(m) if key_of(p, &m.state) == Some(k) => 0,
+        Some(m) => waiting.iter().filter(|w| &w.key == k && w.since < (m.entered_seq, m.id.clone())).count(),
+        None => waiting.iter().filter(|w| &w.key == k).count(),
+    };
+    inside + ahead >= target.slots.unwrap_or(1) as usize
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -287,5 +449,200 @@ mod tests {
         let matters = fold(&[start, end]);
         assert!(ended_why(&matters, "matter:m1").unwrap().contains("done"));
         assert!(ended_why(&matters, "matter:m2").is_none());
+    }
+
+    const P: &str = r#"
+schema = "cpt.process/1"
+name = "p"
+version = 1
+start = "a"
+final = ["done"]
+open_on = { inbox = "issues" }
+
+[state.b]
+exclusive = "repo"
+slots = 2
+
+[state.c]
+exclusive = "repo"
+slots = 2
+
+[[edge]]
+from = "a"
+to = "b"
+cause = { work = "accepted" }
+
+[[edge]]
+from = "a"
+to = "done"
+cause = { fact = "ci", is = { status = "{matter.want}", run = "7" } }
+
+[[edge]]
+from = "b"
+to = "c"
+cause = { act = "gh:merge" }
+
+[[edge]]
+from = "b"
+to = "done"
+cause = { decision = "case/{matter.issue}" }
+
+[[edge]]
+from = "c"
+to = "done"
+cause = { person = true }
+"#;
+
+    fn line(event: &str, seq: u64, mut v: Value) -> Value {
+        v["allowed"] = json!(true);
+        v["access"] = json!(ACCESS);
+        v["compartment"] = json!("b");
+        v["matter"] = json!("m1");
+        v["event"] = json!(event);
+        v["seq"] = json!(seq);
+        v
+    }
+
+    fn work(status: &str) -> BTreeMap<String, Work<&'static str>> {
+        let row = |kind: &str, mut v: Value| {
+            v["access"] = "work".into();
+            v["compartment"] = "b".into();
+            v["work"] = "w1".into();
+            v["event"] = kind.into();
+            v
+        };
+        let mut rows = vec![row("open", json!({"seq":1,"hash":"h","criteria":[]})), row("deliver", json!({}))];
+        if !status.is_empty() {
+            rows.push(row("verdict", json!({ "verdict": status })));
+        }
+        crate::work::fold(&"b", rows).unwrap()
+    }
+
+    #[test]
+    fn a_value_matches_what_an_edge_asks_with_the_matters_own_values_and_numbers_as_text() {
+        let mut m = fold(&[line("open", 1, json!({"state":"a"}))]).remove("m1").unwrap();
+        m.vars.insert("want".into(), "success".into());
+        assert_eq!(subst(&m, "{matter.want}").as_deref(), Some("success"));
+        assert_eq!(subst(&m, "{matter.id}").as_deref(), Some("m1"));
+        assert_eq!(subst(&m, "{matter.none}"), None);
+        assert_eq!(subst(&m, "plain").as_deref(), Some("plain"));
+        let is: BTreeMap<String, Value> = [("status".into(), json!("{matter.want}")), ("run".into(), json!("7"))].into();
+        let got = |v: Value| v.as_object().cloned().unwrap();
+        assert!(matches(&m, &is, &got(json!({"status":"success","run":7,"other":1}))));
+        assert!(matches(&m, &is, &got(json!({"status":"success","run":"7"}))));
+        assert!(!matches(&m, &is, &got(json!({"status":"failure","run":7}))));
+        assert!(!matches(&m, &is, &got(json!({"status":"success"}))));
+        m.vars.remove("want");
+        assert!(!matches(&m, &is, &got(json!({"status":"{matter.want}","run":7}))), "a value the matter lacks matches nothing");
+    }
+
+    #[test]
+    fn a_recorded_cause_since_the_matter_entered_its_state_passes_an_edge_once() {
+        let p = Process::parse(P).unwrap();
+        let none = |_: &Edge, _: &str, _: &str| -> Option<Option<String>> { panic!("no decision edge leaves a") };
+        let mut lines = vec![line("open", 5, json!({"state":"a","cause":"item:x"})), line("work", 6, json!({"work":"w1"}))];
+        let m = fold(&lines).remove("m1").unwrap();
+        assert!(cause_for(&p, &m, &work(""), none).is_none(), "delivered is no end");
+        assert!(cause_for(&p, &m, &work("reject"), none).is_none(), "no edge waits for rejected");
+        let (i, e, key, value) = cause_for(&p, &m, &work("accept"), none).unwrap();
+        assert_eq!((i, e.to.as_str(), key.as_str(), value), (0, "b", "work:w1:accepted", None));
+        // A fact recorded before the matter entered its state is not a cause.
+        lines[1] = line("fact", 4, json!({"fact":"f0","name":"ci","value":{"status":"success","run":7}}));
+        lines.push(line("move", 7, json!({"from":"a","to":"a","cause":"person:x","vars":{"want":"success"}})));
+        lines.push(line("fact", 8, json!({"fact":"f1","name":"ci","value":{"status":"failure","run":7}})));
+        lines.push(line("fact", 9, json!({"fact":"f2","name":"ci","value":{"status":"success","run":7}})));
+        let mut m = fold(&lines).remove("m1").unwrap();
+        let (i, _, key, value) = cause_for(&p, &m, &BTreeMap::<String, Work<&str>>::new(), none).unwrap();
+        assert_eq!((i, key.as_str(), value.unwrap()["status"].clone()), (1, "fact:f2", json!("success")));
+        m.used.insert("fact:f2".into());
+        assert!(cause_for(&p, &m, &BTreeMap::<String, Work<&str>>::new(), none).is_none(), "used once");
+    }
+
+    #[test]
+    fn a_write_moves_only_the_state_it_was_asked_in_and_a_decision_is_the_hosts_reading() {
+        let p = Process::parse(P).unwrap();
+        let works = BTreeMap::<String, Work<&str>>::new();
+        let mut lines = vec![line("open", 1, json!({"state":"b","cause":"item:x"}))];
+        lines.push(line("act", 2, json!({"act":"a1","action":"gh:merge","outcome":"error","asked_in":"b"})));
+        lines.push(line("act", 3, json!({"act":"a2","action":"gh:merge","outcome":"ok","asked_in":"a"})));
+        let mut m = fold(&lines).remove("m1").unwrap();
+        m.vars.insert("issue".into(), "i9".into());
+        let mut asked = Vec::new();
+        let mut no = |e: &Edge, case: &str, issue: &str| {
+            asked.push((e.to.clone(), case.to_owned(), issue.to_owned()));
+            Some(None)
+        };
+        assert!(cause_for(&p, &m, &works, &mut no).is_none());
+        assert_eq!(asked, [("done".to_owned(), "case".to_owned(), "i9".to_owned())]);
+        assert!(cause_for(&p, &m, &works, |_, _, _| None).is_none(), "an unread ledger is no cause");
+        let (i, _, key, _) = cause_for(&p, &m, &works, |_, case, issue| Some(Some(format!("decision:{case}/{issue}")))).unwrap();
+        assert_eq!((i, key.as_str()), (3, "decision:case/i9"));
+        lines.push(line("act", 4, json!({"act":"a3","action":"gh:merge","outcome":"ok"})));
+        let m = fold(&lines).remove("m1").unwrap();
+        let (i, _, key, _) = cause_for(&p, &m, &works, |_, _, _| panic!("the write passes first")).unwrap();
+        assert_eq!((i, key.as_str()), (2, "act:a3"));
+    }
+
+    #[test]
+    fn a_candidate_passes_a_recorded_cause_along_its_own_edges() {
+        let p = Process::parse(P).unwrap();
+        let lines = vec![
+            line("open", 1, json!({"state":"a"})),
+            line("fact", 2, json!({"fact":"f1","name":"ci","value":{"status":"success","run":"7"}})),
+            line("act", 3, json!({"act":"a1","action":"gh:merge","outcome":"ok"})),
+            line("move", 4, json!({"from":"a","to":"a","vars":{"want":"success"}})),
+        ];
+        let m = fold(&lines).remove("m1").unwrap();
+        let never = |_: &Edge, _: &str, _: &str| -> bool { panic!("not a decision") };
+        assert_eq!(would_pass(&p, &m, "a", "b", "work:w1:accepted", never).as_deref(), Some("b"));
+        assert_eq!(would_pass(&p, &m, "a", "b", "work:w1:rejected", never), None);
+        assert_eq!(would_pass(&p, &m, "a", "done", "fact:f1", never).as_deref(), Some("done"));
+        assert_eq!(would_pass(&p, &m, "a", "done", "fact:f9", never), None);
+        assert_eq!(would_pass(&p, &m, "b", "c", "act:a1", never).as_deref(), Some("c"));
+        assert_eq!(would_pass(&p, &m, "c", "done", "person:x", never).as_deref(), Some("done"));
+        assert_eq!(would_pass(&p, &m, "c", "b", "person:x", never), None, "a person's edge goes where it was taken");
+        assert_eq!(would_pass(&p, &m, "nowhere", "b", "work:w1:accepted", never), None);
+        assert_eq!(would_pass(&p, &m, "a", "b", "no cause", never), None);
+        assert_eq!(would_pass(&p, &m, "b", "done", "decision:case", never), None);
+        let mut seen = None;
+        assert_eq!(
+            would_pass(&p, &m, "b", "done", "decision:case/E1", |e, case, id| {
+                seen = Some((e.to.clone(), case.to_owned(), id.to_owned()));
+                e.cause.decision.is_some()
+            })
+            .as_deref(),
+            Some("done")
+        );
+        assert_eq!(seen, Some(("done".to_owned(), "case".to_owned(), "E1".to_owned())));
+    }
+
+    #[test]
+    fn a_key_is_full_with_the_matters_inside_and_the_waiters_ahead() {
+        let p = Process::parse(P).unwrap();
+        let open = |id: &str, state: &str, seq: u64| {
+            let mut l = line("open", seq, json!({"state":state,"process":"p"}));
+            l["matter"] = json!(id);
+            l
+        };
+        let mut all = fold(&[open("m1", "b", 1), open("m2", "a", 2), open("m3", "a", 3)]);
+        assert_eq!(key_of(&p, "c").map(String::as_str), Some("repo"));
+        assert_eq!(key_of(&p, "a"), None);
+        assert!(!full(&p, "p", &all, "", "a", &[]), "no key");
+        assert!(!full(&p, "p", &all, "", "nowhere", &[]));
+        assert!(!full(&p, "p", &all, "", "b", &[]), "one of two slots taken");
+        let w = |id: &str, seq: u64| Waiter { key: "repo".into(), since: (seq, id.into()) };
+        let waiting = [w("m2", 2), w("m3", 3)];
+        assert!(full(&p, "p", &all, "", "b", &waiting[..1]), "a new item waits behind a waiter");
+        assert!(!full(&p, "p", &all, "m2", "b", &waiting), "the first waiter has none ahead");
+        assert!(full(&p, "p", &all, "m3", "b", &waiting), "the second waits behind the first");
+        assert!(!full(&p, "p", &all, "m1", "c", &waiting), "inside the key, nobody is ahead");
+        all.get_mut("m2").unwrap().state = "c".into();
+        assert!(!full(&p, "p", &all, "m1", "c", &[]), "one other inside");
+        all.get_mut("m3").unwrap().state = "b".into();
+        assert!(full(&p, "p", &all, "m1", "c", &[]), "two others inside fill it");
+        all.get_mut("m2").unwrap().status = Status::Done;
+        all.get_mut("m3").unwrap().process = "other".into();
+        all.get_mut("m3").unwrap().state = "c".into();
+        assert!(!full(&p, "p", &all, "m1", "c", &[]), "ended, or of another process");
     }
 }

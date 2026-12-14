@@ -24,7 +24,7 @@
 use crate::audit;
 use crate::intake::Compartment;
 use crate::label::CompartmentId;
-use crate::process::{Edge, From, Kind, Process, WorkEnd};
+use crate::process::{From, Process};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,6 +32,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use cpt_work::matter::{ended_why, fold, ActRec, FactRec, Matter, Status, Wait, WriteIndex, ACCESS};
+use cpt_work::matter::{full, key_of, Passing, Waiter};
 /// The operator's source programs: `<config>/sources.toml`.
 pub const SOURCES_FILE: &str = "sources.toml";
 const MOVES_PER_TICK: usize = 16;
@@ -480,101 +481,33 @@ fn items(c: &Compartment, source: &str) -> Vec<String> {
     v
 }
 
-/// `{matter.<var>}` in `s` filled with the matter's value; `None` when it has none.
-fn subst(m: &Matter, s: &str) -> Option<String> {
-    match s.strip_prefix("{matter.").and_then(|v| v.strip_suffix('}')) {
-        Some(var) => m.vars.get(var).cloned(),
-        None => Some(s.to_owned()),
-    }
-}
-
-fn matches(m: &Matter, is: &BTreeMap<String, Value>, value: &Map<String, Value>) -> bool {
-    is.iter().all(|(k, want)| {
-        let want = match want.as_str().and_then(|s| s.strip_prefix("{matter.")).and_then(|s| s.strip_suffix('}')) {
-            Some(var) => match m.vars.get(var) {
-                Some(v) => Value::String(v.clone()),
-                None => return false,
-            },
-            None => want.clone(),
-        };
-        value.get(k).is_some_and(|got| got == &want || (got.is_number() && want.as_str() == Some(&got.to_string())))
-    })
-}
-
-/// An edge (its index and itself), the key of the cause that passes it, and the fact's
-/// value when the cause is a fact.
-type Passing<'a> = (usize, &'a Edge, String, Option<Map<String, Value>>);
-
-/// The cause that passes one of the edges leaving the matter's state, if one is recorded.
+/// The cause that passes one of the edges leaving the matter's state, if one is recorded
+/// (see [`cpt_work::matter::cause_for`]); a decision is read from the ledger as it is now.
 fn cause_for<'a>(root: &Path, p: &'a Process, m: &'a Matter, works: &BTreeMap<String, crate::work::Work>) -> Option<Passing<'a>> {
-    for (i, e) in p.leaving(&m.state) {
-        match e.cause.kind().ok()? {
-            Kind::Person => continue,
-            Kind::Work => {
-                let Some(w) = m.work.as_ref().and_then(|w| works.get(w)) else { continue };
-                let end = match w.status {
-                    crate::work::Status::Accepted => WorkEnd::Accepted,
-                    crate::work::Status::Rejected => WorkEnd::Rejected,
-                    _ => continue,
+    cpt_work::matter::cause_for(p, m, works, |e, case, issue| {
+        let c = CompartmentId::new(&m.compartment).ok()?;
+        let lines = crate::ledger::lines(root, &c, Some(case)).ok()?;
+        for l in lines.iter().filter(|l| l["event"] == "decided" && l["issue"] == issue && cpt_work::matter::event_sequence(l) > m.entered_seq) {
+            let id = l["id"].as_str().unwrap_or_default();
+            let reference = format!("{case}/{id}");
+            let key = format!("decision:{reference}");
+            // Who decided and how sure, from the same fold that says it stands: a
+            // correction or a later confirmation counts, a superseded decision's does not.
+            let taken = |d: crate::ledger::Decision| {
+                // What cpt read itself among its evidence: looked up only when asked for.
+                let hashes: Vec<&str> = d.evidence.iter().map(|x| x.sha256.as_str()).collect();
+                let pulled = match e.cause.evidence_from {
+                    Some(_) => crate::intake::pulled_as(root, &c, &hashes).unwrap_or_default(),
+                    None => Default::default(),
                 };
-                let key = format!("work:{}:{end:?}", w.id).to_lowercase();
-                if e.cause.work == Some(end) && !m.used.contains(&key) {
-                    return Some((i, e, key, None));
-                }
-            }
-            Kind::Act => {
-                let name = e.cause.act.as_deref()?;
-                let end = e.cause.act_end().word();
-                // A write asked in an earlier state, answered late, does not move this one.
-                for a in m
-                    .acts
-                    .iter()
-                    .filter(|a| a.seq > m.entered_seq && a.action == name && a.outcome == end && a.asked_in.as_deref().is_none_or(|s| s == m.state))
-                {
-                    let key = format!("act:{}", a.act);
-                    if !m.used.contains(&key) && matches(m, &e.cause.is, &a.value) {
-                        return Some((i, e, key, Some(a.value.clone())));
-                    }
-                }
-            }
-            Kind::Decision => {
-                let (case, issue) = e.cause.decision.as_deref()?.split_once('/')?;
-                let issue = subst(m, issue)?;
-                let c = CompartmentId::new(&m.compartment).ok()?;
-                let lines = crate::ledger::lines(root, &c, Some(case)).ok()?;
-                for l in lines.iter().filter(|l| l["event"] == "decided" && l["issue"] == issue.as_str() && cpt_work::matter::event_sequence(l) > m.entered_seq)
-                {
-                    let id = l["id"].as_str().unwrap_or_default();
-                    let reference = format!("{case}/{id}");
-                    let key = format!("decision:{reference}");
-                    // Who decided and how sure, from the same fold that says it stands: a
-                    // correction or a later confirmation counts, a superseded decision's does not.
-                    let taken = |d: crate::ledger::Decision| {
-                        // What cpt read itself among its evidence: looked up only when asked for.
-                        let hashes: Vec<&str> = d.evidence.iter().map(|x| x.sha256.as_str()).collect();
-                        let pulled = match e.cause.evidence_from {
-                            Some(_) => crate::intake::pulled_as(root, &c, &hashes).unwrap_or_default(),
-                            None => Default::default(),
-                        };
-                        e.cause.takes_decision(&d.decided_by.to_string(), d.assurance == "confirmed", &pulled)
-                    };
-                    if !m.used.contains(&key) && crate::ledger::standing(root, &c, &reference).ok().and_then(Result::ok).is_some_and(taken) {
-                        return Some((i, e, key, None));
-                    }
-                }
-            }
-            Kind::Fact => {
-                let name = e.cause.fact.as_deref()?;
-                for f in m.facts.iter().filter(|f| f.seq > m.entered_seq && f.name == name) {
-                    let key = format!("fact:{}", f.id);
-                    if !m.used.contains(&key) && matches(m, &e.cause.is, &f.value) {
-                        return Some((i, e, key, Some(f.value.clone())));
-                    }
-                }
+                e.cause.takes_decision(&d.decided_by.to_string(), d.assurance == "confirmed", &pulled)
+            };
+            if !m.used.contains(&key) && crate::ledger::standing(root, &c, &reference).ok().and_then(Result::ok).is_some_and(taken) {
+                return Some(Some(key));
             }
         }
-    }
-    None
+        Some(None)
+    })
 }
 
 /// Where `candidate` would have sent each move a matter made: walk the recorded path, and at
@@ -609,69 +542,41 @@ pub fn replay(root: &Path, c: &CompartmentId, candidate: &Process) -> Result<Vec
     Ok(out)
 }
 
-/// The state the candidate's edges send a recorded cause to, from `from`; `None` when none
-/// of them would pass (the matter would have waited there).
+/// The state the candidate's edges send a recorded cause to, from `from` (see
+/// [`cpt_work::matter::would_pass`]); a decision is read from the ledger as it is now.
 fn would_pass(root: &Path, p: &Process, m: &Matter, from: &str, to: &str, cause: &str) -> Option<String> {
-    if !p.names().contains(from) {
-        return None;
-    }
-    let (kind, rest) = cause.split_once(':')?;
-    for (_, e) in p.leaving(from) {
-        let passes = match kind {
-            "person" => e.cause.person && e.to == to,
-            "work" => {
-                let end = rest.rsplit(':').next()?;
-                e.cause.work.is_some_and(|w| format!("{w:?}").eq_ignore_ascii_case(end))
-            }
-            "fact" => {
-                m.facts.iter().find(|f| f.id == rest).is_some_and(|f| e.cause.fact.as_deref() == Some(f.name.as_str()) && matches(m, &e.cause.is, &f.value))
-            }
-            "act" => m
-                .acts
-                .iter()
-                .find(|a| a.act == rest && a.outcome == e.cause.act_end().word())
-                .is_some_and(|a| e.cause.act.as_deref() == Some(a.action.as_str()) && matches(m, &e.cause.is, &a.value)),
-            "decision" => {
-                let (case, id) = rest.split_once('/')?;
-                // The record as it is now: the replay cannot tell how sure it was then.
-                let found =
-                    CompartmentId::new(&m.compartment).ok().and_then(|c| crate::ledger::issues(root, &c, Some(case), Default::default()).ok()).and_then(|is| {
-                        is.into_iter().find_map(|i| {
-                            let h = i.history.iter().find(|h| h["id"] == id && h["type"] == "decided")?;
-                            let who: crate::ledger::Actor = serde_json::from_value(h["decided_by"].clone()).ok()?;
-                            let confirmed = h["assurance"] == "confirmed" || i.history.iter().any(|x| x["type"] == "confirmed" && x["decision"] == id);
-                            // Its evidence: the decision's own, and what confirmed it.
-                            let of_it = |x: &&Value| x["id"] == id || (x["type"] == "confirmed" && x["decision"] == id);
-                            let hashes: Vec<String> = i
-                                .history
-                                .iter()
-                                .filter(of_it)
-                                .flat_map(|x| x["evidence"].as_array().cloned().unwrap_or_default())
-                                .filter_map(|x| x["sha256"].as_str().map(str::to_owned))
-                                .collect();
-                            Some((i.issue, who.to_string(), confirmed, hashes))
-                        })
-                    });
-                found.is_some_and(|(issue, who, confirmed, hashes)| {
-                    let pulled = match (&e.cause.evidence_from, CompartmentId::new(&m.compartment)) {
-                        (Some(_), Ok(c)) => crate::intake::pulled_as(root, &c, &hashes.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_or_default(),
-                        _ => Default::default(),
-                    };
-                    e.cause
-                        .decision
-                        .as_deref()
-                        .and_then(|d| d.split_once('/'))
-                        .is_some_and(|(dc, di)| dc == case && subst(m, di).as_deref() == Some(issue.as_str()))
-                        && e.cause.takes_decision(&who, confirmed, &pulled)
-                })
-            }
-            _ => false,
-        };
-        if passes {
-            return Some(e.to.clone());
-        }
-    }
-    None
+    cpt_work::matter::would_pass(p, m, from, to, cause, |e, case, id| {
+        // The record as it is now: the replay cannot tell how sure it was then.
+        let found = CompartmentId::new(&m.compartment).ok().and_then(|c| crate::ledger::issues(root, &c, Some(case), Default::default()).ok()).and_then(|is| {
+            is.into_iter().find_map(|i| {
+                let h = i.history.iter().find(|h| h["id"] == id && h["type"] == "decided")?;
+                let who: crate::ledger::Actor = serde_json::from_value(h["decided_by"].clone()).ok()?;
+                let confirmed = h["assurance"] == "confirmed" || i.history.iter().any(|x| x["type"] == "confirmed" && x["decision"] == id);
+                // Its evidence: the decision's own, and what confirmed it.
+                let of_it = |x: &&Value| x["id"] == id || (x["type"] == "confirmed" && x["decision"] == id);
+                let hashes: Vec<String> = i
+                    .history
+                    .iter()
+                    .filter(of_it)
+                    .flat_map(|x| x["evidence"].as_array().cloned().unwrap_or_default())
+                    .filter_map(|x| x["sha256"].as_str().map(str::to_owned))
+                    .collect();
+                Some((i.issue, who.to_string(), confirmed, hashes))
+            })
+        });
+        found.is_some_and(|(issue, who, confirmed, hashes)| {
+            let pulled = match (&e.cause.evidence_from, CompartmentId::new(&m.compartment)) {
+                (Some(_), Ok(c)) => crate::intake::pulled_as(root, &c, &hashes.iter().map(String::as_str).collect::<Vec<_>>()).unwrap_or_default(),
+                _ => Default::default(),
+            };
+            e.cause
+                .decision
+                .as_deref()
+                .and_then(|d| d.split_once('/'))
+                .is_some_and(|(dc, di)| dc == case && cpt_work::matter::subst(m, di).as_deref() == Some(issue.as_str()))
+                && e.cause.takes_decision(&who, confirmed, &pulled)
+        })
+    })
 }
 
 fn shadow_path(state: &Path, c: &CompartmentId) -> PathBuf {
@@ -935,18 +840,6 @@ fn on_enter(root: &Path, config: &Path, state: &Path, c: &Compartment, p: &Proce
     Ok(Some(v))
 }
 
-/// A matter outside an `exclusive` key with a recorded cause to enter it: it is already
-/// under way, so it goes before an item not yet opened (see [`full`]).
-struct Waiter {
-    key: String,
-    /// When it entered the state it waits in (`entered_seq`), then its id: who waited longest.
-    since: (u64, String),
-}
-
-fn key_of<'a>(p: &'a Process, state: &str) -> Option<&'a String> {
-    p.state.get(state).and_then(|s| s.exclusive.as_ref())
-}
-
 /// The active matters of process `name` that wait to enter a key from outside it: not held,
 /// with a recorded cause for an edge into one of the key's states that would not hold them
 /// (`max_visits`).
@@ -970,24 +863,6 @@ fn waiters(
         out.push(Waiter { key: k.clone(), since: (m.entered_seq, m.id.clone()) });
     }
     Ok(out)
-}
-
-/// Whether state `to` has no room for matter `id` ("" for one not yet open): the active
-/// matters of the process in the states of its `exclusive` key, besides `id`, and the
-/// matters that wait to enter the key ahead of it fill its `slots`. Ahead of an item not yet
-/// opened is every waiter; ahead of a waiter, those that waited longer; ahead of a matter
-/// moving inside its key, nobody (it keeps its place, so two matters never wait for each
-/// other). Counted under the compartment's matter lock (model E7).
-fn full(p: &Process, name: &str, all: &BTreeMap<String, Matter>, id: &str, to: &str, waiting: &[Waiter]) -> bool {
-    let Some(target) = p.state.get(to) else { return false };
-    let Some(k) = &target.exclusive else { return false };
-    let inside = all.values().filter(|o| o.id != id && o.status == Status::Active && o.process == name && key_of(p, &o.state) == Some(k)).count();
-    let ahead = match all.get(id) {
-        Some(m) if key_of(p, &m.state) == Some(k) => 0,
-        Some(m) => waiting.iter().filter(|w| &w.key == k && w.since < (m.entered_seq, m.id.clone())).count(),
-        None => waiting.iter().filter(|w| &w.key == k).count(),
-    };
-    inside + ahead >= target.slots.unwrap_or(1) as usize
 }
 
 /// Where a matter waits for a free place (see [`waits_for_place`]).
