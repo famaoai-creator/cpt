@@ -883,6 +883,24 @@ pub const OUTPUT_LIMIT: usize = 64 << 20;
 /// ended too (unless [`Bounds::end_leftovers`] ends it at once).
 pub const LEFTOVER_GRACE: Duration = Duration::from_secs(5);
 
+/// What a program [`run_bounded`] runs reads on its stdin.
+pub enum Stdin {
+    /// Nothing: its stdin is empty.
+    Null,
+    /// What the caller hands it (a file, the caller's own stdin).
+    From(std::process::Stdio),
+    /// These bytes, then the end. A thread of its own writes them and is never waited for:
+    /// a program that does not read them holds only that thread, until stopping it at the
+    /// deadline breaks the pipe.
+    Bytes(Vec<u8>),
+}
+
+impl From<std::process::Stdio> for Stdin {
+    fn from(s: std::process::Stdio) -> Self {
+        Stdin::From(s)
+    }
+}
+
 /// How [`run_bounded`] runs a program.
 pub struct Bounds<'a> {
     /// The longest it may run: at the deadline it is stopped with everything it started.
@@ -891,21 +909,24 @@ pub struct Bounds<'a> {
     /// The most of each of stdout and stderr that is kept; the rest is read and dropped,
     /// and [`Ran::truncated`] says so.
     pub output: usize,
-    pub stdin: std::process::Stdio,
+    pub stdin: Stdin,
     /// Asked before it starts and while it runs: an error stops it and is the answer.
     pub check: &'a dyn Fn() -> Result<(), String>,
     /// Make it the head of a process group of its own ([`crate::platform::isolate`]).
     /// `false` only for a program that makes its own session (its group is still its pid).
     pub group: bool,
     /// End what it leaves running as soon as it ends (unix). Otherwise what it started may
-    /// hold its output open for [`LEFTOVER_GRACE`] before it is ended.
+    /// hold its output open for `grace` before it is ended.
     pub end_leftovers: bool,
+    /// How long, after it ends, its output may stay open before what holds it is stopped
+    /// ([`LEFTOVER_GRACE`] unless a caller with a tighter deadline sets less).
+    pub grace: Duration,
 }
 
 impl Bounds<'static> {
     /// A deadline of `limit`, at most `output` bytes kept per stream, no stdin.
     pub fn new(limit: Option<Duration>, output: usize) -> Self {
-        Bounds { time: limit, output, stdin: std::process::Stdio::null(), check: &|| Ok(()), group: true, end_leftovers: false }
+        Bounds { time: limit, output, stdin: Stdin::Null, check: &|| Ok(()), group: true, end_leftovers: false, grace: LEFTOVER_GRACE }
     }
 }
 
@@ -951,12 +972,34 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     use std::process::Stdio;
     use std::sync::{Arc, Mutex};
     (b.check)()?;
-    c.stdin(b.stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let bytes = match b.stdin {
+        Stdin::Null => {
+            c.stdin(Stdio::null());
+            None
+        }
+        Stdin::From(s) => {
+            c.stdin(s);
+            None
+        }
+        Stdin::Bytes(bytes) => {
+            c.stdin(Stdio::piped());
+            Some(bytes)
+        }
+    };
+    c.stdout(Stdio::piped()).stderr(Stdio::piped());
     if b.group {
         crate::platform::isolate(&mut c);
     }
     let mut child = c.spawn().map_err(|e| format!("cannot run {:?}: {e}", c.get_program()))?;
     let pid = child.id();
+    // Written while the output is read, so neither waits on the other; the end of the bytes
+    // closes its stdin. Not joined: a program that never reads holds this thread only.
+    if let (Some(bytes), Some(mut stdin)) = (bytes, child.stdin.take()) {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&bytes);
+        });
+    }
     let cap = b.output;
     // Each stream: what was kept, and whether more came than was kept.
     let read = |r: Option<Box<dyn std::io::Read + Send>>| {
@@ -1004,7 +1047,7 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     }
     let finished = || out_reader.is_finished() && err_reader.is_finished();
     let grace = std::time::Instant::now();
-    while !finished() && grace.elapsed() < LEFTOVER_GRACE {
+    while !finished() && grace.elapsed() < b.grace {
         std::thread::sleep(Duration::from_millis(20));
     }
     if !finished() {
@@ -1041,7 +1084,7 @@ pub(crate) fn output_while(
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<std::process::Output, String> {
     let program = c.get_program().to_owned();
-    let ran = run_bounded(c, Bounds { time: Some(limit), output: OUTPUT_LIMIT, stdin, check, group: true, end_leftovers: false })?;
+    let ran = run_bounded(c, Bounds { time: Some(limit), stdin: Stdin::From(stdin), check, ..Bounds::new(None, OUTPUT_LIMIT) })?;
     if ran.timed_out {
         return Err(format!("{program:?} took longer than {}s and was stopped", limit.as_secs()));
     }
@@ -1092,6 +1135,40 @@ mod tests {
         // The convenience form refuses a cut stdout rather than return its first part.
         let e = output_within(sh(&format!("head -c {} /dev/zero", OUTPUT_LIMIT + 1)), Duration::from_secs(60)).unwrap_err();
         assert!(e.contains("is not read"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bytes_on_stdin_are_written_while_the_output_is_read() {
+        // Far more than a pipe holds, each way: written all before reading would wait for ever.
+        let input = vec![b'x'; 1 << 20];
+        let b = Bounds { stdin: Stdin::Bytes(input.clone()), ..Bounds::new(Some(Duration::from_secs(20)), 2 << 20) };
+        let ran = run_bounded(sh("cat"), b).unwrap();
+        assert!(!ran.timed_out && ran.output.status.success());
+        assert_eq!(ran.whole_stdout().unwrap(), &input[..]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_never_reads_its_stdin_does_not_hold_the_call() {
+        let started = std::time::Instant::now();
+        let b = Bounds { stdin: Stdin::Bytes(vec![b'x'; 4 << 20]), ..Bounds::new(Some(Duration::from_millis(500)), 1024) };
+        let ran = run_bounded(sh("sleep 30"), b).unwrap();
+        assert!(ran.timed_out);
+        assert!(started.elapsed() < Duration::from_secs(10), "the stuck writer is not waited for");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_output_held_open_past_the_grace_is_cut() {
+        // A helper that left its group (its own session) keeps stdout open after the program
+        // ended: the call returns after the grace, and what it read is not whole.
+        let started = std::time::Instant::now();
+        let b = Bounds { grace: Duration::from_millis(200), ..Bounds::new(Some(Duration::from_secs(20)), 1024) };
+        let ran = run_bounded(sh("echo answer; setsid sleep 30 & exit 0"), b).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(!ran.timed_out && ran.truncated.stdout);
+        assert!(ran.whole_stdout().is_err());
     }
 
     #[cfg(unix)]
