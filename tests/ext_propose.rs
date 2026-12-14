@@ -316,3 +316,21 @@ fn a_proposed_grant_never_names_a_program_by_bare_name_and_the_error_gives_its_p
     // The absolute path the error gave is proposed.
     t.propose(&format!("keep_awake = '{}'\n{}", sh.display(), grant("[\"company-a\"]")), "why").unwrap();
 }
+
+#[test]
+fn ext_check_warns_of_an_accepted_grant_that_names_a_program_by_bare_name() {
+    let t = T::new();
+    // Written (and accepted) before proposals refused bare names.
+    t.w(&t.file(), &format!("keep_awake = \"sh\"\nmode = \"sh\"\n{}", grant("[\"company-a\"]")));
+    let sh = cpt::platform::Facts::host().find("sh").expect("sh is on PATH");
+    let (ok, out, err) = t.cpt_in("", &["ext", "check"], None);
+    assert!(ok, "a warning does not fail the check: {out} {err}");
+    let warnings = out["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "only the program setting, not the ordinary word: {out}");
+    let w = warnings[0].as_str().unwrap();
+    assert!(w.contains("extension 'media'") && w.contains(&format!("sh names {}: write that path instead", sh.display())), "{w}");
+    // Given by its absolute path: nothing to warn of.
+    t.w(&t.file(), &format!("keep_awake = '{}'\n{}", sh.display(), grant("[\"company-a\"]")));
+    let (ok, out, _) = t.cpt_in("", &["ext", "check"], None);
+    assert!(ok && out["warnings"] == json!([]), "{out}");
+}

@@ -553,6 +553,24 @@ fn host_program(word: &str) -> Option<std::path::PathBuf> {
     crate::platform::Facts::host().find(word)
 }
 
+/// What `cpt ext check` warns of in the registrations already accepted: a program setting
+/// that names a program by bare name, which leads wherever PATH leads when the extension
+/// runs. A proposal of one is refused ([`propose_ext`]); one accepted before still runs.
+pub fn bare_programs(config: &Path) -> Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for r in crate::store::all_registered(config)? {
+        for (word, found) in paths_in(&r.settings, host_program).bare {
+            out.push(format!(
+                "extension '{}' ({}) names the program {word:?} by name, which leads wherever PATH leads when it runs: {}, and propose or write it again",
+                r.name,
+                ext_relative(&r.name),
+                bare_why(&word, found.as_deref())
+            ));
+        }
+    }
+    Ok(out)
+}
+
 /// The person's word on proposal `id`: `apply` makes the change in their name, `reject` drops it.
 pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by: &str, known: &dyn Fn(&str) -> bool) -> Result<Value, String> {
     if !by.starts_with("person:") {
