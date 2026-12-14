@@ -383,7 +383,7 @@ fn launch(
     // started after the stop grace; what it wrote is kept (to the limit of a bounded run) in
     // `dir` as well as returned.
     let bounds = cpt::runtime::Bounds { ask: cpt::runtime::STOP_GRACE, ..cpt::runtime::Bounds::new(Some(limit), cpt::runtime::OUTPUT_LIMIT) };
-    let ran = cpt::runtime::run_bounded(cmd, bounds).map_err(|e| format!("cannot start cpt: {e}"))?;
+    let ran = cpt::runtime::run_bounded(cmd, bounds).map_err(|e| if e == cpt::runtime::INTERRUPTED { e } else { format!("cannot start cpt: {e}") })?;
     let o = &ran.output;
     fs::write(&out_file, &o.stdout).map_err(|e| format!("{}: {e}", out_file.display()))?;
     fs::write(&err_file, &o.stderr).map_err(|e| format!("{}: {e}", err_file.display()))?;

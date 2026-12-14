@@ -11,9 +11,9 @@
 //! [`by`] at the latest (`platform::end`); the command records its end and exits 130. A
 //! second signal exits 130 at once, whatever is left.
 //!
-//! What it cannot do: SIGKILL is never seen. Where a signal is not at its default when cpt
-//! starts (under `nohup`, SIGHUP is ignored), the handler is not set and cpt stops on a
-//! signal as it did before. The handler cannot tell which signal came: the exit is 130 for
+//! What it cannot do: SIGKILL is never seen. Where any of the three is not at its default
+//! when cpt starts (under `nohup`, SIGHUP is ignored; started with `&` in a script, SIGINT
+//! is), the handler is set for none of them and cpt stops on a signal as it did before. The handler cannot tell which signal came: the exit is 130 for
 //! each.
 
 use std::sync::{Once, OnceLock};
