@@ -5,7 +5,10 @@
 //!
 //! What it holds to, for every caller:
 //! * a line is at most [`LINE_LIMIT`] bytes: a longer one is not cut, the session fails;
-//! * every request has a deadline: an answer not there by then fails the session;
+//! * every request has a deadline: an answer not there by then fails the session. Lines are
+//!   written by a thread of their own, so a program that does not read what cpt writes holds
+//!   only that thread, never the deadline; one that lets [`WRITE_QUEUE`] lines pile up
+//!   unread fails the session at once;
 //! * a request of the program's own is declined (`-32601`): nobody here answers for a person;
 //! * a session that failed (too long, too late, the program ended, a write failed) has its
 //!   program stopped, with what it started, and takes no more requests;
@@ -15,11 +18,15 @@ use cpt_adapter::mcp::{self, Incoming};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::Instant;
 
 /// The most bytes of one line read from the program (a tool's whole answer is one line).
 pub const LINE_LIMIT: usize = 64 << 20;
+
+/// The most lines written to the program that may wait for it to read them (cpt's own
+/// requests and its declines of the program's). More: the program is not reading.
+pub const WRITE_QUEUE: usize = 64;
 
 /// Why a request got no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,7 +64,8 @@ enum Line {
 /// One program and its session. See the module's notes.
 pub struct Session {
     child: Child,
-    stdin: Option<ChildStdin>,
+    /// To the thread that writes the program's stdin; `None` once the session is over.
+    writes: Option<SyncSender<Vec<u8>>>,
     lines: Receiver<Line>,
     next: u64,
     /// The program was stopped and reaped: its id may name another process now.
@@ -75,14 +83,20 @@ impl Session {
         };
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || read_lines(stdout, &tx));
-        Ok(Session { child, stdin: Some(stdin), lines, next: 0, stopped: false })
+        let (writes, queue) = mpsc::sync_channel(WRITE_QUEUE);
+        std::thread::spawn(move || write_lines(stdin, queue));
+        Ok(Session { child, writes: Some(writes), lines, next: 0, stopped: false })
     }
 
+    /// Hand `v` to the writer: never waits for the program to read it.
     fn send(&mut self, v: &Value) -> Result<(), Failure> {
-        let stdin = self.stdin.as_mut().ok_or(Failure::Ended)?;
-        match writeln!(stdin, "{v}").and_then(|_| stdin.flush()) {
+        let writes = self.writes.as_ref().ok_or(Failure::Ended)?;
+        let mut line = v.to_string().into_bytes();
+        line.push(b'\n');
+        match writes.try_send(line) {
             Ok(()) => Ok(()),
-            Err(e) => Err(self.fail(Failure::Write(e.to_string()))),
+            Err(TrySendError::Full(_)) => Err(self.fail(Failure::Write(format!("it left {WRITE_QUEUE} lines unread, so cpt stopped it")))),
+            Err(TrySendError::Disconnected(_)) => Err(self.fail(Failure::Write("its input is closed".into()))),
         }
     }
 
@@ -93,7 +107,9 @@ impl Session {
     }
 
     fn end(&mut self) {
-        self.stdin = None;
+        // The writer ends once its queue is gone, or (blocked on a full pipe) once the
+        // program is stopped below and the pipe breaks.
+        self.writes = None;
         if !std::mem::replace(&mut self.stopped, true) {
             stop(&mut self.child);
         }
@@ -154,6 +170,16 @@ fn stop(child: &mut Child) {
     crate::platform::stop(child.id(), crate::platform::Stop::Tree);
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// Write each line handed over to the program's stdin, until the session drops its end or a
+/// write fails (the program closed its input or ended). Only this thread waits on the pipe.
+fn write_lines(mut stdin: ChildStdin, queue: Receiver<Vec<u8>>) {
+    for line in queue {
+        if stdin.write_all(&line).and_then(|()| stdin.flush()).is_err() {
+            return;
+        }
+    }
 }
 
 /// The program's lines, each at most [`LINE_LIMIT`] bytes; a longer one ends the reading.
@@ -252,6 +278,26 @@ mod tests {
         assert_eq!(s.call("initialize", json!({}), Instant::now() + Duration::from_secs(30)), Err(Failure::Ended));
         assert!(t.elapsed() < Duration::from_secs(10));
         assert_eq!(Failure::Ended.text("MCP server 'x'", "tools/list"), "MCP server 'x' ended before it answered tools/list");
+    }
+
+    #[test]
+    fn a_program_that_does_not_read_cannot_hold_a_request_past_its_deadline() {
+        // A request far over a pipe's buffer, to a program that never reads.
+        let mut s = sh("sleep 30");
+        let t = Instant::now();
+        let big = json!({ "text": "x".repeat(4 << 20) });
+        assert_eq!(s.call("tools/call", big, Instant::now() + Duration::from_millis(500)), Err(Failure::Late));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(s.child.try_wait().unwrap().is_some(), "the program was stopped");
+        // One that asks requests of its own without reading the declines: stopped at once
+        // when they pile up, not at the deadline.
+        let mut s =
+            sh(r#"while :; do echo '{"jsonrpc":"2.0","id":"r","method":"roots/list","params":{"pad":"0123456789012345678901234567890123456789"}}'; done"#);
+        let t = Instant::now();
+        let e = s.call("initialize", json!({}), Instant::now() + Duration::from_secs(60)).unwrap_err();
+        assert!(matches!(&e, Failure::Write(w) if w.contains("unread")), "{e:?}");
+        assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+        assert!(e.text("MCP server 'x'", "initialize").contains("cpt stopped it"));
     }
 
     #[test]
