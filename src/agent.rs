@@ -32,6 +32,8 @@ const MAX_STEPS: usize = 60;
 /// A file the Read tool returns whole; longer ones are cut, and say so.
 const READ_LIMIT: usize = 256 * 1024;
 const HOOK_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most of what `key_command` prints that is read: a key, not a file.
+const KEY_OUTPUT: usize = 64 << 10;
 /// The most of the hook's answer that is read: a longer one is cut, and refuses.
 const HOOK_OUTPUT: usize = 1 << 20;
 
@@ -282,6 +284,35 @@ fn new_id() -> String {
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
+/// The key `key_command` prints, asked once, within `deadline`. It runs in a process group
+/// of its own, stopped with what it started at the deadline: one that waits for a password
+/// typed at the terminal waits there until then, so its store is unlocked first.
+fn key_from(prog: &str, args: &[String], deadline: Duration) -> Result<String, String> {
+    let mut c = Command::new(prog);
+    c.args(args);
+    let ran = crate::runtime::run_bounded(c, crate::runtime::Bounds::new(Some(deadline), KEY_OUTPUT)).map_err(|e| format!("key_command {prog}: {e}"))?;
+    if ran.timed_out {
+        return Err(format!(
+            "key_command {prog} printed no key within {} s and was stopped: make it answer sooner (unlock its store first), or keep the key with `cpt secret set` and name it in key_secret",
+            deadline.as_secs()
+        ));
+    }
+    // What it said goes to cpt's stderr as it did when it shared it, never into an error
+    // that may be kept.
+    let _ = std::io::stderr().write_all(&ran.output.stderr);
+    if !ran.output.status.success() {
+        return Err(format!("key_command {prog} failed ({})", ran.output.status));
+    }
+    if ran.truncated.stdout {
+        return Err(format!("key_command {prog} printed more than {} KiB, or left its output open; that is not a key", KEY_OUTPUT >> 10));
+    }
+    let k = String::from_utf8(ran.output.stdout).map_err(|_| "the key is not text")?.trim().to_owned();
+    if k.is_empty() {
+        return Err(format!("key_command {prog} printed no key"));
+    }
+    Ok(k)
+}
+
 fn valid_id(id: &str) -> bool {
     crate::name::id_ok(id)
 }
@@ -298,18 +329,7 @@ impl Agent {
                 Some(crate::secrets::Store::host(&dir)?.get(&id, name)?)
             }
             None => None,
-            Some((prog, args)) => {
-                let out =
-                    Command::new(prog).args(args).stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| format!("key_command {prog}: {e}"))?;
-                if !out.status.success() {
-                    return Err(format!("key_command {prog} failed ({})", out.status));
-                }
-                let k = String::from_utf8(out.stdout).map_err(|_| "the key is not text")?.trim().to_owned();
-                if k.is_empty() {
-                    return Err(format!("key_command {prog} printed no key"));
-                }
-                Some(k)
-            }
+            Some((prog, args)) => Some(key_from(prog, args, crate::runtime::ANSWER_DEADLINE)?),
         };
         let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(900))).http_status_as_error(false).build().into();
         let mut agent = Self {
@@ -909,6 +929,19 @@ mod tests {
         assert_eq!(says(Ok(Heard { out: "{}".into(), ok: true, cut: false }), false), HookSays::default());
         assert_eq!(says(Err("no answer".into()), false), HookSays::default());
         assert!(says(Err("no answer".into()), true).deny.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_command_is_stopped_at_its_deadline() {
+        let sh = |script: &str| key_from("/bin/sh", &["-c".to_owned(), script.to_owned()], Duration::from_millis(300));
+        assert_eq!(sh("echo ' sk-test '").unwrap(), "sk-test");
+        let started = std::time::Instant::now();
+        let e = sh("sleep 30").unwrap_err();
+        assert!(e.contains("printed no key within") && e.contains("key_secret"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(sh("echo locked >&2; exit 2").unwrap_err().contains("failed"));
+        assert!(sh("true").unwrap_err().contains("printed no key"));
     }
 
     #[cfg(unix)]
