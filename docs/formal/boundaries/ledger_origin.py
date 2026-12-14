@@ -21,7 +21,10 @@ The fold reads the lines of one case. `issues` with no case folds every case, so
 malformed line refuses that list too; the model reads per case, as the tools that
 decide (`decides`, `standing`, `record`) do.
 Out of the model: whether a well-formed mark is true (the index verifies the chain it
-was copied from), and repairing the log (`cpt audit verify`, `cpt audit restore`).
+was copied from), and repairing the log (`cpt audit verify`, `cpt audit restore`). The
+index's own kept origins (src/index.rs `origin_of`, what `session_carries` and a file's
+tags read) follow the same rule, refused rather than read as none, and are not modelled
+separately: `cpt audit verify` rebuilds them from the log.
 """
 import os
 import sys

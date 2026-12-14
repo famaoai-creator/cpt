@@ -71,6 +71,28 @@ fn a_rebuild_finds_a_line_edited_in_what_was_indexed() {
     assert_eq!(json!(origin::of_session(&root2, "run-1").unwrap()), json!([{ "agreement": "nda", "owner": "company-a" }]));
 }
 
+/// An origin the index kept that no longer reads is refused, not read as none (which would
+/// drop another compartment's mark); `cpt audit verify`'s rebuild replaces it from the log.
+#[test]
+fn a_kept_origin_that_does_not_read_is_refused_until_the_index_is_rebuilt() {
+    let (_t, root) = tree();
+    read_event(&root, "run-1", "company-a");
+    audit::append(&root, &json!({ "tool": "Write", "access": "write", "allowed": true, "run": "run-1", "path": "/w", "compartment": "company-b", "derived_from": [{ "agreement": "nda", "owner": "company-a" }] }))
+        .unwrap();
+    assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 1);
+    assert_eq!(origin::of_path(&root, std::path::Path::new("/w")).unwrap().len(), 1);
+    let db = rusqlite::Connection::open(root.join(".cpt/index.db")).unwrap();
+    db.execute("UPDATE sessions SET origin = 'company-a'", []).unwrap();
+    db.execute("UPDATE files SET origin = '[{\"owner\": \"../company-a\"}]'", []).unwrap();
+    drop(db);
+    for e in [origin::of_session(&root, "run-1").unwrap_err(), origin::of_path(&root, std::path::Path::new("/w")).unwrap_err()] {
+        assert!(e.contains("a kept origin does not read") && e.contains("cpt audit verify"), "{e}");
+    }
+    assert!(index::rebuild(&root).unwrap(), "said to have disagreed");
+    assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 1);
+    assert_eq!(origin::of_path(&root, std::path::Path::new("/w")).unwrap().len(), 1);
+}
+
 #[test]
 fn a_tool_call_does_not_read_the_whole_log() {
     let (_t, root) = tree();

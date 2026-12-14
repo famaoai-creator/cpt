@@ -100,6 +100,8 @@ cpt check --as company-b write "$file"
 
 決定台帳の行の由来の印（`carries`）や証拠（`evidence`）が読めないとき、cpt はその行を空として読まず、その案件（case）の課題を読まず、記録もしません。`decided_by` が読めないときと同じです。これまでは印を落として読んでいたため、他社の情報が由来の印なしに渡ることがありました。断られたら、まず `cpt audit verify` を実行し、連鎖が壊れていれば運用者の写しと比べ（`cpt audit verify --against <宛先>`）、写しを新しいツリーに戻します（`cpt audit restore <宛先>`）（[決定の記録](docs/reference/records.md#decisions)）。
 
+監査ログの索引（`.cpt/index.db`）が保つファイルやセッションの由来の印が読めないときも、cpt は空として読まずに断ります。これまでは印なしとして読んでいました。断られたら `cpt audit verify` を実行してください。ログを読み直して索引を作り直します。
+
 ## キットを一時的に外す
 
 管理ルート内で `cpt kit detach <名前>` を実行すると、そのキット専用のフォルダを退避します。退避中の一覧は `cpt kit list detached`、復帰は `cpt kit reattach <名前>` です。共有の工程・源・Skill、採用済みの許可、実行中の仕事は残ります。前後に[参照先と設定の差分](docs/reference/process.md#kit-placement)を確認してください。
