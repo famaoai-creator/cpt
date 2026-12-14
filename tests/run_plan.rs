@@ -246,6 +246,8 @@ fn keeping_claude_ai_connectors_drops_the_strict_mcp_flag_only_when_no_other_ser
     // Without claude.ai: only cpt's servers, and the connectors off.
     let p = run::plan(&i).unwrap();
     assert!(p.args.iter().any(|a| a == "--strict-mcp-config"));
+    // The adapter's own line on the sign-in is left out: the core says it once, from the label.
+    assert!(!p.notes.iter().any(|n| n.starts_with("claude.ai:")), "{:?}", p.notes);
     assert!(p.env.iter().any(|(k, v)| k == "ENABLE_CLAUDEAI_MCP_SERVERS" && v == "false"));
     // One connector kept: no strict flag (it would drop them), and Claude waits for them.
     fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"claude\", \"claude-ai:Gmail\"]\n").unwrap();

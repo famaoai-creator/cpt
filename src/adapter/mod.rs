@@ -165,7 +165,10 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
     }
     for f in &d.home_private {
         if !inside_folder(f) {
-            return Err(format!("adapter '{}': home place {f:?} must be a file or folder inside the person's home", d.name));
+            return Err(format!(
+                "adapter '{}': home place {f:?} must be a file or folder inside the person's home: write it relative to the home (`.my-agent/`), without a leading `/`, `..` or `*`",
+                d.name
+            ));
         }
     }
     for f in &d.skills {
@@ -179,7 +182,8 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
 /// Whether `f` (a trailing `/` names a folder) is a plain path inside the agent's folder.
 fn inside_folder(f: &str) -> bool {
     let p = Path::new(f.trim_end_matches('/'));
-    !f.is_empty() && !f.contains('*') && !p.is_absolute() && p.components().all(|c| matches!(c, Component::Normal(_)))
+    // `/` alone names no place inside the folder but the folder itself.
+    !p.as_os_str().is_empty() && !f.contains('*') && !p.is_absolute() && p.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
 /// What cpt requires of a launch, whoever wrote it: files only in the agent's folder or

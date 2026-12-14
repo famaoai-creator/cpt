@@ -34,9 +34,10 @@ fn an_adapter_names_its_home_places_only_inside_the_home() {
     d.home_suffix = ".my-agent".into();
     d.program_var = "CPT_MY_AGENT".into();
     adapter::check_describe(&d, false).unwrap();
-    for bad in ["../.ssh/", "/etc/passwd", "", ".config/*"] {
+    for bad in ["../.ssh/", "/etc/passwd", "", "/", ".", ".config/*"] {
         d.home_private = vec![bad.into()];
-        assert!(adapter::check_describe(&d, false).unwrap_err().contains("home place"), "{bad}");
+        let e = adapter::check_describe(&d, false).unwrap_err();
+        assert!(e.contains("home place") && e.contains("relative to the home"), "{bad}: {e}");
     }
 }
 
