@@ -924,6 +924,28 @@ mod tests {
         assert_eq!(fold(&l, View::default()).unwrap()[0].state, "withdrawn");
     }
 
+    /// The sample with `extra` written over line `seq`'s fields.
+    fn with(seq: u64, extra: Value) -> Vec<Value> {
+        let mut l = sample();
+        l[seq as usize - 1].as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        l
+    }
+
+    #[test]
+    fn a_malformed_origin_or_evidence_is_read_as_none() {
+        // Pinned before the change: what fold does today with a line it cannot read.
+        let bad_owner = json!({ "carries": [{ "agreement": "nda-bc", "owner": "../company-c" }] });
+        assert!(fold(&with(2, bad_owner), View::default()).unwrap()[0].carries.is_empty());
+        assert!(fold(&with(2, json!({ "carries": "company-c" })), View::default()).unwrap()[0].carries.is_empty());
+        let bad_evidence = json!({ "evidence": [{ "path": "inbox/m.pdf" }] });
+        assert!(fold(&with(3, bad_evidence), View { as_of: crate::clock::parse("2026-11-21"), known_at: None }).unwrap()[0]
+            .current
+            .as_ref()
+            .unwrap()
+            .evidence
+            .is_empty());
+    }
+
     #[test]
     fn actors() {
         assert_eq!(Actor::parse("customer:acme/suzuki", Some("owner")).unwrap().kind, "customer");

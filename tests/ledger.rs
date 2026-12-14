@@ -351,3 +351,25 @@ fn a_decisions_rule_records_only_the_events_it_names() {
     assert!(line["by"].as_str().unwrap().starts_with("policy:r-"), "{line}");
     assert_eq!(line["event"], "decided");
 }
+
+/// A decisions line in the chained log whose origin a reader cannot take in.
+fn append_proposal(p: &Place, id: &str, carries: serde_json::Value) {
+    cpt::audit::append(
+        &p.root,
+        &json!({ "tool": "cpt decisions", "access": "ledger", "allowed": true, "compartment": p.compartment,
+            "case": "req-x", "issue": "I-0001", "event": "proposed", "id": id, "by": "agent:r1", "value": "v", "carries": carries }),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_malformed_origin_in_the_log_is_read_as_none() {
+    // Pinned before the change: the issue is read, and what it carries is lost.
+    let t = tree();
+    let p = &t.p;
+    ledger::raise(p, "req-x", "CSV columns", None, None, PERSON, Default::default()).unwrap();
+    append_proposal(p, "E-0002", json!([{ "agreement": "nda-bc", "owner": "../company-c" }]));
+    cpt::audit::verify(&p.root).unwrap();
+    let now = ledger::issues(&p.root, &p.compartment, Some("req-x"), View::default()).unwrap();
+    assert!(now[0].carries.is_empty());
+}
