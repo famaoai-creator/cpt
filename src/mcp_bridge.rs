@@ -25,6 +25,7 @@
 //! one (`type = "sse"`: a GET stream that names the endpoint to POST to and carries the
 //! replies).
 
+use crate::secrets::redact;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -112,31 +113,6 @@ pub fn may_carry_secret(url: &str) -> bool {
         Some((s, h, _)) if s == "http" => ["localhost", "127.0.0.1", "[::1]", "::1"].contains(&h.as_str()),
         _ => false,
     }
-}
-
-/// `text` with every place a secret (of 4 bytes or more) occurs replaced by `***`. Every
-/// occurrence is found in the text as given, overlapping ones too, before anything is
-/// replaced: replacing one secret first would leave the rest of a longer or overlapping one.
-pub fn redact(text: &str, secrets: &[String]) -> String {
-    let mut covered = vec![false; text.len()];
-    for v in secrets.iter().filter(|v| v.len() >= 4) {
-        for (i, _) in text.char_indices() {
-            if text[i..].starts_with(v.as_str()) {
-                covered[i..i + v.len()].fill(true);
-            }
-        }
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut in_secret = false;
-    for (i, c) in text.char_indices() {
-        if !covered[i] {
-            out.push(c);
-        } else if !in_secret {
-            out.push_str("***");
-        }
-        in_secret = covered[i];
-    }
-    out
 }
 
 /// `endpoint` resolved against the stream's URL (absolute, `/path` or relative).

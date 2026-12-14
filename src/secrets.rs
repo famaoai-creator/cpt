@@ -302,3 +302,63 @@ pub fn fill(store: &Store, id: &CompartmentId, text: &str) -> Result<String, Str
     out.push_str(rest);
     Ok(out)
 }
+
+/// What stands in an output where a secret was.
+pub const REDACTED: &str = "***";
+
+/// `text` with every place any of `secrets` occurs replaced by [`REDACTED`]: the one way cpt
+/// takes secret values out of what it shows (errors, answers, logs). Every occurrence of
+/// every secret is found in the text as given, overlapping ones and one inside another too,
+/// before anything is replaced: replacing one secret first would leave the rest of a longer
+/// or overlapping one. A run of secret bytes becomes one [`REDACTED`]. An empty secret is
+/// nothing to look for; any other is looked for, however short.
+pub fn redact<S: AsRef<str>>(text: &str, secrets: &[S]) -> String {
+    let mut covered = vec![false; text.len()];
+    for v in secrets.iter().map(AsRef::as_ref).filter(|v| !v.is_empty()) {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(v) {
+            let start = from + at;
+            covered[start..start + v.len()].fill(true);
+            // The next search starts one character on, so an occurrence that overlaps this
+            // one is found too.
+            from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut in_secret = false;
+    for (i, c) in text.char_indices() {
+        if !covered[i] {
+            out.push(c);
+        } else if !in_secret {
+            out.push_str(REDACTED);
+        }
+        in_secret = covered[i];
+    }
+    out
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::redact;
+
+    #[test]
+    fn every_secret_is_taken_out_whatever_its_length_or_overlap() {
+        // Several secrets; one inside another, whichever comes first in the list.
+        assert_eq!(redact("got abcd1234efgh5678 back", &["abcd1234", "abcd1234efgh5678"]), "got *** back");
+        assert_eq!(redact("got abcd1234efgh5678 back", &["abcd1234efgh5678", "efgh"]), "got *** back");
+        // Two that overlap, one that overlaps itself, two side by side (one run, one mark).
+        assert_eq!(redact("x wxyzabcdef y", &["wxyzab", "abcdef"]), "x *** y");
+        assert_eq!(redact("aaaaa", &["aaaa"]), "***");
+        assert_eq!(redact("[ab][cd]", &["ab", "cd"]), "[***][***]");
+        assert_eq!(redact("abcd", &["ab", "cd"]), "***");
+        // A short secret is looked for too; an empty one is nothing to look for.
+        assert_eq!(redact("key abc is here", &["abc", ""]), "key *** is here");
+        assert_eq!(redact("nothing", &[""]), "nothing");
+        assert_eq!(redact("nothing", &[] as &[&str]), "nothing");
+        // Characters of more than one byte, in and around a secret.
+        assert_eq!(redact("鍵=秘密の値です", &["秘密の値"]), "鍵=***です");
+        assert_eq!(redact("ééé", &["éé"]), "***");
+        // Owned strings, as the callers hold them.
+        assert_eq!(redact("Bearer t0k", &[String::from("t0k")]), "Bearer ***");
+    }
+}

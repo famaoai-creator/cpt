@@ -344,14 +344,6 @@ pub fn bundled(id: &str) -> Result<String, String> {
         .ok_or_else(|| format!("no channel program {name} beside cpt: install it there (cpt's own: cargo install --path adapters/channel-{id}), or name its command in {CHANNELS_FILE} ([backend.{id}] command = [...], with its sha256)"))
 }
 
-fn redact(s: &str, secret: &str) -> String {
-    if secret.is_empty() {
-        s.to_owned()
-    } else {
-        s.replace(secret, "<token>")
-    }
-}
-
 /// One HTTP agent for the process (its connections are kept); statuses are read, not errors.
 fn agent() -> &'static ureq::Agent {
     static A: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
@@ -373,7 +365,7 @@ impl Backend for Http {
         }
         let mut resp = req
             .send_json(json!({ "to": to, "thread": thread, "text": text }))
-            .map_err(|e| format!("http send: {}", redact(&e.to_string(), self.token.as_deref().unwrap_or_default())))?;
+            .map_err(|e| format!("http send: {}", crate::secrets::redact(&e.to_string(), self.token.as_slice())))?;
         if !resp.status().is_success() {
             return Err(format!("http send: HTTP {}", resp.status().as_u16()));
         }

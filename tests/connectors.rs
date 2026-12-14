@@ -314,7 +314,8 @@ fn a_remote_connectors_secrets_are_filled_by_the_bridge_and_written_nowhere() {
 
 #[test]
 fn the_bridge_sends_secrets_only_to_the_connectors_own_origin() {
-    use cpt::mcp_bridge::{may_carry_secret, origin, redact};
+    use cpt::mcp_bridge::{may_carry_secret, origin};
+    use cpt::secrets::redact;
     assert_eq!(origin("https://Mcp.Example.com/v1?x"), Some(("https".into(), "mcp.example.com".into(), 443)));
     assert_eq!(origin("http://127.0.0.1:8080/sse"), Some(("http".into(), "127.0.0.1".into(), 8080)));
     assert_eq!(origin("https://u:p@h.example:444/"), Some(("https".into(), "h.example".into(), 444)));
@@ -323,22 +324,23 @@ fn the_bridge_sends_secrets_only_to_the_connectors_own_origin() {
     assert!(may_carry_secret("https://mcp.example.com/x") && may_carry_secret("http://localhost:3000/x") && may_carry_secret("http://127.0.0.1/x"));
     assert!(!may_carry_secret("http://mcp.example.com/x") && !may_carry_secret("http://localhost.evil.example/x"));
     assert_eq!(
-        redact("401 for https://h/?key=SECRETQUERY: bad Bearer SECRETHEADER", &["SECRETQUERY".into(), "SECRETHEADER".into()]),
+        redact("401 for https://h/?key=SECRETQUERY: bad Bearer SECRETHEADER", &["SECRETQUERY", "SECRETHEADER"]),
         "401 for https://h/?key=***: bad Bearer ***"
     );
 }
 
 #[test]
 fn no_part_of_a_secret_is_left_when_secrets_overlap_or_one_holds_another() {
-    use cpt::mcp_bridge::redact;
+    use cpt::secrets::redact;
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     // The shorter first: the rest of the longer one is taken out too.
     assert_eq!(redact("got abcd1234efgh5678 back", &s(&["abcd1234", "abcd1234efgh5678"])), "got *** back");
     // Two that overlap, and one that overlaps itself.
     assert_eq!(redact("x wxyzabcdef y", &s(&["wxyzab", "abcdef"])), "x *** y");
     assert_eq!(redact("aaaaa", &s(&["aaaa"])), "***");
-    // What is no secret stays, and secrets under 4 bytes are not looked for.
-    assert_eq!(redact("key abc is fine", &s(&["abc", "zzzz"])), "key abc is fine");
+    // What is no secret stays; a secret under 4 bytes is looked for too, an empty one is not.
+    assert_eq!(redact("key abc is fine", &s(&["zzzz", ""])), "key abc is fine");
+    assert_eq!(redact("key abc is out", &s(&["abc"])), "key *** is out");
 }
 
 #[test]
