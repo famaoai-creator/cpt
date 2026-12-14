@@ -334,6 +334,35 @@ fn perception_engine_declarations_are_owned_by_the_bundled_extension() {
     );
 }
 
+/// Generation selection, the extension manifest, connection resolution and pricing are
+/// computed once, in the crates; the core passes them checked data and keeps the I/O.
+#[test]
+fn generation_and_pricing_rules_have_one_implementation_in_the_crates() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = Vec::new();
+    sources(&root.join("src"), &mut files);
+    let mut found = Vec::new();
+    for f in files {
+        let text = fs::read_to_string(&f).unwrap();
+        let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+        for rule in [
+            "pub enum Preference",
+            "pub struct Candidates",
+            "pub enum MediaRate",
+            "fn name_glob",
+            "generation supports bearer key_secret",
+            "missing concrete model",
+            "invalid generation rate",
+            "exts must contain lowercase prompt file extensions",
+        ] {
+            if code.contains(rule) {
+                found.push(format!("{}: {rule}", f.strip_prefix(root).unwrap().display()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "the core re-implements a rule a crate owns:\n{}", found.join("\n"));
+}
+
 /// What the core once branched on and now leaves to the extension points (adapters, drivers,
 /// the channel program): the core's code names none of these tools again. Where a name must
 /// stay, it is listed below with its reason.
