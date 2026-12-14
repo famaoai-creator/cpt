@@ -1,6 +1,7 @@
 //! Optional local projection. No transcript, waveform, model or device identifier.
 //! The CLI uses a single current-thread Tokio runtime. Never block it on a slow viewer.
 use super::Result;
+use cpt_client::pcm::{meter, peak, samples};
 use serde_json::{json, Value};
 use std::{
     cell::RefCell,
@@ -102,18 +103,12 @@ pub fn state(state: &str) {
 pub fn pcm(bytes: &[u8]) {
     BUS.with(|b| {
         if let Some(bus) = b.borrow_mut().as_mut().filter(|b| !b.metered) {
-            let peak = bytes.as_chunks::<2>().0.iter().map(|raw| i16::from_le_bytes(*raw).unsigned_abs()).max().unwrap_or(0);
-            bus.publish("speaking", u64::from(peak) * 1000 / 32768, 0);
+            bus.publish("speaking", meter::level_pcm16(peak(samples(bytes))), 0);
         }
     });
 }
 pub fn level(line: &str) -> Result<()> {
-    let mut fields = line.split_ascii_whitespace();
-    let mut number = || fields.next().and_then(|v| v.parse::<u64>().ok()).ok_or("invalid playback meter");
-    let (generation, delay, peak) = (number()?, number()?, number()?);
-    if fields.next().is_some() || delay > 5000 || peak > 1000 {
-        return Err("invalid playback meter".into());
-    }
+    let (generation, delay, peak) = meter::parse(line).ok_or("invalid playback meter")?;
     BUS.with(|b| {
         if let Some(bus) = b.borrow_mut().as_mut().filter(|b| b.metered && b.generation == generation) {
             bus.publish("speaking", peak, delay);

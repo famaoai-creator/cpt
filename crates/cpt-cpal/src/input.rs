@@ -6,7 +6,10 @@ use cpal::{
     FromSample, SizedSample,
 };
 use cpt_adapter::driver::media::Input;
-use cpt_client::pcm::{Resampler, FRAME_SAMPLES, SAMPLE_RATE};
+use cpt_client::pcm::{
+    drift::{alignment, clock_lead, squeeze, Drift},
+    encode, interleave, peak, Resampler, FRAME_BYTES, FRAME_SAMPLES, SAMPLE_RATE,
+};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
     sync::{
@@ -49,40 +52,6 @@ struct Monitor {
 const CAPACITY: usize = FRAME_SAMPLES * 12;
 const DEVICE_ERROR: usize = 1;
 const OVERFLOW: usize = 2;
-
-// Device timestamps may have different epochs. Only compare offsets from
-// the process-wide monotonic origin after subtracting each callback latency.
-fn alignment(a: usize, b: usize) -> Result<(usize, usize), String> {
-    let trim = (a.abs_diff(b) as u64 * SAMPLE_RATE as u64 / 1_000_000) as usize;
-    if trim >= CAPACITY {
-        return Err("CPAL input start skew exceeds buffer".into());
-    }
-    Ok((usize::from(a > b), trim))
-}
-
-#[derive(Default)]
-struct Drift {
-    skew: f64,
-}
-impl Drift {
-    // Compare clock errors, not buffer occupancy. Device periods can differ.
-    fn correction(&mut self, leads: [isize; 2], available: [usize; 2]) -> Option<usize> {
-        self.skew += ((leads[0] - leads[1]) as f64 - self.skew) / 50.;
-        let index = usize::from(self.skew < 0.);
-        if self.skew.abs() > 32. && available[index] > FRAME_SAMPLES {
-            self.skew -= self.skew.signum();
-            return Some(index);
-        }
-        None
-    }
-}
-
-// Both measurements refer to the first sample of the current callback.
-// Convert native sample counts only after accumulation to avoid rounding drift.
-fn clock_lead(count: u64, rate: u32, elapsed: Duration) -> isize {
-    let expected = elapsed.as_micros() as u64 * SAMPLE_RATE as u64 / 1_000_000;
-    (count * SAMPLE_RATE as u64 / u64::from(rate)) as isize - expected as isize
-}
 
 fn capture_complete(elapsed: Duration, seconds: u32, frames: usize) -> bool {
     frames >= seconds as usize * SAMPLE_RATE as usize || (frames > 0 && elapsed >= Duration::from_secs(seconds.into()))
@@ -173,26 +142,25 @@ impl Source {
         Ok(Self { stream, samples, monitor, peak: 0, skipped: 0, adjusted: 0 })
     }
 
+    /// The next frame. `compress`: one sample longer, squeezed into it (drift correction).
     fn packet(&mut self, compress: bool) -> Result<[i16; FRAME_SAMPLES], String> {
-        let mut pop = || self.samples.pop().map_err(|_| "CPAL input underflow");
-        let mut previous = if compress {
+        let mut input = [0; FRAME_SAMPLES + 1];
+        let input = if compress {
             self.adjusted += 1;
-            pop()?
+            &mut input[..]
         } else {
-            0
+            &mut input[..FRAME_SAMPLES]
         };
-        let mut frame = [0; FRAME_SAMPLES];
-        for (i, sample) in frame.iter_mut().enumerate() {
-            let next = pop()?;
-            *sample = if compress {
-                let weight = i as f32 / (FRAME_SAMPLES - 1) as f32;
-                (previous as f32 * (1. - weight) + next as f32 * weight).round() as i16
-            } else {
-                next
-            };
-            previous = next;
-            self.peak = self.peak.max(sample.unsigned_abs());
+        for sample in input.iter_mut() {
+            *sample = self.samples.pop().map_err(|_| "CPAL input underflow")?;
         }
+        let mut frame = [0; FRAME_SAMPLES];
+        if compress {
+            squeeze(input, &mut frame);
+        } else {
+            frame.copy_from_slice(input);
+        }
+        self.peak = self.peak.max(peak(frame));
         Ok(frame)
     }
 }
@@ -260,7 +228,7 @@ pub fn stream(
                 let first = sources[0].monitor.first_us.load(Ordering::Acquire);
                 let second = sources[1].monitor.first_us.load(Ordering::Acquire);
                 if first != 0 && second != 0 {
-                    let (earlier, trim) = alignment(first, second)?;
+                    let (earlier, trim) = alignment(first, second, CAPACITY).ok_or("CPAL input start skew exceeds buffer")?;
                     let source = &mut sources[earlier];
                     while source.skipped < trim && source.samples.pop().is_ok() {
                         source.skipped += 1;
@@ -285,12 +253,13 @@ pub fn stream(
         }
         delivered += FRAME_SAMPLES;
         let Some((tx, done)) = &pipe else { continue };
-        let mut packet = Vec::with_capacity(sources.len() * FRAME_SAMPLES * 2);
-        for i in 0..FRAME_SAMPLES {
-            for frame in &frames[..sources.len()] {
-                packet.extend_from_slice(&frame[i].to_le_bytes());
-            }
+        let mut tracks = [[0; FRAME_BYTES]; 2];
+        for (bytes, frame) in tracks.iter_mut().zip(&frames) {
+            encode(frame, bytes);
         }
+        let tracks: Vec<&[u8]> = tracks[..sources.len()].iter().map(|track| &track[..]).collect();
+        let mut packet = vec![0; sources.len() * FRAME_BYTES];
+        interleave(&tracks, &mut packet).ok_or("CPAL input frames differ in length")?;
         check(start, "CPAL input stalled")?;
         tx.try_send(packet).map_err(|_| "CPAL output pipe closed")?;
         loop {
@@ -322,10 +291,12 @@ pub fn stream(
 mod tests {
     use super::*;
     #[test]
-    fn align_earlier_track_only() {
-        assert_eq!(alignment(100, 10100).unwrap(), (0, 160));
-        assert_eq!(alignment(10100, 100).unwrap(), (1, 160));
-        assert!(alignment(1, 240001).is_err());
+    fn the_skew_limit_is_the_queue() {
+        // The start skew may not reach what a track's queue holds (alignment itself:
+        // cpt_client::pcm::drift).
+        assert_eq!(CAPACITY, 3840);
+        assert_eq!(alignment(100, 10100, CAPACITY), Some((0, 160)));
+        assert_eq!(alignment(1, 240_001, CAPACITY), None);
     }
     #[test]
     fn healthy_slow_clock_ends_at_wall_budget() {
@@ -335,34 +306,6 @@ mod tests {
         assert!(capture_complete(Duration::from_secs(seconds as u64), seconds, slow));
         assert!(!capture_complete(Duration::from_secs(seconds as u64 - 1), seconds, slow));
         assert!(capture_complete(Duration::from_secs(seconds as u64 - 1), seconds, frames));
-    }
-    #[test]
-    fn different_callback_sizes_at_equal_rate_need_no_correction() {
-        let mut drift = Drift::default();
-        for i in 0..30000u64 {
-            let lead = |period| {
-                let count = i * 960 / period * period;
-                clock_lead(count, 48000, Duration::from_micros(count * 1_000_000 / 48000))
-            };
-            assert_eq!(drift.correction([lead(128), lead(1024)], [350, 850]), None);
-        }
-    }
-    #[test]
-    fn bounded_skew_over_ten_minutes() {
-        for sign in [-1, 1] {
-            let mut drift = Drift::default();
-            let mut skew: i32 = 0;
-            for frame in 0..30000 {
-                if frame % 6 == 0 {
-                    skew += sign;
-                }
-                let jitter = if frame % 2 == 0 { 16 } else { -16 };
-                if let Some(i) = drift.correction([(skew + jitter) as isize, 0], [512, 1024]) {
-                    skew += if i == 0 { -1 } else { 1 };
-                }
-                assert!(skew.abs() < 64);
-            }
-        }
     }
     #[test]
     fn downmix_resample_and_bound_backlog() {
