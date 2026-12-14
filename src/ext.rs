@@ -587,14 +587,12 @@ pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
 /// One operator's file as it is (`cpt config get`): its text, or that there is none.
 pub fn config_get(config: &Path, file: &str) -> Result<Value, crate::CptError> {
     let p = governed_path(config, file)?;
-    match std::fs::read(&p) {
-        Ok(b) if b.len() > MAX_CONFIG_TEXT => Err(format!("{}: larger than 1 MiB", p.display()).into()),
-        Ok(b) => {
-            let text = String::from_utf8(b).map_err(|_| format!("{}: not UTF-8", p.display()))?;
-            Ok(json!({ "file": file, "path": p, "exists": true, "sha256": crate::audit::sha256_hex(text.as_bytes()), "text": text }))
-        }
+    // Bounded as it is read: a file grown past the limit is not read whole first.
+    match cpt_client::files::read_text_at_most(&p, MAX_CONFIG_TEXT as u64) {
+        Ok(text) => Ok(json!({ "file": file, "path": p, "exists": true, "sha256": crate::audit::sha256_hex(text.as_bytes()), "text": text })),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({ "file": file, "path": p, "exists": false, "sha256": null, "text": null })),
-        Err(e) => Err(format!("{}: {e}", p.display()).into()),
+        Err(e) if cpt_client::files::too_large(&e).is_some() => Err(format!("{}: larger than 1 MiB", p.display()).into()),
+        Err(e) => Err(e.to_string().into()),
     }
 }
 
@@ -698,5 +696,17 @@ mod config_tests {
         assert_eq!(config_get(d.path(), "models.toml").unwrap()["text"], "[model.\"x\"]\ncontext = 1000\n");
         let stale = config_put(None, d.path(), s.path(), "models.toml", "", Some(""), "program").unwrap_err();
         assert_eq!(stale.kind, crate::ErrorKind::Refused);
+    }
+
+    #[test]
+    fn a_file_over_the_limit_or_not_text_is_not_got() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(config_get(d.path(), "models.toml").unwrap()["exists"], false);
+        std::fs::write(d.path().join("models.toml"), "#".repeat(MAX_CONFIG_TEXT)).unwrap();
+        assert_eq!(config_get(d.path(), "models.toml").unwrap()["text"].as_str().map(str::len), Some(MAX_CONFIG_TEXT));
+        std::fs::write(d.path().join("models.toml"), "#".repeat(MAX_CONFIG_TEXT + 1)).unwrap();
+        assert!(config_get(d.path(), "models.toml").unwrap_err().to_string().contains("larger than 1 MiB"));
+        std::fs::write(d.path().join("models.toml"), b"\xff").unwrap();
+        assert!(config_get(d.path(), "models.toml").unwrap_err().to_string().contains("not UTF-8"));
     }
 }
