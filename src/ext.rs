@@ -202,12 +202,7 @@ pub fn check(config: &Path) -> Result<(Vec<String>, Vec<String>), String> {
 
 /// Whether the program `prog` (a path, or a name found on PATH) is the one pinned.
 pub fn pin_holds(prog: &str, sha256: &str) -> Result<(), String> {
-    let p = if prog.contains(std::path::MAIN_SEPARATOR) || prog.contains('/') {
-        std::path::PathBuf::from(prog)
-    } else {
-        crate::platform::Facts::host().find(prog).ok_or_else(|| format!("{prog} is not found ({})", cpt_client::platform::SEARCHED))?
-    };
-    cpt_client::pinned::holds_at(&p, &p, sha256)
+    cpt_client::pinned::holds(prog, sha256).map(drop)
 }
 
 /// Whether setting variable `k` could make a program load other code than its own (as
