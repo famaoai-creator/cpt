@@ -84,7 +84,7 @@ impl Map {
             }
         }
         if let Some(z) = &self.zone {
-            if offset(z).is_none() {
+            if !cpt_services::calendar::valid_zone(z) {
                 return Err(format!("agenda: zone {z:?}: Z or ±hh:mm"));
             }
         }
@@ -95,65 +95,11 @@ impl Map {
     }
 }
 
-/// One event as the calendar says it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    /// Which event (an item's id, an `.ics` UID).
-    pub key: String,
-    pub title: String,
-    /// `YYYY-MM-DD` or RFC 3339 with its zone.
-    pub start: String,
-    pub end: Option<String>,
-    pub cancelled: bool,
-}
-
-fn offset(z: &str) -> Option<&str> {
-    let b = z.as_bytes();
-    (z == "Z" || (b.len() == 6 && matches!(b[0], b'+' | b'-') && b[3] == b':' && b[1..3].iter().chain(&b[4..]).all(u8::is_ascii_digit))).then_some(z)
-}
-
-/// A title as the agenda keeps it: one line, at most 200 characters.
-fn title_of(t: &str) -> String {
-    let t: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-    if t.is_empty() {
-        "(no title)".into()
-    } else {
-        t.chars().take(200).collect()
-    }
-}
-
-/// A time as the agenda takes it: a date, or a time with its zone (`zone` for one without).
-fn time_of(t: &str, zone: Option<&str>) -> Result<String, String> {
-    let t = t.trim();
-    if clock::is_date(t) || clock::parse(t).is_some() {
-        return Ok(t.to_owned());
-    }
-    // A time with no zone: the label's, if it gives one.
-    let b = t.as_bytes();
-    let local = b.len() >= 16 && t.get(..10).is_some_and(clock::is_date) && b[10] == b'T' && t[11..].bytes().all(|c| c.is_ascii_digit() || c == b':');
-    match (local, zone) {
-        (true, Some(z)) if clock::parse(&format!("{t}{z}")).is_some() => Ok(format!("{t}{z}")),
-        (true, _) => Err(format!("{t:?} has no zone: give the source's agenda a zone (\"+09:00\")")),
-        _ => Err(format!("{t:?} is not a date or a time")),
-    }
-}
-
-/// A date end as calendars write it (the day after the last one) as the agenda keeps it
-/// (the last day); none when the event is that one day.
-fn last_day(start: &str, end: &str) -> Option<String> {
-    let last = clock::date(clock::parse(end)? - 86_400);
-    (last.as_str() > start).then_some(last)
-}
+pub use cpt_services::calendar::Event;
 
 fn normalize(raw: calendar::RawEvent, zone: Option<&str>) -> Result<Event, String> {
-    let start = time_of(&raw.start, zone)?;
-    let end = match raw.end.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
-        Some(e) if clock::is_date(e) && clock::is_date(&start) => last_day(&start, e),
-        Some(e) => Some(time_of(e, zone)?),
-        None => None,
-    };
-    Ok(Event { key: raw.key, title: title_of(&raw.title), start, end, cancelled: raw.cancelled })
+    let calendar::RawEvent { key, title, start, end, cancelled } = raw;
+    Event { key, title, start, end, cancelled }.normalize(zone)
 }
 
 /// The event of one JSON item.
@@ -164,7 +110,11 @@ pub fn from_json(key: &str, item: &Value, m: &Map) -> Result<Event, String> {
 
 /// Normalize every event before proposing any changes.
 pub fn from_ics(text: &str, m: &Map) -> Result<Vec<Event>, String> {
-    calendar::from_ics(text, m.zone.as_deref())?.into_iter().map(|raw| normalize(raw, None)).collect()
+    calendar::from_ics(text, m.zone.as_deref())?
+        .into_iter()
+        .enumerate()
+        .map(|(i, raw)| normalize(raw, None).map_err(|e| format!("event {}: {e}", i + 1)))
+        .collect()
 }
 
 pub use cpt_services::agenda::AgendaAction as Action;
@@ -521,6 +471,32 @@ mod tests {
     fn malformed_calendar_time_is_rejected_without_splitting_a_character() {
         let bad = json!({"start":"2026-12-0月T10:00"});
         assert!(from_json("bad", &bad, &Map::default()).is_err());
+    }
+
+    #[test]
+    fn calendar_ranges_are_checked_before_proposal() {
+        let m = Map::default();
+        for (start, end) in [
+            ("2026-02-29", "2026-03-01"),
+            ("2024-02-28", "2024-02-30"),
+            ("2024-02-28", "2024-02-28"),
+            ("2024-02-28", "2024-02-27"),
+            ("2024-02-28", "2024-02-29T10:00Z"),
+            ("2024-02-28T10:00Z", "2024-02-28T11:00+02:00"),
+        ] {
+            assert!(from_json("x", &json!({"start":start,"end":end}), &m).is_err(), "{start} {end}");
+        }
+        let ics = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:a\nDTSTART;VALUE=DATE:20240228\nDTEND;VALUE=DATE:20240301\nEND:VEVENT\nEND:VCALENDAR";
+        assert_eq!(from_ics(ics, &m).unwrap()[0].end.as_deref(), Some("2024-02-29"));
+        assert!(from_ics(&ics.replace("20240301", "20240230"), &m).unwrap_err().contains("end:"));
+        let second = "BEGIN:VEVENT\nUID:b\nDTSTART:20240228T100000junkZ\nEND:VEVENT\n";
+        let batch = ics.replace("END:VCALENDAR", &format!("{second}END:VCALENDAR"));
+        assert!(from_ics(&batch, &m).unwrap_err().contains("event 2: DTSTART"));
+        assert!(from_ics(&batch.replace("100000junkZ", "250000Z"), &m).unwrap_err().contains("event 2: start"));
+        for z in ["+24:00", "-00:60", "Z01:00"] {
+            assert!(Map { zone: Some(z.into()), ..Map::default() }.check().is_err());
+            assert!(from_json("x", &json!({"start":format!("2024-02-28T10:00{z}")}), &m).is_err());
+        }
     }
 
     #[test]
