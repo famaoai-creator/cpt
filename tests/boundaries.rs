@@ -268,24 +268,48 @@ fn projects_ask_cpt_whether_they_run_in_a_session() {
 
 /// The files of unit-test modules declared in their own file (`#[cfg(test)] mod tests;` in
 /// `src/autonomy.rs` is `src/autonomy/tests.rs`): test code, like an inline test module.
+/// Only `#[cfg(test)]` on the line just before `mod <name>;` counts, and a name the same file
+/// also declares without it (in a nested module, say) is not skipped: when unsure, the file
+/// stays core code.
 fn test_module_files(files: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for f in files {
         let text = fs::read_to_string(f).unwrap();
-        let mut lines = text.lines().map(str::trim).peekable();
-        while let Some(line) = lines.next() {
-            if line != "#[cfg(test)]" {
-                continue;
+        // Each `mod <name>;` with whether every declaration of that name is under cfg(test).
+        let mut gated: BTreeMap<&str, bool> = BTreeMap::new();
+        let mut previous = "";
+        for line in text.lines().map(str::trim) {
+            let decl = ["mod ", "pub mod ", "pub(crate) mod ", "pub(super) mod "].iter().find_map(|p| line.strip_prefix(p));
+            if let Some(name) = decl.and_then(|l| l.strip_suffix(';')) {
+                let test = previous == "#[cfg(test)]";
+                *gated.entry(name).or_insert(test) &= test;
             }
-            let Some(name) = lines.peek().and_then(|l| l.strip_prefix("mod ")).and_then(|l| l.strip_suffix(';')) else { continue };
-            // A module of `x.rs` (or of `x/mod.rs`, `lib.rs`, `main.rs`) lives in `x/` (or beside it).
-            let stem = f.file_stem().unwrap().to_string_lossy();
-            let dir = if ["mod", "lib", "main"].contains(&stem.as_ref()) { f.parent().unwrap().to_path_buf() } else { f.with_extension("") };
+            previous = line;
+        }
+        // A module of `x.rs` (or of `x/mod.rs`, `lib.rs`, `main.rs`) lives in `x/` (or beside it).
+        let stem = f.file_stem().unwrap().to_string_lossy();
+        let dir = if ["mod", "lib", "main"].contains(&stem.as_ref()) { f.parent().unwrap().to_path_buf() } else { f.with_extension("") };
+        for name in gated.into_iter().filter(|(_, test)| *test).map(|(name, _)| name) {
             out.push(dir.join(format!("{name}.rs")));
             out.push(dir.join(name).join("mod.rs"));
         }
     }
     out
+}
+
+/// A file is skipped as unit tests only when its one declaration is under cfg(test): a name
+/// declared plainly as well (a nested test module of the same name) keeps the file core code.
+#[test]
+fn only_modules_declared_under_cfg_test_are_skipped_as_tests() {
+    let dir = std::env::temp_dir().join(format!("cpt-boundaries-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.rs");
+    fs::write(&a, "mod shared;\nmod inner {\n    #[cfg(test)]\n    mod shared;\n}\n#[cfg(test)]\nmod tests;\nmod plain;\n").unwrap();
+    let skipped = test_module_files(&[a]);
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(skipped.contains(&dir.join("a/tests.rs")), "{skipped:?}");
+    assert!(!skipped.contains(&dir.join("a/shared.rs")), "{skipped:?}");
+    assert!(!skipped.contains(&dir.join("a/plain.rs")), "{skipped:?}");
 }
 
 /// The core's code (`src/`, its unit tests and comments aside): each line with what it says.
