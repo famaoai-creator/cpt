@@ -330,13 +330,16 @@ fn a_pin_of_either_case_is_read_and_kept_lowercase_everywhere() {
     let tmp = tempfile::tempdir().unwrap();
     let config = tmp.path();
     let write = |file: &str, text: String| fs::write(config.join(file), text).unwrap();
-    write("filters.toml", format!("[filter.conf]\ncommand = [\"/bin/x\"]\nsha256 = \"{upper}\"\nstages = [\"intake\"]\n"));
+    // An absolute program path on every OS ("/bin/x" is not absolute on Windows), as a TOML
+    // literal string so a Windows path needs no escaping.
+    let exe = format!("'{}'", config.join("x").display());
+    write("filters.toml", format!("[filter.conf]\ncommand = [{exe}]\nsha256 = \"{upper}\"\nstages = [\"intake\"]\n"));
     assert_eq!(cpt::filter::load(config).unwrap()["conf"].sha256.as_deref(), Some(lower.as_str()));
-    write("judges.toml", format!("[judge.risk]\ncommand = [\"/bin/x\"]\nsha256 = \"{upper}\"\nkind = \"bool\"\n"));
+    write("judges.toml", format!("[judge.risk]\ncommand = [{exe}]\nsha256 = \"{upper}\"\nkind = \"bool\"\n"));
     assert_eq!(cpt::judgment::load(config).unwrap()["risk"].sha256, lower);
-    write("sources.toml", format!("[source.gh]\ncommand = [\"/bin/x\"]\nsha256 = \"{upper}\"\n"));
+    write("sources.toml", format!("[source.gh]\ncommand = [{exe}]\nsha256 = \"{upper}\"\n"));
     assert_eq!(cpt::matter::sources(config).unwrap()["gh"].sha256, lower);
-    let loops = cpt::loops::parse(&format!("[loop.x]\ncompartment = \"acme\"\nprogram = \"/bin/x\"\nevery = \"5m\"\nsha256 = \"{upper}\"\n")).unwrap();
+    let loops = cpt::loops::parse(&format!("[loop.x]\ncompartment = \"acme\"\nprogram = {exe}\nevery = \"5m\"\nsha256 = \"{upper}\"\n")).unwrap();
     assert_eq!(loops[0].sha256.as_deref(), Some(lower.as_str()));
     let label = cpt::label::Label::parse(&format!(
         "compartment = \"acme\"\n[process.p]\nfile = \"p.toml\"\nsha256 = \"{upper}\"\nshadow = {{ file = \"q.toml\", sha256 = \"{upper}\" }}\n"
@@ -348,11 +351,11 @@ fn a_pin_of_either_case_is_read_and_kept_lowercase_everywhere() {
     assert!(matches!(c.kind("g"), Some(cpt::connect::Kind::Llm { wasm: Some(w), .. }) if w.sha256 == lower));
     // Not 64 hex digits: refused where it is read, naming it.
     for (file, text, says) in [
-        ("filters.toml", "[filter.conf]\ncommand = [\"/bin/x\"]\nsha256 = \"0g\"\nstages = [\"intake\"]\n", "filter 'conf': sha256"),
-        ("judges.toml", "[judge.risk]\ncommand = [\"/bin/x\"]\nsha256 = \"0g\"\nkind = \"bool\"\n", "judge 'risk': sha256"),
-        ("sources.toml", "[source.gh]\ncommand = [\"/bin/x\"]\nsha256 = \"0g\"\n", "source 'gh': sha256"),
+        ("filters.toml", format!("[filter.conf]\ncommand = [{exe}]\nsha256 = \"0g\"\nstages = [\"intake\"]\n"), "filter 'conf': sha256"),
+        ("judges.toml", format!("[judge.risk]\ncommand = [{exe}]\nsha256 = \"0g\"\nkind = \"bool\"\n"), "judge 'risk': sha256"),
+        ("sources.toml", format!("[source.gh]\ncommand = [{exe}]\nsha256 = \"0g\"\n"), "source 'gh': sha256"),
     ] {
-        write(file, text.into());
+        write(file, text);
         let e = match file {
             "filters.toml" => cpt::filter::load(config).err(),
             "judges.toml" => cpt::judgment::load(config).err(),
