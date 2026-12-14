@@ -67,20 +67,103 @@ fn one_get(url: &str) -> Result<(u16, Option<String>, String, Vec<u8>), String> 
     Ok((status, None, content_type, bytes))
 }
 
+/// A URI reference split as RFC 3986 Appendix B splits it.
+struct Parts<'a> {
+    scheme: Option<&'a str>,
+    authority: Option<&'a str>,
+    path: &'a str,
+    query: Option<&'a str>,
+    fragment: Option<&'a str>,
+}
+
+fn parts(s: &str) -> Parts<'_> {
+    let (s, fragment) = s.split_once('#').map_or((s, None), |(a, f)| (a, Some(f)));
+    let (s, query) = s.split_once('?').map_or((s, None), |(a, q)| (a, Some(q)));
+    // A scheme is what comes before the first ':', when no '/' comes before it.
+    let (scheme, s) = match s.find([':', '/']) {
+        Some(i) if i > 0 && s.as_bytes()[i] == b':' => (Some(&s[..i]), &s[i + 1..]),
+        _ => (None, s),
+    };
+    let (authority, path) = match s.strip_prefix("//") {
+        Some(rest) => {
+            let end = rest.find('/').unwrap_or(rest.len());
+            (Some(&rest[..end]), &rest[end..])
+        }
+        None => (None, s),
+    };
+    Parts { scheme, authority, path, query, fragment }
+}
+
+/// RFC 3986 5.2.4.
+fn remove_dot_segments(path: &str) -> String {
+    let mut input = path;
+    let mut out = String::with_capacity(path.len());
+    while !input.is_empty() {
+        if let Some(rest) = input.strip_prefix("../").or_else(|| input.strip_prefix("./")) {
+            input = rest;
+        } else if input.starts_with("/./") {
+            input = &input[2..];
+        } else if input == "/." {
+            input = "/";
+        } else if input.starts_with("/../") || input == "/.." {
+            input = if input == "/.." { "/" } else { &input[3..] };
+            out.truncate(out.rfind('/').unwrap_or(0));
+        } else if input == "." || input == ".." {
+            input = "";
+        } else {
+            // The first segment, with its leading '/' if any, up to the next '/'.
+            let first = input.chars().next().map_or(0, char::len_utf8);
+            let end = input[first..].find('/').map_or(input.len(), |i| i + first);
+            out.push_str(&input[..end]);
+            input = &input[end..];
+        }
+    }
+    out
+}
+
+/// Where a redirect's `location` points from `base` (RFC 3986 5.2.2, strict; the scheme
+/// kept lowercase, as 6.2.2.1 allows). The result is not checked here: the next fetch
+/// takes only an http(s) URL to a public address.
 fn absolutize(base: &str, location: &str) -> String {
-    if location.starts_with("http://") || location.starts_with("https://") {
-        return location.to_string();
+    let (b, r) = (parts(base), parts(location));
+    let (scheme, authority, path, query);
+    if r.scheme.is_some() {
+        (scheme, authority, path, query) = (r.scheme, r.authority, remove_dot_segments(r.path), r.query);
+    } else if r.authority.is_some() {
+        (scheme, authority, path, query) = (b.scheme, r.authority, remove_dot_segments(r.path), r.query);
+    } else if r.path.is_empty() {
+        (scheme, authority, path, query) = (b.scheme, b.authority, b.path.to_owned(), r.query.or(b.query));
+    } else if r.path.starts_with('/') {
+        (scheme, authority, path, query) = (b.scheme, b.authority, remove_dot_segments(r.path), r.query);
+    } else {
+        // 5.2.3 merge.
+        let merged = if b.authority.is_some() && b.path.is_empty() {
+            format!("/{}", r.path)
+        } else {
+            format!("{}{}", b.path.rfind('/').map_or("", |i| &b.path[..=i]), r.path)
+        };
+        (scheme, authority, path, query) = (b.scheme, b.authority, remove_dot_segments(&merged), r.query);
     }
-    let scheme_end = base.find("://").map(|i| i + 3).unwrap_or(0);
-    let authority_end = base[scheme_end..].find('/').map(|i| scheme_end + i).unwrap_or(base.len());
-    if let Some(rest) = location.strip_prefix("//") {
-        return format!("{}:{}", &base[..scheme_end - 3], rest);
+    // 5.3 recomposition.
+    let mut out = String::new();
+    if let Some(s) = scheme {
+        out.push_str(&s.to_ascii_lowercase());
+        out.push(':');
     }
-    if location.starts_with('/') {
-        return format!("{}{}", &base[..authority_end], location);
+    if let Some(a) = authority {
+        out.push_str("//");
+        out.push_str(a);
     }
-    let dir = base[..base.len().max(authority_end)].rsplit_once('/').map(|(d, _)| d).unwrap_or(base);
-    format!("{dir}/{location}")
+    out.push_str(&path);
+    if let Some(q) = query {
+        out.push('?');
+        out.push_str(q);
+    }
+    if let Some(f) = r.fragment {
+        out.push('#');
+        out.push_str(f);
+    }
+    out
 }
 
 /// Fetch `url` for reading, following up to five redirects — each re-checked against
@@ -119,34 +202,83 @@ pub fn extension_for(fetched: &Fetched) -> Option<String> {
 mod tests {
     use super::absolutize;
 
+    /// RFC 3986 5.4: every example, normal and abnormal, from its http base.
     #[test]
-    fn redirects_resolve_against_the_current_url() {
-        let base = "https://example.org/a/b?q=1";
-        assert_eq!(absolutize(base, "https://other.example/x"), "https://other.example/x");
-        assert_eq!(absolutize(base, "http://other.example/x"), "http://other.example/x");
-        assert_eq!(absolutize(base, "/root"), "https://example.org/root");
-        assert_eq!(absolutize("https://example.org:8443/a/b", "/root?x"), "https://example.org:8443/root?x");
-        assert_eq!(absolutize("https://example.org/a/b", "c"), "https://example.org/a/c");
-        assert_eq!(absolutize("https://example.org/a/b/", "c"), "https://example.org/a/b/c");
-        assert_eq!(absolutize("https://example.org/a/b", "../c"), "https://example.org/a/../c");
+    fn redirects_resolve_as_rfc_3986_resolves_its_examples() {
+        let base = "http://a/b/c/d;p?q";
+        let normal = [
+            ("g:h", "g:h"),
+            ("g", "http://a/b/c/g"),
+            ("./g", "http://a/b/c/g"),
+            ("g/", "http://a/b/c/g/"),
+            ("/g", "http://a/g"),
+            ("//g", "http://g"),
+            ("?y", "http://a/b/c/d;p?y"),
+            ("g?y", "http://a/b/c/g?y"),
+            ("#s", "http://a/b/c/d;p?q#s"),
+            ("g#s", "http://a/b/c/g#s"),
+            ("g?y#s", "http://a/b/c/g?y#s"),
+            (";x", "http://a/b/c/;x"),
+            ("g;x", "http://a/b/c/g;x"),
+            ("g;x?y#s", "http://a/b/c/g;x?y#s"),
+            ("", "http://a/b/c/d;p?q"),
+            (".", "http://a/b/c/"),
+            ("./", "http://a/b/c/"),
+            ("..", "http://a/b/"),
+            ("../", "http://a/b/"),
+            ("../g", "http://a/b/g"),
+            ("../..", "http://a/"),
+            ("../../", "http://a/"),
+            ("../../g", "http://a/g"),
+        ];
+        let abnormal = [
+            ("../../../g", "http://a/g"),
+            ("../../../../g", "http://a/g"),
+            ("/./g", "http://a/g"),
+            ("/../g", "http://a/g"),
+            ("g.", "http://a/b/c/g."),
+            (".g", "http://a/b/c/.g"),
+            ("g..", "http://a/b/c/g.."),
+            ("..g", "http://a/b/c/..g"),
+            ("./../g", "http://a/b/g"),
+            ("./g/.", "http://a/b/c/g/"),
+            ("g/./h", "http://a/b/c/g/h"),
+            ("g/../h", "http://a/b/c/h"),
+            ("g;x=1/./y", "http://a/b/c/g;x=1/y"),
+            ("g;x=1/../y", "http://a/b/c/y"),
+            ("g?y/./x", "http://a/b/c/g?y/./x"),
+            ("g?y/../x", "http://a/b/c/g?y/../x"),
+            ("g#s/./x", "http://a/b/c/g#s/./x"),
+            ("g#s/../x", "http://a/b/c/g#s/../x"),
+            // Strict: a reference with the base's scheme is not relative.
+            ("http:g", "http:g"),
+        ];
+        for (r, want) in normal.iter().chain(&abnormal) {
+            assert_eq!(absolutize(base, r), *want, "{r:?}");
+            // The same from an https base.
+            let https = |u: &str| u.strip_prefix("http:").map_or(u.to_owned(), |rest| format!("https:{rest}"));
+            assert_eq!(absolutize(&https(base), r), if *r == "http:g" { "http:g".to_owned() } else { https(want) }, "{r:?} from https");
+        }
     }
 
-    /// What the joining does today where it departs from RFC 3986. A redirect target is
-    /// re-checked against the public-address rule before it is fetched, so these change
-    /// where a read goes, never whether an unchecked host is reached.
+    /// What the joining before RFC 3986 got wrong.
     #[test]
-    fn current_departures_from_rfc_3986_are_pinned() {
-        // A scheme-relative location loses its `//`; the next fetch refuses the result.
-        assert_eq!(absolutize("https://example.org/a/b?q=1", "//cdn.example/x"), "https:cdn.example/x");
-        assert_eq!(absolutize("http://example.org/a", "//cdn.example/x"), "http:cdn.example/x");
-        assert!(super::host_port("https:cdn.example/x").is_err());
-        // A relative location on a URL without a path replaces the host.
-        assert_eq!(absolutize("https://example.org", "c"), "https://c");
-        // A query or fragment location drops the last path segment.
-        assert_eq!(absolutize("https://example.org/a/b", "?x"), "https://example.org/a/?x");
-        // A `/` in the current query is taken as a path separator.
-        assert_eq!(absolutize("https://example.org/a?next=/b/c", "d"), "https://example.org/a?next=/b/d");
-        // Only lowercase schemes are absolute.
-        assert_eq!(absolutize("https://example.org/a/b", "HTTPS://x/y"), "https://example.org/a/HTTPS://x/y");
+    fn redirects_that_were_joined_wrongly_are_joined_as_rfc_3986_says() {
+        // A scheme-relative location keeps its `//`, and so reaches the CDN.
+        assert_eq!(absolutize("https://example.org/a/b?q=1", "//cdn.example/x"), "https://cdn.example/x");
+        assert!(super::host_port(&absolutize("https://example.org/a", "//cdn.example/x")).is_ok());
+        // A relative location on a URL without a path keeps the host.
+        assert_eq!(absolutize("https://example.org", "c"), "https://example.org/c");
+        // A query location keeps the last path segment.
+        assert_eq!(absolutize("https://example.org/a/b", "?x"), "https://example.org/a/b?x");
+        // A `/` in the current query is not a path separator.
+        assert_eq!(absolutize("https://example.org/a?next=/b/c", "d"), "https://example.org/d");
+        // A scheme in capitals is absolute, kept lowercase.
+        assert_eq!(absolutize("https://example.org/a/b", "HTTPS://x/y"), "https://x/y");
+        // The port and an absolute location stay as given.
+        assert_eq!(absolutize("https://example.org:8443/a/b", "/root?x"), "https://example.org:8443/root?x");
+        assert_eq!(absolutize("https://example.org/a/b", "http://other.example/x"), "http://other.example/x");
+        // A path that is not ASCII is split by characters.
+        assert_eq!(absolutize("https://example.org/é/b", "é/./c"), "https://example.org/é/é/c");
     }
 }
