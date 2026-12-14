@@ -1,4 +1,4 @@
-"""A14: a worker carrying generations on while an agreement's disposal runs (src/put.rs; src/backup.rs
+"""A worker carrying generations on while an agreement's disposal runs (src/put.rs; src/backup.rs
 `pack_held`, `put_holding`, `remove_part`; src/dispose.rs `dispose`).
 
 A generation is written to its folder, then handed to the place's worker (`cpt.bundle-put/1`
@@ -103,7 +103,7 @@ def model(record_first, confirm_first, put_in_lock):
 
 if __name__ == "__main__":
     ok = True
-    print("A14 a worker carrying generations on while a disposal runs")
+    print("a worker carrying generations on while a disposal runs")
     ok &= not report("recorded once the worker answers ok (expect a counterexample)", check(*model(False, True, True)))
     ok &= not report("removal recorded before the worker confirms (expect a counterexample)", check(*model(True, False, True)))
     ok &= not report("the worker run after the lock (expect a counterexample)", check(*model(True, True, False)))
