@@ -13,7 +13,7 @@
 //! pattern: an empty one, `**`, a `*` in the middle or two of them name nothing, and the
 //! loaders refuse them with [`PatternError`]'s advice. Where a loader allows fewer forms (a
 //! rule's `what` takes no `*<end>`), it says so through [`Pattern::operation`].
-use std::fmt;
+use core::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pattern<'a> {
@@ -56,7 +56,7 @@ impl fmt::Display for PatternError {
     }
 }
 
-impl std::error::Error for PatternError {}
+impl core::error::Error for PatternError {}
 
 impl<'a> Pattern<'a> {
     /// The pattern `p` is written as, or why it is none.
@@ -121,6 +121,9 @@ pub fn matches_operation(pattern: &str, operation: &str, explicit_only: bool) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::string::{String, ToString};
+    use alloc::vec::Vec;
+    use alloc::{format, vec};
 
     /// The answers before the matchers were one: `connect::reads_tool` and
     /// `cpt_core::matches_operation` as they were written.

@@ -863,15 +863,31 @@ fn pure_policy_builds_without_the_runtime_or_extensions() {
 
 /// `cpt-core` decides from what the host passes in: the day comes from the host's clock
 /// (`clock::today`, never earlier than the audit log), so the crate reads no clock, file,
-/// environment or process. What the grace allows is decided there only.
+/// environment or process. It is `#![no_std]` (with `alloc`), so the compiler refuses any of
+/// them; `std` is linked for the test harness only. What the grace allows is decided there only.
 #[test]
 fn pure_policy_reads_no_clock_and_decides_the_grace_alone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let lib = fs::read_to_string(root.join("crates/cpt-core/src/lib.rs")).unwrap();
+    // The crate attributes come before the first item: `#![no_std]` must be among them.
+    let attrs: Vec<&str> = lib.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with("//")).take_while(|l| l.starts_with("#![")).collect();
+    assert!(
+        attrs.contains(&"#![no_std]"),
+        "crates/cpt-core/src/lib.rs must start with #![no_std]: the compiler keeps the file system, processes and the clock out"
+    );
     for entry in fs::read_dir(root.join("crates/cpt-core/src")).unwrap() {
         let path = entry.unwrap().path();
         let text = fs::read_to_string(&path).unwrap();
-        for io in ["std::time", "SystemTime", "Instant", "std::fs", "std::env", "std::process", "std::net"] {
-            assert!(!text.contains(io), "{} uses {io}: the host passes the day and the data in", path.display());
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        for (i, line) in lines.iter().enumerate() {
+            if line.contains("extern crate std") {
+                assert!(
+                    i > 0 && lines[i - 1] == "#[cfg(test)]",
+                    "{}:{}: std is linked outside #[cfg(test)]: the host passes the day and the data in",
+                    path.display(),
+                    i + 1
+                );
+            }
         }
     }
     let host = fs::read_to_string(root.join("src/expiry.rs")).unwrap();
