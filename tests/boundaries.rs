@@ -893,6 +893,31 @@ fn work_replay_reads_no_clock_or_file() {
     }
 }
 
+/// Whether a rule decides is one pure function, `cpt::autonomy` kernel's `decide`, of the
+/// policy, the ask, the facts the host gathered (`gather`: the ledger, the holds, the keys'
+/// records) and the time as a value; the host records under the lock (`record`). The
+/// kernel and the matching and hours it calls read no file or clock and take no lock: they
+/// name no path, no `fs`, no platform, no clock reading and no lock, and call none of the
+/// host's readers. Comments are not code.
+#[test]
+fn the_autonomy_kernel_decides_from_values_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    for file in ["src/autonomy/kernel.rs", "src/autonomy/matching.rs", "src/autonomy/zone.rs"] {
+        let text = fs::read_to_string(root.join(file)).unwrap();
+        let code: String = text.lines().map(|l| l.split("//").next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
+        let words: BTreeSet<&str> = code.split(|c: char| !ident(c)).collect();
+        for io in ["Path", "PathBuf", "fs", "platform", "lock", "lock_file", "now_unix", "SystemTime", "Instant"] {
+            assert!(!words.contains(io), "{file} names {io}: the host gathers the facts and passes the time in (src/autonomy/decide.rs gather)");
+        }
+        for reader in ["ledger", "holds", "held", "kept", "records", "weakest"] {
+            let call = format!("{reader}(");
+            let called = code.match_indices(&call).any(|(i, _)| !code[..i].chars().next_back().is_some_and(ident));
+            assert!(!called, "{file} calls {reader}(: read it in gather and pass it in Facts");
+        }
+    }
+}
+
 /// The CPAL device driver is the only crate that knows CPAL. The host reaches it through
 /// the features `cpal-input` and `cpal-playback` (on by default), and names neither CPAL nor
 /// its queues in any dependency table, so the core cannot use them even without `use cpal`.
