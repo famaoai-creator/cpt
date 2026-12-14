@@ -7,6 +7,7 @@ use super::holds::{dir, write_json};
 use super::matching::matches;
 use super::zone::{in_window, parse_hours};
 use super::*;
+use serde_json::json;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -865,4 +866,82 @@ fn a_packs_breaker_limit_tightens_the_default_and_never_loosens_it() {
     assert_eq!((p.breaker.failures(), p.breaker.disagreements()), (3, 1), "the defaults stand against a looser pack");
     write(&d, POLICY_FILE, "owner = \"P\"\npacks = [\"tight\"]\n");
     assert_eq!(load(&d).unwrap().breaker.failures(), 2, "a tighter pack tightens the default");
+}
+
+/// The order `consider` reads and refuses in: the ledger is read before anything, so its
+/// error comes first; the holds are read only once a rule got past its own refusals, so a
+/// refusal before them stands even when the holds cannot be read.
+#[test]
+fn consider_reads_the_ledger_first_and_the_holds_only_after_the_rules_own_refusals() {
+    let d = tmp("consider-order");
+    let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+    fs::create_dir_all(root.join(".cpt")).unwrap();
+    write(&cfg, "controls/k.toml", "keys_min = { share = 2 }\nforbid = [\"accept:accept\"]\n");
+    write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"k\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\"]\nmode = \"live\"\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\n[[rule]]\ndecision = \"rework\"\nmode = \"live\"\nhours = \"09:00-10:00\"\n");
+    let p = load(&cfg).unwrap();
+    let noon = 1_765_022_400;
+    let rework = Ask {
+        decision: "rework",
+        compartment: "company-b",
+        recipe: Some("r"),
+        subject: "company-b:w1",
+        what: "rework",
+        advice: Some("concerns"),
+        ..Default::default()
+    };
+    let none = Ask { decision: "dispatch", compartment: "company-b", subject: "company-b:x", what: "dispatch", ..Default::default() };
+    let why = |r: Result<Considered, String>| match r {
+        Ok(Considered::Person(w)) => w,
+        other => panic!("the person decides: {other:?}"),
+    };
+    // The holds cannot be read: what refuses before them still refuses, the rest errs.
+    write(&state, "autonomy/holds.json", "not json");
+    assert_eq!(why(consider(&state, &p, &none, noon)), "no rule delegates it");
+    assert!(why(consider(&state, &p, &share_ask(), noon)).contains("key"));
+    assert!(why(consider(&state, &p, &ask("company-b:w1"), noon)).contains("forbids delegating accept accept"));
+    let e = consider(&state, &p, &rework, noon).unwrap_err();
+    assert!(e.contains("holds.json"), "{e}");
+    // The ledger cannot be read either: its error comes first, even where no rule matches.
+    write(&state, "autonomy/decided.json", "not json");
+    for a in [&none, &share_ask(), &ask("company-b:w1"), &rework] {
+        let e = consider(&state, &p, a, noon).unwrap_err();
+        assert!(e.contains("decided.json"), "{e}");
+    }
+    // Both readable: a hold refuses before the hours do.
+    fs::remove_file(state.join("autonomy/decided.json")).unwrap();
+    fs::remove_file(state.join("autonomy/holds.json")).unwrap();
+    assert!(why(consider(&state, &p, &rework, noon)).contains("outside the hours"));
+    hold(&root, &state, "compartment:company-b", "looking", "test").unwrap();
+    assert!(why(consider(&state, &p, &rework, noon)).contains("held (compartment:company-b)"));
+}
+
+/// The keys' records reach the decision twice: a rule's `key_record` keeps it in the
+/// shadow until each key has it, and a Cedar pack reads the weakest (`keys_weakest`).
+#[test]
+fn the_keys_records_keep_a_rule_in_the_shadow_and_reach_cedar_as_the_weakest() {
+    let d = tmp("key-records");
+    let (cfg, state) = (d.join("cfg"), d.join("state"));
+    write(&cfg, POLICY_FILE, "owner = \"P\"\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\"]\nmode = \"live\"\nkey_record = { settled = 2, agreement = 1.0 }\n");
+    let p = load(&cfg).unwrap();
+    let noon = 1_765_022_400;
+    let stat = |settled: u32| json!({ "role:a@company-b/share": { "judged": settled, "settled": settled, "agreed": settled, "false_ok": 0, "false_no": 0, "unanswered": 0 } });
+    let r = consider(&state, &p, &share_ask(), noon).unwrap();
+    assert!(matches!(&r, Considered::Rule(Ready { mode: Mode::Shadow, why, record_keys: true, .. }) if why.contains("no record yet")), "{r:?}");
+    write(&state, "judgment/stats.json", &stat(1).to_string());
+    let r = consider(&state, &p, &share_ask(), noon).unwrap();
+    assert!(matches!(&r, Considered::Rule(Ready { mode: Mode::Shadow, why, .. }) if why.contains("key a has 1 settled")), "{r:?}");
+    write(&state, "judgment/stats.json", &stat(2).to_string());
+    assert!(matches!(consider(&state, &p, &share_ask(), noon).unwrap(), Considered::Rule(Ready { mode: Mode::Live, .. })), "the record exactly at the limit");
+    // A Cedar pack that reads the weakest record.
+    write(
+        &cfg,
+        "controls/w.cedar",
+        "@id(\"seasoned\")\nforbid (principal, action, resource) when { context has keys_weakest && context.keys_weakest.settled < 3 };\n",
+    );
+    write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"w\"]\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\"]\nmode = \"live\"\n");
+    let p = load(&cfg).unwrap();
+    let r = consider(&state, &p, &share_ask(), noon).unwrap();
+    assert!(matches!(&r, Considered::Person(why) if why.contains("seasoned")), "{r:?}");
+    write(&state, "judgment/stats.json", &stat(3).to_string());
+    assert!(matches!(consider(&state, &p, &share_ask(), noon).unwrap(), Considered::Rule(Ready { mode: Mode::Live, .. })));
 }
