@@ -109,6 +109,12 @@ cpt check --as company-b write "$file"
 
 鍵の成績（`<state>/judgment/` の `settled.json`、`engines.json`、`stats.json`）と、鍵が前に言ったこと（`<state>/autonomy/keys-refused.json`、`keys-shadow-asked.json`）も、読めない、16 MiB を超える、JSON として読めないときは空として読まずに断ります。これまでは空として読んでいたため、壊れた `engines.json` では別のモデルの成績で規則が決め、壊れた `settled.json` は刈ったログの照合ごと上書きされ、壊れた `keys-refused.json` では断った鍵にもう一度尋ねていました。断られたら、そのファイルを直すか消してください（成績は `cpt judgment stats` でログから数え直します）。コンパートメントのラベルが読めないときも、シェルの箱（MCP の `shell`）は、これまでどおり作りません。読み直しによって空のコンパートメント名で外への出口を開くことも無くなりました。
 
+## 更新を規則で入れる
+
+cpt 自身、キットのプログラム、cpt が動かすツールの新しいビルドは、どれも同じやり方で規則に入れさせられます。人が `<config>/updates.toml` に `[update.<名前>]`（入れ替える先 `target`、ビルドの出どころを答えるピン留めのプログラム `provenance`・`provenance_sha256`、基点のブランチ `base`、マージ後に待つ時間 `wait`（既定 0）、知らせる区画 `compartment`、確認 `start`・`settings`・`self_test`）を書いて `cpt ext accept` し、`autonomy.toml` に `decision = "update"`、`compartment = "*"`、`what = ["<名前>"]` の規則を書きます。`cpt update run <名前>`（更新だけを動かすループ `args = ["update", "run", "<名前>"]` や定期実行から）は、ビルドが基点のコミットから作られ、必須の確認がすべて通り、`wait` が過ぎ、後のコミットが悪いと印を付けていない（取り消しや、運用者が名指しした hold）ときだけ、すべてのループの間（ループのロックの中）でそのまま入れ替え、前のものを `<target>.previous` に残します。そのあと、起動、運用者の今の設定の読み込み（`cpt autonomy verify` が通り、規則が落ちない）、自己テストを確かめ、どれかが失敗すれば前のものに自分で戻し、`update:<名前>` を hold して、区画のキューで一度だけ知らせます。入れたことと戻したことは、誰が（規則）、何から何へ、なぜを監査ログに残します。何が変わるかは `cpt ext status` と同じ形（`added`・`changed`・`removed`）で出ます。
+
+確認の中身（`target` の中の `self_test` のプログラム）が変わった、または新しく加わった更新は、規則はそこだけ元のまま残して（新しい自己テストはまだ走らせず）残りを入れ、行ごとの差分を付けて一度だけ人に尋ねます。キットのように `target` が運用者のファイルの中にあるときは、前のものと途中のコピーを状態フォルダー（`updates/`）に置き、入れたファイルだけを規則が受け入れたものとして記録します。人が端末で `cpt update run <名前>` を実行すると全部が入ります。制限と許可を宣言するファイルと規則そのもの（`gate.toml`、`controls/`、`ext/`、`autonomy.toml` など）を `target` にする更新は読み込みで断られます。規則が無ければ何も変わらず、これまでどおり人が入れます。`cpt update list` で各更新の状態を確かめられます。
+
 ## キットを一時的に外す
 
 管理ルート内で `cpt kit detach <名前>` を実行すると、そのキット専用のフォルダを退避します。退避中の一覧は `cpt kit list detached`、復帰は `cpt kit reattach <名前>` です。共有の工程・源・Skill、採用済みの許可、実行中の仕事は残ります。前後に[参照先と設定の差分](docs/reference/process.md#kit-placement)を確認してください。
