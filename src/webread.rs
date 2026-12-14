@@ -4,7 +4,6 @@
 //! this module only makes the connection safe to make.
 
 use std::net::ToSocketAddrs;
-use std::path::Path;
 use std::time::Duration;
 
 /// A fetched document: the body and where it actually came from.
@@ -111,47 +110,7 @@ pub fn fetch(url: &str) -> Result<Fetched, String> {
     Err(format!("{url}: more than {MAX_REDIRECTS} redirects"))
 }
 
-/// The extension a fetched document is read as: the content type first, the URL path
-/// when the type is missing or generic.
+/// Select the reader using the final response, after redirects.
 pub fn extension_for(fetched: &Fetched) -> Option<String> {
-    let typed = match fetched.content_type.as_str() {
-        "application/pdf" => Some("pdf"),
-        "text/html" | "application/xhtml+xml" => Some("html"),
-        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => Some("pptx"),
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => Some("docx"),
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => Some("xlsx"),
-        "text/csv" => Some("csv"),
-        "text/tab-separated-values" => Some("tsv"),
-        "application/json" => Some("json"),
-        "application/yaml" | "application/x-yaml" | "text/yaml" => Some("yaml"),
-        "text/plain" => Some("txt"),
-        "text/markdown" => Some("md"),
-        _ => None,
-    };
-    if let Some(ext) = typed {
-        return Some(ext.to_string());
-    }
-    let path = fetched.final_url.split(['?', '#']).next().unwrap_or("");
-    let ext = Path::new(path).extension().and_then(|x| x.to_str()).unwrap_or("").to_ascii_lowercase();
-    if cpt_document::supported_extension(&ext) {
-        return Some(ext);
-    }
-    // Sniff what the server gave before giving up: a PDF or HTML page mistyped as
-    // octet-stream is still read as what it is.
-    let body = &fetched.bytes[..fetched.bytes.len().min(1024)];
-    if body.starts_with(b"%PDF") {
-        return Some("pdf".into());
-    }
-    if body.starts_with(b"PK\x03\x04") {
-        return None; // a zip, but which Office format is not knowable without the parts
-    }
-    let textish = body.iter().take(512).all(|b| b.is_ascii() || *b >= 0x80);
-    if textish {
-        let lower = String::from_utf8_lossy(body).to_lowercase();
-        if lower.contains("<html") || lower.contains("<!doctype html") {
-            return Some("html".into());
-        }
-        return Some("txt".into());
-    }
-    None
+    cpt_document::url_extension(&fetched.content_type, &fetched.final_url, &fetched.bytes)
 }

@@ -530,8 +530,15 @@ fn read_fetched(
     compartment: Option<crate::CompartmentId>,
     env: &Env,
 ) -> Result<Acted, crate::CptError> {
-    let ext = crate::webread::extension_for(fetched)
-        .ok_or_else(|| format!("{}: cannot tell what document this is (content type {:?})", fetched.final_url, fetched.content_type))?;
+    let ext = crate::webread::extension_for(fetched).ok_or_else(|| {
+        let media_type = if fetched.content_type.is_empty() { "missing" } else { &fetched.content_type };
+        format!(
+            "{}: cannot identify document format (Content-Type: {media_type}, {} bytes). \
+             Use a direct document link with a supported file extension or the correct Content-Type.",
+            fetched.final_url,
+            fetched.bytes.len()
+        )
+    })?;
     let scratch = Scratch(new_scratch(env)?);
     let file = scratch.0.join(format!("url-document.{ext}"));
     std::fs::write(&file, &fetched.bytes).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -1855,6 +1862,23 @@ mod tests {
         assert_eq!(omitted.limit, MAX_ACT_PAYLOAD_BYTES);
         assert!(omitted.reason.contains("size limit"));
     }
+    #[test]
+    fn unidentified_url_document_fails_before_scratch_creation() {
+        let fetched = crate::webread::Fetched {
+            url: "https://example.org/start".into(),
+            final_url: "https://example.org/download".into(),
+            status: 200,
+            content_type: String::new(),
+            redirects: Vec::new(),
+            bytes: vec![0, 1, 2],
+        };
+        let state = tempfile::tempdir().unwrap();
+        let env = Env { config_dir: None, state_dir: state.path() };
+        let err = read_fetched(&fetched.url, &fetched, crate::audit::sha256_hex(&fetched.bytes), None, &env).err().unwrap().to_string();
+        assert!(err.contains(&fetched.final_url) && err.contains("Content-Type: missing, 3 bytes") && err.contains("direct document link"));
+        assert!(!state.path().join("engines").exists());
+    }
+
     #[test]
     fn url_read_constructs_matching_document_and_payload() {
         let bytes = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/japanese-table.pdf")).unwrap();
