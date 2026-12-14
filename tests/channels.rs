@@ -1089,3 +1089,24 @@ fn channel_choices_need_the_named_extension_and_the_person_in_the_same_tree() {
     t.w(&reg.file, "[cpt]\nscopes=['company-b']\n# not accepted yet\n");
     assert!(!allowed(&get(&stranger)));
 }
+
+#[test]
+fn a_backends_sha256_is_checked_when_channels_toml_is_read() {
+    let d = std::env::temp_dir().join(format!("cpt-channels-pin-{}", std::process::id()));
+    fs::create_dir_all(&d).unwrap();
+    let write = |sha: &str| fs::write(d.join("channels.toml"), format!("[backend.chan]\ncommand = [\"/bin/sh\"]\nsha256 = {sha:?}\n")).unwrap();
+    // Not 64 hex digits: the whole file is refused when read, not only when the backend runs.
+    for bad in ["abc".to_owned(), "g".repeat(64), "0".repeat(63), format!("{} ", "0".repeat(64))] {
+        write(&bad);
+        let e = cpt::channel::Programs::load(&d).unwrap_err();
+        assert!(e.contains("[backend.chan] sha256") && e.contains("64 hex digits") && e.contains("shasum -a 256"), "{e}");
+        assert!(cpt::channel::Programs::get(&d, "chan", true).is_err());
+    }
+    // Uppercase is the same digest, kept lowercase.
+    write(&"AB".repeat(32));
+    assert_eq!(cpt::channel::Programs::load(&d).unwrap().backend["chan"].sha256.as_deref(), Some("ab".repeat(32).as_str()));
+    // Larger than a config file is read: refused, not read in part.
+    fs::write(d.join("channels.toml"), format!("# {}\n", "x".repeat(cpt::ext::MAX_CONFIG_TEXT))).unwrap();
+    assert!(cpt::channel::Programs::load(&d).unwrap_err().contains("longer than the limit of 1048576 bytes"));
+    let _ = fs::remove_dir_all(&d);
+}

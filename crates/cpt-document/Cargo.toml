@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Governed document extraction and canonical Markdown for cpt"
 license = "MIT"
+publish = false
 
 [dependencies]
 office_oxide = "=0.1.17"

@@ -42,7 +42,7 @@
 //! ```
 
 use serde_json::{json, Value};
-use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -209,12 +209,88 @@ pub mod env {
     }
 }
 
-/// Writing a file whole, and holding a lock file.
+/// Reading at most so much, writing a file whole, and holding a lock file.
 pub mod files {
     use std::fs::{File, TryLockError};
-    use std::io::{self, Write};
+    use std::io::{self, BufRead, Read, Write};
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
+
+    /// What was read went past its limit: nothing of it is used (it is never cut short).
+    /// Carried in an [`io::Error`] of kind [`io::ErrorKind::FileTooLarge`] (a stream's too);
+    /// [`too_large`] finds it.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct TooLarge {
+        /// The limit, in bytes.
+        pub limit: u64,
+        /// The file, when it was one.
+        pub path: Option<std::path::PathBuf>,
+    }
+
+    impl std::fmt::Display for TooLarge {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            if let Some(p) = &self.path {
+                write!(f, "{}: ", p.display())?;
+            }
+            write!(f, "longer than the limit of {} bytes", self.limit)
+        }
+    }
+
+    impl std::error::Error for TooLarge {}
+
+    fn over(limit: u64, path: Option<&Path>) -> io::Error {
+        io::Error::new(io::ErrorKind::FileTooLarge, TooLarge { limit, path: path.map(Path::to_path_buf) })
+    }
+
+    /// Why an error of [`read_at_most`] or the others here failed, if it went past the limit.
+    pub fn too_large(e: &io::Error) -> Option<&TooLarge> {
+        e.get_ref().and_then(|e| e.downcast_ref::<TooLarge>())
+    }
+
+    /// All of `r`, when it is at most `limit` bytes; else a [`TooLarge`] error, after reading
+    /// no more than `limit + 1` bytes.
+    pub fn read_at_most(r: impl Read, limit: u64) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        r.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > limit {
+            return Err(over(limit, None));
+        }
+        Ok(bytes)
+    }
+
+    /// The file `path`, when it is at most `limit` bytes. Every error names the path.
+    pub fn read_file_at_most(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        File::open(path).and_then(|f| read_at_most(f, limit)).map_err(|e| match too_large(&e) {
+            Some(_) => over(limit, Some(path)),
+            None => io::Error::new(e.kind(), format!("{}: {e}", path.display())),
+        })
+    }
+
+    /// [`read_file_at_most`] as UTF-8 text.
+    pub fn read_text_at_most(path: &Path, limit: u64) -> io::Result<String> {
+        String::from_utf8(read_file_at_most(path, limit)?)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{}: not UTF-8 text", path.display())))
+    }
+
+    /// The next line of `r` without its `\n` (and a `\r` before it), when the line is at most
+    /// `limit` bytes before the `\n`; `None` at the end. A longer line is a [`TooLarge`] error
+    /// after reading no more than `limit + 1` bytes of it; a line that is not UTF-8 is an
+    /// error of kind [`io::ErrorKind::InvalidData`].
+    pub fn read_line_at_most(r: &mut impl BufRead, limit: u64) -> io::Result<Option<String>> {
+        let mut line = Vec::new();
+        if r.take(limit.saturating_add(1)).read_until(b'\n', &mut line)? == 0 {
+            return Ok(None);
+        }
+        if line.last() == Some(&b'\n') {
+            line.pop();
+        } else if line.len() as u64 > limit {
+            return Err(over(limit, None));
+        }
+        if line.last() == Some(&b'\r') {
+            line.pop();
+        }
+        String::from_utf8(line).map(Some).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a line is not UTF-8 text"))
+    }
 
     /// Put `bytes` in place of the file `path` at once: written whole (and synced) to a new
     /// file of this write's own beside it, then renamed over `path`. A reader sees the old
@@ -497,9 +573,8 @@ impl Cpt {
             _ => None,
         };
         let diagnostics = drain(child.stderr.take().ok_or_else(|| err("spawn", "missing CPT stderr"))?);
-        let mut stdout = Vec::new();
-        let read = child.stdout.take().ok_or_else(|| err("spawn", "missing CPT stdout"))?.take((max_bytes as u64).saturating_add(1)).read_to_end(&mut stdout);
-        if read.is_err() || stdout.len() > max_bytes {
+        let read = files::read_at_most(child.stdout.take().ok_or_else(|| err("spawn", "missing CPT stdout"))?, max_bytes as u64);
+        if read.is_err() {
             let _ = child.kill();
         }
         let status = child.wait().map_err(|e| err("spawn", e.to_string()))?;
@@ -508,10 +583,10 @@ impl Cpt {
             let _ = w.join();
         }
         let stderr = diagnostics.join().map_err(|_| err("spawn", "CPT diagnostics reader stopped"))?.map_err(|e| err("spawn", e.to_string()))?;
-        read.map_err(|e| err("spawn", e.to_string()))?;
-        if stdout.len() > max_bytes {
-            return Err(err("protocol", "CPT response exceeds the output size limit"));
-        }
+        let stdout = read.map_err(|e| match files::too_large(&e) {
+            Some(_) => err("protocol", "CPT response exceeds the output size limit"),
+            None => err("spawn", e.to_string()),
+        })?;
         Ok(Output { status, stdout, stderr })
     }
 
@@ -744,23 +819,21 @@ pub struct Lines {
 impl Lines {
     fn step(&mut self) -> Option<Result<Value, Error>> {
         loop {
-            let mut line = Vec::new();
-            let read = (&mut self.out).take((self.max_line as u64).saturating_add(1)).read_until(b'\n', &mut line);
-            match read {
+            let line = match files::read_line_at_most(&mut self.out, self.max_line as u64) {
+                Ok(Some(line)) => line,
+                Ok(None) => return self.end().err().map(Err),
+                Err(e) if files::too_large(&e).is_some() => {
+                    return Some(Err(self.stop(err("protocol", format!("a line of cpt's answer is longer than {} bytes", self.max_line)))))
+                }
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    return Some(Err(self.stop(err("protocol", format!("cpt's answer is not JSON lines: {e}")))))
+                }
                 Err(e) => return Some(Err(self.stop(err("spawn", e.to_string())))),
-                Ok(0) => return self.end().err().map(Err),
-                Ok(_) => {}
-            }
-            if line.last() == Some(&b'\n') {
-                line.pop();
-            }
-            if line.len() > self.max_line {
-                return Some(Err(self.stop(err("protocol", format!("a line of cpt's answer is longer than {} bytes", self.max_line)))));
-            }
-            if line.iter().all(u8::is_ascii_whitespace) {
+            };
+            if line.trim().is_empty() {
                 continue;
             }
-            let value = match serde_json::from_slice::<Value>(&line) {
+            let value = match serde_json::from_str::<Value>(&line) {
                 Ok(v) if v["schema"] == self.schema.as_str() => v,
                 Ok(v) => return Some(Err(self.stop(err("protocol", format!("expected {}, cpt answered {}", self.schema, v["schema"]))))),
                 Err(e) => return Some(Err(self.stop(err("protocol", format!("cpt's answer is not JSON lines: {e}"))))),
@@ -1493,5 +1566,60 @@ mod sha256_tests {
         std::fs::remove_file(&p).unwrap();
         let e = sha256_file(&p).unwrap_err();
         assert!(e.starts_with(&p.display().to_string()), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod bounded_read_tests {
+    use super::files::{read_at_most, read_file_at_most, read_line_at_most, read_text_at_most, too_large};
+    use std::io::{BufReader, ErrorKind};
+
+    #[test]
+    fn a_read_at_its_limit_passes_and_one_byte_more_is_refused_not_cut() {
+        assert_eq!(read_at_most(&b"abcd"[..], 4).unwrap(), b"abcd");
+        assert_eq!(read_at_most(&b""[..], 0).unwrap(), b"");
+        let e = read_at_most(&b"abcde"[..], 4).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::FileTooLarge);
+        assert_eq!(too_large(&e).map(|t| t.limit), Some(4));
+        assert!(e.to_string().contains("limit of 4 bytes"), "{e}");
+        // Reads no more than one byte past the limit, whatever is left.
+        let mut endless = std::io::repeat(b'x');
+        assert!(too_large(&read_at_most(&mut endless, 1 << 10).unwrap_err()).is_some());
+    }
+
+    #[test]
+    fn a_file_is_read_whole_or_refused_with_its_path_and_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        std::fs::write(&p, "hello").unwrap();
+        assert_eq!(read_file_at_most(&p, 5).unwrap(), b"hello");
+        assert_eq!(read_text_at_most(&p, 5).unwrap(), "hello");
+        let e = read_text_at_most(&p, 4).unwrap_err();
+        let t = too_large(&e).expect("too large");
+        assert_eq!((t.limit, t.path.as_deref()), (4, Some(p.as_path())));
+        assert!(e.to_string().contains("a.txt") && e.to_string().contains("limit of 4 bytes"), "{e}");
+        let missing = read_file_at_most(&dir.path().join("none"), 5).unwrap_err();
+        assert_eq!(missing.kind(), ErrorKind::NotFound);
+        assert!(missing.to_string().contains("none") && too_large(&missing).is_none(), "{missing}");
+        std::fs::write(&p, b"\xff\xfe").unwrap();
+        assert_eq!(read_text_at_most(&p, 5).unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
+    fn lines_are_read_one_by_one_up_to_their_limit() {
+        let mut r = BufReader::new(&b"ab\r\ncd\n\nlast"[..]);
+        let mut seen = Vec::new();
+        while let Some(l) = read_line_at_most(&mut r, 4).unwrap() {
+            seen.push(l);
+        }
+        assert_eq!(seen, ["ab", "cd", "", "last"]);
+        // Four bytes and the newline pass; five do not, with or without the newline.
+        assert_eq!(read_line_at_most(&mut BufReader::new(&b"abcd\n"[..]), 4).unwrap().as_deref(), Some("abcd"));
+        for long in [&b"abcde\nx\n"[..], b"abcde"] {
+            let e = read_line_at_most(&mut BufReader::new(long), 4).unwrap_err();
+            assert_eq!(too_large(&e).map(|t| t.limit), Some(4), "{e}");
+        }
+        let e = read_line_at_most(&mut BufReader::new(&b"\xff\n"[..]), 4).unwrap_err();
+        assert!(e.kind() == ErrorKind::InvalidData && too_large(&e).is_none());
     }
 }

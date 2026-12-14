@@ -294,5 +294,5 @@ fn a_prune_keeps_the_judges_settled_records_from_the_lines_it_removes() {
     audit::append(&root, &decided("a-2")).unwrap();
     let kept = judgment::refresh(&root, &state).unwrap();
     assert_eq!(kept["role:checker"].settled, 1, "{kept:?}");
-    assert_eq!(judgment::kept(&state)["role:checker"].settled, 1);
+    assert_eq!(judgment::kept(&state).unwrap()["role:checker"].settled, 1);
 }

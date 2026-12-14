@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "For programs built on cpt: call cpt by its versioned JSON (cpt.*/1), JSON lines or bytes, keep state (cpt.store/1), ask the person (cpt.dialog/1), read settings. No dependency on cpt's internals."
 license = "MIT"
+publish = false
 
 [features]
 # Cpt::async_command and Cpt::call_async, for programs on tokio.

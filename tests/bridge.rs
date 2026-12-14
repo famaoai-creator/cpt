@@ -34,8 +34,14 @@ fn fake_connector(dir: &Path) -> (PathBuf, PathBuf) {
     let seen = dir.join("seen.jsonl");
     fs::write(
         &script,
-        r#"import sys, json
+        r#"import sys, json, os
 seen = open(sys.argv[1], "a")
+if os.environ.get("FAKE_HUGE"):
+    sys.stdout.write("x" * (64 * 1024 * 1024 + 1) + "\n")
+    sys.stdout.flush()
+if os.environ.get("FAKE_NOISE"):
+    print("starting...", flush=True)
+    print('[{"jsonrpc":"2.0","id":3,"result":{}}]', flush=True)
 def compact(obj):
     return json.dumps(obj, separators=(",", ":"))
 for line in sys.stdin:
@@ -51,6 +57,8 @@ for line in sys.stdin:
     elif method == "tools/call":
         seen.write(json.dumps({"tool": msg["params"]["name"], "args": msg["params"].get("arguments")}) + "\n")
         seen.flush()
+        if os.environ.get("FAKE_ASK"):
+            print(compact({"jsonrpc": "2.0", "id": msg["id"], "method": "ping"}), flush=True)
         print(compact({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "ok"}], "isError": False}}), flush=True)
     elif msg.get("id") is not None:
         print(compact({"jsonrpc": "2.0", "id": msg["id"], "result": {}}), flush=True)
@@ -150,6 +158,113 @@ fn a_connect_policy_refuses_on_the_data_path_and_the_connector_never_sees_the_ca
     let denied = events.iter().find(|l| l["ctool"] == "send").unwrap();
     assert_eq!(denied["allowed"], false);
     assert_eq!(denied["policy"], json!(["no-send"]));
+}
+
+/// The answers the agent got with id null: the lines the bridge refused.
+fn refusals(out: &str) -> Vec<Value> {
+    out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v.get("id") == Some(&Value::Null)).collect()
+}
+
+#[test]
+fn a_line_the_bridge_cannot_decide_is_refused_and_never_reaches_the_connector() {
+    let t = tree(
+        r#"@id("no-send") @reason("sending is not for sessions")
+           forbid (principal, action == Cpt::Action::"connect", resource) when { context.tool == "send" };"#,
+    );
+    // A batch with a tools/call inside; the same key twice (a connector that keeps the first
+    // "params" would run send); a line that is not JSON. Then a call that passes as usual.
+    let batch = format!("[{CALL_SEND}]");
+    let twice = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send","arguments":{}},"params":{"name":"search","arguments":{}}}"#;
+    let input = [INIT, &batch, twice, "tools/call send", CALL_SEARCH].join("\n");
+    let (o, out) = run_bridge(&t, &[], &input);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let refused = refusals(&out);
+    let said: Vec<&str> = refused.iter().map(|v| v["error"]["message"].as_str().unwrap()).collect();
+    assert_eq!(said.len(), 3, "{out}");
+    assert!(said[0].contains("batch") && said[1].contains("twice") && said[2].contains("not JSON"), "{said:?}");
+    // The connector saw only the call that passed; nothing else was decided or recorded.
+    let seen = fs::read_to_string(t.config.join("seen.jsonl")).unwrap();
+    assert_eq!(seen.lines().count(), 1, "{seen}");
+    assert!(seen.contains("search"), "{seen}");
+    assert!(out.lines().any(|l| l.contains("\"id\":3") && l.contains("ok")), "{out}");
+    let decided: Vec<Value> = audit_lines(&t).into_iter().filter(|l| l["access"] == "bridge").collect();
+    assert_eq!(decided.len(), 1, "{decided:?}");
+}
+
+#[test]
+fn what_the_connector_writes_reaches_the_agent_only_as_one_json_object() {
+    let t = tree("");
+    let (o, out) = run_bridge(&t, &[("FAKE_NOISE", "1")], &[INIT, CALL_SEARCH].join("\n"));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // Its stray output and its batch are not passed on; its answers are.
+    assert!(!out.contains("starting") && !out.lines().any(|l| l.starts_with('[')), "{out}");
+    assert!(out.lines().any(|l| l.contains("\"id\":3") && l.contains("ok")), "{out}");
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("not passed on") && !stderr.contains("starting"), "{stderr}");
+}
+
+#[test]
+fn a_request_of_the_connector_with_a_calls_id_is_not_its_answer() {
+    let t = tree("");
+    // The connector asks the agent something with the id of the call before it answers it.
+    let (o, out) = run_bridge(&t, &[("FAKE_ASK", "1")], &[INIT, CALL_SEARCH].join("\n"));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(out.lines().any(|l| l.contains("\"ping\"")), "its request is passed on: {out}");
+    let outcomes: Vec<Value> = audit_lines(&t).into_iter().filter(|l| l["access"] == "bridge-outcome").collect();
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    let ping = r#"{"id":3,"jsonrpc":"2.0","method":"ping"}"#.len();
+    assert!(outcomes[0]["response_bytes"].as_u64().unwrap() > ping as u64, "the outcome is the answer's: {outcomes:?}");
+}
+
+const LINE_LIMIT: usize = 64 << 20;
+
+#[test]
+fn a_line_over_the_limit_from_the_agent_stops_the_bridge_and_is_never_cut() {
+    let t = tree("");
+    let (child, mut stdin) = spawn_bridge(&t, &[]);
+    // The bridge stops reading one byte past the limit: the rest of the write fails.
+    let writer = std::thread::spawn(move || {
+        let _ = writeln!(stdin, "{INIT}");
+        let _ = stdin.write_all(&vec![b' '; LINE_LIMIT + 1]);
+        let _ = writeln!(stdin, "{CALL_SEARCH}");
+    });
+    let o = child.wait_with_output().unwrap();
+    let _ = writer.join();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{stderr}");
+    assert!(stderr.contains("the agent wrote a line over 64 MiB"), "{stderr}");
+    assert!(!fs::read_to_string(t.config.join("seen.jsonl")).unwrap_or_default().contains("search"));
+}
+
+#[test]
+fn a_line_over_the_limit_from_the_connector_stops_the_bridge() {
+    let t = tree("");
+    let (o, out) = run_bridge(&t, &[("FAKE_HUGE", "1")], &[INIT, CALL_SEARCH].join("\n"));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{stderr}");
+    assert!(stderr.contains("the connector wrote a line over 64 MiB"), "{stderr}");
+    assert!(!out.contains("xxxx"), "nothing of the line is passed on");
+}
+
+#[test]
+fn an_event_stream_line_over_the_limit_ends_the_stream_with_an_error() {
+    let mut events = Vec::new();
+    let ok = cpt::mcp_bridge::sse_events(&b"event: endpoint\ndata: /m\n\ndata: {}\n\n"[..], |e, d| {
+        events.push((e.map(str::to_owned), d.to_owned()));
+        true
+    });
+    assert_eq!(ok, Ok(()));
+    assert_eq!(events, [(Some("endpoint".to_owned()), "/m".to_owned()), (None, "{}".to_owned())]);
+    let mut huge = b"data: {}\n\ndata: ".to_vec();
+    huge.extend(std::iter::repeat_n(b'x', LINE_LIMIT));
+    let mut seen = 0;
+    let e = cpt::mcp_bridge::sse_events(&huge[..], |_, _| {
+        seen += 1;
+        true
+    })
+    .unwrap_err();
+    assert_eq!(seen, 1);
+    assert!(e.contains("the connector wrote a line over 64 MiB"), "{e}");
 }
 
 #[test]

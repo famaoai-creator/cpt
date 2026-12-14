@@ -187,7 +187,7 @@ cpt restore <世代> --missing                             # 今のコンパー�
 | `src/label.rs` | `[backup.<名前>]`（`path`、`include`、`memory`、`every`、`keep`、`claims`）と検査。宛先や申告を足す・変えるのは広げる変更 |
 | `src/agreement.rs` | `backup = true` / `false`（持ち主が書く。書かなければ読む側の申告で決まる） |
 | `src/dispose.rs` | `holdings` に世代を数え、`dispose` で世代の契約の部分を消す |
-| `src/autonomy.rs` | 判断 `backup` と `restore`、tick の `every`、パックの `close_requires_backup` |
+| `src/autonomy.rs`（判断の一覧 `DELEGABLE`、`OPT_IN` の `restore`・`replace`）、`src/autonomy/policy.rs`・`src/autonomy/load.rs`（パックの `close_requires_backup`）、`src/autonomy/kernel.rs`（その判定）、`src/cli/backup.rs` の `backups_tick`（tick の `every`） | 判断 `backup` と `restore`、tick の `every`、パックの `close_requires_backup` |
 | `src/cedar.rs`、`schemas/cpt-decisions.cedarschema` | `backup`・`restore` の `context`、`close` の `context.backed_up` |
 | `schemas/` | `cpt.bundle-1`、`cpt.backup-plan-1`、`cpt.restore-plan-1`、`cpt.bundle-put-1`（ワーカー契約） |
 | README | 「ライフサイクル」にバックアップと復元を足す |

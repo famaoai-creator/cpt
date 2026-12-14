@@ -52,15 +52,22 @@ impl Transport {
 const EVENT_LIMIT: usize = 16 << 20;
 
 /// The data of each event in an event stream, in order (`data:` lines joined by newlines).
-pub fn sse_events(r: impl Read, mut each: impl FnMut(Option<&str>, &str) -> bool) {
+/// A line over [`LINE_LIMIT`] ends the stream with an error, not cut; a stream that cannot
+/// be read further ends as it is.
+pub fn sse_events(r: impl Read, mut each: impl FnMut(Option<&str>, &str) -> bool) -> Result<(), String> {
     let mut event: Option<String> = None;
     let mut data = String::new();
-    for line in BufReader::new(r).lines() {
-        let Ok(line) = line else { break };
-        let line = line.strip_suffix('\r').unwrap_or(&line);
+    let mut r = BufReader::new(r);
+    loop {
+        let line = match cpt_client::files::read_line_at_most(&mut r, LINE_LIMIT as u64) {
+            Ok(Some(line)) => line,
+            Err(e) if cpt_client::files::too_large(&e).is_some() => return Err(too_long("the connector")),
+            Ok(None) | Err(_) => break,
+        };
+        let line = line.as_str();
         if line.is_empty() {
             if !data.is_empty() && !each(event.as_deref(), &data) {
-                return;
+                return Ok(());
             }
             event = None;
             data.clear();
@@ -79,6 +86,23 @@ pub fn sse_events(r: impl Read, mut each: impl FnMut(Option<&str>, &str) -> bool
     if !data.is_empty() {
         each(event.as_deref(), &data);
     }
+    Ok(())
+}
+
+/// The most bytes of one line read from the agent or the connector: the stdio JSON-RPC limit.
+const LINE_LIMIT: usize = crate::stdio_rpc::LINE_LIMIT;
+
+/// Why the bridge stopped: `who` wrote a line over [`LINE_LIMIT`].
+fn too_long(who: &str) -> String {
+    format!("{who} wrote a line over {} MiB, so the bridge stopped (a line is never cut)", LINE_LIMIT >> 20)
+}
+
+/// The agent's next line, at most [`LINE_LIMIT`] bytes; `Ok(None)` when it closed its side.
+fn agent_line(input: &mut impl BufRead) -> Result<Option<String>, String> {
+    cpt_client::files::read_line_at_most(input, LINE_LIMIT as u64).map_err(|e| match cpt_client::files::too_large(&e) {
+        Some(_) => too_long("the agent"),
+        None => e.to_string(),
+    })
 }
 
 /// A URL's scheme, host and port (the default port of its scheme when none is given).
@@ -157,6 +181,43 @@ impl Out {
     }
 }
 
+/// The one message an agent's line carries, or `None`: a line that is not one JSON object
+/// (a batch, not JSON, a key twice) is answered with a JSON-RPC error and never passed on.
+/// Its id cannot be read, so the error's id is null. Only what this returns is decided and
+/// relayed, serialized again: what the connector reads is what was decided.
+fn from_agent(out: &Out, line: &str) -> Option<Value> {
+    match cpt_adapter::mcp::message(line.as_bytes()) {
+        Ok(v) => Some(v),
+        Err(why) => {
+            out.fail(&json!({ "id": null }), &format!("cpt refused the message: {why}"));
+            None
+        }
+    }
+}
+
+/// The one message a connector's line carries, and its text serialized again; `None` (said
+/// on stderr, not passed on) for a line that is not one JSON object. So the agent reads only
+/// what the bridge read: an answer the bridge cannot see (in a batch, say) would reach the
+/// agent while its outcome went unrecorded.
+fn from_connector(data: &str) -> Option<(Value, String)> {
+    match cpt_adapter::mcp::message(data.as_bytes()) {
+        Ok(v) => {
+            let text = v.to_string();
+            Some((v, text))
+        }
+        Err(why) => {
+            eprintln!("cpt: the connector wrote what is not one JSON-RPC message ({why}); it is not passed on");
+            None
+        }
+    }
+}
+
+/// Whether `msg` is the agent's `initialize`, read from the message and not its text: a call
+/// whose arguments say "initialize" is not one, and does not hold up the lines after it.
+fn initializes(msg: &Value) -> bool {
+    msg.get("method").and_then(Value::as_str) == Some("initialize")
+}
+
 /// An HTTP client that follows no redirect. `stream`: for a long-lived event stream (no
 /// overall time limit); otherwise each exchange ends within 10 minutes.
 fn agent(stream: bool) -> ureq::Agent {
@@ -213,15 +274,23 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
     let agent = agent(false);
     let session: Arc<Mutex<Option<String>>> = Arc::default();
     let mut workers = Vec::new();
-    for line in std::io::stdin().lock().lines() {
-        let line = line.map_err(|e| e.to_string())?;
+    let mut input = std::io::stdin().lock();
+    // The agent's side ends when it closes, or with why it could not be read: either way the
+    // calls on their way end as below.
+    let stopped = loop {
+        let line = match agent_line(&mut input) {
+            Ok(Some(line)) => line,
+            Ok(None) => break Ok(()),
+            Err(why) => break Err(why),
+        };
         if line.trim().is_empty() {
             continue;
         }
+        let Some(msg) = from_agent(&out, &line) else { continue };
+        let line = msg.to_string();
         let (agent, session, out, url, headers, policy) = (agent.clone(), session.clone(), out.clone(), url.to_owned(), headers.to_vec(), policy.clone());
-        let initialize = line.contains("\"initialize\"");
+        let initialize = initializes(&msg);
         let work = move || {
-            let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
             let id = msg.get("id").cloned();
             let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
             let args = cpt_adapter::mcp::tool_call(&msg).map(|(_, args)| args);
@@ -276,28 +345,31 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
             if event_stream {
                 let reader = resp.into_body().into_reader();
                 let mut answered = false;
-                sse_events(reader, |_, data| {
-                    let v: serde_json::Value = serde_json::from_str(data).unwrap_or_default();
+                let read = sse_events(reader, |_, data| {
+                    let Some((v, data)) = from_connector(data) else { return true };
                     answered = v.get("id") == id.as_ref() && answers(&v);
                     if answered && is_call {
                         policy.outcome(id.as_ref(), &tool, data.as_bytes());
                     }
-                    out.line(data);
+                    out.line(&data);
                     // The stream may stay open: stop at the answer to this message.
                     !answered
                 });
                 if !answered {
-                    let why = "the connector's stream ended before its answer";
-                    unanswered(why, why);
+                    let why = read.err().unwrap_or_else(|| "the connector's stream ended before its answer".into());
+                    unanswered(&why, &why);
                 }
             } else {
                 match resp.body_mut().with_config().limit(64 << 20).read_to_string() {
                     Ok(b) if !b.trim().is_empty() => {
-                        let answer = serde_json::from_str(&b).is_ok_and(|v| answers(&v));
-                        if answer && is_call {
-                            policy.outcome(id.as_ref(), &tool, b.as_bytes());
+                        let read = from_connector(&b);
+                        let answer = read.as_ref().is_some_and(|(v, _)| answers(v));
+                        if let Some((_, b)) = &read {
+                            if answer && is_call {
+                                policy.outcome(id.as_ref(), &tool, b.as_bytes());
+                            }
+                            out.line(b);
                         }
-                        out.line(&b);
                         if !answer {
                             let why = "the connector's answer cannot be read";
                             unanswered(why, why);
@@ -315,7 +387,7 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
             workers.push(std::thread::spawn(work));
             workers.retain(|w| !w.is_finished());
         }
-    }
+    };
     // Answers still on their way get a little time; a connector that hangs does not keep
     // the bridge (and the secrets in its memory) alive.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -331,7 +403,7 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
         }
         let _ = req.call();
     }
-    Ok(())
+    stopped
 }
 
 fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Policy>, own_call: bool) -> Result<(), String> {
@@ -352,7 +424,7 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
         let (endpoint, out, base, pending, policy) = (endpoint.clone(), out.clone(), url.to_owned(), pending.clone(), policy.clone());
         let reader = resp.into_body().into_reader();
         std::thread::spawn(move || {
-            sse_events(reader, |event, data| {
+            let read = sse_events(reader, |event, data| {
                 if event == Some("endpoint") {
                     let target = resolve(&base, data.trim());
                     // Only on the configured origin: the headers carry secrets.
@@ -363,21 +435,24 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
                         *e = Some(target);
                         endpoint.1.notify_all();
                     }
-                } else {
-                    let v: Value = serde_json::from_str(data).unwrap_or_default();
+                } else if let Some((v, data)) = from_connector(data) {
                     // The connector's own requests have ids too: only an answer takes the call.
                     if let Some(id) = v.get("id").filter(|_| answers(&v)) {
                         if let Some(tool) = pending.lock().ok().and_then(|mut p| p.remove(id)) {
                             policy.outcome(Some(id), &tool, data.as_bytes());
                         }
                     }
-                    out.line(data);
+                    out.line(&data);
                 }
                 true
             });
             // The stream ended: so does the bridge, once the writes no answer can come for
             // any more are recorded.
             policy.ended();
+            if let Err(why) = read {
+                eprintln!("cpt: {why}");
+                std::process::exit(1);
+            }
             std::process::exit(0);
         });
     }
@@ -386,12 +461,18 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
         let (g, _) = endpoint.1.wait_timeout_while(g, std::time::Duration::from_secs(30), |e| e.is_none()).map_err(|_| "poisoned")?;
         g.clone().ok_or("the connector named no endpoint on its own origin")?
     };
-    for line in std::io::stdin().lock().lines() {
-        let line = line.map_err(|e| e.to_string())?;
+    let mut input = std::io::stdin().lock();
+    let stopped = loop {
+        let line = match agent_line(&mut input) {
+            Ok(Some(line)) => line,
+            Ok(None) => break Ok(()),
+            Err(why) => break Err(why),
+        };
         if line.trim().is_empty() {
             continue;
         }
-        let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+        let Some(msg) = from_agent(&out, &line) else { continue };
+        let line = msg.to_string();
         let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
         let args = cpt_adapter::mcp::tool_call(&msg).map(|(_, args)| args);
         let is_call = args.is_some();
@@ -435,13 +516,13 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
             }
             Err(e) => unanswered("cannot reach the connector", &format!("cannot reach the connector: {e}")),
         }
-    }
+    };
     // As over HTTP: the answers to writes get a little time to come.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while policy.awaits() && std::time::Instant::now() < until {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    Ok(())
+    stopped
 }
 
 // ---------------------------------------------------------------------------
@@ -981,15 +1062,23 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
     let reader = {
         let (out, pending, policy, closing) = (out.clone(), pending.clone(), policy.clone(), closing.clone());
         std::thread::spawn(move || {
-            use std::io::BufRead;
-            let reader = std::io::BufReader::new(child_out);
-            for line in reader.lines() {
-                let Ok(line) = line else { break };
+            let mut reader = std::io::BufReader::new(child_out);
+            let mut why = "the connector ended before the session did".to_owned();
+            loop {
+                let line = match cpt_client::files::read_line_at_most(&mut reader, LINE_LIMIT as u64) {
+                    Ok(Some(line)) => line,
+                    Err(e) if cpt_client::files::too_large(&e).is_some() => {
+                        why = too_long("the connector");
+                        break;
+                    }
+                    Ok(None) | Err(_) => break,
+                };
                 if line.trim().is_empty() {
                     continue;
                 }
-                let v: Value = serde_json::from_str(&line).unwrap_or_default();
-                if let Some(id) = v.get("id").cloned() {
+                let Some((v, line)) = from_connector(&line) else { continue };
+                // The connector's own requests have ids too: only an answer takes the call.
+                if let Some(id) = v.get("id").filter(|_| answers(&v)).cloned() {
                     if let Some(tool) = pending.lock().ok().and_then(|mut p| p.remove(&id)) {
                         policy.outcome(Some(&id), &tool, line.as_bytes());
                     }
@@ -1004,18 +1093,23 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
             // While the agent still talks to it, the bridge ends with it, at once, so whoever
             // waits for an answer (an agent, `cpt act`) knows now and not after a timeout.
             if !closing.load(std::sync::atomic::Ordering::SeqCst) {
-                eprintln!("cpt: the connector ended before the session did");
+                eprintln!("cpt: {why}");
                 std::process::exit(1);
             }
         })
     };
 
-    for line in std::io::stdin().lock().lines() {
-        let line = line.map_err(|e| e.to_string())?;
+    let mut input = std::io::stdin().lock();
+    let stopped = loop {
+        let line = match agent_line(&mut input) {
+            Ok(Some(line)) => line,
+            Ok(None) => break Ok(()),
+            Err(why) => break Err(why),
+        };
         if line.trim().is_empty() {
             continue;
         }
-        let msg: Value = serde_json::from_str(&line).unwrap_or_default();
+        let Some(msg) = from_agent(&out, &line) else { continue };
         if let Some((tool, args)) = cpt_adapter::mcp::tool_call(&msg) {
             let tool = tool.to_owned();
             match policy.decide(msg.get("id"), &tool, &args) {
@@ -1035,12 +1129,13 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
                 }
             }
         }
-        if writeln!(child_in, "{line}").and_then(|_| child_in.flush()).is_err() {
+        // What was decided, not the line it came in.
+        if writeln!(child_in, "{msg}").and_then(|_| child_in.flush()).is_err() {
             // The connector is gone: what remains is its end, which the reader records once it
             // has read the answers that came before it.
-            break;
+            break Ok(());
         }
-    }
+    };
     closing.store(true, std::sync::atomic::Ordering::SeqCst);
     drop(child_in);
     // Let answers on their way arrive; a connector that hangs does not keep the bridge
@@ -1060,7 +1155,7 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
     // The child's end closes its stdout: answers already on their way are forwarded
     // before the bridge ends, not dropped with it.
     let _ = reader.join();
-    Ok(())
+    stopped
 }
 
 /// What pairs a call with its answer: its JSON-RPC id, else (no id) its tool.
@@ -1068,5 +1163,18 @@ fn call_key(call: Option<&Value>, tool: &str) -> String {
     match call {
         Some(id) if !id.is_null() => format!("id:{id}"),
         _ => format!("tool:{tool}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_initialize_request_is_initialize() {
+        assert!(initializes(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })));
+        let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "search", "arguments": { "q": "initialize" } } });
+        assert!(!initializes(&call));
+        assert!(!initializes(&json!({ "id": 3, "result": { "method": "initialize" } })));
     }
 }
