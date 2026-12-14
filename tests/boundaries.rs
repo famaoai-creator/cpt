@@ -410,6 +410,7 @@ fn generation_and_pricing_rules_have_one_implementation_in_the_crates() {
         "outside its approved time window",
         "fn tally(",
         "fn full(",
+        "cpt reads no issue of the case until it is fixed",
     ];
     let found: Vec<String> =
         core_code().into_iter().filter_map(|(f, n, line)| rules.iter().find(|r| line.contains(*r)).map(|r| format!("src/{f}:{n}: {r}"))).collect();
@@ -875,6 +876,21 @@ fn pure_policy_reads_no_clock_and_decides_the_grace_alone() {
     }
     let host = fs::read_to_string(root.join("src/expiry.rs")).unwrap();
     assert!(!host.contains("GRACE_TOOLS.contains"), "src/expiry.rs decides the grace again: call cpt_core::expiry::allows");
+}
+
+/// `cpt-work` restores state from what the host passes in: the decisions ledger's lines come
+/// from the host's reading of the audit log, and the views' times as values. The crate reads
+/// no clock, file, environment or process (a line's own times are read by `cpt_core::clock`).
+#[test]
+fn work_replay_reads_no_clock_or_file() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for entry in fs::read_dir(root.join("crates/cpt-work/src")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        for io in ["std::time", "SystemTime", "Instant", "now_unix", "std::fs", "std::env", "std::process", "std::net"] {
+            assert!(!text.contains(io), "{} uses {io}: the host reads the ledger and passes the times in", path.display());
+        }
+    }
 }
 
 /// The CPAL device driver is the only crate that knows CPAL. The host reaches it through
