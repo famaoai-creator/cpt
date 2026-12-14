@@ -9,6 +9,18 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
     let run = std::env::var("CPT_RUN").ok();
     let who = who_for(session.as_ref(), run.as_deref());
 
+    let args = &rest[1..];
+    if rest[0] == "diff" {
+        let usage = "usage: cpt document diff <before> <after> (exactly two files, no options)";
+        let [before, after] = args else { return Err(usage.into()) };
+        if before.starts_with('-') || after.starts_with('-') {
+            return Err(usage.into());
+        }
+        let diff = cpt::document::diff(Path::new(before), Path::new(after), cwd, &who)?;
+        print_json("", &diff);
+        return Ok(ExitCode::SUCCESS);
+    }
+
     let mut positional: Vec<&str> = Vec::new();
     let mut out: Option<&str> = None;
     let mut pages: Option<&str> = None;
@@ -21,7 +33,6 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
     let (mut password, mut owner_password) = (None, None);
     let (mut x, mut y, mut width, mut height) = (None, None, None, None);
     let (mut text, mut size, mut opacity) = (None, None, None);
-    let args = &rest[1..];
     // pdf's sub-operation is positional too (extract/rotate/...).
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -87,15 +98,6 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
             let file = positional.first().ok_or_else(|| usage_of(&["document"]))?;
             let result = cpt::document::check(Path::new(file), cwd, &who)?;
             print_json("", &result);
-        }
-        "diff" => {
-            if out.is_some() || pages.is_some() || degrees.is_some() || !pairs.is_empty() || !cells.is_empty() || !sets.is_empty() {
-                return Err("cpt document diff takes only two files".into());
-            }
-            let before = positional.first().ok_or_else(|| usage_of(&["document"]))?;
-            let after = positional.get(1).ok_or("cpt document diff takes a before and an after file")?;
-            let diff = cpt::document::diff(Path::new(before), Path::new(after), cwd, &who)?;
-            print_json("", &diff);
         }
         "pptx" => {
             let sub = positional.first().copied().ok_or_else(|| usage_of(&["document", "pptx"]))?;

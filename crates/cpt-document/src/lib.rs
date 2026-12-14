@@ -4,6 +4,7 @@
 
 mod check;
 mod design;
+mod diff;
 mod fallback;
 mod html;
 mod images;
@@ -20,6 +21,7 @@ mod url;
 
 pub use check::{check_read, Finding};
 pub use design::{parse_design, render_design, DesignDocument, DesignSection};
+pub use diff::compare_reads;
 pub use images::{extract_images, image_fingerprint, ExtractedImage, ExtractedImages};
 pub use model::{DocumentImage, DocumentOcr, DocumentRead, DocumentSection, DocumentTable, ReadOutput};
 pub use render::{render_markdown, RenderReport, RenderTarget};

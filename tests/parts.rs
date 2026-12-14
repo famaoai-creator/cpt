@@ -427,6 +427,34 @@ fn document_digest_reports_structure_and_is_audited() {
 }
 
 #[test]
+fn document_diff_rejects_extra_arguments_before_reading() {
+    let t = Tree::new();
+    for extra in ["third.txt", "--force"] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .env_clear()
+            .env("CPT_STATE_DIR", &t.state)
+            .current_dir(t.p("b"))
+            .args(["document", "diff", "before.txt", "after.txt", extra])
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let message = String::from_utf8_lossy(&output.stderr);
+        assert!(message.contains("exactly two files"), "{message}");
+    }
+}
+
+#[test]
+fn document_diff_rejects_oversize_input_before_parsing() {
+    let t = Tree::new();
+    let input = t.p("b/large.txt");
+    fs::File::create(&input).unwrap().set_len(cpt_document::ops::MAX_OP_INPUT_BYTES as u64 + 1).unwrap();
+    let b = Tree::b();
+    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let err = cpt::document::diff(&input, &input, &t.p("b"), &who).unwrap_err();
+    assert!(err.contains("exceeds 256 MiB"), "{err}");
+}
+
+#[test]
 fn document_diff_compares_as_cpt_reads_and_is_audited() {
     let t = Tree::new();
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/cpt-document/tests/fixtures/japanese-table.pdf");
