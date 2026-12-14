@@ -446,6 +446,11 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         (".mcp.json", "an agent's project MCP file"),
         ("\"--mcp-config", "an agent's MCP argument"),
         ("--strict-mcp-config", "an agent's MCP argument"),
+        // Live audio devices are the CPAL driver's (crates/cpt-cpal).
+        ("use cpal", "an audio device library used by the core"),
+        ("cpal::default_host", "an audio device library used by the core"),
+        ("cpal::Stream", "an audio device library used by the core"),
+        ("RingBuffer", "the audio driver's queues used by the core"),
         // Reading MP4 boxes is cpt_adapter::driver::media::mp4's: one reader for every video.
         ("b\"ftyp\"", "an MP4 box read by the core"),
         ("b\"moof\"", "an MP4 box read by the core"),
@@ -714,6 +719,47 @@ fn pure_policy_builds_without_the_runtime_or_extensions() {
     let table: toml::Table = toml::from_str(&manifest).unwrap();
     for key in ["dependencies", "build-dependencies", "target"] {
         assert!(!table.contains_key(key), "keep enforcement inputs in the host: {key}");
+    }
+}
+
+/// The CPAL device driver is the only crate that knows CPAL. The host reaches it through
+/// the features `cpal-input` and `cpal-playback` (on by default), and names neither CPAL nor
+/// its queues in any dependency table, so the core cannot use them even without `use cpal`.
+#[test]
+fn live_audio_devices_are_reached_only_through_the_cpal_driver() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let host = fs::read_to_string(root.join("Cargo.toml")).unwrap().parse::<toml::Table>().unwrap();
+    let mut tables = vec![("dependencies".to_owned(), &host["dependencies"])];
+    for key in ["dev-dependencies", "build-dependencies"] {
+        tables.extend(host.get(key).map(|t| (key.to_owned(), t)));
+    }
+    for (target, spec) in host.get("target").and_then(|t| t.as_table()).into_iter().flatten() {
+        for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            tables.extend(spec.get(key).map(|t| (format!("target.{target}.{key}"), t)));
+        }
+    }
+    for (table, deps) in tables {
+        for (name, spec) in deps.as_table().unwrap() {
+            let package = spec.get("package").and_then(|s| s.as_str()).unwrap_or(name);
+            assert!(!["cpal", "rtrb"].contains(&package), "the host depends on {package} in [{table}]; live audio belongs to crates/cpt-cpal");
+        }
+    }
+    let driver = &host["dependencies"]["cpt-cpal"];
+    assert_eq!(driver.get("optional").and_then(|o| o.as_bool()), Some(true), "cpt-cpal must stay behind a feature");
+    let features = host["features"].as_table().unwrap();
+    for feature in ["cpal-input", "cpal-playback"] {
+        assert_eq!(features[feature].as_array().unwrap(), &vec![toml::Value::from("dep:cpt-cpal")], "{feature}");
+        assert!(features["default"].as_array().unwrap().contains(&toml::Value::from(feature)), "{feature} is no longer on by default");
+    }
+    let enabling: Vec<_> = features
+        .iter()
+        .filter(|(_, v)| v.as_array().unwrap().iter().any(|f| f.as_str().is_some_and(|f| f.contains("cpt-cpal"))))
+        .map(|(k, _)| k.as_str())
+        .collect();
+    assert_eq!(enabling, ["cpal-input", "cpal-playback"], "only the CPAL features build the driver");
+    let manifest = fs::read_to_string(root.join("crates/cpt-cpal/Cargo.toml")).unwrap().parse::<toml::Table>().unwrap();
+    for (name, _) in manifest["dependencies"].as_table().unwrap() {
+        assert!(["cpal", "rtrb", "cpt-adapter", "cpt-client", "serde_json"].contains(&name.as_str()), "unexpected cpt-cpal dependency {name}");
     }
 }
 

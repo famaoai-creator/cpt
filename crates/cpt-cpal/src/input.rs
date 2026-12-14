@@ -1,12 +1,14 @@
-use super::Input;
+//! Live capture through CPAL: one or two inputs, resampled to cpt's PCM, aligned and kept
+//! in step, written as interleaved frames to the host's pipe. The host authorizes, bounds and
+//! owns the pipe; device callbacks never lock, allocate or call back into the host.
 use cpal::{
     traits::{DeviceTrait, HostTrait, StreamTrait},
     FromSample, SizedSample,
 };
+use cpt_adapter::driver::media::Input;
 use cpt_client::pcm::{Resampler, FRAME_SAMPLES, SAMPLE_RATE};
 use rtrb::{Consumer, Producer, RingBuffer};
 use std::{
-    io::{IsTerminal, Write},
     sync::{
         atomic::{AtomicIsize, AtomicUsize, Ordering},
         mpsc, Arc,
@@ -14,7 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub(super) fn inputs() -> Result<Vec<Input>, String> {
+/// The inputs of the default host, in its order.
+pub fn inputs() -> Result<Vec<Input>, String> {
     cpal::default_host()
         .input_devices()
         .map_err(|e| format!("CPAL input inventory: {e}"))?
@@ -194,48 +197,23 @@ impl Source {
     }
 }
 
-// Keep a slow downstream reader from blocking revocation. The writer owns
-// only a duplicate pipe handle and at most one packet. Never queue a second
-// packet until the previous write is acknowledged.
-type Pipe = (mpsc::SyncSender<Vec<u8>>, mpsc::Receiver<std::io::Result<()>>);
-fn writer() -> Result<Pipe, String> {
-    let out = std::io::stdout();
-    if out.is_terminal() {
-        return Err("PCM stream requires redirected stdout".into());
-    }
-    #[cfg(unix)]
-    let handle = {
-        use std::os::fd::AsFd;
-        out.as_fd().try_clone_to_owned()
-    };
-    #[cfg(windows)]
-    let handle = {
-        use std::os::windows::io::AsHandle;
-        out.as_handle().try_clone_to_owned()
-    };
-    let mut pipe = std::fs::File::from(handle.map_err(|e| e.to_string())?);
-    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
-    let (ack, done) = mpsc::sync_channel(1);
-    std::thread::Builder::new()
-        .spawn(move || {
-            for packet in rx {
-                if ack.send(pipe.write_all(&packet)).is_err() {
-                    break;
-                }
-            }
-        })
-        .map_err(|e| e.to_string())?;
-    Ok((tx, done))
-}
+/// The host's pipe to the reader of the frames: a channel of one packet and the
+/// acknowledgement of each write. A slow reader cannot block revocation (the host's writer
+/// owns the handle and at most one packet).
+pub type Pipe = (mpsc::SyncSender<Vec<u8>>, mpsc::Receiver<std::io::Result<()>>);
 
-pub(super) fn stream(
+/// Captures `seconds` from `first` (and `second`, aligned with it) into `pipe`. Without a
+/// pipe it is a probe: it takes one second of samples and writes nothing. `authorize` is
+/// called before each device opens and starts, every 100 ms, and at the end. The frames
+/// delivered, and the tracks' statistics.
+pub fn stream(
     first: &Input,
     second: Option<&Input>,
     seconds: u32,
-    probe: bool,
+    pipe: Option<Pipe>,
     mut authorize: impl FnMut() -> Result<(), String>,
 ) -> Result<(usize, serde_json::Value), String> {
-    let pipe = if probe { None } else { Some(writer()?) };
+    let probe = pipe.is_none();
     let origin = Instant::now();
     let mut aligned = second.is_none();
     let mut drift = Drift::default();

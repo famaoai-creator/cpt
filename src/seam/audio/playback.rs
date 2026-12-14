@@ -4,14 +4,11 @@ use cpt_adapter::driver::media::{PlaybackOutput, PLAY};
 use std::io::{self, IsTerminal, Read};
 use std::time::{Duration, Instant};
 
-#[cfg(feature = "cpal-playback")]
-mod native;
-
 impl CaptureDevices {
     pub(crate) fn playback_outputs() -> Result<serde_json::Value, String> {
         #[cfg(feature = "cpal-playback")]
         {
-            native::outputs()
+            cpt_cpal::playback::outputs()
         }
         #[cfg(not(feature = "cpal-playback"))]
         {
@@ -51,7 +48,7 @@ impl CaptureDevices {
             PlaybackOutput::Ffplay => Err("external playback requires the Unix PCM host seam".into()),
             #[cfg(feature = "cpal-playback")]
             PlaybackOutput::Cpal { device_id, volume_percent } => {
-                Ok(Box::new(native::Player::new(device_id.as_deref(), volume_percent.unwrap_or(100), _metered)?))
+                Ok(Box::new(cpt_cpal::playback::Player::new(device_id.as_deref(), volume_percent.unwrap_or(100), _metered)?))
             }
             #[cfg(not(feature = "cpal-playback"))]
             PlaybackOutput::Cpal { .. } => Err("CPAL output requires building cpt with --features cpal-playback".into()),
@@ -114,6 +111,26 @@ trait Output {
     fn write(&mut self, pcm: &[u8], check: &mut Check<'_>) -> Result<(), String>;
     fn reset(&mut self);
     fn finish(&mut self, check: &mut Check<'_>) -> Result<(), String>;
+}
+
+/// The CPAL device driver's player, as one of the outputs.
+#[cfg(feature = "cpal-playback")]
+impl Output for cpt_cpal::playback::Player<'_> {
+    fn report(&self) -> Option<serde_json::Value> {
+        cpt_cpal::playback::Player::report(self)
+    }
+    fn check(&mut self) -> Result<(), String> {
+        cpt_cpal::playback::Player::check(self)
+    }
+    fn write(&mut self, pcm: &[u8], check: &mut Check<'_>) -> Result<(), String> {
+        cpt_cpal::playback::Player::write(self, pcm, check)
+    }
+    fn reset(&mut self) {
+        cpt_cpal::playback::Player::reset(self)
+    }
+    fn finish(&mut self, check: &mut Check<'_>) -> Result<(), String> {
+        cpt_cpal::playback::Player::finish(self, check)
+    }
 }
 
 fn retry(error: &io::Error) -> bool {

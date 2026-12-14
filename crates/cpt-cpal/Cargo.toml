@@ -1,0 +1,20 @@
+# The native audio device driver: live capture and playback through CPAL (CoreAudio,
+# WASAPI, ALSA). cpt's host starts and bounds it (`stream_input = "cpal"`, the `cpal`
+# playback output); only this crate knows CPAL. Linux needs ALSA's headers to build it.
+[package]
+name = "cpt-cpal"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+# The devices' streams.
+cpal = "0.17.3"
+# Lock-free queues between the device callbacks and the host's thread.
+rtrb = "0.4"
+# The device type the host chose (driver::media::Input).
+cpt-adapter = { path = "../cpt-adapter" }
+# cpt's PCM: frame size, sample rate, resampling.
+cpt-client = { path = "../cpt-client" }
+serde_json = "1"

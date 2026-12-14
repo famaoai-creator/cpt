@@ -30,6 +30,7 @@ OUTSIDE = (
     "drivers/",
     "crates/cpt-document/",
     "crates/cpt-perception/",
+    "crates/cpt-cpal/",
     "crates/cpt-adapter/src/builtin/",
     "crates/cpt-adapter/src/driver/",
     "crates/cpt-adapter/src/ask_event.rs",

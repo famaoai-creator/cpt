@@ -6,17 +6,17 @@ description = "Minimal compartment model: per-folder labels decide who may read 
 license = "MIT"
 
 [workspace]
-members = [".", "crates/cpt-core", "crates/cpt-work", "crates/cpt-services", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "crates/cpt-perception", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/desk", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser", "projects/box", "adapters/channel-slack", "adapters/bundle-put-folder"]
+members = [".", "crates/cpt-core", "crates/cpt-work", "crates/cpt-services", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "crates/cpt-perception", "crates/cpt-cpal", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/desk", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser", "projects/box", "adapters/channel-slack", "adapters/bundle-put-folder"]
 
 [features]
 default = ["cpal-input", "cpal-playback"]
-cpal-input = ["dep:cpal", "dep:rtrb"]
-cpal-playback = ["dep:cpal", "dep:rtrb"]
+# Live input and playback through the CPAL device driver (crates/cpt-cpal).
+cpal-input = ["dep:cpt-cpal"]
+cpal-playback = ["dep:cpt-cpal"]
 
 [dependencies]
 tempfile = "3"
-cpal = { version = "0.17.3", optional = true }
-rtrb = { version = "0.4", optional = true }
+cpt-cpal = { path = "crates/cpt-cpal", optional = true }
 cpt-services = { path = "crates/cpt-services" }
 cpt-work = { path = "crates/cpt-work" }
 cpt-core = { path = "crates/cpt-core" }

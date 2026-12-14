@@ -38,6 +38,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
 | モデルごとのコンテキストの上限 | アダプターの `Describe::model_limits`（`models.toml` で上書き可） |
 | エージェント固有の MCP 設定の扱い | アダプターの `Describe::mcp`（宣言の無いアダプターは起動しない） |
 | どの設定が呼び先の URL か | アダプターの `Describe::endpoint_setting` |
+| CPAL によるライブの音声入力と再生（機器の列挙、ストリーム、再サンプル、ずれの補正） | `crates/cpt-cpal`（許可、時間と量の上限、標準入出力のパイプ、監査はホスト。機能 `cpal-input`・`cpal-playback` で組み込む） |
 | 同梱するツールのレシピ | `crates/cpt-adapter/tool-runtimes/` と `cpt_adapter::driver::runtimes::BUNDLED`（形式は中核のまま） |
 | 知覚エンジンの宣言と組み込みの登録順 | `crates/cpt-perception`（ツールごとの呼び方の表、OCR helper、組み込みの知覚ドライバーを含む） |
 
