@@ -22,7 +22,7 @@ use cpt_adapter::ask_event::{acp_server as acp, AskEvent};
 use cpt_services::act::ANSWER_WAIT;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -107,33 +107,15 @@ pub struct HookSays {
 /// Run the hook command with one event. `fail_closed`: an error refuses.
 pub fn hook(command: &str, payload: &Value, fail_closed: bool) -> HookSays {
     let run = || -> Result<Heard, String> {
-        let mut child = crate::platform::shell(command)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot start the hook: {e}"))?;
-        let input = payload.to_string();
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut stdout = child.stdout.take().ok_or("no stdout")?;
-        std::thread::spawn(move || {
-            let mut s = Vec::new();
-            let _ = (&mut stdout).take(HOOK_OUTPUT as u64 + 1).read_to_end(&mut s);
-            let _ = tx.send(s);
-        });
-        let out = match rx.recv_timeout(HOOK_TIMEOUT) {
-            Ok(s) => s,
-            Err(_) => {
-                let _ = child.kill();
-                return Err("the hook did not answer".into());
-            }
+        let bounds = crate::runtime::Bounds {
+            stdin: crate::runtime::Stdin::Bytes(payload.to_string().into_bytes()),
+            ..crate::runtime::Bounds::new(Some(HOOK_TIMEOUT), HOOK_OUTPUT)
         };
-        let _ = writer.join();
-        let status = child.wait().map_err(|e| e.to_string())?;
-        let cut = out.len() > HOOK_OUTPUT;
-        Ok(Heard { out: String::from_utf8_lossy(&out).into_owned(), ok: status.success(), cut })
+        let ran = crate::runtime::run_bounded(crate::platform::shell(command), bounds).map_err(|e| format!("cannot start the hook: {e}"))?;
+        if ran.timed_out {
+            return Err("the hook did not answer".into());
+        }
+        Ok(Heard { out: String::from_utf8_lossy(&ran.output.stdout).into_owned(), ok: ran.output.status.success(), cut: ran.truncated.stdout })
     };
     says(run(), fail_closed)
 }
@@ -951,5 +933,14 @@ mod tests {
         let says = hook(&format!("cat >/dev/null; head -c {} /dev/zero", HOOK_OUTPUT + 1), &json!({}), false);
         assert!(says.deny.as_deref().is_some_and(|r| r.contains("cut")), "{says:?}");
         assert_eq!(hook("cat >/dev/null; echo '{}'", &json!({}), false), HookSays::default());
+        // The event reaches it on stdin; a hook that answers with what it read blocks here.
+        let says = hook("cat", &json!({ "decision": "block", "reason": "not yet" }), false);
+        assert_eq!(says.block.as_deref(), Some("not yet"));
+        // What it leaves holding its output is waited for no longer than the grace: then
+        // the answer is cut, and refuses.
+        let started = std::time::Instant::now();
+        let says = hook("cat >/dev/null; echo '{}'; (sleep 30) & exit 0", &json!({}), false);
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(says.deny.as_deref().is_some_and(|r| r.contains("cut")), "{says:?}");
     }
 }
