@@ -140,7 +140,8 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
     if !ok_name {
         return Err(format!("adapter name {:?}: use lowercase letters, digits, '-' and '_', a letter or digit first, at most 63", d.name));
     }
-    if !builtin && (by_name(&d.name).is_some() || ["cpt", "llm", "web", "claude-ai"].contains(&d.name.as_str())) {
+    // `llm` is a connection's kind (`kind = "llm"`), not a name, but reads as one.
+    if !builtin && (by_name(&d.name).is_some() || crate::connect::reserved(&d.name) || d.name == "llm") {
         return Err(format!("adapter name '{}' is taken", d.name));
     }
     let suffix_ok =
