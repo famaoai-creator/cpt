@@ -266,22 +266,20 @@ fn new_id() -> String {
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
-/// The key `key_command` prints, asked once, within `deadline`. It runs in a process group
-/// of its own, stopped with what it started at the deadline: one that waits for a password
-/// typed at the terminal waits there until then, so its store is unlocked first.
+/// The key `key_command` prints, asked once, within `deadline`. It stays in cpt's process
+/// group and shares cpt's stderr, so one that asks for a password at the terminal can; at
+/// the deadline it is stopped.
 fn key_from(prog: &str, args: &[String], deadline: Duration) -> Result<String, String> {
     let mut c = Command::new(prog);
     c.args(args);
-    let ran = crate::runtime::run_bounded(c, crate::runtime::Bounds::new(Some(deadline), KEY_OUTPUT)).map_err(|e| format!("key_command {prog}: {e}"))?;
+    let bounds = crate::runtime::Bounds { group: false, ..crate::runtime::Bounds::new(Some(deadline), KEY_OUTPUT) };
+    let ran = crate::runtime::run_bounded(c, bounds).map_err(|e| format!("key_command {prog}: {e}"))?;
     if ran.timed_out {
         return Err(format!(
             "key_command {prog} printed no key within {} s and was stopped: make it answer sooner (unlock its store first), or keep the key with `cpt secret set` and name it in key_secret",
             deadline.as_secs()
         ));
     }
-    // What it said goes to cpt's stderr as it did when it shared it, never into an error
-    // that may be kept.
-    let _ = std::io::stderr().write_all(&ran.output.stderr);
     if !ran.output.status.success() {
         return Err(format!("key_command {prog} failed ({})", ran.output.status));
     }

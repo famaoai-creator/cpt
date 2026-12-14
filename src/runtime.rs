@@ -917,8 +917,11 @@ pub struct Bounds<'a> {
     pub stdin: Stdin,
     /// Asked before it starts and while it runs: an error stops it and is the answer.
     pub check: &'a dyn Fn() -> Result<(), String>,
-    /// Make it the head of a process group of its own ([`crate::platform::isolate`]).
-    /// `false` only for a program that makes its own session (its group is still its pid).
+    /// Make it the head of a process group of its own ([`crate::platform::isolate`]), so
+    /// what it starts ends with it. `false`: it stays in cpt's group and shares cpt's stderr
+    /// (and so the terminal), for a program that may ask the person there. Then nothing is
+    /// stopped by group: only the program is killed at the deadline, before it is reaped,
+    /// and what it started is left, as it would be after a program that heads no group.
     pub group: bool,
     /// End what it leaves running as soon as it ends (unix). Otherwise what it started may
     /// hold its output open for `grace` before it is ended.
@@ -991,7 +994,7 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
             Some(bytes)
         }
     };
-    c.stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.stdout(Stdio::piped()).stderr(if b.group { Stdio::piped() } else { Stdio::inherit() });
     if b.group {
         crate::platform::isolate(&mut c);
     }
@@ -1041,8 +1044,9 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     };
     // What it left in its group ends now (a group with members keeps its id, so the pid is
     // not someone else's yet), or once it has held the pipes past the grace.
+    // A program that heads no group has none by its pid, and its pid may be another's now.
     #[cfg(unix)]
-    if b.end_leftovers {
+    if b.end_leftovers && b.group {
         crate::platform::stop(pid, crate::platform::Stop::Tree);
     }
     let finished = || out_reader.is_finished() && err_reader.is_finished();
@@ -1053,7 +1057,7 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     // A stream held open past the grace is cut: what holds it is stopped, and what it
     // would have written is not there.
     let held = (!out_reader.is_finished(), !err_reader.is_finished());
-    if !finished() {
+    if !finished() && b.group {
         crate::platform::stop(pid, crate::platform::Stop::Tree);
         let more = std::time::Instant::now();
         while !finished() && more.elapsed() < Duration::from_secs(1) {
@@ -1200,6 +1204,21 @@ mod tests {
         // A check that fails stops it, and is the answer.
         let b = Bounds { check: &|| Err("stopped by the check".into()), ..Bounds::new(None, 1024) };
         assert_eq!(run_bounded(sh("sleep 30"), b).err().as_deref(), Some("stopped by the check"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_in_cpts_group_is_stopped_alone_at_the_deadline() {
+        // A key_command that may ask at the terminal: it stays in cpt's group, its stderr is
+        // cpt's, and at the deadline only it is killed.
+        let b = Bounds { group: false, ..Bounds::new(Some(Duration::from_millis(300)), 1024) };
+        let ran = run_bounded(sh("echo asked >&2; sleep 30"), b).unwrap();
+        assert!(ran.timed_out);
+        assert!(ran.output.stderr.is_empty(), "stderr went to cpt's own");
+        let b = Bounds { group: false, ..Bounds::new(Some(Duration::from_secs(10)), 1024) };
+        let ran = run_bounded(sh("echo key"), b).unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.output.stdout), "key\n");
+        assert!(!ran.truncated.stdout);
     }
 
     #[cfg(unix)]
