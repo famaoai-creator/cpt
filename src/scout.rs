@@ -700,4 +700,47 @@ mod tests {
         let investigate = Draft { title: "Investigate the slow build".into(), change: "Cache the downloads".into(), ..checks };
         assert!(person_only(&investigate, &s).is_none(), "gate is not in investigate");
     }
+    #[test]
+    fn a_draft_is_refused_without_its_parts_its_records_or_when_it_repeats_a_proposal_or_an_open_item() {
+        let s = Scout { role: "r".into(), into: "issues".into(), every: None, daily: 3, records: vec![], person_only: vec![] };
+        let have: BTreeMap<String, Value> = [("recipe:fix".to_owned(), Value::Null)].into();
+        let d = Draft {
+            title: "Fix the test".into(),
+            seen: "s".into(),
+            records: vec!["recipe:fix".into()],
+            why: "w".into(),
+            change: "c".into(),
+            scope: "work".into(),
+        };
+        let mut b = Book::default();
+        assert_eq!(refused(&s, &b, &d, "h1", &have, &[]), None);
+        for missing in [Draft { why: " ".into(), ..d.clone() }, Draft { records: vec![], ..d.clone() }] {
+            assert_eq!(refused(&s, &b, &missing, "h1", &have, &[]).unwrap(), "a proposal has PROPOSAL, SEEN, RECORDS, WHY and CHANGE");
+        }
+        let ghost = Draft { records: vec!["recipe:fix".into(), "file:x".into()], ..d.clone() };
+        assert_eq!(refused(&s, &b, &ghost, "h1", &have, &[]).unwrap(), "it cites \"file:x\", which is not among the records");
+        assert_eq!(refused(&s, &b, &Draft { title: "!!".into(), ..d.clone() }, "h1", &have, &[]).unwrap(), "its title has no words");
+        let open = [("fix the test".to_owned(), "a.md".to_owned())];
+        assert_eq!(refused(&s, &b, &d, "h1", &have, &open).unwrap(), "an open item has the same title (issues/a.md)");
+        let p = |id: &str, state: State, cited: &str| Proposal {
+            id: id.into(),
+            title: "FIX the test!".into(),
+            seen: String::new(),
+            why: String::new(),
+            change: String::new(),
+            records: vec![],
+            cited: cited.into(),
+            person: None,
+            state,
+            at: 0,
+            run: None,
+            decided_by: None,
+            item: None,
+        };
+        b.items = vec![p("p1", State::Taken, "h0"), p("p2", State::Dropped, "h1")];
+        assert_eq!(refused(&s, &b, &d, "h2", &have, &[]), None, "taken or dropped on other records");
+        assert_eq!(refused(&s, &b, &d, "h1", &have, &open).unwrap(), "the same as p2 (dropped), and its records did not change");
+        b.items.push(p("p3", State::Proposed, "h0"));
+        assert_eq!(refused(&s, &b, &d, "h2", &have, &[]).unwrap(), "the same as p3 (waiting), and its records did not change");
+    }
 }
