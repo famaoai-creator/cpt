@@ -143,44 +143,11 @@ impl Client<'_> {
 
     fn download(&self, path: &str, usage: Value) -> Result<(Vec<u8>, Value), String> {
         let bytes = self.request(path, None)?.with_config().limit(256 << 20).read_to_vec().map_err(|_| "invalid or oversized video")?;
-        if !mp4(&bytes) {
+        if !cpt_adapter::driver::media::mp4::is_video(&bytes) {
             return Err("invalid MP4 container".into());
         }
         Ok((bytes, usage))
     }
-}
-
-// Walk only the fixed ISO BMFF path to the track handler. No codec decoding.
-pub(crate) fn mp4(data: &[u8]) -> bool {
-    data.get(4..8) == Some(b"ftyp") && has_box(data, &[b"moov", b"trak", b"mdia", b"hdlr"]) && has_box(data, &[b"mdat"])
-}
-
-fn has_box(mut data: &[u8], path: &[&[u8; 4]]) -> bool {
-    let mut found = false;
-    while data.len() >= 8 {
-        let (len, header) = match u32::from_be_bytes(data[..4].try_into().unwrap()) {
-            0 => (data.len() as u64, 8),
-            1 if data.len() >= 16 => (u64::from_be_bytes(data[8..16].try_into().unwrap()), 16),
-            n => (n as u64, 8),
-        };
-        if len < header || len > data.len() as u64 {
-            return false;
-        }
-        let body = &data[header as usize..len as usize];
-        let kind = &data[4..8];
-        if kind == b"ftyp" && body.len() < 8 {
-            return false;
-        }
-        if kind == path[0] {
-            found |= match kind {
-                b"hdlr" => body.get(8..12) == Some(b"vide"),
-                b"mdat" => !body.is_empty(),
-                _ => has_box(body, &path[1..]),
-            };
-        }
-        data = &data[len as usize..];
-    }
-    data.is_empty() && found
 }
 
 pub(crate) fn as_png(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
@@ -297,20 +264,4 @@ pub(crate) fn generate(
         payload["job_id"] = h.receipt()["id"].clone();
     }
     Ok(payload)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rejects_truncated_boxes_and_audio_only_files() {
-        let audio = b"\0\0\0\x10ftypisom0000\0\0\0\x2cmoov\0\0\0\x24trak\0\0\0\x1cmdia\0\0\0\x14hdlr00000000soun\0\0\0\x09mdatY";
-        assert!(!mp4(audio));
-        let mut video = audio.to_vec();
-        video[56..60].copy_from_slice(b"vide");
-        assert!(mp4(&video));
-        for i in 0..video.len() {
-            assert!(!mp4(&video[..i]));
-        }
-    }
 }

@@ -10,6 +10,7 @@
 use super::{Driver, DriverDescribe, Job, Plan, Step, STDOUT};
 use serde::{Deserialize, Serialize};
 
+pub mod mp4;
 pub mod wav;
 
 pub const INVENTORY: &str = "meeting-audio-inventory";

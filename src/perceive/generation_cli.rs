@@ -204,7 +204,7 @@ pub(super) fn run(
     let bytes = fs::read(file).map_err(|e| e.to_string())?;
     let bytes = if ext == "png" {
         generation_api::as_png(bytes)?
-    } else if !generation_api::mp4(&bytes) {
+    } else if !cpt_adapter::driver::media::mp4::is_video(&bytes) {
         return Err("invalid MP4 container".into());
     } else {
         bytes

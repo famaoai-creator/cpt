@@ -228,67 +228,11 @@ fn finalize_output(
     }
     written.map_err(|_| "video input writer did not finish")?.map_err(|_| "encoder closed before all video frames were written")?;
     let bytes = output.map_err(|_| "video encoder output missing")??;
-    let actual = mp4_frames(&bytes).ok_or("incomplete or malformed fragmented MP4")?;
+    let actual = cpt_adapter::driver::media::mp4::fragmented_frames(&bytes).ok_or("incomplete or malformed fragmented MP4")?;
     if actual != expected {
         return Err(format!("video frame count mismatch: submitted {expected}, encoded {actual}"));
     }
     Ok(bytes)
-}
-
-// The approved encoder writes one video track in fragmented MP4 with
-// 32-bit box sizes. Parse bounded slices, never search inside encoded data.
-fn next_box<'a>(bytes: &mut &'a [u8]) -> Option<(&'a [u8], &'a [u8])> {
-    let size = u32::from_be_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-    let payload = bytes.get(8..size)?;
-    let name = &bytes[4..8];
-    *bytes = &bytes[size..];
-    Some((name, payload))
-}
-
-fn fragment_frames(mut fragment: &[u8]) -> Option<u64> {
-    let mut frames = 0u64;
-    let mut track = false;
-    while !fragment.is_empty() {
-        let (name, mut data) = next_box(&mut fragment)?;
-        if name != b"traf" {
-            continue;
-        }
-        if track {
-            return None;
-        }
-        track = true;
-        while !data.is_empty() {
-            let (name, body) = next_box(&mut data)?;
-            if name == b"trun" {
-                // FullBox version/flags, then sample_count.
-                let samples = u32::from_be_bytes(body.get(4..8)?.try_into().ok()?);
-                frames = frames.checked_add(u64::from(samples))?;
-            }
-        }
-    }
-    (frames > 0).then_some(frames)
-}
-
-fn mp4_frames(mut bytes: &[u8]) -> Option<u64> {
-    for expected in [b"ftyp", b"moov"] {
-        if next_box(&mut bytes)?.0 != expected {
-            return None;
-        }
-    }
-    let mut total = 0u64;
-    loop {
-        match next_box(&mut bytes)? {
-            (b"moof", fragment) => {
-                total = total.checked_add(fragment_frames(fragment)?)?;
-                let (name, data) = next_box(&mut bytes)?;
-                if name != b"mdat" || data.is_empty() {
-                    return None;
-                }
-            }
-            (b"mfra", _) if bytes.is_empty() && total > 0 => return Some(total),
-            _ => return None,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -319,23 +263,6 @@ mod tests {
             assert!(camera_frame(&mut &bad[..]).is_err());
         }
         assert!(camera_frame(&mut &[b'x'; 257][..]).is_err());
-    }
-
-    #[test]
-    fn mp4_publication_requires_a_complete_fragment_and_trailer() {
-        fn atom(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
-            [((body.len() + 8) as u32).to_be_bytes().as_slice(), name, body].concat()
-        }
-        let run = atom(b"trun", &[0, 0, 0, 0, 0, 0, 0, 5]);
-        let fragment = atom(b"moof", &atom(b"traf", &run));
-        let pair = [fragment, atom(b"mdat", b"trun")].concat();
-        let bytes = [atom(b"ftyp", &[]), atom(b"moov", &[]), pair.clone(), pair, atom(b"mfra", &[])].concat();
-        for n in 0..bytes.len() {
-            assert_eq!(mp4_frames(&bytes[..n]), None);
-        }
-        assert_eq!(mp4_frames(&bytes), Some(10));
-        assert_eq!(fragment_frames(&atom(b"traf", &atom(b"trun", &[0; 7]))), None);
-        assert_eq!(fragment_frames(&[0; 8]), None);
     }
 
     #[test]
