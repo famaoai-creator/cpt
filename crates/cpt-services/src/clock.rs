@@ -30,7 +30,17 @@ pub fn is_date(s: &str) -> bool {
     b.len() == 10 && b[4] == b'-' && b[7] == b'-' && b.iter().enumerate().all(|(i, c)| i == 4 || i == 7 || c.is_ascii_digit())
 }
 
-/// Days since 1970-01-01 of a civil date. Howard Hinnant's `days_from_civil`.
+/// Days since 1970-01-01 of a `YYYY-MM-DD` that exists (`2026-02-30` is `None`).
+pub fn days_of(date: &str) -> Option<i64> {
+    if !is_date(date) {
+        return None;
+    }
+    parse(date).map(|start| start.div_euclid(86_400))
+}
+
+/// Days since 1970-01-01 of a civil date. Howard Hinnant's `days_from_civil`. cpt-adapter's
+/// `unix_of_rfc3339` keeps a copy (it may depend on nothing of cpt's); `src/clock.rs` tests
+/// that the two agree.
 fn days(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -96,6 +106,19 @@ mod tests {
         assert_eq!(super::parse("2026-02-30"), None);
         assert_eq!(super::parse("2026-12-04T15:34"), None);
         assert_eq!(super::parse("2026-12-04 15:34+09:00"), Some(1_796_366_040));
+    }
+
+    #[test]
+    fn days_of_a_date() {
+        assert_eq!(super::days_of("1970-01-01"), Some(0));
+        assert_eq!(super::days_of("1970-01-02"), Some(1));
+        assert_eq!(super::days_of("1969-12-31"), Some(-1));
+        assert_eq!(super::days_of("2026-12-06").unwrap() - super::days_of("2025-12-06").unwrap(), 365);
+        assert_eq!(super::days_of("2024-03-01").unwrap() - super::days_of("2024-02-28").unwrap(), 2);
+        // A day that does not exist, or more than a date, is no date.
+        assert_eq!(super::days_of("2026-02-30"), None);
+        assert_eq!(super::days_of("2026-12-06T00:00:00Z"), None);
+        assert_eq!(super::days_of("2026-1-0106"), None);
     }
 
     #[test]

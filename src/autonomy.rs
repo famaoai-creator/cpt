@@ -2018,18 +2018,6 @@ pub fn word_of(answer: &str) -> &'static str {
     }
 }
 
-/// Days from 1970-01-01 to a `YYYY-MM-DD` date.
-pub fn days_of(date: &str) -> Option<i64> {
-    let mut it = date.get(..10)?.split('-');
-    let (y, m, d): (i64, i64, i64) = (it.next()?.parse().ok()?, it.next()?.parse().ok()?, it.next()?.parse().ok()?);
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = y.div_euclid(400);
-    let yoe = y - era * 400;
-    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    Some(era * 146_097 + doe - 719_468)
-}
-
 /// The person decided `subject` (`decision` covers accept/rework/reject as "verdict"):
 /// mark the shadow decisions on it agreed or not.
 pub fn person_decided(state: &Path, decisions: &[&str], subject: &str, what: &str, by: &str) -> Result<(), String> {
@@ -2449,8 +2437,6 @@ mod tests {
         let close = &p.rules.iter().find(|e| e.rule.decision == "close").unwrap().rule;
         assert!(matches(close, &Ask { decision: "close", compartment: "c", ..Default::default() }));
         assert!(!matches(close, &Ask { decision: "close", compartment: "c", delete_data: true, ..Default::default() }));
-        assert_eq!(days_of("1970-01-02"), Some(1));
-        assert_eq!(days_of("2026-12-06").unwrap() - days_of("2025-12-06").unwrap(), 365);
         assert_eq!(word_of("**OK.** fine"), "ok");
     }
 
