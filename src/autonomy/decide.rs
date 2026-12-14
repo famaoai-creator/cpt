@@ -167,10 +167,12 @@ pub fn consider(state: &Path, p: &Policy, a: &Ask, now: i64) -> Result<Considere
 
 /// Read what a decision depends on, in the order `consider` always read it: the ledger
 /// first (its error is the first), then the holds (their error is kept, for the decision
-/// to give where it asks them), then the keys' records (read as none when unreadable).
+/// to give where it asks them), then the keys' records (none before the first refresh; an
+/// error when the file is there but cannot be read, as the ledger's).
 pub fn gather(state: &Path) -> Result<Facts, String> {
     let ledger = ledger(state)?;
-    Ok(Facts { ledger, holds: holds(state), judgment: crate::judgment::kept(state) })
+    let holds = holds(state);
+    Ok(Facts { ledger, holds, judgment: crate::judgment::kept(state)? })
 }
 
 /// Re-read both policy files and the effective grant, including pack constraints.
@@ -304,7 +306,7 @@ pub fn goes_on(state: &Path, p: &Policy, a: &Ask, rule: &str) -> Result<Option<S
             local,
             live_today,
             agreed_in_a_row(&l, &e.id),
-            crate::judgment::weakest(state, &e.rule.keys, a.compartment, a.decision),
+            crate::judgment::weakest(state, &e.rule.keys, a.compartment, a.decision)?,
         );
         let actor = a.actor.unwrap_or("cpt");
         let resource = if a.compartment.is_empty() { "*" } else { a.compartment };

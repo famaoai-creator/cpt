@@ -27,7 +27,7 @@ python3 a5_snapshot_settle.py
 | A1 | `audit::append`、`audit::seal`、`heal`、`last_line`（切れた最後の行の手当て）、`verify` | 追記2つと封印1つが並行に動き、どこかで1回落ちても（手の間、書きかけの行、書きかけの封印の行）、I1 鎖が分かれず抜けもない、I2 `Ok` を返した行は消えない、I3 そのあとの追記が1つ済めば `verify` が通る | 881 状態すべてで成り立ちます。ロックを外すと同じ `seq` の行が2つでき（10手）、封印の行より先にファイルを移すと、そこで落ちたあとの追記で鎖が分かれます（11手） |
 | A2 | ロックを取らずにログを読むもの：`audit::verify_open`（`cpt run` の起動前）、`index.rs` の `catch_up`（空の索引から、作り直し）、`mcp_bridge.rs` の `Policy::scan` | 壊れていないログを壊れていると言わない。ブリッジは行を1回ずつ数える | 誤りを2つ見つけて直しました（下記）。直した後は `verify_open` が 259 状態、`catch_up` が 377 状態すべてで成り立ちます。ブリッジの数え漏れも直しました（下記） |
 | A3 | `ledger::record`（`ledger.lock` の中で読んで足す） | 2人が同じ案件に同時に記録しても、事象の番号（`E-…`）と論点の番号（`I-…`）が重ならず、決定は論点が立った後 | 54 状態すべてで成り立ちます。`ledger.lock` を外すと `E-0001` が2つできます（6手） |
-| A4 | `judgment::refresh`、`audit::prune`（`cpt autonomy tick` と `cpt audit prune`） | L1 `settled.json` は一度持った照合を失わない、L2 刈った区切りで照らせた判断は残る | 誤りを見つけて直しました（下記）。直した後は 41 状態すべてで成り立ちます |
+| A4 | `judgment::refresh`、`audit::prune`（`cpt autonomy tick` と `cpt audit prune`） | L1 `settled.json` は一度持った照合を失わない、L2 刈った区切りで照らせた判断は残る、L3 読めない `settled.json` の上に書かない | 誤りを見つけて直しました（下記）。直した後は 41 状態すべてで成り立ちます。`settled.json` が壊れる手を足すと 138 状態すべてで成り立ちます。壊れたファイルを空として読む H-1 より前の版では、上に書く反例（5手）と、刈った後に照合を失う反例（17手）が出ます |
 | A5 | `diff::settle`（シェルの書き込みに印を付ける） | 保存したスナップショットが含む変更には、必ず `write` の行がある（落ちても印が抜けない） | 286 状態すべてで成り立ちます。スナップショットを行より先に保存すると、印のない変更が残ります（4手） |
 
 ## 見つかったもの
@@ -55,6 +55,12 @@ python3 a5_snapshot_settle.py
 `settled.json` は「ログを刈っても成績が消えない」ためのものですが、`cpt autonomy tick` は刈った後で `refresh` を呼び、`cpt audit prune` は呼んでいませんでした。最後の `refresh` の後に照らせるようになった判断は、行ごと消えていました（7手）。さらに `refresh` にはロックがなく、刈り込みと重なった2つの `refresh` では、後から書く方が、先の方が残した照合のない `settled.json` で上書きします（7手、失われた更新）。
 
 直し方：刈り込みを `judgment::prune_log` にまとめ、消す前に `refresh` します。`refresh` は `<state>/judgment/refresh.lock` の中で読んで書きます（テスト `a_prune_keeps_the_judges_settled_records_from_the_lines_it_removes`）。刈った区切りで聞かれ、刈った後に人が決めたものは、聞いた行が無いので照らせません。これは設計の限界として README に書きました。
+
+### A4：壊れた `settled.json` を空として読み、上に書く（直しました）
+
+`refresh` は `settled.json` が読めないときや JSON として読めないときも空として読み、ログから数え直したもので上に書いていました。刈った区切りの照合は、壊れたファイルの中にしか残っていないので、上に書くと消えます（17手：刈り込みの後に壊れ、次の `refresh` が空で上書き）。
+
+直し方：`judgment.rs` の `settled.json`、`engines.json`、`stats.json` は `channel::read_json` で読みます。ファイルが無いときだけ空で、読めない、16 MiB を超える、JSON として読めないときは誤りです。`refresh` は何も書かずに止まり、`prune_log` は先の `refresh` が失敗するので何も刈りません。誤りには、直すか、消して `cpt judgment stats` で数え直す、と書きます（テスト `a_kept_file_that_cannot_be_read_is_an_error_and_is_not_written_over`）。
 
 ### A2：ブリッジが封印をまたぐと行を数え漏らす（直しました）
 

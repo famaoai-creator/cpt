@@ -316,18 +316,31 @@ fn engines_path(state: &Path) -> PathBuf {
     state.join("judgment").join("engines.json")
 }
 
-/// What judges under each scoped name, as last kept ([`refresh`]).
-pub fn engines_kept(state: &Path) -> BTreeMap<String, Engines> {
-    fs::read(engines_path(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// One of the files kept here ([`crate::channel::read_json`]): none yet is empty; one that
+/// cannot be read is an error, never read as empty. Read empty, a corrupt engines.json would
+/// let a key go live on another engine's record, and a corrupt settled.json would be written
+/// over without what it kept from a pruned log.
+fn read_kept<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T, String> {
+    crate::channel::read_json(path).map_err(|e| format!("{e}; repair it, or remove it and run `cpt judgment stats` to keep it again from the log"))
+}
+
+/// What judges under each scoped name, as last kept ([`refresh`]). An error when the file
+/// is there but cannot be read: what judged cannot then be told.
+pub fn engines_kept(state: &Path) -> Result<BTreeMap<String, Engines>, String> {
+    read_kept(&engines_path(state))
 }
 
 /// Why key `key`, judging now as `engine`, is not the one whose record a rule read here: the
 /// record kept is another engine's. `None`: it is the same, or no engine was kept yet (the
-/// record from before cpt kept engines goes on with the first one seen).
-pub fn other_engine(state: &Path, key: &str, compartment: &str, decision: &str, engine: Option<&str>) -> Option<String> {
-    let kept = engines_kept(state).remove(&scoped(&judge_of_key(key), compartment, decision))?.current?;
-    (engine != Some(kept.as_str()))
-        .then(|| format!("it is now run by {}, and its record here was earned by {kept}", engine.unwrap_or("something cpt cannot name")))
+/// record from before cpt kept engines goes on with the first one seen). An error when what
+/// was kept cannot be read: it is not read as "none kept yet", which would let the key go
+/// live on a record another engine earned.
+pub fn other_engine(state: &Path, key: &str, compartment: &str, decision: &str, engine: Option<&str>) -> Result<Option<String>, String> {
+    let Some(kept) = engines_kept(state)?.remove(&scoped(&judge_of_key(key), compartment, decision)).and_then(|e| e.current) else {
+        return Ok(None);
+    };
+    Ok((engine != Some(kept.as_str()))
+        .then(|| format!("it is now run by {}, and its record here was earned by {kept}", engine.unwrap_or("something cpt cannot name"))))
 }
 
 /// Compute the records and keep them where decisions read them. One refresh at a time:
@@ -343,8 +356,10 @@ pub fn refresh(root: &Path, state: &Path) -> Result<BTreeMap<String, Stat>, Stri
         .open(dir.join("refresh.lock"))
         .map_err(|e| format!("cannot lock the judges' records: {e}"))?;
     lock.lock().map_err(|e| format!("cannot lock the judges' records: {e}"))?;
-    let mut settled: BTreeMap<String, Settled> = fs::read(settled_path(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-    let mut engines = engines_kept(state);
+    // A file kept here that cannot be read stops the refresh before anything is written: it
+    // may hold what a pruned log no longer has.
+    let mut settled: BTreeMap<String, Settled> = read_kept(&settled_path(state))?;
+    let mut engines = engines_kept(state)?;
     let s = tally(&audit::read(root, None, None)?, &mut settled, &mut engines);
     let p = stats_path(state);
     if let Some(d) = p.parent() {
@@ -363,15 +378,16 @@ pub fn prune_log(root: &Path, state: &Path, before: &str, by: &str) -> Result<Ve
     audit::prune(root, before, by, &mut |s| crate::index::ensure_checkpoint(root, s))
 }
 
-/// The records as last kept.
-pub fn kept(state: &Path) -> BTreeMap<String, Stat> {
-    fs::read(stats_path(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// The records as last kept: none before the first [`refresh`], an error when the file is
+/// there but cannot be read.
+pub fn kept(state: &Path) -> Result<BTreeMap<String, Stat>, String> {
+    read_kept(&stats_path(state))
 }
 
 /// The record of each of `keys` in this compartment for this decision: a record earned
 /// elsewhere does not count here.
-pub fn records(state: &Path, keys: &[String], compartment: &str, decision: &str) -> Vec<(String, Stat)> {
-    records_in(&kept(state), keys, compartment, decision)
+pub fn records(state: &Path, keys: &[String], compartment: &str, decision: &str) -> Result<Vec<(String, Stat)>, String> {
+    Ok(records_in(&kept(state)?, keys, compartment, decision))
 }
 
 /// [`records`], from the records `all` as [`kept`] read them.
@@ -381,8 +397,8 @@ pub fn records_in(all: &BTreeMap<String, Stat>, keys: &[String], compartment: &s
 
 /// The weakest record among `keys` here (the fewest settled, then the lowest agreement,
 /// then the most false OKs); a key with no record counts as none settled.
-pub fn weakest(state: &Path, keys: &[String], compartment: &str, decision: &str) -> Option<Stat> {
-    weakest_in(&kept(state), keys, compartment, decision)
+pub fn weakest(state: &Path, keys: &[String], compartment: &str, decision: &str) -> Result<Option<Stat>, String> {
+    Ok(weakest_in(&kept(state)?, keys, compartment, decision))
 }
 
 /// [`weakest`], from the records `all` as [`kept`] read them.
@@ -467,27 +483,67 @@ mod tests {
         };
         let keys = ["checker".to_owned()];
         // Nothing kept yet: whatever judges first is the one the record will be of.
-        assert_eq!(other_engine(&state, "checker", "b", "act", Some("claude/opus")), None);
+        assert_eq!(other_engine(&state, "checker", "b", "act", Some("claude/opus")).unwrap(), None);
         judged("b:a-1", "claude/opus");
         person("a-1");
         refresh(&root, &state).unwrap();
-        assert_eq!(records(&state, &keys, "b", "act")[0].1.settled, 1);
-        assert_eq!(other_engine(&state, "checker", "b", "act", Some("claude/opus")), None);
+        assert_eq!(records(&state, &keys, "b", "act").unwrap()[0].1.settled, 1);
+        assert_eq!(other_engine(&state, "checker", "b", "act", Some("claude/opus")).unwrap(), None);
         // The role's model is changed: the record a rule read is not this one's.
-        let why = other_engine(&state, "checker", "b", "act", Some("claude/haiku")).expect("another model");
+        let why = other_engine(&state, "checker", "b", "act", Some("claude/haiku")).unwrap().expect("another model");
         assert!(why.contains("now run by claude/haiku") && why.contains("earned by claude/opus"), "{why}");
-        assert!(other_engine(&state, "checker", "b", "act", None).is_some(), "a key cpt cannot name has earned nothing");
+        assert!(other_engine(&state, "checker", "b", "act", None).unwrap().is_some(), "a key cpt cannot name has earned nothing");
         // In another compartment, or for another decision, the key has no record to compare.
-        assert_eq!(other_engine(&state, "checker", "c", "act", Some("claude/haiku")), None);
-        assert_eq!(other_engine(&state, "checker", "b", "send", Some("claude/haiku")), None);
+        assert_eq!(other_engine(&state, "checker", "c", "act", Some("claude/haiku")).unwrap(), None);
+        assert_eq!(other_engine(&state, "checker", "b", "send", Some("claude/haiku")).unwrap(), None);
         // Its first judgment starts its own record here: none settled, so a rule that asks
         // for a record is back in the shadow.
         judged("b:a-2", "claude/haiku");
         refresh(&root, &state).unwrap();
-        assert_eq!(records(&state, &keys, "b", "act")[0].1.settled, 0);
-        assert_eq!(weakest(&state, &keys, "b", "act").unwrap().settled, 0);
-        assert_eq!(other_engine(&state, "checker", "b", "act", Some("claude/haiku")), None);
-        assert_eq!(kept(&state)["role:checker"].settled, 1, "the record by judge alone keeps every judgment");
+        assert_eq!(records(&state, &keys, "b", "act").unwrap()[0].1.settled, 0);
+        assert_eq!(weakest(&state, &keys, "b", "act").unwrap().unwrap().settled, 0);
+        assert_eq!(other_engine(&state, "checker", "b", "act", Some("claude/haiku")).unwrap(), None);
+        assert_eq!(kept(&state).unwrap()["role:checker"].settled, 1, "the record by judge alone keeps every judgment");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_kept_file_that_cannot_be_read_is_an_error_and_is_not_written_over() {
+        let d = std::env::temp_dir().join(format!("cpt-judgment-corrupt-{}", std::process::id()));
+        let (root, state) = (d.join("tree"), d.join("state"));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join(crate::ROOT_FILE), "").unwrap();
+        let b = CompartmentId::new("b").unwrap();
+        let mut j = of_word("checker", "ok", "task", None, None);
+        j.engine = Some("claude/opus".to_owned());
+        record(&root, &b, "act", "b:a-1", Some("r-1"), &j).unwrap();
+        audit::append(&root, &json!({ "access": "act", "event": "executing", "compartment": "b", "act": "a-1", "by": "person:p" })).unwrap();
+        // None kept yet is not an error.
+        assert_eq!(engines_kept(&state).unwrap().len(), 0);
+        assert_eq!(kept(&state).unwrap().len(), 0);
+        refresh(&root, &state).unwrap();
+        let keys = ["checker".to_owned()];
+        // engines.json corrupt: not "none kept yet", which would let claude/haiku go live
+        // on the record claude/opus earned.
+        fs::write(engines_path(&state), "{ not json").unwrap();
+        let e = other_engine(&state, "checker", "b", "act", Some("claude/haiku")).unwrap_err();
+        assert!(e.contains("engines.json") && e.contains("cpt judgment stats"), "{e}");
+        assert!(refresh(&root, &state).is_err());
+        fs::remove_file(engines_path(&state)).unwrap();
+        // settled.json corrupt: the refresh stops before it writes anything over it.
+        fs::write(settled_path(&state), "[1,").unwrap();
+        assert!(refresh(&root, &state).unwrap_err().contains("settled.json"));
+        assert_eq!(fs::read(settled_path(&state)).unwrap(), b"[1,");
+        assert!(!engines_path(&state).exists(), "nothing was written");
+        fs::remove_file(settled_path(&state)).unwrap();
+        // stats.json corrupt: the records read are an error, not "none settled".
+        refresh(&root, &state).unwrap();
+        fs::write(stats_path(&state), "\u{0}").unwrap();
+        assert!(kept(&state).is_err() && records(&state, &keys, "b", "act").is_err() && weakest(&state, &keys, "b", "act").is_err());
+        // Larger than cpt reads: an error, not read in part.
+        let big = fs::File::create(settled_path(&state)).unwrap();
+        big.set_len(crate::channel::MAX_JSON + 1).unwrap();
+        assert!(refresh(&root, &state).unwrap_err().contains("larger than 16 MiB"));
         let _ = fs::remove_dir_all(&d);
     }
 }

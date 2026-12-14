@@ -138,11 +138,20 @@ fn net_client() -> Option<Vec<String>> {
 
 /// The hosts a compartment's shell commands may reach: the host connections its label allows.
 pub fn shell_hosts(root: &Path, dir: &Path, config: &Path) -> Result<Vec<String>, String> {
-    let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read the compartment's label: {e}"))?;
-    let label = crate::label::Label::parse(&text)?;
-    let connections = crate::connect::Connections::load(config)?;
     let _ = root;
-    Ok(connections.resolve(&label)?.into_iter().filter(|(_, k)| *k == crate::connect::Kind::Host).map(|(n, _)| n).collect())
+    hosts_of(&label_of(dir)?, config)
+}
+
+/// The label of the compartment at `dir`: one that cannot be read or parsed is an error.
+fn label_of(dir: &Path) -> Result<crate::label::Label, String> {
+    let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read the compartment's label: {e}"))?;
+    crate::label::Label::parse(&text)
+}
+
+/// The hosts `label` allows a shell, as the connections in `config` resolve them.
+fn hosts_of(label: &crate::label::Label, config: &Path) -> Result<Vec<String>, String> {
+    let connections = crate::connect::Connections::load(config)?;
+    Ok(connections.resolve(label)?.into_iter().filter(|(_, k)| *k == crate::connect::Kind::Host).map(|(n, _)| n).collect())
 }
 
 /// Prepare `shell_cmd` boxed for the compartment at `dir` in `root`: the Confine as the
@@ -200,7 +209,9 @@ pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state
     read.extend(exe.parent().map(real));
     let mut hide = vec![real(root)];
     hide.extend(cpt_client::env::home().filter(|h| h.is_dir()).map(|h| real(&h)));
-    let hosts = shell_hosts(root, dir, config)?;
+    // Read once: the hosts and the compartment the door records are of the same label.
+    let label = label_of(dir)?;
+    let hosts = hosts_of(&label, config)?;
     let mut c = crate::platform::Confine {
         hide,
         read,
@@ -212,14 +223,7 @@ pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state
         writes_only: true,
     };
     let kind = box_kind(config)?;
-    let door = if hosts.is_empty() {
-        None
-    } else {
-        let compartment = crate::label::Label::parse(&std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).unwrap_or_default())
-            .map(|l| l.compartment.to_string())
-            .unwrap_or_default();
-        Some(crate::egress::Door::open_with(&exe, &hosts, root, run, &compartment)?)
-    };
+    let door = if hosts.is_empty() { None } else { Some(crate::egress::Door::open_with(&exe, &hosts, root, run, label.compartment.as_str())?) };
     c.egress_proxy = door.as_ref().map(|d| d.port);
     // confine probes the box once and refuses one that cannot carry the door.
     let session = cfg!(unix) && kind.host_session();

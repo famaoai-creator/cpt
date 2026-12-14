@@ -105,6 +105,8 @@ cpt check --as company-b write "$file"
 
 監査ログの索引（`.cpt/index.db`）が保つファイルやセッションの由来の印が読めないときも、cpt は空として読まずに断ります。これまでは印なしとして読んでいました。断られたら `cpt audit verify` を実行してください。ログを読み直して索引を作り直します。
 
+鍵の成績（`<state>/judgment/` の `settled.json`、`engines.json`、`stats.json`）と、鍵が前に言ったこと（`<state>/autonomy/keys-refused.json`、`keys-shadow-asked.json`）も、読めない、16 MiB を超える、JSON として読めないときは空として読まずに断ります。これまでは空として読んでいたため、壊れた `engines.json` では別のモデルの成績で規則が決め、壊れた `settled.json` は刈ったログの照合ごと上書きされ、壊れた `keys-refused.json` では断った鍵にもう一度尋ねていました。断られたら、そのファイルを直すか消してください（成績は `cpt judgment stats` でログから数え直します）。コンパートメントのラベルが読めないときも、シェルの箱（MCP の `shell`）は、これまでどおり作りません。読み直しによって空のコンパートメント名で外への出口を開くことも無くなりました。
+
 ## キットを一時的に外す
 
 管理ルート内で `cpt kit detach <名前>` を実行すると、そのキット専用のフォルダを退避します。退避中の一覧は `cpt kit list detached`、復帰は `cpt kit reattach <名前>` です。共有の工程・源・Skill、採用済みの許可、実行中の仕事は残ります。前後に[参照先と設定の差分](docs/reference/process.md#kit-placement)を確認してください。

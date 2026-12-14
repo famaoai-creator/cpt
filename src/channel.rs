@@ -588,6 +588,28 @@ fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<S
     Ok(out)
 }
 
+/// The most [`read_json`] reads.
+pub const MAX_JSON: u64 = 16 << 20;
+
+/// Read what [`write_json`] wrote to `p`: no file (not found) is `T`'s default; a file that
+/// cannot be read, is larger than [`MAX_JSON`] or does not parse as `T` is an error, never
+/// read as the default (what cpt keeps there would be lost, or a decision that reads it
+/// would read nothing kept).
+pub fn read_json<T: serde::de::DeserializeOwned + Default>(p: &Path) -> Result<T, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    // At most MAX_JSON bytes, and one more to tell a file that is larger.
+    match fs::File::open(p).and_then(|f| f.take(MAX_JSON + 1).read_to_end(&mut bytes)) {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
+    }
+    if bytes.len() as u64 > MAX_JSON {
+        return Err(format!("{}: larger than {} MiB", p.display(), MAX_JSON >> 20));
+    }
+    serde_json::from_slice(&bytes).map_err(|e| format!("{}: not as cpt keeps it ({e})", p.display()))
+}
+
 /// Write `v` as JSON to `p` (readable by its owner only), through a temp file of this
 /// writer's own.
 pub fn write_json(p: &Path, v: &Value) -> Result<(), String> {
