@@ -185,7 +185,8 @@ fn a_program_panel_over_one_mib_is_refused_before_it_is_read_as_a_panel() {
         "command": [large],
         "sha256": pin,
     }]));
-    assert!(x.run_panel(&src, "large-output", &json!({})).unwrap_err().contains("exceeds 1 MiB"));
+    let e = x.run_panel(&src, "large-output", &json!({})).unwrap_err();
+    assert!(e.contains("exceeds 1 MiB"), "{e}");
 }
 
 #[test]
