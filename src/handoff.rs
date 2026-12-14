@@ -1018,6 +1018,78 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> R
 
 #[cfg(test)]
 mod tests {
+    /// A delivery of a recipe with a reviewer, as the log folds it, with no advice yet.
+    fn delivered(criteria: serde_json::Value) -> super::Work {
+        let row = |kind: &str, mut v: serde_json::Value| {
+            v["access"] = "work".into();
+            v["compartment"] = "b".into();
+            v["work"] = "w1".into();
+            v["event"] = kind.into();
+            v
+        };
+        let open = row("open", serde_json::json!({"seq":1,"hash":"h","criteria":criteria,"recipe":"r@1","run_as":"writer","review_by":"reviewer","rounds":2}));
+        let c = crate::CompartmentId::new("b").unwrap();
+        cpt_work::work::fold(&c, [open, row("deliver", serde_json::json!({}))]).unwrap().remove("w1").unwrap()
+    }
+
+    #[test]
+    fn a_failed_review_is_asked_again_only_of_a_live_delivery_with_a_reviewer_and_within_bounds() {
+        use cpt_work::work::{FAILED_REVIEWS, LIMITED_TURNS};
+        let mut w = delivered(serde_json::json!([]));
+        assert!(!super::review_failed(&w), "no advice yet");
+        w.advice = Some(serde_json::json!({"error":"no answer","verdict":null}));
+        assert!(super::review_failed(&w));
+        let mut v = w.clone();
+        v.advice = Some(serde_json::json!({"error":null,"verdict":"ok"}));
+        assert!(!super::review_failed(&v), "answered");
+        let mut v = w.clone();
+        v.failed_reviews = FAILED_REVIEWS - 1;
+        assert!(super::review_failed(&v));
+        v.failed_reviews = FAILED_REVIEWS;
+        assert!(!super::review_failed(&v), "failed too often");
+        let mut v = w.clone();
+        v.limited_turns = LIMITED_TURNS;
+        assert!(!super::review_failed(&v), "refused too often");
+        let mut v = w.clone();
+        v.matter_ended = Some("abandoned".into());
+        assert!(!super::review_failed(&v), "its matter ended");
+        let mut v = w.clone();
+        v.from.as_mut().unwrap().review = None;
+        assert!(!super::review_failed(&v), "no reviewer");
+        let mut v = w.clone();
+        v.status = super::Status::Open;
+        assert!(!super::review_failed(&v), "not delivered");
+    }
+
+    #[test]
+    fn a_delivery_is_reconsiderable_when_its_reviewer_answered_and_its_artifacts_are_as_delivered() {
+        let mut w = delivered(serde_json::json!([{"kind":"ask","spec":"done?"}]));
+        assert!(!super::reconsiderable(&w), "no advice yet");
+        for (verdict, ok) in [("ok", true), ("concerns", true), ("none", false)] {
+            w.advice = Some(serde_json::json!({"error":null,"verdict":verdict}));
+            assert_eq!(super::reconsiderable(&w), ok, "{verdict}");
+        }
+        let mut v = w.clone();
+        v.advice = Some(serde_json::json!({"verdict":"ok"}));
+        assert!(super::reconsiderable(&v), "no error written is none");
+        v.advice = Some(serde_json::json!({"error":"no answer","verdict":"ok"}));
+        assert!(!super::reconsiderable(&v), "the review failed");
+        let mut v = w.clone();
+        v.matter_ended = Some("abandoned".into());
+        assert!(!super::reconsiderable(&v));
+        let mut v = w.clone();
+        v.from.as_mut().unwrap().review = None;
+        assert!(!super::reconsiderable(&v));
+        let mut v = w.clone();
+        v.status = super::Status::Accepted;
+        assert!(!super::reconsiderable(&v));
+        // An artifact without evidence is not as delivered.
+        let t = tempfile::tempdir().unwrap();
+        let mut a = delivered(serde_json::json!([{"kind":"artifact","spec":t.path().join("a.txt")}]));
+        a.advice = w.advice.clone();
+        assert!(!super::reconsiderable(&a));
+    }
+
     #[test]
     fn a_usage_limit_ends_at_the_time_it_names_in_the_policys_zone_or_after_a_while() {
         let at = |s: &str| crate::clock::parse(s).unwrap();
