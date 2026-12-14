@@ -602,13 +602,18 @@ mod tests {
 
     #[test]
     fn a_grant_s_words_are_sorted_by_where_they_lead_with_the_lookup_given() {
-        let text = "keep_awake = \"awake\"\nffmpeg = \"/usr/bin/ffmpeg\"\nout = \"work/x\"\nurl = \"https://a.example/b\"\nnote = \"keep awake\"\nhome = \"~/x\"\nother = \"absent\"\n";
+        // An absolute path on this OS (`/usr/bin/ffmpeg` is not one on Windows), as a TOML literal string.
+        let ffmpeg = std::env::temp_dir().join("ffmpeg");
+        let text = format!(
+            "keep_awake = \"awake\"\nffmpeg = '{}'\nout = \"work/x\"\nurl = \"https://a.example/b\"\nnote = \"keep awake\"\nhome = \"~/x\"\nother = \"absent\"\n",
+            ffmpeg.display()
+        );
         let asked = std::cell::RefCell::new(Vec::new());
-        let named = paths_in(text, |w| {
+        let named = paths_in(&text, |w| {
             asked.borrow_mut().push(w.to_owned());
             matches!(w, "awake" | "keep awake").then(|| std::path::PathBuf::from(format!("/bin/{w}")))
         });
-        assert_eq!(named.absolute, [std::path::PathBuf::from("/usr/bin/ffmpeg")]);
+        assert_eq!(named.absolute, [ffmpeg]);
         assert_eq!(named.unanchored, ["~/x"]);
         assert_eq!(named.relative, ["work/x"]);
         let mut on_path: Vec<String> = named.on_path.iter().map(|(w, p)| format!("{w}={}", p.display())).collect();
