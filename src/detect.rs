@@ -19,8 +19,8 @@ use serde::Serialize;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,25 +56,21 @@ pub fn program_line(bin: &Path, args: &[&str]) -> Option<String> {
     version(bin, args, Duration::from_secs(5))
 }
 
-/// Run `bin args` with a deadline; its first output line on success.
+/// The most of a version probe's output that is read (each stream).
+const VERSION_OUTPUT_MAX: usize = 64 << 10;
+
+/// Run `bin args` with a deadline; its first output line on success. At the deadline it is
+/// killed with what it started. It is not boxed: the program is the person's own (found on
+/// PATH, where its adapter installs it, or named in their settings) and runs as they would
+/// run it.
 fn version(bin: &Path, args: &[&str], limit: Duration) -> Option<String> {
-    let mut child = Command::new(bin).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                let mut out = String::new();
-                child.stdout.take()?.read_to_string(&mut out).ok()?;
-                return status.success().then(|| out.lines().next().unwrap_or("").trim().to_owned());
-            }
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
+    let mut c = Command::new(bin);
+    c.args(args);
+    let ran = crate::runtime::run_bounded(c, crate::runtime::Bounds::new(Some(limit), VERSION_OUTPUT_MAX)).ok()?;
+    if ran.timed_out || !ran.output.status.success() {
+        return None;
     }
+    Some(String::from_utf8_lossy(&ran.output.stdout).lines().next().unwrap_or("").trim().to_owned())
 }
 
 fn on_path(program: &str, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {

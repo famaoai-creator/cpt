@@ -875,8 +875,119 @@ fn extract(driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path
 /// and dropped.
 pub const OUTPUT_LIMIT: usize = 64 << 20;
 
-/// Run `c`, stopping it and what it started if it takes longer than `limit`. Each stream
-/// keeps at most [`OUTPUT_LIMIT`] bytes.
+/// How long, after a program ends, what it started may keep its output open before it is
+/// ended too (unless [`Bounds::end_leftovers`] ends it at once).
+pub const LEFTOVER_GRACE: Duration = Duration::from_secs(5);
+
+/// How [`run_bounded`] runs a program.
+pub struct Bounds<'a> {
+    /// The longest it may run: at the deadline it is stopped with everything it started.
+    /// `None`: no deadline.
+    pub time: Option<Duration>,
+    /// The most of each of stdout and stderr that is kept; the rest is read and dropped.
+    pub output: usize,
+    pub stdin: std::process::Stdio,
+    /// Asked before it starts and while it runs: an error stops it and is the answer.
+    pub check: &'a dyn Fn() -> Result<(), String>,
+    /// Make it the head of a process group of its own ([`crate::platform::isolate`]).
+    /// `false` only for a program that makes its own session (its group is still its pid).
+    pub group: bool,
+    /// End what it leaves running as soon as it ends (unix). Otherwise what it started may
+    /// hold its output open for [`LEFTOVER_GRACE`] before it is ended.
+    pub end_leftovers: bool,
+}
+
+impl Bounds<'static> {
+    /// A deadline of `limit`, at most `output` bytes kept per stream, no stdin.
+    pub fn new(limit: Option<Duration>, output: usize) -> Self {
+        Bounds { time: limit, output, stdin: std::process::Stdio::null(), check: &|| Ok(()), group: true, end_leftovers: false }
+    }
+}
+
+/// What [`run_bounded`] saw: the output kept, and whether the deadline stopped it.
+pub struct Ran {
+    pub output: std::process::Output,
+    pub timed_out: bool,
+}
+
+/// Run `c` within `b`: the one way cpt runs a program it waits for. At the deadline the
+/// program and everything it started (its process group) are killed and what it wrote
+/// until then is returned with `timed_out`. Output is read while it runs (a full pipe never
+/// holds it) and kept up to `b.output` bytes per stream. However it ends, the call returns
+/// within the deadline and the grace after it: a program that escaped its group and keeps
+/// the pipes open is not waited for. This adds no sandbox: a caller that needs one builds
+/// it into `c`.
+pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
+    use std::process::Stdio;
+    use std::sync::{Arc, Mutex};
+    (b.check)()?;
+    c.stdin(b.stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
+    if b.group {
+        crate::platform::isolate(&mut c);
+    }
+    let mut child = c.spawn().map_err(|e| format!("cannot run {:?}: {e}", c.get_program()))?;
+    let pid = child.id();
+    let cap = b.output;
+    let read = |r: Option<Box<dyn std::io::Read + Send>>| {
+        let kept: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let into = kept.clone();
+        let reader = std::thread::spawn(move || {
+            let Some(mut r) = r else { return };
+            let mut buf = [0u8; 64 * 1024];
+            while let Ok(n) = r.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let mut k = into.lock().unwrap_or_else(|e| e.into_inner());
+                let room = cap.saturating_sub(k.len());
+                k.extend_from_slice(&buf[..n.min(room)]);
+            }
+        });
+        (kept, reader)
+    };
+    let (out, out_reader) = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
+    let (err, err_reader) = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
+    let kill = |child: &mut std::process::Child| {
+        crate::platform::stop(pid, crate::platform::Stop::Tree);
+        let _ = child.kill();
+        child.wait()
+    };
+    let deadline = b.time.map(|t| std::time::Instant::now() + t);
+    let (status, timed_out) = loop {
+        match (b.check)().and_then(|()| child.try_wait().map_err(|e| e.to_string())) {
+            Ok(Some(s)) => break (s, false),
+            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => break (kill(&mut child).map_err(|e| e.to_string())?, true),
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+            Err(e) => {
+                let _ = kill(&mut child);
+                return Err(e);
+            }
+        }
+    };
+    // What it left in its group ends now (a group with members keeps its id, so the pid is
+    // not someone else's yet), or once it has held the pipes past the grace.
+    #[cfg(unix)]
+    if b.end_leftovers {
+        crate::platform::stop(pid, crate::platform::Stop::Tree);
+    }
+    let finished = || out_reader.is_finished() && err_reader.is_finished();
+    let grace = std::time::Instant::now();
+    while !finished() && grace.elapsed() < LEFTOVER_GRACE {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if !finished() {
+        crate::platform::stop(pid, crate::platform::Stop::Tree);
+        let more = std::time::Instant::now();
+        while !finished() && more.elapsed() < Duration::from_secs(1) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    let take = |k: &Arc<Mutex<Vec<u8>>>| std::mem::take(&mut *k.lock().unwrap_or_else(|e| e.into_inner()));
+    Ok(Ran { output: std::process::Output { status, stdout: take(&out), stderr: take(&err) }, timed_out })
+}
+
+/// Run `c`, stopping it and what it started if it takes longer than `limit` (an error).
+/// Each stream keeps at most [`OUTPUT_LIMIT`] bytes.
 pub fn output_within(c: Command, limit: Duration) -> Result<std::process::Output, String> {
     output_with_stdin(c, limit, std::process::Stdio::null())
 }
@@ -886,65 +997,68 @@ pub(crate) fn output_with_stdin(c: Command, limit: Duration, stdin: std::process
 }
 
 pub(crate) fn output_while(
-    mut c: Command,
+    c: Command,
     limit: Duration,
     stdin: std::process::Stdio,
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<std::process::Output, String> {
-    check()?;
-    use std::io::Read;
-    use std::process::Stdio;
-    c.stdin(stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
-    crate::platform::isolate(&mut c);
-    let mut child = c.spawn().map_err(|e| format!("cannot run {:?}: {e}", c.get_program()))?;
-    let pid = child.id();
-    let read = |r: Option<Box<dyn Read + Send>>| {
-        std::thread::spawn(move || {
-            let mut kept = Vec::new();
-            if let Some(mut r) = r {
-                let mut buf = [0u8; 64 * 1024];
-                while let Ok(n) = r.read(&mut buf) {
-                    if n == 0 {
-                        break;
-                    }
-                    let room = OUTPUT_LIMIT.saturating_sub(kept.len());
-                    kept.extend_from_slice(&buf[..n.min(room)]);
-                }
-            }
-            kept
-        })
-    };
-    let out = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let err = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn Read + Send>));
-    let start = std::time::Instant::now();
-    let status = loop {
-        let result = check().and_then(|()| child.try_wait().map_err(|e| e.to_string()));
-        match result {
-            Ok(Some(s)) => break s,
-            Ok(None) if start.elapsed() < limit => std::thread::sleep(Duration::from_millis(50)),
-            failure => {
-                crate::platform::stop(pid, crate::platform::Stop::Tree);
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(failure.err().unwrap_or_else(|| format!("{:?} took longer than {}s and was stopped", c.get_program(), limit.as_secs())));
-            }
-        }
-    };
-    // Something it started may still hold the pipes: after a grace period, end its group
-    // (a group with members keeps its id, so the pid is not someone else's yet).
-    let grace = std::time::Instant::now();
-    while !(out.is_finished() && err.is_finished()) && grace.elapsed() < Duration::from_secs(5) {
-        std::thread::sleep(Duration::from_millis(20));
+    let program = c.get_program().to_owned();
+    let ran = run_bounded(c, Bounds { time: Some(limit), output: OUTPUT_LIMIT, stdin, check, group: true, end_leftovers: false })?;
+    if ran.timed_out {
+        return Err(format!("{program:?} took longer than {}s and was stopped", limit.as_secs()));
     }
-    if !(out.is_finished() && err.is_finished()) {
-        crate::platform::stop(pid, crate::platform::Stop::Tree);
-    }
-    Ok(std::process::Output { status, stdout: out.join().unwrap_or_default(), stderr: err.join().unwrap_or_default() })
+    Ok(ran.output)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn sh(script: &str) -> Command {
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", script]);
+        c
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bounded_run_ends_at_its_deadline_with_what_was_written() {
+        let started = std::time::Instant::now();
+        let ran = run_bounded(sh("echo early; sleep 30"), Bounds::new(Some(Duration::from_millis(500)), 1024)).unwrap();
+        assert!(ran.timed_out, "the deadline stopped it");
+        assert!(started.elapsed() < Duration::from_secs(10), "the call ends at the deadline");
+        assert_eq!(String::from_utf8_lossy(&ran.output.stdout), "early\n", "what it wrote before is kept");
+        // The convenience form calls a timeout an error.
+        let e = output_within(sh("sleep 30"), Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("took longer than"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bounded_run_keeps_at_most_its_output_cap_and_is_never_held_by_a_full_pipe() {
+        // 1 MiB on each stream, far over a pipe's buffer, kept to 100 bytes each.
+        let ran = run_bounded(sh("head -c 1048576 /dev/zero; head -c 1048576 /dev/zero >&2"), Bounds::new(Some(Duration::from_secs(20)), 100)).unwrap();
+        assert!(!ran.timed_out && ran.output.status.success());
+        assert_eq!((ran.output.stdout.len(), ran.output.stderr.len()), (100, 100));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_bounded_run_ends_what_the_program_left_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("late");
+        // A background child that would write after the program ended; it holds no pipe.
+        let script = format!("(sleep 2; touch '{}') >/dev/null 2>&1 & echo done", marker.display());
+        let b = Bounds { end_leftovers: true, ..Bounds::new(Some(Duration::from_secs(10)), 1024) };
+        let ran = run_bounded(sh(&script), b).unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.output.stdout), "done\n");
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!marker.exists(), "what it left running ended with it");
+        // A check that fails stops it, and is the answer.
+        let b = Bounds { check: &|| Err("stopped by the check".into()), ..Bounds::new(None, 1024) };
+        assert_eq!(run_bounded(sh("sleep 30"), b).err().as_deref(), Some("stopped by the check"));
+    }
 
     #[cfg(unix)]
     #[test]

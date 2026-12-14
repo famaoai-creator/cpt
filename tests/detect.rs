@@ -151,3 +151,33 @@ fn a_name_that_could_write_toml_of_its_own_is_left_out_of_the_connection_offered
     assert_eq!(found.len(), 1, "{names:?}");
     assert!(found.iter().all(|f| f.connection.as_deref().is_none_or(|c| !c.contains("bad"))), "{found:?}");
 }
+
+/// A version probe is bounded: a program that does not end is stopped at the deadline (with
+/// what it started), and one that writes without end is read only so far.
+#[cfg(unix)]
+#[test]
+fn a_version_probe_ends_at_its_deadline_and_reads_a_bounded_output() {
+    let dir = std::env::temp_dir().join(format!("cpt-detect-probe-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let slow = dir.join("slow");
+    tree::program(
+        &slow,
+        "#!/bin/sh
+echo 'slow 1.0'
+sleep 60
+",
+    );
+    let started = std::time::Instant::now();
+    assert_eq!(detect::program_line(&slow, &["--version"]), None, "no answer in time is no version");
+    assert!(started.elapsed() < std::time::Duration::from_secs(15), "the probe ends at its deadline");
+    let loud = dir.join("loud");
+    tree::program(
+        &loud,
+        "#!/bin/sh
+echo 'loud 2.0'
+head -c 4194304 /dev/zero
+",
+    );
+    assert_eq!(detect::program_line(&loud, &["--version"]).as_deref(), Some("loud 2.0"), "a full pipe does not hold it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
