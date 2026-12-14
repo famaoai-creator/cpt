@@ -266,13 +266,37 @@ fn projects_ask_cpt_whether_they_run_in_a_session() {
     assert!(found.is_empty(), "ask cpt with cpt_client::Cpt::require_operator instead:\n{}", found.join("\n"));
 }
 
+/// The files of unit-test modules declared in their own file (`#[cfg(test)] mod tests;` in
+/// `src/autonomy.rs` is `src/autonomy/tests.rs`): test code, like an inline test module.
+fn test_module_files(files: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for f in files {
+        let text = fs::read_to_string(f).unwrap();
+        let mut lines = text.lines().map(str::trim).peekable();
+        while let Some(line) = lines.next() {
+            if line != "#[cfg(test)]" {
+                continue;
+            }
+            let Some(name) = lines.peek().and_then(|l| l.strip_prefix("mod ")).and_then(|l| l.strip_suffix(';')) else { continue };
+            // A module of `x.rs` (or of `x/mod.rs`, `lib.rs`, `main.rs`) lives in `x/` (or beside it).
+            let stem = f.file_stem().unwrap().to_string_lossy();
+            let dir = if ["mod", "lib", "main"].contains(&stem.as_ref()) { f.parent().unwrap().to_path_buf() } else { f.with_extension("") };
+            out.push(dir.join(format!("{name}.rs")));
+            out.push(dir.join(name).join("mod.rs"));
+        }
+    }
+    out
+}
+
 /// The core's code (`src/`, its unit tests and comments aside): each line with what it says.
 fn core_code() -> Vec<(String, usize, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&src, &mut files);
+    let tests = test_module_files(&files);
+    assert!(tests.contains(&src.join("autonomy/tests.rs")), "the unit tests in their own file were not found");
     let mut out = Vec::new();
-    for f in files {
+    for f in files.into_iter().filter(|f| !tests.contains(f)) {
         let rel = f.strip_prefix(&src).unwrap().display().to_string();
         let text = fs::read_to_string(&f).unwrap();
         let mut lines = text.lines().enumerate().peekable();
