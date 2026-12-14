@@ -1430,6 +1430,27 @@ fn a_connector_that_ends_before_it_answers_is_known_at_once_and_the_outcome_stay
 }
 
 #[test]
+fn the_connectors_own_request_is_not_its_answer_and_an_initialize_error_sends_no_call() {
+    let t = T::new();
+    t.policy(LIVE);
+    // Before it answers the call, the connector asks one of its own with the call's id.
+    let asks = "        seen.flush()\n        print(json.dumps({\"jsonrpc\": \"2.0\", \"id\": msg[\"id\"], \"method\": \"roots/list\"}), flush=True)\n";
+    fs::write(t.base.join("asks.py"), FAKE.replace("        seen.flush()\n", asks)).unwrap();
+    t.connector("asks.py");
+    let (ok, v, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"x\"}"]);
+    assert!(ok && v["outcome"] == "ok", "{all}");
+    assert!(v["answer"]["result"]["content"][0]["text"].as_str().is_some_and(|x| x.contains("example.test/7")), "the answer, not the request: {all}");
+    // A connector that refuses the handshake gets no call: nothing made, its error is the outcome.
+    let refuses = "    if method == \"initialize\":\n        print(json.dumps({\"jsonrpc\": \"2.0\", \"id\": msg[\"id\"], \"error\": {\"code\": -1, \"message\": \"no sign-in\"}}), flush=True)\n        continue\n";
+    fs::write(t.base.join("refuses.py"), FAKE.replacen("    if method == \"initialize\":\n", &format!("{refuses}    if method == \"initialize\":\n"), 1))
+        .unwrap();
+    t.connector("refuses.py");
+    let (ok, v, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--args", "{\"title\":\"y\"}"]);
+    assert!(v["outcome"] == "error" && v["answer"]["error"]["message"] == "no sign-in", "{ok}: {all}");
+    assert_eq!(t.seen().len(), 1, "only the first connector's call was made");
+}
+
+#[test]
 fn a_write_unanswered_when_the_session_closes_first_is_recorded_before_its_bridge_ends() {
     let t = T::new();
     t.policy(LIVE);

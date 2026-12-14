@@ -247,10 +247,10 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
         let work = move || {
             let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
             let id = msg.get("id").cloned();
-            let is_call = msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call");
             let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
-            if is_call {
-                let args = msg["params"].get("arguments").cloned().unwrap_or(serde_json::Value::Object(Default::default()));
+            let args = cpt_adapter::mcp::tool_call(&msg).map(|(_, args)| args);
+            let is_call = args.is_some();
+            if let Some(args) = args {
                 match policy.decide(id.as_ref(), &tool, &args) {
                     Verdict::Pass => {}
                     Verdict::Refuse(why) => return out.fail(&msg, &why),
@@ -416,10 +416,10 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
             continue;
         }
         let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
-        let is_call = msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call");
         let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
-        if is_call {
-            let args = msg["params"].get("arguments").cloned().unwrap_or(serde_json::Value::Object(Default::default()));
+        let args = cpt_adapter::mcp::tool_call(&msg).map(|(_, args)| args);
+        let is_call = args.is_some();
+        if let Some(args) = args {
             match policy.decide(msg.get("id"), &tool, &args) {
                 Verdict::Pass => {}
                 Verdict::Refuse(why) => {
@@ -1040,10 +1040,8 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
             continue;
         }
         let msg: Value = serde_json::from_str(&line).unwrap_or_default();
-        let is_call = msg.get("method").and_then(Value::as_str) == Some("tools/call");
-        if is_call {
-            let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
-            let args = msg["params"].get("arguments").cloned().unwrap_or(Value::Object(Default::default()));
+        if let Some((tool, args)) = cpt_adapter::mcp::tool_call(&msg) {
+            let tool = tool.to_owned();
             match policy.decide(msg.get("id"), &tool, &args) {
                 Verdict::Pass => {}
                 Verdict::Refuse(why) => {

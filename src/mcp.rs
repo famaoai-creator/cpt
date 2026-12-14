@@ -1693,7 +1693,7 @@ impl Server {
         let id = msg.get("id")?.clone();
         let result = match msg["method"].as_str().unwrap_or("") {
             "initialize" => Ok(json!({
-                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(cpt_adapter::mcp::MCP_PROTOCOL_VERSION),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "cpt", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": self.instructions(),

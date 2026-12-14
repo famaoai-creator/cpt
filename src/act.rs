@@ -978,7 +978,6 @@ pub fn settle(
 /// Call `tool` of the connection, as cpt: through `cpt __mcp-bridge` (which fills the
 /// compartment's secrets in its own memory), speaking MCP over its stdio.
 pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value) -> Result<Value, String> {
-    use std::io::{BufRead, BufReader, Write};
     let conns = crate::connect::Connections::load(config)?;
     let def = match conns.defs.get(connection) {
         Some(crate::connect::Kind::Connector(m)) => m.clone(),
@@ -1017,51 +1016,22 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
         }
     }
     // The bridge carries for the compartment (CPT_SESSION names it), with no launch: permissive.
-    let mut child = cmd
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("cannot start the bridge of '{connection}': {e}"))?;
-    let mut stdin = child.stdin.take().ok_or("no stdin")?;
-    let stdout = child.stdout.take().ok_or("no stdout")?;
-    let (tx, rx) = std::sync::mpsc::channel::<Value>();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if let Ok(v) = serde_json::from_str::<Value>(&line) {
-                if tx.send(v).is_err() {
-                    return;
-                }
-            }
-        }
-    });
-    let wait = |id: i64, rx: &std::sync::mpsc::Receiver<Value>| -> Result<Value, String> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(ANSWER_WAIT);
-        loop {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            // The bridge ends when its connector does: its closed output is known at once,
-            // not after the time an answer may take. Either way no answer came, and the
-            // write may have happened (the outcome is unknown).
-            let v = rx.recv_timeout(left).map_err(|e| match e {
-                std::sync::mpsc::RecvTimeoutError::Timeout => "the connector did not answer".to_owned(),
-                std::sync::mpsc::RecvTimeoutError::Disconnected => "the connector (or its bridge) ended before it answered".to_owned(),
-            })?;
-            if v["id"] == id {
-                return Ok(v);
-            }
-        }
+    cmd.stderr(std::process::Stdio::null());
+    let mut session = crate::stdio_rpc::Session::start(cmd).map_err(|e| format!("cannot start the bridge of '{connection}': {e}"))?;
+    // Each answer within ANSWER_WAIT. The bridge ends when its connector does: its closed
+    // output is known at once, not after the time an answer may take. Either way no answer
+    // came, and the write may have happened (the outcome is unknown).
+    let until = || std::time::Instant::now() + std::time::Duration::from_secs(ANSWER_WAIT);
+    let why = |f: crate::stdio_rpc::Failure, method: &str| match f {
+        crate::stdio_rpc::Failure::Late => "the connector did not answer".to_owned(),
+        crate::stdio_rpc::Failure::Ended => "the connector (or its bridge) ended before it answered".to_owned(),
+        f => f.text("the connector", method),
     };
-    let mut send = |v: Value| writeln!(stdin, "{v}").and_then(|_| stdin.flush()).map_err(|e| e.to_string());
-    send(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
-                 "params": { "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "cpt", "version": env!("CARGO_PKG_VERSION") } } }))?;
-    let init = wait(1, &rx);
-    let answer = init.and_then(|_| {
-        send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
-        send(json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": tool, "arguments": args } }))?;
-        wait(2, &rx)
-    });
-    drop(stdin);
-    let _ = child.kill();
-    let _ = child.wait();
-    answer
+    // The whole answer: an error the connector gave is its outcome, not a lost call. One it
+    // gave to `initialize` is too: the call is not sent, so nothing was made.
+    let init = session.initialize("cpt", until()).map_err(|f| why(f, "initialize"))?;
+    if init.get("error").is_some() {
+        return Ok(init);
+    }
+    session.request("tools/call", cpt_adapter::mcp::tools_call(tool, args), until()).map_err(|f| why(f, "tools/call"))
 }

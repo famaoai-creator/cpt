@@ -392,6 +392,8 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("\"thread/resume\"", "agent session resumption belongs to cpt-adapter"),
         ("\"clientCapabilities\"", "ACP client initialization belongs to cpt-adapter"),
         ("\"text_elements\"", "agent turn encoding belongs to cpt-adapter"),
+        // MCP's protocol version is said once (cpt_adapter::mcp::MCP_PROTOCOL_VERSION).
+        ("\"2025-06-18\"", "the MCP protocol version belongs to cpt_adapter::mcp"),
         // The LLM APIs' wire protocols are cpt_adapter::llm_api's.
         ("anthropic-version", "a protocol's header"),
         ("/v1/messages", "a protocol's path"),
