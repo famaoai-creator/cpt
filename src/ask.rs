@@ -21,6 +21,11 @@
 //! sandbox settings either: the compartment's own stand.
 //!
 //! The report's `facts` come from the audit log of the launch, not from the agent.
+//!
+//! The agent's lines go through [`crate::stdio_rpc::Lines`]: each line at most 64 MiB, each
+//! turn within its deadline whether or not the agent reads. Ending the agent closes its
+//! input, waits a grace period, then stops it with everything it started (it heads its own
+//! process group, so a terminal's Ctrl-C reaches it only through cpt ask).
 
 use crate::adapter::AskProtocol;
 use crate::stdio_rpc::{Failure, Lines};
@@ -112,14 +117,8 @@ fn agent_failed(f: Failure) -> String {
 
 /// The error of a session that did not open, with what `cpt run` said on its way out
 /// when it ended by itself (a refusal before the agent started: a missing secret, a role).
-fn failed_to_open(mut lines: Lines, said: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, e: String) -> String {
-    let until = Instant::now() + Duration::from_secs(2);
-    let mut gone = lines.ended();
-    while !gone && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-        gone = lines.ended();
-    }
-    drop(lines);
+fn failed_to_open(lines: Lines, said: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, e: String) -> String {
+    let gone = lines.finish(Duration::from_secs(2)).is_some();
     let text = || said.lock().map(|s| s.join("; ")).unwrap_or_default();
     let drained = Instant::now() + Duration::from_millis(500);
     while gone && text().is_empty() && Instant::now() < drained {
@@ -194,6 +193,11 @@ fn start(r: &Request, agent_args: &[&str], gate: Option<&str>) -> Result<(Lines,
         cmd.arg("--carries").arg(c);
     }
     cmd.arg("--").args(agent_args).current_dir(r.cwd);
+    // The child (`cpt run`, then the agent it becomes) heads its own group, so that ending
+    // it ends what the agent started too. `cpt run` makes no session or group of its own
+    // (only a boxed command's `cpt __session` does, for that command). A terminal's Ctrl-C
+    // now reaches cpt ask alone; the agent learns of it from its input closing.
+    crate::platform::isolate(&mut cmd);
     let (err, to_err) = std::io::pipe().map_err(|e| format!("cannot start cpt run: {e}"))?;
     cmd.stderr(to_err);
     // `cmd`, with its end of the error pipe, is gone once started: the pipe ends with the child.
@@ -351,7 +355,8 @@ pub fn facts(root: &Path, run: &str) -> Result<Facts, String> {
     Ok(f)
 }
 
-/// How long a closing agent has to end by itself once its input is closed (its SessionEnd).
+/// How long a closing agent has to end by itself once its input is closed (its SessionEnd);
+/// then it is stopped, with everything it started.
 const CLOSE_GRACE: Duration = Duration::from_secs(10);
 
 /// How a session talks to its agent.
@@ -542,8 +547,15 @@ impl Session {
     pub fn close(self) -> Result<Asked, String> {
         let conversation = self.conversation();
         let pid = self.lines.id();
-        // Closing its input ends the agent (Claude Code, an ACP agent); Codex is stopped.
+        // Closing its input ends the agent (Claude Code, an ACP agent); Codex is stopped,
+        // with what it started.
         self.lines.finish(CLOSE_GRACE);
+        // What was stopped is gone a moment later; its end is recorded here, not deferred
+        // to a sweep as if something of it were still writing.
+        let gone = Instant::now() + Duration::from_secs(2);
+        while crate::platform::launch_group_alive(pid) && Instant::now() < gone {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let launch = launch_of(crate::life::runs(&self.root)?, pid, self.child_started.as_deref());
         // Codex's app-server ends without its SessionEnd hook when its client goes; the
         // client knows the session ended as planned, so it records the end (after the last
