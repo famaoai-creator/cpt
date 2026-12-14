@@ -260,12 +260,13 @@ fn ext_relative(name: &str) -> String {
 
 /// The registration `text` of extension `name`, checked as cpt reads it, and scoped to
 /// compartment `c` alone: what a compartment's proposal may grant.
-fn ext_for(config: &Path, name: &str, text: &str, c: &str) -> Result<(), String> {
+fn ext_for(config: &Path, name: &str, text: &str, c: &str) -> Result<crate::store::Registered, String> {
     if text.len() > MAX_EXT_BYTES {
         return Err(format!("the proposed grant is {} bytes, more than {MAX_EXT_BYTES}: propose a smaller one", text.len()));
     }
     let r = crate::store::parse_registration(name, text.as_bytes(), config.join(ext_relative(name))).map_err(|e| format!("the proposed grant: {e}"))?;
-    scoped_to(&r, c).map_err(|e| format!("the proposed grant {e}"))
+    scoped_to(&r, c).map_err(|e| format!("the proposed grant {e}"))?;
+    Ok(r)
 }
 
 fn scoped_to(r: &crate::store::Registered, c: &str) -> Result<(), String> {
@@ -318,29 +319,42 @@ pub fn propose_ext(
     if why.contains('\n') {
         return Err("give the reason in one line".into());
     }
-    ext_for(config, name, text, c.as_str())?;
+    let r = ext_for(config, name, text, c.as_str())?;
     // A program a grant names (keep_awake, ffmpeg, ...) runs as the person, outside every
     // box: never one in the tree, cpt's configuration or its state, which sessions write or
     // which hold what they must not change.
     // A path is given whole: cpt checks where it leads only when it is absolute. `~/x`,
-    // `./x`, `../x`, and a `command` that is not absolute, would lead wherever the program
-    // that reads the grant happens to run, so they are refused.
-    let named = paths_in(text, host_program);
+    // `./x`, `../x`, and a program setting that is not absolute, would lead wherever the
+    // program that reads the grant happens to run, so they are refused. A program setting
+    // given by bare name (`ffmpeg`) leads wherever PATH leads when the extension runs, which
+    // a session can change (a folder it writes, earlier on PATH): refused, with the path the
+    // host finds for it to write instead.
+    let named = paths_in(&r.settings, host_program);
     if let Some(v) = named.unanchored.first() {
         return Err(format!(
-            "the proposed grant names {v:?}, a path relative to a home or the current folder (or a command that is not absolute): give the absolute path (e.g. /usr/bin/caffeinate), so the person sees where it leads"
+            "the proposed grant names {v:?}, a path relative to a home or the current folder (or a program that is not absolute): give the absolute path (e.g. /usr/bin/caffeinate), so the person sees where it leads"
         ).into());
     }
-    let on_path: Vec<std::path::PathBuf> = named.on_path.iter().map(|(_, p)| p.clone()).collect();
-    for path in named.absolute.iter().chain(&on_path) {
-        let real = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-        if [root, config, state].iter().any(|d| real.starts_with(fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf())) || path.starts_with(d)) {
+    let inside = |path: &Path| {
+        let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        [root, config, state].iter().any(|d| real.starts_with(fs::canonicalize(d).unwrap_or_else(|_| d.to_path_buf())) || path.starts_with(d))
+    };
+    let found = named.bare.iter().filter_map(|(_, p)| p.as_deref());
+    for path in named.absolute.iter().map(|p| p.as_path()).chain(found) {
+        if inside(path) {
             return Err(format!(
                 "the proposed grant names {}, inside the managed tree or cpt's own folders: a program a grant runs lives outside them",
                 path.display()
             )
             .into());
         }
+    }
+    if let Some((word, found)) = named.bare.first() {
+        return Err(format!(
+            "the proposed grant names the program {word:?} by name, which leads wherever PATH leads when it runs: {}",
+            bare_why(word, found.as_deref())
+        )
+        .into());
     }
     let before = ext_now(config, name, c.as_str())?;
     if before.as_deref() == Some(text) {
@@ -429,12 +443,18 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
             &sha(&p.text)[..12]
         ),
     };
-    let named = if p.what == What::Ext { paths_in(&p.text, host_program) } else { Named::default() };
+    let named = if p.what == What::Ext { paths_in(&settings_of(&p.text), host_program) } else { Named::default() };
     let programs: Vec<String> = named.absolute.iter().map(|x| x.display().to_string()).collect();
     let head = if programs.is_empty() { head } else { format!("{head} — it NAMES PATHS cpt may run or read: {}", programs.join(", ")) };
-    // Words that are also programs on PATH, and relative paths: where they lead is the
-    // extension's to decide, so the person is told.
-    let loose: Vec<String> = named.on_path.iter().map(|(w, p)| format!("{w} ({})", p.display())).chain(named.relative.iter().cloned()).collect();
+    // Relative paths, and programs by bare name (a proposal of one is refused now; one
+    // proposed before is still in the queue): where they lead is the extension's to decide,
+    // so the person is told.
+    let loose: Vec<String> = named
+        .bare
+        .iter()
+        .map(|(w, p)| format!("{w} ({})", p.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "not found on PATH".into())))
+        .chain(named.relative.iter().cloned())
+        .collect();
     let head = if loose.is_empty() {
         head
     } else {
@@ -443,57 +463,89 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
     format!("{head} — proposed by {}: {}\n{}", p.by, p.why, lines.join("\n"))
 }
 
-/// What an extension grant's text names (any string value, at any depth).
+/// What an extension grant's settings name (any string value, at any depth).
 #[derive(Default)]
 struct Named {
     /// Absolute paths.
     absolute: Vec<std::path::PathBuf>,
-    /// `~…`, `./…`, `../…`, and a `command` (or a `command` list's first word) that is not
-    /// absolute: refused when proposed.
+    /// `~…`, `./…`, `../…`, and a program setting given as a relative path with a folder:
+    /// refused when proposed.
     unanchored: Vec<String>,
     /// Other relative paths (with a `/`).
     relative: Vec<String>,
-    /// Single words that are programs on PATH, with the one found.
-    on_path: Vec<(String, std::path::PathBuf)>,
+    /// Program settings that give a bare name (no folder), with the program the host finds
+    /// for it on PATH: refused when proposed, warned of by `cpt ext check` once accepted.
+    bare: Vec<(String, Option<std::path::PathBuf>)>,
 }
 
-/// What `text` names, with `on_path` the lookup of a single word on PATH: the host's
-/// (`Facts::find`), the one its programs are started by, so what is checked is what runs.
-fn paths_in(text: &str, on_path: impl Fn(&str) -> Option<std::path::PathBuf>) -> Named {
-    fn one(s: &str, command: bool, on_path: &dyn Fn(&str) -> Option<std::path::PathBuf>, out: &mut Named) {
-        let p = Path::new(s);
-        if p.is_absolute() {
+/// The settings whose value names a program by their name alone: `command` (a string, or a
+/// list's first word), `program`, `executable`, `keep_awake`, and a name ending in
+/// `_command` or `_program`.
+const PROGRAM_SETTINGS: &[&str] = &["command", "program", "executable", "keep_awake"];
+
+/// Whether setting `key` with the string `value` names a program: one of
+/// [`PROGRAM_SETTINGS`], a name ending in `_command` or `_program`, one of the tools the
+/// media driver runs (`ffmpeg = …`), or a setting named as its value (`pnpm = "pnpm"`).
+/// Other words (`stream_input = "ffmpeg"`, `tracks = "split"`, an app's id) are words, not
+/// programs, even when a program of that name is on PATH.
+fn names_program(key: &str, value: &str) -> bool {
+    PROGRAM_SETTINGS.contains(&key)
+        || key.ends_with("_command")
+        || key.ends_with("_program")
+        || key == value
+        || crate::seam::media::program_settings().iter().any(|t| t == key)
+}
+
+/// What `settings` name, with `on_path` the lookup of a program setting's bare name on
+/// PATH: the host's (`Facts::find`), the one its programs are started by, so what is shown
+/// is what cpt would find. Only program settings are looked up.
+fn paths_in(settings: &Value, on_path: impl Fn(&str) -> Option<std::path::PathBuf>) -> Named {
+    fn one(key: &str, s: &str, first: bool, on_path: &dyn Fn(&str) -> Option<std::path::PathBuf>, out: &mut Named) {
+        let program = first && names_program(key, s);
+        if Path::new(s).is_absolute() {
             out.absolute.push(s.into());
-        } else if command || s.starts_with('~') || s == "." || s == ".." || s.starts_with("./") || s.starts_with("../") {
+        } else if s.starts_with('~') || s == "." || s == ".." || s.starts_with("./") || s.starts_with("../") {
             out.unanchored.push(s.into());
-        } else if s.contains('/') {
-            if !s.contains("://") && !s.chars().any(char::is_whitespace) {
-                out.relative.push(s.into());
-            }
-        } else if let Some(found) = on_path(s) {
-            out.on_path.push((s.into(), found));
+        } else if program && !s.is_empty() && !s.contains('/') && !s.contains('\\') {
+            out.bare.push((s.into(), on_path(s)));
+        } else if program {
+            out.unanchored.push(s.into());
+        } else if s.contains('/') && !s.contains("://") && !s.chars().any(char::is_whitespace) {
+            out.relative.push(s.into());
         }
     }
-    fn walk(key: &str, v: &toml::Value, on_path: &dyn Fn(&str) -> Option<std::path::PathBuf>, out: &mut Named) {
+    fn walk(key: &str, v: &Value, on_path: &dyn Fn(&str) -> Option<std::path::PathBuf>, out: &mut Named) {
         match v {
-            toml::Value::String(s) => one(s, key == "command", on_path, out),
-            toml::Value::Array(a) => {
+            Value::String(s) => one(key, s, true, on_path, out),
+            Value::Array(a) => {
                 for (i, x) in a.iter().enumerate() {
                     match x {
-                        toml::Value::String(s) => one(s, key == "command" && i == 0, on_path, out),
+                        // A list's first word is its program (`command = ["/usr/bin/x", "-y"]`).
+                        Value::String(s) => one(key, s, i == 0, on_path, out),
                         _ => walk("", x, on_path, out),
                     }
                 }
             }
-            toml::Value::Table(t) => t.iter().for_each(|(k, x)| walk(k, x, on_path, out)),
+            Value::Object(t) => t.iter().for_each(|(k, x)| walk(k, x, on_path, out)),
             _ => {}
         }
     }
     let mut out = Named::default();
-    if let Ok(v) = text.parse::<toml::Value>() {
-        walk("", &v, &on_path, &mut out);
-    }
+    walk("", settings, &on_path, &mut out);
     out
+}
+
+/// A grant's text as settings (`Null` when it does not parse).
+fn settings_of(text: &str) -> Value {
+    text.parse::<toml::Table>().ok().and_then(|t| serde_json::to_value(t).ok()).unwrap_or_default()
+}
+
+/// What to write instead of program setting `word`, a bare name the host finds at `found`.
+fn bare_why(word: &str, found: Option<&Path>) -> String {
+    match found {
+        Some(p) => format!("{word} names {}: write that path instead", p.display()),
+        None => format!("{word} is not found on PATH ({}): write the absolute path of the program", cpt_client::platform::SEARCHED),
+    }
 }
 
 /// A single word as the host finds it on this process's PATH.
@@ -601,29 +653,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_grant_s_words_are_sorted_by_where_they_lead_with_the_lookup_given() {
+    fn a_grant_s_words_are_sorted_by_where_they_lead_and_only_program_settings_are_looked_up() {
         // An absolute path on this OS (`/usr/bin/ffmpeg` is not one on Windows), as a TOML literal string.
         let ffmpeg = std::env::temp_dir().join("ffmpeg");
         let text = format!(
-            "keep_awake = \"awake\"\nffmpeg = '{}'\nout = \"work/x\"\nurl = \"https://a.example/b\"\nnote = \"keep awake\"\nhome = \"~/x\"\nother = \"absent\"\n",
+            "keep_awake = \"awake\"\nffmpeg = '{}'\nout = \"work/x\"\nurl = \"https://a.example/b\"\nnote = \"keep awake\"\nhome = \"~/x\"\n\
+             stream_input = \"ffmpeg\"\ntracks = \"split\"\n[screen]\napps = [\"firefox\"]\n\
+             [worker]\ncommand = [\"python3\", \"x.py\"]\nhelper_program = \"absent\"\npnpm = \"pnpm\"\nexecutable = \"bin/run\"\n",
             ffmpeg.display()
         );
         let asked = std::cell::RefCell::new(Vec::new());
-        let named = paths_in(&text, |w| {
+        let named = paths_in(&settings_of(&text), |w| {
             asked.borrow_mut().push(w.to_owned());
-            matches!(w, "awake" | "keep awake").then(|| std::path::PathBuf::from(format!("/bin/{w}")))
+            (w != "absent").then(|| std::path::PathBuf::from(format!("/bin/{w}")))
         });
         assert_eq!(named.absolute, [ffmpeg]);
-        assert_eq!(named.unanchored, ["~/x"]);
+        assert_eq!(named.unanchored, ["~/x", "bin/run"]);
         assert_eq!(named.relative, ["work/x"]);
-        let mut on_path: Vec<String> = named.on_path.iter().map(|(w, p)| format!("{w}={}", p.display())).collect();
-        on_path.sort();
-        assert_eq!(on_path, ["awake=/bin/awake", "keep awake=/bin/keep awake"]);
-        // Only words without a folder go to PATH; a word with spaces is looked up as the
-        // launcher would look it up.
+        let mut bare: Vec<String> =
+            named.bare.iter().map(|(w, p)| format!("{w}={}", p.as_ref().map(|p| p.display().to_string()).unwrap_or_default())).collect();
+        bare.sort();
+        assert_eq!(bare, ["absent=", "awake=/bin/awake", "pnpm=/bin/pnpm", "python3=/bin/python3"]);
+        // Ordinary words are not looked up, even when a program of that name is on PATH.
         let mut asked = asked.into_inner();
         asked.sort();
-        assert_eq!(asked, ["absent", "awake", "keep awake"]);
+        assert_eq!(asked, ["absent", "awake", "pnpm", "python3"]);
+        assert_eq!(bare_why("ffmpeg", Some(Path::new("/opt/homebrew/bin/ffmpeg"))), "ffmpeg names /opt/homebrew/bin/ffmpeg: write that path instead");
+        assert!(bare_why("absent", None).contains("not found on PATH"));
     }
 
     #[test]
