@@ -44,6 +44,7 @@ pub mod dialog;
 pub mod diff;
 pub mod dispose;
 pub mod document;
+pub mod doubtful;
 pub mod egress;
 pub mod error;
 pub mod expiry;

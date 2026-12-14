@@ -489,6 +489,9 @@ pub fn request_now(r: Request<'_>) -> Result<Value, String> {
     Ok(match request(r)? {
         Verdict::Inline { act, by } => {
             let answer = call(root, config, &c, &conn, &tool, &args);
+            if let Ok(e) = load(root, &c, &act) {
+                tell_irreversible(root, config, state, &e, &by);
+            }
             finish(root, state, &c, &act, &answer, now)?;
             json!({ "act": format!("{c}/{act}"), "done": true, "by": by, "outcome": outcome_of(&answer), "answer": answer.as_ref().ok(), "error": answer.as_ref().err() })
         }
@@ -771,9 +774,28 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
     })?;
     // Recorded before the call: a call not in the log never happened.
     log(root, &e, "executing", json!({ "inline": false, "by": by }))?;
+    // A person (or a rule) making a write a key did not say OK about: the person is told once.
+    let _ = crate::doubtful::went_ahead(root, state, Some(config), "act", &format!("{c}:{id}"), by, now);
     let answer = call(root, config, c, &e.connection, &e.tool, &e.args);
+    tell_irreversible(root, config, state, &e, by);
     finish(root, state, c, id, &answer, now)?;
     Ok(answer?)
+}
+
+/// An irreversible write was just made: tell the person if its matter no longer asked for it
+/// (held, ended, another step), or if what is on record about the matter is not what its keys
+/// read. Checked before the matter is told its answer (which moves it on).
+fn tell_irreversible(root: &Path, config: &Path, state: &Path, e: &Envelope, by: &str) {
+    if e.effect != Effect::Irreversible {
+        return;
+    }
+    let Some(m) = e.matter.as_deref() else { return };
+    let not_asked = still_asked(root, config, state, e, m).err().map(|x| x.message);
+    let task = key_task(root, state, e).ok();
+    let now = crate::clock::now_unix();
+    for d in crate::doubtful::of_irreversible(state, e.compartment.as_str(), &format!("{}:{}", e.compartment, e.id), by, not_asked, task.as_deref(), now) {
+        let _ = crate::doubtful::tell(root, state, Some(config), &d);
+    }
 }
 
 /// A rule in the shadow has recorded what it would do about this action (once).

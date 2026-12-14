@@ -267,13 +267,15 @@ pub const GOVERNED: &[&str] = &[
     crate::analyze::SOLVERS_FILE,
     "ext/",
     "generation-extensions/",
+    crate::doubtful::CONFIG_FILE,
 ];
 
 /// The operator's files that declare limits (the gate, control packs) or grants
 /// (extension registrations): a program may write them through `cpt config put`, but only
 /// the person accepts a change to them. A rule that accepted them could accept the change
 /// that lifts its own limit.
-pub const PERSONS_TO_ACCEPT: &[&str] = &["gate.toml", "gate.cedar", "controls/", "ext/", crate::analyze::SOLVERS_FILE];
+/// `doubtful.toml` can silence a safety notice (cpt::doubtful).
+pub const PERSONS_TO_ACCEPT: &[&str] = &["gate.toml", "gate.cedar", "controls/", "ext/", crate::analyze::SOLVERS_FILE, crate::doubtful::CONFIG_FILE];
 
 /// Whether `file` is one of `files` (a name, or a folder written with a trailing `/`).
 pub fn file_in(files: &[String], file: &str) -> bool {

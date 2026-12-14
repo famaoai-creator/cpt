@@ -234,7 +234,7 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
     l.push(Decided {
         n,
         at: crate::clock::rfc3339(now),
-        day: today,
+        day: today.clone(),
         rule: r.rule.clone(),
         decision: a.decision.into(),
         compartment: a.compartment.into(),
@@ -253,6 +253,25 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
                  "subject": a.subject, "what": a.what, "rule": r.rule, "mode": mode, "sampled": sampled, "owner": owner,
                  "keys": r.keys, "policy_sha256": p.sha256, "n": n, "by": by }),
     )?;
+    // Told once, whatever path brought it here; a queue that cannot be written stops nothing
+    // (cpt autonomy doubtful finds it in the log).
+    if mode == Mode::Live {
+        let config = p.config_dir.as_deref();
+        let _ = crate::doubtful::went_ahead(root, state, config, a.decision, a.subject, &by, now);
+        // What was refused above should never be recorded: seen all the same, it is told.
+        let live_today = l.iter().filter(|d| d.rule == r.rule && d.mode == Mode::Live && d.day == today).count() as u32;
+        let covered = p.rules.iter().any(|e| {
+            e.id == r.rule
+                && (!a.review_delivered || e.rule.review_delivered)
+                && match &e.bound {
+                    None => super::matching::matches(&e.rule, a),
+                    Some(_) => e.covers(a.decision),
+                }
+        });
+        for d in crate::doubtful::of_rule_decision(&r.rule, r.daily, live_today, covered, a.decision, a.compartment, a.subject, now) {
+            let _ = crate::doubtful::tell(root, state, config, &d);
+        }
+    }
     Ok(match mode {
         Mode::Live => Outcome::Live { rule: r.rule.clone(), by, sampled, again: false },
         Mode::Shadow => Outcome::Shadow { rule: r.rule.clone(), why },

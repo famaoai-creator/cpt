@@ -89,6 +89,33 @@ cpt check --as company-b write "$file"
 
 時差指定の符号は先頭の1つだけです。`autonomy.toml` や `--tz` に `+-01:30` などを書いていた場合は、意図した時差に合わせて `-01:30` などに直してください。
 
+規則の鍵が OK と言わなかった（拒んだ、または判定が無かった）判断が、そのあと別の道（鍵の読み直し、別の規則、人の `cpt act deliver`）で進んだときは、cpt がすぐに、判断ごとに一度だけ、鍵が読んだ区画の Queue に知らせ（`inform`）を置きます。区画のチャンネルにも、ほかの知らせと同じく送られます。1つの規則の鍵の意見が分かれた（ある鍵は OK と言い、別の鍵は言わなかった）ときも、同じように知らせます。知らせには、判断、題、規則、鍵ごとの答え（誰が、いつ、最初の語）と、全記録の場所が書かれます。次のときも、同じように知らせます（「疑わしい判断」の型）。
+
+| 型 | いつ |
+|---|---|
+| `went-ahead` | 鍵が OK と言わなかった判断が、あとで進んだ |
+| `keys-disagree` | 1つの規則の鍵の意見が分かれた |
+| `write-not-asked` | 取り消せない書き込み（`irreversible`）を、案件が hold 中・終了後・別の段階のときに行った |
+| `notes-changed` | 取り消せない書き込みを、鍵が読んだときと違う案件の記録のまま行った |
+| `over-daily` | 規則が `daily` より多く決めた（起きないはずの事態。見えたら知らせる） |
+| `out-of-scope` | 規則が自分の範囲の外を決めた（同上） |
+
+知らせはどれも監査ログにも1行残ります（`event = "doubtful"`）。`cpt autonomy doubtful` が監査ログから一覧にします。この変更の前に起きた `went-ahead` と `keys-disagree` も、鍵の行から見つけます。
+
+型は `<config>/doubtful.toml` で変えられます。
+
+```toml
+off = ["keys-disagree"]            # 知らせない型
+[route]
+went-ahead = ["ops"]               # 区画のこのチャンネル（questions のあるもの）にもすぐ送る
+[[pattern]]                        # 自分の型：監査ログの行の項目の値で決める（cpt autonomy tick が見る）
+name = "irreversible-write"
+compartment = "b"                  # 行に区画が無いときの知らせ先
+when = { event = "executing", effect = "irreversible" }
+```
+
+既存の運用者へ：これまで通っていたもので通らなくなるものはありません。増えるのは Queue の知らせと監査ログの行です。`doubtful.toml` は運用者のファイルで、変えたら `cpt ext accept` で受け入れます。規則（`config`）は受け入れられません。とくに `went-ahead` を `off` に書いても、人がそのファイルを受け入れるまでは知らせ続けます（`cpt autonomy doubtful` の `went_ahead_kept` が true になります）。書き方の誤りがあるファイルは何も止めず、既定のまま知らせ、知らせにその誤りを書きます。
+
 日々の判断は `autonomy.toml` の規則に任せられます（[影モードと統制](docs/reference/autonomy.md)）。規則の鍵（読むだけの役割）は、仕事のレビュー役と同じく、cpt がそのつど決める合言葉の付いた判定の行（`VERDICT <合言葉>: OK`）で答えます。最初の語が OK なだけの答えは、もう通りません。判定の行が無い答えは一度だけ尋ね直し、それでも無ければ「判定が無い」（the key gave no verdict）として人が決めます。質問に答える鍵も、同じく合言葉の付いた行（`ANSWER <合言葉>:`、`ESCALATE <合言葉>:`）で答えます。規則に任せられないのは次だけです。
 
 | 判断 | 理由 |

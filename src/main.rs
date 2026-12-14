@@ -316,6 +316,9 @@ Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shad
   cpt autonomy digest [--since 24h|7d|<day>] what rules decided (default: the last 24 hours), shadow
                                            agreement, holds, samples waiting: for watching from the loop
   cpt autonomy samples                     sampled decisions waiting for your check
+  cpt autonomy doubtful [<dir>]            doubtful decisions from the audit log (a key did not say OK
+                                           and it went ahead, keys disagreed, ...; cpt tells of new
+                                           ones at once) and how doubtful.toml applies
   cpt autonomy verify                      read and check the policy, its packs (.toml and .cedar) and the
                                            gate (gate.toml, gate.cedar): Cedar policies forbid only and fit
                                            cpt's schemas (strict); exit 1 with the reason otherwise

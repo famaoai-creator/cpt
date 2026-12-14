@@ -322,6 +322,8 @@ pub(crate) fn turn_keys(
         return Err(format!("a key of rule {} said {w} about this before: not asked again; a person decides", r.rule).into());
     }
     let config = config_dir().ok_or("HOME is not set")?;
+    // The keys that said OK so far: one that does not then disagrees with them (cpt::doubtful).
+    let mut oks = Vec::new();
     for role in &r.keys {
         // The launch that was asked once more for the verdict alone, if one was.
         let mut verdict_run = None;
@@ -379,6 +381,15 @@ pub(crate) fn turn_keys(
             };
             said_before.insert(about.clone(), format!("{said_word} ({role})"));
             cpt::channel::write_json(&said_path, &json!(said_before))?;
+            // Should the decision go ahead all the same, the person is told (cpt::doubtful); and
+            // at once when another key of the rule said OK.
+            let now = cpt::clock::now_unix();
+            let answer = cpt::doubtful::Answer::now(&r.rule, role, &said_word, now);
+            // Not kept is no reason to turn the refusal into another error: it stands.
+            let _ = cpt::doubtful::key_not_ok(&state, compartment, a.decision, a.subject, answer.clone());
+            if let Some(d) = cpt::doubtful::disagreement(compartment, a.decision, a.subject, &oks, answer, now) {
+                let _ = cpt::doubtful::tell(root, &state, Some(&config), &d);
+            }
             let person_decides = format!("key '{role}' of rule {}: {why}: not done; a person decides", r.rule);
             // Only a verdict that says no is a refusal; no verdict at all is not.
             if j.passed == Some(false) {
@@ -397,6 +408,11 @@ pub(crate) fn turn_keys(
                 )));
             }
         }
+        oks.push(cpt::doubtful::Answer::now(&r.rule, role, "ok", cpt::clock::now_unix()));
+    }
+    // What they all read, for a write made later on other notes (cpt::doubtful).
+    if !shadow {
+        let _ = cpt::doubtful::keys_read(&state, a.decision, a.subject, task);
     }
     Ok(None)
 }
