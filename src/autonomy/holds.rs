@@ -1,4 +1,5 @@
-//! Holds: who stops what, and lifting them.
+//! Holds: who stops what, and lifting them. Also the autonomy state folder (`dir`), its lock
+//! and the JSON writer that the ledger and oversight share.
 
 use super::*;
 use crate::audit;
