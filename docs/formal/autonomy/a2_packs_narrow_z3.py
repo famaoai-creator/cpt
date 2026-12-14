@@ -1,4 +1,4 @@
-"""A2: control packs only narrow (Z3). src/autonomy.rs load/fold/consider/record, src/cedar.rs.
+"""A2: control packs only narrow (Z3). src/autonomy/load.rs load/fold, src/autonomy/decide.rs consider/record, src/cedar.rs.
 
 What one request gets, ranked from narrowest to widest:
   0 Person   1 Shadow (the person decides; what the rule would do is recorded)

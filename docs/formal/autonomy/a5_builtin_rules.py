@@ -1,5 +1,6 @@
 """A5: cpt's built-in rule decides only what it is for, and only until the person says
-otherwise (src/autonomy.rs `builtin_rules`, `load`, `matches`, `consider`; src/cli/decide.rs
+otherwise (src/autonomy/policy.rs `builtin_rules`, src/autonomy/load.rs `load`, src/autonomy/matching.rs
+`matches`, src/autonomy/decide.rs `consider`; src/cli/decide.rs
 `knowledge_by`).
 
 Every combination, exhaustively, of:

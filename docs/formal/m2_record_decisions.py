@@ -1,4 +1,4 @@
-"""M2: a record rule's decisions (src/autonomy.rs consider/record, src/cli/decide.rs).
+"""M2: a record rule's decisions (src/autonomy/decide.rs consider/record, src/cli/decide.rs).
 
 Processes (ticks) decide events concurrently. Each:
   consider  (no lock): held? -> person; not_after_rule_accept? -> person; today's live >= daily? -> person

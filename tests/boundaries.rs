@@ -266,13 +266,61 @@ fn projects_ask_cpt_whether_they_run_in_a_session() {
     assert!(found.is_empty(), "ask cpt with cpt_client::Cpt::require_operator instead:\n{}", found.join("\n"));
 }
 
+/// The files of unit-test modules declared in their own file (`#[cfg(test)] mod tests;` in
+/// `src/autonomy.rs` is `src/autonomy/tests.rs`): test code, like an inline test module.
+/// Only `#[cfg(test)]` on the line just before `mod <name>;` counts, and a name the same file
+/// also declares without it (in a nested module, say) is not skipped: when unsure, the file
+/// stays core code.
+fn test_module_files(files: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for f in files {
+        let text = fs::read_to_string(f).unwrap();
+        // Each `mod <name>;` with whether every declaration of that name is under cfg(test).
+        let mut gated: BTreeMap<&str, bool> = BTreeMap::new();
+        let mut previous = "";
+        for line in text.lines().map(str::trim) {
+            let decl = ["mod ", "pub mod ", "pub(crate) mod ", "pub(super) mod "].iter().find_map(|p| line.strip_prefix(p));
+            if let Some(name) = decl.and_then(|l| l.strip_suffix(';')) {
+                let test = previous == "#[cfg(test)]";
+                *gated.entry(name).or_insert(test) &= test;
+            }
+            previous = line;
+        }
+        // A module of `x.rs` (or of `x/mod.rs`, `lib.rs`, `main.rs`) lives in `x/` (or beside it).
+        let stem = f.file_stem().unwrap().to_string_lossy();
+        let dir = if ["mod", "lib", "main"].contains(&stem.as_ref()) { f.parent().unwrap().to_path_buf() } else { f.with_extension("") };
+        for name in gated.into_iter().filter(|(_, test)| *test).map(|(name, _)| name) {
+            out.push(dir.join(format!("{name}.rs")));
+            out.push(dir.join(name).join("mod.rs"));
+        }
+    }
+    out
+}
+
+/// A file is skipped as unit tests only when its one declaration is under cfg(test): a name
+/// declared plainly as well (a nested test module of the same name) keeps the file core code.
+#[test]
+fn only_modules_declared_under_cfg_test_are_skipped_as_tests() {
+    let dir = std::env::temp_dir().join(format!("cpt-boundaries-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let a = dir.join("a.rs");
+    fs::write(&a, "mod shared;\nmod inner {\n    #[cfg(test)]\n    mod shared;\n}\n#[cfg(test)]\nmod tests;\nmod plain;\n").unwrap();
+    let skipped = test_module_files(&[a]);
+    fs::remove_dir_all(&dir).unwrap();
+    assert!(skipped.contains(&dir.join("a/tests.rs")), "{skipped:?}");
+    assert!(!skipped.contains(&dir.join("a/shared.rs")), "{skipped:?}");
+    assert!(!skipped.contains(&dir.join("a/plain.rs")), "{skipped:?}");
+}
+
 /// The core's code (`src/`, its unit tests and comments aside): each line with what it says.
 fn core_code() -> Vec<(String, usize, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     sources(&src, &mut files);
+    let tests = test_module_files(&files);
+    assert!(tests.contains(&src.join("autonomy/tests.rs")), "the unit tests in their own file were not found");
     let mut out = Vec::new();
-    for f in files {
+    for f in files.into_iter().filter(|f| !tests.contains(f)) {
         let rel = f.strip_prefix(&src).unwrap().display().to_string();
         let text = fs::read_to_string(&f).unwrap();
         let mut lines = text.lines().enumerate().peekable();
@@ -872,11 +920,13 @@ fn live_audio_devices_are_reached_only_through_the_cpal_driver() {
 
 /// The shared crates the host moved its pure computation into depend on no host, extension
 /// or runtime crate: `cpt-adapter` (pricing, usage globs) only on Serde, serde_json and toml.
+/// Siblings never depend on each other; both service crates may depend on `cpt-core`, the
+/// bottom crate, which holds the one date arithmetic (`cpt_core::clock`) they share.
 #[test]
 fn shared_services_have_no_host_or_extension_dependencies() {
     for (service, allowed) in [
         ("cpt-work", &["cpt-client", "cpt-core", "serde", "serde_json", "toml"][..]),
-        ("cpt-services", &["serde", "serde_json"][..]),
+        ("cpt-services", &["cpt-core", "serde", "serde_json"][..]),
         ("cpt-adapter", &["serde", "serde_json", "toml"][..]),
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates").join(service).join("Cargo.toml");

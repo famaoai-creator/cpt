@@ -10,7 +10,7 @@ M3 (src/capture.rs running(), src/seam/media.rs collect_until and src/seam/audio
   after h. Before the fix (no goes_on in running()), nothing stops it before the segment
   ends (up to 300 s).
 
-M4 (src/autonomy.rs goes_on):
+M4 (src/autonomy/decide.rs goes_on):
   decided_today given to Cedar for a running recording must be the number of OTHER live
   decisions of the rule today (what consider saw when it decided, plus later ones).
   Code: count(today) - [the newest live decision on this subject is dated today].

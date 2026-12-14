@@ -1,5 +1,6 @@
 """A1: holds, breakers and the shadow->live gate against rules deciding at once
-(src/autonomy.rs consider/record/check/failures_in_a_row/hold, src/cli/decide.rs by_rule).
+(src/autonomy/decide.rs consider/record, src/autonomy/oversight.rs check/failures_in_a_row,
+src/autonomy/holds.rs hold, src/cli/decide.rs by_rule).
 
 Steps, one atomic thing each (the autonomy lock is `<state>/autonomy/.lock`):
   T1, T2  two ticks deciding two subjects of one live rule (a non-record decision, daily = 1,
