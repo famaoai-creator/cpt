@@ -464,9 +464,11 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             let config = config_dir().ok_or("HOME is not set")?;
             let state = state_dir().ok_or("HOME is not set")?;
             let settled = cpt::usage::settle(&root, &config, &state, None)?;
-            let prices = cpt::prices::load(&config)?;
-            let rows = cpt::usage::report(&root, prices.as_ref(), &keys, since, until)?;
-            let generation = cpt::usage::generation_report(&root, prices.as_ref(), &keys, since, until)?;
+            let configured = cpt::prices::load(&config)?;
+            let price_file = configured.as_ref().map(|_| config.join(cpt::prices::PRICES_FILE));
+            let prices = cpt::prices::effective(configured);
+            let rows = cpt::usage::report(&root, Some(&prices), &keys, since, until)?;
+            let generation = cpt::usage::generation_report(&root, Some(&prices), &keys, since, until)?;
             let today = cpt::clock::date(cpt::clock::now_unix());
             let mut budgets = Vec::new();
             for c in cpt::budget::load(&config)?.keys() {
@@ -495,10 +497,10 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                     "generation":generation,
                     "budgets": budgets,
                     "rows": rows,
-                    "total": { "tokens": total, "cost": if prices.is_some() { json!(cost) } else { serde_json::Value::Null },
-                               "unpriced": unpriced, "complete": prices.is_some() && unpriced.is_empty() },
-                    "currency": prices.as_ref().map(|p| p.currency.clone()),
-                    "prices": prices.as_ref().map(|_| config.join(cpt::prices::PRICES_FILE)),
+                    "total": { "tokens": total, "cost": cost,
+                               "unpriced": unpriced, "complete": unpriced.is_empty() },
+                    "currency": prices.currency,
+                    "prices": price_file,
                     "basis": "list price of the tokens the agents recorded; not what a subscription or a contract bills",
                     "settled_now": settled.len(),
                 }),

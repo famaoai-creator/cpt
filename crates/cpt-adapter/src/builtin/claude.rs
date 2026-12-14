@@ -52,29 +52,30 @@ const INSIDE: &[&str] = &[
 ];
 
 /// Context windows of the Claude models (platform.claude.com, models overview, 2026-12):
-/// id, input tokens, output tokens.
-const CLAUDE_MODELS: &[(&str, u64, u64)] = &[
-    ("claude-fable-5-2", 1_000_000, 128_000),
-    ("claude-fable-5-1", 1_000_000, 128_000),
-    ("claude-fable-5", 1_000_000, 128_000),
-    ("claude-mythos-5-2", 1_000_000, 128_000),
-    ("claude-mythos-5-1", 1_000_000, 128_000),
-    ("claude-mythos-5", 1_000_000, 128_000),
-    ("claude-opus-5-5", 1_000_000, 128_000),
-    ("claude-opus-5", 1_000_000, 128_000),
-    ("claude-sonnet-5-5", 1_000_000, 128_000),
-    ("claude-sonnet-5", 1_000_000, 128_000),
-    ("claude-haiku-5-5", 1_000_000, 128_000),
-    ("claude-opus-4-8", 1_000_000, 128_000),
-    ("claude-opus-4-7", 1_000_000, 128_000),
-    ("claude-opus-4-6", 1_000_000, 128_000),
-    ("claude-sonnet-4-6", 1_000_000, 128_000),
-    ("claude-opus-4-5", 200_000, 64_000),
-    ("claude-opus-4-1", 200_000, 32_000),
-    ("claude-opus-4", 200_000, 32_000),
-    ("claude-sonnet-4-5", 200_000, 64_000),
-    ("claude-sonnet-4", 200_000, 64_000),
-    ("claude-haiku-4-5", 200_000, 64_000),
+/// id, input tokens, output tokens, USD per billion input tokens.
+/// https://platform.claude.com/docs/en/about-claude/pricing (2026-12-15)
+const CLAUDE_MODELS: &[(&str, u64, u64, u64)] = &[
+    ("claude-fable-5-2", 1_000_000, 128_000, 8_000),
+    ("claude-fable-5-1", 1_000_000, 128_000, 10_000),
+    ("claude-fable-5", 1_000_000, 128_000, 10_000),
+    ("claude-mythos-5-2", 1_000_000, 128_000, 8_000),
+    ("claude-mythos-5-1", 1_000_000, 128_000, 10_000),
+    ("claude-mythos-5", 1_000_000, 128_000, 10_000),
+    ("claude-opus-5-5", 1_000_000, 128_000, 4_000),
+    ("claude-opus-5", 1_000_000, 128_000, 5_000),
+    ("claude-sonnet-5-5", 1_000_000, 128_000, 2_000),
+    ("claude-sonnet-5", 1_000_000, 128_000, 2_000),
+    ("claude-haiku-5-5", 1_000_000, 128_000, 100),
+    ("claude-opus-4-8", 1_000_000, 128_000, 5_000),
+    ("claude-opus-4-7", 1_000_000, 128_000, 5_000),
+    ("claude-opus-4-6", 1_000_000, 128_000, 5_000),
+    ("claude-sonnet-4-6", 1_000_000, 128_000, 3_000),
+    ("claude-opus-4-5", 200_000, 64_000, 5_000),
+    ("claude-opus-4-1", 200_000, 32_000, 15_000),
+    ("claude-opus-4", 200_000, 32_000, 15_000),
+    ("claude-sonnet-4-5", 200_000, 64_000, 3_000),
+    ("claude-sonnet-4", 200_000, 64_000, 3_000),
+    ("claude-haiku-4-5", 200_000, 64_000, 1_000),
 ];
 
 /// Where a Claude model sits: Haiku is the fast one, Sonnet the balanced one, the rest deep.
@@ -190,7 +191,20 @@ impl Adapter for Claude {
             ]),
             model_limits: CLAUDE_MODELS
                 .iter()
-                .map(|(m, c, o)| ModelLimit { model: (*m).into(), context: *c, output: Some(*o), tier: Some(claude_tier(m).into()) })
+                .map(|&(m, context, output, prompt)| ModelLimit {
+                    model: m.into(),
+                    context,
+                    output: Some(output),
+                    tier: Some(claude_tier(m).into()),
+                    price: Some(crate::pricing::ListPrice {
+                        prompt,
+                        completion: prompt * 5,
+                        cache_read: prompt / crate::pricing::claude_cache_divisor(m),
+                        cache_write: prompt * 5 / 4,
+                        cache_write_1h: Some(prompt * 2),
+                        long_context_from: None,
+                    }),
+                })
                 .collect(),
             // Without --strict-mcp-config (kept off while the claude.ai connectors are), it also
             // starts the servers of .mcp.json files up to / and of its folder's .claude.json.
