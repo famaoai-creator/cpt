@@ -90,7 +90,7 @@ impl Lines {
     pub fn start(mut cmd: Command) -> std::io::Result<Lines> {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            stop(&mut child);
+            let _ = crate::platform::end(&mut child);
             return Err(std::io::Error::other("the program's stdio is not piped"));
         };
         let (tx, lines) = mpsc::sync_channel(READ_QUEUE);
@@ -147,15 +147,7 @@ impl Lines {
     /// status when it ended by itself; `None` when cpt stopped it.
     pub fn finish(mut self, grace: Duration) -> Option<ExitStatus> {
         self.writes = None;
-        let until = Instant::now() + grace;
-        let mut status = None;
-        while !self.stopped {
-            status = self.child.try_wait().ok().flatten();
-            if status.is_some() || Instant::now() >= until {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        let status = if self.stopped { None } else { crate::platform::wait_until(&mut self.child, Instant::now() + grace) };
         match status {
             // What it started ends with it: its group outlives it, and its id names the
             // group while any of the group is left.
@@ -174,7 +166,7 @@ impl Lines {
         // program is stopped below and the pipe breaks.
         self.writes = None;
         if !std::mem::replace(&mut self.stopped, true) {
-            stop(&mut self.child);
+            let _ = crate::platform::end(&mut self.child);
         }
     }
 }
@@ -244,14 +236,6 @@ impl Session {
         }
         Ok(init)
     }
-}
-
-/// Stop the program and what it started (when it heads its own group), and reap it. Once
-/// only: the group is stopped before the reaping, while its id still names it.
-fn stop(child: &mut Child) {
-    crate::platform::stop(child.id(), crate::platform::Stop::Tree);
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// Write each line handed over to the program's stdin, until the session drops its end or a
