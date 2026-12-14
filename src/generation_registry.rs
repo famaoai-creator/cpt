@@ -255,6 +255,98 @@ pub fn register(root: Option<&Path>, config: &Path, state: &Path, path: &Path, e
 mod tests {
     use super::*;
 
+    fn read(manifest: &Value) -> Result<Entry, String> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.json");
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        Entry::read(&path)
+    }
+
+    fn command_manifest() -> Value {
+        json!({
+            "schema": SCHEMA, "id": "cmd-image", "backend": "comfyui", "capability": "image",
+            "network": false, "estimate_microusd": 7, "quality_rank": 3,
+            "transport": {"kind": "command", "argv": ["/bin/gen", "{in}", "--out={out}", "{tmp}"], "sha256": "A".repeat(64)}
+        })
+    }
+
+    #[test]
+    fn a_command_manifest_projects_an_engine_with_its_pins() {
+        let text = command_manifest().to_string();
+        let entry = read(&command_manifest()).unwrap();
+        let e = &entry.engine;
+        assert_eq!((e.name.as_str(), e.verb, e.exts.clone()), ("cmd-image", Verb::Image, vec!["txt".to_string(), "md".to_string()]));
+        assert_eq!(e.command, ["/bin/gen", "{in}", "--out={out}", "{tmp}"]);
+        assert_eq!((e.estimate_microusd, e.quality_rank, e.network, e.builtin), (Some(7), Some(3), false, false));
+        assert!(e.driver.is_none() && e.tools.is_empty() && e.hosts.is_empty() && e.generation_model.is_none());
+        let registration = e.generation_registration.as_ref().unwrap();
+        assert_eq!(registration.manifest_sha256, crate::audit::sha256_hex(text.as_bytes()));
+        assert_eq!(registration.command_sha256.as_deref(), Some("a".repeat(64).as_str()));
+        assert_eq!(entry.bytes, text.as_bytes());
+        assert_eq!(
+            entry.describe(),
+            json!({"id":"cmd-image","backend":"comfyui","capability":"image","network":false,
+                   "sha256":registration.manifest_sha256,"transport":"command"})
+        );
+    }
+
+    #[test]
+    fn manifests_are_refused_with_one_message_per_rule() {
+        let header = "expected cpt.generation-extension/1, a lowercase ID, and an image, video or music capability";
+        let command = "command requires an absolute program, executable SHA-256, and {in}/{out} arguments";
+        let wasm = "WASM transport requires a relative module path, SHA-256, and valid tool IDs";
+        let cases: Vec<(&str, Value, &str)> = vec![
+            ("/schema", json!("cpt.generation-extension/2"), header),
+            ("/id", json!("Upper"), header),
+            ("/capability", json!("read"), header),
+            ("/exts", json!([]), "exts must contain lowercase prompt file extensions"),
+            ("/exts", json!(["TXT"]), "exts must contain lowercase prompt file extensions"),
+            ("/exts", json!(["a".repeat(17)]), "exts must contain lowercase prompt file extensions"),
+            ("/platforms", json!(["macos"]), "platforms accepts darwin, linux and win32"),
+            ("/backend", json!("http-api"), "http-api requires explicit network: true"),
+            ("/transport/sha256", json!("abc"), command),
+            ("/transport/argv", json!(["gen", "{in}", "{out}"]), command),
+            ("/transport/argv", json!(["/bin/{x}", "{in}", "{out}"]), command),
+            ("/transport/argv", json!(["/bin/gen", "{in}"]), command),
+            ("/transport/argv", json!(["/bin/gen", "{out}"]), command),
+            ("/transport/argv", json!(["/bin/gen", "{in}", "{out}\n"]), command),
+            ("/transport/argv", json!(["/bin/gen", "{in}", "{out}", "{other}"]), "command placeholders are {in}, {out}, and {tmp}"),
+            ("/transport", json!({"kind":"wasm","path":"../x.wasm","sha256":"a".repeat(64),"tools":["t"]}), wasm),
+            ("/transport", json!({"kind":"wasm","path":"/x.wasm","sha256":"a".repeat(64),"tools":["t"]}), wasm),
+            ("/transport", json!({"kind":"wasm","path":"","sha256":"a".repeat(64),"tools":["t"]}), wasm),
+            ("/transport", json!({"kind":"wasm","path":"x.wasm","sha256":"","tools":["t"]}), wasm),
+            ("/transport", json!({"kind":"wasm","path":"x.wasm","sha256":"a".repeat(64),"tools":["t t"]}), wasm),
+            ("/transport", json!({"kind":"wasm","path":"x.wasm","sha256":"a".repeat(64)}), "WASM transport requires at least one required or optional tool"),
+        ];
+        for (pointer, value, message) in cases {
+            let mut m = command_manifest();
+            match m.pointer_mut(pointer) {
+                Some(slot) => *slot = value.clone(),
+                None => m[&pointer[1..]] = value.clone(),
+            }
+            assert_eq!(read(&m).err().as_deref(), Some(message), "{pointer} = {value}");
+        }
+        let mut m = command_manifest();
+        m["unknown"] = json!(1);
+        assert!(read(&m).err().unwrap().contains("unknown field"));
+        let mut m = command_manifest();
+        m["platforms"] = json!(["darwin", "linux", "win32"]);
+        m["backend"] = json!("http-api");
+        m["network"] = json!(true);
+        m["exts"] = json!(["prompt1"]);
+        let e = read(&m).unwrap().engine;
+        assert_eq!((e.platforms.len(), e.network, e.exts), (3, true, vec!["prompt1".to_string()]));
+        let mut m = command_manifest();
+        m["transport"] = json!({"kind":"wasm","path":"d/x.wasm","sha256":"B".repeat(64),"optional_tools":["t"],"options":{"k":"v"}});
+        let e = read(&m).unwrap().engine;
+        assert_eq!((e.driver.as_deref(), e.driver_sha256.clone(), e.command.len()), (Some("d/x.wasm"), Some("b".repeat(64)), 0));
+        assert_eq!((e.optional_tools, e.options.get("k").map(String::as_str)), (vec!["t".to_string()], Some("v")));
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big.json");
+        std::fs::write(&big, vec![b' '; MAX_MANIFEST as usize + 1]).unwrap();
+        assert_eq!(Entry::read(&big).err().as_deref(), Some("generation extension manifest exceeds 64 KiB"));
+    }
+
     #[test]
     fn wasm_registration_checks_the_pinned_driver_capability() {
         let dir = tempfile::tempdir().unwrap();
