@@ -879,6 +879,11 @@ fn extract(driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path
 /// and dropped.
 pub const OUTPUT_LIMIT: usize = 64 << 20;
 
+/// How long cpt waits for a program it asks for one answer (a channel backend's
+/// `cpt.channel/1` request, `cpt agent`'s `key_command`): at the deadline it is stopped with
+/// what it started, and the call fails.
+pub const ANSWER_DEADLINE: Duration = Duration::from_secs(60);
+
 /// How long, after a program ends, what it started may keep its output open before it is
 /// ended too (unless [`Bounds::end_leftovers`] ends it at once).
 pub const LEFTOVER_GRACE: Duration = Duration::from_secs(5);
