@@ -333,8 +333,8 @@ mod resolve_tests {
         let cases = [
             (format!("model=\"m\"\n{gen}\nsettings.protocol=\"anthropic\""), "requires a supported generation protocol and a fixed model"),
             (gen.to_string(), "missing concrete model"),
-            (format!("model=\" \"\nsettings.generation.\" \".image=\"images\""), "missing concrete model"),
-            (format!("model=\"m*\"\nsettings.generation.\"m*\".image=\"images\""), "missing concrete model"),
+            ("model=\" \"\nsettings.generation.\" \".image=\"images\"".to_string(), "missing concrete model"),
+            ("model=\"m*\"\nsettings.generation.\"m*\".image=\"images\"".to_string(), "missing concrete model"),
             ("model=\"m\"".to_string(), "declare settings.generation for m output image"),
             ("model=\"m\"\nsettings.generation.m.image=\"videos\"".to_string(), "use gemini, chat, responses or images for image, veo or videos for video"),
             ("model=\"m\"\nsettings.generation.m.image=\"gemini\"".to_string(), "Gemini and Veo require an explicit API base URL and a simple model ID"),
