@@ -1078,7 +1078,7 @@ fn channel_choices_need_the_named_extension_and_the_person_in_the_same_tree() {
     let answer = get(&second).answer.unwrap();
     assert_eq!(answer.by, "person:U1@company-b/ops");
     assert_eq!(answer.word, "draft");
-    assert_eq!(answer.note, "Keep this version");
+    assert_eq!(answer.note.own(), Some("Keep this version"));
     assert!(get(&personal).answer.is_none());
     assert!(get(&stranger).answer.is_none());
     let allowed = |q: &cpt::queue::Question| cpt::queue::answers_here(&t.root, &t.state, &t.config, &cpt::autonomy::load(&t.config).unwrap(), q, "ops");

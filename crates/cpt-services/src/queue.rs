@@ -1,8 +1,84 @@
 //! Queue snapshots. Callers supply pending decisions and per-compartment retention.
 mod decision;
+pub use cpt_core::carried::{Carried, Terminal};
 pub use decision::{AgendaAction, Decision};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+
+/// What a question or its answer says: its own compartment's text, or text that carries
+/// another compartment's information ([`Carried`]: only the terminal shows it, and a receiver
+/// reads it only once recorded as having read where it came from). Neither can be serialized
+/// or formatted:
+///
+/// ```compile_fail
+/// let said = cpt_services::queue::Said::new("what company-c said", true);
+/// let _ = serde_json::to_string(&said);
+/// ```
+///
+/// ```compile_fail
+/// let carried = cpt_services::queue::Carried::new("what company-c said");
+/// let _ = serde_json::to_string(&carried);
+/// ```
+///
+/// ```compile_fail
+/// let said = cpt_services::queue::Said::new("what company-c said", true);
+/// let _ = format!("{}", said);
+/// ```
+///
+/// ```
+/// use cpt_services::queue::{Said, Terminal};
+/// let said = Said::new("what company-c said", true);
+/// assert_eq!((said.own(), said.at_terminal(Terminal::person())), (None, "what company-c said"));
+/// let _ = serde_json::to_string(&said.at_terminal(Terminal::person()));
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    Own(String),
+    Carried(Carried),
+}
+
+impl Said {
+    /// `text`, as carried when `carries` says so.
+    pub fn new(text: impl Into<String>, carries: bool) -> Self {
+        if carries {
+            Said::Carried(Carried::new(text))
+        } else {
+            Said::Own(text.into())
+        }
+    }
+
+    /// The text when it carries nothing of another compartment.
+    pub fn own(&self) -> Option<&str> {
+        match self {
+            Said::Own(t) => Some(t),
+            Said::Carried(_) => None,
+        }
+    }
+
+    /// The text at the person's terminal, whatever it carries.
+    pub fn at_terminal(&self, t: Terminal) -> &str {
+        match self {
+            Said::Own(s) => s,
+            Said::Carried(c) => c.at_terminal(t),
+        }
+    }
+
+    /// The text between `before` and `after`, trimmed; carried when this is.
+    pub fn framed(&self, before: &str, after: &str) -> Said {
+        match self {
+            Said::Own(s) => Said::Own(format!("{before}{s}{after}").trim().to_owned()),
+            Said::Carried(c) => Said::Carried(c.framed(before, after)),
+        }
+    }
+
+    /// For the queue's own file only.
+    fn kept(&self) -> &str {
+        match self {
+            Said::Own(s) => s,
+            Said::Carried(c) => c.kept(),
+        }
+    }
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -20,15 +96,41 @@ pub enum State {
     Closed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// An answer; its note carries what its question carries. Kept as [`StoredAnswer`].
+#[derive(Debug, Clone)]
 pub struct Answer {
     pub word: String,
-    #[serde(default)]
-    pub note: String,
+    pub note: Said,
     pub by: String,
     /// `terminal`, or `<compartment>/<channel>`.
     pub via: String,
     pub at: i64,
+}
+
+/// An answer as the queue's file keeps it (and as the person's terminal shows it).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StoredAnswer {
+    pub word: String,
+    #[serde(default)]
+    pub note: String,
+    pub by: String,
+    pub via: String,
+    pub at: i64,
+}
+
+impl StoredAnswer {
+    fn of(a: &Answer) -> Self {
+        StoredAnswer { word: a.word.clone(), note: a.note.kept().to_owned(), by: a.by.clone(), via: a.via.clone(), at: a.at }
+    }
+
+    fn said(self, carries: bool) -> Answer {
+        Answer { word: self.word, note: Said::new(self.note, carries), by: self.by, via: self.via, at: self.at }
+    }
+
+    /// The answer as the person's terminal shows it.
+    pub fn at_terminal(a: &Answer, _: Terminal) -> Self {
+        Self::of(a)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,14 +144,15 @@ pub struct Posted {
     pub read: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A question. It is not `Serialize`: its title and answer may carry another compartment's
+/// information. The queue's file keeps it as [`Stored`]; the terminal shows it with
+/// [`Question::at_terminal`].
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "Stored<C>", bound(deserialize = "C: Deserialize<'de>"))]
 pub struct Question<C> {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tree: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_sha256: Option<String>,
     /// A claim is persisted before starting a key. An interrupted run stays claimed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub answer_attempt: Option<String>,
     pub id: String,
     pub compartment: C,
@@ -58,6 +161,43 @@ pub struct Question<C> {
     pub decision: String,
     /// What it is about: `work:<c>:<id>`, `send:<c>:<id>`, `dispatch:<item>`, or a run.
     pub subject: String,
+    /// Carried when `carries` is true, own otherwise.
+    pub title: Said,
+    pub options: Vec<String>,
+    pub created: i64,
+    pub from: String,
+    pub state: State,
+    pub answer: Option<Answer>,
+    pub posted: Vec<Posted>,
+    /// It holds (or is about) another compartment's information: it is shown, and answered,
+    /// at the terminal only; a channel gets only that it waits.
+    pub carries: bool,
+    /// When it was last said again because it waits.
+    pub reminded: Option<i64>,
+    /// Only the person answers it, at the terminal (an extension asked so: `cpt dialog`).
+    /// It may be shown elsewhere; an answer from elsewhere is refused.
+    pub person_only: bool,
+    /// The person's answer is recorded as the decision of this issue of the decisions
+    /// ledger (a session asked so). Such a question is the person's only.
+    pub decides: Option<Decides>,
+}
+
+/// A question as the queue's file keeps it, and as the person's terminal shows it (`cpt
+/// queue`): the text in the clear. Only [`Question::at_terminal`] and the queue's own file
+/// make one.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Stored<C> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tree: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer_attempt: Option<String>,
+    pub id: String,
+    pub compartment: C,
+    pub kind: Kind,
+    pub decision: String,
+    pub subject: String,
     pub title: String,
     #[serde(default)]
     pub options: Vec<String>,
@@ -65,24 +205,75 @@ pub struct Question<C> {
     pub from: String,
     pub state: State,
     #[serde(default)]
-    pub answer: Option<Answer>,
+    pub answer: Option<StoredAnswer>,
     #[serde(default)]
     pub posted: Vec<Posted>,
-    /// It holds (or is about) another compartment's information: it is shown, and answered,
-    /// at the terminal only; a channel gets only that it waits.
     #[serde(default)]
     pub carries: bool,
-    /// When it was last said again because it waits.
     #[serde(default)]
     pub reminded: Option<i64>,
-    /// Only the person answers it, at the terminal (an extension asked so: `cpt dialog`).
-    /// It may be shown elsewhere; an answer from elsewhere is refused.
     #[serde(default)]
     pub person_only: bool,
-    /// The person's answer is recorded as the decision of this issue of the decisions
-    /// ledger (a session asked so). Such a question is the person's only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decides: Option<Decides>,
+}
+
+impl<C> From<Stored<C>> for Question<C> {
+    fn from(s: Stored<C>) -> Self {
+        let carries = s.carries;
+        Question {
+            tree: s.tree,
+            target_sha256: s.target_sha256,
+            answer_attempt: s.answer_attempt,
+            id: s.id,
+            compartment: s.compartment,
+            kind: s.kind,
+            decision: s.decision,
+            subject: s.subject,
+            title: Said::new(s.title, carries),
+            options: s.options,
+            created: s.created,
+            from: s.from,
+            state: s.state,
+            answer: s.answer.map(|a| a.said(carries)),
+            posted: s.posted,
+            carries,
+            reminded: s.reminded,
+            person_only: s.person_only,
+            decides: s.decides,
+        }
+    }
+}
+
+impl<C: Clone> Question<C> {
+    fn stored(&self) -> Stored<C> {
+        Stored {
+            tree: self.tree.clone(),
+            target_sha256: self.target_sha256.clone(),
+            answer_attempt: self.answer_attempt.clone(),
+            id: self.id.clone(),
+            compartment: self.compartment.clone(),
+            kind: self.kind,
+            decision: self.decision.clone(),
+            subject: self.subject.clone(),
+            title: self.title.kept().to_owned(),
+            options: self.options.clone(),
+            created: self.created,
+            from: self.from.clone(),
+            state: self.state,
+            answer: self.answer.as_ref().map(StoredAnswer::of),
+            posted: self.posted.clone(),
+            carries: self.carries,
+            reminded: self.reminded,
+            person_only: self.person_only,
+            decides: self.decides.clone(),
+        }
+    }
+
+    /// The question as the person's terminal shows it (`cpt queue`): all of it.
+    pub fn at_terminal(&self, _: Terminal) -> Stored<C> {
+        self.stored()
+    }
 }
 
 /// The issue a question decides, and what came of its answer.
@@ -124,10 +315,22 @@ impl Decides {
     }
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Store<C> {
     pub next: u64,
     pub questions: Vec<Question<C>>,
+}
+
+/// The queue's own file: the one place the questions are written as they are.
+impl<C: Serialize + Clone> Serialize for Store<C> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct File<C> {
+            next: u64,
+            questions: Vec<Stored<C>>,
+        }
+        File { next: self.next, questions: self.questions.iter().map(Question::stored).collect() }.serialize(s)
+    }
 }
 
 /// How long an answered or closed question is kept in the queue (the audit log keeps
@@ -145,7 +348,7 @@ impl State {
 }
 
 /// One decision that waits: (compartment, decision, subject, title, options, carries, target hash).
-pub type Waiting<C> = (C, String, String, String, Vec<String>, bool, String);
+pub type Waiting<C> = (C, String, String, Said, Vec<String>, bool, String);
 
 impl<C: Eq + std::hash::Hash> Store<C> {
     /// Decisions and dialog questions share one sequence in the persisted queue.
@@ -168,7 +371,7 @@ impl<C: Eq + std::hash::Hash> Store<C> {
                 q.state = State::Closed;
                 q.answer.get_or_insert(Answer {
                     word: String::new(),
-                    note: "target changed or no longer pending".into(),
+                    note: Said::new("target changed or no longer pending", q.carries),
                     by: String::new(),
                     via: String::new(),
                     at: now,
@@ -228,7 +431,7 @@ impl<C: Eq + std::hash::Hash> Store<C> {
         for q in self.questions.iter_mut().filter(|q| q.state == State::Open && q.kind == Kind::Inform) {
             if let Some(why) = ended(q) {
                 q.state = State::Closed;
-                q.answer = Some(Answer { word: String::new(), note: why, by: "cpt".into(), via: String::new(), at: now });
+                q.answer = Some(Answer { word: String::new(), note: Said::new(why, q.carries), by: "cpt".into(), via: String::new(), at: now });
                 closed.push(q.id.clone());
             }
         }
@@ -358,10 +561,9 @@ impl<C> Question<C> {
 
 impl<C: std::fmt::Display> Question<C> {
     pub fn channel_text(&self, via_allowed: bool) -> String {
-        let title = if self.reply_scope() == ReplyScope::Hidden {
-            "It is about another compartment's information, so it is shown and answered at the terminal only: cpt queue"
-        } else {
-            &self.title
+        let title = match self.title.own() {
+            Some(t) if self.reply_scope() != ReplyScope::Hidden => t,
+            _ => "It is about another compartment's information, so it is shown and answered at the terminal only: cpt queue",
         };
         format!("[cpt {}] {} — {}\n{}\n{}", self.id, self.compartment, self.decision, title, self.reply_hint(via_allowed))
     }

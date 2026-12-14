@@ -162,7 +162,7 @@ pub fn at_terminal(
     if q.state != State::Open {
         return Ok(Some(view(q)));
     }
-    let _ = writeln!(out, "[{}] {}", q.from.trim_start_matches("ext:"), q.title);
+    let _ = writeln!(out, "[{}] {}", q.from.trim_start_matches("ext:"), q.title.at_terminal(queue::Terminal::person()));
     if q.kind == Kind::Inform {
         queue::answer(root, state, config, &q.id, "", "", by, "terminal", now)?;
         return Ok(Some(view(&queue::get(state, &q.id)?)));

@@ -1,5 +1,5 @@
 //! Wire representation and option validation for cpt.dialog/1.
-use crate::queue::{Kind, Question, State};
+use crate::queue::{Kind, Question, State, StoredAnswer, Terminal};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 #[derive(Debug, Clone, Deserialize)]
@@ -63,15 +63,17 @@ pub fn in_tree<C>(tree: &str, q: &Question<C>) -> bool {
     q.subject.strip_prefix("dialog:").is_some_and(|rest| rest.split(':').next() == Some(tree))
 }
 
-/// What a question's answer says, for the program that asked.
+/// What a question's answer says, for the program that asked (`cpt dialog`, which asks the
+/// person at the terminal): the answer as the terminal shows it.
 pub fn view<C: Serialize>(q: &Question<C>) -> Value {
     let status = match q.state {
         State::Open => "queued",
         State::Answered => "answered",
         State::Closed => "closed",
     };
-    let value = q.answer.as_ref().map(|a| if q.options.is_empty() { json!(a.note) } else { json!(a.word) });
-    json!({ "id": q.id, "status": status, "scope": q.compartment, "kind": kind_of(q), "value": value, "answer": q.answer })
+    let answer = q.answer.as_ref().map(|a| StoredAnswer::at_terminal(a, Terminal::person()));
+    let value = answer.as_ref().map(|a| if q.options.is_empty() { json!(a.note) } else { json!(a.word) });
+    json!({ "id": q.id, "status": status, "scope": q.compartment, "kind": kind_of(q), "value": value, "answer": answer })
 }
 
 pub fn kind_of<C>(q: &Question<C>) -> &'static str {
@@ -89,7 +91,7 @@ pub fn kind_of<C>(q: &Question<C>) -> &'static str {
 /// Return only fields a surface may show after the host checks scope and tree.
 pub fn surface_item<C: Serialize>(q: &Question<C>) -> Value {
     let hidden = q.reply_scope() == crate::queue::ReplyScope::Hidden;
-    let prompt = (!hidden).then_some(&q.title);
+    let prompt = q.title.own().filter(|_| !hidden);
     let options = if hidden { &[][..] } else { q.options.as_slice() };
     json!({ "id": q.id, "scope": q.compartment, "from": q.from, "kind": kind_of(q),
             "prompt": prompt, "options": options, "answerable": q.remote_reply(),
