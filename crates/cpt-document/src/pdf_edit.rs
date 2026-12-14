@@ -242,25 +242,32 @@ fn glyph_kerning(face: &ttf_parser::Face, left: ttf_parser::GlyphId, right: ttf_
         .unwrap_or(0)
 }
 
-fn watermark_path(text: &str, font_bytes: &[u8], size_points: f32, opacity: f32) -> Result<pdf_oxide::elements::PathContent, String> {
-    use pdf_oxide::elements::PathContent;
-    use pdf_oxide::extractors::text::{ArtifactType, PaginationSubtype};
-
+pub(crate) fn check_watermark(text: &str, size_points: f32, opacity: f32, degrees: f32) -> Result<(), String> {
+    if !degrees.is_finite() {
+        return Err("watermark --degrees must be finite".into());
+    }
     if text.trim().is_empty() {
         return Err("watermark text may not be empty".into());
     }
-    if text.chars().count() > 200 {
+    if text.chars().nth(200).is_some() {
         return Err("watermark text is limited to 200 characters".into());
     }
     if text.chars().any(|c| c.is_control()) {
         return Err("watermark text must be one line without control characters".into());
     }
     if !(6.0..=200.0).contains(&size_points) || !size_points.is_finite() {
-        return Err("watermark size must be points in [6, 200]".into());
+        return Err("watermark --size must be points in [6, 200]".into());
     }
     if !(0.01..=1.0).contains(&opacity) || !opacity.is_finite() {
-        return Err("watermark opacity must be in [0.01, 1.0]".into());
+        return Err("watermark --opacity must be in [0.01, 1.0]".into());
     }
+    Ok(())
+}
+
+fn watermark_path(text: &str, font_bytes: &[u8], size_points: f32, opacity: f32) -> Result<pdf_oxide::elements::PathContent, String> {
+    use pdf_oxide::elements::PathContent;
+    use pdf_oxide::extractors::text::{ArtifactType, PaginationSubtype};
+
     if font_bytes.len() > MAX_OP_INPUT_BYTES {
         return Err("the font is larger than the operation cap".into());
     }
@@ -342,28 +349,20 @@ pub fn pdf_watermark_text(
     size_points: f32,
     opacity: f32,
     degrees: f32,
-    pages: Option<&[usize]>,
+    pages: crate::ops::overlay::Pages<'_>,
 ) -> Result<(Vec<u8>, OpReport), String> {
-    if !degrees.is_finite() {
-        return Err("watermark rotation must be finite degrees".into());
-    }
+    check_watermark(text, size_points, opacity, degrees)?;
     let watermark = watermark_path(text, font_bytes, size_points, opacity)?;
     let width = watermark.bbox.width;
     let height = watermark.bbox.height;
 
     let mut editor = open_editor(input)?;
     let count = pdf_oxide::editor::EditableDocument::page_count(&mut editor).map_err(|e| e.to_string())?;
-    let targets: Vec<usize> = match pages {
-        Some(pages) => pages.to_vec(),
-        None => (0..count).collect(),
-    };
+    let targets = pages.resolve(count)?;
     let radians = degrees.to_radians();
     let (sin, cos) = radians.sin_cos();
 
     for &page_index in &targets {
-        if page_index >= count {
-            return Err(format!("page {} does not exist (document has {count} pages)", page_index + 1));
-        }
         let media = editor.get_page_media_box(page_index).map_err(|e| format!("page {}: {e}", page_index + 1))?;
         let center_x = (media[0] + media[2]) / 2.0;
         let center_y = (media[1] + media[3]) / 2.0;
@@ -371,7 +370,7 @@ pub fn pdf_watermark_text(
         path.matrix = Some([cos, sin, -sin, cos, center_x, center_y]);
         editor
             .edit_page(page_index, |page| {
-                page.add_path(path.clone());
+                page.add_path(path);
                 Ok(())
             })
             .map_err(|e| format!("page {}: {e}", page_index + 1))?;

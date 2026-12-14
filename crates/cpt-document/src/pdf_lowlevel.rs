@@ -202,7 +202,7 @@ pub fn pdf_stamp_png_lowlevel(
     y: f32,
     width: f32,
     height: f32,
-    pages: Option<&[usize]>,
+    pages: crate::ops::overlay::Pages<'_>,
 ) -> Result<(Vec<u8>, OpReport), String> {
     if input.len() > MAX_OP_INPUT_BYTES || png.len() > MAX_OP_INPUT_BYTES {
         return Err("input is larger than the operation cap".into());
@@ -214,20 +214,11 @@ pub fn pdf_stamp_png_lowlevel(
     if pixel_width == 0 || pixel_height == 0 || u64::from(pixel_width) * u64::from(pixel_height) > MAX_STAMP_PIXELS {
         return Err(format!("the stamp PNG is too large ({pixel_width}x{pixel_height}; at most {MAX_STAMP_PIXELS} pixels)"));
     }
-    for (name, value) in [("x", x), ("y", y), ("width", width), ("height", height)] {
-        if !value.is_finite() || value.abs() > 1_000_000.0 {
-            return Err(format!("stamp {name} must be a finite point coordinate"));
-        }
-    }
-    if width <= 0.0 || height <= 0.0 || width > 2000.0 || height > 2000.0 {
-        return Err("stamp width/height must be points in (0, 2000]".into());
-    }
+    crate::ops::overlay::check_stamp(x, y, width, Some(height))?;
     let mut warnings = Vec::new();
     if png.get(24).copied() == Some(16) {
         warnings.push("the 16-bit PNG is reduced to 8 bits per component for PDF image embedding".to_owned());
     }
-    let image = ImageData::from_png(png).map_err(|e| format!("the stamp PNG is not decodable: {e}"))?;
-
     let document = Document::load_mem(input).map_err(|e| format!("input is not a readable PDF: {e}"))?;
     if document.is_encrypted() {
         return Err("the pdf is encrypted. Run cpt document pdf decrypt first, then stamp the decrypted copy.".into());
@@ -236,21 +227,9 @@ pub fn pdf_stamp_png_lowlevel(
         return Err("the pdf has no usable cross-reference table; repair it before stamping".into());
     }
     let page_map = document.get_pages();
-    let count = page_map.len();
-    if count == 0 {
-        return Err("the pdf has no pages".into());
-    }
-    let mut targets: Vec<usize> = match pages {
-        Some(pages) => pages.to_vec(),
-        None => (0..count).collect(),
-    };
+    let mut targets = pages.resolve(page_map.len())?;
     targets.sort_unstable();
-    targets.dedup();
-    for &page in &targets {
-        if page >= count {
-            return Err(format!("page {} does not exist (document has {count} pages)", page + 1));
-        }
-    }
+    let image = ImageData::from_png(png).map_err(|e| format!("the stamp PNG is not decodable: {e}"))?;
 
     let mut incremental = IncrementalDocument::create_from(input.to_vec(), document);
     let soft_mask_id = match image.soft_mask.as_deref() {

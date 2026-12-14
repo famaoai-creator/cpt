@@ -873,3 +873,27 @@ fn the_built_in_tool_engines_are_the_perception_extensions_table() {
     assert!(h.source.contains("VNRecognizeTextRequest") && h.compile.contains(&"{src}".to_owned()));
     assert!(engines::helper("nope").is_none());
 }
+
+#[test]
+fn pdf_overlays_reject_ignored_flags_and_extra_inputs_before_reading() {
+    let t = Tree::new();
+    for (args, message) in [
+        (vec!["stamp", "missing.pdf", "--opacity", "0.1"], "does not support --opacity"),
+        (vec!["watermark", "missing.pdf", "--x", "10"], "does not support --x"),
+        (vec!["stamp", "missing.pdf", "-o", "out.pdf", "--out", "other.pdf"], "specify --out only once"),
+        (vec!["watermark", "missing.pdf", "extra.pdf"], "exactly one input PDF"),
+        (vec!["stamp", "missing.pdf", "--image", "missing.png", "--height", "NaN", "-o", "out.pdf"], "--height needs a finite number"),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"))
+            .env_clear()
+            .env("CPT_STATE_DIR", &t.state)
+            .current_dir(t.p("b"))
+            .args(["document", "pdf"])
+            .args(args)
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && stderr.contains(message), "{stderr}");
+        assert!(!t.p("b/out.pdf").exists() && !t.p("b/other.pdf").exists());
+    }
+}
