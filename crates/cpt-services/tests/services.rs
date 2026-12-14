@@ -194,3 +194,13 @@ fn a_calls_outcome_is_ok_error_or_unknown() {
     assert_eq!(outcome_of::<()>(&Ok(json!({ "error": null }))), "error");
     assert_eq!(outcome_of(&Err::<serde_json::Value, _>(())), "unknown");
 }
+
+#[test]
+fn a_duration_is_said_with_its_two_largest_units() {
+    use cpt_services::intake::duration_words;
+    for (secs, said) in
+        [(-5, "0s"), (0, "0s"), (45, "45s"), (300, "5m"), (301, "5m1s"), (10_800, "3h"), (106_708, "29h38m"), (172_800, "2d"), (273_600, "3d4h")]
+    {
+        assert_eq!(duration_words(secs), said, "{secs}");
+    }
+}
