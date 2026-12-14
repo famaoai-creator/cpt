@@ -24,6 +24,7 @@
 
 use crate::adapter::AskProtocol;
 use crate::stdio_rpc::{Failure, Lines};
+use cpt_adapter::mcp::{self, Incoming};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read};
@@ -228,35 +229,33 @@ impl Rpc {
     fn call(&mut self, lines: &mut Lines, method: &str, params: Value, deadline: Instant, mut on: Option<&mut dyn FnMut(AskEvent)>) -> Result<Value, String> {
         let until_turn_done = on.is_some() && self.kind == RpcKind::Codex;
         self.id += 1;
-        let id = self.id;
-        lines.send_line(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })).map_err(agent_failed)?;
+        let id = Value::from(self.id);
+        lines.send_line(&mcp::request(self.id, method, params)).map_err(agent_failed)?;
         let mut response = None;
         loop {
             let line = lines.next(deadline).map_err(agent_failed)?;
-            let Ok(mut v) = serde_json::from_slice::<Value>(&line) else { continue };
-            match (v.get("id"), v.get("method")) {
-                // A request from Codex: nobody here may answer for a person.
-                (Some(rid), Some(m)) => {
-                    let reply = wire::decline(rid, m, &v);
-                    lines.send_line(&reply).map_err(agent_failed)?;
+            match mcp::read(&line) {
+                // A request from the agent: nobody here may answer for a person.
+                Some(Incoming::Request { id: rid, message }) => {
+                    lines.send_line(&wire::decline(&rid, &message["method"], &message)).map_err(agent_failed)?;
                 }
-                (Some(rid), None) if rid.as_u64() == Some(id) => {
-                    if let Some(e) = v.get("error") {
+                Some(Incoming::Response { id: rid, mut message }) if rid == id => {
+                    if let Some(e) = message.get("error") {
                         return Err(format!("{method}: {e}"));
                     }
-                    let result = v.get_mut("result").map(Value::take).unwrap_or_default();
+                    let result = message.get_mut("result").map(Value::take).unwrap_or_default();
                     if !until_turn_done {
                         return Ok(result);
                     }
                     response = Some(result);
                 }
-                (None, Some(_)) => {
+                Some(Incoming::Notification { message }) => {
                     // Discard replay during session/load without accumulating its text.
                     let Some(emit) = on.as_mut() else { continue };
-                    for event in wire::of(self.kind.protocol(), &v) {
+                    for event in wire::of(self.kind.protocol(), &message) {
                         emit(event);
                     }
-                    if until_turn_done && wire::done(self.kind.protocol(), &v)? {
+                    if until_turn_done && wire::done(self.kind.protocol(), &message)? {
                         return Ok(response.unwrap_or(Value::Null));
                     }
                 }

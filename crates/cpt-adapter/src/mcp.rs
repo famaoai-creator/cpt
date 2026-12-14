@@ -43,14 +43,16 @@ pub fn no_such_method(id: &Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": METHOD_NOT_FOUND, "message": "cpt answers no requests" } })
 }
 
-/// One message read from the other side.
+/// One message read from the other side. Each carries the whole message.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Incoming {
-    /// An answer (a result or an error) to the request with `id`: the whole message.
+    /// An answer (a result or an error) to the request with `id`.
     Response { id: Value, message: Value },
-    /// A request of the other side's, which waits for an answer.
-    Request { id: Value },
-    /// A notification, or a message that is none of the above.
+    /// A request of the other side's, which waits for an answer to `id`.
+    Request { id: Value, message: Value },
+    /// A notification: a method, and no id to answer.
+    Notification { message: Value },
+    /// A message that is none of the above.
     Other,
 }
 
@@ -61,9 +63,10 @@ pub fn read(line: &[u8]) -> Option<Incoming> {
         return None;
     }
     Some(match (v.get("id").filter(|id| !id.is_null()).cloned(), v.get("method").is_some()) {
-        (Some(id), true) => Incoming::Request { id },
+        (Some(id), true) => Incoming::Request { id, message: v },
         (Some(id), false) => Incoming::Response { id, message: v },
-        (None, _) => Incoming::Other,
+        (None, true) => Incoming::Notification { message: v },
+        (None, false) => Incoming::Other,
     })
 }
 
@@ -205,8 +208,12 @@ mod tests {
         let Some(Incoming::Response { id, message }) = read(resp) else { panic!("a response") };
         assert_eq!((id, result(&message)), (json!(2), Ok(json!({ "ok": true }))));
         // A request of the server's carries an id too: it is not an answer, whatever its id.
-        assert_eq!(read(br#"{"id":2,"method":"sampling/createMessage"}"#), Some(Incoming::Request { id: json!(2) }));
-        assert_eq!(read(br#"{"method":"notifications/progress"}"#), Some(Incoming::Other));
+        let req = br#"{"id":2,"method":"sampling/createMessage"}"#;
+        assert_eq!(read(req), Some(Incoming::Request { id: json!(2), message: serde_json::from_slice(req).unwrap() }));
+        let note = br#"{"method":"notifications/progress","params":{"p":1}}"#;
+        assert_eq!(read(note), Some(Incoming::Notification { message: serde_json::from_slice(note).unwrap() }));
+        // An id of null is no id: a notification, or nothing cpt answers or waits for.
+        assert!(matches!(read(br#"{"id":null,"method":"m"}"#), Some(Incoming::Notification { .. })));
         assert_eq!(read(br#"{"id":null,"result":1}"#), Some(Incoming::Other));
         for junk in [&b"starting..."[..], b"[1]", b"", b"\xff\xfe"] {
             assert_eq!(read(junk), None);

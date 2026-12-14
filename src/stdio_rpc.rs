@@ -224,7 +224,7 @@ impl Session {
             let line = self.lines.next(until).map_err(|why| self.fail(why))?;
             match mcp::read(&line) {
                 Some(Incoming::Response { id: got, message }) if got == id => return Ok(message),
-                Some(Incoming::Request { id }) => self.send(&mcp::no_such_method(&id))?,
+                Some(Incoming::Request { id, .. }) => self.send(&mcp::no_such_method(&id))?,
                 _ => {}
             }
         }
