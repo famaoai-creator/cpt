@@ -67,7 +67,9 @@ jobs:
         run: cargo +stable test --locked --workspace
 
       - name: Test CPAL input and playback without opening an audio device
-        run: cargo +stable test --locked -p cpt --features cpal-input,cpal-playback --lib seam::audio
+        run: |
+          cargo +stable test --locked -p cpt-cpal
+          cargo +stable test --locked -p cpt --features cpal-input,cpal-playback --lib seam::audio
 
       - name: Check external audio backends without CPAL
         run: cargo +stable check --locked -p cpt --no-default-features

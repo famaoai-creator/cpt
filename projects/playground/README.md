@@ -384,7 +384,7 @@ Voice の `--play` は同じ再生 seam の `play-controlled` を使います。
 
 #### CPAL でのライブ入力
 
-macOS、Linux、Windows の標準ビルドに CPAL のライブ入出力が含まれます。Linux の前提パッケージは下の再生手順と同じです。外部ツールだけで使う場合は `--no-default-features`、入力だけ CPAL を組み込む場合は `--no-default-features --features cpal-input` を指定します。
+macOS、Linux、Windows の標準ビルドに CPAL のライブ入出力が含まれます。Linux の前提パッケージは下の再生手順と同じです。外部ツールだけで使う場合は `--no-default-features`、入力だけ CPAL を組み込む場合は `--no-default-features --features cpal-input` を指定します。CPAL を扱う実装は中核の外の `crates/cpt-cpal` にあり、cpt はこの機能を指定したときだけ組み込みます。
 
 入出力はそれぞれ CPAL が既定です。互換性のため `ffmpeg` の登録があれば外部入力、`ffplay` の登録があれば外部再生を使います。録音用の `ffmpeg` を残してライブを CPAL にする場合は、`ext/media.toml` の先頭で明示します。
 

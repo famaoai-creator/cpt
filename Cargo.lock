@@ -851,10 +851,10 @@ dependencies = [
  "base64 0.22.1",
  "cedar-policy",
  "cedar-policy-symcc",
- "cpal",
  "cpt-adapter",
  "cpt-client",
  "cpt-core",
+ "cpt-cpal",
  "cpt-document",
  "cpt-perception",
  "cpt-services",
@@ -865,7 +865,6 @@ dependencies = [
  "jsonschema",
  "keyring",
  "rpassword",
- "rtrb",
  "rusqlite",
  "rustix",
  "serde",
@@ -973,6 +972,17 @@ dependencies = [
 [[package]]
 name = "cpt-core"
 version = "0.1.0"
+
+[[package]]
+name = "cpt-cpal"
+version = "0.1.0"
+dependencies = [
+ "cpal",
+ "cpt-adapter",
+ "cpt-client",
+ "rtrb",
+ "serde_json",
+]
 
 [[package]]
 name = "cpt-desk"

@@ -446,6 +446,11 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         (".mcp.json", "an agent's project MCP file"),
         ("\"--mcp-config", "an agent's MCP argument"),
         ("--strict-mcp-config", "an agent's MCP argument"),
+        // Live audio devices are the CPAL driver's (crates/cpt-cpal).
+        ("use cpal", "an audio device library used by the core"),
+        ("cpal::default_host", "an audio device library used by the core"),
+        ("cpal::Stream", "an audio device library used by the core"),
+        ("RingBuffer", "the audio driver's queues used by the core"),
         // The setting that says where an agent's calls go is its adapter's (Describe::endpoint_setting).
         ("builtin::api::Api", "an agent picked out by the core"),
     ];

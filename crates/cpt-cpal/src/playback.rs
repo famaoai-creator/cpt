@@ -1,6 +1,5 @@
 //! CPAL owns one output stream for the playback grant. Only the producer can
 //! wait. The device callback never locks, allocates, reads stdin or runs policy.
-use super::{pause, Check, Duration, Instant, Output};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, SizedSample};
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -9,9 +8,17 @@ use std::sync::atomic::{
     Ordering::{Acquire, Relaxed, Release},
 };
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use cpt_client::pcm::{Resampler, SAMPLE_RATE as INPUT_RATE};
 const STALL: Duration = Duration::from_millis(400);
+
+/// The host's check, called while waiting: an error (revoked, over budget) stops playback.
+pub type Check<'a> = dyn FnMut() -> Result<(), String> + 'a;
+
+fn pause() {
+    std::thread::sleep(Duration::from_millis(5));
+}
 
 #[derive(Default)]
 struct State {
@@ -171,7 +178,8 @@ impl Progress {
     }
 }
 
-pub(super) fn outputs() -> Result<serde_json::Value, String> {
+/// The outputs of the default host, its default marked.
+pub fn outputs() -> Result<serde_json::Value, String> {
     let host = cpal::default_host();
     let default = host.default_output_device().and_then(|d| d.id().ok());
     let mut items = Vec::new();
@@ -281,7 +289,8 @@ fn build<T: SizedSample + FromSample<f32>>(device: &cpal::Device, config: &cpal:
         .map_err(|e| format!("CPAL open: {e}"))
 }
 
-pub(super) struct Player<'a> {
+/// One output stream for a playback grant, opened at the first PCM written.
+pub struct Player<'a> {
     id: Option<&'a str>,
     metered: bool,
     generation: usize,
@@ -290,7 +299,7 @@ pub(super) struct Player<'a> {
 }
 
 impl<'a> Player<'a> {
-    pub(super) fn new(id: Option<&'a str>, volume: u8, metered: bool) -> Result<Self, String> {
+    pub fn new(id: Option<&'a str>, volume: u8, metered: bool) -> Result<Self, String> {
         if volume > 100 {
             return Err("CPAL volume_percent must be between 0 and 100".into());
         }
@@ -298,12 +307,13 @@ impl<'a> Player<'a> {
     }
 }
 
-impl Output for Player<'_> {
-    fn check(&mut self) -> Result<(), String> {
+impl Player<'_> {
+    /// Whether the stream still runs (no device error or stall).
+    pub fn check(&mut self) -> Result<(), String> {
         self.stream.as_mut().map_or(Ok(()), Stream::check)
     }
 
-    fn report(&self) -> Option<serde_json::Value> {
+    pub fn report(&self) -> Option<serde_json::Value> {
         let stream = self.stream.as_ref()?;
         let state = &stream.state;
         let discarded = state.discarded.load(Relaxed);
@@ -318,7 +328,7 @@ impl Output for Player<'_> {
         }))
     }
 
-    fn reset(&mut self) {
+    pub fn reset(&mut self) {
         self.generation += 1;
         if let Some(stream) = &mut self.stream {
             stream.state.generation.fetch_add(1, Release);
@@ -326,7 +336,7 @@ impl Output for Player<'_> {
         }
     }
 
-    fn write(&mut self, pcm: &[u8], check: &mut Check<'_>) -> Result<(), String> {
+    pub fn write(&mut self, pcm: &[u8], check: &mut Check<'_>) -> Result<(), String> {
         if self.stream.is_none() {
             self.stream = Some(Stream::open(self.id, self.metered, self.generation, self.gain)?);
         }
@@ -358,7 +368,7 @@ impl Output for Player<'_> {
         Ok(())
     }
 
-    fn finish(&mut self, check: &mut Check<'_>) -> Result<(), String> {
+    pub fn finish(&mut self, check: &mut Check<'_>) -> Result<(), String> {
         let Some(stream) = &mut self.stream else { return Ok(()) };
         stream.state.finishing.store(true, Release);
         let deadline = Instant::now() + STALL;
