@@ -25,6 +25,12 @@ fn load_at_most(dir: &Path, limit: u64) -> Result<Option<Prices>, String> {
     }
 }
 
+/// Operator entries and aliases take precedence. Only built-in adapters
+/// supply global defaults, including for previously unpriced audit records.
+pub fn effective(configured: Option<Prices>) -> Prices {
+    configured.unwrap_or_default().with_defaults(crate::adapter::all().into_iter().flat_map(|a| a.describe().model_limits))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -6,13 +6,31 @@
 
 use super::claude;
 use crate::{
-    path_in, strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Refusals, Rules, Usage, UsageSource,
+    path_in, strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, ModelLimit, Reach, Refusals, Rules, Usage,
+    UsageSource,
 };
 use serde_json::{json, Map, Value};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
 pub struct Codex;
+
+// Codex models_cache.json (2026-12-15), visibility=list. Use context_window,
+// not the optional expanded max_context_window. No output limit is published here.
+// The first model in each tier is the default for roles requesting that tier.
+// Standard USD per billion tokens (input, output, cached input), 2026-12-15.
+// https://developers.openai.com/api/docs/pricing
+const CODEX_MODELS: &[(&str, u64, &str, u64, u64, u64)] = &[
+    ("gpt-6.3-astra", 272_000, "deep", 8_000, 40_000, 400),
+    ("gpt-6.2-sol", 500_000, "balanced", 2_000, 10_000, 100),
+    ("gpt-6.2-astra", 272_000, "deep", 8_000, 40_000, 400),
+    ("gpt-6.1-terra", 500_000, "balanced", 1_000, 5_000, 50),
+    ("gpt-6.1-sol", 500_000, "balanced", 2_000, 10_000, 100),
+    ("gpt-6-astra", 272_000, "deep", 10_000, 50_000, 1_000),
+    ("gpt-6-sol", 272_000, "balanced", 2_000, 10_000, 200),
+    ("gpt-6-luna", 272_000, "fast", 100, 500, 10),
+    ("gpt-5.6-luna", 272_000, "fast", 200, 1_200, 20),
+];
 
 const RESERVED: &[&str] = &[
     "hooks",
@@ -156,7 +174,23 @@ impl Adapter for Codex {
             // What the agent was seen to load at its start, by a probe (2026-12-10: a
             // codeword in each candidate file, the agent asked for the codewords it was given).
             instructions: strings(&["AGENTS.md", "AGENTS.override.md", ".agents/skills"]),
-            model_limits: Vec::new(),
+            model_limits: CODEX_MODELS
+                .iter()
+                .map(|&(model, context, tier, prompt, completion, cache_read)| ModelLimit {
+                    price: Some(crate::pricing::ListPrice {
+                        prompt,
+                        completion,
+                        cache_read,
+                        cache_write: prompt * 5 / 4, // Standard 30-minute write.
+                        cache_write_1h: None,
+                        long_context_from: Some(272_001),
+                    }),
+                    model: model.into(),
+                    context,
+                    output: None,
+                    tier: Some(tier.into()),
+                })
+                .collect(),
             // cpt's servers are in the config.toml cpt writes; nothing else is loaded.
             mcp: Some(McpLoading::default()),
             endpoint_setting: None,

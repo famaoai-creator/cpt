@@ -26,7 +26,7 @@ CPT は情報の所属と由来を保ち、人・AI・プログラムの操作�
 
 Handoff の作業・レビュー依頼文の組み立てとレビュー回答の判定行・回答行の読み取り、Orchestrator の計画の読み取りと依頼文の組み立て、Scout の依頼文の組み立てと提案の読み取り・本人に残す語の判定・重複の判定は `cpt-work`、エージェントごとの応答解釈とモデル別の料金計算は `cpt-adapter`、画像・動画生成 API の要求と応答の形式は `cpt-perception` に置く。ホストは、どの記録を渡せるか、どの接続先・認証情報を使えるかを判断し、実際の通信と監査を担う。
 
-料金表（`model-prices.json`）はホストが読み込み、`cpt-adapter::pricing` が料金表の検査（`Prices::parse`）、モデル名と別名の照合、トークンの種類・呼び出し条件に応じた金額と計算根拠、生成物の単価（`Prices::media_cost`）、モデル別の集計（`by_model`）を返す。ホストが区画別に集計し、予算を判定する。アダプターには区画の履歴や設定ファイルのパスを渡さない。
+ホストは利用者の料金表（`model-prices.json`）を読み込み、該当する項目がない場合は adapter の `Describe.model_limits[].price` を USD の標準単価として使う。WASM モジュールが追加する単価はそのモジュールの精算に限る。`cpt-adapter::pricing` が料金表の検査（`Prices::parse`）、モデル名と別名の照合、トークンの種類・呼び出し条件に応じた金額と計算根拠、生成物の単価（`Prices::media_cost`）、モデル別の集計（`by_model`）を返す。ホストが区画別に集計し、予算を判定する。アダプターには区画の履歴や設定ファイルのパスを渡さない。
 
 - `crates/cpt-core` は許可先の積集合と、権限を決める名前の照合（`pattern`：道具の `reads`・`effects`・`confirm`、規則の `what`・`tools`、Process の `by`）、期限の判定（`expiry`：区画の段階ごとに許す使い方、最終日を含む `until` が今日も有効か）、日付の計算（`clock`：Unix 秒と `YYYY-MM-DD`・RFC 3339 の相互の変換、日数、存在しない日の拒否）を扱う。今日の日付や今の時刻はホストが渡し、時計は読まない。外部依存はない。`#![no_std]`（`alloc` を使う）なので、ファイル・プロセス・時計・環境変数を読む処理はコンパイラが通さない（`std` はテストの実行にだけ使う。`tests/boundaries.rs` は `#![no_std]` があることと、`extern crate std` が `#[cfg(test)]` の外に無いことを確かめる）。`cpt-work` も `by` の照合にこれを使う。
 - `cpt-adapter::ask_event::rpc` は Codex・ACP の開始・再開・依頼の形式を、`cpt-adapter::ask_event::acp_server` は cpt 自身のエージェント（`cpt agent acp`）が受ける ACP の要求の読み取りと応答・通知の形式を、`cpt-adapter::llm_api` は API の送受信形式とエラーの解釈を、`cpt-adapter::mcp` は MCP の stdio JSON-RPC のメッセージの形とプロトコルの版を担う。stdio の JSON-RPC の通信（起動、1行の上限、答えの期限、失敗したときにプログラムを止めること）はホストの `stdio_rpc` が一つだけ持つ。ホストがフックの信頼を確認し、通信の制限時間と再試行を管理する。
