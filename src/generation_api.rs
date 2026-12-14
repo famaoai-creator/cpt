@@ -320,7 +320,7 @@ mod resolve_tests {
         assert_eq!(resolve(None, Verb::Image).unwrap_err(), "expected an API LLM connection");
         let gen = "settings.generation.m.image=\"images\"";
         let openai = "settings.protocol=\"openai\"";
-        let url = "use HTTPS or loopback HTTP without credentials, query or fragment";
+        let url = cpt_adapter::endpoint::REFUSED;
         let cases = [
             (format!("model=\"m\"\n{gen}\nsettings.protocol=\"anthropic\""), "requires a supported generation protocol and a fixed model"),
             (gen.to_string(), "missing concrete model"),

@@ -142,7 +142,7 @@ fn escape(text: &str) -> String {
 fn api_base(b: &str) -> Result<String, String> {
     match cpt_client::endpoint::api_base(b) {
         Ok(()) => Ok(b.trim_end_matches('/').to_owned()),
-        Err(why) => Err(format!("CPT_SLACK_API {b:?}: the token goes only to https, or to http on this machine: {why}")),
+        Err(why) => Err(format!("CPT_SLACK_API {b:?}: the token goes there, so {why}")),
     }
 }
 

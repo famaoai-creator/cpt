@@ -3,12 +3,16 @@
 //!
 //! The chat API LLM (`builtin::api`), image and video generation, http channels, MCP servers
 //! and the pricing of calls to this machine in the host, and the Slack channel adapter (through
-//! `cpt_client::endpoint`, which compiles this same file) all decide with these functions, so a URL
-//! one of them refuses the others refuse too. The host is read whole, as a client connects to
-//! it: `http://localhost.example` and `http://localhost@example` are not this machine.
+//! `cpt_client::endpoint`, which compiles this same file) all decide with these functions, so a
+//! URL one of them refuses the others refuse too. The host is read whole, as a client connects
+//! to it (the `http` crate's `Uri`, which ureq uses): `http://localhost.example` and
+//! `http://localhost@example` are not this machine.
+//!
+//! No input limit is set here: the check reads the URL once, left to right, and allocates
+//! nothing; where a URL comes from (a label, a connection, an environment variable) bounds it.
 
 /// Why an API base URL is refused, said the same way wherever it is checked.
-pub const REFUSED: &str = "use HTTPS or loopback HTTP without credentials, query or fragment";
+pub const REFUSED: &str = "use HTTPS, or HTTP to this machine (localhost, 127.0.0.1 or [::1]), without credentials, query or fragment";
 
 /// The hosts that are this machine.
 const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
@@ -16,9 +20,11 @@ const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
 /// The scheme (`true` for https) and the host a client connects to for `url`, with its port
 /// checked; `None` if `url` is not one plain http(s) URL.
 fn origin(url: &str) -> Option<(bool, &str)> {
-    // One URI's characters only: no spaces, controls, non-ASCII or characters a URI never holds
-    // bare; a backslash is read as a slash by some clients and as a character by others.
-    if !url.bytes().all(|b| b.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&b)) {
+    // No spaces, controls or non-ASCII anywhere; no backslash (some clients read it as a slash,
+    // ending the host there, others as a character) and no `<`, `>` (no client takes them).
+    // Other characters a URI should escape (`{`, `|`, `^`, ...) are left to the client outside
+    // the host: they cannot move it, and a webhook's or a filled-in token's query may hold them.
+    if !url.bytes().all(|b| b.is_ascii_graphic() && !b"\\<>".contains(&b)) {
         return None;
     }
     let (scheme, rest) = url.split_once("://")?;
@@ -27,6 +33,10 @@ fn origin(url: &str) -> Option<(bool, &str)> {
         return None;
     }
     let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    // The authority holds RFC 3986's characters only (unreserved, sub-delims, `:@[]%`).
+    if !authority.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@[]%".contains(&b)) {
+        return None;
+    }
     // Credentials come before the last `@`; the host is what follows it.
     let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let (host, port) = match hostport.strip_prefix('[') {
@@ -42,9 +52,11 @@ fn origin(url: &str) -> Option<(bool, &str)> {
     if host.is_empty() || host == "[]" {
         return None;
     }
+    // A port is digits up to 65535; an empty one (`host:`) is the scheme's own, as RFC 3986
+    // and the client read it.
     if !port.is_empty() {
         let digits = port.strip_prefix(':')?;
-        if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.parse::<u32>().ok()? > 65535 {
+        if digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.parse::<u32>().is_ok_and(|p| p > 65535) {
             return None;
         }
     }
@@ -87,6 +99,8 @@ mod tests {
             "http://127.0.0.1:8080",
             "http://[::1]:8080/v1",
             "https://[2001:db8::1]/v1",
+            "https://example.com:/v1",
+            "https://example.com/v1/{model}|x^y",
         ] {
             assert_eq!(api_base(url), Ok(()), "{url}");
         }
@@ -125,8 +139,10 @@ mod tests {
             "https://exa mple.com",
             "https://example.com/\n",
             "https://ex\u{e4}mple.com",
-            "https://example.com:/v1",
             "https://example.com:http",
+            "https://example.com/<v1>",
+            "https://ex{a}mple.com/v1",
+            "https://exa|mple.com/v1",
             "https://example.com:99999",
             "https://[::1/v1",
             "https://[]/v1",
@@ -137,8 +153,51 @@ mod tests {
     }
 
     #[test]
+    fn only_the_exact_loopback_names_are_this_machine() {
+        // The host a client connects to, however the rest of the URL tries to move it: after
+        // the last `@`, before `/`, `?` or `#`, and never re-read (no percent-decoding, no
+        // shorthand IPv4, no trailing dot).
+        for url in [
+            "http://evil.example#@localhost/",
+            "http://evil.example?@localhost/",
+            "http://evil.example/@localhost/",
+            "http://evil.example\\@localhost/",
+            "http://[::1]@evil.example/",
+            "http://localhost:x@evil.example/",
+            "http://a:b:c@evil.example/",
+            "http://%6cocalhost/",
+            "http://localhost%2eevil.example/",
+            "http://[::1%25eth0]/",
+            "http://localhost./",
+            "http://127.1/",
+            "http://0x7f.0.0.1/",
+            "http://2130706433/",
+            "http://localhost\t/",
+        ] {
+            assert!(!on_this_machine(url), "{url}");
+            assert!(!may_carry_secret(url), "{url}");
+        }
+        for url in [
+            "http://a:b@localhost/",
+            "http://a@b@localhost:8080/",
+            "http://localhost:/v1",
+            "http://localhost#@evil.example",
+            "http://localhost/?u=@evil.example",
+        ] {
+            assert!(on_this_machine(url), "{url}");
+            assert!(may_carry_secret(url), "{url}");
+        }
+    }
+
+    #[test]
     fn a_secret_goes_where_the_client_connects_not_where_the_name_starts() {
-        for url in ["https://hooks.example/x?token=1", "https://u:p@example.com/v1", "http://u@localhost:8080/v1", "http://[::1]/mcp#f"] {
+        for url in [
+            "https://hooks.example/x?token=1",
+            "https://hooks.example/x?token=1|abc^d",
+            "https://u:p@example.com/v1",
+            "http://u@localhost:8080/v1",
+            "http://[::1]/mcp#f",
+        ] {
             assert!(may_carry_secret(url), "{url}");
         }
         for url in [
