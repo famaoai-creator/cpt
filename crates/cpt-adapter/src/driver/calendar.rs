@@ -45,13 +45,14 @@ pub fn from_json(
 /// its first time, and each moved occurrence, are events of their own).
 pub fn from_ics(text: &str, zone: Option<&str>) -> Result<Vec<RawEvent>, String> {
     // Lines folded with a leading space or tab are one.
-    let mut lines: Vec<String> = Vec::new();
-    for l in text.split('\n').map(|l| l.strip_suffix('\r').unwrap_or(l)) {
-        match (l.strip_prefix(' ').or_else(|| l.strip_prefix('\t')), lines.last_mut()) {
-            (Some(rest), Some(last)) => last.push_str(rest),
-            _ => lines.push(l.to_owned()),
+    let mut physical = text.lines().peekable();
+    let lines = std::iter::from_fn(|| {
+        let mut line = physical.next()?.to_owned();
+        while let Some(next) = physical.next_if(|l| l.starts_with([' ', '\t'])) {
+            line.push_str(&next[1..]);
         }
-    }
+        Some(line)
+    });
     let unescape = |v: &str| v.replace("\\n", " ").replace("\\N", " ").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\");
     let mut out = Vec::new();
     let mut cur: Option<Vec<(String, Vec<String>, String)>> = None;
@@ -80,7 +81,7 @@ pub fn from_ics(text: &str, zone: Option<&str>) -> Result<Vec<RawEvent>, String>
                 if b.len() == 8 && b.iter().all(u8::is_ascii_digit) {
                     return Ok(Some(date(v)));
                 }
-                if b.len() >= 15 && b[8] == b'T' && b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit) {
+                if (b.len() == 15 || (b.len() == 16 && b[15] == b'Z')) && b[8] == b'T' && b[..8].iter().chain(&b[9..15]).all(u8::is_ascii_digit) {
                     let t = format!("{}T{}:{}:{}", date(v), &v[9..11], &v[11..13], &v[13..15]);
                     if v.ends_with('Z') {
                         return Ok(Some(format!("{t}Z")));
@@ -88,12 +89,17 @@ pub fn from_ics(text: &str, zone: Option<&str>) -> Result<Vec<RawEvent>, String>
                     let tz = params.iter().find_map(|p| p.strip_prefix("TZID="));
                     return match zone {
                         Some(z) => Ok(Some(format!("{t}{z}"))),
-                        None => Err(format!("{n} {v} is in {}: give the source's agenda a zone (\"+09:00\")", tz.unwrap_or("local time"))),
+                        None => Err(format!(
+                            "{n} {v} is in {}: give the source's agenda a zone (\"+09:00\")",
+                            tz.filter(|s| s.len() <= 64 && !s.contains(char::is_control)).unwrap_or("local time")
+                        )),
                     };
                 }
-                Err(format!("{n} {v:?} is not an iCalendar date or time"))
+                Err(format!("{n}: use YYYYMMDD or YYYYMMDDTHHMMSS with optional Z"))
             };
-            let start = time("DTSTART")?.ok_or_else(|| format!("event {key}: no DTSTART"))?;
+            let number = out.len() + 1;
+            let time = |name| time(name).map_err(|e| format!("event {number}: {e}"));
+            let start = time("DTSTART")?.ok_or_else(|| format!("event {number}: no DTSTART"))?;
             let end = time("DTEND")?;
             let title = get("SUMMARY").map(|(_, _, v)| unescape(v)).unwrap_or_default();
             let cancelled = get("STATUS").is_some_and(|(_, _, v)| v.trim().eq_ignore_ascii_case("CANCELLED"));
