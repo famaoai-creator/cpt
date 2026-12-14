@@ -75,6 +75,10 @@ cpt check --as company-b write "$file"
 
 ## 人に残る判断
 
+会社や役割ごとの[統制テンプレート](docs/reference/autonomy.md#external-templates)は `<config>/templates/autonomy/<名前>/` に置くと、再ビルドせずに `cpt autonomy templates` で選択肢を確認できます。一覧の `invalid` に表示されたひな形は、該当ファイルを修正してから使います。登録だけでは方針は変わりません。外部テンプレートによる初期化では、`--replace` を付けても既存の方針や同名の統制パックを置き換えません。
+
+時差指定の符号は先頭の1つだけです。`autonomy.toml` や `--tz` に `+-01:30` などを書いていた場合は、意図した時差に合わせて `-01:30` などに直してください。
+
 日々の判断は `autonomy.toml` の規則に任せられます（[影モードと統制](docs/reference/autonomy.md)）。規則の鍵（読むだけの役割）は、仕事のレビュー役と同じく、cpt がそのつど決める合言葉の付いた判定の行（`VERDICT <合言葉>: OK`）で答えます。最初の語が OK なだけの答えは、もう通りません。判定の行が無い答えは一度だけ尋ね直し、それでも無ければ「判定が無い」（the key gave no verdict）として人が決めます。質問に答える鍵も、同じく合言葉の付いた行（`ANSWER <合言葉>:`、`ESCALATE <合言葉>:`）で答えます。規則に任せられないのは次だけです。
 
 | 判断 | 理由 |

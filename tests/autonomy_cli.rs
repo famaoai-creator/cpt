@@ -999,3 +999,165 @@ fn answer_retries_a_missing_role_but_never_an_empty_reply_or_revoked_rule() {
     assert_eq!(question(&t, &next).state, cpt::queue::State::Open);
     assert_eq!(t.log().iter().filter(|l| l["event"] == "key").count(), 2);
 }
+
+#[test]
+fn external_templates_are_discovered_at_runtime_and_only_add_controls() {
+    let t = support::Tree::new();
+    let list = || {
+        let out = t.cpt("").args(["autonomy", "templates"]).output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let before = list();
+    let dir = t.config.join("templates/autonomy/board");
+    support::write(&dir, "template.toml", "title = 'Board'\ndescription = 'Review before sending'\npacks = ['review', 'audit']\n");
+    support::write(&dir, "review.toml", "forbid = ['send']\n");
+    support::write(&dir, "audit.toml", "sample_min = 0.75\n");
+    let after = list();
+    assert_eq!(after["default"], "autonomous");
+    let items = after["items"].as_array().unwrap();
+    assert_eq!(&items[..items.len() - 1], before["items"].as_array().unwrap());
+    assert_eq!(items.last().unwrap()["packs"], serde_json::json!(["review", "audit"]));
+    assert!(!t.config.join("autonomy.toml").exists());
+    assert!(!t.cpt("").args(["autonomy", "init", "--template", "board", "--owner", "P"]).env("CPT_SESSION", "company-b").output().unwrap().status.success());
+    let result = cpt::templates::install(&t.config, "board", "P {tz}", "Asia/Tokyo", false, 1).unwrap();
+    assert_eq!(result["written"].as_array().unwrap().len(), 3);
+    let policy = cpt::autonomy::load(&t.config).unwrap();
+    assert_eq!(policy.owner.as_deref(), Some("P {tz}"));
+    assert!(policy.dropped.iter().any(|d| d["decision"] == "send"));
+    assert!(policy.rules.iter().any(|r| r.rule.decision == "accept" && r.rule.sample >= 0.75));
+    assert!(cpt::ext::fingerprint(&t.config).contains_key("controls/review.toml"));
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(list(), before);
+    assert_eq!(cpt::autonomy::load(&t.config).unwrap().packs.len(), 2);
+}
+
+#[test]
+fn external_templates_cannot_change_policy_or_override_existing_controls() {
+    let t = support::Tree::new();
+    let dir = t.config.join("templates/autonomy/board");
+    let install = |n| cpt::templates::install(&t.config, n, "P", "+09:00", true, 1);
+    let meta = "title = 'Board'\ndescription = 'Review'\npacks = ['review']";
+    support::write(&dir, "review.toml", "live=false");
+    for packs in ["[]", "['../other']", "['review','review']", "['nist']", "['con']", "['review']\nowner='Other'"] {
+        support::write(&dir, "template.toml", &meta.replace("['review']", packs));
+        assert!(install("board").is_err());
+    }
+    fs::remove_file(dir.join("review.toml")).unwrap();
+    support::write(&dir, "template.toml", meta);
+    assert!(install("../board").is_err());
+    assert!(install("board").is_err());
+    for pack in ["[[rule]]\ndecision='send'", "sample_min=1.5", &"#".repeat(128 * 1024 + 1)] {
+        support::write(&dir, "review.toml", pack);
+        assert!(install("board").is_err());
+        assert!(!t.config.join("autonomy.toml").exists());
+        assert!(!t.config.join("controls").exists());
+    }
+    support::write(&dir, "review.toml", "sample_min=0.25");
+    support::write(&t.config, "controls/review.toml", "live=false");
+    assert!(install("board").is_err());
+    assert_eq!(fs::read_to_string(t.config.join("controls/review.toml")).unwrap(), "live=false");
+    assert!(!t.config.join("autonomy.toml").exists());
+    fs::remove_file(t.config.join("controls/review.toml")).unwrap();
+    support::write(&t.config, "autonomy.toml", "owner='P'");
+    assert!(install("board").is_err());
+    assert_eq!(fs::read_to_string(t.config.join("autonomy.toml")).unwrap(), "owner='P'");
+    assert!(!t.config.join("controls/review.toml").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn external_templates_never_follow_pack_or_destination_links() {
+    use std::os::unix::fs::symlink;
+    let t = support::Tree::new();
+    let dir = t.config.join("templates/autonomy/board");
+    support::write(&dir, "template.toml", "title='Board'\ndescription='Review'\npacks=['review']");
+    let install = || cpt::templates::install(&t.config, "board", "P", "+09:00", false, 1);
+    support::write(&t.base, "outside.toml", "live=false");
+    symlink(t.base.join("outside.toml"), dir.join("review.toml")).unwrap();
+    assert!(install().is_err());
+    fs::remove_file(dir.join("review.toml")).unwrap();
+    support::write(&dir, "review.toml", "live=false");
+    symlink(&t.base, t.config.join("controls")).unwrap();
+    assert!(install().is_err());
+    assert!(!t.base.join("review.toml").exists());
+    assert!(!t.config.join("autonomy.toml").exists());
+}
+
+#[test]
+fn external_templates_do_not_shadow_builtins_or_supply_rules() {
+    let t = support::Tree::new();
+    let dir = t.config.join("templates/autonomy/fsa");
+    support::write(&dir, "template.toml", "title='Custom'\ndescription='Test'\npacks=['custom']");
+    support::write(&dir, "custom.toml", "live=false");
+    assert!(cpt::templates::catalog(&t.config).unwrap().invalid["fsa"].contains("bundled"));
+    let board = dir.with_file_name("board");
+    fs::rename(dir, &board).unwrap();
+    support::write(&board, "autonomy.toml", "owner='Other'");
+    assert!(cpt::templates::install(&t.config, "board", "P", "+09:00", false, 1).is_err());
+    assert!(!t.config.join("autonomy.toml").exists());
+}
+
+#[test]
+fn invalid_templates_are_isolated_and_pack_errors_are_actionable_without_echoing_values() {
+    let t = support::Tree::new();
+    let root = t.config.join("templates/autonomy");
+    for (name, pack) in [
+        ("valid", "forbid=['send']"),
+        ("typo", "forbid=['sned']"),
+        ("invalid", "sample_min=2"),
+        ("bad", "live='PRIVATE-MARKER'"),
+        ("hours", "hours='PRIVATE-MARKER'"),
+        ("keys", "keys_min={sned=1}"),
+        ("empty", "forbid=['label:']"),
+    ] {
+        let dir = root.join(name);
+        support::write(&dir, "template.toml", "title='Board'\ndescription='Controls'\npacks=['review']");
+        support::write(&dir, "review.toml", pack);
+    }
+    support::write(&root, "missing/template.toml", "title='Missing'\ndescription='Controls'\npacks=['review']");
+    let out = t.cpt("").args(["autonomy", "templates"]).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let names: Vec<_> = result["items"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["autonomous", "fsa", "nist", "valid"]);
+    assert!(!result.to_string().contains("PRIVATE-MARKER"));
+    for (name, hint) in [
+        ("typo", "forbid"),
+        ("invalid", "sample_min"),
+        ("bad", "line 1"),
+        ("missing", "review.toml"),
+        ("hours", "hours"),
+        ("keys", "keys_min"),
+        ("empty", "forbid"),
+    ] {
+        assert!(result["invalid"][name].as_str().unwrap().contains(hint), "{result}");
+        let error = cpt::templates::install(&t.config, name, "P", "+09:00", false, 1).unwrap_err();
+        assert!(error.contains(hint) && !error.contains("PRIVATE-MARKER"), "{error}");
+    }
+    assert!(!t.config.join("controls").exists());
+    // A successful listing cannot authorize a changed pack.
+    support::write(&root, "valid/review.toml", "forbid=['sned']");
+    assert!(cpt::templates::install(&t.config, "valid", "P", "+09:00", false, 1).is_err());
+    assert!(!t.config.join("autonomy.toml").exists());
+    support::write(&root, "valid/review.toml", "forbid=['send']");
+    cpt::templates::install(&t.config, "valid", "P", "+09:00", false, 1).unwrap();
+}
+
+#[test]
+fn a_full_template_catalog_is_ordered_and_never_silently_truncated() {
+    let t = support::Tree::new();
+    let root = t.config.join("templates/autonomy");
+    for n in (0..128).rev() {
+        let dir = root.join(format!("tenant-{n:03}"));
+        support::write(&dir, "template.toml", "title='Local'\ndescription='Controls'\npacks=['local']");
+        support::write(&dir, "local.toml", "live=false");
+    }
+    let catalog = cpt::templates::catalog(&t.config).unwrap();
+    assert!(catalog.invalid.is_empty());
+    let external = &catalog.items[cpt::templates::all().len()..];
+    assert_eq!(external.len(), 128);
+    assert!(external.windows(2).all(|pair| pair[0].name < pair[1].name));
+    fs::create_dir(root.join("one-more")).unwrap();
+    assert!(cpt::templates::catalog(&t.config).unwrap_err().contains("128"));
+}

@@ -308,8 +308,7 @@ Outside sessions (sessions cannot grant themselves authority):
   cpt audit prune --before <date> [<dir>]  remove sealed segments of the audit log older than the date
 
 Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shadow):
-  cpt autonomy templates                   the policy templates: autonomous (the default: day-to-day
-                                           decisions without a person), fsa, nist (control packs over it)
+  cpt autonomy templates                   list bundled and <config>/templates/autonomy/<name>/ templates
   cpt autonomy init --owner <name> [--template <t>] [--tz +09:00|Asia/Tokyo] [--replace]
                                            write the template's autonomy.toml (and its packs)  [person]
   cpt autonomy [show]                      the policy as it applies (control packs folded in), rules not
