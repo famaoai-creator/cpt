@@ -330,17 +330,6 @@ pub fn limited_until(works: &BTreeMap<String, Work>, now: i64) -> Option<String>
     ends.max_by_key(|t| crate::clock::parse(t)).map(str::to_owned)
 }
 
-/// A delivery whose review failed, that the reviewer is asked about again.
-fn review_failed(w: &Work) -> bool {
-    use cpt_work::work::{FAILED_REVIEWS, LIMITED_TURNS};
-    w.status == Status::Delivered
-        && w.matter_ended.is_none()
-        && w.from.as_ref().is_some_and(|f| f.review.is_some())
-        && w.advice.as_ref().is_some_and(|a| a["error"].is_string())
-        && w.failed_reviews < FAILED_REVIEWS
-        && w.limited_turns < LIMITED_TURNS
-}
-
 /// What takes a work whose rounds ran out further.
 fn more_rounds_hint(id: &str) -> String {
     format!("cpt work rounds {id} --more <n> --reason <text> gives it more (a person, or a rework rule with what = [\"rounds\"]); or finish it by hand")
@@ -413,7 +402,7 @@ pub fn run_with(
                 // reviewer is asked again, a bounded number of times. Without it such a work
                 // waits for a person though nothing is wrong with it.
                 let mut v: Vec<Job> = Vec::new();
-                for w in works.values().filter(|w| review_failed(w)) {
+                for w in works.values().filter(|w| cpt_work::handoff::review_failed(w)) {
                     let name = w.from.as_ref().and_then(|f| f.recipe.split('@').next()).unwrap_or_default();
                     if v.len() < *n && crate::autonomy::held(state, &hold_scopes(root, &c.id, w, name)?)?.is_none() {
                         v.push(Job::Review(w.id.clone()));
@@ -775,7 +764,7 @@ fn review_again(
     by: &str,
 ) -> Result<Option<Ran>, String> {
     let w = work::show(place, id)?;
-    let Some(f) = w.from.as_ref().filter(|_| review_failed(&w)) else { return Ok(None) };
+    let Some(f) = w.from.as_ref().filter(|_| cpt_work::handoff::review_failed(&w)) else { return Ok(None) };
     let (Some(rr), name) = (f.review.clone(), f.recipe.split('@').next().unwrap_or_default()) else { return Ok(None) };
     let limited = limited_until(&work::load(&place.root, &c.id)?, crate::clock::now_unix()).is_some();
     if limited || crate::autonomy::held(state, &hold_scopes(&place.root, &c.id, &w, name)?)?.is_some() {
@@ -838,11 +827,7 @@ pub fn review_delivered_by_rules(root: &Path, state: &Path, policy: &crate::auto
 /// A delivery a `review_delivered` rule could decide: its recipe's reviewer answered ok or
 /// concerns without error, and its artifacts are as delivered.
 fn reconsiderable(w: &Work) -> bool {
-    w.status == Status::Delivered
-        && w.matter_ended.is_none()
-        && w.from.as_ref().is_some_and(|f| f.review.is_some())
-        && w.advice.as_ref().is_some_and(|a| a["error"].is_null() && matches!(a["verdict"].as_str(), Some("ok" | "concerns")))
-        && work::artifact_gaps(w).is_empty()
+    cpt_work::handoff::reviewer_answered(w) && work::artifact_gaps(w).is_empty()
 }
 
 /// The verdict on a delivered work, when the person's policy delegates it: accept when the
@@ -1018,6 +1003,49 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> R
 
 #[cfg(test)]
 mod tests {
+    /// A delivery of a recipe with a reviewer, as the log folds it, with no advice yet.
+    fn delivered(criteria: serde_json::Value) -> super::Work {
+        let row = |kind: &str, mut v: serde_json::Value| {
+            v["access"] = "work".into();
+            v["compartment"] = "b".into();
+            v["work"] = "w1".into();
+            v["event"] = kind.into();
+            v
+        };
+        let open = row("open", serde_json::json!({"seq":1,"hash":"h","criteria":criteria,"recipe":"r@1","run_as":"writer","review_by":"reviewer","rounds":2}));
+        let c = crate::CompartmentId::new("b").unwrap();
+        cpt_work::work::fold(&c, [open, row("deliver", serde_json::json!({}))]).unwrap().remove("w1").unwrap()
+    }
+
+    #[test]
+    fn a_delivery_is_reconsiderable_when_its_reviewer_answered_and_its_artifacts_are_as_delivered() {
+        let mut w = delivered(serde_json::json!([{"kind":"ask","spec":"done?"}]));
+        assert!(!super::reconsiderable(&w), "no advice yet");
+        for (verdict, ok) in [("ok", true), ("concerns", true), ("none", false)] {
+            w.advice = Some(serde_json::json!({"error":null,"verdict":verdict}));
+            assert_eq!(super::reconsiderable(&w), ok, "{verdict}");
+        }
+        let mut v = w.clone();
+        v.advice = Some(serde_json::json!({"verdict":"ok"}));
+        assert!(super::reconsiderable(&v), "no error written is none");
+        v.advice = Some(serde_json::json!({"error":"no answer","verdict":"ok"}));
+        assert!(!super::reconsiderable(&v), "the review failed");
+        let mut v = w.clone();
+        v.matter_ended = Some("abandoned".into());
+        assert!(!super::reconsiderable(&v));
+        let mut v = w.clone();
+        v.from.as_mut().unwrap().review = None;
+        assert!(!super::reconsiderable(&v));
+        let mut v = w.clone();
+        v.status = super::Status::Accepted;
+        assert!(!super::reconsiderable(&v));
+        // An artifact without evidence is not as delivered.
+        let t = tempfile::tempdir().unwrap();
+        let mut a = delivered(serde_json::json!([{"kind":"artifact","spec":t.path().join("a.txt")}]));
+        a.advice = w.advice.clone();
+        assert!(!super::reconsiderable(&a));
+    }
+
     #[test]
     fn a_usage_limit_ends_at_the_time_it_names_in_the_policys_zone_or_after_a_while() {
         let at = |s: &str| crate::clock::parse(s).unwrap();

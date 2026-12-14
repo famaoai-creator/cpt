@@ -149,6 +149,21 @@ pub fn task<'a>(c: &str, source: &str, path: &str, cands: impl IntoIterator<Item
     t
 }
 
+/// Which of `names` the classifier's answer names as its first word: `Ok(None)` for NONE,
+/// else its position in `names`, or why it names nothing usable.
+pub fn named<'a>(answer: &str, names: impl IntoIterator<Item = &'a str>) -> Result<Option<usize>, String> {
+    let first: String = answer
+        .trim_start_matches(|c: char| !c.is_alphanumeric())
+        .chars()
+        .take_while(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+        .collect::<String>()
+        .to_lowercase();
+    if first == "none" {
+        return Ok(None);
+    }
+    names.into_iter().position(|n| n == first).map(Some).ok_or_else(|| format!("the classifier named {first:?}, not one of the compartments"))
+}
+
 /// Which entries to list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
@@ -203,6 +218,17 @@ pub fn line(t: &Triage) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answers_first_word_is_one_of_the_names_or_none() {
+        let names = ["billing", "ops-2"];
+        assert_eq!(named("  **Billing**\nit is an invoice", names), Ok(Some(0)));
+        assert_eq!(named("ops-2 because", names), Ok(Some(1)));
+        assert_eq!(named("NONE of them", names), Ok(None));
+        assert_eq!(named("ops.2", names), Err("the classifier named \"ops\", not one of the compartments".into()));
+        assert_eq!(named("", names), Err("the classifier named \"\", not one of the compartments".into()));
+        assert_eq!(named("billing", []), Err("the classifier named \"billing\", not one of the compartments".into()));
+    }
 
     fn parse(answer: &str) -> Option<Triage> {
         super::parse(answer, |_| true)

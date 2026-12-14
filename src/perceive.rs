@@ -198,19 +198,7 @@ pub fn choose_with<'a>(all: &'a [Engine], verb: Verb, ext: &str, rule: &Merged, 
     Ok(candidates(all, verb, ext, rule, tools, &[])?.usable[0])
 }
 
-/// The engines that may do one action, in order, and those that may not, with why.
-pub struct Candidates<'a> {
-    /// Never empty.
-    pub usable: Vec<&'a Engine>,
-    pub excluded: Vec<Failed>,
-}
-
-/// An engine left out or failed, and why.
-#[derive(Debug, Clone, Serialize)]
-pub struct Failed {
-    pub engine: String,
-    pub why: String,
-}
+pub use cpt_perception::engines::{Candidates, Failed};
 
 /// The engines for `verb` and `ext` that are installed and that `rule` lets the data go
 /// to: those `named`, in that order, or else all of them (the operator's first).
@@ -227,54 +215,7 @@ fn candidates_admitted<'a>(
     named: &[String],
     admit: impl Fn(&Engine) -> Result<(), String>,
 ) -> Result<Candidates<'a>, String> {
-    let fits_verb = |e: &&Engine| e.verb == verb && e.exts.iter().any(|x| x == ext);
-    let fits: Vec<&Engine> = if named.is_empty() {
-        all.iter().filter(fits_verb).collect()
-    } else {
-        let mut v = Vec::new();
-        for n in named {
-            let e = all.iter().filter(fits_verb).find(|e| &e.name == n).ok_or_else(|| {
-                let can: Vec<&str> = all.iter().filter(fits_verb).map(|e| e.name.as_str()).collect();
-                format!("no engine '{n}' can {} .{ext} files (those that can: {})", verb.name(), if can.is_empty() { "none".into() } else { can.join(", ") })
-            })?;
-            if !v.iter().any(|x: &&Engine| x.name == e.name) {
-                v.push(e);
-            }
-        }
-        v
-    };
-    if fits.is_empty() {
-        return Err(if verb.generates() {
-            format!(
-                "no engine makes {} from .{ext} files: the operator adds one in connections.toml (kind = \"engine\", verb = \"{}\", exts = [\"txt\"], command = [..., \"{{in}}\", \"{{out}}\"])",
-                match verb {
-                    Verb::Image => "an image",
-                    Verb::Video => "a video",
-                    _ => "music",
-                },
-                verb.name()
-            )
-        } else {
-            format!("no engine can {verb:?} .{ext} files").to_lowercase()
-        });
-    }
-    let (mut ok, mut excluded) = (Vec::new(), Vec::new());
-    for e in fits {
-        if !e.builtin && !rule.allows(&e.name) {
-            excluded.push(Failed { engine: e.name.clone(), why: "not in the data's allow list".into() });
-        } else if let Some(reference) = e.model_ref.as_ref().filter(|n| !rule.allows(n)) {
-            excluded.push(Failed { engine: e.name.clone(), why: format!("model_ref '{reference}' is not in the data's allow list") });
-        } else if let Err(why) = admit(e).and_then(|_| usable(e, tools)) {
-            excluded.push(Failed { engine: e.name.clone(), why });
-        } else {
-            ok.push(e);
-        }
-    }
-    if ok.is_empty() {
-        let names: Vec<String> = excluded.iter().map(|f| format!("{} ({})", f.engine, f.why)).collect();
-        return Err(format!("no usable engine for .{ext}: {}", names.join(", ")));
-    }
-    Ok(Candidates { usable: ok, excluded })
+    cpt_perception::engines::select(all, verb, ext, named, |name| rule.allows(name), |e| admit(e).and_then(|_| usable(e, tools)))
 }
 
 /// What one action did: each engine's result, those that failed, those left out.
@@ -1825,6 +1766,59 @@ mod tests {
         let mut document = cpt_document::DocumentRead::new("text");
         document.warnings.push("x".repeat(chars));
         document
+    }
+
+    fn selection_engine(name: &str, verb: &str, extra: serde_json::Value) -> Engine {
+        // A program that is there on every OS: this test's own executable, by its full path.
+        let program = std::env::current_exe().unwrap().display().to_string();
+        let mut v = serde_json::json!({"name": name, "verb": verb, "exts": ["txt"], "command": [program, "{in}", "{out}"]});
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn candidates_keep_the_named_order_and_say_why_each_is_left_out() {
+        let all = vec![
+            selection_engine("a", "image", serde_json::json!({})),
+            selection_engine("b", "image", serde_json::json!({"model_ref": "m"})),
+            selection_engine("c", "image", serde_json::json!({})),
+            selection_engine("d", "image", serde_json::json!({"needs": ["cpt-no-such-program"]})),
+            selection_engine("r", "read", serde_json::json!({})),
+        ];
+        let open = Merged { allow: None, compartments: Default::default(), unmanaged: 0, derived_from: Default::default() };
+        let rule = |allow: &[&str]| Merged { allow: Some(allow.iter().map(|s| s.to_string()).collect()), ..open.clone() };
+        let names = |c: &Candidates| c.usable.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        let why = |c: &Candidates| c.excluded.iter().map(|f| format!("{}: {}", f.engine, f.why)).collect::<Vec<_>>();
+        let named = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+
+        let c = candidates(&all, Verb::Image, "txt", &open, None, &[]).unwrap();
+        assert_eq!(names(&c), ["a", "b", "c"]);
+        assert_eq!(why(&c), ["d: 'cpt-no-such-program' is not installed"]);
+        let c = candidates(&all, Verb::Image, "txt", &rule(&["a", "b", "c"]), None, &named(&["c", "a", "c", "b"])).unwrap();
+        assert_eq!(names(&c), ["c", "a"]);
+        assert_eq!(why(&c), ["b: model_ref 'm' is not in the data's allow list"]);
+        let c = candidates(&all, Verb::Image, "txt", &rule(&["b", "m"]), None, &[]).unwrap();
+        assert_eq!(names(&c), ["b"]);
+        assert_eq!(why(&c)[0], "a: not in the data's allow list");
+        let c = candidates_admitted(&all, Verb::Image, "txt", &open, None, &[], |e| if e.name == "a" { Err("no".into()) } else { Ok(()) }).unwrap();
+        assert_eq!(names(&c), ["b", "c"]);
+        assert_eq!(why(&c)[0], "a: no");
+
+        assert_eq!(
+            candidates(&all, Verb::Image, "txt", &open, None, &named(&["r"])).err().unwrap(),
+            "no engine 'r' can image .txt files (those that can: a, b, c, d)"
+        );
+        assert_eq!(
+            candidates(&all, Verb::Image, "pdf", &open, None, &named(&["a"])).err().unwrap(),
+            "no engine 'a' can image .pdf files (those that can: none)"
+        );
+        assert!(candidates(&all, Verb::Video, "txt", &open, None, &[]).err().unwrap().starts_with("no engine makes a video from .txt files: "));
+        assert!(candidates(&all, Verb::Music, "txt", &open, None, &[]).err().unwrap().starts_with("no engine makes music from .txt files: "));
+        assert_eq!(candidates(&all, Verb::Read, "pdf", &open, None, &[]).err().unwrap(), "no engine can read .pdf files");
+        assert_eq!(
+            candidates(&all, Verb::Image, "txt", &rule(&[]), None, &named(&["a", "d"])).err().unwrap(),
+            "no usable engine for .txt: a (not in the data's allow list), d (not in the data's allow list)"
+        );
     }
 
     #[test]

@@ -178,7 +178,9 @@ fn restoring_a_label_past_its_until_leaves_it_past_it() {
     let p = restore::plan(&t.root, t.folders(), &g, &Mode::As(id("company-a2")), &day(0)).unwrap();
     assert_eq!(p.until.as_deref(), Some(until.as_str()));
     assert_ne!(p.phase, expiry::Phase::Open, "the clock does not go back");
-    restore::restore(&t.root, t.folders(), &p, "person:me").unwrap();
+    assert_eq!(serde_json::to_value(&p).unwrap()["phase"], "ended", "the plan names the phase in lowercase");
+    let r = restore::restore(&t.root, t.folders(), &p, "person:me").unwrap();
+    assert_eq!(serde_json::to_value(&r).unwrap()["phase"], "ended", "so does what it did");
     assert!(clock::today(&t.root).unwrap() >= today);
 }
 

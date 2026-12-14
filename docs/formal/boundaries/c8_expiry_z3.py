@@ -1,5 +1,6 @@
 """C8: a compartment's until and grace in time (Z3). src/expiry.rs `phase`, src/clock.rs
-`today`, src/access.rs `decide`, src/run.rs `plan`, src/hook.rs `role_of`.
+`today`, src/access.rs `decide`, src/run.rs `plan`, src/hook.rs `role_of`;
+crates/cpt-core/src/expiry.rs `allows` and `within` (also src/agreement.rs `in_force`).
 
 Days are integers. A label has `until` = u and `grace` = g >= 0 days. On a day `today`:
   Open   today <= u          (everything, as any active compartment)
@@ -14,18 +15,42 @@ Claims, for every u, g, clock readings and logs:
      again (nor puts it back in its grace), whatever the clock says then;
   2. the end (`end`: stop or close, in the tick) runs only past the grace: never on a day the
      compartment is open or in its grace;
-  3. what a session may do only shrinks as the days go: Open > Grace > Ended, in that order.
+  3. what a session may do only shrinks as the days go: Open > Grace > Ended, in that order;
+  4. `allows` (cpt-core) follows that order for every use: whatever a later phase allows, an
+     earlier one allows too, so with 3 a use refused on one day stays refused on every later day.
+     The grace allows no write (`Any`) and only the read tools; `within` is exactly "Open".
 
 Known-bad variant: `today` as the clock alone (no log floor): a clock set back reopens it.
 """
 import sys
-from z3 import And, If, Implies, Int, Not, Or, Solver, unsat
+from z3 import And, BoolVal, If, Implies, Int, Not, Or, Solver, unsat
 
 OPEN, GRACE, ENDED = 2, 1, 0  # what may be done: more is larger
 
 
 def phase(today, u, g):
     return If(today <= u, OPEN, If(today <= u + g, GRACE, ENDED))
+
+
+GRACE_TOOLS = ("list", "inspect")
+# The uses `allows` tells apart: OwnRead, Session, Any, and a tool by name (a read tool or not).
+USES = ("own_read", "session", "any", "tool:list", "tool:inspect", "tool:other")
+
+
+def allows(p, use):
+    """crates/cpt-core/src/expiry.rs `allows`, phase by phase (Closing and Closed as Ended)."""
+    if use in ("own_read", "session"):
+        in_grace = True
+    elif use.startswith("tool:"):
+        in_grace = use[5:] in GRACE_TOOLS
+    else:
+        in_grace = False
+    return If(p == OPEN, BoolVal(True), If(p == GRACE, BoolVal(in_grace), BoolVal(False)))
+
+
+def within(today, u):
+    """crates/cpt-core/src/expiry.rs `within`: the last day included."""
+    return today <= u
 
 
 def proved(name, claim, *facts):
@@ -76,6 +101,18 @@ def main():
     # 3. Days only take away.
     a, b = Int("a"), Int("b")
     ok &= proved("3. what a session may do only shrinks as the days go", Implies(a <= b, phase(b, u, g) <= phase(a, u, g)), *base)
+
+    # 4. `allows` follows the order of the phases, so a use refused stays refused.
+    for use in USES:
+        ok &= proved(f"4. {use}: allowed on a later day only if allowed on an earlier one",
+                     Implies(And(a <= b, allows(phase(b, u, g), use)), allows(phase(a, u, g), use)), *base)
+    ok &= proved("4'. the grace writes nothing", Not(allows(GRACE, "any")))
+    ok &= proved("4''. within is exactly Open", within(today, u) == (phase(today, u, g) == OPEN), *base)
+    ok &= proved("4'''. past the until, no tool but the read tools", Implies(today > u, Not(allows(phase(today, u, g), "tool:other"))), *base)
+    # Known-bad: a grace that lets every tool through runs a write tool past the until.
+    loose = If(phase(today, u, g) == ENDED, BoolVal(False), BoolVal(True))
+    bad = proved("before: a grace allowing every tool (expect a counterexample)", Implies(today > u, Not(loose)), *base)
+    ok &= not bad
     sys.exit(0 if ok else 1)
 
 

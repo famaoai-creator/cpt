@@ -1,6 +1,7 @@
 """E14: what uses up a work's rounds, and what goes on when they ran out
 (crates/cpt-work/src/work.rs `fold`: the `handoff`, `deliver`, `verdict` and `rounds` rows;
-src/handoff.rs `run_with` (Pick::Due), `hand_one`; src/work.rs `more_rounds`).
+src/handoff.rs `run_with` (Pick::Due), `hand_one`; src/work.rs `more_rounds`, with its bound in
+crates/cpt-work/src/work.rs `more_rounds_refused`).
 
 One work a recipe opened (ROUNDS rounds). The constants are the code's, scaled down.
   poll     `cpt intake poll` / `cpt work run` hands the work on when it is open and due.

@@ -73,7 +73,7 @@ impl Agreement {
 
     /// In force on `today` (`YYYY-MM-DD`).
     pub fn in_force(&self, today: &str) -> bool {
-        self.until.as_deref().is_none_or(|u| today <= u)
+        cpt_core::expiry::within(self.until.as_deref(), today)
     }
 
     /// Does this agreement cover `target` in the owner's folder `owner_dir`? Both are real
@@ -104,4 +104,26 @@ pub fn load(root: &Path) -> Result<Vec<Agreement>, String> {
         a.validate()?;
     }
     Ok(file.agreements)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with_until(until: Option<&str>) -> Agreement {
+        let text = format!(
+            "[[agreement]]\nid = \"nda\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \".\"\n{}",
+            until.map(|u| format!("until = \"{u}\"\n")).unwrap_or_default()
+        );
+        toml::from_str::<AgreementsFile>(&text).unwrap().agreements.remove(0)
+    }
+
+    #[test]
+    fn an_agreement_is_in_force_through_its_last_day_and_without_one_for_ever() {
+        let a = with_until(Some("2027-03-31"));
+        assert!(a.in_force("2027-03-30"));
+        assert!(a.in_force("2027-03-31"), "the last day is included");
+        assert!(!a.in_force("2027-04-01"));
+        assert!(with_until(None).in_force("2999-12-31"));
+    }
 }

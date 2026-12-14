@@ -49,3 +49,34 @@ fn done_limits_missing_slots_and_window_queries_exclude_skipped_screens() {
         assert_eq!(evidence.screens(), json!({"kept":0,"skipped":if window_only {0} else {2}}));
     }
 }
+
+#[test]
+fn a_selector_is_a_uid_or_an_exact_label_and_selects_one_device() {
+    use cpt_services::capture::Selector;
+    let parsed = |t: &str| Selector::parse(t).map(|s| (s.uid, s.label));
+    assert_eq!(parsed("uid:bus"), Ok((Some("bus".into()), None)));
+    assert_eq!(parsed("label:BlackHole 2ch:x"), Ok((None, Some("BlackHole 2ch:x".into()))));
+    assert_eq!(parsed("name:bus"), Err("use uid:… or label:… from the device list".into()));
+    assert_eq!(parsed("uid:"), Err("invalid audio device selector".into()));
+    assert_eq!(parsed("label:a\tb"), Err("invalid audio device selector".into()));
+    assert_eq!(parsed(&format!("uid:{}", "x".repeat(1025))), Err("invalid audio device selector".into()));
+    assert_eq!((Selector::text(Some("m"), "Mic"), Selector::text(None, "Loop")), ("uid:m".into(), "label:Loop".into()));
+    let devices = [(Some("m"), "Mic"), (None, "Mic"), (None, "Loop")];
+    let pick = |uid: Option<&str>, label: Option<&str>| Selector { uid: uid.map(Into::into), label: label.map(Into::into) }.select(devices);
+    assert_eq!(pick(Some("m"), Some("Mic")), Ok(0));
+    assert_eq!(pick(None, Some("Loop")), Ok(2));
+    assert_eq!(pick(None, Some("Mic")), Err("configured audio input is ambiguous; specify its UID".into()));
+    assert_eq!(pick(Some("x"), None), Err("configured audio input is absent".into()));
+    assert_eq!(pick(None, None), Err("select each audio input by UID or exact label".into()));
+}
+
+#[test]
+fn a_slot_is_cut_at_the_end_of_its_granted_window() {
+    use cpt_services::capture::{event_window, slot_window};
+    assert!(slot_window(100, 155, 30, 99).is_err());
+    assert_eq!(slot_window(100, 155, 30, 100), Ok((100, 130)));
+    assert_eq!(slot_window(100, 155, 30, 140), Ok((130, 155)));
+    assert_eq!(slot_window(100, 155, 30, 155), Err("the recording grant is outside its approved time window".into()));
+    assert_eq!(event_window(100, 155, 154), Ok((100, 155)));
+    assert!(event_window(100, 155, 155).is_err());
+}

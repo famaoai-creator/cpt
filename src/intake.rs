@@ -56,7 +56,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use cpt_services::intake::{addresses, items_of, ITEMS_LIMIT};
+pub use cpt_services::intake::{addresses, duration_words, items_of, ITEMS_LIMIT};
 pub type Route = cpt_services::intake::Route<CompartmentId>;
 pub fn route_of(routes: &[Route], item: &Value) -> Result<Option<CompartmentId>, Vec<CompartmentId>> {
     cpt_services::intake::route_of(routes, item)
@@ -247,25 +247,6 @@ fn one() -> u32 {
 pub const DEFAULT_EVERY: i64 = 15 * 60;
 
 pub use cpt_client::duration;
-
-/// Seconds as a person reads them, in the words [`duration`] takes: the largest unit and
-/// the one below it when it is not zero (`45s`, `5m`, `3h`, `29h38m`, `3d4h`); what is
-/// smaller is left out. Hours up to two days (`29h38m`, not `1d5h`), days from there.
-pub fn duration_words(secs: i64) -> String {
-    static UNITS: [(i64, &str); 4] = [(86400, "d"), (3600, "h"), (60, "m"), (1, "s")];
-    let secs = secs.max(0);
-    let units = if secs >= 2 * 86400 { &UNITS[..] } else { &UNITS[1..] };
-    let Some(i) = units.iter().position(|(size, _)| secs >= *size) else { return "0s".to_owned() };
-    let (size, unit) = units[i];
-    let mut out = format!("{}{unit}", secs / size);
-    if let Some((below, unit)) = units.get(i + 1) {
-        let n = secs % size / below;
-        if n > 0 {
-            out.push_str(&format!("{n}{unit}"));
-        }
-    }
-    out
-}
 
 impl Source {
     pub fn every_secs(&self) -> i64 {

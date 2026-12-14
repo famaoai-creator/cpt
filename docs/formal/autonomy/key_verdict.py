@@ -1,6 +1,6 @@
 """A rule's key is read by the verdict line it was asked for, asked once more at most.
 
-Code: src/cli/decide.rs `turn_keys` (and `answer_by_rules` with src/work.rs `reply_of`), src/work.rs `verdict_of`, crates/cpt-work/src/handoff.rs `verdict_ask_of`, `verdict_task_of`
+Code: src/cli/decide.rs `turn_keys` (and `answer_by_rules` with crates/cpt-work/src/work.rs `reply_of`), crates/cpt-work/src/work.rs `verdict_of`, crates/cpt-work/src/handoff.rs `verdict_ask_of`, `verdict_task_of`
 Property: a rule acts only after the key's own OK line in that turn (I1); a key is recorded as
 refusing only when its own line said CONCERNS (I2); one subject costs the key at most two asks,
 however many ticks come (I3)

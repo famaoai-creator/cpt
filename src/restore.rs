@@ -132,6 +132,7 @@ pub struct Plan {
     /// The label's until and where it is today: the clock never goes back, so a label past
     /// its until is past it as soon as it is back.
     pub until: Option<String>,
+    #[serde(serialize_with = "crate::expiry::serialize_phase")]
     pub phase: crate::expiry::Phase,
     /// The names of its secrets, to set again (`cpt secret set`): never their values.
     pub secrets: Vec<String>,
@@ -491,6 +492,7 @@ pub struct Restored {
     pub before: Option<String>,
     pub reopened: bool,
     pub until: Option<String>,
+    #[serde(serialize_with = "crate::expiry::serialize_phase")]
     pub phase: crate::expiry::Phase,
     pub secrets: Vec<String>,
 }

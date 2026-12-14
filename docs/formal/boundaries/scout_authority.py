@@ -1,6 +1,7 @@
 """A delegated label change cannot widen scouting or release a reserved proposal.
 
-Code: src/label.rs wider, src/scout.rs narrows, apply_reservation, decide
+Code: src/label.rs wider, src/scout.rs narrows, apply_reservation, decide;
+crates/cpt-work/src/scout.rs reserved_word, person_only
 Property: A rule cannot enable a scout, switch its role or destination,
 expand its inputs or budget, or release a decision reserved by either label.
 Result: All 256 change combinations and four reservation pairs pass. Ignoring

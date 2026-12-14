@@ -114,3 +114,39 @@ pub fn fetch(url: &str) -> Result<Fetched, String> {
 pub fn extension_for(fetched: &Fetched) -> Option<String> {
     cpt_document::url_extension(&fetched.content_type, &fetched.final_url, &fetched.bytes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::absolutize;
+
+    #[test]
+    fn redirects_resolve_against_the_current_url() {
+        let base = "https://example.org/a/b?q=1";
+        assert_eq!(absolutize(base, "https://other.example/x"), "https://other.example/x");
+        assert_eq!(absolutize(base, "http://other.example/x"), "http://other.example/x");
+        assert_eq!(absolutize(base, "/root"), "https://example.org/root");
+        assert_eq!(absolutize("https://example.org:8443/a/b", "/root?x"), "https://example.org:8443/root?x");
+        assert_eq!(absolutize("https://example.org/a/b", "c"), "https://example.org/a/c");
+        assert_eq!(absolutize("https://example.org/a/b/", "c"), "https://example.org/a/b/c");
+        assert_eq!(absolutize("https://example.org/a/b", "../c"), "https://example.org/a/../c");
+    }
+
+    /// What the joining does today where it departs from RFC 3986. A redirect target is
+    /// re-checked against the public-address rule before it is fetched, so these change
+    /// where a read goes, never whether an unchecked host is reached.
+    #[test]
+    fn current_departures_from_rfc_3986_are_pinned() {
+        // A scheme-relative location loses its `//`; the next fetch refuses the result.
+        assert_eq!(absolutize("https://example.org/a/b?q=1", "//cdn.example/x"), "https:cdn.example/x");
+        assert_eq!(absolutize("http://example.org/a", "//cdn.example/x"), "http:cdn.example/x");
+        assert!(super::host_port("https:cdn.example/x").is_err());
+        // A relative location on a URL without a path replaces the host.
+        assert_eq!(absolutize("https://example.org", "c"), "https://c");
+        // A query or fragment location drops the last path segment.
+        assert_eq!(absolutize("https://example.org/a/b", "?x"), "https://example.org/a/?x");
+        // A `/` in the current query is taken as a path separator.
+        assert_eq!(absolutize("https://example.org/a?next=/b/c", "d"), "https://example.org/a?next=/b/d");
+        // Only lowercase schemes are absolute.
+        assert_eq!(absolutize("https://example.org/a/b", "HTTPS://x/y"), "https://example.org/a/HTTPS://x/y");
+    }
+}

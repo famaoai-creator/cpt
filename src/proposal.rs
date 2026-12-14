@@ -115,44 +115,8 @@ fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptErr
     Ok(dir.join(LABEL_FILE))
 }
 
-/// The most lines a proposal may show the person: a larger change is split into proposals,
-/// so that nothing is applied that the person did not see.
-pub const MAX_SHOWN: usize = 40;
-
-/// Each setting of a TOML text with the table it is in (`[role.writer] shell = false`), so
-/// that a line moved or taken from one table is seen even when another table has the same.
-fn settings(text: &str) -> Vec<String> {
-    let mut table = String::new();
-    let mut out = Vec::new();
-    for l in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-        if l.starts_with('[') {
-            table = l.to_owned();
-            out.push(l.to_owned());
-        } else if table.is_empty() {
-            out.push(l.to_owned());
-        } else {
-            out.push(format!("{table} {l}"));
-        }
-    }
-    out
-}
-
-/// The settings a change takes away (`-`) and adds (`+`), each with its table: what the
-/// person reads. Comments are not shown.
-pub fn changes(before: &str, after: &str) -> Vec<String> {
-    let old = settings(before);
-    let new = settings(after);
-    let mut out: Vec<String> = old.iter().filter(|l| !new.contains(l)).map(|l| format!("- {l}")).collect();
-    out.extend(new.iter().filter(|l| !old.contains(l)).map(|l| format!("+ {l}")));
-    out
-}
-
-fn shown_in_full(lines: usize) -> Result<(), String> {
-    if lines > MAX_SHOWN {
-        return Err(format!("the change is {lines} lines, more than the {MAX_SHOWN} the person is shown: propose it in smaller parts"));
-    }
-    Ok(())
-}
+use cpt_services::proposal::shown_in_full;
+pub use cpt_services::proposal::{changes, MAX_SHOWN};
 
 /// Add a proposal; reuse only a waiting proposal for the same audited version.
 #[allow(clippy::too_many_arguments)]
@@ -640,4 +604,23 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
         }
         Ok(result)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_shows_each_setting_taken_away_and_added_with_its_table() {
+        let before = "# top\nname = \"b\"\n[role.writer]\nshell = false\nconnections = []\n\n[role.reader]\nshell = false\n";
+        let after = "name = \"b\"\n# a comment\n[role.writer]\nshell = true\n[role.reader]\n  shell = false\nconnections = []\n";
+        assert_eq!(
+            changes(before, after),
+            ["- [role.writer] shell = false", "- [role.writer] connections = []", "+ [role.writer] shell = true", "+ [role.reader] connections = []"]
+        );
+        assert!(changes(before, before).is_empty());
+        assert_eq!(changes("", "[a]\n"), ["+ [a]"]);
+        assert!(shown_in_full(MAX_SHOWN).is_ok());
+        assert_eq!(shown_in_full(MAX_SHOWN + 1), Err("the change is 41 lines, more than the 40 the person is shown: propose it in smaller parts".into()));
+    }
 }

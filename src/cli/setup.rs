@@ -464,7 +464,7 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             let config = config_dir().ok_or("HOME is not set")?;
             let state = state_dir().ok_or("HOME is not set")?;
             let settled = cpt::usage::settle(&root, &config, &state, None)?;
-            let prices = cpt::prices::Prices::load(&config)?;
+            let prices = cpt::prices::load(&config)?;
             let rows = cpt::usage::report(&root, prices.as_ref(), &keys, since, until)?;
             let generation = cpt::usage::generation_report(&root, prices.as_ref(), &keys, since, until)?;
             let today = cpt::clock::date(cpt::clock::now_unix());

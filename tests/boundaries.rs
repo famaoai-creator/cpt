@@ -334,6 +334,40 @@ fn perception_engine_declarations_are_owned_by_the_bundled_extension() {
     );
 }
 
+/// Generation selection, the extension manifest, connection resolution and pricing, and the
+/// pure checks phase C moved (a queue answer's gate, a scout draft's refusal and reservation,
+/// the verdict and reply lines, more rounds, a matter's key, the classifier's answer, device
+/// selection and the recording window) are computed once, in the crates; the core passes
+/// them checked data and keeps the I/O. Unit-test modules and comments are not code.
+#[test]
+fn generation_and_pricing_rules_have_one_implementation_in_the_crates() {
+    let rules = [
+        "pub enum Preference",
+        "pub struct Candidates",
+        "pub enum MediaRate",
+        "fn name_glob",
+        "generation supports bearer key_secret",
+        "missing concrete model",
+        "invalid generation rate",
+        "exts must contain lowercase prompt file extensions",
+        "is answered with one of",
+        "about another compartment's information",
+        "a proposal has PROPOSAL",
+        "rights, rules, the judge and the checks",
+        "\"verdict {}:\"",
+        "give a reason: one line",
+        "no plan in the answer",
+        "not one of the compartments",
+        "configured audio input is ambiguous",
+        "outside its approved time window",
+        "fn tally(",
+        "fn full(",
+    ];
+    let found: Vec<String> =
+        core_code().into_iter().filter_map(|(f, n, line)| rules.iter().find(|r| line.contains(*r)).map(|r| format!("src/{f}:{n}: {r}"))).collect();
+    assert!(found.is_empty(), "the core re-implements a rule a crate owns:\n{}", found.join("\n"));
+}
+
 /// What the core once branched on and now leaves to the extension points (adapters, drivers,
 /// the channel program): the core's code names none of these tools again. Where a name must
 /// stay, it is listed below with its reason.
@@ -778,6 +812,23 @@ fn pure_policy_builds_without_the_runtime_or_extensions() {
     }
 }
 
+/// `cpt-core` decides from what the host passes in: the day comes from the host's clock
+/// (`clock::today`, never earlier than the audit log), so the crate reads no clock, file,
+/// environment or process. What the grace allows is decided there only.
+#[test]
+fn pure_policy_reads_no_clock_and_decides_the_grace_alone() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for entry in fs::read_dir(root.join("crates/cpt-core/src")).unwrap() {
+        let path = entry.unwrap().path();
+        let text = fs::read_to_string(&path).unwrap();
+        for io in ["std::time", "SystemTime", "Instant", "std::fs", "std::env", "std::process", "std::net"] {
+            assert!(!text.contains(io), "{} uses {io}: the host passes the day and the data in", path.display());
+        }
+    }
+    let host = fs::read_to_string(root.join("src/expiry.rs")).unwrap();
+    assert!(!host.contains("GRACE_TOOLS.contains"), "src/expiry.rs decides the grace again: call cpt_core::expiry::allows");
+}
+
 /// The CPAL device driver is the only crate that knows CPAL. The host reaches it through
 /// the features `cpal-input` and `cpal-playback` (on by default), and names neither CPAL nor
 /// its queues in any dependency table, so the core cannot use them even without `use cpal`.
@@ -819,9 +870,15 @@ fn live_audio_devices_are_reached_only_through_the_cpal_driver() {
     }
 }
 
+/// The shared crates the host moved its pure computation into depend on no host, extension
+/// or runtime crate: `cpt-adapter` (pricing, usage globs) only on Serde, serde_json and toml.
 #[test]
 fn shared_services_have_no_host_or_extension_dependencies() {
-    for (service, allowed) in [("cpt-work", &["cpt-client", "cpt-core", "serde", "serde_json", "toml"][..]), ("cpt-services", &["serde", "serde_json"][..])] {
+    for (service, allowed) in [
+        ("cpt-work", &["cpt-client", "cpt-core", "serde", "serde_json", "toml"][..]),
+        ("cpt-services", &["serde", "serde_json"][..]),
+        ("cpt-adapter", &["serde", "serde_json", "toml"][..]),
+    ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates").join(service).join("Cargo.toml");
         let manifest = fs::read_to_string(path).unwrap().parse::<toml::Table>().unwrap();
         for (name, spec) in manifest["dependencies"].as_table().unwrap() {

@@ -1,5 +1,6 @@
 """A11: a rule that asks for its key's record decides live only by a key whose own engine
-earned that record (src/judgment.rs: tally, Engines::counts, other_engine, refresh;
+earned that record (crates/cpt-services/src/judgment.rs: tally, Engines::counts; src/judgment.rs:
+other_engine, refresh;
 src/cli/decide.rs: turn_keys; src/autonomy.rs: consider, KeyRecord::short).
 
 One rule with one key (a role) in one compartment for one decision, asking for NEED settled

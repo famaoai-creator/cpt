@@ -233,20 +233,7 @@ pub fn task_of(c: &CompartmentId, source: &str, path: &str, cands: &[Candidate])
 
 /// The compartment the answer names (`Ok(None)`: none), or why it names nothing usable.
 pub fn parse(answer: &str, cands: &[Candidate]) -> Result<Option<CompartmentId>, String> {
-    let first: String = answer
-        .trim_start_matches(|c: char| !c.is_alphanumeric())
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
-        .collect::<String>()
-        .to_lowercase();
-    if first == "none" {
-        return Ok(None);
-    }
-    cands
-        .iter()
-        .find(|x| x.compartment.as_str() == first)
-        .map(|x| Some(x.compartment.clone()))
-        .ok_or_else(|| format!("the classifier named {first:?}, not one of the compartments"))
+    Ok(cpt_services::triage::named(answer, cands.iter().map(|x| x.compartment.as_str()))?.map(|i| cands[i].compartment.clone()))
 }
 
 /// What became of one item.
@@ -654,5 +641,27 @@ pub fn decide(root: &Path, state: &Path, item: &str, d: Decide, by: &str) -> Res
             crate::autonomy::person_decided(state, &["dispatch"], item, to.as_str(), by)?;
             Ok(json!({ "item": item, "sent": to }))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_answers_first_word_names_a_candidate_or_none() {
+        let cand =
+            |c: &str| Candidate { compartment: CompartmentId::new(c).unwrap(), source: "in".into(), about: None, classified: intake::Classified::Propose };
+        let cands = [cand("billing"), cand("ops-2")];
+        let named = |a: &str| parse(a, &cands).map(|c| c.map(|c| c.as_str().to_owned()));
+        assert_eq!(named("billing: an invoice"), Ok(Some("billing".into())));
+        assert_eq!(named("  **Billing**\nit is an invoice"), Ok(Some("billing".into())), "leading marks and case are ignored");
+        assert_eq!(named("ops-2 because"), Ok(Some("ops-2".into())));
+        assert_eq!(named("NONE of them"), Ok(None));
+        assert_eq!(named("none"), Ok(None));
+        assert_eq!(named("billings"), Err("the classifier named \"billings\", not one of the compartments".into()));
+        assert_eq!(named(""), Err("the classifier named \"\", not one of the compartments".into()));
+        assert_eq!(named("ops.2"), Err("the classifier named \"ops\", not one of the compartments".into()));
+        assert_eq!(parse("billing", &[]), Err("the classifier named \"billing\", not one of the compartments".into()));
     }
 }

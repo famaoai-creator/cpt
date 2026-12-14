@@ -4,19 +4,12 @@ mod video;
 use crate::seam::media::Input;
 use crate::{audit, platform, store, work};
 use cpt_adapter::driver::media::wav::{Stereo, BYTES_PER_SECOND};
-use cpt_services::capture::{Evidence, ScreenHistory};
+use cpt_services::capture::{Evidence, ScreenHistory, Selector};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct Selector {
-    uid: Option<String>,
-    label: Option<String>,
-}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -332,19 +325,11 @@ struct Selection {
 }
 
 fn selector_text(input: &Input) -> String {
-    input.uid.as_ref().map_or_else(|| format!("label:{}", input.label), |uid| format!("uid:{uid}"))
+    Selector::text(input.uid.as_deref(), &input.label)
 }
 
 fn selector_from_text(value: &str) -> Result<Selector, String> {
-    let (kind, text) = value.split_once(':').ok_or("use uid:… or label:… from the device list")?;
-    if text.is_empty() || text.len() > 1024 || text.chars().any(char::is_control) {
-        return Err("invalid audio device selector".into());
-    }
-    match kind {
-        "uid" => Ok(Selector { uid: Some(text.into()), label: None }),
-        "label" => Ok(Selector { uid: None, label: Some(text.into()) }),
-        _ => Err("use uid:… or label:… from the device list".into()),
-    }
+    Selector::parse(value)
 }
 
 fn list_choices(inputs: &[Input]) {
@@ -378,17 +363,7 @@ fn choose(inputs: &[Input], options: &[&str]) -> Result<(Selector, Selector), St
 }
 
 fn select<'a>(inputs: &'a [Input], selector: &Selector) -> Result<&'a Input, String> {
-    if selector.uid.is_none() && selector.label.is_none() {
-        return Err("select each audio input by UID or exact label".into());
-    }
-    let mut matches = inputs.iter().filter(|input| {
-        selector.uid.as_ref().is_none_or(|uid| input.uid.as_ref() == Some(uid)) && selector.label.as_ref().is_none_or(|label| &input.label == label)
-    });
-    let input = matches.next().ok_or("configured audio input is absent")?;
-    if matches.next().is_some() {
-        return Err("configured audio input is ambiguous; specify its UID".into());
-    }
-    Ok(input)
+    Ok(&inputs[selector.select(inputs.iter().map(|input| (input.uid.as_deref(), input.label.as_str())))?])
 }
 
 fn valid_destination(host: &str) -> bool {
@@ -404,15 +379,10 @@ fn valid_destination(host: &str) -> bool {
 }
 
 fn event_window(grant: &Grant, now: i64) -> Result<(i64, i64), String> {
-    if !(grant.start_unix..grant.end_unix).contains(&now) {
-        return Err("the recording grant is outside its approved time window".into());
-    }
-    Ok((grant.start_unix, grant.end_unix))
+    cpt_services::capture::event_window(grant.start_unix, grant.end_unix, now)
 }
 fn limit(grant: &Grant, seconds: u32, now: i64) -> Result<(i64, i64), String> {
-    event_window(grant, now)?;
-    let slot = grant.start_unix + (now - grant.start_unix) / i64::from(seconds) * i64::from(seconds);
-    Ok((slot, grant.end_unix.min(slot.saturating_add(i64::from(seconds)))))
+    cpt_services::capture::slot_window(grant.start_unix, grant.end_unix, seconds, now)
 }
 
 pub fn run(
@@ -1564,11 +1534,8 @@ fn screen(
     }
     let event = grant.event.as_str();
     let now = crate::clock::now_unix();
-    if !(grant.start_unix..grant.end_unix).contains(&now) {
-        return Err("the recording grant is outside its approved time window".into());
-    }
-    let interval = i64::from(shots.interval_seconds);
-    let slot = grant.start_unix + (now - grant.start_unix) / interval * interval;
+    // The slot's start names the picture; the slot's end is not needed here.
+    let (slot, _) = limit(grant, shots.interval_seconds, now)?;
     let scope = [format!("compartment:{}", place.compartment)];
     let authorize = || -> Result<(), String> {
         if crate::autonomy::held(state, &scope)?.is_some() {
@@ -2065,6 +2032,34 @@ mod tests {
     }
 
     #[test]
+    fn a_selector_is_a_uid_or_an_exact_label_and_a_device_is_selected_once() {
+        let parsed = |t: &str| selector_from_text(t).map(|s| (s.uid, s.label));
+        assert_eq!(parsed("uid:bus"), Ok((Some("bus".into()), None)));
+        assert_eq!(parsed("label:BlackHole 2ch:x"), Ok((None, Some("BlackHole 2ch:x".into()))));
+        assert_eq!(parsed("bus"), Err("use uid:… or label:… from the device list".into()));
+        assert_eq!(parsed("name:bus"), Err("use uid:… or label:… from the device list".into()));
+        assert_eq!(parsed("uid:"), Err("invalid audio device selector".into()));
+        assert_eq!(parsed("label:a\nb"), Err("invalid audio device selector".into()));
+        assert_eq!(parsed(&format!("uid:{}", "x".repeat(1025))), Err("invalid audio device selector".into()));
+        assert!(parsed(&format!("uid:{}", "x".repeat(1024))).is_ok());
+        let input = |index, label: &str, uid: Option<&str>| Input { index, label: label.into(), uid: uid.map(Into::into) };
+        let inputs = [input(3, "Mic", Some("m")), input(5, "Mic", None), input(7, "Loop", None)];
+        assert_eq!(selector_text(&inputs[0]), "uid:m");
+        assert_eq!(selector_text(&inputs[2]), "label:Loop");
+        let pick =
+            |uid: Option<&str>, label: Option<&str>| select(&inputs, &Selector { uid: uid.map(Into::into), label: label.map(Into::into) }).map(|i| i.index);
+        assert_eq!(pick(Some("m"), None), Ok(3));
+        assert_eq!(pick(Some("m"), Some("Mic")), Ok(3));
+        assert_eq!(pick(None, Some("Loop")), Ok(7));
+        assert_eq!(pick(None, Some("Mic")), Err("configured audio input is ambiguous; specify its UID".into()));
+        assert_eq!(pick(Some("m"), Some("Loop")), Err("configured audio input is absent".into()));
+        assert_eq!(pick(None, None), Err("select each audio input by UID or exact label".into()));
+        assert_eq!(choose(&inputs, &["uid:m", "label:Loop"]).map(|(a, b)| (a.uid, b.label)), Ok((Some("m".into()), Some("Loop".into()))));
+        assert_eq!(choose(&inputs, &["uid:m", "uid:m"]).map(|_| ()), Err("microphone and speaker/loopback must be different inputs".into()));
+        assert!(choose(&inputs, &["uid:m"]).is_err());
+    }
+
+    #[test]
     fn calendar_bounds() {
         let grant = Grant {
             window: None,
@@ -2083,5 +2078,9 @@ mod tests {
         assert!(limit(&grant, 30, 99).is_err());
         assert_eq!(limit(&grant, 30, 140).unwrap(), (130, 155));
         assert!(limit(&grant, 30, 155).is_err());
+        assert_eq!(limit(&grant, 30, 100).unwrap(), (100, 130));
+        assert_eq!(limit(&grant, 30, 129).unwrap(), (100, 130));
+        assert_eq!(event_window(&grant, 154).unwrap(), (100, 155));
+        assert_eq!(event_window(&grant, 155), Err("the recording grant is outside its approved time window".into()));
     }
 }

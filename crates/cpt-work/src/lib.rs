@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 pub mod handoff;
 pub mod matter;
+pub mod orchestrate;
 pub mod process;
 pub mod scout;
 pub mod work;

@@ -25,23 +25,45 @@ pub fn supported(settings: &serde_json::Map<String, Value>) -> bool {
     settings.get("protocol").and_then(Value::as_str) == Some("openai")
 }
 
-pub fn resolve(settings: &serde_json::Map<String, Value>, model: &str, verb: Verb) -> Result<(MediaApi, String), String> {
+/// The generation model an API connection declares: `model` is the connection's concrete
+/// model, `settings` its settings. The host has checked the protocol ([`supported`]) and
+/// that the service does not route; `check_base` is its parse of the API base URL (an
+/// error says why the URL is not one).
+pub fn resolve(
+    settings: &serde_json::Map<String, Value>,
+    model: Option<String>,
+    verb: Verb,
+    check_base: impl FnOnce(&str) -> Result<(), String>,
+) -> Result<GenerationModel, String> {
+    let model = model.filter(|m| !m.trim().is_empty() && m.len() <= 256 && !m.contains(['*', '\r', '\n'])).ok_or("missing concrete model")?;
     let api: MediaApi =
-        serde_json::from_value(settings.get("generation").and_then(|g| g.get(model)).and_then(|v| v.get(verb.name())).cloned().unwrap_or_default())
+        serde_json::from_value(settings.get("generation").and_then(|g| g.get(&model)).and_then(|v| v.get(verb.name())).cloned().unwrap_or_default())
             .map_err(|_| format!("declare settings.generation for {model} output {}", verb.name()))?;
     if api.video() != (verb == Verb::Video) {
         return Err("use gemini, chat, responses or images for image, veo or videos for video".into());
     }
     let url = settings.get("url").map_or(Some("https://api.openai.com/v1"), Value::as_str).ok_or("invalid API URL")?.trim_end_matches('/');
     let url = if api.google() {
-        if !settings.contains_key("url") || !segment(model) {
+        if !settings.contains_key("url") || !segment(&model) {
             return Err("Gemini and Veo require an explicit API base URL and a simple model ID".into());
         }
         url.strip_suffix("/openai").unwrap_or(url)
     } else {
         url
     };
-    Ok((api, url.into()))
+    check_base(url)?;
+    if settings.contains_key("key_command") || settings.contains_key("headers") || settings.get("auth").is_some_and(|a| a != "bearer") {
+        return Err("generation supports bearer key_secret without custom headers".into());
+    }
+    let key_secret = settings
+        .get("key_secret")
+        .map(|v| {
+            let name = v.as_str().ok_or("invalid key_secret")?;
+            cpt_client::name::check("secret name", name)?;
+            Ok::<_, String>(name.to_owned())
+        })
+        .transpose()?;
+    Ok(GenerationModel { model, url: url.into(), api, key_secret })
 }
 
 fn segment(s: &str) -> bool {
@@ -241,6 +263,30 @@ mod tests {
         assert_eq!(bytes, b"a");
         assert_eq!(usage["input_tokens"], 7);
         assert!(m.api.image_response(&Value::Null).is_err());
+    }
+
+    #[test]
+    fn a_connection_resolves_once_with_the_hosts_base_check() {
+        let settings = |v: Value| v.as_object().unwrap().clone();
+        let ok = |_: &str| Ok(());
+        let s = settings(json!({"protocol":"openai","url":"https://g.example/v1/openai/","key_secret":"k","generation":{"veo":{"video":"veo"}}}));
+        let m = resolve(&s, Some("veo".into()), Verb::Video, |url| if url == "https://g.example/v1" { Ok(()) } else { Err(url.into()) }).unwrap();
+        assert_eq!((m.model.as_str(), m.url.as_str(), m.key_secret.as_deref(), m.api), ("veo", "https://g.example/v1", Some("k"), MediaApi::Veo));
+        let s = settings(json!({"generation":{"m":{"image":"images"}}}));
+        assert_eq!(resolve(&s, Some("m".into()), Verb::Image, ok).unwrap().url, "https://api.openai.com/v1");
+        assert_eq!(resolve(&s, None, Verb::Image, ok).unwrap_err(), "missing concrete model");
+        assert_eq!(resolve(&s, Some("m\n".into()), Verb::Image, ok).unwrap_err(), "missing concrete model");
+        assert_eq!(resolve(&s, Some("m".into()), Verb::Image, |_| Err("bad base".into())).unwrap_err(), "bad base");
+        for (k, v) in [("key_command", json!(["k"])), ("headers", json!({})), ("auth", json!("x-api-key"))] {
+            let mut bad = s.clone();
+            bad.insert(k.into(), v);
+            assert_eq!(resolve(&bad, Some("m".into()), Verb::Image, ok).unwrap_err(), "generation supports bearer key_secret without custom headers");
+        }
+        let mut bad = s.clone();
+        bad.insert("key_secret".into(), json!("Not A Name"));
+        assert!(resolve(&bad, Some("m".into()), Verb::Image, ok).unwrap_err().starts_with("secret name"));
+        bad.insert("key_secret".into(), json!(1));
+        assert_eq!(resolve(&bad, Some("m".into()), Verb::Image, ok).unwrap_err(), "invalid key_secret");
     }
 
     #[test]

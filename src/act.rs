@@ -98,7 +98,7 @@ impl Envelope {
 }
 
 use cpt_services::act::ANSWER_WAIT;
-pub use cpt_services::act::{Fate, KeyNo, MatterKey, Settled, Status, MADE, NOT_MADE};
+pub use cpt_services::act::{outcome_of, Fate, KeyNo, MatterKey, Settled, Status, MADE, NOT_MADE};
 /// Whether a write was left as being made: its fate says `executing`, but what was making
 /// it is gone (cpt was stopped in the middle, a session's bridge was killed), so no answer
 /// will be recorded. A write a session's bridge makes (inline, in a launch) is left once
@@ -509,16 +509,6 @@ pub fn declared(config: &Path, connection: &str, tool: &str) -> Result<Effect, S
             "'{tool}' of '{connection}' is not among its declared effects (connections.toml effects = {{ \"{tool}\" = \"reversible\" | \"irreversible\" }})"
         )
     })
-}
-
-/// The outcome of a call: `ok` when the connector answered without an error, `error` when
-/// it answered with one, `unknown` when no answer came.
-pub fn outcome_of<E>(answer: &Result<Value, E>) -> &'static str {
-    match answer {
-        Ok(v) if v.get("error").is_some() || v["result"]["isError"] == true => "error",
-        Ok(_) => "ok",
-        Err(_) => "unknown",
-    }
 }
 
 /// The plain values of a tool's answer: its `structuredContent`, else its first text
@@ -1034,4 +1024,21 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
         return Ok(init);
     }
     session.request("tools/call", cpt_adapter::mcp::tools_call(tool, args), until()).map_err(|f| why(f, "tools/call"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_is_ok_error_or_unknown_by_its_answer() {
+        let of = |a: Result<Value, String>| outcome_of(&a);
+        assert_eq!(of(Ok(json!({ "result": { "content": [] } }))), "ok");
+        assert_eq!(of(Ok(json!({ "result": { "isError": false } }))), "ok");
+        assert_eq!(of(Ok(json!({ "result": { "isError": true } }))), "error");
+        assert_eq!(of(Ok(json!({ "error": { "code": -1 } }))), "error");
+        assert_eq!(of(Ok(json!({ "error": null }))), "error", "an error field, even null, is an error");
+        assert_eq!(of(Ok(json!({ "result": { "isError": "true" } }))), "ok");
+        assert_eq!(of(Err("timed out".into())), "unknown");
+    }
 }
