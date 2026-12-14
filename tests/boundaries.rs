@@ -448,7 +448,7 @@ fn core_code() -> Vec<(String, usize, String)> {
         while let Some((i, line)) = lines.next() {
             let t = line.trim_start();
             // A unit-test module: skipped to its closing brace.
-            if t.starts_with("#[cfg(test)]") && lines.peek().is_some_and(|(_, l)| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{')) {
+            if (t.starts_with("#[cfg(test)]") || t.starts_with("#[cfg(all(test,")) && lines.peek().is_some_and(|(_, l)| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{')) {
                 let mut depth = 0i32;
                 for (_, l) in lines.by_ref() {
                     depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
