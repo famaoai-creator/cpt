@@ -175,10 +175,13 @@ fn row_of(l: &Value) -> Value {
 /// as empty instead: that would drop another compartment's mark and let what the issue
 /// carries go where its owner did not agree to.
 fn malformed(l: &Value, k: &str, e: impl std::fmt::Display) -> String {
-    let s = |k: &str| l[k].as_str().unwrap_or("?").to_owned();
+    // What the line says is shown on one line and bounded: the line may be the one that is wrong.
+    let shown = |t: &str, max: usize| cpt_client::clip(&t.chars().filter(|c| !cpt_client::name::control(*c)).collect::<String>(), max);
+    let s = |k: &str| shown(l[k].as_str().unwrap_or("?"), 128);
     format!(
-        "decisions ledger of '{}', case {}, issue {}, event {} (audit line {}): `{k}` is malformed ({e}). \
-         cpt reads no issue of the case until it is fixed, so that no other compartment's mark is lost. \
+        "decisions ledger of '{}', case {}, issue {}, event {} (audit line {}): `{k}` is malformed ({}). \
+         cpt reads no issue of the case until it is fixed, so that no other compartment's mark is lost \
+         (nor a list of every case: another case still reads when it is named). \
          Run `cpt audit verify`: if the chain is broken, the log was changed after it was written: compare it with the operator's copy \
          (`cpt audit verify --against <place>`) and restore that copy into a new tree (`cpt audit restore <place>`). \
          If the chain holds, the line was written so (the log is append-only, so no command rewrites it): keep the log as it is and report the line",
@@ -186,7 +189,8 @@ fn malformed(l: &Value, k: &str, e: impl std::fmt::Display) -> String {
         s("case"),
         s("issue"),
         s("id"),
-        l["seq"],
+        l["seq"].as_u64().map_or("?".into(), |n| n.to_string()),
+        shown(&e.to_string(), 300),
     )
 }
 
@@ -464,6 +468,9 @@ mod tests {
         refused(with(4, json!({ "evidence": bad_evidence })), "evidence", "E-0004");
         refused(with(6, json!({ "fields": { "evidence": "m.pdf" } })), "evidence", "E-0005");
         refused(with(3, json!({ "decided_by": "suzuki" })), "decided_by", "E-0003");
+        // What the line says is shown on one line, bounded.
+        let e = fold(&with(2, json!({ "id": "E-0002\n\u{1b}[2J", "carries": "x".repeat(5000) })), View::default()).unwrap_err();
+        assert!(!e.chars().any(cpt_client::name::control) && e.contains("event E-0002[2J") && e.chars().count() < 2000, "{e}");
         // Absent or null is no origin; a good one is kept, on the issue and on the evidence.
         assert!(fold(&with(2, json!({ "carries": null, "evidence": null })), View::default()).is_ok());
         let good = json!({ "carries": [{ "agreement": "nda-bc", "owner": "company-c" }] });
