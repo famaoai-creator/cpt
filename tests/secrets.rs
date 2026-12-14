@@ -49,6 +49,24 @@ fn a_secret_is_kept_per_compartment_and_listed_without_its_value() {
     assert_eq!(secrets::references("a {secret:x} b {secret:y-2} {secret:"), ["x", "y-2"]);
 }
 
+#[test]
+fn the_os_stores_and_their_files_are_the_secrets_drivers() {
+    use cpt::platform::{credential_stores, Os};
+    let home = Path::new("/home/p");
+    assert_eq!(credential_stores(Os::Darwin, home), [home.join("Library/Keychains")]);
+    assert_eq!(credential_stores(Os::Linux, home), [home.join(".local/share/keyrings"), home.join(".local/share/kwalletd")]);
+    assert!(credential_stores(Os::Win32, home).is_empty() && credential_stores(Os::Unknown, home).is_empty());
+    assert_eq!(Backend::File.describe(), "cpt's file (0600)");
+    let os_store = match Os::host() {
+        Os::Darwin => "the login keychain",
+        Os::Win32 => "the Windows Credential Manager",
+        // An item listed as kept in an OS store (another machine's listing) on an OS cpt
+        // keeps none in is not called Windows'.
+        _ => "the OS's credential store",
+    };
+    assert_eq!(Backend::OsStore.describe(), os_store);
+}
+
 fn connector(env: Value) -> Map<String, Value> {
     json!({ "command": "npx", "args": ["-y", "mail-mcp"], "env": env }).as_object().unwrap().clone()
 }

@@ -31,6 +31,7 @@ pub mod process;
 pub mod runtimes;
 pub mod sandboxes;
 pub mod schedulers;
+pub mod secrets;
 pub mod solvers;
 
 use serde::{Deserialize, Serialize};

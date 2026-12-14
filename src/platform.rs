@@ -513,18 +513,13 @@ pub fn zip_extract_argv(os: Os, archive: &Path, dir: &Path) -> Vec<String> {
 
 // ---- the OS's credential stores --------------------------------------------------------
 
-/// The files of the person's credential stores under `home`: closed to every session's
-/// sandbox. On macOS the login keychain is read by the program itself (Security.framework
-/// opens the file, then asks securityd), so a sandbox that lets a command reach
-/// `com.apple.SecurityServer` (Codex's does, once the network is on) still reads nothing
-/// when the file is closed. Any compartment's agent could otherwise read every item the
-/// `security` command made, other compartments' Claude sign-ins among them.
+/// The files of the person's credential stores under `home` (the secrets driver's
+/// [`cpt_adapter::driver::secrets::store_files`]): closed to every session's sandbox, even
+/// one that lets a command reach the store's service (Codex's does, once the network is
+/// on). Any compartment's agent could otherwise read every item the store's own command
+/// made, other compartments' sign-ins among them.
 pub fn credential_stores(os: Os, home: &Path) -> Vec<PathBuf> {
-    match os {
-        Os::Darwin => vec![home.join("Library/Keychains")],
-        Os::Linux => vec![home.join(".local/share/keyrings"), home.join(".local/share/kwalletd")],
-        _ => Vec::new(),
-    }
+    cpt_adapter::driver::secrets::store_files(os.name()).iter().map(|f| home.join(f)).collect()
 }
 
 // ---- a tool's job ----------------------------------------------------------------------
