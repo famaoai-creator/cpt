@@ -978,3 +978,27 @@ fn shared_services_have_no_host_or_extension_dependencies() {
         }
     }
 }
+
+/// A program on PATH is found by one implementation, `cpt_client::platform::find_on`: what
+/// cpt checks before it lets a program run (an extension grant's words, a pin) is then what
+/// it starts. Splitting PATH elsewhere is allowed only where nothing is looked up.
+#[test]
+fn a_program_on_path_is_found_by_one_implementation() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let allowed = [
+        ("crates/cpt-client/src/platform.rs", "the lookup itself"),
+        ("src/runtime.rs", "`path_for` builds a PATH; it looks nothing up"),
+        ("projects/browser/src/cdp.rs", "walks PATH folder by folder, each name through find_on"),
+    ];
+    let mut files = Vec::new();
+    for dir in ["src", "crates", "projects", "adapters"] {
+        sources(&root.join(dir), &mut files);
+    }
+    let found: Vec<String> = files
+        .iter()
+        .filter(|f| fs::read_to_string(f).unwrap().contains("split_paths("))
+        .map(|f| f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"))
+        .filter(|f| !allowed.iter().any(|(a, _)| a == f))
+        .collect();
+    assert!(found.is_empty(), "PATH is split outside cpt_client::platform::find_on: {found:?}");
+}

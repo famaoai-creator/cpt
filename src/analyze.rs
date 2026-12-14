@@ -113,7 +113,7 @@ fn custom_solver(config: &Path, state: &Path, name: &str) -> Result<SolverConfig
 
 /// The solver to use: `CPT_SMT` if set, otherwise the adapter's compatibility default.
 pub fn default_solver() -> String {
-    std::env::var("CPT_SMT").unwrap_or_else(|_| cpt_adapter::driver::solvers::default_name().into())
+    std::env::var("CPT_SMT").unwrap_or_else(|_| cpt_adapter::driver::solvers::default_name(&|p| crate::platform::Facts::host().find(p).is_some()).into())
 }
 
 /// What cpt guarantees of every request it builds (`autonomy::decision_context`), as forbids

@@ -1,5 +1,55 @@
 //! OS-specific helpers shared with the CLI.
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
+
+/// The extensions Windows tries for a bare program name on PATH (its PATHEXT, as cpt reads it).
+pub const WINDOWS_PATH_EXTS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
+
+/// The extensions this OS tries for a bare program name on PATH (`""`: the name as it is).
+pub const PATH_EXTS: &[&str] = if cfg!(windows) { WINDOWS_PATH_EXTS } else { &[""] };
+
+/// Where [`find_on`] looks, for a message that says a program is not found: PATH's folders
+/// given relative (`.`, an empty entry) were searched before and are not now.
+pub const SEARCHED: &str =
+    "cpt looks only in PATH's absolute folders, for a file it may run (on Unix, one with an execute bit): put a program's folder on PATH as an absolute path";
+
+/// Program `name` on `path` (a PATH value), as this OS runs it: [`find_on_exts`] with
+/// [`PATH_EXTS`]. The one PATH lookup for cpt and the programs built on it, so that what a
+/// check finds is what is started.
+pub fn find_on(name: &str, path: &OsStr) -> Option<PathBuf> {
+    find_on_exts(name, path, PATH_EXTS)
+}
+
+/// Program `name` on `path`, trying `exts` after a name without an extension. Only a bare
+/// name is searched (one component, no separator: a path is not a PATH lookup), only in
+/// absolute folders (a relative one would lead wherever the caller runs), and only a regular
+/// file is taken, on Unix one with an execute bit, as the OS would run it.
+pub fn find_on_exts(name: &str, path: &OsStr, exts: &[&str]) -> Option<PathBuf> {
+    let mut parts = Path::new(name).components();
+    let bare = matches!((parts.next(), parts.next()), (Some(Component::Normal(n)), None) if n == OsStr::new(name));
+    if !bare || name.contains('/') || name.contains(std::path::MAIN_SEPARATOR) {
+        return None;
+    }
+    let exts = if Path::new(name).extension().is_some() { &[""][..] } else { exts };
+    std::env::split_paths(path)
+        .filter(|dir| dir.is_absolute())
+        .flat_map(|dir| exts.iter().map(move |ext| dir.join(format!("{name}{ext}"))))
+        .find(|p| runnable(p))
+}
+
+/// A regular file (through links) the OS may run: on Unix, with an execute bit.
+fn runnable(p: &Path) -> bool {
+    let Ok(meta) = std::fs::metadata(p) else { return false };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        meta.is_file()
+    }
+}
 
 /// Create a new, owner-only (on Unix) temporary directory without reusing existing names.
 pub fn fresh_private_dir(prefix: &str) -> std::io::Result<PathBuf> {
@@ -48,4 +98,89 @@ pub(crate) fn system_program(src: &std::path::Path) -> Option<PathBuf> {
 #[cfg(not(target_os = "macos"))]
 pub(crate) fn system_program(_: &std::path::Path) -> Option<PathBuf> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(p: &Path, mode: u32) {
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+    }
+
+    #[test]
+    fn a_program_is_the_first_runnable_file_of_its_name_in_an_absolute_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        std::fs::create_dir_all(d.join("a/p")).unwrap();
+        write(&d.join("b/p"), 0o644);
+        write(&d.join("c/p"), 0o755);
+        write(&d.join("d/p"), 0o755);
+        let path = std::env::join_paths([d.join("missing"), d.join("a"), d.join("b"), d.join("c"), d.join("d")]).unwrap();
+        // A folder is no program, nor (on Unix) a file without an execute bit.
+        let first = if cfg!(unix) { d.join("c/p") } else { d.join("b/p") };
+        assert_eq!(find_on_exts("p", &path, &[""]), Some(first));
+        assert_eq!(find_on_exts("q", &path, &[""]), None);
+        assert_eq!(find_on_exts("p", OsStr::new(""), &[""]), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_to_a_program_is_that_program() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        write(&d.join("real/p"), 0o755);
+        std::fs::create_dir_all(d.join("bin")).unwrap();
+        std::os::unix::fs::symlink(d.join("real/p"), d.join("bin/p")).unwrap();
+        std::os::unix::fs::symlink(d.join("nowhere"), d.join("bin/q")).unwrap();
+        assert_eq!(find_on("p", d.join("bin").as_os_str()), Some(d.join("bin/p")));
+        assert_eq!(find_on("q", d.join("bin").as_os_str()), None, "a dangling link");
+    }
+
+    #[test]
+    fn a_name_with_a_folder_in_it_is_not_searched() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        write(&d.join("x/p"), 0o755);
+        for name in ["x/p", "./p", "../x/p", "x/", "", ".", ".."] {
+            assert_eq!(find_on(name, d.as_os_str()), None, "{name:?}");
+        }
+        assert_eq!(find_on(d.join("x/p").to_str().unwrap(), d.as_os_str()), None, "an absolute path");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_relative_folder_on_path_is_not_searched() {
+        let tmp = tempfile::tempdir().unwrap();
+        write(&tmp.path().join("bin/p"), 0o755);
+        // The same folder, relative to the current one.
+        let here = std::env::current_dir().unwrap();
+        let up: PathBuf = here.components().skip(1).map(|_| "..").collect();
+        let relative = up.join(tmp.path().strip_prefix("/").unwrap()).join("bin");
+        assert!(relative.join("p").is_file());
+        assert_eq!(find_on("p", relative.as_os_str()), None);
+        assert_eq!(find_on("p", tmp.path().join("bin").as_os_str()), Some(tmp.path().join("bin/p")));
+    }
+
+    #[test]
+    fn windows_tries_its_extensions_after_a_bare_name_and_none_after_a_name_with_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        write(&d.join("a/p.cmd"), 0o755);
+        write(&d.join("b/p.exe"), 0o755);
+        write(&d.join("b/p"), 0o755);
+        let path = std::env::join_paths([d.join("a"), d.join("b")]).unwrap();
+        assert_eq!(find_on_exts("p", &path, WINDOWS_PATH_EXTS), Some(d.join("a/p.cmd")), "PATH order first, then the extensions");
+        assert_eq!(find_on_exts("p.exe", &path, WINDOWS_PATH_EXTS), Some(d.join("b/p.exe")));
+        assert_eq!(find_on_exts("p.cmd.exe", &path, WINDOWS_PATH_EXTS), None);
+        assert_eq!(find_on_exts("p", &path, &[""]), Some(d.join("b/p")));
+    }
 }

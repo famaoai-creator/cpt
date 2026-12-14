@@ -205,7 +205,7 @@ pub fn pin_holds(prog: &str, sha256: &str) -> Result<(), String> {
     let p = if prog.contains(std::path::MAIN_SEPARATOR) || prog.contains('/') {
         std::path::PathBuf::from(prog)
     } else {
-        crate::platform::Facts::host().find(prog).ok_or_else(|| format!("{prog} is not found"))?
+        crate::platform::Facts::host().find(prog).ok_or_else(|| format!("{prog} is not found ({})", cpt_client::platform::SEARCHED))?
     };
     let h = crate::runtime::sha256_file(&p)?;
     if h.eq_ignore_ascii_case(sha256) {

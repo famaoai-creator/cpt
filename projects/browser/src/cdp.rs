@@ -42,8 +42,9 @@ pub fn candidates() -> Vec<PathBuf> {
         }
     } else {
         let names = ["google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge", "microsoft-edge-stable"];
+        // Folder by folder, each name as cpt finds a program on PATH.
         for dir in std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default() {
-            v.extend(names.iter().map(|n| dir.join(n)));
+            v.extend(names.iter().filter_map(|n| cpt_client::platform::find_on(n, dir.as_os_str())));
         }
     }
     v

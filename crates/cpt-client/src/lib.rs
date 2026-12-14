@@ -669,7 +669,7 @@ impl Cpt {
     pub fn installed() -> Result<Cpt, Error> {
         let name = if cfg!(windows) { "cpt.exe" } else { "cpt" };
         let beside = std::env::current_exe().ok().and_then(|me| me.parent().map(|d| d.join(name)));
-        let on_path = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).map(|d| d.join(name));
+        let on_path = std::env::var_os("PATH").and_then(|p| platform::find_on(name, &p));
         beside
             .into_iter()
             .chain(on_path)

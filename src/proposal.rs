@@ -325,7 +325,7 @@ pub fn propose_ext(
     // A path is given whole: cpt checks where it leads only when it is absolute. `~/x`,
     // `./x`, `../x`, and a `command` that is not absolute, would lead wherever the program
     // that reads the grant happens to run, so they are refused.
-    let named = paths_in(text);
+    let named = paths_in(text, host_program);
     if let Some(v) = named.unanchored.first() {
         return Err(format!(
             "the proposed grant names {v:?}, a path relative to a home or the current folder (or a command that is not absolute): give the absolute path (e.g. /usr/bin/caffeinate), so the person sees where it leads"
@@ -429,7 +429,7 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
             &sha(&p.text)[..12]
         ),
     };
-    let named = if p.what == What::Ext { paths_in(&p.text) } else { Named::default() };
+    let named = if p.what == What::Ext { paths_in(&p.text, host_program) } else { Named::default() };
     let programs: Vec<String> = named.absolute.iter().map(|x| x.display().to_string()).collect();
     let head = if programs.is_empty() { head } else { format!("{head} — it NAMES PATHS cpt may run or read: {}", programs.join(", ")) };
     // Words that are also programs on PATH, and relative paths: where they lead is the
@@ -457,58 +457,48 @@ struct Named {
     on_path: Vec<(String, std::path::PathBuf)>,
 }
 
-fn paths_in(text: &str) -> Named {
-    fn one(s: &str, command: bool, out: &mut Named) {
+/// What `text` names, with `on_path` the lookup of a single word on PATH: the host's
+/// (`Facts::find`), the one its programs are started by, so what is checked is what runs.
+fn paths_in(text: &str, on_path: impl Fn(&str) -> Option<std::path::PathBuf>) -> Named {
+    fn one(s: &str, command: bool, on_path: &dyn Fn(&str) -> Option<std::path::PathBuf>, out: &mut Named) {
         let p = Path::new(s);
         if p.is_absolute() {
             out.absolute.push(s.into());
         } else if command || s.starts_with('~') || s == "." || s == ".." || s.starts_with("./") || s.starts_with("../") {
             out.unanchored.push(s.into());
-        } else if s.contains('/') && !s.contains("://") && !s.chars().any(char::is_whitespace) {
-            out.relative.push(s.into());
-        } else if let Some(found) = program_on_path(s) {
+        } else if s.contains('/') {
+            if !s.contains("://") && !s.chars().any(char::is_whitespace) {
+                out.relative.push(s.into());
+            }
+        } else if let Some(found) = on_path(s) {
             out.on_path.push((s.into(), found));
         }
     }
-    fn walk(key: &str, v: &toml::Value, out: &mut Named) {
+    fn walk(key: &str, v: &toml::Value, on_path: &dyn Fn(&str) -> Option<std::path::PathBuf>, out: &mut Named) {
         match v {
-            toml::Value::String(s) => one(s, key == "command", out),
+            toml::Value::String(s) => one(s, key == "command", on_path, out),
             toml::Value::Array(a) => {
                 for (i, x) in a.iter().enumerate() {
                     match x {
-                        toml::Value::String(s) => one(s, key == "command" && i == 0, out),
-                        _ => walk("", x, out),
+                        toml::Value::String(s) => one(s, key == "command" && i == 0, on_path, out),
+                        _ => walk("", x, on_path, out),
                     }
                 }
             }
-            toml::Value::Table(t) => t.iter().for_each(|(k, x)| walk(k, x, out)),
+            toml::Value::Table(t) => t.iter().for_each(|(k, x)| walk(k, x, on_path, out)),
             _ => {}
         }
     }
     let mut out = Named::default();
     if let Ok(v) = text.parse::<toml::Value>() {
-        walk("", &v, &mut out);
+        walk("", &v, &on_path, &mut out);
     }
     out
 }
 
-/// The program a single word names on PATH, if any.
-fn program_on_path(word: &str) -> Option<std::path::PathBuf> {
-    if word.is_empty() || word.chars().any(|c| c.is_whitespace() || c == '/') {
-        return None;
-    }
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path).map(|d| d.join(word)).find(|p| {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        }
-        #[cfg(not(unix))]
-        {
-            p.is_file()
-        }
-    })
+/// A single word as the host finds it on this process's PATH.
+fn host_program(word: &str) -> Option<std::path::PathBuf> {
+    crate::platform::Facts::host().find(word)
 }
 
 /// The person's word on proposal `id`: `apply` makes the change in their name, `reject` drops it.
@@ -609,6 +599,27 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_grant_s_words_are_sorted_by_where_they_lead_with_the_lookup_given() {
+        let text = "keep_awake = \"awake\"\nffmpeg = \"/usr/bin/ffmpeg\"\nout = \"work/x\"\nurl = \"https://a.example/b\"\nnote = \"keep awake\"\nhome = \"~/x\"\nother = \"absent\"\n";
+        let asked = std::cell::RefCell::new(Vec::new());
+        let named = paths_in(text, |w| {
+            asked.borrow_mut().push(w.to_owned());
+            matches!(w, "awake" | "keep awake").then(|| std::path::PathBuf::from(format!("/bin/{w}")))
+        });
+        assert_eq!(named.absolute, [std::path::PathBuf::from("/usr/bin/ffmpeg")]);
+        assert_eq!(named.unanchored, ["~/x"]);
+        assert_eq!(named.relative, ["work/x"]);
+        let mut on_path: Vec<String> = named.on_path.iter().map(|(w, p)| format!("{w}={}", p.display())).collect();
+        on_path.sort();
+        assert_eq!(on_path, ["awake=/bin/awake", "keep awake=/bin/keep awake"]);
+        // Only words without a folder go to PATH; a word with spaces is looked up as the
+        // launcher would look it up.
+        let mut asked = asked.into_inner();
+        asked.sort();
+        assert_eq!(asked, ["absent", "awake", "keep awake"]);
+    }
 
     #[test]
     fn a_change_shows_each_setting_taken_away_and_added_with_its_table() {
