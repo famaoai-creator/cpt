@@ -915,8 +915,10 @@ pub fn loaded_files(root: &Path, cwd: &Path, session: Option<&CompartmentId>) ->
             ));
         }
         if depth < 5 && !target.path.is_dir() {
-            let text = match cpt_client::files::read_text_at_most(&target.path, crate::ext::MAX_CONFIG_TEXT as u64) {
-                Ok(text) => text,
+            let text = match cpt_client::files::read_file_at_most(&target.path, crate::ext::MAX_CONFIG_TEXT as u64) {
+                // Bytes that are not UTF-8 (a picture an instruction imports) stand in as U+FFFD:
+                // an import written in the rest is still found and checked.
+                Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                 // A file in an instruction folder that is not markdown (a skill's picture or
                 // script): the agent imports nothing from it.
                 Err(_) if depth == 0 && !imports_from(&f) => String::new(),
@@ -924,7 +926,7 @@ pub fn loaded_files(root: &Path, cwd: &Path, session: Option<&CompartmentId>) ->
                 Err(e) => {
                     return Err(format!(
                         "{} is loaded by the agent at its start, but cpt cannot check what it imports: {e}. \
-                         cpt refuses the start (before, such a file was skipped unchecked): a person makes it UTF-8 text of at most {} MiB, \
+                         cpt refuses the start (before, such a file was skipped unchecked): a person makes it at most {} MiB, \
                          or removes it or the @ import of it",
                         f.display(),
                         crate::ext::MAX_CONFIG_TEXT >> 20

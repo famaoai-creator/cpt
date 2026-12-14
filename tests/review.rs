@@ -172,16 +172,23 @@ fn an_instruction_import_cpt_cannot_check_stops_the_start() {
     t.w("b/CLAUDE.md", "Be brief. See @notes/more.md\n");
     t.w("b/notes/more.md", "More.\n");
     assert!(hook::loaded_files(&t.root, &t.p("b"), Some(&b)).is_ok());
-    // An import that is not text, or larger than cpt reads: its own imports would go unchecked.
-    fs::write(t.p("b/notes/more.md"), b"\xff\xfe").unwrap();
-    let err = hook::loaded_files(&t.root, &t.p("b"), Some(&b)).unwrap_err();
-    assert!(err.contains("more.md") && err.contains("not UTF-8") && err.contains("refuses the start"), "{err}");
+    // An import larger than cpt reads: its own imports would go unchecked.
     fs::write(t.p("b/notes/more.md"), "x".repeat(ext::MAX_CONFIG_TEXT + 1)).unwrap();
     let err = hook::loaded_files(&t.root, &t.p("b"), Some(&b)).unwrap_err();
+    assert!(err.contains("more.md") && err.contains("refuses the start"), "{err}");
     assert!(err.contains("limit of 1048576 bytes") && err.contains("at most 1 MiB"), "{err}");
-    // So is an instruction file itself.
+    // An import that is not UTF-8 (a picture) is read with what is not text replaced: the
+    // start goes on, and an import written in it is still checked.
+    fs::write(t.p("b/notes/more.md"), b"\x89PNG\xff\xfe\n").unwrap();
+    assert!(hook::loaded_files(&t.root, &t.p("b"), Some(&b)).is_ok());
+    let mut picture = b"\x89PNG\xff\n@".to_vec();
+    picture.extend_from_slice(t.p("a/secret.md").to_string_lossy().as_bytes());
+    fs::write(t.p("b/notes/more.md"), &picture).unwrap();
+    let err = hook::loaded_files(&t.root, &t.p("b"), Some(&b)).unwrap_err();
+    assert!(err.contains("secret.md"), "{err}");
+    // So is an instruction file itself: one too large stops the start.
     fs::write(t.p("b/notes/more.md"), "More.\n").unwrap();
-    fs::write(t.p("b/CLAUDE.md"), b"\xff See @notes/more.md\n").unwrap();
+    fs::write(t.p("b/CLAUDE.md"), "x".repeat(ext::MAX_CONFIG_TEXT + 1)).unwrap();
     assert!(hook::loaded_files(&t.root, &t.p("b"), Some(&b)).is_err());
     // A picture in an instruction folder is no instruction text: the start goes on.
     t.w("b/CLAUDE.md", "Be brief.\n");
