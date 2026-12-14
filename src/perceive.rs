@@ -163,7 +163,8 @@ pub fn usable(e: &Engine, tools: Option<&Registry>) -> Result<(), String> {
         if !cfg!(unix) {
             return Err("CLI generation requires Unix credential isolation".into());
         }
-        crate::adapter::program_path(adapter).ok_or_else(|| format!("{} is not installed", adapter.describe().program))?;
+        // As it would be started: a program variable that leads nowhere says why.
+        crate::adapter::program_to_run(adapter, None)?;
     }
     if !e.tools.is_empty() {
         if let Some(reg) = tools {
