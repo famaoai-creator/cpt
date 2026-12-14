@@ -14,6 +14,7 @@ cpal-input = ["dep:cpal", "dep:rtrb"]
 cpal-playback = ["dep:cpal", "dep:rtrb"]
 
 [dependencies]
+tempfile = "3"
 cpal = { version = "0.17.3", optional = true }
 rtrb = { version = "0.4", optional = true }
 cpt-services = { path = "crates/cpt-services" }
@@ -56,7 +57,6 @@ winapi-util = "=0.1.11"
 
 [dev-dependencies]
 cpt-client = { path = "crates/cpt-client", features = ["tokio"] }
-tempfile = "3"
 wat = "1"
 # Validate real cpt JSON output against the versioned schemas in integration tests.
 jsonschema = { version = "=0.61.2", default-features = false }

@@ -478,6 +478,18 @@ pub struct Pack {
     pub backup_requires_owner_consent: bool,
 }
 
+impl Pack {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if let Some(h) = &self.hours {
+            parse_hours(h).map_err(|_| "hours needs a window like 09:00-18:00")?;
+        }
+        if !(0.0..=1.0).contains(&self.sample_min) {
+            return Err("sample_min is between 0 and 1".into());
+        }
+        Ok(())
+    }
+}
+
 fn yes() -> bool {
     true
 }
@@ -641,6 +653,9 @@ pub fn parse_tz(tz: &str) -> Result<Zone, String> {
         }
     };
     let (h, m) = rest.split_once(':').ok_or_else(bad)?;
+    if !h.bytes().chain(m.bytes()).all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
     let (h, m): (i64, i64) = (h.parse().map_err(|_| bad())?, m.parse().map_err(|_| bad())?);
     if h > 14 || m > 59 {
         return Err(bad());
@@ -736,12 +751,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             None if cedar.iter().any(|(n, _)| n == name) => Pack { live: true, ..Default::default() },
             None => return Err(format!("{}: pack '{name}' is not there ({} or {})", path.display(), p.display(), cp.display())),
         };
-        for h in pack.hours.iter() {
-            parse_hours(h).map_err(|e| format!("{}: {e}", p.display()))?;
-        }
-        if !(0.0..=1.0).contains(&pack.sample_min) {
-            return Err(format!("{}: sample_min is between 0 and 1", p.display()));
-        }
+        pack.validate().map_err(|e| format!("{}: {e}", p.display()))?;
         packs.insert(name.clone(), pack);
     }
     let mut breaker = f.breaker.clone();
@@ -2278,7 +2288,7 @@ mod tests {
         let ny = parse_tz("America/New_York").unwrap();
         assert_eq!(ny.offset_at(1_767_225_600), -5 * 3600, "2026-01-01: standard time");
         assert_eq!(ny.offset_at(1_782_864_000), -4 * 3600, "2026-07-01: summer time");
-        for bad in ["Mars/Base", "", "Asia/Tokyo\"x", "../../etc/passwd"] {
+        for bad in ["++1:30", "+01:+30", "+-1:30", "-01:-30", "+-9223372036854775808:00", "Mars/Base", "", "Asia/Tokyo\"x", "../../etc/passwd"] {
             assert!(parse_tz(bad).is_err(), "{bad}");
         }
     }

@@ -12,7 +12,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
     // The templates come before the policy is read: init is how a first one is made.
     match args {
         ["templates"] => {
-            print_json("cpt.autonomy-templates/1", &json!({ "default": cpt::templates::DEFAULT, "items": cpt::templates::all() }));
+            print_json("cpt.autonomy-templates/1", &json!(cpt::templates::catalog(&config)?));
             return Ok(ExitCode::SUCCESS);
         }
         ["init", rest @ ..] => {
@@ -31,6 +31,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
                 i += 1;
             }
             let owner = owner.ok_or("--owner names the person who answers for the rules")?;
+            let _lock = cpt::ext::config_lock(&state)?;
             let v = cpt::templates::install(&config, name, owner, tz, replace, cpt::clock::now_unix())?;
             if let Some(root) = find_root(cwd) {
                 audit::append(
@@ -40,7 +41,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
                 )?;
             }
             print_json("cpt.autonomy-init/1", &v);
-            if cpt::templates::all().iter().any(|t| t.name == name && !t.packs.is_empty()) {
+            if v["written"].as_array().is_some_and(|files| files.len() > 1) {
                 eprintln!("cpt: the control packs are the operator's files: cpt ext accept takes them in");
             }
             return Ok(ExitCode::SUCCESS);

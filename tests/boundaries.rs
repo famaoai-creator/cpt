@@ -340,6 +340,8 @@ fn perception_engine_declarations_are_owned_by_the_bundled_extension() {
 #[test]
 fn the_core_names_no_tool_it_left_to_an_extension_point() {
     let refused: &[(&str, &str)] = &[
+        ("templates/autonomy/fsa/", "bundled control templates belong to cpt-services"),
+        ("templates/autonomy/nist/", "bundled control templates belong to cpt-services"),
         ("ppt/slides/slide", "Office archive parsing belongs to cpt-document"),
         ("xl/sharedStrings.xml", "Office archive parsing belongs to cpt-document"),
         ("MediaApi::", "media protocol selection belongs to cpt-perception"),
