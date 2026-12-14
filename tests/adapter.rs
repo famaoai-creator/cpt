@@ -43,7 +43,8 @@ fn a_loaded_adapter_takes_no_name_cpt_gives_a_meaning() {
         assert!(cpt::connect::reserved(&name) || name == "llm", "{name}");
         d.name = name.clone();
         let e = adapter::check_describe(&d, false).unwrap_err();
-        assert!(e.contains("is taken"), "{name}: {e}");
+        // It says what happened and how to fix it.
+        assert!(e.contains(&format!("'{name}' is taken")) && e.contains("another name in its Describe"), "{name}: {e}");
     }
 }
 

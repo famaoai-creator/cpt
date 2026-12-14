@@ -142,7 +142,10 @@ pub fn check_describe(d: &Describe, builtin: bool) -> Result<(), String> {
     }
     // `llm` is a connection's kind (`kind = "llm"`), not a name, but reads as one.
     if !builtin && (by_name(&d.name).is_some() || crate::connect::reserved(&d.name) || d.name == "llm") {
-        return Err(format!("adapter name '{}' is taken", d.name));
+        return Err(format!(
+            "adapter name '{}' is taken: cpt gives it a meaning of its own (a built-in adapter or LLM, 'web', 'cpt', 'llm', or a sign-in's connectors); give the adapter another name in its Describe and rebuild the module",
+            d.name
+        ));
     }
     let suffix_ok =
         d.home_suffix.strip_prefix('.').is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
