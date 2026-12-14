@@ -36,6 +36,7 @@ pub mod detect;
 pub mod driver;
 pub mod hosted;
 pub mod llm_api;
+pub mod mcp;
 pub mod mcp_configs;
 pub mod pricing;
 pub mod wire;
