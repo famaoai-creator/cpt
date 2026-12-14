@@ -158,6 +158,10 @@ Scout の新設、役割・受け取り先の変更、記録の追加、頻度�
 
 `cpt read` が URL を読むときのリダイレクト先は、RFC 3986 のとおりに組み立てます。これまで読めなかった `//cdn.example/x` のようなスキームを省いた行き先や、`HTTPS://` のような大文字のスキームも追えます。パスの無い URL からの相対の行き先はホストを保ち、`?x` は最後のパスを保ち、問い合わせの中の `/` はパスの区切りとして扱いません。行き先はこれまでどおり、つなぐ前に公開アドレスかどうかを確かめます。https の URL から平文の http へのリダイレクトは追わずに断ります（`redirects from https to plain http`）。その http の URL を読むつもりなら、その URL を直接指定してください。
 
+## 名前からパスへ
+
+拡張の許可（`<config>/ext/<名前>.toml`）の案で、プログラムの設定（`command`、`program`、`executable`、`keep_awake`、`ffmpeg` など）を名前だけで書いたものは断るようにしました。名前のままだと、拡張が動くときの PATH で行き先が決まり、セッションが同じ名前のプログラムを先に置けば、それが人の権限で動くためです。エラーに cpt が PATH で見つけた絶対パスが出るので（`ffmpeg names /opt/homebrew/bin/ffmpeg: write that path instead`）、そのパスで `cpt ext propose` し直してください。すでに受け入れた許可はそのまま動きます。`cpt ext check` の `warnings` に書き直すパスが出るので、出し直すか書き直してください。PATH 上のプログラムと同じ名前の普通の語（`stream_input = "ffmpeg"` など）は断りません。[どの設定がプログラムか](docs/extending.md)
+
 ## 目的別に読む
 
 | やりたいこと | 参照先 |
