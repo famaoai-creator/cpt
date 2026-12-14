@@ -141,7 +141,9 @@ fn cpt_run_still_ends_on_a_signal_as_the_agent_it_became() {
 fn a_loop_past_its_timeout_lets_the_cpt_ask_it_runs_stop_its_agent() {
     let t = tree::Tree::new();
     let bin = agent(&t, false);
-    let script = format!("cd '{}' && exec \"$0\" ask --llm codex go", t.root.join("company-b").display());
+    // A wrapper that does not exec: it ends at once on the loop's TERM, and cpt ask, left in
+    // its group, still has the loop's grace to stop its agent.
+    let script = format!("cd '{}' && \"$0\" ask --llm codex go; exit $?", t.root.join("company-b").display());
     fs::write(
         t.config.join("loops.toml"),
         format!("[loop.x]\ncompartment = \"company-b\"\nprogram = \"/bin/sh\"\nargs = [\"-c\", {script:?}, \"{{cpt}}\"]\nevery = \"5m\"\ntimeout = \"5s\"\n"),

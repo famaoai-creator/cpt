@@ -418,15 +418,24 @@ fn wait_for(child: &mut std::process::Child, until: std::time::Instant) -> Optio
 /// killed and waited for. The group is stopped before the reaping, while its id still names it.
 ///
 /// With time left before `until`, on unix the group is asked first ([`Stop::AskTree`],
-/// SIGTERM) and given until `until` to end. A child reaped in that time has its group
-/// stopped at once, while its id still names it (as `stdio_rpc::Lines` does). A child that
-/// heads no group is not asked (the group signal finds none) and not waited for. Windows has
-/// no polite signal for a group, so there the tree is killed at once, as it is everywhere
-/// when `until` is already past.
+/// SIGTERM) and given until `until` to end: the whole group, not only the child. A child
+/// reaped in that time (a wrapper script ends at once) leaves the rest of its group the rest
+/// of the time; its id names the group while any of it is left, so the group is killed by
+/// it at `until` only when it was just seen there, and never once it was seen gone (G1). A
+/// child that heads no group is not asked (the group signal finds none) and not waited for.
+/// Windows has no polite signal for a group, so there the tree is killed at once, as it is
+/// everywhere when `until` is already past.
 pub fn end(child: &mut std::process::Child, until: std::time::Instant) -> std::io::Result<std::process::ExitStatus> {
     if std::time::Instant::now() < until && matches!(child.try_wait(), Ok(None)) && ask_tree(child.id()) {
         if let Some(s) = wait_for(child, until) {
-            stop(child.id(), Stop::Tree);
+            let pid = child.id();
+            while launch_group_alive(pid) {
+                if std::time::Instant::now() >= until {
+                    stop(pid, Stop::Tree);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
             return Ok(s);
         }
     }
@@ -991,10 +1000,11 @@ mod tests {
             child
         };
         // One that ends when asked: it writes its mark and its own status is kept. A helper
-        // in its group that does not take the request is stopped at once once it is reaped.
+        // in its group that cleans up when asked is given the time for it, though its head
+        // was reaped first; end returns once the group is gone, not at the time given.
         let mut polite = grouped(format!(
-            "(trap '' TERM; sleep 2; : > '{left}') & trap ': > {asked}; exit 5' TERM; : > '{ready}'; while :; do sleep 0.05; done",
-            left = p("left").display(),
+            "(trap 'sleep 0.5; : > {cleaned}; exit 0' TERM; while :; do sleep 0.05; done) & trap ': > {asked}; exit 5' TERM; : > '{ready}'; while :; do sleep 0.05; done",
+            cleaned = p("cleaned").display(),
             asked = p("asked").display(),
             ready = p("ready").display()
         ));
@@ -1002,6 +1012,15 @@ mod tests {
         assert_eq!(end(&mut polite, Instant::now() + Duration::from_secs(10)).unwrap().code(), Some(5));
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         assert!(p("asked").exists(), "it was asked before it was killed");
+        assert!(p("cleaned").exists(), "its group had the time given, not only its head");
+        // A head that ends at once when asked (a wrapper script) leaves a helper that does not
+        // take the request: the helper is killed at the time given, not left.
+        let mut wrapper =
+            grouped(format!("(trap '' TERM; sleep 3; : > '{left}') & : > '{ready}'; wait", left = p("left").display(), ready = p("ready").display()));
+        let t = Instant::now();
+        assert!(end(&mut wrapper, Instant::now() + Duration::from_millis(800)).unwrap().code().is_none());
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(750) && took < Duration::from_secs(5), "{took:?}");
         // One that does not take the request: killed at the time given, not before.
         let mut deaf = grouped(format!("trap '' TERM; : > '{}'; while :; do sleep 0.05; done", p("ready").display()));
         let t = Instant::now();
@@ -1017,8 +1036,8 @@ mod tests {
         let t = Instant::now();
         assert!(end(&mut alone, Instant::now() + Duration::from_secs(10)).unwrap().code().is_none());
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
-        std::thread::sleep(Duration::from_millis(2500));
-        assert!(!p("left").exists(), "the helper was stopped when its head was reaped");
+        std::thread::sleep(Duration::from_millis(3000));
+        assert!(!p("left").exists(), "the wrapper's helper was killed at the time given");
     }
 
     #[test]

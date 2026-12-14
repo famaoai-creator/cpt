@@ -51,8 +51,8 @@ DEADLINE, ASK, GRACE, EXTRA = 3, 2, 2, 1
 def model(fixed, end_leftovers, stdin=False, write_first=False, ask=0, bound=None):
     """`stdin`: bytes are given on its stdin. `write_first`: the caller writes them itself
     before it waits (before); otherwise a writer thread of their own does. `ask`: the time
-    given at the deadline once the group is asked to end (`platform::end`); a program reaped
-    in it has its group stopped at once. `bound`: the B1 bound checked (deadline + ask +
+    given at the deadline once the group is asked to end (`platform::end`), to the whole group:
+    a program reaped in it leaves its helper the rest of it. `bound`: the B1 bound checked (deadline + ask +
     grace + extra unless given)."""
     bound = DEADLINE + ask + GRACE + EXTRA if bound is None else bound
     # state: time, program, helper, caller's pc, when the caller's wait began, the writer
@@ -81,8 +81,9 @@ def model(fixed, end_leftovers, stdin=False, write_first=False, ask=0, bound=Non
                 return None
             return waited(t, prog, helper, w)
         if pc == "ask":
-            # `end`: reaped in the ask, its group is stopped at once; else killed at its end.
-            if prog == "exited" or t - since >= ask:
+            # `end`: the whole group has the ask (its head may be reaped first); what is left
+            # of it is killed at its end.
+            if (prog == "exited" and helper != "group") or t - since >= ask:
                 prog, helper = kill_group(prog, helper)
                 return waited(t, prog, helper, w)
             return None
@@ -185,9 +186,9 @@ def interrupted(loop_check, ask=0):
                 return ("C: the deadline: kill the group", (t, prog, helper, "grace", t, sig))
             return None
         if pc == "iask":
-            if prog == "exited" or t - since >= ask:
+            if (prog == "exited" and helper != "group") or t - since >= ask:
                 prog, helper = kill_group(prog, helper)
-                return ("C: ended (stopped at once if reaped in the ask); return", (t, prog, helper, "done", t, sig))
+                return ("C: ended (what is left of the group killed at the ask's end); return", (t, prog, helper, "done", t, sig))
             return None
         if pc == "grace":
             if not pipes_open(prog, helper):

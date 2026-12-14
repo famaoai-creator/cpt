@@ -1,8 +1,9 @@
 """A child's process group is stopped by its id only while that id still names its group.
 
 Code: src/stdio_rpc.rs `Lines::ended`, `Lines::reaped`, `Lines::finish`, `Lines::stop`
-  (and src/platform.rs `end`, which asks the group to end (TERM), gives it until a time, and
-  stops the group before it reaps, or at once when the child is reaped in that time)
+  (and src/platform.rs `end`, which asks the group to end (TERM), gives the whole group until
+  a time, and kills the group before it reaps; a child reaped in that time leaves the rest
+  of its group the rest of the time, killed at its end only when just seen alive)
 Property: cpt never sends a group signal by the child's id once that id may name another
   process's group (G1). The id names the child's group while the child is unreaped (a
   zombie keeps it) or while any of its group is left; once the child is reaped and its group
@@ -12,8 +13,10 @@ Result: holds in every reachable state. Before, `Lines::ended` reaped the child 
   long after (`cpt ask` checks `ended` while it waits for the launch record and after a
   failed turn, and closes the session minutes later). The group's helper may end, and the
   id be reused, in between. The same holds for `end`'s grace: a child that ends when asked
-  is reaped during the grace, and a group kill left for the grace's end (the variant) may
-  hit a reused id.
+  is reaped during the grace, and a group kill left for the grace's end without looking
+  (the variant) may hit a reused id. Killing the group at once when its head is reaped
+  (G2's variant) keeps G1 but takes the grace from the rest of the group: a wrapper script
+  ends at once on the TERM, and the `cpt ask` it ran was killed before it stopped its agent.
 
 The child runs with a helper in its group. The helper may end on its own; the child may
 end (a zombie). The caller may ask `ended` (reaps a zombie), and later stop the session
@@ -68,47 +71,68 @@ def model(stop_at_reap):
     return init, actions, invariant
 
 
-def end_model(stop_at_reap):
+def end_model(after_reap):
     """`platform::end(child, until)`: TERM to the group, a grace in which the child may be
-    reaped, then the kill. The child and the helper may take the TERM and end, or not."""
-    # state: child, helper, id reused, caller ("idle", "grace", "reaped", "done"), hit
-    init = ("run", "run", False, "idle", False)
+    reaped, then the kill. The child and the helper may take the TERM and end, or not.
+    `after_reap`, once the child is reaped in the grace: "seen" (the code) the rest of the
+    group keeps the grace, and is killed at its end only when just seen alive; "at_once" the
+    group is killed then (the variant: a wrapper's helper loses its grace, G2); "blind" it is
+    killed by the id at the grace's end, seen or not (the variant: G1)."""
+    # state: child, helper, id reused, caller ("idle", "grace", "rest", "done"), the grace is
+    #        over, a signal hit another group, the helper was killed in its grace
+    init = ("run", "run", False, "idle", False, False, False)
 
     def group_signal(helper, reused):
         return ("run" if reused and helper == "run" else "gone"), reused
 
     def actions(st):
-        child, helper, reused, pc, hit = st
+        child, helper, reused, pc, over, hit, cut = st
         out = []
         if child == "run":
-            out.append(("child ends (zombie)", ("zombie", helper, reused, pc, hit)))
+            out.append(("child ends (zombie)", ("zombie", helper, reused, pc, over, hit, cut)))
         if helper == "run":
-            out.append(("helper ends", (child, "gone", reused, pc, hit)))
+            out.append(("helper ends", (child, "gone", reused, pc, over, hit, cut)))
         if child == "reaped" and helper == "gone" and not reused:
-            out.append(("the system gives the id to a new group", (child, helper, True, pc, hit)))
+            out.append(("the system gives the id to a new group", (child, helper, True, pc, over, hit, cut)))
+        if pc in ("grace", "rest") and not over:
+            out.append(("the grace is over", (child, helper, reused, pc, True, hit, cut)))
         if pc == "idle" and child == "run":
             # The TERM finds the group while the child is unreaped: never another's.
-            out.append(("C: end: ask the group (TERM)", (child, helper, reused, "grace", hit)))
+            out.append(("C: end: ask the group (TERM)", (child, helper, reused, "grace", over, hit, cut)))
         if pc == "idle" and child == "zombie":
             h, x = group_signal(helper, reused)
-            out.append(("C: end finds it ended: reap, stop the group at once", ("reaped", h, reused, "done", hit or x)))
+            out.append(("C: end finds it ended: reap, stop the group at once", ("reaped", h, reused, "done", over, hit or x, cut)))
         if pc == "grace":
             if child == "zombie":
-                if stop_at_reap:
+                if after_reap == "at_once":
                     h, x = group_signal(helper, reused)
-                    out.append(("C: reaped in the grace: stop the group at once", ("reaped", h, reused, "done", hit or x)))
+                    out.append(("C: reaped in the grace: stop the group at once", ("reaped", h, reused, "done", over, hit or x, cut or (helper == "run" and not over))))
                 else:
-                    out.append(("C: reaped in the grace", ("reaped", helper, reused, "reaped", hit)))
-            if child == "run":
+                    out.append(("C: reaped in the grace; the rest keeps it", ("reaped", helper, reused, "rest", over, hit, cut)))
+            if child == "run" and over:
                 h, x = group_signal(helper, reused)
-                out.append(("C: the grace is over: kill the group, reap", ("reaped", h, reused, "done", hit or x)))
-        if pc == "reaped":
-            h, x = group_signal(helper, reused)
-            out.append(("C: the grace is over: kill the group by the id", (child, h, reused, "done", hit or x)))
+                out.append(("C: the grace is over: kill the group, reap", ("reaped", h, reused, "done", over, hit or x, cut)))
+        if pc == "rest":
+            if after_reap == "blind":
+                if over:
+                    h, x = group_signal(helper, reused)
+                    out.append(("C: the grace is over: kill the group by the id", (child, h, reused, "done", over, hit or x, cut)))
+            else:
+                # One step: the group is seen alive (its id cannot be another's while any of
+                # it is left), then killed if the grace is over; seen gone, it is left alone.
+                if helper == "gone":
+                    out.append(("C: the group is seen gone: nothing to stop", (child, helper, reused, "done", over, hit, cut)))
+                elif over:
+                    h, x = group_signal(helper, reused)
+                    out.append(("C: seen alive, the grace is over: kill the group", (child, h, reused, "done", over, hit or x, cut)))
         return out
 
     def invariant(st):
-        return "G1: a group signal hit another process's group" if st[4] else None
+        if st[5]:
+            return "G1: a group signal hit another process's group"
+        if st[6]:
+            return "G2: the rest of the group was killed before its grace was over"
+        return None
 
     return init, actions, invariant
 
@@ -118,6 +142,8 @@ if __name__ == "__main__":
     print("G1 a group is signalled by the child's id only while the id names it")
     ok &= not report("before: ended reaps, the group is stopped later (expect G1)", check(*model(stop_at_reap=False)))
     ok &= report("Lines: the group is stopped when the child is reaped, and never by its id after", check(*model(stop_at_reap=True)))
-    ok &= not report("variant: end reaps in its grace and kills the group by the id later (expect G1)", check(*end_model(stop_at_reap=False)))
-    ok &= report("end: TERM, the grace, the group stopped at once when the child is reaped in it", check(*end_model(stop_at_reap=True)))
+    ok &= not report("variant: end reaps in its grace and kills the group by the id later (expect G1)", check(*end_model("blind")))
+    print("G2 a group asked to end has the whole grace, though its head ends first (and G1)")
+    ok &= not report("variant: end kills the group at once when its head is reaped in the grace (expect G2)", check(*end_model("at_once")))
+    ok &= report("end: TERM, the grace for the whole group, killed at its end only when seen alive", check(*end_model("seen")))
     sys.exit(0 if ok else 1)

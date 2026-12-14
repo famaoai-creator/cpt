@@ -15,7 +15,10 @@ Result: holds in every reachable state. Without the handler, `cpt ask` dies of t
   the outer kill comes while `cpt ask` still waits for the group or records (S2). Looked at
   only before the agent starts, a signal between that check and the start is seen only at
   the turn's deadline, after the outer kill (S2). Listening in every command, a signal that
-  `cpt run` takes just before it execs is lost: the agent runs on (S1).
+  `cpt run` takes just before it execs is lost: the agent runs on (S1). Under a wrapper
+  script that heads the outer group and ends at once on the TERM, killing the group as soon
+  as the wrapper is reaped kills `cpt ask` before it has stopped its agent (S2); the outer
+  `platform::end` gives the rest of the group the whole grace.
   Stated exceptions, not modelled: a second signal exits 130 at once (what is left is
   left), and SIGKILL is never seen.
 
@@ -35,9 +38,12 @@ INTERRUPT, GONE, REC, STOP = 2, 2, 1, 10
 LATEST_TERM, TURN = 2, 20
 
 
-def model(handler=True, stop=STOP, loop_check=True):
+def model(handler=True, stop=STOP, loop_check=True, wrapper_at_once=False):
     """`handler`: cpt ask listens. `stop`: the outer runner's grace. `loop_check`: the wait
-    looks at the interrupt (otherwise only the check before the agent starts does)."""
+    looks at the interrupt (otherwise only the check before the agent starts does).
+    `wrapper_at_once`: cpt ask runs under a wrapper script that heads the outer group and
+    ends at once on the TERM, and the outer runner kills the group as soon as it reaps the
+    wrapper (the variant; `platform::end` gives the rest of the group the whole grace)."""
     # state: time, cpt ask's pc, when its step began, the interrupt's time (None before),
     #        agent, helper, asked (TERM to the agent's group), when the outer TERM came,
     #        the outer killed cpt ask
@@ -60,9 +66,9 @@ def model(handler=True, stop=STOP, loop_check=True):
             return None
         if pc == "stopping":
             until = by if by is not None else since
-            if agent != "run":
-                # Reaped in the grace: its group is stopped at once.
-                return ("A: the agent ended; stop its group at once", (t, "gone", t, by, "gone", "gone", asked, term, killed))
+            if group_empty:
+                return ("A: the agent's group is gone", (t, "gone", t, by, agent, helper, asked, term, killed))
+            # Reaped in the grace or not, what is left of the group has until the time.
             if t >= until:
                 return ("A: the interrupt's time: kill the group", (t, "gone", t, by, "gone", "gone", asked, term, killed))
             return None
@@ -88,6 +94,8 @@ def model(handler=True, stop=STOP, loop_check=True):
                 out.append(("O: TERM to cpt ask's group (it dies of it)", (t, "dead", since, by, agent, helper, asked, t, killed)))
         if term is not None and t >= term + stop:
             out.append(("O: the grace is over: KILL cpt ask's group", (t, "dead", since, by, agent, helper, asked, term, True)))
+        if term is not None and wrapper_at_once:
+            out.append(("O: the wrapper ended on the TERM and was reaped: KILL its group at once", (t, "dead", since, by, agent, helper, asked, term, True)))
         c = caller(st)
         if c:
             out.append(c)
@@ -146,6 +154,7 @@ if __name__ == "__main__":
     ok &= not report("variant: no handler (expect S1)", check(*model(handler=False)))
     ok &= not report("variant: the outer grace equals the interrupt's (expect S2)", check(*model(stop=INTERRUPT)))
     ok &= not report("variant: looked at only before the agent starts (expect S2)", check(*model(loop_check=False)))
+    ok &= not report("variant: a wrapper ends on the TERM and its group is killed at once (expect S2)", check(*model(wrapper_at_once=True)))
     ok &= report("cpt ask listens; looked at in the wait; INTERRUPT + GONE + REC < STOP_GRACE", check(*model()))
     print("S1 a command that execs never loses the signal")
     ok &= not report("variant: cpt run listens too (expect S1)", check(*exec_model(listens=True)))
