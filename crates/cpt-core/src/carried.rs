@@ -38,7 +38,10 @@
 //! assert_eq!(carried.read_by(|| Ok::<(), ()>(())), Ok("what company-c said"));
 //! ```
 
-use std::fmt;
+use alloc::borrow::ToOwned;
+use alloc::format;
+use alloc::string::String;
+use core::fmt;
 
 /// Text that carries information of compartments other than the one that holds it.
 #[derive(Clone, PartialEq, Eq)]
