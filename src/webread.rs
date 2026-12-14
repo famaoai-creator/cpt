@@ -166,6 +166,19 @@ fn absolutize(base: &str, location: &str) -> String {
     out
 }
 
+/// Where a redirect from `current` to `location` goes. A redirect from https to plain http
+/// is refused: what was asked over TLS is not read in the clear.
+fn next_hop(current: &str, location: &str) -> Result<String, String> {
+    if location.is_empty() {
+        return Err(format!("{current}: redirect without a location"));
+    }
+    let next = absolutize(current, location);
+    if current.starts_with("https://") && next.starts_with("http://") {
+        return Err(format!("{current}: redirects from https to plain http ({next}); cpt does not follow it. Read the http URL itself if it is meant"));
+    }
+    Ok(next)
+}
+
 /// Fetch `url` for reading, following up to five redirects — each re-checked against
 /// the public-address rule before it is connected to.
 pub fn fetch(url: &str) -> Result<Fetched, String> {
@@ -174,10 +187,7 @@ pub fn fetch(url: &str) -> Result<Fetched, String> {
     for _ in 0..=MAX_REDIRECTS {
         let (status, location, content_type, bytes) = one_get(&current)?;
         if let Some(to) = location {
-            if to.is_empty() {
-                return Err(format!("{current}: redirect without a location"));
-            }
-            let next = absolutize(&current, &to);
+            let next = next_hop(&current, &to)?;
             redirects.push(current.clone());
             current = next;
             continue;
@@ -200,7 +210,18 @@ pub fn extension_for(fetched: &Fetched) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::absolutize;
+    use super::{absolutize, next_hop};
+
+    #[test]
+    fn a_redirect_from_https_to_http_is_refused() {
+        let e = next_hop("https://example.org/a", "http://example.org/b").unwrap_err();
+        assert!(e.contains("from https to plain http") && e.contains("http://example.org/b"), "{e}");
+        assert!(next_hop("https://example.org/a", "HTTP://example.org/b").is_err(), "whatever the case of its scheme");
+        assert_eq!(next_hop("https://example.org/a", "//cdn.example/b").unwrap(), "https://cdn.example/b");
+        assert_eq!(next_hop("http://example.org/a", "https://example.org/b").unwrap(), "https://example.org/b");
+        assert_eq!(next_hop("http://example.org/a", "//cdn.example/b").unwrap(), "http://cdn.example/b");
+        assert!(next_hop("https://example.org/a", "").unwrap_err().contains("without a location"));
+    }
 
     /// RFC 3986 5.4: every example, normal and abnormal, from its http base.
     #[test]
