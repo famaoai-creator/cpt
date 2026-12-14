@@ -1,7 +1,8 @@
 """Running a child program with a deadline: the call ends in bounded time.
 
-Code: src/runtime.rs `run_bounded` (used by `output_within`, `output_while`,
-src/boxed.rs `Prepared::output_within`, src/detect.rs `version`)
+Code: src/runtime.rs `run_bounded` and `Ran::truncated` (used by `output_within`,
+`output_while`, src/boxed.rs `Prepared::output_within`, src/detect.rs `version`,
+src/gate.rs `Gate::answer`, src/agent.rs `hook` and `key_from`, src/channel.rs `Prog::run`)
 Property: however the program behaves (ends at once or never; leaves a program running in
 its group, or one that escaped it and holds the pipes for ever; never reads the bytes given
 on its stdin), the call returns by the deadline plus the grace plus the last wait (B1).
@@ -11,6 +12,14 @@ ended) wait for ever on a program that escaped the group with the pipes. A calle
 writes all of stdin itself before it waits (channel.rs `Prog::run` before) waits for ever on
 a program that never reads; `Stdin::Bytes` is written by a thread the call never waits for,
 which ends when stopping the tree breaks the pipe.
+B2: a truncated output is never read as a decision: a caller decides only from a stdout
+that was read whole (no byte dropped over the cap, not held open past the grace by what
+the program left running), and refuses otherwise.
+Result (B2): holds in every reachable state. Before, the gate read the first 64 KiB of its
+program's answer and decided from it, and run_bounded dropped what came over the cap
+without a word: a longer answer whose first part is a whole allow was read as an allow.
+A stream stopped after the grace and then read as ended is the same hole (the variant that
+marks only a stream still open when the call returns).
 
 Time is in steps of one unit; the caller's steps are urgent (time passes only when the
 caller has nothing to do). The program, while it runs, may end, start a helper in its group,
@@ -103,6 +112,55 @@ def model(fixed, end_leftovers, stdin=False, write_first=False):
     return init, actions, invariant
 
 
+# B2: what the program writes, in units; the cap keeps fewer than it may write.
+WRITES, CAP = 3, 2
+
+
+def decision_model(flag_over, flag_held):
+    """`flag_over`: a stream over the cap is marked cut. `flag_held`: one held open past the
+    grace, and then stopped, is marked cut. The fixed caller refuses a marked stream."""
+    # state: written, program ("run", "exited"), helper ("none", "holds", "stopped"),
+    #        caller ("wait", "grace", "read", "decided", "refused")
+    init = (0, "run", "none", "wait")
+
+    def actions(st):
+        written, prog, helper, pc = st
+        out = []
+        if pc in ("decided", "refused"):
+            return out
+        writing = prog == "run" or helper == "holds"
+        if writing and written < WRITES:
+            out.append(("P: writes", (written + 1, prog, helper, pc)))
+        if prog == "run":
+            out.append(("P: ends", (written, "exited", helper, pc)))
+            if helper == "none":
+                out.append(("P: leaves a helper holding stdout", (written, prog, "holds", pc)))
+        if pc == "wait" and prog == "exited":
+            out.append(("C: the program ended; wait for the stream", (written, prog, helper, "grace")))
+        if pc == "grace":
+            if helper == "holds":
+                out.append(("C: grace over; stop the helper", (written, prog, "stopped", "read")))
+            else:
+                out.append(("C: the stream ended", (written, prog, helper, "read")))
+        if pc == "read":
+            over = written > CAP
+            cut = (flag_over and over) or (flag_held and helper == "stopped")
+            out.append(("C: refuse a cut answer" if cut else "C: decide from what was kept", (written, prog, helper, "refused" if cut else "decided")))
+        return out
+
+    def invariant(st):
+        written, _, helper, pc = st
+        if pc != "decided":
+            return None
+        if written > CAP:
+            return f"decided from {CAP} of the {written} units it wrote"
+        if helper == "stopped":
+            return "decided from a stream stopped while its helper could still write"
+        return None
+
+    return init, actions, invariant
+
+
 if __name__ == "__main__":
     ok = True
     print("B1 a bounded run returns by deadline + grace + the last wait")
@@ -115,4 +173,12 @@ if __name__ == "__main__":
     )
     ok &= report("run_bounded, Stdin::Bytes by a writer never waited for", check(*model(fixed=True, end_leftovers=False, stdin=True)))
     ok &= report("run_bounded, Stdin::Bytes, leftovers ended at once", check(*model(fixed=True, end_leftovers=True, stdin=True)))
+    print("B2 a truncated output is never read as a decision")
+    ok &= not report("before: neither marked (expect a counterexample)", check(*decision_model(False, False)))
+    ok &= not report(
+        "before, the gate's first 64 KiB: what came over the cap dropped without a word (expect a counterexample)",
+        check(*decision_model(False, True)),
+    )
+    ok &= not report("variant: a stream stopped after the grace read as ended (expect a counterexample)", check(*decision_model(True, False)))
+    ok &= report("run_bounded with Ran::truncated, refused by the caller", check(*decision_model(True, True)))
     sys.exit(0 if ok else 1)
