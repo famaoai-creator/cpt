@@ -25,7 +25,10 @@
 //! The agent's lines go through [`crate::stdio_rpc::Lines`]: each line at most 64 MiB, each
 //! turn within its deadline whether or not the agent reads. Ending the agent closes its
 //! input, waits a grace period, then stops it with everything it started (it heads its own
-//! process group, so a terminal's Ctrl-C reaches it only through cpt ask).
+//! process group, so a terminal's Ctrl-C reaches it only through cpt ask). Interrupted
+//! (`cpt ask` listens, see [`crate::interrupt`]), the turn ends at once, the agent's input is
+//! closed and its group asked to end (SIGTERM), it is killed at the interrupt's time, and the
+//! launch's end is recorded as `cpt ask interrupted`.
 
 use crate::adapter::AskProtocol;
 use crate::stdio_rpc::{Failure, Lines};
@@ -111,6 +114,7 @@ fn agent_failed(f: Failure) -> String {
         Failure::Ended => "the agent stopped".to_owned(),
         Failure::TooLong => format!("the agent wrote a line over {} MiB", crate::stdio_rpc::LINE_LIMIT >> 20),
         Failure::Write(e) => format!("cannot write to the agent: {e}"),
+        Failure::Interrupted => "cpt ask was interrupted".to_owned(),
         Failure::Answered(e) => e,
     }
 }
@@ -368,8 +372,18 @@ pub fn facts(root: &Path, run: &str) -> Result<Facts, String> {
 }
 
 /// How long a closing agent has to end by itself once its input is closed (its SessionEnd);
-/// then it is stopped, with everything it started.
+/// then it is stopped, with everything it started. Once cpt ask is interrupted, the
+/// interrupt's time is the agent's instead ([`crate::interrupt::INTERRUPT_GRACE`]).
 const CLOSE_GRACE: Duration = Duration::from_secs(10);
+
+/// How long, once the agent was stopped, its group has to be gone before its end is recorded.
+const CLOSE_GONE: Duration = Duration::from_secs(2);
+
+// Interrupted, cpt ask stops its agent (within the interrupt's grace), waits for its group to
+// be gone, and records the end: all of it well within the time a cpt that runs it (a loop,
+// cpt-eval) gives it once asked, so a kill from there never comes first (stop_chain.py S2).
+// Five seconds are left for the recording.
+const _: () = assert!(crate::interrupt::INTERRUPT_GRACE.as_secs() + CLOSE_GONE.as_secs() + 5 <= crate::runtime::STOP_GRACE.as_secs());
 
 /// How a session talks to its agent.
 enum Wire {
@@ -515,6 +529,9 @@ impl Session {
         };
         let (answer, error) = match result {
             Ok(a) => (a, None),
+            // Interrupted: the agent is stopped as the session closes, within the interrupt's
+            // time; nothing is waited for here.
+            Err(e) if crate::interrupt::by().is_some() => (String::new(), Some(e)),
             Err(e) => {
                 // The output closes a moment before the process ends; what it said on its
                 // way out is read after it ended (and its error stream was drained).
@@ -564,7 +581,7 @@ impl Session {
         self.lines.finish(CLOSE_GRACE);
         // What was stopped is gone a moment later; its end is recorded here, not deferred
         // to a sweep as if something of it were still writing.
-        let gone = Instant::now() + Duration::from_secs(2);
+        let gone = Instant::now() + CLOSE_GONE;
         while crate::platform::launch_group_alive(pid) && Instant::now() < gone {
             std::thread::sleep(Duration::from_millis(20));
         }
@@ -572,14 +589,15 @@ impl Session {
         // Codex's app-server ends without its SessionEnd hook when its client goes; the
         // client knows the session ended as planned, so it records the end (after the last
         // look at what shell commands wrote).
+        let reason = if crate::interrupt::by().is_some() { "cpt ask interrupted" } else { "cpt ask finished" };
         if let Some(l) = launch.as_ref().filter(|l| l.status == crate::life::RunStatus::Running) {
-            if !crate::life::defer_end(&self.root, l, "cpt ask finished")? {
+            if !crate::life::defer_end(&self.root, l, reason)? {
                 if let Some(state) = &self.state_dir {
                     crate::diff::settle_run(&self.root, state, &l.run, &l.compartment, "Bash", true)?;
                 } else if crate::origin::foreign(&self.root, &l.compartment, &l.run)? {
                     return Err(format!("cannot settle session {} without its state directory", l.run));
                 }
-                crate::life::end(&self.root, &l.run, "cpt ask finished")?;
+                crate::life::end(&self.root, &l.run, reason)?;
             }
         }
         let run = launch.map(|x| x.run);

@@ -60,6 +60,7 @@ pub mod hook;
 pub mod hosted;
 pub mod index;
 pub mod intake;
+pub mod interrupt;
 pub mod judgment;
 pub mod keep;
 pub mod kit;

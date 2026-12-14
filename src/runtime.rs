@@ -888,6 +888,16 @@ pub const ANSWER_DEADLINE: Duration = Duration::from_secs(60);
 /// ended too (unless [`Bounds::end_leftovers`] ends it at once).
 pub const LEFTOVER_GRACE: Duration = Duration::from_secs(5);
 
+/// [`run_bounded`]'s error once cpt was interrupted ([`crate::interrupt`]).
+pub const INTERRUPTED: &str = "cpt was interrupted";
+
+/// How long a program that runs others (a `cpt` command, which ends its own agent through
+/// its interrupt) is given, once asked to end (SIGTERM to its group), before it is killed:
+/// the loops' timeout and cpt-eval's launches ([`Bounds::ask`]). It is longer than what
+/// `cpt ask` takes to end its agent and record the end once interrupted, so a kill from
+/// outside never comes before that is done.
+pub const STOP_GRACE: Duration = Duration::from_secs(10);
+
 /// What a program [`run_bounded`] runs reads on its stdin.
 pub enum Stdin {
     /// Nothing: its stdin is empty.
@@ -929,12 +939,17 @@ pub struct Bounds<'a> {
     /// How long, after it ends, its output may stay open before what holds it is stopped
     /// ([`LEFTOVER_GRACE`] unless a caller with a tighter deadline sets less).
     pub grace: Duration,
+    /// At the deadline, how long it is given to end once asked (SIGTERM to its group, see
+    /// [`crate::platform::end`]) before it is killed. Zero (the default): killed at once, so
+    /// a deadline (the gate's, a hook's) holds as it is. [`STOP_GRACE`] for a program that
+    /// stops others in turn.
+    pub ask: Duration,
 }
 
 impl Bounds<'static> {
     /// A deadline of `limit`, at most `output` bytes kept per stream, no stdin.
     pub fn new(limit: Option<Duration>, output: usize) -> Self {
-        Bounds { time: limit, output, stdin: Stdin::Null, check: &|| Ok(()), group: true, end_leftovers: false, grace: LEFTOVER_GRACE }
+        Bounds { time: limit, output, stdin: Stdin::Null, check: &|| Ok(()), group: true, end_leftovers: false, grace: LEFTOVER_GRACE, ask: Duration::ZERO }
     }
 }
 
@@ -971,15 +986,20 @@ impl Ran {
 
 /// Run `c` within `b`: the one way cpt runs a program it waits for. At the deadline the
 /// program and everything it started (its process group) are killed and what it wrote
-/// until then is returned with `timed_out`. Output is read while it runs (a full pipe never
-/// holds it) and kept up to `b.output` bytes per stream. However it ends, the call returns
-/// within the deadline and the grace after it: a program that escaped its group and keeps
+/// until then is returned with `timed_out` (with [`Bounds::ask`], they are first asked to
+/// end and given that long). Output is read while it runs (a full pipe never holds it) and
+/// kept up to `b.output` bytes per stream. However it ends, the call returns within the
+/// deadline, the ask and the grace after it: a program that escaped its group and keeps
 /// the pipes open is not waited for. This adds no sandbox: a caller that needs one builds
 /// it into `c`.
 pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     use std::process::Stdio;
     use std::sync::{Arc, Mutex};
     (b.check)()?;
+    // Nothing is started once cpt was interrupted (and one started after is ended below).
+    if crate::interrupt::by().is_some() {
+        return Err(INTERRUPTED.into());
+    }
     let bytes = match b.stdin {
         Stdin::Null => {
             c.stdin(Stdio::null());
@@ -1032,12 +1052,20 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     let (err, err_reader) = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
     let deadline = b.time.map(|t| std::time::Instant::now() + t);
     let (status, timed_out) = loop {
+        // Interrupted: it is ended as at its deadline (asked first, given `b.ask`), and the
+        // call ends without waiting for what it left.
+        if crate::interrupt::by().is_some() {
+            let _ = crate::platform::end(&mut child, std::time::Instant::now() + b.ask);
+            return Err(INTERRUPTED.into());
+        }
         match (b.check)().and_then(|()| child.try_wait().map_err(|e| e.to_string())) {
             Ok(Some(s)) => break (s, false),
-            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => break (crate::platform::end(&mut child).map_err(|e| e.to_string())?, true),
+            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => {
+                break (crate::platform::end(&mut child, std::time::Instant::now() + b.ask).map_err(|e| e.to_string())?, true)
+            }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => {
-                let _ = crate::platform::end(&mut child);
+                let _ = crate::platform::end(&mut child, std::time::Instant::now());
                 return Err(e);
             }
         }
@@ -1123,6 +1151,35 @@ mod tests {
         // The convenience form calls a timeout an error.
         let e = output_within(sh("sleep 30"), Duration::from_millis(300)).unwrap_err();
         assert!(e.contains("took longer than"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn at_its_deadline_a_run_is_asked_to_end_only_when_given_time_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = dir.path().join("asked");
+        // A program that cleans up when asked, slowly; one that never takes the request.
+        let polite = format!("trap 'sleep 0.3; echo bye; : > {}; exit 0' TERM; echo hi; while :; do sleep 0.05; done", asked.display());
+        let deaf = "trap '' TERM; echo hi; while :; do sleep 0.05; done";
+        let deadline = Duration::from_millis(500);
+        // No ask (every caller but the ones that stop others): killed at the deadline, as before.
+        let t = std::time::Instant::now();
+        let ran = run_bounded(sh(&polite), Bounds::new(Some(deadline), 1024)).unwrap();
+        assert!(ran.timed_out && t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert!(!asked.exists(), "not asked");
+        // Asked, it ends by itself within the ask: its own words are kept.
+        let b = || Bounds { ask: Duration::from_secs(5), ..Bounds::new(Some(deadline), 1024) };
+        let t = std::time::Instant::now();
+        let ran = run_bounded(sh(&polite), b()).unwrap();
+        assert!(ran.timed_out && t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+        assert!(asked.exists(), "asked before it was killed");
+        assert_eq!(String::from_utf8_lossy(&ran.output.stdout), "hi\nbye\n");
+        // One that does not end when asked is killed at the deadline and the ask.
+        let b = Bounds { ask: Duration::from_millis(800), ..Bounds::new(Some(deadline), 1024) };
+        let t = std::time::Instant::now();
+        let ran = run_bounded(sh(deaf), b).unwrap();
+        let took = t.elapsed();
+        assert!(ran.timed_out && took >= Duration::from_millis(1250) && took < Duration::from_secs(5), "{took:?}");
     }
 
     #[cfg(unix)]
