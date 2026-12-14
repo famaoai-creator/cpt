@@ -12,6 +12,7 @@ pub mod builtin_driver;
 pub mod engines;
 pub mod generation;
 pub mod media;
+pub mod registry;
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

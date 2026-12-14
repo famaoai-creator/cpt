@@ -1,62 +1,16 @@
 //! Operator-registered generation extensions projected into the existing Engine seam.
-use crate::perceive::{Engine, Verb};
-use serde::Deserialize;
+use crate::perceive::Engine;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::io::Read;
-use std::path::{Component, Path};
+use std::path::Path;
 
 pub const DIR: &str = "generation-extensions";
-const SCHEMA: &str = "cpt.generation-extension/1";
-const MAX_MANIFEST: u64 = 64 * 1024;
+use cpt_perception::registry::MAX_MANIFEST;
 
 pub use cpt_perception::Registration;
 
 use cpt_perception::Backend;
-
-#[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
-enum Transport {
-    Command {
-        argv: Vec<String>,
-        sha256: String,
-    },
-    Wasm {
-        path: String,
-        sha256: String,
-        #[serde(default)]
-        tools: Vec<String>,
-        #[serde(default)]
-        optional_tools: Vec<String>,
-        #[serde(default)]
-        options: BTreeMap<String, String>,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Manifest {
-    schema: String,
-    id: String,
-    backend: Backend,
-    capability: Verb,
-    estimate_microusd: Option<u64>,
-    quality_rank: Option<u16>,
-    network: bool,
-    #[serde(default = "prompt_extensions")]
-    exts: Vec<String>,
-    #[serde(default)]
-    platforms: Vec<String>,
-    transport: Transport,
-}
-
-fn prompt_extensions() -> Vec<String> {
-    vec!["txt".into(), "md".into()]
-}
-
-fn identifier(text: &str) -> bool {
-    crate::name::ok(text)
-}
 
 pub struct Entry {
     pub engine: Engine,
@@ -72,85 +26,9 @@ impl Entry {
         if bytes.len() as u64 > MAX_MANIFEST {
             return Err("generation extension manifest exceeds 64 KiB".into());
         }
-        let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        if manifest.schema != SCHEMA || !identifier(&manifest.id) || !manifest.capability.generates() {
-            return Err("expected cpt.generation-extension/1, a lowercase ID, and an image, video or music capability".into());
-        }
-        if manifest.exts.is_empty()
-            || manifest.exts.iter().any(|ext| ext.is_empty() || ext.len() > 16 || !ext.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
-        {
-            return Err("exts must contain lowercase prompt file extensions".into());
-        }
-        if manifest.platforms.iter().any(|os| !matches!(os.as_str(), "darwin" | "linux" | "win32")) {
-            return Err("platforms accepts darwin, linux and win32".into());
-        }
-        if manifest.backend.requires_network() && !manifest.network {
-            return Err("http-api requires explicit network: true".into());
-        }
-        let mut engine = Engine {
-            name: manifest.id,
-            verb: manifest.capability,
-            exts: manifest.exts,
-            platforms: manifest.platforms,
-            network: manifest.network,
-            hosts: vec![],
-            builtin: false,
-            roles: vec![],
-            command: vec![],
-            needs: vec![],
-            tools: vec![],
-            optional_tools: vec![],
-            driver: None,
-            driver_sha256: None,
-            options: BTreeMap::new(),
-            model_ref: None,
-            estimate_microusd: manifest.estimate_microusd,
-            quality_rank: manifest.quality_rank,
-            generation_model: None,
-            generation_registration: Some(Registration { manifest_sha256: crate::audit::sha256_hex(&bytes), command_sha256: None }),
-        };
-
-        match manifest.transport {
-            Transport::Command { argv, sha256: pin } => {
-                let pin = cpt_client::sha256_pin(&pin).unwrap_or_default();
-                if pin.is_empty()
-                    || !argv.first().is_some_and(|p| Path::new(p).is_absolute() && !p.contains(['{', '}']))
-                    || argv.iter().any(|arg| arg.chars().any(char::is_control))
-                    || !argv.iter().skip(1).any(|arg| arg.contains("{in}"))
-                    || !argv.iter().skip(1).any(|arg| arg.contains("{out}"))
-                {
-                    return Err("command requires an absolute program, executable SHA-256, and {in}/{out} arguments".into());
-                }
-                for arg in argv.iter().skip(1) {
-                    if arg.replace("{in}", "").replace("{out}", "").replace("{tmp}", "").contains(['{', '}']) {
-                        return Err("command placeholders are {in}, {out}, and {tmp}".into());
-                    }
-                }
-                engine.command = argv;
-                engine.generation_registration.as_mut().expect("registered engine").command_sha256 = Some(pin);
-            }
-            Transport::Wasm { path, sha256: pin, tools, optional_tools, options } => {
-                let pin = cpt_client::sha256_pin(&pin).unwrap_or_default();
-                if path.is_empty()
-                    || !Path::new(&path).components().all(|part| matches!(part, Component::Normal(_)))
-                    || pin.is_empty()
-                    || tools.iter().any(|id| !crate::name::id_ok(id))
-                    || optional_tools.iter().any(|id| !crate::name::id_ok(id))
-                {
-                    return Err("WASM transport requires a relative module path, SHA-256, and valid tool IDs".into());
-                }
-                if tools.is_empty() && optional_tools.is_empty() {
-                    return Err("WASM transport requires at least one required or optional tool".into());
-                }
-                engine.driver = Some(path);
-                engine.driver_sha256 = Some(pin);
-                engine.tools = tools;
-                engine.optional_tools = optional_tools;
-                engine.options = options;
-            }
-        }
+        let (engine, backend) = cpt_perception::registry::parse(&bytes, &path.display().to_string())?;
         crate::perceive::check_operator_engine(&engine)?;
-        Ok(Self { engine, backend: manifest.backend, bytes })
+        Ok(Self { engine, backend, bytes })
     }
 
     pub fn describe(&self) -> Value {
@@ -254,6 +132,8 @@ pub fn register(root: Option<&Path>, config: &Path, state: &Path, path: &Path, e
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::perceive::Verb;
+    use cpt_perception::registry::SCHEMA;
 
     fn read(manifest: &Value) -> Result<Entry, String> {
         let dir = tempfile::tempdir().unwrap();
