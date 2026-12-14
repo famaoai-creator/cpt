@@ -6,7 +6,7 @@
 //! [gemini]
 //! kind = "llm"
 //! adapter = "adapters/gemini.wasm"      # relative to cpt's config folder
-//! adapter_sha256 = "<64 lowercase hex digits>"
+//! adapter_sha256 = "<64 hex digits>"
 //! ```
 //!
 //! cpt loads it only when its bytes have that hash, it imports nothing (no WASI: no files,

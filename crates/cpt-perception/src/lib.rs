@@ -279,7 +279,7 @@ impl Engine {
                 }
                 match &self.driver_sha256 {
                     Some(h) if cpt_client::is_sha256(h) => {}
-                    _ => return Err(format!("engine '{name}': a driver module needs driver_sha256 (64 lowercase hex digits)")),
+                    _ => return Err(format!("engine '{name}': a driver module needs driver_sha256 (64 hex digits)")),
                 }
             }
         }

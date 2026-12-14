@@ -223,8 +223,8 @@ pub fn sources(config: &Path) -> Result<BTreeMap<String, Source>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(e) => return Err(format!("{}: {e}", p.display())),
     };
-    let f: SourcesFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-    for (id, s) in &f.source {
+    let mut f: SourcesFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    for (id, s) in &mut f.source {
         let bad = |why: &str| Err(format!("source '{id}': {why}"));
         if !crate::process::name_ok(id) {
             return bad("its name: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63");
@@ -232,8 +232,9 @@ pub fn sources(config: &Path) -> Result<BTreeMap<String, Source>, String> {
         if s.command.first().is_none_or(|c| !Path::new(c).is_absolute()) {
             return bad("command starts with the program's absolute path");
         }
-        if !cpt_client::is_sha256(&s.sha256) {
-            return bad("sha256 pins the program (64 lowercase hex digits)");
+        match cpt_client::sha256_pin(&s.sha256) {
+            Some(pin) => s.sha256 = pin,
+            None => return bad("sha256 pins the program (64 hex digits)"),
         }
         for h in &s.hosts {
             crate::egress::check_host(h).map_err(|e| format!("source '{id}': {e}"))?;

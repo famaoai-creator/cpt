@@ -50,7 +50,7 @@ cpt の外でエージェントを使うときのサインインと設定がホ�
 [b-gemini]
 kind = "llm"
 adapter = "adapters/gemini.wasm"     # cpt の設定フォルダからの相対パス
-adapter_sha256 = "<64桁の小文字の16進>"       # このハッシュのバイト列でなければ読み込まない
+adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列でなければ読み込まない（大文字も可）
 ```
 
 - **作り方**：`crates/cpt-adapter` の `Adapter` trait を実装し、`cpt_adapter::export!(MyAdapter);` と書いて、`--target wasm32-unknown-unknown` の `cdylib` としてビルドします。Homebrew の rustc は wasm32 の標準ライブラリを持たないので、公式のツールチェーンを `RUSTC=<公式の rustc> cargo build --release --target wasm32-unknown-unknown --features claude` のように指定します。公式のツールチェーンは `rustup`（`--no-modify-path --profile minimal --target wasm32-unknown-unknown`）で `~/.rustup` に入れられ、`RUSTC=~/.rustup/toolchains/stable-<ホスト>/bin/rustc` と指定します。`Describe` の欄や trait のメソッドを足したら、`tests/fixtures/*-wasm.wasm` も作り直します（一致テストが、説明・起動・判定・拒否・使用量・インストール先・サインイン経由のコネクタの各手順を比べます）。例は `adapters/builtin-wasm` です（組み込みの adapter を名前とフォルダだけ変えて包んだもの。`--features claude` などで7つのどれかを選ぶ）。
@@ -86,7 +86,7 @@ exts = ["m4a", "wav", "mp4"]
 tools = ["ffmpeg", "whisper_cpp"]          # 必須ツール（1つでも無ければ実行しない）
 optional_tools = ["ffprobe"]               # 任意ツール。使えるものだけが driver に見える
 driver = "drivers/whisper.wasm"            # cpt の設定フォルダからの相対パス（組み込みは "builtin:whisper.cpp"）
-driver_sha256 = "<64桁の小文字の16進>"
+driver_sha256 = "<64桁の16進>"
 options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0.bin" }
 ```
 

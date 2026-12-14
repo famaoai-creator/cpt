@@ -217,9 +217,12 @@ impl Extensions {
                 x.problems.push(format!("panel {:?}: a name of a-z, 0-9, -", p.name));
                 continue;
             }
-            if !cpt_client::is_sha256(&p.sha256) {
-                x.problems.push(format!("panel {}: sha256 is 64 lowercase hexadecimal digits", p.name));
-                continue;
+            match cpt_client::sha256_pin(&p.sha256) {
+                Some(pin) => p.sha256 = pin,
+                None => {
+                    x.problems.push(format!("panel {}: sha256 is 64 hexadecimal digits", p.name));
+                    continue;
+                }
             }
             match source {
                 Ok(file) => {
@@ -231,30 +234,35 @@ impl Extensions {
                 Err(e) => x.problems.push(e),
             }
         }
-        for w in s.view {
-            if !cpt_client::is_sha256(&w.sha256) {
-                x.problems.push(format!("view {}: sha256 is 64 lowercase hexadecimal digits", w.name));
-            } else if !cpt_client::name::ok(&w.name) || crate::model::VIEWS.contains(&w.name.as_str()) {
-                x.problems.push(format!("view {:?}: a new type's name (a-z, 0-9, -), not one the console draws", w.name));
-            } else if !w.script.is_absolute() {
-                x.problems.push(format!("view {}: script is an absolute path", w.name));
-            } else {
-                x.views.push(w);
+        for mut w in s.view {
+            match cpt_client::sha256_pin(&w.sha256) {
+                None => x.problems.push(format!("view {}: sha256 is 64 hexadecimal digits", w.name)),
+                Some(_) if !cpt_client::name::ok(&w.name) || crate::model::VIEWS.contains(&w.name.as_str()) => {
+                    x.problems.push(format!("view {:?}: a new type's name (a-z, 0-9, -), not one the console draws", w.name))
+                }
+                Some(_) if !w.script.is_absolute() => x.problems.push(format!("view {}: script is an absolute path", w.name)),
+                Some(pin) => {
+                    w.sha256 = pin;
+                    x.views.push(w);
+                }
             }
         }
         for mut f in s.form {
-            if !cpt_client::name::ok(&f.name) || !cpt_client::is_sha256(&f.sha256) {
-                x.problems.push(format!("form {:?}: a name of a-z, 0-9, - and a sha256 of 64 lowercase hexadecimal digits", f.name));
+            let Some(pin) = cpt_client::sha256_pin(&f.sha256).filter(|_| cpt_client::name::ok(&f.name)) else {
+                x.problems.push(format!("form {:?}: a name of a-z, 0-9, - and a sha256 of 64 hexadecimal digits", f.name));
                 continue;
-            }
-            let check_ok = match (&f.check, &f.check_sha256) {
+            };
+            f.sha256 = pin;
+            let check_ok = match (&f.check, f.check_sha256.as_deref().map(cpt_client::sha256_pin)) {
                 (None, None) => true,
-                (Some(c), Some(pin)) => c.first().is_some_and(|c| Path::new(c).is_absolute()) && cpt_client::is_sha256(pin),
+                (Some(c), Some(Some(pin))) if c.first().is_some_and(|c| Path::new(c).is_absolute()) => {
+                    f.check_sha256 = Some(pin);
+                    true
+                }
                 _ => false,
             };
             if !check_ok {
-                x.problems
-                    .push(format!("form {}: check[0] is an absolute path and check_sha256 its 64 lowercase hexadecimal digits (both, or neither)", f.name));
+                x.problems.push(format!("form {}: check[0] is an absolute path and check_sha256 its 64 hexadecimal digits (both, or neither)", f.name));
                 continue;
             }
             match resolve_panel_file(&f.file, base) {
@@ -266,11 +274,16 @@ impl Extensions {
             }
         }
         x.voice = match s.voice {
-            Some(v) if v.command.first().is_some_and(|c| Path::new(c).is_absolute()) && cpt_client::is_sha256(&v.sha256) => Some(v),
-            Some(_) => {
-                x.problems.push("voice: command[0] is an absolute path and sha256 its 64 lowercase hexadecimal digits".into());
-                None
-            }
+            Some(mut v) => match cpt_client::sha256_pin(&v.sha256).filter(|_| v.command.first().is_some_and(|c| Path::new(c).is_absolute())) {
+                Some(pin) => {
+                    v.sha256 = pin;
+                    Some(v)
+                }
+                None => {
+                    x.problems.push("voice: command[0] is an absolute path and sha256 its 64 hexadecimal digits".into());
+                    None
+                }
+            },
             None => None,
         };
         x.terminal = s.terminal.filter(|t| t.command.first().is_some_and(|c| Path::new(c).is_absolute()));

@@ -21,7 +21,7 @@
 //! [b-gemini]                       # an agent cpt has no adapter for built in: a
 //! kind = "llm"                     # WebAssembly adapter, pinned by its hash
 //! adapter = "adapters/gemini.wasm"   # relative to this folder
-//! adapter_sha256 = "<64 lowercase hex digits>"
+//! adapter_sha256 = "<64 hex digits>"
 //!
 //! [gmail]                          # a connector (an MCP server), started per compartment
 //! kind = "connector"
@@ -399,9 +399,9 @@ impl Connections {
                             if p.is_absolute() || p.components().any(|c| matches!(c, std::path::Component::ParentDir)) {
                                 return Err(format!("'{name}': the adapter lives in cpt's config folder (a relative path without ..)").into());
                             }
-                            if !cpt_client::is_sha256(&sha256) {
-                                return Err(format!("'{name}': adapter_sha256 must be 64 lowercase hex digits").into());
-                            }
+                            let Some(sha256) = cpt_client::sha256_pin(&sha256) else {
+                                return Err(format!("'{name}': adapter_sha256 must be 64 hex digits").into());
+                            };
                             (Agent::Wasm, Some(WasmRef { path, sha256 }))
                         }
                         _ => return Err(format!("'{name}': an adapter needs both adapter and adapter_sha256").into()),
@@ -465,7 +465,12 @@ impl Connections {
                 }
                 "engine" => {
                     t.insert("name".into(), toml::Value::String(name.clone()));
-                    let e: Engine = t.try_into().map_err(bad)?;
+                    let mut e: Engine = t.try_into().map_err(bad)?;
+                    // The driver's pin as cpt keeps it (lowercase); one that is none stays
+                    // as written and the declaration's check refuses it.
+                    if let Some(pin) = e.driver_sha256.as_deref().and_then(cpt_client::sha256_pin) {
+                        e.driver_sha256 = Some(pin);
+                    }
                     crate::perceive::check_operator_engine(&e)?;
                     Kind::Engine(e)
                 }

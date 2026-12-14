@@ -126,11 +126,17 @@ fn records_that_could_escape_or_skip_the_hash_are_refused() {
     m.add("x", &bad.to_string());
     let e = Registry::load(Some(&m.config), &m.state).err().unwrap();
     assert!(e.contains("no real sha256 pin"), "{e}");
-    // Uppercase is another spelling of the hash: refused, and the error says how to write it.
-    bad["tools"][0]["managed_binary"]["artifacts"]["darwin-arm64"]["sha256"] = "A".repeat(64).into();
+    // What is not 64 hex digits is refused, and the error says how to write it.
+    bad["tools"][0]["managed_binary"]["artifacts"]["darwin-arm64"]["sha256"] = "g".repeat(64).into();
     m.add("x", &bad.to_string());
     let e = Registry::load(Some(&m.config), &m.state).err().unwrap();
-    assert!(e.contains("no real sha256 pin (64 lowercase hex digits)"), "{e}");
+    assert!(e.contains("no real sha256 pin (64 hex digits)"), "{e}");
+    // Uppercase (as Windows' Get-FileHash prints it) is the same pin, kept lowercase.
+    bad["tools"][0]["managed_binary"]["artifacts"]["darwin-arm64"]["sha256"] = "AB".repeat(32).into();
+    m.add("x", &bad.to_string());
+    let r = Registry::load(Some(&m.config), &m.state).unwrap();
+    let pin = &r.records["x"].managed_binary.as_ref().unwrap().artifacts["darwin-arm64"].sha256;
+    assert_eq!(pin, &"ab".repeat(32));
     bad["tools"][0]["managed_binary"]["artifacts"]["darwin-arm64"] = serde_json::json!({ "url": "http://example.invalid/x", "sha256": "a".repeat(64) });
     m.add("x", &bad.to_string());
     let e = Registry::load(Some(&m.config), &m.state).err().unwrap();
@@ -313,4 +319,48 @@ fn the_bundled_records_are_the_distributions_list() {
     let reg = m.registry();
     assert_eq!(reg.records.keys().cloned().collect::<std::collections::BTreeSet<_>>(), shipped);
     assert!(shipped.contains("ffmpeg") && shipped.contains("whisper_cpp"), "{shipped:?}");
+}
+
+/// A pin a person writes is 64 hex digits of either case (Windows' Get-FileHash prints
+/// uppercase): every loader reads it with `cpt_client::sha256_pin` and keeps it lowercase,
+/// and refuses what is not 64 hex digits, naming the key.
+#[test]
+fn a_pin_of_either_case_is_read_and_kept_lowercase_everywhere() {
+    let (lower, upper) = ("ab".repeat(32), "AB".repeat(32));
+    let tmp = tempfile::tempdir().unwrap();
+    let config = tmp.path();
+    let write = |file: &str, text: String| fs::write(config.join(file), text).unwrap();
+    write("filters.toml", format!("[filter.conf]\ncommand = [\"/bin/x\"]\nsha256 = \"{upper}\"\nstages = [\"intake\"]\n"));
+    assert_eq!(cpt::filter::load(config).unwrap()["conf"].sha256.as_deref(), Some(lower.as_str()));
+    write("judges.toml", format!("[judge.risk]\ncommand = [\"/bin/x\"]\nsha256 = \"{upper}\"\nkind = \"bool\"\n"));
+    assert_eq!(cpt::judgment::load(config).unwrap()["risk"].sha256, lower);
+    write("sources.toml", format!("[source.gh]\ncommand = [\"/bin/x\"]\nsha256 = \"{upper}\"\n"));
+    assert_eq!(cpt::matter::sources(config).unwrap()["gh"].sha256, lower);
+    let loops = cpt::loops::parse(&format!("[loop.x]\ncompartment = \"acme\"\nprogram = \"/bin/x\"\nevery = \"5m\"\nsha256 = \"{upper}\"\n")).unwrap();
+    assert_eq!(loops[0].sha256.as_deref(), Some(lower.as_str()));
+    let label = cpt::label::Label::parse(&format!(
+        "compartment = \"acme\"\n[process.p]\nfile = \"p.toml\"\nsha256 = \"{upper}\"\nshadow = {{ file = \"q.toml\", sha256 = \"{upper}\" }}\n"
+    ))
+    .unwrap();
+    assert_eq!(label.process["p"].sha256, lower);
+    assert_eq!(label.process["p"].shadow.as_ref().unwrap().sha256, lower, "its shadow's too");
+    let c = cpt::connect::Connections::parse(&format!("[g]\nkind = \"llm\"\nadapter = \"adapters/g.wasm\"\nadapter_sha256 = \"{upper}\"\n")).unwrap();
+    assert!(matches!(c.kind("g"), Some(cpt::connect::Kind::Llm { wasm: Some(w), .. }) if w.sha256 == lower));
+    // Not 64 hex digits: refused where it is read, naming it.
+    for (file, text, says) in [
+        ("filters.toml", "[filter.conf]\ncommand = [\"/bin/x\"]\nsha256 = \"0g\"\nstages = [\"intake\"]\n", "filter 'conf': sha256"),
+        ("judges.toml", "[judge.risk]\ncommand = [\"/bin/x\"]\nsha256 = \"0g\"\nkind = \"bool\"\n", "judge 'risk': sha256"),
+        ("sources.toml", "[source.gh]\ncommand = [\"/bin/x\"]\nsha256 = \"0g\"\n", "source 'gh': sha256"),
+    ] {
+        write(file, text.into());
+        let e = match file {
+            "filters.toml" => cpt::filter::load(config).err(),
+            "judges.toml" => cpt::judgment::load(config).err(),
+            _ => cpt::matter::sources(config).err(),
+        }
+        .unwrap();
+        assert!(e.contains(says) && e.contains("64 hex digits"), "{e}");
+    }
+    let e = cpt::label::Label::parse("compartment = \"acme\"\n[process.p]\nfile = \"p.toml\"\nsha256 = \"0g\"\n").unwrap_err();
+    assert!(e.contains("process 'p': sha256") && e.contains("64 hex digits"), "{e}");
 }

@@ -187,8 +187,8 @@ pub(crate) fn valid_id(id: &str) -> bool {
 }
 
 fn parse(text: &str, from: &str) -> Result<Vec<Record>, String> {
-    let env: Envelope = serde_json::from_str(text).map_err(|e| format!("{from}: {e}"))?;
-    for r in &env.tools {
+    let mut env: Envelope = serde_json::from_str(text).map_err(|e| format!("{from}: {e}"))?;
+    for r in &mut env.tools {
         if !valid_id(&r.tool_id) {
             return Err(format!("{from}: tool_id {:?}: use letters, digits, '_' and '-'", r.tool_id));
         }
@@ -203,7 +203,7 @@ fn parse(text: &str, from: &str) -> Result<Vec<Record>, String> {
             }
             inside(path).map_err(|e| format!("{from}: managed executable {name:?}: {e}"))?;
         }
-        if let Some(mb) = &r.managed_binary {
+        if let Some(mb) = &mut r.managed_binary {
             inside(&mb.relative_path).map_err(|e| format!("{from}: relative_path {e}"))?;
             match mb.archive.as_deref() {
                 None | Some("pkg") if mb.archive_driver.is_some() => return Err(format!("{from}: archive_driver requires an archive format other than pkg")),
@@ -215,12 +215,13 @@ fn parse(text: &str, from: &str) -> Result<Vec<Record>, String> {
                 Some(kind) if !kind.trim().is_empty() => mb.driver(kind, Os::host()).and_then(|d| d.validate()).map_err(|e| format!("{from}: {e}"))?,
                 Some(_) => return Err(format!("{from}: empty archive format")),
             }
-            for (k, a) in &mb.artifacts {
+            for (k, a) in &mut mb.artifacts {
                 if !a.url.starts_with("https://") {
                     return Err(format!("{from}: artifact {k} must be fetched over https"));
                 }
-                if !cpt_client::is_sha256(&a.sha256) || a.sha256.bytes().all(|b| b == b'0') {
-                    return Err(format!("{from}: artifact {k} has no real sha256 pin (64 lowercase hex digits)"));
+                match cpt_client::sha256_pin(&a.sha256) {
+                    Some(pin) if !pin.bytes().all(|b| b == b'0') => a.sha256 = pin,
+                    _ => return Err(format!("{from}: artifact {k} has no real sha256 pin (64 hex digits)")),
                 }
                 if let Some(rp) = &a.relative_path {
                     inside(rp).map_err(|e| format!("{from}: artifact {k} relative_path {e}"))?;

@@ -128,18 +128,17 @@ pub fn flag(
         return Err(format!("kind {kind:?}: one of {}", FLAG_KINDS.join(", ")));
     }
     let target = if target.trim() == "missing" { "missing".to_owned() } else { clean(target)? };
-    if let Some(h) = sha256 {
-        if !cpt_client::is_sha256(h) {
-            return Err("sha256: the version read, 64 lowercase hex digits (or leave it out)".into());
-        }
-    }
+    let sha256 = match sha256 {
+        None => None,
+        Some(h) => Some(cpt_client::sha256_pin(h).ok_or("sha256: the version read, 64 hex digits (or leave it out)")?),
+    };
     let one_line = |s: &str| s.lines().next().unwrap_or_default().chars().take(300).collect::<String>();
     let (what, suggestion) = (what.trim(), suggestion.map(str::trim).filter(|s| !s.is_empty()));
     if what.is_empty() || what.len() > 8_000 || suggestion.is_some_and(|s| s.len() > 8_000) {
         return Err("what (and suggestion): a short text, at most 8000 bytes each".into());
     }
     let mut text = format!("---\ntarget: {target}\nkind: {kind}\n");
-    if let Some(h) = sha256 {
+    if let Some(h) = &sha256 {
         text.push_str(&format!("sha256: {h}\n"));
     }
     text.push_str(&format!("run: {}\nat: {now}\n---\n\n{what}\n", one_line(run)));

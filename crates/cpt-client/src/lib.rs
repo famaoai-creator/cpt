@@ -130,11 +130,24 @@ pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
 }
 
 /// Whether `text` is a SHA-256 as [`sha256_hex`] writes it: 64 lowercase hex digits. Every
-/// pin and hash cpt reads is checked with this. Uppercase is refused: a hash is also an id
-/// and a file name, and ids are lowercase only (two spellings of one hash on a file system
-/// that ignores case would be one file, compared as text they would be two).
+/// hash cpt and the programs on it write and read back (records, ids, internal arguments)
+/// is checked with this. Uppercase is refused: a hash is also an id and a file name, and ids
+/// cpt makes are lowercase only (two spellings of one hash on a file system that ignores
+/// case would be one file, compared as text they would be two). A pin a person writes is
+/// read with [`sha256_pin`] instead.
 pub fn is_sha256(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A SHA-256 pin as a person (or another tool) wrote it, in the form cpt keeps it: 64 hex
+/// digits, either case, made lowercase; `None` if it is not one. Hex digits carry no meaning
+/// in their case and tools print both (`shasum` lowercase, Windows `Get-FileHash`
+/// uppercase), so a pin is an outside format, read as such once where it comes in; from
+/// there on it is lowercase like every hash cpt writes ([`is_sha256`]). Every pin read from
+/// a setting, a record of the person's or an argument goes through this.
+pub fn sha256_pin(text: &str) -> Option<String> {
+    let pin = text.to_ascii_lowercase();
+    is_sha256(&pin).then_some(pin)
 }
 
 pub mod env {
@@ -1446,6 +1459,21 @@ mod sha256_tests {
         assert!(!is_sha256(""));
         // 64 bytes, not 64 hex digits.
         assert!(!is_sha256(&"é".repeat(32)));
+    }
+
+    #[test]
+    fn a_pin_is_64_hex_digits_of_either_case_kept_lowercase() {
+        let h = sha256_hex(b"abc");
+        assert_eq!(sha256_pin(&h).as_deref(), Some(h.as_str()));
+        // As Windows' Get-FileHash prints it, or mixed: the same pin.
+        assert_eq!(sha256_pin(&h.to_uppercase()).as_deref(), Some(h.as_str()));
+        let mixed: String = h.chars().enumerate().map(|(i, c)| if i % 2 == 0 { c.to_ascii_uppercase() } else { c }).collect();
+        assert_eq!(sha256_pin(&mixed).as_deref(), Some(h.as_str()));
+        for bad in [String::new(), h[..63].to_owned(), format!("{h}0"), h.replace('a', "g"), format!(" {}", &h[1..]), "É".repeat(32)] {
+            assert_eq!(sha256_pin(&bad), None, "{bad:?}");
+        }
+        // Whatever it gives is what is_sha256 takes.
+        assert!(sha256_pin(&h.to_uppercase()).is_some_and(|p| is_sha256(&p)));
     }
 
     #[test]

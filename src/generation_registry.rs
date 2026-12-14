@@ -112,7 +112,8 @@ impl Entry {
 
         match manifest.transport {
             Transport::Command { argv, sha256: pin } => {
-                if !cpt_client::is_sha256(&pin)
+                let pin = cpt_client::sha256_pin(&pin).unwrap_or_default();
+                if pin.is_empty()
                     || !argv.first().is_some_and(|p| Path::new(p).is_absolute() && !p.contains(['{', '}']))
                     || argv.iter().any(|arg| arg.chars().any(char::is_control))
                     || !argv.iter().skip(1).any(|arg| arg.contains("{in}"))
@@ -129,9 +130,10 @@ impl Entry {
                 engine.generation_registration.as_mut().expect("registered engine").command_sha256 = Some(pin);
             }
             Transport::Wasm { path, sha256: pin, tools, optional_tools, options } => {
+                let pin = cpt_client::sha256_pin(&pin).unwrap_or_default();
                 if path.is_empty()
                     || !Path::new(&path).components().all(|part| matches!(part, Component::Normal(_)))
-                    || !cpt_client::is_sha256(&pin)
+                    || pin.is_empty()
                     || tools.iter().any(|id| !crate::name::id_ok(id))
                     || optional_tools.iter().any(|id| !crate::name::id_ok(id))
                 {

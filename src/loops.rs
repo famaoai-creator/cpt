@@ -136,10 +136,10 @@ pub fn parse(text: &str) -> Result<Vec<Loop>, String> {
         if timeout < 0 || (timeout == 0 && s("timeout") != Some("none")) {
             return Err(bad("timeout is 1s at least, or \"none\""));
         }
-        let sha256 = s("sha256").map(str::to_owned);
-        if sha256.as_deref().is_some_and(|h| !cpt_client::is_sha256(h)) {
-            return Err(bad("sha256 is 64 lowercase hex digits"));
-        }
+        let sha256 = match s("sha256") {
+            None => None,
+            Some(h) => Some(cpt_client::sha256_pin(h).ok_or_else(|| bad("sha256 is 64 hex digits"))?),
+        };
         out.push(Loop { name: name.clone(), compartment, program, args, every, stall_after, timeout, sha256 });
     }
     Ok(out)
