@@ -202,18 +202,18 @@ impl Source {
 /// owns the handle and at most one packet).
 pub type Pipe = (mpsc::SyncSender<Vec<u8>>, mpsc::Receiver<std::io::Result<()>>);
 
-/// Captures `seconds` from `first` (and `second`, aligned with it) into `pipe`; a `probe`
-/// takes one second and writes nothing (`pipe` is `None`). `authorize` is called before each
-/// device opens and starts, every 100 ms, and at the end. The frames delivered, and the
-/// tracks' statistics.
+/// Captures `seconds` from `first` (and `second`, aligned with it) into `pipe`. Without a
+/// pipe it is a probe: it takes one second of samples and writes nothing. `authorize` is
+/// called before each device opens and starts, every 100 ms, and at the end. The frames
+/// delivered, and the tracks' statistics.
 pub fn stream(
     first: &Input,
     second: Option<&Input>,
     seconds: u32,
-    probe: bool,
     pipe: Option<Pipe>,
     mut authorize: impl FnMut() -> Result<(), String>,
 ) -> Result<(usize, serde_json::Value), String> {
+    let probe = pipe.is_none();
     let origin = Instant::now();
     let mut aligned = second.is_none();
     let mut drift = Drift::default();

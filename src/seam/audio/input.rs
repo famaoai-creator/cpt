@@ -1,4 +1,5 @@
-//! Device-specific capture lives here. Only bounded, interleaved PCM crosses
+//! Live capture: the host checks the device driver, owns the pipe and authorizes; the CPAL
+//! device driver (`crates/cpt-cpal`) runs the devices. Only bounded, interleaved PCM crosses
 //! the CLI pipe. No file operations, locks or policy calls on audio threads.
 use super::{CaptureDevices, Input};
 
@@ -35,7 +36,7 @@ impl CaptureDevices {
             #[cfg(feature = "cpal-input")]
             return {
                 let pipe = if probe { None } else { Some(writer()?) };
-                cpt_cpal::input::stream(first, second, seconds, probe, pipe, authorize).map(|(frames, stats)| (frames, Some(stats)))
+                cpt_cpal::input::stream(first, second, seconds, pipe, authorize).map(|(frames, stats)| (frames, Some(stats)))
             };
             #[cfg(not(feature = "cpal-input"))]
             return Err("CPAL input requires building cpt with --features cpal-input".into());
