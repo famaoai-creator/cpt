@@ -37,6 +37,51 @@ pub fn find_on_exts(name: &str, path: &OsStr, exts: &[&str]) -> Option<PathBuf> 
         .find(|p| runnable(p))
 }
 
+/// The program cpt starts for `name_or_path`, as an absolute path: the one resolution for
+/// every program cpt runs, so that what is checked is what is started. `path` is the PATH
+/// the child gets (its own, when its environment sets one; else this process's).
+/// - A bare name is looked up with [`find_on`]: PATH's absolute folders only, a file the OS
+///   may run, on Windows with [`PATH_EXTS`] (`npx` is `npx.cmd`).
+/// - An absolute path is taken as it is, when it is a file the OS may run (on Windows,
+///   without an extension, the first of [`PATH_EXTS`] that is).
+/// - Any other path (`./x`, `bin/x`) is refused: it would lead wherever cpt runs.
+pub fn program(name_or_path: &str, path: Option<&OsStr>) -> Result<PathBuf, String> {
+    program_exts(name_or_path, path, PATH_EXTS)
+}
+
+/// [`program`] with this process's PATH, for a child that keeps it.
+pub fn program_on_path(name_or_path: &str) -> Result<PathBuf, String> {
+    program(name_or_path, std::env::var_os("PATH").as_deref())
+}
+
+/// [`program`], trying `exts` (another platform's, in a test or for a description).
+pub fn program_exts(name_or_path: &str, path: Option<&OsStr>, exts: &[&str]) -> Result<PathBuf, String> {
+    if name_or_path.is_empty() {
+        return Err("no program is named".into());
+    }
+    let p = Path::new(name_or_path);
+    if p.is_absolute() {
+        let with_ext = |ext: &&str| PathBuf::from(format!("{name_or_path}{ext}"));
+        let tries: Vec<PathBuf> = if p.extension().is_some() { vec![p.to_path_buf()] } else { exts.iter().map(with_ext).collect() };
+        return tries
+            .into_iter()
+            .find(|p| runnable(p))
+            .ok_or_else(|| format!("{name_or_path} is not a program cpt may run: it is missing, is not a file, or (on Unix) has no execute bit"));
+    }
+    let mut parts = p.components();
+    let bare = matches!((parts.next(), parts.next()), (Some(Component::Normal(n)), None) if n == OsStr::new(name_or_path));
+    if !bare || name_or_path.contains('/') || name_or_path.contains(std::path::MAIN_SEPARATOR) {
+        return Err(format!(
+            "{name_or_path} is a relative path, which would lead wherever cpt runs: write the program's absolute path, or a bare name found on PATH"
+        ));
+    }
+    let Some(path) = path else {
+        return Err(format!("{name_or_path} is not found: PATH is not set; write the program's absolute path"));
+    };
+    find_on_exts(name_or_path, path, exts)
+        .ok_or_else(|| format!("{name_or_path} is not found ({SEARCHED}); or write the program's absolute path (`command -v {name_or_path}` shows it)"))
+}
+
 /// A regular file (through links) the OS may run: on Unix, with an execute bit.
 fn runnable(p: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(p) else { return false };
@@ -182,5 +227,48 @@ mod tests {
         assert_eq!(find_on_exts("p.exe", &path, WINDOWS_PATH_EXTS), Some(d.join("b/p.exe")));
         assert_eq!(find_on_exts("p.cmd.exe", &path, WINDOWS_PATH_EXTS), None);
         assert_eq!(find_on_exts("p", &path, &[""]), Some(d.join("b/p")));
+    }
+
+    #[test]
+    fn a_program_is_a_bare_name_on_the_given_path_or_an_absolute_path_and_nothing_else() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        write(&d.join("bin/p"), 0o755);
+        write(&d.join("child/p"), 0o755);
+        write(&d.join("bin/plain"), 0o644);
+        let bin = d.join("bin");
+        let abs = d.join("bin/p");
+        // A bare name: on the PATH given, which is the child's when it sets one.
+        assert_eq!(program_exts("p", Some(bin.as_os_str()), &[""]), Ok(abs.clone()));
+        assert_eq!(program_exts("p", Some(d.join("child").as_os_str()), &[""]), Ok(d.join("child/p")));
+        let e = program_exts("q", Some(bin.as_os_str()), &[""]).unwrap_err();
+        assert!(e.contains(SEARCHED) && e.contains("command -v q"), "{e}");
+        assert!(program_exts("p", None, &[""]).unwrap_err().contains("PATH is not set"));
+        // An absolute path: as it is, when it may run.
+        assert_eq!(program_exts(abs.to_str().unwrap(), None, &[""]), Ok(abs.clone()));
+        assert!(program_exts(d.join("bin/none").to_str().unwrap(), None, &[""]).is_err());
+        assert!(program_exts(bin.to_str().unwrap(), None, &[""]).is_err(), "a folder");
+        if cfg!(unix) {
+            assert!(program_exts(d.join("bin/plain").to_str().unwrap(), None, &[""]).is_err(), "no execute bit");
+            assert!(program_exts("plain", Some(bin.as_os_str()), &[""]).is_err(), "no execute bit");
+        }
+        // Any other path is refused, even when it leads to a program from here.
+        for name in ["./p", "bin/p", "../p", ".", "..", "p/"] {
+            let e = program_exts(name, Some(bin.as_os_str()), &[""]).unwrap_err();
+            assert!(e.contains("relative path"), "{name}: {e}");
+        }
+        assert_eq!(program_exts("", Some(bin.as_os_str()), &[""]), Err("no program is named".into()));
+    }
+
+    #[test]
+    fn windows_finds_a_program_by_its_extensions_bare_or_absolute() {
+        let tmp = tempfile::tempdir().unwrap();
+        let d = tmp.path();
+        write(&d.join("bin/npx.cmd"), 0o755);
+        let bin = d.join("bin");
+        assert_eq!(program_exts("npx", Some(bin.as_os_str()), WINDOWS_PATH_EXTS), Ok(d.join("bin/npx.cmd")));
+        let abs = d.join("bin/npx");
+        assert_eq!(program_exts(abs.to_str().unwrap(), None, WINDOWS_PATH_EXTS), Ok(d.join("bin/npx.cmd")));
+        assert!(program_exts(abs.to_str().unwrap(), None, &[""]).is_err());
     }
 }
