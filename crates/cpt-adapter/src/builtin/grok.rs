@@ -227,6 +227,7 @@ impl Adapter for Grok {
             // launch (refusals.project_files).
             mcp: Some(McpLoading::default()),
             memory: Vec::new(),
+            home_private: Vec::new(),
             endpoint_setting: None,
         }
     }

@@ -175,6 +175,8 @@ impl Adapter for Claude {
             // Its transcripts and its memory per project; its sign-in (.credentials.json) and
             // settings are elsewhere in the folder.
             memory: strings(&["projects/"]),
+            // Its own folder and settings file when cpt does not start it.
+            home_private: strings(&[".claude/", ".claude.json"]),
             // What the agent was seen to load at its start, by a probe (2026-12-10: a
             // codeword in each candidate file, the agent asked for the codewords it was given).
             instructions: strings(&[
