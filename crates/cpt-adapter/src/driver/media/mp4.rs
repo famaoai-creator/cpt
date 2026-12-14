@@ -22,7 +22,8 @@ pub fn next_box<'a>(data: &mut &'a [u8]) -> Option<([u8; 4], &'a [u8])> {
 
 /// The frames of a fragmented MP4 with one video track (the approved encoder's output):
 /// `ftyp`, `moov`, then `moof`/`mdat` pairs, each fragment one `traf` whose `trun`s count
-/// its frames, and `mfra` last. `None`: not that, or truncated.
+/// its frames, and `mfra` last. Box sizes are read as [`next_box`] reads them. `None`: not
+/// that, or truncated.
 pub fn fragmented_frames(mut bytes: &[u8]) -> Option<u64> {
     for expected in [b"ftyp", b"moov"] {
         if &next_box(&mut bytes)?.0 != expected {
@@ -69,13 +70,14 @@ fn fragment_frames(mut fragment: &[u8]) -> Option<u64> {
     (frames > 0).then_some(frames)
 }
 
-/// Whether `data` is a whole MP4 with a video track and media: `ftyp` first, a
-/// `moov/trak/mdia/hdlr` whose handler is `vide`, and a non-empty `mdat`, every box within
-/// its parent and nothing after the last.
+/// Whether `data` is a whole MP4 with a video track and media: `ftyp` first (its brands at
+/// least 8 bytes), a `moov/trak/mdia/hdlr` whose handler is `vide`, and a non-empty `mdat`,
+/// every box within its parent and nothing after the last.
 pub fn is_video(data: &[u8]) -> bool {
     data.get(4..8) == Some(b"ftyp") && has_box(data, &[b"moov", b"trak", b"mdia", b"hdlr"]) && has_box(data, &[b"mdat"])
 }
 
+// Recurses only along `path` (at most its length deep), never into other boxes.
 fn has_box(mut data: &[u8], path: &[&[u8; 4]]) -> bool {
     let mut found = false;
     while !data.is_empty() {
@@ -143,5 +145,54 @@ mod tests {
         assert_eq!(next_box(&mut d), None);
         let mut d: &[u8] = &[0, 0, 0, 1, b'a', b'b', b'c', b'd', 0, 0, 0, 0, 0, 0, 0, 8];
         assert_eq!(next_box(&mut d), None, "a 64-bit size smaller than its header");
+    }
+
+    // The same boxes written with 64-bit sizes, the last one running to the end.
+    fn atom64(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        [&[0, 0, 0, 1][..], name, &((body.len() + 16) as u64).to_be_bytes(), body].concat()
+    }
+
+    fn to_end(name: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        [&[0, 0, 0, 0][..], name, body].concat()
+    }
+
+    #[test]
+    fn a_box_size_written_another_way_reads_the_same() {
+        for (put, last) in [(atom as fn(&[u8; 4], &[u8]) -> Vec<u8>, atom as fn(&[u8; 4], &[u8]) -> Vec<u8>), (atom64, atom64), (atom, to_end)] {
+            let fragment = put(b"moof", &put(b"traf", &put(b"trun", &[0, 0, 0, 0, 0, 0, 0, 3])));
+            let bytes = [put(b"ftyp", &[]), put(b"moov", &[]), fragment, put(b"mdat", b"x"), last(b"mfra", &[])].concat();
+            assert_eq!(fragmented_frames(&bytes), Some(3));
+            let empty = [put(b"ftyp", &[]), put(b"moov", &[]), put(b"moof", &put(b"traf", &[])), put(b"mdat", b"x"), last(b"mfra", &[])].concat();
+            assert_eq!(fragmented_frames(&empty), None, "a fragment without frames");
+            let hdlr = put(b"hdlr", b"00000000vide");
+            let video = [put(b"ftyp", b"isom0000"), put(b"moov", &put(b"trak", &put(b"mdia", &hdlr))), last(b"mdat", b"Y")].concat();
+            assert!(is_video(&video));
+            assert!(!is_video(&[put(b"ftyp", b"isom0000"), last(b"mdat", b"Y")].concat()), "no video track");
+        }
+    }
+
+    #[test]
+    fn any_change_to_one_byte_is_read_without_a_panic() {
+        let run = atom(b"trun", &[0, 0, 0, 0, 0, 0, 0, 5]);
+        let fragmented = [atom(b"ftyp", &[]), atom(b"moov", &[]), atom(b"moof", &atom(b"traf", &run)), atom(b"mdat", b"x"), atom(b"mfra", &[])].concat();
+        let hdlr = atom(b"hdlr", b"00000000vide");
+        let video = [atom(b"ftyp", b"isom0000"), atom(b"moov", &atom(b"trak", &atom(b"mdia", &hdlr))), atom(b"mdat", b"Y")].concat();
+        // The trun's sample_count: the only bytes that may change the count read.
+        let trun = fragmented.windows(4).position(|w| w == b"trun").unwrap();
+        let count = trun + 8..trun + 12;
+        for sample in [fragmented, video] {
+            for i in 0..sample.len() {
+                for byte in [0, 1, 7, 8, 0x7f, 0xff] {
+                    let mut mutated = sample.clone();
+                    mutated[i] = byte;
+                    if let Some(frames) = fragmented_frames(&mutated) {
+                        assert!(frames == 5 || count.contains(&i), "byte {i} set to {byte} read {frames} frames");
+                    }
+                    is_video(&mutated);
+                    let mut rest = mutated.as_slice();
+                    while next_box(&mut rest).is_some() {}
+                }
+            }
+        }
     }
 }
