@@ -1,7 +1,7 @@
 use cpt_services::{
     act::Fate,
     dialog, intake,
-    queue::{State, Store},
+    queue::{Said, State, Store, Terminal},
 };
 use serde_json::json;
 use std::collections::HashMap;
@@ -13,7 +13,7 @@ fn sync_preserves_dialogs_first_match_and_retention_boundary() {
         "title":"Where?","created":0,"from":"ext:notes","state":"open"
     }]}))
     .unwrap();
-    let wait = |carries| ("b".to_string(), "accept".into(), "work:b:w1".into(), "Review".into(), vec![], carries, "v1".into());
+    let wait = |carries| ("b".to_string(), "accept".into(), "work:b:w1".into(), Said::new("Review", carries), vec![], carries, "v1".into());
     let keep = HashMap::from([("b".to_string(), 10)]);
     store.sync("t", vec![wait(true)], &keep, 1);
     store.sync("t", vec![wait(true), wait(false)], &keep, 2);
@@ -65,7 +65,7 @@ fn sync_reissues_changed_decisions_and_never_adopts_an_unbound_legacy_id() {
         "title":"old","created":0,"from":"cpt","state":"open"
     }]}))
     .unwrap();
-    let wait = |version: &str, carries| ("b".to_string(), "accept".into(), "work:b:w1".into(), "Review".into(), vec![], carries, version.into());
+    let wait = |version: &str, carries| ("b".to_string(), "accept".into(), "work:b:w1".into(), Said::new("Review", carries), vec![], carries, version.into());
     let keep = HashMap::new();
     for (n, (tree, version, carries)) in [("A", "v1", false), ("B", "v1", false), ("A", "v2", false), ("A", "v2", true)].into_iter().enumerate() {
         store.sync(tree, vec![wait(version, carries)], &keep, n as i64);
@@ -119,10 +119,12 @@ fn decision_questions_preserve_subjects_choices_and_visibility() {
         assert_eq!(q.reply_scope(), scope);
         assert_eq!(q.target_sha256.as_deref(), Some("v1"));
     }
-    assert_eq!(qs[1].title, format!("send s1 on mail to c (thread thread):\n{message}"));
+    let shown = |q: &cpt_services::queue::Question<String>| q.title.at_terminal(Terminal::person()).to_owned();
+    assert_eq!(shown(&qs[1]), format!("send s1 on mail to c (thread thread):\n{message}"));
+    assert_eq!(qs[1].title.own(), None, "an envelope that carries is carried text");
     assert!(!qs[1].channel_text(true).contains("last line"));
-    assert_eq!(qs[2].title, "write a1 (reversible) as conn:post for matter m1 — a filter flagged: pii:\n{}");
-    assert_eq!(qs[6].title, "change on b's agenda (from cal): Meet — 10 – 11");
+    assert_eq!(shown(&qs[2]), "write a1 (reversible) as conn:post for matter m1 — a filter flagged: pii:\n{}");
+    assert_eq!(qs[6].title.own(), Some("change on b's agenda (from cal): Meet — 10 – 11"));
 }
 
 #[test]
@@ -146,11 +148,11 @@ fn the_question_about_a_delivered_work_says_that_its_matter_ended() {
     let ask = |ended| Decision::Work { id: "w", goal: "Review".into(), ended }.waiting("b".to_owned(), "v1".into());
     let mut store = Store::<String>::default();
     store.sync("tree", vec![ask(Some("its matter m1 was abandoned"))], &HashMap::new(), 1);
-    assert_eq!(store.questions[0].title, "work w: Review — its matter m1 was abandoned: nobody waits for it");
+    assert_eq!(store.questions[0].title.own(), Some("work w: Review — its matter m1 was abandoned: nobody waits for it"));
     assert_eq!(store.questions[0].options.join(" "), "accept rework reject");
     let mut store = Store::<String>::default();
     store.sync("tree", vec![ask(None)], &HashMap::new(), 1);
-    assert_eq!(store.questions[0].title, "work w: Review", "a work of a matter under way is asked about as before");
+    assert_eq!(store.questions[0].title.own(), Some("work w: Review"), "a work of a matter under way is asked about as before");
 }
 
 #[test]

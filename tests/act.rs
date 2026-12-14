@@ -852,7 +852,7 @@ fn a_keyed_act_rule_decides_at_the_matter_tick_and_a_key_that_says_no_leaves_the
     // What it waits for is said, in the list and in the person's queue.
     assert!(t.acts()[0]["waits"].as_str().is_some_and(|w| w.contains("the keys of rule") && w.contains("next tick")), "{:?}", t.acts());
     let qs = cpt::queue::sync(&t.root, &t.state, 1).unwrap();
-    assert!(qs.iter().any(|q| q.decision == "act" && q.title.contains("waits: the keys of rule")), "{qs:?}");
+    assert!(qs.iter().any(|q| q.decision == "act" && q.title.own().is_some_and(|t| t.contains("waits: the keys of rule"))), "{qs:?}");
     // Held: no key is turned, nothing is made.
     cpt::autonomy::hold(&t.root, &t.state, "compartment:company-b", "looking", "person:test").unwrap();
     let (ok, _, all) = t.cpt(&["matter", "tick"]);
@@ -879,7 +879,7 @@ fn a_keyed_act_rule_decides_at_the_matter_tick_and_a_key_that_says_no_leaves_the
     let waiting = t.acts().into_iter().find(|a| a["status"] == "pending").unwrap();
     assert!(waiting["waits"].as_str().is_some_and(|w| w.contains("did not say OK") || w.contains("not asked again")), "{waiting}");
     let qs = cpt::queue::sync(&t.root, &t.state, 2).unwrap();
-    assert!(qs.iter().any(|q| q.state == cpt::queue::State::Open && q.decision == "act" && !q.title.contains("next tick")), "{qs:?}");
+    assert!(qs.iter().any(|q| q.state == cpt::queue::State::Open && q.decision == "act" && q.title.own().is_some_and(|t| !t.contains("next tick"))), "{qs:?}");
 }
 
 #[cfg(target_os = "macos")]

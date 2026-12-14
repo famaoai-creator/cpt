@@ -30,6 +30,7 @@ pub mod budget;
 pub mod bundle;
 pub mod capture;
 pub mod capture_io;
+pub mod carried;
 pub mod cedar;
 pub mod channel;
 pub mod classify;

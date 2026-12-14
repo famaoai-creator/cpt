@@ -269,7 +269,8 @@ fn a_proposed_grant_never_names_a_program_in_the_tree_or_cpts_folders() {
     let p = t.propose(&with(Path::new("/usr/bin/caffeinate")), "keep awake").unwrap();
     let qs = cpt::queue::sync(&t.root, &t.state, 2).unwrap();
     let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
-    assert!(q.title.contains("NAMES PATHS") && q.title.contains("/usr/bin/caffeinate"), "{}", q.title);
+    let title = q.title.own().expect("a proposal is the compartment's own");
+    assert!(title.contains("NAMES PATHS") && title.contains("/usr/bin/caffeinate"), "{title}");
 }
 
 #[test]
@@ -293,7 +294,8 @@ fn a_proposed_grant_gives_programs_by_absolute_path_and_the_queue_flags_words_th
     let p = t.propose(&text, "record").unwrap();
     let qs = cpt::queue::sync(&t.root, &t.state, 2).unwrap();
     let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
-    assert!(q.title.contains("NAMES PATHS") && q.title.contains("/opt/homebrew/bin/ffmpeg"), "{}", q.title);
-    assert!(q.title.contains("NOT ABSOLUTE") && q.title.contains("sh (/") && q.title.contains("work/meetings"), "{}", q.title);
-    assert!(!q.title.contains("only-in-the-body.example (") && !q.title.contains("weekly ("), "{}", q.title);
+    let title = q.title.own().expect("a proposal is the compartment's own");
+    assert!(title.contains("NAMES PATHS") && title.contains("/opt/homebrew/bin/ffmpeg"), "{title}");
+    assert!(title.contains("NOT ABSOLUTE") && title.contains("sh (/") && title.contains("work/meetings"), "{title}");
+    assert!(!title.contains("only-in-the-body.example (") && !title.contains("weekly ("), "{title}");
 }

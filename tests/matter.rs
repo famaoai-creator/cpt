@@ -1087,6 +1087,7 @@ fn the_reviewer_is_asked_only_after_cpts_own_runs_passed_and_is_given_them() {
     work::more_rounds(&p, "w1", 1, "one more try", "person:test").unwrap();
     let r = run(vec![("failure", "t6")]);
     assert_eq!(r.status, work::Status::Open, "{r:?}");
-    let told: Vec<String> = cpt::queue::all(&t.state).unwrap().into_iter().map(|q| q.title).filter(|t| t.contains("rounds")).collect();
+    let told: Vec<String> =
+        cpt::queue::all(&t.state).unwrap().into_iter().filter_map(|q| q.title.own().map(str::to_owned)).filter(|t| t.contains("rounds")).collect();
     assert!(told.len() == 1 && told[0].contains("a run cpt made before its review still fails"), "{told:?}");
 }

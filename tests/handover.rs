@@ -263,7 +263,7 @@ fn a_drop_source_refuses_a_bundle_whose_manifest_does_not_match() {
     assert!(works.iter().all(|w| !w.goal.contains("tampered")));
     // The person is told of the refused bundle, once.
     let told = queue::all(&state).unwrap();
-    assert!(told.iter().any(|q| q.title.contains("tampered") && q.title.contains("changed since it was packed")), "{told:?}");
+    assert!(told.iter().any(|q| q.title.own().is_some_and(|t| t.contains("tampered") && t.contains("changed since it was packed"))), "{told:?}");
     intake::poll(&Ctx { root: &root, state: &state, now: 1001, force: false }, None, &NoPull).unwrap();
     assert_eq!(queue::all(&state).unwrap().len(), told.len());
 }
