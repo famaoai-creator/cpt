@@ -349,7 +349,7 @@ Documents and media (engines the data's label allows; checked and logged):
   cpt document pdf rotate <in> --degrees 90 [--pages 1] -o <out>        [--force]
   cpt document pdf merge <in...> -o <out>                               [--force]
   cpt document pdf metadata <in> --set title=... -o <out>               [--force]
-  cpt document pdf stamp <in> --image <png> [--pages 1] [--x 36 --y 36 --width 144] -o <out>
+  cpt document pdf stamp <in> --image <png> [--pages 1] [--x 36 --y 36 --width 144] [--height <points>] -o <out> [--force]
   cpt document pdf encrypt <in> --password pw [--owner-password pw] -o <out>   [--force]
   cpt document pdf decrypt <in> [--password pw] -o <out>                      [--force]
   cpt document pdf replace-text <in> --replace find=replace [--pages 1] -o <out> [--force]

@@ -533,3 +533,65 @@ fn pdf_watermark_text_validates_font_coverage_and_bounds() {
     assert!(ops::pdf_watermark_text(&input, "X", font, 5.0, 0.25, 45.0, None).is_err());
     assert!(ops::pdf_watermark_text(&input, "X", font, 48.0, 0.0, 45.0, None).is_err());
 }
+
+#[test]
+fn overlay_defaults_and_page_selection() {
+    let pdf = text_pdf_bytes("target");
+    let (pdf, _) = ops::pdf_merge(&[&pdf, &pdf]).unwrap();
+    let stamp = ops::Stamp::parse(None, None, None, None).unwrap();
+    let png = include_bytes!("fixtures/scan.png");
+    let (_, report) = stamp.apply(&pdf, png, Some("2")).unwrap();
+    assert_eq!(report.changed["pages"], serde_json::json!([2]));
+    assert_eq!(report.changed["x"], 36.0);
+    assert_eq!(report.changed["y"], 36.0);
+    assert_eq!(report.changed["width"], 144.0);
+    assert!((report.changed["height"].as_f64().unwrap() - 86.4).abs() < 0.001);
+    assert!(stamp.apply(&pdf, png, Some("3")).unwrap_err().contains("does not exist"));
+
+    let mark = ops::Watermark::parse("DRAFT", None, None, None).unwrap();
+    let (_, report) = mark.apply(&pdf, include_bytes!("fixtures/DejaVuSans.ttf"), None).unwrap();
+    assert_eq!(report.changed["pages"], serde_json::json!([1, 2]));
+    assert_eq!(report.changed["size"], 48.0);
+    assert_eq!(report.changed["degrees"], 45.0);
+    assert!((report.changed["opacity"].as_f64().unwrap() - 0.2).abs() < 0.001);
+    assert!(!report.warnings.is_empty());
+}
+
+#[test]
+fn overlay_rejects_invalid_parameters_before_loading_documents() {
+    for height in ["0", "-1", "NaN", "inf", "2001", "x", "1e-9"] {
+        assert!(ops::Stamp::parse(None, None, None, Some(height)).unwrap_err().contains("--height"));
+    }
+    assert!(ops::Stamp::parse(Some("-10"), None, Some("2000"), Some("1")).is_ok());
+    assert!(ops::Stamp::parse(None, Some("1000001"), None, None).unwrap_err().contains("--y"));
+    assert!(ops::Watermark::parse("DRAFT", None, Some("0"), None).unwrap_err().contains("--opacity"));
+    assert!(ops::Watermark::parse("DRAFT", Some("201"), None, None).unwrap_err().contains("--size"));
+    assert!(ops::Watermark::parse("DRAFT", None, None, Some("NaN")).unwrap_err().contains("--degrees"));
+    assert!(ops::Watermark::parse(&"字".repeat(200), Some("6"), Some("0.01"), Some("-45")).is_ok());
+    assert!(ops::Watermark::parse(&"字".repeat(201), None, None, None).is_err());
+}
+
+#[test]
+fn stamp_reports_color_depth_conversion() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb16(2, 1).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    let stamp = ops::Stamp::parse(None, None, None, None).unwrap();
+    let (_, report) = stamp.apply(&text_pdf_bytes("target"), png.get_ref(), None).unwrap();
+    assert_eq!(report.changed["height"], 72.0);
+    assert!(report.warnings.iter().any(|warning| warning.contains("16-bit")));
+}
+
+#[test]
+fn overlay_page_selection_rejects_empty_or_invalid_indices_and_collapses_overlap() {
+    let pdf = text_pdf_bytes("one");
+    let png = include_bytes!("fixtures/pixel.png");
+    for pages in [&[][..], &[usize::MAX][..]] {
+        assert!(ops::pdf_stamp_png(&pdf, png, 0., 0., 20., 20., Some(pages)).is_err());
+    }
+    let font = include_bytes!("fixtures/DejaVuSans.ttf");
+    let (_, report) = ops::pdf_watermark_text(&pdf, "TEST", font, 24., 0.5, 0., Some(&[0, 0])).unwrap();
+    assert_eq!(report.changed["pages"], serde_json::json!([1]));
+    let mark = ops::Watermark::parse("TEST", None, None, None).unwrap();
+    assert!(mark.apply(&pdf, font, Some("2")).unwrap_err().contains("does not exist"));
+    assert_eq!(ops::parse_page_spec("3-5,2-4,1", 5).unwrap(), [2, 3, 4, 1, 0]);
+}

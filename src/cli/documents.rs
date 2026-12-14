@@ -26,6 +26,7 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
     let mut pages: Option<&str> = None;
     let mut degrees: Option<&str> = None;
     let mut force = false;
+    let mut flags = Vec::new();
     let mut pairs: Vec<(String, String)> = Vec::new();
     let mut cells: Vec<cpt_document::ops::CellSet> = Vec::new();
     let mut sets: Vec<(String, String)> = Vec::new();
@@ -36,6 +37,9 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
     // pdf's sub-operation is positional too (extract/rotate/...).
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        if rest[0] == "pdf" && a.starts_with('-') {
+            flags.push(*a);
+        }
         let mut val = || it.next().copied().ok_or(format!("{a} needs a value"));
         match *a {
             "-o" | "--out" => out = Some(val()?),
@@ -166,6 +170,27 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
         }
         "pdf" => {
             let sub = positional.first().copied().ok_or_else(|| usage_of(&["document", "pdf"]))?;
+            if matches!(sub, "stamp" | "watermark") {
+                if positional.len() != 2 {
+                    return Err(format!("cpt document pdf {sub} needs exactly one input PDF").into());
+                }
+                let mut seen = std::collections::HashSet::new();
+                for flag in flags {
+                    let flag = if flag == "-o" { "--out" } else { flag };
+                    let common = matches!(flag, "--out" | "--force" | "--pages");
+                    let supported = if sub == "stamp" {
+                        matches!(flag, "--image" | "--x" | "--y" | "--width" | "--height")
+                    } else {
+                        matches!(flag, "--font" | "--text" | "--size" | "--opacity" | "--degrees")
+                    };
+                    if !common && !supported {
+                        return Err(format!("pdf {sub} does not support {flag}").into());
+                    }
+                    if !seen.insert(flag) {
+                        return Err(format!("pdf {sub}: specify {flag} only once").into());
+                    }
+                }
+            }
             match sub {
                 "extract" | "delete" | "reorder" => {
                     let input = positional.get(1).ok_or("cpt document pdf needs an input file")?.to_string();
@@ -195,10 +220,7 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
                     let inputs = [Path::new(&input)];
                     let request = cpt::document::OpRequest { op: "rotate", inputs: &[inputs[0]], output: &output, force };
                     let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
-                        let spec_pages = match pages {
-                            Some(spec) => Some(cpt_document::ops::parse_page_spec(spec, cpt_document::ops::pdf_page_count(bytes[0])?)?),
-                            None => None,
-                        };
+                        let spec_pages = cpt_document::ops::pdf_pages(bytes[0], pages)?;
                         let (out_bytes, report) = cpt_document::ops::pdf_rotate(bytes[0], degrees, spec_pages.as_deref())?;
                         Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
                     })?;
@@ -263,10 +285,7 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
                     let inputs = [Path::new(&input)];
                     let request = cpt::document::OpRequest { op: "replace-text", inputs: &inputs, output: &output, force };
                     let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
-                        let spec_pages = match pages {
-                            Some(spec) => Some(cpt_document::ops::parse_page_spec(spec, cpt_document::ops::pdf_page_count(bytes[0])?)?),
-                            None => None,
-                        };
+                        let spec_pages = cpt_document::ops::pdf_pages(bytes[0], pages)?;
                         let (out_bytes, report) = cpt_document::ops::pdf_replace_text(bytes[0], &pairs, spec_pages.as_deref())?;
                         let mut detail = report.changed;
                         detail["warnings"] = json!(report.warnings);
@@ -276,24 +295,13 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
                 }
                 "watermark" => {
                     let input = positional.get(1).ok_or("cpt document pdf watermark needs an input file")?.to_string();
-                    let text = text.ok_or("--text is required")?.to_string();
-                    let font = font_path.ok_or("--font <ttf|otf> is required")?.to_string();
+                    let watermark = cpt_document::ops::Watermark::parse(text.ok_or("--text is required")?, size, opacity, degrees)?;
+                    let font = font_path.ok_or("--font <ttf|otf> is required")?;
                     let output = need_out(&[])?;
-                    let num = |v: Option<&str>, default: f32, name: &str| -> Result<f32, String> {
-                        v.map(|s| s.parse::<f32>().map_err(|_| format!("{name} is a number"))).transpose().map(|x| x.unwrap_or(default))
-                    };
-                    let size = num(size, 48.0, "--size")?;
-                    let opacity = num(opacity, 0.2, "--opacity")?;
-                    let degrees = num(degrees, 45.0, "--degrees")?;
-                    let inputs = [Path::new(&input), Path::new(&font)];
+                    let inputs = [Path::new(&input), Path::new(font)];
                     let request = cpt::document::OpRequest { op: "watermark", inputs: &inputs, output: &output, force };
                     let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
-                        let spec_pages = match pages {
-                            Some(spec) => Some(cpt_document::ops::parse_page_spec(spec, cpt_document::ops::pdf_page_count(bytes[0])?)?),
-                            None => None,
-                        };
-                        let (out_bytes, report) =
-                            cpt_document::ops::pdf_watermark_text(bytes[0], &text, bytes[1], size, opacity, degrees, spec_pages.as_deref())?;
+                        let (out_bytes, report) = watermark.apply(bytes[0], bytes[1], pages)?;
                         let mut detail = report.changed;
                         detail["warnings"] = json!(report.warnings);
                         Ok(cpt::document::OpResult { bytes: out_bytes, detail })
@@ -306,25 +314,13 @@ pub(crate) fn document_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
                     let output = need_out(&[])?;
                     // The stamp image is an input of the operation: it is read and logged too.
                     let inputs = [Path::new(&input), Path::new(&image)];
-                    let num = |v: Option<&str>, default: f32| -> Result<f32, String> {
-                        v.map(|s| s.parse::<f32>().map_err(|_| "coordinates are numbers".to_string())).transpose().map(|x| x.unwrap_or(default))
-                    };
-                    let (x, y, width, height) = (num(x, 36.0)?, num(y, 36.0)?, num(width, 144.0)?, num(height, 0.0)?);
+                    let stamp = cpt_document::ops::Stamp::parse(x, y, width, height)?;
                     let request = cpt::document::OpRequest { op: "stamp", inputs: &inputs, output: &output, force };
                     let receipt = cpt::document::run_op(&request, cwd, &who, move |bytes| {
-                        let (pdf, png) = (bytes[0], bytes[1]);
-                        let height = if height > 0.0 {
-                            height
-                        } else {
-                            let (pw, ph) = cpt_document::ops::png_dimensions(png).ok_or("the stamp image is not a readable PNG")?;
-                            width * ph as f32 / pw as f32
-                        };
-                        let spec_pages = match pages {
-                            Some(spec) => Some(cpt_document::ops::parse_page_spec(spec, cpt_document::ops::pdf_page_count(pdf)?)?),
-                            None => None,
-                        };
-                        let (out_bytes, report) = cpt_document::ops::pdf_stamp_png(pdf, png, x, y, width, height, spec_pages.as_deref())?;
-                        Ok(cpt::document::OpResult { bytes: out_bytes, detail: report.changed })
+                        let (out_bytes, report) = stamp.apply(bytes[0], bytes[1], pages)?;
+                        let mut detail = report.changed;
+                        detail["warnings"] = json!(report.warnings);
+                        Ok(cpt::document::OpResult { bytes: out_bytes, detail })
                     })?;
                     print_json("", &cpt::document::receipt(receipt));
                 }

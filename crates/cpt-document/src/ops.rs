@@ -3,6 +3,9 @@
 //! governance, audit and atomic writes. Every output is a complete document —
 //! partial writes are impossible by construction.
 
+pub(crate) mod overlay;
+pub use overlay::{Stamp, Watermark};
+
 use pdf_oxide::editor::DocumentEditor;
 use serde::{Deserialize, Serialize};
 use std::io::Cursor;
@@ -30,6 +33,7 @@ fn open_editor(bytes: &[u8]) -> Result<DocumentEditor, String> {
 /// Pages a 1-based spec names: `1-3,5`. Every page must exist in `page_count`.
 pub fn parse_page_spec(spec: &str, page_count: usize) -> Result<Vec<usize>, String> {
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for part in spec.split(',') {
         let part = part.trim();
         if part.is_empty() {
@@ -45,12 +49,12 @@ pub fn parse_page_spec(spec: &str, page_count: usize) -> Result<Vec<usize>, Stri
         if from == 0 || to == 0 || from > to {
             return Err(format!("bad page range {part:?}: pages are 1-based and a range is low-high"));
         }
+        if to > page_count {
+            return Err(format!("page {to} does not exist (document has {page_count} pages)"));
+        }
         for page in from..=to {
-            if page > page_count {
-                return Err(format!("page {page} does not exist (document has {page_count} pages)"));
-            }
             let zero = page - 1;
-            if !out.contains(&zero) {
+            if seen.insert(zero) {
                 out.push(zero);
             }
         }
@@ -65,6 +69,11 @@ pub fn parse_page_spec(spec: &str, page_count: usize) -> Result<Vec<usize>, Stri
 pub fn pdf_page_count(bytes: &[u8]) -> Result<usize, String> {
     let mut editor = open_editor(bytes)?;
     pdf_oxide::editor::EditableDocument::page_count(&mut editor).map_err(|e| e.to_string())
+}
+
+/// Resolve a page range only when supplied. None means all pages.
+pub fn pdf_pages(input: &[u8], spec: Option<&str>) -> Result<Option<Vec<usize>>, String> {
+    spec.map(|spec| parse_page_spec(spec, pdf_page_count(input)?)).transpose()
 }
 
 /// The pages of the document, in an order the caller gives: extract keeps exactly
@@ -255,7 +264,7 @@ pub fn pptx_remove_slides(input: &[u8], slides: &[usize]) -> Result<(Vec<u8>, Op
 /// in points. `pages` is 0-based; None stamps every page. The stamp is appended as
 /// an incremental update, so original page content bytes are preserved.
 pub fn pdf_stamp_png(input: &[u8], png: &[u8], x: f32, y: f32, width: f32, height: f32, pages: Option<&[usize]>) -> Result<(Vec<u8>, OpReport), String> {
-    crate::pdf_lowlevel::pdf_stamp_png_lowlevel(input, png, x, y, width, height, pages)
+    crate::pdf_lowlevel::pdf_stamp_png_lowlevel(input, png, x, y, width, height, overlay::Pages::Indices(pages))
 }
 
 /// The dimensions of a PNG, for aspect-preserving stamp placement.
@@ -355,5 +364,5 @@ pub fn pdf_watermark_text(
     degrees: f32,
     pages: Option<&[usize]>,
 ) -> Result<(Vec<u8>, OpReport), String> {
-    crate::pdf_edit::pdf_watermark_text(input, text, font, size, opacity, degrees, pages)
+    crate::pdf_edit::pdf_watermark_text(input, text, font, size, opacity, degrees, overlay::Pages::Indices(pages))
 }

@@ -99,14 +99,15 @@ macOS でなくても、`textutil` なしで Office の文書を読めます。
 - **スライドを除く**：`cpt document pptx filter <in> --remove 2,4 -o <out>`。zip の package の段で、スライドの一覧、関係、スライドとノートの part、Content_Types の項目をすべて除きます。非表示にするだけでは機密のスライドの bytes が残るので、そうしません。見慣れない XML の構造は推測せず error にします。すべてを除くことはできません。`--slides` も同じ意味で受け付けます。
 - **PDF のページ**：`pdf extract|delete|reorder --pages 1-3,5`、`pdf rotate --degrees 90`、`pdf merge`、`pdf metadata --set key=value`（title / author / subject / keywords / producer）。
 - **PDF の暗号**：`pdf encrypt`（AES-256）と `pdf decrypt`。password は `--password` か `CPT_DOCUMENT_PASSWORD` で渡します。引数は process の一覧から見えるので、環境変数を勧めます。password は受け取りにも監査にも書きません。
-- **PDF の画像の押印**：`pdf stamp --image <png>`。座標は point、原点は左下で、高さを省けば PNG の縦横比を保ちます。PNG は操作の2つ目の入力として判定・監査します。
+- **押印・透かしの対象**：入力 PDF は1つです。`--pages 1-3,5` のように指定し、省略すると全ページが対象です。範囲が重なるページも1回だけ処理します。同じオプションの複数指定と、その操作で使えないオプションは入力の読み取り前に断ります。
+- **PDF の画像の押印**：`pdf stamp --image <png>`。座標は point、原点は左下で、既定の位置は (36, 36)、幅は 144 です。幅と高さは 0 より大きく 2000 以下（小数点以下6桁でゼロになる値を除く）で、高さを省略したときだけ PNG の縦横比を保ちます。16 bit PNG を 8 bit に変換した場合は `result.detail.warnings` に記録します。PNG は操作の2つ目の入力として判定・監査します。
   - 書き込みは `lopdf` による incremental update です。入力の bytes をそのまま先頭に残し、既存の content stream を作り直さず、新しい画像・mask・content と、変えたページと resource だけを後ろに足します。無関係の object が書き直しで変わらないようにするためです。
   - 画像は8bit の DeviceGray / DeviceRGB の XObject として埋め、alpha は `/SMask` にします。16bit は8bit に落とし、警告にします。16,777,216 ピクセルを超える PNG は展開前に断ります。
   - 親から継いだ resource や、ページ間で共有される resource は直接変えず、対象のページに写してから名前（`/CptIm<N>`、ぶつかれば suffix つき）を足します。
   - 出力を読み直し、画像がページの resource に載ったことを確かめてから返します。暗号化された PDF と、xref が壊れて復元の走査が要る PDF は error にします。
   - この操作だけ `lopdf` を使うのは、`pdf_oxide 0.3.78` の overlay では画像の XObject と resource の登録が保存されず、描画されないためです。
 - **PDF の限られた text の置換**：`pdf replace-text --replace find=replace [--pages]`。抜き出した1つの span の中の一致だけを置き換えます。元の span の範囲は destructive redaction で取り除き、置換後の文字を base-14 の font で描き直します。回転や変形のある span、span をまたぐ一致、WinAnsi に入らない置換、他の span と重なる場合、redaction が安全と判断できない場合は、出力を作らず error にします。空の置換は redaction と区別するため断ります。font の見た目は近似です。
-- **PDF の透かし**：`pdf watermark --text ... --font <ttf|otf> [--size] [--opacity] [--degrees]`。渡された font の glyph の輪郭を `ttf-parser` で読み、vector の path として中央に描きます。font が持っていれば日本語も描けます。透かしは `/Watermark` の artifact で、選べる文字ではありません。font は2つ目の入力として判定・監査します。
+- **PDF の透かし**：`pdf watermark --text ... --font <ttf|otf> [--size] [--opacity] [--degrees]`。既定値は 48 point、不透明度 0.2、回転角 45 度です。文字は1行200文字以内、サイズは 6〜200 point、不透明度は 0.01〜1 で、濃淡で近似します。渡された font の glyph の輪郭を `ttf-parser` で読み、vector の path として中央に描きます。font が持っていれば日本語も描けます。透かしは `/Watermark` の artifact で、選べる文字ではありません。font は2つ目の入力として判定・監査します。
 - **生成**：`cpt document render <in.md|design.json> --to pptx|docx|xlsx|pdf -o <out> [--font ttf]`。
   - `.json` なら design、それ以外は Markdown として読みます（受け取りの `detail.input` に残ります）。入力の上限は 8MiB です。
   - Markdown は Office では `office_oxide` の IR を、PDF では `pdf_oxide` の builder を通します。
