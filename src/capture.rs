@@ -457,11 +457,12 @@ pub fn run(
     };
     crate::expiry::allows_now(&place.root, &label, crate::expiry::Use::Any).map_err(|why| format!("capture requires an active compartment: {why}"))?;
     let mut backend: Backend = serde_json::from_value(reg.settings.clone()).map_err(|e| e.to_string())?;
-    let (default_input, default_output) = cpt_adapter::driver::media::audio_defaults(&reg.settings);
-    if cfg!(feature = "cpal-input") && default_input && reg.settings.get("stream_input").is_none() {
+    let (default_input, _) = cpt_adapter::driver::media::audio_defaults(&reg.settings);
+    let (native_input, native_output) = cpt_adapter::driver::media::native_audio(&reg.settings, cfg!(feature = "cpal-input"), cfg!(feature = "cpal-playback"));
+    if native_input {
         backend.stream_input = StreamInput::Cpal;
     }
-    if cfg!(feature = "cpal-playback") && default_output && reg.settings.get("playback_output").is_none() {
+    if native_output {
         backend.playback_output = cpt_adapter::driver::media::PlaybackOutput::Cpal { device_id: None, volume_percent: None };
     }
     if !backend.folder.is_absolute() || backend.folder.canonicalize().map_err(|e| format!("{}: {e}", backend.folder.display()))? != place.dir {

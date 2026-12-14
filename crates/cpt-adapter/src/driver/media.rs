@@ -79,6 +79,15 @@ pub fn audio_defaults(settings: &serde_json::Value) -> (bool, bool) {
     (settings.get("ffmpeg").is_none(), settings.get("ffplay").is_none())
 }
 
+/// Whether a media registration's live input and its playback fall to the native (CPAL)
+/// device driver: where this cpt was built with it (`cpal_input`, `cpal_playback`) and the
+/// registration chooses neither a backend (`stream_input`, `playback_output`) nor the
+/// external program it would run (see [`audio_defaults`]). Otherwise what it says applies.
+pub fn native_audio(settings: &serde_json::Value, cpal_input: bool, cpal_playback: bool) -> (bool, bool) {
+    let (input, output) = audio_defaults(settings);
+    (cpal_input && input && settings.get("stream_input").is_none(), cpal_playback && output && settings.get("playback_output").is_none())
+}
+
 pub struct AvFoundation;
 
 /// Linux: audio through PulseAudio (or PipeWire's PulseAudio server), whose monitor
@@ -633,6 +642,18 @@ mod tests {
         assert_eq!(audio_defaults(&serde_json::json!({})), (true, true));
         assert_eq!(audio_defaults(&serde_json::json!({"ffmpeg":"path"})), (false, true));
         assert_eq!(audio_defaults(&serde_json::json!({"ffplay":"path"})), (true, false));
+    }
+
+    #[test]
+    fn native_audio_needs_the_build_and_yields_to_any_explicit_choice() {
+        assert_eq!(native_audio(&serde_json::json!({}), true, true), (true, true));
+        assert_eq!(native_audio(&serde_json::json!({}), false, true), (false, true));
+        assert_eq!(native_audio(&serde_json::json!({}), true, false), (true, false));
+        assert_eq!(native_audio(&serde_json::json!({"ffmpeg":"path"}), true, true), (false, true));
+        assert_eq!(native_audio(&serde_json::json!({"ffplay":"path"}), true, true), (true, false));
+        assert_eq!(native_audio(&serde_json::json!({"stream_input":"ffmpeg"}), true, true), (false, true));
+        assert_eq!(native_audio(&serde_json::json!({"stream_input":"cpal"}), true, true), (false, true), "explicit: deserialized as said");
+        assert_eq!(native_audio(&serde_json::json!({"playback_output":{"backend":"ffplay"}}), true, true), (true, false));
     }
 
     #[test]
