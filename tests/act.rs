@@ -1477,8 +1477,10 @@ fn the_factorys_implementer_tests_its_own_matter_and_cannot_pass_verify_by_it() 
     assert!(ok, "{all}");
     let asked: toml::Value = toml::from_str(&fs::read_to_string(kit.join("kit.toml")).unwrap()).unwrap();
     let request = |k: &str| asked["request"][k].as_str().unwrap().replace("<compartment>", "company-b");
-    let sha = cpt::audit::sha256_hex(&fs::read(kit.join("processes/develop.toml")).unwrap());
-    fs::write(t.root.join("b/.label.toml"), format!("compartment = \"company-b\"\n{}", request("label").replace("filled-by-cpt-kit-status", &sha))).unwrap();
+    // Each process pinned as `cpt kit status` shows it: develop's first, then watch-base's.
+    let sha = |file: &str| cpt::audit::sha256_hex(&fs::read(kit.join("processes").join(file)).unwrap());
+    let label = request("label").replacen("filled-by-cpt-kit-status", &sha("develop.toml"), 1).replacen("filled-by-cpt-kit-status", &sha("watch-base.toml"), 1);
+    fs::write(t.root.join("b/.label.toml"), format!("compartment = \"company-b\"\n{label}")).unwrap();
     t.policy(&request("autonomy"));
     // A stand-in for the dev connector: every tool says it succeeded.
     let fake = FAKE.replace("\"isError\": False", "\"isError\": False, \"structuredContent\": {\"status\": \"success\"}");

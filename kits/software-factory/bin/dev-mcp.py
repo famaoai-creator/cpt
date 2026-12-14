@@ -79,6 +79,12 @@ Tools:
               that commit already; else an error that names the commit and the checks that
               failed, so cpt holds that one matter and the person is told. Nothing is
               reverted or repaired.
+  watch_base  the base watched apart from any pull request (the process watch-base): its
+              newest commit whose checks ended. Passed, `passed`; failed, an error that names
+              the commit, the failed jobs and the tests their logs name (the definition's
+              failures.names), once per commit as above, so cpt holds the watch and the person
+              is told when the base breaks; told already, `told`; not known, `waits`. Answers
+              the `repo` gh names for DEV_MCP_DEFAULT_DIR and the `base`.
   rerun_not_run the checks of a commit that ended without running (cancelled, no runner:
               gh-review's not_run) run again: the pull request's head, or with `commit` the
               base's newest ended commit or the factory's merge commit. A write outside the
@@ -415,6 +421,10 @@ TOOLS = [{
     "name": "base_checks",
     "description": "After the factory merged the matter's pull request: whether the checks of the commit the merge made on the base passed. Writes nothing to GitHub. Returns status success (passed, passes again, or told already), or error naming the commit and the checks that failed (cpt holds the matter: the person is told, once per commit).",
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}}, "required": ["matter", "repo", "pr"]}
+}, {
+    "name": "watch_base",
+    "description": "The base branch watched apart from any pull request: whether its newest commit whose checks ended passed. Writes nothing to GitHub. Returns status passed, told (it fails, and the person was told of that commit already), waits (not known yet, or not run), or error naming the commit, the failed jobs and the tests their logs name (cpt holds the watch: the person is told, once per commit); with repo and base.",
+    "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}}}
 }, {
     "name": "rerun_not_run",
     "description": "Run again the GitHub Actions jobs of a commit whose checks ended without running (cancelled, no runner): the pull request's head, or `commit` (the base's newest ended commit, or the factory's merge commit). At most DEV_MCP_NOT_RUN_RERUNS times per commit, after DEV_MCP_NOT_RUN_WAIT_MINUTES. Returns status success, again (ran or moved meanwhile), told (no more to ask, the person was told) or error (no more to ask: the person is told now).",
@@ -1427,8 +1437,8 @@ TOLD_KEPT = 100  # the newest commits of a failing base the person was told of, 
 
 def first_to_tell(commit):
     """Whether the person is yet to be told that the base fails at `commit`, recorded at once:
-    whichever comes first, base_checks after the factory's merge or merge_notes of a matter about
-    to be merged (the base broken by anyone), holds its matter and tells; the rest wait without a
+    whichever comes first, base_checks after the factory's merge, merge_notes of a matter about
+    to be merged or watch_base (the base broken by anyone), holds its matter and tells; the rest wait without a
     hold. Kept beside the matters' notes, as `base.told` (a matter's id has no '.'), locked
     while it is read and written, as matters run at once."""
     os.makedirs(REVIEWS, exist_ok=True)
@@ -1689,7 +1699,51 @@ def base_checks(args):
     why = (word.get("why") or f"they did not run ({short(word.get('names', ''))})") if word else "its checks have not all ended"
     return {"status": "error", "commit": sha, "summary": told(f"whether {base} passes at {sha[:12]}, {merged}, is not known: {why}")}, True
 
-SHA = re.compile(r"[0-9a-f]{40,64}")
+def failing(rules, repo, commit):
+    """The checks of `commit` that failed, each with the tests its job's log names (the project
+    definition's failures.names), as one line. What cannot be read is left out, not guessed."""
+    p, bad = project()
+    try:
+        checks, _ = rules.observed(gh_get, repo, commit)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return "(its checks cannot be read now)"
+    out = []
+    for c in [c for c in checks if c["state"] == "failed"][:JOBS_SHOWN]:
+        job = re.search(r"/actions/runs/\d+/job/(\d+)", c["url"])
+        tests = failures_of(job_log(repo, job.group(1)), p["failures"])[0] if job and not bad else []
+        out.append(rules.line(c["name"]) + (f" ({', '.join(tests[:5])}{', …' if len(tests) > 5 else ''})" if tests else ""))
+    return "; ".join(out) or "(no failed check is listed now)"
+
+def watch_base(args):
+    """The base watched apart from any pull request (the process watch-base), so that the person
+    hears of a broken base when it breaks, not when a matter's merge runs into it. The newest
+    commit whose checks ended, as merge_notes looks at it. Failed, and nobody told of that commit
+    yet (base.told, shared with merge_notes and base_checks): an error that names the commit, the
+    jobs that failed and their tests, so cpt holds the watch and its reason tells the person.
+    Told already: `told`. Not known (not ended, not run, not to be read): `waits`, never a hold:
+    the matters about to be merged deal with those. The repository is the one gh names for the
+    base checkout, where the factory opens its pull requests."""
+    if not REVIEWS:
+        return {"status": "error", "summary": "DEV_MCP_REVIEWS is set: the commits told of are kept there"}, True
+    repo = gh(["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"], most=4096).decode("utf-8", "replace").strip()
+    if not REPO.match(repo):
+        return {"status": "error", "summary": told(f"gh names no GitHub repository for {DEFAULT_DIR or 'this folder'}: {repo}")}, True
+    rules = gh_review()
+    try:
+        word = rules.base_of(gh_get, repo, BASE)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        word = {"state": "unknown", "why": f"{type(e).__name__}: {e}"}
+    at, commit = {"repo": repo, "base": BASE}, word.get("commit") or ""
+    if word["state"] == "passed":
+        return {"status": "passed", **at, "commit": commit, "summary": f"{BASE} passes at {commit[:12]}"}, False
+    if word["state"] != "failed":
+        return {"status": "waits", **at, "summary": told(f"whether {BASE} passes is not known now: {word.get('why') or word['state']}")}, False
+    if not first_to_tell(commit):
+        return {"status": "told", **at, "commit": commit, "summary": f"{BASE} fails at {commit[:12]}: you were told already"}, False
+    return {"status": "error", **at, "commit": commit, "failed": word["names"], "summary": told(
+        f"{BASE} fails at {commit[:12]}: {failing(rules, repo, commit)}. No automatic merge until it passes; nothing is reverted")}, True
+
+SHA =re.compile(r"[0-9a-f]{40,64}")
 
 def ended_at(run):
     """When a GitHub Actions run last changed (its end, once completed), in seconds; 0 unknown."""
@@ -2003,7 +2057,7 @@ def call(rid, params):
     tool = {"test": run_tests, FORMER_TEST: former_test, "checks": checks, "project": about, "remove": remove, "rename": rename,
             "publish": publish, "workspace": workspace,
             "release": release, "tidy": tidy, "review_notes": review_notes, "ci_notes": ci_notes,
-            "rerun_failed": rerun_failed, "merge_notes": merge_notes, "merge": merge, "base_checks": base_checks,
+            "rerun_failed": rerun_failed, "merge_notes": merge_notes, "merge": merge, "base_checks": base_checks, "watch_base": watch_base,
             "rerun_not_run": rerun_not_run}.get(name) if isinstance(name, str) else None
     if tool is None:
         error(rid, -32602, "unknown tool")
