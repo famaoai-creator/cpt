@@ -8,6 +8,7 @@ pub mod capture;
 pub mod clock;
 pub mod dialog;
 pub mod intake;
+pub mod judgment;
 pub mod loops;
 pub mod proposal;
 pub mod queue;
