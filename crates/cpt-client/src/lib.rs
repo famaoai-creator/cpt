@@ -675,7 +675,7 @@ impl Cpt {
             .chain(on_path)
             .find(|p| p.is_absolute() && p.is_file())
             .map(Cpt::new)
-            .ok_or_else(|| err("not_found", "cpt is neither beside this program nor on PATH"))
+            .ok_or_else(|| err("not_found", format!("cpt is neither beside this program nor on PATH ({})", platform::SEARCHED)))
     }
 
     /// `cpt caller` (cpt.caller/1): whether this process runs inside an agent session, as
