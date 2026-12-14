@@ -268,37 +268,118 @@ fn projects_ask_cpt_whether_they_run_in_a_session() {
 
 /// The files of unit-test modules declared in their own file (`#[cfg(test)] mod tests;` in
 /// `src/autonomy.rs` is `src/autonomy/tests.rs`): test code, like an inline test module.
-/// Only `#[cfg(test)]` on the line just before `mod <name>;` counts, and a name the same file
-/// also declares without it (in a nested module, say) is not skipped: when unsure, the file
+/// A declaration counts as test code when `#[cfg(test)]` is on the line just before
+/// `mod <name>;`, or when it sits inside an inline module so declared. Inline modules are
+/// followed by brace depth, so `mod inner { #[cfg(test)] mod t; }` in `a.rs` is `a/inner/t.rs`.
+/// A path the same file also declares without it is not skipped: when unsure, the file
 /// stays core code.
 fn test_module_files(files: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for f in files {
         let text = fs::read_to_string(f).unwrap();
-        // Each `mod <name>;` with whether every declaration of that name is under cfg(test).
-        let mut gated: BTreeMap<&str, bool> = BTreeMap::new();
-        let mut previous = "";
-        for line in text.lines().map(str::trim) {
-            let decl = ["mod ", "pub mod ", "pub(crate) mod ", "pub(super) mod "].iter().find_map(|p| line.strip_prefix(p));
-            if let Some(name) = decl.and_then(|l| l.strip_suffix(';')) {
-                let test = previous == "#[cfg(test)]";
-                *gated.entry(name).or_insert(test) &= test;
-            }
-            previous = line;
-        }
         // A module of `x.rs` (or of `x/mod.rs`, `lib.rs`, `main.rs`) lives in `x/` (or beside it).
         let stem = f.file_stem().unwrap().to_string_lossy();
         let dir = if ["mod", "lib", "main"].contains(&stem.as_ref()) { f.parent().unwrap().to_path_buf() } else { f.with_extension("") };
-        for name in gated.into_iter().filter(|(_, test)| *test).map(|(name, _)| name) {
-            out.push(dir.join(format!("{name}.rs")));
-            out.push(dir.join(name).join("mod.rs"));
+        for path in test_module_paths(&text) {
+            out.push(dir.join(format!("{path}.rs")));
+            out.push(dir.join(&path).join("mod.rs"));
         }
     }
     out
 }
 
-/// A file is skipped as unit tests only when its one declaration is under cfg(test): a name
-/// declared plainly as well (a nested test module of the same name) keeps the file core code.
+/// The module paths (`inner/t`) of the file modules `text` declares only under cfg(test).
+fn test_module_paths(text: &str) -> Vec<String> {
+    // Each `mod <name>;` path with whether every declaration of it is under cfg(test).
+    let mut gated: BTreeMap<String, bool> = BTreeMap::new();
+    // The open inline modules: name, under cfg(test), and the depth inside their braces.
+    let mut inline: Vec<(&str, bool, i32)> = Vec::new();
+    let mut depth = 0;
+    let mut string = None;
+    let mut previous = "";
+    for line in text.lines().map(str::trim) {
+        let decl = ["mod ", "pub mod ", "pub(crate) mod ", "pub(super) mod "].iter().find_map(|p| line.strip_prefix(p));
+        let test = previous == "#[cfg(test)]" || inline.iter().any(|m| m.1);
+        let mut opened = None;
+        if let Some(rest) = decl {
+            if let Some(name) = rest.strip_suffix(';') {
+                let path = inline.iter().map(|m| m.0).chain([name]).collect::<Vec<_>>().join("/");
+                *gated.entry(path).or_insert(test) &= test;
+            } else if let Some(name) = rest.split('{').next().map(str::trim).filter(|n| rest.contains('{') && !n.is_empty()) {
+                opened = Some((name, test));
+            }
+        }
+        let before = depth;
+        depth += brace_delta(line, &mut string);
+        if let Some((name, test)) = opened {
+            inline.push((name, test, before + 1));
+        }
+        inline.retain(|m| m.2 <= depth);
+        previous = line;
+    }
+    gated.into_iter().filter(|(_, test)| *test).map(|(path, _)| path).collect()
+}
+
+/// Opening minus closing braces on a line of code, outside line comments and string and char
+/// literals. `string` carries an open string across lines: `Some(0)` a plain one, `Some(n)` a
+/// raw one closed by `"` and n `#`. Block comments are not followed.
+fn brace_delta(line: &str, string: &mut Option<usize>) -> i32 {
+    let mut delta = 0;
+    let mut chars = line.chars().peekable();
+    loop {
+        if let Some(hashes) = *string {
+            // Inside a string: find its end on this line, or carry it to the next.
+            loop {
+                match chars.next() {
+                    None => return delta,
+                    Some('\\') if hashes == 0 => {
+                        chars.next();
+                    }
+                    Some('"') if (0..hashes).all(|_| chars.next_if_eq(&'#').is_some()) => break,
+                    Some(_) => {}
+                }
+            }
+            *string = None;
+        }
+        let Some(c) = chars.next() else { return delta };
+        match c {
+            '/' if chars.peek() == Some(&'/') => return delta,
+            '"' => *string = Some(0),
+            // A raw string (`r"`, `r#"`); `br` too, since the `b` is passed over.
+            'r' if matches!(chars.peek(), Some('"' | '#')) => {
+                let mut hashes = 0;
+                while chars.next_if_eq(&'#').is_some() {
+                    hashes += 1;
+                }
+                if chars.next_if_eq(&'"').is_some() {
+                    *string = Some(hashes);
+                }
+            }
+            // A char literal ('{', '\'') but not a lifetime ('a).
+            '\'' => {
+                let rest: String = chars.clone().take(2).collect();
+                let escaped = rest.starts_with('\\');
+                if escaped || rest.chars().nth(1) == Some('\'') {
+                    if escaped {
+                        chars.nth(1);
+                    }
+                    for c in chars.by_ref() {
+                        if c == '\'' {
+                            break;
+                        }
+                    }
+                }
+            }
+            '{' => delta += 1,
+            '}' => delta -= 1,
+            _ => {}
+        }
+    }
+}
+
+/// A file is skipped as unit tests only when its one declaration is under cfg(test): a path
+/// declared plainly as well keeps the file core code. A nested module's files are found
+/// under its path, whether the cfg(test) is on the declaration or on the inline module.
 #[test]
 fn only_modules_declared_under_cfg_test_are_skipped_as_tests() {
     let dir = std::env::temp_dir().join(format!("cpt-boundaries-{}", std::process::id()));
@@ -308,8 +389,48 @@ fn only_modules_declared_under_cfg_test_are_skipped_as_tests() {
     let skipped = test_module_files(&[a]);
     fs::remove_dir_all(&dir).unwrap();
     assert!(skipped.contains(&dir.join("a/tests.rs")), "{skipped:?}");
+    assert!(skipped.contains(&dir.join("a/inner/shared.rs")), "{skipped:?}");
     assert!(!skipped.contains(&dir.join("a/shared.rs")), "{skipped:?}");
     assert!(!skipped.contains(&dir.join("a/plain.rs")), "{skipped:?}");
+}
+
+#[test]
+fn nested_test_modules_are_found_by_brace_depth() {
+    let text = r#"
+mod inner {
+    fn f() -> &'static str { "}{" }
+    let c = '{';
+    #[cfg(test)]
+    mod t;
+    mod core_code;
+    pub(crate) mod deeper {
+        // } a brace in a comment
+        #[cfg(test)]
+        mod u;
+    }
+    mod after_deeper;
+}
+#[cfg(test)]
+mod tests {
+    mod helpers;
+}
+#[cfg(test)]
+mod once {}
+mod top;
+#[cfg(test)]
+mod twice;
+mod twice;
+"#;
+    let paths = test_module_paths(text);
+    assert_eq!(paths, ["inner/deeper/u", "inner/t", "tests/helpers"], "{paths:?}");
+    let mut string = None;
+    assert_eq!(brace_delta(r#"let s = "\"{"; let c = '}'; fn f<'a>(x: &'a str) {"#, &mut string), 1);
+    assert_eq!(brace_delta(r##"let j = r#"{"a":"##, &mut string), 0);
+    assert_eq!(string, Some(1), "a raw string left open is carried to the next line");
+    assert_eq!(brace_delta(r##"1}"#; let s = "{"##, &mut string), 0);
+    assert_eq!(string, Some(0));
+    assert_eq!(brace_delta(r#"}"; }"#, &mut string), -1);
+    assert_eq!(string, None);
 }
 
 /// The core's code (`src/`, its unit tests and comments aside): each line with what it says.
