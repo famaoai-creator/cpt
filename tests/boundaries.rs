@@ -451,6 +451,10 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("cpal::default_host", "an audio device library used by the core"),
         ("cpal::Stream", "an audio device library used by the core"),
         ("RingBuffer", "the audio driver's queues used by the core"),
+        // Reading MP4 boxes is cpt_adapter::driver::media::mp4's: one reader for every video.
+        ("b\"ftyp\"", "an MP4 box read by the core"),
+        ("b\"moof\"", "an MP4 box read by the core"),
+        ("b\"mdat\"", "an MP4 box read by the core"),
         // How a local LLM server lists its models is cpt_adapter::detect's.
         ("output_modalities", "a model list's format"),
         // Where an agent keeps its sign-in in the person's home is its adapter's (Describe::home_private).
