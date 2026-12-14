@@ -211,7 +211,7 @@ at the moment of merging:
 | it is the factory's own: the commit its `publish` pushed for this matter, to `DEV_MCP_BASE`, not a draft | yours |
 | none of its files, by their names now or before, is under `merge.by_person` | yours |
 | GitHub shows the whole difference, and it fits a reader (300 kB) | yours |
-| the newest commit of the base whose checks ended (of the last 10) passed | failed: it waits for the base (`wait_base`), the first to see that commit held to tell you; not to be known: the matter is held, with the reason |
+| the newest commit of the base whose checks ended (of the last 10) passed | failed: it waits for the base (`wait_base`), held by nothing, whether `merge_notes` or `merge` found it; not to be known: the matter is held, with the reason |
 | what the second reader was given is unchanged | back to `review` |
 
 `cpt matter show <compartment>/<id>` says which one it was: the hold's reason, or the `summary` of
@@ -254,15 +254,25 @@ the last of its `acts`.
   failed. A matter whose merge would be asked for waits in `wait_base`, not held: the source's
   fact `base.checks` looks at the base as `merge_notes` does, and once it passes the matter goes
   back to `review` and on to its merge by itself. `merge` still looks at the base at the moment
-  of merging. A base whose state cannot be known (no commit of the last 10 with checks that
-  ended, or more checks than are read) holds the matter, with the reason: a base without checks
-  has no such net, so nothing is merged there automatically.
-- **Told once per failing commit, whoever broke it.** The first to see a commit of the base fail,
-  `base_checks` after the factory's merge or `merge_notes` of a matter about to be merged (a base
-  broken by a push or a merge on GitHub), holds its matter with the commit and the checks; every
-  other matter waits without a hold. The commits told of are kept in
-  `work/reviews/base.told` (the newest 100). Lift that hold and the matter waits like the others.
-  A base broken by someone else with no matter about to be merged is told by GitHub only.
+  of merging: failing there, nothing is merged and the matter waits in `wait_base` too (from
+  version 10 of the process; before, it went back to `review`). The connector's answer for a
+  failing base is `base`, never an error, at whichever step finds it, so no matter about to be
+  merged is held for it. A base whose state cannot be known (no commit of the last 10 with checks
+  that ended, or more checks than are read) holds the matter, with the reason: a base without
+  checks has no such net, so nothing is merged there automatically.
+- **Told once, when the factory's own merge broke it.** `base_checks` holds its matter with the
+  commit and the checks; the commits told of are kept in `work/reviews/base.told` (the newest
+  100), so lifting that hold does not tell again. A base broken by someone else (a push or a
+  merge on GitHub) is told by GitHub; here the matters about to be merged show in `wait_base`
+  (`cpt matter list`). Up to version 9 of the process, the first matter about to be merged to
+  see such a commit was held to tell you.
+- **Holds that end with the failure.** `read_merge` and `base_broken` declare `lift`: a hold cpt
+  put there because the base failed (the connector's words: "itself fails at", or "No automatic
+  merge until it passes") is lifted by cpt once the source's `base.checks` says the base passes;
+  the log's `unhold` line says `by = "cpt"` and why. The step is asked again: `read_merge` then
+  goes on to the merge or waits, `base_broken` ends. Any other hold (the base cannot be known,
+  a permission, yours) stays for you. A `cpt hold all` or `cpt hold decision:unhold` stops these
+  lifts too.
 - Each time the base breaks while a matter waits to be merged takes one of `read_merge`'s 20 visits.
 - **Undoing a merge**: `git log` of the base or the log entry gives `merge_commit`. On a new
   branch `git revert -m 1 <merge_commit>` (without `-m 1` after a squash; after a rebase, each
@@ -403,6 +413,29 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MIN_FREE_GB`, `DEV_MCP_MIN_FREE_MEM_GB`, `DEV_MCP_JOBS`, `DEV_MCP_NICE`,
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
+
+## Moving from version 9 of the kit
+
+Version 10 of the kit (version 10 of the process `develop`) has a matter about to be merged wait
+for a failing base whichever step finds it, and has cpt lift the holds an earlier version put for
+a failing base once it passes ("While the base fails"). An installed version 9 runs as it did
+until you move.
+
+What changes for files and data you have:
+
+- `bin/dev-mcp.py` and the process go together. The new connector answers `base` (no error) from
+  `merge` too, for which version 9 of the process has no edge: a matter would stay in `merge`
+  (`cpt matter move <c>/<id> --to review` sends it on). Install both, and pin at once.
+- The process uses `lift`, which a cpt older than this change refuses (`unknown field lift`):
+  update cpt first.
+- Matters held under version 7 to 9 because the base failed ("… itself fails at …", or
+  base_broken's "No automatic merge until it passes") need nothing from you: once the new
+  process is pinned and the base passes, cpt lifts each hold and the matter goes on. Holds for
+  anything else stay yours to lift.
+
+1. Move the installed files aside and install: step 1 of "Moving from version 2 of the kit"
+   (`bin/dev-mcp.py` and `processes/develop.toml`).
+2. Pin the new `[process.develop] sha256`. Matters under way go on from the state they are in.
 
 ## Moving from version 8 of the kit
 

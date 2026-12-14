@@ -83,6 +83,23 @@ pub struct State {
     /// its arguments all given): it passes the same decision as any write.
     #[serde(default, rename = "do")]
     pub on_enter: Option<String>,
+    /// When cpt lifts the hold it put on a matter here because its `do` ended in error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lift: Option<Lift>,
+}
+
+/// `lift = { fact = "base.checks", is = { state = "passed" }, said = "itself fails at" }`: a
+/// hold cpt put on the matter in this state because its `do` ended in error, with the
+/// connector's words holding `said`, is lifted by cpt once the source records the fact with
+/// these values after the hold. The write is then asked again (when reversible). Any other hold
+/// is left alone.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lift {
+    pub fact: String,
+    #[serde(default)]
+    pub is: BTreeMap<String, Value>,
+    pub said: String,
 }
 
 /// A write a state allows, and what its arguments must be.
@@ -495,6 +512,24 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
                 bad(format!("state {n:?}: do = {d:?}: cpt does not write messages itself; a work's session does"));
             }
         }
+        if let Some(l) = &s.lift {
+            if s.on_enter.is_none() {
+                bad(format!("state {n:?}: lift is for a hold its do put; it has no do"));
+            }
+            // Lifting widens: only a pinned source cpt runs itself may say what ended.
+            if !matches!(p.fact.get(&l.fact).map(FactDecl::origin), Some(Ok(From::Source(_)))) {
+                bad(format!(
+                    "state {n:?}: lift waits for fact {:?}, which is not declared from a source ([fact.\"{}\"] from = \"source:<id>\")",
+                    l.fact, l.fact
+                ));
+            }
+            if l.is.is_empty() || l.is.iter().any(|(k, v)| !matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_)) || !name_ok(k) || is_var(v)) {
+                bad(format!("state {n:?}: lift's is names at least one value, each plain (text, number or true/false)"));
+            }
+            if l.said.trim().is_empty() || l.said.chars().count() > 100 || l.said.chars().any(char::is_control) {
+                bad(format!("state {n:?}: lift's said is words of the connector's answer, one line of at most 100 characters"));
+            }
+        }
         if p.is_final(n)
             && (s.work.is_some() || s.timeout.is_some() || s.max_visits.is_some() || s.exclusive.is_some() || s.slots.is_some() || !s.actions.is_empty())
         {
@@ -855,5 +890,35 @@ cause = { act = "gh:merge" }
         // An outcome is a write's only.
         assert!(failed("person = true, outcome = \"refused\"").iter().any(|f| f.contains("outcome applies to an act")));
         assert!(Process::parse(&text("act = \"gh:merge\", outcome = \"maybe\"")).is_err());
+    }
+
+    #[test]
+    fn a_state_lifts_its_dos_hold_only_on_a_sources_fact_with_plain_values() {
+        let text = |lift: &str, from: &str| {
+            format!(
+                "schema = \"cpt.process/1\"\nname = \"m\"\nversion = 1\nstart = \"a\"\nfinal = [\"z\"]\nopen_on = {{ inbox = \"i\" }}\n\
+                 [state.a]\nactions = [\"gh:merge\"]\ndo = \"gh:merge\"\n{lift}\n\
+                 [fact.\"base.checks\"]\nfrom = \"{from}\"\n\
+                 [[edge]]\nfrom = \"a\"\nto = \"z\"\ncause = {{ act = \"gh:merge\" }}\n"
+            )
+        };
+        let failed = |lift: &str, from: &str| check(&text(lift, from), None).unwrap().failed;
+        let good = "lift = { fact = \"base.checks\", is = { state = \"passed\" }, said = \"itself fails at\" }";
+        assert!(failed(good, "source:gh").is_empty(), "{:?}", failed(good, "source:gh"));
+        let p = Process::parse(&text(good, "source:gh")).unwrap();
+        assert_eq!(p.state["a"].lift.as_ref().map(|l| l.said.as_str()), Some("itself fails at"));
+        // Lifting widens: a person's or anyone's fact does not lift.
+        for from in ["person", "any"] {
+            assert!(failed(good, from).iter().any(|f| f.contains("not declared from a source")), "{from}");
+        }
+        assert!(failed(&good.replace("base.checks", "other"), "source:gh").iter().any(|f| f.contains("not declared from a source")));
+        // Something to wait for, and words to know the hold by.
+        assert!(failed(&good.replace("state = \"passed\"", ""), "source:gh").iter().any(|f| f.contains("at least one value")));
+        assert!(failed(&good.replace("\"passed\"", "\"{matter.pr}\""), "source:gh").iter().any(|f| f.contains("at least one value")));
+        assert!(failed(&good.replace("itself fails at", " "), "source:gh").iter().any(|f| f.contains("lift's said")));
+        assert!(failed(&good.replace("itself fails at", &"x".repeat(101)), "source:gh").iter().any(|f| f.contains("lift's said")));
+        // Only a hold its do put.
+        let no_do = text(good, "source:gh").replace("do = \"gh:merge\"\n", "");
+        assert!(check(&no_do, None).unwrap().failed.iter().any(|f| f.contains("it has no do")));
     }
 }
