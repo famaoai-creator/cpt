@@ -96,7 +96,7 @@ def model(look=True, told=True, hold=True, bound=True, base=True):
                     go("source: failed", at="review", sha=None, read=None)
             elif call == "begun":
                 if look and broken and base:
-                    # From version 10 of the process: `base`, it waits for the base.
+                    # From version 11 of the process: `base`, it waits for the base.
                     go("the connector refuses: base, it waits", at="wait_base", call=None, sha=None, read=None)
                 elif look and (commit != sha or ci != "passed"):
                     go("the connector refuses: again", at="review", call=None, sha=None, read=None)

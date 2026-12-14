@@ -1095,7 +1095,7 @@ fn a_base_broken_by_the_factorys_merge_is_told_with_its_commit_and_checks_once_t
     let why = why_kept(&v);
     assert!(v["status"] == "error" && v["commit"] == at.as_str() && why.starts_with("main fails at 222222222222"), "{v}");
     assert!(why.contains("o/r#8: linux.") && why.contains("Nothing is reverted"), "{why}");
-    // The words the process lifts this hold by, once the base passes (version 7 to 9's
+    // The words the process lifts this hold by, once the base passes (version 7 to 10's
     // read_merge held with merge_notes' words, which `base` still says).
     let p = cpt::process::Process::parse(&fs::read_to_string(kit().join("processes/develop.toml")).unwrap()).unwrap();
     let said = |s: &str| p.state[s].lift.as_ref().unwrap().said.clone();

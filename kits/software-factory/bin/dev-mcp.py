@@ -1363,11 +1363,11 @@ def short(names):
 TOLD_KEPT = 100  # the newest commits of a failing base the person was told of, remembered
 
 def first_to_tell(commit):
-    """Whether the person is yet to be told that the base fails at `commit`, recorded at once:
-    whichever comes first, base_checks after the factory's merge or merge_notes of a matter about
-    to be merged (the base broken by anyone), holds its matter and tells; the rest wait without a
-    hold. Kept beside the matters' notes, as `base.told` (a matter's id has no '.'), locked
-    while it is read and written, as matters run at once."""
+    """Whether the person is yet to be told that the factory's merge broke the base at `commit`,
+    recorded at once: base_checks holds its matter and tells once, not again when that hold is
+    lifted. (A matter about to be merged never holds for the base: it waits, `base`.) Kept beside
+    the matters' notes, as `base.told` (a matter's id has no '.'), locked while it is read and
+    written, as matters run at once."""
     os.makedirs(REVIEWS, exist_ok=True)
     with open(os.path.join(REVIEWS, "base.told"), "a+", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
@@ -1523,10 +1523,8 @@ def merge_notes(args):
             raise Stop("person", f"the change is {len(text)} bytes to read, more than the {NOTES_MOST} a second reader is given")
     except Stop as e:
         # An error's summary becomes the reason of cpt's hold: there the person is told. A base
-        # that fails is told once, by the first matter to see it; the others wait for it.
-        if e.what == "base" and first_to_tell(e.commit):
-            return {"status": "error", "summary": told(f"{e}. Told once, here: the other matters wait and go on when it passes. "
-                                                       "Nothing is reverted. Lift this hold: this one waits too")}, True
+        # that fails is no error but an answer of its own (`base`): the matter waits for it,
+        # held by nothing, and goes on by itself once it passes.
         commit = {"commit": e.commit} if e.what == "not_run" else {}
         return {"status": "error" if e.what == "hold" else e.what, "summary": told(str(e)), **commit}, e.what == "hold"
     os.makedirs(REVIEWS, exist_ok=True)
@@ -1559,7 +1557,10 @@ def merge(args):
     except Stop as e:
         # `hold` too: merge_notes, which comes next, finds the same and holds the matter, and
         # once the hold is lifted it can be asked again (an irreversible write is asked once).
-        return again(e) if e.what != "person" else ({"status": "person", "sha": sha, "summary": told(f"not merged: {e}")}, False)
+        # A base that fails: the matter waits for it, as from merge_notes.
+        if e.what in ("person", "base"):
+            return {"status": e.what, "sha": sha, "summary": told(f"not merged: {e}")}, False
+        return again(e)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         return again(f"what must hold could not be read: {e}")
     done, refused = {}, ""
@@ -1615,8 +1616,7 @@ def base_checks(args):
     if now.get("state") == "passed":
         return {"status": "success", "commit": sha, "summary": f"{base} passes again at {now['commit'][:12]}, after {merged} at {sha[:12]}"}, False
     if word and word["state"] == "failed" and not first_to_tell(sha):
-        # Told already: by a matter about to be merged that saw it first, or by this one
-        # before its hold was lifted.
+        # Told already: by this one before its hold was lifted.
         return {"status": "success", "commit": sha, "summary": f"{base} fails at {sha[:12]}, {merged}: you were told already"}, False
     if word and word["state"] == "failed":
         return {"status": "error", "commit": sha, "failed": word["names"], "summary": told(

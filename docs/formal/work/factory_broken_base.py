@@ -3,7 +3,7 @@ to be merged that finds the base failing (at read_merge or at the moment of merg
 and is never held for it; and a hold put for a failing base, by an earlier version of the process
 or by base_broken, does not outlive the failure: cpt lifts it once the base passes.
 
-Code: kits/software-factory/processes/develop.toml (version 10: the states `tidy_merged`,
+Code: kits/software-factory/processes/develop.toml (version 11: the states `tidy_merged`,
   `follow_base`, `base_broken`, `read_merge`, `merge` and `wait_base`, and the `lift` of
   `read_merge` and `base_broken`), kits/software-factory/bin/dev-mcp.py `base_checks`,
   `merge_notes`, `merge`, `first_to_tell`, kits/software-factory/bin/gh-review.py `commit_word`,
@@ -15,7 +15,7 @@ Property: the person is told at most once of a failing commit of the factory's m
   person (F6); cpt never lifts such a hold while the base still fails (F7); cpt never lifts a hold
   put for anything else (F8)
 Result: holds in every reachable state (running it prints how many). Each of the eight
-  known-bad variants gives a counterexample; version 9 of the process (merge_notes holds the
+  known-bad variants gives a counterexample; versions 9 and 10 of the process (merge_notes holds the
   first matter to see the base fail, nothing lifts it) is two of them (F5, F6)
 
 State: where the merged matter is (following, held, done), what the checks of its merge's commit
@@ -37,13 +37,13 @@ Steps:
 
 Known-bad variants: the merged matter not followed (done at once: F3), the following ended while
 a check still runs (F3), no record of what was told (each tells: F1), merge_notes holding the
-first to see the base fail (version 7 to 9: F5), wait_base without an edge on the base passing
-(F4), no `lift` (version 9: F6), a lift that does not wait for the base to pass (F7), a lift of
+first to see the base fail (version 7 to 10: F5), wait_base without an edge on the base passing
+(F4), no `lift` (version 9 and 10: F6), a lift that does not wait for the base to pass (F7), a lift of
 any hold of the state (F8).
 
 Limits: one failing commit of the base: either the merge's, or a push's after the merge passed,
 besides the earlier failure. A base broken by someone else is no longer told by holding a matter
-about to be merged (version 10): GitHub tells it, and `cpt matter list` shows the matters in
+about to be merged (version 11): GitHub tells it, and `cpt matter list` shows the matters in
 wait_base. What the hold's reason says, and that `said` matches the connector's words, is checked
 by the tests.
 """
