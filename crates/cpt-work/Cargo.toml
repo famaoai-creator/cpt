@@ -7,6 +7,8 @@ description = "CPT work and matter replay, review criteria and process validatio
 
 [dependencies]
 cpt-client = { path = "../cpt-client" }
+# The one wildcard of permissions (a process's `by`); pure, no dependencies of its own.
+cpt-core = { path = "../cpt-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = "0.8"

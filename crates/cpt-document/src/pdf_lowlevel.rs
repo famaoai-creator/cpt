@@ -207,7 +207,7 @@ pub fn pdf_stamp_png_lowlevel(
     if input.len() > MAX_OP_INPUT_BYTES || png.len() > MAX_OP_INPUT_BYTES {
         return Err("input is larger than the operation cap".into());
     }
-    if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+    if !crate::Raster::Png.matches(png) {
         return Err("the stamp image must be a PNG".into());
     }
     let (pixel_width, pixel_height) = png_dimensions(png).ok_or("the stamp PNG has no readable IHDR dimensions")?;

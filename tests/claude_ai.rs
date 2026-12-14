@@ -304,6 +304,11 @@ fn a_launched_session_is_held_to_the_reads_and_confirm_of_its_launchs_record() {
     let (decision, why) = says("run-1-2", get);
     assert!(decision == "deny" && why.contains("get_thread"), "{decision}: {why}");
 
+    // A launch from before cpt refused a pattern that is none (`**` once took the tools
+    // that start with a literal '*'): it keeps the person deciding, never the hook.
+    launch("run-1-4", json!({ "reads": { "claude-ai:Gmail": ["search_*"] }, "confirm": { "claude-ai:Gmail": ["**"] } }));
+    assert_eq!(says("run-1-4", search).0, "", "a confirm pattern that is none keeps the person deciding");
+
     // A launch the log does not have: nothing is allowed in its name.
     assert_eq!(says("run-1-3", search).0, "deny");
 }

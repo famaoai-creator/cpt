@@ -171,21 +171,15 @@ impl Talk {
         }
         let new: Vec<&Said> = self.said[me.heard..].iter().filter(|s| s.by != me.name && s.error.is_none()).collect();
         for s in &new {
-            let tag = crate::mail::fence_tag();
-            m.push_str(&format!(
-                "----- [{tag}] '{}' said (turn {}) -----\n{}\n----- [{tag}] end of what '{}' said -----\n\n",
-                s.by,
-                s.turn,
-                s.text.trim_end(),
-                s.by
-            ));
+            m.push_str(&crate::mail::fence(&format!("'{}' said (turn {})", s.by, s.turn), &s.text, &format!("end of what '{}' said", s.by)));
+            m.push_str("\n\n");
         }
         if new.is_empty() && me.spoke {
             m.push_str("(Nobody has spoken since your last turn.)\n\n");
         }
         if let Some(n) = note {
-            let tag = crate::mail::fence_tag();
-            m.push_str(&format!("----- [{tag}] note from the person running the talk -----\n{n}\n----- [{tag}] end of note -----\n\n"));
+            m.push_str(&crate::mail::fence("note from the person running the talk", n, "end of note"));
+            m.push_str("\n\n");
         }
         m.push_str(&format!("Reply as '{}'.", me.name));
         m

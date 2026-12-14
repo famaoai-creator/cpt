@@ -11,6 +11,21 @@
 //! by `cpt run` as it is; one without is listed for information.
 
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
+
+/// The longest model list read from a server on this machine (its body, bytes). A longer
+/// one is refused, not cut: a cut list would be read as a shorter one.
+pub const MODEL_LIST_MAX_BYTES: usize = 4 << 20;
+
+/// How long a server on this machine has to send its whole model list, from the request
+/// to the last byte.
+pub const MODEL_LIST_DEADLINE: Duration = Duration::from_secs(5);
+
+/// The most models taken from one list; the rest are counted and said to be left out.
+pub const MODELS_MAX: usize = 256;
+
+/// The longest profiles file read (bytes). A longer one is refused, not cut.
+pub const PROFILE_FILE_MAX_BYTES: usize = 1 << 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "sign", rename_all = "snake_case")]
@@ -94,13 +109,28 @@ pub fn model_names(body: &str) -> Vec<String> {
     models(body).into_iter().map(|(name, _)| name).collect()
 }
 
-/// The models of a model list, each with what it says it makes besides text (`image`,
-/// `video`): `output_modalities`, or `architecture.output_modalities`.
+/// The first [`MODELS_MAX`] models of a model list (see [`model_list`]).
 pub fn models(body: &str) -> Vec<(String, Vec<String>)> {
+    model_list(body).models
+}
+
+/// A model list as read: at most [`MODELS_MAX`] models, and how many more it had.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ModelList {
+    pub models: Vec<(String, Vec<String>)>,
+    /// Entries after the first [`MODELS_MAX`], not read.
+    pub left_out: usize,
+}
+
+/// The models of a model list, each with what it says it makes besides text (`image`,
+/// `video`): `output_modalities`, or `architecture.output_modalities`. Only the first
+/// [`MODELS_MAX`] entries are read.
+pub fn model_list(body: &str) -> ModelList {
     let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
-    let list = v["models"].as_array().or_else(|| v["data"].as_array());
-    list.into_iter()
-        .flatten()
+    let list = v["models"].as_array().or_else(|| v["data"].as_array()).map(Vec::as_slice).unwrap_or_default();
+    let models = list
+        .iter()
+        .take(MODELS_MAX)
         .filter_map(|m| {
             let name = m["name"].as_str().or_else(|| m["id"].as_str())?;
             let advertised = m["output_modalities"].as_array().or_else(|| m["architecture"]["output_modalities"].as_array());
@@ -111,7 +141,8 @@ pub fn models(body: &str) -> Vec<(String, Vec<String>)> {
                 .collect();
             Some((name.to_owned(), outputs))
         })
-        .collect()
+        .collect();
+    ModelList { models, left_out: list.len().saturating_sub(MODELS_MAX) }
 }
 
 #[cfg(test)]
@@ -142,6 +173,20 @@ mod tests {
         assert_eq!(models(odd), [("t".to_owned(), Vec::<String>::new()), ("e".to_owned(), vec!["image".to_owned()])]);
         // A list under `models` is the list, even when `data` is there too.
         assert!(models(r#"{"models":[],"data":[{"id":"d"}]}"#).is_empty());
+    }
+
+    #[test]
+    fn a_model_list_is_read_up_to_its_cap_and_says_how_many_it_left_out() {
+        let list = |n: usize| format!(r#"{{"models":[{}]}}"#, (0..n).map(|i| format!(r#"{{"name":"m{i}"}}"#)).collect::<Vec<_>>().join(","));
+        let at = model_list(&list(MODELS_MAX));
+        assert_eq!((at.models.len(), at.left_out), (MODELS_MAX, 0));
+        let over = model_list(&list(MODELS_MAX + 3));
+        assert_eq!((over.models.len(), over.left_out), (MODELS_MAX, 3));
+        assert_eq!(over.models.last().map(|m| m.0.as_str()), Some(format!("m{}", MODELS_MAX - 1).as_str()), "the first ones, in order");
+        assert_eq!(models(&list(MODELS_MAX + 3)).len(), MODELS_MAX);
+        assert_eq!(model_list("not json"), ModelList::default());
+        // The limits, as documented.
+        assert_eq!((MODEL_LIST_MAX_BYTES, PROFILE_FILE_MAX_BYTES, MODEL_LIST_DEADLINE.as_secs()), (4 << 20, 1 << 20, 5));
     }
 
     #[test]

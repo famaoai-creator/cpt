@@ -25,6 +25,7 @@
 //! one (`type = "sse"`: a GET stream that names the endpoint to POST to and carries the
 //! replies).
 
+use crate::secrets::redact;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -112,31 +113,6 @@ pub fn may_carry_secret(url: &str) -> bool {
         Some((s, h, _)) if s == "http" => ["localhost", "127.0.0.1", "[::1]", "::1"].contains(&h.as_str()),
         _ => false,
     }
-}
-
-/// `text` with every place a secret (of 4 bytes or more) occurs replaced by `***`. Every
-/// occurrence is found in the text as given, overlapping ones too, before anything is
-/// replaced: replacing one secret first would leave the rest of a longer or overlapping one.
-pub fn redact(text: &str, secrets: &[String]) -> String {
-    let mut covered = vec![false; text.len()];
-    for v in secrets.iter().filter(|v| v.len() >= 4) {
-        for (i, _) in text.char_indices() {
-            if text[i..].starts_with(v.as_str()) {
-                covered[i..i + v.len()].fill(true);
-            }
-        }
-    }
-    let mut out = String::with_capacity(text.len());
-    let mut in_secret = false;
-    for (i, c) in text.char_indices() {
-        if !covered[i] {
-            out.push(c);
-        } else if !in_secret {
-            out.push_str("***");
-        }
-        in_secret = covered[i];
-    }
-    out
 }
 
 /// `endpoint` resolved against the stream's URL (absolute, `/path` or relative).
@@ -247,10 +223,10 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
         let work = move || {
             let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
             let id = msg.get("id").cloned();
-            let is_call = msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call");
             let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
-            if is_call {
-                let args = msg["params"].get("arguments").cloned().unwrap_or(serde_json::Value::Object(Default::default()));
+            let args = cpt_adapter::mcp::tool_call(&msg).map(|(_, args)| args);
+            let is_call = args.is_some();
+            if let Some(args) = args {
                 match policy.decide(id.as_ref(), &tool, &args) {
                     Verdict::Pass => {}
                     Verdict::Refuse(why) => return out.fail(&msg, &why),
@@ -416,10 +392,10 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
             continue;
         }
         let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
-        let is_call = msg.get("method").and_then(serde_json::Value::as_str) == Some("tools/call");
         let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
-        if is_call {
-            let args = msg["params"].get("arguments").cloned().unwrap_or(serde_json::Value::Object(Default::default()));
+        let args = cpt_adapter::mcp::tool_call(&msg).map(|(_, args)| args);
+        let is_call = args.is_some();
+        if let Some(args) = args {
             match policy.decide(msg.get("id"), &tool, &args) {
                 Verdict::Pass => {}
                 Verdict::Refuse(why) => {
@@ -1040,10 +1016,8 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
             continue;
         }
         let msg: Value = serde_json::from_str(&line).unwrap_or_default();
-        let is_call = msg.get("method").and_then(Value::as_str) == Some("tools/call");
-        if is_call {
-            let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
-            let args = msg["params"].get("arguments").cloned().unwrap_or(Value::Object(Default::default()));
+        if let Some((tool, args)) = cpt_adapter::mcp::tool_call(&msg) {
+            let tool = tool.to_owned();
             match policy.decide(msg.get("id"), &tool, &args) {
                 Verdict::Pass => {}
                 Verdict::Refuse(why) => {

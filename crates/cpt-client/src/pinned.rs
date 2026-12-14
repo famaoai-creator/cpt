@@ -46,10 +46,6 @@ fn resolve(prog: &str) -> Result<PathBuf, String> {
     Err(format!("{prog} is not found"))
 }
 
-fn sha256_file(p: &Path) -> Result<String, String> {
-    Ok(crate::sha256_hex(std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()))?))
-}
-
 fn command(path: &Path, original: &str) -> Command {
     #[cfg(unix)]
     {
@@ -126,7 +122,7 @@ pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), Str
     if let Some(src) = crate::platform::system_program(&src) {
         // Not writable, not replaceable: the pin is checked all the same (the file is
         // read now, and what is read is what runs — nothing can switch it after).
-        let h = sha256_file(&src)?;
+        let h = crate::sha256_file(&src)?;
         if !h.eq_ignore_ascii_case(sha256) {
             return Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", src.display()));
         }
@@ -142,7 +138,7 @@ pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), Str
         // Never inherit special bits or broader write permissions.
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o500)).map_err(|e| e.to_string())?;
     }
-    let h = sha256_file(&copy)?;
+    let h = crate::sha256_file(&copy)?;
     if !h.eq_ignore_ascii_case(sha256) {
         return Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", src.display()));
     }

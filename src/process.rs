@@ -31,7 +31,8 @@ impl Pin {
 }
 
 impl Use {
-    pub fn check(&self, name: &str) -> Result<(), String> {
+    /// Its pins are kept lowercase ([`cpt_client::sha256_pin`]).
+    pub fn check(&mut self, name: &str) -> Result<(), String> {
         let bad = |why: &str| Err(format!("process '{name}': {why}"));
         if !name_ok(name) {
             return bad("its name: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63");
@@ -40,11 +41,14 @@ impl Use {
         if self.file.is_empty() || p.is_absolute() || p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
             return bad("file is a name in the operator's processes folder, without '..'");
         }
-        if self.sha256.len() != 64 || !self.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-            return bad("sha256 pins the declaration (64 hex digits; cpt process check prints it)");
+        match cpt_client::sha256_pin(&self.sha256) {
+            Some(pin) => self.sha256 = pin,
+            None => return bad("sha256 pins the declaration (64 hex digits; cpt process check prints it)"),
         }
-        if let Some(s) = &self.shadow {
-            s.as_use().check(name).map_err(|e| format!("{e} (its shadow)"))?;
+        if let Some(s) = &mut self.shadow {
+            let mut u = s.as_use();
+            u.check(name).map_err(|e| format!("{e} (its shadow)"))?;
+            s.sha256 = u.sha256;
         }
         Ok(())
     }

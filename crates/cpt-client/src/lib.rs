@@ -120,6 +120,36 @@ pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", sha2::Sha256::digest(bytes.as_ref()))
 }
 
+/// [`sha256_hex`] of the file at `path`, read in pieces: any size, in constant memory.
+pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
+    use sha2::Digest;
+    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut hash = sha2::Sha256::new();
+    std::io::copy(&mut file, &mut hash).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(format!("{:x}", hash.finalize()))
+}
+
+/// Whether `text` is a SHA-256 as [`sha256_hex`] writes it: 64 lowercase hex digits. Every
+/// hash cpt and the programs on it write and read back (records, ids, internal arguments)
+/// is checked with this. Uppercase is refused: a hash is also an id and a file name, and ids
+/// cpt makes are lowercase only (two spellings of one hash on a file system that ignores
+/// case would be one file, compared as text they would be two). A pin a person writes is
+/// read with [`sha256_pin`] instead.
+pub fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// A SHA-256 pin as a person (or another tool) wrote it, in the form cpt keeps it: 64 hex
+/// digits, either case, made lowercase; `None` if it is not one. Hex digits carry no meaning
+/// in their case and tools print both (`shasum` lowercase, Windows `Get-FileHash`
+/// uppercase), so a pin is an outside format, read as such once where it comes in; from
+/// there on it is lowercase like every hash cpt writes ([`is_sha256`]). Every pin read from
+/// a setting, a record of the person's or an argument goes through this.
+pub fn sha256_pin(text: &str) -> Option<String> {
+    let pin = text.to_ascii_lowercase();
+    is_sha256(&pin).then_some(pin)
+}
+
 pub mod env {
     /// cpt's configuration folder (else `~/.config/cpt`).
     pub const CONFIG_DIR: &str = "CPT_CONFIG_DIR";
@@ -1410,5 +1440,51 @@ mod error_line_tests {
         for k in ["DISPLAY", "WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "PULSE_SERVER"] {
             assert!(kept().any(|x| x == k), "{k}");
         }
+    }
+}
+
+#[cfg(test)]
+mod sha256_tests {
+    use super::*;
+
+    #[test]
+    fn a_sha256_is_64_lowercase_hex_digits_only() {
+        let h = sha256_hex(b"abc");
+        assert_eq!(h, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert!(is_sha256(&h));
+        assert!(!is_sha256(&h.to_uppercase()), "uppercase is another spelling of the id");
+        assert!(!is_sha256(&h[..63]));
+        assert!(!is_sha256(&format!("{h}0")));
+        assert!(!is_sha256(&h.replace('a', "g")));
+        assert!(!is_sha256(""));
+        // 64 bytes, not 64 hex digits.
+        assert!(!is_sha256(&"é".repeat(32)));
+    }
+
+    #[test]
+    fn a_pin_is_64_hex_digits_of_either_case_kept_lowercase() {
+        let h = sha256_hex(b"abc");
+        assert_eq!(sha256_pin(&h).as_deref(), Some(h.as_str()));
+        // As Windows' Get-FileHash prints it, or mixed: the same pin.
+        assert_eq!(sha256_pin(&h.to_uppercase()).as_deref(), Some(h.as_str()));
+        let mixed: String = h.chars().enumerate().map(|(i, c)| if i % 2 == 0 { c.to_ascii_uppercase() } else { c }).collect();
+        assert_eq!(sha256_pin(&mixed).as_deref(), Some(h.as_str()));
+        for bad in [String::new(), h[..63].to_owned(), format!("{h}0"), h.replace('a', "g"), format!(" {}", &h[1..]), "É".repeat(32)] {
+            assert_eq!(sha256_pin(&bad), None, "{bad:?}");
+        }
+        // Whatever it gives is what is_sha256 takes.
+        assert!(sha256_pin(&h.to_uppercase()).is_some_and(|p| is_sha256(&p)));
+    }
+
+    #[test]
+    fn a_files_hash_is_the_hash_of_its_bytes_read_in_pieces() {
+        let p = std::env::temp_dir().join(format!("cpt-client-sha-{}-{}", std::process::id(), nonce()));
+        // Larger than one read, so the pieces are put together in order.
+        let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&p, &bytes).unwrap();
+        assert_eq!(sha256_file(&p).unwrap(), sha256_hex(&bytes));
+        std::fs::remove_file(&p).unwrap();
+        let e = sha256_file(&p).unwrap_err();
+        assert!(e.starts_with(&p.display().to_string()), "{e}");
     }
 }

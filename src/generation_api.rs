@@ -159,16 +159,15 @@ pub(crate) fn reference_png(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
     normalize_image(bytes, true)
 }
 
+/// A generated or reference picture: at most 8192 pixels a side and 128 MiB of decoder
+/// memory. A PNG kept as it came must end with its IEND chunk; everything else is
+/// re-encoded from its pixels, so bytes after the end are dropped.
 fn normalize_image(bytes: Vec<u8>, strip_metadata: bool) -> Result<Vec<u8>, String> {
-    let format = if bytes.starts_with(&[0xff, 0xd8]) { image::ImageFormat::Jpeg } else { image::ImageFormat::Png };
-    let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&bytes), format);
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(8192);
-    limits.max_image_height = Some(8192);
-    limits.max_alloc = Some(128 << 20);
-    reader.limits(limits);
-    let decoded = reader.decode().map_err(|_| "invalid or oversized PNG/JPEG")?;
-    if !strip_metadata && format == image::ImageFormat::Png {
+    use cpt_document::{ImageLimits, Raster};
+    let keep = !strip_metadata && Raster::sniff(&bytes) == Some(Raster::Png);
+    let limits = ImageLimits { max_pixels: 8192 * 8192, max_side: 8192, max_alloc: 128 << 20, require_end: keep };
+    let (_, decoded) = cpt_document::decode_image(&bytes, None, &limits).map_err(|_| "invalid or oversized PNG/JPEG")?;
+    if keep {
         return Ok(bytes);
     }
     let mut png = std::io::Cursor::new(Vec::new());
@@ -264,4 +263,33 @@ pub(crate) fn generate(
         payload["job_id"] = h.receipt()["id"].clone();
     }
     Ok(payload)
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::{as_png, reference_png};
+
+    fn encoded(format: image::ImageFormat, w: u32, h: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(w, h).write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    #[test]
+    fn generated_pictures_are_whole_png_or_jpeg_within_8192_a_side() {
+        let png = encoded(image::ImageFormat::Png, 3, 2);
+        assert_eq!(as_png(png.clone()).unwrap(), png, "a PNG passes through unchanged");
+        let jpeg = as_png(encoded(image::ImageFormat::Jpeg, 3, 2)).unwrap();
+        assert!(jpeg.starts_with(b"\x89PNG"));
+        assert!(reference_png(png.clone()).unwrap().starts_with(b"\x89PNG"));
+        assert!(as_png([png.as_slice(), b"appended"].concat()).is_err(), "a PNG kept as it came is whole");
+        assert!(as_png(png[..png.len() - 1].to_vec()).is_err());
+        let reencoded = reference_png([png.as_slice(), b"appended"].concat()).unwrap();
+        assert!(!reencoded.ends_with(b"appended"), "re-encoding drops bytes after the end");
+        assert!(as_png(b"\xff\xd8\x00\x00".to_vec()).is_err());
+        assert!(as_png(b"GIF89a".to_vec()).is_err());
+        let wide = encoded(image::ImageFormat::Png, 8193, 1);
+        assert_eq!(as_png(wide).unwrap_err(), "invalid or oversized PNG/JPEG");
+        as_png(encoded(image::ImageFormat::Png, 8192, 1)).unwrap();
+    }
 }

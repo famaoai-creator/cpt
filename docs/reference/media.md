@@ -121,6 +121,12 @@ cpt generate video work/motion.txt --reference work/edited.png -o work/clip.mp4 
 画像は外部に送る前に PNG に再エンコードし、元のファイル名や EXIF を渡しません。
 入力時と変換後の上限はそれぞれ 16 MiB です。画像内に写っている情報は送信されます。
 
+参照画像・生成された画像は、先頭のバイトが PNG（`\x89PNG\r\n\x1a\n`）か JPEG（`FF D8 FF`）で始まる
+ものだけを受け付けます（以前は `FF D8` の 2 バイトだけで JPEG として扱っていました）。生成された PNG をそのまま保存するときは、IEND チャンクで終わるものに限ります。
+途中で切れた PNG や、IEND の後ろにバイトが付いた PNG は拒否します（画像を書き出し直せば通ります）。
+PNG に再エンコードする画像（参照画像と JPEG）は、終端の後ろのバイトを渡しません。
+1 辺は 8192 ピクセル、デコードに使うメモリは 128 MiB までです。
+
 `cpt engines work` の `reference_image` は、CPT がその経路で画像を渡せるかを示します。
 実際に編集できるかはモデルによります。Codex、Antigravity CLI（`agy`）、Chat、Responses、Images（`images/edits`）、
 Gemini、Videos、Veo に対応しています。参照画像を受け取れないエンジンは

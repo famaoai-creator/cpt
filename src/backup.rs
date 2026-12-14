@@ -919,11 +919,11 @@ struct ConfigFile {
 
 impl ConfigFile {
     fn parse(text: &str) -> Result<Self, String> {
-        let f: ConfigFile = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut f: ConfigFile = toml::from_str(text).map_err(|e| e.to_string())?;
         for (name, a) in &f.audit {
             crate::bundle::check_place("audit", name, &a.path)?;
         }
-        for (name, w) in &f.put {
+        for (name, w) in &mut f.put {
             w.check(name)?;
         }
         Ok(f)

@@ -62,7 +62,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             if !cpt::clock::is_date(before) {
                 return Err(format!("--before takes a date YYYY-MM-DD, not {before:?}").into());
             }
-            let age = cpt::autonomy::days_of(&cpt::clock::today(&root)?).zip(cpt::autonomy::days_of(before)).map(|(t, b)| (t - b).max(0) as u32);
+            let age = cpt::clock::days_of(&cpt::clock::today(&root)?).zip(cpt::clock::days_of(before)).map(|(t, b)| (t - b).max(0) as u32);
             let a = cpt::autonomy::Ask { decision: "prune", compartment: "*", subject: before, what: "prune", age_days: age, ..Default::default() };
             let (by, rule) = person_or_rule("cpt audit prune", &a, env_session.as_deref(), &root, None)?;
             audit::verify(&root).map_err(|e| format!("the log does not verify, so nothing is removed: {e}"))?;
@@ -146,7 +146,7 @@ pub(crate) fn gate_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
-        ["gate", "check-command", expected] if valid_sha256(expected) => {
+        ["gate", "check-command", expected] if cpt_client::is_sha256(expected) => {
             operator_program("cpt gate check-command", env_session.as_deref())?;
             let config = config_dir().ok_or("HOME is not set")?;
             let gate = cpt::gate::load(&config)?;

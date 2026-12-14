@@ -314,7 +314,8 @@ fn a_remote_connectors_secrets_are_filled_by_the_bridge_and_written_nowhere() {
 
 #[test]
 fn the_bridge_sends_secrets_only_to_the_connectors_own_origin() {
-    use cpt::mcp_bridge::{may_carry_secret, origin, redact};
+    use cpt::mcp_bridge::{may_carry_secret, origin};
+    use cpt::secrets::redact;
     assert_eq!(origin("https://Mcp.Example.com/v1?x"), Some(("https".into(), "mcp.example.com".into(), 443)));
     assert_eq!(origin("http://127.0.0.1:8080/sse"), Some(("http".into(), "127.0.0.1".into(), 8080)));
     assert_eq!(origin("https://u:p@h.example:444/"), Some(("https".into(), "h.example".into(), 444)));
@@ -323,22 +324,23 @@ fn the_bridge_sends_secrets_only_to_the_connectors_own_origin() {
     assert!(may_carry_secret("https://mcp.example.com/x") && may_carry_secret("http://localhost:3000/x") && may_carry_secret("http://127.0.0.1/x"));
     assert!(!may_carry_secret("http://mcp.example.com/x") && !may_carry_secret("http://localhost.evil.example/x"));
     assert_eq!(
-        redact("401 for https://h/?key=SECRETQUERY: bad Bearer SECRETHEADER", &["SECRETQUERY".into(), "SECRETHEADER".into()]),
+        redact("401 for https://h/?key=SECRETQUERY: bad Bearer SECRETHEADER", &["SECRETQUERY", "SECRETHEADER"]),
         "401 for https://h/?key=***: bad Bearer ***"
     );
 }
 
 #[test]
 fn no_part_of_a_secret_is_left_when_secrets_overlap_or_one_holds_another() {
-    use cpt::mcp_bridge::redact;
+    use cpt::secrets::redact;
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
     // The shorter first: the rest of the longer one is taken out too.
     assert_eq!(redact("got abcd1234efgh5678 back", &s(&["abcd1234", "abcd1234efgh5678"])), "got *** back");
     // Two that overlap, and one that overlaps itself.
     assert_eq!(redact("x wxyzabcdef y", &s(&["wxyzab", "abcdef"])), "x *** y");
     assert_eq!(redact("aaaaa", &s(&["aaaa"])), "***");
-    // What is no secret stays, and secrets under 4 bytes are not looked for.
-    assert_eq!(redact("key abc is fine", &s(&["abc", "zzzz"])), "key abc is fine");
+    // What is no secret stays; a secret under 4 bytes is looked for too, an empty one is not.
+    assert_eq!(redact("key abc is fine", &s(&["zzzz", ""])), "key abc is fine");
+    assert_eq!(redact("key abc is out", &s(&["abc"])), "key *** is out");
 }
 
 #[test]
@@ -492,4 +494,34 @@ fn a_persons_own_connector_is_allowed_by_the_personal_compartment_only() {
     assert!(e.contains("person's own") && e.contains("self"), "{e}");
     assert!(c.resolve(&label("compartment = \"self\"\npersonal = true\nallow = [\"browser\"]\n")).is_ok());
     assert!(Connections::parse("[browser]\nkind = \"connector\"\ncommand = \"x\"\npersonal = \"yes\"\n").unwrap_err().message.contains("true or false"));
+}
+
+/// One wildcard for every tool pattern (`cpt_core::pattern`): a name, `*`, `<start>*` or
+/// `*<end>`. What once matched by a literal `*`, or nothing but itself, is refused with the
+/// fix, wherever connections.toml writes a pattern.
+#[test]
+fn a_tool_pattern_means_the_same_everywhere_and_one_that_changed_is_refused() {
+    let c = cpt::connect::Connections::parse(
+        "[reads]\n\"claude-ai:Gmail\" = [\"search_*\", \"*_thread\"]\n[confirm]\n\"claude-ai\" = [\"*\"]\n\
+         [gh]\nkind = \"connector\"\ncommand = \"x\"\nreads = [\"get_*\", \"*_list\", \"search\"]\neffects = { \"create_*\" = \"reversible\", \"*_merge\" = \"irreversible\" }\n",
+    )
+    .unwrap();
+    let reads = &c.reads["gh"];
+    for (tool, read) in [("get_issue", true), ("repos_list", true), ("search", true), ("searches", false), ("Get_issue", false), ("create_x", false)] {
+        assert_eq!(cpt::connect::reads_tool(reads, tool), read, "{tool}");
+    }
+    assert_eq!(cpt::act::effect_of(&c.effects["gh"], "pr_merge"), Some(cpt::act::Effect::Irreversible));
+    assert_eq!(cpt::act::effect_of(&c.effects["gh"], "create_pr"), Some(cpt::act::Effect::Reversible));
+    for (bad, at) in [
+        ("[gh]\nkind = \"connector\"\ncommand = \"x\"\nreads = [\"**\"]\n", "'gh': reads has \"**\""),
+        ("[gh]\nkind = \"connector\"\ncommand = \"x\"\nreads = [\"get*thing\"]\n", "'gh': reads has \"get*thing\""),
+        ("[gh]\nkind = \"connector\"\ncommand = \"x\"\nreads = [\"\"]\n", "'gh': reads has \"\""),
+        ("[gh]\nkind = \"connector\"\ncommand = \"x\"\neffects = { \"*merge*\" = \"irreversible\" }\n", "'gh': effects has \"*merge*\""),
+        ("[gh]\nkind = \"connector\"\ncommand = \"x\"\neffects = { \"\" = \"irreversible\" }\n", "'gh': effects has \"\""),
+        ("[reads]\n\"claude-ai:Gmail\" = [\"get_**\"]\n", "reads.claude-ai:Gmail has \"get_**\""),
+        ("[confirm]\n\"claude-ai\" = [\"send*mail\"]\n", "confirm.claude-ai has \"send*mail\""),
+    ] {
+        let e = cpt::connect::Connections::parse(bad).unwrap_err().to_string();
+        assert!(e.contains(at) && (e.contains("\"get_*\", \"*_list\"") || e.contains("empty pattern")), "{bad}: {e}");
+    }
 }

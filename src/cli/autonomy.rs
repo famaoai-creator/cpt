@@ -210,7 +210,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
             }
         }
     }
-    let t = cpt::autonomy::days_of(&today).ok_or("today is no date")?;
+    let t = cpt::clock::days_of(&today).ok_or("today is no date")?;
     for keep in policy.rules.iter().filter(|r| r.covers("prune")).filter_map(|r| r.rule.keep_days) {
         let before = cpt::clock::date((t - keep as i64) * 86_400);
         let seals = audit::seals(root)?;

@@ -150,8 +150,8 @@ pub fn load(config: &Path) -> Result<BTreeMap<String, Filter>, String> {
         }
         Err(e) => return Err(format!("{}: {e}", p.display())),
     };
-    let f: FiltersFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-    for (id, d) in &f.filter {
+    let mut f: FiltersFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    for (id, d) in &mut f.filter {
         let bad = |why: &str| Err(format!("{}: filter '{id}': {why}", p.display()));
         if !crate::process::name_ok(id) {
             return bad("its name: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63");
@@ -168,8 +168,9 @@ pub fn load(config: &Path) -> Result<BTreeMap<String, Filter>, String> {
         if d.command.first().is_none_or(|c| !Path::new(c).is_absolute()) {
             return bad("command starts with an absolute path");
         }
-        if d.sha256.as_deref().is_none_or(|s| s.len() != 64 || !s.chars().all(|c| c.is_ascii_hexdigit())) {
-            return bad("sha256 pins its program (64 hex digits): a filter runs only pinned");
+        match d.sha256.as_deref().and_then(cpt_client::sha256_pin) {
+            Some(pin) => d.sha256 = Some(pin),
+            None => return bad("sha256 pins its program (64 hex digits): a filter runs only pinned"),
         }
     }
     Ok(f.filter)

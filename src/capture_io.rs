@@ -43,7 +43,7 @@ fn path(state: &Path, id: &str) -> PathBuf {
 }
 
 fn id_ok(id: &str) -> bool {
-    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    cpt_client::is_sha256(id)
 }
 
 fn save(state: &Path, invocation: &Invocation) -> Result<(), String> {

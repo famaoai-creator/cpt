@@ -202,7 +202,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
             for (name, u) in ps.iter_mut() {
                 let Some(file) = u.get("file").and_then(toml::Value::as_str) else { continue };
                 if let Some((_, sha, _)) = declarations.iter().find(|(f, _, _)| Path::new(f).file_name().is_some_and(|b| b == Path::new(file))) {
-                    let bad_pin = u.get("sha256").and_then(toml::Value::as_str).is_none_or(|x| x.len() != 64 || !x.chars().all(|c| c.is_ascii_hexdigit()));
+                    let bad_pin = u.get("sha256").and_then(toml::Value::as_str).is_none_or(|x| cpt_client::sha256_pin(x).is_none());
                     if bad_pin {
                         u.as_table_mut()
                             .ok_or_else(|| format!("kit.toml: request.label process '{name}' is not a table"))?
@@ -246,8 +246,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
                                 continue;
                             }
                             let effects = c.get("effects").and_then(toml::Value::as_table);
-                            let covered =
-                                effects.is_some_and(|es| es.keys().any(|p| p == tool || (p.ends_with('*') && tool.starts_with(p.trim_end_matches('*')))));
+                            let covered = effects.is_some_and(|es| es.keys().any(|p| cpt_core::pattern::matches(p, tool)));
                             if !covered {
                                 return Err(format!(
                                     "kit.toml: process '{}' may ask for {}, but connector '{cname}' declares no effect covering '{tool}'",

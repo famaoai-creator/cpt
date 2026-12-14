@@ -93,13 +93,11 @@ pub(super) struct Reference {
 }
 impl Reference {
     pub fn read(path: &Path, video: bool) -> Result<Self, String> {
-        use std::io::Read;
         let limit = if video { 64 << 20 } else { 16 << 20 };
-        let mut data = Vec::new();
-        std::fs::File::open(path).map_err(|e| e.to_string())?.take(limit as u64 + 1).read_to_end(&mut data).map_err(|e| e.to_string())?;
-        if data.len() > limit {
-            return Err(format!("reference exceeds {} MiB", limit >> 20));
-        }
+        let data = cpt_document::read_at_most(std::fs::File::open(path).map_err(|e| e.to_string())?, limit).map_err(|e| match e.kind() {
+            std::io::ErrorKind::FileTooLarge => format!("reference exceeds {} MiB", limit >> 20),
+            _ => e.to_string(),
+        })?;
         if video {
             if !cpt_adapter::driver::media::mp4::is_video(&data) {
                 return Err("source video requires a valid MP4 container with a video track".into());

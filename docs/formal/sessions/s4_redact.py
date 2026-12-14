@@ -1,14 +1,15 @@
-"""S4: secret values taken out of what the bridge tells the agent (src/mcp_bridge.rs redact,
-used by Out::answer and Out::fail).
+"""S4: secret values taken out of what cpt shows (src/secrets.rs redact: the bridge's
+Out::answer and Out::fail, a channel's send errors).
 
 A connector's secrets are held by the bridge; texts it gives the agent (refusals, errors)
 go through `redact(text, secrets)` first. The agent must not get any part of a secret value
-that the text held: every character of the text that lies inside an occurrence of a secret
-(of 4 characters or more: shorter ones are not taken out, by design) is gone.
+that the text held: every character of the text that lies inside an occurrence of a
+non-empty secret, however short, is gone. (Until the secrets.rs merge the bridge skipped
+secrets under 4 characters; the channel's copy took one secret out with `replace`.)
 
 The model runs the redaction a step at a time with explore.py: the first step chooses the
 text and the secrets (every text of up to 6 characters over {a, b}, every ordered pair of
-secrets of 4 or 5 characters), each further step is one `replace` (old) or the whole
+distinct secrets of 0 to 5 characters), each further step is one `replace` (old) or the whole
 covering pass (fixed). Every character keeps where it came from, so the invariant is stated
 on provenance, not by comparing with the fixed code:
   no character of the output came from a position of the text covered by a secret.
@@ -23,14 +24,14 @@ from explore import check, report
 
 ALPHA = "ab"
 TEXTS = [""] + ["".join(p) for n in range(1, 7) for p in product(ALPHA, repeat=n)]
-SECRETS = ["".join(p) for n in (4, 5) for p in product(ALPHA, repeat=n)]
+SECRETS = ["".join(p) for n in range(0, 6) for p in product(ALPHA, repeat=n)]
 MARK = (("*", None),) * 3
 
 
 def covered(text, secrets):
     c = set()
     for v in secrets:
-        if len(v) >= 4:
+        if v:
             for i in range(len(text) - len(v) + 1):
                 if text.startswith(v, i):
                     c.update(range(i, i + len(v)))
@@ -38,7 +39,10 @@ def covered(text, secrets):
 
 
 def replace(seq, v):
-    """str::replace on characters with provenance: non-overlapping, left to right."""
+    """str::replace on characters with provenance: non-overlapping, left to right (an empty
+    secret is nothing to replace)."""
+    if not v:
+        return seq
     out, i = [], 0
     chars = "".join(ch for ch, _ in seq)
     while i < len(seq):

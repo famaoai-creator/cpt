@@ -392,6 +392,8 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("\"thread/resume\"", "agent session resumption belongs to cpt-adapter"),
         ("\"clientCapabilities\"", "ACP client initialization belongs to cpt-adapter"),
         ("\"text_elements\"", "agent turn encoding belongs to cpt-adapter"),
+        // MCP's protocol version is said once (cpt_adapter::mcp::MCP_PROTOCOL_VERSION).
+        ("\"2025-06-18\"", "the MCP protocol version belongs to cpt_adapter::mcp"),
         // The LLM APIs' wire protocols are cpt_adapter::llm_api's.
         ("anthropic-version", "a protocol's header"),
         ("/v1/messages", "a protocol's path"),
@@ -819,7 +821,7 @@ fn live_audio_devices_are_reached_only_through_the_cpal_driver() {
 
 #[test]
 fn shared_services_have_no_host_or_extension_dependencies() {
-    for (service, allowed) in [("cpt-work", &["cpt-client", "serde", "serde_json", "toml"][..]), ("cpt-services", &["serde", "serde_json"][..])] {
+    for (service, allowed) in [("cpt-work", &["cpt-client", "cpt-core", "serde", "serde_json", "toml"][..]), ("cpt-services", &["serde", "serde_json"][..])] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates").join(service).join("Cargo.toml");
         let manifest = fs::read_to_string(path).unwrap().parse::<toml::Table>().unwrap();
         for (name, spec) in manifest["dependencies"].as_table().unwrap() {

@@ -1,0 +1,310 @@
+//! A JSON-RPC session with a program on its stdio, one JSON message a line: how cpt talks
+//! to an MCP server (its agent's servers, a connector through its bridge) and to an agent's
+//! own JSON-RPC server (a sign-in's hosted connectors). The messages are
+//! [`cpt_adapter::mcp`]'s; this owns the process, the lines and the time.
+//!
+//! What it holds to, for every caller:
+//! * a line is at most [`LINE_LIMIT`] bytes: a longer one is not cut, the session fails;
+//! * every request has a deadline: an answer not there by then fails the session. Lines are
+//!   written by a thread of their own, so a program that does not read what cpt writes holds
+//!   only that thread, never the deadline; one that lets [`WRITE_QUEUE`] lines pile up
+//!   unread fails the session at once;
+//! * a request of the program's own is declined (`-32601`): nobody here answers for a person;
+//! * a session that failed (too long, too late, the program ended, a write failed) has its
+//!   program stopped, with what it started, and takes no more requests;
+//! * dropping the session stops the program.
+
+use cpt_adapter::mcp::{self, Incoming};
+use serde_json::Value;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::time::Instant;
+
+/// The most bytes of one line read from the program (a tool's whole answer is one line).
+pub const LINE_LIMIT: usize = 64 << 20;
+
+/// The most lines written to the program that may wait for it to read them (cpt's own
+/// requests and its declines of the program's). More: the program is not reading.
+pub const WRITE_QUEUE: usize = 64;
+
+/// Why a request got no result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Failure {
+    /// The program answered with an error: its message.
+    Answered(String),
+    /// No answer by the deadline.
+    Late,
+    /// The program ended (or closed its output) before it answered.
+    Ended,
+    /// The program wrote a line over [`LINE_LIMIT`].
+    TooLong,
+    /// The request could not be written.
+    Write(String),
+}
+
+impl Failure {
+    /// The failure in words: `who` names the program, `method` the request.
+    pub fn text(&self, who: &str, method: &str) -> String {
+        match self {
+            Failure::Answered(m) => format!("{who}: {method}: {m}"),
+            Failure::Late => format!("{who} did not answer {method} in time"),
+            Failure::Ended => format!("{who} ended before it answered {method}"),
+            Failure::TooLong => format!("{who} wrote a line over {} MiB, so cpt stopped it", LINE_LIMIT >> 20),
+            Failure::Write(e) => format!("{who}: {e}"),
+        }
+    }
+}
+
+enum Line {
+    Text(Vec<u8>),
+    TooLong,
+}
+
+/// One program and its session. See the module's notes.
+pub struct Session {
+    child: Child,
+    /// To the thread that writes the program's stdin; `None` once the session is over.
+    writes: Option<SyncSender<Vec<u8>>>,
+    lines: Receiver<Line>,
+    next: u64,
+    /// The program was stopped and reaped: its id may name another process now.
+    stopped: bool,
+}
+
+impl Session {
+    /// Start `cmd` with its stdin and stdout piped to the session (its stderr and the rest
+    /// as the caller set them).
+    pub fn start(mut cmd: Command) -> std::io::Result<Session> {
+        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+        let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
+            stop(&mut child);
+            return Err(std::io::Error::other("the program's stdio is not piped"));
+        };
+        let (tx, lines) = mpsc::channel();
+        std::thread::spawn(move || read_lines(stdout, &tx));
+        let (writes, queue) = mpsc::sync_channel(WRITE_QUEUE);
+        std::thread::spawn(move || write_lines(stdin, queue));
+        Ok(Session { child, writes: Some(writes), lines, next: 0, stopped: false })
+    }
+
+    /// Hand `v` to the writer: never waits for the program to read it.
+    fn send(&mut self, v: &Value) -> Result<(), Failure> {
+        let writes = self.writes.as_ref().ok_or(Failure::Ended)?;
+        let mut line = v.to_string().into_bytes();
+        line.push(b'\n');
+        match writes.try_send(line) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => Err(self.fail(Failure::Write(format!("it left {WRITE_QUEUE} lines unread, so cpt stopped it")))),
+            Err(TrySendError::Disconnected(_)) => Err(self.fail(Failure::Write("its input is closed".into()))),
+        }
+    }
+
+    /// The session is over: the program is stopped and no more is written.
+    fn fail(&mut self, why: Failure) -> Failure {
+        self.end();
+        why
+    }
+
+    fn end(&mut self) {
+        // The writer ends once its queue is gone, or (blocked on a full pipe) once the
+        // program is stopped below and the pipe breaks.
+        self.writes = None;
+        if !std::mem::replace(&mut self.stopped, true) {
+            stop(&mut self.child);
+        }
+    }
+
+    /// Send a notification.
+    pub fn notify(&mut self, method: &str) -> Result<(), Failure> {
+        self.send(&mcp::notification(method))
+    }
+
+    /// Send a request and wait until `until` for its answer: the whole response message, an
+    /// error from the program among them.
+    pub fn request(&mut self, method: &str, params: Value, until: Instant) -> Result<Value, Failure> {
+        self.next += 1;
+        let id = Value::from(self.next);
+        self.send(&mcp::request(self.next, method, params))?;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let line = match self.lines.recv_timeout(left) {
+                Ok(Line::Text(l)) => l,
+                Ok(Line::TooLong) => return Err(self.fail(Failure::TooLong)),
+                Err(RecvTimeoutError::Timeout) => return Err(self.fail(Failure::Late)),
+                Err(RecvTimeoutError::Disconnected) => return Err(self.fail(Failure::Ended)),
+            };
+            match mcp::read(&line) {
+                Some(Incoming::Response { id: got, message }) if got == id => return Ok(message),
+                Some(Incoming::Request { id }) => self.send(&mcp::no_such_method(&id))?,
+                _ => {}
+            }
+        }
+    }
+
+    /// Send a request and wait until `until` for its result.
+    pub fn call(&mut self, method: &str, params: Value, until: Instant) -> Result<Value, Failure> {
+        mcp::result(&self.request(method, params, until)?).map_err(Failure::Answered)
+    }
+
+    /// MCP's handshake as `client`: `initialize`, then, unless the server answered it with
+    /// an error, `notifications/initialized`. The server's whole answer to `initialize`.
+    pub fn initialize(&mut self, client: &str, until: Instant) -> Result<Value, Failure> {
+        let init = self.request("initialize", mcp::initialize(client, env!("CARGO_PKG_VERSION")), until)?;
+        if init.get("error").is_none() {
+            self.notify(mcp::INITIALIZED)?;
+        }
+        Ok(init)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// Stop the program and what it started (when it heads its own group), and reap it. Once
+/// only: the group is stopped before the reaping, while its id still names it.
+fn stop(child: &mut Child) {
+    crate::platform::stop(child.id(), crate::platform::Stop::Tree);
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Write each line handed over to the program's stdin, until the session drops its end or a
+/// write fails (the program closed its input or ended). Only this thread waits on the pipe.
+fn write_lines(mut stdin: ChildStdin, queue: Receiver<Vec<u8>>) {
+    for line in queue {
+        if stdin.write_all(&line).and_then(|()| stdin.flush()).is_err() {
+            return;
+        }
+    }
+}
+
+/// The program's lines, each at most [`LINE_LIMIT`] bytes; a longer one ends the reading.
+fn read_lines(out: ChildStdout, tx: &mpsc::Sender<Line>) {
+    let mut r = BufReader::new(out);
+    loop {
+        let mut buf = Vec::new();
+        match r.by_ref().take(LINE_LIMIT as u64 + 1).read_until(b'\n', &mut buf) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        let line = if buf.last() == Some(&b'\n') {
+            buf.pop();
+            Line::Text(buf)
+        } else if buf.len() > LINE_LIMIT {
+            Line::TooLong
+        } else {
+            Line::Text(buf)
+        };
+        let over = matches!(line, Line::TooLong);
+        if tx.send(line).is_err() || over {
+            return;
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::time::Duration;
+
+    fn sh(script: &str) -> Session {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]).stderr(Stdio::null());
+        Session::start(c).unwrap()
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(10)
+    }
+
+    #[test]
+    fn the_answer_is_found_past_noise_and_the_programs_own_requests_are_declined() {
+        let dir = std::env::temp_dir().join(format!("cpt-stdio-rpc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let got = dir.join("got");
+        // The server reads the initialize, asks one of its own (id 1, as ours), says
+        // something that is not JSON, answers; then reads the decline of its request, the
+        // notification and the call, and answers that with an error.
+        let mut s = sh(&format!(
+            r#"read a; echo '{{"jsonrpc":"2.0","id":1,"method":"roots/list"}}'; echo 'booting'; echo '{{"jsonrpc":"2.0","method":"notifications/message"}}';
+               echo '{{"jsonrpc":"2.0","id":1,"result":{{"protocolVersion":"x"}}}}';
+               read b; read c; read d; printf '%s\n%s\n%s\n%s\n' "$a" "$b" "$c" "$d" > '{}';
+               echo '{{"jsonrpc":"2.0","id":2,"error":{{"code":-1,"message":"nope"}}}}'; sleep 5"#,
+            got.display()
+        ));
+        assert_eq!(mcp::result(&s.initialize("cpt-test", soon()).unwrap()), Ok(json!({ "protocolVersion": "x" })));
+        let whole = s.request("tools/call", mcp::tools_call("t", &json!({})), soon()).unwrap();
+        assert_eq!(mcp::result(&whole), Err("nope".into()));
+        let lines: Vec<Value> = std::fs::read_to_string(&got).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines[0]["method"], "initialize");
+        assert_eq!(lines[0]["params"]["protocolVersion"], mcp::MCP_PROTOCOL_VERSION);
+        assert_eq!(lines[0]["params"]["clientInfo"]["name"], "cpt-test");
+        // The decline goes out as the request is read, before the answer it came ahead of.
+        assert_eq!(lines[1], mcp::no_such_method(&json!(1)));
+        assert_eq!(lines[2], mcp::notification(mcp::INITIALIZED));
+        assert_eq!(lines[3]["method"], "tools/call");
+        assert_eq!(lines[3]["id"], 2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_refused_handshake_is_not_followed_by_initialized() {
+        // The server answers initialize with an error, then echoes the next line it reads.
+        let mut s = sh(r#"read a; echo '{"jsonrpc":"2.0","id":1,"error":{"code":-1,"message":"no"}}'; read b; echo "{\"id\":2,\"result\":$b}"; sleep 5"#);
+        assert_eq!(mcp::result(&s.initialize("cpt-test", soon()).unwrap()), Err("no".into()));
+        // The next line it read is the request, not the notification.
+        assert_eq!(s.call("tools/list", json!({}), soon()).unwrap()["method"], "tools/list");
+    }
+
+    #[test]
+    fn a_late_answer_stops_the_program_and_the_session() {
+        let mut s = sh("read a; sleep 30");
+        let t = Instant::now();
+        assert_eq!(s.call("initialize", json!({}), Instant::now() + Duration::from_millis(300)), Err(Failure::Late));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(s.child.try_wait().unwrap().is_some(), "the program was stopped");
+        assert_eq!(s.call("tools/list", json!({}), soon()), Err(Failure::Ended), "no more requests");
+    }
+
+    #[test]
+    fn a_program_that_ends_without_answering_is_known_at_once() {
+        let mut s = sh("read a; exit 0");
+        let t = Instant::now();
+        assert_eq!(s.call("initialize", json!({}), Instant::now() + Duration::from_secs(30)), Err(Failure::Ended));
+        assert!(t.elapsed() < Duration::from_secs(10));
+        assert_eq!(Failure::Ended.text("MCP server 'x'", "tools/list"), "MCP server 'x' ended before it answered tools/list");
+    }
+
+    #[test]
+    fn a_program_that_does_not_read_cannot_hold_a_request_past_its_deadline() {
+        // A request far over a pipe's buffer, to a program that never reads.
+        let mut s = sh("sleep 30");
+        let t = Instant::now();
+        let big = json!({ "text": "x".repeat(4 << 20) });
+        assert_eq!(s.call("tools/call", big, Instant::now() + Duration::from_millis(500)), Err(Failure::Late));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(s.child.try_wait().unwrap().is_some(), "the program was stopped");
+        // One that asks requests of its own without reading the declines: stopped at once
+        // when they pile up, not at the deadline.
+        let mut s =
+            sh(r#"while :; do echo '{"jsonrpc":"2.0","id":"r","method":"roots/list","params":{"pad":"0123456789012345678901234567890123456789"}}'; done"#);
+        let t = Instant::now();
+        let e = s.call("initialize", json!({}), Instant::now() + Duration::from_secs(60)).unwrap_err();
+        assert!(matches!(&e, Failure::Write(w) if w.contains("unread")), "{e:?}");
+        assert!(t.elapsed() < Duration::from_secs(20), "{:?}", t.elapsed());
+        assert!(e.text("MCP server 'x'", "initialize").contains("cpt stopped it"));
+    }
+
+    #[test]
+    fn a_line_over_the_limit_is_refused_not_cut() {
+        let mut s = sh(&format!("read a; head -c {} /dev/zero; echo; sleep 30", LINE_LIMIT + 1));
+        assert_eq!(s.call("initialize", json!({}), soon()), Err(Failure::TooLong));
+        assert!(s.child.try_wait().unwrap().is_some(), "the program was stopped");
+        assert!(Failure::TooLong.text("p", "m").contains("64 MiB"));
+    }
+}

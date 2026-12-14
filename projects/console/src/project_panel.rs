@@ -236,9 +236,11 @@ pub fn installation_status(c: &Contribution, registration_text: &str, config: &P
     if !asset.is_file() {
         return Ok(Installation { state: InstallState::AssetMissing, panel, file, sha256 });
     }
-    let asset_sha256 = crate::extension::sha256_file(&asset)?;
+    let asset_sha256 = cpt_client::sha256_file(&asset)?;
     let registered_sha256 = registration.get("sha256").and_then(|v| v.as_str()).unwrap_or_default();
-    let state = if asset_sha256 == sha256 && registered_sha256.eq_ignore_ascii_case(&sha256) { InstallState::Current } else { InstallState::UpdateAvailable };
+    // The registration's pin as the console reads it (cpt_client::sha256_pin: either case).
+    let registered = cpt_client::sha256_pin(registered_sha256);
+    let state = if asset_sha256 == sha256 && registered.as_deref() == Some(sha256.as_str()) { InstallState::Current } else { InstallState::UpdateAvailable };
     Ok(Installation { state, panel, file, sha256 })
 }
 
@@ -646,7 +648,12 @@ mod tests {
         assert_eq!(installation_status(&c, "", &config).unwrap().state, InstallState::NotRegistered);
         install_with_layout(&source, &settings, &Folder(config.clone()), false).unwrap();
         let text = std::fs::read_to_string(&registration).unwrap();
-        assert_eq!(installation_status(&c, &text, &config).unwrap().state, InstallState::Current);
+        let current = installation_status(&c, &text, &config).unwrap();
+        assert_eq!(current.state, InstallState::Current);
+        // A pin written in uppercase (as Windows' Get-FileHash prints it) is the same pin.
+        let upper = text.replace(&current.sha256, &current.sha256.to_uppercase());
+        assert_ne!(upper, text);
+        assert_eq!(installation_status(&c, &upper, &config).unwrap().state, InstallState::Current);
 
         let asset = config.join("ext/console/panels/documents.json");
         std::fs::write(&asset, b"{}\n").unwrap();

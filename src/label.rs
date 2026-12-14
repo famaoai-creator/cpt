@@ -278,7 +278,7 @@ impl Label {
     }
 
     fn parse_with(text: &str, check_scout: fn(&Self) -> Result<(), String>) -> Result<Self, String> {
-        let l: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        let mut l: Self = toml::from_str(text).map_err(|e| e.to_string())?;
         if let Some(bad) = l.allow.iter().find(|n| !crate::name::word_ok(n, 253)) {
             return Err(format!("allow has an invalid name {bad:?}"));
         }
@@ -322,7 +322,7 @@ impl Label {
         crate::expiry::check(&l)?;
         crate::handover::check(&l)?;
         crate::backup::check(&l)?;
-        for (name, u) in &l.process {
+        for (name, u) in &mut l.process {
             u.check(name)?;
         }
         Ok(l)

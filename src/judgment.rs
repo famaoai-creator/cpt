@@ -85,8 +85,8 @@ pub fn load(config: &Path) -> Result<BTreeMap<String, Judge>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
         Err(e) => return Err(format!("{}: {e}", p.display())),
     };
-    let f: JudgesFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-    for (id, j) in &f.judge {
+    let mut f: JudgesFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+    for (id, j) in &mut f.judge {
         let bad = |why: &str| Err(format!("{}: judge '{id}': {why}", p.display()));
         if !crate::process::name_ok(id) {
             return bad("its name: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63");
@@ -94,8 +94,9 @@ pub fn load(config: &Path) -> Result<BTreeMap<String, Judge>, String> {
         if j.command.first().is_none_or(|c| !Path::new(c).is_absolute()) {
             return bad("command starts with an absolute path");
         }
-        if j.sha256.len() != 64 || !j.sha256.chars().all(|c| c.is_ascii_hexdigit()) {
-            return bad("sha256 pins its program (64 hex digits)");
+        match cpt_client::sha256_pin(&j.sha256) {
+            Some(pin) => j.sha256 = pin,
+            None => return bad("sha256 pins its program (64 hex digits)"),
         }
         match j.kind {
             Kind::Bool if j.pass_at.is_some() || !j.options.is_empty() || !j.pass.is_empty() => {

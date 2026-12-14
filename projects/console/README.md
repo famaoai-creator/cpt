@@ -129,7 +129,7 @@ scopes = ["company-a"]
 ```
 
 - **パネルのプログラム**は標準入力で `{"schema":"cpt.panel-request/1","panel":…,"filter":…,"options":…,"locale":…,"compartment":…}` を受け取り、`cpt.panel/1` を1つ書きます。ツリーのフォルダで、環境変数を消して動き、1 MiB・タイムアウトで打ち切ります。書いたものは検査します（色調・列の種類・action の種類）。
-- **パネルのファイル**は `[[panel]]` に `file` と `sha256` を指定します。`file` と `command` はどちらか一方を指定します。`sha256` は 64 桁の十六進数です（大文字でも照合できます）。`file` は絶対パス、または `ext/console.toml` からの相対パスです（`..` で外へは出られません）。Console は最大 1 MiB の `cpt.panel/1` を読み、読んだ bytes そのもののハッシュとパネルの内容を検査します。ファイルのパネルは静的です：filter・compartment・locale の request は渡されません。
+- **パネルのファイル**は `[[panel]]` に `file` と `sha256` を指定します。`file` と `command` はどちらか一方を指定します。`sha256` は 64 桁の十六進数です（大文字でも照合でき、小文字にそろえて扱います）。`file` は絶対パス、または `ext/console.toml` からの相対パスです（`..` で外へは出られません）。Console は最大 1 MiB の `cpt.panel/1` を読み、読んだ bytes そのもののハッシュとパネルの内容を検査します。ファイルのパネルは静的です：filter・compartment・locale の request は渡されません。
 - **表示スクリプト**は `CptConsole.registerView(type, (el, view, ctx) => …)` / `registerCell(kind, fn)` / `CptConsole.h(...)` / `CptConsole.kb(type, props, ...子)`（キットの部品1つ）/ `CptConsole.renderA2UI(el, components, {onAction})` を使います。固定した sha256 と違えば配りません。
 - **スクリプトなしで部品を使う**：パネルのプログラムは `{"type": "a2ui", "components": [...], "text": "…"}` を書けます。部品は Kyberion の `kyberion-base` カタログ（`ui:*`、平らな一覧で子は id で指す、500 個まで）。`{"id": "cpt.action", "payload": {"index": n}}` の action はそのパネルの `actions[n]` を実行し、それ以外の action は何もしません。テキストの顔は `text` を出します。
 

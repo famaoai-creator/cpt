@@ -19,11 +19,12 @@
 use crate::adapter::builtin::api::{CONFIG_FILE, CONVERSATIONS};
 use crate::adapter::Usage;
 use cpt_adapter::ask_event::{acp_server as acp, AskEvent};
+use cpt_services::act::ANSWER_WAIT;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// Model calls in one turn before the agent gives up on it.
@@ -152,10 +153,7 @@ pub fn hook(command: &str, payload: &Value, fail_closed: bool) -> HookSays {
 
 struct Server {
     name: String,
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-    next: u64,
+    session: crate::stdio_rpc::Session,
 }
 
 impl Server {
@@ -168,45 +166,24 @@ impl Server {
                 cmd.env(k, v);
             }
         }
-        let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("MCP server '{name}': {e}"))?;
-        let stdin = child.stdin.take().ok_or("no stdin")?;
-        let stdout = BufReader::new(child.stdout.take().ok_or("no stdout")?);
-        Ok(Self { name: name.to_owned(), child, stdin, stdout, next: 1 })
+        cmd.stderr(Stdio::null());
+        let session = crate::stdio_rpc::Session::start(cmd).map_err(|e| format!("MCP server '{name}': {e}"))?;
+        Ok(Self { name: name.to_owned(), session })
     }
 
-    fn send(&mut self, v: &Value) -> Result<(), String> {
-        writeln!(self.stdin, "{v}").and_then(|_| self.stdin.flush()).map_err(|e| format!("MCP server '{}': {e}", self.name))
+    /// Each answer within the time cpt gives a connector's ([`ANSWER_WAIT`]).
+    fn until() -> std::time::Instant {
+        std::time::Instant::now() + Duration::from_secs(ANSWER_WAIT)
+    }
+
+    fn initialize(&mut self) -> Result<Value, String> {
+        let init = self.session.initialize("cpt-agent", Self::until());
+        init.and_then(|m| cpt_adapter::mcp::result(&m).map_err(crate::stdio_rpc::Failure::Answered))
+            .map_err(|f| f.text(&format!("MCP server '{}'", self.name), "initialize"))
     }
 
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        let id = self.next;
-        self.next += 1;
-        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
-        let mut line = String::new();
-        loop {
-            line.clear();
-            if self.stdout.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-                return Err(format!("MCP server '{}' closed", self.name));
-            }
-            let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
-            if v["id"] == json!(id) && v.get("method").is_none() {
-                if let Some(e) = v.get("error") {
-                    return Err(format!("MCP server '{}': {}", self.name, e["message"].as_str().unwrap_or("error")));
-                }
-                return Ok(v["result"].clone());
-            }
-            // A request of the server's own: the agent offers nothing.
-            if v.get("method").is_some() && v.get("id").is_some() {
-                self.send(&json!({ "jsonrpc": "2.0", "id": v["id"], "error": { "code": -32601, "message": "not offered" } }))?;
-            }
-        }
-    }
-}
-
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.session.call(method, params, Self::until()).map_err(|f| f.text(&format!("MCP server '{}'", self.name), method))
     }
 }
 
@@ -333,11 +310,7 @@ impl Agent {
         let mut instructions = Vec::new();
         for (name, def) in agent.config.servers.clone() {
             let started = Server::start(&name, &def).and_then(|mut s| {
-                let init = s.call(
-                    "initialize",
-                    json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "cpt-agent", "version": env!("CARGO_PKG_VERSION") } }),
-                )?;
-                s.send(&json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))?;
+                let init = s.initialize()?;
                 let list = s.call("tools/list", json!({}))?;
                 Ok((s, init, list))
             });
@@ -526,7 +499,7 @@ impl Agent {
         let r = match self.mcp_tools.iter().find(|(n, ..)| *n == c.name) {
             Some((_, i, tool)) => {
                 let (i, tool) = (*i, tool.clone());
-                self.servers[i].call("tools/call", json!({ "name": tool, "arguments": c.input })).map(|r| {
+                self.servers[i].call("tools/call", cpt_adapter::mcp::tools_call(&tool, &c.input)).map(|r| {
                     let text: Vec<String> =
                         r["content"].as_array().into_iter().flatten().map(|b| b["text"].as_str().map(str::to_owned).unwrap_or_else(|| b.to_string())).collect();
                     (text.join("\n"), r["isError"] == true)

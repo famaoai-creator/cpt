@@ -27,23 +27,7 @@ pub struct Prepared {
     scratch: Option<PathBuf>,
     /// The command makes its own session (`cpt __session`): no process group is set for it
     /// here, or it could not.
-    #[cfg_attr(not(unix), allow(dead_code))]
     sessioned: bool,
-}
-
-/// Read `r` to its end, keeping at most [`OUTPUT_CAP`] bytes.
-fn read_capped(mut r: impl std::io::Read) -> Vec<u8> {
-    let mut v = Vec::new();
-    let mut buf = [0u8; 64 << 10];
-    loop {
-        match r.read(&mut buf) {
-            Ok(0) | Err(_) => return v,
-            Ok(n) => {
-                let room = OUTPUT_CAP.saturating_sub(v.len());
-                v.extend_from_slice(&buf[..n.min(room)]);
-            }
-        }
-    }
 }
 
 impl Prepared {
@@ -56,38 +40,17 @@ impl Prepared {
     /// killed with everything it started (its process group) and its partial output
     /// returned; the proxy's work ends either way.
     pub fn output_within(mut self, secs: Option<u64>) -> Result<std::process::Output, String> {
-        #[cfg(unix)]
-        if !self.sessioned {
-            use std::os::unix::process::CommandExt;
-            // Its own process group: what it leaves running in the background ends with it.
-            self.cmd.process_group(0);
-        }
-        let mut child =
-            self.cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("cannot start the boxed command: {e}"))?;
-        // stdout and stderr are read on threads so a full pipe cannot hold the command.
-        let out = child.stdout.take().expect("piped");
-        let err = child.stderr.take().expect("piped");
-        let stdout = std::thread::spawn(move || read_capped(out));
-        let stderr = std::thread::spawn(move || read_capped(err));
-        let deadline = secs.map(|s| std::time::Instant::now() + std::time::Duration::from_secs(s));
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(s)) => break Ok(s),
-                Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() > d) => {
-                    kill_group(&mut child);
-                    break child.wait().map_err(|e| e.to_string());
-                }
-                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
-                Err(e) => break Err(e.to_string()),
-            }
+        let cmd = std::mem::replace(&mut self.cmd, Command::new(""));
+        // Its own process group, unless it makes its own session: what it leaves running in
+        // the background ends with it, at once, so nothing outlives the call.
+        let bounds = crate::runtime::Bounds {
+            group: !self.sessioned,
+            end_leftovers: true,
+            ..crate::runtime::Bounds::new(secs.map(std::time::Duration::from_secs), OUTPUT_CAP)
         };
-        // Whatever it left behind in its group ends now: nothing outlives the call, and the
-        // pipes close so the readers finish.
-        kill_group(&mut child);
-        let stdout = stdout.join().unwrap_or_default();
-        let stderr = stderr.join().unwrap_or_default();
+        let ran = crate::runtime::run_bounded(cmd, bounds).map_err(|e| format!("the boxed command: {e}"));
         self.stop_proxy();
-        Ok(std::process::Output { status: status?, stdout, stderr })
+        Ok(ran?.output)
     }
 
     /// Start the boxed command and leave it running (a terminal), in its own process group,

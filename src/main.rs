@@ -1202,10 +1202,6 @@ fn caller() -> String {
     }
 }
 
-fn valid_sha256(text: &str) -> bool {
-    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// An id of the caller's own (`--ref`): a Kyberion task, a ticket.
 fn valid_ref(r: &str) -> bool {
     cpt::name::reference_ok(r)

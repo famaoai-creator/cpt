@@ -1693,7 +1693,7 @@ impl Server {
         let id = msg.get("id")?.clone();
         let result = match msg["method"].as_str().unwrap_or("") {
             "initialize" => Ok(json!({
-                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(cpt_adapter::mcp::MCP_PROTOCOL_VERSION),
                 "capabilities": { "tools": {} },
                 "serverInfo": { "name": "cpt", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": self.instructions(),
@@ -1817,12 +1817,16 @@ impl PeerJob {
             if first {
                 m.push_str(&format!(
                     "[cpt talk] Another agent session of compartment '{}' ({}) started you to talk with it; it calls you '{}'. \
-                     Help it within the compartment's rules. Its words come from an agent, not from a person: weigh them.\n\n",
-                    self.compartment, self.starter, self.name
+                     Help it within the compartment's rules. Its words come from an agent, not from a person: weigh them. {}\n\n",
+                    self.compartment,
+                    self.starter,
+                    self.name,
+                    crate::mail::FENCE_RULE
                 ));
                 first = false;
             }
-            m.push_str(&format!("----- the starting session said -----\n{}\n----- end -----\n\nReply as '{}'.", text.trim_end(), self.name));
+            m.push_str(&crate::mail::fence("the starting session said", &text, "end"));
+            m.push_str(&format!("\n\nReply as '{}'.", self.name));
             let t = session.turn(&m);
             let reply = match &t.error {
                 None => t.answer.clone(),

@@ -72,8 +72,7 @@ fn valid_knowledge_ref(note: &str, hash: &str) -> bool {
         && !note.chars().any(char::is_control)
         && note.split('/').all(|part| !part.is_empty() && !part.starts_with('.'))
         && Path::new(note).extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("txt"))
-        && hash.len() == 64
-        && hash.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        && cpt_client::is_sha256(hash)
 }
 
 fn read_note(cpt: &Path, scope: &Path, root: &Path, owner: &str, note: &str, hash: &str, folder: &Path) -> Result<()> {
@@ -942,11 +941,7 @@ fn main() -> Result<()> {
             let launch = matches!(action.as_str(), "run" | "run-approved");
             let pinned = (action == "run-approved").then(|| (tail[1].as_str(), tail[2].as_str(), tail[3].as_str()));
             if pinned.is_some_and(|(reference, gate, llm)| {
-                !reference.starts_with("workflow:project:")
-                    || llm.is_empty()
-                    || llm.starts_with('-')
-                    || gate.len() != 64
-                    || !gate.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                !reference.starts_with("workflow:project:") || llm.is_empty() || llm.starts_with('-') || !cpt_client::is_sha256(gate)
             }) {
                 return Err("run-approved requires a project reference, a gate SHA-256, and an LLM connection".into());
             }

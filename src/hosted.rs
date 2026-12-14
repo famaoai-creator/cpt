@@ -10,10 +10,8 @@
 use crate::adapter::Adapter;
 pub use cpt_adapter::hosted::{text_of, Answer, Called, Connector, Hosted, Op, Step, Tool};
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// At most this many steps for one op: an adapter cannot keep cpt asking.
@@ -108,12 +106,13 @@ impl Use {
         let mut u = Use { adapter, hosted: h, program, home, run_dir, session: None };
         if let Some(s) = u.hosted.session.clone() {
             let mut c = u.command(&s.argv);
-            c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+            c.stderr(Stdio::null());
             crate::platform::isolate(&mut c);
-            let mut rpc = Rpc::start(c, &d.program, until)?;
+            let session = crate::stdio_rpc::Session::start(c).map_err(|e| format!("cannot start {}: {e}", d.program))?;
+            let mut rpc = Rpc { session, until, name: d.program.clone() };
             for m in &s.open {
                 if m.notify {
-                    rpc.notify(&m.method)?;
+                    rpc.session.notify(&m.method).map_err(|f| f.text(&rpc.name, &m.method))?;
                 } else {
                     rpc.call(&m.method, m.params.clone())?;
                 }
@@ -208,66 +207,16 @@ impl Drop for Use {
     }
 }
 
-/// A JSON-RPC session on a program's stdio.
+/// A sign-in's JSON-RPC session: every answer by the one deadline of the use.
 struct Rpc {
-    child: Child,
-    stdin: ChildStdin,
-    lines: mpsc::Receiver<String>,
-    next: u64,
+    session: crate::stdio_rpc::Session,
     until: Instant,
     name: String,
 }
 
 impl Rpc {
-    fn start(mut c: Command, name: &str, until: Instant) -> Result<Rpc, String> {
-        let mut child = c.spawn().map_err(|e| format!("cannot start {name}: {e}"))?;
-        let stdin = child.stdin.take().ok_or("no stdin")?;
-        let stdout = child.stdout.take().ok_or("no stdout")?;
-        let (tx, lines) = mpsc::channel();
-        std::thread::spawn(move || {
-            for l in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if tx.send(l).is_err() {
-                    break;
-                }
-            }
-        });
-        Ok(Rpc { child, stdin, lines, next: 0, until, name: name.to_owned() })
-    }
-
-    fn notify(&mut self, method: &str) -> Result<(), String> {
-        writeln!(self.stdin, "{}", json!({ "method": method })).map_err(|e| format!("{}: {e}", self.name))
-    }
-
     /// One request; its result, or its error as text.
     fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
-        self.next += 1;
-        let id = self.next;
-        writeln!(self.stdin, "{}", json!({ "id": id, "method": method, "params": params })).map_err(|e| format!("{}: {e}", self.name))?;
-        loop {
-            let left = self.until.saturating_duration_since(Instant::now());
-            let line = self.lines.recv_timeout(left).map_err(|_| format!("{} did not answer {method} in time", self.name))?;
-            let Ok(m) = serde_json::from_str::<Value>(&line) else { continue };
-            // A request of the program's (an approval, a question): nobody is here to answer it.
-            if m.get("method").is_some() && m.get("id").is_some() {
-                let no = json!({ "id": m["id"], "error": { "code": -32601, "message": "cpt answers no requests" } });
-                writeln!(self.stdin, "{no}").map_err(|e| format!("{}: {e}", self.name))?;
-                continue;
-            }
-            if m["id"] != id {
-                continue;
-            }
-            if let Some(e) = m.get("error") {
-                return Err(format!("{method}: {}", e["message"].as_str().unwrap_or("failed")));
-            }
-            return Ok(m["result"].clone());
-        }
-    }
-}
-
-impl Drop for Rpc {
-    fn drop(&mut self) {
-        crate::platform::stop(self.child.id(), crate::platform::Stop::Tree);
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.session.call(method, params, self.until).map_err(|f| f.text(&self.name, method))
     }
 }

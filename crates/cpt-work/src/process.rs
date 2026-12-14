@@ -270,12 +270,10 @@ impl Cause {
     }
 }
 
-/// `by` against who decided: the whole of it, or what is before a `*` at the end.
+/// `by` against who decided: the whole of it, or what is before a `*` at the end
+/// ([`cpt_core::pattern`], the one wildcard of permissions).
 fn by_matches(by: &str, who: &str) -> bool {
-    match by.strip_suffix('*') {
-        Some(start) => who.starts_with(start),
-        None => who == by,
-    }
+    cpt_core::pattern::matches(by, who)
 }
 
 /// Whether no one is taken by both: then two edges of one decision do not leave a choice.
@@ -292,7 +290,10 @@ fn by_apart(a: &str, b: &str) -> bool {
 fn by_ok(by: &str) -> bool {
     let Some((kind, id)) = by.split_once(':') else { return false };
     let kind_ok = !kind.is_empty() && kind.len() <= 32 && kind.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
-    let id_ok = !id.is_empty() && id.len() <= 128 && !id.chars().any(char::is_control) && !id.strip_suffix('*').unwrap_or(id).contains('*');
+    let id_ok = !id.is_empty()
+        && id.len() <= 128
+        && !id.chars().any(char::is_control)
+        && matches!(cpt_core::pattern::Pattern::parse(by), Ok(cpt_core::pattern::Pattern::Exact(_) | cpt_core::pattern::Pattern::Prefix(_)));
     kind_ok && id_ok
 }
 

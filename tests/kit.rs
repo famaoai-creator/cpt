@@ -179,6 +179,15 @@ fn kit_check_catches_a_label_or_connector_request_that_would_not_run() {
     fs::write(t.kit.join("processes/fix-issue.toml"), PROCESS.replace("work = \"fix\"", "work = \"fix\"\nactions = [\"github:delete_repo\"]")).unwrap();
     let (ok, _, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
     assert!(!ok && all.contains("declares no effect"), "{all}");
+    // An effect covers the action as it does when the call is made (cpt_core::pattern):
+    // `*_repo` covers it; `delete**` names nothing (it once covered "delete...").
+    for (effect, covers) in [("*_repo", true), ("delete**", false)] {
+        let k = KIT.replace("\"create_pull_request\" = \"reversible\"", &format!("\"{effect}\" = \"irreversible\", \"create_pull_request\" = \"reversible\""));
+        fs::write(t.kit.join("kit.toml"), k).unwrap();
+        let (ok, _, all) = t.cpt(&["kit", "check", t.kit.to_str().unwrap()], None);
+        assert_eq!(ok, covers, "{effect}: {all}");
+    }
+    fs::write(t.kit.join("kit.toml"), KIT).unwrap();
     // A connector helper under <config>/kits/<name>/ must be listed in programs.
     fs::write(t.kit.join("processes/fix-issue.toml"), PROCESS).unwrap();
     let bad = KIT.replace("connections = \"\"\"\n[github]", "connections = \"\"\"\n[helper]\nkind = \"connector\"\ncommand = \"python3\"\nargs = [\"<config>/kits/software-factory/bin/not-installed.py\"]\n\n[github]");

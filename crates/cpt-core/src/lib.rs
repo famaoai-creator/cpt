@@ -2,6 +2,9 @@
 #![forbid(unsafe_code)]
 use std::collections::BTreeSet;
 
+pub mod pattern;
+pub use pattern::matches_operation;
+
 /// Unmanaged inputs add no restriction. A managed label with no destinations denies all.
 pub fn intersection<'a>(labels: impl IntoIterator<Item = &'a [String]>) -> Option<BTreeSet<String>> {
     let mut labels = labels.into_iter();
@@ -11,11 +14,6 @@ pub fn intersection<'a>(labels: impl IntoIterator<Item = &'a [String]>) -> Optio
         common.retain(|name| next.contains(name));
     }
     Some(common)
-}
-
-/// Operations newly eligible for delegation require an explicit name, even under wildcard rules.
-pub fn matches_operation(pattern: &str, operation: &str, explicit_only: bool) -> bool {
-    pattern == operation || (!explicit_only && pattern.strip_suffix('*').is_some_and(|p| operation.starts_with(p)))
 }
 
 #[cfg(test)]
