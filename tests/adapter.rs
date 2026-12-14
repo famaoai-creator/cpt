@@ -42,6 +42,48 @@ fn an_adapter_names_its_home_places_only_inside_the_home() {
 }
 
 #[test]
+fn every_rule_of_a_launch_is_set_by_the_plan_not_left_to_its_default() {
+    // `run::plan` fills `Rules` field by field and leaves only the sign-ins to their default
+    // (off), which `Rules::allow_sign_ins` then sets. A field added to `Rules` would be left
+    // off without a word: a limit that defaults to off would open what it should close.
+    // Adding one: set it in `run::plan`, then add it here.
+    let r = adapter::Rules { no_shell: true, no_subagents: true, ..Default::default() };
+    let mut fields: Vec<String> = serde_json::to_value(&r).unwrap().as_object().unwrap().keys().cloned().collect();
+    fields.sort();
+    let mut known = vec![
+        "no_shell",
+        "no_subagents",
+        "compartment",
+        "run",
+        "root",
+        "dir",
+        "agent_home",
+        "agent_home_forms",
+        "hook_command",
+        "hook_env",
+        "closed",
+        "reopened",
+        "hidden",
+        "read_only",
+        "granted",
+        "tool_closed_dirs",
+        "tool_closed_files",
+        "hosts",
+        "web",
+        "servers",
+        "llm_settings",
+        "run_dir",
+        "model",
+        "effort",
+        // Left to `Rules::allow_sign_ins`.
+        "claude_ai",
+        "chatgpt",
+    ];
+    known.sort();
+    assert_eq!(fields, known, "a field of Rules is new or gone: set it in run::plan (not by its default), then list it here");
+}
+
+#[test]
 fn an_adapter_refuses_what_it_does_not_know_and_says_no_its_own_way() {
     let cwd = Path::new("/w/b");
     for a in adapter::all() {

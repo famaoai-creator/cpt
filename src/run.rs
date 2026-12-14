@@ -646,6 +646,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         run_dir: s(&i.agents.parent().unwrap_or(i.agents).join("run")),
         model: model.clone(),
         effort: effort.clone(),
+        // Only the sign-ins, set just below; tests/adapter.rs fails when Rules gains a field.
         ..Default::default()
     };
     // The sign-ins whose connectors the label allows, in the agent's own session.
