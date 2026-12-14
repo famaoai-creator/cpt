@@ -32,7 +32,7 @@ use crate::stdio_rpc::{Failure, Lines};
 use cpt_adapter::mcp::{self, Incoming};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -132,14 +132,26 @@ fn failed_to_open(lines: Lines, said: &std::sync::Arc<std::sync::Mutex<Vec<Strin
     }
 }
 
+/// The most of one line of `cpt run`'s standard error that is looked at: cpt's own lines
+/// are short; a longer line (the agent's) is passed over, and the pipe still drained.
+const SAID_LINE: u64 = 64 << 10;
+
 /// Collect what `cpt run` says on its standard error about refusing to start (its own
-/// lines, not its notes; the agent's are dropped), draining the pipe all along.
+/// lines, not its notes; the agent's are dropped), draining the pipe all along: a line too
+/// long or not text is passed over, never a reason to stop draining (the agent would then
+/// wait on a full pipe until its turn's deadline).
 fn cpt_said(err: impl Read + Send + 'static) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let keep = said.clone();
     std::thread::spawn(move || {
-        for line in BufReader::new(err).lines() {
-            let Ok(l) = line else { break };
+        let mut r = BufReader::new(err);
+        loop {
+            let l = match cpt_client::files::read_line_at_most(&mut r, SAID_LINE) {
+                Ok(Some(l)) => l,
+                Ok(None) => break,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::FileTooLarge) => continue,
+                Err(_) => break,
+            };
             if let Some(m) = l.strip_prefix("cpt: ") {
                 if !m.starts_with(' ') && !m.starts_with("starting ") {
                     if let Ok(mut k) = keep.lock() {
@@ -776,6 +788,26 @@ mod lines_tests {
 
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(10)
+    }
+
+    #[test]
+    fn what_cpt_run_says_is_found_past_lines_too_long_or_not_text_and_the_pipe_is_drained() {
+        // Not text, a line far over the limit, then cpt's own refusal, then more than a pipe
+        // holds: a reader that stopped at the first bad line would leave the writer waiting.
+        let script = format!(
+            r#"exec >&2; printf '\377\376 binary\n'; head -c {} /dev/zero; echo; echo 'cpt: refused: no budget'; head -c 1048576 /dev/zero"#,
+            2 * SAID_LINE
+        );
+        let mut c = Command::new("sh");
+        c.args(["-c", &script]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let said = cpt_said(child.stderr.take().unwrap());
+        let until = Instant::now() + Duration::from_secs(10);
+        assert!(crate::platform::wait_until(&mut child, until).is_some(), "the pipe was drained to its end");
+        while said.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*said.lock().unwrap(), vec!["refused: no budget".to_owned()]);
     }
 
     #[test]
