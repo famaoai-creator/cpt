@@ -78,8 +78,9 @@ pub fn program_exts(name_or_path: &str, path: Option<&OsStr>, exts: &[&str]) -> 
     let Some(path) = path else {
         return Err(format!("{name_or_path} is not found: PATH is not set; write the program's absolute path"));
     };
+    let shows = if cfg!(windows) { "where.exe" } else { "command -v" };
     find_on_exts(name_or_path, path, exts)
-        .ok_or_else(|| format!("{name_or_path} is not found ({SEARCHED}); or write the program's absolute path (`command -v {name_or_path}` shows it)"))
+        .ok_or_else(|| format!("{name_or_path} is not found ({SEARCHED}); or write the program's absolute path (`{shows} {name_or_path}` shows it)"))
 }
 
 /// A regular file (through links) the OS may run: on Unix, with an execute bit.
@@ -242,7 +243,7 @@ mod tests {
         assert_eq!(program_exts("p", Some(bin.as_os_str()), &[""]), Ok(abs.clone()));
         assert_eq!(program_exts("p", Some(d.join("child").as_os_str()), &[""]), Ok(d.join("child/p")));
         let e = program_exts("q", Some(bin.as_os_str()), &[""]).unwrap_err();
-        assert!(e.contains(SEARCHED) && e.contains("command -v q"), "{e}");
+        assert!(e.contains(SEARCHED) && e.contains(if cfg!(windows) { "where.exe q" } else { "command -v q" }), "{e}");
         assert!(program_exts("p", None, &[""]).unwrap_err().contains("PATH is not set"));
         // An absolute path: as it is, when it may run.
         assert_eq!(program_exts(abs.to_str().unwrap(), None, &[""]), Ok(abs.clone()));
