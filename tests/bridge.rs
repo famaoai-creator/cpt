@@ -34,8 +34,11 @@ fn fake_connector(dir: &Path) -> (PathBuf, PathBuf) {
     let seen = dir.join("seen.jsonl");
     fs::write(
         &script,
-        r#"import sys, json
+        r#"import sys, json, os
 seen = open(sys.argv[1], "a")
+if os.environ.get("FAKE_NOISE"):
+    print("starting...", flush=True)
+    print('[{"jsonrpc":"2.0","id":3,"result":{}}]', flush=True)
 def compact(obj):
     return json.dumps(obj, separators=(",", ":"))
 for line in sys.stdin:
@@ -150,6 +153,49 @@ fn a_connect_policy_refuses_on_the_data_path_and_the_connector_never_sees_the_ca
     let denied = events.iter().find(|l| l["ctool"] == "send").unwrap();
     assert_eq!(denied["allowed"], false);
     assert_eq!(denied["policy"], json!(["no-send"]));
+}
+
+/// The answers the agent got with id null: the lines the bridge refused.
+fn refusals(out: &str) -> Vec<Value> {
+    out.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|v| v.get("id") == Some(&Value::Null)).collect()
+}
+
+#[test]
+fn a_line_the_bridge_cannot_decide_is_refused_and_never_reaches_the_connector() {
+    let t = tree(
+        r#"@id("no-send") @reason("sending is not for sessions")
+           forbid (principal, action == Cpt::Action::"connect", resource) when { context.tool == "send" };"#,
+    );
+    // A batch with a tools/call inside; the same key twice (a connector that keeps the first
+    // "params" would run send); a line that is not JSON. Then a call that passes as usual.
+    let batch = format!("[{CALL_SEND}]");
+    let twice = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send","arguments":{}},"params":{"name":"search","arguments":{}}}"#;
+    let input = [INIT, &batch, twice, "tools/call send", CALL_SEARCH].join("\n");
+    let (o, out) = run_bridge(&t, &[], &input);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let refused = refusals(&out);
+    let said: Vec<&str> = refused.iter().map(|v| v["error"]["message"].as_str().unwrap()).collect();
+    assert_eq!(said.len(), 3, "{out}");
+    assert!(said[0].contains("batch") && said[1].contains("twice") && said[2].contains("not JSON"), "{said:?}");
+    // The connector saw only the call that passed; nothing else was decided or recorded.
+    let seen = fs::read_to_string(t.config.join("seen.jsonl")).unwrap();
+    assert_eq!(seen.lines().count(), 1, "{seen}");
+    assert!(seen.contains("search"), "{seen}");
+    assert!(out.lines().any(|l| l.contains("\"id\":3") && l.contains("ok")), "{out}");
+    let decided: Vec<Value> = audit_lines(&t).into_iter().filter(|l| l["access"] == "bridge").collect();
+    assert_eq!(decided.len(), 1, "{decided:?}");
+}
+
+#[test]
+fn what_the_connector_writes_reaches_the_agent_only_as_one_json_object() {
+    let t = tree("");
+    let (o, out) = run_bridge(&t, &[("FAKE_NOISE", "1")], &[INIT, CALL_SEARCH].join("\n"));
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // Its stray output and its batch are not passed on; its answers are.
+    assert!(!out.contains("starting") && !out.lines().any(|l| l.starts_with('[')), "{out}");
+    assert!(out.lines().any(|l| l.contains("\"id\":3") && l.contains("ok")), "{out}");
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(stderr.contains("not passed on") && !stderr.contains("starting"), "{stderr}");
 }
 
 #[test]

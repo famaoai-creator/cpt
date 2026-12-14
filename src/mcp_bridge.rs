@@ -157,6 +157,37 @@ impl Out {
     }
 }
 
+/// The one message an agent's line carries, or `None`: a line that is not one JSON object
+/// (a batch, not JSON, a key twice) is answered with a JSON-RPC error and never passed on.
+/// Its id cannot be read, so the error's id is null. Only what this returns is decided and
+/// relayed, serialized again: what the connector reads is what was decided.
+fn from_agent(out: &Out, line: &str) -> Option<Value> {
+    match cpt_adapter::mcp::message(line.as_bytes()) {
+        Ok(v) => Some(v),
+        Err(why) => {
+            out.fail(&json!({ "id": null }), &format!("cpt refused the message: {why}"));
+            None
+        }
+    }
+}
+
+/// The one message a connector's line carries, and its text serialized again; `None` (said
+/// on stderr, not passed on) for a line that is not one JSON object. So the agent reads only
+/// what the bridge read: an answer the bridge cannot see (in a batch, say) would reach the
+/// agent while its outcome went unrecorded.
+fn from_connector(data: &str) -> Option<(Value, String)> {
+    match cpt_adapter::mcp::message(data.as_bytes()) {
+        Ok(v) => {
+            let text = v.to_string();
+            Some((v, text))
+        }
+        Err(why) => {
+            eprintln!("cpt: the connector wrote what is not one JSON-RPC message ({why}); it is not passed on");
+            None
+        }
+    }
+}
+
 /// An HTTP client that follows no redirect. `stream`: for a long-lived event stream (no
 /// overall time limit); otherwise each exchange ends within 10 minutes.
 fn agent(stream: bool) -> ureq::Agent {
@@ -218,10 +249,11 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
         if line.trim().is_empty() {
             continue;
         }
+        let Some(msg) = from_agent(&out, &line) else { continue };
+        let line = msg.to_string();
         let (agent, session, out, url, headers, policy) = (agent.clone(), session.clone(), out.clone(), url.to_owned(), headers.to_vec(), policy.clone());
         let initialize = line.contains("\"initialize\"");
         let work = move || {
-            let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
             let id = msg.get("id").cloned();
             let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
             let args = cpt_adapter::mcp::tool_call(&msg).map(|(_, args)| args);
@@ -277,12 +309,12 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
                 let reader = resp.into_body().into_reader();
                 let mut answered = false;
                 sse_events(reader, |_, data| {
-                    let v: serde_json::Value = serde_json::from_str(data).unwrap_or_default();
+                    let Some((v, data)) = from_connector(data) else { return true };
                     answered = v.get("id") == id.as_ref() && answers(&v);
                     if answered && is_call {
                         policy.outcome(id.as_ref(), &tool, data.as_bytes());
                     }
-                    out.line(data);
+                    out.line(&data);
                     // The stream may stay open: stop at the answer to this message.
                     !answered
                 });
@@ -293,11 +325,14 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
             } else {
                 match resp.body_mut().with_config().limit(64 << 20).read_to_string() {
                     Ok(b) if !b.trim().is_empty() => {
-                        let answer = serde_json::from_str(&b).is_ok_and(|v| answers(&v));
-                        if answer && is_call {
-                            policy.outcome(id.as_ref(), &tool, b.as_bytes());
+                        let read = from_connector(&b);
+                        let answer = read.as_ref().is_some_and(|(v, _)| answers(v));
+                        if let Some((_, b)) = &read {
+                            if answer && is_call {
+                                policy.outcome(id.as_ref(), &tool, b.as_bytes());
+                            }
+                            out.line(b);
                         }
-                        out.line(&b);
                         if !answer {
                             let why = "the connector's answer cannot be read";
                             unanswered(why, why);
@@ -363,15 +398,14 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
                         *e = Some(target);
                         endpoint.1.notify_all();
                     }
-                } else {
-                    let v: Value = serde_json::from_str(data).unwrap_or_default();
+                } else if let Some((v, data)) = from_connector(data) {
                     // The connector's own requests have ids too: only an answer takes the call.
                     if let Some(id) = v.get("id").filter(|_| answers(&v)) {
                         if let Some(tool) = pending.lock().ok().and_then(|mut p| p.remove(id)) {
                             policy.outcome(Some(id), &tool, data.as_bytes());
                         }
                     }
-                    out.line(data);
+                    out.line(&data);
                 }
                 true
             });
@@ -391,7 +425,8 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
         if line.trim().is_empty() {
             continue;
         }
-        let msg: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+        let Some(msg) = from_agent(&out, &line) else { continue };
+        let line = msg.to_string();
         let tool = msg["params"]["name"].as_str().unwrap_or_default().to_owned();
         let args = cpt_adapter::mcp::tool_call(&msg).map(|(_, args)| args);
         let is_call = args.is_some();
@@ -988,7 +1023,7 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
                 if line.trim().is_empty() {
                     continue;
                 }
-                let v: Value = serde_json::from_str(&line).unwrap_or_default();
+                let Some((v, line)) = from_connector(&line) else { continue };
                 if let Some(id) = v.get("id").cloned() {
                     if let Some(tool) = pending.lock().ok().and_then(|mut p| p.remove(&id)) {
                         policy.outcome(Some(&id), &tool, line.as_bytes());
@@ -1015,7 +1050,7 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
         if line.trim().is_empty() {
             continue;
         }
-        let msg: Value = serde_json::from_str(&line).unwrap_or_default();
+        let Some(msg) = from_agent(&out, &line) else { continue };
         if let Some((tool, args)) = cpt_adapter::mcp::tool_call(&msg) {
             let tool = tool.to_owned();
             match policy.decide(msg.get("id"), &tool, &args) {
@@ -1035,7 +1070,8 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
                 }
             }
         }
-        if writeln!(child_in, "{line}").and_then(|_| child_in.flush()).is_err() {
+        // What was decided, not the line it came in.
+        if writeln!(child_in, "{msg}").and_then(|_| child_in.flush()).is_err() {
             // The connector is gone: what remains is its end, which the reader records once it
             // has read the answers that came before it.
             break;
