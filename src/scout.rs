@@ -69,11 +69,9 @@ fn three() -> u32 {
 
 /// How often it runs when `every` is not given.
 pub const DEFAULT_EVERY: i64 = 86400;
-/// Words of a proposal about rights or rules: whoever takes it, it is the person.
-pub const PERSON_WORDS: [&str; 10] = ["label", "allow", "autonomy", "policy", "rule", "gate", "cedar", "permission", "rights", "judge"];
 /// The most record files it is told of.
 pub const MAX_FILES: usize = 200;
-pub use cpt_work::scout::{parse, Draft, MAX_TASK_RECORDS};
+pub use cpt_work::scout::{parse, same_key, Draft, Proposal, State, MAX_TASK_RECORDS, PERSON_WORDS};
 
 impl Scout {
     /// Both labels have been validated. A rule may see fewer records, run less
@@ -215,74 +213,6 @@ fn digest(v: &impl Serialize) -> String {
 
 // ---- proposals ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum State {
-    Proposed,
-    Taken,
-    Dropped,
-}
-
-impl State {
-    pub fn word(self) -> &'static str {
-        match self {
-            State::Proposed => "waiting",
-            State::Taken => "taken",
-            State::Dropped => "dropped",
-        }
-    }
-}
-
-/// One proposal of next work.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Proposal {
-    pub id: String,
-    pub title: String,
-    pub seen: String,
-    pub why: String,
-    pub change: String,
-    /// The keys of the records it comes from.
-    pub records: Vec<String>,
-    /// The sha256 of those records when it was made: a proposal like a taken or dropped one
-    /// is made again only when this differs.
-    pub cited: String,
-    /// Why only the person takes it (its scope is rules, or it names a person-only word).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub person: Option<String>,
-    pub state: State,
-    pub at: i64,
-    /// The scout's launch.
-    #[serde(default)]
-    pub run: Option<String>,
-    #[serde(default)]
-    pub decided_by: Option<String>,
-    /// Where it was put when taken.
-    #[serde(default)]
-    pub item: Option<String>,
-}
-
-impl Proposal {
-    /// The text a taken proposal becomes, and a person reads.
-    pub fn text(&self, c: &CompartmentId) -> String {
-        let records: String = self.records.iter().map(|r| format!("- {r}\n")).collect();
-        format!(
-            "# {}\n\nProposed from compartment {c}'s own records (proposal {c}/{}).\n\n## What was seen\n{}\n\n## The records it comes from\n{records}\n## Why it matters\n{}\n\n## What would change\n{}\n",
-            self.title, self.id, self.seen, self.why, self.change
-        )
-    }
-
-    /// The name its item has in the `into` folder: its title's hash and its id (a proposal made
-    /// again once the work of the first ended is put beside it, never over it).
-    pub fn item_name(&self) -> String {
-        format!("scout-{}-{}.md", &audit::sha256_hex(same_key(&self.title).as_bytes())[..16], self.id)
-    }
-}
-
-/// What makes two proposals the same: their titles, without case, punctuation or spacing.
-pub fn same_key(title: &str) -> String {
-    title.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect::<Vec<_>>().join(" ")
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Book {
     #[serde(default)]
@@ -338,26 +268,8 @@ fn load(root: &Path, state: &Path, c: &Compartment) -> Result<Book, String> {
 /// Preserve the original restriction and also honor new words on pending proposals.
 fn apply_reservation(p: &mut Proposal, s: &Scout) {
     if p.state == State::Proposed && p.person.is_none() {
-        p.person = reserved_word(&p.title, &p.change, s);
+        p.person = cpt_work::scout::reserved_word(&p.title, &p.change, &s.person_only);
     }
-}
-
-/// Why the person alone takes `d`, if only they do.
-fn person_only(d: &Draft, s: &Scout) -> Option<String> {
-    if d.scope != "work" {
-        return Some(format!("its scope is {:?}, not work", d.scope));
-    }
-    reserved_word(&d.title, &d.change, s)
-}
-
-fn reserved_word(title: &str, change: &str, s: &Scout) -> Option<String> {
-    // A word matches at the start of a word ("rule" in "rules", not "gate" in "investigate").
-    let text = format!(" {} ", same_key(&format!("{title} {change}")));
-    let word = PERSON_WORDS.iter().map(|w| w.to_string()).chain(s.person_only.iter().cloned()).find(|w| {
-        let w = same_key(w);
-        !w.is_empty() && text.contains(&format!(" {w}"))
-    })?;
-    Some(format!("it names {word:?}: rights, rules, the judge and the checks are the person's"))
 }
 
 /// The most items of the `into` folder compared with a proposal.
@@ -394,29 +306,6 @@ pub fn open_items(root: &Path, c: &Compartment, s: &Scout) -> Result<Vec<(String
         }
     }
     Ok(out)
-}
-
-/// Why `d` is not kept, if it is not: it lacks a part, cites a record that is not there, has
-/// the title of an open item of `into` (`open`, from [`open_items`]), or is the same as one
-/// that waits or that was taken or dropped on the same records.
-fn refused(s: &Scout, b: &Book, d: &Draft, cited: &str, have: &BTreeMap<String, Value>, open: &[(String, String)]) -> Option<String> {
-    if [&d.title, &d.seen, &d.why, &d.change].iter().any(|x| x.trim().is_empty()) || d.records.is_empty() {
-        return Some("a proposal has PROPOSAL, SEEN, RECORDS, WHY and CHANGE".into());
-    }
-    if let Some(r) = d.records.iter().find(|r| !have.contains_key(*r)) {
-        return Some(format!("it cites {r:?}, which is not among the records"));
-    }
-    let key = same_key(&d.title);
-    if key.is_empty() {
-        return Some("its title has no words".into());
-    }
-    if let Some(p) = b.items.iter().find(|p| same_key(&p.title) == key && (p.state == State::Proposed || p.cited == cited)) {
-        return Some(format!("the same as {} ({}), and its records did not change", p.id, p.state.word()));
-    }
-    if let Some((_, name)) = open.iter().find(|(k, _)| *k == key) {
-        return Some(format!("an open item has the same title ({}/{name})", s.into));
-    }
-    None
 }
 
 /// What the scout is asked: the records, how to answer, and what was proposed before.
@@ -514,14 +403,14 @@ pub fn run_for(root: &Path, state: &Path, agent: &dyn Agent, by: &str, now: i64,
                     }
                     let cited_map: BTreeMap<&String, &Value> = d.records.iter().filter_map(|r| have.get_key_value(r)).collect();
                     let cited = digest(&cited_map);
-                    if let Some(why) = refused(&s, b, &d, &cited, &have, &open) {
+                    if let Some(why) = cpt_work::scout::refused(&s.into, &b.items, &d, &cited, &have, &open) {
                         row.refused.push(format!("{}: {why}", d.title));
                         continue;
                     }
                     b.next = b.next.max(1);
                     let p = Proposal {
                         id: format!("s{}", b.next),
-                        person: person_only(&d, &s),
+                        person: cpt_work::scout::person_only(&d, &s.person_only),
                         title: d.title,
                         seen: d.seen,
                         why: d.why,
@@ -674,73 +563,4 @@ pub fn title(c: &CompartmentId, p: &Proposal) -> String {
         p.why,
         p.change
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_answer_gives_its_proposals_and_a_title_is_the_same_without_case_or_punctuation() {
-        let d = parse(
-            "Here:\nPROPOSAL: Fix the flaky test on Linux\nSEEN: three holds\n- **RECORDS**: hold:recipe:x/fix, file:work/failures/m3.md\nWHY: rounds run out\nCHANGE: one test\nSCOPE: work\n\nPROPOSAL: Widen the label\nSEEN: s\nRECORDS: recipe:fix\nWHY: w\nCHANGE: c\n",
-        );
-        assert_eq!(d.len(), 2);
-        assert_eq!(d[0].records, vec!["hold:recipe:x/fix", "file:work/failures/m3.md"]);
-        assert_eq!((d[0].scope.as_str(), d[1].scope.as_str()), ("work", ""));
-        assert!(parse("NONE").is_empty());
-        assert_eq!(same_key("Fix the flaky test, on Linux!"), same_key("fix  the flaky TEST on linux"));
-        let s = Scout { role: "r".into(), into: "i".into(), every: None, daily: 3, records: vec![], person_only: vec!["checks".into()] };
-        assert!(person_only(&d[0], &s).is_none());
-        assert!(person_only(&d[1], &s).is_some(), "no scope: the person's");
-        let checks = Draft { scope: "work".into(), change: "Relax the checks".into(), ..d[0].clone() };
-        assert!(person_only(&checks, &s).unwrap().contains("checks"));
-        let rules = Draft { change: "Two new rules for merging".into(), ..checks.clone() };
-        assert!(person_only(&rules, &s).unwrap().contains("rule"), "at the start of a word");
-        let investigate = Draft { title: "Investigate the slow build".into(), change: "Cache the downloads".into(), ..checks };
-        assert!(person_only(&investigate, &s).is_none(), "gate is not in investigate");
-    }
-    #[test]
-    fn a_draft_is_refused_without_its_parts_its_records_or_when_it_repeats_a_proposal_or_an_open_item() {
-        let s = Scout { role: "r".into(), into: "issues".into(), every: None, daily: 3, records: vec![], person_only: vec![] };
-        let have: BTreeMap<String, Value> = [("recipe:fix".to_owned(), Value::Null)].into();
-        let d = Draft {
-            title: "Fix the test".into(),
-            seen: "s".into(),
-            records: vec!["recipe:fix".into()],
-            why: "w".into(),
-            change: "c".into(),
-            scope: "work".into(),
-        };
-        let mut b = Book::default();
-        assert_eq!(refused(&s, &b, &d, "h1", &have, &[]), None);
-        for missing in [Draft { why: " ".into(), ..d.clone() }, Draft { records: vec![], ..d.clone() }] {
-            assert_eq!(refused(&s, &b, &missing, "h1", &have, &[]).unwrap(), "a proposal has PROPOSAL, SEEN, RECORDS, WHY and CHANGE");
-        }
-        let ghost = Draft { records: vec!["recipe:fix".into(), "file:x".into()], ..d.clone() };
-        assert_eq!(refused(&s, &b, &ghost, "h1", &have, &[]).unwrap(), "it cites \"file:x\", which is not among the records");
-        assert_eq!(refused(&s, &b, &Draft { title: "!!".into(), ..d.clone() }, "h1", &have, &[]).unwrap(), "its title has no words");
-        let open = [("fix the test".to_owned(), "a.md".to_owned())];
-        assert_eq!(refused(&s, &b, &d, "h1", &have, &open).unwrap(), "an open item has the same title (issues/a.md)");
-        let p = |id: &str, state: State, cited: &str| Proposal {
-            id: id.into(),
-            title: "FIX the test!".into(),
-            seen: String::new(),
-            why: String::new(),
-            change: String::new(),
-            records: vec![],
-            cited: cited.into(),
-            person: None,
-            state,
-            at: 0,
-            run: None,
-            decided_by: None,
-            item: None,
-        };
-        b.items = vec![p("p1", State::Taken, "h0"), p("p2", State::Dropped, "h1")];
-        assert_eq!(refused(&s, &b, &d, "h2", &have, &[]), None, "taken or dropped on other records");
-        assert_eq!(refused(&s, &b, &d, "h1", &have, &open).unwrap(), "the same as p2 (dropped), and its records did not change");
-        b.items.push(p("p3", State::Proposed, "h0"));
-        assert_eq!(refused(&s, &b, &d, "h2", &have, &[]).unwrap(), "the same as p3 (waiting), and its records did not change");
-    }
 }
