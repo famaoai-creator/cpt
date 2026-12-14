@@ -1035,3 +1035,20 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
     }
     session.request("tools/call", cpt_adapter::mcp::tools_call(tool, args), until()).map_err(|f| why(f, "tools/call"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_call_is_ok_error_or_unknown_by_its_answer() {
+        let of = |a: Result<Value, String>| outcome_of(&a);
+        assert_eq!(of(Ok(json!({ "result": { "content": [] } }))), "ok");
+        assert_eq!(of(Ok(json!({ "result": { "isError": false } }))), "ok");
+        assert_eq!(of(Ok(json!({ "result": { "isError": true } }))), "error");
+        assert_eq!(of(Ok(json!({ "error": { "code": -1 } }))), "error");
+        assert_eq!(of(Ok(json!({ "error": null }))), "error", "an error field, even null, is an error");
+        assert_eq!(of(Ok(json!({ "result": { "isError": "true" } }))), "ok");
+        assert_eq!(of(Err("timed out".into())), "unknown");
+    }
+}

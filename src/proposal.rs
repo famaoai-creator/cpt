@@ -641,3 +641,22 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
         Ok(result)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_shows_each_setting_taken_away_and_added_with_its_table() {
+        let before = "# top\nname = \"b\"\n[role.writer]\nshell = false\nconnections = []\n\n[role.reader]\nshell = false\n";
+        let after = "name = \"b\"\n# a comment\n[role.writer]\nshell = true\n[role.reader]\n  shell = false\nconnections = []\n";
+        assert_eq!(
+            changes(before, after),
+            ["- [role.writer] shell = false", "- [role.writer] connections = []", "+ [role.writer] shell = true", "+ [role.reader] connections = []"]
+        );
+        assert!(changes(before, before).is_empty());
+        assert_eq!(changes("", "[a]\n"), ["+ [a]"]);
+        assert!(shown_in_full(MAX_SHOWN).is_ok());
+        assert_eq!(shown_in_full(MAX_SHOWN + 1), Err("the change is 41 lines, more than the 40 the person is shown: propose it in smaller parts".into()));
+    }
+}

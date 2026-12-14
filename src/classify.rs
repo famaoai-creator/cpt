@@ -656,3 +656,25 @@ pub fn decide(root: &Path, state: &Path, item: &str, d: Decide, by: &str) -> Res
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_answers_first_word_names_a_candidate_or_none() {
+        let cand =
+            |c: &str| Candidate { compartment: CompartmentId::new(c).unwrap(), source: "in".into(), about: None, classified: intake::Classified::Propose };
+        let cands = [cand("billing"), cand("ops-2")];
+        let named = |a: &str| parse(a, &cands).map(|c| c.map(|c| c.as_str().to_owned()));
+        assert_eq!(named("billing: an invoice"), Ok(Some("billing".into())));
+        assert_eq!(named("  **Billing**\nit is an invoice"), Ok(Some("billing".into())), "leading marks and case are ignored");
+        assert_eq!(named("ops-2 because"), Ok(Some("ops-2".into())));
+        assert_eq!(named("NONE of them"), Ok(None));
+        assert_eq!(named("none"), Ok(None));
+        assert_eq!(named("billings"), Err("the classifier named \"billings\", not one of the compartments".into()));
+        assert_eq!(named(""), Err("the classifier named \"\", not one of the compartments".into()));
+        assert_eq!(named("ops.2"), Err("the classifier named \"ops\", not one of the compartments".into()));
+        assert_eq!(parse("billing", &[]), Err("the classifier named \"billing\", not one of the compartments".into()));
+    }
+}

@@ -2065,6 +2065,34 @@ mod tests {
     }
 
     #[test]
+    fn a_selector_is_a_uid_or_an_exact_label_and_a_device_is_selected_once() {
+        let parsed = |t: &str| selector_from_text(t).map(|s| (s.uid, s.label));
+        assert_eq!(parsed("uid:bus"), Ok((Some("bus".into()), None)));
+        assert_eq!(parsed("label:BlackHole 2ch:x"), Ok((None, Some("BlackHole 2ch:x".into()))));
+        assert_eq!(parsed("bus"), Err("use uid:… or label:… from the device list".into()));
+        assert_eq!(parsed("name:bus"), Err("use uid:… or label:… from the device list".into()));
+        assert_eq!(parsed("uid:"), Err("invalid audio device selector".into()));
+        assert_eq!(parsed("label:a\nb"), Err("invalid audio device selector".into()));
+        assert_eq!(parsed(&format!("uid:{}", "x".repeat(1025))), Err("invalid audio device selector".into()));
+        assert!(parsed(&format!("uid:{}", "x".repeat(1024))).is_ok());
+        let input = |index, label: &str, uid: Option<&str>| Input { index, label: label.into(), uid: uid.map(Into::into) };
+        let inputs = [input(3, "Mic", Some("m")), input(5, "Mic", None), input(7, "Loop", None)];
+        assert_eq!(selector_text(&inputs[0]), "uid:m");
+        assert_eq!(selector_text(&inputs[2]), "label:Loop");
+        let pick =
+            |uid: Option<&str>, label: Option<&str>| select(&inputs, &Selector { uid: uid.map(Into::into), label: label.map(Into::into) }).map(|i| i.index);
+        assert_eq!(pick(Some("m"), None), Ok(3));
+        assert_eq!(pick(Some("m"), Some("Mic")), Ok(3));
+        assert_eq!(pick(None, Some("Loop")), Ok(7));
+        assert_eq!(pick(None, Some("Mic")), Err("configured audio input is ambiguous; specify its UID".into()));
+        assert_eq!(pick(Some("m"), Some("Loop")), Err("configured audio input is absent".into()));
+        assert_eq!(pick(None, None), Err("select each audio input by UID or exact label".into()));
+        assert_eq!(choose(&inputs, &["uid:m", "label:Loop"]).map(|(a, b)| (a.uid, b.label)), Ok((Some("m".into()), Some("Loop".into()))));
+        assert_eq!(choose(&inputs, &["uid:m", "uid:m"]).map(|_| ()), Err("microphone and speaker/loopback must be different inputs".into()));
+        assert!(choose(&inputs, &["uid:m"]).is_err());
+    }
+
+    #[test]
     fn calendar_bounds() {
         let grant = Grant {
             window: None,
@@ -2083,5 +2111,9 @@ mod tests {
         assert!(limit(&grant, 30, 99).is_err());
         assert_eq!(limit(&grant, 30, 140).unwrap(), (130, 155));
         assert!(limit(&grant, 30, 155).is_err());
+        assert_eq!(limit(&grant, 30, 100).unwrap(), (100, 130));
+        assert_eq!(limit(&grant, 30, 129).unwrap(), (100, 130));
+        assert_eq!(event_window(&grant, 154).unwrap(), (100, 155));
+        assert_eq!(event_window(&grant, 155), Err("the recording grant is outside its approved time window".into()));
     }
 }
