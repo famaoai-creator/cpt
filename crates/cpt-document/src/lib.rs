@@ -15,6 +15,7 @@ mod pdf_edit;
 mod pdf_lowlevel;
 mod pptx_filter;
 mod render;
+pub mod summary;
 mod text;
 
 pub use check::{check_read, Finding};

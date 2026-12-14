@@ -68,6 +68,10 @@ macOS でなくても、`textutil` なしで Office の文書を読めます。
 
 ## 調べる
 
+`digest` と `check` では、ホストが入力の読み取り許可を確認し、監査とハッシュ計算を行います。`cpt-document` が読み取り結果を集計・検査します。`check` の `truncated` は読み取り時の省略を示します。`ok` は読み取れた範囲の検査結果です。読み取り時の警告は `reader_warnings` に分けて返します。どちらも入力ファイルを1つだけ指定します。
+
+表示対象のスライドやシートが抽出結果に見つからない場合は `section-unavailable` で原本の確認を促します。`uneven-table` は節内の表番号と列数を示します。行番号は見出し行を1とし、Markdown の区切り行を数えません。
+
 - `cpt document digest <file>` → `cpt.document-digest/1`：形式、タイトル、節の種類ごとの数、見出し、表、画像、OCR の数、警告、`truncated`、文字の統計、入力の hash。
 - `cpt document check <file>` → `cpt.document-check/1`：読み取りの結果に対する決まった検査です。`empty-slide`、`dense-slide`（1200字を目安）、`untitled-slide`、`uneven-table`、`missing-title`、`image-no-alt`。重さは error / warning / info で、どこのことか（スライド N など）を付けます。warning がなければ `ok: true` です。
 - `cpt document diff <before> <after>` → `cpt.document-diff/1`：両方を cpt が読むとおりに比べます。hash の一致、形式とタイトル、節・表・画像の数、canonical Markdown の行の差分（塊は50まで、片側2000行まで。大きすぎれば数だけ）。
