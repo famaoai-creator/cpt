@@ -1,9 +1,13 @@
 schema = "cpt.process/1"
 name = "develop"
-version = 10
+version = 11
 start = "prepare"
 final = ["done", "dropped"]
 open_on = { inbox = "issues" }
+# A matter that ended, however (tidy, dropped or done by the person, abandoned), has its tree
+# released: cpt asks for this once, at the tick after it ended, for the matters that ended
+# before this version too. What the tree held uncommitted is saved first (DEV_MCP_KEPT).
+end = { tool = "dev:release", args = { matter = "{matter.id}" } }
 
 # Version 2: the tests are asked for as dev:test (version 1 named one build tool's).
 # Version 3: verify tests the change on the newest base (newest_base).
@@ -24,6 +28,8 @@ open_on = { inbox = "issues" }
 # Version 10: a check that did not run (cancelled, no runner: the word not_run) is no failure. It
 # is asked to run again (rerun_ci, rerun_base, rerun_merged), a bounded number of times; then the
 # person is told once and the matter waits. Never sent to the implementer, never "the base fails".
+# Version 11: an ended matter's tree is released (end); every tree in use is no error but a wait
+# (wait_tree), and the matter goes on by itself once one is free.
 # The states of the versions before keep their names, so a matter under way goes on from the
 # state it is in once the person pins this version.
 #
@@ -47,6 +53,23 @@ timeout = "1h"
 
 [[edge]]
 from = "prepare"
+to = "implement"
+cause = { act = "dev:workspace", is = { status = "success" } }
+
+[[edge]]
+from = "prepare"
+to = "wait_tree"
+cause = { act = "dev:workspace", is = { status = "full" } }
+
+# wait_tree: DEV_MCP_MAX_TREES trees are in use. The matter takes no slot and is not held:
+# the connector's answer says when to ask again (again_after), and cpt asks for its tree
+# then, until one is free (a matter ending releases its own).
+[state.wait_tree]
+actions = [{ tool = "dev:workspace", args = { matter = "{matter.id}" } }]
+do = "dev:workspace"
+
+[[edge]]
+from = "wait_tree"
 to = "implement"
 cause = { act = "dev:workspace", is = { status = "success" } }
 
@@ -133,8 +156,7 @@ note = "a check failed: read which and its output in work/failures/ (the file na
 # publish: the change as a pull request for the person to review. A write outside the
 # machine, so it goes through cpt's act decision: the person in cpt queue, or a rule they
 # wrote (kit.toml shows one). Not merged by this state. A later round (after review) adds a commit
-# to the same branch and PR. A dropped matter's tree stays until released (`dev:release`,
-# the person's act).
+# to the same branch and PR. A dropped matter's tree is released when it ends (end).
 [state.publish]
 actions = [{ tool = "dev:publish", args = { matter = "{matter.id}" } }]
 do = "dev:publish"

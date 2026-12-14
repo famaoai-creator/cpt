@@ -15,6 +15,8 @@ an issue lands in the compartment's drop source (inbox/issues/…)
   ▼
 process develop (one matter)
   prepare    the matter's own checkout (trees/<matter>, a git worktree of the remote's base branch)
+  wait_tree  DEV_MCP_MAX_TREES trees are in use: no slot, no hold; asked again every 5 minutes
+             until one is free, then → implement
   implement  the implementer (no shell; writes trees/<matter>/ and work/ only; reviewed by a checker)
              runs the tests and checks of its own tree through the dev connector
              (an answer asked for here never stands in for verify or check)
@@ -48,6 +50,9 @@ process develop (one matter)
              passed → done; failed → base_broken: the matter is held, and its reason tells you
   Without that rule cpt merges nothing on its own. A matter enters implement at most 5 times, then waits for the person.
   `slots` (3) matters go at once; the rest wait to open.
+  end        however a matter ended (done, dropped, abandoned), cpt asks once for dev:release:
+             what its tree held uncommitted goes to work/removed/<matter>.patch (with its base
+             commit), then the tree goes (the kit's rule for `release` lets it go on its own)
 ```
 
 | Who | May | May not |
@@ -437,6 +442,39 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MIN_FREE_GB`, `DEV_MCP_MIN_FREE_MEM_GB`, `DEV_MCP_JOBS`, `DEV_MCP_NICE`,
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
+
+## Moving from version 10 of the kit
+
+Version 11 of the kit (version 11 of the process `develop`) releases a matter's tree when the
+matter ends, however it ended (the process's `end`), and lets a matter wait for a free tree
+(`wait_tree`) instead of holding it. Before, only `tidy` (a merged or closed pull request)
+removed a tree, and an abandoned or dropped matter's tree stayed until you ran `dev:release`.
+From version 9, take the steps of "Moving from version 9 of the kit" too (its connection and
+rules) before you pin version 11.
+
+What changes for an installed version 10:
+
+- `dev:release` saves what a tree holds uncommitted to `DEV_MCP_KEPT/<matter>.patch` before it
+  removes the tree. Without `DEV_MCP_KEPT` in the connection's `env`, it no longer removes such
+  a tree: it answers an error that says so (add `DEV_MCP_KEPT`, step 2 of "Moving from version 4").
+- `dev:workspace` with `DEV_MCP_MAX_TREES` trees in use answers `full`, not an error. Under the
+  version 10 process nothing follows from `full`: the matter stays in `prepare` and is held after
+  its timeout (1h), as the error held it before. Pin version 11 to have it wait.
+
+1. Move the installed files aside and install: step 1 of "Moving from version 2 of the kit"
+   (`bin/dev-mcp.py` and `processes/develop.toml` change).
+2. Rules: add the kit's rule for `release` (`tools = ["release"]`, `irreversible = true`,
+   `mode = "live"`) **before** you pin. Without it each ended matter's release waits in
+   `cpt queue`.
+3. Pin the new `[process.develop] sha256`. The first tick asks for the release of every matter
+   that ended before, once each: a tree still there is removed (what it held uncommitted saved),
+   and one already gone answers "no tree". Matters under way go on from the state they are in.
+   A held matter is not asked until the hold is lifted.
+
+A release that answers an error (no `DEV_MCP_KEPT`, a patch over 64 MiB, a git step failing)
+removed nothing; the matter is held with "its end's write ended in error; dev:release said: …".
+Fix the cause and lift the hold (`cpt unhold matter:<compartment>/<matter>`): the next tick asks
+for the release again.
 
 ## Moving from version 9 of the kit
 

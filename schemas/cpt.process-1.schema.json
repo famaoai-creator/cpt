@@ -62,6 +62,21 @@
       "items": {
         "type": "object"
       }
+    },
+    "end": {
+      "description": "A write cpt asks for once when a matter has ended (a final state, or abandoned): { tool = \"<connection>:<tool>\", args = { ... } }, bound as a state's action.",
+      "type": "object",
+      "required": [
+        "tool"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string"
+        },
+        "args": {
+          "type": "object"
+        }
+      }
     }
   }
 }

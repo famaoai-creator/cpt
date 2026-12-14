@@ -18,6 +18,8 @@ Codex（GPT-6.3-Astra を含む9モデル）と Claude Code（21モデル）は�
 
 既存の `model-prices.json` の基本料金・段階料金に負の単価があると読み込みに失敗します。エラーに示された項目を正しい 0 以上の単価に直してください。`--since` と `--until` には実在する日付を開始日から終了日の順で指定してください。
 
+工程に [`end`](docs/reference/process.md) を書くと、案件が終わったとき（終わりの状態、または `cpt matter abandon`）に cpt がその書き込みを1回頼みます。ソフトウェア工場キットの工程 version 11 はこれで案件の作業ツリーを手放し、コミットしていない変更を先に `work/removed/<案件>.patch` に保存します。固定した後の最初の tick で、それまでに終わった案件の分もまとめて頼みます。先にキットの `release` の規則（[キットの README](kits/software-factory/README.md)）を方針に足してください。足さないと、終わった案件ごとに `cpt queue` で待ちます。
+
 <a id="demo"></a>
 
 ## 10 分で試す — A 社の資料を B 社に開示する
