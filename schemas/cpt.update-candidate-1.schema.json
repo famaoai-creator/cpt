@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.update-candidate/1",
+  "title": "An update's candidate build",
+  "description": "What an update's provenance program (<config>/updates.toml [update.<name>] provenance, run with the update's name as its last argument) answers on stdout: the build, the commit it was built from and what cpt checks before installing it. At most 64 KiB.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "candidate",
+    "sha256",
+    "commit",
+    "base",
+    "checks_passed",
+    "merged_at"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.update-candidate/1"
+    },
+    "candidate": {
+      "type": "string",
+      "description": "The build's absolute path: a file, or a folder of files (no links), as the target is."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The build's sha256: a file's own; a folder's, of the lines <path inside it>\\0<file's sha256>\\n in order. cpt installs this build or nothing."
+    },
+    "commit": {
+      "type": "string",
+      "maxLength": 128
+    },
+    "base": {
+      "type": "string",
+      "maxLength": 255,
+      "description": "The branch the commit is on; cpt installs only from the update's configured base."
+    },
+    "checks_passed": {
+      "type": "boolean",
+      "description": "Every required check of the commit passed."
+    },
+    "merged_at": {
+      "type": "integer",
+      "description": "When the commit was merged into the base, unix seconds; cpt waits the update's wait after it."
+    },
+    "bad": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 500,
+      "description": "Why a later commit on the base marks it bad (a revert, a hold the operator names); null when none does."
+    }
+  }
+}

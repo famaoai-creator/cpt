@@ -460,6 +460,14 @@ extension's tick; held by all, compartment:<c> or loop:<name>):
   cpt loop watch schedule [show|export|install|remove]
                                            the watch's own OS job (every 10 minutes)
 
+Updates (<config>/updates.toml [update.<name>]: a new build of cpt, of a kit's programs or of a
+tool; held by all, decision:update or update:<name>):
+  cpt update [list]                        each update: its target, what is there, whether it is held
+  cpt update run <name>                    install the build its provenance names once it is on the base
+                                           with its checks passed, waited and not marked bad; between the
+                                           loops' runs; checked, and put back and held if a check fails
+                                           [person, or an update rule naming it]
+
 The person's devices (device sources in the personal compartment, with routed sources in
 any receiving compartment). The personal compartment lends an output via [lend], and the
 borrowing compartment asks for it via devices. Backends and extra classes are declared in
@@ -975,6 +983,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["connectors", rest @ ..] => connectors_cmd(rest, env_session.as_deref(), &cwd),
         ["intake", rest @ ..] => intake_cmd(rest, env_session.as_deref(), &cwd),
         ["loop", rest @ ..] => loop_cmd(rest, env_session.as_deref(), &cwd),
+        ["update", rest @ ..] => update_cmd(rest, env_session.as_deref(), &cwd),
         ["focus", rest @ ..] => focus_cmd(rest, env_session.as_deref(), &cwd),
         ["device", rest @ ..] => device_cmd(rest, env_session.as_deref(), &cwd),
         // A connector started with its compartment's secrets in its environment.

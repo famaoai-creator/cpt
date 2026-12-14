@@ -46,12 +46,14 @@ pub fn check_scope(scope: &str) -> Result<(), String> {
         Some(("rule", id)) => id.starts_with("r-") && id.len() == 14,
         // A loop of <config>/loops.toml (cpt loop run checks it).
         Some(("loop", name)) => crate::loops::name_ok(name),
+        // An update of <config>/updates.toml (cpt update run checks it; a failed check holds it).
+        Some(("update", name)) => crate::name::ok(name),
         _ => false,
     };
     if ok {
         Ok(())
     } else {
-        Err(format!("scope {scope:?}: all, compartment:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d>, rule:<id>, loop:<name> or ext:<name>/<c>[/<id>]"))
+        Err(format!("scope {scope:?}: all, compartment:<c>, recipe:<c>/<recipe>, source:<c>/<source>, process:<c>/<name>, matter:<c>/<id>, decision:<d>, rule:<id>, loop:<name>, update:<name> or ext:<name>/<c>[/<id>]"))
     }
 }
 

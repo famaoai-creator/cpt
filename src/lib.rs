@@ -98,6 +98,7 @@ pub mod talk;
 pub mod templates;
 pub mod terminal;
 pub mod triage;
+pub mod update;
 pub mod usage;
 pub mod webread;
 pub mod work;

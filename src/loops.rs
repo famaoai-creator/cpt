@@ -221,6 +221,19 @@ fn lock(state: &Path, name: &str) -> Result<Option<crate::platform::Locked>, Str
     crate::platform::try_lock_file(&d.join(format!("{name}.lock")))
 }
 
+/// Every loop's run lock but those named in `except`: while they are held no loop starts a
+/// run. `None` when one of them is running now.
+pub fn lock_all(state: &Path, loops: &[Loop], except: &[String]) -> Result<Option<Vec<crate::platform::Locked>>, String> {
+    let mut held = Vec::new();
+    for l in loops.iter().filter(|l| !except.contains(&l.name)) {
+        match lock(state, &l.name)? {
+            Some(g) => held.push(g),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(held))
+}
+
 /// One run of `l`, as the OS starts it: held → skipped; already running → skipped; else
 /// the program runs (its output goes where cpt's does), stopped past its timeout.
 pub fn run(root: &Path, state: &Path, l: &Loop, cpt: &Path) -> Result<Value, String> {
