@@ -464,6 +464,110 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
     Ok(works)
 }
 
+/// The first word of an answer, when it is a verdict: "ok", "concerns", or "none".
+/// Markdown and punctuation before it are passed over.
+pub fn word_of(answer: &str) -> &'static str {
+    let first = answer.trim_start_matches(|c: char| !c.is_alphabetic()).split(|c: char| !c.is_alphabetic()).next().unwrap_or_default().to_lowercase();
+    match first.as_str() {
+        "ok" => "ok",
+        "concerns" => "concerns",
+        _ => "none",
+    }
+}
+
+/// The verdict a reviewer's answer gives: "ok", "concerns", or none. Never guessed.
+///
+/// What is asked for is a line of its own, `VERDICT <token>: OK` or `VERDICT <token>:
+/// CONCERNS`, anywhere in the answer (markdown around it is passed over). Lines that say
+/// both give none. Without such a line there is none, whatever the first word is; only an
+/// answer that was asked for `alone` is also read by its first word, and only when the
+/// other word is nowhere in it.
+pub fn verdict_of(answer: &str, token: &str, alone: bool) -> Option<&'static str> {
+    let mut said = None;
+    let head = format!("verdict {}:", token.to_lowercase());
+    for line in answer.lines().filter(|_| !token.is_empty()) {
+        let line = line.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+        let word = match line.strip_prefix(&head).map(str::trim) {
+            Some("ok") => "ok",
+            Some("concerns") => "concerns",
+            _ => continue,
+        };
+        if said.is_some_and(|s| s != word) {
+            return None;
+        }
+        said = Some(word);
+    }
+    if said.is_some() || !alone {
+        return said;
+    }
+    let first = match word_of(answer) {
+        "none" => return None,
+        w => w,
+    };
+    let other = if first == "ok" { "concerns" } else { "ok" };
+    let both = answer.split(|c: char| !c.is_alphabetic()).any(|w| w.eq_ignore_ascii_case(other));
+    (!both).then_some(first)
+}
+
+/// What a key that answers a question replied, asked for a line carrying `token` as a verdict
+/// is (see [`verdict_of`]): `("answer", the text after the line ANSWER <token>: to the end)`,
+/// or `("escalate", "")` for a line ESCALATE <token>:, which wins over an answer. None without
+/// either line: a first word or a line without this token is not a reply.
+pub fn reply_of(answer: &str, token: &str) -> Option<(&'static str, String)> {
+    if token.is_empty() {
+        return None;
+    }
+    let (said, escalate) = (format!("answer {token}:"), format!("escalate {token}:"));
+    let mut found = None;
+    let lines: Vec<&str> = answer.lines().collect();
+    for (i, line) in lines.iter().enumerate() {
+        let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
+        let after = |p: &str| line.get(..p.len()).filter(|h| h.eq_ignore_ascii_case(p)).map(|_| &line[p.len()..]);
+        if after(&escalate).is_some() {
+            return Some(("escalate", String::new()));
+        }
+        if let (None, Some(rest)) = (&found, after(&said)) {
+            found = Some((rest, i));
+        }
+    }
+    found.map(|(rest, i)| {
+        let body = std::iter::once(rest).chain(lines[i + 1..].iter().copied()).collect::<Vec<_>>().join("\n");
+        ("answer", body.trim_start_matches(['*', ' ']).trim().to_owned())
+    })
+}
+
+/// The longest reason for more rounds (characters).
+pub const REASON_MAX: usize = 500;
+
+/// Why `w` cannot be given `more` rounds for `reason`, if it cannot: only a recipe's work
+/// that used its rounds up and still waits, [`MORE_ROUNDS`] at most in all.
+pub fn more_rounds_refused<C>(w: &Work<C>, more: u32, reason: &str) -> Option<String> {
+    let id = &w.id;
+    let Some(f) = &w.from else {
+        return Some(format!("{id} was opened by no recipe, so it has no rounds: cpt work run --role <role> {id} hands it on to an agent"));
+    };
+    if !matches!(w.status, Status::Open | Status::Delivered) {
+        return Some(format!("{id} is {}; only work that is open or delivered is given rounds", format!("{:?}", w.status).to_lowercase()));
+    }
+    if let Some(why) = &w.matter_ended {
+        return Some(format!("{id} waits for nobody ({why}): cpt work run {id} hands it on if you still want it"));
+    }
+    if w.handoffs < f.rounds {
+        return Some(format!("{id} used {} of its {} rounds: it needs no more yet (cpt work run {id} hands it on)", w.handoffs, f.rounds));
+    }
+    let left = MORE_ROUNDS - w.more_rounds.min(MORE_ROUNDS);
+    if left == 0 {
+        return Some(format!("{id} was given {MORE_ROUNDS} rounds beyond its recipe's, the most a work gets: finish it by hand, or reject it"));
+    }
+    if more == 0 || more > left {
+        return Some(format!("--more is 1 to {left} for {id} (a work gets at most {MORE_ROUNDS} rounds beyond its recipe's; it was given {})", w.more_rounds));
+    }
+    if !cpt_client::name::line_ok(reason, REASON_MAX) {
+        return Some(format!("give a reason: one line, at most {REASON_MAX} characters"));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -473,6 +577,62 @@ mod tests {
         fields["work"] = json!("w1");
         fields["event"] = json!(kind);
         fields
+    }
+
+    #[test]
+    fn a_verdict_is_a_line_with_the_token_and_a_first_word_only_when_asked_alone() {
+        assert_eq!(word_of("**OK.** fine"), "ok");
+        assert_eq!(word_of("  Concerns: the date"), "concerns");
+        assert_eq!(word_of("Looks fine. OK"), "none");
+        assert_eq!(verdict_of("Read it all.\n**VERDICT 5f0c2a9e: OK.**", "5f0c2a9e", false), Some("ok"));
+        assert_eq!(verdict_of("VERDICT 5f0c2a9e: OK\nVERDICT 5f0c2a9e: CONCERNS", "5f0c2a9e", false), None);
+        assert_eq!(verdict_of("VERDICT 5f0c2a9e: OK\nVERDICT 5f0c2a9e: ok", "5f0c2a9e", false), Some("ok"));
+        assert_eq!(verdict_of("VERDICT 00000000: OK", "5f0c2a9e", false), None);
+        assert_eq!(verdict_of("VERDICT : OK", "", true), None);
+        assert_eq!(verdict_of("OK", "5f0c2a9e", false), None);
+        assert_eq!(verdict_of("**OK.**", "5f0c2a9e", true), Some("ok"));
+        assert_eq!(verdict_of("OK, one concern: the date", "5f0c2a9e", true), Some("ok"));
+        assert_eq!(verdict_of("OK. Concerns: none", "5f0c2a9e", true), None);
+        assert_eq!(verdict_of("verdict 5F0C2A9E: concerns", "5f0c2a9e", true), Some("concerns"));
+    }
+
+    #[test]
+    fn a_reply_is_the_text_after_its_answer_line_and_an_escalation_wins() {
+        assert_eq!(reply_of("Let me look.\n**ANSWER 5f0c2a9e:** in inbox/m.md\nand more", "5f0c2a9e"), Some(("answer", "in inbox/m.md\nand more".to_owned())));
+        assert_eq!(reply_of("answer 5F0C2A9E: x", "5F0C2A9E"), Some(("answer", "x".to_owned())));
+        assert_eq!(reply_of("ANSWER: in inbox/m.md\nANSWER 00000000: x", "5f0c2a9e"), None);
+        assert_eq!(reply_of("ANSWER 5f0c2a9e: x\nESCALATE 5f0c2a9e: the person's", "5f0c2a9e"), Some(("escalate", String::new())));
+        assert_eq!(reply_of("ANSWER : x", ""), None);
+        assert_eq!(reply_of("ANSWER 5f0c2a9e: one\nANSWER 5f0c2a9e: two", "5f0c2a9e"), Some(("answer", "one\nANSWER 5f0c2a9e: two".to_owned())));
+    }
+
+    #[test]
+    fn more_rounds_go_only_to_a_recipe_work_that_used_its_rounds_up_and_still_waits() {
+        let open = event("open", json!({"seq":1,"hash":"h","criteria":[],"recipe":"r@1","run_as":"writer","rounds":1}));
+        let read = |rows: &[Value]| fold(&"b", rows.to_vec()).unwrap().remove("w1").unwrap();
+        let mut rows = vec![open];
+        assert!(more_rounds_refused(&read(&rows), 1, "why").unwrap().contains("used 0 of its 1 rounds: it needs no more yet"));
+        rows.push(event("handoff", json!({})));
+        let w = read(&rows);
+        assert_eq!(more_rounds_refused(&w, 1, "why"), None);
+        assert!(more_rounds_refused(&w, 0, "why").unwrap().starts_with("--more is 1 to 6 for w1"));
+        assert!(more_rounds_refused(&w, 7, "why").unwrap().starts_with("--more is 1 to 6 for w1"));
+        for bad in ["", "  ", "a\nb", &"x".repeat(REASON_MAX + 1)] {
+            assert_eq!(more_rounds_refused(&w, 1, bad).unwrap(), "give a reason: one line, at most 500 characters");
+        }
+        let mut given = w.clone();
+        given.more_rounds = 4;
+        assert!(more_rounds_refused(&given, 3, "why").unwrap().starts_with("--more is 1 to 2 for w1"));
+        given.more_rounds = MORE_ROUNDS;
+        assert!(more_rounds_refused(&given, 1, "why").unwrap().contains("the most a work gets"));
+        let mut ended = w.clone();
+        ended.matter_ended = Some("abandoned".into());
+        assert!(more_rounds_refused(&ended, 1, "why").unwrap().starts_with("w1 waits for nobody (abandoned)"));
+        let mut done = w.clone();
+        done.status = Status::Accepted;
+        assert!(more_rounds_refused(&done, 1, "why").unwrap().starts_with("w1 is accepted; only work"));
+        let by_hand = read(&[event("open", json!({"seq":1,"hash":"h","criteria":[]}))]);
+        assert!(more_rounds_refused(&by_hand, 1, "why").unwrap().contains("opened by no recipe"));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use cpt_work::work::{Criterion, Evidence, FromRecipe, Said, SourceReference, Standing, Status, Verdict};
+pub use cpt_work::work::{more_rounds_refused, reply_of, verdict_of, Criterion, Evidence, FromRecipe, Said, SourceReference, Standing, Status, Verdict};
 pub type Work = cpt_work::work::Work<CompartmentId>;
 
 /// Who acts: a person at a terminal, or an agent (named by its run).
@@ -230,67 +230,6 @@ pub fn verdict_token() -> Result<String, String> {
     Ok(b.iter().map(|x| format!("{x:02x}")).collect())
 }
 
-/// The verdict a reviewer's answer gives: "ok", "concerns", or none. Never guessed.
-///
-/// What is asked for is a line of its own, `VERDICT <token>: OK` or `VERDICT <token>:
-/// CONCERNS`, anywhere in the answer (markdown around it is passed over). Lines that say
-/// both give none. Without such a line there is none, whatever the first word is; only an
-/// answer that was asked for `alone` is also read by its first word, and only when the
-/// other word is nowhere in it.
-pub fn verdict_of(answer: &str, token: &str, alone: bool) -> Option<&'static str> {
-    let mut said = None;
-    let head = format!("verdict {}:", token.to_lowercase());
-    for line in answer.lines().filter(|_| !token.is_empty()) {
-        let line = line.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
-        let word = match line.strip_prefix(&head).map(str::trim) {
-            Some("ok") => "ok",
-            Some("concerns") => "concerns",
-            _ => continue,
-        };
-        if said.is_some_and(|s| s != word) {
-            return None;
-        }
-        said = Some(word);
-    }
-    if said.is_some() || !alone {
-        return said;
-    }
-    let first = match crate::autonomy::word_of(answer) {
-        "none" => return None,
-        w => w,
-    };
-    let other = if first == "ok" { "concerns" } else { "ok" };
-    let both = answer.split(|c: char| !c.is_alphabetic()).any(|w| w.eq_ignore_ascii_case(other));
-    (!both).then_some(first)
-}
-
-/// What a key that answers a question replied, asked for a line carrying `token` as a verdict
-/// is (see [`verdict_of`]): `("answer", the text after the line ANSWER <token>: to the end)`,
-/// or `("escalate", "")` for a line ESCALATE <token>:, which wins over an answer. None without
-/// either line: a first word or a line without this token is not a reply.
-pub fn reply_of(answer: &str, token: &str) -> Option<(&'static str, String)> {
-    if token.is_empty() {
-        return None;
-    }
-    let (said, escalate) = (format!("answer {token}:"), format!("escalate {token}:"));
-    let mut found = None;
-    let lines: Vec<&str> = answer.lines().collect();
-    for (i, line) in lines.iter().enumerate() {
-        let line = line.trim_start_matches(|c: char| !c.is_alphanumeric());
-        let after = |p: &str| line.get(..p.len()).filter(|h| h.eq_ignore_ascii_case(p)).map(|_| &line[p.len()..]);
-        if after(&escalate).is_some() {
-            return Some(("escalate", String::new()));
-        }
-        if let (None, Some(rest)) = (&found, after(&said)) {
-            found = Some((rest, i));
-        }
-    }
-    found.map(|(rest, i)| {
-        let body = std::iter::once(rest).chain(lines[i + 1..].iter().copied()).collect::<Vec<_>>().join("\n");
-        ("answer", body.trim_start_matches(['*', ' ']).trim().to_owned())
-    })
-}
-
 /// How much of an advice is kept, in characters.
 const ADVICE_KEPT: usize = 20_000;
 /// How much of that the answer to the second ask may take (it was asked for one line).
@@ -299,39 +238,6 @@ const AGAIN_KEPT: usize = 2_000;
 /// The operation of the `rework` decision that gives a work more rounds: a rule takes it
 /// only when its `what` names it.
 pub const ROUNDS: &str = "rounds";
-/// The longest reason for more rounds (characters).
-const REASON_MAX: usize = 500;
-
-/// Why `w` cannot be given `more` rounds for `reason`, if it cannot: only a recipe's work
-/// that used its rounds up and still waits, [`cpt_work::work::MORE_ROUNDS`] at most in all.
-pub fn more_rounds_refused(w: &Work, more: u32, reason: &str) -> Option<String> {
-    use cpt_work::work::MORE_ROUNDS;
-    let id = &w.id;
-    let Some(f) = &w.from else {
-        return Some(format!("{id} was opened by no recipe, so it has no rounds: cpt work run --role <role> {id} hands it on to an agent"));
-    };
-    if !matches!(w.status, Status::Open | Status::Delivered) {
-        return Some(format!("{id} is {}; only work that is open or delivered is given rounds", format!("{:?}", w.status).to_lowercase()));
-    }
-    if let Some(why) = &w.matter_ended {
-        return Some(format!("{id} waits for nobody ({why}): cpt work run {id} hands it on if you still want it"));
-    }
-    if w.handoffs < f.rounds {
-        return Some(format!("{id} used {} of its {} rounds: it needs no more yet (cpt work run {id} hands it on)", w.handoffs, f.rounds));
-    }
-    let left = MORE_ROUNDS - w.more_rounds.min(MORE_ROUNDS);
-    if left == 0 {
-        return Some(format!("{id} was given {MORE_ROUNDS} rounds beyond its recipe's, the most a work gets: finish it by hand, or reject it"));
-    }
-    if more == 0 || more > left {
-        return Some(format!("--more is 1 to {left} for {id} (a work gets at most {MORE_ROUNDS} rounds beyond its recipe's; it was given {})", w.more_rounds));
-    }
-    if !crate::name::line_ok(reason, REASON_MAX) {
-        return Some(format!("give a reason: one line, at most {REASON_MAX} characters"));
-    }
-    None
-}
-
 /// Give a work whose rounds ran out `more` of them: a person's decision, or a rule's
 /// (`rework` with `what = ["rounds"]`), recorded with its reason. The work is due again
 /// when it is open; a delivered one has the rounds for its next rework.
@@ -351,7 +257,7 @@ pub fn more_rounds(p: &Place, id: &str, more: u32, reason: &str, by: &str) -> Re
 /// The advice's text quotes the work: it is kept in cpt's state folder, readable by the
 /// person only (`<state>/advice/<compartment>/<work>-<n>.txt`); the log keeps its hash.
 pub fn advise(p: &Place, state: &Path, id: &str, h: &Handed, by: &str) -> Result<(), String> {
-    let verdict = Some(crate::autonomy::word_of(&h.answer)).filter(|w| *w != "none");
+    let verdict = Some(cpt_work::work::word_of(&h.answer)).filter(|w| *w != "none");
     record_advice(p, state, id, h, verdict, None, by)
 }
 

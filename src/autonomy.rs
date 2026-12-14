@@ -2009,14 +2009,7 @@ pub fn goes_on(state: &Path, p: &Policy, a: &Ask, rule: &str) -> Result<Option<S
 }
 
 /// The first word of an agent's answer, past markdown (`**OK.**`): ok, concerns, or none.
-pub fn word_of(answer: &str) -> &'static str {
-    let first = answer.trim_start_matches(|c: char| !c.is_alphabetic()).split(|c: char| !c.is_alphabetic()).next().unwrap_or_default().to_lowercase();
-    match first.as_str() {
-        "ok" => "ok",
-        "concerns" => "concerns",
-        _ => "none",
-    }
-}
+pub use cpt_work::work::word_of;
 
 /// The person decided `subject` (`decision` covers accept/rework/reject as "verdict"):
 /// mark the shadow decisions on it agreed or not.
