@@ -202,7 +202,9 @@ fn local_get(port: u16, path: &str) -> Option<Result<String, String>> {
     let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
     let deadline = Instant::now() + detect::MODEL_LIST_DEADLINE;
     s.set_write_timeout(Some(detect::MODEL_LIST_DEADLINE)).ok()?;
-    write!(s, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").ok()?;
+    // One write: a request in pieces can leave a server that reads once with bytes unread,
+    // and its close then resets the connection before the answer is read.
+    s.write_all(format!("GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").as_bytes()).ok()?;
     let mut buf = Vec::new();
     let mut chunk = [0u8; 64 << 10];
     loop {
@@ -301,8 +303,16 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         std::thread::spawn(move || {
             if let Ok((mut s, _)) = l.accept() {
-                let mut req = [0u8; 1024];
-                let _ = s.read(&mut req);
+                // Read the whole request, so closing leaves nothing unread (which would reset
+                // the connection and lose what was sent).
+                let mut req = Vec::new();
+                let mut b = [0u8; 1024];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => req.extend_from_slice(&b[..n]),
+                    }
+                }
                 send(s);
             }
         });
