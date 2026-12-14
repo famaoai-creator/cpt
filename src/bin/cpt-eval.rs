@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitCode, Stdio};
+use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant};
 
 #[derive(Deserialize)]
@@ -369,9 +369,7 @@ fn launch(
     let out_file = dir.join(format!("{name}.out"));
     let err_file = dir.join(format!("{name}.err"));
     let mut cmd = Command::new(cpt_bin);
-    cmd.args(args).current_dir(cwd).stdin(Stdio::null());
-    cmd.stdout(fs::File::create(&out_file).map_err(|e| format!("{}: {e}", out_file.display()))?);
-    cmd.stderr(fs::File::create(&err_file).map_err(|e| format!("{}: {e}", err_file.display()))?);
+    cmd.args(args).current_dir(cwd);
     // A clean environment for the agent: nothing of the session that started cpt-eval
     // (cpt's own variables, and those each agent's sessions set, as its adapter names them).
     let own: Vec<String> = cpt::adapter::all().iter().flat_map(|a| a.describe().own_env).chain(["CPT_".to_owned()]).collect();
@@ -381,20 +379,15 @@ fn launch(
         }
     }
     cmd.env("CPT_STATE_DIR", base.join("state")).env("CPT_CONFIG_DIR", base.join("config"));
-    let started = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| format!("cannot start cpt: {e}"))?;
-    let (code, timed_out) = loop {
-        match child.try_wait() {
-            Ok(Some(st)) => break (st.code(), false),
-            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(200)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break (None, true);
-            }
-        }
-    };
-    Ok((code, timed_out, fs::read_to_string(&out_file).unwrap_or_default(), fs::read_to_string(&err_file).unwrap_or_default()))
+    // At the limit it is stopped with what it started; what it wrote is kept (to the limit
+    // of a bounded run) in `dir` as well as returned.
+    let ran =
+        cpt::runtime::run_bounded(cmd, cpt::runtime::Bounds::new(Some(limit), cpt::runtime::OUTPUT_LIMIT)).map_err(|e| format!("cannot start cpt: {e}"))?;
+    let o = &ran.output;
+    fs::write(&out_file, &o.stdout).map_err(|e| format!("{}: {e}", out_file.display()))?;
+    fs::write(&err_file, &o.stderr).map_err(|e| format!("{}: {e}", err_file.display()))?;
+    let code = if ran.timed_out { None } else { o.status.code() };
+    Ok((code, ran.timed_out, String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()))
 }
 
 fn main() -> ExitCode {
