@@ -9,6 +9,7 @@ pub mod clock;
 pub mod dialog;
 pub mod intake;
 pub mod loops;
+pub mod proposal;
 pub mod queue;
 pub mod templates;
 pub mod triage;

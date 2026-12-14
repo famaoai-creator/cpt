@@ -204,3 +204,12 @@ fn a_duration_is_said_with_its_two_largest_units() {
         assert_eq!(duration_words(secs), said, "{secs}");
     }
 }
+
+#[test]
+fn a_proposed_change_shows_each_setting_with_its_table() {
+    use cpt_services::proposal::{changes, shown_in_full, MAX_SHOWN};
+    let before = "[role.writer]\nshell = false\n[role.reader]\nshell = false\n";
+    let after = "# note\n[role.writer]\nshell = true\n[role.reader]\nshell = false\n";
+    assert_eq!(changes(before, after), ["- [role.writer] shell = false", "+ [role.writer] shell = true"]);
+    assert!(shown_in_full(MAX_SHOWN).is_ok() && shown_in_full(MAX_SHOWN + 1).is_err());
+}
