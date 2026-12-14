@@ -888,6 +888,9 @@ pub const ANSWER_DEADLINE: Duration = Duration::from_secs(60);
 /// ended too (unless [`Bounds::end_leftovers`] ends it at once).
 pub const LEFTOVER_GRACE: Duration = Duration::from_secs(5);
 
+/// [`run_bounded`]'s error once cpt was interrupted ([`crate::interrupt`]).
+pub const INTERRUPTED: &str = "cpt was interrupted";
+
 /// How long a program that runs others (a `cpt` command, which ends its own agent through
 /// its interrupt) is given, once asked to end (SIGTERM to its group), before it is killed:
 /// the loops' timeout and cpt-eval's launches ([`Bounds::ask`]). It is longer than what
@@ -993,6 +996,10 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     use std::process::Stdio;
     use std::sync::{Arc, Mutex};
     (b.check)()?;
+    // Nothing is started once cpt was interrupted (and one started after is ended below).
+    if crate::interrupt::by().is_some() {
+        return Err(INTERRUPTED.into());
+    }
     let bytes = match b.stdin {
         Stdin::Null => {
             c.stdin(Stdio::null());
@@ -1045,6 +1052,12 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     let (err, err_reader) = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
     let deadline = b.time.map(|t| std::time::Instant::now() + t);
     let (status, timed_out) = loop {
+        // Interrupted: it is ended as at its deadline (asked first, given `b.ask`), and the
+        // call ends without waiting for what it left.
+        if crate::interrupt::by().is_some() {
+            let _ = crate::platform::end(&mut child, std::time::Instant::now() + b.ask);
+            return Err(INTERRUPTED.into());
+        }
         match (b.check)().and_then(|()| child.try_wait().map_err(|e| e.to_string())) {
             Ok(Some(s)) => break (s, false),
             Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => {

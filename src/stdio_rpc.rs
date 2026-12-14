@@ -14,8 +14,11 @@
 //!   so a program that does not read what cpt writes holds only that thread, never the
 //!   deadline; one that lets [`WRITE_QUEUE`] lines pile up unread fails the session at once;
 //! * a request of the program's own is declined (`-32601`): nobody here answers for a person;
-//! * a session that failed (too long, too late, the program ended, a write failed) has its
-//!   program stopped, with what it started, and takes no more requests;
+//! * a session that failed (too long, too late, the program ended, a write failed, cpt was
+//!   interrupted) has its program stopped, with what it started, and takes no more requests;
+//! * once cpt is interrupted ([`crate::interrupt`]) a wait ends within [`SLICE`] with
+//!   [`Failure::Interrupted`], and stopping the program asks it first (its input closed,
+//!   SIGTERM to its group) until the interrupt's time;
 //! * dropping the session stops the program.
 
 use cpt_adapter::mcp::{self, Incoming};
@@ -36,6 +39,9 @@ pub const READ_QUEUE: usize = 16;
 /// requests and its declines of the program's). More: the program is not reading.
 pub const WRITE_QUEUE: usize = 64;
 
+/// The longest [`Lines::next`] waits before it looks again whether cpt was interrupted.
+pub const SLICE: Duration = Duration::from_millis(50);
+
 /// Why a request got no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
@@ -49,6 +55,8 @@ pub enum Failure {
     TooLong,
     /// The request could not be written.
     Write(String),
+    /// cpt was interrupted ([`crate::interrupt`]) while it waited.
+    Interrupted,
 }
 
 impl Failure {
@@ -60,6 +68,7 @@ impl Failure {
             Failure::Ended => format!("{who} ended before it answered {method}"),
             Failure::TooLong => format!("{who} wrote a line over {} MiB, so cpt stopped it", LINE_LIMIT >> 20),
             Failure::Write(e) => format!("{who}: {e}"),
+            Failure::Interrupted => format!("cpt was interrupted while {who} had not answered {method}"),
         }
     }
 }
@@ -124,19 +133,25 @@ impl Lines {
 
     /// The program's next line (without its newline), waiting until `until` at most:
     /// [`Failure::Late`] then, [`Failure::Ended`] once its output is closed,
-    /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it).
+    /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it),
+    /// [`Failure::Interrupted`] within [`SLICE`] of cpt's interrupt ([`crate::interrupt`]).
     /// Past `until` it is late even with lines waiting: a program that never stops writing
     /// cannot hold the caller past its deadline.
     pub fn next(&mut self, until: Instant) -> Result<Vec<u8>, Failure> {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Err(Failure::Late);
-        }
-        match self.lines.recv_timeout(left) {
-            Ok(Line::Text(l)) => Ok(l),
-            Ok(Line::TooLong) => Err(Failure::TooLong),
-            Err(RecvTimeoutError::Timeout) => Err(Failure::Late),
-            Err(RecvTimeoutError::Disconnected) => Err(Failure::Ended),
+        loop {
+            if crate::interrupt::by().is_some() {
+                return Err(Failure::Interrupted);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Failure::Late);
+            }
+            match self.lines.recv_timeout(left.min(SLICE)) {
+                Ok(Line::Text(l)) => return Ok(l),
+                Ok(Line::TooLong) => return Err(Failure::TooLong),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Failure::Ended),
+            }
         }
     }
 
@@ -176,12 +191,14 @@ impl Lines {
     }
 
     /// Stop the program, with what it started, and reap it; no more is written. Once only.
+    /// Once cpt was interrupted, its input is closed and its group asked to end first, and
+    /// it is killed at the interrupt's time ([`crate::interrupt::by`]); otherwise at once.
     pub fn stop(&mut self) {
         // The writer ends once its queue is gone, or (blocked on a full pipe) once the
         // program is stopped below and the pipe breaks.
         self.writes = None;
         if !std::mem::replace(&mut self.stopped, true) {
-            let _ = crate::platform::end(&mut self.child, Instant::now());
+            let _ = crate::platform::end(&mut self.child, crate::interrupt::by().unwrap_or_else(Instant::now));
         }
     }
 }
@@ -471,5 +488,14 @@ mod tests {
         assert_eq!(s.call("initialize", json!({}), soon()), Err(Failure::TooLong));
         assert!(s.lines.child.try_wait().unwrap().is_some(), "the program was stopped");
         assert!(Failure::TooLong.text("p", "m").contains("64 MiB"));
+    }
+
+    #[test]
+    fn an_interrupt_is_said_as_such_not_as_a_late_answer() {
+        // The interrupt itself is tested on the real binary (tests/interrupt.rs): a unit test
+        // never sets the process's interrupt.
+        assert_ne!(Failure::Interrupted, Failure::Late);
+        let said = Failure::Interrupted.text("MCP server 'x'", "tools/call");
+        assert!(said.contains("interrupted") && !said.contains("in time"), "{said}");
     }
 }

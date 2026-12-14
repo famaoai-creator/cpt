@@ -397,6 +397,9 @@ fn main() -> ExitCode {
     let r = match a.as_slice() {
         ["setup", base] => setup(Path::new(base)),
         ["run", base, file, rest @ ..] => {
+            // A signal stops the scenario's cpt as at its limit (it ends its agent) and the
+            // scenarios after it; the report of those run is written (exit 130).
+            cpt::interrupt::listen();
             let only: Option<Vec<String>> = match rest {
                 ["--only", ids] => Some(ids.split(',').map(str::to_owned).collect()),
                 [] => None,
@@ -412,13 +415,17 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match r {
+    let code = match r {
         Ok(code) => code,
         Err(e) => {
             eprintln!("cpt-eval: {e}");
             ExitCode::FAILURE
         }
+    };
+    if cpt::interrupt::by().is_some() {
+        return ExitCode::from(130);
     }
+    code
 }
 
 fn base_dirs(base: &Path) -> Result<PathBuf, String> {
@@ -461,6 +468,10 @@ fn run(base: &Path, file: &Path, only: Option<Vec<String>>) -> Result<ExitCode, 
     let run_dir = base.join("runs").join(&stamp);
     let mut results = Vec::new();
     for s in f.scenario.iter().filter(|s| only.as_ref().is_none_or(|o| o.contains(&s.id))) {
+        if cpt::interrupt::by().is_some() {
+            eprintln!("cpt-eval: interrupted; the scenarios left are not run");
+            break;
+        }
         eprintln!("cpt-eval: {} ({}) ...", s.id, s.llm);
         let r = run_one(&base, &cpt_bin, &run_dir, s).unwrap_or_else(|e| json!({ "id": s.id, "llm": s.llm, "verdict": "error", "error": e }));
         eprintln!("cpt-eval:   {} {}", r["verdict"].as_str().unwrap_or("?"), r["seconds"]);

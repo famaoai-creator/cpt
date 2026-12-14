@@ -381,9 +381,20 @@ pub fn stop(pid: u32, how: Stop) -> bool {
 }
 
 /// Wait for `child` to end, until `until`: its status, or `None` if it had not ended by
-/// then (or its state could not be read). Asked at least once, even when `until` has passed.
+/// then (or its state could not be read), or once cpt was interrupted ([`crate::interrupt::by`]
+/// tells the caller which). Asked at least once, even when `until` has passed.
 pub fn wait_until(child: &mut std::process::Child, until: std::time::Instant) -> Option<std::process::ExitStatus> {
-    wait_for(child, until)
+    use std::time::{Duration, Instant};
+    loop {
+        // A slice at a time, so a signal ends the wait within one.
+        let slice = if crate::interrupt::by().is_some() { Instant::now() } else { until.min(Instant::now() + Duration::from_millis(50)) };
+        if let Some(s) = wait_for(child, slice) {
+            return Some(s);
+        }
+        if crate::interrupt::by().is_some() || Instant::now() >= until {
+            return None;
+        }
+    }
 }
 
 /// [`wait_until`]'s wait itself: the status, or `None` if `child` had not ended by `until`

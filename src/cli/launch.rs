@@ -353,6 +353,8 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if rest.is_empty() {
                 return Err(CptError::usage("usage: cpt ask [--events] [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--resume <conversation>] [--ref <id>] [--carries <owner>:<agreement>]... <task> [<task>...]"));
             }
+            // A signal from here on ends the turn, stops the agent and records the end (exit 130).
+            cpt::interrupt::listen();
             let tasks: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
             let (chosen_name, adapter) = agent_for(&cwd, llm, role)?;
             let exe = cpt::ask::exe()?;

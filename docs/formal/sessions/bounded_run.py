@@ -3,7 +3,7 @@
 Code: src/runtime.rs `run_bounded` and `Ran::truncated` (used by `output_within`,
 `output_while`, src/boxed.rs `Prepared::output_within`, src/detect.rs `version`,
 src/gate.rs `Gate::answer`, src/agent.rs `hook` and `key_from`, src/channel.rs `Prog::run`,
-src/bin/cpt-eval.rs `launch`, the one with an ask), src/platform.rs `end`
+src/bin/cpt-eval.rs `launch`, the one with an ask), src/platform.rs `end`, src/interrupt.rs `by`
 Property: however the program behaves (ends at once or never; leaves a program running in
 its group, or one that escaped it and holds the pipes for ever; never reads the bytes given
 on its stdin), the call returns by the deadline plus the ask plus the grace plus the last
@@ -17,6 +17,12 @@ ended) wait for ever on a program that escaped the group with the pipes. A calle
 writes all of stdin itself before it waits (channel.rs `Prog::run` before) waits for ever on
 a program that never reads; `Stdin::Bytes` is written by a thread the call never waits for,
 which ends when stopping the tree breaks the pipe.
+B3: once cpt is interrupted (src/interrupt.rs `by`), the call returns within a tick, the
+ask, the grace and the last wait of the signal, and the program's group is empty when it
+returns, however the signal falls (before the program starts, between the check and the
+start, while it runs, while the readers are waited for).
+Result (B3): holds in every reachable state. Looked at only before the program starts (the
+variant), a signal just after the check is seen at the deadline only.
 B2: a truncated output is never read as a decision: a caller decides only from a stdout
 that was read whole (no byte dropped over the cap, not held open past the grace by what
 the program left running), and refuses otherwise.
@@ -137,6 +143,96 @@ def model(fixed, end_leftovers, stdin=False, write_first=False, ask=0, bound=Non
     return init, actions, invariant
 
 
+# B3: a deadline far enough that only the signal can end the wait sooner.
+LONG = 8
+
+
+def interrupted(loop_check, ask=0):
+    """B3. A signal may come at any time (cpt-eval, or the cpt a loop runs, interrupted):
+    `run_bounded` looks at the interrupt before it starts the program and, with `loop_check`,
+    in its wait; once it is set the program is ended as at its deadline (asked first and
+    given `ask`) and the call returns at once. The check and the start are two steps, so a
+    signal may come between them. Without `loop_check` (the variant) it is looked at only
+    before the start."""
+    bound = 1 + ask + GRACE + EXTRA
+    # state: time, program, helper, caller's pc, when the caller's step began, the signal
+    init = (0, "unborn", "none", "check", 0, None)
+
+    def pipes_open(prog, helper):
+        return prog == "run" or helper in ("group", "escaped")
+
+    def kill_group(prog, helper):
+        return ("killed" if prog == "run" else prog), ("gone" if helper == "group" else helper)
+
+    def caller(st):
+        t, prog, helper, pc, since, sig = st
+        if pc == "check":
+            if sig is not None:
+                return ("C: interrupted: nothing is started", (t, prog, helper, "done", t, sig))
+            return ("C: not interrupted", (t, prog, helper, "spawn", t, sig))
+        if pc == "spawn":
+            return ("C: start the program", (t, "run", helper, "poll", t, sig))
+        if pc == "poll":
+            if loop_check and sig is not None:
+                if ask:
+                    return ("C: interrupted: ask the group to end (TERM)", (t, prog, helper, "iask", t, sig))
+                prog, helper = kill_group(prog, helper)
+                return ("C: interrupted: kill the group, return", (t, prog, helper, "done", t, sig))
+            if prog == "exited":
+                return ("C: it ended; wait for the readers", (t, prog, helper, "grace", t, sig))
+            if t >= LONG:
+                prog, helper = kill_group(prog, helper)
+                return ("C: the deadline: kill the group", (t, prog, helper, "grace", t, sig))
+            return None
+        if pc == "iask":
+            if prog == "exited" or t - since >= ask:
+                prog, helper = kill_group(prog, helper)
+                return ("C: ended (stopped at once if reaped in the ask); return", (t, prog, helper, "done", t, sig))
+            return None
+        if pc == "grace":
+            if not pipes_open(prog, helper):
+                return ("C: readers done; return", (t, prog, helper, "done", t, sig))
+            if t - since >= GRACE:
+                prog, helper = kill_group(prog, helper)
+                return ("C: grace over; kill the group, wait a little more", (t, prog, helper, "extra", t, sig))
+            return None
+        if pc == "extra":
+            if not pipes_open(prog, helper) or t - since >= EXTRA:
+                return ("C: return what was read", (t, prog, helper, "done", t, sig))
+        return None
+
+    def actions(st):
+        t, prog, helper, pc, since, sig = st
+        out = []
+        if pc == "done":
+            return out
+        if sig is None:
+            out.append(("S: a signal", (t, prog, helper, pc, since, t)))
+        c = caller(st)
+        if c:
+            out.append(c)
+        if prog == "run":
+            out.append(("P: ends", (t, "exited", helper, pc, since, sig)))
+            if helper == "none":
+                out.append(("P: starts a helper in its group", (t, prog, "group", pc, since, sig)))
+                out.append(("P: starts a helper that escaped its group", (t, prog, "escaped", pc, since, sig)))
+        if helper == "group":
+            out.append(("H: ends", (t, prog, "gone", pc, since, sig)))
+        if not c and t <= LONG + bound:
+            out.append(("time passes", (t + 1, prog, helper, pc, since, sig)))
+        return out
+
+    def invariant(st):
+        t, prog, helper, pc, _, sig = st
+        if sig is not None and pc != "done" and t > sig + bound:
+            return f"B3: the call has not returned at time {t}, the signal came at {sig}"
+        if pc == "done" and (prog == "run" or helper == "group"):
+            return "B3: the call returned with its group still running"
+        return None
+
+    return init, actions, invariant
+
+
 # B2: what the program writes, in units; the cap keeps fewer than it may write.
 WRITES, CAP = 3, 2
 
@@ -204,6 +300,13 @@ if __name__ == "__main__":
         "variant: an ask, checked against the bound without it (expect a counterexample)",
         check(*model(fixed=True, end_leftovers=False, ask=ASK, bound=DEADLINE + GRACE + EXTRA)),
     )
+    print("B3 within the ask, the grace and the last wait of a signal the call returns, its group empty")
+    ok &= not report(
+        "variant: the interrupt looked at only before the start (expect B3)",
+        check(*interrupted(loop_check=False)),
+    )
+    ok &= report("run_bounded: looked at before the start and in the wait", check(*interrupted(loop_check=True)))
+    ok &= report("run_bounded with an ask (cpt-eval's launches)", check(*interrupted(loop_check=True, ask=ASK)))
     print("B2 a truncated output is never read as a decision")
     ok &= not report("before: neither marked (expect a counterexample)", check(*decision_model(False, False)))
     ok &= not report(

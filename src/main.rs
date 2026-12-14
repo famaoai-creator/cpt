@@ -567,7 +567,7 @@ fn main() -> ExitCode {
     // process's, not its children's.
     let error_file = std::env::var_os(cpt::error::ERROR_FILE_ENV).filter(|p| !p.is_empty());
     std::env::remove_var(cpt::error::ERROR_FILE_ENV);
-    match run(&args) {
+    let code = match run(&args) {
         Ok(code) => code,
         Err(e) => {
             eprintln!("cpt: {e}");
@@ -581,7 +581,13 @@ fn main() -> ExitCode {
             }
             ExitCode::from(e.kind.exit_code())
         }
+    };
+    // Interrupted (a command that listens, see cpt::interrupt): what it started was stopped
+    // and its end recorded; the error, if any, was said above.
+    if cpt::interrupt::by().is_some() {
+        return ExitCode::from(130);
     }
+    code
 }
 
 /// Write the error line to the caller's `CPT_ERROR_FILE`: only into a file that is there,

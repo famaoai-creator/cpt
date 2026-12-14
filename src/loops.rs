@@ -268,6 +268,11 @@ fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
         if let Some(s) = crate::platform::wait_until(&mut child, deadline.map_or(slice, |d| d.min(slice))) {
             break s;
         }
+        // `cpt loop run` was interrupted: its program is ended as at its timeout.
+        if crate::interrupt::by().is_some() {
+            let _ = crate::platform::end(&mut child, std::time::Instant::now() + crate::runtime::STOP_GRACE);
+            return Err(crate::runtime::INTERRUPTED.into());
+        }
         if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
             // Asked first: a cpt command it runs (`cpt ask`) ends its own agent then.
             let _ = crate::platform::end(&mut child, std::time::Instant::now() + crate::runtime::STOP_GRACE);
