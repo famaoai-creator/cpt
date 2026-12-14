@@ -6,7 +6,7 @@ use crate::audit;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -132,10 +132,10 @@ pub struct KeyRecord {
 }
 
 impl KeyRecord {
-    /// Why `keys` do not have this record yet in this compartment for this decision (as kept
-    /// in `state`), if they do not.
-    pub fn short(&self, state: &Path, keys: &[String], compartment: &str, decision: &str) -> Option<String> {
-        crate::judgment::records(state, keys, compartment, decision).into_iter().find_map(|(k, s)| {
+    /// Why the keys do not have this record yet, if they do not: `records` are each key's
+    /// record in this compartment for this decision ([`crate::judgment::records_in`]).
+    pub fn short(&self, records: Vec<(String, crate::judgment::Stat)>) -> Option<String> {
+        records.into_iter().find_map(|(k, s)| {
             (s.settled < self.settled || s.agreement() < self.agreement || s.false_ok > self.false_ok).then(|| {
                 format!(
                     "key {k} has {} settled, {:.0}% agreed, {} false OK here; the rule asks {}, {:.0}%, at most {}",

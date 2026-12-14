@@ -371,14 +371,23 @@ pub fn kept(state: &Path) -> BTreeMap<String, Stat> {
 /// The record of each of `keys` in this compartment for this decision: a record earned
 /// elsewhere does not count here.
 pub fn records(state: &Path, keys: &[String], compartment: &str, decision: &str) -> Vec<(String, Stat)> {
-    let all = kept(state);
+    records_in(&kept(state), keys, compartment, decision)
+}
+
+/// [`records`], from the records `all` as [`kept`] read them.
+pub fn records_in(all: &BTreeMap<String, Stat>, keys: &[String], compartment: &str, decision: &str) -> Vec<(String, Stat)> {
     keys.iter().map(|k| (k.clone(), all.get(&scoped(&judge_of_key(k), compartment, decision)).copied().unwrap_or_default())).collect()
 }
 
 /// The weakest record among `keys` here (the fewest settled, then the lowest agreement,
 /// then the most false OKs); a key with no record counts as none settled.
 pub fn weakest(state: &Path, keys: &[String], compartment: &str, decision: &str) -> Option<Stat> {
-    cpt_services::judgment::weakest(records(state, keys, compartment, decision).into_iter().map(|(_, s)| s))
+    weakest_in(&kept(state), keys, compartment, decision)
+}
+
+/// [`weakest`], from the records `all` as [`kept`] read them.
+pub fn weakest_in(all: &BTreeMap<String, Stat>, keys: &[String], compartment: &str, decision: &str) -> Option<Stat> {
+    cpt_services::judgment::weakest(records_in(all, keys, compartment, decision).into_iter().map(|(_, s)| s))
 }
 
 #[cfg(test)]

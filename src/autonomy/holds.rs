@@ -144,7 +144,12 @@ fn lift_locked(root: &Path, state: &Path, which: impl Fn(&Hold) -> bool, scope: 
 
 /// The hold that covers any of `scopes`, if one does.
 pub fn held(state: &Path, scopes: &[String]) -> Result<Option<Hold>, String> {
-    Ok(holds(state)?.into_iter().find(|h| h.scope == "all" || scopes.contains(&h.scope)))
+    Ok(held_in(&holds(state)?, scopes).cloned())
+}
+
+/// [`held`], among the holds `h` as [`holds`] read them.
+pub(super) fn held_in<'a>(h: &'a [Hold], scopes: &[String]) -> Option<&'a Hold> {
+    h.iter().find(|h| h.scope == "all" || scopes.contains(&h.scope))
 }
 
 pub(super) fn lock(state: &Path) -> Result<crate::platform::Locked, String> {

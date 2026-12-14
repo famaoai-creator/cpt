@@ -945,3 +945,154 @@ fn the_keys_records_keep_a_rule_in_the_shadow_and_reach_cedar_as_the_weakest() {
     write(&state, "judgment/stats.json", &stat(3).to_string());
     assert!(matches!(consider(&state, &p, &share_ask(), noon).unwrap(), Considered::Rule(Ready { mode: Mode::Live, .. })));
 }
+
+// ---- the pure decision, from hand-built facts ----
+
+/// Facts with no ledger, no holds and no keys' records.
+fn facts() -> kernel::Facts {
+    kernel::Facts { ledger: Vec::new(), holds: Ok(Vec::new()), judgment: Default::default() }
+}
+
+/// A line of the ledger: rule `rule`'s decision on `day`, and whether the person agreed.
+fn decided(rule: &str, mode: Mode, day: &str, agreed: Option<bool>) -> Decided {
+    Decided {
+        n: 0,
+        at: format!("{day}T12:00:00Z"),
+        day: day.into(),
+        rule: rule.into(),
+        decision: "accept".into(),
+        compartment: "company-b".into(),
+        subject: "company-b:w0".into(),
+        what: "accept".into(),
+        mode,
+        sampled: false,
+        agreed,
+        checked_by: None,
+        note: None,
+    }
+}
+
+fn policy(text: &str) -> Policy {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let d = tmp(&format!("kernel-{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+    write(&d, POLICY_FILE, text);
+    let packs = text.lines().find_map(|l| l.strip_prefix("# pack ")).map(|l| l.split_once(' ').unwrap());
+    if let Some((name, body)) = packs {
+        write(&d, &format!("controls/{name}.toml"), &body.replace("\\n", "\n"));
+    }
+    load(&d).unwrap()
+}
+
+fn mode_of(r: Result<Considered, String>) -> Result<Mode, String> {
+    match r? {
+        Considered::Rule(r) => Ok(r.mode),
+        Considered::Person(why) => Err(why),
+    }
+}
+
+#[test]
+fn the_kernel_goes_live_at_exactly_the_agreed_shadow_decisions_a_pack_asks() {
+    let p = policy("# pack g shadow_agreed_min = 2\nowner = \"P\"\npacks = [\"g\"]\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\n");
+    let id = p.rules[0].id.clone();
+    let noon = 1_765_022_400;
+    let with = |agreed: &[Option<bool>]| kernel::Facts { ledger: agreed.iter().map(|g| decided(&id, Mode::Shadow, "2025-12-06", *g)).collect(), ..facts() };
+    let at = |f: &kernel::Facts| kernel::decide(&p, &ask("company-b:w1"), f, noon);
+    let one = at(&with(&[Some(true)])).unwrap();
+    assert!(
+        matches!(&one, Considered::Rule(Ready { mode: Mode::Shadow, why, .. }) if why == "1 of 2 agreed shadow decisions in a row before it goes live"),
+        "{one:?}"
+    );
+    assert_eq!(mode_of(at(&with(&[Some(true), Some(true)]))), Ok(Mode::Live), "at the threshold");
+    assert_eq!(mode_of(at(&with(&[Some(true), Some(true), None]))), Ok(Mode::Live), "one not yet checked breaks no streak");
+    let broken = at(&with(&[Some(true), Some(true), Some(false)])).unwrap();
+    assert!(matches!(&broken, Considered::Rule(Ready { mode: Mode::Shadow, why, .. }) if why.starts_with("0 of 2")), "{broken:?}");
+    // Another rule's agreements are not this one's.
+    let other = kernel::Facts { ledger: vec![decided("r-000000000000", Mode::Shadow, "2025-12-06", Some(true)); 2], ..facts() };
+    assert_eq!(mode_of(at(&other)), Ok(Mode::Shadow));
+}
+
+#[test]
+fn the_kernel_takes_the_hours_start_inclusive_end_exclusive_and_the_record_window_inclusive() {
+    let p = policy("owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\nhours = \"09:00-17:00\"\n");
+    let day = 1_764_979_200; // 2025-12-06T00:00:00Z
+    let at = |minute: i64| mode_of(kernel::decide(&p, &ask("company-b:w1"), &facts(), day + minute * 60));
+    assert!(at(9 * 60 - 1).unwrap_err().contains("outside the hours 09:00-17:00"));
+    assert_eq!(at(9 * 60), Ok(Mode::Live));
+    assert_eq!(at(17 * 60 - 1), Ok(Mode::Live));
+    assert!(at(17 * 60).is_err());
+    // record: from lead before the start to grace after it; never at end + overrun.
+    let p = policy(&format!("{RECORD}mode = \"live\"\noverrun_minutes = 2\n"));
+    let start = 1_765_000_000;
+    let rec = |end: i64| Ask {
+        decision: "record",
+        compartment: "company-b",
+        source: Some("company-b/cal"),
+        subject: "company-b:event:m1@1",
+        what: "record",
+        scheduled: Some((start, end)),
+        ..Default::default()
+    };
+    let at = |now: i64, end: i64| mode_of(kernel::decide(&p, &rec(end), &facts(), now));
+    assert!(at(start - 301, start + 3600).unwrap_err().contains("outside the start window"));
+    assert_eq!(at(start - 300, start + 3600), Ok(Mode::Live), "exactly the lead");
+    assert_eq!(at(start + 300, start + 3600), Ok(Mode::Live), "exactly the grace");
+    assert!(at(start + 301, start + 3600).unwrap_err().contains("outside the start window"));
+    assert_eq!(at(start, start - 119), Ok(Mode::Live), "a second before end + overrun");
+    assert!(at(start, start - 120).unwrap_err().contains("the event is over"), "at end + overrun");
+}
+
+#[test]
+fn the_kernel_counts_only_todays_live_decisions_against_daily() {
+    let p = policy("owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\ndaily = 2\n");
+    let id = p.rules[0].id.clone();
+    let noon = 1_765_022_400; // 2025-12-06
+    let at = |ledger: Vec<Decided>| mode_of(kernel::decide(&p, &ask("company-b:w1"), &kernel::Facts { ledger, ..facts() }, noon));
+    assert_eq!(at(vec![decided(&id, Mode::Live, "2025-12-06", None)]), Ok(Mode::Live), "one under the cap");
+    assert_eq!(at(vec![decided(&id, Mode::Live, "2025-12-06", None); 2]), Err("2 decided today already (daily)".into()), "at the cap");
+    assert_eq!(at(vec![decided(&id, Mode::Live, "2025-12-05", None); 2]), Ok(Mode::Live), "yesterday's");
+    assert_eq!(at(vec![decided(&id, Mode::Shadow, "2025-12-06", None); 2]), Ok(Mode::Live), "shadow decisions");
+}
+
+#[test]
+fn the_kernel_keeps_a_rule_in_the_shadow_until_each_key_has_its_record_exactly() {
+    let p = policy("owner = \"P\"\n[[rule]]\ndecision = \"share\"\nkeys = [\"a\", \"judge:b\"]\nmode = \"live\"\nkey_record = { settled = 2, agreement = 0.5, false_ok = 1 }\n");
+    let noon = 1_765_022_400;
+    let stat = |settled, agreed, false_ok| crate::judgment::Stat { judged: settled, settled, agreed, false_ok, ..Default::default() };
+    let at = |a: crate::judgment::Stat, b: crate::judgment::Stat| {
+        let judgment = [("role:a@company-b/share".to_owned(), a), ("judge:b@company-b/share".to_owned(), b)].into_iter().collect();
+        kernel::decide(&p, &share_ask(), &kernel::Facts { judgment, ..facts() }, noon).unwrap()
+    };
+    let exactly = stat(2, 1, 1);
+    assert!(matches!(at(exactly, exactly), Considered::Rule(Ready { mode: Mode::Live, .. })), "each key exactly at the limit");
+    for (short, what) in [(stat(1, 1, 0), "settled"), (stat(2, 0, 0), "agreement"), (stat(2, 1, 2), "false OKs")] {
+        let r = at(exactly, short);
+        assert!(matches!(&r, Considered::Rule(Ready { mode: Mode::Shadow, why, .. }) if why.contains("key judge:b has")), "{what}: {r:?}");
+    }
+    // A record kept for another compartment does not count here.
+    let elsewhere = [("role:a@company-c/share".to_owned(), exactly), ("judge:b@company-c/share".to_owned(), exactly)].into_iter().collect();
+    let r = kernel::decide(&p, &share_ask(), &kernel::Facts { judgment: elsewhere, ..facts() }, noon).unwrap();
+    assert!(matches!(&r, Considered::Rule(Ready { mode: Mode::Shadow, why, .. }) if why.contains("key a has 0 settled")), "{r:?}");
+}
+
+#[test]
+fn the_kernel_refuses_on_a_hold_in_scope_and_gives_the_holds_error_only_where_it_asks_them() {
+    let p = policy("owner = \"P\"\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\n");
+    let noon = 1_765_022_400;
+    let h = |scope: &str| Hold { scope: scope.into(), reason: "looking".into(), by: "person".into(), at: "2025-12-06T00:00:00Z".into() };
+    // What it came to: the mode a rule decides in, the person's, or an error.
+    let at = |holds: Result<Vec<Hold>, String>, a: &Ask| match kernel::decide(&p, a, &kernel::Facts { holds, ..facts() }, noon) {
+        Ok(Considered::Rule(r)) => format!("{:?}", r.mode),
+        Ok(Considered::Person(why)) => format!("person: {why}"),
+        Err(e) => format!("error: {e}"),
+    };
+    assert_eq!(at(Ok(vec![]), &ask("company-b:w1")), "Live", "no hold");
+    assert_eq!(at(Ok(vec![h("compartment:company-c"), h("decision:rework")]), &ask("company-b:w1")), "Live", "holds out of scope");
+    for scope in ["all", "compartment:company-b", "decision:accept", "recipe:company-b/r", &format!("rule:{}", p.rules[0].id)] {
+        assert_eq!(at(Ok(vec![h(scope)]), &ask("company-b:w1")), format!("person: held ({scope}): looking"), "{scope}");
+    }
+    // The holds could not be read: the error is the decision's once a rule takes it, not before.
+    assert_eq!(at(Err("holds.json: bad".into()), &ask("company-b:w1")), "error: holds.json: bad");
+    let mut concerned = ask("company-b:w1");
+    concerned.advice = Some("concerns");
+    assert_eq!(at(Err("holds.json: bad".into()), &concerned), "person: no rule delegates it");
+}
