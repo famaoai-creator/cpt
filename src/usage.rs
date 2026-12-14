@@ -182,7 +182,8 @@ pub use cpt_adapter::pricing::by_model;
 
 /// The launch's LLM is on this machine: its adapter names the setting that says where the
 /// agent's calls go (`Describe::endpoint_setting`, the API agent's `url`), and the contract
-/// sets it to `http://localhost` or `http://127.0.0.1`. Another agent's setting of the same
+/// sets it to a URL whose host is this machine (`cpt_adapter::endpoint::on_this_machine`:
+/// `localhost`, `127.0.0.1` or `[::1]`, read whole). Another agent's setting of the same
 /// name is not where its calls go, and its calls are priced.
 fn on_this_machine(l: &Launch, config_dir: &Path) -> bool {
     let Ok(c) = crate::connect::Connections::load(config_dir) else { return false };
@@ -190,7 +191,7 @@ fn on_this_machine(l: &Launch, config_dir: &Path) -> bool {
     let crate::connect::Kind::Llm { settings, .. } = &kind else { return false };
     let Ok(adapter) = crate::adapter::resolve(&kind, config_dir) else { return false };
     let Some(setting) = adapter.describe().endpoint_setting else { return false };
-    settings.get(&setting).and_then(Value::as_str).is_some_and(|u| u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1"))
+    settings.get(&setting).and_then(Value::as_str).is_some_and(cpt_adapter::endpoint::on_this_machine)
 }
 
 /// The adapter of a launch's LLM, and the agent's folder for it.

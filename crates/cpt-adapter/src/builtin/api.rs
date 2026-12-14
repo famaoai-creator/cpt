@@ -97,10 +97,13 @@ impl Adapter for Api {
             return Err(format!("protocol '{protocol}': use anthropic or openai"));
         }
         let url = match s.get("url") {
-            Some(Value::String(u)) if u.starts_with("https://") || u.starts_with("http://localhost") || u.starts_with("http://127.0.0.1") => {
-                u.trim_end_matches('/').to_owned()
-            }
-            Some(u) => return Err(format!("url {u}: https, or http on this machine only")),
+            // The one check that generation also makes (`crate::endpoint`): a host is read whole,
+            // so `http://localhost.example` is not this machine.
+            Some(Value::String(u)) => match crate::endpoint::api_base(u) {
+                Ok(()) => u.trim_end_matches('/').to_owned(),
+                Err(why) => return Err(format!("url {u:?}: {why}")),
+            },
+            Some(u) => return Err(format!("url {u}: {}", crate::endpoint::REFUSED)),
             None if protocol == "anthropic" => "https://api.anthropic.com".to_owned(),
             None => "https://api.openai.com/v1".to_owned(),
         };

@@ -329,6 +329,26 @@ fn an_api_connection_is_checked_before_it_starts() {
         bad.llm_settings.insert(k.into(), v);
         assert!(launch(&bad).is_err(), "{k}");
     }
+    // A key goes only where generation would send one: a host read whole, no credentials,
+    // query or fragment (`cpt_adapter::endpoint`).
+    for url in [
+        "http://localhost.evil.example/v1",
+        "http://localhost:80@evil.example/v1",
+        "http://127.0.0.1.evil.example",
+        "https://u:p@api.example/v1",
+        "https://api.example/v1?k=1",
+    ] {
+        let mut bad = r.clone();
+        bad.llm_settings.insert("url".into(), json!(url));
+        let e = launch(&bad).unwrap_err();
+        assert!(e.contains(cpt_adapter::endpoint::REFUSED), "{url}: {e}");
+    }
+    for url in ["http://localhost:11434/v1/", "http://[::1]:8080/v1", "https://api.example/v1"] {
+        let mut ok = r.clone();
+        ok.llm_settings.insert("url".into(), json!(url));
+        let c: Value = serde_json::from_str(&launch(&ok).unwrap().files[0].1).unwrap();
+        assert_eq!(c["url"].as_str(), Some(url.trim_end_matches('/')), "{url}");
+    }
     r.model = None;
     assert!(launch(&r).unwrap_err().contains("model"));
     // No shell, no unknown tool.

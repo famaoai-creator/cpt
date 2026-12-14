@@ -73,6 +73,11 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
 
 /// The variables cpt reads that programs built on it name. A program (or its tests) names
 /// them by these, never by cpt's internals or a copy of the string.
+/// Where a program may send a secret (a key, a token), and which URLs are this machine. The
+/// source is cpt's own check (`crates/cpt-adapter/src/endpoint.rs`), compiled here too, so a
+/// program outside the core decides as cpt does, with no second copy.
+#[path = "../../cpt-adapter/src/endpoint.rs"]
+pub mod endpoint;
 pub mod name;
 pub mod pcm;
 pub mod pinned;

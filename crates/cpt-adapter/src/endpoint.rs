@@ -1,0 +1,161 @@
+//! The one check of where cpt may send a secret (a key, a token): HTTPS anywhere, or HTTP only
+//! to this machine (`localhost`, `127.0.0.1`, `[::1]`).
+//!
+//! The chat API LLM (`builtin::api`), image and video generation, http channels, MCP servers
+//! and the pricing of calls to this machine in the host, and the Slack channel adapter (through
+//! `cpt_client::endpoint`, which compiles this same file) all decide with these functions, so a URL
+//! one of them refuses the others refuse too. The host is read whole, as a client connects to
+//! it: `http://localhost.example` and `http://localhost@example` are not this machine.
+
+/// Why an API base URL is refused, said the same way wherever it is checked.
+pub const REFUSED: &str = "use HTTPS or loopback HTTP without credentials, query or fragment";
+
+/// The hosts that are this machine.
+const LOOPBACK: [&str; 3] = ["localhost", "127.0.0.1", "[::1]"];
+
+/// The scheme (`true` for https) and the host a client connects to for `url`, with its port
+/// checked; `None` if `url` is not one plain http(s) URL.
+fn origin(url: &str) -> Option<(bool, &str)> {
+    // One URI's characters only: no spaces, controls, non-ASCII or characters a URI never holds
+    // bare; a backslash is read as a slash by some clients and as a character by others.
+    if !url.bytes().all(|b| b.is_ascii_graphic() && !b"\"<>\\^`{|}".contains(&b)) {
+        return None;
+    }
+    let (scheme, rest) = url.split_once("://")?;
+    let https = scheme.eq_ignore_ascii_case("https");
+    if !https && !scheme.eq_ignore_ascii_case("http") {
+        return None;
+    }
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    // Credentials come before the last `@`; the host is what follows it.
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let (host, port) = match hostport.strip_prefix('[') {
+        Some(v6) => {
+            let end = v6.find(']')?;
+            (&hostport[..end + 2], &v6[end + 1..])
+        }
+        None => match hostport.find(':') {
+            Some(i) => (&hostport[..i], &hostport[i..]),
+            None => (hostport, ""),
+        },
+    };
+    if host.is_empty() || host == "[]" {
+        return None;
+    }
+    if !port.is_empty() {
+        let digits = port.strip_prefix(':')?;
+        if digits.is_empty() || digits.len() > 5 || !digits.bytes().all(|b| b.is_ascii_digit()) || digits.parse::<u32>().ok()? > 65535 {
+            return None;
+        }
+    }
+    Some((https, host))
+}
+
+/// Whether `url` goes to this machine: its host, read whole, is `localhost`, `127.0.0.1` or
+/// `[::1]` (calls there are not priced).
+pub fn on_this_machine(url: &str) -> bool {
+    origin(url).is_some_and(|(_, host)| LOOPBACK.iter().any(|l| host.eq_ignore_ascii_case(l)))
+}
+
+/// Whether a secret may go to `url`: HTTPS, or HTTP to this machine.
+pub fn may_carry_secret(url: &str) -> bool {
+    origin(url).is_some_and(|(https, _)| https) || on_this_machine(url)
+}
+
+/// Accept `url` as an API base URL, or say why not ([`REFUSED`]): it may carry a secret, and
+/// holds no credentials, query or fragment (cpt adds paths to it).
+pub fn api_base(url: &str) -> Result<(), &'static str> {
+    let authority = url.split_once("://").map_or("", |(_, r)| &r[..r.find('/').unwrap_or(r.len())]);
+    if url.contains(['?', '#']) || authority.contains('@') || !may_carry_secret(url) {
+        return Err(REFUSED);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn https_anywhere_and_http_to_this_machine_are_accepted() {
+        for url in [
+            "https://api.openai.com/v1",
+            "https://api.anthropic.com",
+            "HTTPS://example.com:8443/v1/",
+            "http://localhost:11434/v1",
+            "http://LOCALHOST/v1",
+            "http://127.0.0.1:8080",
+            "http://[::1]:8080/v1",
+            "https://[2001:db8::1]/v1",
+        ] {
+            assert_eq!(api_base(url), Ok(()), "{url}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_only_starts_like_this_machine_is_refused() {
+        for url in [
+            "http://localhost.evil.example/v1",
+            "http://localhost@evil.example/v1",
+            "http://localhost:80@evil.example",
+            "http://127.0.0.1.evil.example/v1",
+            "http://127.0.0.1@evil.example",
+            "http://localhostevil.example",
+            "http://[::1].evil.example",
+            "http://example.com/v1",
+            "http://[::2]/v1",
+        ] {
+            assert_eq!(api_base(url), Err(REFUSED), "{url}");
+        }
+    }
+
+    #[test]
+    fn credentials_query_fragment_and_malformed_urls_are_refused() {
+        for url in [
+            "",
+            "/v1",
+            "api.openai.com/v1",
+            "ftp://example.com",
+            "https://",
+            "https:///v1",
+            "https://u:p@example.com/v1",
+            "https://example.com/v1?x=1",
+            "https://example.com/v1#f",
+            "https://example.com/a\\b",
+            "https://exa mple.com",
+            "https://example.com/\n",
+            "https://ex\u{e4}mple.com",
+            "https://example.com:/v1",
+            "https://example.com:http",
+            "https://example.com:99999",
+            "https://[::1/v1",
+            "https://[]/v1",
+            "https://[::1]x/v1",
+        ] {
+            assert_eq!(api_base(url), Err(REFUSED), "{url:?}");
+        }
+    }
+
+    #[test]
+    fn a_secret_goes_where_the_client_connects_not_where_the_name_starts() {
+        for url in ["https://hooks.example/x?token=1", "https://u:p@example.com/v1", "http://u@localhost:8080/v1", "http://[::1]/mcp#f"] {
+            assert!(may_carry_secret(url), "{url}");
+        }
+        for url in [
+            "http://localhost@evil.example",
+            "http://localhost:80@evil.example/",
+            "http://localhost.evil.example",
+            "http://127.0.0.1.evil.example",
+            "http://::1/",
+            "",
+            "localhost",
+        ] {
+            assert!(!may_carry_secret(url), "{url}");
+            assert!(!on_this_machine(url), "{url}");
+        }
+        for url in ["http://localhost:11434/v1", "http://127.0.0.1/v1", "https://[::1]:8443", "http://u@localhost/"] {
+            assert!(on_this_machine(url), "{url}");
+        }
+        assert!(!on_this_machine("https://api.openai.com/v1"));
+    }
+}

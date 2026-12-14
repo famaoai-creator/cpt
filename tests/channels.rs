@@ -354,6 +354,8 @@ fn a_label_checks_its_channels() {
     assert!(bad("[channel.x]\nkind = \"slack\"\ntoken = \"t\"\nquestions = \"D1\"\n").contains("name the person's id"));
     assert!(bad("[channel.x]\nkind = \"slack\"\ntoken = \"t\"\nlisten = [\"C\"]\ninbox = \"nope\"\n").contains("not a drop source"));
     assert!(bad("[channel.x]\nkind = \"http\"\nurl = \"http://example.com\"\n").contains("https"));
+    assert!(bad("[channel.x]\nkind = \"http\"\nurl = \"http://localhost.evil.example/hook\"\n").contains("https"));
+    assert!(bad("[channel.x]\nkind = \"http\"\nurl = \"http://localhost:80@evil.example/hook\"\n").contains("https"));
     assert!(bad("[role.w]\nshell = false\nwrite = [\"work\"]\n[channel.x]\nkind = \"slack\"\ntoken = \"t\"\nlisten = [\"C\"]\nconverse = \"w\"\n")
         .contains("only reads"));
 }
