@@ -80,8 +80,11 @@ pub struct Lines {
     /// To the thread that writes the program's stdin; `None` once the input is closed.
     writes: Option<SyncSender<Vec<u8>>>,
     lines: Receiver<Line>,
-    /// The program was stopped and reaped: its id may name another process now.
+    /// The program was reaped (and its group stopped then): its id may name another
+    /// process now, so nothing is signalled by it any more.
     stopped: bool,
+    /// Its exit status, when it ended by itself.
+    status: Option<ExitStatus>,
 }
 
 impl Lines {
@@ -97,7 +100,7 @@ impl Lines {
         std::thread::spawn(move || read_lines(stdout, &tx));
         let (writes, queue) = mpsc::sync_channel(WRITE_QUEUE);
         std::thread::spawn(move || write_lines(stdin, queue));
-        Ok(Lines { child, writes: Some(writes), lines, stopped: false })
+        Ok(Lines { child, writes: Some(writes), lines, stopped: false, status: None })
     }
 
     /// The program's process id.
@@ -137,9 +140,25 @@ impl Lines {
         }
     }
 
-    /// Whether the program has ended (or was stopped).
+    /// Whether the program has ended (or was stopped). One found ended is reaped here, and
+    /// what it started is stopped at once, while its id still names its group: not later,
+    /// when the id may name another process's.
     pub fn ended(&mut self) -> bool {
-        self.stopped || self.child.try_wait().ok().flatten().is_some()
+        if !self.stopped {
+            if let Some(s) = self.child.try_wait().ok().flatten() {
+                self.reaped(s);
+            }
+        }
+        self.stopped
+    }
+
+    /// The program ended by itself with `s` and was just reaped: what it started ends with
+    /// it (its group outlives it, and its id names the group while any of the group is
+    /// left), and its id is not used again.
+    fn reaped(&mut self, s: ExitStatus) {
+        crate::platform::stop(self.child.id(), crate::platform::Stop::Tree);
+        self.stopped = true;
+        self.status = Some(s);
     }
 
     /// End the program as one asks it to: close its input (once what waits is written), give
@@ -147,17 +166,13 @@ impl Lines {
     /// status when it ended by itself; `None` when cpt stopped it.
     pub fn finish(mut self, grace: Duration) -> Option<ExitStatus> {
         self.writes = None;
-        let status = if self.stopped { None } else { crate::platform::wait_until(&mut self.child, Instant::now() + grace) };
-        match status {
-            // What it started ends with it: its group outlives it, and its id names the
-            // group while any of the group is left.
-            Some(_) => {
-                crate::platform::stop(self.child.id(), crate::platform::Stop::Tree);
-                self.stopped = true;
+        if !self.stopped {
+            match crate::platform::wait_until(&mut self.child, Instant::now() + grace) {
+                Some(s) => self.reaped(s),
+                None => self.stop(),
             }
-            None => self.stop(),
         }
-        status
+        self.status
     }
 
     /// Stop the program, with what it started, and reap it; no more is written. Once only.
@@ -429,6 +444,25 @@ mod tests {
         assert!(closed.exists(), "its input was closed first");
         std::thread::sleep(Duration::from_millis(1500));
         assert!(!left.exists(), "what it started was stopped with it");
+    }
+
+    #[test]
+    fn a_program_found_ended_has_what_it_started_stopped_then_and_keeps_its_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = dir.path().join("left");
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("(sleep 1; : > '{}') & exit 4", left.display())]).stderr(Stdio::null());
+        crate::platform::isolate(&mut c);
+        let mut lines = Lines::start(c).unwrap();
+        let until = soon();
+        while !lines.ended() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(lines.ended());
+        // Its group was stopped when it was reaped, not later by an id that may be another's.
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!left.exists(), "what it started was stopped when it was found ended");
+        assert_eq!(lines.finish(Duration::ZERO).and_then(|s| s.code()), Some(4), "its own status");
     }
 
     #[test]
