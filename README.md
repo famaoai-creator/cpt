@@ -105,6 +105,8 @@ cpt check --as company-b write "$file"
 
 監査ログの索引（`.cpt/index.db`）が保つファイルやセッションの由来の印が読めないときも、cpt は空として読まずに断ります。これまでは印なしとして読んでいました。断られたら `cpt audit verify` を実行してください。ログを読み直して索引を作り直します。
 
+`channels.toml` の `[backend.<名前>] sha256` は、ファイルを読むときに確かめるようになりました。16 進 64 桁でない値があると、`channels.toml` 全体を読まずに `[backend.<名前>] sha256 "…": 64 hex digits (shasum -a 256 <program>)` で断ります。以前はそのチャンネルで送るときに初めて断っていました。`shasum -a 256 <プログラム>` の値に直してください（大文字は小文字として受け付けます）。
+
 鍵の成績（`<state>/judgment/` の `settled.json`、`engines.json`、`stats.json`）と、鍵が前に言ったこと（`<state>/autonomy/keys-refused.json`、`keys-shadow-asked.json`）も、読めない、16 MiB を超える、JSON として読めないときは空として読まずに断ります。これまでは空として読んでいたため、壊れた `engines.json` では別のモデルの成績で規則が決め、壊れた `settled.json` は刈ったログの照合ごと上書きされ、壊れた `keys-refused.json` では断った鍵にもう一度尋ねていました。断られたら、そのファイルを直すか消してください（成績は `cpt judgment stats` でログから数え直します）。コンパートメントのラベルが読めないときも、シェルの箱（MCP の `shell`）は、これまでどおり作りません。読み直しによって空のコンパートメント名で外への出口を開くことも無くなりました。
 
 ## キットを一時的に外す

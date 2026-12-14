@@ -270,7 +270,8 @@ pub struct Program {
     /// `cpt-channel-<id>` (beside cpt, else on PATH).
     #[serde(default)]
     pub command: Vec<String>,
-    /// The program's sha256: when given, cpt runs it only while it matches.
+    /// The program's sha256: when given, cpt runs it only while it matches. Checked when
+    /// the file is read (64 hex digits) and kept lowercase ([`cpt_client::sha256_pin`]).
     #[serde(default)]
     pub sha256: Option<String>,
     /// Settings for the program, set in its otherwise cleared environment (an API's base
@@ -284,13 +285,28 @@ pub const TOKEN_VAR: &str = "CPT_CHANNEL_TOKEN";
 
 impl Programs {
     pub fn load(config: &Path) -> Result<Self, String> {
+        use std::io::Read as _;
         let p = config.join(CHANNELS_FILE);
-        let me: Self = match fs::read_to_string(&p) {
-            Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?,
+        let mut text = String::new();
+        // At most MAX_CONFIG_TEXT bytes, and one more to tell a file that is larger.
+        match fs::File::open(&p).and_then(|f| f.take(crate::ext::MAX_CONFIG_TEXT as u64 + 1).read_to_string(&mut text)) {
+            Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
-        };
-        for (id, b) in &me.backend {
+        }
+        if text.len() > crate::ext::MAX_CONFIG_TEXT {
+            return Err(format!("{}: larger than {} MiB", p.display(), crate::ext::MAX_CONFIG_TEXT >> 20));
+        }
+        let mut me: Self = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+        for (id, b) in &mut me.backend {
+            // A pin that is no sha256 would only be refused when the backend is launched,
+            // a send later: it is refused here, with the whole file.
+            if let Some(h) = &b.sha256 {
+                b.sha256 = Some(
+                    cpt_client::sha256_pin(h)
+                        .ok_or_else(|| format!("{}: [backend.{id}] sha256 {h:?}: 64 hex digits (shasum -a 256 <program>)", p.display()))?,
+                );
+            }
             if let Some(k) =
                 b.env.keys().find(|k| k.is_empty() || k.as_str() == TOKEN_VAR || !k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
             {
