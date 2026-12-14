@@ -26,6 +26,7 @@ pub mod archives;
 pub mod calendar;
 pub mod devices;
 pub mod media;
+pub mod packages;
 pub mod process;
 pub mod runtimes;
 pub mod sandboxes;

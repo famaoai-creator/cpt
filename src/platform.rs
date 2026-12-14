@@ -634,37 +634,24 @@ pub fn confine_native(c: &Confine, inner: &[String], net_client: Option<&[String
 
 // ---- installer packages ---------------------------------------------------------------
 
-/// Argv installing a signed installer package system-wide (macOS: `sudo installer`; the
-/// person types the administrator password). `None` where cpt installs no packages.
+// The commands and the reading of their answers are the packages driver's
+// (`cpt_adapter::driver::packages`); cpt runs them and decides whether to install.
+
+/// Argv installing a signed installer package system-wide (the person types the
+/// administrator password). `None` where cpt installs no packages.
 pub fn package_install_argv(os: Os, pkg: &Path) -> Option<Vec<String>> {
-    match os {
-        Os::Darwin => Some(vec!["/usr/bin/sudo".into(), "/usr/sbin/installer".into(), "-pkg".into(), pkg.display().to_string(), "-target".into(), "/".into()]),
-        _ => None,
-    }
+    cpt_adapter::driver::packages::install_argv(os.name(), &pkg.display().to_string())
 }
 
-/// Argv printing a package's signature (`pkgutil --check-signature`).
+/// Argv printing a package's signature.
 pub fn package_signature_argv(os: Os, pkg: &Path) -> Option<Vec<String>> {
-    match os {
-        Os::Darwin => Some(vec!["/usr/sbin/pkgutil".into(), "--check-signature".into(), pkg.display().to_string()]),
-        _ => None,
-    }
+    cpt_adapter::driver::packages::signature_argv(os.name(), &pkg.display().to_string())
 }
 
-/// Whether `pkgutil --check-signature`'s answer says: signed with a Developer ID for
-/// distribution, notarized, and the first certificate (the signer) contains `signer`.
+/// Whether the signature check's answer says: signed for distribution, notarized, and the
+/// first certificate (the signer) contains `signer`.
 pub fn package_signed_by(answer: &str, signer: &str) -> Result<(), String> {
-    if !answer.contains("Status: signed by a developer certificate issued by Apple for distribution") {
-        return Err("not signed with a Developer ID for distribution".into());
-    }
-    if !answer.contains("Notarization: trusted by the Apple notary service") {
-        return Err("not notarized".into());
-    }
-    let first = answer.lines().map(str::trim).find(|l| l.starts_with("1. ")).unwrap_or("");
-    if signer.is_empty() || !first.contains(signer) {
-        return Err(format!("signed by {:?}, not {signer:?}", first.trim_start_matches("1. ")));
-    }
-    Ok(())
+    cpt_adapter::driver::packages::signed_by(answer, signer)
 }
 
 // ---- confinement ----------------------------------------------------------------------
