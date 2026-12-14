@@ -22,8 +22,8 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use cpt_services::queue::Decision;
 pub use cpt_services::queue::{Answer, Decides, Kind, Posted, State, KEEP_DAYS};
-use cpt_services::queue::{Decision, ReplyScope};
 pub type Question = cpt_services::queue::Question<CompartmentId>;
 type Store = cpt_services::queue::Store<CompartmentId>;
 type Waiting = cpt_services::queue::Waiting<CompartmentId>;
@@ -551,37 +551,15 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
 
 /// Whether `q` takes this answer from `via`, and the word and note it records.
 fn answer_gate(q: &Question, word: &str, note: &str, via: &str) -> Result<(String, String), crate::CptError> {
-    let id = &q.id;
-    if q.state != State::Open {
-        return Err(format!("{id} is {}, not open", q.state.word()).into());
-    }
-    if via != "terminal" {
-        match q.reply_scope() {
-            ReplyScope::Hidden => {
-                return Err(crate::CptError::refused(format!(
-                    "{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)"
-                )))
-            }
-            ReplyScope::PersonOnly => {
-                return Err(crate::CptError::refused(format!("{id} is the person's to answer: at the terminal (cpt queue answer {id} <word>)")))
-            }
-            ReplyScope::Ordinary => {}
+    use cpt_services::queue::Refused;
+    q.answer_gate(word, note, via).map_err(|r| {
+        let message = r.message(q);
+        match r {
+            Refused::Closed(_) => crate::CptError::from(message),
+            Refused::Hidden | Refused::PersonOnly => crate::CptError::refused(message),
+            Refused::NotAnOption => crate::CptError::usage(message),
         }
-    }
-    // Free text belongs in the note, including the CLI's first argument. The
-    // decision word is lowercased and copied into the audit log.
-    let (mut given_word, mut given_note) = (String::new(), note.to_owned());
-    if q.kind == Kind::Answer && !q.requires_choice() {
-        if !word.is_empty() {
-            given_note = format!("{word} {note}").trim().to_owned();
-        }
-    } else {
-        given_word = word.trim().to_lowercase();
-    }
-    if q.requires_choice() && !q.options.contains(&given_word) {
-        return Err(crate::CptError::usage(format!("{id} is answered with one of: {}", q.options.join(", "))));
-    }
-    Ok((given_word, given_note))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]

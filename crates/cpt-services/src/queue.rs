@@ -302,6 +302,60 @@ impl<C> Question<C> {
     }
 }
 
+/// Why a question does not take an answer: the host reports [`Refused::Closed`] as an
+/// error, [`Refused::Hidden`] and [`Refused::PersonOnly`] as refusals, [`Refused::NotAnOption`]
+/// as a usage error. The text is [`Refused::message`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refused {
+    Closed(State),
+    Hidden,
+    PersonOnly,
+    NotAnOption,
+}
+
+impl Refused {
+    pub fn message<C>(&self, q: &Question<C>) -> String {
+        let id = &q.id;
+        match self {
+            Refused::Closed(s) => format!("{id} is {}, not open", s.word()),
+            Refused::Hidden => format!("{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)"),
+            Refused::PersonOnly => format!("{id} is the person's to answer: at the terminal (cpt queue answer {id} <word>)"),
+            Refused::NotAnOption => format!("{id} is answered with one of: {}", q.options.join(", ")),
+        }
+    }
+}
+
+impl<C> Question<C> {
+    /// Whether the question takes this answer from `via` (`terminal`, or a channel), and
+    /// the word and note it records. The host has checked who answers and holds the lock.
+    pub fn answer_gate(&self, word: &str, note: &str, via: &str) -> Result<(String, String), Refused> {
+        if self.state != State::Open {
+            return Err(Refused::Closed(self.state));
+        }
+        if via != "terminal" {
+            match self.reply_scope() {
+                ReplyScope::Hidden => return Err(Refused::Hidden),
+                ReplyScope::PersonOnly => return Err(Refused::PersonOnly),
+                ReplyScope::Ordinary => {}
+            }
+        }
+        // Free text belongs in the note, including the CLI's first argument. The
+        // decision word is lowercased and copied into the audit log.
+        let (mut given_word, mut given_note) = (String::new(), note.to_owned());
+        if self.kind == Kind::Answer && !self.requires_choice() {
+            if !word.is_empty() {
+                given_note = format!("{word} {note}").trim().to_owned();
+            }
+        } else {
+            given_word = word.trim().to_lowercase();
+        }
+        if self.requires_choice() && !self.options.contains(&given_word) {
+            return Err(Refused::NotAnOption);
+        }
+        Ok((given_word, given_note))
+    }
+}
+
 impl<C: std::fmt::Display> Question<C> {
     pub fn channel_text(&self, via_allowed: bool) -> String {
         let title = if self.reply_scope() == ReplyScope::Hidden {

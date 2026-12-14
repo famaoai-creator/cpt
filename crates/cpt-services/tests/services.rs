@@ -152,3 +152,36 @@ fn the_question_about_a_delivered_work_says_that_its_matter_ended() {
     store.sync("tree", vec![ask(None)], &HashMap::new(), 1);
     assert_eq!(store.questions[0].title, "work w: Review", "a work of a matter under way is asked about as before");
 }
+
+#[test]
+fn an_answer_is_taken_only_while_open_from_where_the_question_allows_and_with_one_of_its_words() {
+    use cpt_services::queue::{Kind, Question, Refused};
+    let question = |kind: &str, from: &str, options: &[&str]| -> Question<String> {
+        serde_json::from_value(json!({"id":"q-1","compartment":"b","kind":kind,"decision":"accept","subject":"work:b:w1",
+            "title":"t","options":options,"created":0,"from":from,"state":"open"}))
+        .unwrap()
+    };
+    let decide = question("decide", "cpt", &["accept", "rework"]);
+    assert_eq!(decide.kind, Kind::Decide);
+    assert_eq!(decide.answer_gate("  ACCEPT ", " looks good", "terminal"), Ok(("accept".into(), " looks good".into())));
+    assert_eq!(decide.answer_gate("maybe", "", "terminal"), Err(Refused::NotAnOption));
+    assert_eq!(Refused::NotAnOption.message(&decide), "q-1 is answered with one of: accept, rework");
+    let asked = question("answer", "run:r1", &["yes", "no"]);
+    assert_eq!(asked.answer_gate("Perhaps", "later ", "b/slack"), Ok((String::new(), "Perhaps later".into())));
+    assert_eq!(asked.answer_gate("", " as is ", "terminal"), Ok((String::new(), " as is ".into())));
+    let dialog = question("answer", "ext:x", &["a", "b"]);
+    assert_eq!(dialog.answer_gate("B", "", "terminal"), Ok(("b".into(), String::new())));
+    let mut closed = decide.clone();
+    closed.state = State::Closed;
+    assert_eq!(closed.answer_gate("accept", "", "terminal"), Err(Refused::Closed(State::Closed)));
+    assert_eq!(Refused::Closed(State::Closed).message(&closed), "q-1 is closed, not open");
+    let mut carries = decide.clone();
+    carries.carries = true;
+    carries.person_only = true;
+    assert_eq!(carries.answer_gate("accept", "", "b/slack"), Err(Refused::Hidden), "another compartment's information comes first");
+    assert!(carries.answer_gate("accept", "", "terminal").is_ok());
+    carries.carries = false;
+    assert_eq!(carries.answer_gate("accept", "", "b/slack"), Err(Refused::PersonOnly));
+    assert_eq!(Refused::PersonOnly.message(&carries), "q-1 is the person's to answer: at the terminal (cpt queue answer q-1 <word>)");
+    assert!(Refused::Hidden.message(&carries).starts_with("q-1 is about another compartment's information: answer it at the terminal"));
+}
