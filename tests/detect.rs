@@ -121,7 +121,7 @@ fn the_signs_looked_for_and_the_connections_suggested_are_the_adapters() {
     assert_eq!(found[0].name, "xai-grok");
     assert!(!found[0].usable_by_cpt_run && found[0].connection.is_none() && found[0].detail.contains("agent = \"api\""));
     // A server that lists no models: listed, not offered.
-    let found = detect::local_servers(&|port: u16, _: &str| (port == 1234).then(|| "{}".to_owned()));
+    let found = detect::local_servers(&|port: u16, _: &str| (port == 1234).then(|| Ok("{}".to_owned())));
     assert_eq!((found.len(), found[0].name.as_str(), found[0].usable_by_cpt_run), (1, "lmstudio", false));
 }
 
@@ -131,7 +131,7 @@ fn the_signs_looked_for_and_the_connections_suggested_are_the_adapters() {
 fn a_name_that_could_write_toml_of_its_own_is_left_out_of_the_connection_offered() {
     use cpt::adapter::detect::Sign;
     let body = r#"{"data": [{"id": "qwen3:8b"}, {"id": "x\"\n[evil]\nkey = \"1"}]}"#;
-    let found = detect::local_servers(&|port: u16, _: &str| (port == 1234).then(|| body.to_owned()));
+    let found = detect::local_servers(&|port: u16, _: &str| (port == 1234).then(|| Ok(body.to_owned())));
     assert_eq!(found.len(), 1, "{found:?}");
     let c = found[0].connection.as_deref().unwrap();
     assert!(c.contains("qwen3:8b") && !c.contains("evil"), "{c}");
@@ -180,4 +180,22 @@ head -c 4194304 /dev/zero
     );
     assert_eq!(detect::program_line(&loud, &["--version"]).as_deref(), Some("loud 2.0"), "a full pipe does not hold it");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A local server's model list is bounded: one over the size limit is refused with why, and
+/// one with more models than the cap shows the first ones and says how many it left out.
+#[test]
+fn a_local_model_list_over_its_limits_is_refused_or_cut_and_says_so() {
+    use cpt::adapter::detect::{MODELS_MAX, MODEL_LIST_MAX_BYTES};
+    let big = " ".repeat(MODEL_LIST_MAX_BYTES + 1);
+    let found = detect::local_servers(&|port: u16, _: &str| (port == 1234).then(|| Ok(big.clone())));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].connection.is_none() && found[0].detail.contains("over 4 MiB, so it was not read"), "{}", found[0].detail);
+    let found = detect::local_servers(&|port: u16, _: &str| (port == 1234).then(|| Err("it did not send its model list within 5 s".to_owned())));
+    assert_eq!(found[0].detail, "answers on localhost:1234, but it did not send its model list within 5 s");
+    let many = format!(r#"{{"data":[{}]}}"#, (0..MODELS_MAX + 2).map(|i| format!(r#"{{"id":"m{i}"}}"#)).collect::<Vec<_>>().join(","));
+    let found = detect::local_servers(&|port: u16, _: &str| (port == 1234).then(|| Ok(many.clone())));
+    assert_eq!(found.iter().filter(|f| f.connection.is_some()).count(), MODELS_MAX);
+    let note = found.iter().find(|f| f.connection.is_none()).expect("the cap is said");
+    assert!(note.detail.contains("lists 2 more models than the 256 read"), "{}", note.detail);
 }

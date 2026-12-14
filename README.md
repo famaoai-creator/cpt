@@ -69,6 +69,7 @@ cpt check --as company-b write "$file"
 - [API 接続](docs/reference/agents.md#api)の失敗時は、応答本文を表示せず、HTTP ステータスや確認項目を案内します。出力が上限で途切れた場合やツール呼び出しの形式が不正な場合は、その応答のツールを実行しません。互換 API では呼び出しごとに異なる ID、ツール名、JSON オブジェクトの引数を返してください。
 - Codex の起動時に cpt のフックが消えたり、コマンド・キー・ハッシュが変わったりした場合は開始を中止します。フック設定を確認してから再実行してください。
 - 道具と操作のパターン（connections.toml の `reads`・`effects`・`[confirm]`、autonomy.toml の `what`・`tools`）は、名前、`*`、`<始め>*`、`*<終わり>`（`what` は `*<終わり>` を除く）だけです。`**`、途中の `*`、空の名前は読み込みで断ります。以前は `*` の文字そのものとして照合していたので、断られたら名前を並べるか、この形に分けて書いてください（[道具の書き方](docs/reference/process.md)、[`what` の書き方](docs/reference/autonomy.md)）。
+- [`cpt llms`](docs/reference/network.md) は、localhost のモデル一覧が5秒で届かないもの・4MiB を超えるものを読まずに理由を出し（以前は4MiBで黙って切っていました）、モデルは1つのサーバで256まで出して残した数を示し、1MiB を超えるプロファイルのファイルは読みません。全部を見るには、サーバ側で一覧を絞ってください。
 - [区画を作成](docs/reference/access.md#setup)し、ラベルの [`allow`](docs/reference/network.md#allow) を確認します。実際の作業は [`cpt run`](docs/reference/agents.md#run) から始めます。シェルで直接実行するプログラムに `cpt check` の判定が自動適用されることはありません。
 - [隔離の限界](docs/reference/agents.md#limits)はエージェントや OS によって異なります。外向き通信をプロキシ経由にする `cpt::boxed` は [macOS のサンドボックスでのみ利用できます](docs/egress-enforcement.md#limits)。Linux・VM の箱ではこの構成を拒否します。
 - 開示後のコピーや要約には[由来の制約](docs/reference/access.md#origin)が関わります。自動判断を任せる前に[影モードと統制](docs/reference/autonomy.md)を確認してください。鍵（読むだけの役割）のある規則が待たせた書き込みは、`cpt matter tick` と `cpt autonomy tick` が鍵に読ませて決めます。手でコマンドを打つ必要はありません（[鍵のある規則が待つもの](docs/reference/autonomy.md)）。

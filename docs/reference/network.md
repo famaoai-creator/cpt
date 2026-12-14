@@ -61,6 +61,13 @@ env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }
 - クラウド：環境変数のキー名、`~/.aws/config` のプロファイル名（Bedrock）、Vertex の設定
 - この機械で動く LLM サーバ（Ollama、LM Studio、llama.cpp）：localhost のモデル一覧
 
+調べる量と時間には上限があります（`cpt_adapter::detect` の定数）。
+
+- `--version` などの確かめは5秒まで。超えたら、そのプログラムと、それが始めたものを止めて、見つからなかったものとします。出力は64KiBまで読みます。確かめるプログラムは本人のもの（PATH、adapter の置き場所、設定で名指ししたもの）で、サンドボックスには入れません。
+- localhost のモデル一覧は、頼んでから全部届くまで5秒まで、本文4MiBまで（`MODEL_LIST_DEADLINE`、`MODEL_LIST_MAX_BYTES`）。間に合わないもの、超えるものは読まず、途中で切らずに、その理由をサーバの行に出します（以前は4MiBで黙って切っていました）。
+- モデルは1つのサーバで256まで（`MODELS_MAX`）。超えた分は出さず、何個残したかをサーバの行に出します。
+- プロファイルのファイル（`~/.aws/config` など）は1MiBまで（`PROFILE_FILE_MAX_BYTES`）。超えるファイルは読まず、その旨を出します。
+
 定義をそのまま提案するのは、追加の設定なしに `cpt run` で使えるもの（Claude Code の自分のサインイン、Bedrock、Vertex、Anthropic 互換のローカルサーバなど）です。OpenAI や Gemini などのキーが環境変数にあっても、cpt は環境変数からキーを取りません。cpt の API エージェント（`agent = "api"`）の接続を `key_command` 付きで書いてください（「API で動かす」）。
 
 何を調べ、見つけたら何を提案するかは adapter が決めます（`Adapter::detect` が返す `cpt_adapter::detect::Sign`：環境変数、ホームのファイルのプロファイル、localhost のサーバ、組み込みにないエージェントのプログラム）。中核は調べて、提案の雛形の `${名前}`・`${名前:-既定}` を見つけた値で埋めるだけです。埋める値は英数字、空白と `._:/@+-` だけの、256 文字までのものに限ります。それ以外の文字を含むモデル名やプロファイル名（ローカルのサーバが返すものなど）は、貼る定義に別の項目を書き込めるので、出しません。Claude Code の adapter が Anthropic のキー・Bedrock・Vertex・ローカルサーバを、API の adapter が他社のキーを示します。起動するエージェントに渡さない LLM のキーや設定の変数も、adapter が `Describe` の `credentials` で示します（Claude Code は `ANTHROPIC_`・`AWS_` など、Codex は `OPENAI_` など）。

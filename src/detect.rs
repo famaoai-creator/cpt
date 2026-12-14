@@ -20,7 +20,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -147,7 +147,14 @@ pub fn cloud(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> Vec<Found> {
                 out.push(found(name, Kind::Cloud, fill(&detail), connection.map(|c| fill(&c))));
             }
             Sign::Profiles { name, file, prefix, detail, connection } => {
-                let Ok(text) = std::fs::read_to_string(home.join(&file)) else { continue };
+                let text = match read_profiles(&home.join(&file)) {
+                    None => continue,
+                    Some(Ok(text)) => text,
+                    Some(Err(why)) => {
+                        out.push(found(name, Kind::Cloud, format!("~/{file}: {why}"), None));
+                        continue;
+                    }
+                };
                 for p in detect::profiles(&text, &prefix).into_iter().filter(|p| detect::pasteable(p)) {
                     let n = format!("{name}-{}", detect::slug(&p));
                     let fill = |t: &str| {
@@ -167,29 +174,92 @@ pub fn cloud(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> Vec<Found> {
     out
 }
 
-/// `GET path` on localhost:`port`; the body, if the server answers 200 quickly.
-fn local_get(port: u16, path: &str) -> Option<String> {
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
-    s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    write!(s, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").ok()?;
-    let mut buf = Vec::new();
-    s.take(4 << 20).read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    let (head, body) = text.split_once("\r\n\r\n")?;
-    head.lines().next()?.contains(" 200").then(|| body.to_owned())
+/// A profiles file's text: `None` if it cannot be read (or is not text), an error if it is
+/// longer than [`detect::PROFILE_FILE_MAX_BYTES`].
+fn read_profiles(path: &Path) -> Option<Result<String, String>> {
+    let f = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    f.take(detect::PROFILE_FILE_MAX_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > detect::PROFILE_FILE_MAX_BYTES {
+        return Some(Err(format!("the file is over {} MiB, so its profiles were not read", detect::PROFILE_FILE_MAX_BYTES >> 20)));
+    }
+    String::from_utf8(bytes).ok().map(Ok)
 }
 
-/// LLM servers on this machine, as the adapters declare them: one connection per model.
-pub fn local_servers(get: &dyn Fn(u16, &str) -> Option<String>) -> Vec<Found> {
+/// Why a model list longer than [`detect::MODEL_LIST_MAX_BYTES`] is not read.
+fn list_too_long() -> String {
+    format!("its model list is over {} MiB, so it was not read", detect::MODEL_LIST_MAX_BYTES >> 20)
+}
+
+/// The most of a response's status line and headers read before its body.
+const HEAD_MAX_BYTES: usize = 64 << 10;
+
+/// `GET path` on localhost:`port`: `None` if nothing answers there or the answer is not 200;
+/// the body if it all came within [`detect::MODEL_LIST_DEADLINE`] and is at most
+/// [`detect::MODEL_LIST_MAX_BYTES`]; otherwise why it was not read.
+fn local_get(port: u16, path: &str) -> Option<Result<String, String>> {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let mut s = TcpStream::connect_timeout(&addr, Duration::from_millis(300)).ok()?;
+    let deadline = Instant::now() + detect::MODEL_LIST_DEADLINE;
+    s.set_write_timeout(Some(detect::MODEL_LIST_DEADLINE)).ok()?;
+    write!(s, "GET {path} HTTP/1.0\r\nHost: localhost\r\n\r\n").ok()?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 64 << 10];
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Some(Err(format!("it did not send its model list within {} s", detect::MODEL_LIST_DEADLINE.as_secs())));
+        }
+        s.set_read_timeout(Some(left)).ok()?;
+        match s.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > HEAD_MAX_BYTES + detect::MODEL_LIST_MAX_BYTES {
+                    return Some(Err(list_too_long()));
+                }
+            }
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => {}
+            Err(_) => return None,
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    head.lines().next()?.contains(" 200").then(|| Ok(body.to_owned()))
+}
+
+/// A server's answer to `GET path` on localhost:`port`: `None` if it gave no model list,
+/// `Err` with why its list was not read.
+pub type ModelListGet<'a> = dyn Fn(u16, &str) -> Option<Result<String, String>> + 'a;
+
+/// LLM servers on this machine, as the adapters declare them: one connection per model, at
+/// most [`detect::MODELS_MAX`] per server. `get(port, path)` is the server's answer (see
+/// [`local_get`]); a list that was refused, or had more models than are shown, is said so.
+pub fn local_servers(get: &ModelListGet<'_>) -> Vec<Found> {
     let mut out = Vec::new();
     for s in signs() {
         let Sign::Server { name: server, port, path, detail, connection } = s else { continue };
-        let Some(body) = get(port, &path) else { continue };
+        let Some(answer) = get(port, &path) else { continue };
+        let body = match answer.and_then(|b| if b.len() > detect::MODEL_LIST_MAX_BYTES { Err(list_too_long()) } else { Ok(b) }) {
+            Ok(body) => body,
+            Err(why) => {
+                out.push(found(server.clone(), Kind::LocalServer, format!("answers on localhost:{port}, but {why}"), None));
+                continue;
+            }
+        };
+        let list = detect::model_list(&body);
         // A name that is not plain is left out: the server is not trusted to write TOML.
-        let models: Vec<_> = detect::models(&body).into_iter().filter(|(m, _)| detect::pasteable(m)).collect();
-        if models.is_empty() {
+        let models: Vec<_> = list.models.into_iter().filter(|(m, _)| detect::pasteable(m)).collect();
+        if models.is_empty() && list.left_out == 0 {
             out.push(found(server.clone(), Kind::LocalServer, format!("answers on localhost:{port}, no models listed"), None));
+        }
+        if list.left_out > 0 {
+            out.push(found(
+                server.clone(),
+                Kind::LocalServer,
+                format!("answers on localhost:{port}; it lists {} more models than the {} read, which are not shown", list.left_out, detect::MODELS_MAX),
+                None,
+            ));
         }
         for (m, advertised_generation) in models {
             let name = format!("{server}-{}", detect::slug(&m));
@@ -218,4 +288,68 @@ pub fn detect(home: &Path) -> Vec<Found> {
     all.extend(cloud(&|k| std::env::var(k).ok(), home));
     all.extend(local_servers(&local_get));
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    /// A server on this machine that answers one request with `answer` (written by `send`).
+    fn serve(send: impl FnOnce(TcpStream) + Send + 'static) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut req = [0u8; 1024];
+                let _ = s.read(&mut req);
+                send(s);
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn a_model_list_that_does_not_end_in_time_or_is_too_long_is_refused_with_why() {
+        let port = serve(|mut s| {
+            let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n{\"models\":[{\"name\":\"m\"}]}");
+        });
+        assert_eq!(local_get(port, "/api/tags"), Some(Ok("{\"models\":[{\"name\":\"m\"}]}".to_owned())));
+        // A body that never ends: the deadline is for the whole list, however it trickles.
+        let port = serve(|mut s| {
+            let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n{");
+            for _ in 0..100 {
+                std::thread::sleep(Duration::from_millis(100));
+                if s.write_all(b" ").is_err() {
+                    return;
+                }
+            }
+        });
+        let started = Instant::now();
+        let why = local_get(port, "/api/tags").unwrap().unwrap_err();
+        assert!(why.contains("within 5 s"), "{why}");
+        assert!(started.elapsed() < detect::MODEL_LIST_DEADLINE + Duration::from_secs(2));
+        // A body over the limit is refused, not cut.
+        let port = serve(|mut s| {
+            let _ = s.write_all(b"HTTP/1.0 200 OK\r\n\r\n");
+            let _ = s.write_all(&vec![b' '; detect::MODEL_LIST_MAX_BYTES + HEAD_MAX_BYTES + 1]);
+        });
+        assert_eq!(local_get(port, "/api/tags"), Some(Err(list_too_long())));
+        // Not 200: nothing to say.
+        let port = serve(|mut s| {
+            let _ = s.write_all(b"HTTP/1.0 404 Not Found\r\n\r\n");
+        });
+        assert_eq!(local_get(port, "/api/tags"), None);
+    }
+
+    #[test]
+    fn a_profiles_file_over_its_limit_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config");
+        std::fs::write(&p, vec![b'#'; detect::PROFILE_FILE_MAX_BYTES]).unwrap();
+        assert!(matches!(read_profiles(&p), Some(Ok(t)) if t.len() == detect::PROFILE_FILE_MAX_BYTES), "at the limit: read");
+        std::fs::write(&p, vec![b'#'; detect::PROFILE_FILE_MAX_BYTES + 1]).unwrap();
+        assert_eq!(read_profiles(&p), Some(Err("the file is over 1 MiB, so its profiles were not read".to_owned())));
+        assert_eq!(read_profiles(&dir.path().join("none")), None);
+    }
 }

@@ -837,12 +837,12 @@ fn media_prices_use_only_configured_units_and_known_usage() {
 fn local_model_lists_report_output_not_input_and_never_register_engines() {
     let local = detect::local_servers(&|port, _| {
         (port == 11434).then(|| {
-            r#"{"models":[
+            Ok(r#"{"models":[
       {"name":"image-vision","input_modalities":["image"],"output_modalities":["text"]},
       {"name":"editor","output_modalities":["image","image","junk"]},
       {"name":"motion","architecture":{"output_modalities":[{"type":"video"}]}}
     ]}"#
-            .to_owned()
+            .to_owned())
         })
     });
     assert_eq!(local.len(), 3);

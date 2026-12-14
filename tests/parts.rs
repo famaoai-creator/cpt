@@ -833,7 +833,7 @@ fn detection_suggests_connections_without_revealing_secrets() {
     assert!(!found.iter().find(|f| f.name == "openai").unwrap().usable_by_cpt_run);
 
     // Local servers: Ollama's model list becomes one connection per model.
-    let get = |port: u16, _: &str| (port == 11434).then(|| r#"{"models":[{"name":"qwen3-coder:30b"},{"name":"gpt-oss:20b"}]}"#.to_owned());
+    let get = |port: u16, _: &str| (port == 11434).then(|| Ok(r#"{"models":[{"name":"qwen3-coder:30b"},{"name":"gpt-oss:20b"}]}"#.to_owned()));
     let local = detect::local_servers(&get);
     assert_eq!(local.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["ollama-qwen3-coder-30b", "ollama-gpt-oss-20b"]);
     let c = connect::Connections::parse(local[0].connection.as_ref().unwrap()).unwrap();
