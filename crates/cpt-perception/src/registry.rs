@@ -140,14 +140,15 @@ mod tests {
 
     #[test]
     fn a_manifest_projects_its_engine_and_backend() {
-        let text = format!(
-            r#"{{"schema":"{SCHEMA}","id":"x","backend":"model-tool","capability":"music","network":false,
-                "transport":{{"kind":"command","argv":["/bin/x","{{in}}","{{out}}"],"sha256":"{}"}}}}"#,
-            "c".repeat(64)
-        );
+        // An absolute program on every OS (`/bin/x` is not absolute on Windows).
+        let program = std::env::temp_dir().join("x").display().to_string();
+        let text = serde_json::json!({"schema": SCHEMA, "id": "x", "backend": "model-tool", "capability": "music", "network": false,
+            "transport": {"kind": "command", "argv": [program, "{in}", "{out}"], "sha256": "c".repeat(64)}})
+        .to_string();
         let (engine, backend) = parse(text.as_bytes(), "x.json").unwrap();
         assert!(matches!(backend, Backend::ModelTool));
         assert_eq!((engine.verb, engine.exts.len()), (Verb::Music, 2));
+        assert_eq!(engine.command, [program.as_str(), "{in}", "{out}"]);
         assert_eq!(engine.generation_registration.unwrap().manifest_sha256, cpt_client::sha256_hex(text.as_bytes()));
         assert!(parse(b"{", "x.json").err().unwrap().starts_with("x.json: "));
     }

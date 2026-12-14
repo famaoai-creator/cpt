@@ -142,11 +142,16 @@ mod tests {
         Entry::read(&path)
     }
 
+    /// An absolute program on every OS (`/bin/gen` is not absolute on Windows).
+    fn program() -> String {
+        std::env::temp_dir().join("gen").display().to_string()
+    }
+
     fn command_manifest() -> Value {
         json!({
             "schema": SCHEMA, "id": "cmd-image", "backend": "comfyui", "capability": "image",
             "network": false, "estimate_microusd": 7, "quality_rank": 3,
-            "transport": {"kind": "command", "argv": ["/bin/gen", "{in}", "--out={out}", "{tmp}"], "sha256": "A".repeat(64)}
+            "transport": {"kind": "command", "argv": [program(), "{in}", "--out={out}", "{tmp}"], "sha256": "A".repeat(64)}
         })
     }
 
@@ -156,7 +161,7 @@ mod tests {
         let entry = read(&command_manifest()).unwrap();
         let e = &entry.engine;
         assert_eq!((e.name.as_str(), e.verb, e.exts.clone()), ("cmd-image", Verb::Image, vec!["txt".to_string(), "md".to_string()]));
-        assert_eq!(e.command, ["/bin/gen", "{in}", "--out={out}", "{tmp}"]);
+        assert_eq!(e.command, [program().as_str(), "{in}", "--out={out}", "{tmp}"]);
         assert_eq!((e.estimate_microusd, e.quality_rank, e.network, e.builtin), (Some(7), Some(3), false, false));
         assert!(e.driver.is_none() && e.tools.is_empty() && e.hosts.is_empty() && e.generation_model.is_none());
         let registration = e.generation_registration.as_ref().unwrap();
@@ -187,10 +192,10 @@ mod tests {
             ("/transport/sha256", json!("abc"), command),
             ("/transport/argv", json!(["gen", "{in}", "{out}"]), command),
             ("/transport/argv", json!(["/bin/{x}", "{in}", "{out}"]), command),
-            ("/transport/argv", json!(["/bin/gen", "{in}"]), command),
-            ("/transport/argv", json!(["/bin/gen", "{out}"]), command),
-            ("/transport/argv", json!(["/bin/gen", "{in}", "{out}\n"]), command),
-            ("/transport/argv", json!(["/bin/gen", "{in}", "{out}", "{other}"]), "command placeholders are {in}, {out}, and {tmp}"),
+            ("/transport/argv", json!([program(), "{in}"]), command),
+            ("/transport/argv", json!([program(), "{out}"]), command),
+            ("/transport/argv", json!([program(), "{in}", "{out}\n"]), command),
+            ("/transport/argv", json!([program(), "{in}", "{out}", "{other}"]), "command placeholders are {in}, {out}, and {tmp}"),
             ("/transport", json!({"kind":"wasm","path":"../x.wasm","sha256":"a".repeat(64),"tools":["t"]}), wasm),
             ("/transport", json!({"kind":"wasm","path":"/x.wasm","sha256":"a".repeat(64),"tools":["t"]}), wasm),
             ("/transport", json!({"kind":"wasm","path":"","sha256":"a".repeat(64),"tools":["t"]}), wasm),

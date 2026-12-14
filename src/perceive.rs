@@ -1769,7 +1769,9 @@ mod tests {
     }
 
     fn selection_engine(name: &str, verb: &str, extra: serde_json::Value) -> Engine {
-        let mut v = serde_json::json!({"name": name, "verb": verb, "exts": ["txt"], "command": ["sh", "{in}", "{out}"]});
+        // A program that is there on every OS: this test's own executable, by its full path.
+        let program = std::env::current_exe().unwrap().display().to_string();
+        let mut v = serde_json::json!({"name": name, "verb": verb, "exts": ["txt"], "command": [program, "{in}", "{out}"]});
         v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         serde_json::from_value(v).unwrap()
     }
