@@ -897,8 +897,8 @@ fn work_replay_reads_no_clock_or_file() {
 /// policy, the ask, the facts the host gathered (`gather`: the ledger, the holds, the keys'
 /// records) and the time as a value; the host records under the lock (`record`). The
 /// kernel and the matching and hours it calls read no file or clock and take no lock: they
-/// name no path, no `fs`, no platform, no clock reading and no lock, and call none of the
-/// host's readers. Comments are not code.
+/// name no path, no `fs`, no environment, no process, no platform, no clock reading and no
+/// lock, and call none of the host's readers. Comments are not code.
 #[test]
 fn the_autonomy_kernel_decides_from_values_alone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -907,7 +907,7 @@ fn the_autonomy_kernel_decides_from_values_alone() {
         let text = fs::read_to_string(root.join(file)).unwrap();
         let code: String = text.lines().map(|l| l.split("//").next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
         let words: BTreeSet<&str> = code.split(|c: char| !ident(c)).collect();
-        for io in ["Path", "PathBuf", "fs", "platform", "lock", "lock_file", "now_unix", "SystemTime", "Instant"] {
+        for io in ["Path", "PathBuf", "fs", "env", "Command", "platform", "lock", "lock_file", "now_unix", "SystemTime", "Instant"] {
             assert!(!words.contains(io), "{file} names {io}: the host gathers the facts and passes the time in (src/autonomy/decide.rs gather)");
         }
         for reader in ["ledger", "holds", "held", "kept", "records", "weakest"] {
