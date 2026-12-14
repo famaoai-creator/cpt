@@ -1157,3 +1157,25 @@ fn a_program_on_path_is_found_by_one_implementation() {
         .collect();
     assert!(found.is_empty(), "PATH is split outside cpt_client::platform::find_on: {found:?}");
 }
+
+/// The core's whole-file and whole-stream reads only become fewer: a new one reads what
+/// comes, however large. Read through `cpt_client::files::read_at_most`,
+/// `read_file_at_most`, `read_text_at_most` or `read_line_at_most` instead, with a limit.
+/// When a change removes reads, lower `MOST` to the count it reports.
+#[test]
+fn unbounded_reads_in_the_core_do_not_grow() {
+    const MOST: usize = 218;
+    let found: Vec<String> = core_code()
+        .into_iter()
+        .flat_map(|(file, n, line)| {
+            let count = line.matches("read_to_string(").count() + line.matches("fs::read(").count();
+            std::iter::repeat_n(format!("{file}:{n}"), count)
+        })
+        .collect();
+    assert!(
+        found.len() <= MOST,
+        "{} unbounded reads in src/, at most {MOST} allowed: read with a limit through cpt_client::files (read_at_most, read_file_at_most, read_text_at_most, read_line_at_most) instead:\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
