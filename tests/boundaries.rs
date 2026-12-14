@@ -448,7 +448,9 @@ fn core_code() -> Vec<(String, usize, String)> {
         while let Some((i, line)) = lines.next() {
             let t = line.trim_start();
             // A unit-test module: skipped to its closing brace.
-            if t.starts_with("#[cfg(test)]") && lines.peek().is_some_and(|(_, l)| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{')) {
+            if (t.starts_with("#[cfg(test)]") || t.starts_with("#[cfg(all(test,"))
+                && lines.peek().is_some_and(|(_, l)| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{'))
+            {
                 let mut depth = 0i32;
                 for (_, l) in lines.by_ref() {
                     depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
@@ -1164,7 +1166,7 @@ fn a_program_on_path_is_found_by_one_implementation() {
 /// When a change removes reads, lower `MOST` to the count it reports.
 #[test]
 fn unbounded_reads_in_the_core_do_not_grow() {
-    const MOST: usize = 218;
+    const MOST: usize = 208;
     let found: Vec<String> = core_code()
         .into_iter()
         .flat_map(|(file, n, line)| {
@@ -1177,5 +1179,33 @@ fn unbounded_reads_in_the_core_do_not_grow() {
         "{} unbounded reads in src/, at most {MOST} allowed: read with a limit through cpt_client::files (read_at_most, read_file_at_most, read_text_at_most, read_line_at_most) instead:\n{}",
         found.len(),
         found.join("\n")
+    );
+}
+
+/// Reading a stream to its end, or a line of it, holds what it sends however long it is:
+/// `.lines()` on a reader (`BufReader::new(..)`, a locked stdin), `read_to_end(` and
+/// `read_line(` in src/ outside tests. Their number may only fall: read with a limit
+/// through cpt_client::files (`read_at_most`, `read_line_at_most`), or run a program with
+/// `runtime::run_bounded`, which keeps a bounded part of its output and says when it cut.
+#[test]
+fn unbounded_stream_reads_in_the_core_do_not_grow() {
+    const MOST: [(&str, usize); 3] = [("lines() on a reader", 4), ("read_to_end(", 20), ("read_line(", 12)];
+    let mut found: [Vec<String>; 3] = Default::default();
+    for (file, n, line) in core_code() {
+        let reader_lines = line.matches(".lock().lines()").count() + usize::from(line.contains("BufReader::new(") && line.contains(".lines()"));
+        for (i, count) in [reader_lines, line.matches("read_to_end(").count(), line.matches("read_line(").count()].into_iter().enumerate() {
+            found[i].extend(std::iter::repeat_n(format!("{file}:{n}"), count));
+        }
+    }
+    let over: Vec<String> = MOST
+        .iter()
+        .zip(&found)
+        .filter(|((_, most), f)| f.len() > *most)
+        .map(|((what, most), f)| format!("{} {what}, at most {most}:\n{}", f.len(), f.join("\n")))
+        .collect();
+    assert!(
+        over.is_empty(),
+        "unbounded stream reads in src/ grew: read with a limit through cpt_client::files (read_at_most, read_line_at_most) or run the program with runtime::run_bounded:\n{}",
+        over.join("\n")
     );
 }

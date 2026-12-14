@@ -563,6 +563,40 @@ done
 }
 
 #[test]
+fn what_an_asked_agent_started_ends_with_the_ask() {
+    let t = tree::Tree::new();
+    t.label("company-b", "company-b", "allow = [\"codex\"]\n");
+    let bin = t.base.join("codex");
+    let hooks = r#"{"data":[{"hooks":[{"source":"user","command":"cpt hook codex","trustStatus":"trusted","key":"key","currentHash":"hash1"}]}]}"#;
+    // The agent leaves something running that would write a little later; it ends itself
+    // when its input closes.
+    tree::program(
+        &bin,
+        &r#"#!/bin/sh
+while IFS= read -r msg; do
+    id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+    case "$msg" in
+        *'"method":"initialize"'*) r='{}' ;;
+        *'"method":"hooks/list"'*) r='HOOKS' ;;
+        *'"method":"thread/start"'*) (sleep 2; : > "$0.left") & r='{"thread":{"id":"thread1"}}' ;;
+        *'"method":"turn/start"'*)
+            printf '{"id":%s,"result":{}}\n' "$id"
+            echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'
+            continue ;;
+        *) exit 1 ;;
+    esac
+    printf '{"id":%s,"result":%s}\n' "$id" "$r"
+done
+"#
+        .replace("HOOKS", hooks),
+    );
+    let out = t.cpt("company-b").env("CPT_CODEX", &bin).args(["ask", "--llm", "codex", "go"]).output().unwrap();
+    assert!(out.status.success(), "{} {}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!bin.with_extension("left").exists(), "what the agent started was stopped with it");
+}
+
+#[test]
 fn an_incomplete_call_batch_never_writes_its_first_file_but_records_usage() {
     let (port, seen) = serve(|body| {
         let mut response = openai(body);

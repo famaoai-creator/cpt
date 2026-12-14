@@ -398,7 +398,11 @@ struct Prog {
 
 impl Prog {
     fn run(&self, req: Value) -> Result<Value, String> {
-        use std::io::Write;
+        self.run_within(req, crate::runtime::ANSWER_DEADLINE)
+    }
+
+    fn run_within(&self, req: Value, deadline: std::time::Duration) -> Result<Value, String> {
+        use crate::runtime::{Bounds, Stdin, OUTPUT_LIMIT};
         let (prog, args) = self.program.command.split_first().ok_or("the backend's command is empty")?;
         // A pinned backend runs the copy the pin was checked on: replacing its program
         // after the check, or while it is being read, changes nothing.
@@ -410,17 +414,32 @@ impl Prog {
             None => (std::process::Command::new(prog), None),
         };
         // What it needs and no more: not the person's environment (other tokens, keys).
-        c.args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        c.args(args);
         crate::ext::program_env(&mut c);
         c.envs(&self.program.env);
         if let Some(t) = &self.token {
             c.env(TOKEN_VAR, t);
         }
-        let mut child = c.spawn().map_err(|e| format!("cannot start {prog}: {e}"))?;
-        child.stdin.take().ok_or("no stdin")?.write_all(req.to_string().as_bytes()).map_err(|e| e.to_string())?;
-        let o = child.wait_with_output().map_err(|e| e.to_string())?;
+        // The request is written while the answer is read, so a large one holds neither; a
+        // backend that does not answer in time is stopped with what it started.
+        let bounds = Bounds { stdin: Stdin::Bytes(req.to_string().into_bytes()), ..Bounds::new(Some(deadline), OUTPUT_LIMIT) };
+        let ran = crate::runtime::run_bounded(c, bounds).map_err(|e| format!("cannot start {prog}: {e}"))?;
+        if ran.timed_out {
+            return Err(format!(
+                "the channel backend {prog} did not answer within {} s and was stopped: cpt gives a backend {} s for each request, so make it answer sooner (a read: fewer messages a page)",
+                deadline.as_secs(),
+                deadline.as_secs()
+            ));
+        }
+        let o = &ran.output;
         if !o.status.success() {
             return Err(format!("{prog} failed: {}", String::from_utf8_lossy(&o.stderr).chars().take(300).collect::<String>()));
+        }
+        if ran.truncated.stdout {
+            return Err(format!(
+                "the channel backend {prog} answered more than {} MiB, or left its output open after it ended; its answer is not read",
+                OUTPUT_LIMIT >> 20
+            ));
         }
         serde_json::from_slice(&o.stdout).map_err(|e| format!("{prog} did not answer JSON: {e}"))
     }
@@ -1551,4 +1570,32 @@ fn take(
         },
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod prog_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn prog(script: &str) -> Prog {
+        Prog { program: Program { command: vec!["/bin/sh".into(), "-c".into(), script.into()], ..Program::default() }, token: None }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_backend_is_written_to_while_read_and_stopped_at_its_deadline() {
+        use std::time::{Duration, Instant};
+        // A request far larger than a pipe holds, answered as it is read: written all before
+        // reading, it waited for ever.
+        let text = "x".repeat(1 << 20);
+        let v = prog("cat").run(json!({ "op": "send", "text": text })).unwrap();
+        assert_eq!(v["text"].as_str().map(str::len), Some(1 << 20));
+        // A backend that does not answer is stopped, and the error says what to do.
+        let started = Instant::now();
+        let e = prog("sleep 30").run_within(json!({}), Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("did not answer within") && e.contains("answer sooner"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // A failure says what it wrote on stderr, as before.
+        assert!(prog("echo broken >&2; exit 1").run(json!({})).unwrap_err().contains("broken"));
+    }
 }

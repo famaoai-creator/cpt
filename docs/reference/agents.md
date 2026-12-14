@@ -261,7 +261,7 @@ cpt ask --llm b-anthropic "…"                      # プログラムから（A
 | `protocol` | `anthropic`（Messages API）か `openai`（Chat Completions。多くの API とローカルのサーバが話す形） |
 | `url` | API の場所。https か、この機械（ホスト名がちょうど `localhost`・`127.0.0.1`・`[::1]`）への http だけ。資格情報（`user@`）・クエリ・フラグメントは書けません。既定は Anthropic か OpenAI |
 | `key_secret` | コンパートメントの秘密の名前（`cpt secret set <コンパートメント> <名前>` で人が入れたもの）。セッションのコンパートメントの値を、cpt が OS の保管庫から読む。同じ名前でもコンパートメントごとに別の値なので、コンパートメントごとに別のキー（と請求）になる。入っていなければ起動せず、入れ方を表示する。`key_command` とは併用不可 |
-| `key_command` | キーを出力するプログラムと引数（キーチェーン、`ant auth print-credentials --access-token` など）。キーは起動時に一度聞くだけで、ファイルにも環境変数にも置かない。ローカルのサーバでは不要 |
+| `key_command` | キーを出力するプログラムと引数（キーチェーン、`ant auth print-credentials --access-token` など）。キーは起動時に一度聞くだけで、ファイルにも環境変数にも置かない。60 秒以内にキーを出さなければ止めて起動しない。ローカルのサーバでは不要 |
 | `auth` | `x-api-key`（Anthropic の既定）か `bearer`（OpenAI の既定） |
 | `headers`・`body` | 追加のヘッダとリクエストの項目（cpt が決める項目が優先）。キーをヘッダに書くことは断る |
 | `max_tokens` | 1回の応答の上限（既定 16000） |

@@ -261,19 +261,19 @@ fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
     command.args(l.argv(cpt)).stdin(std::process::Stdio::null());
     crate::platform::isolate(&mut command);
     let mut child = command.spawn().map_err(|e| format!("cannot start {}: {e}", l.program.display()))?;
-    let deadline = (l.timeout > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(l.timeout as u64));
-    loop {
-        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-            return Ok(s.code().unwrap_or(-1));
+    let status = if l.timeout > 0 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(l.timeout as u64);
+        match crate::platform::wait_until(&mut child, deadline) {
+            Some(s) => s,
+            None => {
+                let _ = crate::platform::end(&mut child);
+                return Err(format!("stopped after its timeout of {}", words(l.timeout)));
+            }
         }
-        if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            crate::platform::stop(child.id(), crate::platform::Stop::Tree);
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("stopped after its timeout of {}", words(l.timeout)));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
+    } else {
+        child.wait().map_err(|e| e.to_string())?
+    };
+    Ok(status.code().unwrap_or(-1))
 }
 
 /// Tell the person, once per stall, of each loop that stalled: an `inform` in its

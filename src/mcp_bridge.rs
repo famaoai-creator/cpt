@@ -1141,15 +1141,8 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
     // Let answers on their way arrive; a connector that hangs does not keep the bridge
     // (and the secrets in its memory) alive.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                break;
-            }
-        }
+    if crate::platform::wait_until(&mut child, until).is_none() {
+        let _ = child.kill();
     }
     let _ = child.wait();
     // The child's end closes its stdout: answers already on their way are forwarded
