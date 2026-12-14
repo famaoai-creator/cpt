@@ -1021,7 +1021,10 @@ impl Policy {
 /// is checked against `policy` before it reaches the connector; a refused call is answered
 /// with a JSON-RPC error and never reaches the child.
 pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secrets: &[String], policy: std::sync::Arc<Policy>) -> Result<(), String> {
-    let mut cmd = std::process::Command::new(command);
+    // Found on the PATH the connector gets: this process's, else the one its settings set.
+    let path = std::env::var_os("PATH").or_else(|| env.iter().rev().find(|(k, _)| k == "PATH").map(|(_, v)| v.into()));
+    let program = cpt_client::platform::program(command, path.as_deref()).map_err(|e| format!("cannot start the connector: {e}"))?;
+    let mut cmd = std::process::Command::new(program);
     cmd.args(args)
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
