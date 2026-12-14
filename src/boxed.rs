@@ -72,8 +72,11 @@ impl Prepared {
     /// End a command started with [`Prepared::spawn`] and everything it started, then the
     /// box (door and scratch).
     pub fn end(&mut self, child: &mut Child) {
-        kill_group(child);
-        let _ = child.wait();
+        // The group's id is the child's pid (process_group(0), or `cpt __session`'s setsid
+        // where the box execs it, as on macOS). Under bwrap the session is bwrap's child's:
+        // killing bwrap ends that child (--die-with-parent), and its watcher then ends the
+        // rest of its group.
+        let _ = crate::platform::end(child);
         self.stop_proxy();
     }
 
@@ -84,19 +87,6 @@ impl Prepared {
             let _ = std::fs::remove_dir_all(s);
         }
     }
-}
-
-/// End `child` and its process group.
-fn kill_group(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        // The group's id is the child's pid (process_group(0), or `cpt __session`'s setsid
-        // where the box execs it, as on macOS); a negative pid names it. Under bwrap the
-        // session is bwrap's child's: killing bwrap ends that child (--die-with-parent), and
-        // its watcher then ends the rest of its group.
-        crate::platform::stop(child.id(), crate::platform::Stop::Tree);
-    }
-    let _ = child.kill();
 }
 
 impl Drop for Prepared {

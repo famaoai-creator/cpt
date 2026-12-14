@@ -1022,19 +1022,14 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     };
     let (out, out_reader) = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
     let (err, err_reader) = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
-    let kill = |child: &mut std::process::Child| {
-        crate::platform::stop(pid, crate::platform::Stop::Tree);
-        let _ = child.kill();
-        child.wait()
-    };
     let deadline = b.time.map(|t| std::time::Instant::now() + t);
     let (status, timed_out) = loop {
         match (b.check)().and_then(|()| child.try_wait().map_err(|e| e.to_string())) {
             Ok(Some(s)) => break (s, false),
-            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => break (kill(&mut child).map_err(|e| e.to_string())?, true),
+            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => break (crate::platform::end(&mut child).map_err(|e| e.to_string())?, true),
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => {
-                let _ = kill(&mut child);
+                let _ = crate::platform::end(&mut child);
                 return Err(e);
             }
         }

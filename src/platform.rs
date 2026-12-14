@@ -379,6 +379,31 @@ pub fn stop(pid: u32, how: Stop) -> bool {
     }
 }
 
+/// Wait for `child` to end, until `until`: its status, or `None` if it had not ended by
+/// then (or its state could not be read). Asked at least once, even when `until` has passed.
+pub fn wait_until(child: &mut std::process::Child, until: std::time::Instant) -> Option<std::process::ExitStatus> {
+    loop {
+        if let Some(s) = child.try_wait().ok()? {
+            return Some(s);
+        }
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::sleep(left.min(std::time::Duration::from_millis(20)));
+    }
+}
+
+/// End `child` and what it started, and reap it: its tree is stopped (its process group
+/// when it heads one, see [`isolate`]; a child that heads none has no group by its pid,
+/// so nothing else is touched), then it is killed and waited for. The group is stopped
+/// before the reaping, while its id still names it.
+pub fn end(child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+    stop(child.id(), Stop::Tree);
+    let _ = child.kill();
+    child.wait()
+}
+
 /// Start `cmd` as the head of its own group, so [`Stop::Tree`] ends what it starts too.
 pub fn isolate(cmd: &mut std::process::Command) {
     #[cfg(unix)]
@@ -876,6 +901,30 @@ fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_until_gives_the_status_or_none_by_the_time_and_end_ends_the_tree() {
+        use std::time::{Duration, Instant};
+        let mut quick = std::process::Command::new("/bin/sh").args(["-c", "exit 3"]).spawn().unwrap();
+        assert_eq!(wait_until(&mut quick, Instant::now() + Duration::from_secs(10)).and_then(|s| s.code()), Some(3));
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("late");
+        // A program that would outlive the wait, with a helper in its group.
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", &format!("(sleep 1; touch '{}') & sleep 30", marker.display())]);
+        isolate(&mut c);
+        let mut slow = c.spawn().unwrap();
+        let started = Instant::now();
+        assert_eq!(wait_until(&mut slow, started + Duration::from_millis(200)), None);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // A time already past still asks once.
+        assert_eq!(wait_until(&mut slow, started), None);
+        assert!(!end(&mut slow).unwrap().success());
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!marker.exists(), "the helper in its group ended with it");
+        assert!(slow.try_wait().unwrap().is_some(), "it was reaped");
+    }
 
     #[test]
     fn a_replaced_sandbox_executable_has_a_new_probe_stamp() {
