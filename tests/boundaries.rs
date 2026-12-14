@@ -451,6 +451,8 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("cpal::default_host", "an audio device library used by the core"),
         ("cpal::Stream", "an audio device library used by the core"),
         ("RingBuffer", "the audio driver's queues used by the core"),
+        // How a local LLM server lists its models is cpt_adapter::detect's.
+        ("output_modalities", "a model list's format"),
         // Where an agent keeps its sign-in in the person's home is its adapter's (Describe::home_private).
         (".claude.json", "an agent's settings in the home"),
         ("\".claude\"", "an agent's folder in the home"),
