@@ -888,7 +888,8 @@ pub struct Bounds<'a> {
     /// The longest it may run: at the deadline it is stopped with everything it started.
     /// `None`: no deadline.
     pub time: Option<Duration>,
-    /// The most of each of stdout and stderr that is kept; the rest is read and dropped.
+    /// The most of each of stdout and stderr that is kept; the rest is read and dropped,
+    /// and [`Ran::truncated`] says so.
     pub output: usize,
     pub stdin: std::process::Stdio,
     /// Asked before it starts and while it runs: an error stops it and is the answer.
@@ -908,10 +909,35 @@ impl Bounds<'static> {
     }
 }
 
-/// What [`run_bounded`] saw: the output kept, and whether the deadline stopped it.
+/// What [`run_bounded`] saw: the output kept, whether the deadline stopped it, and which
+/// streams were cut.
 pub struct Ran {
     pub output: std::process::Output,
     pub timed_out: bool,
+    /// The streams whose kept output is not all the program wrote: over [`Bounds::output`],
+    /// or still open when the call returned. A cut stream is never read as an answer.
+    pub truncated: Truncated,
+}
+
+/// Which of a program's streams [`run_bounded`] did not keep whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Truncated {
+    pub stdout: bool,
+    pub stderr: bool,
+}
+
+impl Ran {
+    /// What it wrote on stdout, if it ended on its own and all of it was kept: what a
+    /// caller that decides from the output reads. Otherwise why not.
+    pub fn whole_stdout(&self) -> Result<&[u8], String> {
+        if self.timed_out {
+            return Err("it did not end within its deadline".into());
+        }
+        if self.truncated.stdout {
+            return Err("its output was cut (over the limit, or still open after it ended)".into());
+        }
+        Ok(&self.output.stdout)
+    }
 }
 
 /// Run `c` within `b`: the one way cpt runs a program it waits for. At the deadline the
@@ -932,8 +958,9 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     let mut child = c.spawn().map_err(|e| format!("cannot run {:?}: {e}", c.get_program()))?;
     let pid = child.id();
     let cap = b.output;
+    // Each stream: what was kept, and whether more came than was kept.
     let read = |r: Option<Box<dyn std::io::Read + Send>>| {
-        let kept: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let kept: Arc<Mutex<(Vec<u8>, bool)>> = Arc::default();
         let into = kept.clone();
         let reader = std::thread::spawn(move || {
             let Some(mut r) = r else { return };
@@ -943,8 +970,9 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
                     break;
                 }
                 let mut k = into.lock().unwrap_or_else(|e| e.into_inner());
-                let room = cap.saturating_sub(k.len());
-                k.extend_from_slice(&buf[..n.min(room)]);
+                let room = cap.saturating_sub(k.0.len());
+                k.0.extend_from_slice(&buf[..n.min(room)]);
+                k.1 |= n > room;
             }
         });
         (kept, reader)
@@ -986,12 +1014,18 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    let take = |k: &Arc<Mutex<Vec<u8>>>| std::mem::take(&mut *k.lock().unwrap_or_else(|e| e.into_inner()));
-    Ok(Ran { output: std::process::Output { status, stdout: take(&out), stderr: take(&err) }, timed_out })
+    // A stream still open is cut too: what was read of it may not be all it says.
+    let take = |k: &Arc<Mutex<(Vec<u8>, bool)>>, ended: bool| {
+        let (kept, over) = std::mem::take(&mut *k.lock().unwrap_or_else(|e| e.into_inner()));
+        (kept, over || !ended)
+    };
+    let (stdout, out_cut) = take(&out, out_reader.is_finished());
+    let (stderr, err_cut) = take(&err, err_reader.is_finished());
+    Ok(Ran { output: std::process::Output { status, stdout, stderr }, timed_out, truncated: Truncated { stdout: out_cut, stderr: err_cut } })
 }
 
 /// Run `c`, stopping it and what it started if it takes longer than `limit` (an error).
-/// Each stream keeps at most [`OUTPUT_LIMIT`] bytes.
+/// Each stream keeps at most [`OUTPUT_LIMIT`] bytes; a stdout that was cut is an error.
 pub fn output_within(c: Command, limit: Duration) -> Result<std::process::Output, String> {
     output_with_stdin(c, limit, std::process::Stdio::null())
 }
@@ -1010,6 +1044,10 @@ pub(crate) fn output_while(
     let ran = run_bounded(c, Bounds { time: Some(limit), output: OUTPUT_LIMIT, stdin, check, group: true, end_leftovers: false })?;
     if ran.timed_out {
         return Err(format!("{program:?} took longer than {}s and was stopped", limit.as_secs()));
+    }
+    // Its answer is read whole or not at all: a cut one could read as a different answer.
+    if ran.truncated.stdout {
+        return Err(format!("{program:?} wrote more than {} MiB, or left its output open after it ended; what it wrote is not read", OUTPUT_LIMIT >> 20));
     }
     Ok(ran.output)
 }
@@ -1045,6 +1083,15 @@ mod tests {
         let ran = run_bounded(sh("head -c 1048576 /dev/zero; head -c 1048576 /dev/zero >&2"), Bounds::new(Some(Duration::from_secs(20)), 100)).unwrap();
         assert!(!ran.timed_out && ran.output.status.success());
         assert_eq!((ran.output.stdout.len(), ran.output.stderr.len()), (100, 100));
+        assert_eq!(ran.truncated, Truncated { stdout: true, stderr: true }, "what was dropped is said");
+        assert!(ran.whole_stdout().is_err(), "a cut stdout is not an answer");
+        // Exactly the cap is whole.
+        let ran = run_bounded(sh("head -c 100 /dev/zero; echo x >&2"), Bounds::new(Some(Duration::from_secs(20)), 100)).unwrap();
+        assert_eq!(ran.truncated, Truncated::default());
+        assert_eq!(ran.whole_stdout().unwrap().len(), 100);
+        // The convenience form refuses a cut stdout rather than return its first part.
+        let e = output_within(sh(&format!("head -c {} /dev/zero", OUTPUT_LIMIT + 1)), Duration::from_secs(60)).unwrap_err();
+        assert!(e.contains("is not read"), "{e}");
     }
 
     #[cfg(unix)]

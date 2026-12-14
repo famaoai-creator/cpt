@@ -32,6 +32,8 @@ const MAX_STEPS: usize = 60;
 /// A file the Read tool returns whole; longer ones are cut, and say so.
 const READ_LIMIT: usize = 256 * 1024;
 const HOOK_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most of the hook's answer that is read: a longer one is cut, and refuses.
+const HOOK_OUTPUT: usize = 1 << 20;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -102,7 +104,7 @@ pub struct HookSays {
 
 /// Run the hook command with one event. `fail_closed`: an error refuses.
 pub fn hook(command: &str, payload: &Value, fail_closed: bool) -> HookSays {
-    let run = || -> Result<(String, bool), String> {
+    let run = || -> Result<Heard, String> {
         let mut child = crate::platform::shell(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -115,8 +117,8 @@ pub fn hook(command: &str, payload: &Value, fail_closed: bool) -> HookSays {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut stdout = child.stdout.take().ok_or("no stdout")?;
         std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = stdout.read_to_string(&mut s);
+            let mut s = Vec::new();
+            let _ = (&mut stdout).take(HOOK_OUTPUT as u64 + 1).read_to_end(&mut s);
             let _ = tx.send(s);
         });
         let out = match rx.recv_timeout(HOOK_TIMEOUT) {
@@ -128,10 +130,27 @@ pub fn hook(command: &str, payload: &Value, fail_closed: bool) -> HookSays {
         };
         let _ = writer.join();
         let status = child.wait().map_err(|e| e.to_string())?;
-        Ok((out, status.success()))
+        let cut = out.len() > HOOK_OUTPUT;
+        Ok(Heard { out: String::from_utf8_lossy(&out).into_owned(), ok: status.success(), cut })
     };
-    match run() {
-        Ok((out, ok)) => {
+    says(run(), fail_closed)
+}
+
+/// What was read of the hook's answer.
+struct Heard {
+    out: String,
+    /// It exited with success.
+    ok: bool,
+    /// Not all of it was read: what was is not its answer.
+    cut: bool,
+}
+
+/// What the hook's answer says. A cut answer is never read: it refuses, as a deny cut off
+/// could otherwise read as no deny.
+fn says(heard: Result<Heard, String>, fail_closed: bool) -> HookSays {
+    match heard {
+        Ok(Heard { cut: true, .. }) => HookSays { deny: Some("the hook's answer was cut, so the call is refused".into()), block: None },
+        Ok(Heard { out, ok, cut: false }) => {
             if let Some(r) = crate::hook::denied_reason(&out) {
                 return HookSays { deny: Some(r), block: None };
             }
@@ -875,4 +894,29 @@ fn serve_acp(agent: &mut Agent) -> Result<(), String> {
     }
     agent.close("other");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_hook_answer_refuses_even_where_an_error_would_not() {
+        let cut = || Ok(Heard { out: "{}".into(), ok: true, cut: true });
+        assert!(says(cut(), false).deny.unwrap().contains("cut"), "a cut answer is never read as an allow");
+        assert!(says(cut(), true).deny.is_some());
+        // A whole answer is read as before; an error refuses only where the hook fails closed.
+        assert_eq!(says(Ok(Heard { out: "{}".into(), ok: true, cut: false }), false), HookSays::default());
+        assert_eq!(says(Err("no answer".into()), false), HookSays::default());
+        assert!(says(Err("no answer".into()), true).deny.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_that_answers_more_than_it_may_refuses() {
+        // Not JSON, so not a deny: read whole or cut, as before, it allowed the call.
+        let says = hook(&format!("cat >/dev/null; head -c {} /dev/zero", HOOK_OUTPUT + 1), &json!({}), false);
+        assert!(says.deny.as_deref().is_some_and(|r| r.contains("cut")), "{says:?}");
+        assert_eq!(hook("cat >/dev/null; echo '{}'", &json!({}), false), HookSays::default());
+    }
 }

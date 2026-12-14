@@ -172,7 +172,7 @@ impl Gate {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let mut out = Vec::new();
-            let _ = (&mut stdout).take(MAX_ANSWER).read_to_end(&mut out);
+            let _ = (&mut stdout).take(MAX_ANSWER + 1).read_to_end(&mut out);
             let _ = tx.send(out);
         });
         let deadline = Instant::now() + Duration::from_millis(self.timeout_ms);
@@ -205,12 +205,22 @@ impl Gate {
         if !status.success() {
             return Err(format!("it exited with {status}"));
         }
-        let v: Value = serde_json::from_slice(out.trim_ascii()).map_err(|e| format!("the answer is not JSON: {e}"))?;
-        match v["decision"].as_str() {
-            Some("allow") => Ok(None),
-            Some("deny") => Ok(Some(v["reason"].as_str().unwrap_or("no reason given").to_owned())),
-            _ => Err("the answer has no decision allow or deny".into()),
-        }
+        let cut = out.len() as u64 > MAX_ANSWER;
+        decision(&out, cut)
+    }
+}
+
+/// The gate's answer: `Ok(None)` allows, `Ok(Some(reason))` refuses, `Err` is no answer.
+/// A cut answer is not read: its first part could read as a whole answer it did not give.
+fn decision(out: &[u8], cut: bool) -> Result<Option<String>, String> {
+    if cut {
+        return Err(format!("its answer is longer than {} KiB", MAX_ANSWER >> 10));
+    }
+    let v: Value = serde_json::from_slice(out.trim_ascii()).map_err(|e| format!("the answer is not JSON: {e}"))?;
+    match v["decision"].as_str() {
+        Some("allow") => Ok(None),
+        Some("deny") => Ok(Some(v["reason"].as_str().unwrap_or("no reason given").to_owned())),
+        _ => Err("the answer has no decision allow or deny".into()),
     }
 }
 
@@ -365,6 +375,32 @@ mod cedar_tests {
         assert_eq!(g.ask(&launch(None)), None);
         // A broken request refuses rather than passes.
         assert!(g.ask(&json!({ "point": "tool" })).unwrap().contains("could not decide"));
+    }
+
+    #[test]
+    fn a_cut_answer_is_never_read_as_the_gates_decision() {
+        let allow = br#"{"decision":"allow"}"#;
+        assert_eq!(decision(allow, false), Ok(None));
+        // The first part of a longer answer can be a whole allow: cut, it is no answer.
+        assert!(decision(allow, true).unwrap_err().contains("longer than"));
+        assert_eq!(decision(br#"{"decision":"deny","reason":"no"}"#, false), Ok(Some("no".into())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_that_answers_more_than_it_may_refuses() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("gate");
+        // Its answer is not JSON (an allow, then more), but its first MAX_ANSWER bytes are a
+        // whole allow: read cut, as before, it allowed.
+        let allow = r#"{"decision":"allow"}"#;
+        let pad = MAX_ANSWER as usize - allow.len();
+        std::fs::write(&program, format!("#!/bin/sh\ncat >/dev/null\nhead -c {pad} /dev/zero | tr '\\0' ' '\nprintf '%s' '{allow}'\nprintf 'and more'\n"))
+            .unwrap();
+        crate::platform::make_executable(&program).unwrap();
+        let g = Gate { command: vec![program.display().to_string()], timeout_ms: 5000, points: all_points(), cedar: None, store: None };
+        let r = g.ask(&json!({ "point": "tool" })).expect("a cut answer refuses");
+        assert!(r.contains("longer than"), "{r}");
     }
 
     #[test]
