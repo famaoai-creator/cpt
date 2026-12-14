@@ -34,6 +34,7 @@ pub mod ask_event;
 pub mod builtin;
 pub mod detect;
 pub mod driver;
+pub mod endpoint;
 pub mod hosted;
 pub mod llm_api;
 pub mod mcp;

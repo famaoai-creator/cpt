@@ -259,7 +259,7 @@ cpt ask --llm b-anthropic "…"                      # プログラムから（A
 | 設定 | 意味 |
 |---|---|
 | `protocol` | `anthropic`（Messages API）か `openai`（Chat Completions。多くの API とローカルのサーバが話す形） |
-| `url` | API の場所。https か、この機械の http だけ。既定は Anthropic か OpenAI |
+| `url` | API の場所。https か、この機械（ホスト名がちょうど `localhost`・`127.0.0.1`・`[::1]`）への http だけ。資格情報（`user@`）・クエリ・フラグメントは書けません。既定は Anthropic か OpenAI |
 | `key_secret` | コンパートメントの秘密の名前（`cpt secret set <コンパートメント> <名前>` で人が入れたもの）。セッションのコンパートメントの値を、cpt が OS の保管庫から読む。同じ名前でもコンパートメントごとに別の値なので、コンパートメントごとに別のキー（と請求）になる。入っていなければ起動せず、入れ方を表示する。`key_command` とは併用不可 |
 | `key_command` | キーを出力するプログラムと引数（キーチェーン、`ant auth print-credentials --access-token` など）。キーは起動時に一度聞くだけで、ファイルにも環境変数にも置かない。ローカルのサーバでは不要 |
 | `auth` | `x-api-key`（Anthropic の既定）か `bearer`（OpenAI の既定） |
@@ -487,7 +487,7 @@ cpt cost --by run,model,effort
   補ったときは `derived` に書きます。
 - **価格表に関係なくかかる分：** Claude の fast mode（2倍）、US 限定の推論（1.1倍）、Web 検索（1,000回で10ドル）も反映します。
 - **値を出さない場合：** 価格表にないモデルや、必要なキャッシュ単価がわからない場合は、推測せずに `unpriced` とします。各行の `cost` は一部でも不明なら null です。`priced_subtotal` は判明分の小計です。新しい精算では同じモデルでも単価が分かる呼び出しと不明な呼び出しを分けて記録します。過去の記録で合算済みの呼び出しの内訳は復元しません。合計は値のある分だけを足し、値のないモデルを `total.unpriced` に並べます（`complete` が false になります）。
-- **この機械のモデル：** API 接続（`agent = "api"`）の `url` がこの機械（`http://localhost`・`http://127.0.0.1`）なら、費用は0として数えます。呼び先を書く設定の名前は、adapter が `Describe` の `endpoint_setting` で示します（API の adapter は `url`）。示さないエージェントの接続は、`settings` に `url` があっても、そこへ呼ぶとは限らないので、定価で数えます。
+- **この機械のモデル：** API 接続（`agent = "api"`）の `url` のホストがこの機械（ちょうど `localhost`・`127.0.0.1`・`[::1]`。`localhost.example` は含みません）なら、費用は0として数えます。呼び先を書く設定の名前は、adapter が `Describe` の `endpoint_setting` で示します（API の adapter は `url`）。示さないエージェントの接続は、`settings` に `url` があっても、そこへ呼ぶとは限らないので、定価で数えます。
 - **金額の意味：** 定価で換算した額です。サブスクリプションでログインしている場合や、契約に独自の条件がある場合、請求額とは違います。
 
 Claude Code の実際のセッション4件で確かめたところ、cpt の金額は Claude Code 自身の見積額（`total_cost_usd`）と小数第7位まで一致しました。この4件には、1時間キャッシュへの書き込みを含むものと、価格表にない単価を補ったものが含まれています。

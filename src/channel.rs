@@ -179,8 +179,8 @@ pub fn check(l: &Label) -> Result<(), String> {
         match &c.kind {
             Kind::Http => {
                 let u = c.url.as_deref().unwrap_or_default();
-                if !(u.starts_with("https://") || u.starts_with("http://127.0.0.1") || u.starts_with("http://localhost")) {
-                    return bad("an http channel names its url (https, or http on this machine)".into());
+                if !cpt_adapter::endpoint::may_carry_secret(u) {
+                    return bad("an http channel names its url (https, or http to this machine: localhost, 127.0.0.1 or [::1])".into());
                 }
                 if !c.listen.is_empty() || c.questions.is_some() || c.converse.is_some() || c.inbox.is_some() {
                     return bad("an http channel only sends (no listen, questions, inbox or converse)".into());

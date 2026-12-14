@@ -137,15 +137,12 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
-/// The API's base: https, or http on this machine (tests, a local proxy). The token goes there.
+/// The API's base: https, or http on this machine (tests, a local proxy). The token goes there,
+/// so it is checked as cpt checks every API base (`cpt_client::endpoint`).
 fn api_base(b: &str) -> Result<String, String> {
-    let local = ["http://127.0.0.1", "http://localhost", "http://[::1]"]
-        .iter()
-        .any(|p| b.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with([':', '/'])));
-    if b.starts_with("https://") || local {
-        Ok(b.trim_end_matches('/').to_owned())
-    } else {
-        Err(format!("CPT_SLACK_API {b:?}: the token goes only to https, or to http on this machine"))
+    match cpt_client::endpoint::api_base(b) {
+        Ok(()) => Ok(b.trim_end_matches('/').to_owned()),
+        Err(why) => Err(format!("CPT_SLACK_API {b:?}: the token goes there, so {why}")),
     }
 }
 
@@ -218,6 +215,9 @@ mod tests {
         assert!(api_base("http://127.0.0.1:9/api").is_ok());
         assert!(api_base("http://localhost").is_ok());
         assert!(api_base("http://slack.example/api").is_err());
+        assert!(api_base("http://localhost:80@slack.example/api").is_err());
+        assert!(api_base("http://localhost.slack.example/api").is_err());
+        assert!(api_base("http://[::1]:9/api").is_ok());
         assert!(api_base("http://127.0.0.1.evil.example/api").is_err());
         assert!(api_base("ftp://x").is_err());
     }

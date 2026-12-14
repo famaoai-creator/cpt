@@ -67,7 +67,7 @@ converse = "assistant"       # スレッドに答える読み取り専用の役�
 - **`env` に書けない変数：** `PATH`、`PYTHONPATH`、`LD_` `DYLD_` `XDG_` `CPT_` で始まる変数は書けません。ただし、`[backend.<名前>]` のプログラム自身の設定 `CPT_<名前>_…`（`[backend.slack]` の `CPT_SLACK_API` など）は書けます。どれも、ピン留めした `sha256` とは別のコードを読み込ませられるためです。エンジンの手順と同じ扱いです。送る内容と経路を端末で確かめる送信（`exact_review`）では、確かめる画面の `transport` に `env` も出します。
 - **Slack：**
   - `kind = "slack"` のチャンネルは、`cpt-channel-slack` が送り、読みます（上の `cargo install`）。入っていなければ、送るときと読むときに入れ方を示して断ります。
-  - API の場所は `[backend.slack] env` の `CPT_SLACK_API` に書きます。
+  - API の場所は `[backend.slack] env` の `CPT_SLACK_API` に書きます。トークンを送るので、https か、この機械（ホスト名がちょうど `localhost`・`127.0.0.1`・`[::1]`）への http だけで、資格情報（`user@`）・クエリ・フラグメントは書けません。
   - `token` を書かない Slack チャンネルは、ラベルの検査では断らず、送るときと読むときにプログラムが断ります（中核はどのサービスにトークンが要るかを知らないため）。
 
 ### 送る

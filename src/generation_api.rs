@@ -25,18 +25,9 @@ pub(crate) fn resolve(connection: Option<&Kind>, verb: Verb) -> Result<Generatio
     media::resolve(settings, choice.pick(None, None)?.0, verb, check_base)
 }
 
-/// An API base URL: HTTPS, or HTTP to this machine, with no credentials, query or fragment.
+/// An API base URL: the one check the chat API LLM also makes (`cpt_adapter::endpoint`).
 fn check_base(url: &str) -> Result<(), String> {
-    let uri: ureq::http::Uri = url.parse().map_err(|_| "invalid API URL")?;
-    let local = matches!(uri.host(), Some("127.0.0.1" | "localhost" | "[::1]"));
-    if uri.authority().is_none_or(|a| a.as_str().contains('@'))
-        || uri.query().is_some()
-        || url.contains(['#', '\\'])
-        || !(uri.scheme_str() == Some("https") || (local && uri.scheme_str() == Some("http")))
-    {
-        return Err("use HTTPS or loopback HTTP without credentials, query or fragment".into());
-    }
-    Ok(())
+    cpt_adapter::endpoint::api_base(url).map_err(str::to_owned)
 }
 
 struct Client<'a> {
@@ -329,7 +320,7 @@ mod resolve_tests {
         assert_eq!(resolve(None, Verb::Image).unwrap_err(), "expected an API LLM connection");
         let gen = "settings.generation.m.image=\"images\"";
         let openai = "settings.protocol=\"openai\"";
-        let url = "use HTTPS or loopback HTTP without credentials, query or fragment";
+        let url = cpt_adapter::endpoint::REFUSED;
         let cases = [
             (format!("model=\"m\"\n{gen}\nsettings.protocol=\"anthropic\""), "requires a supported generation protocol and a fixed model"),
             (gen.to_string(), "missing concrete model"),

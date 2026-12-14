@@ -106,13 +106,10 @@ pub fn origin(url: &str) -> Option<(String, String, u16)> {
     Some((scheme, host.to_ascii_lowercase(), port))
 }
 
-/// Whether `url` may carry a secret: https, or http to this machine only.
+/// Whether `url` may carry a secret: https, or http to this machine only (the one check,
+/// `cpt_adapter::endpoint`).
 pub fn may_carry_secret(url: &str) -> bool {
-    match origin(url) {
-        Some((s, _, _)) if s == "https" => true,
-        Some((s, h, _)) if s == "http" => ["localhost", "127.0.0.1", "[::1]", "::1"].contains(&h.as_str()),
-        _ => false,
-    }
+    cpt_adapter::endpoint::may_carry_secret(url)
 }
 
 /// `endpoint` resolved against the stream's URL (absolute, `/path` or relative).
@@ -173,7 +170,10 @@ fn agent(stream: bool) -> ureq::Agent {
 /// [`no_answer`]).
 pub fn run(url: &str, transport: Transport, headers: &[(String, String)], secrets: &[String], policy: Arc<Policy>, own_call: bool) -> Result<(), String> {
     if !may_carry_secret(url) {
-        return Err(format!("the connector's URL is not https (or http to this machine): its secrets are not sent there ({})", redact(url, secrets)));
+        return Err(format!(
+            "the connector's URL is not https (or http to this machine: localhost, 127.0.0.1 or [::1]): its secrets are not sent there ({})",
+            redact(url, secrets)
+        ));
     }
     let out = Arc::new(Out(Mutex::new(std::io::stdout()), secrets.to_vec()));
     let r = match transport {
