@@ -97,6 +97,7 @@ impl Adapter for Devin {
             // cpt's servers are in the mcp_config.json cpt writes; nothing else is loaded.
             mcp: Some(McpLoading::default()),
             memory: Vec::new(),
+            home_private: strings(&[".config/devin/", ".local/share/devin/"]),
             endpoint_setting: None,
         }
     }

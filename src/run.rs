@@ -449,17 +449,21 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
 
     // The agent's memory: this compartment's own folder, and nobody else's.
     let agent_home = i.agents.join(format!("{me}{}", described.home_suffix));
-    let private = [
-        home.join(".claude"),
-        home.join(".claude.json"),
-        home.join(".codex"),
-        home.join(".config/devin"),
-        home.join(".local/share/devin"),
-        // cpt's state: the agents' folders (each session's own is reopened), the settings
-        // of each launch, the snapshots and pins of other sessions.
-        i.agents.parent().unwrap_or(i.agents).to_path_buf(),
-        i.config_dir.to_path_buf(),
-    ];
+    // The agents' own sign-ins and settings in the home, every built-in adapter's
+    // (`Describe::home_private`), whichever agent runs: a trailing `/` names a folder.
+    let agents_private: Vec<String> = crate::adapter::all().iter().flat_map(|a| a.describe().home_private).collect();
+    let (private_dirs, private_files): (Vec<&String>, Vec<&String>) = agents_private.iter().partition(|p| p.ends_with('/'));
+    let in_home = |p: &String| home.join(p.trim_end_matches('/'));
+    let private: Vec<PathBuf> = agents_private
+        .iter()
+        .map(in_home)
+        .chain([
+            // cpt's state: the agents' folders (each session's own is reopened), the settings
+            // of each launch, the snapshots and pins of other sessions.
+            i.agents.parent().unwrap_or(i.agents).to_path_buf(),
+            i.config_dir.to_path_buf(),
+        ])
+        .collect();
     // Each place as written and, when a symlink leads elsewhere (`~/.claude` often does),
     // as resolved: the sandbox and the permission rules match the path they are given.
     let both = |p: &Path| -> Vec<PathBuf> {
@@ -479,12 +483,13 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     let protected: Vec<PathBuf> = described.protected.iter().map(|p| agent_home.join(p.trim_end_matches('/'))).collect();
     deny_write.extend(protected.iter().filter(|p| !p.to_string_lossy().contains('*')).map(|p| s(p)));
     notes.push(format!("memory:     {} (this compartment's {display} config)", agent_home.display()));
-    notes
-        .push(format!("closed:     ~/.claude, ~/.claude.json, ~/.codex, Devin's folders, other compartments' memory, {} (cpt config)", i.config_dir.display()));
+    let agents_closed: Vec<String> = agents_private.iter().map(|p| format!("~/{}", p.trim_end_matches('/'))).collect();
+    notes.push(format!("closed:     {}, other compartments' memory, {} (cpt config)", agents_closed.join(", "), i.config_dir.display()));
     // The file tools: the hook closes `private` except `agent_home`; these rules repeat it
     // for every place that has no exception.
-    let mut tool_closed_dirs: Vec<String> = [home.join(".claude"), i.config_dir.to_path_buf()].iter().flat_map(|p| both(p)).map(|p| s(&p)).collect();
-    let tool_closed_files: Vec<String> = both(&home.join(".claude.json")).iter().map(|p| s(p)).collect();
+    let mut tool_closed_dirs: Vec<String> =
+        private_dirs.into_iter().map(in_home).chain([i.config_dir.to_path_buf()]).flat_map(|p| both(&p)).map(|p| s(&p)).collect();
+    let tool_closed_files: Vec<String> = private_files.into_iter().map(in_home).flat_map(|p| both(&p)).map(|p| s(&p)).collect();
     let mut others: Vec<String> = all.iter().map(|(id, _)| id.to_string()).collect();
     if let Ok(entries) = fs::read_dir(i.agents) {
         others.extend(entries.flatten().filter_map(|e| e.file_name().to_str().map(str::to_owned)));
@@ -611,7 +616,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         .into());
     }
 
-    let rules = crate::adapter::Rules {
+    let mut rules = crate::adapter::Rules {
         compartment: me.to_string(),
         run: i.run_id.to_owned(),
         root: s(&root),
@@ -635,15 +640,17 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         no_shell: role.as_ref().is_some_and(|r| !r.shell()),
         no_subagents: role.as_ref().is_some_and(|r| r.subagents == Some(false)),
         web: has(&Kind::Web),
-        claude_ai: has(&Kind::Hosted(crate::adapter::CLAUDE_AI.into())),
-        chatgpt: has(&Kind::Hosted(crate::adapter::CHATGPT.into())),
         servers,
         hook_env,
         llm_settings,
         run_dir: s(&i.agents.parent().unwrap_or(i.agents).join("run")),
         model: model.clone(),
         effort: effort.clone(),
+        // Only the sign-ins, set just below; tests/adapter.rs fails when Rules gains a field.
+        ..Default::default()
     };
+    // The sign-ins whose connectors the label allows, in the agent's own session.
+    rules.allow_sign_ins(&crate::hosted::kinds().into_iter().filter(|k| has(&Kind::Hosted(k.clone()))).collect::<Vec<_>>());
     let launch = adapter.launch(&rules)?;
     crate::adapter::check_launch(&launch, &rules)?;
     // MCP servers the agent would load besides cpt's: the adapter says where from; one that
@@ -652,7 +659,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         other_mcp_servers(cwd, &root, &*adapter, &agent_home)?;
     }
     // The adapter's own lines on connectors of other sign-ins are said above, once.
-    notes.extend(launch.notes.into_iter().filter(|n| !n.starts_with("claude.ai:") && !n.starts_with("chatgpt:")));
+    notes.extend(launch.notes.into_iter().filter(|n| !crate::adapter::sign_in_note(n)));
     env.extend(launch.env);
     let files: Vec<(PathBuf, String)> = launch.files.into_iter().map(|(p, t)| (PathBuf::from(p), t)).collect();
     let mut protected = protected;
