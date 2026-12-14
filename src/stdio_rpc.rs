@@ -1,7 +1,8 @@
 //! A JSON-RPC session with a program on its stdio, one JSON message a line: how cpt talks
 //! to an MCP server (its agent's servers, a connector through its bridge) and to an agent's
 //! own JSON-RPC server (a sign-in's hosted connectors). The messages are
-//! [`cpt_adapter::mcp`]'s; this owns the process, the lines and the time.
+//! [`cpt_adapter::mcp`]'s; this owns the process, the lines and the time. Its line layer,
+//! [`Lines`], is also how `cpt ask` talks to its agent, in the agent's own protocol.
 //!
 //! What it holds to, for every caller:
 //! * a line is at most [`LINE_LIMIT`] bytes: a longer one is not cut, the session fails;
@@ -20,9 +21,9 @@
 use cpt_adapter::mcp::{self, Incoming};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The most bytes of one line read from the program (a tool's whole answer is one line).
 pub const LINE_LIMIT: usize = 64 << 20;
@@ -134,6 +135,37 @@ impl Lines {
             Err(RecvTimeoutError::Timeout) => Err(Failure::Late),
             Err(RecvTimeoutError::Disconnected) => Err(Failure::Ended),
         }
+    }
+
+    /// Whether the program has ended (or was stopped).
+    pub fn ended(&mut self) -> bool {
+        self.stopped || self.child.try_wait().ok().flatten().is_some()
+    }
+
+    /// End the program as one asks it to: close its input (once what waits is written), give
+    /// it `grace` to end by itself, then stop it, with what it started, and reap it. Its exit
+    /// status when it ended by itself; `None` when cpt stopped it.
+    pub fn finish(mut self, grace: Duration) -> Option<ExitStatus> {
+        self.writes = None;
+        let until = Instant::now() + grace;
+        let mut status = None;
+        while !self.stopped {
+            status = self.child.try_wait().ok().flatten();
+            if status.is_some() || Instant::now() >= until {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        match status {
+            // What it started ends with it: its group outlives it, and its id names the
+            // group while any of the group is left.
+            Some(_) => {
+                crate::platform::stop(self.child.id(), crate::platform::Stop::Tree);
+                self.stopped = true;
+            }
+            None => self.stop(),
+        }
+        status
     }
 
     /// Stop the program, with what it started, and reap it; no more is written. Once only.
@@ -392,6 +424,27 @@ mod tests {
         }
         assert!(done.exists());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn finish_closes_the_input_then_stops_the_program_and_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        // One that ends once its input is closed: its own status.
+        let mut c = Command::new("sh");
+        c.args(["-c", "cat > /dev/null; exit 3"]).stderr(Stdio::null());
+        assert_eq!(Lines::start(c).unwrap().finish(Duration::from_secs(10)).and_then(|s| s.code()), Some(3));
+        // One that does not: its input is closed, then at the grace it is stopped, with what
+        // it started (it heads its group).
+        let (closed, left) = (dir.path().join("closed"), dir.path().join("left"));
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("(sleep 1; : > '{}') & cat > /dev/null; : > '{}'; sleep 30", left.display(), closed.display())]).stderr(Stdio::null());
+        crate::platform::isolate(&mut c);
+        let t = Instant::now();
+        assert_eq!(Lines::start(c).unwrap().finish(Duration::from_millis(500)), None);
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(closed.exists(), "its input was closed first");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!left.exists(), "what it started was stopped with it");
     }
 
     #[test]
