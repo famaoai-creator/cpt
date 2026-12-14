@@ -45,3 +45,23 @@ fn watch_deadline_uses_last_run_then_installation() {
     w.last_at = Some(2);
     assert_eq!(w.warning(2 + WATCH_LATE_AFTER), None);
 }
+
+#[test]
+fn an_interrupted_run_is_neither_a_failure_nor_a_success() {
+    let mut r = Record { installed_at: Some(1), ..Record::default() };
+    r.start(9);
+    r.finish(10, Err("exit 1".into()));
+    r.start(19);
+    r.interrupted(20);
+    // The streak stands at one: a Ctrl-C does not make a second failure in a row.
+    assert_eq!(r.failures, 1);
+    assert_eq!(r.runs, 2);
+    assert_eq!(r.ok_at, None);
+    assert_eq!(r.error.as_deref(), Some(cpt_services::loops::INTERRUPTED));
+    assert_ne!(r.stall(100, 1000, 0, 30), Some(Stall::Failures));
+    // Never succeeding, it still stalls once stall_after has passed.
+    assert_eq!(r.stall(100, 1000, 0, 2000), Some(Stall::SinceInstall(1999)));
+    // A success after it ends the streak as usual.
+    r.finish(30, Ok(0));
+    assert_eq!((r.failures, r.ok_at), (0, Some(30)));
+}

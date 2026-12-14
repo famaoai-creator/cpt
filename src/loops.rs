@@ -239,7 +239,9 @@ pub fn run(root: &Path, state: &Path, l: &Loop, cpt: &Path) -> Result<Value, Str
     update(state, &l.name, |r| r.start(started))?;
     let outcome = launch(l, cpt);
     let finished = crate::clock::now_unix();
-    let r = update(state, &l.name, |r| r.finish(finished, outcome))?;
+    // A signal is the person's or the OS's doing, not the loop's: not a failure.
+    let interrupted = crate::interrupt::by().is_some();
+    let r = update(state, &l.name, |r| if interrupted { r.interrupted(finished) } else { r.finish(finished, outcome) })?;
     crate::audit::append(
         root,
         &json!({ "tool": "cpt loop", "access": "loop", "event": "run", "name": l.name, "compartment": l.compartment,

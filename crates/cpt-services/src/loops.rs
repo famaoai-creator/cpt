@@ -32,6 +32,9 @@ pub struct Record {
     pub log: Option<PathBuf>,
 }
 
+/// What a run that was interrupted records as its error.
+pub const INTERRUPTED: &str = "interrupted (not counted as a failure)";
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Stall {
     Failures,
@@ -62,6 +65,17 @@ impl Record {
             self.ok_at = Some(at);
             self.failures = 0;
         }
+    }
+
+    /// A run that was interrupted (cpt loop run got a signal: a person's Ctrl-C, the OS
+    /// ending the job): recorded, but neither a failure nor a success. The failure streak
+    /// stands as it was, and a loop that is always interrupted still stalls by
+    /// `stall_after`, since it never succeeds.
+    pub fn interrupted(&mut self, at: i64) {
+        self.finished_at = Some(at);
+        self.runs = self.runs.saturating_add(1);
+        self.exit = None;
+        self.error = Some(INTERRUPTED.into());
     }
 
     pub fn stall(&self, every: i64, stall_after: i64, timeout: i64, now: i64) -> Option<Stall> {
