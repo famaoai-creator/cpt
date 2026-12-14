@@ -498,34 +498,7 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
             .iter_mut()
             .find(|q| q.id == id && q.in_tree(&tree))
             .ok_or_else(|| crate::CptError::not_found(format!("no question {id} in this tree; refresh cpt queue")))?;
-        if q.state != State::Open {
-            return Err(format!("{id} is {}, not open", q.state.word()).into());
-        }
-        if via != "terminal" {
-            match q.reply_scope() {
-                ReplyScope::Hidden => {
-                    return Err(crate::CptError::refused(format!(
-                        "{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)"
-                    )))
-                }
-                ReplyScope::PersonOnly => {
-                    return Err(crate::CptError::refused(format!("{id} is the person's to answer: at the terminal (cpt queue answer {id} <word>)")))
-                }
-                ReplyScope::Ordinary => {}
-            }
-        }
-        // Free text belongs in the note, including the CLI's first argument. The
-        // decision word is lowercased and copied into the audit log.
-        if q.kind == Kind::Answer && !q.requires_choice() {
-            if !word.is_empty() {
-                given.note = format!("{word} {note}").trim().to_owned();
-            }
-        } else {
-            given.word = word.trim().to_lowercase();
-        }
-        if q.requires_choice() && !q.options.contains(&given.word) {
-            return Err(crate::CptError::usage(format!("{id} is answered with one of: {}", q.options.join(", "))));
-        }
+        (given.word, given.note) = answer_gate(q, word, note, via)?;
         q.state = State::Answered;
         q.answer = Some(given.clone());
         Ok(q.clone())
@@ -574,6 +547,41 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
     }
     crate::audit::append(root, &row)?;
     Ok(json!({ "question": id, "word": word, "by": by, "via": via, "done": done }))
+}
+
+/// Whether `q` takes this answer from `via`, and the word and note it records.
+fn answer_gate(q: &Question, word: &str, note: &str, via: &str) -> Result<(String, String), crate::CptError> {
+    let id = &q.id;
+    if q.state != State::Open {
+        return Err(format!("{id} is {}, not open", q.state.word()).into());
+    }
+    if via != "terminal" {
+        match q.reply_scope() {
+            ReplyScope::Hidden => {
+                return Err(crate::CptError::refused(format!(
+                    "{id} is about another compartment's information: answer it at the terminal (cpt queue answer {id} <word>)"
+                )))
+            }
+            ReplyScope::PersonOnly => {
+                return Err(crate::CptError::refused(format!("{id} is the person's to answer: at the terminal (cpt queue answer {id} <word>)")))
+            }
+            ReplyScope::Ordinary => {}
+        }
+    }
+    // Free text belongs in the note, including the CLI's first argument. The
+    // decision word is lowercased and copied into the audit log.
+    let (mut given_word, mut given_note) = (String::new(), note.to_owned());
+    if q.kind == Kind::Answer && !q.requires_choice() {
+        if !word.is_empty() {
+            given_note = format!("{word} {note}").trim().to_owned();
+        }
+    } else {
+        given_word = word.trim().to_lowercase();
+    }
+    if q.requires_choice() && !q.options.contains(&given_word) {
+        return Err(crate::CptError::usage(format!("{id} is answered with one of: {}", q.options.join(", "))));
+    }
+    Ok((given_word, given_note))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -943,4 +951,70 @@ pub fn automation(batch: Option<&mut AnswerBatch<'_>>, q: &Question, now: i64) -
         Err((why, retry)) => (false, if why == "already_tried" { q.answer_attempt.as_deref().unwrap_or(why) } else { why }, retry),
     };
     json!({"eligible":eligible,"reason":reason,"retryable":retryable})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::Kind as ErrorKind;
+
+    fn question(kind: Kind, from: &str, options: &[&str]) -> Question {
+        Question {
+            tree: None,
+            target_sha256: None,
+            answer_attempt: None,
+            id: "q-1".into(),
+            compartment: CompartmentId::new("b").unwrap(),
+            kind,
+            decision: "accept".into(),
+            subject: "work:b:w1".into(),
+            title: "t".into(),
+            options: options.iter().map(|o| (*o).to_owned()).collect(),
+            created: 0,
+            from: from.into(),
+            state: State::Open,
+            answer: None,
+            posted: Vec::new(),
+            carries: false,
+            reminded: None,
+            person_only: false,
+            decides: None,
+        }
+    }
+
+    #[test]
+    fn an_answer_is_taken_only_while_open_from_where_the_question_allows_and_with_one_of_its_words() {
+        let fails = |q: &Question, word: &str, via: &str| answer_gate(q, word, "n", via).map_err(|e| (e.kind, e.message)).unwrap_err();
+        let decide = question(Kind::Decide, "cpt", &["accept", "rework"]);
+        assert_eq!(answer_gate(&decide, "  ACCEPT ", " looks good", "terminal").unwrap(), ("accept".into(), " looks good".into()));
+        assert_eq!(answer_gate(&decide, "rework", "", "b/slack").unwrap(), ("rework".into(), String::new()));
+        assert_eq!(fails(&decide, "maybe", "terminal"), (ErrorKind::Usage, "q-1 is answered with one of: accept, rework".into()));
+        // A session's question: options are suggestions, the word goes in the note.
+        let asked = question(Kind::Answer, "run:r1", &["yes", "no"]);
+        assert_eq!(answer_gate(&asked, "Perhaps", "later ", "terminal").unwrap(), (String::new(), "Perhaps later".into()));
+        assert_eq!(answer_gate(&asked, "", " as is ", "terminal").unwrap(), (String::new(), " as is ".into()));
+        // A dialog's choices are a choice.
+        let dialog = question(Kind::Answer, "ext:x", &["a", "b"]);
+        assert_eq!(answer_gate(&dialog, "B", "", "terminal").unwrap(), ("b".into(), String::new()));
+        assert_eq!(fails(&dialog, "c", "terminal").0, ErrorKind::Usage);
+        let inform = question(Kind::Inform, "cpt loop", &[]);
+        assert_eq!(answer_gate(&inform, "Seen", "x", "terminal").unwrap(), ("seen".into(), "x".into()));
+        let mut closed = decide.clone();
+        closed.state = State::Answered;
+        assert_eq!(fails(&closed, "accept", "terminal"), (ErrorKind::Error, "q-1 is answered, not open".into()));
+        let mut carries = decide.clone();
+        carries.carries = true;
+        assert_eq!(
+            fails(&carries, "accept", "b/slack"),
+            (ErrorKind::Refused, "q-1 is about another compartment's information: answer it at the terminal (cpt queue answer q-1 <word>)".into())
+        );
+        assert!(answer_gate(&carries, "accept", "", "terminal").is_ok());
+        let mut person = decide.clone();
+        person.person_only = true;
+        assert_eq!(
+            fails(&person, "accept", "b/slack"),
+            (ErrorKind::Refused, "q-1 is the person's to answer: at the terminal (cpt queue answer q-1 <word>)".into())
+        );
+        assert!(answer_gate(&person, "accept", "", "terminal").is_ok());
+    }
 }
