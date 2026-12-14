@@ -47,6 +47,13 @@ pub const CLAUDE_AI: &str = "claude-ai";
 /// The `allow` name of the ChatGPT sign-in's connectors (Codex's apps).
 pub const CHATGPT: &str = "chatgpt";
 
+/// Whether `note`, a line of [`Launch::notes`], is an adapter's line on the connectors of a
+/// sign-in (`claude.ai:  connectors off`). cpt says those once for every sign-in, from the
+/// label, so it leaves the adapters' own out.
+pub fn sign_in_note(note: &str) -> bool {
+    ["claude.ai:", "chatgpt:"].iter().any(|p| note.starts_with(p))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
@@ -296,6 +303,12 @@ pub struct Describe {
     /// (the API agent's `url`). `None`: no setting says where the calls go.
     #[serde(default)]
     pub endpoint_setting: Option<String>,
+    /// Where the agent keeps its own sign-in and settings in the person's home, outside cpt
+    /// (`.claude/`, `.claude.json`), relative to the home; a trailing `/` names a folder. No
+    /// session reads them, whichever agent it runs: the core closes every built-in
+    /// adapter's. Empty: the agent keeps nothing there.
+    #[serde(default)]
+    pub home_private: Vec<String>,
 }
 
 /// A model's context window, as its maker publishes it.
@@ -341,6 +354,15 @@ impl McpLoading {
     pub fn loads_others(&self, args: &[String]) -> bool {
         let has = |a: &Option<String>| a.as_ref().is_some_and(|a| args.iter().any(|x| x == a));
         !has(&self.strict_arg) && (has(&self.config_arg) || !self.project_files.is_empty())
+    }
+}
+
+impl Rules {
+    /// Opens the connectors of the sign-ins whose kinds (`claude-ai`, `chatgpt`) the label
+    /// allows, whole or one of them; the rest stay off.
+    pub fn allow_sign_ins(&mut self, kinds: &[String]) {
+        self.claude_ai = kinds.iter().any(|k| k == CLAUDE_AI);
+        self.chatgpt = kinds.iter().any(|k| k == CHATGPT);
     }
 }
 
