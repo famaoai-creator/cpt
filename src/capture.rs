@@ -1534,11 +1534,8 @@ fn screen(
     }
     let event = grant.event.as_str();
     let now = crate::clock::now_unix();
-    if !(grant.start_unix..grant.end_unix).contains(&now) {
-        return Err("the recording grant is outside its approved time window".into());
-    }
-    let interval = i64::from(shots.interval_seconds);
-    let slot = grant.start_unix + (now - grant.start_unix) / interval * interval;
+    // The slot's start names the picture; the slot's end is not needed here.
+    let (slot, _) = limit(grant, shots.interval_seconds, now)?;
     let scope = [format!("compartment:{}", place.compartment)];
     let authorize = || -> Result<(), String> {
         if crate::autonomy::held(state, &scope)?.is_some() {

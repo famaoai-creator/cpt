@@ -334,32 +334,37 @@ fn perception_engine_declarations_are_owned_by_the_bundled_extension() {
     );
 }
 
-/// Generation selection, the extension manifest, connection resolution and pricing are
-/// computed once, in the crates; the core passes them checked data and keeps the I/O.
+/// Generation selection, the extension manifest, connection resolution and pricing, and the
+/// pure checks phase C moved (a queue answer's gate, a scout draft's refusal and reservation,
+/// the verdict and reply lines, more rounds, a matter's key, the classifier's answer, device
+/// selection and the recording window) are computed once, in the crates; the core passes
+/// them checked data and keeps the I/O. Unit-test modules and comments are not code.
 #[test]
 fn generation_and_pricing_rules_have_one_implementation_in_the_crates() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files = Vec::new();
-    sources(&root.join("src"), &mut files);
-    let mut found = Vec::new();
-    for f in files {
-        let text = fs::read_to_string(&f).unwrap();
-        let code = text.split("#[cfg(test)]").next().unwrap_or_default();
-        for rule in [
-            "pub enum Preference",
-            "pub struct Candidates",
-            "pub enum MediaRate",
-            "fn name_glob",
-            "generation supports bearer key_secret",
-            "missing concrete model",
-            "invalid generation rate",
-            "exts must contain lowercase prompt file extensions",
-        ] {
-            if code.contains(rule) {
-                found.push(format!("{}: {rule}", f.strip_prefix(root).unwrap().display()));
-            }
-        }
-    }
+    let rules = [
+        "pub enum Preference",
+        "pub struct Candidates",
+        "pub enum MediaRate",
+        "fn name_glob",
+        "generation supports bearer key_secret",
+        "missing concrete model",
+        "invalid generation rate",
+        "exts must contain lowercase prompt file extensions",
+        "is answered with one of",
+        "about another compartment's information",
+        "a proposal has PROPOSAL",
+        "rights, rules, the judge and the checks",
+        "\"verdict {}:\"",
+        "give a reason: one line",
+        "no plan in the answer",
+        "not one of the compartments",
+        "configured audio input is ambiguous",
+        "outside its approved time window",
+        "fn tally(",
+        "fn full(",
+    ];
+    let found: Vec<String> =
+        core_code().into_iter().filter_map(|(f, n, line)| rules.iter().find(|r| line.contains(*r)).map(|r| format!("src/{f}:{n}: {r}"))).collect();
     assert!(found.is_empty(), "the core re-implements a rule a crate owns:\n{}", found.join("\n"));
 }
 
@@ -865,9 +870,15 @@ fn live_audio_devices_are_reached_only_through_the_cpal_driver() {
     }
 }
 
+/// The shared crates the host moved its pure computation into depend on no host, extension
+/// or runtime crate: `cpt-adapter` (pricing, usage globs) only on Serde, serde_json and toml.
 #[test]
 fn shared_services_have_no_host_or_extension_dependencies() {
-    for (service, allowed) in [("cpt-work", &["cpt-client", "cpt-core", "serde", "serde_json", "toml"][..]), ("cpt-services", &["serde", "serde_json"][..])] {
+    for (service, allowed) in [
+        ("cpt-work", &["cpt-client", "cpt-core", "serde", "serde_json", "toml"][..]),
+        ("cpt-services", &["serde", "serde_json"][..]),
+        ("cpt-adapter", &["serde", "serde_json", "toml"][..]),
+    ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates").join(service).join("Cargo.toml");
         let manifest = fs::read_to_string(path).unwrap().parse::<toml::Table>().unwrap();
         for (name, spec) in manifest["dependencies"].as_table().unwrap() {
