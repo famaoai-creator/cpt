@@ -285,18 +285,12 @@ pub const TOKEN_VAR: &str = "CPT_CHANNEL_TOKEN";
 
 impl Programs {
     pub fn load(config: &Path) -> Result<Self, String> {
-        use std::io::Read as _;
         let p = config.join(CHANNELS_FILE);
-        let mut text = String::new();
-        // At most MAX_CONFIG_TEXT bytes, and one more to tell a file that is larger.
-        match fs::File::open(&p).and_then(|f| f.take(crate::ext::MAX_CONFIG_TEXT as u64 + 1).read_to_string(&mut text)) {
-            Ok(_) => {}
+        let text = match cpt_client::files::read_text_at_most(&p, crate::ext::MAX_CONFIG_TEXT as u64) {
+            Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
-        }
-        if text.len() > crate::ext::MAX_CONFIG_TEXT {
-            return Err(format!("{}: larger than {} MiB", p.display(), crate::ext::MAX_CONFIG_TEXT >> 20));
-        }
+            Err(e) => return Err(format!("cannot read {e}")),
+        };
         let mut me: Self = toml::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
         for (id, b) in &mut me.backend {
             // A pin that is no sha256 would only be refused when the backend is launched,
@@ -612,17 +606,11 @@ pub const MAX_JSON: u64 = 16 << 20;
 /// read as the default (what cpt keeps there would be lost, or a decision that reads it
 /// would read nothing kept).
 pub fn read_json<T: serde::de::DeserializeOwned + Default>(p: &Path) -> Result<T, String> {
-    use std::io::Read as _;
-    let mut bytes = Vec::new();
-    // At most MAX_JSON bytes, and one more to tell a file that is larger.
-    match fs::File::open(p).and_then(|f| f.take(MAX_JSON + 1).read_to_end(&mut bytes)) {
-        Ok(_) => {}
+    let bytes = match cpt_client::files::read_file_at_most(p, MAX_JSON) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
-        Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
-    }
-    if bytes.len() as u64 > MAX_JSON {
-        return Err(format!("{}: larger than {} MiB", p.display(), MAX_JSON >> 20));
-    }
+        Err(e) => return Err(format!("cannot read {e}")),
+    };
     serde_json::from_slice(&bytes).map_err(|e| format!("{}: not as cpt keeps it ({e})", p.display()))
 }
 

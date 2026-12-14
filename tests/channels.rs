@@ -1107,6 +1107,6 @@ fn a_backends_sha256_is_checked_when_channels_toml_is_read() {
     assert_eq!(cpt::channel::Programs::load(&d).unwrap().backend["chan"].sha256.as_deref(), Some("ab".repeat(32).as_str()));
     // Larger than a config file is read: refused, not read in part.
     fs::write(d.join("channels.toml"), format!("# {}\n", "x".repeat(cpt::ext::MAX_CONFIG_TEXT))).unwrap();
-    assert!(cpt::channel::Programs::load(&d).unwrap_err().contains("larger than 1 MiB"));
+    assert!(cpt::channel::Programs::load(&d).unwrap_err().contains("longer than the limit of 1048576 bytes"));
     let _ = fs::remove_dir_all(&d);
 }

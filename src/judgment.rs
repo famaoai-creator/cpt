@@ -543,7 +543,7 @@ mod tests {
         // Larger than cpt reads: an error, not read in part.
         let big = fs::File::create(settled_path(&state)).unwrap();
         big.set_len(crate::channel::MAX_JSON + 1).unwrap();
-        assert!(refresh(&root, &state).unwrap_err().contains("larger than 16 MiB"));
+        assert!(refresh(&root, &state).unwrap_err().contains("longer than the limit of 16777216 bytes"));
         let _ = fs::remove_dir_all(&d);
     }
 }
