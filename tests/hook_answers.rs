@@ -66,5 +66,10 @@ fn a_refused_call_is_said_in_each_agents_terms() {
     assert_eq!(out, HookOut { stdout: Some(format!(r#"{{"decision":"deny","reason":{}}}"#, s(&why))), stderr: Some(why), exit: 0 });
     // Read by the Claude adapter, the same payload names no tool: refused all the same.
     let out = hook::run(by_name("claude").unwrap(), &agy, &env, &cwd);
-    assert!(hook::denied_reason(&out.stdout.unwrap()).unwrap().contains("missing tool_name"));
+    let why = hook::denied_reason(&out.stdout.unwrap()).unwrap();
+    assert!(why.contains("missing tool_name and hook_event_name") && why.contains("rebuild it from adapters/builtin-wasm"), "{why}");
+    // A payload that names its event but no tool is refused without the rebuild hint.
+    let no_tool = json!({ "hook_event_name": "PreToolUse", "cwd": cwd, "session_id": "c" }).to_string();
+    let why = hook::denied_reason(&hook::run(by_name("claude").unwrap(), &no_tool, &env, &cwd).stdout.unwrap()).unwrap();
+    assert!(why.ends_with("missing tool_name"), "{why}");
 }

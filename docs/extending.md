@@ -67,7 +67,7 @@ adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列で�
   - `CPT_*` などの環境変数を上書きしない。
 - **adapter が失敗・暴走したとき**：フックはツールの呼び出しを拒否します。
 - **プログラムの上書き**：起動するプログラムは adapter が名乗る `CPT_*` 変数で差し替えられます。
-- **Antigravity の WASM を作り直す**：Antigravity の入力（`hookEventName`・`toolCall`）を読むのと、止まる前の答えを `continue` にするのは、中核ではなく Antigravity の adapter（`translate_hook`・`translate_answer`）になりました。この変更より前に `--features agy` で作ったモジュールは入力を直さないので、ツールの呼び出しがすべて「missing tool_name」で拒否されます（閉じる側に倒れます）。`adapters/builtin-wasm` から作り直してください。ほかのエージェントのモジュールは作り直さなくても同じ答えです。
+- **Antigravity の WASM を作り直す**：Antigravity の入力（`hookEventName`・`toolCall`）を読むのと、止まる前の答えを `continue` にするのは、中核ではなく Antigravity の adapter（`translate_hook`・`translate_answer`）になりました。この変更より前に `--features agy` で作ったモジュールは入力を直さないので、ツールの呼び出しも開始・止まる前の通知も、すべて「missing tool_name and hook_event_name: the adapter did not read this agent's hook input; if it is a WASM module, rebuild it from adapters/builtin-wasm for this cpt」で拒否されます（閉じる側に倒れます）。`adapters/builtin-wasm` から `cargo build --features agy --target wasm32-unknown-unknown --release` で作り直し、`adapter_sha256` を新しいハッシュに直してください。ほかのエージェントのモジュールは作り直さなくても同じ答えです。
 
 組み込みの6つ（Claude Code・Codex・Devin・Grok Build・Antigravity CLI・API）は、どれも WASM にしても同じ答えを返します。Cursor Agent も `adapters/builtin-wasm`（`--features cursor`）で WASM にビルドできます。試験で、名乗り・起動・`cpt ask`・各エージェントのツール名の判定・拒否の形・使用量の読み取りを、組み込み版と1つずつ突き合わせています。`cpt run --print` の起動計画も、6つとも、エージェントの種類とコンパートメントごとのフォルダ名を除いて同じでした。WASM 版はコンパートメントごとのフォルダが別になるので、サインインも別に要ります。
 

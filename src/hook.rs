@@ -334,7 +334,14 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
         }
         return Ok(None);
     }
-    let tool = v["tool_name"].as_str().ok_or("missing tool_name")?;
+    let tool = v["tool_name"].as_str().ok_or(if v["hook_event_name"].is_null() {
+        // Neither field: the adapter did not read the agent's payload (an adapter module
+        // built before its translate_hook was, say).
+        "missing tool_name and hook_event_name: the adapter did not read this agent's hook input; \
+         if it is a WASM module, rebuild it from adapters/builtin-wasm for this cpt"
+    } else {
+        "missing tool_name"
+    })?;
     let ti = &v["tool_input"];
     if let Some(why) = broken_mark(env).and_then(|m| std::fs::read_to_string(m).ok()) {
         return Ok(Some(format!(
