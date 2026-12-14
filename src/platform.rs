@@ -421,8 +421,8 @@ fn wait_for(child: &mut std::process::Child, until: std::time::Instant) -> Optio
 /// SIGTERM) and given until `until` to end. A child reaped in that time has its group
 /// stopped at once, while its id still names it (as `stdio_rpc::Lines` does). A child that
 /// heads no group is not asked (the group signal finds none) and not waited for. Windows has
-/// no polite signal for a group: the caller's closing of its input is the only request, and
-/// it is given until `until` before the tree is killed. An `until` already past kills at once.
+/// no polite signal for a group, so there the tree is killed at once, as it is everywhere
+/// when `until` is already past.
 pub fn end(child: &mut std::process::Child, until: std::time::Instant) -> std::io::Result<std::process::ExitStatus> {
     if std::time::Instant::now() < until && matches!(child.try_wait(), Ok(None)) && ask_tree(child.id()) {
         if let Some(s) = wait_for(child, until) {
@@ -436,7 +436,7 @@ pub fn end(child: &mut std::process::Child, until: std::time::Instant) -> std::i
 }
 
 /// Ask the group `pid` heads to end: true if there is one and it took the order. Windows
-/// sends nothing (see [`end`]) and waits all the same.
+/// has no polite order for a group, so nothing is asked and nothing is waited for there.
 fn ask_tree(pid: u32) -> bool {
     #[cfg(unix)]
     {
@@ -445,7 +445,7 @@ fn ask_tree(pid: u32) -> bool {
     #[cfg(not(unix))]
     {
         let _ = pid;
-        true
+        false
     }
 }
 
