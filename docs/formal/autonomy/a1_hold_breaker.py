@@ -1,12 +1,14 @@
 """A1: holds, breakers and the shadow->live gate against rules deciding at once
-(src/autonomy/decide.rs consider/record, src/autonomy/oversight.rs check/failures_in_a_row,
+(src/autonomy/decide.rs consider = gather + src/autonomy/kernel.rs decide, src/autonomy/decide.rs
+record, src/autonomy/oversight.rs check/failures_in_a_row,
 src/autonomy/holds.rs hold, src/cli/decide.rs by_rule).
 
 Steps, one atomic thing each (the autonomy lock is `<state>/autonomy/.lock`):
   T1, T2  two ticks deciding two subjects of one live rule (a non-record decision, daily = 1,
           the pack's shadow_agreed_min = 1):
-    consider  (no lock) reads holds and the ledger: held -> person; agreed in a row < min ->
-              shadow; today's live >= daily -> person; else Ready{live}
+    consider  (no lock) reads holds and the ledger (gather), then decides on them (kernel::decide):
+              held -> person; agreed in a row < min -> shadow; today's live >= daily -> person;
+              else Ready{live}
     keys      (no lock, minutes) the keys turn: nothing shared changes
     record    (locked) held? -> person; [fixed: agreed in a row < min -> shadow];
               today's live >= daily -> person; else append a live row -> Live

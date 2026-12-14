@@ -74,7 +74,7 @@ python3 docs/formal/check_all.py --list
 | モデル | 対象 | 性質 | 結果 |
 |---|---|---|---|
 | M1 | `projects/voice/src/meeting_transcript.rs`（文字起こしのロックと `transcripts-expire`） | 1つの会議の文字起こしは同時に1つだけ | 誤りを見つけたので直しました（下記）。直した後は、1,319 状態すべてで成り立ちます |
-| M2 | `src/autonomy/decide.rs` の `consider` と `record`、`src/cli/decide.rs` | 2つの tick が同じ予定を同時に始めても、次の I1〜I6 が成り立つ | 382 状態すべてで成り立ちます。直す前は、開始の行が2つになる反例が出ます |
+| M2 | `src/autonomy/decide.rs` の `consider`（`gather` と `src/autonomy/kernel.rs` の `decide`）と `record`、`src/cli/decide.rs` | 2つの tick が同じ予定を同時に始めても、次の I1〜I6 が成り立つ | 382 状態すべてで成り立ちます。直す前は、開始の行が2つになる反例が出ます |
 | M3 | `src/capture.rs` の `running()`、`src/seam/media.rs` と `src/seam/audio.rs` の取り込みの繰り返し | 録音中に `decision:record` や規則への hold、Cedar の forbid が入ったら、1,110 ms 以内に `goes_on` がそれを見る | どの呼び出し間隔でも成り立つことを証明しました。直す前は、区間の終わり（最大300秒）まで誰も見ません |
 | M5 | `src/capture.rs` の `start_adhoc`・`run`・`stop`、`src/cli/decide.rs` の `adhoc_start` | 人のその場の録音と、規則のその場の録音と、カレンダーの会議の開始が同時に起きても、次の I1〜I5 が成り立つ | 245,772 状態すべてで成り立ちます。開始の確かめと開始の行を1つのロックで囲まない場合、カレンダーの会議の開始だけがそのロックを取らない場合は、2つの録音が同時に録る反例が出ます。区間が自分の時間だけを確かめる場合は、停止や人の許可の取り下げの後に録る反例が出ます |
 | M4 | `src/autonomy/decide.rs` の `goes_on` が Cedar に渡す `decided_today` | ほかの live の決定のうち今日の数に等しい（日付をまたぐ予定でも） | 成り立つことを証明しました。直す前は、昨日始めた予定で1つ少なく数える反例が出ます |
