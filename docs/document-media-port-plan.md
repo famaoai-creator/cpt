@@ -64,7 +64,8 @@ macOS でなくても、`textutil` なしで Office の文書を読めます。
 - 公開されたアドレスだけに繋ぎます（private / loopback / link-local は断ります）。調べたアドレスにだけ接続するよう名前解決を固定し、リダイレクトは5回まで、hop ごとに調べ直します。上限は 32MiB です。
 - セッションからは、そのコンパートメントのラベルの `allow` に `web` があるときだけ取りに行きます。ないときは繋ぐ前に断り、断ったことも監査に残します。取った記録（URL、状態、最後の URL、内容の hash、bytes、リダイレクト）も残します。
 - 取った bytes は cpt の scratch にだけ置き、組み込みの `internal:document` engine だけで読みます。外の engine には渡しません。取得が持ち出しの道にならないようにするためです。
-- 形式は content type、URL の拡張子、magic bytes の順で決めます。URL には `-o`、`--images`、`--ocr`、`--into`、`--local` を付けられません。
+- 形式は `cpt-document` が Content-Type、リダイレクト後の URL のパスの拡張子、本文の先頭 1 KiB の順で判定します。CSV にも使われる `application/vnd.ms-excel` の場合は、対応する拡張子を優先し、なければ XLS として読みます。本文から推定するときは、PDF を先に識別し、空白類以外の ASCII 制御文字を含むデータはテキストとして扱いません。HTML は先頭の BOM、空白、コメントを除いた位置で文書型宣言か html 開始タグを確認します。
+- URL には `-o`、`--images`、`--ocr`、`--into`、`--local` を付けられません。
 
 ## 調べる
 

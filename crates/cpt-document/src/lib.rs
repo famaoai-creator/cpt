@@ -16,12 +16,14 @@ mod pdf_lowlevel;
 mod pptx_filter;
 mod render;
 mod text;
+mod url;
 
 pub use check::{check_read, Finding};
 pub use design::{parse_design, render_design, DesignDocument, DesignSection};
 pub use images::{extract_images, image_fingerprint, ExtractedImage, ExtractedImages};
 pub use model::{DocumentImage, DocumentOcr, DocumentRead, DocumentSection, DocumentTable, ReadOutput};
 pub use render::{render_markdown, RenderReport, RenderTarget};
+pub use url::url_extension;
 
 use std::path::Path;
 
@@ -136,29 +138,10 @@ pub fn check_ocr_input(input: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const EXTENSIONS: &[&str] =
+    &["pptx", "docx", "xlsx", "xlsm", "doc", "xls", "ppt", "pdf", "html", "htm", "txt", "md", "markdown", "log", "toml", "csv", "tsv", "json", "yaml", "yml"];
+
 /// Whether this extension has a cpt-document reader.
 pub fn supported_extension(ext: &str) -> bool {
-    matches!(
-        ext,
-        "pptx"
-            | "docx"
-            | "xlsx"
-            | "xlsm"
-            | "doc"
-            | "xls"
-            | "ppt"
-            | "pdf"
-            | "html"
-            | "htm"
-            | "txt"
-            | "md"
-            | "markdown"
-            | "log"
-            | "toml"
-            | "csv"
-            | "tsv"
-            | "json"
-            | "yaml"
-            | "yml"
-    )
+    EXTENSIONS.contains(&ext)
 }
