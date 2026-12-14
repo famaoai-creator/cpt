@@ -226,18 +226,9 @@ pub fn parents_argv(os: Os, pid: u32) -> Vec<String> {
     cpt_adapter::driver::process::parents_argv(os.name(), pid)
 }
 
-/// The fields of `/proc/<pid>/stat` after the command name (which may hold spaces and
-/// parentheses): state is [0], parent [1], start time (clock ticks after boot) [19].
-pub fn proc_stat_fields(stat: &str) -> Option<Vec<&str>> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    Some(rest.split_whitespace().collect())
-}
-
-/// Whether a `tasklist /FO CSV /NH` answer lists `pid`.
-pub fn tasklist_has(out: &str, pid: u32) -> bool {
-    let want = format!("\"{pid}\"");
-    out.lines().any(|l| l.split(',').nth(1) == Some(want.as_str()))
-}
+// How each OS's answers read is the process driver's (`cpt_adapter::driver::process`):
+// this runs the commands and reads the files, and decides what the answers mean for cpt.
+use cpt_adapter::driver::process as answers;
 
 fn quiet(argv: &[String]) -> Option<std::process::Output> {
     let (program, args) = argv.split_first()?;
@@ -245,7 +236,7 @@ fn quiet(argv: &[String]) -> Option<std::process::Output> {
 }
 
 fn proc_stat(pid: u32) -> Option<String> {
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+    std::fs::read_to_string(answers::proc_stat_path(pid)).ok()
 }
 
 /// Whether process `pid` runs on this machine (a zombie does not).
@@ -254,12 +245,13 @@ pub fn alive(pid: u32) -> bool {
         return false;
     }
     match Os::host() {
-        Os::Linux => proc_stat(pid).and_then(|s| proc_stat_fields(&s).map(|f| f.first() != Some(&"Z"))).unwrap_or(false),
-        Os::Win32 => quiet(&alive_argv(Os::Win32, pid)).is_some_and(|o| tasklist_has(&String::from_utf8_lossy(&o.stdout), pid)),
+        Os::Linux => proc_stat(pid).is_some_and(|s| answers::proc_stat_alive(&s)),
+        Os::Win32 => quiet(&alive_argv(Os::Win32, pid))
+            .is_some_and(|o| answers::alive_answer(Os::Win32.name(), &String::from_utf8_lossy(&o.stdout), o.status.success(), pid)),
         #[cfg(unix)]
         _ => i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw).is_some_and(|p| rustix::process::test_kill_process(p).is_ok()),
         #[cfg(not(unix))]
-        os => quiet(&alive_argv(os, pid)).is_some_and(|o| o.status.success()),
+        os => quiet(&alive_argv(os, pid)).is_some_and(|o| answers::alive_answer(os.name(), &String::from_utf8_lossy(&o.stdout), o.status.success(), pid)),
     }
 }
 
@@ -267,7 +259,7 @@ pub fn alive(pid: u32) -> bool {
 /// and differs for a later one given the same pid. `None`: it does not run.
 pub fn started(pid: u32) -> Option<String> {
     let text = match Os::host() {
-        Os::Linux => proc_stat_fields(&proc_stat(pid)?)?.get(19)?.to_string(),
+        Os::Linux => answers::proc_stat_started(&proc_stat(pid)?)?,
         os => {
             let o = quiet(&started_argv(os, pid))?;
             if !o.status.success() {
@@ -299,26 +291,12 @@ impl Ancestry {
     }
 }
 
-/// Windows must positively report the end of the chain. Keep any complete
-/// prefix even on failure, since a launch in it is sufficient evidence.
+/// Windows must positively report the end of the chain (the driver reads its answer).
 fn windows_ancestry(stdout: &[u8], success: bool, max: usize) -> Ancestry {
-    let mut out = Vec::new();
-    let text = String::from_utf8_lossy(stdout);
-    let mut lines = text.lines();
-    while let Some(line) = lines.next() {
-        let Ok(pid) = line.trim().parse::<u32>() else { break };
-        if pid == 0 {
-            if success && lines.next().is_none() {
-                return Ancestry::Whole(out);
-            }
-            break;
-        }
-        if out.len() == max {
-            break;
-        }
-        out.push(pid);
+    match answers::windows_parents(&String::from_utf8_lossy(stdout), success, max) {
+        (chain, true) => Ancestry::Whole(chain),
+        (chain, false) => Ancestry::Cut(chain),
     }
-    Ancestry::Cut(out)
 }
 
 /// The parents of `pid`, nearest first, up to `max` (stopping before pid 1 and 0), and
@@ -339,14 +317,14 @@ pub fn ancestry(pid: u32, max: usize) -> Ancestry {
                     return Ancestry::Cut(out);
                 }
                 let parent = if os == Os::Linux {
-                    proc_stat(p).and_then(|s| proc_stat_fields(&s)?.get(1)?.parse::<u32>().ok())
+                    proc_stat(p).and_then(|s| answers::proc_stat_parent(&s))
                 } else {
                     match quiet(&parents_argv(os, p)) {
                         // A refused or failed look-up cuts the chain here; so does an
                         // answer that is not a number (the look-up's output is not trusted).
-                        Some(o) if o.status.success() => match String::from_utf8_lossy(&o.stdout).trim().parse::<u32>() {
-                            Ok(q) => Some(q),
-                            Err(_) => return Ancestry::Cut(out),
+                        Some(o) if o.status.success() => match answers::parent_answer(&String::from_utf8_lossy(&o.stdout)) {
+                            Some(q) => Some(q),
+                            None => return Ancestry::Cut(out),
                         },
                         _ => return Ancestry::Cut(out),
                     }
@@ -575,11 +553,11 @@ fn job_env_kept(os: Os) -> &'static [&'static str] {
 pub fn job_env_moved(os: Os) -> &'static [(&'static str, &'static str)] {
     match os {
         Os::Win32 => &[("USERPROFILE", "home"), ("HOME", "home"), ("APPDATA", "config"), ("LOCALAPPDATA", "cache"), ("TEMP", "tmp"), ("TMP", "tmp")],
-        // Foundation finds the home folder from the user database, not HOME (Vision keeps
-        // its cache in ~/Library/Caches/<program>): this moves it too.
+        // Foundation finds the home folder from the user database, not HOME
+        // (driver::process::FOUNDATION_HOME): this moves it too.
         Os::Darwin => &[
             ("HOME", "home"),
-            ("CFFIXED_USER_HOME", "home"),
+            (answers::FOUNDATION_HOME, "home"),
             ("TMPDIR", "tmp"),
             ("XDG_CACHE_HOME", "cache"),
             ("XDG_CONFIG_HOME", "config"),
@@ -1005,13 +983,11 @@ mod tests {
     }
 
     #[test]
-    fn windows_requires_a_successful_explicit_end_and_keeps_the_valid_prefix() {
+    fn a_windows_chain_is_whole_only_when_the_driver_read_its_end() {
+        // The reading itself is the process driver's (and tested there).
         assert!(matches!(windows_ancestry(b"7\r\n2\r\n0\r\n", true, 2), Ancestry::Whole(c) if c == [7, 2]));
-        assert!(matches!(windows_ancestry(b"", true, 64), Ancestry::Cut(c) if c.is_empty()));
-        for (output, success) in [("7", true), ("7\nbad\n0", true), ("7\n0\n3", true), ("7\n0", false), ("7", false)] {
-            assert!(matches!(windows_ancestry(output.as_bytes(), success, 64), Ancestry::Cut(c) if c == [7]));
-        }
-        assert!(matches!(windows_ancestry(b"7\n2\n0", true, 1), Ancestry::Cut(c) if c == [7]));
+        assert!(matches!(windows_ancestry(b"7\n0", false, 64), Ancestry::Cut(c) if c == [7]));
+        assert!(matches!(windows_ancestry(b"7\xff\n0", true, 64), Ancestry::Cut(c) if c.is_empty()), "not UTF-8: read lossily, not trusted");
     }
 
     #[test]
@@ -1023,12 +999,6 @@ mod tests {
         assert_eq!(started_argv(Os::Darwin, 7)[..3], ["/bin/ps", "-o", "lstart="]);
         assert!(started_argv(Os::Win32, 7)[4].contains("Get-Process -Id 7"));
         assert!(parents_argv(Os::Win32, 7)[4].contains("ParentProcessId"));
-        // /proc/<pid>/stat: a command name with spaces and parentheses does not shift fields.
-        let stat = "123 (my (odd) prog) S 77 123 123 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 98765 0 0";
-        let f = proc_stat_fields(stat).unwrap();
-        assert_eq!((f[0], f[1], f[19]), ("S", "77", "98765"));
-        assert!(tasklist_has("\"cpt.exe\",\"4242\",\"Console\",\"1\",\"9,000 K\"\r\n", 4242));
-        assert!(!tasklist_has("INFO: No tasks are running which match the specified criteria.", 4242));
         // This process, on this machine.
         let me = std::process::id();
         assert!(alive(me));

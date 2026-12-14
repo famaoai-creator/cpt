@@ -165,8 +165,10 @@ pub(super) fn run(
     }
     let mut cmd = crate::platform::confine_native(&c, &inner, net_client().as_deref())?;
     cmd.env_clear().envs(vars).env(job.home_var, &home).current_dir(&work);
-    if job.home_var == "HOME" && reg.facts.os == crate::platform::Os::Darwin {
-        cmd.env("CFFIXED_USER_HOME", &home);
+    if job.home_var == "HOME" {
+        for alias in cpt_adapter::driver::process::home_aliases(reg.facts.os.name()) {
+            cmd.env(alias, &home);
+        }
     }
     for (k, v) in job.env {
         cmd.env(k, v);
