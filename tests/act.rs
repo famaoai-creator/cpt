@@ -1115,7 +1115,107 @@ fn a_write_its_matter_left_behind_takes_nothing_from_the_rules_daily() {
     let (ok, v, all) = t.cpt(&["autonomy", "tick"]);
     assert!(ok, "{all}");
     assert_eq!(t.seen().iter().map(|s| s["args"].clone()).collect::<Vec<_>>(), [json!({ "title": "second" })], "{v}");
-    assert!(v["acts"].as_array().unwrap().iter().any(|a| a["not_done"].as_str().is_some_and(|w| w.contains("state review"))), "{v}");
+    assert!(v["acts"].as_array().unwrap().iter().any(|a| a["closed"] == "matter m1 left state draft for review"), "{v}");
+}
+
+/// The open act questions of the person's queue.
+fn open_acts(t: &T, now: i64) -> usize {
+    cpt::queue::sync(&t.root, &t.state, now).unwrap().iter().filter(|q| q.state == cpt::queue::State::Open && q.decision == "act").count()
+}
+
+/// A write still waiting when its matter ends is closed by cpt, whoever it waited for: the
+/// person (the matter reached its final state) or a rule in the shadow (the matter was
+/// abandoned). The fate and the log say why, by whom and when; the queue asks no more.
+#[test]
+fn a_waiting_write_is_closed_by_cpt_when_its_matter_ends_and_the_queue_asks_no_more() {
+    // Waiting for the person; a person moves the matter to its final state.
+    let t = T::new();
+    t.use_process(&format!("{LOOP}\n[[edge]]\nfrom = \"draft\"\nto = \"done\"\ncause = {{ person = true }}\n"));
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    assert!(text(&t.call("r1", "create_issue", json!({ "title": "x" }))).contains("Not done yet"));
+    assert_eq!(open_acts(&t, 1), 1);
+    let c = cpt::intake::compartments(&t.root).unwrap().into_iter().find(|c| c.id.as_str() == "company-b").unwrap();
+    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "done", "", "person:test").unwrap();
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    let a = t.acts().remove(0);
+    let why = "matter m1 ended: done (in state done)";
+    assert_eq!((a["status"].as_str(), a["closed"].as_str(), a["by"].as_str()), (Some("closed"), Some(why), Some("cpt")), "{a}");
+    let closed = t.log().into_iter().find(|l| l["event"] == "closed").expect("the closing is in the log");
+    assert_eq!((closed["by"].as_str(), closed["why"].as_str()), (Some("cpt"), Some(why)), "{closed}");
+    assert!(closed["time"].is_string(), "{closed}");
+    assert_eq!(open_acts(&t, 2), 0);
+    // Closed, not waiting: nobody decides it any more.
+    let (ok, _, all) = t.cpt(&["act", "withdraw", a["act"].as_str().unwrap()]);
+    assert!(!ok && all.contains("not pending"), "{all}");
+
+    // Waiting for a rule in the shadow; the matter is abandoned.
+    let t = T::new();
+    t.use_process(LOOP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\n");
+    assert!(text(&t.call("r1", "create_issue", json!({ "title": "x" }))).contains("shadow"));
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m1", "--reason", "its pull request closed"]);
+    assert!(ok, "{all}");
+    let acts = t.decide();
+    assert!(acts.iter().any(|a| a["closed"] == "matter m1 ended: abandoned"), "{acts:?}");
+    assert_eq!(t.acts()[0]["status"], "closed");
+    assert_eq!(open_acts(&t, 3), 0);
+    assert!(t.seen().is_empty());
+
+    // A write asked in no matter is left as it is.
+    let t = T::new();
+    t.launch("r1", None);
+    assert!(text(&t.call("r1", "create_issue", json!({ "title": "x" }))).contains("Not done yet"));
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.acts()[0]["status"], "pending");
+}
+
+/// A merge waiting for its rule's key when its matter is abandoned: a program's delivery is
+/// refused and closes it, and no tick turns the key (it would say OK here): nothing is merged.
+#[test]
+fn a_merge_waiting_for_its_key_is_closed_when_its_matter_ends_and_no_key_is_turned() {
+    let t = T::at_merge(SHIP, "VERDICT: OK");
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m1", "--reason", "its pull request closed"]);
+    assert!(ok, "{all}");
+    let merge = t.acts().into_iter().find(|a| a["tool"] == "fake:merge").unwrap();
+    let (ok, _, all) = t.cpt(&["act", "deliver", merge["act"].as_str().unwrap()]);
+    assert!(!ok && all.contains("matter m1 ended: abandoned") && all.contains("it is closed"), "{all}");
+    let acts = t.decide();
+    assert!(acts.iter().all(|a| a["by"].is_null() && a["outcome"].is_null()), "{acts:?}");
+    assert_eq!(t.seen().iter().filter(|s| s["tool"] == "merge").count(), 0, "nothing was merged");
+    let merge = t.acts().into_iter().find(|a| a["tool"] == "fake:merge").unwrap();
+    assert_eq!(merge["status"], "closed", "{merge}");
+    let events: Vec<String> = t.log().iter().filter(|l| l["ctool"] == "merge").map(|l| l["event"].as_str().unwrap().to_owned()).collect();
+    assert_eq!(events, ["asked", "closed"]);
+}
+
+/// A write waiting when its matter moves to another state is closed. Back in that state, the
+/// new stay asks anew and only its own write is made; the old one stays closed.
+#[test]
+fn a_waiting_write_is_closed_when_its_matter_leaves_its_state_and_stays_closed_when_it_comes_back() {
+    let t = T::new();
+    t.use_process(LOOP);
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    assert!(text(&t.call("r1", "create_issue", json!({ "title": "first" }))).contains("Not done yet"));
+    let c = cpt::intake::compartments(&t.root).unwrap().into_iter().find(|c| c.id.as_str() == "company-b").unwrap();
+    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "review", "", "person:test").unwrap();
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    let first = t.acts().remove(0);
+    assert_eq!((first["status"].as_str(), first["closed"].as_str()), (Some("closed"), Some("matter m1 left state draft for review")), "{first}");
+    cpt::matter::person_move(&t.root, &t.config, &t.state, &c, "m1", "draft", "", "person:test").unwrap();
+    assert!(text(&t.call("r1", "create_issue", json!({ "title": "second" }))).contains("Not done yet"));
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let (ok, _, all) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen().iter().map(|s| s["args"].clone()).collect::<Vec<_>>(), [json!({ "title": "second" })]);
+    let still = t.acts().into_iter().find(|a| a["act"] == first["act"]).unwrap();
+    assert_eq!(still["status"], "closed", "{still}");
 }
 
 /// An irreversible `do` (a merge) under a rule for it: a hold put on after it was asked for
