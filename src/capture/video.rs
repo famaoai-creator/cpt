@@ -29,6 +29,7 @@ impl Recording<'_> {
         let event = &self.grant.event;
         let folder = output_directory(self.place, &self.settings.output)?;
         let (kind, fps) = if self.window.is_some() { ("window", 5) } else { ("camera", 15) };
+        let artifact = if self.window.is_some() { Artifact::WindowVideo } else { Artifact::CameraVideo };
         let rate = NonZeroU32::new(fps).unwrap();
         let segment_frames = u64::from(self.settings.segment_seconds) * u64::from(fps);
         let position = |index| Stamp::at(0, index, rate).pts_us;
@@ -141,7 +142,7 @@ impl Recording<'_> {
                     if let Some(frame) = frame {
                         if origin.is_none() {
                             origin_us = video_origin_us(now_unix_us()?, frame.received.elapsed().as_micros() as u64, self.grant.start_unix);
-                            let first = folder.join(format!("{event}-{}-{kind}-video.mp4", origin_us / 1_000_000));
+                            let first = folder.join(artifact.file_name(event, origin_us / 1_000_000, None));
                             if first.symlink_metadata().is_ok() {
                                 return Err("a video segment already exists for this second; retry in a moment".into());
                             }
@@ -178,12 +179,12 @@ impl Recording<'_> {
                 }
                 let pts = position(saved);
                 let slot = (origin_us + pts) / 1_000_000;
-                let target = folder.join(format!("{event}-{slot}-{kind}-video.mp4"));
+                let target = folder.join(artifact.file_name(event, slot, None));
                 let bytes = encoder.take().unwrap().finish(total - saved, &mut || during_encoding(&mut source, &mut stopped))?;
                 let hash = audit::sha256_hex(&bytes);
                 check()?;
                 platform::publish_new_work_file(&self.place.root, &target, &bytes).map_err(|e| e.to_string())?;
-                row["event"] = json!(format!("capture-{kind}-video-recorded"));
+                row["event"] = json!(artifact.event());
                 row["access"] = json!("write");
                 row["slot"] = json!(slot);
                 row["origin_unix_us"] = json!(origin_us);

@@ -1102,13 +1102,13 @@ pub fn run(
     } else {
         let directory = output_directory(place, &settings.output)?;
         let names: Vec<(Option<&str>, String)> = if camera {
-            vec![(None, format!("{event}-{slot}-camera.jpg"))]
+            vec![(None, Artifact::Camera.file_name(event, slot, None))]
         } else if window {
-            vec![(None, format!("{event}-{slot}-window.png"))]
+            vec![(None, Artifact::Window.file_name(event, slot, None))]
         } else if settings.tracks == Tracks::Split {
-            ["mic", "loopback"].map(|track| (Some(track), format!("{event}-{slot}-{track}.wav"))).into()
+            TRACKS.map(|track| (Some(track), Artifact::Audio.file_name(event, slot, Some(track)))).into()
         } else {
-            vec![(None, format!("{event}-{slot}.wav"))]
+            vec![(None, Artifact::Audio.file_name(event, slot, None))]
         };
         let targets: Vec<_> = names.into_iter().map(|(track, name)| (track, directory.join(name))).collect();
         if targets.iter().any(|(_, target)| target.symlink_metadata().is_ok()) {
@@ -1359,7 +1359,7 @@ pub fn run(
         platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(|e| e.to_string())?;
         audit::append(
             &place.root,
-            &json!({"tool":"cpt capture-window","access":"write","event":"capture-window-recorded",
+            &json!({"tool":"cpt capture-window","access":"write","event":Artifact::Window.event(),
             "event_id":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash,
             "registration_sha256":reg.sha256}),
         )?;
@@ -1435,7 +1435,7 @@ pub fn run(
             }
             let files: Files = if settings.tracks == Tracks::Split && !probe {
                 let [mic_wav, loopback_wav] = pcm.split_wavs()?;
-                vec![(Some("mic"), mic_wav), (Some("loopback"), loopback_wav)]
+                vec![(Some(TRACKS[0]), mic_wav), (Some(TRACKS[1]), loopback_wav)]
             } else {
                 vec![(None, pcm.wav()?)]
             };
@@ -1500,7 +1500,7 @@ pub fn run(
     for ((track, bytes), (_, target)) in files.iter().zip(&targets) {
         let hash = audit::sha256_hex(bytes);
         platform::publish_new_work_file(&place.root, target, bytes).map_err(|e| e.to_string())?;
-        let mut row = json!({"tool":tool,"access":"write","event":if camera {"capture-camera-recorded"} else {"capture-audio-recorded"},
+        let mut row = json!({"tool":tool,"access":"write","event":if camera {Artifact::Camera} else {Artifact::Audio}.event(),
             "event_id":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash});
         if !camera {
             row["capture_requested_unix_ms"] = details["capture_requested_unix_ms"].clone();
@@ -1593,7 +1593,7 @@ fn screen(
         return Ok(json!({"event":event,"status":"already-taken","slot":slot}));
     }
     let directory = output_directory(place, &settings.output)?;
-    let target = directory.join(format!("{event}-{slot}-screen.png"));
+    let target = directory.join(Artifact::Screen.file_name(event, slot, None));
     if target.symlink_metadata().is_ok() {
         return Ok(json!({"event":event,"status":"already-present","slot":slot}));
     }
@@ -1629,7 +1629,7 @@ fn screen(
     authorize()?;
     platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(|e| e.to_string())?;
     row["access"] = json!("write");
-    row["event"] = json!("capture-screen-recorded");
+    row["event"] = json!(Artifact::Screen.event());
     row["path"] = json!(target);
     audit::append(&place.root, &row)?;
     Ok(json!({"event":event,"status":"recorded","slot":slot,"path":target,"sha256":hash,"captured_unix":now,"any_window":any_window}))
@@ -1673,6 +1673,60 @@ fn expire(place: &work::Place, settings: &Settings, now: i64) -> Result<Value, S
         removed.push(json!({"event_id":row["event_id"],"slot":slot,"path":path}));
     }
     Ok(json!({"status":"expired","keep_days":days,"before_unix":before,"removed":removed}))
+}
+
+/// What a capture writes: each kind of file, the audit event that records it, and how its
+/// file is named. The one table of these names: the writers and the check of what a grant
+/// covers both read it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Artifact {
+    Audio,
+    Window,
+    Camera,
+    CameraVideo,
+    WindowVideo,
+    Screen,
+}
+
+/// The tracks of a split recording.
+const TRACKS: [&str; 2] = ["mic", "loopback"];
+
+impl Artifact {
+    const ALL: [Artifact; 6] = [Artifact::Audio, Artifact::Window, Artifact::Camera, Artifact::CameraVideo, Artifact::WindowVideo, Artifact::Screen];
+
+    /// Its audit event, its kind, and the end of its file's name.
+    const fn names(self) -> (&'static str, &'static str, &'static str) {
+        match self {
+            Artifact::Audio => ("capture-audio-recorded", "audio", ".wav"),
+            Artifact::Window => ("capture-window-recorded", "window", "-window.png"),
+            Artifact::Camera => ("capture-camera-recorded", "camera", "-camera.jpg"),
+            Artifact::CameraVideo => ("capture-camera-video-recorded", "camera-video", "-camera-video.mp4"),
+            Artifact::WindowVideo => ("capture-window-video-recorded", "window-video", "-window-video.mp4"),
+            Artifact::Screen => ("capture-screen-recorded", "screen", "-screen.png"),
+        }
+    }
+
+    /// The audit event that records a file of this kind.
+    pub(crate) const fn event(self) -> &'static str {
+        self.names().0
+    }
+
+    pub(crate) const fn kind(self) -> &'static str {
+        self.names().1
+    }
+
+    /// The kind an audit event records, if it records a capture's file.
+    pub(crate) fn of_event(event: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.event() == event)
+    }
+
+    /// The file's name: `<event id>-<slot>[-<track>]<end>`; only audio has tracks.
+    pub(crate) fn file_name(self, event: &str, slot: impl std::fmt::Display, track: Option<&str>) -> String {
+        match track {
+            Some(t) => format!("{event}-{slot}-{t}{}", self.names().2),
+            None => format!("{event}-{slot}{}", self.names().2),
+        }
+    }
 }
 
 /// The recording folder (`output`, under work/, no link, in this compartment).
@@ -1843,22 +1897,12 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
             continue;
         }
         evidence.observe(&row, grant.start_unix..grant.end_unix, window_slot.is_some());
-        let track = match (row["event"].as_str(), row["track"].as_str()) {
-            (Some("capture-audio-recorded"), Some("mic")) => "mic",
-            (Some("capture-audio-recorded"), Some("loopback")) => "loopback",
-            (Some("capture-audio-recorded"), Some(_)) => return Err("a recording names an unknown track".into()),
-            _ => "",
+        let Some(artifact) = row["event"].as_str().and_then(Artifact::of_event) else { continue };
+        let track = match (artifact, row["track"].as_str()) {
+            (Artifact::Audio, Some(t)) => Some(TRACKS.into_iter().find(|k| *k == t).ok_or("a recording names an unknown track")?),
+            _ => None,
         };
-        let (kind, suffix) = match row["event"].as_str() {
-            Some("capture-audio-recorded") if track.is_empty() => ("audio", ".wav".to_owned()),
-            Some("capture-audio-recorded") => ("audio", format!("-{track}.wav")),
-            Some("capture-window-recorded") => ("window", "-window.png".into()),
-            Some("capture-camera-recorded") => ("camera", "-camera.jpg".into()),
-            Some("capture-camera-video-recorded") => ("camera-video", "-camera-video.mp4".into()),
-            Some("capture-window-video-recorded") => ("window-video", "-window-video.mp4".into()),
-            Some("capture-screen-recorded") => ("screen", "-screen.png".into()),
-            _ => continue,
-        };
+        let kind = artifact.kind();
         let slot = row["slot"].as_i64().ok_or("capture artifact has no slot")?;
         if window_slot.is_some_and(|(expected_slot, registration)| kind != "window" || slot != expected_slot || row["registration_sha256"] != registration) {
             continue;
@@ -1867,7 +1911,7 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
         if !(grant.start_unix..grant.end_unix).contains(&slot) || (kind != "screen" && !kind.ends_with("-video") && (slot - grant.start_unix) % segment != 0) {
             continue;
         }
-        let filename = format!("{}-{slot}{suffix}", grant.event);
+        let filename = artifact.file_name(&grant.event, slot, track);
         let path = directory.join(&filename);
         if row["path"].as_str().map(std::path::Path::new) != Some(path.as_path()) {
             return Err("audit path does not match the granted capture artifact".into());
@@ -1888,7 +1932,7 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
             Err(error) => return Err(error.to_string().into()),
         };
         let mut artifact = json!({"kind":kind,"slot":slot,"file":filename,"status":status,"sha256":expected});
-        if !track.is_empty() {
+        if let Some(track) = track {
             artifact["track"] = json!(track);
         }
         if row["closed_early"] == true {
@@ -1912,7 +1956,7 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
         if kind == "screen" {
             artifact["captured_unix"] = row["captured_unix"].clone();
         }
-        evidence.add(slot, kind, track, artifact);
+        evidence.add(slot, kind, track.unwrap_or_default(), artifact);
     }
     let missing_audio_slots = evidence.missing_audio_slots(grant.start_unix..grant.end_unix, seconds);
     let finished = evidence.finished();
@@ -1926,6 +1970,18 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_table_names_every_capture_file_and_its_event() {
+        let names: Vec<String> = Artifact::ALL.into_iter().map(|a| a.file_name("ev", 60, None)).collect();
+        assert_eq!(names, ["ev-60.wav", "ev-60-window.png", "ev-60-camera.jpg", "ev-60-camera-video.mp4", "ev-60-window-video.mp4", "ev-60-screen.png"]);
+        assert_eq!(TRACKS.map(|t| Artifact::Audio.file_name("ev", 60, Some(t))), ["ev-60-mic.wav", "ev-60-loopback.wav"]);
+        for a in Artifact::ALL {
+            assert_eq!(Artifact::of_event(a.event()), Some(a), "each event names its kind");
+            assert_eq!(a.event(), format!("capture-{}-recorded", a.kind()));
+        }
+        assert_eq!(Artifact::of_event("capture-audio-start"), None);
+    }
 
     /// A tree whose company-a records under media.toml `settings` (as JSON), and who starts
     /// an ad hoc recording: the person.
