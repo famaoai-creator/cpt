@@ -10,7 +10,7 @@ use std::sync::atomic::{
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use cpt_client::pcm::{Resampler, SAMPLE_RATE as INPUT_RATE};
+use cpt_client::pcm::{meter, Resampler, SAMPLE_RATE as INPUT_RATE};
 const STALL: Duration = Duration::from_millis(400);
 
 /// The host's check, called while waiting: an error (revoked, over budget) stops playback.
@@ -38,13 +38,9 @@ struct State {
 // callback can already have handed off one buffer to the OS when reset arrives.
 type Frame = (usize, f32);
 
-// Best-effort presentation metadata. No allocation, locking or IO on the callback.
+// Best-effort presentation metadata (`cpt_client::pcm::meter`). No allocation, locking or
+// IO on the callback.
 type Level = (usize, usize, usize);
-const MAX_METER_DELAY_MS: usize = 5_000;
-
-fn clamp_meter_delay(due_ms: usize, elapsed_ms: usize) -> usize {
-    due_ms.saturating_sub(elapsed_ms).min(MAX_METER_DELAY_MS)
-}
 
 struct Meter {
     stop: Arc<AtomicBool>,
@@ -58,7 +54,7 @@ impl Meter {
         let writer = std::thread::spawn(move || loop {
             let done = end.load(Acquire);
             while let Ok((generation, due_ms, level)) = input.pop() {
-                let delay_ms = clamp_meter_delay(due_ms, opened.elapsed().as_millis() as usize);
+                let delay_ms = meter::delay(due_ms, opened.elapsed().as_millis() as usize);
                 if writeln!(std::io::stdout().lock(), "@{generation} {delay_ms} {level}").is_err() {
                     return;
                 }
@@ -146,8 +142,8 @@ impl Renderer {
         }
         if signal {
             let due = self.opened.elapsed().saturating_add(latency).as_millis().saturating_add(1);
-            if let Some(meter) = &mut self.meter {
-                let _ = meter.push((generation, due as usize, (peak.min(1.) * 1000.) as usize));
+            if let Some(levels) = &mut self.meter {
+                let _ = levels.push((generation, due as usize, meter::level(peak)));
             }
             self.state.presentation_ms.store(due.try_into().unwrap_or(usize::MAX), Relaxed);
             self.state.nonzero.fetch_add(nonzero, Relaxed);
@@ -471,13 +467,6 @@ mod tests {
             assert!((out[0] - expected_out).abs() < 1e-6);
             assert!((out[2] + expected_out).abs() < 1e-6);
         }
-    }
-
-    #[test]
-    fn clamp_meter_delay_bounds_large_latency_spikes() {
-        assert_eq!(clamp_meter_delay(12_000, 1_000), MAX_METER_DELAY_MS);
-        assert_eq!(clamp_meter_delay(500, 1_000), 0);
-        assert_eq!(clamp_meter_delay(1_250, 1_000), 250);
     }
 
     #[test]

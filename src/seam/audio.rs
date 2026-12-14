@@ -197,15 +197,8 @@ fn read_capture(inputs: &mut [CapturePipe], output: &mut [u8]) -> std::io::Resul
     if [(&*left), (&*right)].iter().any(|input| !input.eof && input.filled < input.frame.len()) {
         return Err(ErrorKind::WouldBlock.into());
     }
-    if left.filled != right.filled || !left.filled.is_multiple_of(2) {
-        return Err(Error::new(ErrorKind::InvalidData, "audio devices returned different PCM frame counts"));
-    }
-    let length = left.filled * 2;
-    for (index, stereo) in output[..length].as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let offset = index * 2;
-        stereo[..2].copy_from_slice(&left.frame[offset..offset + 2]);
-        stereo[2..].copy_from_slice(&right.frame[offset..offset + 2]);
-    }
+    let length = cpt_client::pcm::interleave(&[&left.frame[..left.filled], &right.frame[..right.filled]], output)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidData, "audio devices returned different PCM frame counts"))?;
     left.filled = 0;
     right.filled = 0;
     Ok(length)
@@ -339,8 +332,8 @@ mod tests {
 
     #[test]
     fn device_diagnostics_are_mapped_without_exposing_backend_output() {
-        assert_eq!(device_failure("Selected framerate (30.000000) is not supported by the device."), "camera does not support the configured frame rate");
-        assert_eq!(device_failure("Error opening input: Permission denied"), "the operating system refused device access");
+        assert_eq!(device_failure(b"Selected framerate (30.000000) is not supported by the device."), "camera does not support the configured frame rate");
+        assert_eq!(device_failure(b"Error opening input: Permission denied"), "the operating system refused device access");
     }
 
     #[cfg(unix)]
@@ -376,6 +369,23 @@ mod tests {
         let error = forward_pcm(vec![input], &mut pcm, Duration::from_secs(3), 4096, 4, authorize, || Ok(false)).unwrap_err();
         assert_eq!(error, "capture authorization revoked");
         assert!(pcm.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_mono_inputs_become_one_stereo_stream_or_fail_when_they_differ() {
+        let input = |bytes: &str| {
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("printf '{bytes}'")]);
+            CapturePipe::start(command).unwrap()
+        };
+        let mut pcm = Vec::new();
+        let inputs = vec![input("\\001\\002\\003\\004"), input("\\005\\006\\007\\010")];
+        let frames = forward_pcm(inputs, &mut pcm, Duration::from_secs(5), 1024, 4, || Ok(()), || Ok(false)).unwrap();
+        assert_eq!((frames, pcm), (2, vec![1, 2, 5, 6, 3, 4, 7, 8]));
+        let inputs = vec![input("\\001\\002\\003\\004"), input("\\005\\006")];
+        let error = forward_pcm(inputs, &mut Vec::new(), Duration::from_secs(5), 1024, 4, || Ok(()), || Ok(false)).unwrap_err();
+        assert!(error.contains("different PCM frame counts"), "{error}");
     }
 
     #[cfg(unix)]

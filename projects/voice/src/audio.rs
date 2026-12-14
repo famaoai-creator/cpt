@@ -1,6 +1,6 @@
 //! Shared PCM framing, synthesis validation and voice activity.
 use super::{Result, SAMPLE_RATE};
-use cpt_client::pcm::{FRAME_MS, FRAME_SAMPLES as FRAME, PACKET_BYTES};
+use cpt_client::pcm::{encode, peak, rms_reaches, samples, FRAME_MS, FRAME_SAMPLES as FRAME, PACKET_BYTES};
 use hound::{SampleFormat, WavReader, WavSpec};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -40,11 +40,8 @@ impl VoiceActivity {
 
     pub(super) fn detects(self, samples: &[i16]) -> bool {
         match self {
-            Self::Peak(level) => samples.iter().any(|sample| sample.unsigned_abs() >= level),
-            Self::Rms(level) => {
-                let energy = samples.iter().map(|&sample| i64::from(sample).pow(2) as u64).sum::<u64>();
-                !samples.is_empty() && energy >= u64::from(level).pow(2) * samples.len() as u64
-            }
+            Self::Peak(level) => peak(samples.iter().copied()) >= level,
+            Self::Rms(level) => !samples.is_empty() && rms_reaches(samples.iter().copied(), level),
         }
     }
 }
@@ -68,8 +65,7 @@ pub(super) async fn read_input(mut input: impl AsyncReadExt + Unpin, tx: mpsc::S
                 }
                 let mut pcm = [0; FRAME * 2];
                 input.read_exact(&mut pcm[..size - 16]).await?;
-                let samples = pcm[..size - 16].as_chunks::<2>().0.iter().map(|&pair| i16::from_le_bytes(pair)).collect();
-                tx.send(samples).await.map_err(|_| "voice input closed")?;
+                tx.send(samples(&pcm[..size - 16]).collect()).await.map_err(|_| "voice input closed")?;
                 sequence += 1;
             }
             (2, 14) => {
@@ -99,9 +95,7 @@ pub(super) async fn send_pcm(output: &mut (impl AsyncWriteExt + Unpin), sequence
     } else {
         (1, 16)
     };
-    for (pair, sample) in body[offset..].as_chunks_mut::<2>().0.iter_mut().zip(samples) {
-        *pair = sample.to_le_bytes();
-    }
+    encode(samples, &mut body[offset..]);
     packet(output, kind, &body[..offset + samples.len() * 2]).await
 }
 

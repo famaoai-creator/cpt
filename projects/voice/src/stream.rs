@@ -22,7 +22,7 @@ const AUDIO: u8 = 1;
 const CONTROL: u8 = 2;
 const RESPONSE_AUDIO: u8 = 3;
 const MAX_CONTROL: usize = 8192;
-const SIGNAL_RMS_PCM: u64 = 200;
+const SIGNAL_RMS_PCM: u16 = 200;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -1187,9 +1187,7 @@ fn finish_response_captions(captions: &mut History<Value>, response_id: u64, sta
 }
 
 fn has_signal(pcm: &[u8]) -> bool {
-    let samples = pcm.as_chunks::<2>().0;
-    let energy = samples.iter().map(|sample| u64::from(i16::from_le_bytes(*sample).unsigned_abs()).pow(2)).sum::<u64>();
-    energy >= SIGNAL_RMS_PCM.pow(2) * samples.len() as u64
+    cpt_client::pcm::rms_reaches(cpt_client::pcm::samples(pcm), SIGNAL_RMS_PCM)
 }
 
 async fn record(
@@ -1203,8 +1201,8 @@ async fn record(
     events::pcm(pcm);
     if let Some(sink) = sink {
         let mut samples = sink.get_i16_writer((pcm.len() / 2) as u32);
-        for raw in pcm.as_chunks::<2>().0 {
-            samples.write_sample(i16::from_le_bytes(*raw));
+        for sample in cpt_client::pcm::samples(pcm) {
+            samples.write_sample(sample);
         }
         samples.flush()?;
     }

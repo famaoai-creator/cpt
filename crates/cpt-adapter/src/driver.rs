@@ -26,10 +26,12 @@ pub mod archives;
 pub mod calendar;
 pub mod devices;
 pub mod media;
+pub mod packages;
 pub mod process;
 pub mod runtimes;
 pub mod sandboxes;
 pub mod schedulers;
+pub mod secrets;
 pub mod solvers;
 
 use serde::{Deserialize, Serialize};

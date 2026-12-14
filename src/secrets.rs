@@ -1,8 +1,9 @@
 //! Each compartment's secrets (API keys, connector tokens), kept in the OS's credential store,
 //! not in files the agents could read. Kyberion's secret-actuator, kept to what cpt needs:
 //!
-//! * **Where**: macOS, the login keychain; Windows, the Credential Manager (both called
-//!   directly: a value is never a program's argument). Linux: a file of cpt's
+//! * **Where**: the OS's credential store where cpt uses one
+//!   ([`cpt_adapter::driver::secrets::os_store`]: macOS, the login keychain; Windows, the
+//!   Credential Manager; both called directly: a value is never a program's argument). Linux: a file of cpt's
 //!   (`<config>/secrets/<compartment>/.values.json`, 0600, in a 0700 folder), only when
 //!   `CPT_FILE_SECRETS=1` says the operator accepts it. Every session's sandbox closes the
 //!   keychain files and cpt's config folder ([`crate::platform::credential_stores`]).
@@ -37,10 +38,11 @@ impl Backend {
         if std::env::var("CPT_SECRET_BACKEND").as_deref() == Ok("file") {
             return Ok(Backend::File);
         }
-        match crate::platform::Os::host() {
-            crate::platform::Os::Darwin | crate::platform::Os::Win32 => Ok(Backend::OsStore),
-            _ if std::env::var("CPT_FILE_SECRETS").as_deref() == Ok("1") => Ok(Backend::File),
-            os => Err(format!(
+        let os = crate::platform::Os::host();
+        match os_store(os) {
+            Some(_) => Ok(Backend::OsStore),
+            None if std::env::var("CPT_FILE_SECRETS").as_deref() == Ok("1") => Ok(Backend::File),
+            None => Err(format!(
                 "cpt keeps secrets in the OS's store, which it does not use on {}: set CPT_FILE_SECRETS=1 to keep them in a file only you can read (<config>/secrets/<compartment>, 0600)",
                 os.name()
             )),
@@ -48,12 +50,17 @@ impl Backend {
     }
 
     pub fn describe(self) -> &'static str {
-        match (self, crate::platform::Os::host()) {
-            (Backend::OsStore, crate::platform::Os::Darwin) => "the login keychain",
-            (Backend::OsStore, _) => "the Windows Credential Manager",
-            (Backend::File, _) => "cpt's file (0600)",
+        match self {
+            Backend::OsStore => os_store(crate::platform::Os::host()).unwrap_or("the OS's credential store"),
+            Backend::File => "cpt's file (0600)",
         }
     }
+}
+
+/// The OS's credential store cpt keeps secrets in on `os`, by its name (the secrets
+/// driver's table): `None` where it uses none.
+fn os_store(os: crate::platform::Os) -> Option<&'static str> {
+    cpt_adapter::driver::secrets::os_store(os.name())
 }
 
 /// One stored secret, as listed: no value.

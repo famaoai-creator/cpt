@@ -455,6 +455,16 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("b\"ftyp\"", "an MP4 box read by the core"),
         ("b\"moof\"", "an MP4 box read by the core"),
         ("b\"mdat\"", "an MP4 box read by the core"),
+        // Why ffmpeg failed is cpt_adapter::driver::media::diagnose's: the core words the message.
+        // ("not authorized" and "in use" are left out: the core says them of other things.)
+        ("\"selected framerate\"", "ffmpeg's error read by the core"),
+        ("\"permission denied\"", "ffmpeg's error read by the core"),
+        ("\"access denied\"", "ffmpeg's error read by the core"),
+        ("\"operation not permitted\"", "ffmpeg's error read by the core"),
+        ("\"device or resource busy\"", "ffmpeg's error read by the core"),
+        // The camera stream's framing is cpt_adapter::driver::media::mpjpeg's.
+        ("mpjpeg\"", "a camera stream's format named by the core"),
+        ("eq_ignore_ascii_case(\"content-length\")", "a camera frame's header read by the core"),
         // How a local LLM server lists its models is cpt_adapter::detect's.
         ("output_modalities", "a model list's format"),
         // Where an agent keeps its sign-in in the person's home is its adapter's (Describe::home_private).
@@ -475,6 +485,50 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("http_headers", "a program's MCP server key"),
         // The setting that says where an agent's calls go is its adapter's (Describe::endpoint_setting).
         ("builtin::api::Api", "an agent picked out by the core"),
+        // The ACP that cpt's own agent serves is read and written by cpt_adapter::ask_event::acp_server.
+        ("\"session/new\"", "an ACP method"),
+        ("\"session/load\"", "an ACP method"),
+        ("\"session/prompt\"", "an ACP method"),
+        ("\"session/update\"", "an ACP method"),
+        ("\"session/cancel\"", "an ACP method"),
+        ("agentCapabilities", "an ACP field"),
+        ("loadSession", "an ACP field"),
+        ("authMethods", "an ACP field"),
+        ("agentInfo", "an ACP field"),
+        ("sessionUpdate", "an ACP field"),
+        ("toolCallId", "an ACP field"),
+        ("\"tool_call_update\"", "an ACP update"),
+        ("\"end_turn\"", "an ACP stop reason"),
+        // How each OS's answers about processes read is cpt_adapter::driver::process's.
+        ("tasklist", "a process listing's tool and format"),
+        ("/proc/", "a process file's path and format"),
+        ("CFFIXED_USER_HOME", "an OS's home variable (driver::process::home_aliases)"),
+        // Installer packages are cpt_adapter::driver::packages's.
+        ("pkgutil", "a package tool"),
+        ("/usr/sbin/installer", "a package tool"),
+        ("notary service", "a package signature's format"),
+        // The OS credential stores are cpt_adapter::driver::secrets's. The calls into the
+        // store (`keyring::`) are the core's I/O and stay.
+        ("Library/Keychains", "a credential store's files"),
+        (".local/share/keyrings", "a credential store's files"),
+        ("kwalletd", "a credential store's files"),
+        ("login keychain", "a credential store chosen by the core"),
+        ("Credential Manager", "a credential store chosen by the core"),
+        // How a hook's answer is written, and how an agent's hook payload reads, are the
+        // adapters' (Adapter::render, translate_hook, translate_answer; cpt_adapter::claude_*).
+        ("\"hookSpecificOutput\"", "a hook answer's shape"),
+        ("\"permissionDecision", "a hook answer's shape"),
+        ("\"continue\": false", "a hook answer's shape"),
+        ("\"continue\":false", "a hook answer's shape"),
+        ("\"decision\": \"block\"", "a hook answer's shape"),
+        ("\"decision\":\"block\"", "a hook answer's shape"),
+        ("\"decision\": \"continue\"", "an agent's hook answer"),
+        ("\"decision\":\"continue\"", "an agent's hook answer"),
+        ("\"decision\": go_on", "an agent's hook answer chosen by the core"),
+        ("\"hookEventName\"", "an agent's hook payload"),
+        ("\"conversationId\"", "an agent's hook payload"),
+        ("\"toolCall\"", "an agent's hook payload"),
+        ("antigravity", "an agent told apart by the core"),
     ];
     // Lines that may still say one of them, and why.
     // None today. Still named in the core because no extension point serves them yet:
