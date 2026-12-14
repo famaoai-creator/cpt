@@ -233,20 +233,7 @@ pub fn task_of(c: &CompartmentId, source: &str, path: &str, cands: &[Candidate])
 
 /// The compartment the answer names (`Ok(None)`: none), or why it names nothing usable.
 pub fn parse(answer: &str, cands: &[Candidate]) -> Result<Option<CompartmentId>, String> {
-    let first: String = answer
-        .trim_start_matches(|c: char| !c.is_alphanumeric())
-        .chars()
-        .take_while(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
-        .collect::<String>()
-        .to_lowercase();
-    if first == "none" {
-        return Ok(None);
-    }
-    cands
-        .iter()
-        .find(|x| x.compartment.as_str() == first)
-        .map(|x| Some(x.compartment.clone()))
-        .ok_or_else(|| format!("the classifier named {first:?}, not one of the compartments"))
+    Ok(cpt_services::triage::named(answer, cands.iter().map(|x| x.compartment.as_str()))?.map(|i| cands[i].compartment.clone()))
 }
 
 /// What became of one item.
