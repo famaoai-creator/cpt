@@ -75,11 +75,8 @@ fn only_an_action_of_the_persons_own_comes_to_their_queue_and_others_are_kept_to
     let qs = cpt::queue::sync(&root, &state, 1001).unwrap();
     let notes: Vec<_> = qs.iter().filter(|q| q.decision == "inform" && q.state == cpt::queue::State::Open).collect();
     assert_eq!(notes.len(), 1);
-    assert!(
-        notes[0].title.contains("計画を承認する") && notes[0].title.contains("due 2026-12-10") && notes[0].compartment.as_str() == "company-c",
-        "{}",
-        notes[0].title
-    );
+    let title = notes[0].title.own().unwrap_or_default();
+    assert!(title.contains("計画を承認する") && title.contains("due 2026-12-10") && notes[0].compartment.as_str() == "company-c", "{:?}", notes[0]);
     // Someone else's: kept to follow up, not in the person's queue.
     let others = triage::list(&root, &state, None, Filter::Others).unwrap();
     assert_eq!((others.len(), others[0]["who"].as_str()), (1, Some("法務部")));

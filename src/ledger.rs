@@ -499,6 +499,11 @@ pub fn affected(root: &Path, c: &CompartmentId) -> Result<Vec<Value>, String> {
 /// What a session that sees ledger records takes in: the other compartments' information
 /// they carry goes into its run, as any read would.
 pub fn note_read(root: &Path, c: &CompartmentId, run: Option<&str>, tool: &str, carries: &Origin) -> Result<(), String> {
+    note_read_for(root, c, run, tool, carries, "decision records")
+}
+
+/// [`note_read`] of what `reason` names (`carried text`: [`crate::carried::read_by`]).
+pub(crate) fn note_read_for(root: &Path, c: &CompartmentId, run: Option<&str>, tool: &str, carries: &Origin, reason: &str) -> Result<(), String> {
     let (Some(run), false) = (run, carries.is_empty()) else {
         return Ok(());
     };
@@ -506,7 +511,7 @@ pub fn note_read(root: &Path, c: &CompartmentId, run: Option<&str>, tool: &str, 
         root,
         &json!({
             "tool": tool, "access": "read", "allowed": true, "run": run, "session": c, "compartment": c,
-            "derived_from": carries, "reason": "decision records",
+            "derived_from": carries, "reason": reason,
         }),
     )
     .map(|_| ())
