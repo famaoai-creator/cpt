@@ -1,5 +1,6 @@
 //! Frame sources and a bounded, silent MP4 sink. No event policy or file destinations.
 use super::media::{named, CaptureDevices, Input};
+use cpt_adapter::driver::media::mpjpeg::{self, HeaderError};
 use cpt_adapter::driver::media::{CAMERA_VIDEO, ENCODE_VIDEO};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, Command, Stdio};
@@ -28,26 +29,22 @@ impl Drop for Worker {
     }
 }
 
+/// The most bytes of one camera frame.
+const CAMERA_FRAME_BYTES: usize = 16 * 1024 * 1024;
+
+/// The next frame of the camera stream, a JPEG of at most [`CAMERA_FRAME_BYTES`]. The
+/// stream's framing is the media driver's (`driver::media::mpjpeg`).
 fn camera_frame(r: &mut impl BufRead) -> Result<Vec<u8>, String> {
-    let mut length = None;
-    for _ in 0..8 {
-        let mut line = String::new();
-        let n = r.take(256).read_line(&mut line).map_err(|e| e.to_string())?;
-        if n == 0 || !line.ends_with('\n') {
-            return Err("camera stream ended or has an invalid frame header".into());
-        }
-        if let Some((_, value)) = line.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("content-length")) {
-            length = value.trim().parse::<usize>().ok();
-        }
-        if line.trim().is_empty() && length.is_some() {
-            let size = length.filter(|n| (1..=16 * 1024 * 1024).contains(n)).ok_or("camera frame too large")?;
-            let mut bytes = vec![0; size];
-            r.read_exact(&mut bytes).map_err(|e| e.to_string())?;
-            super::visual::validate_image(&bytes, "jpg", false)?;
-            return Ok(bytes);
-        }
-    }
-    Err("invalid camera frame header".into())
+    let size = match mpjpeg::frame_length(r) {
+        Ok(length) => Some(length).filter(|n| (1..=CAMERA_FRAME_BYTES).contains(n)).ok_or("camera frame too large")?,
+        Err(HeaderError::Ended) => return Err("camera stream ended or has an invalid frame header".into()),
+        Err(HeaderError::Invalid) => return Err("invalid camera frame header".into()),
+        Err(HeaderError::Read(e)) => return Err(e.to_string()),
+    };
+    let mut bytes = vec![0; size];
+    r.read_exact(&mut bytes).map_err(|e| e.to_string())?;
+    super::visual::validate_image(&bytes, "jpg", false)?;
+    Ok(bytes)
 }
 
 pub(crate) struct Frame {

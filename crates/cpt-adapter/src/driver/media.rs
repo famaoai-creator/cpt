@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 
 mod failure;
 pub mod mp4;
+pub mod mpjpeg;
 pub mod wav;
 
 pub use failure::{diagnose, Diagnosis, STDERR_BYTES};

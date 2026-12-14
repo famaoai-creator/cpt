@@ -126,6 +126,8 @@ options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0
 
 コマンド行を組み立てる部分と、出力を読む部分（`/proc` の読み方、`tasklist` の読み方）は、OS を引数に取る関数にしてあります。そのため、3つの OS の分をこの Mac の上で試験しています。ただし、Linux と Windows の実機ではまだ動かしておらず、Linux と Windows 向けのビルドも試していません。
 
+会議の録音とカメラのツール（ffmpeg）の出力の読み方も `driver::media` にあります。失敗したときの標準エラーから理由（フレームレート、OS の拒否、使用中、そのほか）を見分けるのは `driver::media::diagnose`（先頭の 16 KiB だけを読みます）、カメラの映像の区切り（mpjpeg の見出しと `Content-Length`）を読むのは `driver::media::mpjpeg`、MP4 の箱を読むのは `driver::media::mp4` です。CPT 本体はプロセスと時間・大きさの上限を持ち、人に見せる文を決めます。ツールの出力そのものは見せません。
+
 ### サンドボックスのドライバー
 
 サンドボックスを追加するときは、`crates/cpt-adapter/src/driver/sandboxes.rs` の組み込み登録表に、実行ファイル、必要なバージョン、ネットワークの検証方法、起動引数を組み立てる関数を登録します。オペレーターは `box.toml` の `kind` で登録済みの名前を指定できます。既定の `native` はホスト OS のドライバーを選び、`container` には `image` が必要です。ドライバーは CPT とともにビルドされ、設定から任意のラッパーを読み込むことはありません。
