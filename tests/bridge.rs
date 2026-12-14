@@ -36,6 +36,9 @@ fn fake_connector(dir: &Path) -> (PathBuf, PathBuf) {
         &script,
         r#"import sys, json, os
 seen = open(sys.argv[1], "a")
+if os.environ.get("FAKE_HUGE"):
+    sys.stdout.write("x" * (64 * 1024 * 1024 + 1) + "\n")
+    sys.stdout.flush()
 if os.environ.get("FAKE_NOISE"):
     print("starting...", flush=True)
     print('[{"jsonrpc":"2.0","id":3,"result":{}}]', flush=True)
@@ -196,6 +199,57 @@ fn what_the_connector_writes_reaches_the_agent_only_as_one_json_object() {
     assert!(out.lines().any(|l| l.contains("\"id\":3") && l.contains("ok")), "{out}");
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(stderr.contains("not passed on") && !stderr.contains("starting"), "{stderr}");
+}
+
+const LINE_LIMIT: usize = 64 << 20;
+
+#[test]
+fn a_line_over_the_limit_from_the_agent_stops_the_bridge_and_is_never_cut() {
+    let t = tree("");
+    let (child, mut stdin) = spawn_bridge(&t, &[]);
+    // The bridge stops reading one byte past the limit: the rest of the write fails.
+    let writer = std::thread::spawn(move || {
+        let _ = writeln!(stdin, "{INIT}");
+        let _ = stdin.write_all(&vec![b' '; LINE_LIMIT + 1]);
+        let _ = writeln!(stdin, "{CALL_SEARCH}");
+    });
+    let o = child.wait_with_output().unwrap();
+    let _ = writer.join();
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{stderr}");
+    assert!(stderr.contains("the agent wrote a line over 64 MiB"), "{stderr}");
+    assert!(!fs::read_to_string(t.config.join("seen.jsonl")).unwrap_or_default().contains("search"));
+}
+
+#[test]
+fn a_line_over_the_limit_from_the_connector_stops_the_bridge() {
+    let t = tree("");
+    let (o, out) = run_bridge(&t, &[("FAKE_HUGE", "1")], &[INIT, CALL_SEARCH].join("\n"));
+    let stderr = String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success(), "{stderr}");
+    assert!(stderr.contains("the connector wrote a line over 64 MiB"), "{stderr}");
+    assert!(!out.contains("xxxx"), "nothing of the line is passed on");
+}
+
+#[test]
+fn an_event_stream_line_over_the_limit_ends_the_stream_with_an_error() {
+    let mut events = Vec::new();
+    let ok = cpt::mcp_bridge::sse_events(&b"event: endpoint\ndata: /m\n\ndata: {}\n\n"[..], |e, d| {
+        events.push((e.map(str::to_owned), d.to_owned()));
+        true
+    });
+    assert_eq!(ok, Ok(()));
+    assert_eq!(events, [(Some("endpoint".to_owned()), "/m".to_owned()), (None, "{}".to_owned())]);
+    let mut huge = b"data: {}\n\ndata: ".to_vec();
+    huge.extend(std::iter::repeat_n(b'x', LINE_LIMIT));
+    let mut seen = 0;
+    let e = cpt::mcp_bridge::sse_events(&huge[..], |_, _| {
+        seen += 1;
+        true
+    })
+    .unwrap_err();
+    assert_eq!(seen, 1);
+    assert!(e.contains("the connector wrote a line over 64 MiB"), "{e}");
 }
 
 #[test]
