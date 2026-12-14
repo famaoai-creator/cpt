@@ -897,6 +897,11 @@ fn pure_policy_reads_no_clock_and_decides_the_grace_alone() {
 /// `cpt-work` restores state from what the host passes in: the decisions ledger's lines come
 /// from the host's reading of the audit log, and the views' times as values. The crate reads
 /// no clock, file, environment or process (a line's own times are read by `cpt_core::clock`).
+///
+/// Known limit: this matches substrings, so a grouped import (`use std::{fs}`,
+/// `use std::{env, fs}`) or a re-export through another path slips past it. It catches the
+/// usual spelling only; `cpt-core` is held by `#![no_std]` instead, and a parser is not
+/// worth it here (cpt-work links `cpt-client`, which needs std).
 #[test]
 fn work_replay_reads_no_clock_or_file() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
