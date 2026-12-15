@@ -6,6 +6,7 @@
 //! command that execs (`cpt run`, `cpt __with-secrets`) never does, so the program it
 //! becomes gets the signal as it is.
 //! and must stop them: `cpt ask` (its agent), `cpt talk`
+//! and must stop them: `cpt ask` (its agent, and the talk peers its run started), `cpt talk`
 //! (its members, all at once), `cpt loop run` (its loop's program) and `cpt-eval` (the `cpt`
 //! it runs). Only they [`listen`]; a command that execs (`cpt run`,
 //! `cpt __with-secrets`) never does, so the program it becomes gets the signal as it is.

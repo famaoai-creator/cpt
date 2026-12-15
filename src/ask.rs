@@ -603,22 +603,19 @@ struct Ended {
 }
 
 impl Ended {
-    /// Record the end of the launch (once its agent was stopped) and report.
-    fn record(self) -> Result<Asked, String> {
-        let launch = launch_of(crate::life::runs(&self.root)?, self.pid, self.child_started.as_deref());
+    /// The launch the agent ran in: the one with its pid and start time.
+    fn launch(&self) -> Result<Option<crate::life::Run>, String> {
+        Ok(launch_of(crate::life::runs(&self.root)?, self.pid, self.child_started.as_deref()))
+    }
+
+    /// Record the end of `launch` (the agent's, once it was stopped) and report.
+    fn record(self, launch: Option<crate::life::Run>) -> Result<Asked, String> {
         // Codex's app-server ends without its SessionEnd hook when its client goes; the
         // client knows the session ended as planned, so it records the end (after the last
         // look at what shell commands wrote).
         let reason = if crate::interrupt::by().is_some() { "cpt ask interrupted" } else { "cpt ask finished" };
-        if let Some(l) = launch.as_ref().filter(|l| l.status == crate::life::RunStatus::Running) {
-            if !crate::life::defer_end(&self.root, l, reason)? {
-                if let Some(state) = &self.state_dir {
-                    crate::diff::settle_run(&self.root, state, &l.run, &l.compartment, "Bash", true)?;
-                } else if crate::origin::foreign(&self.root, &l.compartment, &l.run)? {
-                    return Err(format!("cannot settle session {} without its state directory", l.run));
-                }
-                crate::life::end(&self.root, &l.run, reason)?;
-            }
+        if let Some(l) = &launch {
+            record_end(&self.root, self.state_dir.as_deref(), l, reason)?;
         }
         let run = launch.map(|x| x.run);
         let facts = match &run {
@@ -629,10 +626,28 @@ impl Ended {
     }
 }
 
+/// Record that launch `l` ended for `reason`, if it still runs by the log: after the last look
+/// at what shell commands wrote (with `state`), or left to the sweep while something of it
+/// may still write under another compartment's information ([`crate::life::defer_end`]).
+fn record_end(root: &Path, state: Option<&Path>, l: &crate::life::Run, reason: &str) -> Result<(), String> {
+    if l.status != crate::life::RunStatus::Running || crate::life::defer_end(root, l, reason)? {
+        return Ok(());
+    }
+    if let Some(state) = state {
+        crate::diff::settle_run(root, state, &l.run, &l.compartment, "Bash", true)?;
+    } else if crate::origin::foreign(root, &l.compartment, &l.run)? {
+        return Err(format!("cannot settle session {} without its state directory", l.run));
+    }
+    crate::life::end(root, &l.run, reason)
+}
+
 /// End several sessions at once (a talk's members; one for [`Session::close`]), with shared
 /// times, so the close takes as long for many as for one: every agent's input is closed, all
 /// have one [`CLOSE_GRACE`] to end by themselves, the rest are stopped together (asked first
-/// until the interrupt's time once cpt was interrupted, at once otherwise), one
+/// until the interrupt's time once cpt was interrupted, at once otherwise). Then the talk
+/// peers their launches started (`talk_start` of [`crate::mcp`], each in a group of its own)
+/// are stopped by their record, whatever became of the `cpt mcp` that started them (it is in
+/// the agent's group, so it was just stopped, or its agent ended it before). One
 /// [`CLOSE_GONE`] wait covers all their groups, then each end is recorded, one after
 /// another. Each session's report, in their order.
 pub fn close_all(sessions: Vec<Session>) -> Vec<Result<Asked, String>> {
@@ -643,11 +658,72 @@ pub fn close_all(sessions: Vec<Session>) -> Vec<Result<Asked, String>> {
         l.close_input();
     }
     crate::stdio_rpc::finish_all(lines, Instant::now() + CLOSE_GRACE);
+    // No more peers start now: what started them was in the groups just stopped.
+    let launches: Vec<Result<Option<crate::life::Run>, String>> = ended.iter().map(Ended::launch).collect();
+    let mut trouble = None;
+    let mut peers = Vec::new();
+    for (e, l) in ended.iter().zip(&launches) {
+        if let Ok(Some(l)) = l {
+            match peers_of(&e.root, &l.run) {
+                Ok(p) => peers.extend(p.into_iter().map(|p| (e.root.clone(), e.state_dir.clone(), p))),
+                Err(why) => trouble = Some(format!("cannot find the talk peers of {}: {why}", l.run)),
+            }
+        }
+    }
+    let stopped = stop_peers(peers.iter().map(|(_, _, p)| p));
     // What was stopped is gone a moment later; its end is recorded here, not deferred to a
     // sweep as if something of it were still writing.
-    let pids: Vec<u32> = ended.iter().map(|e| e.pid).collect();
+    let pids: Vec<u32> = ended.iter().map(|e| e.pid).chain(stopped).collect();
     wait_gone(&pids, Instant::now() + CLOSE_GONE);
-    ended.into_iter().map(Ended::record).collect()
+    for (root, state, p) in &peers {
+        if let Err(why) = record_end(root, state.as_deref(), p, "the session that started it to talk ended") {
+            trouble.get_or_insert(format!("cannot record the end of the talk peer {}: {why}", p.run));
+        }
+    }
+    let mut asked: Vec<Result<Asked, String>> = ended.into_iter().zip(launches).map(|(e, l)| l.and_then(|l| e.record(l))).collect();
+    if let (Some(why), Some(first)) = (trouble, asked.first_mut()) {
+        if first.is_ok() {
+            *first = Err(why);
+        }
+    }
+    asked
+}
+
+/// The launches still running that `run` started to talk with (recorded with `peer_of`).
+fn peers_of(root: &Path, run: &str) -> Result<Vec<crate::life::Run>, String> {
+    let mut peers = Vec::new();
+    for (peer, e) in crate::index::load(root)?.running()? {
+        if e.start["peer_of"].as_str() == Some(run) {
+            peers.extend(crate::life::run_info(root, &peer)?);
+        }
+    }
+    Ok(peers)
+}
+
+/// Stop the groups of `peers` (each heads its own, by the pid its launch recorded): asked
+/// first (SIGTERM) until the interrupt's time once cpt was interrupted, then killed; at once
+/// otherwise, as [`Lines::stop`] does. A peer is signalled only while its recorded pid is still
+/// its process ([`crate::life::running`]): a pid given to another process since is left
+/// alone. The pids of the groups signalled.
+fn stop_peers<'a>(peers: impl Iterator<Item = &'a crate::life::Run>) -> Vec<u32> {
+    let live: Vec<&crate::life::Run> = peers.filter(|r| crate::life::running(r)).collect();
+    let pids: Vec<u32> = live.iter().map(|r| r.pid).collect();
+    let until = crate::interrupt::by().unwrap_or_else(Instant::now);
+    // Windows has no polite order for a group (see `platform::end`).
+    if cfg!(unix) && Instant::now() < until {
+        for pid in &pids {
+            crate::platform::stop(*pid, crate::platform::Stop::AskTree);
+        }
+        wait_gone(&pids, until);
+    }
+    for r in live {
+        // Seen running just above, so its id names its group while any of the group is left;
+        // a peer whose group is gone is not signalled by its id again.
+        if crate::platform::launch_group_alive(r.pid) || crate::life::running(r) {
+            crate::platform::stop(r.pid, crate::platform::Stop::Tree);
+        }
+    }
+    pids
 }
 
 /// Wait until `until` at most for the groups the processes `pids` headed to be gone.
