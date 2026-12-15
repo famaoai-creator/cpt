@@ -1,10 +1,11 @@
 //! The one way cpt stops on a signal, for the commands that wait on programs they started
 //! and must stop them: `cpt ask` (its agent, and the talk peers its run started), `cpt talk`
 //! (its members, all at once), `cpt loop run` (its loop's program), `cpt-eval` (the `cpt`
-//! it runs), and the video recording of `cpt capture-camera` and `cpt capture-window`
-//! (src/capture.rs, where a signal is an ordinary stop: the frames taken are kept; the audio
-//! recording does not listen yet). Only they [`listen`]; a command that execs (`cpt run`,
-//! `cpt __with-secrets`) never does, so the program it becomes gets the signal as it is.
+//! it runs), the video recording of `cpt capture-camera` and `cpt capture-window`, and a
+//! segment of `cpt capture-audio capture` (src/capture.rs, where a signal is an ordinary
+//! stop: what was recorded is kept; audio streams do not listen yet). Only they [`listen`];
+//! a command that execs (`cpt run`, `cpt __with-secrets`) never does, so the program it
+//! becomes gets the signal as it is.
 //!
 //! The first SIGINT, SIGTERM or SIGHUP (Ctrl-C, or the console closing, on Windows) sets the
 //! time by which the children must be stopped: [`by`]. The handler does nothing else and
