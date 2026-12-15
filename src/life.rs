@@ -9,6 +9,7 @@
 //! **Session**: `cpt run` records `start` (with the process id, which `exec` keeps for
 //! Claude Code); Claude Code's `SessionEnd` hook records `end`. A start with neither, whose
 //! process is gone, crashed or was killed: the next launch records it as `aborted`.
+//! A talk peer whose starter's launch has ended is stopped then too (see [`sweep`]).
 //!
 //! **Results**: a compartment's folder has four fixed areas.
 //! * `inbox/`: originals that came in. Sessions read them, never change them.
@@ -582,7 +583,8 @@ pub(crate) fn wait_gone(pids: &[u32], until: Instant) {
 
 /// Record as aborted every running session of `id` whose process is gone, after tagging
 /// what it wrote since its last snapshot (with `state_dir`, see [`crate::diff`]). Returns
-/// their ids.
+/// their ids. Then stop the talk peers of `id` whose starter's launch has ended by the log
+/// (see [`stop_orphaned_peers`]).
 pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Result<Vec<String>, String> {
     let mut gone = Vec::new();
     for r in unfinished_runs(root)?.into_iter().filter(|r| &r.compartment == id) {
@@ -610,7 +612,51 @@ pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Resul
             gone.push(r.run);
         }
     }
+    stop_orphaned_peers(root, id, state_dir)?;
     Ok(gone)
+}
+
+/// Why the sweep ended a talk peer.
+const ORPHANED_PEER: &str = "the session that started it to talk had ended; stopped by the sweep";
+
+/// Stop the talk peers of `id` (launches recorded with `peer_of`) whose starter's launch has
+/// ended by the log, and record their ends ([`ORPHANED_PEER`]). `cpt ask` stops its own
+/// peers when it closes; a starter that ended outside `cpt ask` (its `cpt mcp` killed before
+/// it could end its peers, then its agent gone) leaves them running, each in a group of its
+/// own, with nobody to drive them. They are stopped as `cpt ask` stops its peers
+/// ([`stop_peers`]): asked first (SIGTERM) and given [`crate::interrupt::INTERRUPT_GRACE`], as
+/// under an interrupted `cpt ask`, then killed; only while the recorded pid is still the
+/// peer's (pid and start time). A starter still running keeps its peers, though its `cpt mcp`
+/// is gone: its agent may start another.
+fn stop_orphaned_peers(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Result<(), String> {
+    let peers = orphaned_peers(root, id)?;
+    if peers.is_empty() {
+        return Ok(());
+    }
+    let grace = crate::interrupt::INTERRUPT_GRACE;
+    let stopped = stop_peers(peers.iter(), Instant::now() + grace);
+    wait_gone(&stopped, Instant::now() + grace);
+    for p in &peers {
+        // Without the state folder a peer that read another compartment's information
+        // cannot be settled: its end is left to a sweep that has it (recorded as aborted).
+        if state_dir.is_some() || !origin::foreign(root, id, &p.run)? {
+            record_end(root, state_dir, p, ORPHANED_PEER)?;
+        }
+    }
+    Ok(())
+}
+
+/// The running launches of `id` started to talk by a launch that has ended by the log.
+fn orphaned_peers(root: &Path, id: &CompartmentId) -> Result<Vec<Run>, String> {
+    let index = crate::index::load(root)?;
+    let mut peers = Vec::new();
+    for (run, e) in index.running()? {
+        let Some(starter) = e.start["peer_of"].as_str() else { continue };
+        if index.launch(starter)?.is_some_and(|s| s.finished.is_some()) {
+            peers.extend(Some(run_from_entry(run, e)?).filter(|r| &r.compartment == id));
+        }
+    }
+    Ok(peers)
 }
 
 /// Remove what ended launches leave behind once `days` have passed since they ended: the

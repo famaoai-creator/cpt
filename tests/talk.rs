@@ -418,3 +418,93 @@ fn a_line_over_64_mib_ends_cpt_mcp_and_cpt_talk_with_that_error_not_a_cut() {
     assert!(out.lines().next().is_some_and(|l| l.contains("\"by\":\"b\"")), "the turn before it was taken: {out}");
     assert!(out.contains("\"done\""), "the members were closed and reported: {out}");
 }
+
+/// A peer that does not end when its input closes (as Codex does not), with a helper in its
+/// group: it writes its pid to `peer.pid` beside itself, and `term` once asked to end.
+#[cfg(unix)]
+const LINGERING_PEER: &str = r#"
+import json, os, signal, subprocess, sys, time
+if "--version" in sys.argv:
+    sys.exit(0)
+here = os.path.dirname(os.path.abspath(sys.argv[0]))
+def term(*_):
+    open(os.path.join(here, "term"), "w").close()
+    sys.exit(0)
+signal.signal(signal.SIGTERM, term)
+subprocess.Popen(["sleep", "60"])
+open(os.path.join(here, "peer.tmp"), "w").write(str(os.getpid()))
+os.rename(os.path.join(here, "peer.tmp"), os.path.join(here, "peer.pid"))
+print(json.dumps({"type": "system", "subtype": "init", "session_id": "peer"}), flush=True)
+for line in sys.stdin:
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "heard", "session_id": "peer"}), flush=True)
+time.sleep(60)
+"#;
+
+#[cfg(unix)]
+#[test]
+fn the_sweep_stops_a_peer_whose_starter_ended_outside_cpt_ask() {
+    use std::io::{BufRead, BufReader};
+    use std::time::{Duration, Instant};
+    let t = talk_tree(1);
+    // The starting session's agent: a process this test ends, recorded as the launch run-2-2.
+    let mut agent = Command::new("sleep").arg("60").spawn().unwrap();
+    let b = cpt::label::CompartmentId::new("company-b").unwrap();
+    cpt::life::start_with(&t.root, &b, "run-2-2", "claude", agent.id(), Default::default()).unwrap();
+    let bin = t.root.parent().unwrap().join("peer-bin/claude");
+    fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    fs::write(bin.with_file_name("peer.py"), LINGERING_PEER).unwrap();
+    tree::program(&bin, &format!("#!/bin/sh\nexec python3 '{}' \"$@\"\n", bin.with_file_name("peer.py").display()));
+
+    let mut mcp = tree::cpt()
+        .arg("mcp")
+        .current_dir(t.root.join("company-b"))
+        .env("CPT_SESSION", "company-b")
+        .env("CPT_RUN", "run-2-2")
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_CLAUDE", &bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let msg = serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "talk_start", "arguments": peer("p") } });
+    writeln!(mcp.stdin.as_mut().unwrap(), "{msg}").unwrap();
+    let mut line = String::new();
+    BufReader::new(mcp.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+    assert!(line.contains("\"isError\":false"), "{line}");
+    let pid_file = bin.with_file_name("peer.pid");
+    let until = Instant::now() + Duration::from_secs(60);
+    while !pid_file.exists() {
+        assert!(Instant::now() < until, "the peer never started");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let peer: u32 = fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    let swept = |reason: &str| {
+        cpt::audit::read(&t.root, None, None).unwrap().iter().filter(|e| e["event"] == "end" && e["reason"] == reason && e["run"] != "run-2-2").count()
+    };
+    let reason = "the session that started it to talk had ended; stopped by the sweep";
+
+    // cpt mcp is killed outside cpt ask: nothing of it is left to end the peer.
+    mcp.kill().unwrap();
+    mcp.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(cpt::platform::launch_group_alive(peer), "the peer outlives its server");
+    // Its starter still runs: a sweep leaves its peer alone (its agent may start another server).
+    let (ok, _, err) = t.cpt(&["sessions"], None);
+    assert!(ok, "{err}");
+    assert!(cpt::platform::launch_group_alive(peer) && swept(reason) == 0, "a running starter keeps its peer");
+
+    // Then the starter's agent is gone too: the next sweep stops the peer's group, politely.
+    agent.kill().unwrap();
+    agent.wait().unwrap();
+    let (ok, out, err) = t.cpt(&["sessions"], None);
+    let left = cpt::platform::launch_group_alive(peer);
+    cpt::platform::stop(peer, cpt::platform::Stop::Tree);
+    assert!(ok, "{err}");
+    let log: Vec<String> = cpt::audit::read(&t.root, None, None).unwrap().iter().map(|e| format!("{} {} {}", e["event"], e["run"], e["reason"])).collect();
+    assert!(!left, "nothing of the peer's group is left: {out} {err} {log:#?} term={}", bin.with_file_name("term").exists());
+    assert!(bin.with_file_name("term").exists(), "the peer was asked to end (SIGTERM) first");
+    assert_eq!(swept(reason), 1, "the peer's end is recorded with its reason: {out}");
+    let starter = cpt::life::run_info(&t.root, "run-2-2").unwrap().unwrap();
+    assert_eq!(starter.status, cpt::life::RunStatus::Aborted);
+}
