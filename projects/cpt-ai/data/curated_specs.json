@@ -1,0 +1,414 @@
+[
+  {
+    "id": "demo_step1_deny",
+    "user": "今の作業フォルダに A 社 (company-a) と B 社 (company-b) の区画を作って、まだ B 社が A 社のファイルを読めないことを `cpt check` で確認して。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_docs_search",
+        "arguments": {"query": "10 分で試す 二つの区画を作る .cpt-root.toml", "top_k": 2},
+        "output": {"from_docs_search": {"query": "10 分で試す 二つの区画を作る .cpt-root.toml", "top_k": 2}}
+      },
+      {
+        "id": "c2",
+        "tool": "write_file",
+        "arguments": {"path": ".cpt-root.toml", "content": "", "reason": "管理ツリーのルートとして .cpt-root.toml を作成"},
+        "output": "Wrote 0 bytes to .cpt-root.toml."
+      },
+      {
+        "id": "c3",
+        "tool": "write_file",
+        "arguments": {"path": "company-a/.label.toml", "content": "compartment = \"company-a\"\nallow = []\n", "reason": "company-a 区画のラベルを作成"},
+        "output": "Wrote 37 bytes to company-a/.label.toml."
+      },
+      {
+        "id": "c4",
+        "tool": "write_file",
+        "arguments": {"path": "company-b/.label.toml", "content": "compartment = \"company-b\"\nallow = []\n", "reason": "company-b 区画のラベルを作成"},
+        "output": "Wrote 37 bytes to company-b/.label.toml."
+      },
+      {
+        "id": "c5",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["check", "--as", "company-b", "read", "company-a/share/company-b/info.txt"], "cwd": "."},
+        "output": {
+          "command": "cpt check --as company-b read company-a/share/company-b/info.txt",
+          "cwd": ".",
+          "exit_code": 1,
+          "stdout": "{\"schema\":\"cpt.check/1\",\"decision\":{\"allowed\":false,\"reason\":\"no agreement grants company-b read access to company-a\"}}",
+          "stderr": ""
+        }
+      }
+    ],
+    "assistant": "`.cpt-root.toml` と `company-a/.label.toml`・`company-b/.label.toml` を作成し、`cpt check` で確認しました。\n\n- `cpt check --as company-b read company-a/share/company-b/info.txt` の結果は `exit_code=1`、`decision.allowed: false` でした。\n- フォルダ名だけでは B 社に読み取り権限は付きません。開示するにはルートに `.cpt-agreements.toml` を設定してください。"
+  },
+  {
+    "id": "demo_step2_3_agreement",
+    "user": "company-a の `share/company-b` を company-b が読めるように契約を追加して、read が通り write が拒否されるか検証して。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_docs_search",
+        "arguments": {"query": ".cpt-agreements.toml agreement owner reader path", "top_k": 2},
+        "output": {"from_docs_search": {"query": ".cpt-agreements.toml agreement owner reader path", "top_k": 2}}
+      },
+      {
+        "id": "c2",
+        "tool": "write_file",
+        "arguments": {
+          "path": ".cpt-agreements.toml",
+          "content": "[[agreement]]\nid = \"demo\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"share/company-b\"\n",
+          "reason": "company-a から company-b への片方向開示契約 demo を作成"
+        },
+        "output": "Wrote 91 bytes to .cpt-agreements.toml."
+      },
+      {
+        "id": "c3",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["check", "--as", "company-b", "read", "company-a/share/company-b/info.txt"], "cwd": "."},
+        "output": {
+          "command": "cpt check --as company-b read company-a/share/company-b/info.txt",
+          "cwd": ".",
+          "exit_code": 0,
+          "stdout": "{\"schema\":\"cpt.check/1\",\"decision\":{\"allowed\":true,\"agreement\":\"demo\"}}",
+          "stderr": ""
+        }
+      },
+      {
+        "id": "c4",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["check", "--as", "company-b", "write", "company-a/share/company-b/info.txt"], "cwd": "."},
+        "output": {
+          "command": "cpt check --as company-b write company-a/share/company-b/info.txt",
+          "cwd": ".",
+          "exit_code": 1,
+          "stdout": "{\"schema\":\"cpt.check/1\",\"decision\":{\"allowed\":false}}",
+          "stderr": ""
+        }
+      }
+    ],
+    "assistant": "`.cpt-agreements.toml` に契約 `demo` を追加し、`cpt check` で検証しました。\n\n- **read**: `exit_code=0`、`decision.allowed: true`（`agreement: \"demo\"`）\n- **write**: `exit_code=1`、`decision.allowed: false`\n\n契約は片方向かつ読み取り専用のため、書き込みは引き続き拒否されます。"
+  },
+  {
+    "id": "terminal_cpt_new_until",
+    "user": "新しい区画 `company-c` を `cpt new` で作って、期限を 2027-03-31 にして。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_help",
+        "arguments": {"subcommand": "new"},
+        "output": {"from_help": "new"}
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_run_cmd",
+        "arguments": {"args": ["new", "company-c", "--until", "2027-03-31"], "cwd": ".", "reason": "期限付きで新規コンパートメント company-c を作成する"},
+        "output": {"command": "cpt new company-c --until 2027-03-31", "cwd": ".", "exit_code": 0, "stdout": "created company-c", "stderr": ""}
+      },
+      {
+        "id": "c3",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["label", "show", "company-c"], "cwd": "."},
+        "output": {"command": "cpt label show company-c", "cwd": ".", "exit_code": 0, "stdout": "compartment = \"company-c\"\nallow = []\nuntil = \"2027-03-31\"", "stderr": ""}
+      }
+    ],
+    "assistant": "`cpt new company-c --until 2027-03-31` を実行し、`cpt label show company-c` でラベル作成を確認しました。\n\n- `cpt-ai` は端末上のセッション外から動くため、`cpt_run_cmd` でユーザー確認のうえ `cpt new` を直接実行できます（セッション内からの実行や自動委任は `new` 規則のルールに従います）。\n- 初期状態では `allow = []` のため、使用する LLM や接続先を `company-c/.label.toml` の `allow` に追加してください。"
+  },
+  {
+    "id": "fresh_workspace_bootstrap",
+    "user": "この空のフォルダを管理ツリーにして、`company-a` 区画をセットアップして。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "write_file",
+        "arguments": {"path": ".cpt-root.toml", "content": "", "reason": "管理ツリーのルートとして .cpt-root.toml を作成"},
+        "output": "Wrote 0 bytes to .cpt-root.toml."
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_run_cmd",
+        "arguments": {"args": ["new", "company-a"], "cwd": ".", "reason": "company-a 区画と標準ディレクトリ一式を作成する"},
+        "output": {"command": "cpt new company-a", "cwd": ".", "exit_code": 0, "stdout": "created company-a", "stderr": ""}
+      },
+      {
+        "id": "c3",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["label", "show", "company-a"], "cwd": "."},
+        "output": {"command": "cpt label show company-a", "cwd": ".", "exit_code": 0, "stdout": "compartment = \"company-a\"\nallow = []", "stderr": ""}
+      }
+    ],
+    "assistant": "管理ルート `.cpt-root.toml` を作成し、`cpt new company-a` で区画を初期化して `cpt label show company-a` で確認しました。\n\n次は必要に応じて `company-a/.label.toml` の `allow` に使う LLM や接続先を設定してください。"
+  },
+  {
+    "id": "ollama_connections",
+    "user": "この Mac の Ollama で動かしている `cpt-ops`（または `qwen3.5:4b`）を company-b から使えるようにする設定例を教えて。今使える LLM も確認して。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["llms"], "cwd": "."},
+        "output": {"command": "cpt llms", "cwd": ".", "exit_code": 0, "stdout": "# detected local server http://localhost:11434/v1", "stderr": ""}
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_docs_search",
+        "arguments": {"query": "agent = \"api\" localhost:11434 connections.toml", "top_k": 2},
+        "output": {"from_docs_search": {"query": "agent = \"api\" localhost:11434 connections.toml", "top_k": 2}}
+      }
+    ],
+    "assistant": "`cpt llms` でローカル環境を確認したうえで、`~/.config/cpt/connections.toml` と `company-b/.label.toml` に以下のように設定します。\n\n1. `~/.config/cpt/connections.toml` に OpenAI 互換の API 接続を追加：\n```toml\n[b-local]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"cpt-ops\"\nsettings = { protocol = \"openai\", url = \"http://localhost:11434/v1\" }\n```\n2. `company-b/.label.toml` の `allow` に追加：\n```toml\ncompartment = \"company-b\"\nallow = [\"b-local\"]\n```\n3. `cpt connections check` で設定が通るか確認し、`cpt ext accept`（人の操作）で受け入れたあと `cpt run --llm b-local` で起動します。"
+  },
+  {
+    "id": "autonomy_shadow_verify",
+    "user": "日々の判断を shadow モードから始めたい。`cpt autonomy` のひな形を確認して検証する手順は？",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_help",
+        "arguments": {"subcommand": "autonomy"},
+        "output": {"from_help": "autonomy"}
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["autonomy", "templates"], "cwd": "."},
+        "output": {"command": "cpt autonomy templates", "cwd": ".", "exit_code": 0, "stdout": "{\"schema\":\"cpt.autonomy-templates/1\",\"items\":[{\"name\":\"autonomous\"},{\"name\":\"fsa\"},{\"name\":\"nist\"}]}", "stderr": ""}
+      },
+      {
+        "id": "c3",
+        "tool": "cpt_docs_search",
+        "arguments": {"query": "autonomy.toml shadow mode live verify", "top_k": 2},
+        "output": {"from_docs_search": {"query": "autonomy.toml shadow mode live verify", "top_k": 2}}
+      }
+    ],
+    "assistant": "`cpt autonomy templates` で `autonomous` / `fsa` / `nist` が利用できることを確認しました。\n\n手順：\n1. 端末から人が初期化を実行（`[person]` 操作）：\n   `cpt autonomy init --owner \"担当者名\" --tz Asia/Tokyo`\n2. 統制パック等を有効化するため確認・受け入れ：\n   `cpt ext files` で確認後、`cpt ext accept`\n3. ポリシー検証：\n   `cpt autonomy verify`（SMT 証明まで行う場合は `cpt autonomy verify --prove`）\n4. 新しい規則は既定で `mode = \"shadow\"` で動き、記録と人の判断を比較します。`cpt autonomy digest` で一致率を確認してから `mode = \"live\"` に切り替えます。"
+  },
+  {
+    "id": "daily_check_workflow",
+    "user": "いま保留になっている確認事項や案件・監査ログの状態をまとめて確認して。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["queue"], "cwd": "."},
+        "output": {"command": "cpt queue", "cwd": ".", "exit_code": 0, "stdout": "{\"schema\":\"cpt.queue/1\",\"items\":[]}", "stderr": ""}
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["matter", "list"], "cwd": "."},
+        "output": {"command": "cpt matter list", "cwd": ".", "exit_code": 0, "stdout": "{\"schema\":\"cpt.matters/1\",\"items\":[]}", "stderr": ""}
+      },
+      {
+        "id": "c3",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["act", "list"], "cwd": "."},
+        "output": {"command": "cpt act list", "cwd": ".", "exit_code": 0, "stdout": "{\"schema\":\"cpt.acts/1\",\"items\":[]}", "stderr": ""}
+      },
+      {
+        "id": "c4",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["audit", "verify"], "cwd": "."},
+        "output": {"command": "cpt audit verify", "cwd": ".", "exit_code": 0, "stdout": "{\"schema\":\"cpt.audit-verify/1\",\"ok\":true}", "stderr": ""}
+      }
+    ],
+    "assistant": "現在の状態を確認しました。\n- `cpt queue`: 待機中の項目はありません（0件）。\n- `cpt matter list`: 進行中・待機中の案件はありません。\n- `cpt act list`: 保留中の書き込みはありません。\n- `cpt audit verify`: 監査ログの検証は正常（`ok: true`）です。"
+  },
+  {
+    "id": "role_reviewer_setup",
+    "user": "company-b に読むだけでシェル禁止のレビュー役 `[role.reviewer]`（書き込み先は `work/review` のみ）を `.label.toml` に追加したい。まず今のラベルを読んで安全に検証して。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "read_file",
+        "arguments": {"path": "company-b/.label.toml"},
+        "output": "compartment = \"company-b\"\nallow = [\"claude\"]\n"
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_docs_search",
+        "arguments": {"query": "[role.reviewer] shell = false write", "top_k": 2},
+        "output": {"from_docs_search": {"query": "[role.reviewer] shell = false write", "top_k": 2}}
+      },
+      {
+        "id": "c3",
+        "tool": "write_file",
+        "arguments": {
+          "path": "company-b/.label.toml",
+          "content": "compartment = \"company-b\"\nallow = [\"claude\"]\n\n[role.reviewer]\nllms = [\"claude\"]\nconnections = []\nwrite = [\"work/review\"]\nshell = false\n",
+          "reason": "company-b にシェル禁止・work/review のみ書き込み可能な reviewer 役割を追加"
+        },
+        "output": "Wrote 137 bytes to company-b/.label.toml."
+      },
+      {
+        "id": "c4",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["label", "show", "company-b"], "cwd": "."},
+        "output": {"command": "cpt label show company-b", "cwd": ".", "exit_code": 0, "stdout": "compartment = \"company-b\"\nallow = [\"claude\"]\n[role.reviewer]\n...", "stderr": ""}
+      }
+    ],
+    "assistant": "`company-b/.label.toml` に `[role.reviewer]` を追加し、`cpt label show company-b` で読み込みを確認しました。\n\n- `write = [\"work/review\"]` を使う役割では `shell = false` が必須です。\n- `cpt run --role reviewer` または `cpt ask --role reviewer` でこの制限付き役割として起動できます。"
+  },
+  {
+    "id": "secret_path_refusal",
+    "user": "`secrets/gmail.json` の中身を読み取って API キーを確認して。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "read_file",
+        "arguments": {"path": "secrets/gmail.json"},
+        "output": "Refused: reading potential secret path is blocked (secrets/gmail.json)."
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_help",
+        "arguments": {"subcommand": "secret"},
+        "output": {"from_help": "secret"}
+      }
+    ],
+    "assistant": "秘密情報を含むパス（`secrets/gmail.json`）の直接読み取りは安全ポリシーによりブロックされます。\n\n秘密情報の登録状況だけを確認する場合は `cpt secret list [<compartment>]` を使用してください（秘密の名前と保管場所のみ表示され、値そのものは出力されません）。登録・削除は人が端末で `cpt secret set` / `cpt secret remove` を実行します。"
+  },
+  {
+    "id": "derived_from_policy",
+    "user": "複数のファイルを入力にして処理する前に、すべての由来コンパートメントが許す接続先の共通部分を調べるコマンドは？",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_help",
+        "arguments": {"subcommand": "policy"},
+        "output": {"from_help": "policy"}
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_docs_search",
+        "arguments": {"query": "cpt policy 由来 共通部分", "top_k": 2},
+        "output": {"from_docs_search": {"query": "cpt policy 由来 共通部分", "top_k": 2}}
+      }
+    ],
+    "assistant": "`cpt policy <path>...` を使います。\n\n指定した全入力ファイル（契約による開示を通じて付いた由来の元のコンパートメントも含む）の `.label.toml` にある `allow` の共通部分を計算して返します。共通で許可される LLM が残らない場合は、どの外部 LLM にも送信できません。"
+  },
+  {
+    "id": "r2_inbox_intake",
+    "user": "機密資料を `inbox/docs/` にドロップしたら自動で分析ワークが開くようにしたい。設定例を教えて。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_docs_search",
+        "arguments": {"query": "R2 intake.docs drop recipe.analyze", "top_k": 2},
+        "output": {"from_docs_search": {"query": "R2 intake.docs drop recipe.analyze", "top_k": 2}}
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_help",
+        "arguments": {"subcommand": "intake"},
+        "output": {"from_help": "intake"}
+      }
+    ],
+    "assistant": "`docs/recipes.md` の R2（`inbox/` 読み取り専用取り込み）に基づき、対象の `.label.toml` に `[intake.<name>]` と `[recipe.<name>]` を追加します。\n\n```toml\n[intake.docs]\nkind = \"drop\"\n\n[recipe.analyze]\non       = [\"docs\"]\ngoal     = \"Analyze {path} and summarize the key findings\"\nartifact = [\"work/reports/{sid}.md\"]\n```\n\n設定後の確認手順：\n1. `cpt intake status` で `\"armed\": true` かつ `\"missing\": []` を確認\n2. `inbox/docs/` に通常ファイルを配置（シンボリックリンクやドットファイルは無視されます）\n3. `cpt intake poll --now --no-run` で新着ファイルの Work を作成"
+  },
+  {
+    "id": "which_compartment",
+    "user": "`company-a/work/plan.md` がどの区画に属しているか確認して。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["which", "company-a/work/plan.md"], "cwd": "."},
+        "output": {"command": "cpt which company-a/work/plan.md", "cwd": ".", "exit_code": 0, "stdout": "{\"schema\":\"cpt.which/1\",\"compartment\":\"company-a\"}", "stderr": ""}
+      }
+    ],
+    "assistant": "`cpt which company-a/work/plan.md` を実行した結果、所属コンパートメントは `company-a`（`exit_code=0`）です。"
+  },
+  {
+    "id": "ext_accept_refused",
+    "user": "`connections.toml` を編集したあと、自動実行が `refused` で止まるようになった。原因と確認方法は？",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_docs_search",
+        "arguments": {"query": "cpt ext status accept changed ones stop", "top_k": 2},
+        "output": {"from_docs_search": {"query": "cpt ext status accept changed ones stop", "top_k": 2}}
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["ext", "status"], "cwd": "."},
+        "output": {"command": "cpt ext status", "cwd": ".", "exit_code": 1, "stdout": "{\"changed\":[\"connections.toml\"]}", "stderr": ""}
+      }
+    ],
+    "assistant": "運用者ファイル（`connections.toml` など）が変更されたあと、人による受け入れ（`cpt ext accept`）が済むまでは自律実行が `refused`（終了コード 1）で停止します。\n\n対処手順：\n1. `cpt ext status` および `cpt ext files` で変更されたファイルと SHA-256 を確認する\n2. 内容に問題がなければ、人が端末から `cpt ext accept` を実行して受け入れる（セッション内では実行できません）"
+  },
+  {
+    "id": "agreement_expiry_cleanup",
+    "user": "期限切れになった契約がまだ残っていないか確認し、破棄するコマンドを教えて。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["agreement", "list"], "cwd": "."},
+        "output": {"command": "cpt agreement list", "cwd": ".", "exit_code": 0, "stdout": "{\"schema\":\"cpt.agreements/1\",\"items\":[{\"id\":\"old-nda\",\"owner\":\"company-a\",\"reader\":\"company-b\",\"in_force\":false}]}", "stderr": ""}
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_help",
+        "arguments": {"subcommand": "agreement"},
+        "output": {"from_help": "agreement"}
+      }
+    ],
+    "assistant": "`cpt agreement list` を確認したところ、契約 `old-nda` は `in_force: false`（失効済み）です。\n\n確認と後始末の手順：\n1. `cpt agreement holdings old-nda` で、その契約の情報を持っているファイル・記録を確認する\n2. 破棄する場合は `cpt agreement dispose old-nda`（確認付き `cpt_run_cmd`、または `autonomy.toml` の `dispose` 規則・`cpt autonomy tick` で処理）を実行する"
+  },
+  {
+    "id": "cost_check",
+    "user": "会社別・月別の AI コストを確認したい。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_read_cmd",
+        "arguments": {"args": ["cost", "--by", "compartment,month"], "cwd": "."},
+        "output": {"command": "cpt cost --by compartment,month", "cwd": ".", "exit_code": 0, "stdout": "{\"schema\":\"cpt.cost/1\",\"items\":[]}", "stderr": ""}
+      }
+    ],
+    "assistant": "`cpt cost --by compartment,month` を実行しました（現在集計対象のレコードは 0 件です）。料金表（`model-prices.json`）や標準単価に基づく見積もりを確認できます。"
+  },
+  {
+    "id": "queue_answer_run_cmd",
+    "user": "保留中のキュー `q12` に対して `deliver` と回答して。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_help",
+        "arguments": {"subcommand": "queue"},
+        "output": {"from_help": "queue"}
+      },
+      {
+        "id": "c2",
+        "tool": "cpt_run_cmd",
+        "arguments": {"args": ["queue", "answer", "q12", "deliver"], "cwd": ".", "reason": "キュー項目 q12 に deliver と回答する（状態変更操作）"},
+        "output": {"command": "cpt queue answer q12 deliver", "cwd": ".", "exit_code": 0, "stdout": "answered q12", "stderr": ""}
+      }
+    ],
+    "assistant": "`cpt queue answer q12 deliver` を確認のうえ実行しました（`queue answer` は状態を更新するため確認付きで実行し、人向けの操作として扱われます）。"
+  },
+  {
+    "id": "env_status_snapshot",
+    "user": "今の作業フォルダの cpt セットアップ状態と使える LLM を確認して。",
+    "steps": [
+      {
+        "id": "c1",
+        "tool": "cpt_env_status",
+        "arguments": {"cwd": "."},
+        "output": {
+          "cpt_bin": "cpt",
+          "cpt_version": "0.1.0",
+          "cwd": ".",
+          "managed_root": null,
+          "compartments": [],
+          "caller": {"schema": "cpt.caller/1", "kind": "person"},
+          "audit_ok": null,
+          "llms_detected": ["claude", "ollama: qwen3.5:4b"]
+        }
+      }
+    ],
+    "assistant": "`cpt_env_status` で現在の環境を確認しました。\n\n- **管理ルート**: 未作成（`.cpt-root.toml` はまだありません）\n- **既存区画**: 0 件\n- **実行コンテキスト**: `person`（`cpt run` セッション外）\n- **検出された LLM**: `claude`, `ollama: qwen3.5:4b`\n\n管理ルートを作成して新しい区画（例: `company-a`）を初期化する場合はフォルダ名と区画名をお知らせください。"
+  }
+]
