@@ -18,7 +18,7 @@
 ```sh
 cargo install --path .                              # ~/.cargo/bin/cpt
 mkdir -p ~/work && touch ~/work/.cpt-root.toml      # ここから下が管理対象
-cd ~/work && cpt new company-a && cpt new company-b # 端末で（人の操作）
+cd ~/work && cpt new company-a && cpt new company-b # 端末で（人、またはセッション外の live な new 規則）
 # company-a/.label.toml の allow に "claude" を足す（そのコンパートメントの Claude Code のサインイン）
 cd company-a && cpt run                             # 初回は /login（そのコンパートメントのアカウントで）
 ```
