@@ -1,5 +1,5 @@
 //! Frame sources and a bounded, silent MP4 sink. No event policy or file destinations.
-use super::media::{named, CaptureDevices, Input};
+use super::media::{named, CaptureDevices, Input, THREAD_WAIT};
 use cpt_adapter::driver::media::mpjpeg::{self, HeaderError};
 use cpt_adapter::driver::media::{CAMERA_VIDEO, ENCODE_VIDEO};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -142,9 +142,6 @@ pub(crate) const PUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// The longest [`Encoder::finish`] waits for the encoder to end once its input is closed. It
 /// is not shortened by an interrupt: the frames already taken are what the stop keeps.
 pub(crate) const FINISH_WAIT: Duration = Duration::from_secs(3);
-/// The longest [`Encoder::finish`] then waits for each of its two threads (the writer of its
-/// input, the reader of its output).
-pub(crate) const THREAD_WAIT: Duration = Duration::from_millis(500);
 
 pub(crate) struct Encoder {
     worker: Worker,

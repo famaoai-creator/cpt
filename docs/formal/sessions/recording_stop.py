@@ -7,7 +7,7 @@ Code: src/capture.rs `run` (the video branch listens, and its stop closure is tr
   ends the recording as the stop does), the const assert against `runtime::STOP_GRACE`; src/seam/video.rs `Worker`'s
   drop (`platform::end(now)`: the camera's group is killed at once), `Encoder::push`
   (`PUSH_TIMEOUT`), `Encoder::finish` (`FINISH_WAIT`, not shortened by the signal, and
-  `THREAD_WAIT` for each of its two threads); src/main.rs `main` (exit 130)
+  `seam/media.rs` `THREAD_WAIT` for each of its two threads); src/main.rs `main` (exit 130)
 Property: a signal comes at any time while the camera records; an outer runner (`cpt loop
   run` past its timeout, a person's Ctrl-C) kills cpt at the signal plus its grace.
   R1: the file holds only frames accepted before `by()` (the signal plus INTERRUPT_GRACE).

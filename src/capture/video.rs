@@ -1,8 +1,8 @@
 //! One event clock and publication policy for both video sources.
 use super::*;
 use crate::seam::{
-    media::CaptureDevices,
-    video::{Encoder, Source, FINISH_WAIT, PUSH_TIMEOUT, THREAD_WAIT},
+    media::{CaptureDevices, THREAD_WAIT},
+    video::{Encoder, Source, FINISH_WAIT, PUSH_TIMEOUT},
 };
 use cpt_client::timeline::Stamp;
 use std::{num::NonZeroU32, time::Instant};

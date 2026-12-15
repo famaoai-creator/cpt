@@ -10,6 +10,11 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// The longest a media program's thread is waited for once the program is done: each of the
+/// video encoder's two threads at its finish (the writer of its input, the reader of its
+/// output).
+pub(crate) const THREAD_WAIT: Duration = Duration::from_millis(500);
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
