@@ -263,7 +263,7 @@ pub fn list(root: &Path, compartments: Option<&[CompartmentId]>, w: &Window) -> 
     }
     // And the end of a compartment (its until, see crate::expiry).
     for (id, dir) in crate::run::compartments(root)?.into_iter().filter(|(id, _)| wanted.contains(id)) {
-        let Some(l) = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).ok().and_then(|t| crate::label::Label::parse(&t).ok()) else {
+        let Some(l) = crate::label::read(&dir).ok() else {
             continue;
         };
         let (Some(u), crate::label::Status::Active) = (&l.until, l.status) else { continue };

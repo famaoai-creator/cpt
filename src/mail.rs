@@ -53,8 +53,7 @@ pub fn rules(root: &Path, compartment: &CompartmentId) -> Result<TalkRules, crat
         .into_iter()
         .find(|(id, _)| id == compartment)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment '{compartment}'")))?;
-    let text = fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| format!("{}: {e}", dir.join(crate::LABEL_FILE).display()))?;
-    Ok(crate::Label::parse(&text)?
+    Ok(crate::label::read(&dir)?
         .talk
         .ok_or_else(|| format!("compartment '{compartment}' does not let its sessions talk with each other (no [talk] in its label)"))?)
 }

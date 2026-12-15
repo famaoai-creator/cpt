@@ -107,12 +107,16 @@ fn sha(t: &str) -> String {
     crate::audit::sha256_hex(t.as_bytes())
 }
 
-fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptError> {
+fn label_dir(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptError> {
     let (_, dir) = crate::run::compartments(root)?
         .into_iter()
         .find(|(c, _)| c.as_str() == id)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
-    Ok(dir.join(LABEL_FILE))
+    Ok(dir)
+}
+
+fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptError> {
+    Ok(label_dir(root, id)?.join(LABEL_FILE))
 }
 
 use cpt_services::proposal::shown_in_full;
@@ -179,8 +183,7 @@ fn add(
 
 /// Propose `text` as compartment `id`'s whole new label.
 pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str, by: &str, now: i64) -> Result<Proposal, String> {
-    let file = label_file(root, id)?;
-    let before = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let before = crate::label::read_text(&label_dir(root, id)?).map_err(|e| e.to_string())?;
     let l = Label::parse(text).map_err(|e| format!("the proposed label: {e}"))?;
     if l.compartment.as_str() != id {
         return Err(format!("the proposed label says compartment {:?}, not {id:?}", l.compartment.as_str()));
@@ -414,7 +417,7 @@ pub fn waiting(state: &Path) -> Result<Vec<Proposal>, String> {
 pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
     let name = p.ext.as_deref().unwrap_or_default();
     let before = match p.what {
-        What::Label => label_file(root, &p.compartment).ok().and_then(|f| fs::read_to_string(f).ok()),
+        What::Label => label_dir(root, &p.compartment).ok().and_then(|d| crate::label::read_text(&d).ok()),
         What::Policy => None,
         What::Ext => Some(fs::read_to_string(config.join(ext_relative(name))).unwrap_or_default()),
     };
@@ -595,7 +598,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                 What::Policy => Some("a rule of the policy".to_owned()),
                 What::Ext => Some("an extension grant".to_owned()),
                 What::Label => {
-                    let before = label_file(root, &p.compartment).and_then(|f| Ok(fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?))?;
+                    let before = label_dir(root, &p.compartment).and_then(|d| Ok(crate::label::read_text(&d).map_err(|e| e.to_string())?))?;
                     crate::label::widens(&before, &p.text).map(|w| format!("a label that widens {w}"))
                 }
             };

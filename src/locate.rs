@@ -2,7 +2,6 @@
 
 use crate::label::{CompartmentId, Label, LABEL_FILE, ROOT_FILE};
 use std::ffi::OsString;
-use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// Where a path sits in the compartment model.
@@ -115,7 +114,7 @@ fn find_location(real: &Path) -> Result<Location, String> {
     let root = find_root(start);
     let read = |dir: &Path| -> Result<Label, String> {
         let label_path = dir.join(LABEL_FILE);
-        let text = fs::read_to_string(&label_path).map_err(|e| format!("cannot read {}: {e}", label_path.display()))?;
+        let text = crate::label::read_text(dir).map_err(|e| format!("cannot read {e}"))?;
         Label::for_location(&text).map_err(|e| format!("invalid {}: {e}", label_path.display()))
     };
     let Some(dir) = start.ancestors().find(|d| d.join(LABEL_FILE).is_file()) else {

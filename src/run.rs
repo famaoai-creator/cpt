@@ -131,8 +131,7 @@ pub fn role_in(root: &Path, session: &CompartmentId, name: &str) -> Result<(Path
         .into_iter()
         .find(|(id, _)| id == session)
         .ok_or_else(|| format!("compartment '{session}' has no folder under {}", root.display()))?;
-    let text = fs::read_to_string(dir.join(LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
-    let role = Label::parse(&text)?.role(name)?.clone();
+    let role = crate::label::read(&dir)?.role(name)?.clone();
     Ok((dir, role))
 }
 

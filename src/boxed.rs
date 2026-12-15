@@ -134,7 +134,7 @@ pub fn shell_hosts(root: &Path, dir: &Path, config: &Path) -> Result<Vec<String>
 
 /// The label of the compartment at `dir`: one that cannot be read or parsed is an error.
 fn label_of(dir: &Path) -> Result<crate::label::Label, String> {
-    let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read the compartment's label: {e}"))?;
+    let text = crate::label::read_text(dir).map_err(|e| format!("cannot read the compartment's label: {e}"))?;
     crate::label::Label::parse(&text)
 }
 

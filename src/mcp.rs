@@ -716,8 +716,7 @@ impl Server {
         let me = self.session.as_ref().ok_or("no session")?;
         let (_, dir) =
             crate::run::compartments(&self.root()?)?.into_iter().find(|(id, _)| id == me).ok_or_else(|| format!("compartment '{me}' has no folder"))?;
-        let text = std::fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
-        crate::label::Label::parse(&text)
+        crate::label::read(&dir)
     }
 
     /// Why a call of `conn`, a connector of `h`'s sign-in, is refused, if it is: the label

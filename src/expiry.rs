@@ -222,7 +222,7 @@ pub fn tick(
 ) -> Result<Vec<Event>, String> {
     let mut out = Vec::new();
     for (id, dir) in crate::run::compartments(root)? {
-        let Ok(text) = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)) else { continue };
+        let Ok(text) = crate::label::read_text(&dir) else { continue };
         let Ok(l) = Label::parse(&text) else { continue };
         let Some(until) = l.until.clone() else { continue };
         let label_sha = crate::audit::sha256_hex(text.as_bytes());

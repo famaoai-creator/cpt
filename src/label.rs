@@ -14,6 +14,17 @@ pub fn is_marker(name: &str) -> bool {
     n == LABEL_FILE || n == ROOT_FILE || n == crate::agreement::AGREEMENTS_FILE
 }
 
+/// The text of the label file in compartment folder `dir`. Every error names the file.
+pub fn read_text(dir: &std::path::Path) -> std::io::Result<String> {
+    let file = dir.join(LABEL_FILE);
+    std::fs::read_to_string(&file).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", file.display())))
+}
+
+/// The label in compartment folder `dir`: one that cannot be read or parsed is an error.
+pub fn read(dir: &std::path::Path) -> Result<Label, String> {
+    Label::parse(&read_text(dir).map_err(|e| e.to_string())?)
+}
+
 /// The one compartment every session may read but none may write into from outside.
 pub const COMMON: &str = "common";
 
@@ -403,7 +414,7 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
     let mut out = Vec::new();
     for (id, dir) in crate::run::compartments(root)? {
         let file = dir.join(LABEL_FILE);
-        let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let text = read_text(&dir).map_err(|e| e.to_string())?;
         let l = Label::parse(&text);
         let summary = match &l {
             Ok(l) => serde_json::json!({
@@ -432,8 +443,7 @@ pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<St
         .into_iter()
         .find(|(c, _)| c.as_str() == id)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
-    let file = dir.join(LABEL_FILE);
-    let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let before = read_text(&dir).map_err(|e| e.to_string())?;
     let new = Label::parse(text).map_err(|e| format!("the new label: {e}"))?;
     Ok(match Label::parse(&before) {
         Ok(old) => wider(&old, &new),
@@ -464,8 +474,7 @@ pub fn check(root: &std::path::Path, id: &str, text: &str, known: &dyn Fn(&str) 
         .into_iter()
         .find(|(c, _)| c.as_str() == id)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
-    let file = dir.join(LABEL_FILE);
-    let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let before = read_text(&dir).map_err(|e| e.to_string())?;
     holds(&cid, &before, text, known)?;
     Ok(widens(&before, text))
 }
@@ -633,7 +642,7 @@ pub fn set(
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
     let _lock = lock(root, id)?;
     let file = dir.join(LABEL_FILE);
-    let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let before = read_text(&dir).map_err(|e| e.to_string())?;
     let before_sha = crate::audit::sha256_hex(before.as_bytes());
     if was.is_some_and(|w| w != before_sha) {
         return Err(format!("{} changed since it was read: read it again", file.display()).into());

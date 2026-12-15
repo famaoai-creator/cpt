@@ -116,7 +116,7 @@ pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64
     let mut done = Vec::new();
     let covered = |c: &str| policy.rules.iter().any(|r| r.covers("backup") && (r.rule.compartment == "*" || r.rule.compartment == c));
     for (c, dir) in cpt::run::compartments(root)? {
-        let Ok(label) = cpt::Label::parse(&std::fs::read_to_string(dir.join(cpt::LABEL_FILE)).unwrap_or_default()) else { continue };
+        let Ok(label) = cpt::Label::parse(&cpt::label::read_text(&dir).unwrap_or_default()) else { continue };
         if label.status != cpt::label::Status::Active || !covered(c.as_str()) {
             continue;
         }

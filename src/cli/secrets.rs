@@ -14,8 +14,7 @@ pub(crate) fn label_allow(id: &cpt::CompartmentId, cwd: &Path) -> Vec<String> {
         .unwrap_or_default()
         .into_iter()
         .find(|(c, _)| c == id)
-        .and_then(|(_, d)| std::fs::read_to_string(d.join(cpt::label::LABEL_FILE)).ok())
-        .and_then(|t| cpt::label::Label::parse(&t).ok())
+        .and_then(|(_, d)| cpt::label::read(&d).ok())
         .map(|l| l.allow)
         .unwrap_or_default()
 }

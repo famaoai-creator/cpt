@@ -67,8 +67,7 @@ pub(crate) fn folder_of(root: &Path, id: &CompartmentId) -> Result<PathBuf, crat
 
 /// The label in compartment folder `dir`.
 pub(crate) fn read_label(dir: &Path) -> Result<Label, String> {
-    let text = fs::read_to_string(dir.join(LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
-    Label::parse(&text)
+    crate::label::read(dir)
 }
 
 /// The plain files under `base` (relative, `/`-separated): no links, no dot files or
@@ -171,7 +170,7 @@ pub fn new_compartment_ending(parent: &Path, id: &CompartmentId, by: &str, ends:
 /// Rewrite the `status` line of a label, keeping the rest of the text.
 pub(crate) fn set_status(dir: &Path, status: Status) -> Result<(), String> {
     let path = dir.join(LABEL_FILE);
-    let text = fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let text = crate::label::read_text(dir).map_err(|e| format!("cannot read {e}"))?;
     let line = format!("status = \"{status}\"");
     let mut lines: Vec<String> = text.lines().map(str::to_owned).collect();
     match lines.iter().position(|l| l.trim_start().starts_with("status")) {

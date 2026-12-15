@@ -413,8 +413,7 @@ pub fn read_url(url: &str, cwd: &Path, who: &Who, env: &Env) -> Result<Acted, cr
                 .into_iter()
                 .find(|(id, _)| id == session)
                 .ok_or_else(|| format!("compartment '{session}' has no folder under {}", root.display()))?;
-            let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
-            Ok(crate::label::Label::parse(&text)?.allow.iter().any(|n| crate::label::covers(n, "web")))
+            Ok(crate::label::read(&dir)?.allow.iter().any(|n| crate::label::covers(n, "web")))
         })();
         match allowed {
             Ok(true) => {}
