@@ -30,11 +30,18 @@ fn a_launch_keeps_antigravity_to_the_compartment() {
     let file = |name: &str| -> Value { serde_json::from_str(&l.files.iter().find(|(p, _)| p.ends_with(name)).unwrap().1).unwrap() };
     let s = file("/.gemini/antigravity-cli/settings.json");
     let deny: Vec<&str> = s["permissions"]["deny"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
-    for d in ["read_file(/t/a)", "write_file(/t/a)", "write_file(/t/b/inbox)", "write_file(/t/b/.agents)"] {
+    for d in ["command(*)", "read_url(*)", "read_file(/t/a)", "write_file(/t/a)", "write_file(/t/b/inbox)", "write_file(/t/b/.agents)"] {
         assert!(deny.contains(&d), "{d} in {deny:?}");
     }
     assert_eq!(s["model"], "gemini-4-neon");
     assert_eq!(s["includeDefaultCustomizations"], false);
+    assert_eq!(s["disableTelemetry"], true);
+    let mut r_web = rules();
+    r_web.web = true;
+    let l_web = Agy.launch(&r_web).unwrap();
+    let s_web: Value = serde_json::from_str(&l_web.files.iter().find(|(p, _)| p.ends_with("/.gemini/antigravity-cli/settings.json")).unwrap().1).unwrap();
+    let deny_web: Vec<&str> = s_web["permissions"]["deny"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert!(deny_web.contains(&"command(*)") && !deny_web.contains(&"read_url(*)"), "{deny_web:?}");
     let h = file("/.gemini/config/hooks.json");
     let pre = h["cpt"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
     assert!(pre.starts_with("CPT_SESSION='b' '/bin/cpt' hook agy || printf"), "{pre}");
@@ -55,8 +62,11 @@ fn each_tool_reaches_what_it_names() {
     for t in ["run_command", "manage_task"] {
         assert!(matches!(c(t, json!({ "CommandLine": "ls" })), Reach::Refuse(r) if r.contains("shell")), "{t}");
     }
-    for t in ["invoke_subagent", "browser_subagent"] {
+    for t in ["invoke_subagent", "browser_subagent", "define_subagent", "send_message", "swarm", "run_workflow", "schedule"] {
         assert!(matches!(c(t, json!({})), Reach::Refuse(_)), "{t}");
+    }
+    for t in ["update_steps", "ask_question", "exit_plan_mode"] {
+        assert_eq!(c(t, json!({})), Reach::Inside, "{t}");
     }
     assert_eq!(c("view_file", json!({ "AbsolutePath": "/t/a/x" })), Reach::Files(vec![(Access::Read, PathBuf::from("/t/a/x"))]));
     assert_eq!(c("read_file", json!({ "Path": "x" })), Reach::Files(vec![(Access::Read, PathBuf::from("x"))]));
@@ -115,6 +125,50 @@ fn what_a_conversation_used_comes_from_its_transcript() {
     assert_eq!((u[0].input, u[0].cache_read, u[0].output), (2182, 7797, 418));
     assert_eq!((u[0].conversation.as_deref(), u[0].id.as_deref(), u[0].model.as_deref()), (Some("c-1"), Some("c-1:1"), Some("gemini-4-neon-high")));
     assert_eq!(u[0].time, Some(1796480858));
+
+    let rich = json!({
+        "step_index": 2, "source": "MODEL", "created_at": "2026-12-16T04:00:00Z", "model": "gemini-4-neon-xhigh",
+        "input_tokens": 1000, "cache_read_tokens": 200, "cache_write_tokens": 300, "output_tokens": 50,
+        "grounding_queries": 2, "region": "us-central1", "batch": true
+    })
+    .to_string();
+    let u2 = Agy.usage(0, file, &[rich]).unwrap();
+    assert_eq!((u2[0].cache_write, u2[0].web_searches, u2[0].geo.as_deref(), u2[0].batch), (300, 2, Some("us-central1"), true));
+}
+
+#[test]
+fn it_publishes_context_windows_list_prices_and_recent_features() {
+    let d = Agy.describe();
+    assert!(d.efforts.iter().any(|e| e == "none"), "{:?}", d.efforts);
+    assert_eq!(d.skills, [".gemini/config/skills/"]);
+    assert_eq!(d.own_env, ["AGY_"]);
+    assert_eq!(d.headless, ["-p", "{prompt}", "--output-format", "json"]);
+    assert_eq!(d.memory, [".gemini/antigravity-cli/brain/"]);
+    assert_eq!(d.home_private, [".gemini/"]);
+    for k in ["agentMode", "effort", "enableTerminalSandbox", "sandboxProxy", "disableTelemetry", "orchestrator", "customModels"] {
+        assert!(d.reserved_settings.iter().any(|r| r == k), "{k}");
+    }
+    for f in ["--log-file", "--cli_log_file", "--cli-dir-name", "--cloud-code-endpoint"] {
+        assert!(d.refusals.flags.iter().any(|x| x == f), "{f}");
+    }
+    let limits = d.model_limits;
+    assert_eq!(limits.len(), 10);
+    assert!(limits.iter().any(|m| m.model == "gemini-4-carbon" && m.context == 1_048_576 && m.output == Some(65_536) && m.tier.as_deref() == Some("deep")));
+    assert!(limits.iter().any(|m| m.model == "gemini-4-neon" && m.tier.as_deref() == Some("balanced")));
+    let fast = limits.iter().filter(|m| m.tier.as_deref() == Some("fast")).map(|m| m.model.as_str()).collect::<Vec<_>>();
+    assert_eq!(fast.first(), Some(&"gemini-4-hydrogen"), "model_tier=fast defaults to Gemini 4 Hydrogen");
+    let neon = limits.iter().find(|m| m.model == "gemini-4-neon").unwrap();
+    let p = neon.price.as_ref().unwrap();
+    assert_eq!((p.prompt, p.completion, p.cache_read, p.cache_write), (3_000, 15_000, 150, 3_750));
+    assert_eq!((p.long_context_from, p.long_scale_halves), (None, None));
+    let pro = limits.iter().find(|m| m.model == "gemini-3.1-pro").unwrap();
+    assert_eq!(pro.price.as_ref().unwrap().long_context_from, Some(200_001));
+
+    assert!(Agy.explain_failure("Not logged in. Run agy login").unwrap().contains("cpt run --llm agy -- login"));
+    assert!(Agy.explain_failure("rate limit").is_none());
+    assert_eq!(Agy.usage_limit("5-hour usage limit reached").map(|l| l.resets), Some(None));
+    assert_eq!(Agy.usage_limit("NON_RETRYABLE_QUOTA_EXCEEDED · resets 4:30pm").map(|l| l.resets), Some(Some((16, 30))));
+    assert!(Agy.usage_limit("network error").is_none());
 }
 
 #[test]

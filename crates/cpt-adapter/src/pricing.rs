@@ -33,6 +33,12 @@
 //!   search costs $5 per thousand. A cache write without a rate costs what input costs.
 //!   Grok Build's product page bills long context above 256k for some plans; list prices
 //!   here follow the API threshold (200k).
+//! * Gemini / Antigravity (Google AI Studio & Vertex AI pricing, read 2026-12-16): Gemini 4
+//!   (`gemini-4-*`) carries flat rates across its unified 1M-token context window, 0.05 times
+//!   the input rate for cache reads, and 1.25 times for cache writes; Gemini 3 (`gemini-3*`)
+//!   reads at 0.1 times and writes at the input rate (`gemini-3.1-pro` uses the >200,000
+//!   input tier: 2× input/cache, 1.5× output). A non-global regional endpoint (`geo`) adds a
+//!   tenth, Batch takes 50% off, and Google Search grounding costs $14 per thousand queries.
 //! * Others: a cache write costs what input costs (Codex's), unless the file says more;
 //!   a cache read needs the file's rate.
 //!
@@ -246,6 +252,8 @@ pub(crate) fn claude_cache_divisor(key: &str) -> u64 {
 pub fn cost(key: &str, e: &Entry, currency: &str, t: &Tokens, mode: Mode) -> Option<Priced> {
     let claude = key.starts_with("claude-");
     let grok = key.starts_with("grok-");
+    let gemini = key.starts_with("gemini-");
+    let gemini4 = key.starts_with("gemini-4");
     let mut derived = Vec::new();
     let mut r = if !mode.per_call {
         e.rate.clone()
@@ -278,6 +286,33 @@ pub fn cost(key: &str, e: &Entry, currency: &str, t: &Tokens, mode: Mode) -> Opt
         if mode.geo == Some("us") {
             r = scale(&r, 1.1);
             derived.push("Claude US-only inference: 1.1x");
+        }
+    } else if gemini {
+        if r.cache_write.is_none() && t.cache_write > 0 {
+            if gemini4 {
+                r.cache_write = Some(r.prompt * 1.25);
+                derived.push("Gemini 4 cache write: 1.25x input");
+            } else {
+                r.cache_write = Some(r.prompt);
+                derived.push("cache write at the input rate");
+            }
+        }
+        if r.cache_read.is_none() && t.cache_read > 0 {
+            if gemini4 {
+                r.cache_read = Some(r.prompt / 20.0);
+                derived.push("Gemini 4 cache read: 0.05x input");
+            } else {
+                r.cache_read = Some(r.prompt / 10.0);
+                derived.push("Gemini cache read: 0.1x input");
+            }
+        }
+        if mode.geo.is_some() {
+            r = scale(&r, 1.1);
+            derived.push("Gemini non-global endpoint: 1.1x");
+        }
+        if mode.batch {
+            r = scale(&r, 0.5);
+            derived.push("Gemini Batch API: 50% off");
         }
     } else {
         if r.cache_write.is_none() && t.cache_write > 0 {
@@ -317,6 +352,9 @@ pub fn cost(key: &str, e: &Entry, currency: &str, t: &Tokens, mode: Mode) -> Opt
         } else if grok {
             cost += t.web_searches as f64 * 0.005;
             derived.push("Grok web search: $5 per 1000");
+        } else if gemini {
+            cost += t.web_searches as f64 * 0.014;
+            derived.push("Gemini Google Search grounding: $14 per 1000");
         } else {
             return None;
         }
@@ -582,5 +620,27 @@ mod tests {
         assert_eq!(p.media_cost("t", "image", Some("draw"), Some(u64::MAX), Some(1), None), None);
         assert_eq!(p.media_cost("unknown", "image", None, None, None, None), None);
         assert_eq!(Prices::parse(r#"{"models":{},"generation":{"x":{"per_image":-1}}}"#).unwrap_err(), "invalid generation rate for x");
+    }
+
+    #[test]
+    fn gemini_rules_derive_cache_rates_region_batch_and_grounding() {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        let entry = Entry { rate: Rate { prompt: 0.003, completion: 0.015, ..Default::default() }, tiers: Vec::new() };
+        let m = 1_000_000;
+        let t = Tokens { input: m, output: m, cache_read: m, cache_write: m, cache_write_1h: 0, web_searches: 1000 };
+        let p = cost("gemini-4-neon", &entry, "USD", &t, Mode { per_call: true, geo: Some("us-central1"), batch: true, ..Default::default() }).unwrap();
+        // Base token sum: 3.0 + 15.0 + 0.15 (0.05x) + 3.75 (1.25x) = 21.90; * 1.1 * 0.5 = 12.045; + $14 grounding = 26.045
+        assert!(near(p.cost, 26.045), "{p:?}");
+        assert!(p.derived.contains(&"Gemini 4 cache read: 0.05x input"));
+        assert!(p.derived.contains(&"Gemini 4 cache write: 1.25x input"));
+        assert!(p.derived.contains(&"Gemini non-global endpoint: 1.1x"));
+        assert!(p.derived.contains(&"Gemini Batch API: 50% off"));
+        assert!(p.derived.contains(&"Gemini Google Search grounding: $14 per 1000"));
+        assert!(cost("gemini-4-neon", &entry, "EUR", &t, Mode::default()).is_none());
+
+        let t3 = Tokens { input: m, output: m, cache_read: m, cache_write: m, ..Default::default() };
+        let entry3 = Entry { rate: Rate { prompt: 0.0015, completion: 0.009, ..Default::default() }, tiers: Vec::new() };
+        let p3 = cost("gemini-3.5-flash", &entry3, "USD", &t3, Mode::default()).unwrap();
+        assert!(near(p3.cost, 1.5 + 9.0 + 0.15 + 1.5), "{p3:?}");
     }
 }

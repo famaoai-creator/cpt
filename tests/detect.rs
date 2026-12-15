@@ -86,6 +86,7 @@ fn the_programs_looked_for_and_the_variables_left_out_are_the_adapters() {
         "WINDSURF_",
         "CODEIUM_",
         "CURSOR_",
+        "AGY_",
     ];
     let mut now = inherited.clone();
     now.sort();

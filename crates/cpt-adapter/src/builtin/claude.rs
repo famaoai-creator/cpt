@@ -479,7 +479,7 @@ impl Adapter for Claude {
 
 /// The time of day `s` (lowercase) starts with, as Claude Code writes it: "4pm", "4:30pm",
 /// "16:00".
-fn time_of_day(s: &str) -> Option<(u8, u8)> {
+pub(crate) fn time_of_day(s: &str) -> Option<(u8, u8)> {
     let digits = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
     let n = digits(s);
     let hour: u8 = s.get(..n)?.parse().ok()?;

@@ -200,9 +200,9 @@ cpt run --llm agy -- -p "見積書を作って"     # 一回きり
 |---|---|
 | サインイン | `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true` で `~/.gemini/antigravity-cli/antigravity-oauth-token`（または unified スロット）にコンパートメント単位で保存 |
 | フック | `~/.gemini/config/hooks.json`：すべてのツールの前、開始時、止まる前。止めるときは `{"decision": "deny"}` を返す。Antigravity の入力（`toolCall {name, args}`）は、cpt が Claude Code の形に読み替えて判断する。ツールの前のフックは、cpt が動かないときも拒否を返す |
-| シェル・サブエージェント | **使わせない**。Antigravity のサンドボックスはシェルにしかかからず、モデルが `BypassSandbox` で外れることを求められ、隠す場所も cpt から指定できないため。ブラウザを含むサブエージェントと組み込みの `generate_image`（`cpt generate` 経由のみ）も止める |
-| ファイル操作 | `read_file`・`write_file`・`view_file` などを、1回ずつフックで判断する。`settings.json` の拒否ルールにも同じ範囲を書く |
-| プロジェクト設定 | `.agents/` などがあると起動を断る（フック、プラグイン、スキルを持ち込めるため） |
+| シェル・サブエージェント・ワークフロー | **使わせない**。Antigravity のサンドボックスはシェルにしかかからず、モデルが `BypassSandbox` で外れることを求められ、隠す場所も cpt から指定できないため。ブラウザ・`/swarm` を含むサブエージェント、`run_workflow`、`schedule`、組み込みの `generate_image`（`cpt generate` 経由のみ）も止める |
+| ファイル操作 | `read_file`・`write_file`・`view_file` などを、1回ずつフックで判断する。`settings.json` の拒否ルール（`command(*)`、`web` 無効時の `read_url(*)` を含む）にも同じ範囲を書く。テレメトリは無効化する |
+| プロジェクト設定・スキル・記憶 | `.agents/` などがあると起動を断る（フック、プラグイン、スキルを持ち込めるため）。共有スキルは `~/.gemini/config/skills/` に配置する。記憶（`.gemini/antigravity-cli/brain/`）はバックアップ対象で、OAuth トークンは含めない |
 | 終了の記録 | Antigravity には終了時のフックがない。`cpt ask` では cpt が終了を記録する |
 | コスト | 会話ごとの記録（`brain/<会話>/.system_generated/logs/transcript_full.jsonl`）から、呼び出しごとに読む。合計は Antigravity 自身の集計と一致した |
 
@@ -429,7 +429,7 @@ tiers = { fast = "claude-haiku-5-5", balanced = "claude-sonnet-5-5", deep = "cla
 | Codex | `config.toml` の `model` | `model_reasoning_effort`（minimal / low / medium / high / xhigh） |
 | Devin | `--model` | なし（モデル名がエフォートを含む。`devin models` で一覧） |
 | Grok Build | `--model` | `--reasoning-effort`（none / minimal / low / medium / high / xhigh / max） |
-| Antigravity CLI | `settings.json` の `model` | `--effort`（low / medium / high / xhigh / max） |
+| Antigravity CLI | `settings.json` の `model` | `--effort`（none / low / medium / high / xhigh / max） |
 | API | リクエストの `model` | Anthropic は `output_config.effort`、OpenAI 互換は `reasoning_effort` |
 
 モデルは cpt が決めます。そのため、次の指定は受け付けません。
@@ -474,12 +474,13 @@ cpt cost --by run,model,effort
 
 **金額**
 
-- **標準単価** — Codex・Claude Code・Grok Build の adapter は組み込み版・WASM 版ともに、モデルごとの API 標準単価を持ちます。2026-12-15 時点の [OpenAI](https://developers.openai.com/api/docs/pricing) と [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing)、2026-12-08 時点の [xAI](https://docs.grok.com/developers/pricing) の公表価格を使い、価格ファイルがなくても `cpt cost` で USD 換算できます。標準単価を使った精算は監査記録の `derived` に残ります。
+- **標準単価** — Codex・Claude Code・Grok Build・Antigravity CLI の adapter は組み込み版・WASM 版ともに、モデルごとの API 標準単価を持ちます。2026-12-15 時点の [OpenAI](https://developers.openai.com/api/docs/pricing) と [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing)、2026-12-08 時点の [xAI](https://docs.grok.com/developers/pricing)、2026-12-16 時点の [Google AI](https://ai.google.dev/gemini-api/docs/pricing) の公表価格を使い、価格ファイルがなくても `cpt cost` で USD 換算できます。標準単価を使った精算は監査記録の `derived` に残ります。
 - **上書き** — `<config>/model-prices.json` のモデルや別名に一致すれば、その項目を優先します。形式は Kyberion の `model-cost-registry.json` と同じで、単価は1,000トークンあたりです。通貨が USD 以外なら標準単価は使いません。月次予算で起動を制御する場合は従来どおり価格ファイルが必要です。標準単価を使う設定は `{"models":{}}` です。
 - **Codex** — 例えば `gpt-6.3-astra` は100万トークンあたり入力8ドル、出力40ドル、キャッシュ読み取り0.40ドル、書き込み10ドルです。9モデルとも1回の入力合計が272,000トークンを超えると、その呼び出し全体の入力とキャッシュが2倍、出力が1.5倍になります。書き込みは30分の単価を使います。12時間の保持や高速処理などのオプション料金は区別しません。
 - **Grok** — 例えば `grok-4.7-build` は100万トークンあたり入力2ドル、出力6ドル、キャッシュ読み取り0.50ドルです（書き込みは入力と同額）。入力合計が200,000トークン以上の呼び出しは、入力・キャッシュ・出力がすべて2倍になります（API の公表しきい値。Grok Build の一部プランは製品画面で 256k 超から長文脈料金になることがありますが、定価換算は API に合わせます）。Grok Build の Fast（`grok-4.7-build-fast`）は短い呼び出しが標準の2倍、長い呼び出しはさらにその1.5倍（標準の3倍）です。役割の `model_tier = "fast"` の既定は安い `grok-4.3` です。Build Fast を使うときは接続の `tiers.fast` か `--model` で名指しします。
+- **Antigravity CLI（Gemini）** — Gemini 4（`gemini-4-carbon`・`gemini-4-neon`・`gemini-4-hydrogen`）は 1M 窓（1,048,576）全体で一律単価です。例えば `gemini-4-neon` は100万トークンあたり入力3ドル、出力15ドル、キャッシュ読み取り0.15ドル（0.05倍）、書き込み3.75ドル（1.25倍）です。`gemini-3.8-flash`・`gemini-3.6-flash` は 2026-12-31 までの導入価格（入力0.75ドル・出力3.75ドル）です。`gemini-3.1-pro` は1回の入力合計が200,000トークンを超えると入力とキャッシュが2倍、出力が1.5倍になります。`transcript_full.jsonl` に付くエフォート接尾辞（`-high` など）や `-preview`、`models/` 接頭辞は表のモデル ID にそろえて照合します。
 - **区分ごとの単価：** 入力、出力、キャッシュの読み込み、5分キャッシュへの書き込み、1時間キャッシュへの書き込みを、それぞれの単価で計算します。長い入力の段階料金は呼び出しごとに適用します。
-- **価格表にない単価の補い方：** Claude は Anthropic の公表規則で補います。
+- **価格表にない単価の補い方：** Claude は Anthropic の公表規則で補い、Gemini は Google AI の公表規則で補います（Gemini 4 の読み取り 0.05 倍・書き込み 1.25 倍、Gemini 3 の読み取り 0.1 倍・書き込みは入力と同額）。
 
   | 区分 | 規則 |
   |---|---|
@@ -488,7 +489,7 @@ cpt cost --by run,model,effort
   | Haiku 5.5 | 入力が10万トークンを超える呼び出しは 5 倍 |
 
   補ったときは `derived` に書きます。
-- **価格表に関係なくかかる分：** Claude の fast mode（2倍）、US 限定の推論（1.1倍）、Web 検索（1,000回で10ドル）も反映します。Grok は、記録にあれば Priority Processing（2倍）、US 地域エンドポイント（1.1倍）、Batch API（2割引き）、Web 検索（1,000回で5ドル）を反映します。X Search・コード実行など、セッション記録に件数の無いツール料金は数えません。
+- **価格表に関係なくかかる分：** Claude の fast mode（2倍）、US 限定の推論（1.1倍）、Web 検索（1,000回で10ドル）も反映します。Grok は、記録にあれば Priority Processing（2倍）、US 地域エンドポイント（1.1倍）、Batch API（2割引き）、Web 検索（1,000回で5ドル）を反映します。Gemini は、記録にあれば非グローバル地域（1.1倍）、Batch API（5割引き）、Google Search グラウンディング（1,000回で14ドル）を反映します。X Search・コード実行など、セッション記録に件数の無いツール料金は数えません。
 - **値を出さない場合：** 価格表にないモデルや、必要なキャッシュ単価がわからない場合は、推測せずに `unpriced` とします。各行の `cost` は一部でも不明なら null です。`priced_subtotal` は判明分の小計です。新しい精算では同じモデルでも単価が分かる呼び出しと不明な呼び出しを分けて記録します。過去の記録で合算済みの呼び出しの内訳は復元しません。合計は値のある分だけを足し、値のないモデルを `total.unpriced` に並べます（`complete` が false になります）。
 - **この機械のモデル：** API 接続（`agent = "api"`）の `url` のホストがこの機械（ちょうど `localhost`・`127.0.0.1`・`[::1]`。`localhost.example` は含みません）なら、費用は0として数えます。呼び先を書く設定の名前は、adapter が `Describe` の `endpoint_setting` で示します（API の adapter は `url`）。示さないエージェントの接続は、`settings` に `url` があっても、そこへ呼ぶとは限らないので、定価で数えます。
 - **金額の意味：** 定価で換算した額です。サブスクリプションでログインしている場合や、契約に独自の条件がある場合、請求額とは違います。
@@ -499,9 +500,10 @@ Claude Code の実際のセッション4件で確かめたところ、cpt の金
 
 `cpt context [<run>] [--compartment <c>] [--over <割合>]` は、会話ごとに、直近の呼び出しでモデルに渡したトークン数（入力・キャッシュ読み・キャッシュ書きの合計）、モデルの窓、その割合、要約された回数を出します（`cpt.context/1`）。読むのは `cpt cost` と同じエージェント自身の記録で、動いているセッションも読めます。run を指定しなければ、終わっていない run を出します。セッションからは自分の run だけが読めます（MCP の `context` ツールも同じです）。
 
-- 窓は `<config>/models.toml`（`[model."gpt-6.2-sol"] context = 400000`。名前の末尾の `*` は前方一致）、なければ adapter が示す表から取ります（`Describe` の `model_limits`。Claude Code・Codex・Grok Build の各 adapter が組み込み版と WASM 版で同じ表を使います）。`models.toml` は運用者のファイルで、`cpt ext accept` の対象です。
+- 窓は `<config>/models.toml`（`[model."gpt-6.2-sol"] context = 400000`。名前の末尾の `*` は前方一致）、なければ adapter が示す表から取ります（`Describe` の `model_limits`。Claude Code・Codex・Grok Build・Antigravity CLI の各 adapter が組み込み版と WASM 版で同じ表を使います）。`models.toml` は運用者のファイルで、`cpt ext accept` の対象です。
 - Codex の表は 2026-12-15 時点の `models_cache.json` で表示対象のモデルを収録し、窓には既定の `context_window` を使います。例えば `gpt-6.3-astra` は 272,000 トークンです。拡張した窓を使う場合は `models.toml` で上書きできます。
 - Grok の表は 2026-12-08 時点の公表価格に合わせ、`grok-4.7-build` などは 500,000 トークン、`grok-4.3` は 1,000,000 トークンです。
+- Antigravity CLI の表は 2026-12-16 時点の Gemini API 公表仕様に合わせ、Gemini 4（`gemini-4-carbon`・`gemini-4-neon`・`gemini-4-hydrogen`・`gemini-4-argon`）と Gemini 3 系列の10モデルについて 1,048,576 トークン（最大出力 65,536 トークン）を収録します。`model_tier` の既定は `deep` が `gemini-4-carbon`、`balanced` が `gemini-4-neon`、`fast` が `gemini-4-hydrogen` です。
 - `cpt agents`（`cpt.agents/1`）は、起動できるエージェントごとに、取れるエフォートと、選べるモデル（adapter が示すものと、`models.toml` でそのエージェントに足したもの）を返します。モデルには区分 `tier`（`fast`・`balanced`・`deep`）が付きます。adapter が挙げないモデルは、`models.toml` に `[model."gpt-6.2"] agent = "codex"`、`tier = "deep"` のように足せます（窓が分からなければ `context` は書かなくて構いません）。コンソールはここから選択肢を作ります。
 - 要約の回数は、API の圧縮が記録した回数と、直前の呼び出しの 6 割未満に減った回数を足したものです。
 - **どうするかは core の外です。** 外のツールが `cpt context --over 0.8` を見て、`cpt tell` で締めくくりを促す、`cpt stop` して要約を渡した新しいセッションを始める、などを決めます。忘れても run の由来の印は外れません。
