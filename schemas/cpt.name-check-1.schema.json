@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.name-check/1",
+  "title": "CPT name validation",
+  "x-owner": "core",
+  "type": "object",
+  "required": ["schema", "valid", "rule"],
+  "properties": {
+    "schema": {"const": "cpt.name-check/1"},
+    "valid": {"type": "boolean"},
+    "rule": {"type": "string"}
+  }
+}

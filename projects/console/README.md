@@ -114,6 +114,7 @@ name = "gantt"
 script = "/opt/crm/gantt.js"
 sha256 = "…"
 
+# Windows の {script} は PowerShell、それ以外は POSIX シェルで実行します。
 [terminal]                    # 端末の開き方（なければ OS の端末）。{script} に実行する行が入る
 command = ["/usr/bin/open", "-a", "iTerm", "{script}"]
 

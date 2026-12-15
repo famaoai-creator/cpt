@@ -2,6 +2,23 @@
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+/// Minimal environment for a restricted worker. Never inherit a search path.
+pub fn restricted_env(scratch: &Path) -> Vec<(String, std::ffi::OsString)> {
+    let mut vars = vec![("HOME".into(), scratch.into()), ("TMPDIR".into(), scratch.into()), ("LANG".into(), "C.UTF-8".into())];
+    #[cfg(windows)]
+    {
+        let root = std::env::var_os("SystemRoot").map(PathBuf::from).filter(|p| p.is_absolute());
+        let path = root.as_ref().map(|p| p.join("System32")).unwrap_or_default();
+        if let Some(root) = root {
+            vars.push(("SystemRoot".into(), root.into()));
+        }
+        vars.extend([("PATH".into(), path.into()), ("TEMP".into(), scratch.into()), ("TMP".into(), scratch.into()), ("USERPROFILE".into(), scratch.into())]);
+    }
+    #[cfg(not(windows))]
+    vars.push(("PATH".into(), "/usr/bin:/bin".into()));
+    vars
+}
+
 /// The extensions Windows tries for a bare program name on PATH (its PATHEXT, as cpt reads it).
 pub const WINDOWS_PATH_EXTS: &[&str] = &[".exe", ".cmd", ".bat", ".com"];
 
@@ -149,6 +166,19 @@ pub(crate) fn system_program(_: &std::path::Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restricted_workers_only_get_scratch_and_system_paths() {
+        let scratch = std::env::temp_dir().join("worker");
+        let vars = restricted_env(&scratch).into_iter().collect::<std::collections::BTreeMap<_, _>>();
+        assert_eq!(Path::new(&vars["HOME"]), scratch);
+        assert_eq!(Path::new(&vars["TMPDIR"]), scratch);
+        #[cfg(unix)]
+        assert_eq!(vars["PATH"], "/usr/bin:/bin");
+        #[cfg(windows)]
+        assert_eq!(Path::new(&vars["PATH"]), Path::new(&vars["SystemRoot"]).join("System32"));
+        assert!(!vars.contains_key("USER"));
+    }
 
     fn write(p: &Path, mode: u32) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();

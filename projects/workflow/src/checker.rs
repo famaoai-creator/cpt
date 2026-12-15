@@ -71,7 +71,7 @@ fn execute(spec: &Spec, directory: &Path, artifact: &Path, definition: &Path, ti
         .arg(definition)
         .current_dir(directory)
         .env_clear()
-        .env("PATH", "/usr/bin:/bin")
+        .envs(cpt_client::platform::restricted_env(directory))
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONPYCACHEPREFIX", directory.join("python-cache"))

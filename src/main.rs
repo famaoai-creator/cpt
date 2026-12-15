@@ -504,6 +504,7 @@ Connections and secrets (what a label's allow can name; connections.toml in cpt'
 Low-level:
   cpt which <path>                         which compartment a path belongs to
   cpt caller                               whether the caller runs in an agent session (cpt.caller/1)
+  cpt check name <name>
   cpt check [--as <id>] <read|write> <path>
                                            may the session read/write it (exit 1 = deny)
   cpt policy <path>...                     the connections every input allows
@@ -697,6 +698,10 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 Location::Unmanaged => json!({ "path": r.path, "unmanaged": true, "root": null }),
             };
             print_json("cpt.which/1", &out);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["check", "name", name] => {
+            print_json("cpt.name-check/1", &json!({"valid":cpt::name::ok(name),"rule":cpt::name::RULE}));
             Ok(ExitCode::SUCCESS)
         }
         ["check", rest @ ..] => {
