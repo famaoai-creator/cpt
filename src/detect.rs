@@ -174,11 +174,13 @@ pub fn cloud(env: &dyn Fn(&str) -> Option<String>, home: &Path) -> Vec<Found> {
 /// longer than [`detect::PROFILE_FILE_MAX_BYTES`].
 fn read_profiles(path: &Path) -> Option<Result<String, String>> {
     let f = std::fs::File::open(path).ok()?;
-    let mut bytes = Vec::new();
-    f.take(detect::PROFILE_FILE_MAX_BYTES as u64 + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() > detect::PROFILE_FILE_MAX_BYTES {
-        return Some(Err(format!("the file is over {} MiB, so its profiles were not read", detect::PROFILE_FILE_MAX_BYTES >> 20)));
-    }
+    let bytes = match cpt_client::files::read_at_most(f, detect::PROFILE_FILE_MAX_BYTES as u64) {
+        Ok(b) => b,
+        Err(e) if cpt_client::files::too_large(&e).is_some() => {
+            return Some(Err(format!("the file is over {} MiB, so its profiles were not read", detect::PROFILE_FILE_MAX_BYTES >> 20)))
+        }
+        Err(_) => return None,
+    };
     String::from_utf8(bytes).ok().map(Ok)
 }
 
@@ -292,6 +294,17 @@ pub fn detect(home: &Path) -> Vec<Found> {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn a_profiles_file_over_its_limit_is_named_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("p.toml");
+        std::fs::write(&path, "#".repeat(detect::PROFILE_FILE_MAX_BYTES + 1)).unwrap();
+        assert_eq!(read_profiles(&path), Some(Err("the file is over 1 MiB, so its profiles were not read".into())));
+        std::fs::write(&path, "#".repeat(detect::PROFILE_FILE_MAX_BYTES)).unwrap();
+        assert_eq!(read_profiles(&path), Some(Ok("#".repeat(detect::PROFILE_FILE_MAX_BYTES))));
+        assert_eq!(read_profiles(&dir.path().join("none")), None);
+    }
 
     /// A server on this machine that answers one request with `answer` (written by `send`).
     fn serve(send: impl FnOnce(TcpStream) + Send + 'static) -> u16 {

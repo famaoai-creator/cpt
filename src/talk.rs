@@ -107,9 +107,7 @@ impl Talk {
             match Session::open(&m.request) {
                 Ok(session) => seats.push(Seat { name: m.name, role: m.role, session, heard: 0, spoke: false }),
                 Err(e) => {
-                    for s in seats {
-                        let _ = s.session.close();
-                    }
+                    crate::ask::close_all(seats.into_iter().map(|s| s.session).collect());
                     return Err(format!("member '{}': {e}", m.name));
                 }
             }
@@ -121,9 +119,7 @@ impl Talk {
                 let name = s.name.clone();
                 std::thread::sleep(std::time::Duration::from_millis(300));
                 let why = s.session.said();
-                for s in seats {
-                    let _ = s.session.close();
-                }
+                crate::ask::close_all(seats.into_iter().map(|s| s.session).collect());
                 return Err(format!("member '{name}': its launch did not start{}", if why.is_empty() { String::new() } else { format!(" ({why})") }));
             }
         }
@@ -247,16 +243,21 @@ impl Talk {
         Ok(said)
     }
 
-    /// End every member's session and report.
+    /// End every member's session, all at once ([`crate::ask::close_all`]), and report.
     pub fn close(self) -> Result<Report, String> {
         let mut members = Vec::new();
         let mut first_error = None;
+        let mut seats = Vec::new();
+        let mut sessions = Vec::new();
         for s in self.seats {
-            let agent = s.session.display.clone();
-            match s.session.close() {
-                Ok(asked) => members.push(MemberReport { name: s.name, role: s.role, agent, asked }),
+            seats.push((s.name, s.role, s.session.display.clone()));
+            sessions.push(s.session);
+        }
+        for ((name, role, agent), closed) in seats.into_iter().zip(crate::ask::close_all(sessions)) {
+            match closed {
+                Ok(asked) => members.push(MemberReport { name, role, agent, asked }),
                 Err(e) => {
-                    first_error.get_or_insert(format!("member '{}': {e}", s.name));
+                    first_error.get_or_insert(format!("member '{name}': {e}"));
                 }
             }
         }

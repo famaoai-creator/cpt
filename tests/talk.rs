@@ -385,3 +385,36 @@ fn recording_a_launch_does_not_take_a_second_slot() {
         assert_eq!(remaining(call("talk_sessions", serde_json::json!({}))), 0);
     });
 }
+
+#[test]
+fn a_line_over_64_mib_ends_cpt_mcp_and_cpt_talk_with_that_error_not_a_cut() {
+    let t = talk_tree(1);
+    let big = format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\",\"params\":\"{}\"}}\n", "x".repeat(cpt::stdio_rpc::LINE_LIMIT));
+    let mut mcp = tree::cpt()
+        .arg("mcp")
+        .current_dir(t.root.join("company-b"))
+        .env("CPT_SESSION", "company-b")
+        .env("CPT_RUN", "run-1-1")
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = mcp.stdin.take().unwrap();
+    // A small request is answered; the big line after it ends the server.
+    let _ = input.write_all(b"{\"jsonrpc\":\"2.0\",\"id\":0,\"method\":\"ping\"}\n");
+    let _ = input.write_all(big.as_bytes());
+    drop(input);
+    let out = mcp.wait_with_output().unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("\"id\":0"), "{}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("a line over 64 MiB on standard input"), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let lines = format!("{{\"to\": \"b\"}}\n{big}");
+    let (ok, out, err) = t.cpt(&["talk", "--stdin", "--member", "a=claude", "--member", "b=claude", "hello"], Some(&lines));
+    assert!(!ok && err.contains("a line over 64 MiB on standard input"), "{err}");
+    assert!(out.lines().next().is_some_and(|l| l.contains("\"by\":\"b\"")), "the turn before it was taken: {out}");
+    assert!(out.contains("\"done\""), "the members were closed and reported: {out}");
+}

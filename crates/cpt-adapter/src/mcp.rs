@@ -98,6 +98,26 @@ pub enum Unclassified {
     NotObject,
     /// An object with the same key twice, at any depth: two readers could take different ones.
     DuplicateKey,
+    /// An `id` that is a number but not an integer of 64 bits (`1.5`, `1e2`, or one too large,
+    /// which is read as a float): read again it may not be the number the sender wrote, so
+    /// its answer would not find the request. JSON-RPC says an id SHOULD NOT have a fraction.
+    Id,
+}
+
+/// JSON-RPC's error code for a line that is not JSON.
+pub const PARSE_ERROR: i64 = -32700;
+/// JSON-RPC's error code for JSON that is not a request it takes (a batch, not an object, a
+/// key twice, an id that is not an integer).
+pub const INVALID_REQUEST: i64 = -32600;
+
+impl Unclassified {
+    /// The JSON-RPC error code to answer it with.
+    pub fn code(self) -> i64 {
+        match self {
+            Unclassified::NotJson => PARSE_ERROR,
+            Unclassified::Batch | Unclassified::NotObject | Unclassified::DuplicateKey | Unclassified::Id => INVALID_REQUEST,
+        }
+    }
 }
 
 impl std::fmt::Display for Unclassified {
@@ -107,13 +127,17 @@ impl std::fmt::Display for Unclassified {
             Unclassified::Batch => "the line is a JSON-RPC batch: send each message on a line of its own",
             Unclassified::NotObject => "the line is not a JSON object",
             Unclassified::DuplicateKey => "the line has a key twice in one object",
+            Unclassified::Id => "the message's id is a number that is not an integer of at most 64 bits: use a string or a smaller integer",
         })
     }
 }
 
-/// The one JSON-RPC message a line carries: a JSON object with no key twice in any object.
-/// Whoever relays the line passes on this value (serialized again), never the line itself,
-/// so what was decided is what the other side reads.
+/// The one JSON-RPC message a line carries: a JSON object with no key twice in any object,
+/// and an `id`, if it is a number, that is an integer of 64 bits. Whoever relays the line
+/// passes on this value (serialized again), never the line itself, so what was decided is
+/// what the other side reads. Serialized again, a number may be written otherwise (`1e2` as
+/// `100.0`; an integer beyond 64 bits as a float, losing digits): what was decided is still
+/// what is passed on, but an id must come back as it was sent, so such an id is refused.
 pub fn message(line: &[u8]) -> Result<Value, Unclassified> {
     let v = match serde_json::from_slice::<Strict>(line) {
         Ok(Strict(v)) => v,
@@ -121,7 +145,10 @@ pub fn message(line: &[u8]) -> Result<Value, Unclassified> {
         Err(_) => return Err(Unclassified::NotJson),
     };
     match v {
-        Value::Object(_) => Ok(v),
+        Value::Object(ref o) => match o.get("id") {
+            Some(Value::Number(n)) if !(n.is_i64() || n.is_u64()) => Err(Unclassified::Id),
+            _ => Ok(v),
+        },
         Value::Array(_) => Err(Unclassified::Batch),
         _ => Err(Unclassified::NotObject),
     }
@@ -259,5 +286,43 @@ mod tests {
         // Too deep for serde_json is not JSON cpt reads.
         let deep = format!("{{\"a\":{}1{}}}", "[".repeat(200), "]".repeat(200));
         assert_eq!(message(deep.as_bytes()), Err(Unclassified::NotJson));
+    }
+
+    #[test]
+    fn each_unclassified_line_has_its_json_rpc_code() {
+        assert_eq!(Unclassified::NotJson.code(), -32700);
+        for why in [Unclassified::Batch, Unclassified::NotObject, Unclassified::DuplicateKey, Unclassified::Id] {
+            assert_eq!(why.code(), -32600, "{why}");
+        }
+    }
+
+    /// An id comes back as it was sent, or the message is refused: one that is a number but
+    /// not an integer of 64 bits (a fraction, an exponent, or too large, which serde_json
+    /// reads as a float) could be written otherwise when it is serialized again.
+    #[test]
+    fn an_id_that_is_not_an_integer_of_64_bits_is_refused() {
+        // `-0` too: serde_json reads it as the float -0.0.
+        for id in ["1.5", "1.0", "1e2", "-0", "-0.0", "18446744073709551616", "-9223372036854775809", "123456789012345678901234567890"] {
+            let line = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#);
+            assert_eq!(message(line.as_bytes()), Err(Unclassified::Id), "{id}");
+        }
+        for id in ["0", "-1", "18446744073709551615", "-9223372036854775808", "\"1.5\"", "null"] {
+            let line = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"}}"#);
+            let v = message(line.as_bytes()).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert_eq!(v["id"].to_string(), id, "the id is written back as it was sent");
+        }
+        // Only the message's own id: a number elsewhere is passed on as it is read.
+        assert!(message(br#"{"id":1,"result":{"id":1.5}}"#).is_ok());
+    }
+
+    /// What serializing a message again does to its numbers, pinned: the value decided is
+    /// the value passed on, but its text may differ from the sender's.
+    #[test]
+    fn numbers_are_written_again_as_serde_json_reads_them() {
+        let line = br#"{"id":1,"params":{"a":1e2,"b":0.1,"c":-0,"d":1.0,"e":18446744073709551615,"f":123456789012345678901234567890,"g":2.5E-3,"h":-0.0}}"#;
+        let again = message(line).unwrap().to_string();
+        assert_eq!(again, r#"{"id":1,"params":{"a":100.0,"b":0.1,"c":-0.0,"d":1.0,"e":18446744073709551615,"f":1.2345678901234568e+29,"g":0.0025,"h":-0.0}}"#);
+        // Read again, it is the same value: what was decided is what is passed on.
+        assert_eq!(message(again.as_bytes()).unwrap(), message(line).unwrap());
     }
 }

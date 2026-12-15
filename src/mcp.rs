@@ -14,7 +14,7 @@ use crate::perceive::{self, Verb};
 use crate::work::{self, Criterion};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -716,8 +716,7 @@ impl Server {
         let me = self.session.as_ref().ok_or("no session")?;
         let (_, dir) =
             crate::run::compartments(&self.root()?)?.into_iter().find(|(id, _)| id == me).ok_or_else(|| format!("compartment '{me}' has no folder"))?;
-        let text = std::fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
-        crate::label::Label::parse(&text)
+        crate::label::read(&dir)
     }
 
     /// Why a call of `conn`, a connector of `h`'s sign-in, is refused, if it is: the label
@@ -1728,11 +1727,18 @@ impl Server {
         })
     }
 
+    /// Serve the agent on stdio, one JSON-RPC message a line, until its input ends. A line
+    /// over [`crate::stdio_rpc::LINE_LIMIT`] ends the server with an error.
     pub fn serve(&self) -> Result<(), String> {
-        let stdin = std::io::stdin();
+        let mut input = crate::stdio_rpc::Reader::stdin();
         let mut out = std::io::stdout().lock();
-        for line in stdin.lock().lines() {
-            let line = line.map_err(|e| e.to_string())?;
+        loop {
+            let line = match input.wait() {
+                Ok(l) => l,
+                Err(crate::stdio_rpc::Failure::Ended) => break,
+                Err(f) => return Err(f.input_text()),
+            };
+            let line = String::from_utf8(line).map_err(|_| "standard input is not UTF-8 text".to_owned())?;
             if line.trim().is_empty() {
                 continue;
             }

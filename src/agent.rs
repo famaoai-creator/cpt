@@ -22,7 +22,7 @@ use cpt_adapter::ask_event::{acp_server as acp, AskEvent};
 use cpt_services::act::ANSWER_WAIT;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -173,6 +173,8 @@ impl Server {
             }
         }
         cmd.stderr(Stdio::null());
+        // Not isolated: the server stays in cpt agent's group (cpt ask's agent group), which
+        // cpt ask asks to end and kills as a whole (see `stdio_rpc::Lines::start`).
         let session = crate::stdio_rpc::Session::start(cmd).map_err(|e| format!("MCP server '{name}': {e}"))?;
         Ok(Self { name: name.to_owned(), session })
     }
@@ -440,7 +442,7 @@ impl Agent {
                 Ok(mut resp) => {
                     let status = resp.status().as_u16();
                     if status == 200 {
-                        let out = resp.body_mut().with_config().limit(64 << 20).read_to_string().map_err(|_| "could not read API response (64 MiB limit)")?;
+                        let out = crate::webread::body_text(resp.body_mut(), 64 << 20).map_err(|_| "could not read API response (64 MiB limit)")?;
                         return self.protocol.decode(&out);
                     }
                     if !matches!(status, 408 | 409 | 429 | 500..=599) || attempt == 4 {
@@ -573,7 +575,7 @@ fn web_fetch(a: &Value) -> Result<(String, bool), String> {
         let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");
         return Ok((format!("{status}: redirected to {to} (fetch it to follow)"), false));
     }
-    let body = resp.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| format!("{url}: {e}"))?;
+    let body = crate::webread::body_text(resp.body_mut(), 4 << 20).map_err(|e| format!("{url}: {e}"))?;
     let mut text = if body.trim_start().starts_with('<') { html_text(&body) } else { body };
     if text.len() > READ_LIMIT {
         let mut cut = READ_LIMIT;
@@ -795,15 +797,18 @@ pub fn main(args: &[&str]) -> Result<(), crate::CptError> {
     let result = match task {
         Some(t) => agent.turn(t).map(|a| println!("{a}")),
         None => {
-            let stdin = std::io::stdin();
+            let mut input = crate::stdio_rpc::Reader::stdin();
             let mut out = Ok(());
             loop {
                 eprint!("> ");
-                let mut line = String::new();
-                match stdin.lock().read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
+                let line = match input.wait() {
+                    Ok(l) => String::from_utf8_lossy(&l).into_owned(),
+                    Err(crate::stdio_rpc::Failure::Ended) => break,
+                    Err(f) => {
+                        out = Err(f.input_text());
+                        break;
+                    }
+                };
                 let line = line.trim();
                 if line.is_empty() {
                     continue;
@@ -854,11 +859,15 @@ fn launched_by_cpt_run(path: &str, c: &Config) -> Result<(), String> {
 /// The Agent Client Protocol on stdio, for `cpt ask`: one session at a time. How its
 /// messages are read and written is the adapter crate's (`cpt_adapter::ask_event::acp_server`).
 fn serve_acp(agent: &mut Agent) -> Result<(), String> {
-    let stdin = std::io::stdin();
+    let mut input = crate::stdio_rpc::Reader::stdin();
     let mut out = std::io::stdout();
     let mut send = |v: Value| -> Result<(), String> { writeln!(out, "{v}").and_then(|_| out.flush()).map_err(|e| e.to_string()) };
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|e| e.to_string())?;
+    loop {
+        let line = match input.wait() {
+            Ok(l) => String::from_utf8(l).map_err(|_| "standard input is not UTF-8 text".to_owned())?,
+            Err(crate::stdio_rpc::Failure::Ended) => break,
+            Err(f) => return Err(f.input_text()),
+        };
         let Some(acp::Incoming { id, request }) = acp::parse(&line) else { continue };
         let result: Result<Value, String> = match request {
             acp::Request::Initialize => Ok(acp::initialized("cpt-agent", env!("CARGO_PKG_VERSION"), true)),
@@ -903,6 +912,15 @@ fn serve_acp(agent: &mut Agent) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_mcp_server_of_cpt_agent_stays_in_its_agents_group() {
+        use rustix::process::{getpgid, Pid};
+        let server = Server::start("s", &json!({ "command": "sleep", "args": ["30"] })).unwrap();
+        let pid = Pid::from_raw(server.session.id() as i32).unwrap();
+        assert_eq!(getpgid(Some(pid)).unwrap(), getpgid(None).unwrap(), "in the group cpt ask ends as a whole");
+    }
 
     #[test]
     fn a_cut_hook_answer_refuses_even_where_an_error_would_not() {

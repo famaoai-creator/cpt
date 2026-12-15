@@ -1,6 +1,7 @@
 """Running a child program with a deadline: the call ends in bounded time.
 
-Code: src/runtime.rs `run_bounded` and `Ran::truncated` (used by `output_within`,
+Code: src/runtime.rs `run_bounded`, `Ran::truncated`, `Bounds::keep_on_interrupt` and
+`Ran::interrupted` (used by `output_within`,
 `output_while`, src/boxed.rs `Prepared::output_within`, src/detect.rs `version`,
 src/gate.rs `Gate::answer`, src/agent.rs `hook` and `key_from`, src/channel.rs `Prog::run`,
 src/bin/cpt-eval.rs `launch`, the one with an ask), src/platform.rs `end`, src/interrupt.rs `by`
@@ -21,8 +22,13 @@ B3: once cpt is interrupted (src/interrupt.rs `by`), the call returns within a t
 ask, the grace and the last wait of the signal, and the program's group is empty when it
 returns, however the signal falls (before the program starts, between the check and the
 start, while it runs, while the readers are waited for).
-Result (B3): holds in every reachable state. Looked at only before the program starts (the
-variant), a signal just after the check is seen at the deadline only.
+With `Bounds::keep_on_interrupt` (cpt-eval's launches), the call returns what the program
+wrote until it was ended, marked interrupted, within the same bound: its output is waited
+for as after any end, within the grace and the last wait.
+Result (B3): holds in every reachable state, with and without keeping the output. Looked at
+only before the program starts (the variant), a signal just after the check is seen at the
+deadline only. Keeping the output by joining the readers (the variant) waits for ever on a
+program that escaped its group with the pipes.
 B2: a truncated output is never read as a decision: a caller decides only from a stdout
 that was read whole (no byte dropped over the cap, not held open past the grace by what
 the program left running), and refuses otherwise.
@@ -148,13 +154,15 @@ def model(fixed, end_leftovers, stdin=False, write_first=False, ask=0, bound=Non
 LONG = 8
 
 
-def interrupted(loop_check, ask=0):
+def interrupted(loop_check, ask=0, keep=None):
     """B3. A signal may come at any time (cpt-eval, or the cpt a loop runs, interrupted):
     `run_bounded` looks at the interrupt before it starts the program and, with `loop_check`,
     in its wait; once it is set the program is ended as at its deadline (asked first and
     given `ask`) and the call returns at once. The check and the start are two steps, so a
     signal may come between them. Without `loop_check` (the variant) it is looked at only
-    before the start."""
+    before the start. `keep`: once the program is ended, its output is returned: "grace"
+    (the code) waited for within the grace and the last wait, "join" (the variant) by
+    joining the readers. A call that returns with the output kept ends in "kept"."""
     bound = 1 + ask + GRACE + EXTRA
     # state: time, program, helper, caller's pc, when the caller's step began, the signal
     init = (0, "unborn", "none", "check", 0, None)
@@ -178,6 +186,8 @@ def interrupted(loop_check, ask=0):
                 if ask:
                     return ("C: interrupted: ask the group to end (TERM)", (t, prog, helper, "iask", t, sig))
                 prog, helper = kill_group(prog, helper)
+                if keep:
+                    return ("C: interrupted: kill the group; wait for its output", (t, prog, helper, keep, t, sig))
                 return ("C: interrupted: kill the group, return", (t, prog, helper, "done", t, sig))
             if prog == "exited":
                 return ("C: it ended; wait for the readers", (t, prog, helper, "grace", t, sig))
@@ -188,24 +198,30 @@ def interrupted(loop_check, ask=0):
         if pc == "iask":
             if (prog == "exited" and helper != "group") or t - since >= ask:
                 prog, helper = kill_group(prog, helper)
+                if keep:
+                    return ("C: ended (what is left of the group killed at the ask's end); wait for its output", (t, prog, helper, keep, t, sig))
                 return ("C: ended (what is left of the group killed at the ask's end); return", (t, prog, helper, "done", t, sig))
             return None
+        if pc == "join":
+            return None if pipes_open(prog, helper) else ("C: readers joined; return the output kept", (t, prog, helper, "kept", t, sig))
+        # After an interrupt with `keep`, the end is the same, and the output read is returned.
+        end = "kept" if keep and sig is not None and prog != "unborn" else "done"
         if pc == "grace":
             if not pipes_open(prog, helper):
-                return ("C: readers done; return", (t, prog, helper, "done", t, sig))
+                return ("C: readers done; return", (t, prog, helper, end, t, sig))
             if t - since >= GRACE:
                 prog, helper = kill_group(prog, helper)
                 return ("C: grace over; kill the group, wait a little more", (t, prog, helper, "extra", t, sig))
             return None
         if pc == "extra":
             if not pipes_open(prog, helper) or t - since >= EXTRA:
-                return ("C: return what was read", (t, prog, helper, "done", t, sig))
+                return ("C: return what was read", (t, prog, helper, end, t, sig))
         return None
 
     def actions(st):
         t, prog, helper, pc, since, sig = st
         out = []
-        if pc == "done":
+        if pc in ("done", "kept"):
             return out
         if sig is None:
             out.append(("S: a signal", (t, prog, helper, pc, since, t)))
@@ -225,10 +241,13 @@ def interrupted(loop_check, ask=0):
 
     def invariant(st):
         t, prog, helper, pc, _, sig = st
-        if sig is not None and pc != "done" and t > sig + bound:
+        returned = pc in ("done", "kept")
+        if sig is not None and not returned and t > sig + bound:
             return f"B3: the call has not returned at time {t}, the signal came at {sig}"
-        if pc == "done" and (prog == "run" or helper == "group"):
+        if returned and (prog == "run" or helper == "group"):
             return "B3: the call returned with its group still running"
+        if keep and pc == "done" and sig is not None and prog != "unborn":
+            return "B3: the output of a program ended by the signal was not returned"
         return None
 
     return init, actions, invariant
@@ -307,7 +326,12 @@ if __name__ == "__main__":
         check(*interrupted(loop_check=False)),
     )
     ok &= report("run_bounded: looked at before the start and in the wait", check(*interrupted(loop_check=True)))
-    ok &= report("run_bounded with an ask (cpt-eval's launches)", check(*interrupted(loop_check=True, ask=ASK)))
+    ok &= report("run_bounded with an ask", check(*interrupted(loop_check=True, ask=ASK)))
+    ok &= not report(
+        "variant: the output kept by joining the readers (expect B3)",
+        check(*interrupted(loop_check=True, ask=ASK, keep="join")),
+    )
+    ok &= report("run_bounded with an ask, keeping the output (cpt-eval's launches)", check(*interrupted(loop_check=True, ask=ASK, keep="grace")))
     print("B2 a truncated output is never read as a decision")
     ok &= not report("before: neither marked (expect a counterexample)", check(*decision_model(False, False)))
     ok &= not report(

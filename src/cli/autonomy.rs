@@ -133,10 +133,8 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
         }
         ["propose"] => {
             // Rules for the person's policy, which waits for their apply or reject in the queue.
-            use std::io::Read;
             let root = root_of(None, cwd)?;
-            let mut input = String::new();
-            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let input = stdin_request("cpt autonomy propose")?;
             let v: serde_json::Value =
                 serde_json::from_str(&input).map_err(|e| format!("cpt autonomy propose reads {{\"rules\": \"[[rule]] ...\", \"why\": ...}}: {e}"))?;
             let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir().ok_or("HOME is not set")?);

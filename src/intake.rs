@@ -1725,7 +1725,7 @@ pub fn broken_labels(root: &Path) -> Vec<(String, String)> {
     while let Some((dir, depth)) = stack.pop() {
         let f = dir.join(crate::LABEL_FILE);
         if f.is_file() {
-            if let Err(e) = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display())).and_then(|t| Label::parse(&t)) {
+            if let Err(e) = crate::label::read(&dir) {
                 let rel = dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
                 out.push((rel, e));
             }
@@ -1800,8 +1800,7 @@ pub fn put(root: &Path, state: &Path, c: &CompartmentId, source: &str, name: &st
         .find(|(x, _)| x == c)
         .map(|(_, d)| d)
         .ok_or_else(|| format!("no compartment '{c}'"))?;
-    let label =
-        crate::label::Label::parse(&fs::read_to_string(dir.join(crate::LABEL_FILE)).map_err(|e| format!("{}: {e}", dir.join(crate::LABEL_FILE).display()))?)?;
+    let label = crate::label::read(&dir)?;
     if !label.intake.get(source).is_some_and(|s| s.kind == Kind::Drop) {
         return Err(format!("compartment '{c}' has no drop source '{source}' ([intake.{source}] kind = \"drop\" in its label)"));
     }

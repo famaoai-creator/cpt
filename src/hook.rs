@@ -999,8 +999,7 @@ fn label_of(env: &HookEnv, session: &CompartmentId, cwd: &Path) -> Result<crate:
         .into_iter()
         .find(|(id, _)| id == session)
         .ok_or_else(|| format!("compartment '{session}' has no folder under {}", root.display()))?;
-    let text = std::fs::read_to_string(dir.join(LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
-    crate::label::Label::parse(&text)
+    crate::label::read(&dir)
 }
 
 /// The role the session was started as, read from its label now (a role the label no
@@ -1204,8 +1203,8 @@ pub fn record(tool: &str, who: &Who, access: Access, target: &Resolved, d: &Deci
     };
     let label_sha256 = match &target.location {
         Location::Compartment { label_dir, .. } => {
-            let bytes = std::fs::read(label_dir.join(LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
-            Some(audit::sha256_hex(&bytes))
+            let text = crate::label::read_text(label_dir).map_err(|e| format!("cannot read label: {e}"))?;
+            Some(audit::sha256_hex(text.as_bytes()))
         }
         _ => None,
     };

@@ -228,8 +228,7 @@ pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>)
         }
         ["connections", "check"] => {
             // A candidate connections.toml ({"text": ...} on stdin): whether cpt would take it.
-            let mut input = String::new();
-            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let input = stdin_request("cpt connections check")?;
             let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt connections check reads {{\"text\": ...}}: {e}"))?;
             let r = cpt::connect::Connections::parse(v["text"].as_str().unwrap_or_default());
             print_json("cpt.connections-check/1", &json!({ "ok": r.is_ok(), "error": r.err() }));
@@ -297,8 +296,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
         // widen? (`cpt label set` decides the same way: a face shows it before asking.)
         ["label", "check", id] => {
             let root = root_of(None, &cwd)?;
-            let mut input = String::new();
-            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let input = stdin_request("cpt label check")?;
             let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label check reads {{\"text\": ...}}: {e}"))?;
             let text = v["text"].as_str().ok_or("text")?;
             let config = config_dir().ok_or("HOME is not set")?;
@@ -322,8 +320,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                     return Err(format!("a session of {own} proposes changes to {own}'s label only").into());
                 }
             }
-            let mut input = String::new();
-            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let input = stdin_request("cpt label propose")?;
             let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label propose reads {{\"text\": ..., \"why\": ...}}: {e}"))?;
             let state = state_dir().ok_or("HOME is not set")?;
             let p = cpt::proposal::propose_label(
@@ -342,8 +339,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
         }
         ["label", "set", id] => {
             let root = root_of(None, &cwd)?;
-            let mut input = String::new();
-            std::io::stdin().take(1 << 20).read_to_string(&mut input).map_err(|e| e.to_string())?;
+            let input = stdin_request("cpt label set")?;
             let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt label set reads {{\"text\": ..., \"was\": sha256}}: {e}"))?;
             let text = v["text"].as_str().ok_or("text")?;
             // Narrowing a label may be a label rule's; widening it only a label rule's that

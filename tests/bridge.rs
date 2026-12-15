@@ -150,6 +150,8 @@ fn a_connect_policy_refuses_on_the_data_path_and_the_connector_never_sees_the_ca
     assert!(out.contains("\"id\":3") && out.contains("ok"), "{out}");
     let send_line = out.lines().find(|l| l.contains("\"id\":4")).expect("an answer for the send call");
     assert!(send_line.contains("sending is not for sessions"), "{send_line}");
+    // A refusal is the server's own error code, not one of JSON-RPC's.
+    assert_eq!(serde_json::from_str::<Value>(send_line).unwrap()["error"]["code"], -32000, "{send_line}");
     let seen = fs::read_to_string(t.config.join("seen.jsonl")).unwrap();
     assert!(seen.contains("search") && !seen.contains("send"), "the connector never saw the refused call: {seen}");
     let lines = audit_lines(&t);
@@ -175,13 +177,19 @@ fn a_line_the_bridge_cannot_decide_is_refused_and_never_reaches_the_connector() 
     // "params" would run send); a line that is not JSON. Then a call that passes as usual.
     let batch = format!("[{CALL_SEND}]");
     let twice = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"send","arguments":{}},"params":{"name":"search","arguments":{}}}"#;
-    let input = [INIT, &batch, twice, "tools/call send", CALL_SEARCH].join("\n");
+    // And an id serde_json reads as a float: re-serialized, the answer's id would not be the
+    // agent's.
+    let float_id = r#"{"jsonrpc":"2.0","id":123456789012345678901234567890,"method":"tools/call","params":{"name":"search","arguments":{}}}"#;
+    let input = [INIT, &batch, twice, "tools/call send", float_id, CALL_SEARCH].join("\n");
     let (o, out) = run_bridge(&t, &[], &input);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let refused = refusals(&out);
     let said: Vec<&str> = refused.iter().map(|v| v["error"]["message"].as_str().unwrap()).collect();
-    assert_eq!(said.len(), 3, "{out}");
-    assert!(said[0].contains("batch") && said[1].contains("twice") && said[2].contains("not JSON"), "{said:?}");
+    assert_eq!(said.len(), 4, "{out}");
+    assert!(said[0].contains("batch") && said[1].contains("twice") && said[2].contains("not JSON") && said[3].contains("not an integer"), "{said:?}");
+    // JSON-RPC's own codes: not JSON is a parse error, the rest an invalid request.
+    let codes: Vec<i64> = refused.iter().map(|v| v["error"]["code"].as_i64().unwrap()).collect();
+    assert_eq!(codes, [-32600, -32600, -32700, -32600], "{out}");
     // The connector saw only the call that passed; nothing else was decided or recorded.
     let seen = fs::read_to_string(t.config.join("seen.jsonl")).unwrap();
     assert_eq!(seen.lines().count(), 1, "{seen}");

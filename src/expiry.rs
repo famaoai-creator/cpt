@@ -222,7 +222,18 @@ pub fn tick(
 ) -> Result<Vec<Event>, String> {
     let mut out = Vec::new();
     for (id, dir) in crate::run::compartments(root)? {
-        let Ok(text) = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)) else { continue };
+        let text = match crate::label::read_text(&dir) {
+            Ok(t) => t,
+            // A label too long to read could hide an end that has passed: the person is told.
+            Err(e) if crate::label::too_large(&e) => {
+                let title = format!("'{id}''s end is not followed: {e}");
+                if let Some(q) = inform(root, state, &id, &format!("expiry:unread:{id}"), &title, now)? {
+                    out.push(serde_json::json!({ "compartment": id, "not_read": e.to_string(), "question": q }));
+                }
+                continue;
+            }
+            Err(_) => continue,
+        };
         let Ok(l) = Label::parse(&text) else { continue };
         let Some(until) = l.until.clone() else { continue };
         let label_sha = crate::audit::sha256_hex(text.as_bytes());

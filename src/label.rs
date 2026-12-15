@@ -14,6 +14,35 @@ pub fn is_marker(name: &str) -> bool {
     n == LABEL_FILE || n == ROOT_FILE || n == crate::agreement::AGREEMENTS_FILE
 }
 
+/// The largest label file cpt reads, as for the operator's other files
+/// ([`crate::ext::MAX_CONFIG_TEXT`]). A longer one is an error wherever it is read, never
+/// passed over as if the compartment had none.
+pub const MAX_LABEL_BYTES: usize = crate::ext::MAX_CONFIG_TEXT;
+
+/// The text of the label file in compartment folder `dir`, when it is at most
+/// [`MAX_LABEL_BYTES`]. Every error names the file; a longer file is an error of kind
+/// [`std::io::ErrorKind::FileTooLarge`] (see [`too_large`]).
+pub fn read_text(dir: &std::path::Path) -> std::io::Result<String> {
+    let file = dir.join(LABEL_FILE);
+    cpt_client::files::read_text_at_most(&file, MAX_LABEL_BYTES as u64).map_err(|e| match cpt_client::files::too_large(&e) {
+        Some(_) => std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("{}: larger than {} MiB, the most a label may be: shorten it", file.display(), MAX_LABEL_BYTES >> 20),
+        ),
+        None => e,
+    })
+}
+
+/// Whether `e`, from [`read_text`], is a label longer than [`MAX_LABEL_BYTES`].
+pub fn too_large(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::FileTooLarge
+}
+
+/// The label in compartment folder `dir`: one that cannot be read or parsed is an error.
+pub fn read(dir: &std::path::Path) -> Result<Label, String> {
+    Label::parse(&read_text(dir).map_err(|e| e.to_string())?)
+}
+
 /// The one compartment every session may read but none may write into from outside.
 pub const COMMON: &str = "common";
 
@@ -403,7 +432,7 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
     let mut out = Vec::new();
     for (id, dir) in crate::run::compartments(root)? {
         let file = dir.join(LABEL_FILE);
-        let text = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let text = read_text(&dir).map_err(|e| e.to_string())?;
         let l = Label::parse(&text);
         let summary = match &l {
             Ok(l) => serde_json::json!({
@@ -432,8 +461,7 @@ pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<St
         .into_iter()
         .find(|(c, _)| c.as_str() == id)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
-    let file = dir.join(LABEL_FILE);
-    let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let before = read_text(&dir).map_err(|e| e.to_string())?;
     let new = Label::parse(text).map_err(|e| format!("the new label: {e}"))?;
     Ok(match Label::parse(&before) {
         Ok(old) => wider(&old, &new),
@@ -444,6 +472,10 @@ pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<St
 /// Whether `text` may replace the label `before` of `cid` (as `set` checks it): it parses,
 /// keeps the compartment and whether it is personal, and allows only defined names.
 fn holds(cid: &CompartmentId, before: &str, text: &str, known: &dyn Fn(&str) -> bool) -> Result<Label, String> {
+    // A label cpt would not read back is not written.
+    if text.len() > MAX_LABEL_BYTES {
+        return Err(format!("a label is at most {} MiB: shorten it", MAX_LABEL_BYTES >> 20));
+    }
     let l = Label::parse(text)?;
     if &l.compartment != cid {
         return Err(format!("the label says compartment {:?}: a label's compartment is not changed here", l.compartment.as_str()));
@@ -464,8 +496,7 @@ pub fn check(root: &std::path::Path, id: &str, text: &str, known: &dyn Fn(&str) 
         .into_iter()
         .find(|(c, _)| c.as_str() == id)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
-    let file = dir.join(LABEL_FILE);
-    let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let before = read_text(&dir).map_err(|e| e.to_string())?;
     holds(&cid, &before, text, known)?;
     Ok(widens(&before, text))
 }
@@ -633,7 +664,7 @@ pub fn set(
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
     let _lock = lock(root, id)?;
     let file = dir.join(LABEL_FILE);
-    let before = std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let before = read_text(&dir).map_err(|e| e.to_string())?;
     let before_sha = crate::audit::sha256_hex(before.as_bytes());
     if was.is_some_and(|w| w != before_sha) {
         return Err(format!("{} changed since it was read: read it again", file.display()).into());

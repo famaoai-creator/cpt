@@ -8,12 +8,18 @@ pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Pat
     let config = config_dir().ok_or("HOME is not set")?;
     let defined = cpt::connect::Connections::load(&config)?;
     let labels: Vec<(cpt::CompartmentId, cpt::label::Label)> = match find_root(cwd) {
-        Some(root) => cpt::run::compartments(&root)?
-            .into_iter()
-            .filter_map(|(id, dir)| {
-                std::fs::read_to_string(dir.join(cpt::label::LABEL_FILE)).ok().and_then(|t| cpt::label::Label::parse(&t).ok()).map(|l| (id, l))
-            })
-            .collect(),
+        Some(root) => {
+            let mut labels = Vec::new();
+            for (id, dir) in cpt::run::compartments(&root)? {
+                match cpt::label::read_text(&dir) {
+                    Ok(t) => labels.extend(cpt::label::Label::parse(&t).ok().map(|l| (id, l))),
+                    // Not passed over: what it allows would be missing from the answer.
+                    Err(e) if cpt::label::too_large(&e) => return Err(e.to_string().into()),
+                    Err(_) => {}
+                }
+            }
+            labels
+        }
         None => Vec::new(),
     };
     let allowed_by = |name: &str| -> Vec<String> {

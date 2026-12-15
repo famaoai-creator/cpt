@@ -172,24 +172,36 @@ impl Out {
         }
     }
 
-    /// A JSON-RPC error for `msg`'s id, so the agent is not left waiting.
+    /// A JSON-RPC error for `msg`'s id, so the agent is not left waiting: [`REFUSED`].
     fn fail(&self, msg: &serde_json::Value, why: &str) {
+        self.fail_with(msg, REFUSED, why);
+    }
+
+    /// A JSON-RPC error of `code` for `msg`'s id.
+    fn fail_with(&self, msg: &serde_json::Value, code: i64, why: &str) {
         if let Some(id) = msg.get("id") {
             let why = redact(why, &self.1);
-            self.line(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": why } }).to_string());
+            self.line(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why } }).to_string());
         }
     }
 }
 
+/// The error code of the bridge's own answers: a message cpt refused (the policy) or could
+/// not carry out (the connector did not answer). JSON-RPC leaves -32000 to the server. A
+/// line that is not one message cpt reads gets JSON-RPC's own code instead
+/// ([`cpt_adapter::mcp::Unclassified::code`]).
+const REFUSED: i64 = -32000;
+
 /// The one message an agent's line carries, or `None`: a line that is not one JSON object
-/// (a batch, not JSON, a key twice) is answered with a JSON-RPC error and never passed on.
-/// Its id cannot be read, so the error's id is null. Only what this returns is decided and
+/// (a batch, not JSON, a key twice, an id that is not an integer) is answered with a
+/// JSON-RPC error (-32700 for what is not JSON, -32600 for the rest) and never passed on.
+/// Its id is not read, so the error's id is null. Only what this returns is decided and
 /// relayed, serialized again: what the connector reads is what was decided.
 fn from_agent(out: &Out, line: &str) -> Option<Value> {
     match cpt_adapter::mcp::message(line.as_bytes()) {
         Ok(v) => Some(v),
         Err(why) => {
-            out.fail(&json!({ "id": null }), &format!("cpt refused the message: {why}"));
+            out.fail_with(&json!({ "id": null }), why.code(), &format!("cpt refused the message: {why}"));
             None
         }
     }
@@ -333,7 +345,7 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
                 return unanswered("the connector gave no answer", "the connector gave no answer");
             }
             if !(200..300).contains(&status) {
-                let body = resp.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
+                let body = crate::webread::body_text(resp.body_mut(), 4096).unwrap_or_default();
                 let told = format!("the connector answered {status}: {}", body.chars().take(300).collect::<String>());
                 return unanswered(&format!("the connector answered {status}"), &told);
             }
@@ -360,7 +372,7 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
                     unanswered(&why, &why);
                 }
             } else {
-                match resp.body_mut().with_config().limit(64 << 20).read_to_string() {
+                match crate::webread::body_text(resp.body_mut(), 64 << 20) {
                     Ok(b) if !b.trim().is_empty() => {
                         let read = from_connector(&b);
                         let answer = read.as_ref().is_some_and(|(v, _)| answers(v));

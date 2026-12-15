@@ -23,6 +23,7 @@ fn agent(t: &tree::Tree, deaf: bool) -> PathBuf {
         &r#"#!/bin/sh
 [ "$1" = --version ] && exit 0
 echo $$ > "$0.pid"
+echo $$ >> "$0.pids"
 ON_TERM
 while IFS= read -r msg; do
     id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -73,11 +74,17 @@ fn ended(child: &mut Child, within: Duration) -> std::process::ExitStatus {
 
 /// Whether the launch's end was recorded with `reason` in the tree's audit log.
 fn ended_as(t: &tree::Tree, reason: &str) -> bool {
+    ends_as(t, reason) > 0
+}
+
+/// How many launches' ends were recorded with `reason`.
+fn ends_as(t: &tree::Tree, reason: &str) -> usize {
     fs::read_to_string(t.root.join(".cpt/audit.jsonl"))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .any(|e| e["event"] == "end" && e["reason"] == reason)
+        .filter(|e| e["event"] == "end" && e["reason"] == reason)
+        .count()
 }
 
 fn ask(t: &tree::Tree, bin: &Path) -> Child {
@@ -165,4 +172,130 @@ fn a_loop_past_its_timeout_lets_the_cpt_ask_it_runs_stop_its_agent() {
     assert!(bin.with_extension("term").exists(), "cpt ask asked its agent to end");
     assert!(!cpt::platform::launch_group_alive(agent), "nothing of the agent's group is left");
     assert!(ended_as(&t, "cpt ask interrupted"), "cpt ask recorded the end before the loop's kill");
+}
+
+#[test]
+fn a_signal_to_cpt_talk_stops_every_member_at_once_and_records_each_end() {
+    let t = tree::Tree::new();
+    let bin = agent(&t, false);
+    let mut talk = t
+        .cpt("company-b")
+        .env("CPT_CODEX", &bin)
+        .args(["talk", "--member", "a=codex", "--member", "b=codex", "--turns", "2", "go"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The first member takes its turn (and never answers it); the second waits for its own.
+    wait_for(&bin.with_extension("turn"));
+    let members: Vec<u32> = fs::read_to_string(bin.with_extension("pids")).unwrap().lines().map(|l| l.trim().parse().unwrap()).collect();
+    assert_eq!(members.len(), 2);
+    assert!(members.iter().all(|m| cpt::platform::launch_group_alive(*m)), "each member heads its group");
+    let sent = Instant::now();
+    signal(talk.id());
+    let status = ended(&mut talk, Duration::from_secs(10));
+    let out = talk.wait_with_output().unwrap();
+    assert_eq!(status.code(), Some(130), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(sent.elapsed() < Duration::from_secs(8), "{:?}", sent.elapsed());
+    for m in &members {
+        assert!(!cpt::platform::launch_group_alive(*m), "nothing of member {m}'s group is left");
+    }
+    assert_eq!(ends_as(&t, "cpt ask interrupted"), 2, "both ends are recorded");
+    // What was said so far is reported: the interrupted turn, as an error.
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    assert_eq!(v["said"][0]["error"], "cpt ask was interrupted", "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+/// A Claude stand-in in `company-b`, whose sessions may each start one talk peer. As cpt
+/// ask's agent it starts its own `cpt mcp`, has it start a peer (`talk_start`), and never
+/// answers its turn; as the peer, it heads its group with a helper in it, answers, and runs on
+/// even once its input is closed. Files in `base`: `mcp.pid`, `peer.pid`, `started`.
+fn talker(t: &tree::Tree) -> PathBuf {
+    t.label("company-b", "company-b", "allow = [\"claude\"]\n[talk]\npeers = 1\n");
+    let base = t.base.join("talker");
+    fs::create_dir_all(&base).unwrap();
+    let bin = base.join("claude");
+    let py = format!(
+        r#"
+import json, os, subprocess, sys, time
+if "--version" in sys.argv:
+    sys.exit(0)
+BASE, BIN, CPT = {base:?}, {bin:?}, {cpt:?}
+def say(v):
+    print(json.dumps(v), flush=True)
+def put(name, text):
+    open(BASE + "/" + name + ".tmp", "w").write(text)
+    os.rename(BASE + "/" + name + ".tmp", BASE + "/" + name)
+if os.environ.get("CPT_TALK_PEER_OF"):
+    put("peer.pid", str(os.getpid()))
+    subprocess.Popen(["sleep", "60"])
+    say({{"type": "system", "subtype": "init", "session_id": "peer"}})
+    for line in sys.stdin:
+        say({{"type": "result", "subtype": "success", "is_error": False, "result": "heard", "session_id": "peer"}})
+    time.sleep(60)
+    sys.exit(0)
+say({{"type": "system", "subtype": "init", "session_id": "main"}})
+sys.stdin.readline()
+env = dict(os.environ, CPT_CLAUDE=BIN, CPT_STATE_DIR={state:?}, CPT_CONFIG_DIR={config:?})
+mcp = subprocess.Popen([CPT, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+put("mcp.pid", str(mcp.pid))
+call = {{"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {{"name": "talk_start", "arguments": {{"name": "p", "llm": "claude", "text": "hi"}}}}}}
+mcp.stdin.write((json.dumps(call) + "\n").encode())
+mcp.stdin.flush()
+put("started", mcp.stdout.readline().decode())
+time.sleep(60)
+"#,
+        base = base.display().to_string(),
+        bin = bin.display().to_string(),
+        cpt = env!("CARGO_BIN_EXE_cpt"),
+        state = t.state.display().to_string(),
+        config = t.config.display().to_string(),
+    );
+    fs::write(base.join("agent.py"), py).unwrap();
+    tree::program(&bin, &format!("#!/bin/sh\nexec python3 '{}' \"$@\"\n", base.join("agent.py").display()));
+    bin
+}
+
+fn a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(kill_mcp_first: bool) {
+    let t = tree::Tree::new();
+    let bin = talker(&t);
+    let base = bin.parent().unwrap().to_path_buf();
+    let mut ask =
+        t.cpt("company-b").env("CPT_CLAUDE", &bin).args(["ask", "--llm", "claude", "go"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    wait_for(&base.join("started"));
+    let started = fs::read_to_string(base.join("started")).unwrap();
+    assert!(started.contains("\"isError\":false"), "{started}");
+    wait_for(&base.join("peer.pid"));
+    let peer: u32 = fs::read_to_string(base.join("peer.pid")).unwrap().trim().parse().unwrap();
+    assert!(cpt::platform::launch_group_alive(peer), "the peer heads a group of its own");
+    if kill_mcp_first {
+        // The agent killed its server: nothing of cpt mcp is left to end the peer.
+        let mcp: u32 = fs::read_to_string(base.join("mcp.pid")).unwrap().trim().parse().unwrap();
+        assert!(cpt::platform::stop(mcp, cpt::platform::Stop::Force));
+        let until = Instant::now() + Duration::from_secs(10);
+        while cpt::platform::alive(mcp) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(cpt::platform::launch_group_alive(peer), "the peer outlives its server");
+    }
+    signal(ask.id());
+    let status = ended(&mut ask, Duration::from_secs(15));
+    let out = ask.wait_with_output().unwrap();
+    // Whatever is left is this test's to clean up, after looking.
+    let left = cpt::platform::launch_group_alive(peer);
+    cpt::platform::stop(peer, cpt::platform::Stop::Tree);
+    assert_eq!(status.code(), Some(130), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!left, "nothing of the peer's group is left");
+    assert!(ended_as(&t, "cpt ask interrupted"), "cpt ask's own end is recorded");
+    assert_eq!(ends_as(&t, "the session that started it to talk ended"), 1, "the peer's end is recorded");
+}
+
+#[test]
+fn a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started_by_their_record() {
+    a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(false);
+}
+
+#[test]
+fn the_peers_are_stopped_also_when_the_agent_killed_its_cpt_mcp_first() {
+    a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(true);
 }

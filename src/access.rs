@@ -78,7 +78,7 @@ pub fn judge(session: Option<&CompartmentId>, access: Access, path: &std::path::
 /// does not have, or whose label does not read, is not.
 pub fn session_open(root: &std::path::Path, s: &CompartmentId, today: &str) -> Result<bool, String> {
     let Some((_, dir)) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c == s) else { return Ok(false) };
-    let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read label: {e}"))?;
+    let text = crate::label::read_text(&dir).map_err(|e| format!("cannot read label: {e}"))?;
     Ok(crate::label::Label::parse(&text).is_ok_and(|l| l.phase(today).open()))
 }
 

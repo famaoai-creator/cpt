@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "support/rust_lex.rs"]
+mod rust_lex;
+use rust_lex::blank;
+
 fn projects() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("projects")
 }
@@ -295,9 +299,9 @@ fn test_module_paths(text: &str) -> Vec<String> {
     // The open inline modules: name, under cfg(test), and the depth inside their braces.
     let mut inline: Vec<(&str, bool, i32)> = Vec::new();
     let mut depth = 0;
-    let mut string = None;
     let mut previous = "";
-    for line in text.lines().map(str::trim) {
+    let code = blank(text, false);
+    for line in code.lines().map(str::trim) {
         let decl = ["mod ", "pub mod ", "pub(crate) mod ", "pub(super) mod "].iter().find_map(|p| line.strip_prefix(p));
         let test = previous == "#[cfg(test)]" || inline.iter().any(|m| m.1);
         let mut opened = None;
@@ -310,7 +314,7 @@ fn test_module_paths(text: &str) -> Vec<String> {
             }
         }
         let before = depth;
-        depth += brace_delta(line, &mut string);
+        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
         if let Some((name, test)) = opened {
             inline.push((name, test, before + 1));
         }
@@ -318,63 +322,6 @@ fn test_module_paths(text: &str) -> Vec<String> {
         previous = line;
     }
     gated.into_iter().filter(|(_, test)| *test).map(|(path, _)| path).collect()
-}
-
-/// Opening minus closing braces on a line of code, outside line comments and string and char
-/// literals. `string` carries an open string across lines: `Some(0)` a plain one, `Some(n)` a
-/// raw one closed by `"` and n `#`. Block comments are not followed.
-fn brace_delta(line: &str, string: &mut Option<usize>) -> i32 {
-    let mut delta = 0;
-    let mut chars = line.chars().peekable();
-    loop {
-        if let Some(hashes) = *string {
-            // Inside a string: find its end on this line, or carry it to the next.
-            loop {
-                match chars.next() {
-                    None => return delta,
-                    Some('\\') if hashes == 0 => {
-                        chars.next();
-                    }
-                    Some('"') if (0..hashes).all(|_| chars.next_if_eq(&'#').is_some()) => break,
-                    Some(_) => {}
-                }
-            }
-            *string = None;
-        }
-        let Some(c) = chars.next() else { return delta };
-        match c {
-            '/' if chars.peek() == Some(&'/') => return delta,
-            '"' => *string = Some(0),
-            // A raw string (`r"`, `r#"`); `br` too, since the `b` is passed over.
-            'r' if matches!(chars.peek(), Some('"' | '#')) => {
-                let mut hashes = 0;
-                while chars.next_if_eq(&'#').is_some() {
-                    hashes += 1;
-                }
-                if chars.next_if_eq(&'"').is_some() {
-                    *string = Some(hashes);
-                }
-            }
-            // A char literal ('{', '\'') but not a lifetime ('a).
-            '\'' => {
-                let rest: String = chars.clone().take(2).collect();
-                let escaped = rest.starts_with('\\');
-                if escaped || rest.chars().nth(1) == Some('\'') {
-                    if escaped {
-                        chars.nth(1);
-                    }
-                    for c in chars.by_ref() {
-                        if c == '\'' {
-                            break;
-                        }
-                    }
-                }
-            }
-            '{' => delta += 1,
-            '}' => delta -= 1,
-            _ => {}
-        }
-    }
 }
 
 /// A file is skipped as unit tests only when its one declaration is under cfg(test): a path
@@ -396,7 +343,7 @@ fn only_modules_declared_under_cfg_test_are_skipped_as_tests() {
 
 #[test]
 fn nested_test_modules_are_found_by_brace_depth() {
-    let text = r#"
+    let text = r##"
 mod inner {
     fn f() -> &'static str { "}{" }
     let c = '{';
@@ -405,6 +352,9 @@ mod inner {
     mod core_code;
     pub(crate) mod deeper {
         // } a brace in a comment
+        /* } /* nested */ } */
+        let j = r#"{"a":
+            1}"#;
         #[cfg(test)]
         mod u;
     }
@@ -420,20 +370,14 @@ mod top;
 #[cfg(test)]
 mod twice;
 mod twice;
-"#;
+"##;
     let paths = test_module_paths(text);
     assert_eq!(paths, ["inner/deeper/u", "inner/t", "tests/helpers"], "{paths:?}");
-    let mut string = None;
-    assert_eq!(brace_delta(r#"let s = "\"{"; let c = '}'; fn f<'a>(x: &'a str) {"#, &mut string), 1);
-    assert_eq!(brace_delta(r##"let j = r#"{"a":"##, &mut string), 0);
-    assert_eq!(string, Some(1), "a raw string left open is carried to the next line");
-    assert_eq!(brace_delta(r##"1}"#; let s = "{"##, &mut string), 0);
-    assert_eq!(string, Some(0));
-    assert_eq!(brace_delta(r#"}"; }"#, &mut string), -1);
-    assert_eq!(string, None);
 }
 
-/// The core's code (`src/`, its unit tests and comments aside): each line with what it says.
+/// The core's code (`src/`, its unit tests aside): each line with what it says, its comments
+/// (trailing and block ones too) blanked out and its strings kept. Lines left empty are not
+/// returned.
 fn core_code() -> Vec<(String, usize, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
@@ -444,15 +388,18 @@ fn core_code() -> Vec<(String, usize, String)> {
     for f in files.into_iter().filter(|f| !tests.contains(f)) {
         let rel = f.strip_prefix(&src).unwrap().display().to_string();
         let text = fs::read_to_string(&f).unwrap();
-        let mut lines = text.lines().enumerate().peekable();
-        while let Some((i, line)) = lines.next() {
+        let code = blank(&text, true);
+        // Braces are counted outside comments, strings and chars.
+        let braces = blank(&text, false);
+        let mut lines = code.lines().zip(braces.lines()).enumerate().peekable();
+        while let Some((i, (line, _))) = lines.next() {
             let t = line.trim_start();
             // A unit-test module: skipped to its closing brace.
             if (t.starts_with("#[cfg(test)]") || t.starts_with("#[cfg(all(test,"))
-                && lines.peek().is_some_and(|(_, l)| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{'))
+                && lines.peek().is_some_and(|(_, (l, _))| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{'))
             {
                 let mut depth = 0i32;
-                for (_, l) in lines.by_ref() {
+                for (_, (_, l)) in lines.by_ref() {
                     depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
                     if depth <= 0 && l.contains('}') {
                         break;
@@ -460,7 +407,7 @@ fn core_code() -> Vec<(String, usize, String)> {
                 }
                 continue;
             }
-            if t.starts_with("//") {
+            if t.is_empty() {
                 continue;
             }
             out.push((rel.clone(), i + 1, line.to_owned()));
@@ -1052,24 +999,139 @@ fn pure_policy_reads_no_clock_and_decides_the_grace_alone() {
     assert!(!host.contains("GRACE_TOOLS.contains"), "src/expiry.rs decides the grace again: call cpt_core::expiry::allows");
 }
 
+/// The modules each path from `std`, `cpt_client` or `cpt_core` in `code` (comments and
+/// strings blanked) starts with: `std::fs::read` gives `std::fs`, `use std::{env, fmt}` gives
+/// `std::env` and `std::fmt`, `std::{self}` gives `std::self`, a glob `std::*`.
+fn crate_modules(code: &str) -> Vec<String> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = Vec::new();
+    for root in ["std", "cpt_client", "cpt_core"] {
+        let pattern = format!("{root}::");
+        for (i, _) in code.match_indices(&pattern) {
+            if code[..i].chars().next_back().is_some_and(ident) {
+                continue;
+            }
+            let rest = code[i + pattern.len()..].trim_start();
+            if let Some(group) = rest.strip_prefix('{') {
+                // Each item's first name, split at the commas outside nested braces.
+                let mut depth = 0;
+                let mut items = vec![String::new()];
+                for c in group.chars() {
+                    match c {
+                        '}' if depth == 0 => break,
+                        ',' if depth == 0 => items.push(String::new()),
+                        _ => {
+                            depth += i32::from(c == '{') - i32::from(c == '}');
+                            items.last_mut().unwrap().push(c);
+                        }
+                    }
+                }
+                for item in items {
+                    let name: String = item.trim_start().chars().take_while(|&c| ident(c) || c == '*').collect();
+                    if !name.is_empty() {
+                        out.push(format!("{root}::{name}"));
+                    }
+                }
+            } else {
+                let name: String = rest.chars().take_while(|&c| ident(c) || c == '*').collect();
+                out.push(format!("{root}::{name}"));
+            }
+        }
+    }
+    out
+}
+
+/// What cpt-work may not name: in `code` (comments and strings blanked), each path from
+/// `std`, `cpt_client` or `cpt_core` to a module not in `allowed`, a rename of one of those
+/// crates, the clock, and the path probes that read the file system.
+fn work_refusals(code: &str, allowed: &[&str]) -> Vec<String> {
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found: Vec<String> = crate_modules(code).into_iter().filter(|m| !allowed.contains(&m.as_str())).collect();
+    let words: Vec<&str> = code.split(|c: char| !ident(c)).filter(|w| !w.is_empty()).collect();
+    for w in words.windows(2) {
+        if ["std", "cpt_client", "cpt_core"].contains(&w[0]) && w[1] == "as" {
+            found.push(format!("{} renamed", w[0]));
+        }
+    }
+    for word in ["SystemTime", "Instant", "now_unix"] {
+        if words.contains(&word) {
+            found.push(word.to_owned());
+        }
+    }
+    for probe in ["exists", "try_exists", "metadata", "symlink_metadata", "read_dir", "read_link", "canonicalize", "is_file", "is_dir", "is_symlink"] {
+        if code.contains(&format!(".{probe}(")) {
+            found.push(format!(".{probe}("));
+        }
+    }
+    found
+}
+
+/// The modules cpt-work may reach in `std`, `cpt_client` and `cpt_core`: none reads a file,
+/// the environment, a process or the clock.
+const WORK_MODULES: [&str; 12] = [
+    "std::fmt",
+    "std::collections",
+    "std::path",
+    "std::ops",
+    "std::mem",
+    "std::iter",
+    "cpt_client::name",
+    "cpt_client::sha256_hex",
+    "cpt_client::clip",
+    "cpt_client::duration",
+    "cpt_core::pattern",
+    "cpt_core::clock",
+];
+
+#[test]
+fn the_cpt_work_guard_sees_grouped_renamed_and_probing_spellings() {
+    let code =
+        "use std::{env, fs as f, collections::{BTreeMap, x::y}, self};\nlet t = std::time::Instant; use cpt_client::*; nostd::fs; ::cpt_core::clock::parse";
+    assert_eq!(crate_modules(code), ["std::env", "std::fs", "std::collections", "std::self", "std::time", "cpt_client::*", "cpt_core::clock"]);
+    for (code, refused) in [
+        ("use std::{fs};", "std::fs"),
+        ("use std::{collections::BTreeMap, env};", "std::env"),
+        ("use std::fs as f;", "std::fs"),
+        ("use std as s; s::fs::read(p);", "std renamed"),
+        ("extern crate std as s;", "std renamed"),
+        ("use cpt_client::files::read_text_at_most;", "cpt_client::files"),
+        ("std::thread::sleep(d);", "std::thread"),
+        ("use std::io::stdin;", "std::io"),
+        ("let n = clock.now_unix();", "now_unix"),
+        ("if Path::new(p).exists() {}", ".exists("),
+    ] {
+        let code = blank(code, false);
+        assert!(work_refusals(&code, &WORK_MODULES).iter().any(|f| f == refused), "{code}: {:?}", work_refusals(&code, &WORK_MODULES));
+    }
+    let fine = blank("use std::collections::{BTreeMap, BTreeSet}; // std::fs\nlet s = \"std::env\"; cpt_core::clock::parse(x)", false);
+    assert_eq!(work_refusals(&fine, &WORK_MODULES), Vec::<String>::new());
+}
+
 /// `cpt-work` restores state from what the host passes in: the decisions ledger's lines come
 /// from the host's reading of the audit log, and the views' times as values. The crate reads
 /// no clock, file, environment or process (a line's own times are read by `cpt_core::clock`).
 ///
-/// Known limit: this matches substrings, so a grouped import (`use std::{fs}`,
-/// `use std::{env, fs}`) or a re-export through another path slips past it. It catches the
-/// usual spelling only; `cpt-core` is held by `#![no_std]` instead, and a parser is not
-/// worth it here (cpt-work links `cpt-client`, which needs std).
+/// An allow-list ([`WORK_MODULES`]): every path from `std`, `cpt_client` (which cpt-work
+/// links, and which reads files) or `cpt_core` names one of its modules, so a new one is a
+/// visible edit there. None of those crates is renamed, and the clock and the path probes
+/// are not named. Every file under crates/cpt-work/src is read.
 #[test]
 fn work_replay_reads_no_clock_or_file() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    for entry in fs::read_dir(root.join("crates/cpt-work/src")).unwrap() {
-        let path = entry.unwrap().path();
-        let text = fs::read_to_string(&path).unwrap();
-        for io in ["std::time", "SystemTime", "Instant", "now_unix", "std::fs", "std::env", "std::process", "std::net"] {
-            assert!(!text.contains(io), "{} uses {io}: the host reads the ledger and passes the times in", path.display());
-        }
+    let mut files = Vec::new();
+    sources(&root.join("crates/cpt-work/src"), &mut files);
+    assert!(files.len() > 3, "cpt-work's sources were not found");
+    let mut found = Vec::new();
+    for path in &files {
+        let rel = path.strip_prefix(root).unwrap().display().to_string();
+        let code = blank(&fs::read_to_string(path).unwrap(), false);
+        found.extend(work_refusals(&code, &WORK_MODULES).into_iter().map(|f| format!("{rel}: {f}")));
     }
+    assert!(
+        found.is_empty(),
+        "cpt-work reads only what the host passes in (the host reads the ledger and passes the times in); a module of std, cpt_client or cpt_core that reads nothing is added to WORK_MODULES:\n{}",
+        found.join("\n")
+    );
 }
 
 /// Whether a rule decides is one pure function, `cpt::autonomy` kernel's `decide`, of the
@@ -1083,8 +1145,7 @@ fn the_autonomy_kernel_decides_from_values_alone() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let ident = |c: char| c.is_alphanumeric() || c == '_';
     for file in ["src/autonomy/kernel.rs", "src/autonomy/matching.rs", "src/autonomy/zone.rs"] {
-        let text = fs::read_to_string(root.join(file)).unwrap();
-        let code: String = text.lines().map(|l| l.split("//").next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
+        let code = blank(&fs::read_to_string(root.join(file)).unwrap(), false);
         let words: BTreeSet<&str> = code.split(|c: char| !ident(c)).collect();
         for io in ["Path", "PathBuf", "fs", "env", "Command", "platform", "lock", "lock_file", "now_unix", "SystemTime", "Instant"] {
             assert!(!words.contains(io), "{file} names {io}: the host gathers the facts and passes the time in (src/autonomy/decide.rs gather)");
@@ -1195,13 +1256,18 @@ fn a_program_on_path_is_found_by_one_implementation() {
     assert!(found.is_empty(), "PATH is split outside cpt_client::platform::find_on: {found:?}");
 }
 
-/// The core's whole-file and whole-stream reads only become fewer: a new one reads what
-/// comes, however large. Read through `cpt_client::files::read_at_most`,
-/// `read_file_at_most`, `read_text_at_most` or `read_line_at_most` instead, with a limit.
-/// When a change removes reads, lower `MOST` to the count it reports.
+/// Why a ratchet's count is exact, not a ceiling: a read removed must lower the constant in
+/// the same change, so the room it left cannot be taken by a new read without anyone seeing.
+const EXACT: &str = "The count is exact: lower (or, for a reviewed new read, raise) the constant to the count found, in the same change. \
+Two changes that each lower it by one merge without a text conflict and then fail together on main: set it to the count found after the merge.";
+
+/// The core's whole-file reads only become fewer: a new one reads what comes, however
+/// large. Read through `cpt_client::files::read_at_most`, `read_file_at_most`,
+/// `read_text_at_most` or `read_line_at_most` instead, with a limit. A whole HTTP answer as
+/// text is read by `webread::body_text`, with a limit, and counted there once.
 #[test]
 fn unbounded_reads_in_the_core_do_not_grow() {
-    const MOST: usize = 208;
+    const COUNT: usize = 172;
     let found: Vec<String> = core_code()
         .into_iter()
         .flat_map(|(file, n, line)| {
@@ -1209,39 +1275,45 @@ fn unbounded_reads_in_the_core_do_not_grow() {
             std::iter::repeat_n(format!("{file}:{n}"), count)
         })
         .collect();
-    assert!(
-        found.len() <= MOST,
-        "{} unbounded reads in src/, at most {MOST} allowed: read with a limit through cpt_client::files (read_at_most, read_file_at_most, read_text_at_most, read_line_at_most) instead:\n{}",
+    assert_eq!(
+        found.len(),
+        COUNT,
+        "unbounded reads in src/: {} found, COUNT says {COUNT}. A new read reads with a limit through cpt_client::files (read_at_most, read_file_at_most, read_text_at_most, read_line_at_most) instead. {EXACT}\n{}",
         found.len(),
         found.join("\n")
     );
 }
 
 /// Reading a stream to its end, or a line of it, holds what it sends however long it is:
-/// `.lines()` on a reader (`BufReader::new(..)`, a locked stdin), `read_to_end(` and
-/// `read_line(` in src/ outside tests. Their number may only fall: read with a limit
-/// through cpt_client::files (`read_at_most`, `read_line_at_most`), or run a program with
-/// `runtime::run_bounded`, which keeps a bounded part of its output and says when it cut.
+/// `.lines()` on a reader (`BufReader::new(..)`, a locked stdin), `read_to_end(`,
+/// `read_line(` and `from_reader(` (serde reading a stream whole) in src/ outside tests.
+/// Their number may only fall: read with a limit through cpt_client::files (`read_at_most`,
+/// `read_line_at_most`), or run a program with `runtime::run_bounded`, which keeps a bounded
+/// part of its output and says when it cut.
+///
+/// Not seen: `std::io::copy` into a Vec, and a `BufReader::new` and its `.lines()` on
+/// different lines. The copies in src/ go into a hasher or a sink, which keep nothing.
 #[test]
 fn unbounded_stream_reads_in_the_core_do_not_grow() {
-    const MOST: [(&str, usize); 3] = [("lines() on a reader", 4), ("read_to_end(", 20), ("read_line(", 12)];
-    let mut found: [Vec<String>; 3] = Default::default();
+    const COUNT: [(&str, usize); 4] = [("lines() on a reader", 1), ("read_to_end(", 8), ("read_line(", 11), ("from_reader(", 0)];
+    let mut found: [Vec<String>; 4] = Default::default();
     for (file, n, line) in core_code() {
         let reader_lines = line.matches(".lock().lines()").count() + usize::from(line.contains("BufReader::new(") && line.contains(".lines()"));
-        for (i, count) in [reader_lines, line.matches("read_to_end(").count(), line.matches("read_line(").count()].into_iter().enumerate() {
+        let counts = [reader_lines, line.matches("read_to_end(").count(), line.matches("read_line(").count(), line.matches("from_reader(").count()];
+        for (i, count) in counts.into_iter().enumerate() {
             found[i].extend(std::iter::repeat_n(format!("{file}:{n}"), count));
         }
     }
-    let over: Vec<String> = MOST
+    let off: Vec<String> = COUNT
         .iter()
         .zip(&found)
-        .filter(|((_, most), f)| f.len() > *most)
-        .map(|((what, most), f)| format!("{} {what}, at most {most}:\n{}", f.len(), f.join("\n")))
+        .filter(|((_, count), f)| f.len() != *count)
+        .map(|((what, count), f)| format!("{} {what}, COUNT says {count}:\n{}", f.len(), f.join("\n")))
         .collect();
     assert!(
-        over.is_empty(),
-        "unbounded stream reads in src/ grew: read with a limit through cpt_client::files (read_at_most, read_line_at_most) or run the program with runtime::run_bounded:\n{}",
-        over.join("\n")
+        off.is_empty(),
+        "unbounded stream reads in src/ changed. A new one reads with a limit through cpt_client::files (read_at_most, read_line_at_most) or runs the program with runtime::run_bounded. {EXACT}\n{}",
+        off.join("\n")
     );
 }
 
@@ -1311,6 +1383,11 @@ fn every_program_the_core_starts_is_resolved_first() {
     let mut found = Vec::new();
     let mut used = BTreeSet::new();
     for (file, n, line) in core_code() {
+        // A renamed Command (`use std::process::Command as Cmd`) would start programs this
+        // list does not see.
+        if line.contains("Command as ") {
+            found.push(format!("src/{file}:{n}: Command renamed; call it Command"));
+        }
         for arg in command_new_args(&line) {
             match allowed.iter().position(|(f, a, _)| *f == file && *a == arg) {
                 Some(i) => {

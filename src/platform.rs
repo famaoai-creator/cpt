@@ -423,22 +423,59 @@ fn wait_for(child: &mut std::process::Child, until: std::time::Instant) -> Optio
 /// Windows has no polite signal for a group, so there the tree is killed at once, as it is
 /// everywhere when `until` is already past.
 pub fn end(child: &mut std::process::Child, until: std::time::Instant) -> std::io::Result<std::process::ExitStatus> {
-    if std::time::Instant::now() < until && matches!(child.try_wait(), Ok(None)) && ask_tree(child.id()) {
-        if let Some(s) = wait_for(child, until) {
-            let pid = child.id();
-            while launch_group_alive(pid) {
-                if std::time::Instant::now() >= until {
-                    stop(pid, Stop::Tree);
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            return Ok(s);
-        }
+    end_all(&mut [child], until).pop().unwrap_or_else(|| Err(std::io::Error::other("no child")))
+}
+
+/// [`end`] for several children at once, with one shared time: every one is asked first,
+/// then each has what is left of the time until `until`, so the last is not left without
+/// it. Their statuses, in their order.
+///
+/// A child found already ended when it is to be asked is reaped then, so its group is stopped
+/// at once, while its id still names it (as [`crate::stdio_rpc::Lines`] does): not after the
+/// others' time, when the id may name another process's group.
+pub fn end_all(children: &mut [&mut std::process::Child], until: std::time::Instant) -> Vec<std::io::Result<std::process::ExitStatus>> {
+    enum First {
+        Ended(std::process::ExitStatus),
+        Asked,
+        Kill,
     }
-    stop(child.id(), Stop::Tree);
-    let _ = child.kill();
-    child.wait()
+    let first: Vec<First> = children
+        .iter_mut()
+        .map(|child| match child.try_wait() {
+            Ok(Some(s)) => {
+                stop(child.id(), Stop::Tree);
+                First::Ended(s)
+            }
+            Ok(None) if std::time::Instant::now() < until && ask_tree(child.id()) => First::Asked,
+            _ => First::Kill,
+        })
+        .collect();
+    children
+        .iter_mut()
+        .zip(first)
+        .map(|(child, first)| {
+            match first {
+                First::Ended(s) => return Ok(s),
+                First::Asked => {
+                    if let Some(s) = wait_for(child, until) {
+                        let pid = child.id();
+                        while launch_group_alive(pid) {
+                            if std::time::Instant::now() >= until {
+                                stop(pid, Stop::Tree);
+                                break;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        return Ok(s);
+                    }
+                }
+                First::Kill => {}
+            }
+            stop(child.id(), Stop::Tree);
+            let _ = child.kill();
+            child.wait()
+        })
+        .collect()
 }
 
 /// Ask the group `pid` heads to end: true if there is one and it took the order. Windows
@@ -1035,6 +1072,81 @@ mod tests {
         assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
         std::thread::sleep(Duration::from_millis(3000));
         assert!(!p("left").exists(), "the wrapper's helper was killed at the time given");
+    }
+
+    /// A child that ended before it was asked is reaped and its group stopped then, not
+    /// after the others' time: by then its id may name another group.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn end_all_stops_the_group_of_a_child_that_already_ended_at_once() {
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let ready = dir.path().join("ready");
+        // Its leader ends at once; its helper stays in its group.
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", &format!("(trap '' TERM; echo $(sh -c 'echo $PPID') > '{0}.tmp'; mv '{0}.tmp' '{0}'; sleep 30) & exit 4", ready.display())]);
+        isolate(&mut c);
+        let mut ended = c.spawn().unwrap();
+        let t = Instant::now() + Duration::from_secs(10);
+        while !ready.exists() && Instant::now() < t {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Its leader has ended and is not reaped yet (a zombie).
+        let zombie = || std::fs::read_to_string(format!("/proc/{}/stat", ended.id())).is_ok_and(|s| s.contains(") Z "));
+        while !zombie() && Instant::now() < t {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(zombie(), "the leader ended");
+        let mut deaf = std::process::Command::new("/bin/sh");
+        let deaf_ready = dir.path().join("deaf");
+        deaf.args(["-c", &format!("trap '' TERM; : > '{}'; while :; do sleep 0.05; done", deaf_ready.display())]);
+        isolate(&mut deaf);
+        let mut deaf = deaf.spawn().unwrap();
+        while !deaf_ready.exists() && Instant::now() < t {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The helper, gone (or a zombie no one reaps here) once it is killed.
+        let helper: u32 = std::fs::read_to_string(&ready).unwrap().trim().parse().unwrap();
+        let watcher = std::thread::spawn(move || {
+            let t = Instant::now();
+            let live = || std::fs::read_to_string(format!("/proc/{helper}/stat")).is_ok_and(|s| !s.contains(") Z "));
+            while live() && t.elapsed() < Duration::from_secs(5) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            t.elapsed()
+        });
+        let got = end_all(&mut [&mut deaf, &mut ended], Instant::now() + Duration::from_millis(1500));
+        assert_eq!(got[1].as_ref().unwrap().code(), Some(4), "its own status");
+        assert!(watcher.join().unwrap() < Duration::from_millis(1000), "its group was stopped before the others' time was up");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn end_all_asks_every_child_first_and_they_share_one_time() {
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        // Two that are slow to end once asked (half the time each) and one deaf to it: each
+        // asked one ends with its own status, the deaf one is killed at the time given, and
+        // the whole takes that time once, not once per child.
+        let start = |name: &str, on_term: &str| {
+            let mut c = std::process::Command::new("/bin/sh");
+            let ready = dir.path().join(format!("{name}.ready"));
+            c.args(["-c", &format!("trap '{on_term}' TERM; : > '{}'; while :; do sleep 0.05; done", ready.display())]).stderr(std::process::Stdio::null());
+            isolate(&mut c);
+            let child = c.spawn().unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            while !ready.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            child
+        };
+        let (mut a, mut b, mut deaf) = (start("a", "sleep 0.4; exit 6"), start("b", "sleep 0.4; exit 7"), start("c", ""));
+        let t = Instant::now();
+        let got = end_all(&mut [&mut a, &mut b, &mut deaf], Instant::now() + Duration::from_millis(800));
+        let took = t.elapsed();
+        let codes: Vec<Option<i32>> = got.into_iter().map(|s| s.unwrap().code()).collect();
+        assert_eq!(codes, vec![Some(6), Some(7), None], "both were asked before the time was up; the deaf one was killed");
+        assert!(took >= Duration::from_millis(750) && took < Duration::from_millis(1500), "one shared time: {took:?}");
     }
 
     #[test]

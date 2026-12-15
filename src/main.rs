@@ -561,7 +561,7 @@ Each --submit starts a new job. Use results[0].payload.id and repeat the origina
                 } else {
                     "\nRequires window_video = true, an exact window app and title, and an app-window backend with stable IDs."
                 });
-                text.push_str("\nSilent H.264 MP4. --seconds 1..43200 includes startup and is limited by the grant.\nWithout --seconds, record until the grant ends or cpt capture-audio stop <event-id> stops all tracks.\nInspect saved segments with cpt capture-audio evidence <event-id>.");
+                text.push_str("\nSilent H.264 MP4. --seconds 1..43200 includes startup and is limited by the grant.\nWithout --seconds, record until the grant ends or cpt capture-audio stop <event-id> stops all tracks.\nCtrl-C (or SIGTERM) stops it the same way, keeping what was recorded, and exits 130.\nInspect saved segments with cpt capture-audio evidence <event-id>.");
             }
             text
         }
@@ -1396,6 +1396,20 @@ fn ask(prompt: &str) -> Result<String, CptError> {
     let mut a = String::new();
     std::io::stdin().read_line(&mut a).map_err(|e| e.to_string())?;
     Ok(a.trim().to_owned())
+}
+
+/// The most a command reads as its request on standard input (`cpt label set`, `cpt
+/// autonomy propose` and others).
+const STDIN_REQUEST_BYTES: u64 = 1 << 20;
+
+/// All of standard input as text, when it is at most [`STDIN_REQUEST_BYTES`]: a longer
+/// request is refused, never cut and read in part.
+fn stdin_request(what: &str) -> Result<String, String> {
+    let bytes = cpt_client::files::read_at_most(std::io::stdin().lock(), STDIN_REQUEST_BYTES).map_err(|e| match cpt_client::files::too_large(&e) {
+        Some(_) => format!("{what}: the request on standard input is larger than {} MiB: send a smaller one", STDIN_REQUEST_BYTES >> 20),
+        None => format!("{what}: cannot read standard input: {e}"),
+    })?;
+    String::from_utf8(bytes).map_err(|_| format!("{what}: the request on standard input is not UTF-8 text"))
 }
 
 /// The operator's configuration: `$CPT_CONFIG_DIR`, else `~/.config/cpt`.

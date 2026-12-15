@@ -24,7 +24,7 @@
 use cpt_adapter::mcp::{self, Incoming};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -71,11 +71,96 @@ impl Failure {
             Failure::Interrupted => format!("cpt was interrupted while {who} had not answered {method}"),
         }
     }
+
+    /// The failure of a line read from cpt's own standard input ([`Reader::stdin`]), in words.
+    pub fn input_text(&self) -> String {
+        match self {
+            Failure::TooLong => format!("a line over {} MiB on standard input", LINE_LIMIT >> 20),
+            Failure::Interrupted => "cpt was interrupted while it read its standard input".to_owned(),
+            Failure::Ended | Failure::Late => "standard input ended".to_owned(),
+            Failure::Answered(e) | Failure::Write(e) => format!("standard input: {e}"),
+        }
+    }
 }
 
 enum Line {
     Text(Vec<u8>),
     TooLong,
+}
+
+/// Lines read from one source by a thread of their own, each at most [`LINE_LIMIT`] bytes,
+/// at most a queue's worth read ahead of the caller: a source that writes more than that
+/// while nobody reads is held back (its pipe fills), not kept in memory.
+pub struct Reader {
+    lines: Receiver<Line>,
+}
+
+impl Reader {
+    /// Read `from` on a thread of its own, at most `queue` lines ahead of the caller.
+    pub(crate) fn new(from: impl Read + Send + 'static, queue: usize) -> Reader {
+        let (tx, lines) = mpsc::sync_channel(queue);
+        std::thread::spawn(move || read_lines(from, &tx));
+        Reader { lines }
+    }
+
+    /// Read `from` (a program's output) on a thread of its own, at most [`READ_QUEUE`] lines
+    /// ahead of the caller.
+    pub fn of(from: impl Read + Send + 'static) -> Reader {
+        Reader::new(from, READ_QUEUE)
+    }
+
+    /// cpt's own standard input, for a command a program drives a line at a time (`cpt mcp`,
+    /// `cpt talk --stdin`, `cpt agent`): each line at most [`LINE_LIMIT`] bytes, a longer one
+    /// refused, not cut. One line at most is read ahead (a queue of one), so what waits in
+    /// memory stays within two lines. Make one per process: its thread reads stdin to its end.
+    pub fn stdin() -> Reader {
+        Reader::new(std::io::stdin(), 1)
+    }
+
+    /// The next line, however long it takes: [`Failure::Ended`] at the end of the source,
+    /// [`Failure::TooLong`], or [`Failure::Interrupted`] within [`SLICE`] of cpt's interrupt.
+    /// (No deadline is made up for it: an `Instant` far ahead may overflow.)
+    pub fn wait(&mut self) -> Result<Vec<u8>, Failure> {
+        loop {
+            if let Some(got) = self.take(SLICE) {
+                return got;
+            }
+        }
+    }
+
+    /// A line, an end or an interrupt within `slice`; `None` if none came.
+    fn take(&mut self, slice: Duration) -> Option<Result<Vec<u8>, Failure>> {
+        if crate::interrupt::by().is_some() {
+            return Some(Err(Failure::Interrupted));
+        }
+        match self.lines.recv_timeout(slice) {
+            Ok(Line::Text(l)) => Some(Ok(l)),
+            Ok(Line::TooLong) => Some(Err(Failure::TooLong)),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err(Failure::Ended)),
+        }
+    }
+
+    /// The next line (without its newline), waiting until `until` at most:
+    /// [`Failure::Late`] then, [`Failure::Ended`] once the source is closed,
+    /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it),
+    /// [`Failure::Interrupted`] within [`SLICE`] of cpt's interrupt ([`crate::interrupt`]).
+    /// Past `until` it is late even with lines waiting: a source that never stops writing
+    /// cannot hold the caller past its deadline.
+    pub fn next(&mut self, until: Instant) -> Result<Vec<u8>, Failure> {
+        loop {
+            if crate::interrupt::by().is_some() {
+                return Err(Failure::Interrupted);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Failure::Late);
+            }
+            if let Some(got) = self.take(left.min(SLICE)) {
+                return got;
+            }
+        }
+    }
 }
 
 /// One program on its stdio, a line at a time: what [`Session`] speaks JSON-RPC over.
@@ -88,7 +173,7 @@ pub struct Lines {
     child: Child,
     /// To the thread that writes the program's stdin; `None` once the input is closed.
     writes: Option<SyncSender<Vec<u8>>>,
-    lines: Receiver<Line>,
+    lines: Reader,
     /// The program was reaped (and its group stopped then): its id may name another
     /// process now, so nothing is signalled by it any more.
     stopped: bool,
@@ -99,14 +184,22 @@ pub struct Lines {
 impl Lines {
     /// Start `cmd` with its stdin and stdout piped here (its stderr and the rest as the
     /// caller set them).
+    ///
+    /// It is not put in a process group of its own: that is the caller's choice
+    /// ([`crate::platform::isolate`] before this), and it stays one. `cpt ask`'s agent and a
+    /// sign-in's hosted server are isolated by their callers, so that stopping them stops what
+    /// they started. `cpt agent`'s MCP servers and `cpt act`'s bridge are not: they must stay
+    /// in the group of the `cpt` that started them, which is what `cpt ask` (or a loop's
+    /// timeout) ends as a whole; isolated, they would leave that group and outlive a kill of
+    /// their `cpt`. The cost: what such a program starts itself (`npx`, then node) outlives
+    /// [`Lines::stop`] until that group ends.
     pub fn start(mut cmd: Command) -> std::io::Result<Lines> {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = crate::platform::end(&mut child, Instant::now());
             return Err(std::io::Error::other("the program's stdio is not piped"));
         };
-        let (tx, lines) = mpsc::sync_channel(READ_QUEUE);
-        std::thread::spawn(move || read_lines(stdout, &tx));
+        let lines = Reader::new(stdout, READ_QUEUE);
         let (writes, queue) = mpsc::sync_channel(WRITE_QUEUE);
         std::thread::spawn(move || write_lines(stdin, queue));
         Ok(Lines { child, writes: Some(writes), lines, stopped: false, status: None })
@@ -131,28 +224,9 @@ impl Lines {
         }
     }
 
-    /// The program's next line (without its newline), waiting until `until` at most:
-    /// [`Failure::Late`] then, [`Failure::Ended`] once its output is closed,
-    /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it),
-    /// [`Failure::Interrupted`] within [`SLICE`] of cpt's interrupt ([`crate::interrupt`]).
-    /// Past `until` it is late even with lines waiting: a program that never stops writing
-    /// cannot hold the caller past its deadline.
+    /// The program's next line: see [`Reader::next`].
     pub fn next(&mut self, until: Instant) -> Result<Vec<u8>, Failure> {
-        loop {
-            if crate::interrupt::by().is_some() {
-                return Err(Failure::Interrupted);
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Failure::Late);
-            }
-            match self.lines.recv_timeout(left.min(SLICE)) {
-                Ok(Line::Text(l)) => return Ok(l),
-                Ok(Line::TooLong) => return Err(Failure::TooLong),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err(Failure::Ended),
-            }
-        }
+        self.lines.next(until)
     }
 
     /// Whether the program has ended (or was stopped). One found ended is reaped here, and
@@ -180,14 +254,21 @@ impl Lines {
     /// it `grace` to end by itself, then stop it, with what it started, and reap it. Its exit
     /// status when it ended by itself; `None` when cpt stopped it.
     pub fn finish(mut self, grace: Duration) -> Option<ExitStatus> {
+        self.close_input();
+        self.finish_by(Instant::now() + grace)
+    }
+
+    /// Close the program's input, once what waits is written: a program that ends at the end
+    /// of its input begins to end now. Nothing more is written.
+    pub fn close_input(&mut self) {
         self.writes = None;
-        if !self.stopped {
-            match crate::platform::wait_until(&mut self.child, Instant::now() + grace) {
-                Some(s) => self.reaped(s),
-                None => self.stop(),
-            }
-        }
-        self.status
+    }
+
+    /// Give the program until `until` to end by itself (its input closed or not), then stop
+    /// it, with what it started, and reap it. Its exit status when it ended by itself; `None`
+    /// when cpt stopped it.
+    pub fn finish_by(self, until: Instant) -> Option<ExitStatus> {
+        finish_all(vec![self], until).pop().flatten()
     }
 
     /// Stop the program, with what it started, and reap it; no more is written. Once only.
@@ -201,6 +282,33 @@ impl Lines {
             let _ = crate::platform::end(&mut self.child, crate::interrupt::by().unwrap_or_else(Instant::now));
         }
     }
+}
+
+/// [`Lines::finish_by`] for several programs at once, with shared times: each has until
+/// `until` to end by itself, then those left are stopped together through
+/// [`crate::platform::end_all`] (asked first, all at once, and killed at the interrupt's time
+/// once cpt was interrupted; at once otherwise). Their exit statuses, in their order: `None`
+/// for one cpt stopped.
+pub fn finish_all(mut all: Vec<Lines>, until: Instant) -> Vec<Option<ExitStatus>> {
+    for l in &mut all {
+        if !l.stopped {
+            // Once interrupted, this only looks: the interrupt's time is for the stop below.
+            if let Some(s) = crate::platform::wait_until(&mut l.child, until) {
+                l.reaped(s);
+            }
+        }
+    }
+    let mut left: Vec<&mut Child> = all
+        .iter_mut()
+        .filter(|l| !l.stopped)
+        .map(|l| {
+            l.writes = None;
+            l.stopped = true;
+            &mut l.child
+        })
+        .collect();
+    let _ = crate::platform::end_all(&mut left, crate::interrupt::by().unwrap_or_else(Instant::now));
+    all.iter().map(|l| l.status).collect()
 }
 
 impl Drop for Lines {
@@ -220,6 +328,11 @@ impl Session {
     /// as the caller set them).
     pub fn start(cmd: Command) -> std::io::Result<Session> {
         Ok(Session { lines: Lines::start(cmd)?, next: 0 })
+    }
+
+    /// The program's process id.
+    pub fn id(&self) -> u32 {
+        self.lines.id()
     }
 
     /// Hand `v` to the writer: never waits for the program to read it.
@@ -280,9 +393,9 @@ fn write_lines(mut stdin: ChildStdin, queue: Receiver<Vec<u8>>) {
     }
 }
 
-/// The program's lines, each at most [`LINE_LIMIT`] bytes; a longer one ends the reading.
-/// Each waits for room in the queue: the program is held back while the caller does not read.
-fn read_lines(out: ChildStdout, tx: &SyncSender<Line>) {
+/// The source's lines, each at most [`LINE_LIMIT`] bytes; a longer one ends the reading.
+/// Each waits for room in the queue: the source is held back while the caller does not read.
+fn read_lines(out: impl Read, tx: &SyncSender<Line>) {
     let mut r = BufReader::new(out);
     loop {
         let mut buf = Vec::new();
@@ -480,6 +593,36 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         assert!(!left.exists(), "what it started was stopped when it was found ended");
         assert_eq!(lines.finish(Duration::ZERO).and_then(|s| s.code()), Some(4), "its own status");
+    }
+
+    #[test]
+    fn a_reader_with_no_deadline_takes_lines_to_the_end_and_refuses_one_over_the_limit() {
+        let input = format!("one\r\ntwo\n{}\nthree\n", "x".repeat(LINE_LIMIT + 1));
+        let mut r = Reader::new(std::io::Cursor::new(input.into_bytes()), 1);
+        assert_eq!(r.wait(), Ok(b"one\r".to_vec()));
+        assert_eq!(r.wait(), Ok(b"two".to_vec()));
+        assert_eq!(r.wait(), Err(Failure::TooLong), "refused, not cut");
+        assert_eq!(r.wait(), Err(Failure::Ended), "nothing is read past it");
+        assert_eq!(Failure::TooLong.input_text(), "a line over 64 MiB on standard input");
+        let mut r = Reader::new(std::io::Cursor::new(b"last".to_vec()), 1);
+        assert_eq!(r.wait(), Ok(b"last".to_vec()), "a last line without its newline");
+        assert_eq!(r.wait(), Err(Failure::Ended));
+    }
+
+    #[test]
+    fn a_program_is_started_in_its_callers_group_unless_the_caller_isolates_it() {
+        use rustix::process::{getpgid, Pid};
+        let group = |pid: u32| getpgid(Pid::from_raw(pid as i32)).unwrap();
+        let mine = getpgid(None).unwrap();
+        let mut c = Command::new("sleep");
+        c.arg("30");
+        let lines = Lines::start(c).unwrap();
+        assert_eq!(group(lines.id()), mine, "not grouped by Lines::start");
+        let mut c = Command::new("sleep");
+        c.arg("30");
+        crate::platform::isolate(&mut c);
+        let lines = Lines::start(c).unwrap();
+        assert_eq!(group(lines.id()), Pid::from_raw(lines.id() as i32).unwrap(), "the caller's choice holds");
     }
 
     #[test]
