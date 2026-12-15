@@ -1193,8 +1193,8 @@ pub fn run(
         // A signal is a stop: the frames taken until then are encoded and published and the
         // end recorded, then cpt exits 130 (main). Every wait of the recording sees it: the
         // loop looks at the stop at least every 100 ms (a frame is polled for at most that
-        // long), and a push or the encoder's end looks while it waits (seam::video). The
-        // audio paths do not look yet, so only this branch listens.
+        // long), and a push or the encoder's end looks while it waits (seam::video). Of the
+        // audio paths only a segment looks (below); streams, playback and probes do not.
         crate::interrupt::listen();
         return context.record(seconds, &running, &stop_now);
     }
@@ -1392,6 +1392,13 @@ pub fn run(
                     }
                     None => None,
                 };
+                // A signal is a stop from here: what was read is kept as `closed_early`, then
+                // cpt exits 130 (main). Every wait from here looks at it: the capture's loop
+                // every 100 ms, a program that ended with it (the settle), the readers'
+                // bounded join (seam::media), and the publish. Not earlier: listing the
+                // devices does not look. Under `cpt ask` (2 s) a long segment's WAV may not
+                // be written in time, and is lost.
+                crate::interrupt::listen();
                 let pcm = devices.capture(mic, loopback, seconds, expected_bytes, capture_timeout, running, stop_now);
                 if awake.is_some() {
                     drop(awake);

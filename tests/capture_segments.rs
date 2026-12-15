@@ -113,25 +113,51 @@ impl T {
         names.sort();
         names
     }
-    /// Start a capture, wait until the stand-in has given its second (it runs on), and run
-    /// `cpt capture-audio <verb> m1` meanwhile. The capture's answer, and how long it took
-    /// after the verb.
-    fn capture_then(&self, verb: &str) -> ((bool, Value, String), Duration) {
+    /// Start a capture in a process group of its own and wait until the stand-in has given
+    /// its second (it runs on). The capture, and the pids of the stand-in's two programs.
+    fn capture_given(&self) -> (std::process::Child, Vec<String>) {
+        use std::os::unix::process::CommandExt;
         self.w(&self.bin.join("slow"), "");
-        let child = self.command(&["capture-audio", "capture", "m1"]).spawn().unwrap();
+        let child = self.command(&["capture-audio", "capture", "m1"]).process_group(0).spawn().unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
-        while fs::read_dir(&self.bin).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("given-")).count() < 2 {
+        let given = || -> Vec<String> {
+            fs::read_dir(&self.bin).unwrap().filter_map(|e| e.unwrap().file_name().to_string_lossy().strip_prefix("given-").map(str::to_owned)).collect()
+        };
+        while given().len() < 2 {
             assert!(Instant::now() < deadline, "the stand-in never gave its second");
             std::thread::sleep(Duration::from_millis(50));
         }
         std::thread::sleep(Duration::from_millis(200));
+        (child, given())
+    }
+    /// The capture's answer (its exit code, its report, its stderr), and how long it took
+    /// after `then`.
+    fn answer(&self, child: std::process::Child, then: Instant) -> ((Option<i32>, Value, String), Duration) {
+        let out = child.wait_with_output().unwrap();
+        let took = then.elapsed();
+        fs::remove_file(self.bin.join("slow")).unwrap();
+        ((out.status.code(), serde_json::from_slice(&out.stdout).unwrap_or(Value::Null), String::from_utf8_lossy(&out.stderr).into_owned()), took)
+    }
+    /// Start a capture, and once the stand-in has given its second run
+    /// `cpt capture-audio <verb> m1` meanwhile.
+    fn capture_then(&self, verb: &str) -> ((bool, Value, String), Duration) {
+        let (child, _) = self.capture_given();
         let (ok, _, err) = self.cpt(&["capture-audio", verb, "m1"]);
         assert!(ok, "{err}");
-        let after = Instant::now();
-        let out = child.wait_with_output().unwrap();
-        let took = after.elapsed();
-        fs::remove_file(self.bin.join("slow")).unwrap();
-        ((out.status.success(), serde_json::from_slice(&out.stdout).unwrap_or(Value::Null), String::from_utf8_lossy(&out.stderr).into_owned()), took)
+        let ((code, v, err), took) = self.answer(child, Instant::now());
+        ((code == Some(0), v, err), took)
+    }
+    /// Start a capture, and once the stand-in has given its second send SIGTERM to cpt
+    /// alone, or to its whole group (the stand-in too, as a terminal's Ctrl-C does).
+    fn capture_then_signal(&self, group: bool) -> ((Option<i32>, Value, String), Duration) {
+        let (child, given) = self.capture_given();
+        let target = if group { format!("-{}", child.id()) } else { child.id().to_string() };
+        assert!(Command::new("kill").args(["-TERM", "--", &target]).status().unwrap().success());
+        let answer = self.answer(child, Instant::now());
+        for pid in given {
+            assert!(!Command::new("kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success(), "the stand-in {pid} was left running");
+        }
+        answer
     }
 }
 
@@ -226,6 +252,29 @@ fn a_stop_closes_the_segment_under_way_and_keeps_what_it_recorded() {
     // A stop is not the meeting's end: the evidence waits for the scheduled end.
     assert_eq!((ev["ended"].as_bool(), &ev["finished_unix"]), (Some(false), &Value::Null), "{ev}");
     t.nothing_more_is_recorded();
+}
+
+/// What a signal keeps: the segment closed early, as a stop does, and exit 130.
+fn a_signal_keeps_the_segment(t: &T, ((code, v, err), took): ((Option<i32>, Value, String), Duration)) {
+    assert_eq!(code, Some(130), "{err}{v}");
+    assert!(took < Duration::from_secs(5), "closed at the signal, not at the end of the segment: {took:?}");
+    assert_eq!((v["status"].as_str(), v["closed_early"].as_bool(), v["frames"].as_u64()), (Some("recorded"), Some(true), Some(16000)), "{err}{v}");
+    let ev = t.evidence();
+    assert_eq!((ev["artifacts"][0]["status"].as_str(), ev["artifacts"][0]["closed_early"].as_bool()), (Some("verified"), Some(true)), "{ev}");
+    let row = t.log().into_iter().find(|l| l["event"] == "capture-audio-recorded").unwrap();
+    assert_eq!((row["closed_early"].as_bool(), row["frames"].as_u64()), (Some(true), Some(16000)), "{row}");
+}
+
+#[test]
+fn a_signal_to_a_recording_segment_keeps_what_it_recorded() {
+    let t = T::new(300, 120, "");
+    a_signal_keeps_the_segment(&t, t.capture_then_signal(false));
+}
+
+#[test]
+fn a_signal_keeps_the_segment_also_when_the_capture_program_dies_of_it() {
+    let t = T::new(300, 120, "");
+    a_signal_keeps_the_segment(&t, t.capture_then_signal(true));
 }
 
 #[test]
