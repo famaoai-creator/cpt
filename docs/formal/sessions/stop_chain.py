@@ -14,7 +14,9 @@ Property: the outer runner (a loop past its timeout, cpt-eval past a scenario's 
   program it becomes gets the signal (S1 for it: the signal is never lost). One level down:
   the agent's `cpt mcp` (in the agent's group) may have started a talk peer. The peer's
   `cpt run` stays in that group until its launch is recorded with `peer_of` = cpt ask's run,
-  and only then heads a group of its own. When cpt ask's close is over, no
+  and only then heads a group of its own. The close looks for the records once the agents'
+  groups are gone, not as soon as they were signalled: a signalled group is not yet empty,
+  and a run dying in it can finish one last write. When cpt ask's close is over, no
   group of a peer of its run is left (S3), whatever `cpt mcp` did: died of cpt ask's TERM,
   got a second TERM from its agent, or was killed by it first; and cpt ask signals nothing
   but its peers' groups, even once a peer's pid was given to another process (S3P).

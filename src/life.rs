@@ -551,9 +551,12 @@ pub(crate) fn record_end(root: &Path, state: Option<&Path>, l: &Run, reason: &st
 
 /// Stop the groups of `peers` (each heads its own, by the pid its launch recorded): asked
 /// first (SIGTERM) and given until `until`, then killed; at once when `until` has passed, as
-/// [`crate::stdio_rpc::Lines::stop`] does. A peer is signalled only while its recorded pid is
-/// still its process ([`running`]): a pid given to another process since is left alone. The
-/// pids of the groups signalled.
+/// [`crate::stdio_rpc::Lines::stop`] does. The process itself is signalled with its group:
+/// a peer caught between its record and its move into a group of its own
+/// (`become_group_leader`) heads no group by its pid yet, and the group signal alone would
+/// pass it by. A peer is signalled only while its recorded pid is still its process
+/// ([`running`]): a pid given to another process since is left alone. The pids of the
+/// groups signalled.
 pub(crate) fn stop_peers<'a>(peers: impl Iterator<Item = &'a Run>, until: Instant) -> Vec<u32> {
     let live: Vec<&Run> = peers.filter(|r| running(r)).collect();
     let pids: Vec<u32> = live.iter().map(|r| r.pid).collect();
@@ -561,6 +564,7 @@ pub(crate) fn stop_peers<'a>(peers: impl Iterator<Item = &'a Run>, until: Instan
     if cfg!(unix) && Instant::now() < until {
         for pid in &pids {
             crate::platform::stop(*pid, crate::platform::Stop::AskTree);
+            crate::platform::stop(*pid, crate::platform::Stop::Ask);
         }
         wait_gone(&pids, until);
     }
@@ -569,6 +573,7 @@ pub(crate) fn stop_peers<'a>(peers: impl Iterator<Item = &'a Run>, until: Instan
         // a peer whose group is gone is not signalled by its id again.
         if crate::platform::launch_group_alive(r.pid) || running(r) {
             crate::platform::stop(r.pid, crate::platform::Stop::Tree);
+            crate::platform::stop(r.pid, crate::platform::Stop::Force);
         }
     }
     pids
@@ -818,6 +823,34 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A peer caught between its launch record and its move into a group of its own heads
+    /// no group by its pid yet: the group signal alone cannot reach it, so the process
+    /// itself is signalled too.
+    #[cfg(unix)]
+    #[test]
+    fn stop_peers_stops_a_peer_that_has_not_headed_its_group_yet() {
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id();
+        let run = Run {
+            run: "run-test".into(),
+            compartment: CompartmentId::new("company-a").unwrap(),
+            llm: "claude".into(),
+            pid,
+            pid_started: crate::platform::started(pid),
+            started: String::new(),
+            status: RunStatus::Running,
+            reason: None,
+        };
+        assert!(running(&run));
+        stop_peers([&run].into_iter(), std::time::Instant::now());
+        let gone = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        while crate::platform::alive(pid) && std::time::Instant::now() < gone {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!crate::platform::alive(pid), "the peer that heads no group was not stopped");
+        let _ = child.wait();
+    }
 
     #[test]
     fn a_live_pid_is_the_launchs_process_unless_its_start_time_is_known_to_differ() {
