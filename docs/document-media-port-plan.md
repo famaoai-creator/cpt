@@ -16,6 +16,7 @@ cpt は PDF・PowerPoint・Word・Excel・HTML・テキストやデータの形�
 
 - `crates/cpt-document`：文書の model（`DocumentRead`）、canonical Markdown への変換、上限、警告。形式ごとに `office.rs`、`pdf.rs`、`html.rs`、`text.rs`、画像の取り出し（`images.rs`）、書く変換（`ops.rs`、`pdf_edit.rs`、`pdf_lowlevel.rs`、`pptx_filter.rs`）、生成（`render.rs`、`design.rs`）、検査（`check.rs`）。
 - `src/perceive.rs`：組み込みの `internal:document` engine として `cpt-document` を呼びます。判定、監査、OCR、画像の書き出し、URL の取得もここです。
+- `crates/cpt-document/src/command.rs` は書き込みの引数を読み、必要な入出力と変換をホストに渡します。
 - `src/document.rs`：`cpt document` の操作を、判定・監査つきの書き込みとして実行します。
 - `src/webread.rs`：URL を安全に取ってくる部分です。
 - 外のツールを使う engine（`pdftotext`、Apple Vision、`tesseract` など）の表は、中核ではなく `crates/cpt-perception` の `engines` にあります。OCR に使う engine と、cpt の読み取りが失敗したときの代わりの engine は、表の `roles`（`ocr`、`fallback`）で決まります。中核は engine を名前で選びません。

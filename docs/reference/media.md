@@ -24,6 +24,9 @@ cpt engines [<dir>]          # エンジンの一覧と、そのフォルダで�
 - 音声の準備：`brew install whisper-cpp ffmpeg` のあと、モデルを置いて `CPT_WHISPER_MODEL` で指します（日本語なら `ggml-large-v3-turbo-q5_0.bin`、約 550MB。10秒の音声で約11秒、初回はモデルの読み込みを含む）。
 - `cpt run` は `CPT_STATE_DIR`・`CPT_CONFIG_DIR` と、組み込みのドライバーが読む環境変数（`CPT_WHISPER_MODEL` など）を MCP サーバーへ明示的に渡します。Claude Code は MCP サーバーを最小限の環境変数で起動するためです。どの変数を読むかは各ドライバーが `Driver::env_options`（ABI は `crates/cpt-adapter`）で決め、組み込みの実装は `crates/cpt-perception` にあります。中核は特定のツールの変数名を持ちません。組み込みの whisper.cpp のエンジンも、ドライバーが自分について言うこと（動詞、拡張子、使うツール、動く OS）から作ります。
 - 組み込みエンジンの宣言と登録順、ツールごとのプログラムと引数、拡張子、動く OS の表、組み込みの知覚ドライバー（whisper.cpp）は、中核ではなく bundled perception extension（`crates/cpt-perception`）にあります。`cpt read --ocr` が使う OCR のエンジンと、cpt の文書の読み取りが失敗したときに代わりに使うエンジンは、表の `roles`（`ocr`、`fallback`）で決まります。中核は名前で選びません。
+- 組み込み OCR の言語は起動環境で選べます。Vision には `CPT_OCR_VISION_LANGUAGES=fr-FR,en-US` のようにカンマ区切りで、Tesseract には `CPT_OCR_TESSERACT_LANGUAGES=fra+eng` のようにインストール済み言語を指定します。既定値はそれぞれ `ja-JP,en-US` と `jpn+eng` です。
+- `connections.toml` のローカルな `kind = "engine"`、`verb = "read"` のコマンドに `roles = ["ocr"]`（画像）または `roles = ["fallback"]`（組み込みで読めなかった PDF）を指定できます。入力の拡張子が合い、由来を含む全ラベルが許可する場合に、組み込みより先に試します。通常の自動選択には入りません。`--engine` での明示指定は可能です。`--local` と URL 読み取りでは使いません。ネットワーク、hosts、ドライバーとの併用はできません。
+- `cpt engines <dir>` は各エンジンの `roles` を返します。PDF の代替読み取りでは実際に実行したエンジンとツールを `results[]` に記録します。
 - 組み込みのエンジンはすべて**この Mac の中で動く**ので、許可は要りません。`connections.toml` で追加したエンジンは外へ送るかもしれないので**接続先**として扱い、データのラベルの `allow` にその名前があるときだけ使います。**由来も含めて**判定するので、A社が許していないエンジンには、A社の情報を書き写した B社の文書も送りません。
 - 読み取りはフックと同じ規則で判定し、監査ログに残ります。契約による読み取りは開示台帳に入り、そのセッションが後で書くものに由来の印が付きます。
 - `cpt speak` は音声ファイルへの合成だけです。スピーカーで実際に鳴らす行為は別の権限で、貸し出されたスピーカーに対する MCP の `device_speak` です。

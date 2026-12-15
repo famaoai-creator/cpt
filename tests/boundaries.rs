@@ -481,7 +481,7 @@ fn carried_text_comes_out_only_where_it_may() {
 #[test]
 fn perception_engine_declarations_are_owned_by_the_bundled_extension() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let extension = fs::read_to_string(root.join("crates/cpt-perception/src/lib.rs")).unwrap();
+    let extension = fs::read_to_string(root.join("crates/cpt-perception/src/catalog.rs")).unwrap();
     for needed in ["pub fn builtin", "pub fn internal_entry", "uses_internal_command", "engines::table()", "builtin_driver::NAMES"] {
         assert!(extension.contains(needed), "crates/cpt-perception no longer owns {needed}");
     }
@@ -501,7 +501,7 @@ fn perception_engine_declarations_are_owned_by_the_bundled_extension() {
     }
     assert!(found.is_empty(), "the core spells a bundled perception entry point; the name belongs to cpt-perception:\n{}", found.join("\n"));
     let perceive = fs::read_to_string(root.join("src/perceive.rs")).unwrap();
-    assert!(perceive.contains("cpt_perception::builtin("), "the core does not use the extension's registry");
+    assert!(perceive.contains("cpt_perception::builtin_with("), "the core does not use the extension's registry");
     assert!(!perceive.contains("builtin_driver::NAMES"), "the core rebuilt the engine registry");
     let adapter_driver = fs::read_to_string(root.join("crates/cpt-adapter/src/driver.rs")).unwrap();
     assert!(
@@ -654,6 +654,10 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("agent_message_chunk", "conversation events belong to cpt-adapter"),
         ("anthropic.", "model normalization belongs to cpt-adapter"),
         ("Backend::Comfyui", "generation backend names belong to cpt-perception"),
+        ("UV_CACHE_DIR", "installer planning belongs to the runtime driver"),
+        ("UV_TOOL_DIR", "installer planning belongs to the runtime driver"),
+        ("cpt_document::ops::pdf_", "document writes belong to the document extension"),
+        ("/usr/bin:/bin", "restricted worker environment belongs to cpt-client"),
         ("pptx_remove_slides(", "slide selection belongs to cpt-document"),
         ("\"z3\"", "solver launch belongs to a proof solver driver"),
         ("\"cvc5\"", "solver launch belongs to a proof solver driver"),
@@ -1320,7 +1324,7 @@ fn live_audio_devices_are_reached_only_through_the_cpal_driver() {
 }
 
 /// The shared crates the host moved its pure computation into depend on no host, extension
-/// or runtime crate: `cpt-adapter` (pricing, usage globs) only on Serde, serde_json and toml.
+/// or runtime crate: `cpt-adapter` (pricing, usage globs) only on cpt-core, Serde, serde_json and toml.
 /// Siblings never depend on each other; both service crates may depend on `cpt-core`, the
 /// bottom crate, which holds the one date arithmetic (`cpt_core::clock`) they share.
 #[test]
@@ -1328,7 +1332,7 @@ fn shared_services_have_no_host_or_extension_dependencies() {
     for (service, allowed) in [
         ("cpt-work", &["cpt-client", "cpt-core", "serde", "serde_json", "toml"][..]),
         ("cpt-services", &["cpt-core", "serde", "serde_json"][..]),
-        ("cpt-adapter", &["serde", "serde_json", "toml"][..]),
+        ("cpt-adapter", &["cpt-core", "serde", "serde_json", "toml"][..]),
     ] {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("crates").join(service).join("Cargo.toml");
         let manifest = fs::read_to_string(path).unwrap().parse::<toml::Table>().unwrap();
@@ -1339,8 +1343,7 @@ fn shared_services_have_no_host_or_extension_dependencies() {
     }
 }
 
-/// No workspace crate is published: `cpt_client::endpoint` compiles cpt-adapter's file with
-/// `#[path]`, which `cargo package` cannot ship, and the crates depend on each other by path.
+/// Workspace crates depend on one another by path and are unpublished.
 #[test]
 fn no_workspace_crate_is_published() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1487,7 +1490,7 @@ fn every_program_the_core_starts_is_resolved_first() {
         ("hosted.rs", "&self.program", "adapter::program_to_run"),
         ("loops.rs", "&l.program", "a loop's program, refused at load unless absolute"),
         ("mcp_bridge.rs", "program", "platform::program, on the connector's PATH"),
-        ("perceive.rs", "program", "platform::program_on_path (a helper's compiler)"),
+        ("perceive.rs", "program", "Registry::on_path (a helper's compiler)"),
         ("platform.rs", "program", "quiet: platform::program_on_path; the sandbox runners: argv[0] is the sandbox driver's bin, which Sandbox::resolve found through Facts::find (or seatbelt's absolute path)"),
         ("platform.rs", "&argv[0]", "shell(): the OS's shell, /bin/sh, or cmd.exe, which Windows takes from its system folder"),
         ("platform.rs", "bin", "Sandbox::resolve's lookup: Facts::find, canonicalized"),
@@ -1530,4 +1533,22 @@ fn every_program_the_core_starts_is_resolved_first() {
 #[test]
 fn the_argument_of_command_new_is_read_to_its_closing_parenthesis() {
     assert_eq!(command_new_args(r#"let c = Command::new(f(a, b)?).arg(x); tokio::process::Command::new("z");"#), ["f(a, b)?", r#""z""#]);
+}
+
+#[test]
+fn client_sources_are_self_contained_and_driver_settings_come_from_the_host() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for dir in ["crates/cpt-client/src", "crates/cpt-adapter/src", "crates/cpt-perception/src"] {
+        let mut files = Vec::new();
+        sources(&root.join(dir), &mut files);
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            for line in text.lines() {
+                assert!(!(line.contains("#[path") && line.contains("../")), "{}: {line}", file.display());
+                if !dir.contains("cpt-client") {
+                    assert!(!line.contains("env::var"), "{}: {line}", file.display());
+                }
+            }
+        }
+    }
 }

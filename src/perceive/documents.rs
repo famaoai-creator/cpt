@@ -12,24 +12,44 @@ impl Perceived {
 pub(super) fn read_ooxml(input: &Path) -> Result<EngineOutput, String> {
     cpt_document::read_ooxml_text(input).map(EngineOutput::text)
 }
-pub(super) fn read(input: &Path, out: Option<&Path>, env: &Env, reg: &Registry, root: Option<&Path>) -> Result<EngineOutput, String> {
-    match cpt_document::read_path(input) {
-        Ok(read) => Ok(EngineOutput { text: read.markdown, document: Some(read.document), payload: None }),
-        Err(error) if cpt_document::may_try_fallback(input, &error) => {
-            let ext = input.extension().and_then(|x| x.to_str()).unwrap_or_default().to_ascii_lowercase();
-            let Some(fallback) = with_role("fallback").into_iter().find(|engine| engine.verb == Verb::Read && engine.exts.contains(&ext)) else {
-                return Err(error);
-            };
-            if let Some(root) = root {
-                crate::audit::append(
-                    root,
-                    &serde_json::json!({ "tool": "cpt read", "access": "engine", "event": "engine-fallback", "engine": fallback.name, "builtin": true,
-                                "path": input, "program": program_of(&fallback, reg), "box": "native", "network": fallback.network, "hosts": fallback.hosts, "why": error.clone() }),
-                )?;
+pub(super) struct Readers<'a> {
+    pub all: &'a [Engine],
+    pub rule: &'a Merged,
+}
+
+impl Readers<'_> {
+    fn select(&self, role: &str, ext: Option<&str>, reg: &Registry) -> Result<&Engine, String> {
+        let mut reasons = Vec::new();
+        for e in self.all.iter().filter(|e| e.roles.iter().any(|r| r == role) && ext.is_none_or(|x| e.exts.iter().any(|v| v.eq_ignore_ascii_case(x)))) {
+            if !e.builtin && !self.rule.allows(&e.name) {
+                continue;
             }
-            let executables = command_executables(&fallback, reg)?;
-            run_engine(&fallback, input, out, env, reg, root, &executables)
-                .map_err(|fallback_error| format!("{error}; {} fallback failed: {fallback_error}", fallback.name))
+            if e.network || !e.hosts.is_empty() || e.verb != Verb::Read || e.driver.is_some() || e.uses_internal_command() {
+                continue;
+            }
+            match usable(e, Some(reg)) {
+                Ok(()) => return Ok(e),
+                Err(why) => reasons.push(format!("{}: {why}", e.name)),
+            }
+        }
+        Err(format!("no available local {role} command ({})", reasons.join("; ")))
+    }
+}
+
+/// On failure return a candidate to the ordinary command runner. It performs
+/// the final readiness check, records the executable and reports the actual engine.
+pub(super) enum Read<'a> {
+    Complete(Box<EngineOutput>),
+    Retry(&'a Engine, String),
+}
+
+pub(super) fn read<'a>(input: &Path, reg: &Registry, readers: &'a Readers) -> Result<Read<'a>, String> {
+    match cpt_document::read_path(input) {
+        Ok(read) => Ok(Read::Complete(Box::new(EngineOutput { text: read.markdown, document: Some(read.document), payload: None }))),
+        Err(error) if cpt_document::may_try_fallback(input, &error) => {
+            let ext = input.extension().and_then(|x| x.to_str()).unwrap_or_default();
+            let fallback = readers.select("fallback", Some(ext), reg).map_err(|why| format!("{error}; {why}"))?;
+            Ok(Read::Retry(fallback, error))
         }
         Err(error) => Err(error),
     }
@@ -225,36 +245,39 @@ pub(super) fn read_fetched(
 
 /// Re-read a document with OCR and replace the first result with what OCR found.
 /// Every image — a rendered PDF page or an embedded Office image — is one audited
-/// run of a local OCR engine (apple-vision or tesseract, never a network service)
-/// in the same box a standalone image read would use. Nothing is written outside
-/// cpt's scratch folders.
-pub fn apply_read_ocr(acted: &mut Acted, input: &Path, who: &Who, env: &Env) -> Result<(), String> {
+/// run of a local OCR command, in the same box as a standalone image read.
+pub fn apply_read_ocr(acted: &mut Acted, cwd: &Path, who: &Who, env: &Env, local_only: bool) -> Result<(), String> {
+    let input = acted.input.as_path();
     cpt_document::check_ocr_input(input)?;
+    let (target, decision) = judge(who.session, Access::Read, input, cwd)?;
+    if !decision.allowed || target.path != input {
+        return Err("OCR input or permission changed".into());
+    }
+    let root = target.location.root().map(Path::to_owned);
+    let rule = merge_traced(&[target])?;
+    let all = if local_only { builtin() } else { engines(env.config_dir)? };
+    let readers = Readers { all: &all, rule: &rule };
     let registry = Registry::load(env.config_dir, env.state_dir)?;
-    let ocr = with_role("ocr");
-    let engine = ocr.iter().find(|e| usable(e, Some(&registry)).is_ok()).cloned().ok_or_else(|| {
-        let why: Vec<String> = ocr.iter().map(|e| format!("{}: {}", e.name, usable(e, Some(&registry)).err().unwrap_or_default())).collect();
-        format!("--ocr needs a local OCR engine; none is available ({})", why.join("; "))
-    })?;
-    let root = crate::locate::find_root(input);
-    let executables = command_executables(&engine, &registry)?;
-    let input_owned = input.to_path_buf();
+    readers.select("ocr", None, &registry).map_err(|e| format!("--ocr needs a local OCR engine; {e}"))?;
     let mut callback = |image: &cpt_document::OcrImage| -> Result<Option<String>, String> {
         let scratch = Scratch(new_scratch(env)?);
         let format: String = image.format.chars().filter(|c| c.is_ascii_alphanumeric()).take(8).collect();
         let format = if format.is_empty() { "png".to_string() } else { format };
+        let engine = readers.select("ocr", Some(&format), &registry)?;
+        let used = registry.ready(&engine.tools)?;
+        let executables = command_executables(engine, &registry)?;
         let file = scratch.0.join(format!("image.{format}"));
         std::fs::write(&file, &image.bytes).map_err(|e| format!("{}: {e}", file.display()))?;
         if let Some(root) = &root {
             crate::audit::append(
                 root,
                 &serde_json::json!({ "tool": "cpt read --ocr", "access": "engine", "event": "document-ocr",
-                    "engine": engine.name, "builtin": true, "run": who.run, "path": input_owned,
+                    "engine": engine.name, "builtin": engine.builtin, "tools":used, "run": who.run, "path": input,
                     "image_location": image.location, "image_source": image.source,
                     "image_sha256": crate::audit::sha256_hex(&image.bytes), "box": "native", "network": engine.network, "hosts": engine.hosts }),
             )?;
         }
-        let output = run_engine(&engine, &file, None, env, &registry, root.as_deref(), &executables)?;
+        let output = run_engine(engine, &file, None, env, &registry, root.as_deref(), &executables)?;
         let text = output.text.trim().to_string();
         Ok((!text.is_empty()).then_some(text))
     };

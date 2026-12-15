@@ -3,6 +3,7 @@
 //! plus structured warnings, sections, tables and image metadata.
 
 mod check;
+pub mod command;
 mod design;
 mod diff;
 mod fallback;

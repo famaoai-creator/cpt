@@ -383,3 +383,86 @@ fn runtime_uses_injected_path_and_python_and_rejects_duplicate_overrides() {
     let err = load().err().unwrap();
     assert!(err.contains("duplicate runtime pytool") && err.contains("one.json") && err.contains("two.json"));
 }
+
+#[path = "support/tree.rs"]
+mod tree;
+
+#[test]
+fn engine_admission_and_installation_follow_the_target_registry() {
+    let m = Machine::new();
+    let reg = Registry::load_with(None, &m.state, Facts::of(Os::Linux), "x64", cpt::runtime::RuntimeEnv { path: None, python_version: "3.12".into() }).unwrap();
+    let mut engine = cpt::perceive::builtin().into_iter().find(|e| e.name == "say").unwrap();
+    assert!(cpt::perceive::usable(&engine, Some(&reg)).unwrap_err().contains("not linux"));
+    engine.platforms.clear();
+    engine.command[0] = "cargo".into();
+    assert!(cpt::perceive::usable(&engine, Some(&reg)).is_err());
+    let mut r = reg.get("faster_whisper").unwrap().clone();
+    r.install_backend.as_mut().unwrap().command = "uv-wrapper".into();
+    let plan = reg.plan(&r).unwrap();
+    assert_eq!(plan.origin, "managed_python");
+    assert_eq!(plan.steps.len(), 2);
+    assert!(plan.steps.iter().all(|s| s[0] == "uv-wrapper"));
+    assert!(plan.steps[0].contains(&"3.12".to_owned()));
+}
+
+#[test]
+fn names_follow_the_client_including_device_zero() {
+    for name in ["com0", "lpt0", "ok-name", "con", "A"] {
+        let out = tree::cpt().args(["check", "name", name]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["schema"], "cpt.name-check/1");
+        assert_eq!(v["valid"], cpt_client::name::ok(name));
+        assert_eq!(v["rule"], cpt_client::name::RULE);
+    }
+}
+
+#[test]
+#[cfg(unix)]
+fn document_fallback_honors_tool_status_and_connection_permissions() {
+    let t = tree::Tree::new();
+    t.label("b", "company-b", "allow = []\n").write("b/broken.pdf", "not a PDF");
+    let record = t.config.join("tool-runtimes/poppler.json");
+    let program = t.base.join("bin/pdftotext");
+    tree::program(&program, "#!/bin/sh\necho blocked\n");
+    let mut rec: serde_json::Value = serde_json::from_str(&runtime_record::record("poppler", "system", "pdftotext", &["-v"], &["any"])).unwrap();
+    rec["tools"][0]["status"] = "disabled".into();
+    tree::w(&record, &rec.to_string());
+    let path = std::env::join_paths(std::iter::once(t.base.join("bin")).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap()))).unwrap();
+    let read = || t.cpt("b").env("PATH", &path).args(["read", "broken.pdf"]).output().unwrap();
+    let denied = |reason: &str| {
+        let out = read();
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains(reason), "{out:?}");
+        assert!(audit::read(&t.root, None, None).unwrap().iter().all(|e| e["event"] != "engine-fallback"));
+    };
+    denied("disabled");
+    rec["tools"][0]["status"] = "active".into();
+    tree::w(&record, &rec.to_string());
+    let reg =
+        Registry::load_with(Some(&t.config), &t.state, Facts::host(), "x64", runtime::RuntimeEnv { path: Some(path.clone()), python_version: "3.12".into() })
+            .unwrap();
+    reg.pin(reg.get("poppler").unwrap()).unwrap();
+    tree::program(&program, "#!/bin/sh\necho changed\n");
+    denied("changed");
+    let reader = t.base.join("bin/local-reader");
+    tree::program(&reader, "#!/bin/sh\necho approved\n");
+    tree::w(
+        &t.config.join("connections.toml"),
+        r#"[alternative]
+kind = "engine"
+verb = "read"
+exts = ["pdf"]
+roles = ["fallback"]
+command = ["local-reader","{in}"]
+"#,
+    );
+    denied("changed");
+    t.label("b", "company-b", "allow = [\"alternative\"]\n");
+    let out = read();
+    assert!(out.status.success(), "{out:?}");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["results"][0]["engine"], "alternative");
+    assert_eq!(v["results"][0]["builtin"], false);
+    assert_eq!(v["results"][0]["text"].as_str().unwrap().trim(), "approved");
+    assert!(audit::read(&t.root, None, None).unwrap().iter().any(|e| e["event"] == "engine-fallback" && e["engine"] == "alternative" && e["builtin"] == false));
+}

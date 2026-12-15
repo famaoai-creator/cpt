@@ -100,3 +100,47 @@ fn ocr_read_replaces_text_document_and_payload_with_the_recognized_result() {
     let ocr = result["payload"]["ocr"].as_array().expect("OCR results in the document payload");
     assert!(ocr.iter().any(|o| o["text"].as_str().unwrap().contains("OCR-recognized text")), "{ocr:?}");
 }
+
+#[test]
+#[cfg(unix)]
+fn ocr_role_requires_permission_and_builtin_receives_selected_languages() {
+    let t = tree::Tree::new();
+    t.label("b", "company-b", "allow = []\n");
+    fs::copy(fixture("deck-image.pptx"), t.root.join("b/deck.pptx")).unwrap();
+    let registry = cpt::runtime::Registry::load(Some(&t.config), &t.state).unwrap();
+    let dir = registry.env_dir(registry.get("tesseract").unwrap());
+    tree::program(&dir.join("bin/tesseract"), "#!/bin/sh\necho languages-$4\n");
+    let alt = t.base.join("custom-ocr");
+    tree::program(&alt, "#!/bin/sh\necho alternative-ocr\n");
+    let config = format!(
+        r#"[alternate]
+kind="engine"
+verb="read"
+exts=["png","jpg","jpeg"]
+roles=["ocr"]
+command=["{}", "{{in}}"]
+"#,
+        alt.display()
+    );
+    for opt in ["network=true", "hosts=['example.com']", "driver='builtin:example'"] {
+        assert!(cpt::connect::Connections::parse(&format!("{config}{opt}\n")).is_err());
+    }
+    fs::write(t.config.join("connections.toml"), config).unwrap();
+    let read = || {
+        json_stdout(
+            t.cpt("b")
+                .env("CPT_SESSION", "company-b")
+                .env("PATH", "/bin")
+                .env("CPT_OCR_TESSERACT_LANGUAGES", "deu+eng")
+                .args(["read", "deck.pptx", "--ocr"])
+                .output()
+                .unwrap(),
+        )
+    };
+    let first = read();
+    assert!(first["results"][0]["text"].as_str().unwrap().contains("languages-deu+eng"), "{first}");
+    t.label("b", "company-b", "allow = [\"alternate\"]\n");
+    let second = read();
+    assert!(second["results"][0]["text"].as_str().unwrap().contains("alternative-ocr"), "{second}");
+    assert_document_and_payload(&second["results"][0]);
+}

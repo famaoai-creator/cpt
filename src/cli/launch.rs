@@ -63,6 +63,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 .iter()
                 .map(|k| k.to_string())
                 .chain(cpt_perception::builtin_driver::env_vars())
+                .chain(cpt_perception::engines::OCR_SETTINGS.map(String::from))
                 .filter_map(|k| std::env::var(&k).ok().map(|v| (k, v)))
                 .collect();
             // The launch's key: the agent and what it starts show it to be taken for this

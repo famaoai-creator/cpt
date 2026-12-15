@@ -168,7 +168,9 @@ pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             let session = env_session.as_deref().map(cpt::CompartmentId::new).transpose()?;
             for e in &all {
                 let usable = match (&rule, e.exts.first()) {
-                    (Some(r), Some(x)) => Some(cpt::perceive::choose_with(std::slice::from_ref(e), e.verb, x, r, Some(&reg)).is_ok()),
+                    (Some(r), Some(x)) => {
+                        Some(cpt::perceive::candidates(std::slice::from_ref(e), e.verb, x, r, Some(&reg), std::slice::from_ref(&e.name)).is_ok())
+                    }
                     _ => None,
                 };
                 let pending = e.generation_registration.as_ref().and_then(|registration| {
@@ -185,7 +187,7 @@ pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                 rows.push(json!({ "name": e.name, "verb": e.verb, "runs_on": runs,
                                   "source_video":cpt::perceive::accepts_video(e),"reference_image": cpt::perceive::accepts_reference(e),"quality_rank":e.quality_rank,"estimate_microusd":e.estimate_microusd,
                                   "model_ref": e.model_ref, "model": e.generation_model.as_ref().map(|m| &m.model), "exts": e.exts, "tools": e.tools,
-                                  "optional_tools": e.optional_tools, "platforms": e.platforms, "usable": usable, "unusable_here": why_not }));
+                                  "roles":e.roles,"optional_tools": e.optional_tools, "platforms": e.platforms, "usable": usable, "unusable_here": why_not }));
             }
             print_json("cpt.engines/1", &json!(rows));
             Ok(ExitCode::SUCCESS)

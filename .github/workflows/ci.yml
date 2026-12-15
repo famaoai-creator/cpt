@@ -34,6 +34,12 @@ jobs:
       - name: Test pure policy in isolation
         run: cargo +stable test --locked -p cpt-core
 
+      - name: Build standalone adapter and perception driver without host dependencies
+        run: |
+          rustup target add --toolchain stable wasm32-unknown-unknown
+          cargo +stable build --locked --target wasm32-unknown-unknown --manifest-path adapters/builtin-wasm/Cargo.toml --features grok
+          cargo +stable build --locked --target wasm32-unknown-unknown --manifest-path drivers/builtin-wasm/Cargo.toml --features whisper
+
       - name: Required checks in .github/rulesets name CI jobs
         run: python3 -B eval/test_rulesets.py
 
