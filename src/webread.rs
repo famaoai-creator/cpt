@@ -6,6 +6,13 @@
 use std::net::ToSocketAddrs;
 use std::time::Duration;
 
+/// An HTTP answer's body as text, when it is at most `limit` bytes: ureq refuses a longer
+/// one (an error, never a cut). Every answer the core reads whole as text goes through here,
+/// so the limit is never left out.
+pub(crate) fn body_text(body: &mut ureq::Body, limit: u64) -> Result<String, ureq::Error> {
+    body.with_config().limit(limit).read_to_string()
+}
+
 /// A fetched document: the body and where it actually came from.
 #[derive(Debug)]
 pub struct Fetched {

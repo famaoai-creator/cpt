@@ -345,7 +345,7 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
                 return unanswered("the connector gave no answer", "the connector gave no answer");
             }
             if !(200..300).contains(&status) {
-                let body = resp.body_mut().with_config().limit(4096).read_to_string().unwrap_or_default();
+                let body = crate::webread::body_text(resp.body_mut(), 4096).unwrap_or_default();
                 let told = format!("the connector answered {status}: {}", body.chars().take(300).collect::<String>());
                 return unanswered(&format!("the connector answered {status}"), &told);
             }
@@ -372,7 +372,7 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
                     unanswered(&why, &why);
                 }
             } else {
-                match resp.body_mut().with_config().limit(64 << 20).read_to_string() {
+                match crate::webread::body_text(resp.body_mut(), 64 << 20) {
                     Ok(b) if !b.trim().is_empty() => {
                         let read = from_connector(&b);
                         let answer = read.as_ref().is_some_and(|(v, _)| answers(v));

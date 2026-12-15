@@ -1148,7 +1148,7 @@ fn a_program_on_path_is_found_by_one_implementation() {
 /// When a change removes reads, lower `MOST` to the count it reports.
 #[test]
 fn unbounded_reads_in_the_core_do_not_grow() {
-    const MOST: usize = 175;
+    const MOST: usize = 172;
     let found: Vec<String> = core_code()
         .into_iter()
         .flat_map(|(file, n, line)| {

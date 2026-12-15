@@ -440,7 +440,7 @@ impl Agent {
                 Ok(mut resp) => {
                     let status = resp.status().as_u16();
                     if status == 200 {
-                        let out = resp.body_mut().with_config().limit(64 << 20).read_to_string().map_err(|_| "could not read API response (64 MiB limit)")?;
+                        let out = crate::webread::body_text(resp.body_mut(), 64 << 20).map_err(|_| "could not read API response (64 MiB limit)")?;
                         return self.protocol.decode(&out);
                     }
                     if !matches!(status, 408 | 409 | 429 | 500..=599) || attempt == 4 {
@@ -573,7 +573,7 @@ fn web_fetch(a: &Value) -> Result<(String, bool), String> {
         let to = resp.headers().get("location").and_then(|v| v.to_str().ok()).unwrap_or("");
         return Ok((format!("{status}: redirected to {to} (fetch it to follow)"), false));
     }
-    let body = resp.body_mut().with_config().limit(4 << 20).read_to_string().map_err(|e| format!("{url}: {e}"))?;
+    let body = crate::webread::body_text(resp.body_mut(), 4 << 20).map_err(|e| format!("{url}: {e}"))?;
     let mut text = if body.trim_start().starts_with('<') { html_text(&body) } else { body };
     if text.len() > READ_LIMIT {
         let mut cut = READ_LIMIT;
