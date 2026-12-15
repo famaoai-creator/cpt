@@ -3,7 +3,7 @@
 //!
 //! The chat API LLM (`builtin::api`), image and video generation, http channels, MCP servers
 //! and the pricing of calls to this machine in the host, and the Slack channel adapter (through
-//! `cpt_client::endpoint`, which compiles this same file) all decide with these functions, so a
+//! `cpt_client::endpoint`, re-exported by the client) all decide with these functions, so a
 //! URL one of them refuses the others refuse too. The host is read whole, as a client connects
 //! to it (the `http` crate's `Uri`, which ureq uses): `http://localhost.example` and
 //! `http://localhost@example` are not this machine.

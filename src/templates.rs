@@ -4,7 +4,7 @@
 //! Every template has the same rules, those of `autonomous`: day-to-day decisions go on
 //! without a person, sampled afterwards, under a breaker. A stricter template adds control
 //! packs (`<config>/controls/<name>.toml`), which only tighten: shadow before live, hours,
-//! keys, a larger sample, a longer log. The files are in `templates/autonomy/`.
+//! keys, a larger sample, a longer log. The files are in `crates/cpt-services/templates/autonomy/`.
 
 use serde::Serialize;
 use serde_json::{json, Value};

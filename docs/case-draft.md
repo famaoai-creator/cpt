@@ -6,7 +6,7 @@
 
 ## 前提：人を待たずに進む
 
-cpt は、人が介在しなくても仕事が進むことを前提にする。既定の方針のひな形 `autonomous`（`cpt autonomy init`）は、日々の判断を live な規則で任せ、決めたものの一部を後から抜き取り、失敗や不同意が続けばブレーカーが止める。金融機関のように統制が要る使い手は、ひな形 `fsa`／`nist`（`templates/autonomy/`）、統制パック（`<config>/controls/*.toml`）、Cedar の forbid で細かく締める。権限を広げる操作（ラベルを広げる、`cpt unhold`、`cpt ext accept`）は、どのひな形でも人だけが行う。
+cpt は、人が介在しなくても仕事が進むことを前提にする。既定の方針のひな形 `autonomous`（`cpt autonomy init`）は、日々の判断を live な規則で任せ、決めたものの一部を後から抜き取り、失敗や不同意が続けばブレーカーが止める。金融機関のように統制が要る使い手は、ひな形 `fsa`／`nist`（`crates/cpt-services/templates/autonomy/`）、統制パック（`<config>/controls/*.toml`）、Cedar の forbid で細かく締める。権限を広げる操作（ラベルを広げる、`cpt unhold`、`cpt ext accept`）は、どのひな形でも人だけが行う。
 
 案件と工程もこの前提で設計している。どの選択も「人がいなくても進み、壊れたら安全な側で止まる」を基準にする。
 
