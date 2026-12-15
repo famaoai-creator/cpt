@@ -274,3 +274,17 @@ fn an_update_rule_names_its_update_and_no_other_rule_installs_one() {
     // Changing what is installed and how it is checked is the person's to accept.
     assert!(cpt::ext::rule_may_accept("updates.toml").is_err());
 }
+
+#[test]
+fn an_invalid_settings_answer_puts_the_previous_build_back() {
+    for answer in ["truncated", "{}", r#"{"ok":false,"dropped":[]}"#, r#"{"ok":true,"dropped":[{}]}"#] {
+        let t = T::new(true);
+        let build = tool("v2", "never", "").replace(r#"{"ok": true, "dropped": []}"#, answer);
+        t.build(&build, "");
+        let (code, v, err) = t.run();
+        assert_eq!(code, Some(1), "{answer}: {v} {err}");
+        assert_eq!((v["put_back"].as_bool(), v["check"].as_str()), (Some(true), Some("settings")), "{answer}: {v}");
+        assert_eq!(t.installed(), tool("v1", "never", ""));
+        assert!(t.rows("update-installed").is_empty());
+    }
+}

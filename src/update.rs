@@ -460,11 +460,22 @@ fn run_check(argv: &[String], u: &Update, root: &Path, config: &Path, state: &Pa
 
 /// The rules the new one drops that the current policy keeps: what `settings` answered as
 /// `dropped` (`cpt autonomy verify`), less what is dropped now.
-fn newly_dropped(answer: &[u8], config: &Path) -> Vec<String> {
-    let Ok(v) = serde_json::from_slice::<Value>(answer) else { return Vec::new() };
-    let now: Vec<Value> = crate::autonomy::load(config).map(|p| p.dropped).unwrap_or_default();
-    let id = |d: &Value| d["id"].as_str().unwrap_or_default().to_owned();
-    v["dropped"].as_array().into_iter().flatten().filter(|d| !now.iter().any(|n| id(n) == id(d))).map(id).collect()
+fn newly_dropped(answer: &[u8], config: &Path) -> Result<Vec<String>, String> {
+    #[derive(Deserialize)]
+    struct Verification {
+        ok: bool,
+        dropped: Vec<Dropped>,
+    }
+    #[derive(Deserialize)]
+    struct Dropped {
+        id: String,
+    }
+    let v: Verification = serde_json::from_slice(answer).map_err(|e| format!("settings must report ok and dropped as JSON: {e}"))?;
+    if !v.ok {
+        return Err("settings reported ok=false".into());
+    }
+    let now = crate::autonomy::load(config)?.dropped;
+    Ok(v.dropped.into_iter().map(|d| d.id).filter(|id| !now.iter().any(|n| n["id"] == *id)).collect())
 }
 
 /// The checks, in order: it starts, it reads the operator's settings (no rule dropped), its
@@ -474,7 +485,7 @@ fn checks(u: &Update, root: &Path, config: &Path, state: &Path, self_test: bool)
     run_check(&u.start, u, root, config, state).map_err(|e| ("start", e))?;
     if !u.settings.is_empty() {
         let out = run_check(&u.settings, u, root, config, state).map_err(|e| ("settings", e))?;
-        let dropped = newly_dropped(&out, config);
+        let dropped = newly_dropped(&out, config).map_err(|e| ("settings", e))?;
         if !dropped.is_empty() {
             return Err(("settings", format!("the new one drops rule(s) {} of the operator's policy", dropped.join(", "))));
         }
