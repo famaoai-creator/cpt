@@ -460,8 +460,10 @@ fn sent_by(t: &tree::Tree, run: &str) -> usize {
 
 /// `talk_end` on a peer in the middle of its turn: the turn is cut, a message queued behind it
 /// is dropped, no reply is mailed, and the peer's group is gone and its end recorded within
-/// the close (CLOSE_GRACE, CLOSE_GONE, the recording), not after its turn's 600 s.
-fn talk_end_cuts_a_peer_turn(kind: &str) {
+/// the close (CLOSE_GRACE, CLOSE_GONE, the recording), not after its turn's 600 s. The agent
+/// is asked to cancel its turn in its own protocol, ahead of its input's end, when it has one
+/// (`cancel`: the line it reads, by its method); this one ignores it, so the close stops it.
+fn talk_end_cuts_a_peer_turn(kind: &str, cancel: Option<(&str, serde_json::Value)>) {
     let t = tree::Tree::new();
     let base = peers(&t);
     let mut mcp = Mcp::start(&t, &base);
@@ -480,23 +482,36 @@ fn talk_end_cuts_a_peer_turn(kind: &str) {
     assert_eq!(sent_by(&t, &run), 0, "no reply is mailed for a cut turn");
     let read = fs::read_to_string(base.join(format!("{kind}.in"))).unwrap();
     assert!(!read.contains("and then"), "the queued message was dropped: {read}");
+    let lines: Vec<serde_json::Value> = read.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let prompt = lines.iter().position(|l| ["user", "turn/start", "session/prompt"].iter().any(|m| l["type"] == *m || l["method"] == *m)).unwrap();
+    let after: Vec<&serde_json::Value> = lines[prompt + 1..].iter().collect();
+    match cancel {
+        Some((method, params)) => {
+            assert_eq!(after.len(), 1, "{read}");
+            assert_eq!(after[0]["method"], method, "{read}");
+            assert_eq!(after[0]["params"], params, "{read}");
+            assert!(base.join(format!("{kind}.eof")).exists(), "then its input closed");
+        }
+        None => assert!(after.is_empty(), "{read}"),
+    }
     drop(mcp.input.take());
     assert!(ended(&mut mcp.child, Duration::from_secs(10)).success());
 }
 
 #[test]
 fn talk_end_cuts_a_stream_json_peer_turn() {
-    talk_end_cuts_a_peer_turn("claude");
+    // Claude Code's interrupt is not checked: nothing is sent.
+    talk_end_cuts_a_peer_turn("claude", None);
 }
 
 #[test]
 fn talk_end_cuts_a_codex_peer_turn() {
-    talk_end_cuts_a_peer_turn("codex");
+    talk_end_cuts_a_peer_turn("codex", Some(("turn/interrupt", serde_json::json!({ "threadId": "thread1", "turnId": "turn1" }))));
 }
 
 #[test]
 fn talk_end_cuts_an_acp_peer_turn() {
-    talk_end_cuts_a_peer_turn("devin");
+    talk_end_cuts_a_peer_turn("devin", Some(("session/cancel", serde_json::json!({ "sessionId": "session1" }))));
 }
 
 #[test]

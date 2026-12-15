@@ -31,7 +31,9 @@
 //! launch's end is recorded as `cpt ask interrupted`. A session given a cancel
 //! ([`Request::cancel`], how `cpt mcp` ends a talk peer) is cut the same way once it is set:
 //! the wait in progress ends within [`crate::stdio_rpc::SLICE`], no turn starts after it, and
-//! the session closes as usual.
+//! the session closes as usual. However a turn was cut (a cancel, an interrupt, its time),
+//! the agent is first asked to cancel it in its own protocol where it has one
+//! ([`cpt_adapter::ask_event::rpc::Kind::cancel`]), ahead of the close of its input.
 
 use crate::adapter::AskProtocol;
 use crate::stdio_rpc::{Cancel, Failure, Lines};
@@ -254,15 +256,29 @@ fn stream_json_turn(
 struct Rpc {
     id: u64,
     kind: RpcKind,
+    /// A turn is open: its prompt was sent and its end not read. It holds the agent's
+    /// response to the prompt once it came (Codex's, which comes before the turn's end),
+    /// `Null` until then, kept as it is for the adapter's cancel ([`RpcKind::cancel`]).
+    open: Option<Value>,
 }
 
 impl Rpc {
+    fn new(kind: RpcKind) -> Rpc {
+        Rpc { id: 0, kind, open: None }
+    }
+
+    /// Send a request and wait for its result. With `on`, it is a turn's prompt: the turn is
+    /// open from its sending until its end is read (an error response is an end too), and
+    /// what the agent does meanwhile is said to `on`.
     fn call(&mut self, lines: &mut Lines, method: &str, params: Value, deadline: Instant, mut on: Option<&mut dyn FnMut(AskEvent)>) -> Result<Value, String> {
-        let until_turn_done = on.is_some() && self.kind == RpcKind::Codex;
+        let turn = on.is_some();
+        let until_turn_done = turn && self.kind == RpcKind::Codex;
         self.id += 1;
         let id = Value::from(self.id);
         lines.send_line(&mcp::request(self.id, method, params)).map_err(agent_failed)?;
-        let mut response = None;
+        if turn {
+            self.open = Some(Value::Null);
+        }
         loop {
             let line = lines.next(deadline).map_err(agent_failed)?;
             match mcp::read(&line) {
@@ -272,13 +288,15 @@ impl Rpc {
                 }
                 Some(Incoming::Response { id: rid, mut message }) if rid == id => {
                     if let Some(e) = message.get("error") {
+                        self.open = None;
                         return Err(format!("{method}: {e}"));
                     }
                     let result = message.get_mut("result").map(Value::take).unwrap_or_default();
                     if !until_turn_done {
+                        self.open = None;
                         return Ok(result);
                     }
-                    response = Some(result);
+                    self.open = Some(result);
                 }
                 Some(Incoming::Notification { message }) => {
                     // Discard replay during session/load without accumulating its text.
@@ -286,13 +304,34 @@ impl Rpc {
                     for event in wire::of(self.kind.protocol(), &message) {
                         emit(event);
                     }
-                    if until_turn_done && wire::done(self.kind.protocol(), &message)? {
-                        return Ok(response.unwrap_or(Value::Null));
+                    if until_turn_done {
+                        let done = wire::done(self.kind.protocol(), &message);
+                        if done != Ok(false) {
+                            let response = self.open.take().unwrap_or_default();
+                            done?;
+                            return Ok(response);
+                        }
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// A turn still open (cut by a cancel, an interrupt, its time or a failed line): ask the
+    /// agent, in its own protocol, to cancel it. Not waited for; a turn with no way to name it
+    /// yet is left to the close. No turn is open after this.
+    fn cancel_turn(&mut self, lines: &mut Lines, session: &str) {
+        let Some(started) = self.open.take() else { return };
+        let Some(m) = self.kind.cancel(session, Some(&started).filter(|v| !v.is_null())) else { return };
+        let line = if m.request {
+            self.id += 1;
+            mcp::request(self.id, m.method, m.params)
+        } else {
+            mcp::notification_with(m.method, m.params)
+        };
+        // A full queue or a closed input: the close stops the agent all the same.
+        let _ = lines.send_line(&line);
     }
 }
 
@@ -448,7 +487,7 @@ impl Session {
             AskProtocol::ClaudeStreamJson => Wire::Claude { conversation: r.resume.map(str::to_owned) },
             AskProtocol::CodexAppServer | AskProtocol::Acp => {
                 let kind = if protocol == AskProtocol::CodexAppServer { RpcKind::Codex } else { RpcKind::Acp };
-                let mut rpc = Rpc { id: 0, kind };
+                let mut rpc = Rpc::new(kind);
                 let opened = (|| {
                     let boot = Instant::now() + Duration::from_secs(if kind == RpcKind::Codex { 60 } else { 90 });
                     let init = rpc.call(&mut lines, "initialize", kind.initialize(env!("CARGO_PKG_VERSION")), boot, None)?;
@@ -600,8 +639,12 @@ impl Session {
     }
 
     /// The session in its two halves: the agent's lines, to stop it by, and what its end is
-    /// recorded from once it is stopped.
-    fn part(self) -> (Lines, Ended) {
+    /// recorded from once it is stopped. A turn still open is asked to cancel first, ahead of
+    /// the close of the agent's input (the writer keeps the order).
+    fn part(mut self) -> (Lines, Ended) {
+        if let Wire::Rpc { rpc, session } = &mut self.wire {
+            rpc.cancel_turn(&mut self.lines, session);
+        }
         let conversation = self.conversation();
         let pid = self.lines.id();
         let ended =
@@ -957,6 +1000,61 @@ mod lines_tests {
         assert!(read.contains("first") && !read.contains("second"), "{read}");
     }
 
+    /// What an agent that ran `script` and then copied the rest of its input to `got` read
+    /// there, once the session was parted (a turn still open asked to cancel) and closed.
+    fn read_after_part(s: Session, got: &std::path::Path) -> Vec<Value> {
+        let (lines, _) = s.part();
+        lines.finish(Duration::from_secs(5));
+        std::fs::read_to_string(got).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_cut_turn_is_cancelled_in_the_agents_protocol_before_its_input_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        let late = || Instant::now() + Duration::from_millis(300);
+        // Codex answers turn/start with its turn, and never completes it.
+        let lines = sh(&format!(r#"read a; echo '{{"id":1,"result":{{"turn":{{"id":"t9"}}}}}}'; cat > '{}'"#, got.display()));
+        let mut rpc = Rpc::new(RpcKind::Codex);
+        let mut lines = lines;
+        assert!(rpc.call(&mut lines, "turn/start", json!({}), late(), Some(&mut |_| {})).is_err());
+        let s = session(lines, Wire::Rpc { rpc, session: "th1".into() }, Cancel::default());
+        let read = read_after_part(s, &got);
+        assert_eq!(read, [json!({ "jsonrpc": "2.0", "id": 2, "method": "turn/interrupt", "params": { "threadId": "th1", "turnId": "t9" } })]);
+        // No answer to turn/start yet: no turn to name, nothing is sent; the close stops it.
+        let _ = std::fs::remove_file(&got);
+        let mut lines = sh(&format!("read a; cat > '{}'", got.display()));
+        let mut rpc = Rpc::new(RpcKind::Codex);
+        assert!(rpc.call(&mut lines, "turn/start", json!({}), late(), Some(&mut |_| {})).is_err());
+        assert!(read_after_part(session(lines, Wire::Rpc { rpc, session: "th1".into() }, Cancel::default()), &got).is_empty());
+        // ACP: the notification, whatever came.
+        let _ = std::fs::remove_file(&got);
+        let mut lines = sh(&format!("read a; cat > '{}'", got.display()));
+        let mut rpc = Rpc::new(RpcKind::Acp);
+        assert!(rpc.call(&mut lines, "session/prompt", json!({}), late(), Some(&mut |_| {})).is_err());
+        let read = read_after_part(session(lines, Wire::Rpc { rpc, session: "s1".into() }, Cancel::default()), &got);
+        assert_eq!(read, [json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": "s1" } })]);
+    }
+
+    #[test]
+    fn a_turn_that_ended_is_not_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        // Codex completes the turn; ACP answers its prompt; ACP answers with an error.
+        for (kind, script) in [
+            (RpcKind::Codex, r#"echo '{"id":1,"result":{"turn":{"id":"t9"}}}'; echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'"#),
+            (RpcKind::Codex, r#"echo '{"id":1,"result":{"turn":{"id":"t9"}}}'; echo '{"method":"turn/completed","params":{"turn":{"status":"failed"}}}'"#),
+            (RpcKind::Acp, r#"echo '{"id":1,"result":{"stopReason":"end_turn"}}'"#),
+            (RpcKind::Acp, r#"echo '{"id":1,"error":{"code":-1,"message":"no"}}'"#),
+        ] {
+            let _ = std::fs::remove_file(&got);
+            let mut lines = sh(&format!("read a; {script}; cat > '{}'", got.display()));
+            let mut rpc = Rpc::new(kind);
+            let _ = rpc.call(&mut lines, "turn", json!({}), soon(), Some(&mut |_| {}));
+            assert!(read_after_part(session(lines, Wire::Rpc { rpc, session: "s".into() }, Cancel::default()), &got).is_empty(), "{script}");
+        }
+    }
+
     #[test]
     fn what_cpt_run_says_is_found_past_lines_too_long_or_not_text_and_the_pipe_is_drained() {
         // Not text, a line far over the limit, then cpt's own refusal, then more than a pipe
@@ -1002,7 +1100,7 @@ mod lines_tests {
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         // The same with Codex's protocol.
         let mut lines = sh("sleep 30");
-        let mut rpc = Rpc { id: 0, kind: RpcKind::Codex };
+        let mut rpc = Rpc::new(RpcKind::Codex);
         let t = Instant::now();
         let e = rpc.call(&mut lines, "turn/start", json!({ "text": big }), Instant::now() + Duration::from_millis(500), None).unwrap_err();
         assert_eq!(e, "the agent did not answer in time");
@@ -1022,7 +1120,7 @@ mod lines_tests {
                echo '{{"method":"turn/completed","params":{{"turn":{{"status":"completed"}}}}}}'; sleep 5"#,
             got.display()
         ));
-        let mut rpc = Rpc { id: 0, kind: RpcKind::Codex };
+        let mut rpc = Rpc::new(RpcKind::Codex);
         let mut said = Vec::new();
         let response = rpc.call(&mut lines, "turn/start", json!({}), soon(), Some(&mut |e| said.push(e))).unwrap();
         assert_eq!(response, json!({}));

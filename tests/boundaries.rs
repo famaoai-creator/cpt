@@ -689,6 +689,10 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("toolCallId", "an ACP field"),
         ("\"tool_call_update\"", "an ACP update"),
         ("\"end_turn\"", "an ACP stop reason"),
+        // How a Codex turn is cancelled is cpt_adapter::ask_event::rpc's (Kind::cancel): the
+        // core keeps the agent's response to the prompt as it is and hands it back.
+        ("\"turn/interrupt\"", "a Codex method"),
+        ("turnId", "a Codex field"),
         // How each OS's answers about processes read is cpt_adapter::driver::process's.
         ("tasklist", "a process listing's tool and format"),
         ("/proc/", "a process file's path and format"),
