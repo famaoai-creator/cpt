@@ -186,6 +186,7 @@ fn python_outside_the_core_reaches_cpt_through_its_client() {
         ("projects/playground/calendar/google.py", "calendar command"),
         ("projects/voice/adapters/macos/tts.py", "macOS speech tools"),
         ("projects/cpt-ai/cpt_ai/cli.py", "client transport for raw CLI output"),
+        ("projects/meeting/bin/cpt-meeting.py", "runs the configured cpt-voice transcription program; cpt itself is called only through cpt_client"),
         (
             "kits/software-factory/bin/dev-mcp.py",
             "runs the project's declared test and check commands, git, gh and the machine adapter for the development MCP server; never cpt",

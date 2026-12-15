@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.contract-lint/1",
+  "title": "Contract review lint result",
+  "x-owner": "kits/contract-review",
+  "type": "object",
+  "required": ["schema", "ok", "findings"],
+  "properties": {
+    "schema": {"const": "cpt.contract-lint/1"},
+    "ok": {"type": "boolean"},
+    "findings": {"type": "array", "items": {"type": "object", "required": ["rule", "message"], "properties": {"rule": {"type": "string"}, "message": {"type": "string"}, "line": {"type": "integer"}}, "additionalProperties": true}}
+  },
+  "additionalProperties": true
+}

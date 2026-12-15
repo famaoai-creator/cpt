@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.calendar-events/1",
+  "title": "Normalized calendar events",
+  "description": "Read-only normalized events returned by projects/calendar. Providers may add provider-specific fields; consumers must ignore fields they do not know.",
+  "x-owner": "projects/calendar",
+  "type": "object",
+  "required": ["schema", "provider", "generated_at_unix", "events"],
+  "properties": {
+    "schema": {"const": "cpt.calendar-events/1"},
+    "provider": {"type": "string"},
+    "generated_at_unix": {"type": "integer"},
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "calendar_id", "start_unix", "end_unix", "confirmed"],
+        "properties": {
+          "id": {"type": "string"},
+          "calendar_id": {"type": "string"},
+          "start_unix": {"type": "integer"},
+          "end_unix": {"type": "integer"},
+          "confirmed": {"type": "boolean"},
+          "title": {"type": "string"},
+          "location": {"type": "string"},
+          "organizer": {"type": "string"},
+          "attendees": {"type": "array", "items": {"type": "string"}},
+          "html_link": {"type": "string"},
+          "body_preview": {"type": "string"}
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

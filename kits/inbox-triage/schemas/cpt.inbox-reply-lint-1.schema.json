@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.inbox-reply-lint/1",
+  "title": "Inbox reply lint result",
+  "x-owner": "kits/inbox-triage",
+  "type": "object",
+  "required": ["schema", "ok", "findings"],
+  "properties": {
+    "schema": {"const": "cpt.inbox-reply-lint/1"},
+    "ok": {"type": "boolean"},
+    "findings": {"type": "array", "items": {"type": "object", "required": ["rule", "message"], "properties": {"rule": {"type": "string"}, "message": {"type": "string"}, "line": {"type": "integer"}}, "additionalProperties": true}},
+    "artifact": {"type": "string"},
+    "policy": {"type": "string"}
+  },
+  "additionalProperties": true
+}

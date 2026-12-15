@@ -1,0 +1,8 @@
+schema = "cpt.evidence-pack-format/1"
+name = "monthly"
+description = "Example monthly compliance evidence pack"
+required_sections = ["Scope", "Audit integrity", "Autonomy and holds", "Queue and intake", "Backup and restore", "Costs", "Findings", "Review"]
+controls = ["audit chain", "human oversight", "backup", "restore rehearsal", "access boundary", "cost control"]
+required_evidence = ["audit verify", "autonomy digest", "queue state", "restore rehearsal", "sha256"]
+cadence = "monthly"
+retention = "Keep evidence packs for seven years unless the compartment's contract says longer."

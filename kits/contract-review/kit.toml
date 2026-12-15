@@ -1,0 +1,36 @@
+schema = "cpt.kit/2"
+name = "contract-review"
+version = 1
+description = "Contract review: a contract dropped in inbox/contracts opens one review Work; the reviewer maps clauses to the compartment's contract playbook, identifies required and prohibited terms, separates facts from judgment, and writes issues, questions and redline guidance; deterministic contract-lint checks structure and disclosure controls. Legal judgment and external response remain with a qualified human."
+skills = ["skills/contract-reviewer", "skills/contract-check"]
+programs = ["bin/cpt_client.py", "bin/contract-lint.py"]
+
+[requires]
+"cpt.contract-playbook/1" = { need = "required", why = "required and prohibited clauses, fallback positions, disclosure limits and escalation triggers" }
+
+[request]
+label = """
+[intake.contracts]
+kind = "drop"
+
+[recipe.contract-review]
+on = ["contracts"]
+goal = "Read the contract {path}. Review it against this compartment's cpt.contract-playbook definition. Map clauses to evidence, list issues and questions, propose redline guidance, and state what requires qualified human judgment. Do not send comments or agree to anything. {why}"
+artifact = ["work/contract-review/{sid}.md"]
+run = "contract-reviewer"
+review = "contract-check"
+rounds = 2
+daily = 5
+
+[role.contract-reviewer]
+write = ["work/contract-review"]
+shell = false
+connections = []
+skills = ["contract-reviewer"]
+
+[role.contract-check]
+write = []
+shell = false
+connections = []
+skills = ["contract-check"]
+"""

@@ -1,0 +1,8 @@
+schema = "cpt.offboarding-policy/1"
+name = "default"
+description = "Example customer offboarding policy"
+required_sections = ["Inventory", "Handover plan", "Handover pack", "Verification", "Close decision"]
+inventory_categories = ["deliverables", "knowledge", "open work", "unsent items", "access", "personal data", "financial records"]
+required_evidence = ["handover file list", "sha256", "recipient confirmation", "retention decision"]
+retention_boundary = "Keep only what the contract and law require; identify everything else for human deletion review."
+close_requires = ["open work resolved", "unsent items resolved", "handover verified", "retention decision recorded"]

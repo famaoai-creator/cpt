@@ -1,0 +1,37 @@
+schema = "cpt.kit/2"
+name = "compliance-evidence"
+version = 1
+description = "Scheduled compliance evidence packs: a scheduled or dropped evidence request opens one Work; evidence-collect reads cpt audit verify, autonomy digest, holds, queue state, intake state and cost through versioned JSON; the writer turns those facts and linked restore/backup rehearsals into a reviewable evidence pack; evidence-lint checks required sections, hashes and unresolved findings. It reports evidence and never changes controls or closes findings."
+skills = ["skills/evidence-writer", "skills/evidence-check"]
+programs = ["bin/cpt_client.py", "bin/evidence-collect.py", "bin/evidence-lint.py"]
+
+[requires]
+"cpt.evidence-pack-format/1" = { need = "required", why = "controls, required sections, evidence rules and review cadence" }
+"cpt.cron-schedule/1" = { need = "optional", why = "when used with the scheduled-intake kit, the cadence for periodic evidence requests" }
+
+[request]
+label = """
+[intake.evidence-requests]
+kind = "drop"
+
+[recipe.evidence-pack]
+on = ["evidence-requests"]
+goal = "Read the evidence request {path}. Produce this compartment's compliance evidence pack by its cpt.evidence-pack-format definition. Use evidence-collect output and cite audit hashes, backup/restore rehearsal artifacts, queue state, holds, autonomy digest and costs. Do not change controls, close findings or represent evidence as approval. {why}"
+artifact = ["work/evidence/{sid}.md"]
+run = "evidence-writer"
+review = "evidence-check"
+rounds = 2
+daily = 5
+
+[role.evidence-writer]
+write = ["work/evidence"]
+shell = false
+connections = []
+skills = ["evidence-writer"]
+
+[role.evidence-check]
+write = []
+shell = false
+connections = []
+skills = ["evidence-check"]
+"""

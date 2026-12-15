@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.compliance-evidence/1",
+  "title": "Collected compliance evidence facts",
+  "x-owner": "kits/compliance-evidence",
+  "type": "object",
+  "required": ["schema", "compartment", "generated_at_unix", "audit", "autonomy", "queue", "intake", "cost", "findings"],
+  "properties": {
+    "schema": {"const": "cpt.compliance-evidence/1"},
+    "compartment": {"type": "string"},
+    "generated_at_unix": {"type": "integer"},
+    "since": {"type": "string"},
+    "audit": {"type": "object"},
+    "autonomy": {"type": "object"},
+    "queue": {"type": "object"},
+    "intake": {"type": "object"},
+    "cost": {"type": "object"},
+    "findings": {"type": "array", "items": {"type": "object", "required": ["rule", "message"], "properties": {"rule": {"type": "string"}, "message": {"type": "string"}}, "additionalProperties": true}}
+  },
+  "additionalProperties": true
+}

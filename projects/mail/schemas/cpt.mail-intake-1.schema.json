@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mail-intake/1",
+  "title": "Mail intake poll result",
+  "description": "One projects/mail ingestion poll through cpt act read and cpt intake put.",
+  "x-owner": "projects/mail",
+  "type": "object",
+  "required": ["schema", "status", "compartment", "connection", "source", "items", "published", "already_present", "failed"],
+  "properties": {
+    "schema": {"const": "cpt.mail-intake/1"},
+    "status": {"type": "string"},
+    "compartment": {"type": "string"},
+    "connection": {"type": "string"},
+    "source": {"type": "string"},
+    "query": {"type": "string"},
+    "generated_at_unix": {"type": "integer"},
+    "items": {"type": "array", "items": {"type": "object", "required": ["status"], "properties": {"id": {"type": ["string", "null"]}, "status": {"type": "string"}, "name": {"type": "string"}, "sha256": {"type": "string"}, "error": {"type": "string"}}, "additionalProperties": true}},
+    "published": {"type": "integer"},
+    "already_present": {"type": "integer"},
+    "failed": {"type": "integer"},
+    "error": {"type": "string"}
+  },
+  "additionalProperties": true
+}

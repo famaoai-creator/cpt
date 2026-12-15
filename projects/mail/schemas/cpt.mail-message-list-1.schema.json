@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mail-message-list/1",
+  "title": "Mail message list",
+  "x-owner": "projects/mail",
+  "type": "object",
+  "required": ["schema", "provider", "messages"],
+  "properties": {
+    "schema": {"const": "cpt.mail-message-list/1"},
+    "provider": {"type": "string"},
+    "query": {"type": "string"},
+    "messages": {"type": "array", "items": {"type": "object", "required": ["id", "thread_id", "from", "to", "subject", "date_unix", "body"]}}
+  },
+  "additionalProperties": true
+}

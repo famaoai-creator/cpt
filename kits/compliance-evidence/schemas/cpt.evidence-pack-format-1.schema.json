@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.evidence-pack-format/1",
+  "title": "Compliance evidence pack format",
+  "x-owner": "kits/compliance-evidence",
+  "type": "object",
+  "required": ["schema", "name", "required_sections", "controls"],
+  "properties": {
+    "schema": {"const": "cpt.evidence-pack-format/1"},
+    "name": {"type": "string"},
+    "description": {"type": "string"},
+    "required_sections": {"type": "array", "items": {"type": "string"}},
+    "controls": {"type": "array", "items": {"type": "string"}},
+    "required_evidence": {"type": "array", "items": {"type": "string"}},
+    "cadence": {"type": "string"},
+    "retention": {"type": "string"}
+  },
+  "additionalProperties": true
+}

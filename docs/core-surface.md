@@ -51,9 +51,9 @@ capture-window --window
 console        --hours --pid
 cost           --by
 def            --type
-document       --to
+document       --out --to
 hold           --reason
-intake         --name --text
+intake         --file --name --text
 kit            --compartment
 read           --into --json --local
 run            --print --role --llm
