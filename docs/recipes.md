@@ -7,7 +7,7 @@ Conventions:
 - `<COMP>`: a compartment name. A compartment is a directory under `<ROOT>` that contains `.label.toml`.
 - `<SRC>`: an unmanaged source path (outside `<ROOT>`), e.g. `~/source/<repo>`.
 - `cpt check` exits 0 when allowed, 1 when denied, 2 on error.
-- Human-only commands (`cpt new`, `cpt close`, `cpt share`, `cpt release`, `cpt intake schedule install`) are run by a person in a terminal, or (`cpt new`, `cpt share`, `cpt release`) by an `autonomy.toml` rule the person wrote. Otherwise they fail with `people_only`. Do not attempt them.
+- Outside-session commands (`cpt new`, `cpt close`, `cpt share`, `cpt release`, `cpt intake schedule install`) are run by a person in a terminal (or a console granted via `cpt console grant`), or by a live `autonomy.toml` rule the person wrote (`new`, `close`, `share`, `release`, `schedule`). Inside a `cpt run` session they always fail with `people_only` — do not attempt them from inside an agent session.
 - `cpt run` starts a session, so it works only outside one: inside a cpt session (`CPT_SESSION` set) it fails with `people_only`. If you are already running under `cpt run`, skip the run step and do the work in this session.
 - `cpt run` without `-p` is interactive. For a non-interactive run, use `cpt run -- -p "<prompt>"`.
 
@@ -15,7 +15,7 @@ Conventions:
 
 ```sh
 mkdir -p <ROOT> && touch <ROOT>/.cpt-root.toml
-cd <ROOT> && cpt new <COMP>      # human, in a terminal. Creates <COMP>/.label.toml, inbox/, work/, out/, share/, knowledge/
+cd <ROOT> && cpt new <COMP>      # person in a terminal, or live `new` rule. Creates <COMP>/.label.toml, inbox/, work/, out/, share/, knowledge/
 ```
 
 `cpt new` writes a label with an empty `allow` list. To let the agent use Claude Code, a person adds `allow = ["claude"]` to `<ROOT>/<COMP>/.label.toml`.
@@ -175,7 +175,7 @@ Verify (run from `<ROOT>`, because the agreements file is read from there):
 
 Notes:
 - The reader has file tools only (`Read`, `Grep`, `Glob`), not shell. `cpt run --print` shows this as `read only ... Read tool only, not the shell`.
-- Files the reader writes after reading carry `derived_from` (provenance). Another compartment cannot read them unless the agreement from the original owner allows it. Only a person can remove the mark with `cpt release`.
+- Files the reader writes after reading carry `derived_from` (provenance). Another compartment cannot read them unless the agreement from the original owner allows it. Removing the mark requires `cpt release` (a person at a terminal, or a live `release` rule with keys).
 - Agreements are one-way. For a reply, write a second agreement in the other direction.
 
 ---
