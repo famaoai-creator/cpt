@@ -121,6 +121,12 @@ fn settings_written_from_the_page_hold_and_keep_comments() {
     let (_, v) = call(&c, "POST", "/api/settings/value", Some(json!({ "key": "look.theme", "value": "neon" })));
     assert_eq!(v["saved"], false);
     assert!(std::fs::read_to_string(&file).unwrap().contains("theme = \"dark\""));
+    // Style setting from the page is accepted when valid, refused when unknown.
+    let (s, v) = call(&c, "POST", "/api/settings/value", Some(json!({ "key": "look.style", "value": "editorial" })));
+    assert_eq!((s, v["saved"].clone()), (200, json!(true)), "{v}");
+    assert_eq!(c.read().unwrap().config.look.style, "editorial");
+    let (_, v) = call(&c, "POST", "/api/settings/value", Some(json!({ "key": "look.style", "value": "bogus" })));
+    assert_eq!(v["saved"], false, "{v}");
     // Only some keys from the page; the rest in the file.
     assert_eq!(call(&c, "POST", "/api/settings/value", Some(json!({ "key": "cpt", "value": "/bin/sh" }))).0, 400);
     // A layout made on the page.
@@ -232,7 +238,7 @@ fn the_settings_kits_and_voice_modules_are_the_pages_own_and_it_asks_only_for_th
     let d = tempfile::tempdir().unwrap();
     let c = console(d.path());
     let h = host();
-    for m in ["/settings.js", "/kits.js", "/voice.js"] {
+    for m in ["/settings.js", "/kits.js", "/voice.js", "/triage.js", "/review.js", "/request.js"] {
         let r = handle(&c, KEY, PORT, &req("GET", m, &[(h.0, &h.1)], None));
         assert_eq!((r.status, r.kind), (200, "text/javascript; charset=utf-8"), "{m}");
         let body = String::from_utf8_lossy(&r.body);
@@ -244,6 +250,13 @@ fn the_settings_kits_and_voice_modules_are_the_pages_own_and_it_asks_only_for_th
             assert!(body.contains("start-step"), "the first-run order is on the home page: {m}");
         }
     }
+    // Pulse and triage require the key and return their schemas.
+    assert_eq!(handle(&c, KEY, PORT, &req("GET", "/api/pulse", &[(h.0, &h.1)], None)).status, 403);
+    assert_eq!(handle(&c, KEY, PORT, &req("GET", "/api/triage", &[(h.0, &h.1)], None)).status, 403);
+    let (s, v) = call(&c, "GET", "/api/pulse", None);
+    assert_eq!((s, v["schema"].as_str()), (200, Some("cpt.console-pulse/1")), "{v}");
+    let (s, v) = call(&c, "GET", "/api/triage", None);
+    assert_eq!((s, v["schema"].as_str()), (200, Some("cpt.console-triage/1")), "{v}");
     // No browser speech service: the audio goes to this console only.
     let voice = handle(&c, KEY, PORT, &req("GET", "/voice.js", &[(h.0, &h.1)], None));
     assert!(!String::from_utf8_lossy(&voice.body).contains("SpeechRecognition"));

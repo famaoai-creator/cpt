@@ -63,6 +63,17 @@ const W = {
     voiceRegister: "音声入力の登録", voiceRegisterHint: "押して話す音声入力に使うプログラムです。こちらも登録時には実行せず、sha256 でピン留めします。",
     presetDesk: "窓口とスレッド（desk）", presetDeskChat: "窓口との会話（desk-chat）", presetDeskPair: "窓口の2つを一度に登録", presetDeskPairHint: "2つの登録を1回の変更として書きます。すでにある同じ名前の登録は、新しいピン留めで置き換えます。", presetVoice: "音声入力（cpt-voice・local）",
     openRawRegistration: "登録ファイルを直接開く",
+    advShow: "高度な設定",
+    progress: (d, t) => `${d} / ${t} 完了`,
+    roleWriteNone: "書込なし",
+    roleWriteAny: "書込制限なし",
+    roleShellOn: "シェル可",
+    roleShellOff: "シェルなし",
+    lookPresets: "かんたん切り替え",
+    lookPresetsHint: "テーマ・デザイン・密度をまとめて切り替えます",
+    presetStd: "標準・くっきり",
+    presetDark: "ダーク集中",
+    presetCompact: "コンパクト高密度",
   },
   en: {
     search: "Search settings", home: "Home", want: "What you want to do", items: "Items", advanced: "Advanced",
@@ -120,13 +131,25 @@ const W = {
     voiceRegister: "Push-to-talk registration", voiceRegisterHint: "The program that turns held-down speech into text. It is not run while registering either; it is pinned by sha256.",
     presetDesk: "Desk and threads (desk)", presetDeskChat: "Conversation with the desk (desk-chat)", presetDeskPair: "Register both desk panels", presetDeskPairHint: "Write both registrations as one change. Existing registrations of the same names are replaced with the new pins.", presetVoice: "Voice input (cpt-voice, local)",
     openRawRegistration: "Open the registration file directly",
+    advShow: "Advanced",
+    progress: (d, t) => `${d} / ${t} done`,
+    roleWriteNone: "no writes",
+    roleWriteAny: "unrestricted writes",
+    roleShellOn: "shell on",
+    roleShellOff: "no shell",
+    lookPresets: "Quick presets",
+    lookPresetsHint: "Apply theme, style, and density in one click",
+    presetStd: "Standard clear",
+    presetDark: "Dark focus",
+    presetCompact: "Compact dense",
   },
 };
 let L = W.ja;
 
 const STYLES = ["standard", "editorial", "midnight-signal", "graphite-executive", "aurora", "paper-minimal"];
 // Sections, in the side bar's groups. Old tab names still open their section.
-const SECTIONS = [["home", ""], ["ai", "items"], ["compartments", "items"], ["devices", "items"], ["look", "items"], ["layouts", "items"], ["keys", "items"], ["ext", "items"], ["operator", "advanced"], ["file", "advanced"]];
+const SECTIONS = [["home", ""], ["ai", "items"], ["compartments", "items"], ["devices", "items"], ["look", "items"], ["ext", "advanced"], ["layouts", "advanced"], ["keys", "advanced"], ["operator", "advanced"], ["file", "advanced"]];
+const ADV_IDS = new Set(["ext", "layouts", "keys", "operator", "file"]);
 const ALIASES = { llms: "ai", compartments2: "compartments" };
 // What the search finds, besides the sections' own names.
 const FIND = {
@@ -144,11 +167,27 @@ const TIER_ORDER = ["fast", "balanced", "deep"];
 export function openSettingsPage(E, want = "home", arg) {
   L = W[E.S.desc?.config.locale === "en" ? "en" : "ja"];
   let section = ALIASES[want] || want || "home";
+  let showAdv = ADV_IDS.has(section);
+  let pendingStatus = null;
+  let pendingPerson = false;
+  let missingExtCount = 0;
   const body = E.h("div", { class: "settings" });
-  const pane = E.h("div", { class: "settings-pane" });
+  const stickyBar = E.h("div", { class: "settings-sticky-accept", hidden: true });
+  const paneBody = E.h("div", { class: "settings-pane-body" });
+  const pane = E.h("div", { class: "settings-pane" }, stickyBar, paneBody);
   const nav = E.h("nav", { class: "settings-nav", "aria-label": E.T.settings });
   const q = E.h("input", { type: "search", class: "kb-input settings-search", placeholder: L.search, "aria-label": L.search });
-  const go = (s, a) => { section = s; drawNav(); draw(s, a); };
+  const go = (s, a) => { section = s; if (ADV_IDS.has(s)) showAdv = true; drawNav(); draw(s, a); refreshSticky(); };
+  const refreshSticky = () => {
+    E.api("GET", "/api/operator").then((op) => {
+      pendingStatus = op.status;
+      pendingPerson = !!op.person;
+      const bar = acceptCallout(E, pendingStatus, pendingPerson, () => { refreshSticky(); draw(section, arg); });
+      stickyBar.hidden = !bar;
+      stickyBar.replaceChildren(...(bar ? [bar] : []));
+      drawNav();
+    }).catch(() => {});
+  };
   const drawNav = () => {
     const term = q.value.trim().toLowerCase();
     const words = FIND[E.S.desc?.config.locale === "en" ? "en" : "ja"];
@@ -161,9 +200,31 @@ export function openSettingsPage(E, want = "home", arg) {
     let last = null;
     for (const [id, g] of SECTIONS) {
       if (!hit(id)) continue;
-      if (g !== last && g) groups.push(E.h("div", { class: "settings-nav-group", text: L[g] }));
+      if (g === "advanced" && !term && !showAdv) {
+        if (last !== "advanced") {
+          last = "advanced";
+          const advWarn = (pendingStatus?.accepted === false ? 1 : 0) + (missingExtCount > 0 ? 1 : 0);
+          groups.push(E.h("button", { type: "button", class: "settings-nav-adv", onclick: () => { showAdv = !showAdv; drawNav(); } },
+            `▸ ${L.advShow}`, advWarn ? E.h("span", { class: "chip", "data-tone": "warn", text: "!" }) : null));
+        }
+        continue;
+      }
+      if (g !== last && g) {
+        if (g === "advanced" && !term) {
+          groups.push(E.h("button", { type: "button", class: "settings-nav-adv", onclick: () => { showAdv = !showAdv; drawNav(); } }, `▾ ${L.advShow}`));
+        } else {
+          groups.push(E.h("div", { class: "settings-nav-group", text: L[g] }));
+        }
+      }
       last = g;
-      groups.push(E.h("button", { type: "button", "aria-current": id === section ? "page" : undefined, onclick: () => go(id) }, L[id]));
+      const chip = id === "home" && pendingStatus?.accepted === false
+        ? E.h("span", { class: "chip", "data-tone": "warn", text: "!" })
+        : id === "ext" && missingExtCount > 0
+          ? E.h("span", { class: "chip", "data-tone": "warn", text: String(missingExtCount) })
+          : id === "operator" && pendingStatus?.accepted === false
+            ? E.h("span", { class: "chip", "data-tone": "warn", text: "!" })
+            : null;
+      groups.push(E.h("button", { type: "button", "aria-current": id === section ? "page" : undefined, onclick: () => go(id) }, L[id], chip));
       if (id === "home" && !term) groups.push(E.h("div", { class: "settings-nav-group", text: L.want }), ...kitLinks);
     }
     if (term) groups.push(...kitLinks.filter((b) => b.textContent.toLowerCase().includes(term)));
@@ -176,17 +237,21 @@ export function openSettingsPage(E, want = "home", arg) {
       String(k.kit), E.h("span", { class: "chip", "data-tone": k.ready ? "ok" : "warn", text: k.ready ? "✓" : String(k.left) })));
     drawNav();
   }).catch(() => {});
+  E.api("GET", "/api/extensions").then((exts) => {
+    missingExtCount = (exts.panels || []).filter((p) => p.used_in?.length && p.state !== "active").length;
+    drawNav();
+  }).catch(() => {});
   q.addEventListener("input", drawNav);
   q.addEventListener("keydown", (e) => { if (e.key === "Enter") { const b = nav.querySelector("button"); if (b) b.click(); } });
   const draw = (s, a) => {
-    pane.replaceChildren();
-    const again = () => draw(s, a);
-    if (s.startsWith("kit:")) return pane.append(E.kitPane({ kit: s.slice(4), compartment: E.S.compartment, inSettings: true }));
+    paneBody.replaceChildren();
+    const again = () => { refreshSticky(); draw(s, a); };
+    if (s.startsWith("kit:")) return paneBody.append(E.kitPane({ kit: s.slice(4), compartment: E.S.compartment, inSettings: true }));
     const parts = { home, ai, compartments, devices, look, layouts: () => E.layoutEditor(), keys, operator: () => E.operatorEditor(typeof a === "string" ? a : a?.file), file, ext };
-    pane.append((parts[s] || home)(E, a, again, go));
+    paneBody.append((parts[s] || home)(E, a, again, go));
   };
   body.append(nav, pane);
-  drawNav(); draw(section, arg);
+  drawNav(); draw(section, arg); refreshSticky();
   E.modal(E.T.settings, body, [{ label: E.T.close, result: true }], true);
   setTimeout(() => q.focus(), 0);
 }
@@ -262,7 +327,8 @@ function home(E, _a, again, go) {
       E.kb("ui:badge", { label: done ? "✓" : "!", tone: done ? "success" : "warning" }),
       E.h("div", { class: "start-step-copy" }, E.h("strong", { text: title }), E.h("span", { text: hint })),
       E.btn(L.openStep, "ghost", () => go(target), { small: true }));
-    const startGroup = hasCompartment && hasUsableAI && hasAllowedAI && hasExtensions ? null : group(E, L.startHere, L.startHereHint,
+    const doneCount = [hasCompartment, hasUsableAI, hasAllowedAI, hasExtensions].filter(Boolean).length;
+    const startGroup = hasCompartment && hasUsableAI && hasAllowedAI && hasExtensions ? null : group(E, `${L.startHere} (${L.progress(doneCount, 4)})`, L.startHereHint,
       E.h("div", { class: "start-steps" },
         step(hasCompartment, L.stepCompartment, L.stepCompartmentHint, "compartments"),
         step(hasUsableAI, L.stepAI, L.stepAIHint, "ai"),
@@ -488,7 +554,11 @@ function compartments(E, want, again) {
             write: scopePicker(E, L.write, folders(), x.write, ro, [L.writeAny, L.pick, L.writeNone]),
           };
           pickers[i] = p;
-          return E.h("div", { class: "expander" }, E.kb("ui:disclosure", { summary: `${x.name || L.roleName}${x.shell === false ? "" : " · shell"}`, open: true },
+          const writeSum = x.write == null ? L.roleWriteAny : x.write.length ? x.write.join(", ") : L.roleWriteNone;
+          const llmSum = x.llms == null ? L.narrowNot : x.llms.length ? x.llms.join(", ") : L.noneAtAll;
+          const shellSum = x.shell === false ? L.roleShellOff : L.roleShellOn;
+          const summary = `${x.name || L.roleName} · ${llmSum} · ${writeSum} · ${shellSum}`;
+          return E.h("div", { class: "expander" }, E.kb("ui:disclosure", { summary, open: !x.name },
             E.field("ui:text-field", { label: L.roleName, value: x.name || "", disabled: ro, required: true }, (v) => { x.name = v; }).el,
             row(E, L.llms, p.llms.el, null, true), row(E, L.conns, p.connections.el, null, true), row(E, L.write, p.write.el, null, true),
             row(E, L.shell, E.field("ui:switch", { label: L.shell, hide_label: true, value: x.shell !== false, disabled: ro }, (v) => { x.shell = !!v; }).el),
@@ -707,8 +777,20 @@ function look(E, _a, again) {
   const scale = E.field("ui:slider", { label: L.scale, hide_label: true, min: 0.75, max: 1.5, step: 0.05, value: c.look.font_scale }, (v) => E.setValue("look.font_scale", Number(v)));
   const secs = E.field("ui:text-field", { label: L.seconds, hide_label: true, type: "number", min: 2, max: 3600, value: c.refresh.seconds });
   secs.input?.addEventListener("change", () => E.setValue("refresh.seconds", Number(secs.get())));
+  const applyPreset = async (theme, style, density) => {
+    E.S.themeOverride = null;
+    await E.setValue("look.theme", theme);
+    await E.setValue("look.style", style);
+    await E.setValue("look.density", density);
+    again();
+  };
+  const presetRow = E.h("div", { class: "row" },
+    E.btn(L.presetStd, "secondary", () => applyPreset("auto", "standard", "comfortable"), { small: true }),
+    E.btn(L.presetDark, "secondary", () => applyPreset("dark", "midnight-signal", "comfortable"), { small: true }),
+    E.btn(L.presetCompact, "secondary", () => applyPreset("auto", "paper-minimal", "compact"), { small: true }));
   return E.h("div", {},
     group(E, L.look, null,
+      row(E, L.lookPresets, presetRow, L.lookPresetsHint),
       row(E, L.theme, seg(L.theme, themes, c.look.theme, null, { key: "look.theme", then: () => { E.S.themeOverride = null; again(); } })),
       row(E, L.style, seg(L.style, STYLES, c.look.style || "standard", null, { key: "look.style", then: again }), L.styleHint),
       row(E, L.density, seg(L.density, ["comfortable", "compact"], c.look.density, [L.comfortable, L.compact], { key: "look.density", then: again })),

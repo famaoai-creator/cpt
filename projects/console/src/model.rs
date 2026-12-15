@@ -230,6 +230,25 @@ pub struct Entry {
     pub detail: Value,
 }
 
+/// Why a human decision is needed, what it targets, and what happens when chosen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionBrief {
+    pub summary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compartment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub impact: Option<String>,
+}
+
 /// What a person may do from the console. The console checks every one before it runs:
 /// cpt's own decisions are never answered here (they go to the terminal), and only these
 /// kinds exist.
@@ -245,6 +264,8 @@ pub enum Action {
         /// A free-text answer.
         #[serde(default)]
         text: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<DecisionBrief>,
     },
     /// Open a terminal in a compartment's folder and run a person's command there (the person
     /// answers cpt in that terminal).
@@ -264,6 +285,8 @@ pub enum Action {
         /// Asked to confirm first.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         confirm: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<DecisionBrief>,
     },
     /// Go to a layout, with a compartment or a filter.
     Go {
@@ -292,6 +315,8 @@ pub enum Action {
         confirm: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tone: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<DecisionBrief>,
     },
     /// One of the person's commands (`cpt queue answer`, `cpt work review`, `cpt ext accept`,
     /// `cpt decisions decide`, ...), run as the person through the console's grant. The
@@ -311,7 +336,20 @@ pub enum Action {
         /// ok | warn | bad: how the button looks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tone: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        brief: Option<DecisionBrief>,
     },
+}
+
+impl Action {
+    /// Attach a decision brief to actions that prompt the person.
+    pub fn with_brief(mut self, b: DecisionBrief) -> Self {
+        match &mut self {
+            Action::Answer { brief, .. } | Action::Cpt { brief, .. } | Action::Program { brief, .. } | Action::Person { brief, .. } => *brief = Some(b),
+            Action::Terminal { .. } | Action::Go { .. } | Action::Copy { .. } | Action::Review { .. } => {}
+        }
+        self
+    }
 }
 
 /// A field of a person's command's form.
