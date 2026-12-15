@@ -705,6 +705,55 @@ fn a_failure_the_change_did_not_cause_runs_again_once_for_its_commit_with_the_re
     assert!(v["status"] == "error" && v["summary"].as_str().unwrap().contains("404") && !v.to_string().contains("t0ken"), "{v}");
 }
 
+/// Pull request 167: a test failed early in a long run, and the notes held only the log's end,
+/// all of it passing tests. Where the definition says how its failures look, the notes keep
+/// them before the end; where it does not, the end alone, as before.
+#[test]
+fn a_cut_ci_log_keeps_the_failures_the_definition_finds_and_its_end() {
+    let mut o = Opened::new("a.txt", "v1\n", "v2\n");
+    let head = o.git(&["rev-parse", "HEAD"]);
+    o.github("repos/o/r/pulls/8", &json!({"state": "open", "head": {"sha": head}, "base": {"ref": "main"}}).to_string());
+    let mut run = check_run("windows", "failure");
+    run["details_url"] = json!("https://github.com/o/r/actions/runs/70/job/701");
+    o.github(&format!("repos/o/r/commits/{head}/check-runs?per_page=100&page=1"), &json!({ "check_runs": [run] }).to_string());
+    o.github(&format!("repos/o/r/commits/{head}/status?per_page=100&page=1"), r#"{"statuses": []}"#);
+    let log = format!(
+        "the very beginning\n{early}test a::b ... FAILED\n{early}far from it\n{early}failures:\n\n---- a::b stdout ----\n\
+         thread 'a::b' panicked at src\\a.rs:3:5:\nthe reason it failed\n\nfailures:\n    a::b\n\n\
+         test result: FAILED. 1 passed; 1 failed\n{}test the::last ... ok\nerror: 1 target failed:\n\
+         ##[error]Process completed with exit code 101.\n",
+        "test later::one ... ok\n".repeat(3_000),
+        early = "test early::one ... ok\n".repeat(300)
+    );
+    o.github("repos/o/r/actions/jobs/701/logs", &log);
+
+    let notes = |o: &Opened| {
+        let v = o.call("ci_notes", json!({"repo": "o/r", "pr": "8"}));
+        assert_eq!(v["status"], "success", "{v}");
+        o.ci_file()
+    };
+    let text = notes(&o);
+    assert!(text.contains("beginning is cut") && text.contains("exit code 101"), "{text}");
+    for gone in ["a::b", "the reason it failed"] {
+        assert!(!text.contains(gone), "no failures declared, {gone}: {text}");
+    }
+
+    let failures = json!({
+        "names": "^test (.+?) \\.\\.\\. FAILED$",
+        "blocks": ["^---- .+? ----\\n.*?(?=^---- .+? ----$|^failures:$|^test result: |\\Z)"]
+    });
+    let p = definition(&o.base, "q", json!({"test": {"argv": ["true"]}, "failures": failures}));
+    o.env.push(("DEV_MCP_PROJECT", p));
+    let text = notes(&o);
+    for kept in ["beginning is cut", "test a::b ... FAILED", "panicked at src\\a.rs:3:5", "the reason it failed", "test the::last", "exit code 101"] {
+        assert!(text.contains(kept), "{kept}: {text}");
+    }
+    for gone in ["the very beginning", "far from it"] {
+        assert!(!text.contains(gone), "{gone}: {text}");
+    }
+    assert!(text.len() < 12_000, "{}", text.len());
+}
+
 /// Pull request 80: another was merged while this one was verified, and both changed
 /// neighbouring rows of a table. verify brings the newest base in, the conflict goes to the
 /// implementer, and the same branch takes the merge, never with a mark left.

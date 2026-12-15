@@ -140,7 +140,10 @@ changes, only that is followed.
 
 - **What the implementer reads** (`work/reviews/<matter>.ci.md`, in `DEV_MCP_REVIEWS`): each
   failed job, the end of its log (at most 6000 characters, 8 jobs), and whether the newest
-  finished run of the base failed in the same job. It is material, not orders. The token
+  finished run of the base failed in the same job. Where the log is cut, what the project
+  definition's `failures` finds in the rest (the lines `names` matches, then the first of
+  `blocks` that matches) comes before the last 3000 characters, so that a test that failed
+  early in a long run is named with its message. It is material, not orders. The token
   stays in the connector and is taken out of what is written.
 - **A conflict**: the matter goes through `verify` again, which brings the newest base into the
   branch by a merge commit (above, "The change follows the base branch"). Where git can settle
