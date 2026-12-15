@@ -5,6 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+#[path = "support/rust_lex.rs"]
+mod rust_lex;
+use rust_lex::blank;
+
 fn projects() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("projects")
 }
@@ -295,9 +299,9 @@ fn test_module_paths(text: &str) -> Vec<String> {
     // The open inline modules: name, under cfg(test), and the depth inside their braces.
     let mut inline: Vec<(&str, bool, i32)> = Vec::new();
     let mut depth = 0;
-    let mut string = None;
     let mut previous = "";
-    for line in text.lines().map(str::trim) {
+    let code = blank(text, false);
+    for line in code.lines().map(str::trim) {
         let decl = ["mod ", "pub mod ", "pub(crate) mod ", "pub(super) mod "].iter().find_map(|p| line.strip_prefix(p));
         let test = previous == "#[cfg(test)]" || inline.iter().any(|m| m.1);
         let mut opened = None;
@@ -310,7 +314,7 @@ fn test_module_paths(text: &str) -> Vec<String> {
             }
         }
         let before = depth;
-        depth += brace_delta(line, &mut string);
+        depth += line.matches('{').count() as i32 - line.matches('}').count() as i32;
         if let Some((name, test)) = opened {
             inline.push((name, test, before + 1));
         }
@@ -318,63 +322,6 @@ fn test_module_paths(text: &str) -> Vec<String> {
         previous = line;
     }
     gated.into_iter().filter(|(_, test)| *test).map(|(path, _)| path).collect()
-}
-
-/// Opening minus closing braces on a line of code, outside line comments and string and char
-/// literals. `string` carries an open string across lines: `Some(0)` a plain one, `Some(n)` a
-/// raw one closed by `"` and n `#`. Block comments are not followed.
-fn brace_delta(line: &str, string: &mut Option<usize>) -> i32 {
-    let mut delta = 0;
-    let mut chars = line.chars().peekable();
-    loop {
-        if let Some(hashes) = *string {
-            // Inside a string: find its end on this line, or carry it to the next.
-            loop {
-                match chars.next() {
-                    None => return delta,
-                    Some('\\') if hashes == 0 => {
-                        chars.next();
-                    }
-                    Some('"') if (0..hashes).all(|_| chars.next_if_eq(&'#').is_some()) => break,
-                    Some(_) => {}
-                }
-            }
-            *string = None;
-        }
-        let Some(c) = chars.next() else { return delta };
-        match c {
-            '/' if chars.peek() == Some(&'/') => return delta,
-            '"' => *string = Some(0),
-            // A raw string (`r"`, `r#"`); `br` too, since the `b` is passed over.
-            'r' if matches!(chars.peek(), Some('"' | '#')) => {
-                let mut hashes = 0;
-                while chars.next_if_eq(&'#').is_some() {
-                    hashes += 1;
-                }
-                if chars.next_if_eq(&'"').is_some() {
-                    *string = Some(hashes);
-                }
-            }
-            // A char literal ('{', '\'') but not a lifetime ('a).
-            '\'' => {
-                let rest: String = chars.clone().take(2).collect();
-                let escaped = rest.starts_with('\\');
-                if escaped || rest.chars().nth(1) == Some('\'') {
-                    if escaped {
-                        chars.nth(1);
-                    }
-                    for c in chars.by_ref() {
-                        if c == '\'' {
-                            break;
-                        }
-                    }
-                }
-            }
-            '{' => delta += 1,
-            '}' => delta -= 1,
-            _ => {}
-        }
-    }
 }
 
 /// A file is skipped as unit tests only when its one declaration is under cfg(test): a path
@@ -396,7 +343,7 @@ fn only_modules_declared_under_cfg_test_are_skipped_as_tests() {
 
 #[test]
 fn nested_test_modules_are_found_by_brace_depth() {
-    let text = r#"
+    let text = r##"
 mod inner {
     fn f() -> &'static str { "}{" }
     let c = '{';
@@ -405,6 +352,9 @@ mod inner {
     mod core_code;
     pub(crate) mod deeper {
         // } a brace in a comment
+        /* } /* nested */ } */
+        let j = r#"{"a":
+            1}"#;
         #[cfg(test)]
         mod u;
     }
@@ -420,17 +370,9 @@ mod top;
 #[cfg(test)]
 mod twice;
 mod twice;
-"#;
+"##;
     let paths = test_module_paths(text);
     assert_eq!(paths, ["inner/deeper/u", "inner/t", "tests/helpers"], "{paths:?}");
-    let mut string = None;
-    assert_eq!(brace_delta(r#"let s = "\"{"; let c = '}'; fn f<'a>(x: &'a str) {"#, &mut string), 1);
-    assert_eq!(brace_delta(r##"let j = r#"{"a":"##, &mut string), 0);
-    assert_eq!(string, Some(1), "a raw string left open is carried to the next line");
-    assert_eq!(brace_delta(r##"1}"#; let s = "{"##, &mut string), 0);
-    assert_eq!(string, Some(0));
-    assert_eq!(brace_delta(r#"}"; }"#, &mut string), -1);
-    assert_eq!(string, None);
 }
 
 /// The core's code (`src/`, its unit tests and comments aside): each line with what it says.
@@ -444,15 +386,17 @@ fn core_code() -> Vec<(String, usize, String)> {
     for f in files.into_iter().filter(|f| !tests.contains(f)) {
         let rel = f.strip_prefix(&src).unwrap().display().to_string();
         let text = fs::read_to_string(&f).unwrap();
-        let mut lines = text.lines().enumerate().peekable();
-        while let Some((i, line)) = lines.next() {
+        // Braces are counted outside comments, strings and chars.
+        let braces = blank(&text, false);
+        let mut lines = text.lines().zip(braces.lines()).enumerate().peekable();
+        while let Some((i, (line, _))) = lines.next() {
             let t = line.trim_start();
             // A unit-test module: skipped to its closing brace.
             if (t.starts_with("#[cfg(test)]") || t.starts_with("#[cfg(all(test,"))
-                && lines.peek().is_some_and(|(_, l)| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{'))
+                && lines.peek().is_some_and(|(_, (l, _))| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{'))
             {
                 let mut depth = 0i32;
-                for (_, l) in lines.by_ref() {
+                for (_, (_, l)) in lines.by_ref() {
                     depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
                     if depth <= 0 && l.contains('}') {
                         break;
