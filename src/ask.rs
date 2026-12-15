@@ -223,10 +223,15 @@ fn start(r: &Request, agent_args: &[&str], gate: Option<&str>) -> Result<(Lines,
     }
     cmd.arg("--").args(agent_args).current_dir(r.cwd);
     // The child (`cpt run`, then the agent it becomes) heads its own group, so that ending
-    // it ends what the agent started too. `cpt run` makes no session or group of its own
-    // (only a boxed command's `cpt __session` does, for that command). A terminal's Ctrl-C
-    // now reaches cpt ask alone; the agent learns of it from its input closing.
-    crate::platform::isolate(&mut cmd);
+    // it ends what the agent started too. On unix a talk peer stays in its starter's group
+    // until `cpt run` has recorded its start, and only then moves into a group of its own:
+    // a close of the starter either finds it still in the group it stops, or finds its
+    // record once it has left. Windows stops a tree by parentage, so this ordering is not
+    // needed there. A terminal's Ctrl-C now reaches cpt ask alone; the agent learns of it
+    // from its input closing.
+    if r.peer_of.is_none() || cfg!(not(unix)) {
+        crate::platform::isolate(&mut cmd);
+    }
     let (err, to_err) = std::io::pipe().map_err(|e| format!("cannot start cpt run: {e}"))?;
     cmd.stderr(to_err);
     // `cmd`, with its end of the error pipe, is gone once started: the pipe ends with the child.

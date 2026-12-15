@@ -573,6 +573,19 @@ pub fn isolate(cmd: &mut std::process::Command) {
     }
 }
 
+/// Move this process into a process group of its own (`setpgid(0, 0)`). Unix only: Windows
+/// ends a process tree by parentage, so there is nothing to move.
+pub fn become_group_leader() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        rustix::process::setpgid(None, None).map_err(|e| format!("cannot head its process group: {e}"))
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(())
+    }
+}
+
 /// A command running `line` through this OS's shell.
 pub fn shell(line: &str) -> std::process::Command {
     let argv = Facts::host().shell_argv(line);

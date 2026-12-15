@@ -12,8 +12,9 @@ Property: the outer runner (a loop past its timeout, cpt-eval past a scenario's 
   ask` has ended (stopped its agent, waited for its group to be gone, recorded the end)
   before the outer kill (S2). A command that execs (`cpt run`) does not listen, so the
   program it becomes gets the signal (S1 for it: the signal is never lost). One level down:
-  the agent's `cpt mcp` (in the agent's group) may have started a talk peer, a launch in a
-  group of its own recorded with `peer_of` = cpt ask's run. When cpt ask's close is over, no
+  the agent's `cpt mcp` (in the agent's group) may have started a talk peer. The peer's
+  `cpt run` stays in that group until its launch is recorded with `peer_of` = cpt ask's run,
+  and only then heads a group of its own. When cpt ask's close is over, no
   group of a peer of its run is left (S3), whatever `cpt mcp` did: died of cpt ask's TERM,
   got a second TERM from its agent, or was killed by it first; and cpt ask signals nothing
   but its peers' groups, even once a peer's pid was given to another process (S3P).
@@ -26,7 +27,7 @@ Result: holds in every reachable state. Without the handler, `cpt ask` dies of t
   script that heads the outer group and ends at once on the TERM, killing the group as soon
   as the wrapper is reaped kills `cpt ask` before it has stopped its agent (S2); the outer
   `platform::end` gives the rest of the group the whole grace.
-  S3 and S3P hold in every reachable state (342 states; 219 with a late cpt ask) with cpt ask stopping its run's peers by their record
+  S3 and S3P hold in every reachable state (456 states; 297 with a late cpt ask) with cpt ask stopping its run's peers by their record
   (TERM to the group while before the interrupt's time, then KILL; only while the recorded
   pid is the peer's, `life::running`), also when cpt ask reaches its close after the
   interrupt's time. Before (only `cpt mcp` ends its peers, at the end of its input), `cpt mcp`
@@ -34,11 +35,12 @@ Result: holds in every reachable state. Without the handler, `cpt ask` dies of t
   peers itself in a shorter grace (the plan's NESTED_GRACE), a second TERM from its agent, a
   KILL from its agent, or a cpt ask that reaches its stop late leaves the peer running (S3).
   Without the `life::running` guard, a peer that ended and whose pid was reused gets the
-  signal meant for it (S3P).
+  signal meant for it (S3P). If a peer's `cpt run` heads its own group before its start is
+  recorded, its record can appear after cpt ask looked and the peer runs on (S3).
   Stated exceptions, not modelled: a second signal exits 130 at once (what is left is
   left), and SIGKILL is never seen. A peer whose own process ended but left others in its
   group is not signalled by its recorded pid (the pid no longer proves the group is the
-  peer's); a peer whose start is recorded after cpt ask looked is not seen.
+  peer's).
 
 Time is in ticks (a tick is one slice of a wait); `cpt ask`'s steps are urgent. The outer
 runner sends its TERM at a time of its choosing, and kills at that time plus its grace. The
@@ -166,19 +168,24 @@ def exec_model(listens):
     return init, actions, invariant
 
 
-def peer_model(design="fixed", late=False):
-    """cpt ask's agent group holds the agent and its `cpt mcp`; `cpt mcp` started one peer
-    (its own group, recorded). `design`: "fixed" (cpt ask stops its run's peers by record,
-    guarded by `life::running`), "unguarded" (the same without the guard), "before" (only
-    `cpt mcp` ends its peers), "nested" (`cpt mcp` listens and stops its peers within
-    NESTED). `late`: cpt ask reaches its stop past the interrupt's time (a slow step before)."""
+def peer_model(design="fixed", late=False, isolated_start=False):
+    """cpt ask's agent group holds the agent and its `cpt mcp`; `cpt mcp` started one peer.
+    Until the peer's start is recorded its `cpt run` is in that same group; the record and
+    the move to a group of its own are one step here. `design`: "fixed" (cpt ask stops its
+    run's peers by record, guarded by `life::running`), "unguarded" (the same without the
+    guard), "before" (only `cpt mcp` ends its peers), "nested" (`cpt mcp` listens and stops
+    its peers within NESTED). `late`: cpt ask reaches its stop past the interrupt's time (a
+    slow step before). `isolated_start`: the peer's `cpt run` heads its own group before the
+    record (the race before the fix)."""
     NESTED = 1
     by_record = design in ("fixed", "unguarded")
     # state: time, cpt ask's pc, since, the interrupt's time, the outer TERM's time, killed by
     #        the outer runner, cpt mcp ("run", "stopping" since, "dead"), the agent ("run",
-    #        "asked", "gone"), the peer ("run", "asked", "gone", "reused": its pid is
-    #        another process's), a process not cpt's was signalled, cpt mcp's stop began
-    init = (0, "wait", 0, None, None, False, "run", "run", "run", False, None)
+    #        "asked", "gone"), the peer ("starting": unrecorded; "unrecorded_gone": ended
+    #        before the record; "run", "asked", "gone", "reused": its pid is another
+    #        process's), a process not cpt's was signalled,
+    #        cpt mcp's stop began
+    init = (0, "wait", 0, None, None, False, "run", "run", "starting", False, None)
 
     def mcp_signal(mcp, mcp_since, t):
         """`cpt mcp` takes a TERM: it dies of it, or (nested) begins its stop, and dies of
@@ -189,7 +196,8 @@ def peer_model(design="fixed", late=False):
 
     def caller(st):
         t, pc, since, by, term, killed, mcp, agent, peer, hit, ms = st
-        agent_group = agent != "gone" or mcp != "dead"
+        starting_in_group = peer == "starting" and not isolated_start
+        agent_group = agent != "gone" or mcp != "dead" or starting_in_group
         if pc == "wait":
             if by is not None and (not late or t > by):
                 return ("A: interrupted; stop the agent's group", (t, "stop", t, by, term, killed, mcp, agent, peer, hit, ms))
@@ -197,14 +205,17 @@ def peer_model(design="fixed", late=False):
         if pc == "stop":
             if t < by:
                 m, mss = mcp_signal(mcp, ms, t) if mcp != "dead" else (mcp, ms)
-                return ("A: TERM to the agent's group (cpt mcp in it)",
-                        (t, "stopping", t, by, term, killed, m, "asked" if agent == "run" else agent, peer, hit, mss))
-            return ("A: past the interrupt's time: kill the agent's group", (t, "peers", t, by, term, killed, "dead", "gone", peer, hit, ms))
+                p = "unrecorded_gone" if starting_in_group else peer
+                return ("A: TERM to the agent's group (cpt mcp, and an unrecorded peer, in it)",
+                        (t, "stopping", t, by, term, killed, m, "asked" if agent == "run" else agent, p, hit, mss))
+            p = "unrecorded_gone" if starting_in_group else peer
+            return ("A: past the interrupt's time: kill the agent's group", (t, "peers", t, by, term, killed, "dead", "gone", p, hit, ms))
         if pc == "stopping":
             if not agent_group:
                 return ("A: the agent's group is gone", (t, "peers", t, by, term, killed, mcp, agent, peer, hit, ms))
             if t >= by:
-                return ("A: the interrupt's time: kill the agent's group", (t, "peers", t, by, term, killed, "dead", "gone", peer, hit, ms))
+                p = "unrecorded_gone" if starting_in_group else peer
+                return ("A: the interrupt's time: kill the agent's group", (t, "peers", t, by, term, killed, "dead", "gone", p, hit, ms))
             return None
         if pc == "peers":
             if not by_record:
@@ -255,9 +266,12 @@ def peer_model(design="fixed", late=False):
         if agent == "asked":
             out.append(("G: the agent ends", (t, pc, since, by, term, killed, mcp, "gone", peer, hit, ms)))
         if mcp == "stopping" and t - ms >= NESTED:
-            out.append(("M: cpt mcp stopped its peer and exits", (t, pc, since, by, term, killed, "dead", agent, "gone" if peer != "reused" else peer, hit, ms)))
+            p = "gone" if peer in ("run", "asked") else peer
+            out.append(("M: cpt mcp stopped its peer and exits", (t, pc, since, by, term, killed, "dead", agent, p, hit, ms)))
         if peer == "asked":
             out.append(("P: the peer ends when asked", (t, pc, since, by, term, killed, mcp, agent, "gone", hit, ms)))
+        if peer == "starting":
+            out.append(("P: the peer's start is recorded; it heads its own group", (t, pc, since, by, term, killed, mcp, agent, "run", hit, ms)))
         if peer == "gone":
             out.append(("P: its pid is given to another process", (t, pc, since, by, term, killed, mcp, agent, "reused", hit, ms)))
         if peer == "run" and mcp != "dead":
@@ -272,7 +286,7 @@ def peer_model(design="fixed", late=False):
             return "S2: the outer kill came before cpt ask had ended"
         if hit:
             return "S3P: cpt ask signalled a process that is not its peer (a reused pid)"
-        if pc == "exited" and peer in ("run", "asked"):
+        if pc == "exited" and peer in ("starting", "run", "asked"):
             return "S3: cpt ask's close is over and a peer of its run is left running"
         return None
 
@@ -294,6 +308,7 @@ if __name__ == "__main__":
     ok &= not report("variant: only cpt mcp ends its peers (expect S3)", check(*peer_model("before")))
     ok &= not report("variant: cpt mcp listens with a shorter grace (expect S3)", check(*peer_model("nested")))
     ok &= not report("variant: no life::running guard (expect S3P)", check(*peer_model("unguarded")))
+    ok &= not report("variant: a peer heads its group before its start is recorded (expect S3)", check(*peer_model(isolated_start=True)))
     ok &= report("cpt ask stops its run's peers by record", check(*peer_model()))
     ok &= report("the same, cpt ask reaching its stop late", check(*peer_model(late=True)))
     sys.exit(0 if ok else 1)
