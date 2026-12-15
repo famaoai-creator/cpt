@@ -11,9 +11,12 @@ pub enum Stop {
     Force,
     /// End it and everything it started (its process group; `taskkill /F /T`).
     Tree,
+    /// Ask it and everything it started to end (SIGTERM to its process group; a plain
+    /// `taskkill /T` on Windows, which a console program does not take).
+    AskTree,
 }
 
-/// Argv that stops `pid` on `os`. For [`Stop::Tree`] on POSIX, `pid` leads its own
+/// Argv that stops `pid` on `os`. For [`Stop::Tree`] and [`Stop::AskTree`] on POSIX, `pid` leads its own
 /// process group.
 pub fn stop_argv(os: &str, pid: u32, how: Stop) -> Vec<String> {
     let p = pid.to_string();
@@ -21,9 +24,11 @@ pub fn stop_argv(os: &str, pid: u32, how: Stop) -> Vec<String> {
         ("win32", Stop::Ask) => vec!["taskkill".into(), "/PID".into(), p],
         ("win32", Stop::Force) => vec!["taskkill".into(), "/F".into(), "/PID".into(), p],
         ("win32", Stop::Tree) => vec!["taskkill".into(), "/F".into(), "/T".into(), "/PID".into(), p],
+        ("win32", Stop::AskTree) => vec!["taskkill".into(), "/T".into(), "/PID".into(), p],
         (_, Stop::Ask) => vec!["/bin/kill".into(), "-TERM".into(), p],
         (_, Stop::Force) => vec!["/bin/kill".into(), "-KILL".into(), p],
         (_, Stop::Tree) => vec!["/bin/kill".into(), "-KILL".into(), format!("-{p}")],
+        (_, Stop::AskTree) => vec!["/bin/kill".into(), "-TERM".into(), format!("-{p}")],
     }
 }
 

@@ -162,3 +162,14 @@ fn a_work_folder_that_is_a_link_is_refused() {
     let e = cpt::boxed::ensure_work(&t.root.join("b")).unwrap_err();
     assert!(e.contains("is a link"), "{e}");
 }
+
+#[test]
+fn a_label_that_cannot_be_read_stops_the_box_before_it_is_made() {
+    set_exe();
+    let t = tree("127.0.0.1");
+    // The hosts and the compartment the door records are read from one label: one that
+    // cannot be read is an error, never a door for compartment "".
+    std::fs::remove_file(t.root.join("b/.label.toml")).unwrap();
+    let e = cpt::boxed::prepare(&t.root, &t.root.join("b"), "true", &t.config, &t.state, "").err().expect("refused");
+    assert!(e.contains("cannot read the compartment's label"), "{e}");
+}

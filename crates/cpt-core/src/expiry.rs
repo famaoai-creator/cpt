@@ -71,6 +71,7 @@ pub fn within(last: Option<&str>, today: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::vec::Vec;
 
     #[test]
     fn the_grace_keeps_own_reads_read_tools_and_a_narrowed_session_only() {

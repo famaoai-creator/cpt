@@ -21,14 +21,23 @@
 //! sandbox settings either: the compartment's own stand.
 //!
 //! The report's `facts` come from the audit log of the launch, not from the agent.
+//!
+//! The agent's lines go through [`crate::stdio_rpc::Lines`]: each line at most 64 MiB, each
+//! turn within its deadline whether or not the agent reads. Ending the agent closes its
+//! input, waits a grace period, then stops it with everything it started (it heads its own
+//! process group, so a terminal's Ctrl-C reaches it only through cpt ask). Interrupted
+//! (`cpt ask` listens, see [`crate::interrupt`]), the turn ends at once, the agent's input is
+//! closed and its group asked to end (SIGTERM), it is killed at the interrupt's time, and the
+//! launch's end is recorded as `cpt ask interrupted`.
 
 use crate::adapter::AskProtocol;
+use crate::stdio_rpc::{Failure, Lines};
+use cpt_adapter::mcp::{self, Incoming};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::mpsc::{self, Receiver};
+use std::process::Command;
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Serialize)]
@@ -98,51 +107,22 @@ pub struct Request<'a> {
     pub delegated_by: Option<&'a str>,
 }
 
-/// Lines from the agent, read on a thread so a turn can time out.
-fn lines_of(child: &mut Child) -> Result<Receiver<String>, String> {
-    let out = child.stdout.take().ok_or("agent has no stdout")?;
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(out).lines() {
-            let Ok(l) = line else { break };
-            if tx.send(l).is_err() {
-                break;
-            }
-        }
-    });
-    Ok(rx)
-}
-
-fn send(stdin: &mut ChildStdin, v: &Value) -> Result<(), String> {
-    writeln!(stdin, "{v}").and_then(|_| stdin.flush()).map_err(|e| format!("cannot write to the agent: {e}"))
-}
-
-fn next(rx: &Receiver<String>, deadline: Instant) -> Result<Value, String> {
-    loop {
-        let left = deadline.saturating_duration_since(Instant::now());
-        let line = rx.recv_timeout(left).map_err(|e| match e {
-            mpsc::RecvTimeoutError::Timeout => "the agent did not answer in time".to_owned(),
-            mpsc::RecvTimeoutError::Disconnected => "the agent stopped".to_owned(),
-        })?;
-        if let Ok(v) = serde_json::from_str::<Value>(&line) {
-            return Ok(v);
-        }
+/// What went wrong with the agent's lines, in words.
+fn agent_failed(f: Failure) -> String {
+    match f {
+        Failure::Late => "the agent did not answer in time".to_owned(),
+        Failure::Ended => "the agent stopped".to_owned(),
+        Failure::TooLong => format!("the agent wrote a line over {} MiB", crate::stdio_rpc::LINE_LIMIT >> 20),
+        Failure::Write(e) => format!("cannot write to the agent: {e}"),
+        Failure::Interrupted => "cpt ask was interrupted".to_owned(),
+        Failure::Answered(e) => e,
     }
 }
 
 /// The error of a session that did not open, with what `cpt run` said on its way out
 /// when it ended by itself (a refusal before the agent started: a missing secret, a role).
-fn failed_to_open(child: &mut Child, said: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, e: String) -> String {
-    let until = Instant::now() + Duration::from_secs(2);
-    let mut gone = child.try_wait().ok().flatten().is_some();
-    while !gone && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(50));
-        gone = child.try_wait().ok().flatten().is_some();
-    }
-    if !gone {
-        let _ = child.kill();
-    }
-    let _ = child.wait();
+fn failed_to_open(lines: Lines, said: &std::sync::Arc<std::sync::Mutex<Vec<String>>>, e: String) -> String {
+    let gone = lines.finish(Duration::from_secs(2)).is_some();
     let text = || said.lock().map(|s| s.join("; ")).unwrap_or_default();
     let drained = Instant::now() + Duration::from_millis(500);
     while gone && text().is_empty() && Instant::now() < drained {
@@ -156,32 +136,42 @@ fn failed_to_open(child: &mut Child, said: &std::sync::Arc<std::sync::Mutex<Vec<
     }
 }
 
+/// The most of one line of `cpt run`'s standard error that is looked at: cpt's own lines
+/// are short; a longer line (the agent's) is passed over, and the pipe still drained.
+const SAID_LINE: u64 = 64 << 10;
+
 /// Collect what `cpt run` says on its standard error about refusing to start (its own
-/// lines, not its notes; the agent's are dropped), draining the pipe all along.
-fn cpt_said(child: &mut Child) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+/// lines, not its notes; the agent's are dropped), draining the pipe all along: a line too
+/// long or not text is passed over, never a reason to stop draining (the agent would then
+/// wait on a full pipe until its turn's deadline).
+fn cpt_said(err: impl Read + Send + 'static) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
     let said = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    if let Some(err) = child.stderr.take() {
-        let keep = said.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(err).lines() {
-                let Ok(l) = line else { break };
-                if let Some(m) = l.strip_prefix("cpt: ") {
-                    if !m.starts_with(' ') && !m.starts_with("starting ") {
-                        if let Ok(mut k) = keep.lock() {
-                            k.push(m.to_owned());
-                            let n = k.len();
-                            k.drain(..n.saturating_sub(3));
-                        }
+    let keep = said.clone();
+    std::thread::spawn(move || {
+        let mut r = BufReader::new(err);
+        loop {
+            let l = match cpt_client::files::read_line_at_most(&mut r, SAID_LINE) {
+                Ok(Some(l)) => l,
+                Ok(None) => break,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::InvalidData | std::io::ErrorKind::FileTooLarge) => continue,
+                Err(_) => break,
+            };
+            if let Some(m) = l.strip_prefix("cpt: ") {
+                if !m.starts_with(' ') && !m.starts_with("starting ") {
+                    if let Ok(mut k) = keep.lock() {
+                        k.push(m.to_owned());
+                        let n = k.len();
+                        k.drain(..n.saturating_sub(3));
                     }
                 }
             }
-        });
-    }
+        }
+    });
     said
 }
 
-/// Start the agent through `cpt run`.
-fn start(r: &Request, agent_args: &[&str], gate: Option<&str>) -> Result<Child, String> {
+/// Start the agent through `cpt run`: its lines, and its standard error.
+fn start(r: &Request, agent_args: &[&str], gate: Option<&str>) -> Result<(Lines, std::io::PipeReader), String> {
     let mut cmd = Command::new(r.cpt_exe);
     cmd.arg("run").arg("--client-cpt-ask");
     if let Some(gate) = gate {
@@ -219,56 +209,73 @@ fn start(r: &Request, agent_args: &[&str], gate: Option<&str>) -> Result<Child, 
         cmd.arg("--carries").arg(c);
     }
     cmd.arg("--").args(agent_args).current_dir(r.cwd);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    cmd.spawn().map_err(|e| format!("cannot start cpt run: {e}"))
+    // The child (`cpt run`, then the agent it becomes) heads its own group, so that ending
+    // it ends what the agent started too. `cpt run` makes no session or group of its own
+    // (only a boxed command's `cpt __session` does, for that command). A terminal's Ctrl-C
+    // now reaches cpt ask alone; the agent learns of it from its input closing.
+    crate::platform::isolate(&mut cmd);
+    let (err, to_err) = std::io::pipe().map_err(|e| format!("cannot start cpt run: {e}"))?;
+    cmd.stderr(to_err);
+    // `cmd`, with its end of the error pipe, is gone once started: the pipe ends with the child.
+    let lines = Lines::start(cmd).map_err(|e| format!("cannot start cpt run: {e}"))?;
+    Ok((lines, err))
+}
+
+/// One turn over stream-json (Claude Code's): `task` in, lines out until its `result`.
+fn stream_json_turn(
+    lines: &mut Lines,
+    conversation: &mut Option<String>,
+    task: &str,
+    deadline: Instant,
+    on: &mut dyn FnMut(AskEvent),
+) -> Result<String, String> {
+    lines.send_line(&wire::stream_input(task)).map_err(agent_failed)?;
+    loop {
+        let line = lines.next(deadline).map_err(agent_failed)?;
+        let Ok(v) = serde_json::from_slice::<Value>(&line) else { continue };
+        if let Some(answer) = wire::stream_line(&v, conversation, on) {
+            return answer;
+        }
+    }
 }
 
 /// The host owns the agent process and refuses all incoming requests.
 struct Rpc {
-    stdin: ChildStdin,
     id: u64,
     kind: RpcKind,
 }
 
 impl Rpc {
-    fn call(
-        &mut self,
-        rx: &Receiver<String>,
-        method: &str,
-        params: Value,
-        deadline: Instant,
-        mut on: Option<&mut dyn FnMut(AskEvent)>,
-    ) -> Result<Value, String> {
+    fn call(&mut self, lines: &mut Lines, method: &str, params: Value, deadline: Instant, mut on: Option<&mut dyn FnMut(AskEvent)>) -> Result<Value, String> {
         let until_turn_done = on.is_some() && self.kind == RpcKind::Codex;
         self.id += 1;
-        let id = self.id;
-        send(&mut self.stdin, &json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))?;
+        let id = Value::from(self.id);
+        lines.send_line(&mcp::request(self.id, method, params)).map_err(agent_failed)?;
         let mut response = None;
         loop {
-            let mut v = next(rx, deadline)?;
-            match (v.get("id"), v.get("method")) {
-                // A request from Codex: nobody here may answer for a person.
-                (Some(rid), Some(m)) => {
-                    let reply = wire::decline(rid, m, &v);
-                    send(&mut self.stdin, &reply)?;
+            let line = lines.next(deadline).map_err(agent_failed)?;
+            match mcp::read(&line) {
+                // A request from the agent: nobody here may answer for a person.
+                Some(Incoming::Request { id: rid, message }) => {
+                    lines.send_line(&wire::decline(&rid, &message["method"], &message)).map_err(agent_failed)?;
                 }
-                (Some(rid), None) if rid.as_u64() == Some(id) => {
-                    if let Some(e) = v.get("error") {
+                Some(Incoming::Response { id: rid, mut message }) if rid == id => {
+                    if let Some(e) = message.get("error") {
                         return Err(format!("{method}: {e}"));
                     }
-                    let result = v.get_mut("result").map(Value::take).unwrap_or_default();
+                    let result = message.get_mut("result").map(Value::take).unwrap_or_default();
                     if !until_turn_done {
                         return Ok(result);
                     }
                     response = Some(result);
                 }
-                (None, Some(_)) => {
+                Some(Incoming::Notification { message }) => {
                     // Discard replay during session/load without accumulating its text.
                     let Some(emit) = on.as_mut() else { continue };
-                    for event in wire::of(self.kind.protocol(), &v) {
+                    for event in wire::of(self.kind.protocol(), &message) {
                         emit(event);
                     }
-                    if until_turn_done && wire::done(self.kind.protocol(), &v)? {
+                    if until_turn_done && wire::done(self.kind.protocol(), &message)? {
                         return Ok(response.unwrap_or(Value::Null));
                     }
                 }
@@ -282,7 +289,7 @@ impl Rpc {
 /// command-line flag that trusts them. cpt wrote these hooks itself (into the
 /// compartment's own `CODEX_HOME`), so it trusts exactly those, by their current hash, and
 /// checks: a session whose cpt hooks would not run does not start.
-fn trust_cpt_hooks(rpc: &mut Rpc, rx: &Receiver<String>, cwd: &str, deadline: Instant) -> Result<(), String> {
+fn trust_cpt_hooks(rpc: &mut Rpc, lines: &mut Lines, cwd: &str, deadline: Instant) -> Result<(), String> {
     fn cpt_hooks(list: &Value) -> Vec<&Value> {
         list["data"]
             .as_array()
@@ -298,7 +305,7 @@ fn trust_cpt_hooks(rpc: &mut Rpc, rx: &Receiver<String>, cwd: &str, deadline: In
         ids.sort_unstable();
         ids
     }
-    let list = rpc.call(rx, "hooks/list", json!({ "cwd": cwd }), deadline, None)?;
+    let list = rpc.call(lines, "hooks/list", json!({ "cwd": cwd }), deadline, None)?;
     let hooks = cpt_hooks(&list);
     if hooks.is_empty() {
         return Err("Codex lists none of cpt's hooks; the session does not start".into());
@@ -310,9 +317,9 @@ fn trust_cpt_hooks(rpc: &mut Rpc, rx: &Receiver<String>, cwd: &str, deadline: In
     }
     if !state.is_empty() {
         let edit = json!({ "keyPath": "hooks.state", "value": state, "mergeStrategy": "upsert" });
-        rpc.call(rx, "config/batchWrite", json!({ "edits": [edit], "reloadUserConfig": true }), deadline, None)?;
+        rpc.call(lines, "config/batchWrite", json!({ "edits": [edit], "reloadUserConfig": true }), deadline, None)?;
     }
-    let verified = rpc.call(rx, "hooks/list", json!({ "cwd": cwd }), deadline, None)?;
+    let verified = rpc.call(lines, "hooks/list", json!({ "cwd": cwd }), deadline, None)?;
     let after = cpt_hooks(&verified);
     if identities(&hooks) != identities(&after) {
         return Err("Codex hooks changed during verification; the session does not start. Check the hook configuration and retry.".into());
@@ -364,16 +371,30 @@ pub fn facts(root: &Path, run: &str) -> Result<Facts, String> {
     Ok(f)
 }
 
+/// How long a closing agent has to end by itself once its input is closed (its SessionEnd);
+/// then it is stopped, with everything it started. Once cpt ask is interrupted, the
+/// interrupt's time is the agent's instead ([`crate::interrupt::INTERRUPT_GRACE`]).
+const CLOSE_GRACE: Duration = Duration::from_secs(10);
+
+/// How long, once the agent was stopped, its group has to be gone before its end is recorded.
+const CLOSE_GONE: Duration = Duration::from_secs(2);
+
+// Interrupted, cpt ask stops its agent (within the interrupt's grace), waits for its group to
+// be gone, and records the end: all of it well within the time a cpt that runs it (a loop,
+// cpt-eval) gives it once asked, so a kill from there never comes first (stop_chain.py S2).
+// Five seconds are left for the recording.
+const _: () = assert!(crate::interrupt::INTERRUPT_GRACE.as_secs() + CLOSE_GONE.as_secs() + 5 <= crate::runtime::STOP_GRACE.as_secs());
+
 /// How a session talks to its agent.
 enum Wire {
-    Claude { stdin: Option<ChildStdin>, conversation: Option<String> },
+    Claude { conversation: Option<String> },
     Rpc { rpc: Rpc, session: String },
 }
 
 /// One agent in one `cpt run` launch, spoken to a turn at a time.
 pub struct Session {
-    child: Child,
-    rx: Receiver<String>,
+    /// The child (`cpt run`, then the agent it becomes) and its lines.
+    lines: Lines,
     wire: Wire,
     root: PathBuf,
     state_dir: Option<PathBuf>,
@@ -403,38 +424,33 @@ impl Session {
         let llm = r.llm.unwrap_or(&described.name).to_owned();
         let (agent_args, protocol) = r.adapter.ask(r.resume).ok_or_else(|| format!("cpt ask does not drive {}", described.display))?;
         let agent_args: Vec<&str> = agent_args.iter().map(String::as_str).collect();
-        let mut child = start(r, &agent_args, gate)?;
-        let child_started = crate::life::process_started(child.id());
-        let rx = lines_of(&mut child)?;
-        let said = cpt_said(&mut child);
+        let (mut lines, err) = start(r, &agent_args, gate)?;
+        let child_started = crate::life::process_started(lines.id());
+        let said = cpt_said(err);
         let wire = match protocol {
-            AskProtocol::ClaudeStreamJson => {
-                Wire::Claude { stdin: Some(child.stdin.take().ok_or("agent has no stdin")?), conversation: r.resume.map(str::to_owned) }
-            }
+            AskProtocol::ClaudeStreamJson => Wire::Claude { conversation: r.resume.map(str::to_owned) },
             AskProtocol::CodexAppServer | AskProtocol::Acp => {
-                let stdin = child.stdin.take().ok_or("agent has no stdin")?;
                 let kind = if protocol == AskProtocol::CodexAppServer { RpcKind::Codex } else { RpcKind::Acp };
-                let mut rpc = Rpc { stdin, id: 0, kind };
+                let mut rpc = Rpc { id: 0, kind };
                 let opened = (|| {
                     let boot = Instant::now() + Duration::from_secs(if kind == RpcKind::Codex { 60 } else { 90 });
-                    let init = rpc.call(&rx, "initialize", kind.initialize(env!("CARGO_PKG_VERSION")), boot, None)?;
+                    let init = rpc.call(&mut lines, "initialize", kind.initialize(env!("CARGO_PKG_VERSION")), boot, None)?;
                     let cwd = r.cwd.to_string_lossy();
                     if kind == RpcKind::Codex {
-                        trust_cpt_hooks(&mut rpc, &rx, &cwd, boot)?;
+                        trust_cpt_hooks(&mut rpc, &mut lines, &cwd, boot)?;
                     }
                     let (method, params) = kind.open(&cwd, r.resume, &init, &described.display)?;
-                    let result = rpc.call(&rx, method, params, boot, None)?;
+                    let result = rpc.call(&mut lines, method, params, boot, None)?;
                     kind.session_id(r.resume, &result)
                 })();
                 match opened {
                     Ok(session) => Wire::Rpc { rpc, session },
-                    Err(e) => return Err(failed_to_open(&mut child, &said, e)),
+                    Err(e) => return Err(failed_to_open(lines, &said, e)),
                 }
             }
         };
         Ok(Session {
-            child,
-            rx,
+            lines,
             wire,
             root,
             state_dir: r.state_dir.map(Path::to_path_buf),
@@ -453,12 +469,12 @@ impl Session {
     /// starts; this waits a little for it).
     pub fn run(&mut self) -> Option<String> {
         if self.run.is_none() {
-            let pid = self.child.id();
+            let pid = self.lines.id();
             let until = Instant::now() + Duration::from_secs(15);
             while self.run.is_none() && Instant::now() < until {
                 self.run = crate::life::runs(&self.root).ok().and_then(|rs| launch_of(rs, pid, self.child_started.as_deref())).map(|x| x.run);
                 if self.run.is_none() {
-                    if self.child.try_wait().ok().flatten().is_some() {
+                    if self.lines.ended() {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -491,21 +507,12 @@ impl Session {
             Err("the session stopped after an earlier error".to_owned())
         } else {
             match &mut self.wire {
-                Wire::Claude { stdin, conversation } => (|| {
-                    let s = stdin.as_mut().ok_or("the session is closed")?;
-                    send(s, &wire::stream_input(task))?;
-                    loop {
-                        let v = next(&self.rx, deadline)?;
-                        if let Some(answer) = wire::stream_line(&v, conversation, on) {
-                            return answer;
-                        }
-                    }
-                })(),
+                Wire::Claude { conversation } => stream_json_turn(&mut self.lines, conversation, task, deadline, on),
                 Wire::Rpc { rpc, session } => (|| {
                     let mut text = String::new();
                     let (method, params) = rpc.kind.prompt(session, task);
                     let response = rpc.call(
-                        &self.rx,
+                        &mut self.lines,
                         method,
                         params,
                         deadline,
@@ -522,13 +529,16 @@ impl Session {
         };
         let (answer, error) = match result {
             Ok(a) => (a, None),
+            // Interrupted: the agent is stopped as the session closes, within the interrupt's
+            // time; nothing is waited for here.
+            Err(e) if crate::interrupt::by().is_some() => (String::new(), Some(e)),
             Err(e) => {
                 // The output closes a moment before the process ends; what it said on its
                 // way out is read after it ended (and its error stream was drained).
                 let until = Instant::now() + Duration::from_secs(3);
                 let mut gone = false;
                 while !gone && Instant::now() < until {
-                    gone = self.child.try_wait().ok().flatten().is_some();
+                    gone = self.lines.ended();
                     if !gone {
                         std::thread::sleep(Duration::from_millis(50));
                     }
@@ -563,32 +573,31 @@ impl Session {
     }
 
     /// End the session: let the agent close (its SessionEnd), record the end, and report.
-    pub fn close(mut self) -> Result<Asked, String> {
+    pub fn close(self) -> Result<Asked, String> {
         let conversation = self.conversation();
-        let pid = self.child.id();
-        // Closing its input ends the agent (Claude Code, an ACP agent); Codex is stopped.
-        match std::mem::replace(&mut self.wire, Wire::Claude { stdin: None, conversation: None }) {
-            Wire::Claude { stdin, .. } => drop(stdin),
-            Wire::Rpc { rpc, .. } => drop(rpc.stdin),
+        let pid = self.lines.id();
+        // Closing its input ends the agent (Claude Code, an ACP agent); Codex is stopped,
+        // with what it started.
+        self.lines.finish(CLOSE_GRACE);
+        // What was stopped is gone a moment later; its end is recorded here, not deferred
+        // to a sweep as if something of it were still writing.
+        let gone = Instant::now() + CLOSE_GONE;
+        while crate::platform::launch_group_alive(pid) && Instant::now() < gone {
+            std::thread::sleep(Duration::from_millis(20));
         }
-        let end = Instant::now() + Duration::from_secs(10);
-        while Instant::now() < end && self.child.try_wait().ok().flatten().is_none() {
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        let _ = self.child.kill();
-        let _ = self.child.wait();
         let launch = launch_of(crate::life::runs(&self.root)?, pid, self.child_started.as_deref());
         // Codex's app-server ends without its SessionEnd hook when its client goes; the
         // client knows the session ended as planned, so it records the end (after the last
         // look at what shell commands wrote).
+        let reason = if crate::interrupt::by().is_some() { "cpt ask interrupted" } else { "cpt ask finished" };
         if let Some(l) = launch.as_ref().filter(|l| l.status == crate::life::RunStatus::Running) {
-            if !crate::life::defer_end(&self.root, l, "cpt ask finished")? {
+            if !crate::life::defer_end(&self.root, l, reason)? {
                 if let Some(state) = &self.state_dir {
                     crate::diff::settle_run(&self.root, state, &l.run, &l.compartment, "Bash", true)?;
                 } else if crate::origin::foreign(&self.root, &l.compartment, &l.run)? {
                     return Err(format!("cannot settle session {} without its state directory", l.run));
                 }
-                crate::life::end(&self.root, &l.run, "cpt ask finished")?;
+                crate::life::end(&self.root, &l.run, reason)?;
             }
         }
         let run = launch.map(|x| x.run);
@@ -782,5 +791,94 @@ mod tests {
         // With no start time to compare (on either side), none is taken.
         assert!(launch_of(vec![old.clone()], 42, None).is_none());
         assert!(launch_of(vec![run("r-x", 42, None)], 42, Some("t2")).is_none());
+    }
+}
+
+#[cfg(all(test, unix))]
+mod lines_tests {
+    use super::*;
+
+    fn sh(script: &str) -> Lines {
+        let mut c = Command::new("sh");
+        c.args(["-c", script]).stderr(std::process::Stdio::null());
+        Lines::start(c).unwrap()
+    }
+
+    fn soon() -> Instant {
+        Instant::now() + Duration::from_secs(10)
+    }
+
+    #[test]
+    fn what_cpt_run_says_is_found_past_lines_too_long_or_not_text_and_the_pipe_is_drained() {
+        // Not text, a line far over the limit, then cpt's own refusal, then more than a pipe
+        // holds: a reader that stopped at the first bad line would leave the writer waiting.
+        let script = format!(
+            r#"exec >&2; printf '\377\376 binary\n'; head -c {} /dev/zero; echo; echo 'cpt: refused: no budget'; head -c 1048576 /dev/zero"#,
+            2 * SAID_LINE
+        );
+        let mut c = Command::new("sh");
+        c.args(["-c", &script]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped());
+        let mut child = c.spawn().unwrap();
+        let said = cpt_said(child.stderr.take().unwrap());
+        let until = Instant::now() + Duration::from_secs(10);
+        assert!(crate::platform::wait_until(&mut child, until).is_some(), "the pipe was drained to its end");
+        while said.lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(*said.lock().unwrap(), vec!["refused: no budget".to_owned()]);
+    }
+
+    #[test]
+    fn a_stream_json_turn_says_what_streams_and_ends_on_its_result() {
+        let mut lines = sh(r#"read a; echo 'starting'; echo '{"type":"system","session_id":"c1"}'; echo '{"type":"result","result":"done"}'; sleep 5"#);
+        let mut conversation = None;
+        assert_eq!(stream_json_turn(&mut lines, &mut conversation, "go", soon(), &mut |_| {}), Ok("done".into()));
+        assert_eq!(conversation.as_deref(), Some("c1"));
+    }
+
+    #[test]
+    fn an_agent_line_over_64_mib_fails_the_turn() {
+        let mut lines = sh(&format!("read a; head -c {} /dev/zero; echo; sleep 30", crate::stdio_rpc::LINE_LIMIT + 1));
+        let e = stream_json_turn(&mut lines, &mut None, "go", soon(), &mut |_| {}).unwrap_err();
+        assert_eq!(e, "the agent wrote a line over 64 MiB");
+    }
+
+    #[test]
+    fn an_agent_that_never_reads_its_input_still_ends_the_turn_at_the_deadline() {
+        let mut lines = sh("sleep 30");
+        let big = "x".repeat(4 << 20);
+        let t = Instant::now();
+        let e = stream_json_turn(&mut lines, &mut None, &big, Instant::now() + Duration::from_millis(500), &mut |_| {}).unwrap_err();
+        assert_eq!(e, "the agent did not answer in time");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        // The same with Codex's protocol.
+        let mut lines = sh("sleep 30");
+        let mut rpc = Rpc { id: 0, kind: RpcKind::Codex };
+        let t = Instant::now();
+        let e = rpc.call(&mut lines, "turn/start", json!({ "text": big }), Instant::now() + Duration::from_millis(500), None).unwrap_err();
+        assert_eq!(e, "the agent did not answer in time");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    #[test]
+    fn an_approval_request_is_declined_and_the_turn_streams_to_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        // Codex asks for an approval before it answers, reads the decline, then streams the turn.
+        let mut lines = sh(&format!(
+            r#"read a; echo '{{"jsonrpc":"2.0","id":"a1","method":"item/commandExecution/requestApproval","params":{{}}}}';
+               read b; printf '%s\n' "$b" > '{}';
+               echo '{{"id":1,"result":{{}}}}';
+               echo '{{"method":"item/started","params":{{"item":{{"type":"commandExecution","command":"ls"}}}}}}';
+               echo '{{"method":"turn/completed","params":{{"turn":{{"status":"completed"}}}}}}'; sleep 5"#,
+            got.display()
+        ));
+        let mut rpc = Rpc { id: 0, kind: RpcKind::Codex };
+        let mut said = Vec::new();
+        let response = rpc.call(&mut lines, "turn/start", json!({}), soon(), Some(&mut |e| said.push(e))).unwrap();
+        assert_eq!(response, json!({}));
+        assert!(matches!(said.as_slice(), [AskEvent::Tool { .. }]), "{said:?}");
+        let decline: Value = serde_json::from_str(&std::fs::read_to_string(&got).unwrap()).unwrap();
+        assert_eq!(decline, json!({ "jsonrpc": "2.0", "id": "a1", "result": { "decision": "decline" } }));
     }
 }

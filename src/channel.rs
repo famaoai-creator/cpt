@@ -270,7 +270,8 @@ pub struct Program {
     /// `cpt-channel-<id>` (beside cpt, else on PATH).
     #[serde(default)]
     pub command: Vec<String>,
-    /// The program's sha256: when given, cpt runs it only while it matches.
+    /// The program's sha256: when given, cpt runs it only while it matches. Checked when
+    /// the file is read (64 hex digits) and kept lowercase ([`cpt_client::sha256_pin`]).
     #[serde(default)]
     pub sha256: Option<String>,
     /// Settings for the program, set in its otherwise cleared environment (an API's base
@@ -285,19 +286,29 @@ pub const TOKEN_VAR: &str = "CPT_CHANNEL_TOKEN";
 impl Programs {
     pub fn load(config: &Path) -> Result<Self, String> {
         let p = config.join(CHANNELS_FILE);
-        let me: Self = match fs::read_to_string(&p) {
-            Ok(t) => toml::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?,
+        let text = match cpt_client::files::read_text_at_most(&p, crate::ext::MAX_CONFIG_TEXT as u64) {
+            Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(e) => return Err(format!("cannot read {}: {e}", p.display())),
+            Err(e) => return Err(format!("cannot read {e}")),
         };
-        for (id, b) in &me.backend {
+        Self::parse(&text).map_err(|e| format!("{}: {e}", p.display()))
+    }
+
+    /// The text of `channels.toml` as [`Programs::load`] reads it (`cpt config put` checks a
+    /// new one so): every pin 64 hex digits, kept lowercase, and no variable a backend may
+    /// not set.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut me: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        for (id, b) in &mut me.backend {
+            // A pin that is no sha256 would only be refused when the backend is launched,
+            // a send later: it is refused here, with the whole file.
+            if let Some(h) = &b.sha256 {
+                b.sha256 = Some(cpt_client::sha256_pin(h).ok_or_else(|| format!("[backend.{id}] sha256 {h:?}: 64 hex digits (shasum -a 256 <program>)"))?);
+            }
             if let Some(k) =
                 b.env.keys().find(|k| k.is_empty() || k.as_str() == TOKEN_VAR || !k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_'))
             {
-                return Err(format!(
-                    "{}: [backend.{id}] env {k:?}: names are A-Z, 0-9 and '_', and {TOKEN_VAR} is cpt's own (the label's token = \"<secret>\")",
-                    p.display()
-                ));
+                return Err(format!("[backend.{id}] env {k:?}: names are A-Z, 0-9 and '_', and {TOKEN_VAR} is cpt's own (the label's token = \"<secret>\")"));
             }
             // What would load or find other code than the pinned program: the loader's
             // variables, PATH, and cpt's own. The channel program of the id keeps its own
@@ -305,8 +316,7 @@ impl Programs {
             let own = format!("CPT_{}_", id.to_ascii_uppercase().replace('-', "_"));
             if let Some(k) = b.env.keys().find(|k| crate::ext::loads_code(k) && !k.starts_with(&own)) {
                 return Err(format!(
-                    "{}: [backend.{id}] env {k:?}: a backend may not set PATH, PYTHONPATH, LD_*, DYLD_*, XDG_* or CPT_* (they change which code runs, past its sha256); its program's own settings are {own}*",
-                    p.display()
+                    "[backend.{id}] env {k:?}: a backend may not set PATH, PYTHONPATH, LD_*, DYLD_*, XDG_* or CPT_* (they change which code runs, past its sha256); its program's own settings are {own}*"
                 ));
             }
         }
@@ -388,7 +398,11 @@ struct Prog {
 
 impl Prog {
     fn run(&self, req: Value) -> Result<Value, String> {
-        use std::io::Write;
+        self.run_within(req, crate::runtime::ANSWER_DEADLINE)
+    }
+
+    fn run_within(&self, req: Value, deadline: std::time::Duration) -> Result<Value, String> {
+        use crate::runtime::{Bounds, Stdin, OUTPUT_LIMIT};
         let (prog, args) = self.program.command.split_first().ok_or("the backend's command is empty")?;
         // A pinned backend runs the copy the pin was checked on: replacing its program
         // after the check, or while it is being read, changes nothing.
@@ -397,20 +411,39 @@ impl Prog {
                 let (cmd, g) = cpt_client::pinned::pinned_command(prog, sha)?;
                 (cmd, Some(g))
             }
-            None => (std::process::Command::new(prog), None),
+            None => {
+                // Found on the PATH it gets: its own setting's, else this process's.
+                let path = self.program.env.get("PATH").map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
+                (std::process::Command::new(cpt_client::platform::program(prog, path.as_deref())?), None)
+            }
         };
         // What it needs and no more: not the person's environment (other tokens, keys).
-        c.args(args).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+        c.args(args);
         crate::ext::program_env(&mut c);
         c.envs(&self.program.env);
         if let Some(t) = &self.token {
             c.env(TOKEN_VAR, t);
         }
-        let mut child = c.spawn().map_err(|e| format!("cannot start {prog}: {e}"))?;
-        child.stdin.take().ok_or("no stdin")?.write_all(req.to_string().as_bytes()).map_err(|e| e.to_string())?;
-        let o = child.wait_with_output().map_err(|e| e.to_string())?;
+        // The request is written while the answer is read, so a large one holds neither; a
+        // backend that does not answer in time is stopped with what it started.
+        let bounds = Bounds { stdin: Stdin::Bytes(req.to_string().into_bytes()), ..Bounds::new(Some(deadline), OUTPUT_LIMIT) };
+        let ran = crate::runtime::run_bounded(c, bounds).map_err(|e| format!("cannot start {prog}: {e}"))?;
+        if ran.timed_out {
+            return Err(format!(
+                "the channel backend {prog} did not answer within {} s and was stopped: cpt gives a backend {} s for each request, so make it answer sooner (a read: fewer messages a page)",
+                deadline.as_secs(),
+                deadline.as_secs()
+            ));
+        }
+        let o = &ran.output;
         if !o.status.success() {
             return Err(format!("{prog} failed: {}", String::from_utf8_lossy(&o.stderr).chars().take(300).collect::<String>()));
+        }
+        if ran.truncated.stdout {
+            return Err(format!(
+                "the channel backend {prog} answered more than {} MiB, or left its output open after it ended; its answer is not read",
+                OUTPUT_LIMIT >> 20
+            ));
         }
         serde_json::from_slice(&o.stdout).map_err(|e| format!("{prog} did not answer JSON: {e}"))
     }
@@ -586,6 +619,22 @@ fn with_fates<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<S
     let out = f(&mut all)?;
     save_fates(state, c, &all)?;
     Ok(out)
+}
+
+/// The most [`read_json`] reads.
+pub const MAX_JSON: u64 = 16 << 20;
+
+/// Read what [`write_json`] wrote to `p`: no file (not found) is `T`'s default; a file that
+/// cannot be read, is larger than [`MAX_JSON`] or does not parse as `T` is an error, never
+/// read as the default (what cpt keeps there would be lost, or a decision that reads it
+/// would read nothing kept).
+pub fn read_json<T: serde::de::DeserializeOwned + Default>(p: &Path) -> Result<T, String> {
+    let bytes = match cpt_client::files::read_file_at_most(p, MAX_JSON) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
+        Err(e) => return Err(format!("cannot read {e}")),
+    };
+    serde_json::from_slice(&bytes).map_err(|e| format!("{}: not as cpt keeps it ({e})", p.display()))
 }
 
 /// Write `v` as JSON to `p` (readable by its owner only), through a temp file of this
@@ -1525,4 +1574,32 @@ fn take(
         },
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod prog_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    fn prog(script: &str) -> Prog {
+        Prog { program: Program { command: vec!["/bin/sh".into(), "-c".into(), script.into()], ..Program::default() }, token: None }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_backend_is_written_to_while_read_and_stopped_at_its_deadline() {
+        use std::time::{Duration, Instant};
+        // A request far larger than a pipe holds, answered as it is read: written all before
+        // reading, it waited for ever.
+        let text = "x".repeat(1 << 20);
+        let v = prog("cat").run(json!({ "op": "send", "text": text })).unwrap();
+        assert_eq!(v["text"].as_str().map(str::len), Some(1 << 20));
+        // A backend that does not answer is stopped, and the error says what to do.
+        let started = Instant::now();
+        let e = prog("sleep 30").run_within(json!({}), Duration::from_millis(300)).unwrap_err();
+        assert!(e.contains("did not answer within") && e.contains("answer sooner"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        // A failure says what it wrote on stderr, as before.
+        assert!(prog("echo broken >&2; exit 1").run(json!({})).unwrap_err().contains("broken"));
+    }
 }

@@ -184,6 +184,24 @@ fn a_key_is_read_by_its_verdict_line_and_one_with_no_verdict_is_asked_once_more_
 }
 
 #[test]
+fn what_keys_said_before_that_cannot_be_read_is_not_read_as_nothing_said() {
+    let t = T::new();
+    t.policy("[[rule]]\ndecision = \"share\"\ncompartment = \"company-b\"\nto = [\"company-c\"]\nkeys = [\"checker\"]\nmode = \"live\"\n");
+    t.w(&t.root.join("company-b/out/clean.md"), "the agreed summary\n");
+    // Read as nothing said, a key that said no before would be asked again until one says OK.
+    t.w(&t.state.join("autonomy/keys-refused.json"), "{ not json");
+    let (ok, _, err) = t.cpt_in("company-b", &["share", "out/clean.md", "company-c"], None);
+    assert!(!ok && err.contains("keys-refused.json") && err.contains("a person decides"), "{err}");
+    assert!(!t.root.join("company-b/share/company-c/clean.md").exists());
+    assert!(!t.log().iter().any(|l| l["event"] == "key"), "the key was not asked");
+    assert_eq!(fs::read_to_string(t.state.join("autonomy/keys-refused.json")).unwrap(), "{ not json", "not written over");
+    // Removed, there is nothing said before: the key is asked.
+    fs::remove_file(t.state.join("autonomy/keys-refused.json")).unwrap();
+    let (ok, _, err) = t.cpt_in("company-b", &["share", "out/clean.md", "company-c"], None);
+    assert!(ok, "{err}");
+}
+
+#[test]
 fn a_key_must_be_a_role_that_only_reads() {
     let t = T::new();
     t.policy("[[rule]]\ndecision = \"share\"\nkeys = [\"writer\"]\nmode = \"live\"\n");
@@ -287,7 +305,7 @@ fn a_sessions_question_is_answered_by_the_rules_key_from_the_files_or_left_to_th
     let a = question(&t, &q1);
     assert_eq!(a.state, cpt::queue::State::Answered);
     let given = a.answer.unwrap();
-    assert!(given.note.contains("inbox/minutes.md") && given.by.starts_with("policy:") && given.via == "rule:checker", "{given:?}");
+    assert!(given.note.own().is_some_and(|n| n.contains("inbox/minutes.md")) && given.by.starts_with("policy:") && given.via == "rule:checker", "{given:?}");
     // What needs the person's decision stays the person's, and is not asked again.
     assert_eq!(question(&t, &q2).state, cpt::queue::State::Open);
     let words: Vec<String> =

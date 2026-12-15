@@ -36,16 +36,18 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::io::{Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 pub const GATE_FILE: &str = "gate.toml";
 pub const CEDAR_FILE: &str = "gate.cedar";
 pub const SCHEMA: &str = "cpt.gate/1";
 pub const POINTS: &[&str] = &["launch", "tool"];
-const MAX_ANSWER: u64 = 64 * 1024;
+const MAX_ANSWER: usize = 64 * 1024;
+/// How long, after the gate's program ended, its output may stay open: short, so the gate
+/// answers well within the hook's own deadline.
+const ANSWER_GRACE: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -152,65 +154,44 @@ impl Gate {
     }
 
     fn answer(&self, request: &Value) -> Result<Option<String>, String> {
-        let mut cmd = Command::new(&self.command[0]);
-        cmd.args(&self.command[1..]).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        // Its own process group, so whatever it starts ends with it.
-        crate::platform::isolate(&mut cmd);
+        // The program on the PATH it is given (this process's): what is resolved is what runs.
+        let program = cpt_client::platform::program_on_path(&self.command[0])?;
+        let mut cmd = Command::new(program);
+        cmd.args(&self.command[1..]).env_clear();
         for k in ["PATH", "HOME", "CPT_CONFIG_DIR", "CPT_STATE_DIR"] {
             if let Some(v) = std::env::var_os(k) {
                 cmd.env(k, v);
             }
         }
-        let mut child = cmd.spawn().map_err(|e| format!("cannot start {}: {e}", self.command[0]))?;
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        let text = request.to_string();
-        let writer = std::thread::spawn(move || {
-            let _ = stdin.write_all(text.as_bytes());
-            let _ = stdin.write_all(b"\n");
-        });
-        let mut stdout = child.stdout.take().ok_or("no stdout")?;
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let mut out = Vec::new();
-            let _ = (&mut stdout).take(MAX_ANSWER).read_to_end(&mut out);
-            let _ = tx.send(out);
-        });
-        let deadline = Instant::now() + Duration::from_millis(self.timeout_ms);
-        let group = child.id();
-        let kill_all = || {
-            crate::platform::stop(group, crate::platform::Stop::Tree);
+        // Its own process group, so whatever it starts ends with it, as soon as it ends.
+        let bounds = crate::runtime::Bounds {
+            stdin: crate::runtime::Stdin::Bytes(format!("{request}\n").into_bytes()),
+            end_leftovers: true,
+            grace: ANSWER_GRACE,
+            ..crate::runtime::Bounds::new(Some(Duration::from_millis(self.timeout_ms)), MAX_ANSWER)
         };
-        let status = loop {
-            match child.try_wait().map_err(|e| e.to_string())? {
-                Some(s) => break s,
-                None if Instant::now() >= deadline => {
-                    kill_all();
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("no answer in {} ms", self.timeout_ms));
-                }
-                None => std::thread::sleep(Duration::from_millis(10)),
-            }
-        };
-        let _ = writer.join();
-        // A program it started may still hold its output open: wait no longer than the rest.
-        let left = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(50));
-        let out = match rx.recv_timeout(left) {
-            Ok(o) => o,
-            Err(_) => {
-                kill_all();
-                return Err(format!("its output stayed open past {} ms", self.timeout_ms));
-            }
-        };
-        if !status.success() {
-            return Err(format!("it exited with {status}"));
+        let ran = crate::runtime::run_bounded(cmd, bounds)?;
+        if ran.timed_out {
+            return Err(format!("no answer in {} ms", self.timeout_ms));
         }
-        let v: Value = serde_json::from_slice(out.trim_ascii()).map_err(|e| format!("the answer is not JSON: {e}"))?;
-        match v["decision"].as_str() {
-            Some("allow") => Ok(None),
-            Some("deny") => Ok(Some(v["reason"].as_str().unwrap_or("no reason given").to_owned())),
-            _ => Err("the answer has no decision allow or deny".into()),
+        if !ran.output.status.success() {
+            return Err(format!("it exited with {}", ran.output.status));
         }
+        decision(&ran.output.stdout, ran.truncated.stdout)
+    }
+}
+
+/// The gate's answer: `Ok(None)` allows, `Ok(Some(reason))` refuses, `Err` is no answer.
+/// A cut answer is not read: its first part could read as a whole answer it did not give.
+fn decision(out: &[u8], cut: bool) -> Result<Option<String>, String> {
+    if cut {
+        return Err(format!("its answer was cut: longer than {} KiB, or its output stayed open after it ended", MAX_ANSWER >> 10));
+    }
+    let v: Value = serde_json::from_slice(out.trim_ascii()).map_err(|e| format!("the answer is not JSON: {e}"))?;
+    match v["decision"].as_str() {
+        Some("allow") => Ok(None),
+        Some("deny") => Ok(Some(v["reason"].as_str().unwrap_or("no reason given").to_owned())),
+        _ => Err("the answer has no decision allow or deny".into()),
     }
 }
 
@@ -365,6 +346,75 @@ mod cedar_tests {
         assert_eq!(g.ask(&launch(None)), None);
         // A broken request refuses rather than passes.
         assert!(g.ask(&json!({ "point": "tool" })).unwrap().contains("could not decide"));
+    }
+
+    #[test]
+    fn a_cut_answer_is_never_read_as_the_gates_decision() {
+        let allow = br#"{"decision":"allow"}"#;
+        assert_eq!(decision(allow, false), Ok(None));
+        // The first part of a longer answer can be a whole allow: cut, it is no answer.
+        assert!(decision(allow, true).unwrap_err().contains("longer than"));
+        assert_eq!(decision(br#"{"decision":"deny","reason":"no"}"#, false), Ok(Some("no".into())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_that_answers_more_than_it_may_refuses() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("gate");
+        // Its answer is not JSON (an allow, then more), but its first MAX_ANSWER bytes are a
+        // whole allow: read cut, as before, it allowed.
+        let allow = r#"{"decision":"allow"}"#;
+        let pad = MAX_ANSWER - allow.len();
+        std::fs::write(&program, format!("#!/bin/sh\ncat >/dev/null\nhead -c {pad} /dev/zero | tr '\\0' ' '\nprintf '%s' '{allow}'\nprintf 'and more'\n"))
+            .unwrap();
+        crate::platform::make_executable(&program).unwrap();
+        let g = Gate { command: vec![program.display().to_string()], timeout_ms: 5000, points: all_points(), cedar: None, store: None };
+        let r = g.ask(&json!({ "point": "tool" })).expect("a cut answer refuses");
+        assert!(r.contains("longer than"), "{r}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_runs_only_as_a_program_resolved_to_an_absolute_path() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("gate");
+        std::fs::write(&program, "#!/bin/sh\ncat >/dev/null\necho '{\"decision\":\"allow\"}'\n").unwrap();
+        let g = |command: &str| Gate { command: vec![command.to_owned()], timeout_ms: 5000, points: all_points(), cedar: None, store: None };
+        let abs = program.display().to_string();
+        // Not runnable (no execute bit): refused, not started through a shell's fallback.
+        assert!(g(&abs).ask(&json!({ "point": "tool" })).unwrap().contains("execute bit"));
+        crate::platform::make_executable(&program).unwrap();
+        assert_eq!(g(&abs).ask(&json!({ "point": "tool" })), None);
+        // The same file by a relative path, which leads to it from here: refused.
+        let up: std::path::PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
+        let relative = up.join(program.strip_prefix("/").unwrap());
+        assert!(relative.is_file());
+        let r = g(relative.to_str().unwrap()).ask(&json!({ "point": "tool" })).unwrap();
+        assert!(r.contains("did not answer") && r.contains("relative path"), "{r}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_reads_the_request_and_answers_within_its_time() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("gate");
+        // Allows what it was asked about tools, and leaves a helper behind in its group.
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nread -r req\n(sleep 30) &\ncase $req in *'\"tool\"'*) echo '{\"decision\":\"allow\"}';; *) echo '{\"decision\":\"deny\",\"reason\":\"no\"}';; esac\n",
+        )
+        .unwrap();
+        crate::platform::make_executable(&program).unwrap();
+        let g = |timeout_ms| Gate { command: vec![program.display().to_string()], timeout_ms, points: all_points(), cedar: None, store: None };
+        let started = std::time::Instant::now();
+        assert_eq!(g(5000).ask(&json!({ "point": "tool" })), None);
+        assert!(g(5000).ask(&json!({ "point": "launch" })).unwrap().contains("refused: no"));
+        assert!(started.elapsed() < Duration::from_secs(4), "the helper it left did not hold the answer");
+        std::fs::write(&program, "#!/bin/sh\nsleep 30\n").unwrap();
+        let started = std::time::Instant::now();
+        assert!(g(300).ask(&json!({ "point": "tool" })).unwrap().contains("no answer in 300 ms"));
+        assert!(started.elapsed() < Duration::from_secs(4));
     }
 
     #[test]

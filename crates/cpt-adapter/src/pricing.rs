@@ -1,6 +1,6 @@
 //! List prices of models, to put a figure on the tokens sessions used.
 //!
-//! The host supplies rates and aliases from the model cost registry.
+//! The host supplies registry rates and aliases, then adapter defaults for unmatched models.
 //!
 //! ```json
 //! { "version": "1.0.0", "currency": "USD", "unit": "per_1k_tokens",
@@ -32,8 +32,40 @@
 //! own terms, is not billed this: the figure says what the tokens would cost at list
 //! price, which is what makes compartments comparable.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Integer nanodollars per token keep adapter descriptions exact on the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListPrice {
+    pub prompt: u64,
+    pub completion: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub cache_write_1h: Option<u64>,
+    /// First input count charged at 2x for input and cache, 1.5x for output.
+    pub long_context_from: Option<u64>,
+}
+
+impl ListPrice {
+    fn entry(&self) -> Entry {
+        let per_k = |n: u64| n as f64 / 1_000_000.0;
+        let rate = Rate {
+            prompt: per_k(self.prompt),
+            completion: per_k(self.completion),
+            cache_read: Some(per_k(self.cache_read)),
+            cache_write: Some(per_k(self.cache_write)),
+            cache_write_1h: self.cache_write_1h.map(per_k),
+        };
+        let mut tiers = Vec::new();
+        if let Some(input_tokens_above) = self.long_context_from {
+            let mut long = scale(&rate, 2.0);
+            long.completion = rate.completion * 1.5;
+            tiers.push(Tier { input_tokens_above, rate: long });
+        }
+        Entry { rate, tiers }
+    }
+}
 
 #[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 pub struct Rate {
@@ -167,6 +199,17 @@ pub fn find<'a>(models: &'a BTreeMap<String, Entry>, aliases: &'a BTreeMap<Strin
     models.get_key_value(target).map(|(k, _)| k.as_str())
 }
 
+pub(crate) fn claude_cache_divisor(key: &str) -> u64 {
+    let sk = skeleton(key);
+    if ["fable52", "mythos52", "fable51", "mythos51"].iter().any(|x| sk.contains(x)) {
+        40
+    } else if ["opus55", "sonnet55"].iter().any(|x| sk.contains(x)) {
+        20
+    } else {
+        10
+    }
+}
+
 /// Price a resolved registry entry. Missing rates stay unknown.
 pub fn cost(key: &str, e: &Entry, currency: &str, t: &Tokens, mode: Mode) -> Option<Priced> {
     let claude = key.starts_with("claude-");
@@ -192,15 +235,7 @@ pub fn cost(key: &str, e: &Entry, currency: &str, t: &Tokens, mode: Mode) -> Opt
             derived.push("Claude 1h cache write: 2x input");
         }
         if r.cache_read.is_none() && t.cache_read > 0 {
-            let sk = skeleton(key);
-            let m = if ["fable52", "mythos52", "fable51", "mythos51"].iter().any(|x| sk.contains(x)) {
-                0.025
-            } else if ["opus55", "sonnet55"].iter().any(|x| sk.contains(x)) {
-                0.05
-            } else {
-                0.1
-            };
-            r.cache_read = Some(r.prompt * m);
+            r.cache_read = Some(r.prompt / claude_cache_divisor(key) as f64);
             derived.push("Claude cache read: the model's published multiplier");
         }
         if mode.speed == Some("fast") {
@@ -254,6 +289,8 @@ pub struct Prices {
     #[serde(default = "per_1k")]
     pub unit: String,
     pub models: BTreeMap<String, Entry>,
+    #[serde(skip)]
+    defaults: BTreeMap<String, Entry>,
     #[serde(default)]
     pub aliases: BTreeMap<String, String>,
 }
@@ -273,6 +310,12 @@ fn usd() -> String {
 }
 fn per_1k() -> String {
     "per_1k_tokens".into()
+}
+
+impl Default for Prices {
+    fn default() -> Self {
+        Self { currency: usd(), unit: per_1k(), models: BTreeMap::new(), aliases: BTreeMap::new(), generation: BTreeMap::new(), defaults: BTreeMap::new() }
+    }
 }
 
 impl Prices {
@@ -295,15 +338,36 @@ impl Prices {
         Ok(p)
     }
 
+    /// Keep defaults out of the operator's fuzzy lookup. Unknown variants must
+    /// not inherit a price just because their names contain a known id.
+    pub fn with_defaults(mut self, models: impl IntoIterator<Item = crate::ModelLimit>) -> Self {
+        if self.currency == "USD" {
+            for m in models {
+                if let Some(price) = m.price {
+                    self.defaults.entry(m.model).or_insert_with(|| price.entry());
+                }
+            }
+        }
+        self
+    }
+
     /// The registry's id for `model`, if it has one.
     pub fn find(&self, model: &str) -> Option<&str> {
-        find(&self.models, &self.aliases, model)
+        find(&self.models, &self.aliases, model).or_else(|| {
+            let id = self.aliases.get(model.trim()).map(String::as_str).unwrap_or(model);
+            self.defaults.get_key_value(&crate::builtin::normalize_model(id)).map(|(key, _)| key.as_str())
+        })
     }
 
     /// What `t` costs with `model`, in the registry's currency; `None`: no price.
     pub fn cost(&self, model: &str, t: &Tokens, mode: Mode) -> Option<Priced> {
         let key = self.find(model)?;
-        cost(key, self.models.get(key)?, &self.currency, t, mode)
+        if let Some(entry) = self.models.get(key) {
+            return cost(key, entry, &self.currency, t, mode);
+        }
+        let mut priced = cost(key, self.defaults.get(key)?, &self.currency, t, mode)?;
+        priced.derived.push("adapter list price (USD)");
+        Some(priced)
     }
 
     /// What one delivered output of `engine` costs: `kind` (`image`, `video`) and what the

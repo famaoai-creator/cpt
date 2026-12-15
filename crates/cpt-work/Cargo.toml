@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "CPT work and matter replay, review criteria and process validation"
+publish = false
 
 [dependencies]
 cpt-client = { path = "../cpt-client" }

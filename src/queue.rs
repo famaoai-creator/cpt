@@ -23,7 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use cpt_services::queue::Decision;
-pub use cpt_services::queue::{Answer, Decides, Kind, Posted, State, KEEP_DAYS};
+pub use cpt_services::queue::{Answer, Decides, Kind, Posted, Said, State, StoredAnswer, Terminal, KEEP_DAYS};
 pub type Question = cpt_services::queue::Question<CompartmentId>;
 type Store = cpt_services::queue::Store<CompartmentId>;
 type Waiting = cpt_services::queue::Waiting<CompartmentId>;
@@ -257,7 +257,7 @@ pub(crate) fn close_subject(root: &Path, state: &Path, subject: &str, by: &str, 
     locked(state, |s| {
         for q in s.questions.iter_mut().filter(|q| q.in_tree(&tree) && q.state == State::Open && q.subject == subject) {
             q.state = State::Closed;
-            q.answer.get_or_insert(Answer { word: String::new(), note: "done".into(), by: by.into(), via: String::new(), at: now });
+            q.answer.get_or_insert(Answer { word: String::new(), note: Said::new("done", q.carries), by: by.into(), via: String::new(), at: now });
         }
         Ok(())
     })
@@ -353,7 +353,11 @@ fn put_locked(
     if let Some(existing) = subject.filter(|_| reuse).and_then(|subject| {
         s.questions.iter().find(|q| tree.as_ref().is_none_or(|id| q.in_tree(id)) && q.subject == subject && q.from == from && q.compartment == *c)
     }) {
-        if existing.kind != kind || existing.title != title || existing.options != options || existing.carries != carries || existing.person_only != person_only
+        if existing.kind != kind
+            || existing.title != Said::new(title, carries)
+            || existing.options != options
+            || existing.carries != carries
+            || existing.person_only != person_only
         {
             return Err("dialog reference already belongs to a different request".into());
         }
@@ -370,7 +374,7 @@ fn put_locked(
         kind,
         decision: decision.into(),
         subject: subject.unwrap_or(from).into(),
-        title: title.into(),
+        title: Said::new(title, carries),
         options: options.to_vec(),
         created: now,
         from: from.into(),
@@ -470,13 +474,22 @@ pub fn all(state: &Path) -> Result<Vec<Question>, String> {
 /// to tell: a deciding question's answer is saved before the ledger is written and what came
 /// of it after, so between the two it is held back (told then, it would be told without the
 /// outcome, and not again).
-pub fn answer_text(q: &Question) -> Option<String> {
+/// It carries what its question carries.
+pub fn answer_text(q: &Question) -> Option<Said> {
     let a = q.answer.as_ref()?;
-    let mut t = format!("{} {}", a.word, a.note).trim().to_owned();
-    if let Some(d) = &q.decides {
-        t.push_str(&format!(" ({})", d.outcome()?));
-    }
-    Some(t)
+    let outcome = match &q.decides {
+        Some(d) => format!(" ({})", d.outcome()?),
+        None => String::new(),
+    };
+    let word = if a.word.is_empty() { String::new() } else { format!("{} ", a.word) };
+    // Trimmed before the outcome is added, as it was told before.
+    Some(a.note.framed(&word, "").framed("", &outcome))
+}
+
+/// Question `q` as the person's terminal shows it (`cpt queue`): all of it, whatever it
+/// carries.
+pub fn at_terminal(q: &Question) -> Value {
+    json!(q.at_terminal(Terminal::person()))
 }
 
 /// The questions a run asked, with their answers.
@@ -489,7 +502,8 @@ pub fn of_run(tree: &str, state: &Path, run: &str) -> Result<Vec<Question>, Stri
 #[allow(clippy::too_many_arguments)]
 pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, note: &str, by: &str, via: &str, now: i64) -> Result<Value, crate::CptError> {
     let tree = crate::store::tree_identity(root)?;
-    let mut given = Answer { word: String::new(), note: note.into(), by: by.into(), via: via.into(), at: now };
+    // The person's (or a rule's) own words as given here; kept as carried when the question is.
+    let mut given = (String::new(), String::new());
     // Taken under the lock before anything is done: a reply on a channel and the person at
     // the terminal at once do it once.
     let q = locked(state, |s| {
@@ -498,12 +512,12 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
             .iter_mut()
             .find(|q| q.id == id && q.in_tree(&tree))
             .ok_or_else(|| crate::CptError::not_found(format!("no question {id} in this tree; refresh cpt queue")))?;
-        (given.word, given.note) = answer_gate(q, word, note, via)?;
+        given = answer_gate(q, word, note, via)?;
         q.state = State::Answered;
-        q.answer = Some(given.clone());
+        q.answer = Some(Answer { word: given.0.clone(), note: Said::new(given.1.clone(), q.carries), by: by.into(), via: via.into(), at: now });
         Ok(q.clone())
     })?;
-    let Answer { word, note, .. } = given;
+    let (word, note) = given;
     let done = match q.kind {
         Kind::Inform => Ok(json!({ "seen": true })),
         Kind::Answer => Ok(json!({ "answer": if word.is_empty() { note } else { format!("{word} {note}").trim().to_owned() } })),
@@ -951,7 +965,7 @@ mod tests {
             kind,
             decision: "accept".into(),
             subject: "work:b:w1".into(),
-            title: "t".into(),
+            title: Said::Own("t".into()),
             options: options.iter().map(|o| (*o).to_owned()).collect(),
             created: 0,
             from: from.into(),

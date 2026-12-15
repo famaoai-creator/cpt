@@ -24,6 +24,9 @@ pub const SCHEMA: &str = "cpt.process/1";
 pub const DIR: &str = "processes";
 /// A matter abandoned by anyone ends here, outside the declared graph (it only narrows).
 pub const ABANDONED: &str = "abandoned";
+/// The seconds a `do` answer's `again_after` may say: from one second to a day. Outside
+/// them it is no "not yet", and the write is not asked again of itself.
+pub const AGAIN_AFTER: std::ops::RangeInclusive<i64> = 1..=86_400;
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +48,12 @@ pub struct Process {
     pub fact: BTreeMap<String, FactDecl>,
     #[serde(default)]
     pub require: Vec<Require>,
+    /// A write cpt asks for itself, once, when a matter has ended (a final state, or
+    /// abandoned), through the same decision as any write: what the matter held outside cpt
+    /// (a working copy) is let go however it ended. Its arguments are bound as a state's
+    /// action's. A matter that ended before the declaration had one is asked for too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Action>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -80,9 +89,28 @@ pub struct State {
     #[serde(default)]
     pub actions: Vec<Action>,
     /// A write cpt asks for itself when the matter enters this state (one of `actions`,
-    /// its arguments all given): it passes the same decision as any write.
+    /// its arguments all given): it passes the same decision as any write. An answer that
+    /// says `again_after` (whole seconds, [`AGAIN_AFTER`]) is a "not yet": the write is asked
+    /// for again that long after, while the matter stays.
     #[serde(default, rename = "do")]
     pub on_enter: Option<String>,
+    /// When cpt lifts the hold it put on a matter here because its `do` ended in error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lift: Option<Lift>,
+}
+
+/// `lift = { fact = "base.checks", is = { state = "passed" }, said = "itself fails at" }`: a
+/// hold cpt put on the matter in this state because its `do` ended in error, with the
+/// connector's words holding `said`, is lifted by cpt once the source records the fact with
+/// these values after the hold. The write is then asked again (when reversible). Any other hold
+/// is left alone.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lift {
+    pub fact: String,
+    #[serde(default)]
+    pub is: BTreeMap<String, Value>,
+    pub said: String,
 }
 
 /// A write a state allows, and what its arguments must be.
@@ -466,23 +494,18 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
             bad(format!("state {n:?}: names of lowercase letters, digits, '-' and '_' joined by '.', at most 63 (not {ABANDONED:?}, cpt's own)"));
         }
     }
+    if let Some(a) = &p.end {
+        for f in action_faults("end", a) {
+            bad(f);
+        }
+        if a.tool.starts_with("send:") {
+            bad(format!("end = {:?}: cpt does not write messages itself; a work's session does", a.tool));
+        }
+    }
     for (n, s) in &p.state {
         for a in &s.actions {
-            if !action_ok(&a.tool) {
-                bad(format!("state {n:?}: action {:?} is <connection>:<tool> (or send:<channel>)", a.tool));
-            }
-            for (k, v) in &a.args {
-                let ok = match v {
-                    Value::String(t) => {
-                        t.chars().count() <= 256
-                            && (!t.contains("{matter.") || t.strip_prefix("{matter.").and_then(|x| x.strip_suffix('}')).is_some_and(var_ok))
-                    }
-                    Value::Bool(_) | Value::Number(_) => true,
-                    _ => false,
-                };
-                if !ok || k.is_empty() || k.len() > 64 {
-                    bad(format!("state {n:?}: {} arg {k:?} is a plain value or exactly {{matter.<name>}}", a.tool));
-                }
+            for f in action_faults(&format!("state {n:?}"), a) {
+                bad(f);
             }
         }
         if a_dup(&s.actions) {
@@ -493,6 +516,24 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
                 bad(format!("state {n:?}: do = {d:?} is not one of its actions"));
             } else if d.starts_with("send:") {
                 bad(format!("state {n:?}: do = {d:?}: cpt does not write messages itself; a work's session does"));
+            }
+        }
+        if let Some(l) = &s.lift {
+            if s.on_enter.is_none() {
+                bad(format!("state {n:?}: lift is for a hold its do put; it has no do"));
+            }
+            // Lifting widens: only a pinned source cpt runs itself may say what ended.
+            if !matches!(p.fact.get(&l.fact).map(FactDecl::origin), Some(Ok(From::Source(_)))) {
+                bad(format!(
+                    "state {n:?}: lift waits for fact {:?}, which is not declared from a source ([fact.\"{}\"] from = \"source:<id>\")",
+                    l.fact, l.fact
+                ));
+            }
+            if l.is.is_empty() || l.is.iter().any(|(k, v)| !matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_)) || !name_ok(k) || is_var(v)) {
+                bad(format!("state {n:?}: lift's is names at least one value, each plain (text, number or true/false)"));
+            }
+            if l.said.trim().is_empty() || l.said.chars().count() > 100 || l.said.chars().any(char::is_control) {
+                bad(format!("state {n:?}: lift's said is words of the connector's answer, one line of at most 100 characters"));
             }
         }
         if p.is_final(n)
@@ -679,6 +720,28 @@ pub fn check(text: &str, recipes: Option<&BTreeSet<String>>) -> Result<Report, S
     })
 }
 
+/// What is wrong with a write a declaration lists (`at`: where it stands): its name, and each
+/// argument that is not a plain value or exactly `{matter.<name>}`.
+fn action_faults(at: &str, a: &Action) -> Vec<String> {
+    let mut out = Vec::new();
+    if !action_ok(&a.tool) {
+        out.push(format!("{at}: action {:?} is <connection>:<tool> (or send:<channel>)", a.tool));
+    }
+    for (k, v) in &a.args {
+        let ok = match v {
+            Value::String(t) => {
+                t.chars().count() <= 256 && (!t.contains("{matter.") || t.strip_prefix("{matter.").and_then(|x| x.strip_suffix('}')).is_some_and(var_ok))
+            }
+            Value::Bool(_) | Value::Number(_) => true,
+            _ => false,
+        };
+        if !ok || k.is_empty() || k.len() > 64 {
+            out.push(format!("{at}: {} arg {k:?} is a plain value or exactly {{matter.<name>}}", a.tool));
+        }
+    }
+    out
+}
+
 /// Whether two causes can hold at once.
 fn overlap(a: &Cause, b: &Cause) -> bool {
     // Disjoint only when some value both name differs (literally).
@@ -836,6 +899,26 @@ cause = { act = "gh:merge" }
     }
 
     #[test]
+    fn an_end_write_is_checked_as_a_states_action_and_is_never_a_message() {
+        let text = |end: &str| {
+            format!(
+                "schema = \"cpt.process/1\"\nname = \"m\"\nversion = 1\nstart = \"a\"\nfinal = [\"z\"]\nopen_on = {{ inbox = \"i\" }}\nend = {end}\n\
+                 [state.a]\n[[edge]]\nfrom = \"a\"\nto = \"z\"\ncause = {{ person = true }}\n"
+            )
+        };
+        let failed = |end: &str| check(&text(end), None).unwrap().failed;
+        let good = "{ tool = \"dev:release\", args = { matter = \"{matter.id}\" } }";
+        assert!(failed(good).is_empty(), "{:?}", failed(good));
+        let p = Process::parse(&text(good)).unwrap();
+        assert_eq!(p.end.as_ref().map(|a| a.tool.as_str()), Some("dev:release"));
+        assert!(failed("{ tool = \"send:ops\" }").iter().any(|f| f.contains("does not write messages itself")));
+        assert!(failed("{ tool = \"release\" }").iter().any(|f| f.contains("<connection>:<tool>")));
+        assert!(failed("{ tool = \"dev:release\", args = { matter = \"m-{matter.id}\" } }").iter().any(|f| f.contains("exactly {matter.<name>}")));
+        // None declared: nothing is asked when a matter ends.
+        assert!(Process::parse(GOOD).unwrap().end.is_none());
+    }
+
+    #[test]
     fn a_write_a_key_refused_is_a_cause_of_its_own_with_no_values() {
         let text = |refused: &str| {
             format!(
@@ -855,5 +938,35 @@ cause = { act = "gh:merge" }
         // An outcome is a write's only.
         assert!(failed("person = true, outcome = \"refused\"").iter().any(|f| f.contains("outcome applies to an act")));
         assert!(Process::parse(&text("act = \"gh:merge\", outcome = \"maybe\"")).is_err());
+    }
+
+    #[test]
+    fn a_state_lifts_its_dos_hold_only_on_a_sources_fact_with_plain_values() {
+        let text = |lift: &str, from: &str| {
+            format!(
+                "schema = \"cpt.process/1\"\nname = \"m\"\nversion = 1\nstart = \"a\"\nfinal = [\"z\"]\nopen_on = {{ inbox = \"i\" }}\n\
+                 [state.a]\nactions = [\"gh:merge\"]\ndo = \"gh:merge\"\n{lift}\n\
+                 [fact.\"base.checks\"]\nfrom = \"{from}\"\n\
+                 [[edge]]\nfrom = \"a\"\nto = \"z\"\ncause = {{ act = \"gh:merge\" }}\n"
+            )
+        };
+        let failed = |lift: &str, from: &str| check(&text(lift, from), None).unwrap().failed;
+        let good = "lift = { fact = \"base.checks\", is = { state = \"passed\" }, said = \"itself fails at\" }";
+        assert!(failed(good, "source:gh").is_empty(), "{:?}", failed(good, "source:gh"));
+        let p = Process::parse(&text(good, "source:gh")).unwrap();
+        assert_eq!(p.state["a"].lift.as_ref().map(|l| l.said.as_str()), Some("itself fails at"));
+        // Lifting widens: a person's or anyone's fact does not lift.
+        for from in ["person", "any"] {
+            assert!(failed(good, from).iter().any(|f| f.contains("not declared from a source")), "{from}");
+        }
+        assert!(failed(&good.replace("base.checks", "other"), "source:gh").iter().any(|f| f.contains("not declared from a source")));
+        // Something to wait for, and words to know the hold by.
+        assert!(failed(&good.replace("state = \"passed\"", ""), "source:gh").iter().any(|f| f.contains("at least one value")));
+        assert!(failed(&good.replace("\"passed\"", "\"{matter.pr}\""), "source:gh").iter().any(|f| f.contains("at least one value")));
+        assert!(failed(&good.replace("itself fails at", " "), "source:gh").iter().any(|f| f.contains("lift's said")));
+        assert!(failed(&good.replace("itself fails at", &"x".repeat(101)), "source:gh").iter().any(|f| f.contains("lift's said")));
+        // Only a hold its do put.
+        let no_do = text(good, "source:gh").replace("do = \"gh:merge\"\n", "");
+        assert!(check(&no_do, None).unwrap().failed.iter().any(|f| f.contains("it has no do")));
     }
 }

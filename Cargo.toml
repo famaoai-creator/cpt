@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "Minimal compartment model: per-folder labels decide who may read or write what"
 license = "MIT"
+publish = false
 
 [workspace]
 members = [".", "crates/cpt-core", "crates/cpt-work", "crates/cpt-services", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "crates/cpt-perception", "crates/cpt-cpal", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/desk", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser", "projects/box", "adapters/channel-slack", "adapters/bundle-put-folder"]
@@ -48,6 +49,10 @@ cedar-policy = "=4.15.0"
 # an SMT solver (cvc5, or z3) run as a separate process.
 cedar-policy-symcc = "=0.9.1"
 tokio = { version = "1", default-features = false, features = ["rt", "process", "io-util", "time"] }
+# The one way cpt ask, cpt loop run and cpt-eval stop on a signal (SIGINT, SIGTERM, SIGHUP;
+# Ctrl-C and the console closing on Windows): a handler thread that only sets the time by
+# which their children must be stopped (src/interrupt.rs), so cpt needs no unsafe of its own.
+ctrlc = { version = "=3.5.4", features = ["termination"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "pty", "termios", "process"] }

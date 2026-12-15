@@ -113,7 +113,7 @@ pub(super) fn unhold_refused(p: &Policy, e: &Effective, scope: &str) -> Option<S
 /// [`consider`] for what no rule lifts).
 pub fn unhold(root: &Path, state: &Path, scope: &str, by: &str) -> Result<bool, String> {
     let _l = lock(state)?;
-    lift_locked(root, state, |x| x.scope == scope, scope, by)
+    lift_locked(root, state, |x| x.scope == scope, scope, by, None)
 }
 
 /// Lift `seen`, the hold live `unhold` rule `rule` decided to lift, as `by`: under the lock,
@@ -126,11 +126,22 @@ pub fn unhold_by_rule(root: &Path, state: &Path, seen: &Hold, rule: &str, by: &s
     if let Some(x) = holds(state)?.into_iter().find(|x| x.scope == "all" || x.scope == "decision:unhold" || x.scope == own) {
         return Err(format!("held ({}): {}; the person lifts it", x.scope, x.reason));
     }
-    lift_locked(root, state, |x| x == seen, &seen.scope, by)
+    lift_locked(root, state, |x| x == seen, &seen.scope, by, None)
+}
+
+/// Lift `seen`, a hold cpt put itself, because what it was put for has ended (`why`, kept in
+/// the log): under the lock, only if it is still that very hold, and only while neither every
+/// hold nor `decision:unhold` stands — a person who stopped all lifting is not overruled.
+pub fn unhold_ended(root: &Path, state: &Path, seen: &Hold, by: &str, why: &str) -> Result<bool, String> {
+    let _l = lock(state)?;
+    if holds(state)?.iter().any(|x| x.scope == "all" || x.scope == "decision:unhold") {
+        return Ok(false);
+    }
+    lift_locked(root, state, |x| x == seen, &seen.scope, by, Some(why))
 }
 
 /// [`unhold`], with the autonomy lock held by the caller: the holds `which` takes, lifted.
-fn lift_locked(root: &Path, state: &Path, which: impl Fn(&Hold) -> bool, scope: &str, by: &str) -> Result<bool, String> {
+fn lift_locked(root: &Path, state: &Path, which: impl Fn(&Hold) -> bool, scope: &str, by: &str, why: Option<&str>) -> Result<bool, String> {
     let mut h = holds(state)?;
     let n = h.len();
     h.retain(|x| !which(x));
@@ -138,7 +149,11 @@ fn lift_locked(root: &Path, state: &Path, which: impl Fn(&Hold) -> bool, scope: 
         return Ok(false);
     }
     write_json(&holds_path(state), &h)?;
-    audit::append(root, &json!({ "tool": "cpt unhold", "access": "autonomy", "event": "unhold", "scope": scope, "by": by }))?;
+    let mut line = json!({ "tool": "cpt unhold", "access": "autonomy", "event": "unhold", "scope": scope, "by": by });
+    if let Some(why) = why {
+        line["reason"] = json!(why);
+    }
+    audit::append(root, &line)?;
     Ok(true)
 }
 

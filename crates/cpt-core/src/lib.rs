@@ -1,7 +1,17 @@
 //! Pure rules. The host authenticates the caller, resolves labels and records decisions.
+//!
+//! `no_std` with `alloc`: the compiler, not a test, keeps the file system, processes and the
+//! clock out. Tests link `std` for the harness only.
+#![no_std]
 #![forbid(unsafe_code)]
-use std::collections::BTreeSet;
+extern crate alloc;
+#[cfg(test)]
+extern crate std;
 
+use alloc::collections::BTreeSet;
+use alloc::string::String;
+
+pub mod carried;
 pub mod clock;
 pub mod expiry;
 pub mod pattern;
@@ -21,6 +31,7 @@ pub fn intersection<'a>(labels: impl IntoIterator<Item = &'a [String]>) -> Optio
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::borrow::ToOwned;
     #[test]
     fn every_owner_limits_the_result() {
         let a = ["local".to_owned(), "web".to_owned()];

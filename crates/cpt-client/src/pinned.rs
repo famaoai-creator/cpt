@@ -27,14 +27,29 @@ impl Drop for Pinned {
     }
 }
 
-/// The program `prog` (a path, or a name found on PATH) as a file.
+/// The program `prog` (an absolute path, or a name found on PATH) as a file:
+/// [`crate::platform::program`] with this process's PATH, which a pinned program keeps.
 fn resolve(prog: &str) -> Result<PathBuf, String> {
-    if prog.contains('/') || prog.contains(std::path::MAIN_SEPARATOR) {
-        return Ok(PathBuf::from(prog));
+    crate::platform::program_on_path(prog)
+}
+
+/// The program `prog`, resolved as [`pinned_command`] resolves it, when it is the one
+/// pinned by `sha256` (read now: to run it, use [`pinned_command`]).
+pub fn holds(prog: &str, sha256: &str) -> Result<PathBuf, String> {
+    let p = resolve(prog)?;
+    holds_at(&p, &p, sha256)?;
+    Ok(p)
+}
+
+/// Whether the bytes of `file` are the program pinned by `sha256`: the one comparison of a
+/// pin. `shown` names the program in the error (the original, when `file` is its copy).
+pub fn holds_at(file: &Path, shown: &Path, sha256: &str) -> Result<(), String> {
+    let h = crate::sha256_file(file)?;
+    if h.eq_ignore_ascii_case(sha256) {
+        Ok(())
+    } else {
+        Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", shown.display()))
     }
-    std::env::var_os("PATH")
-        .and_then(|path| crate::platform::find_on(prog, &path))
-        .ok_or_else(|| format!("{prog} is not found ({})", crate::platform::SEARCHED))
 }
 
 fn command(path: &Path, original: &str) -> Command {
@@ -113,10 +128,7 @@ pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), Str
     if let Some(src) = crate::platform::system_program(&src) {
         // Not writable, not replaceable: the pin is checked all the same (the file is
         // read now, and what is read is what runs — nothing can switch it after).
-        let h = crate::sha256_file(&src)?;
-        if !h.eq_ignore_ascii_case(sha256) {
-            return Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", src.display()));
-        }
+        holds_at(&src, &src, sha256)?;
         return Ok((command(&src, prog), Pinned { dir: None, program: src }));
     }
     let dir = crate::platform::fresh_private_dir("cpt-pinned").map_err(|e| format!("no private folder for the pinned program: {e}"))?;
@@ -129,10 +141,7 @@ pub fn pinned_command(prog: &str, sha256: &str) -> Result<(Command, Pinned), Str
         // Never inherit special bits or broader write permissions.
         std::fs::set_permissions(&copy, std::fs::Permissions::from_mode(0o500)).map_err(|e| e.to_string())?;
     }
-    let h = crate::sha256_file(&copy)?;
-    if !h.eq_ignore_ascii_case(sha256) {
-        return Err(format!("{} is not the program that was pinned (sha256 {h}, pinned {sha256}): not run", src.display()));
-    }
+    holds_at(&copy, &src, sha256)?;
     Ok((command(&copy, prog), pinned))
 }
 
@@ -246,5 +255,21 @@ mod tests {
         let out = c.args(["-c", "echo \"$0\""]).output().unwrap();
         assert!(out.status.success());
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "/bin/sh");
+    }
+
+    #[test]
+    fn a_pinned_program_is_resolved_as_every_program_cpt_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, h) = script(&dir, "#!/bin/sh\nexit 0\n");
+        assert_eq!(holds(p.to_str().unwrap(), &h), Ok(p.clone()));
+        // A relative path is not run, even where it leads to the pinned program.
+        let here = std::env::current_dir().unwrap();
+        let up: PathBuf = here.components().skip(1).map(|_| "..").collect();
+        let relative = up.join(p.strip_prefix("/").unwrap());
+        assert!(relative.is_file());
+        let e = pinned_command(relative.to_str().unwrap(), &h).unwrap_err();
+        assert!(e.contains("relative path"), "{e}");
+        assert!(holds(relative.to_str().unwrap(), &h).is_err());
+        assert!(holds(p.to_str().unwrap(), &"0".repeat(64)).unwrap_err().contains("pinned"));
     }
 }

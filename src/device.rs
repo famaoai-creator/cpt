@@ -143,12 +143,13 @@ pub fn deliver(config: &crate::seam::Config, device: &str, text: &str, timeout: 
         let file = dir.join("text.txt");
         fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display()))?;
         let argv = backend.plan(&crate::seam::Req::Speak { file: &file }, &file)?;
-        let mut command = std::process::Command::new(&argv[0]);
+        if device != "speaker" && !Path::new(&argv[0]).is_absolute() {
+            return Err(format!("the {device} backend '{}' needs an absolute program path", backend.id));
+        }
+        let program = cpt_client::platform::program_on_path(&argv[0]).map_err(|e| format!("the {device} backend '{}': {e}", backend.id))?;
+        let mut command = std::process::Command::new(program);
         command.args(&argv[1..]);
         if device != "speaker" {
-            if !Path::new(&argv[0]).is_absolute() {
-                return Err(format!("the {device} backend '{}' needs an absolute program path", backend.id));
-            }
             command.env_clear().current_dir(&dir);
         }
         let out = crate::runtime::output_within(command, timeout)?;

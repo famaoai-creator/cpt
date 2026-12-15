@@ -175,7 +175,7 @@ active ──until 到来──▶ 猶予（読むだけ。handover pack はこ�
 |---|---|
 | `src/label.rs` | `until`、`warn`、`grace`、`end`、`[handover.<名前>]` の欄と検査（`keep.rs` と同じく、別の小さなモジュールで検査する） |
 | `src/access.rs` | 期限切れを「active でない」とみなす条件を1つ（今の `status != Active` の判定の隣）。猶予のあいだは、読むだけの役割と同じ狭め方を当てる |
-| `src/autonomy.rs` | 判断 `handover`、tick での期限と猶予の処理、パックの `until_max_days`・`grace_max_days`・`keys_min.handover`・`close_requires_handover` |
+| `src/autonomy.rs`（判断の一覧 `DELEGABLE`）、`src/autonomy/policy.rs`（パックと規則の欄）、`src/autonomy/load.rs`（パックを規則に当てる、`keys_min`）、`src/autonomy/matching.rs`（`until_max_days`・`grace_max_days` の照合）、`src/autonomy/kernel.rs`（`close_requires_handover` の判定）、`src/expiry.rs` の `tick`（`cpt autonomy tick` は `src/cli/autonomy.rs`） | 判断 `handover`、tick での期限と猶予の処理、パックの `until_max_days`・`grace_max_days`・`keys_min.handover`・`close_requires_handover` |
 | `src/cedar.rs`、`schemas/cpt-decisions.cedarschema` | `close` の `context.handed_over`、`handover` の `context`（`to`、`include`、`files`、`refused`） |
 | `src/agenda.rs` | コンパートメントの `until` を `expires` として出す |
 | `src/handover.rs`（新） | plan / pack / verify / list。印の確かめは `share`、フィルタは `send` の段のものを使う |
@@ -200,7 +200,7 @@ active ──until 到来──▶ 猶予（読むだけ。handover pack はこ�
 | 新しく：autonomy/A10（期限から閉じるまで） | 明示状態の検査で、tick・`handover pack`・`ack`・`close`・人の延長が並行に動く | 引き渡しの記録が無いまま、規則による `--delete-data` は起きない（`close_requires_handover`）。`end = "handover"` では、`out/` をすべて含む束より前に close しない。2つの tick が重なっても `compartment-expired` は1回だけ |
 | sessions（起動と終了） | 動いているセッションが日付をまたぐ | 日付が変わったあとのツール呼び出しは、猶予なら読むだけ、猶予が無ければ断る |
 
-実装では（1の分）：新しく C8（`docs/formal/boundaries/c8_expiry_z3.py`）と A10（`docs/formal/autonomy/a10_expiry_tick.py`）を足しました。A10 で、tick が期限切れを読んでから閉じるまでのあいだに人が延ばすと閉じてしまう競合を見つけ、ラベルのロックの中で読み直してから規則に判断させるように直しました。C3・C4・A2・A3・sessions のモデルには手を入れていません。期限の欄の狭める向き（C3・A3）、アクセスの判定（C4）、パックの欄（A2）、日をまたぐセッション（sessions）は、テスト（`tests/expiry.rs`、`src/expiry.rs`、`src/autonomy.rs`）で確かめています。2（引き渡し）の実装では、A2 に `until_max_days` と `close_requires_handover` を、A10 に `end = "handover"` の束づくりと削除を伴う close を足しました。A10 で、tick が引き渡し済みを確かめてから閉じるまでのあいだに受け入れが `out/` に書くと、束の持たないものを消してしまう競合を見つけました。受け入れ（`life::promote`）と `cpt close --delete-data` がラベルのロックを取るように直しました。
+実装では（1の分）：新しく C8（`docs/formal/boundaries/c8_expiry_z3.py`）と A10（`docs/formal/autonomy/a10_expiry_tick.py`）を足しました。A10 で、tick が期限切れを読んでから閉じるまでのあいだに人が延ばすと閉じてしまう競合を見つけ、ラベルのロックの中で読み直してから規則に判断させるように直しました。C3・C4・A2・A3・sessions のモデルには手を入れていません。期限の欄の狭める向き（C3・A3）、アクセスの判定（C4）、パックの欄（A2）、日をまたぐセッション（sessions）は、テスト（`tests/expiry.rs`、`src/expiry.rs`、`src/autonomy/tests.rs`）で確かめています。2（引き渡し）の実装では、A2 に `until_max_days` と `close_requires_handover` を、A10 に `end = "handover"` の束づくりと削除を伴う close を足しました。A10 で、tick が引き渡し済みを確かめてから閉じるまでのあいだに受け入れが `out/` に書くと、束の持たないものを消してしまう競合を見つけました。受け入れ（`life::promote`）と `cpt close --delete-data` がラベルのロックを取るように直しました。
 
 実装では（2・3の分）：
 - 束の id は `<コンパートメント>-<日付>-h<n>` です。一時フォルダに作ってから名前を変えるので、途中の束が宛先に見えることはありません。

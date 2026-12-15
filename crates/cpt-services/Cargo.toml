@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 license = "MIT"
 description = "Queue, dialog, intake and act semantics without host I/O"
+publish = false
 
 [dependencies]
 # The one date arithmetic (`cpt_core::clock`). Siblings never depend on each other; only the

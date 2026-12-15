@@ -58,6 +58,7 @@ pub fn standing(root: &Path, config_dir: &Path, compartment: &str, today: &str) 
     let Some(monthly) = load(config_dir)?.remove(compartment).and_then(|b| b.monthly) else { return Ok(None) };
     let prices = crate::prices::load(config_dir)?
         .ok_or_else(|| crate::CptError::budget(format!("compartment '{compartment}' has a budget, but there is no price list to tell what it spent")))?;
+    let prices = crate::prices::effective(Some(prices));
     let month = &today[..7];
     let since = format!("{month}-01");
     let rows = crate::usage::report(root, Some(&prices), &["compartment"], Some(&since), None)?;

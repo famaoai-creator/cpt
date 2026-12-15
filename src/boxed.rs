@@ -72,8 +72,11 @@ impl Prepared {
     /// End a command started with [`Prepared::spawn`] and everything it started, then the
     /// box (door and scratch).
     pub fn end(&mut self, child: &mut Child) {
-        kill_group(child);
-        let _ = child.wait();
+        // The group's id is the child's pid (process_group(0), or `cpt __session`'s setsid
+        // where the box execs it, as on macOS). Under bwrap the session is bwrap's child's:
+        // killing bwrap ends that child (--die-with-parent), and its watcher then ends the
+        // rest of its group.
+        let _ = crate::platform::end(child, std::time::Instant::now());
         self.stop_proxy();
     }
 
@@ -84,19 +87,6 @@ impl Prepared {
             let _ = std::fs::remove_dir_all(s);
         }
     }
-}
-
-/// End `child` and its process group.
-fn kill_group(child: &mut Child) {
-    #[cfg(unix)]
-    {
-        // The group's id is the child's pid (process_group(0), or `cpt __session`'s setsid
-        // where the box execs it, as on macOS); a negative pid names it. Under bwrap the
-        // session is bwrap's child's: killing bwrap ends that child (--die-with-parent), and
-        // its watcher then ends the rest of its group.
-        crate::platform::stop(child.id(), crate::platform::Stop::Tree);
-    }
-    let _ = child.kill();
 }
 
 impl Drop for Prepared {
@@ -138,11 +128,20 @@ fn net_client() -> Option<Vec<String>> {
 
 /// The hosts a compartment's shell commands may reach: the host connections its label allows.
 pub fn shell_hosts(root: &Path, dir: &Path, config: &Path) -> Result<Vec<String>, String> {
-    let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read the compartment's label: {e}"))?;
-    let label = crate::label::Label::parse(&text)?;
-    let connections = crate::connect::Connections::load(config)?;
     let _ = root;
-    Ok(connections.resolve(&label)?.into_iter().filter(|(_, k)| *k == crate::connect::Kind::Host).map(|(n, _)| n).collect())
+    hosts_of(&label_of(dir)?, config)
+}
+
+/// The label of the compartment at `dir`: one that cannot be read or parsed is an error.
+fn label_of(dir: &Path) -> Result<crate::label::Label, String> {
+    let text = std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).map_err(|e| format!("cannot read the compartment's label: {e}"))?;
+    crate::label::Label::parse(&text)
+}
+
+/// The hosts `label` allows a shell, as the connections in `config` resolve them.
+fn hosts_of(label: &crate::label::Label, config: &Path) -> Result<Vec<String>, String> {
+    let connections = crate::connect::Connections::load(config)?;
+    Ok(connections.resolve(label)?.into_iter().filter(|(_, k)| *k == crate::connect::Kind::Host).map(|(n, _)| n).collect())
 }
 
 /// Prepare `shell_cmd` boxed for the compartment at `dir` in `root`: the Confine as the
@@ -200,7 +199,9 @@ pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state
     read.extend(exe.parent().map(real));
     let mut hide = vec![real(root)];
     hide.extend(cpt_client::env::home().filter(|h| h.is_dir()).map(|h| real(&h)));
-    let hosts = shell_hosts(root, dir, config)?;
+    // Read once: the hosts and the compartment the door records are of the same label.
+    let label = label_of(dir)?;
+    let hosts = hosts_of(&label, config)?;
     let mut c = crate::platform::Confine {
         hide,
         read,
@@ -212,14 +213,7 @@ pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state
         writes_only: true,
     };
     let kind = box_kind(config)?;
-    let door = if hosts.is_empty() {
-        None
-    } else {
-        let compartment = crate::label::Label::parse(&std::fs::read_to_string(dir.join(crate::label::LABEL_FILE)).unwrap_or_default())
-            .map(|l| l.compartment.to_string())
-            .unwrap_or_default();
-        Some(crate::egress::Door::open_with(&exe, &hosts, root, run, &compartment)?)
-    };
+    let door = if hosts.is_empty() { None } else { Some(crate::egress::Door::open_with(&exe, &hosts, root, run, label.compartment.as_str())?) };
     c.egress_proxy = door.as_ref().map(|d| d.port);
     // confine probes the box once and refuses one that cannot carry the door.
     let session = cfg!(unix) && kind.host_session();
@@ -299,8 +293,12 @@ pub fn session_main(tty: bool, argv: &[String]) -> String {
         }
     }
     let Some((program, args)) = argv.split_first() else { return "cpt __session: no program".into() };
+    let resolved = match cpt_client::platform::program_on_path(program) {
+        Ok(p) => p,
+        Err(e) => return format!("cpt __session: {e}"),
+    };
     // Only returns if it could not run.
-    let e = Command::new(program).args(args).exec();
+    let e = Command::new(resolved).args(args).exec();
     format!("cpt __session: {program}: {e}")
 }
 

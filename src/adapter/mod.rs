@@ -50,15 +50,39 @@ pub fn builtin_names() -> &'static [&'static str] {
     NAMES.get_or_init(|| all().iter().map(|a| &*Box::leak(a.describe().name.into_boxed_str())).collect())
 }
 
-/// Where `a`'s program is: `PATH`, then where it installs itself ([`Adapter::install_paths`],
-/// `~/` the person's home).
+/// Where `a`'s program is ([`program_to_run`]), when it is installed.
 pub fn program_path(a: &dyn Adapter) -> Option<std::path::PathBuf> {
-    program_path_on(a, std::env::var_os("PATH").as_deref(), cpt_client::env::home().as_deref())
+    program_to_run(a, None).ok()
 }
 
-/// [`program_path`] with a given `PATH` and home.
+/// The program cpt starts for `a`, as an absolute path: the one its variable names
+/// (`program_var`, a bare name on PATH or an absolute path), else cpt itself (`cpt_exe`) for
+/// an adapter whose program is cpt, else [`program_path_on`] with this process's PATH and the
+/// person's home. Every launch, probe and sign-in use of an agent's program goes through here.
+pub fn program_to_run(a: &dyn Adapter, cpt_exe: Option<&Path>) -> Result<std::path::PathBuf, String> {
+    let d = a.describe();
+    let path = std::env::var_os("PATH");
+    if let Some(named) = std::env::var_os(&d.program_var) {
+        let named = named.to_str().ok_or_else(|| format!("{} is not text", d.program_var))?;
+        return cpt_client::platform::program(named, path.as_deref()).map_err(|e| format!("{}: {e}", d.program_var));
+    }
+    if let Some(exe) = cpt_exe.filter(|_| d.program == "cpt") {
+        return Ok(exe.to_path_buf());
+    }
+    program_path_on(a, path.as_deref(), cpt_client::env::home().as_deref()).ok_or_else(|| {
+        format!("{} ({}) is not installed on this machine ({}); or name its program in {}", d.display, d.program, cpt_client::platform::SEARCHED, d.program_var)
+    })
+}
+
+/// `a`'s program on a given `PATH`, then where it installs itself ([`Adapter::install_paths`],
+/// `~/` read as `home`): each resolved by `cpt_client::platform::program`.
 pub fn program_path_on(a: &dyn Adapter, path: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Option<std::path::PathBuf> {
-    crate::platform::Facts::host().find_on(&a.describe().program, path).or_else(|| install_paths(a, home).into_iter().find(|p| p.is_file()))
+    crate::platform::Facts::host().find_on(&a.describe().program, path).or_else(|| installed_at(a, home).next())
+}
+
+/// The places of [`install_paths`] that hold a program cpt may run, in their order.
+pub fn installed_at(a: &dyn Adapter, home: Option<&Path>) -> impl Iterator<Item = std::path::PathBuf> {
+    install_paths(a, home).into_iter().filter_map(|p| cpt_client::platform::program(p.to_str()?, None).ok())
 }
 
 /// [`Adapter::install_paths`] with `~/` read as `home` (left out without one). An entry

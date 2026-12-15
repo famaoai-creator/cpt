@@ -1,16 +1,16 @@
 schema = "cpt.kit/1"
 name = "software-factory"
-version = 9
-description = "Continuous development loop for any project: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; before the reviewer reads a delivery and again after accept, cpt runs the project's full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, on failed CI and on a conflict with the base, asks for the merge once every check passed (the person's, unless they write a rule for it), follows the base's checks after its own merge and tells the person at once when they fail, and removes the worktree once the PR is merged or closed. What the tests and checks are is the operator's project definition, apart from the kit."
-processes = ["processes/develop.toml"]
+version = 13
+description = "Continuous development loop for any project: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; before the reviewer reads a delivery and again after accept, cpt runs the project's full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, on failed CI and on a conflict with the base, asks for the merge once every check passed (the person's, unless they write a rule for it), follows the base's checks after its own merge and tells the person at once when they fail (and, with a watch opened, whoever broke the base), and removes the worktree once the PR is merged or closed. What the tests and checks are is the operator's project definition, apart from the kit."
+processes = ["processes/develop.toml", "processes/watch-base.toml"]
 skills = ["skills/implementer", "skills/scout"]
 programs = ["bin/dev-mcp.py", "bin/factory-status.py"]
 
 # The pull request, followed while the matter waits on it: its review (the fact pr.review:
-# merged, closed, changes_requested, approved) and its CI (pr.checks: failed, passed,
+# merged, closed, changes_requested, approved) and its CI (pr.checks: failed, not_run, passed,
 # conflict, none, incomplete, unknown); after a merge, the base's checks too (merge.checks for
 # the commit the factory's merge made, base.checks for the base branch now: passed, failed,
-# unknown). Reads api.github.com only, through cpt's door, with
+# not_run, unknown). not_run: a check ended without running (cancelled, no runner). Reads api.github.com only, through cpt's door, with
 # the compartment's github secret.
 # Where the factory opens pull requests with your own account, let your comments ask for
 # changes: in sources.toml add "--ask-by", "<your login>" to the command (see the README).
@@ -25,6 +25,11 @@ label = """
 allow = ["factory-llm", "dev"]
 
 [intake.issues]
+kind = "drop"
+
+# A file put in inbox/watch/ opens one watch of the base (process watch-base): the person is told
+# when the base breaks, whoever broke it, not only when a merge runs into it. One is enough.
+[intake.watch]
 kind = "drop"
 
 [recipe.fix]
@@ -86,6 +91,10 @@ connections = []
 [process.develop]
 file = "develop.toml"
 sha256 = "filled-by-cpt-kit-status"
+
+[process.watch-base]
+file = "watch-base.toml"
+sha256 = "filled-by-cpt-kit-status"
 """
 connections = """
 [factory-llm]
@@ -98,7 +107,7 @@ kind = "llm"
 kind = "connector"
 command = "python3"
 args = ["<config>/kits/software-factory/bin/dev-mcp.py"]
-effects = { "test" = "reversible", "checks" = "reversible", "project" = "reversible", "remove" = "reversible", "rename" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "ci_notes" = "reversible", "rerun_failed" = "reversible", "merge_notes" = "reversible", "merge" = "irreversible", "base_checks" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
+effects = { "test" = "reversible", "checks" = "reversible", "project" = "reversible", "remove" = "reversible", "rename" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "ci_notes" = "reversible", "rerun_failed" = "reversible", "merge_notes" = "reversible", "merge" = "irreversible", "base_checks" = "reversible", "watch_base" = "reversible", "rerun_not_run" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
 env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_TREES = "{compartment}/trees", DEV_MCP_REVIEWS = "{compartment}/work/reviews", DEV_MCP_NOTES = "{compartment}/work/changes", DEV_MCP_FAILURES = "{compartment}/work/failures", DEV_MCP_KEPT = "{compartment}/work/removed" }
 # remove and rename change one file of a matter's tree. A removed file git does not hold as it
 # is (never committed, or changed since) is first copied to DEV_MCP_KEPT/<matter>/<time>/<path>;
@@ -122,6 +131,9 @@ env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{com
 # secrets, GH_TOKEN = "{secret:github}" (cpt secret set <compartment> github).
 # DEV_MCP_MERGE_METHOD (merge; or squash, rebase): how `merge` merges, as the repository allows.
 # DEV_MCP_ASK_BY = "<your login>": with the source's --ask-by, the same accounts.
+# DEV_MCP_NOT_RUN_RERUNS (2) / DEV_MCP_NOT_RUN_WAIT_MINUTES (10, at most 20): how many times
+# checks that did not run (cancelled, no runner) are asked to run again per commit, and the wait
+# after they ended before each time (rerun_not_run).
 """
 autonomy = """
 # The verification test run is local, reversible, and bounded by the connector. So is removing
@@ -129,16 +141,27 @@ autonomy = """
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
-tools = ["workspace", "test", "checks", "project", "remove", "rename", "review_notes", "ci_notes", "merge_notes", "base_checks"]
+tools = ["workspace", "test", "checks", "project", "remove", "rename", "review_notes", "ci_notes", "merge_notes", "base_checks", "watch_base"]
 mode = "live"
 
 # Removing a matter's tree once its pull request is merged or closed: the connector checks
-# the PR's state itself and refuses otherwise, so nothing still wanted is lost. (release,
-# which removes a tree whatever its PR, stays the person's.)
+# the PR's state itself and refuses otherwise, so nothing still wanted is lost.
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
 tools = ["tidy"]
+irreversible = true
+mode = "live"
+
+# Releasing an ended matter's tree (develop.toml's end, asked once the matter ended however
+# it ended): what the tree held uncommitted is saved first as work/removed/<matter>.patch with
+# its base commit, and without that folder the connector removes nothing. A matter's session
+# asks only for what its state lists, and no state lists release: an ended matter asks for its
+# own tree only. Without this rule each ended matter's release waits for you (cpt queue).
+[[rule]]
+decision = "act"
+compartment = "<compartment>"
+tools = ["release"]
 irreversible = true
 mode = "live"
 
@@ -150,7 +173,9 @@ mode = "live"
 # tools = ["publish"]
 # mode = "live"
 # The same for running a commit's failed CI jobs again (tools = ["rerun_failed"]), which the
-# connector does at most once per commit.
+# connector does at most once per commit, and for running again checks that did not run
+# (tools = ["rerun_not_run"]: cancelled, no runner), at most DEV_MCP_NOT_RUN_RERUNS times per
+# commit, of the pull request, the base or the factory's merge.
 #
 # Merging waits for the person (cpt queue, or GitHub's button) unless they hand it to a rule.
 # The connector merges only the factory's own pull request, at the commit that was checked, with

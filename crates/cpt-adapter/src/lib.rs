@@ -327,6 +327,9 @@ pub struct ModelLimit {
     /// before ids). `None`: the adapter does not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tier: Option<String>,
+    /// Standard API rates in billionths of a US dollar per token.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub price: Option<pricing::ListPrice>,
 }
 
 /// The tiers a model may be placed in, fastest first.
