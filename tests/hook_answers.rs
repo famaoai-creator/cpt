@@ -2,9 +2,10 @@
 //! session stopped at its start, and the refusal's reason read back. What is decided stays
 //! cpt's; only the way it is said is the adapter's (see `the_stop_hook_*` in mail.rs for
 //! `Stop`).
-use cpt::adapter::{by_name, HookOut};
+use cpt::adapter::{by_name, Adapter, HookOut, Launch, Reach, Rules};
 use cpt::hook::{self, HookEnv};
 use serde_json::json;
+use std::path::Path;
 #[path = "support/tree.rs"]
 mod tree;
 
@@ -51,14 +52,14 @@ fn a_refused_call_is_said_in_each_agents_terms() {
     let claude = json!({ "hook_event_name": "PreToolUse", "cwd": cwd, "session_id": "c", "tool_name": "NoSuchTool", "tool_input": {} }).to_string();
     let out = hook::run(by_name("claude").unwrap(), &claude, &env, &cwd);
     let stdout = out.stdout.unwrap();
-    let why = hook::denied_reason(&stdout).expect("refused");
+    let why = cpt::adapter::claude_denied_reason(&stdout).expect("refused");
     assert_eq!(
         stdout,
         format!(r#"{{"hookSpecificOutput":{{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":{}}}}}"#, s(&why))
     );
     assert_eq!((out.stderr, out.exit), (None, 0));
-    assert_eq!(hook::pre_tool_use(&claude, &env), Some(stdout.clone()), "the Claude Code hook says the same");
-    assert_eq!(hook::denied_reason(r#"{"decision":"block"}"#), None);
+    assert_eq!(test_hook::pre_tool_use(&claude, &env), Some(stdout.clone()), "the Claude Code hook says the same");
+    assert_eq!(cpt::adapter::claude_denied_reason(r#"{"decision":"block"}"#), None);
 
     let agy = json!({ "hookEventName": "PreToolUse", "cwd": cwd, "conversationId": "c", "toolCall": { "name": "no_such_tool", "args": {} } }).to_string();
     let out = hook::run(by_name("agy").unwrap(), &agy, &env, &cwd);
@@ -66,10 +67,58 @@ fn a_refused_call_is_said_in_each_agents_terms() {
     assert_eq!(out, HookOut { stdout: Some(format!(r#"{{"decision":"deny","reason":{}}}"#, s(&why))), stderr: Some(why), exit: 0 });
     // Read by the Claude adapter, the same payload names no tool: refused all the same.
     let out = hook::run(by_name("claude").unwrap(), &agy, &env, &cwd);
-    let why = hook::denied_reason(&out.stdout.unwrap()).unwrap();
+    let why = cpt::adapter::claude_denied_reason(&out.stdout.unwrap()).unwrap();
     assert!(why.contains("missing tool_name and hook_event_name") && why.contains("rebuild it from adapters/builtin-wasm"), "{why}");
     // A payload that names its event but no tool is refused without the rebuild hint.
     let no_tool = json!({ "hook_event_name": "PreToolUse", "cwd": cwd, "session_id": "c" }).to_string();
-    let why = hook::denied_reason(&hook::run(by_name("claude").unwrap(), &no_tool, &env, &cwd).stdout.unwrap()).unwrap();
+    let why = cpt::adapter::claude_denied_reason(&hook::run(by_name("claude").unwrap(), &no_tool, &env, &cwd).stdout.unwrap()).unwrap();
     assert!(why.ends_with("missing tool_name"), "{why}");
 }
+
+/// An adapter that panics while translating or rendering. A panic must still be a refusal:
+/// agents can read a crashed hook as no answer and run the tool.
+#[derive(Debug)]
+struct PanicAdapter {
+    inner: cpt::adapter::builtin::claude::Claude,
+    translate: bool,
+    render: bool,
+}
+
+impl Adapter for PanicAdapter {
+    fn describe(&self) -> cpt::adapter::Describe {
+        self.inner.describe()
+    }
+    fn launch(&self, rules: &Rules) -> Result<Launch, String> {
+        self.inner.launch(rules)
+    }
+    fn classify(&self, tool: &str, input: &serde_json::Value, cwd: &Path) -> Result<Reach, String> {
+        self.inner.classify(tool, input, cwd)
+    }
+    fn render(&self, deny: Option<&str>) -> HookOut {
+        if self.render {
+            panic!("render panic")
+        }
+        self.inner.render(deny)
+    }
+    fn translate_hook(&self, payload: &mut serde_json::Value) {
+        if self.translate {
+            panic!("translate panic")
+        }
+        self.inner.translate_hook(payload)
+    }
+}
+
+#[test]
+fn an_adapter_panic_is_a_refusal_not_a_crash() {
+    let input = json!({ "hook_event_name": "PreToolUse", "cwd": "/tmp", "session_id": "c", "tool_name": "NoSuchTool", "tool_input": {} }).to_string();
+    for (translate, render) in [(true, false), (false, true)] {
+        let adapter = PanicAdapter { inner: cpt::adapter::builtin::claude::Claude, translate, render };
+        let out = hook::run(&adapter, &input, &HookEnv::default(), Path::new("/tmp"));
+        assert_eq!(out.stderr.as_deref(), Some("compartment check crashed, refusing"));
+        assert_eq!(out.exit, 2);
+        assert_eq!(out.stdout.as_deref(), Some(cpt::adapter::fallback_deny("compartment check crashed, refusing").as_str()));
+    }
+}
+
+#[path = "support/hook.rs"]
+mod test_hook;

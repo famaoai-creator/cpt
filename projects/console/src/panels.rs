@@ -235,10 +235,7 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
 /// the face reads RFC 3339 (a bare number would be taken for milliseconds).
 pub(crate) fn when(v: &Value) -> Value {
     match v.as_i64() {
-        Some(t) => {
-            let (d, s) = (t.div_euclid(86_400), t.rem_euclid(86_400));
-            json!(format!("{}T{:02}:{:02}:{:02}Z", crate::civil(d), s / 3600, s / 60 % 60, s % 60))
-        }
+        Some(t) => json!(cpt_client::rfc3339_unix(t)),
         None if v.is_string() => v.clone(),
         None => Value::Null,
     }

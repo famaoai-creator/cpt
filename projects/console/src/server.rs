@@ -85,9 +85,7 @@ fn err(status: u16, msg: impl Into<String>) -> Response {
 }
 
 fn key() -> Result<String, String> {
-    let mut b = [0u8; 24];
-    getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    cpt_client::random_hex(24)
 }
 
 fn decode(s: &str) -> String {

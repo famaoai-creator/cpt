@@ -980,9 +980,7 @@ pub struct AuditCopied {
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    cpt_client::files::replace(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// A copy of the audit log held against the tree's (`cpt.audit-against/1`).

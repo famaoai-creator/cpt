@@ -43,8 +43,8 @@ impl Tree {
     fn call(&self, run: &str, role: Option<&str>, tool: &str, input: Value) -> Option<String> {
         let payload = json!({ "cwd": self.p("b"), "session_id": format!("c-{run}"), "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": input });
         let env = hook::HookEnv { session: Some("company-b"), run: Some(run), role, ..Default::default() };
-        let out = hook::pre_tool_use(&payload.to_string(), &env)?;
-        Some(hook::denied_reason(&out).unwrap_or(out))
+        let out = test_hook::pre_tool_use(&payload.to_string(), &env)?;
+        Some(cpt::adapter::claude_denied_reason(&out).unwrap_or(out))
     }
     fn write(&self, run: &str, rel: &str) -> Option<String> {
         self.call(run, None, "Write", json!({ "file_path": self.p(rel), "content": "THE-CONTENT-7731" }))
@@ -144,14 +144,12 @@ fn what_the_operator_tells_a_session_carries_what_it_was_declared_to() {
     // The session gets it when it would stop, marked as from outside.
     let stop = json!({ "cwd": t.p("b"), "session_id": "c-run-t", "hook_event_name": "Stop" });
     let env = hook::HookEnv { session: Some("company-b"), run: Some("run-t"), ..Default::default() };
-    let out = hook::stop(&stop.to_string(), &env, &t.p("b")).unwrap();
-    let v: Value = serde_json::from_str(out.stdout.as_deref().unwrap()).unwrap();
-    assert_eq!(v["decision"], "block");
-    let reason = v["reason"].as_str().unwrap();
+    let Some(cpt::adapter::HookEventAnswer::TellBeforeStop { reason }) = hook::stop(&stop.to_string(), &env, &t.p("b")) else {
+        panic!("a message from outside holds the stop once")
+    };
     assert!(reason.contains("A's unit price is 1200") && reason.contains(&id) && reason.contains("outside"), "{reason}");
     // Once.
-    let again = hook::stop(&stop.to_string(), &env, &t.p("b")).unwrap();
-    assert!(again.stdout.is_none());
+    assert_eq!(hook::stop(&stop.to_string(), &env, &t.p("b")), Some(cpt::adapter::HookEventAnswer::Quiet));
 
     // What it writes now carries A's information, and so do its answers.
     assert_eq!(t.write("run-t", "b/offer.md"), None);
@@ -260,3 +258,6 @@ fn reference_lookup_is_scoped_and_reports_recorded_lifecycle_only() {
     assert_eq!(query("workflow:same")["items"][0]["status"], "ended");
     assert_eq!(query("workflow:absent")["items"], json!([]));
 }
+
+#[path = "support/hook.rs"]
+mod test_hook;

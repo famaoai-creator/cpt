@@ -2,7 +2,7 @@ use super::{Cpt, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::io::Read;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::AsyncReadExt;
@@ -62,12 +62,14 @@ fn read_schedule(tick: &Value, folder: &str, client: &Cpt) -> Result<Schedule> {
     }
     let bytes = match (tick.get("calendar_snapshot"), tick.get("calendar_provider")) {
         (Some(_), None) => {
-            let mut bytes = Vec::new();
-            std::fs::File::open(Cpt::path_setting(tick, "calendar_snapshot")?)?.take(MAX_CALENDAR_BYTES + 1).read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > MAX_CALENDAR_BYTES {
-                return Err("calendar snapshot exceeds 256 KiB".into());
-            }
-            bytes
+            let file = std::fs::File::open(Path::new(Cpt::path_setting(tick, "calendar_snapshot")?))?;
+            cpt_client::files::read_at_most(file, MAX_CALENDAR_BYTES).map_err(|e| {
+                if cpt_client::files::too_large(&e).is_some() {
+                    "calendar snapshot exceeds 256 KiB".into()
+                } else {
+                    e.to_string()
+                }
+            })?
         }
         (None, Some(provider)) => {
             let executable = Cpt::path_setting(provider, "command")?;

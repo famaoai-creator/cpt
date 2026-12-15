@@ -140,11 +140,7 @@ impl Handle {
         let dir = directory(state, root);
         platform::create_private_dir(&dir).map_err(|e| e.to_string())?;
         let id = match action {
-            Action::Submit => {
-                let mut random = [0; 16];
-                getrandom::getrandom(&mut random).map_err(|e| e.to_string())?;
-                random.iter().map(|b| format!("{b:02x}")).collect()
-            }
+            Action::Submit => cpt_client::random_hex(16)?,
             Action::Poll(id) | Action::Resume(id) => id.clone(),
             Action::Wait => return Err("expected asynchronous job".into()),
         };

@@ -10,7 +10,6 @@ use cpt_perception::media::{self, Authentication, Post};
 use cpt_perception::GenerationModel;
 use serde_json::{json, Value};
 use std::{
-    io::Read,
     path::Path,
     time::{Duration, Instant},
 };
@@ -158,9 +157,15 @@ fn normalize_image(bytes: Vec<u8>, strip_metadata: bool) -> Result<Vec<u8>, Stri
 }
 
 pub(crate) fn read_prompt(input: &Path) -> Result<String, String> {
-    let mut prompt = String::new();
-    std::fs::File::open(input).map_err(|e| e.to_string())?.take(262145).read_to_string(&mut prompt).map_err(|_| "expected UTF-8 prompt")?;
-    if prompt.len() > 262144 || prompt.trim().is_empty() {
+    let bytes = cpt_client::files::read_file_at_most(input, 262144).map_err(|e| {
+        if cpt_client::files::too_large(&e).is_some() {
+            "expected a nonempty prompt up to 256 KiB".to_owned()
+        } else {
+            e.to_string()
+        }
+    })?;
+    let prompt = String::from_utf8(bytes).map_err(|_| "expected UTF-8 prompt")?;
+    if prompt.trim().is_empty() {
         return Err("expected a nonempty prompt up to 256 KiB".into());
     }
     Ok(prompt)
@@ -346,5 +351,23 @@ mod resolve_tests {
             let error = resolved(&provider, Verb::Image).unwrap_err();
             assert!(error.starts_with(message), "{provider}: {error}");
         }
+    }
+}
+
+#[cfg(test)]
+mod prompt_tests {
+    #[test]
+    fn a_prompt_is_bounded_while_it_is_read_not_after_being_cut_short() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("prompt.txt");
+        let mut exact = "a".repeat(262142);
+        exact.push('é');
+        assert_eq!(exact.len(), 262144);
+        std::fs::write(&path, exact).unwrap();
+        assert_eq!(super::read_prompt(&path).unwrap().len(), 262144);
+        std::fs::write(&path, format!("{}x", "a".repeat(262144))).unwrap();
+        assert_eq!(super::read_prompt(&path).unwrap_err(), "expected a nonempty prompt up to 256 KiB");
+        std::fs::write(&path, [0xff]).unwrap();
+        assert_eq!(super::read_prompt(&path).unwrap_err(), "expected UTF-8 prompt");
     }
 }

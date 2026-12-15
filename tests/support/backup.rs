@@ -85,7 +85,7 @@ impl T {
     pub fn home(&self) -> PathBuf {
         self.state.join("agents/company-a")
     }
-    /// A Claude session in A (run `run`, conversation `conv`) reads B's price: its transcript
+    /// An agent session in A (run `run`, conversation `conv`) reads B's price: its transcript
     /// lies in A's Claude folder, and it writes `note` into the agent's memory.
     pub fn session_reads_b(&self, run: &str, conv: &str, note: &str) {
         self.w("b/share/company-a/price.md", "B's price");
@@ -96,7 +96,7 @@ impl T {
         let call = |event: &str, tool: &str, file: Option<PathBuf>| {
             let payload = serde_json::json!({ "cwd": self.root.join("a"), "session_id": conv, "hook_event_name": event, "tool_name": tool,
                                               "tool_input": { "file_path": file, "content": "x" } });
-            assert_eq!(hook::pre_tool_use(&payload.to_string(), &env), None, "{event} {tool}");
+            assert_eq!(hook::check(&adapter::builtin::claude::Claude, &payload.to_string(), &env, &self.root.join("a")), None, "{event} {tool}");
         };
         call("SessionStart", "", None);
         call("PreToolUse", "Read", Some(self.root.join("b/share/company-a/price.md")));

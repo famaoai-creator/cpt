@@ -228,7 +228,7 @@ fn the_permission_includes_where_the_data_came_from() {
     fs::write(dir.path().join("connections.toml"), connections()).unwrap();
     let env = perceive::Env { config_dir: Some(dir.path()), state_dir: &t.state };
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
     // B's own file: B allows cloud-md, and the operator's engine comes first.
     t.w("b/own.md", "B own");
     let p = perceive::perceive(Verb::Read, &t.p("b/own.md"), None, &t.p("b"), &who, &env).unwrap();
@@ -244,7 +244,7 @@ fn perception_obeys_the_compartments_and_is_logged() {
     let t = Tree::new();
     let env = perceive::Env { config_dir: None, state_dir: &t.state };
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
     let err = perceive::perceive(Verb::Read, &t.p("a/secret.md"), None, &t.p("b"), &who, &env).unwrap_err();
     assert!(err.contains("may not read"), "{err}");
     perceive::perceive(Verb::Read, &t.p("a/to-b/price.md"), None, &t.p("b"), &who, &env).unwrap();
@@ -273,7 +273,7 @@ fn office_files_are_read_without_extra_tools() {
     assert!(ok.success());
     let env = perceive::Env { config_dir: None, state_dir: &t.state };
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: None, session: Some(&b) };
     let p = perceive::perceive(Verb::Read, &out, None, &t.p("b"), &who, &env).unwrap();
     assert_eq!(p.text, "## slide 1\n売上 & 利益 計画\n次\n## slide 2\n第二\n");
     let legacy = perceive::act(Verb::Read, &out, None, &t.p("b"), &who, &env, &perceive::Pick::parse(Some("ooxml"), None).unwrap()).unwrap();
@@ -293,7 +293,7 @@ fn pdfs_are_read_by_the_builtin_document_engine() {
     fs::copy(fixture, &out).unwrap();
     let env = perceive::Env { config_dir: None, state_dir: &t.state };
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: None, session: Some(&b) };
     let p = perceive::perceive(Verb::Read, &out, None, &t.p("b"), &who, &env).unwrap();
     assert_eq!((p.engine.as_str(), p.builtin), ("document", true));
     assert!(p.text.contains("これは PDF の本文です。"));
@@ -311,7 +311,7 @@ fn embedded_image_extraction_is_a_judged_and_audited_write() {
     let deck = t.p("b/deck-image.pptx");
     fs::copy(fixture, &deck).unwrap();
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
 
     let written = perceive::write_extracted_images(&deck, Path::new("extracted"), &t.p("b"), &who).unwrap();
     assert_eq!(written.len(), 1);
@@ -341,7 +341,7 @@ fn url_read_is_refused_without_the_web_connection_before_any_network() {
     let t = Tree::new();
     let env = perceive::Env { config_dir: None, state_dir: &t.state };
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
     // company-b's label does not allow 'web': the fetch must be refused before connecting.
     let err = perceive::read_url("https://example.com/document.pdf", &t.p("b"), &who, &env).unwrap_err();
     assert!(err.message.contains("'web'"), "{err}");
@@ -358,7 +358,7 @@ fn document_operations_are_judged_atomic_and_audited() {
     let input = t.p("b/report.pdf");
     fs::copy(fixture, &input).unwrap();
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
     let output = t.p("b/work/renamed.pdf");
     fs::create_dir_all(t.p("b/work")).unwrap();
 
@@ -434,7 +434,7 @@ fn document_digest_reports_structure_and_is_audited() {
     let input = t.p("b/report.pdf");
     fs::copy(fixture, &input).unwrap();
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
     let digest = cpt::document::digest(&input, &t.p("b"), &who).unwrap();
     assert_eq!(digest["schema"], "cpt.document-digest/1");
     assert_eq!(digest["format"], "pdf");
@@ -473,7 +473,7 @@ fn document_diff_rejects_oversize_input_before_parsing() {
     let input = t.p("b/large.txt");
     fs::File::create(&input).unwrap().set_len(cpt_document::ops::MAX_OP_INPUT_BYTES as u64 + 1).unwrap();
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
     let err = cpt::document::diff(&input, &input, &t.p("b"), &who).unwrap_err();
     assert!(err.contains("exceeds 256 MiB"), "{err}");
 }
@@ -490,7 +490,7 @@ fn document_diff_compares_as_cpt_reads_and_is_audited() {
     let (changed, _) = cpt_document::ops::pdf_metadata(&bytes, &[("title".into(), "変わった題名".into())]).unwrap();
     fs::write(&after, changed).unwrap();
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
 
     let diff = cpt::document::diff(&before, &after, &t.p("b"), &who).unwrap();
     assert_eq!(diff["schema"], "cpt.document-diff/1");
@@ -519,7 +519,7 @@ fn pdf_stamp_runs_as_a_governed_operation() {
     fs::copy(png, &stamp).unwrap();
     fs::create_dir_all(t.p("b/work")).unwrap();
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
 
     let output = t.p("b/work/stamped.pdf");
     let inputs: [&Path; 2] = [input.as_path(), stamp.as_path()];
@@ -543,7 +543,7 @@ fn pptx_filter_removes_slides_as_a_governed_operation() {
     fs::copy(fixture, &input).unwrap();
     fs::create_dir_all(t.p("b/work")).unwrap();
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
 
     let output = t.p("b/work/filtered.pptx");
     let inputs: [&Path; 1] = [input.as_path()];
@@ -599,7 +599,7 @@ fn speak_writes_only_into_the_own_compartment() {
     let t = Tree::new();
     let env = perceive::Env { config_dir: None, state_dir: &t.state };
     let b = Tree::b();
-    let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: None, session: Some(&b) };
     let err = perceive::perceive(Verb::Speak, &t.p("b/notes.txt"), Some(&t.p("a/out.aiff")), &t.p("b"), &who, &env).unwrap_err();
     assert!(err.contains("may not write"), "{err}");
 }
@@ -698,7 +698,7 @@ fn what_mcp_reads_tags_what_the_same_run_writes() {
         "tool_name": "Write", "tool_input": { "file_path": t.p("b/summary.md") },
     });
     let env = hook::HookEnv { session: Some("company-b"), state_dir: None, run: Some("run-9"), ..Default::default() };
-    assert_eq!(hook::pre_tool_use(&payload.to_string(), &env), None);
+    assert_eq!(test_hook::pre_tool_use(&payload.to_string(), &env), None);
     let last = audit::read(&t.root, None, Some(1)).unwrap().remove(0);
     assert_eq!(last["derived_from"][0]["owner"], "company-a");
 }
@@ -741,7 +741,7 @@ fn every_tool_is_judged_by_what_it_reaches() {
     let call = |tool: &str| {
         let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.p("b"),
                               "tool_name": tool, "tool_input": { "x": 1 } });
-        hook::pre_tool_use(&payload.to_string(), &env)
+        test_hook::pre_tool_use(&payload.to_string(), &env)
     };
     for inside in ["Bash", "Task", "TodoWrite", "mcp__cpt__read"] {
         assert_eq!(call(inside), None, "{inside}");
@@ -766,7 +766,7 @@ fn every_tool_is_judged_by_what_it_reaches() {
     let free = hook::HookEnv::default();
     let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s2", "cwd": "/tmp",
                           "tool_name": "SomeNewTool", "tool_input": {} });
-    assert_eq!(hook::pre_tool_use(&payload.to_string(), &free), None);
+    assert_eq!(test_hook::pre_tool_use(&payload.to_string(), &free), None);
 }
 
 #[test]
@@ -787,7 +787,7 @@ fn a_session_keeps_its_own_memory_and_cannot_see_others() {
     let call = |tool: &str, input: serde_json::Value| {
         let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.p("b"),
                               "tool_name": tool, "tool_input": input });
-        hook::pre_tool_use(&payload.to_string(), &env)
+        test_hook::pre_tool_use(&payload.to_string(), &env)
     };
     let denied = |o: Option<String>| o.is_some_and(|s| s.contains("\"deny\""));
     assert!(!denied(call("Write", json!({ "file_path": own.join("memory.md") }))));
@@ -859,7 +859,7 @@ fn claude_ai_connectors_are_allowed_one_by_one_or_all_at_once() {
     let call = |tool: &str| {
         let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.p("b"),
                               "tool_name": tool, "tool_input": { "q": 1 } });
-        hook::pre_tool_use(&payload.to_string(), &env)
+        test_hook::pre_tool_use(&payload.to_string(), &env)
     };
     t.w("b/.label.toml", "compartment = \"company-b\"\nallow = [\"claude-ai:Gmail\", \"claude-ai:google-drive\"]\n");
     assert_eq!(call("mcp__claude_ai_Gmail__search_threads"), None);
@@ -878,7 +878,7 @@ fn claude_ai_connectors_are_allowed_one_by_one_or_all_at_once() {
     let role_env = hook::HookEnv { session: Some("company-b"), role: Some("mail"), reads: Some(&reads), ..Default::default() };
     let as_role = |tool: &str| {
         let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s2", "cwd": t.p("b"), "tool_name": tool, "tool_input": {} });
-        hook::pre_tool_use(&payload.to_string(), &role_env)
+        test_hook::pre_tool_use(&payload.to_string(), &role_env)
     };
     assert_eq!(as_role("mcp__claude_ai_Gmail__search"), None);
     assert!(as_role("mcp__claude_ai_Slack__post").is_some());
@@ -949,3 +949,6 @@ fn pdf_overlays_reject_ignored_flags_and_extra_inputs_before_reading() {
         assert!(!t.p("b/out.pdf").exists() && !t.p("b/other.pdf").exists());
     }
 }
+
+#[path = "support/hook.rs"]
+mod test_hook;

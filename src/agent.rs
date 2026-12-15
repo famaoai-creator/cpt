@@ -135,7 +135,7 @@ fn says(heard: Result<Heard, String>, fail_closed: bool) -> HookSays {
     match heard {
         Ok(Heard { cut: true, .. }) => HookSays { deny: Some("the hook's answer was cut, so the call is refused".into()), block: None },
         Ok(Heard { out, ok, cut: false }) => {
-            if let Some(r) = crate::hook::denied_reason(&out) {
+            if let Some(r) = crate::adapter::fallback_denied_reason(&out) {
                 return HookSays { deny: Some(r), block: None };
             }
             let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);

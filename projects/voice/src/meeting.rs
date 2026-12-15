@@ -72,11 +72,14 @@ pub(super) fn activity(wav: &Path, vad: super::audio::VoiceActivity) -> Result<V
 }
 
 pub(super) fn timeline(settings: &Value, folder: &Path, path: &Path, provider: &str) -> Result<Value> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?.take(64 * 1024 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > 64 * 1024 {
-        return Err("meeting timeline exceeded 64 KiB".into());
-    }
+    let file = std::fs::File::open(path)?;
+    let bytes = cpt_client::files::read_at_most(file, 64 * 1024).map_err(|e| {
+        if cpt_client::files::too_large(&e).is_some() {
+            "meeting timeline exceeded 64 KiB".into()
+        } else {
+            e.to_string()
+        }
+    })?;
     transcribe_intervals(settings, folder, serde_json::from_slice(&bytes)?, provider, false)
 }
 
@@ -371,10 +374,9 @@ pub(super) fn memo(exe: &str, settings: &Value, folder: &Path, id: &str, provide
 
 fn verify_capture(wav: &Path, expected: Option<&str>) -> Result<()> {
     if let Some(expected) = expected {
-        use sha2::{Digest, Sha256};
-        let mut hasher = Sha256::new();
+        let mut hasher = cpt_client::Sha256::new();
         let bytes = std::io::copy(&mut std::fs::File::open(wav)?.take(64 * 1024 * 1024 + 1), &mut hasher)?;
-        if bytes > 64 * 1024 * 1024 || format!("{:x}", hasher.finalize()) != expected {
+        if bytes > 64 * 1024 * 1024 || hasher.finish_hex() != expected {
             return Err("meeting artifact no longer matches its recorded SHA-256".into());
         }
     }

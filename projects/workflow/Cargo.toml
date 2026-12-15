@@ -6,10 +6,8 @@ publish = false
 
 [dependencies]
 cpt-client = { path = "../../crates/cpt-client" }
-getrandom = "0.2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
 tempfile = "3"
 
 [target.'cfg(unix)'.dependencies]

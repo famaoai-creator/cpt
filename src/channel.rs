@@ -643,7 +643,7 @@ pub fn write_json(p: &Path, v: &Value) -> Result<(), String> {
     if let Some(d) = p.parent() {
         crate::platform::create_private_dir(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     }
-    crate::intake::write_new(p, cpt_adapter::pretty(v).as_bytes()).map_err(|e| format!("cannot write {e}"))
+    crate::intake::write_whole(p, cpt_adapter::pretty(v).as_bytes()).map_err(|e| format!("cannot write {e}"))
 }
 
 fn folder(root: &Path, c: &CompartmentId) -> Result<(PathBuf, Label), crate::CptError> {
@@ -1323,14 +1323,11 @@ fn land(root: &Path, dir: &Path, c: &CompartmentId, channel: &str, place: &str, 
     let p = dir.join(crate::life::INBOX).join(inbox).join(name);
     let bytes =
         cpt_adapter::pretty(&json!({ "channel": channel, "place": place, "from": m.user, "id": m.id, "thread": m.thread, "text": m.text })).into_bytes();
-    // Written beside the inbox and moved in whole: a poll of the inbox never sees half of it.
-    let tmp = dir.join(crate::life::INBOX).join(format!(".{inbox}.landing.json"));
-    write_json(&tmp, &serde_json::from_slice(&bytes).map_err(|e| e.to_string())?)?;
-    let bytes = fs::read(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    // Appear in the inbox whole: a poll never sees half of it.
     if let Some(d) = p.parent() {
         fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
-    fs::rename(&tmp, &p).map_err(|e| format!("{}: {e}", p.display()))?;
+    cpt_client::files::replace_private(&p, &bytes).map_err(|e| format!("{}: {e}", p.display()))?;
     audit::append(
         root,
         &json!({ "tool": "cpt channel", "access": "write", "allowed": true, "event": "received", "path": p, "compartment": c,

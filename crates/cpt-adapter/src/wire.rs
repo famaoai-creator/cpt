@@ -17,13 +17,17 @@
 //! cpt_adapter::export!(cpt_adapter::builtin::devin::Devin);
 //! ```
 
-use crate::{Adapter, Rules};
+use crate::{Adapter, HookEventAnswer, Rules};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 
 /// The version of this protocol; cpt refuses a module with another.
 pub const ABI_VERSION: u32 = 1;
+
+/// Optional requests supported by this wire dispatcher. Missing on legacy guests.
+/// This advertises protocol support only, never an authorization.
+pub const CAPABILITIES: &[&str] = &["render_event", "program_version", "usage_limit"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "snake_case")]
@@ -39,6 +43,12 @@ pub enum Request {
     },
     Render {
         deny: Option<String>,
+    },
+    /// A module built before this answers it as a bad request: the host falls back to
+    /// the legacy event form plus `TranslateAnswer`.
+    RenderEvent {
+        event: String,
+        answer: HookEventAnswer,
     },
     Ask {
         resume: Option<String>,
@@ -98,10 +108,15 @@ pub enum Request {
 pub fn serve(adapter: &dyn Adapter, request: &[u8]) -> Vec<u8> {
     let answer = match serde_json::from_slice::<Request>(request) {
         Err(e) => Err(format!("bad request: {e}")),
-        Ok(Request::Describe) => Ok(json!(adapter.describe())),
+        Ok(Request::Describe) => {
+            let mut description = json!(adapter.describe());
+            description["capabilities"] = json!(CAPABILITIES);
+            Ok(description)
+        }
         Ok(Request::Launch { rules }) => adapter.launch(&rules).map(|l| json!(l)),
         Ok(Request::Classify { tool, input, cwd }) => adapter.classify(&tool, &input, Path::new(&cwd)).map(|r| json!(r)),
         Ok(Request::Render { deny }) => Ok(json!(adapter.render(deny.as_deref()))),
+        Ok(Request::RenderEvent { event, answer }) => Ok(json!(adapter.render_event(&event, &answer))),
         Ok(Request::Ask { resume }) => Ok(json!(adapter.ask(resume.as_deref()))),
         Ok(Request::Usage { source, file, records }) => adapter.usage(source, &file, &records).map(|u| json!(u)),
         Ok(Request::ExplainFailure { error }) => Ok(json!(adapter.explain_failure(&error))),

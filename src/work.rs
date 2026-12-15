@@ -225,9 +225,7 @@ pub struct Handed {
 /// A token for one review's verdict line: 4 random bytes, in hex. It is made after the
 /// files under review were written, so none of them can hold the line that gives a verdict.
 pub fn verdict_token() -> Result<String, String> {
-    let mut b = [0u8; 4];
-    getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    cpt_client::random_hex(4)
 }
 
 /// How much of an advice is kept, in characters.
@@ -374,11 +372,10 @@ pub fn read_artifact(path: &Path) -> Result<Vec<u8>, String> {
 
 /// Fingerprint artifacts with bounded memory, regardless of their file size.
 pub fn fingerprint_artifact(path: &Path) -> Result<(String, u64), String> {
-    use sha2::{Digest, Sha256};
     let mut file = open_artifact(path)?;
-    let mut hash = Sha256::new();
+    let mut hash = cpt_client::Sha256::new();
     let size = std::io::copy(&mut file, &mut hash).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok((format!("{:x}", hash.finalize()), size))
+    Ok((hash.finish_hex(), size))
 }
 
 /// Evidence for an artifact: cpt hashes the file itself; the caller only names it.

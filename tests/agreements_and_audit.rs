@@ -45,7 +45,7 @@ impl Tree {
     }
     fn hook(&self, cwd: &str, tool: &str, input: Value) -> Option<String> {
         let payload = json!({ "cwd": self.p(cwd), "tool_name": tool, "tool_input": input });
-        hook::pre_tool_use_unpinned(&payload.to_string(), None)
+        test_hook::pre_tool_use_unpinned(&payload.to_string(), None)
     }
     fn log_lines(&self) -> Vec<Value> {
         audit::read(&self.root, None, None).unwrap()
@@ -238,7 +238,7 @@ fn concurrent_hooks_keep_one_unbroken_chain() {
             std::thread::spawn(move || {
                 for _ in 0..10 {
                     let payload = json!({ "cwd": cwd, "tool_name": "Read", "tool_input": {"file_path": "secret.md"} });
-                    assert_eq!(hook::pre_tool_use_unpinned(&payload.to_string(), None), None);
+                    assert_eq!(test_hook::pre_tool_use_unpinned(&payload.to_string(), None), None);
                 }
             })
         })
@@ -249,3 +249,6 @@ fn concurrent_hooks_keep_one_unbroken_chain() {
     let v = audit::verify(Path::new(&t.root)).unwrap();
     assert_eq!(v.lines, 80);
 }
+
+#[path = "support/hook.rs"]
+mod test_hook;

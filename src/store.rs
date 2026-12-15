@@ -48,14 +48,10 @@
 //! (before the session runs; a one-time approval is consumed there), never `migrate`. The
 //! grant ends when the gate answers, or at its timeout.
 
-use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
-use rusqlite::types::Value as Sql;
 use serde::Deserialize;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::Arc;
 
 /// `<config>/store.toml`.
 pub const FILE: &str = "store.toml";
@@ -244,7 +240,7 @@ pub fn dialect(config: &Path) -> Result<Dialect, String> {
 // ---------------------------------------------------------------- the request
 
 /// SQL for each dialect, or one text for all.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum Text {
     Same(String),
@@ -265,14 +261,14 @@ impl Text {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
     pub version: i64,
     pub sql: Text,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Expect {
     /// Exactly this many rows changed.
@@ -283,7 +279,7 @@ pub struct Expect {
     pub rows: Option<bool>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Statement {
     pub sql: Text,
@@ -293,11 +289,13 @@ pub struct Statement {
     pub expect: Option<Expect>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub schema: String,
     pub op: String,
+    #[serde(default)]
+    pub operation_id: Option<String>,
     pub ext: String,
     pub scope: String,
     /// The operator's scope only: keep it per managed tree too. (A compartment's state is
@@ -353,257 +351,19 @@ pub trait Backend {
 
 // ---------------------------------------------------------------- SQLite
 
-const READ_ONLY: u8 = 1;
-const WRITE: u8 = 2;
-const INTERNAL: u8 = 3;
-
-pub struct Sqlite {
-    c: rusqlite::Connection,
-    mode: Arc<AtomicU8>,
-    migrate_lock: PathBuf,
-}
-
-/// The words a backend ends a refusal with: what an extension's SQL may not do. [`call`]
-/// answers it as kind `refused`, not as a failure of the store.
-pub const REFUSED: &str = ": refused (an extension's SQL may not attach, use pragmas, virtual tables or transactions of its own, or touch cpt_ tables)";
-
-fn sqlerr(e: rusqlite::Error) -> String {
-    let e = e.to_string();
-    if e.contains("not authorized") || e.contains("authorization denied") || e.contains("is prohibited") {
-        return format!("store: {e}{REFUSED}");
-    }
-    format!("store: {e}")
-}
-
-/// cpt's own tables. (SQLite's `sqlite_*` are SQLite's to keep: it refuses writes to them.)
-fn ours(t: &str) -> bool {
-    t.to_ascii_lowercase().starts_with("cpt_")
-}
-
-fn authorize(mode: u8, ctx: &AuthContext) -> Authorization {
-    use AuthAction as A;
-    if mode == INTERNAL {
-        return Authorization::Allow;
-    }
-    let write = mode == WRITE;
-    let ok = match ctx.action {
-        A::Select | A::Recursive => true,
-        A::Read { table_name, .. } => !ours(table_name),
-        A::Function { function_name } => !function_name.eq_ignore_ascii_case("load_extension"),
-        A::Insert { table_name } | A::Delete { table_name } | A::Update { table_name, .. } => write && !ours(table_name),
-        A::CreateTable { table_name } | A::DropTable { table_name } | A::CreateTempTable { table_name } | A::DropTempTable { table_name } => {
-            write && !ours(table_name)
-        }
-        A::CreateIndex { table_name, .. }
-        | A::DropIndex { table_name, .. }
-        | A::CreateTempIndex { table_name, .. }
-        | A::DropTempIndex { table_name, .. }
-        | A::CreateTrigger { table_name, .. }
-        | A::DropTrigger { table_name, .. }
-        | A::CreateTempTrigger { table_name, .. }
-        | A::DropTempTrigger { table_name, .. }
-        | A::AlterTable { table_name, .. } => write && !ours(table_name),
-        A::CreateView { view_name } | A::DropView { view_name } | A::CreateTempView { view_name } | A::DropTempView { view_name } => write && !ours(view_name),
-        A::Reindex { .. } | A::Analyze { .. } => write,
-        // Attach, detach, pragmas, virtual tables, transactions and savepoints of its own,
-        // and what this SQLite knows that this list does not.
-        _ => false,
-    };
-    if ok {
-        Authorization::Allow
-    } else {
-        Authorization::Deny
-    }
-}
-
-impl Sqlite {
-    /// The database of `ext` for `scope`, under `<state>/store/<ext>/`.
-    pub fn open(state: &Path, ext: &str, scope: &str) -> Result<Sqlite, String> {
-        let dir = state.join("store").join(ext);
-        crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let file = dir.join(if scope == OPERATOR { "operator.sqlite".to_owned() } else { format!("c-{scope}.sqlite") });
-        // Switching a new database to WAL can return SQLITE_BUSY even with a busy
-        // timeout. Serialize initialization with other openers and migrations.
-        let mut lock = file.as_os_str().to_os_string();
-        lock.push(".migrate.lock");
-        let migrate_lock = PathBuf::from(lock);
-        let _opening = crate::platform::lock_file(&migrate_lock)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            std::fs::OpenOptions::new().create(true).truncate(false).write(true).mode(0o600).open(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        }
-        let c = rusqlite::Connection::open(&file).map_err(sqlerr)?;
-        c.busy_timeout(std::time::Duration::from_secs(10)).map_err(sqlerr)?;
-        c.pragma_update(None, "journal_mode", "WAL").map_err(sqlerr)?;
-        c.pragma_update(None, "foreign_keys", "ON").map_err(sqlerr)?;
-        c.pragma_update(None, "trusted_schema", "OFF").map_err(sqlerr)?;
-        c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
-        c.execute_batch(
-            "CREATE TABLE IF NOT EXISTS cpt_migrations (version INTEGER PRIMARY KEY, sha256 TEXT NOT NULL, at INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS cpt_kv (key TEXT PRIMARY KEY, value TEXT NOT NULL, version INTEGER NOT NULL);",
-        )
-        .map_err(sqlerr)?;
-        let mode = Arc::new(AtomicU8::new(READ_ONLY));
-        let m = mode.clone();
-        c.authorizer(Some(move |ctx: AuthContext<'_>| authorize(m.load(Ordering::SeqCst), &ctx)));
-        Ok(Sqlite { c, mode, migrate_lock })
-    }
-
-    fn set(&self, m: u8) {
-        self.mode.store(m, Ordering::SeqCst);
-    }
-
-    fn run_one(c: &rusqlite::Connection, sql: &str, params: &[Value]) -> Result<(Value, usize, usize), String> {
-        let mut st = c.prepare(sql).map_err(sqlerr)?;
-        let args: Vec<Sql> = params.iter().map(to_sql).collect();
-        let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
-        if names.is_empty() {
-            let n = st.execute(rusqlite::params_from_iter(args)).map_err(sqlerr)?;
-            return Ok((json!({ "changed": n }), n, 0));
-        }
-        let mut rows = st.query(rusqlite::params_from_iter(args)).map_err(sqlerr)?;
-        let (mut out, mut truncated) = (Vec::new(), false);
-        while let Some(r) = rows.next().map_err(sqlerr)? {
-            if out.len() == MAX_ROWS {
-                truncated = true;
-                break;
-            }
-            let mut m = Map::new();
-            for (i, n) in names.iter().enumerate() {
-                m.insert(n.clone(), from_sql(r.get::<_, Sql>(i).map_err(sqlerr)?));
-            }
-            out.push(Value::Object(m));
-        }
-        let n = out.len();
-        Ok((json!({ "columns": names, "rows": out, "truncated": truncated }), 0, n))
-    }
-}
-
-fn to_sql(v: &Value) -> Sql {
-    match v {
-        Value::Null => Sql::Null,
-        Value::Bool(b) => Sql::Integer(i64::from(*b)),
-        Value::Number(n) => n.as_i64().map(Sql::Integer).unwrap_or_else(|| Sql::Real(n.as_f64().unwrap_or_default())),
-        Value::String(s) => Sql::Text(s.clone()),
-        Value::Object(m) if m.len() == 1 && m.get("$blob").is_some_and(Value::is_string) => {
-            Sql::Blob(hex_decode(m["$blob"].as_str().unwrap_or_default()).unwrap_or_default())
-        }
-        other => Sql::Text(other.to_string()),
-    }
-}
-
-fn from_sql(v: Sql) -> Value {
-    match v {
-        Sql::Null => Value::Null,
-        Sql::Integer(i) => json!(i),
-        Sql::Real(f) => json!(f),
-        Sql::Text(s) => json!(s),
-        Sql::Blob(b) => json!({ "$blob": b.iter().map(|x| format!("{x:02x}")).collect::<String>() }),
-    }
-}
-
-fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if !s.len().is_multiple_of(2) {
-        return None;
-    }
-    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(s.get(i..i + 2)?, 16).ok()).collect()
-}
-
-impl Backend for Sqlite {
-    fn dialect(&self) -> Dialect {
-        Dialect::Sqlite
-    }
-
-    fn migrate(&mut self, steps: &[(i64, String)]) -> Result<Value, String> {
-        // The migration table is read before any one step's transaction. Two programs that
-        // start together would otherwise both read it as empty and the second would try the
-        // same CREATE TABLE after the first committed it. Keep one file lock for the whole
-        // migration of this database; the steps themselves still commit one at a time.
-        let _migration = crate::platform::lock_file(&self.migrate_lock)?;
-        self.set(INTERNAL);
-        let applied: BTreeMap<i64, String> = {
-            let mut st = self.c.prepare("SELECT version, sha256 FROM cpt_migrations").map_err(sqlerr)?;
-            let rows = st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))).map_err(sqlerr)?;
-            rows.collect::<Result<_, _>>().map_err(sqlerr)?
-        };
-        let top = applied.keys().max().copied().unwrap_or(0);
-        let mut done = Vec::new();
-        let mut prev = 0;
-        for (v, sql) in steps {
-            if *v <= prev {
-                return Err(format!("migration versions go up: {v} after {prev}"));
-            }
-            prev = *v;
-            let sha = crate::audit::sha256_hex(sql.as_bytes());
-            if let Some(was) = applied.get(v) {
-                if *was != sha {
-                    return Err(format!("migration {v} changed since it ran (sha256 {was}, now {sha}): add a new step instead"));
-                }
-                continue;
-            }
-            if *v < top {
-                return Err(format!("migration {v} is older than the applied {top}: add a new step instead"));
-            }
-            let tx = rusqlite::Transaction::new_unchecked(&self.c, rusqlite::TransactionBehavior::Immediate).map_err(sqlerr)?;
-            self.set(WRITE);
-            let r = tx.execute_batch(sql).map_err(sqlerr);
-            self.set(INTERNAL);
-            r.map_err(|e| format!("migration {v}: {e}"))?;
-            tx.execute("INSERT INTO cpt_migrations (version, sha256, at) VALUES (?1, ?2, ?3)", rusqlite::params![v, sha, crate::clock::now_unix()])
-                .map_err(sqlerr)?;
-            tx.commit().map_err(sqlerr)?;
-            done.push(*v);
-        }
-        self.set(READ_ONLY);
-        let version = prev.max(top);
-        Ok(json!({ "applied": done, "version": version }))
-    }
-
-    fn query(&mut self, sql: &str, params: &[Value]) -> Result<Value, String> {
-        self.set(READ_ONLY);
-        Ok(Self::run_one(&self.c, sql, params)?.0)
-    }
-
-    fn tx(&mut self, stmts: &[(String, Vec<Value>, Option<Expect>)], internal: bool) -> Result<Value, String> {
-        // IMMEDIATE: take the write lock now, so two callers' checks and writes do not interleave.
-        self.set(INTERNAL);
-        let tx = rusqlite::Transaction::new_unchecked(&self.c, rusqlite::TransactionBehavior::Immediate).map_err(sqlerr)?;
-        let mut results = Vec::new();
-        let mut failed = None;
-        for (i, (sql, params, expect)) in stmts.iter().enumerate() {
-            self.set(if internal { INTERNAL } else { WRITE });
-            let r = Self::run_one(&tx, sql, params);
-            self.set(INTERNAL);
-            let (v, changed, rows) = r.map_err(|e| format!("statement {i}: {e}"))?;
-            results.push(v);
-            if let Some(x) = expect {
-                let bad = x.changed.is_some_and(|n| n != changed) || x.rows.is_some_and(|want| want != (rows > 0));
-                if bad {
-                    failed = Some(json!({ "statement": i, "expected": { "changed": x.changed, "rows": x.rows }, "changed": changed, "rows": rows }));
-                    break;
-                }
-            }
-        }
-        self.set(INTERNAL);
-        let out = if let Some(f) = failed {
-            tx.rollback().map_err(sqlerr)?;
-            json!({ "committed": false, "failed": f, "results": results })
-        } else {
-            tx.commit().map_err(sqlerr)?;
-            json!({ "committed": true, "results": results })
-        };
-        self.set(READ_ONLY);
-        Ok(out)
-    }
-}
+mod sqlite;
+pub use sqlite::{recorded, Sqlite, REFUSED};
 
 // ---------------------------------------------------------------- the call
 
 /// Open the backend the person chose for `ext` in `scope`.
 pub fn open(config: &Path, state: &Path, ext: &str, scope: &str) -> Result<Box<dyn Backend>, String> {
+    Ok(Box::new(open_sqlite(config, state, ext, scope)?))
+}
+
+fn open_sqlite(config: &Path, state: &Path, ext: &str, scope: &str) -> Result<Sqlite, String> {
     match dialect(config)? {
-        Dialect::Sqlite => Ok(Box::new(Sqlite::open(state, ext, scope)?)),
+        Dialect::Sqlite => Sqlite::open(state, ext, scope),
         Dialect::Postgres => {
             Err("the postgres backend is in the contract but not in this build of cpt yet (statements already carry their postgres SQL)".into())
         }
@@ -713,7 +473,7 @@ pub fn writes(op: &str) -> bool {
 
 /// The audit line of a write: what, by which extension, in which scope; the statements'
 /// sha256, not their values.
-pub fn audited(root: &Path, r: &Request, answer: &Value) -> Result<(), String> {
+fn audit_event(r: &Request, answer: &Value, id: &str) -> Value {
     let texts: Vec<String> = r
         .steps
         .iter()
@@ -722,13 +482,9 @@ pub fn audited(root: &Path, r: &Request, answer: &Value) -> Result<(), String> {
         .chain(r.statements.iter().map(|s| format!("{:?}", s.sql)))
         .chain(r.key.iter().cloned())
         .collect();
-    crate::audit::append(
-        root,
-        &json!({ "tool": "cpt store", "access": "write", "allowed": true, "event": "stored", "ext": r.ext, "scope": r.scope, "op": r.op,
+    json!({ "delivery_id": id, "tool": "cpt store", "access": "write", "allowed": true, "event": "stored", "ext": r.ext, "scope": r.scope, "op": r.op,
                  "statements_sha256": crate::audit::sha256_hex(texts.join("\n").as_bytes()), "committed": answer.get("committed"),
-                 "by": if r.grant.is_some() { "gate" } else { "operator" } }),
-    )
-    .map(|_| ())
+                 "by": if r.grant.is_some() { "gate" } else { "operator" } })
 }
 
 // ---------------------------------------------------------------- the gate's grant
@@ -793,9 +549,7 @@ impl Drop for Held {
 /// Give a grant for `ttl_ms`: its token goes to the gate in its request; only its sha256
 /// is kept, so reading the state folder gives no grant.
 pub fn grant(state: &Path, g: &Grant) -> Result<Held, String> {
-    let mut b = [0u8; 32];
-    getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;
-    let token: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let token = cpt_client::random_hex(32)?;
     let dir = state.join(GRANTS_DIR);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     // Grants a crashed hook left behind are void already; clear them out.
@@ -829,4 +583,10 @@ pub fn redeem(state: &Path, token: &str) -> Result<Grant, crate::CptError> {
         return Err(void());
     }
     Ok(g)
+}
+
+/// Record a write made by a separate backend. SQLite CLI writes use [`recorded`]
+/// to commit their delivery intent with their data.
+pub fn audited(root: &Path, r: &Request, answer: &Value) -> Result<(), String> {
+    crate::audit::append(root, &audit_event(r, answer, &cpt_client::random_hex(16)?)).map(drop)
 }

@@ -7,8 +7,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
+cpt-client = { path = "../../crates/cpt-client" }
 serde_json = "1"
-sha2 = "0.10"
 ureq = "3"
 
 [dev-dependencies]

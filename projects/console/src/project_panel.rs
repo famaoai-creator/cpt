@@ -10,7 +10,6 @@ use crate::config;
 use crate::form::Form;
 use crate::model::Panel;
 use serde::Deserialize;
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use toml_edit::{value, ArrayOfTables, DocumentMut, Item, Table};
 
@@ -195,11 +194,13 @@ struct RawForm<'a> {
 /// Read and check a contribution file. `views` are the custom view types the console's
 /// current registration declares; built-in views are checked by the panel itself.
 pub fn read_contribution(path: &Path, views: &[String]) -> Result<Contribution, String> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| format!("{}: {e}", path.display()))?;
-    if bytes.len() as u64 > MAX_BYTES {
-        return Err(format!("{}: larger than 1 MiB", path.display()));
-    }
+    let bytes = cpt_client::files::read_file_at_most(path, MAX_BYTES).map_err(|e| {
+        if cpt_client::files::too_large(&e).is_some() {
+            format!("{}: larger than 1 MiB", path.display())
+        } else {
+            e.to_string()
+        }
+    })?;
     let raw: RawForm = serde_json::from_slice(&bytes).map_err(|e| format!("{}: not {SCHEMA}: {e}", path.display()))?;
     let raw_form = raw.form.map(|f| f.get().as_bytes().to_vec()).unwrap_or_default();
     let c: ContributionFile = serde_json::from_slice(&bytes).map_err(|e| format!("{}: not {SCHEMA}: {e}", path.display()))?;
@@ -246,17 +247,14 @@ pub fn read_contributions(paths: &[&Path], views: &[String]) -> Result<Vec<Contr
 /// Read `ext/console.toml` with the same 256 KiB bound cpt applies to extension
 /// registrations. A missing file is an empty registration.
 pub fn read_registration(path: &Path) -> Result<String, String> {
-    let mut bytes = Vec::new();
-    match std::fs::File::open(path) {
-        Ok(file) => {
-            file.take(MAX_REGISTRATION_BYTES + 1).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        }
+    let bytes = match cpt_client::files::read_file_at_most(path, MAX_REGISTRATION_BYTES) {
+        Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    }
-    if bytes.len() as u64 > MAX_REGISTRATION_BYTES {
-        return Err(format!("{}: larger than 256 KiB; split the extension registration before installing panels", path.display()));
-    }
+        Err(e) if cpt_client::files::too_large(&e).is_some() => {
+            return Err(format!("{}: larger than 256 KiB; split the extension registration before installing panels", path.display()));
+        }
+        Err(e) => return Err(e.to_string()),
+    };
     String::from_utf8(bytes).map_err(|_| format!("{}: not UTF-8", path.display()))
 }
 
@@ -386,8 +384,7 @@ fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }
-    let tmp = path.with_extension("console-tmp");
-    std::fs::write(&tmp, bytes).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| format!("{}: {e}", path.display()))
+    cpt_client::files::replace(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The operator's files, as an install reads and writes them: through cpt (`cpt config get`

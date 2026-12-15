@@ -6,10 +6,9 @@ mod checker;
 use cpt_client::{Db, Sql, Statement, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -105,9 +104,12 @@ fn verified_note_bytes(folder: &Path, note: &str, hash: &str) -> Result<Vec<u8>>
     if path.canonicalize().ok().as_deref() != Some(path.as_path()) || !path.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
         return Err("knowledge note is unavailable".into());
     }
-    let mut data = Vec::new();
-    std::fs::File::open(&path).and_then(|file| file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut data)).map_err(|_| "cannot read knowledge note")?;
-    if data.len() as u64 > MAX_NOTE_BYTES || std::str::from_utf8(&data).is_err() || cpt_client::sha256_hex(&data) != hash {
+    let data = match cpt_client::files::read_file_at_most(&path, MAX_NOTE_BYTES) {
+        Ok(data) => data,
+        Err(e) if cpt_client::files::too_large(&e).is_some() => return Err("knowledge note no longer matches the selected revision".into()),
+        Err(_) => return Err("cannot read knowledge note".into()),
+    };
+    if std::str::from_utf8(&data).is_err() || cpt_client::sha256_hex(&data) != hash {
         return Err("knowledge note no longer matches the selected revision".into());
     }
     Ok(data)
@@ -332,8 +334,8 @@ impl Cpt {
             ];
             task.push_str("\nUse the selected knowledge note as source material. First run this command through the CPT-governed shell from the assigned compartment. If it fails, stop without writing any artifacts. Use only its verified output for this note.\n");
             task.push_str(&words.map(|word| format!("'{}'", word.replace('\'', "'\\''"))).join(" "));
-            let digest = Sha256::digest(serde_json::to_vec(&knowledge.derived_from)?);
-            task.push_str(&format!("\nKnowledge origin SHA-256: {digest:x}\n"));
+            let digest = cpt_client::sha256_hex(serde_json::to_vec(&knowledge.derived_from)?);
+            task.push_str(&format!("\nKnowledge origin SHA-256: {digest}\n"));
         }
         Ok(task)
     }
@@ -460,9 +462,7 @@ fn failed_at(t: &Tx) -> Option<u64> {
 
 /// A new attempt's reference: `workflow:` and 128 random bits.
 fn nonce() -> Result<String> {
-    let mut bytes = [0u8; 16];
-    getrandom::getrandom(&mut bytes).map_err(|e| format!("no randomness: {e}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+    Ok(cpt_client::random_hex(16)?)
 }
 
 fn attempt(db: &dyn Db, scope: &str, work: &Work) -> Result<Option<Attempt>> {
@@ -946,8 +946,8 @@ fn main() -> Result<()> {
                 return Err("run-approved requires a project reference, a gate SHA-256, and an LLM connection".into());
             }
             let project = (action == "plan-project").then(|| tail[1].as_str());
-            if project.is_some_and(|id| id.is_empty() || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))) {
-                return Err("invalid project identifier".into());
+            if let Some(id) = project {
+                cpt_client::name::reference_check("project identifier", id)?;
             }
             if role.is_empty()
                 || role.starts_with('-')

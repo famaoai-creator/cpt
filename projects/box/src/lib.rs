@@ -14,7 +14,6 @@
 //!   sent only to `https://api.box.com`, and never on a redirect.
 //! * **Bounded.** At most [`MAX_RESULTS`] results, files of at most [`MAX_FILE`] bytes.
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -268,7 +267,7 @@ impl<T: Transport> Client<T> {
         if got.body.len() as u64 > MAX_FILE {
             return Err(format!("file {id} is larger than {} MiB", MAX_FILE >> 20));
         }
-        let sha = format!("{:x}", Sha256::digest(&got.body));
+        let sha = cpt_client::sha256_hex(&got.body);
         Ok(
             json!({ "id": id, "name": meta["name"], "modified_at": meta["modified_at"], "bytes": got.body.len(), "sha256": sha, "content_base64": base64(&got.body) }),
         )

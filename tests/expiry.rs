@@ -40,7 +40,7 @@ impl Tree {
     }
     fn hook(&self, cwd: &str, tool: &str, input: Value) -> Option<String> {
         let payload = json!({ "cwd": self.p(cwd), "tool_name": tool, "tool_input": input });
-        hook::pre_tool_use_unpinned(&payload.to_string(), None)
+        test_hook::pre_tool_use_unpinned(&payload.to_string(), None)
     }
 }
 
@@ -163,3 +163,6 @@ fn the_agenda_shows_a_compartment_until_as_expires() {
     assert_eq!(it.kind, "expires");
     assert_eq!(it.start, day(10));
 }
+
+#[path = "support/hook.rs"]
+mod test_hook;

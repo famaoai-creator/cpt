@@ -42,6 +42,41 @@ pub mod mcp_configs;
 pub mod pricing;
 pub mod wire;
 
+/// What cpt decides for a hook event that is not a tool call, in the agent-neutral terms
+/// of the seam. `StopSession` ends the session because cpt could not check or record it;
+/// `TellBeforeStop` keeps it going once so it reads the reason first; `Quiet` answers
+/// nothing. How either is said is the adapter's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "effect", rename_all = "snake_case")]
+pub enum HookEventAnswer {
+    Quiet,
+    StopSession { reason: String },
+    TellBeforeStop { reason: String },
+}
+
+/// [`HookEventAnswer`] in the hook form the first agents shared. This is only the
+/// compatibility fallback for adapters that still translate that form; cpt's hook decides
+/// in [`HookEventAnswer`], not in one agent's wire format.
+pub fn fallback_event_answer(answer: &HookEventAnswer) -> HookOut {
+    match answer {
+        HookEventAnswer::Quiet => HookOut::default(),
+        HookEventAnswer::StopSession { reason } => claude_stop(reason),
+        HookEventAnswer::TellBeforeStop { reason } => claude_block(reason),
+    }
+}
+
+/// A refusal printed when no adapter is available to say it (the adapter itself failed to
+/// load). Most hook-capable agents read this shared form; it is not how cpt represents
+/// decisions inside the hook.
+pub fn fallback_deny(reason: &str) -> String {
+    claude_deny(reason)
+}
+
+/// The reason in a refusal of [`fallback_deny`]'s shared form, when it is one.
+pub fn fallback_denied_reason(out: &str) -> Option<String> {
+    claude_denied_reason(out)
+}
+
 /// The `allow` name of WebFetch, WebSearch and their kin.
 pub const WEB: &str = "web";
 /// The `allow` name of claude.ai's connectors.
@@ -531,11 +566,19 @@ pub trait Adapter: Send + Sync + std::fmt::Debug {
     fn render_allow(&self, _reason: &str) -> Option<HookOut> {
         None
     }
-    /// Puts the hook's answer to `event` (as [`Adapter::translate_hook`] named it) in the
-    /// agent's terms. cpt answers the events that are not a tool call (`SessionStart`,
-    /// `SessionEnd`, `Stop`) in Claude Code's: `{"continue": false, "stopReason"}` stops the
-    /// session, `{"decision", "reason"}` at `Stop` tells it something before it stops.
-    /// Nothing by default.
+    /// The hook's answer to an event that is not a tool call, in the agent's terms.
+    /// `event` is the name [`Adapter::translate_hook`] gave it; `answer` is cpt's semantic
+    /// decision. The default keeps the older seam working: it writes the answer in the
+    /// shared legacy form and lets [`Adapter::translate_answer`] translate that. An adapter
+    /// should override this when its agent has a native form for the answer.
+    fn render_event(&self, event: &str, answer: &HookEventAnswer) -> HookOut {
+        let mut out = fallback_event_answer(answer);
+        self.translate_answer(event, &mut out);
+        out
+    }
+    /// Puts an answer written in the shared legacy event form into the agent's terms.
+    /// Kept for adapters built before [`Adapter::render_event`]; new adapters normally
+    /// override `render_event` instead. Nothing by default.
     fn translate_answer(&self, _event: &str, _out: &mut HookOut) {}
     /// Arguments that start the agent for `cpt ask`, and how to talk to it then.
     fn ask(&self, _resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {

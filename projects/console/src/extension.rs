@@ -168,12 +168,13 @@ pub use cpt_client::sha256_file;
 /// hashing separately would let a changed file pass the pin but supply different bytes.
 fn read_static_panel(p: &Path) -> Result<(Vec<u8>, String), String> {
     const MAX: u64 = 1 << 20;
-    let f = std::fs::File::open(p).map_err(|e| format!("{}: {e}", p.display()))?;
-    let mut bytes = Vec::new();
-    f.take(MAX + 1).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", p.display()))?;
-    if bytes.len() as u64 > MAX {
-        return Err(format!("{} exceeds 1 MiB", p.display()));
-    }
+    let bytes = cpt_client::files::read_file_at_most(p, MAX).map_err(|e| {
+        if cpt_client::files::too_large(&e).is_some() {
+            format!("{} exceeds 1 MiB", p.display())
+        } else {
+            e.to_string()
+        }
+    })?;
     let digest = cpt_client::sha256_hex(&bytes);
     Ok((bytes, digest))
 }

@@ -1,8 +1,8 @@
 use cpt_client::Cpt;
+use cpt_client::Sha256;
 use hound::{WavReader, WavSpec, WavWriter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::Path;
 use std::process::Stdio;
@@ -69,7 +69,7 @@ fn split(input: &Path, outputs: [&Path; 2]) -> Result<(u64, String)> {
     }
     mic.finalize()?;
     playback.finalize()?;
-    Ok((duration_ms, format!("{:x}", hash.finalize())))
+    Ok((duration_ms, hash.finish_hex()))
 }
 
 /// Copy a split recording's two mono tracks (microphone, playback) to `outputs`: both 16 kHz
@@ -97,7 +97,7 @@ fn copy_tracks(inputs: [&Path; 2], outputs: [&Path; 2]) -> Result<(u64, String)>
     }
     mic.finalize()?;
     playback.finalize()?;
-    Ok((duration_ms, format!("{:x}", hash.finalize())))
+    Ok((duration_ms, hash.finish_hex()))
 }
 
 async fn transcribe_worker(command: &str, model: &str, language: &str, input: &Path, track: &str, timeout: Duration, env: &[String]) -> Result<Vec<Segment>> {
@@ -452,7 +452,7 @@ fn utterance(settings: &Value, provider: &str, wav: &[u8]) -> Result<Value> {
         "schema": "cpt.voice-utterance/1",
         "provider": provider, "model": stt.model, "language": stt.language,
         "duration_ms": duration_ms,
-        "pcm_sha256": hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        "pcm_sha256": hash.finish_hex(),
         "text": text,
     }))
 }
@@ -486,9 +486,15 @@ fn with_hint(settings: &Value, provider: &str, folder: &Path, hint: &[String]) -
     if path.components().count() != 1 || path.extension().and_then(|e| e.to_str()) != Some("txt") {
         return Err("--prompt-file must be a .txt filename in the configured folder".into());
     }
-    let mut raw = Vec::new();
-    std::fs::File::open(folder.join(path))?.take(64 * 1024 + 1).read_to_end(&mut raw)?;
-    if raw.len() > 64 * 1024 || raw.contains(&0) {
+    let file = std::fs::File::open(folder.join(path))?;
+    let raw = cpt_client::files::read_at_most(file, 64 * 1024).map_err(|e| {
+        if cpt_client::files::too_large(&e).is_some() {
+            "the prompt file is larger than 64 KiB or not text".into()
+        } else {
+            e.to_string()
+        }
+    })?;
+    if raw.contains(&0) {
         return Err("the prompt file is larger than 64 KiB or not text".into());
     }
     let text = String::from_utf8(raw).map_err(|_| "the prompt file is not UTF-8")?;
@@ -709,11 +715,14 @@ impl<'a> Stt<'a> {
             return Err(format!("whisper.cpp failed on {track}").into());
         }
 
-        let mut output = Vec::new();
-        std::fs::File::open(prefix.with_extension("json"))?.take(MAX_RESPONSE as u64 + 1).read_to_end(&mut output)?;
-        if output.len() > MAX_RESPONSE {
-            return Err("whisper.cpp response exceeded 4 MiB".into());
-        }
+        let file = std::fs::File::open(prefix.with_extension("json"))?;
+        let output = cpt_client::files::read_at_most(file, MAX_RESPONSE as u64).map_err(|e| {
+            if cpt_client::files::too_large(&e).is_some() {
+                "whisper.cpp response exceeded 4 MiB".into()
+            } else {
+                e.to_string()
+            }
+        })?;
         let transcript: WhisperTranscript = serde_json::from_slice(&output).map_err(|_| format!("invalid whisper.cpp JSON on {track}"))?;
         normalize_whisper(transcript)
     }

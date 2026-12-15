@@ -1,6 +1,5 @@
 use pdf_oxide::editor::DocumentEditor;
 use pdf_oxide::extractors::ImageData;
-use std::io::Read;
 use std::path::Path;
 
 const MAX_IMAGES: usize = 100;
@@ -148,17 +147,6 @@ fn reader<'a>(bytes: &'a [u8], format: image::ImageFormat, limits: &ImageLimits)
     reader
 }
 
-/// Read all of `source`, but never more than `limit` bytes: a longer source is an error
-/// of kind [`std::io::ErrorKind::FileTooLarge`], read only one byte past the limit.
-pub fn read_at_most(source: impl Read, limit: usize) -> std::io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    source.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(std::io::Error::new(std::io::ErrorKind::FileTooLarge, format!("more than {limit} bytes")));
-    }
-    Ok(bytes)
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtractedImage {
     pub location: String,
@@ -224,9 +212,9 @@ fn office_images(path: &Path, ext: &str) -> Result<ExtractedImages, String> {
             out.warnings.push(format!("{name}: image exceeds 16 MiB and was not extracted"));
             continue;
         }
-        let bytes = match read_at_most(&mut entry, MAX_IMAGE_BYTES) {
+        let bytes = match cpt_client::files::read_at_most(&mut entry, MAX_IMAGE_BYTES as u64) {
             Ok(bytes) => bytes,
-            Err(e) if e.kind() == std::io::ErrorKind::FileTooLarge => {
+            Err(e) if cpt_client::files::too_large(&e).is_some() => {
                 out.truncated = true;
                 out.warnings.push(format!("{name}: image exceeds 16 MiB and was not extracted"));
                 continue;
@@ -412,14 +400,5 @@ mod check_tests {
         assert!(inspect_image(&bytes, None, &at(1 << 20, 63, 1 << 20)).is_err());
         decode_image(&bytes, None, &at(1 << 20, 64, 1 << 20)).unwrap();
         assert!(decode_image(&bytes, None, &at(1 << 20, 64, 1024)).is_err(), "64x32 RGB needs more than 1 KiB");
-    }
-
-    #[test]
-    fn reads_stop_one_byte_past_the_limit() {
-        assert_eq!(read_at_most(&b"12345"[..], 5).unwrap(), b"12345");
-        assert_eq!(read_at_most(&b""[..], 0).unwrap(), b"");
-        let over = read_at_most(std::io::repeat(7), 5).unwrap_err();
-        assert_eq!(over.kind(), std::io::ErrorKind::FileTooLarge);
-        assert_eq!(read_at_most(&b"123456"[..], 5).unwrap_err().kind(), std::io::ErrorKind::FileTooLarge);
     }
 }

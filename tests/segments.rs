@@ -296,3 +296,72 @@ fn a_prune_keeps_the_judges_settled_records_from_the_lines_it_removes() {
     assert_eq!(kept["role:checker"].settled, 1, "{kept:?}");
     assert_eq!(judgment::kept(&state).unwrap()["role:checker"].settled, 1);
 }
+
+#[test]
+fn follow_waits_for_the_newline_and_checks_the_chain() {
+    let (_t, root) = tree();
+    note(&root, 1);
+    note(&root, 2);
+    let path = audit::log_path(&root);
+    let log = fs::read_to_string(&path).unwrap();
+    fs::write(&path, log.trim_end()).unwrap();
+    let mut out = Vec::new();
+    audit::follow_while(&root, Some(2), &mut out, &mut |_| false).unwrap();
+    assert!(out.is_empty());
+    assert_eq!(audit::read(&root, None, None).unwrap().len(), 1);
+    fs::write(&path, log.replace("\"i\":2", "\"i\":3")).unwrap();
+    assert!(audit::follow_while(&root, Some(2), &mut out, &mut |_| false).is_err());
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_follower_resumes_only_on_the_expected_history() {
+    let (_t, root) = tree();
+    note(&root, 1);
+    let hash = audit::verify(&root).unwrap().head;
+    index::seal(&root, true).unwrap();
+    note(&root, 2);
+    let mut out = Vec::new();
+    assert!(audit::follow_checked(&root, Some(2), Some(audit::genesis()), None, &mut out, &mut |_| false).is_err());
+    assert!(out.is_empty());
+    audit::follow_checked(&root, Some(2), Some(&hash), None, &mut out, &mut |_| false).unwrap();
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&out).unwrap()["line"], 2);
+}
+
+#[test]
+fn multi_megabyte_rows_and_a_torn_utf8_suffix_are_handled_once() {
+    let (_t, root) = tree();
+    let start = std::time::Instant::now();
+    audit::append(&root, &json!({"big":"x".repeat(8<<20)})).unwrap();
+    let append = std::time::Instant::now();
+    note(&root, 1);
+    eprintln!("8 MiB log entry: {:?}, following append: {:?}", append - start, append.elapsed());
+    use std::io::Write;
+    fs::OpenOptions::new().append(true).open(audit::log_path(&root)).unwrap().write_all(&[0xe3, 0x81]).unwrap();
+    assert_eq!(index::load(&root).unwrap().lines(), 2);
+    assert_eq!(audit::read(&root, None, None).unwrap().len(), 2);
+    note(&root, 2);
+    assert_eq!(audit::verify(&root).unwrap().lines, 4);
+}
+
+#[test]
+fn a_running_follower_keeps_its_position_when_the_segment_rotates() {
+    let (_t, root) = tree();
+    note(&root, 1);
+    let mut out = Vec::new();
+    let mut polls = 0;
+    audit::follow_while(&root, Some(1), &mut out, &mut |printed| {
+        polls += 1;
+        if polls == 1 {
+            assert_eq!(printed, 1);
+            index::seal(&root, true).unwrap();
+            note(&root, 2);
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap();
+    let lines: Vec<_> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["line"].clone()).collect();
+    assert_eq!(lines, vec![json!(1), json!(2)]);
+}

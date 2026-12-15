@@ -109,7 +109,7 @@ impl Machine {
     }
     fn perceive(&self, verb: Verb, file: &str) -> Result<perceive::Perceived, String> {
         let b = CompartmentId::new("company-b").unwrap();
-        let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+        let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
         let env = perceive::Env { config_dir: Some(&self.config), state_dir: &self.state };
         perceive::perceive(verb, &self.root.join(file), None, &self.root.join("b"), &who, &env)
     }

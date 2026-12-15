@@ -23,10 +23,10 @@ use std::path::{Path, PathBuf};
 use wasmi::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 /// Memory a module may grow to.
-const MEMORY_BYTES: usize = 64 << 20;
+pub const MEMORY_BYTES: usize = 64 << 20;
 /// Work a call may do (wasmi fuel: about one per instruction). A launch of the Devin
 /// adapter takes a few million; a module that loops stops in well under a second.
-const FUEL: u64 = 200_000_000;
+pub const FUEL: u64 = 200_000_000;
 
 /// A loaded module of either kind (adapter or driver): pinned, importing nothing, and
 /// run in a fresh instance for every call.
@@ -47,7 +47,7 @@ impl WasmModule {
 
     /// Load a module speaking `expected_abi` (the adapter and driver wires version separately).
     fn load_abi(path: &Path, sha256: &str, what: &'static str, expected_abi: u32) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|e| format!("cannot read {what} {}: {e}", path.display()))?;
+        let bytes = cpt_client::files::read_file_at_most(path, MEMORY_BYTES as u64).map_err(|e| format!("cannot read {what} {}: {e}", path.display()))?;
         let got = crate::audit::sha256_hex(&bytes);
         if !got.eq_ignore_ascii_case(sha256) {
             return Err(format!("{what} {} has sha256 {got}, not the {sha256} its connection pins", path.display()));
@@ -89,7 +89,7 @@ impl WasmModule {
     /// One request (JSON), in a fresh instance; the answer's `ok`, shaped as `T`.
     pub fn call<T: DeserializeOwned>(&self, request: &impl serde::Serialize) -> Result<T, String> {
         let req = serde_json::to_vec(request).map_err(|e| e.to_string())?;
-        let bytes = self.with_instance(|store, inst| {
+        let v = self.with_instance(|store, inst| {
             let fail = |what: &str, e: &dyn std::fmt::Display| format!("{} {}: {what}: {e}", self.what, self.path.display());
             let memory = inst.get_memory(&*store, "memory").ok_or_else(|| fail("no memory", &"missing export"))?;
             let alloc = inst.get_typed_func::<i32, i32>(&*store, "cpt_alloc").map_err(|e| fail("cpt_alloc", &e))?;
@@ -99,18 +99,32 @@ impl WasmModule {
             memory.write(&mut *store, ptr as u32 as usize, &req).map_err(|e| fail("writing the request", &e))?;
             let at = call.call(&mut *store, (ptr, len)).map_err(|e| fail("cpt_call", &e))? as u64;
             let (p, n) = ((at >> 32) as usize, (at & 0xffff_ffff) as usize);
-            let mut out = vec![0u8; n];
-            memory.read(&*store, p, &mut out).map_err(|e| fail("reading the answer", &e))?;
-            Ok(out)
+            // Validate the whole slice in guest memory before decoding. Never allocate
+            // a host buffer based on an unchecked guest length.
+            if n > MEMORY_BYTES {
+                return Err(fail("reading the answer", &"response exceeds the memory limit"));
+            }
+            let bytes = p
+                .checked_add(n)
+                .and_then(|end| memory.data(&*store).get(p..end))
+                .ok_or_else(|| fail("reading the answer", &"response outside guest memory"))?;
+            wire::answer(bytes).map_err(|e| format!("{} {}: {e}", self.what, self.path.display()))
         })?;
-        let v = wire::answer(&bytes).map_err(|e| format!("{} {}: {e}", self.what, self.path.display()))?;
         serde_json::from_value(v).map_err(|e| format!("{} {} answered out of shape: {e}", self.what, self.path.display()))
     }
+}
+
+/// `true` when the module's own JSON reader does not know a request (the compatibility
+/// signal of the wire), not when the request ran and failed. The module path precedes the
+/// wire error in `e`, so this is a substring test; the variant name makes it exact.
+fn unknown_request(e: &str, variant: &str) -> bool {
+    e.contains(&format!("bad request: unknown variant `{variant}`"))
 }
 
 pub struct WasmAdapter {
     m: WasmModule,
     describe: Describe,
+    capabilities: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for WasmAdapter {
@@ -123,8 +137,25 @@ impl WasmAdapter {
     /// Load the module at `path`, if its bytes hash to `sha256`.
     pub fn load(path: &Path, sha256: &str) -> Result<Self, String> {
         let m = WasmModule::load(path, sha256, "adapter")?;
-        let describe = m.call(&Request::Describe)?;
-        Ok(Self { m, describe })
+        let mut value: Value = m.call(&Request::Describe)?;
+        let capabilities = value
+            .as_object_mut()
+            .and_then(|o| o.remove("capabilities"))
+            .map(serde_json::from_value::<Vec<String>>)
+            .transpose()
+            .map_err(|e| format!("invalid adapter capabilities: {e}"))?;
+        let describe = serde_json::from_value(value).map_err(|e| format!("adapter {} answered out of shape: {e}", path.display()))?;
+        Ok(Self { m, describe, capabilities })
+    }
+
+    fn supports(&self, name: &str) -> bool {
+        self.capabilities.as_ref().is_none_or(|calls| calls.iter().any(|c| c == name))
+    }
+
+    fn legacy_answer(&self, event: &str, answer: &cpt_adapter::HookEventAnswer) -> HookOut {
+        let mut out = cpt_adapter::fallback_event_answer(answer);
+        self.translate_answer(event, &mut out);
+        out
     }
 
     fn call<T: DeserializeOwned>(&self, request: &Request) -> Result<T, String> {
@@ -152,8 +183,20 @@ impl Adapter for WasmAdapter {
             // Code-style JSON and exit code 2). Silence would let the call through.
             (Err(e), Some(_)) => {
                 let reason = format!("{}; {e}", deny.unwrap_or("the adapter failed, refusing"));
-                HookOut { stdout: Some(cpt_adapter::claude_deny(&reason)), stderr: Some(reason), exit: 2 }
+                HookOut { stdout: Some(cpt_adapter::fallback_deny(&reason)), stderr: Some(reason), exit: 2 }
             }
+        }
+    }
+    fn render_event(&self, event: &str, answer: &cpt_adapter::HookEventAnswer) -> HookOut {
+        if !self.supports("render_event") {
+            return self.legacy_answer(event, answer);
+        }
+        match self.call::<HookOut>(&Request::RenderEvent { event: event.to_owned(), answer: answer.clone() }) {
+            Ok(out) => out,
+            // Only the request's absence means a module built before RenderEvent; any other
+            // failure is the module failing, not a reason to write the answer for it.
+            Err(e) if self.capabilities.is_none() && unknown_request(&e, "render_event") => self.legacy_answer(event, answer),
+            Err(e) => HookOut { stderr: Some(format!("the adapter failed to answer the hook event, refusing: {e}")), exit: 2, ..HookOut::default() },
         }
     }
     fn ask(&self, resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {
@@ -166,6 +209,9 @@ impl Adapter for WasmAdapter {
         self.call(&Request::ExplainFailure { error: error.to_owned() }).ok().flatten()
     }
     fn usage_limit(&self, error: &str) -> Option<cpt_adapter::UsageLimit> {
+        if !self.supports("usage_limit") {
+            return None;
+        }
         self.call(&Request::UsageLimit { error: error.to_owned() }).ok().flatten()
     }
     fn spilled_result(&self, text: &str) -> Option<String> {
@@ -195,9 +241,12 @@ impl Adapter for WasmAdapter {
     }
     fn program_version(&self, line: &str) -> Result<(), String> {
         // A module built before this request cannot say; the built-in adapters can.
+        if !self.supports("program_version") {
+            return Ok(());
+        }
         match self.call::<()>(&Request::ProgramVersion { line: line.to_owned() }) {
             Ok(()) => Ok(()),
-            Err(e) if e.contains("bad request") => Ok(()),
+            Err(e) if self.capabilities.is_none() && unknown_request(&e, "program_version") => Ok(()),
             Err(e) => Err(e),
         }
     }
@@ -244,5 +293,19 @@ impl cpt_adapter::driver::Driver for WasmDriver {
 
     fn read_result(&self, job: &cpt_adapter::driver::Job, rounds: &[cpt_adapter::driver::RoundResult]) -> Result<cpt_adapter::driver::DriverOutput, String> {
         self.m.call(&cpt_adapter::driver::DriverRequest::ReadResult { job: Box::new(job.clone()), rounds: rounds.to_vec() })
+    }
+}
+
+#[cfg(test)]
+mod unknown_request_tests {
+    #[test]
+    fn only_the_missing_wire_request_is_compatibility() {
+        assert!(super::unknown_request(
+            "adapter /x.wasm: bad request: unknown variant `program_version`, expected one of `describe` at line 1 column 27",
+            "program_version"
+        ));
+        assert!(!super::unknown_request("adapter /x.wasm: bad request: invalid type: string, expected unit", "program_version"));
+        assert!(!super::unknown_request("adapter /x.wasm: bad request inside the adapter", "program_version"));
+        assert!(!super::unknown_request("adapter /x.wasm: bad request: unknown variant `render_event`", "program_version"));
     }
 }
