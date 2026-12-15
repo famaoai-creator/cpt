@@ -447,10 +447,64 @@ pub mod files {
     #[must_use = "the lock is let go when this is dropped"]
     pub struct Locked(File);
 
+    // Blocking file locks have no portable cancellation. Keep a hard per-process
+    // bound even when callers time out while a different process holds a lock.
+    const MAX_LOCK_WAITERS: usize = 16;
+    struct WaitSlot;
+    static WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+    impl WaitSlot {
+        fn reserve() -> Option<Self> {
+            use std::sync::atomic::Ordering::Relaxed;
+            WAITERS.try_update(Relaxed, Relaxed, |count| (count < MAX_LOCK_WAITERS).then_some(count + 1)).ok().map(|_| Self)
+        }
+    }
+
+    impl Drop for WaitSlot {
+        fn drop(&mut self) {
+            WAITERS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
     impl Locked {
+        pub const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+        /// For hot cross-process locks, let the OS wake waiters instead of racing
+        /// new arrivals on each retry. Uncontended acquisitions use no helper.
+        pub fn wait_queued_for(file: File, timeout: std::time::Duration) -> io::Result<Locked> {
+            use std::sync::mpsc::{sync_channel, RecvTimeoutError};
+            let start = std::time::Instant::now();
+            match file.try_lock() {
+                Ok(()) => return Ok(Locked(file)),
+                Err(TryLockError::Error(e)) => return Err(e),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            let remaining = || timeout.saturating_sub(start.elapsed());
+            let expired = || io::Error::new(io::ErrorKind::TimedOut, format!("lock busy after {timeout:?}"));
+            if remaining().is_zero() {
+                return Err(expired());
+            }
+            let Some(slot) = WaitSlot::reserve() else {
+                return Self::wait_for(file, remaining());
+            };
+            let (tx, rx) = sync_channel(0);
+            std::thread::Builder::new().name("cpt-lock".into()).spawn(move || {
+                let _slot = slot;
+                let result = file.lock().map(|()| Locked(file));
+                // After timeout the receiver is gone. Dropping the unsent guard
+                // unlocks immediately. No application code runs in this thread.
+                let _ = tx.send(result);
+            })?;
+            match rx.recv_timeout(remaining()) {
+                Ok(result) => result,
+                Err(RecvTimeoutError::Timeout) => Err(expired()),
+                Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("file lock waiter stopped")),
+            }
+        }
+
         /// Bound contention even if the owner is stalled. Never break another owner's lock.
         pub fn wait(file: File) -> io::Result<Locked> {
-            Self::wait_for(file, std::time::Duration::from_secs(30))
+            Self::wait_for(file, Self::DEFAULT_TIMEOUT)
         }
 
         pub fn wait_for(file: File, timeout: std::time::Duration) -> io::Result<Locked> {
@@ -489,6 +543,29 @@ pub mod files {
         pub fn file(&self) -> &File {
             &self.0
         }
+    }
+
+    #[test]
+    fn queued_timeouts_leave_the_holder_intact_and_late_grants_are_released() {
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.lock");
+        let open = || File::options().create(true).truncate(false).write(true).open(&path).unwrap();
+        let owner = Locked::take(open()).unwrap().unwrap();
+        let timeout = Duration::from_millis(10);
+        let err = Locked::wait_queued_for(open(), timeout).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+        assert!(Locked::take(open()).unwrap().is_none());
+        drop(owner);
+        let start = Instant::now();
+        while WAITERS.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let _next = Locked::take(open()).unwrap().expect("late grant was unlocked");
+        let _slots: Vec<_> = (0..MAX_LOCK_WAITERS).map(|_| WaitSlot::reserve().unwrap()).collect();
+        assert!(WaitSlot::reserve().is_none());
+        assert_eq!(Locked::wait_queued_for(open(), timeout).unwrap_err().kind(), io::ErrorKind::TimedOut);
     }
 
     impl Drop for Locked {

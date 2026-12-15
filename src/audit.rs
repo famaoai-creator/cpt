@@ -175,7 +175,7 @@ pub fn segment_file(root: &Path, seals: &[Seal], first: u64) -> Option<PathBuf> 
 fn lock(root: &Path) -> Result<crate::platform::Locked, String> {
     let dir = root.join(AUDIT_DIR);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let lock = crate::platform::lock_file(&dir.join(LOCK))?;
+    let lock = crate::platform::queued_lock_file(&dir.join(LOCK))?;
     Ok(lock)
 }
 
