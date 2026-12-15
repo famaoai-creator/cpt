@@ -86,6 +86,11 @@ jobs:
           cargo +stable build --locked -p cpt --bin cpt
           CPT_BIN="$PWD/target/debug/cpt" XDG_STATE_HOME="$RUNNER_TEMP/cpt-ai" python3 -B -m unittest discover -s projects/cpt-ai/tests
 
+      - name: Check shared queue and audit concurrency
+        if: runner.os == 'Linux'
+        timeout-minutes: 5
+        run: python3 -B eval/parallel-runtime.py --check
+
       - name: Test scheduled intake with the built CPT CLI
         if: runner.os != 'Windows'
         shell: bash
