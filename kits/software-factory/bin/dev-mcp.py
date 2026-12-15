@@ -614,6 +614,15 @@ def failures_of(out, failures):
     say which test failed long before its last lines, so the end of the output alone need
     not show the failure. What it shows is the first of `blocks` that matches anything;
     where none does (or none is declared), the end of the output."""
+    names, text = failures_found(out, failures)
+    text = text or out[-3500:]
+    if names:
+        text = "Failed: " + ", ".join(names[:50]) + "\n\n" + text
+    return names, clipped(text, REPORT)
+
+def failures_found(out, failures):
+    """The failed tests' names in `out` and what the first of `blocks` that matches anything
+    matched ("" where none does), as the definition's `failures` says."""
     names = []
     if failures["names"] is not None:
         names = list(dict.fromkeys(m.group(1) for m in failures["names"].finditer(out) if m.group(1)))
@@ -622,10 +631,7 @@ def failures_of(out, failures):
         text = "\n\n".join(m.group(0).strip() for m in rx.finditer(out) if m.group(0).strip())
         if text:
             break
-    text = text or out[-3500:]
-    if names:
-        text = "Failed: " + ", ".join(names[:50]) + "\n\n" + text
-    return names, clipped(text, REPORT)
+    return names, text
 
 def keep_failure(args, what, text):
     """Write what failed in the matter's `what` for the implementer's next round, or remove it
@@ -1291,8 +1297,9 @@ def plain(raw):
     text = "".join(c for c in text if c in "\n\t" or c.isprintable())
     return without_token(re.sub(r"(?m)^\d{4}-\d\d-\d\dT[\d:.]+Z ?", "", text))
 
-def job_log(repo, job):
-    """The end of a job's log, up to its last error line (what comes after is the clean-up)."""
+def job_log(repo, job, failures):
+    """The end of a job's log, up to its last error line (what comes after is the clean-up),
+    and where it is cut, the failures `failures` (the definition's, or None) finds before."""
     ask = ["api", f"repos/{repo}/actions/jobs/{job}/logs"]
     try:
         try:
@@ -1310,8 +1317,25 @@ def job_log(repo, job):
     if at >= 0:
         end = text.find("\n", at)
         text = text if end < 0 else text[:end]
-    text = text.strip()
-    return text if len(text) <= LOG_SHOWN else "... (the log's beginning is cut)\n" + text[-LOG_SHOWN:]
+    return shown_log(text.strip(), failures)
+
+def shown_log(text, failures):
+    """What is written of a log: all of it when it fits. Else its end, and before it what the
+    definition's `failures` finds in the rest: a run of many tests may say which failed, and
+    why, far from its end. None found (or no definition): the end alone."""
+    if len(text) <= LOG_SHOWN:
+        return text
+    half = LOG_SHOWN // 2
+    before, found = text[:-half], ""
+    if failures:
+        # The lines that name a failed test as the log has them, so that their names are read
+        # from what is written as from the log.
+        named = dict.fromkeys(m.group(0) for m in failures["names"].finditer(before)) if failures["names"] else {}
+        found = "\n\n".join(x for x in ("\n".join(list(named)[:50]), failures_found(before, failures)[1]) if x)
+    if not found:
+        return "... (the log's beginning is cut)\n" + text[-LOG_SHOWN:]
+    return ("... (the log's beginning is cut; kept: the failures the project's definition finds in it)\n"
+            + clipped(found, half) + "\n... (the log's end)\n" + text[-half:])
 
 def base_word(rules, repo, base, run_id, job):
     """Whether the base's newest finished run of the same workflow failed in the job of this
@@ -1349,12 +1373,15 @@ def ci_notes(args):
     if not failed:
         # Run again meanwhile, or a newer commit: the review goes on.
         return {"status": "none", "head": head, "summary": f"no check of {head[:12]} fails now"}, False
+    # The notes are written without a definition too: then a cut log shows its end alone.
+    p, _ = project()
+    failures = p["failures"] if p else None
     lines, on_base = [], []
     for c in failed[:JOBS_SHOWN]:
         ids = re.search(r"/actions/runs/(\d+)/job/(\d+)", c["url"])
         word, page = base_word(rules, repo, base, ids.group(1), c["name"]) if ids else ("unknown", "")
         on_base.append(word)
-        text = job_log(repo, ids.group(2)) if ids else (clipped(plain(c["says"].encode("utf-8")), LOG_SHOWN) or "(it says nothing)")
+        text = job_log(repo, ids.group(2), failures) if ids else (clipped(plain(c["says"].encode("utf-8")), LOG_SHOWN) or "(it says nothing)")
         lines += [f"## {rules.line(c['name'])}: {rules.line(str(c['ended']))}", "", rules.line(c["url"]), "",
                   {"failed": f"The newest finished run of {base} failed in this job too: {page}",
                    "passed": f"The newest finished run of {base} passed this job: {page}"}.get(word, f"Whether {base} fails in this job is not known."), "",
@@ -1705,7 +1732,7 @@ def failing(rules, repo, commit):
     out = []
     for c in [c for c in checks if c["state"] == "failed"][:JOBS_SHOWN]:
         job = re.search(r"/actions/runs/\d+/job/(\d+)", c["url"])
-        tests = failures_of(job_log(repo, job.group(1)), p["failures"])[0] if job and not bad else []
+        tests = failures_of(job_log(repo, job.group(1), p["failures"]), p["failures"])[0] if job and not bad else []
         out.append(rules.line(c["name"]) + (f" ({', '.join(tests[:5])}{', …' if len(tests) > 5 else ''})" if tests else ""))
     return "; ".join(out) or "(no failed check is listed now)"
 
