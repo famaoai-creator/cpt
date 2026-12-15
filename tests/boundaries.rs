@@ -448,7 +448,9 @@ fn core_code() -> Vec<(String, usize, String)> {
         while let Some((i, line)) = lines.next() {
             let t = line.trim_start();
             // A unit-test module: skipped to its closing brace.
-            if t.starts_with("#[cfg(test)]") && lines.peek().is_some_and(|(_, l)| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{')) {
+            if (t.starts_with("#[cfg(test)]") || t.starts_with("#[cfg(all(test,"))
+                && lines.peek().is_some_and(|(_, l)| l.trim_start().starts_with("mod ") && l.trim_end().ends_with('{'))
+            {
                 let mut depth = 0i32;
                 for (_, l) in lines.by_ref() {
                     depth += l.matches('{').count() as i32 - l.matches('}').count() as i32;
@@ -465,6 +467,41 @@ fn core_code() -> Vec<(String, usize, String)> {
         }
     }
     out
+}
+
+/// Text that carries another compartment's information (`cpt_core::carried`) cannot be
+/// formatted or serialized (the doc tests there and in `cpt_services::queue::Said` show it does
+/// not compile); it comes out only through named functions, each called only where it may be:
+/// the person's terminal (`Terminal::person()`), a receiver once recorded as having read where
+/// it came from (`.read_by(`, only in `cpt::carried::read_by`), the queue's own file (`.kept()`).
+#[test]
+fn carried_text_comes_out_only_where_it_may() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut code: Vec<(String, usize, String)> = core_code().into_iter().map(|(f, i, l)| (format!("src/{f}"), i, l)).collect();
+    for dir in ["crates/cpt-core/src", "crates/cpt-services/src"] {
+        let mut files = Vec::new();
+        sources(&root.join(dir), &mut files);
+        for f in files {
+            let rel = f.strip_prefix(root).unwrap().display().to_string();
+            let text = fs::read_to_string(&f).unwrap();
+            code.extend(text.lines().enumerate().filter(|(_, l)| !l.trim_start().starts_with("//")).map(|(i, l)| (rel.clone(), i + 1, l.to_owned())));
+        }
+    }
+    let allowed: [(&str, &[&str]); 3] = [
+        ("Terminal::person()", &["src/queue.rs", "src/dialog.rs", "crates/cpt-services/src/dialog.rs"]),
+        (".read_by(", &["src/carried.rs"]),
+        (".kept()", &["crates/cpt-services/src/queue.rs"]),
+    ];
+    let mut found = Vec::new();
+    for (f, i, line) in &code {
+        let f = f.replace('\\', "/");
+        for (call, places) in &allowed {
+            if line.contains(call) && !places.contains(&f.as_str()) {
+                found.push(format!("{f}:{i}: {call}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "carried text comes out where it may not; give it to a session with cpt::carried::read_by:\n{}", found.join("\n"));
 }
 
 /// The engine declarations and the registry order of the bundled perception engines are
@@ -1164,7 +1201,7 @@ fn a_program_on_path_is_found_by_one_implementation() {
 /// When a change removes reads, lower `MOST` to the count it reports.
 #[test]
 fn unbounded_reads_in_the_core_do_not_grow() {
-    const MOST: usize = 218;
+    const MOST: usize = 208;
     let found: Vec<String> = core_code()
         .into_iter()
         .flat_map(|(file, n, line)| {
@@ -1178,4 +1215,120 @@ fn unbounded_reads_in_the_core_do_not_grow() {
         found.len(),
         found.join("\n")
     );
+}
+
+/// Reading a stream to its end, or a line of it, holds what it sends however long it is:
+/// `.lines()` on a reader (`BufReader::new(..)`, a locked stdin), `read_to_end(` and
+/// `read_line(` in src/ outside tests. Their number may only fall: read with a limit
+/// through cpt_client::files (`read_at_most`, `read_line_at_most`), or run a program with
+/// `runtime::run_bounded`, which keeps a bounded part of its output and says when it cut.
+#[test]
+fn unbounded_stream_reads_in_the_core_do_not_grow() {
+    const MOST: [(&str, usize); 3] = [("lines() on a reader", 4), ("read_to_end(", 20), ("read_line(", 12)];
+    let mut found: [Vec<String>; 3] = Default::default();
+    for (file, n, line) in core_code() {
+        let reader_lines = line.matches(".lock().lines()").count() + usize::from(line.contains("BufReader::new(") && line.contains(".lines()"));
+        for (i, count) in [reader_lines, line.matches("read_to_end(").count(), line.matches("read_line(").count()].into_iter().enumerate() {
+            found[i].extend(std::iter::repeat_n(format!("{file}:{n}"), count));
+        }
+    }
+    let over: Vec<String> = MOST
+        .iter()
+        .zip(&found)
+        .filter(|((_, most), f)| f.len() > *most)
+        .map(|((what, most), f)| format!("{} {what}, at most {most}:\n{}", f.len(), f.join("\n")))
+        .collect();
+    assert!(
+        over.is_empty(),
+        "unbounded stream reads in src/ grew: read with a limit through cpt_client::files (read_at_most, read_line_at_most) or run the program with runtime::run_bounded:\n{}",
+        over.join("\n")
+    );
+}
+
+/// What `Command::new(` is given on each of `line`'s calls: the text up to its closing parenthesis.
+fn command_new_args(line: &str) -> Vec<String> {
+    line.match_indices("Command::new(")
+        .map(|(i, m)| {
+            let rest = &line[i + m.len()..];
+            let mut depth = 1;
+            let end = rest
+                .char_indices()
+                .find(|(_, c)| {
+                    depth += match c {
+                        '(' => 1,
+                        ')' => -1,
+                        _ => 0,
+                    };
+                    depth == 0
+                })
+                .map_or(rest.len(), |(j, _)| j);
+            rest[..end].to_owned()
+        })
+        .collect()
+}
+
+/// Every program the core starts is resolved first, by `cpt_client::platform::program` (or
+/// what is built on it: `program_on_path`, `Facts::find_on`, `adapter::program_to_run`,
+/// `pinned::pinned_command`), and started by that absolute path: what cpt checked is what
+/// runs, never what the OS finds for a name. `Command::new(` in src/ outside tests is given
+/// only a value on this list, each with why it is resolved. A new start resolves its program
+/// the same way and is added here.
+#[test]
+fn every_program_the_core_starts_is_resolved_first() {
+    let allowed: &[(&str, &str, &str)] = &[
+        ("act.rs", r#"spec["command"].as_str().ok_or("no command")?"#, "cpt's own bridge: the current_exe() connect::for_session was given"),
+        ("agent.rs", "program", "platform::program, on the MCP server's PATH; key_command on this process's"),
+        ("analyze.rs", "program", "platform::program_on_path, for the built-in and the operator's solvers"),
+        ("ask.rs", "r.cpt_exe", "cpt itself (current_exe)"),
+        ("bin/cpt-eval.rs", "cpt_bin", "cpt beside cpt-eval (current_exe's folder)"),
+        ("boxed.rs", r#""""#, "a placeholder swapped in for the command taken out; never started"),
+        ("boxed.rs", "resolved", "cpt __session: platform::program_on_path"),
+        ("channel.rs", "cpt_client::platform::program(prog, path.as_deref())?", "an unpinned backend, on the PATH it gets"),
+        ("cli/intake.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the host scheduler's program"),
+        ("cli/launch.rs", "&program", "adapter::program_to_run"),
+        ("cli/secrets.rs", "resolved", "platform::program_on_path, before the secrets are filled in"),
+        ("detect.rs", "bin", "a candidate from Facts::find_on or adapter::installed_at"),
+        ("device.rs", "program", "platform::program_on_path"),
+        ("egress.rs", "exe", "cpt itself (current_exe)"),
+        ("gate.rs", "program", "platform::program_on_path"),
+        ("hosted.rs", "&self.program", "adapter::program_to_run"),
+        ("loops.rs", "&l.program", "a loop's program, refused at load unless absolute"),
+        ("mcp_bridge.rs", "program", "platform::program, on the connector's PATH"),
+        ("perceive.rs", "program", "platform::program_on_path (a helper's compiler)"),
+        ("platform.rs", "program", "quiet: platform::program_on_path; the sandbox runners: argv[0] is the sandbox driver's bin, which Sandbox::resolve found through Facts::find (or seatbelt's absolute path)"),
+        ("platform.rs", "&argv[0]", "shell(): the OS's shell, /bin/sh, or cmd.exe, which Windows takes from its system folder"),
+        ("platform.rs", "bin", "Sandbox::resolve's lookup: Facts::find, canonicalized"),
+        ("runtime.rs", "&program", "Registry::find: a managed tool's own file, or Facts::find"),
+        ("runtime.rs", "program", "Facts::find"),
+        ("runtime.rs", "p", "Facts::find"),
+        ("runtime.rs", "&argv[0]", "the package driver's absolute /usr/sbin/pkgutil and /usr/bin/sudo"),
+        ("runtime.rs", "cpt_client::platform::program_on_path(&list[0])?", "the archive driver's program"),
+        ("runtime.rs", "cpt_client::platform::program_on_path(&unpack[0])?", "the archive driver's program"),
+        ("seam/media.rs", "executable", "the media settings' program, taken only as an absolute path to a file"),
+        ("seam/snapshot.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the capture backend's program"),
+    ];
+    let mut found = Vec::new();
+    let mut used = BTreeSet::new();
+    for (file, n, line) in core_code() {
+        for arg in command_new_args(&line) {
+            match allowed.iter().position(|(f, a, _)| *f == file && *a == arg) {
+                Some(i) => {
+                    used.insert(i);
+                }
+                None => found.push(format!("src/{file}:{n}: Command::new({arg})")),
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "a program is started by a value not known to be resolved: resolve it with cpt_client::platform::program (program_on_path) and start that path, then list it here with why:\n{}",
+        found.join("\n")
+    );
+    let stale: Vec<_> = allowed.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, (f, a, _))| format!("{f}: {a}")).collect();
+    assert!(stale.is_empty(), "listed but no longer in src/: {stale:?}");
+}
+
+#[test]
+fn the_argument_of_command_new_is_read_to_its_closing_parenthesis() {
+    assert_eq!(command_new_args(r#"let c = Command::new(f(a, b)?).arg(x); tokio::process::Command::new("z");"#), ["f(a, b)?", r#""z""#]);
 }

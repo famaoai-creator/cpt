@@ -49,6 +49,10 @@ cedar-policy = "=4.15.0"
 # an SMT solver (cvc5, or z3) run as a separate process.
 cedar-policy-symcc = "=0.9.1"
 tokio = { version = "1", default-features = false, features = ["rt", "process", "io-util", "time"] }
+# The one way cpt ask, cpt loop run and cpt-eval stop on a signal (SIGINT, SIGTERM, SIGHUP;
+# Ctrl-C and the console closing on Windows): a handler thread that only sets the time by
+# which their children must be stopped (src/interrupt.rs), so cpt needs no unsafe of its own.
+ctrlc = { version = "=3.5.4", features = ["termination"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1", features = ["fs", "pty", "termios", "process"] }

@@ -1021,7 +1021,10 @@ impl Policy {
 /// is checked against `policy` before it reaches the connector; a refused call is answered
 /// with a JSON-RPC error and never reaches the child.
 pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secrets: &[String], policy: std::sync::Arc<Policy>) -> Result<(), String> {
-    let mut cmd = std::process::Command::new(command);
+    // Found on the PATH the connector gets: this process's, else the one its settings set.
+    let path = std::env::var_os("PATH").or_else(|| env.iter().rev().find(|(k, _)| k == "PATH").map(|(_, v)| v.into()));
+    let program = cpt_client::platform::program(command, path.as_deref()).map_err(|e| format!("cannot start the connector: {e}"))?;
+    let mut cmd = std::process::Command::new(program);
     cmd.args(args)
         .env_clear()
         .envs(env.iter().map(|(k, v)| (k, v)))
@@ -1141,15 +1144,8 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
     // Let answers on their way arrive; a connector that hangs does not keep the bridge
     // (and the secrets in its memory) alive.
     let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if std::time::Instant::now() < until => std::thread::sleep(std::time::Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                break;
-            }
-        }
+    if crate::platform::wait_until(&mut child, until).is_none() {
+        let _ = child.kill();
     }
     let _ = child.wait();
     // The child's end closes its stdout: answers already on their way are forwarded

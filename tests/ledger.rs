@@ -241,8 +241,9 @@ fn a_question_that_decides_an_issue_is_the_persons_and_its_answer_is_recorded_as
     assert!(ok && out.contains("asked as q1") && out.contains("only the person answers it"), "{out}");
     // Wherever it is shown, it starts with what the answer does; no rule and no channel answers it.
     let q = cpt::queue::get(&tr.state, "q1").unwrap();
-    assert!(q.title.starts_with("[Your answer is recorded as the decision of req/I-0001 (delivery date)"), "{}", q.title);
-    assert!(q.title.contains("no decision stands yet") && q.title.ends_with("Which delivery date?"), "{}", q.title);
+    let title = q.title.own().expect("the session read no other compartment");
+    assert!(title.starts_with("[Your answer is recorded as the decision of req/I-0001 (delivery date)"), "{title}");
+    assert!(title.contains("no decision stands yet") && title.ends_with("Which delivery date?"), "{title}");
     assert!(q.person_only && !q.answer_candidate());
     let refused = cpt::queue::answer(&p.root, &tr.state, &tr.config, "q1", "", "2027-03-31", PERSON, "company-b/ops", 1).unwrap_err();
     assert!(refused.message.contains("the person's to answer"), "{refused}");
@@ -263,7 +264,7 @@ fn a_question_that_decides_an_issue_is_the_persons_and_its_answer_is_recorded_as
     let (ok, out) = call("ask_person", json!({ "question": "Still the 31st?", "decides": format!("req/{i}") }));
     assert!(ok, "{out}");
     let q = cpt::queue::get(&tr.state, "q2").unwrap();
-    assert!(q.title.contains("replaces the decision that stands (E-0002)"), "{}", q.title);
+    assert!(q.title.own().is_some_and(|t| t.contains("replaces the decision that stands (E-0002)")), "{q:?}");
     let v = cpt::queue::answer(&p.root, &tr.state, &tr.config, "q2", "", "2027-04-30", "policy:r-x", "terminal", now).unwrap();
     assert!(v["done"]["decision"].as_str().unwrap().contains("was not decided: only the person decides it"), "{v}");
     assert_eq!(current().event, "E-0002", "nothing was recorded");

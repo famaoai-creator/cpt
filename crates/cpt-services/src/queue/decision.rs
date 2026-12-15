@@ -1,6 +1,6 @@
 //! Presentation of pending decisions. The host selects eligible records, clips previews,
 //! verifies provenance and supplies the target version. No choice grants permission.
-use super::Waiting;
+use super::{Said, Waiting};
 pub use crate::agenda::AgendaAction;
 use std::fmt::Display;
 
@@ -67,6 +67,6 @@ impl Decision<'_> {
             }
             Self::Scout { id, title } => ("dispatch", format!("scout:{c}:{id}"), title, vec!["take", "drop"], false),
         };
-        (c, decision.into(), subject, title, options.into_iter().map(String::from).collect(), carries, version)
+        (c, decision.into(), subject, Said::new(title, carries), options.into_iter().map(String::from).collect(), carries, version)
     }
 }

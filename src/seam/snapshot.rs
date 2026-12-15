@@ -74,7 +74,7 @@ fn capture_checked(
     use std::time::Duration;
     let deadline = expected.map(|(_, _, timeout)| std::time::Instant::now() + timeout);
     let run = |argv: &[String], secs: u64| -> Result<String, String> {
-        let mut c = Command::new(&argv[0]);
+        let mut c = Command::new(cpt_client::platform::program_on_path(&argv[0])?);
         c.args(&argv[1..]);
         let timeout = deadline.map_or(Duration::from_secs(secs), |end| end.saturating_duration_since(std::time::Instant::now()));
         if timeout.is_zero() {

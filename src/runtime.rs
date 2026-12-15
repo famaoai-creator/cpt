@@ -858,7 +858,7 @@ fn extract(driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path
     let archive_name = archive.to_string_lossy();
     let list = driver.list(&archive_name);
     let unpack = driver.extract(&archive_name, &dir.to_string_lossy());
-    let o = Command::new(&list[0]).args(&list[1..]).output().map_err(|e| format!("cannot run {}: {e}", list[0]))?;
+    let o = Command::new(cpt_client::platform::program_on_path(&list[0])?).args(&list[1..]).output().map_err(|e| format!("cannot run {}: {e}", list[0]))?;
     if !o.status.success() {
         return Err(format!("cannot list {}", archive.display()));
     }
@@ -868,7 +868,8 @@ fn extract(driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path
             return Err(format!("the archive has an entry outside its folder: {entry:?}; nothing was extracted"));
         }
     }
-    let o = Command::new(&unpack[0]).args(&unpack[1..]).output().map_err(|e| format!("cannot run {}: {e}", unpack[0]))?;
+    let o =
+        Command::new(cpt_client::platform::program_on_path(&unpack[0])?).args(&unpack[1..]).output().map_err(|e| format!("cannot run {}: {e}", unpack[0]))?;
     if !o.status.success() {
         return Err(format!("extracting {} failed: {}", archive.display(), tail(&String::from_utf8_lossy(&o.stderr), 400)));
     }
@@ -879,61 +880,159 @@ fn extract(driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path
 /// and dropped.
 pub const OUTPUT_LIMIT: usize = 64 << 20;
 
+/// How long cpt waits for a program it asks for one answer (a channel backend's
+/// `cpt.channel/1` request, `cpt agent`'s `key_command`): at the deadline it is stopped with
+/// what it started, and the call fails.
+pub const ANSWER_DEADLINE: Duration = Duration::from_secs(60);
+
 /// How long, after a program ends, what it started may keep its output open before it is
 /// ended too (unless [`Bounds::end_leftovers`] ends it at once).
 pub const LEFTOVER_GRACE: Duration = Duration::from_secs(5);
+
+/// [`run_bounded`]'s error once cpt was interrupted ([`crate::interrupt`]).
+pub const INTERRUPTED: &str = "cpt was interrupted";
+
+/// How long a program that runs others (a `cpt` command, which ends its own agent through
+/// its interrupt) is given, once asked to end (SIGTERM to its group), before it is killed:
+/// the loops' timeout and cpt-eval's launches ([`Bounds::ask`]). It is longer than what
+/// `cpt ask` takes to end its agent and record the end once interrupted, so a kill from
+/// outside never comes before that is done.
+pub const STOP_GRACE: Duration = Duration::from_secs(10);
+
+/// What a program [`run_bounded`] runs reads on its stdin.
+pub enum Stdin {
+    /// Nothing: its stdin is empty.
+    Null,
+    /// What the caller hands it (a file, the caller's own stdin).
+    From(std::process::Stdio),
+    /// These bytes, then the end. A thread of its own writes them and is never waited for:
+    /// a program that does not read them holds only that thread, until stopping it at the
+    /// deadline breaks the pipe.
+    Bytes(Vec<u8>),
+}
+
+impl From<std::process::Stdio> for Stdin {
+    fn from(s: std::process::Stdio) -> Self {
+        Stdin::From(s)
+    }
+}
 
 /// How [`run_bounded`] runs a program.
 pub struct Bounds<'a> {
     /// The longest it may run: at the deadline it is stopped with everything it started.
     /// `None`: no deadline.
     pub time: Option<Duration>,
-    /// The most of each of stdout and stderr that is kept; the rest is read and dropped.
+    /// The most of each of stdout and stderr that is kept; the rest is read and dropped,
+    /// and [`Ran::truncated`] says so.
     pub output: usize,
-    pub stdin: std::process::Stdio,
+    pub stdin: Stdin,
     /// Asked before it starts and while it runs: an error stops it and is the answer.
     pub check: &'a dyn Fn() -> Result<(), String>,
-    /// Make it the head of a process group of its own ([`crate::platform::isolate`]).
-    /// `false` only for a program that makes its own session (its group is still its pid).
+    /// Make it the head of a process group of its own ([`crate::platform::isolate`]), so
+    /// what it starts ends with it. `false`: it stays in cpt's group and shares cpt's stderr
+    /// (and so the terminal), for a program that may ask the person there. Then nothing is
+    /// stopped by group: only the program is killed at the deadline, before it is reaped,
+    /// and what it started is left, as it would be after a program that heads no group.
     pub group: bool,
     /// End what it leaves running as soon as it ends (unix). Otherwise what it started may
-    /// hold its output open for [`LEFTOVER_GRACE`] before it is ended.
+    /// hold its output open for `grace` before it is ended.
     pub end_leftovers: bool,
+    /// How long, after it ends, its output may stay open before what holds it is stopped
+    /// ([`LEFTOVER_GRACE`] unless a caller with a tighter deadline sets less).
+    pub grace: Duration,
+    /// At the deadline, how long it is given to end once asked (SIGTERM to its group, see
+    /// [`crate::platform::end`]) before it is killed. Zero (the default): killed at once, so
+    /// a deadline (the gate's, a hook's) holds as it is. [`STOP_GRACE`] for a program that
+    /// stops others in turn.
+    pub ask: Duration,
 }
 
 impl Bounds<'static> {
     /// A deadline of `limit`, at most `output` bytes kept per stream, no stdin.
     pub fn new(limit: Option<Duration>, output: usize) -> Self {
-        Bounds { time: limit, output, stdin: std::process::Stdio::null(), check: &|| Ok(()), group: true, end_leftovers: false }
+        Bounds { time: limit, output, stdin: Stdin::Null, check: &|| Ok(()), group: true, end_leftovers: false, grace: LEFTOVER_GRACE, ask: Duration::ZERO }
     }
 }
 
-/// What [`run_bounded`] saw: the output kept, and whether the deadline stopped it.
+/// What [`run_bounded`] saw: the output kept, whether the deadline stopped it, and which
+/// streams were cut.
 pub struct Ran {
     pub output: std::process::Output,
     pub timed_out: bool,
+    /// The streams whose kept output is not all the program wrote: over [`Bounds::output`],
+    /// or held open past [`Bounds::grace`]. A cut stream is never read as an answer.
+    pub truncated: Truncated,
+}
+
+/// Which of a program's streams [`run_bounded`] did not keep whole.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Truncated {
+    pub stdout: bool,
+    pub stderr: bool,
+}
+
+impl Ran {
+    /// What it wrote on stdout, if it ended on its own and all of it was kept: what a
+    /// caller that decides from the output reads. Otherwise why not.
+    pub fn whole_stdout(&self) -> Result<&[u8], String> {
+        if self.timed_out {
+            return Err("it did not end within its deadline".into());
+        }
+        if self.truncated.stdout {
+            return Err("its output was cut (over the limit, or held open after it ended)".into());
+        }
+        Ok(&self.output.stdout)
+    }
 }
 
 /// Run `c` within `b`: the one way cpt runs a program it waits for. At the deadline the
 /// program and everything it started (its process group) are killed and what it wrote
-/// until then is returned with `timed_out`. Output is read while it runs (a full pipe never
-/// holds it) and kept up to `b.output` bytes per stream. However it ends, the call returns
-/// within the deadline and the grace after it: a program that escaped its group and keeps
+/// until then is returned with `timed_out` (with [`Bounds::ask`], they are first asked to
+/// end and given that long). Output is read while it runs (a full pipe never holds it) and
+/// kept up to `b.output` bytes per stream. However it ends, the call returns within the
+/// deadline, the ask and the grace after it: a program that escaped its group and keeps
 /// the pipes open is not waited for. This adds no sandbox: a caller that needs one builds
 /// it into `c`.
 pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     use std::process::Stdio;
     use std::sync::{Arc, Mutex};
     (b.check)()?;
-    c.stdin(b.stdin).stdout(Stdio::piped()).stderr(Stdio::piped());
+    // Nothing is started once cpt was interrupted (and one started after is ended below).
+    if crate::interrupt::by().is_some() {
+        return Err(INTERRUPTED.into());
+    }
+    let bytes = match b.stdin {
+        Stdin::Null => {
+            c.stdin(Stdio::null());
+            None
+        }
+        Stdin::From(s) => {
+            c.stdin(s);
+            None
+        }
+        Stdin::Bytes(bytes) => {
+            c.stdin(Stdio::piped());
+            Some(bytes)
+        }
+    };
+    c.stdout(Stdio::piped()).stderr(if b.group { Stdio::piped() } else { Stdio::inherit() });
     if b.group {
         crate::platform::isolate(&mut c);
     }
     let mut child = c.spawn().map_err(|e| format!("cannot run {:?}: {e}", c.get_program()))?;
     let pid = child.id();
+    // Written while the output is read, so neither waits on the other; the end of the bytes
+    // closes its stdin. Not joined: a program that never reads holds this thread only.
+    if let (Some(bytes), Some(mut stdin)) = (bytes, child.stdin.take()) {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = stdin.write_all(&bytes);
+        });
+    }
     let cap = b.output;
+    // Each stream: what was kept, and whether more came than was kept.
     let read = |r: Option<Box<dyn std::io::Read + Send>>| {
-        let kept: Arc<Mutex<Vec<u8>>> = Arc::default();
+        let kept: Arc<Mutex<(Vec<u8>, bool)>> = Arc::default();
         let into = kept.clone();
         let reader = std::thread::spawn(move || {
             let Some(mut r) = r else { return };
@@ -943,55 +1042,68 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
                     break;
                 }
                 let mut k = into.lock().unwrap_or_else(|e| e.into_inner());
-                let room = cap.saturating_sub(k.len());
-                k.extend_from_slice(&buf[..n.min(room)]);
+                let room = cap.saturating_sub(k.0.len());
+                k.0.extend_from_slice(&buf[..n.min(room)]);
+                k.1 |= n > room;
             }
         });
         (kept, reader)
     };
     let (out, out_reader) = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
     let (err, err_reader) = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
-    let kill = |child: &mut std::process::Child| {
-        crate::platform::stop(pid, crate::platform::Stop::Tree);
-        let _ = child.kill();
-        child.wait()
-    };
     let deadline = b.time.map(|t| std::time::Instant::now() + t);
     let (status, timed_out) = loop {
+        // Interrupted: it is ended as at its deadline (asked first, given `b.ask`), and the
+        // call ends without waiting for what it left.
+        if crate::interrupt::by().is_some() {
+            let _ = crate::platform::end(&mut child, std::time::Instant::now() + b.ask);
+            return Err(INTERRUPTED.into());
+        }
         match (b.check)().and_then(|()| child.try_wait().map_err(|e| e.to_string())) {
             Ok(Some(s)) => break (s, false),
-            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => break (kill(&mut child).map_err(|e| e.to_string())?, true),
+            Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => {
+                break (crate::platform::end(&mut child, std::time::Instant::now() + b.ask).map_err(|e| e.to_string())?, true)
+            }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => {
-                let _ = kill(&mut child);
+                let _ = crate::platform::end(&mut child, std::time::Instant::now());
                 return Err(e);
             }
         }
     };
     // What it left in its group ends now (a group with members keeps its id, so the pid is
     // not someone else's yet), or once it has held the pipes past the grace.
+    // A program that heads no group has none by its pid, and its pid may be another's now.
     #[cfg(unix)]
-    if b.end_leftovers {
+    if b.end_leftovers && b.group {
         crate::platform::stop(pid, crate::platform::Stop::Tree);
     }
     let finished = || out_reader.is_finished() && err_reader.is_finished();
     let grace = std::time::Instant::now();
-    while !finished() && grace.elapsed() < LEFTOVER_GRACE {
+    while !finished() && grace.elapsed() < b.grace {
         std::thread::sleep(Duration::from_millis(20));
     }
-    if !finished() {
+    // A stream held open past the grace is cut: what holds it is stopped, and what it
+    // would have written is not there.
+    let held = (!out_reader.is_finished(), !err_reader.is_finished());
+    if !finished() && b.group {
         crate::platform::stop(pid, crate::platform::Stop::Tree);
         let more = std::time::Instant::now();
         while !finished() && more.elapsed() < Duration::from_secs(1) {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
-    let take = |k: &Arc<Mutex<Vec<u8>>>| std::mem::take(&mut *k.lock().unwrap_or_else(|e| e.into_inner()));
-    Ok(Ran { output: std::process::Output { status, stdout: take(&out), stderr: take(&err) }, timed_out })
+    let take = |k: &Arc<Mutex<(Vec<u8>, bool)>>, held: bool| {
+        let (kept, over) = std::mem::take(&mut *k.lock().unwrap_or_else(|e| e.into_inner()));
+        (kept, over || held)
+    };
+    let (stdout, out_cut) = take(&out, held.0);
+    let (stderr, err_cut) = take(&err, held.1);
+    Ok(Ran { output: std::process::Output { status, stdout, stderr }, timed_out, truncated: Truncated { stdout: out_cut, stderr: err_cut } })
 }
 
 /// Run `c`, stopping it and what it started if it takes longer than `limit` (an error).
-/// Each stream keeps at most [`OUTPUT_LIMIT`] bytes.
+/// Each stream keeps at most [`OUTPUT_LIMIT`] bytes; a stdout that was cut is an error.
 pub fn output_within(c: Command, limit: Duration) -> Result<std::process::Output, String> {
     output_with_stdin(c, limit, std::process::Stdio::null())
 }
@@ -1007,9 +1119,13 @@ pub(crate) fn output_while(
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<std::process::Output, String> {
     let program = c.get_program().to_owned();
-    let ran = run_bounded(c, Bounds { time: Some(limit), output: OUTPUT_LIMIT, stdin, check, group: true, end_leftovers: false })?;
+    let ran = run_bounded(c, Bounds { time: Some(limit), stdin: Stdin::From(stdin), check, ..Bounds::new(None, OUTPUT_LIMIT) })?;
     if ran.timed_out {
         return Err(format!("{program:?} took longer than {}s and was stopped", limit.as_secs()));
+    }
+    // Its answer is read whole or not at all: a cut one could read as a different answer.
+    if ran.truncated.stdout {
+        return Err(format!("{program:?} wrote more than {} MiB, or left its output open after it ended; what it wrote is not read", OUTPUT_LIMIT >> 20));
     }
     Ok(ran.output)
 }
@@ -1040,11 +1156,95 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn at_its_deadline_a_run_is_asked_to_end_only_when_given_time_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let asked = dir.path().join("asked");
+        // A program that cleans up when asked, slowly; one that never takes the request.
+        let polite = format!("trap 'sleep 0.3; echo bye; : > {}; exit 0' TERM; echo hi; while :; do sleep 0.05; done", asked.display());
+        let deaf = "trap '' TERM; echo hi; while :; do sleep 0.05; done";
+        let deadline = Duration::from_millis(500);
+        // No ask (every caller but the ones that stop others): killed at the deadline, as before.
+        let t = std::time::Instant::now();
+        let ran = run_bounded(sh(&polite), Bounds::new(Some(deadline), 1024)).unwrap();
+        assert!(ran.timed_out && t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        assert!(!asked.exists(), "not asked");
+        // Asked, it ends by itself within the ask: its own words are kept.
+        let b = || Bounds { ask: Duration::from_secs(5), ..Bounds::new(Some(deadline), 1024) };
+        let t = std::time::Instant::now();
+        let ran = run_bounded(sh(&polite), b()).unwrap();
+        assert!(ran.timed_out && t.elapsed() < Duration::from_secs(4), "{:?}", t.elapsed());
+        assert!(asked.exists(), "asked before it was killed");
+        assert_eq!(String::from_utf8_lossy(&ran.output.stdout), "hi\nbye\n");
+        // One that does not end when asked is killed at the deadline and the ask.
+        let b = Bounds { ask: Duration::from_millis(800), ..Bounds::new(Some(deadline), 1024) };
+        let t = std::time::Instant::now();
+        let ran = run_bounded(sh(deaf), b).unwrap();
+        let took = t.elapsed();
+        assert!(ran.timed_out && took >= Duration::from_millis(1250) && took < Duration::from_secs(5), "{took:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_bounded_run_keeps_at_most_its_output_cap_and_is_never_held_by_a_full_pipe() {
         // 1 MiB on each stream, far over a pipe's buffer, kept to 100 bytes each.
         let ran = run_bounded(sh("head -c 1048576 /dev/zero; head -c 1048576 /dev/zero >&2"), Bounds::new(Some(Duration::from_secs(20)), 100)).unwrap();
         assert!(!ran.timed_out && ran.output.status.success());
         assert_eq!((ran.output.stdout.len(), ran.output.stderr.len()), (100, 100));
+        assert_eq!(ran.truncated, Truncated { stdout: true, stderr: true }, "what was dropped is said");
+        assert!(ran.whole_stdout().is_err(), "a cut stdout is not an answer");
+        // Exactly the cap is whole.
+        let ran = run_bounded(sh("head -c 100 /dev/zero; echo x >&2"), Bounds::new(Some(Duration::from_secs(20)), 100)).unwrap();
+        assert_eq!(ran.truncated, Truncated::default());
+        assert_eq!(ran.whole_stdout().unwrap().len(), 100);
+        // The convenience form refuses a cut stdout rather than return its first part.
+        let e = output_within(sh(&format!("head -c {} /dev/zero", OUTPUT_LIMIT + 1)), Duration::from_secs(60)).unwrap_err();
+        assert!(e.contains("is not read"), "{e}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bytes_on_stdin_are_written_while_the_output_is_read() {
+        // Far more than a pipe holds, each way: written all before reading would wait for ever.
+        let input = vec![b'x'; 1 << 20];
+        let b = Bounds { stdin: Stdin::Bytes(input.clone()), ..Bounds::new(Some(Duration::from_secs(20)), 2 << 20) };
+        let ran = run_bounded(sh("cat"), b).unwrap();
+        assert!(!ran.timed_out && ran.output.status.success());
+        assert_eq!(ran.whole_stdout().unwrap(), &input[..]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_never_reads_its_stdin_does_not_hold_the_call() {
+        let started = std::time::Instant::now();
+        let b = Bounds { stdin: Stdin::Bytes(vec![b'x'; 4 << 20]), ..Bounds::new(Some(Duration::from_millis(500)), 1024) };
+        let ran = run_bounded(sh("sleep 30"), b).unwrap();
+        assert!(ran.timed_out);
+        assert!(started.elapsed() < Duration::from_secs(10), "the stuck writer is not waited for");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_a_helper_in_its_group_holds_past_the_grace_is_cut() {
+        let b = || Bounds { grace: Duration::from_millis(200), ..Bounds::new(Some(Duration::from_secs(20)), 1024) };
+        // Stopped after the grace, its helper wrote no more: what was read is not all of it.
+        let ran = run_bounded(sh("echo answer; (sleep 30; echo more) & exit 0"), b()).unwrap();
+        assert!(!ran.timed_out && ran.truncated.stdout);
+        // Ended at once by the caller's choice, its output is whole.
+        let ran = run_bounded(sh("echo answer; (sleep 30; echo more) & exit 0"), Bounds { end_leftovers: true, ..b() }).unwrap();
+        assert_eq!(ran.whole_stdout().unwrap(), b"answer\n");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_output_held_open_past_the_grace_is_cut() {
+        // A helper that left its group (its own session) keeps stdout open after the program
+        // ended: the call returns after the grace, and what it read is not whole.
+        let started = std::time::Instant::now();
+        let b = Bounds { grace: Duration::from_millis(200), ..Bounds::new(Some(Duration::from_secs(20)), 1024) };
+        let ran = run_bounded(sh("echo answer; setsid sleep 30 & exit 0"), b).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(!ran.timed_out && ran.truncated.stdout);
+        assert!(ran.whole_stdout().is_err());
     }
 
     #[cfg(unix)]
@@ -1062,6 +1262,21 @@ mod tests {
         // A check that fails stops it, and is the answer.
         let b = Bounds { check: &|| Err("stopped by the check".into()), ..Bounds::new(None, 1024) };
         assert_eq!(run_bounded(sh("sleep 30"), b).err().as_deref(), Some("stopped by the check"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_in_cpts_group_is_stopped_alone_at_the_deadline() {
+        // A key_command that may ask at the terminal: it stays in cpt's group, its stderr is
+        // cpt's, and at the deadline only it is killed.
+        let b = Bounds { group: false, ..Bounds::new(Some(Duration::from_millis(300)), 1024) };
+        let ran = run_bounded(sh("echo asked >&2; sleep 30"), b).unwrap();
+        assert!(ran.timed_out);
+        assert!(ran.output.stderr.is_empty(), "stderr went to cpt's own");
+        let b = Bounds { group: false, ..Bounds::new(Some(Duration::from_secs(10)), 1024) };
+        let ran = run_bounded(sh("echo key"), b).unwrap();
+        assert_eq!(String::from_utf8_lossy(&ran.output.stdout), "key\n");
+        assert!(!ran.truncated.stdout);
     }
 
     #[cfg(unix)]
@@ -1094,6 +1309,12 @@ mod tests {
         std::fs::write(&archive, "./entry").unwrap();
         extract(driver, &archive, dir.path()).unwrap();
         assert!(dir.path().join("extracted").is_file());
+        // The archive program is resolved like every program cpt runs: not by a relative path.
+        let up: PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
+        let relative =
+            cpt_adapter::driver::archives::ArchiveDriver { program: up.join(program.strip_prefix("/").unwrap()).display().to_string(), ..driver.clone() };
+        assert!(Path::new(&relative.program).is_file());
+        assert!(extract(&relative, &archive, dir.path()).unwrap_err().contains("relative path"));
     }
 
     #[test]

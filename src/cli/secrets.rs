@@ -260,7 +260,9 @@ pub(crate) fn with_secrets(compartment: &str, program: &str, args: &[&str]) -> R
     }
     let config = config_dir().ok_or("HOME is not set")?;
     let store = cpt::secrets::Store::host(&config)?;
-    let mut cmd = std::process::Command::new(program);
+    // Resolved before the secrets are filled in: the program that is named is the one that runs.
+    let resolved = cpt_client::platform::program_on_path(program)?;
+    let mut cmd = std::process::Command::new(resolved);
     cmd.args(args);
     for (k, v) in std::env::vars() {
         if v.contains("{secret:") {

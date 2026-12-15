@@ -305,7 +305,7 @@ fn a_sessions_question_is_answered_by_the_rules_key_from_the_files_or_left_to_th
     let a = question(&t, &q1);
     assert_eq!(a.state, cpt::queue::State::Answered);
     let given = a.answer.unwrap();
-    assert!(given.note.contains("inbox/minutes.md") && given.by.starts_with("policy:") && given.via == "rule:checker", "{given:?}");
+    assert!(given.note.own().is_some_and(|n| n.contains("inbox/minutes.md")) && given.by.starts_with("policy:") && given.via == "rule:checker", "{given:?}");
     // What needs the person's decision stays the person's, and is not asked again.
     assert_eq!(question(&t, &q2).state, cpt::queue::State::Open);
     let words: Vec<String> =

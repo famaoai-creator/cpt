@@ -15,7 +15,9 @@
 //! What cpt does on entering a state touches its own things only: it opens the state's
 //! work (the label's recipe; the recipe's `run` role is handed it as for any work), and
 //! holds the matter when a state is entered more than `max_visits` times or kept longer
-//! than its `timeout`. Holds (`matter:<c>/<id>`, `process:<c>/<name>`, the compartment, all)
+//! than its `timeout`. Once a matter has ended, however it ended, the tick asks for its
+//! process's `end` write once (as any write: a rule or the person decides it).
+//! Holds (`matter:<c>/<id>`, `process:<c>/<name>`, the compartment, all)
 //! stop everything here; a person or a scoped unhold rule can lift an eligible hold.
 //!
 //! Every event is a line of the audit log (`access = "matter"`), folded per compartment
@@ -724,7 +726,19 @@ fn unheld_after(root: &Path, c: &Compartment, m: &Matter, at: Option<i64>) -> Re
     Ok(false)
 }
 
-fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<bool, String> {
+/// Whether write `act` of the matter, answered at `at`, said "not yet" (`again_after`, whole
+/// seconds in [`crate::process::AGAIN_AFTER`]) and that long has passed by `now`. Only a
+/// state's `do` is asked again so: an ended matter is not in a state.
+fn again_due(m: &Matter, act: &str, at: Option<i64>, now: i64) -> bool {
+    let Some(at) = at.filter(|_| m.status == Status::Active) else { return false };
+    let after = m.acts.iter().rev().find(|a| a.act == act && a.outcome == "ok").and_then(|a| a.value.get("again_after")?.as_i64());
+    after.is_some_and(|s| crate::process::AGAIN_AFTER.contains(&s) && now >= at.saturating_add(s))
+}
+
+/// `any_effect_on_error`: an errored write is asked again after the hold whatever its effect
+/// (a process's `end`: nothing else will ever ask for it, and an end write answers an error
+/// only when it did nothing, see docs/reference/process.md). A state's `do` passes false.
+fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str, any_effect_on_error: bool) -> Result<bool, String> {
     // A done reversible write whose connector answered with an error may be asked again
     // after the matter's hold is lifted. An unknown answer is never repeated by itself:
     // whether the write happened is not known, until someone who looked says it was not
@@ -736,11 +750,13 @@ fn do_already_asked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool
     if ambiguous.iter().any(|f| !f.settled.as_ref().is_some_and(|s| !s.made)) {
         return Ok(true);
     }
-    for (_, f, effect) in matched {
+    for (id, f, effect) in matched {
         let retriable = f.status == crate::act::Status::Done
             && match f.outcome.as_deref() {
-                Some("error") => effect == crate::act::Effect::Reversible && unheld_after(root, c, m, f.at)?,
+                Some("error") => (any_effect_on_error || effect == crate::act::Effect::Reversible) && unheld_after(root, c, m, f.at)?,
                 Some("unknown") => f.settled.as_ref().is_some_and(|s| !s.made),
+                // The connector said "not yet" (again_after): asked again once that long passed.
+                Some("ok") => again_due(m, &id, f.at, crate::clock::now_unix()),
                 _ => false,
             };
         if !retriable {
@@ -784,7 +800,8 @@ fn unaccounted_cleared(root: &Path, c: &Compartment, m: &Matter) -> Result<bool,
 /// Why the matter is held for its state's write, if it is: the write ended in error or its
 /// answer is unknown; or a write of the compartment cannot be told apart from it. An error is
 /// told in the connector's own words (its answer's `summary`), as the matter's record has them.
-fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<Option<String>, String> {
+/// `what` names the write in the hold's reason ("its state's write (do)", "its end's write").
+fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str, what: &str) -> Result<Option<String>, String> {
     let DoActs { matched, ambiguous } = do_acts(state, c, m, tool)?;
     for (id, f, _) in &matched {
         // An unknown outcome someone has spoken of (made or not) is no longer one to hold for.
@@ -795,8 +812,8 @@ fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str
         {
             let said = m.acts.iter().rev().find(|a| &a.act == id && a.outcome == "error").and_then(|a| a.value.get("summary")?.as_str());
             return Ok(Some(match said.map(one_line).filter(|s| !s.is_empty()) {
-                Some(s) => format!("its state's write (do) ended in error; {tool} said: {s}"),
-                None => "its state's write (do) ended in error or its answer is unknown".into(),
+                Some(s) => format!("{what} ended in error; {tool} said: {s}"),
+                None => format!("{what} ended in error or its answer is unknown"),
             }));
         }
     }
@@ -814,10 +831,27 @@ fn do_blocked(root: &Path, state: &Path, c: &Compartment, m: &Matter, tool: &str
 fn on_enter(root: &Path, config: &Path, state: &Path, c: &Compartment, p: &Process, m: &Matter) -> Result<Option<Value>, String> {
     let Some(s) = p.state.get(&m.state) else { return Ok(None) };
     let Some(tool) = s.on_enter.as_deref() else { return Ok(None) };
-    if do_already_asked(root, state, c, m, tool)? {
+    if do_already_asked(root, state, c, m, tool, false)? {
         return Ok(None);
     }
     let a = s.action(tool).ok_or("do names no action")?;
+    ask_write(root, config, state, c, m, a).map(Some)
+}
+
+/// What a matter's end does: the process's `end` write, asked for once by cpt through the
+/// same decision as any write (keyed to the matter's last stay, as a `do` is to its stay).
+/// One that answered an error is asked again once the hold it caused is lifted.
+fn on_end(root: &Path, config: &Path, state: &Path, c: &Compartment, p: &Process, m: &Matter) -> Result<Option<Value>, String> {
+    let Some(a) = p.end.as_ref().filter(|_| m.status != Status::Active) else { return Ok(None) };
+    if do_already_asked(root, state, c, m, &a.tool, true)? {
+        return Ok(None);
+    }
+    ask_write(root, config, state, c, m, a).map(Some)
+}
+
+/// Ask for a write cpt makes itself for matter `m` (`do`, `end`), its arguments filled.
+fn ask_write(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, a: &crate::process::Action) -> Result<Value, String> {
+    let tool = a.tool.as_str();
     let args = crate::process::args_filled(&a.args, &m.vars)?;
     let (conn, t) = tool.split_once(':').ok_or("an action is <connection>:<tool>")?;
     let effect = crate::act::declared(config, conn, t)?;
@@ -837,7 +871,7 @@ fn on_enter(root: &Path, config: &Path, state: &Path, c: &Compartment, p: &Proce
         by: &format!("matter:{}", m.id),
         now: crate::clock::now_unix(),
     })?;
-    Ok(Some(v))
+    Ok(v)
 }
 
 /// The active matters of process `name` that wait to enter a key from outside it: not held,
@@ -994,7 +1028,7 @@ fn tick_one(
         // withdrawn) is not duplicated.
         let m = load(root, &c.id)?.remove(&id).ok_or("a matter left the log")?;
         let blocked = match p.state.get(&m.state).and_then(|st| st.on_enter.as_deref()) {
-            Some(tool) => do_blocked(root, state, c, &m, tool)?,
+            Some(tool) => do_blocked(root, state, c, &m, tool, "its state's write (do)")?,
             None => None,
         };
         if let Some(reason) = blocked {
@@ -1113,6 +1147,30 @@ fn tick_one(
                     hold(root, state, &c.id, &id, &format!("its state's write (do) cannot be asked for: {err}"))?;
                     errors.push(json!({ "matter": id, "error": err }));
                     break;
+                }
+            }
+        }
+    }
+    // Ended (a final state, or abandoned): the process's end write, once a matter. Matters
+    // that ended before the declaration had one are asked for too. A held one waits.
+    if let Some(end) = &p.end {
+        let ended: Vec<Matter> = load(root, &c.id)?.into_values().filter(|m| m.process == name && m.status != Status::Active).collect();
+        for m in ended {
+            if crate::autonomy::held(state, &scopes(&c.id, name, &m.id))?.is_some() {
+                continue;
+            }
+            if let Some(reason) = do_blocked(root, state, c, &m, &end.tool, "its end's write")? {
+                // Its words as they are: the audit is read for them (see unaccounted_cleared).
+                hold(root, state, &c.id, &m.id, &reason)?;
+                errors.push(json!({ "matter": m.id, "error": reason }));
+                continue;
+            }
+            match on_end(root, config, state, c, &p, &m) {
+                Ok(Some(v)) => did.push(json!({ "matter": m.id, "end": v })),
+                Ok(None) => {}
+                Err(e) => {
+                    hold(root, state, &c.id, &m.id, &format!("its end's write cannot be asked for: {e}"))?;
+                    errors.push(json!({ "matter": m.id, "error": e }));
                 }
             }
         }

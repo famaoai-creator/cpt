@@ -102,6 +102,13 @@ fn where_an_agent_installs_itself_is_its_adapters_to_say() {
     let bin = home.path().join(".local/bin");
     fs::create_dir_all(&bin).unwrap();
     fs::write(bin.join("claude"), "").unwrap();
+    // Only a file the OS may run (on Unix, with an execute bit) is the program.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(adapter::program_path_on(d, Some(std::ffi::OsStr::new("")), Some(home.path())).is_none());
+        fs::set_permissions(bin.join("claude"), fs::Permissions::from_mode(0o755)).unwrap();
+    }
     assert_eq!(adapter::program_path_on(d, Some(std::ffi::OsStr::new("")), Some(home.path())), Some(bin.join("claude")));
     // An agent whose adapter names no place is looked for on PATH only.
     assert!(adapter::by_name("codex").unwrap().install_paths().is_empty());

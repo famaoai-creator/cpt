@@ -26,7 +26,11 @@ for line in sys.stdin:
     elif method == "tools/call":
         seen.write(json.dumps({"tool": msg["params"]["name"], "args": msg["params"].get("arguments")}) + "\n")
         seen.flush()
-        out = {"content": [{"type": "text", "text": json.dumps({"number": 7, "url": "https://example.test/7"})}], "isError": False}
+        try:
+            said = open(sys.argv[1] + ".answer").read()
+        except OSError:
+            said = json.dumps({"number": 7, "url": "https://example.test/7"})
+        out = {"content": [{"type": "text", "text": said}], "isError": False}
     elif msg.get("id") is not None:
         out = {}
     if out is not None and msg.get("id") is not None:
@@ -357,11 +361,13 @@ cause = { act = "fake:merge" }
 "#;
 
 impl T {
+    /// The process the label pins becomes `text` (whichever it pinned before).
     fn use_process(&self, text: &str) {
         fs::write(self.config.join("processes/file-issue.toml"), text).unwrap();
         let label = fs::read_to_string(self.root.join("b/.label.toml")).unwrap();
-        let old = cpt::audit::sha256_hex(PROCESS.as_bytes());
-        fs::write(self.root.join("b/.label.toml"), label.replace(&old, &cpt::audit::sha256_hex(text.as_bytes()))).unwrap();
+        let pin = format!("sha256 = \"{}\"", cpt::audit::sha256_hex(text.as_bytes()));
+        let label: String = label.lines().map(|l| if l.starts_with("sha256 = ") { format!("{pin}\n") } else { format!("{l}\n") }).collect();
+        fs::write(self.root.join("b/.label.toml"), label).unwrap();
     }
 
     fn opened(&self) -> String {
@@ -540,6 +546,162 @@ fn a_states_do_asks_for_its_write_with_the_matters_values_and_moves_on_its_answe
     assert_eq!(t.seen()[1], json!({ "tool": "merge", "args": { "pr": "7" } }));
     let (_, m, _) = t.cpt(&["matter", "show", "company-b/m1"]);
     assert_eq!(m["state"], "done", "{m}");
+}
+
+/// PROCESS, where a person may also end a matter in `done` or `dropped`.
+fn endable() -> String {
+    PROCESS.replace("final = [\"done\"]", "final = [\"done\", \"dropped\"]")
+        + "\n[[edge]]\nfrom = \"draft\"\nto = \"done\"\ncause = { person = true }\n\
+           \n[[edge]]\nfrom = \"draft\"\nto = \"dropped\"\ncause = { person = true }\n"
+}
+
+#[test]
+fn an_ended_matter_asks_for_its_processs_end_once_however_it_ended_and_before_the_end_was_declared() {
+    let t = T::new();
+    t.use_process(&endable());
+    t.policy(
+        "[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n\
+         [[rule]]\ndecision = \"move\"\ncompartment = \"company-b\"\nwhat = [\"done\"]\nmode = \"live\"\n",
+    );
+    for n in ["one", "two", "three"] {
+        fs::write(t.root.join(format!("b/inbox/asks/{n}.md")), "please file it").unwrap();
+    }
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    // m1 abandoned, m2 ended by the person's edge, while the process declares no end: nothing.
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m1", "--reason", "not ours"]);
+    assert!(ok, "{all}");
+    let (ok, _, all) = t.cpt(&["matter", "move", "company-b/m2", "--to", "done"]);
+    assert!(ok, "{all}");
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert!(t.seen().is_empty(), "{:?}", t.seen());
+    // Its next version has one: the matters that ended before are asked for, once each, and
+    // the one under way is not.
+    let ending = endable().replacen(
+        "open_on = { inbox = \"asks\" }\n",
+        "open_on = { inbox = \"asks\" }\nend = { tool = \"fake:create_release\", args = { matter = \"{matter.id}\" } }\n",
+        1,
+    );
+    t.use_process(&ending);
+    let (ok, v, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    let asked =
+        |t: &T| -> Vec<String> { t.seen().iter().map(|s| format!("{}:{}", s["tool"].as_str().unwrap(), s["args"]["matter"].as_str().unwrap())).collect() };
+    assert_eq!(asked(&t), ["create_release:m1", "create_release:m2"], "{v}");
+    let ends: Vec<Value> = t.acts().into_iter().filter(|a| a["tool"] == "fake:create_release").collect();
+    assert!(ends.len() == 2 && ends.iter().all(|a| a["status"] == "done" && a["outcome"] == "ok"), "{ends:?}");
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen().len(), 2, "once a matter");
+    // A matter that ends later is asked for at the next tick; a held one waits for its unhold.
+    let (ok, _, all) = t.cpt(&["hold", "matter:company-b/m3", "--reason", "look first"]);
+    assert!(ok, "{all}");
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m3", "--reason", "not ours"]);
+    assert!(ok, "{all}");
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.seen().len(), 2, "held");
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m3", "person:test").unwrap());
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(asked(&t).last().map(String::as_str), Some("create_release:m3"));
+    // An ended matter asks for its end only, never a state's write.
+    let (ok, _, all) = t.cpt(&["act", "request", "company-b", "--tool", "fake:create_issue", "--matter", "m1"]);
+    assert!(!ok && all.contains("no longer active"), "{all}");
+}
+
+#[test]
+fn an_end_write_that_answered_an_error_holds_its_matter_and_is_asked_again_after_the_unhold_even_if_irreversible() {
+    let t = T::new();
+    // merge is irreversible: a state's do that failed so would never be asked again.
+    let ending = endable().replacen(
+        "open_on = { inbox = \"asks\" }\n",
+        "open_on = { inbox = \"asks\" }\nend = { tool = \"fake:merge\", args = { matter = \"{matter.id}\" } }\n",
+        1,
+    );
+    t.use_process(&ending);
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\nirreversible = true\n");
+    fs::write(t.root.join("b/inbox/asks/one.md"), "please file it").unwrap();
+    // A tick that holds a matter says so as an error: only what it did is looked at.
+    let tick = || {
+        t.cpt(&["matter", "tick"]);
+    };
+    tick();
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m1", "--reason", "not ours"]);
+    assert!(ok, "{all}");
+    let failed = format!("\"isError\": True, \"structuredContent\": {}", json!({ "status": "error", "summary": "nothing was removed" }));
+    fs::write(t.base.join("fake.py"), FAKE.replace("\"isError\": False", &failed)).unwrap();
+    let merges = || t.seen().iter().filter(|s| s["tool"] == "merge").count();
+    // Asked, answered an error: the matter is held in the connector's words, and not asked again.
+    tick();
+    tick();
+    tick();
+    assert_eq!(merges(), 1);
+    let (_, m, all) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert_eq!(m["held"]["reason"].as_str(), Some("its end's write ended in error; fake:merge said: nothing was removed"), "{all}");
+    // The cause fixed and the hold lifted after the answer: asked again, once.
+    fs::write(t.base.join("fake.py"), FAKE).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m1", "person:test").unwrap());
+    tick();
+    tick();
+    assert_eq!(merges(), 2);
+    let (_, m, all) = t.cpt(&["matter", "show", "company-b/m1"]);
+    assert!(m["held"].is_null(), "{all}");
+}
+
+/// A state whose write may answer "not yet".
+const WAITS: &str = r#"schema = "cpt.process/1"
+name = "file-issue"
+version = 3
+start = "wait"
+final = ["done"]
+open_on = { inbox = "asks" }
+
+[state.wait]
+actions = ["fake:create_tree"]
+do = "fake:create_tree"
+
+[[edge]]
+from = "wait"
+to = "done"
+cause = { act = "fake:create_tree", is = { status = "success" } }
+"#;
+
+#[test]
+fn a_do_answered_not_yet_is_asked_again_after_the_time_it_said_and_not_before() {
+    let t = T::new();
+    t.use_process(WAITS);
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let answer = |v: Value| fs::write(t.base.join("seen.jsonl.answer"), v.to_string()).unwrap();
+    let tick = || {
+        let (ok, v, all) = t.cpt(&["matter", "tick"]);
+        assert!(ok, "{all}");
+        v
+    };
+    // A time outside one second to a day is no "not yet": not asked again, and not held.
+    answer(json!({ "status": "full", "again_after": 0 }));
+    fs::write(t.root.join("b/inbox/asks/one.md"), "x").unwrap();
+    tick();
+    tick();
+    assert_eq!(t.seen().len(), 1);
+    // Five seconds: not before, then again; its answer moves the matter.
+    answer(json!({ "status": "full", "again_after": 5 }));
+    fs::write(t.root.join("b/inbox/asks/two.md"), "x").unwrap();
+    tick();
+    tick();
+    assert_eq!(t.seen().len(), 2, "not before");
+    let (_, m, _) = t.cpt(&["matter", "show", "company-b/m2"]);
+    assert_eq!(m["state"], "wait", "{m}");
+    std::thread::sleep(std::time::Duration::from_secs(6));
+    answer(json!({ "status": "success" }));
+    let v = tick();
+    assert_eq!(t.seen().len(), 3, "{v}");
+    let (_, m, _) = t.cpt(&["matter", "show", "company-b/m2"]);
+    assert_eq!(m["state"], "done", "{m}");
+    let (_, list, _) = t.cpt(&["matter", "list"]);
+    assert!(list["items"].as_array().unwrap().iter().all(|m| m["held"].is_null()), "{list}");
 }
 
 #[test]
@@ -852,7 +1014,7 @@ fn a_keyed_act_rule_decides_at_the_matter_tick_and_a_key_that_says_no_leaves_the
     // What it waits for is said, in the list and in the person's queue.
     assert!(t.acts()[0]["waits"].as_str().is_some_and(|w| w.contains("the keys of rule") && w.contains("next tick")), "{:?}", t.acts());
     let qs = cpt::queue::sync(&t.root, &t.state, 1).unwrap();
-    assert!(qs.iter().any(|q| q.decision == "act" && q.title.contains("waits: the keys of rule")), "{qs:?}");
+    assert!(qs.iter().any(|q| q.decision == "act" && q.title.own().is_some_and(|t| t.contains("waits: the keys of rule"))), "{qs:?}");
     // Held: no key is turned, nothing is made.
     cpt::autonomy::hold(&t.root, &t.state, "compartment:company-b", "looking", "person:test").unwrap();
     let (ok, _, all) = t.cpt(&["matter", "tick"]);
@@ -879,7 +1041,7 @@ fn a_keyed_act_rule_decides_at_the_matter_tick_and_a_key_that_says_no_leaves_the
     let waiting = t.acts().into_iter().find(|a| a["status"] == "pending").unwrap();
     assert!(waiting["waits"].as_str().is_some_and(|w| w.contains("did not say OK") || w.contains("not asked again")), "{waiting}");
     let qs = cpt::queue::sync(&t.root, &t.state, 2).unwrap();
-    assert!(qs.iter().any(|q| q.state == cpt::queue::State::Open && q.decision == "act" && !q.title.contains("next tick")), "{qs:?}");
+    assert!(qs.iter().any(|q| q.state == cpt::queue::State::Open && q.decision == "act" && q.title.own().is_some_and(|t| !t.contains("next tick"))), "{qs:?}");
 }
 
 #[cfg(target_os = "macos")]
@@ -1315,8 +1477,10 @@ fn the_factorys_implementer_tests_its_own_matter_and_cannot_pass_verify_by_it() 
     assert!(ok, "{all}");
     let asked: toml::Value = toml::from_str(&fs::read_to_string(kit.join("kit.toml")).unwrap()).unwrap();
     let request = |k: &str| asked["request"][k].as_str().unwrap().replace("<compartment>", "company-b");
-    let sha = cpt::audit::sha256_hex(&fs::read(kit.join("processes/develop.toml")).unwrap());
-    fs::write(t.root.join("b/.label.toml"), format!("compartment = \"company-b\"\n{}", request("label").replace("filled-by-cpt-kit-status", &sha))).unwrap();
+    // Each process pinned as `cpt kit status` shows it: develop's first, then watch-base's.
+    let sha = |file: &str| cpt::audit::sha256_hex(&fs::read(kit.join("processes").join(file)).unwrap());
+    let label = request("label").replacen("filled-by-cpt-kit-status", &sha("develop.toml"), 1).replacen("filled-by-cpt-kit-status", &sha("watch-base.toml"), 1);
+    fs::write(t.root.join("b/.label.toml"), format!("compartment = \"company-b\"\n{label}")).unwrap();
     t.policy(&request("autonomy"));
     // A stand-in for the dev connector: every tool says it succeeded.
     let fake = FAKE.replace("\"isError\": False", "\"isError\": False, \"structuredContent\": {\"status\": \"success\"}");

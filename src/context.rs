@@ -394,7 +394,9 @@ mod tests {
         let l = Limits::default();
         assert_eq!(l.of("claude-haiku-4-5-20251001").unwrap().context, 200_000);
         assert_eq!(l.of("claude-opus-5-5").unwrap().context, 1_000_000);
-        assert!(l.of("gpt-6.2-sol").is_none());
+        assert_eq!(l.of("gpt-6.2-sol").unwrap().context, 500_000);
+        assert_eq!(l.of("gpt-6.3-astra").unwrap(), Limit { context: 272_000, output: None, source: "builtin".into() });
+        assert!(l.of("gpt-unknown").is_none());
     }
 
     #[test]

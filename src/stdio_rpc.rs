@@ -1,32 +1,46 @@
 //! A JSON-RPC session with a program on its stdio, one JSON message a line: how cpt talks
 //! to an MCP server (its agent's servers, a connector through its bridge) and to an agent's
 //! own JSON-RPC server (a sign-in's hosted connectors). The messages are
-//! [`cpt_adapter::mcp`]'s; this owns the process, the lines and the time.
+//! [`cpt_adapter::mcp`]'s; this owns the process, the lines and the time. Its line layer,
+//! [`Lines`], is also how `cpt ask` talks to its agent, in the agent's own protocol.
 //!
 //! What it holds to, for every caller:
 //! * a line is at most [`LINE_LIMIT`] bytes: a longer one is not cut, the session fails;
-//! * every request has a deadline: an answer not there by then fails the session. Lines are
-//!   written by a thread of their own, so a program that does not read what cpt writes holds
-//!   only that thread, never the deadline; one that lets [`WRITE_QUEUE`] lines pile up
-//!   unread fails the session at once;
+//! * at most [`READ_QUEUE`] lines read from the program wait for the caller: a program that
+//!   writes more than that while nobody reads (between requests) is held back by its full
+//!   pipe, not kept in memory;
+//! * every request has a deadline: an answer not there by then fails the session, however
+//!   many other lines keep coming before it. Lines are written by a thread of their own,
+//!   so a program that does not read what cpt writes holds only that thread, never the
+//!   deadline; one that lets [`WRITE_QUEUE`] lines pile up unread fails the session at once;
 //! * a request of the program's own is declined (`-32601`): nobody here answers for a person;
-//! * a session that failed (too long, too late, the program ended, a write failed) has its
-//!   program stopped, with what it started, and takes no more requests;
+//! * a session that failed (too long, too late, the program ended, a write failed, cpt was
+//!   interrupted) has its program stopped, with what it started, and takes no more requests;
+//! * once cpt is interrupted ([`crate::interrupt`]) a wait ends within [`SLICE`] with
+//!   [`Failure::Interrupted`], and stopping the program asks it first (its input closed,
+//!   SIGTERM to its group) until the interrupt's time;
 //! * dropping the session stops the program.
 
 use cpt_adapter::mcp::{self, Incoming};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The most bytes of one line read from the program (a tool's whole answer is one line).
 pub const LINE_LIMIT: usize = 64 << 20;
 
+/// The most lines read from the program that wait for the caller to take them. More: the
+/// reader waits, and the program with it once its pipe is full.
+pub const READ_QUEUE: usize = 16;
+
 /// The most lines written to the program that may wait for it to read them (cpt's own
 /// requests and its declines of the program's). More: the program is not reading.
 pub const WRITE_QUEUE: usize = 64;
+
+/// The longest [`Lines::next`] waits before it looks again whether cpt was interrupted.
+pub const SLICE: Duration = Duration::from_millis(50);
 
 /// Why a request got no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +55,8 @@ pub enum Failure {
     TooLong,
     /// The request could not be written.
     Write(String),
+    /// cpt was interrupted ([`crate::interrupt`]) while it waited.
+    Interrupted,
 }
 
 impl Failure {
@@ -52,6 +68,7 @@ impl Failure {
             Failure::Ended => format!("{who} ended before it answered {method}"),
             Failure::TooLong => format!("{who} wrote a line over {} MiB, so cpt stopped it", LINE_LIMIT >> 20),
             Failure::Write(e) => format!("{who}: {e}"),
+            Failure::Interrupted => format!("cpt was interrupted while {who} had not answered {method}"),
         }
     }
 }
@@ -61,58 +78,159 @@ enum Line {
     TooLong,
 }
 
-/// One program and its session. See the module's notes.
-pub struct Session {
+/// One program on its stdio, a line at a time: what [`Session`] speaks JSON-RPC over.
+///
+/// It holds the process, a thread that reads the program's lines (each at most
+/// [`LINE_LIMIT`] bytes) and a thread that writes cpt's (at most [`WRITE_QUEUE`] waiting).
+/// Neither [`Lines::send_line`] nor [`Lines::next`] waits on the program past the caller's
+/// deadline. Dropping it stops the program.
+pub struct Lines {
     child: Child,
-    /// To the thread that writes the program's stdin; `None` once the session is over.
+    /// To the thread that writes the program's stdin; `None` once the input is closed.
     writes: Option<SyncSender<Vec<u8>>>,
     lines: Receiver<Line>,
-    next: u64,
-    /// The program was stopped and reaped: its id may name another process now.
+    /// The program was reaped (and its group stopped then): its id may name another
+    /// process now, so nothing is signalled by it any more.
     stopped: bool,
+    /// Its exit status, when it ended by itself.
+    status: Option<ExitStatus>,
 }
 
-impl Session {
-    /// Start `cmd` with its stdin and stdout piped to the session (its stderr and the rest
-    /// as the caller set them).
-    pub fn start(mut cmd: Command) -> std::io::Result<Session> {
+impl Lines {
+    /// Start `cmd` with its stdin and stdout piped here (its stderr and the rest as the
+    /// caller set them).
+    pub fn start(mut cmd: Command) -> std::io::Result<Lines> {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-            stop(&mut child);
+            let _ = crate::platform::end(&mut child, Instant::now());
             return Err(std::io::Error::other("the program's stdio is not piped"));
         };
-        let (tx, lines) = mpsc::channel();
+        let (tx, lines) = mpsc::sync_channel(READ_QUEUE);
         std::thread::spawn(move || read_lines(stdout, &tx));
         let (writes, queue) = mpsc::sync_channel(WRITE_QUEUE);
         std::thread::spawn(move || write_lines(stdin, queue));
-        Ok(Session { child, writes: Some(writes), lines, next: 0, stopped: false })
+        Ok(Lines { child, writes: Some(writes), lines, stopped: false, status: None })
     }
 
-    /// Hand `v` to the writer: never waits for the program to read it.
-    fn send(&mut self, v: &Value) -> Result<(), Failure> {
+    /// The program's process id.
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Hand `v`, as one line, to the writer: never waits for the program to read it. A
+    /// full queue (the program is not reading) or a closed input is a [`Failure::Write`];
+    /// the program is left as it is.
+    pub fn send_line(&mut self, v: &Value) -> Result<(), Failure> {
         let writes = self.writes.as_ref().ok_or(Failure::Ended)?;
         let mut line = v.to_string().into_bytes();
         line.push(b'\n');
         match writes.try_send(line) {
             Ok(()) => Ok(()),
-            Err(TrySendError::Full(_)) => Err(self.fail(Failure::Write(format!("it left {WRITE_QUEUE} lines unread, so cpt stopped it")))),
-            Err(TrySendError::Disconnected(_)) => Err(self.fail(Failure::Write("its input is closed".into()))),
+            Err(TrySendError::Full(_)) => Err(Failure::Write(format!("it left {WRITE_QUEUE} lines unread, so cpt stopped it"))),
+            Err(TrySendError::Disconnected(_)) => Err(Failure::Write("its input is closed".into())),
         }
     }
 
-    /// The session is over: the program is stopped and no more is written.
-    fn fail(&mut self, why: Failure) -> Failure {
-        self.end();
-        why
+    /// The program's next line (without its newline), waiting until `until` at most:
+    /// [`Failure::Late`] then, [`Failure::Ended`] once its output is closed,
+    /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it),
+    /// [`Failure::Interrupted`] within [`SLICE`] of cpt's interrupt ([`crate::interrupt`]).
+    /// Past `until` it is late even with lines waiting: a program that never stops writing
+    /// cannot hold the caller past its deadline.
+    pub fn next(&mut self, until: Instant) -> Result<Vec<u8>, Failure> {
+        loop {
+            if crate::interrupt::by().is_some() {
+                return Err(Failure::Interrupted);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Failure::Late);
+            }
+            match self.lines.recv_timeout(left.min(SLICE)) {
+                Ok(Line::Text(l)) => return Ok(l),
+                Ok(Line::TooLong) => return Err(Failure::TooLong),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Failure::Ended),
+            }
+        }
     }
 
-    fn end(&mut self) {
+    /// Whether the program has ended (or was stopped). One found ended is reaped here, and
+    /// what it started is stopped at once, while its id still names its group: not later,
+    /// when the id may name another process's.
+    pub fn ended(&mut self) -> bool {
+        if !self.stopped {
+            if let Some(s) = self.child.try_wait().ok().flatten() {
+                self.reaped(s);
+            }
+        }
+        self.stopped
+    }
+
+    /// The program ended by itself with `s` and was just reaped: what it started ends with
+    /// it (its group outlives it, and its id names the group while any of the group is
+    /// left), and its id is not used again.
+    fn reaped(&mut self, s: ExitStatus) {
+        crate::platform::stop(self.child.id(), crate::platform::Stop::Tree);
+        self.stopped = true;
+        self.status = Some(s);
+    }
+
+    /// End the program as one asks it to: close its input (once what waits is written), give
+    /// it `grace` to end by itself, then stop it, with what it started, and reap it. Its exit
+    /// status when it ended by itself; `None` when cpt stopped it.
+    pub fn finish(mut self, grace: Duration) -> Option<ExitStatus> {
+        self.writes = None;
+        if !self.stopped {
+            match crate::platform::wait_until(&mut self.child, Instant::now() + grace) {
+                Some(s) => self.reaped(s),
+                None => self.stop(),
+            }
+        }
+        self.status
+    }
+
+    /// Stop the program, with what it started, and reap it; no more is written. Once only.
+    /// Once cpt was interrupted, its input is closed and its group asked to end first, and
+    /// it is killed at the interrupt's time ([`crate::interrupt::by`]); otherwise at once.
+    pub fn stop(&mut self) {
         // The writer ends once its queue is gone, or (blocked on a full pipe) once the
         // program is stopped below and the pipe breaks.
         self.writes = None;
         if !std::mem::replace(&mut self.stopped, true) {
-            stop(&mut self.child);
+            let _ = crate::platform::end(&mut self.child, crate::interrupt::by().unwrap_or_else(Instant::now));
         }
+    }
+}
+
+impl Drop for Lines {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// One program and its session. See the module's notes.
+pub struct Session {
+    lines: Lines,
+    next: u64,
+}
+
+impl Session {
+    /// Start `cmd` with its stdin and stdout piped to the session (its stderr and the rest
+    /// as the caller set them).
+    pub fn start(cmd: Command) -> std::io::Result<Session> {
+        Ok(Session { lines: Lines::start(cmd)?, next: 0 })
+    }
+
+    /// Hand `v` to the writer: never waits for the program to read it.
+    fn send(&mut self, v: &Value) -> Result<(), Failure> {
+        self.lines.send_line(v).map_err(|why| self.fail(why))
+    }
+
+    /// The session is over: the program is stopped and no more is written.
+    fn fail(&mut self, why: Failure) -> Failure {
+        self.lines.stop();
+        why
     }
 
     /// Send a notification.
@@ -127,16 +245,10 @@ impl Session {
         let id = Value::from(self.next);
         self.send(&mcp::request(self.next, method, params))?;
         loop {
-            let left = until.saturating_duration_since(Instant::now());
-            let line = match self.lines.recv_timeout(left) {
-                Ok(Line::Text(l)) => l,
-                Ok(Line::TooLong) => return Err(self.fail(Failure::TooLong)),
-                Err(RecvTimeoutError::Timeout) => return Err(self.fail(Failure::Late)),
-                Err(RecvTimeoutError::Disconnected) => return Err(self.fail(Failure::Ended)),
-            };
+            let line = self.lines.next(until).map_err(|why| self.fail(why))?;
             match mcp::read(&line) {
                 Some(Incoming::Response { id: got, message }) if got == id => return Ok(message),
-                Some(Incoming::Request { id }) => self.send(&mcp::no_such_method(&id))?,
+                Some(Incoming::Request { id, .. }) => self.send(&mcp::no_such_method(&id))?,
                 _ => {}
             }
         }
@@ -158,20 +270,6 @@ impl Session {
     }
 }
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        self.end();
-    }
-}
-
-/// Stop the program and what it started (when it heads its own group), and reap it. Once
-/// only: the group is stopped before the reaping, while its id still names it.
-fn stop(child: &mut Child) {
-    crate::platform::stop(child.id(), crate::platform::Stop::Tree);
-    let _ = child.kill();
-    let _ = child.wait();
-}
-
 /// Write each line handed over to the program's stdin, until the session drops its end or a
 /// write fails (the program closed its input or ended). Only this thread waits on the pipe.
 fn write_lines(mut stdin: ChildStdin, queue: Receiver<Vec<u8>>) {
@@ -183,7 +281,8 @@ fn write_lines(mut stdin: ChildStdin, queue: Receiver<Vec<u8>>) {
 }
 
 /// The program's lines, each at most [`LINE_LIMIT`] bytes; a longer one ends the reading.
-fn read_lines(out: ChildStdout, tx: &mpsc::Sender<Line>) {
+/// Each waits for room in the queue: the program is held back while the caller does not read.
+fn read_lines(out: ChildStdout, tx: &SyncSender<Line>) {
     let mut r = BufReader::new(out);
     loop {
         let mut buf = Vec::new();
@@ -267,7 +366,7 @@ mod tests {
         let t = Instant::now();
         assert_eq!(s.call("initialize", json!({}), Instant::now() + Duration::from_millis(300)), Err(Failure::Late));
         assert!(t.elapsed() < Duration::from_secs(5));
-        assert!(s.child.try_wait().unwrap().is_some(), "the program was stopped");
+        assert!(s.lines.child.try_wait().unwrap().is_some(), "the program was stopped");
         assert_eq!(s.call("tools/list", json!({}), soon()), Err(Failure::Ended), "no more requests");
     }
 
@@ -288,7 +387,7 @@ mod tests {
         let big = json!({ "text": "x".repeat(4 << 20) });
         assert_eq!(s.call("tools/call", big, Instant::now() + Duration::from_millis(500)), Err(Failure::Late));
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
-        assert!(s.child.try_wait().unwrap().is_some(), "the program was stopped");
+        assert!(s.lines.child.try_wait().unwrap().is_some(), "the program was stopped");
         // One that asks requests of its own without reading the declines: stopped at once
         // when they pile up, not at the deadline.
         let mut s =
@@ -301,10 +400,102 @@ mod tests {
     }
 
     #[test]
+    fn a_program_that_never_stops_writing_cannot_hold_a_request_past_its_deadline() {
+        // Notifications without end, faster than they are read, and no answer: there is
+        // always a line waiting.
+        let mut s = sh(r#"read a; exec yes '{"jsonrpc":"2.0","method":"notifications/progress"}'"#);
+        let t = Instant::now();
+        assert_eq!(s.call("initialize", json!({}), Instant::now() + Duration::from_millis(500)), Err(Failure::Late));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(s.lines.child.try_wait().unwrap().is_some(), "the program was stopped");
+    }
+
+    #[test]
+    fn what_the_program_writes_while_nobody_reads_waits_in_its_pipe_not_in_memory() {
+        let dir = std::env::temp_dir().join(format!("cpt-stdio-rpc-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let done = dir.join("done");
+        // Far more than the queue, the reader's buffer and a pipe hold together.
+        let n = 20_000;
+        let mut c = Command::new("sh");
+        c.args([
+            "-c",
+            &format!(r#"i=0; while [ $i -lt {n} ]; do echo '{{"jsonrpc":"2.0","method":"n"}}'; i=$((i+1)); done; : > '{}'; sleep 30"#, done.display()),
+        ])
+        .stderr(Stdio::null());
+        let mut lines = Lines::start(c).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!done.exists(), "the program was held back while nobody read");
+        // The queue is full, and the caller's time is up: it is late, lines or not.
+        assert_eq!(lines.next(Instant::now()), Err(Failure::Late));
+        let mut read = 0;
+        // Read, it goes on to its end.
+        let until = soon();
+        while read < n {
+            lines.next(until).unwrap();
+            read += 1;
+        }
+        while !done.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(done.exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn finish_closes_the_input_then_stops_the_program_and_what_it_started() {
+        let dir = tempfile::tempdir().unwrap();
+        // One that ends once its input is closed: its own status.
+        let mut c = Command::new("sh");
+        c.args(["-c", "cat > /dev/null; exit 3"]).stderr(Stdio::null());
+        assert_eq!(Lines::start(c).unwrap().finish(Duration::from_secs(10)).and_then(|s| s.code()), Some(3));
+        // One that does not: its input is closed, then at the grace it is stopped, with what
+        // it started (it heads its group).
+        let (closed, left) = (dir.path().join("closed"), dir.path().join("left"));
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("(sleep 1; : > '{}') & cat > /dev/null; : > '{}'; sleep 30", left.display(), closed.display())]).stderr(Stdio::null());
+        crate::platform::isolate(&mut c);
+        let t = Instant::now();
+        assert_eq!(Lines::start(c).unwrap().finish(Duration::from_millis(500)), None);
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(closed.exists(), "its input was closed first");
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!left.exists(), "what it started was stopped with it");
+    }
+
+    #[test]
+    fn a_program_found_ended_has_what_it_started_stopped_then_and_keeps_its_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let left = dir.path().join("left");
+        let mut c = Command::new("sh");
+        c.args(["-c", &format!("(sleep 1; : > '{}') & exit 4", left.display())]).stderr(Stdio::null());
+        crate::platform::isolate(&mut c);
+        let mut lines = Lines::start(c).unwrap();
+        let until = soon();
+        while !lines.ended() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(lines.ended());
+        // Its group was stopped when it was reaped, not later by an id that may be another's.
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!left.exists(), "what it started was stopped when it was found ended");
+        assert_eq!(lines.finish(Duration::ZERO).and_then(|s| s.code()), Some(4), "its own status");
+    }
+
+    #[test]
     fn a_line_over_the_limit_is_refused_not_cut() {
         let mut s = sh(&format!("read a; head -c {} /dev/zero; echo; sleep 30", LINE_LIMIT + 1));
         assert_eq!(s.call("initialize", json!({}), soon()), Err(Failure::TooLong));
-        assert!(s.child.try_wait().unwrap().is_some(), "the program was stopped");
+        assert!(s.lines.child.try_wait().unwrap().is_some(), "the program was stopped");
         assert!(Failure::TooLong.text("p", "m").contains("64 MiB"));
+    }
+
+    #[test]
+    fn an_interrupt_is_said_as_such_not_as_a_late_answer() {
+        // The interrupt itself is tested on the real binary (tests/interrupt.rs): a unit test
+        // never sets the process's interrupt.
+        assert_ne!(Failure::Interrupted, Failure::Late);
+        let said = Failure::Interrupted.text("MCP server 'x'", "tools/call");
+        assert!(said.contains("interrupted") && !said.contains("in time"), "{said}");
     }
 }

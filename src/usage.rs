@@ -209,7 +209,7 @@ pub(crate) fn agent_of(l: &Launch, config_dir: &Path, state_dir: &Path) -> Resul
 /// Record what every ended launch under `root` (of `only`, if given) used, once. Returns
 /// the launches settled; one whose records cannot be read is left for later.
 pub fn settle(root: &Path, config_dir: &Path, state_dir: &Path, only: Option<&CompartmentId>) -> Result<Vec<String>, String> {
-    let prices = crate::prices::load(config_dir)?;
+    let prices = crate::prices::effective(crate::prices::load(config_dir)?);
     let mut done = Vec::new();
     for l in launches(root)? {
         let Some(end) = l.end else { continue };
@@ -228,7 +228,16 @@ pub fn settle(root: &Path, config_dir: &Path, state_dir: &Path, only: Option<&Co
                         continue;
                     }
                 };
-                let mut models = by_model(&usages, prices.as_ref());
+                // A loaded module may supply additional rates for its own calls only.
+                let local;
+                let description = adapter.describe();
+                let rates = if crate::adapter::builtin_names().contains(&description.name.as_str()) {
+                    &prices
+                } else {
+                    local = prices.clone().with_defaults(description.model_limits);
+                    &local
+                };
+                let mut models = by_model(&usages, Some(rates));
                 // A model served on this machine costs nothing by the token.
                 if on_this_machine(&l, config_dir) {
                     for m in models.as_array_mut().into_iter().flatten() {
@@ -236,7 +245,7 @@ pub fn settle(root: &Path, config_dir: &Path, state_dir: &Path, only: Option<&Co
                         m["on_this_machine"] = json!(true);
                     }
                 }
-                json!({ "models": models, "currency": prices.as_ref().map(|p| p.currency.clone()) })
+                json!({ "models": models, "currency": prices.currency })
             }
             Err(e) => json!({ "models": [], "error": e }),
         };
@@ -307,7 +316,11 @@ pub fn report(root: &Path, prices: Option<&Prices>, by: &[&str], since: Option<&
                 .collect();
             let tokens = serde_json::from_value::<Tokens>(m["tokens"].clone()).ok();
             let mode = crate::prices::Mode { per_call: false, speed: m["speed"].as_str(), geo: m["geo"].as_str() };
-            let cost = m["cost"].as_f64().filter(|n| *n >= 0.0).or_else(|| prices.and_then(|p| p.cost(&model, tokens.as_ref()?, mode)).map(|p| p.cost));
+            let recorded = m["cost"].as_f64().filter(|n| *n >= 0.0);
+            let same_currency = u["currency"].as_str().zip(prices).is_none_or(|(currency, p)| currency == p.currency);
+            let cost = recorded
+                .filter(|_| same_currency || m["on_this_machine"] == true)
+                .or_else(|| prices.and_then(|p| p.cost(&model, tokens.as_ref()?, mode)).map(|p| p.cost));
             let r = rows.entry(key.values().cloned().collect()).or_insert_with(|| Row { key, cost: Some(0.0), ..Row::default() });
             if counted.insert(r.key.values().cloned().collect::<Vec<_>>()) {
                 r.launches += 1;

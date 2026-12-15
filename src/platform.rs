@@ -165,15 +165,11 @@ impl Facts {
         env.join(self.venv_bin_dir)
     }
 
-    /// Program `name` as found on `path` (a PATH value), without running anything: a name
-    /// with a folder in it is taken as it is. The search is `cpt_client::platform::find_on`'s,
-    /// with this platform's extensions.
+    /// Program `name` as found on `path` (a PATH value), without running anything: an
+    /// absolute path as it is, when it may run; no relative path. The resolution is
+    /// `cpt_client::platform::program`'s, with this platform's extensions.
     pub fn find_on(&self, name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-        let p = Path::new(name);
-        if p.components().count() > 1 || p.is_absolute() {
-            return p.is_file().then(|| p.to_path_buf());
-        }
-        cpt_client::platform::find_on_exts(name, path?, self.path_exts)
+        cpt_client::platform::program_exts(name, path, self.path_exts).ok()
     }
 
     /// Program `name` on this process's PATH.
@@ -224,6 +220,7 @@ use cpt_adapter::driver::process as answers;
 
 fn quiet(argv: &[String]) -> Option<std::process::Output> {
     let (program, args) = argv.split_first()?;
+    let program = cpt_client::platform::program_on_path(program).ok()?;
     std::process::Command::new(program).args(args).env("LC_ALL", "C").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()
 }
 
@@ -370,12 +367,91 @@ pub fn stop(pid: u32, how: Stop) -> bool {
             Stop::Ask => kill_process(pid, Signal::TERM),
             Stop::Force => kill_process(pid, Signal::KILL),
             Stop::Tree => kill_process_group(pid, Signal::KILL),
+            Stop::AskTree => kill_process_group(pid, Signal::TERM),
         }
         .is_ok()
     }
     #[cfg(not(unix))]
     {
         pid != 0 && quiet(&stop_argv(Os::host(), pid, how)).is_some_and(|o| o.status.success())
+    }
+}
+
+/// Wait for `child` to end, until `until`: its status, or `None` if it had not ended by
+/// then (or its state could not be read), or once cpt was interrupted ([`crate::interrupt::by`]
+/// tells the caller which). Asked at least once, even when `until` has passed.
+pub fn wait_until(child: &mut std::process::Child, until: std::time::Instant) -> Option<std::process::ExitStatus> {
+    use std::time::{Duration, Instant};
+    loop {
+        // A slice at a time, so a signal ends the wait within one.
+        let slice = if crate::interrupt::by().is_some() { Instant::now() } else { until.min(Instant::now() + Duration::from_millis(50)) };
+        if let Some(s) = wait_for(child, slice) {
+            return Some(s);
+        }
+        if crate::interrupt::by().is_some() || Instant::now() >= until {
+            return None;
+        }
+    }
+}
+
+/// [`wait_until`]'s wait itself: the status, or `None` if `child` had not ended by `until`
+/// (or its state could not be read). Asked at least once, even when `until` has passed.
+fn wait_for(child: &mut std::process::Child, until: std::time::Instant) -> Option<std::process::ExitStatus> {
+    loop {
+        if let Some(s) = child.try_wait().ok()? {
+            return Some(s);
+        }
+        let left = until.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        std::thread::sleep(left.min(std::time::Duration::from_millis(20)));
+    }
+}
+
+/// End `child` and what it started, and reap it, asking first: by `until` at the latest it
+/// is killed. Its tree is stopped (its process group when it heads one, see [`isolate`]; a
+/// child that heads none has no group by its pid, so nothing else is touched), then it is
+/// killed and waited for. The group is stopped before the reaping, while its id still names it.
+///
+/// With time left before `until`, on unix the group is asked first ([`Stop::AskTree`],
+/// SIGTERM) and given until `until` to end: the whole group, not only the child. A child
+/// reaped in that time (a wrapper script ends at once) leaves the rest of its group the rest
+/// of the time; its id names the group while any of it is left, so the group is killed by
+/// it at `until` only when it was just seen there, and never once it was seen gone (G1). A
+/// child that heads no group is not asked (the group signal finds none) and not waited for.
+/// Windows has no polite signal for a group, so there the tree is killed at once, as it is
+/// everywhere when `until` is already past.
+pub fn end(child: &mut std::process::Child, until: std::time::Instant) -> std::io::Result<std::process::ExitStatus> {
+    if std::time::Instant::now() < until && matches!(child.try_wait(), Ok(None)) && ask_tree(child.id()) {
+        if let Some(s) = wait_for(child, until) {
+            let pid = child.id();
+            while launch_group_alive(pid) {
+                if std::time::Instant::now() >= until {
+                    stop(pid, Stop::Tree);
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            return Ok(s);
+        }
+    }
+    stop(child.id(), Stop::Tree);
+    let _ = child.kill();
+    child.wait()
+}
+
+/// Ask the group `pid` heads to end: true if there is one and it took the order. Windows
+/// has no polite order for a group, so nothing is asked and nothing is waited for there.
+fn ask_tree(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        stop(pid, Stop::AskTree)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
     }
 }
 
@@ -877,6 +953,90 @@ fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: O
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn wait_until_gives_the_status_or_none_by_the_time_and_end_ends_the_tree() {
+        use std::time::{Duration, Instant};
+        let mut quick = std::process::Command::new("/bin/sh").args(["-c", "exit 3"]).spawn().unwrap();
+        assert_eq!(wait_until(&mut quick, Instant::now() + Duration::from_secs(10)).and_then(|s| s.code()), Some(3));
+        let dir = tempfile::tempdir().unwrap();
+        let marker = dir.path().join("late");
+        // A program that would outlive the wait, with a helper in its group.
+        let mut c = std::process::Command::new("/bin/sh");
+        c.args(["-c", &format!("(sleep 1; touch '{}') & sleep 30", marker.display())]);
+        isolate(&mut c);
+        let mut slow = c.spawn().unwrap();
+        let started = Instant::now();
+        assert_eq!(wait_until(&mut slow, started + Duration::from_millis(200)), None);
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // A time already past still asks once.
+        assert_eq!(wait_until(&mut slow, started), None);
+        assert!(!end(&mut slow, Instant::now()).unwrap().success());
+        std::thread::sleep(Duration::from_secs(2));
+        assert!(!marker.exists(), "the helper in its group ended with it");
+        assert!(slow.try_wait().unwrap().is_some(), "it was reaped");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn end_asks_the_group_first_and_kills_it_by_the_time_given() {
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        let p = |n: &str| dir.path().join(n);
+        let grouped = |script: String| {
+            let mut c = std::process::Command::new("/bin/sh");
+            c.args(["-c", &script]).stderr(std::process::Stdio::null());
+            isolate(&mut c);
+            let child = c.spawn().unwrap();
+            // The shell has set its traps once it says so.
+            let until = Instant::now() + Duration::from_secs(10);
+            while !p("ready").exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            std::fs::remove_file(p("ready")).unwrap();
+            child
+        };
+        // One that ends when asked: it writes its mark and its own status is kept. A helper
+        // in its group that cleans up when asked is given the time for it, though its head
+        // was reaped first; end returns once the group is gone, not at the time given.
+        let mut polite = grouped(format!(
+            "(trap 'sleep 0.5; : > {cleaned}; exit 0' TERM; while :; do sleep 0.05; done) & trap ': > {asked}; exit 5' TERM; : > '{ready}'; while :; do sleep 0.05; done",
+            cleaned = p("cleaned").display(),
+            asked = p("asked").display(),
+            ready = p("ready").display()
+        ));
+        let t = Instant::now();
+        assert_eq!(end(&mut polite, Instant::now() + Duration::from_secs(10)).unwrap().code(), Some(5));
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert!(p("asked").exists(), "it was asked before it was killed");
+        assert!(p("cleaned").exists(), "its group had the time given, not only its head");
+        // A head that ends at once when asked (a wrapper script) leaves a helper that does not
+        // take the request: the helper is killed at the time given, not left.
+        let mut wrapper =
+            grouped(format!("(trap '' TERM; sleep 3; : > '{left}') & : > '{ready}'; wait", left = p("left").display(), ready = p("ready").display()));
+        let t = Instant::now();
+        assert!(end(&mut wrapper, Instant::now() + Duration::from_millis(800)).unwrap().code().is_none());
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(750) && took < Duration::from_secs(5), "{took:?}");
+        // One that does not take the request: killed at the time given, not before.
+        let mut deaf = grouped(format!("trap '' TERM; : > '{}'; while :; do sleep 0.05; done", p("ready").display()));
+        let t = Instant::now();
+        assert!(end(&mut deaf, Instant::now() + Duration::from_millis(600)).unwrap().code().is_none());
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(550) && took < Duration::from_secs(5), "{took:?}");
+        // A time already past kills at once, as it always did.
+        let mut now = grouped(format!("trap ': > {}' TERM; : > '{}'; while :; do sleep 0.05; done", p("now").display(), p("ready").display()));
+        assert!(end(&mut now, Instant::now()).unwrap().code().is_none());
+        assert!(!p("now").exists(), "not asked");
+        // One that heads no group is not asked (there is no group by its pid) nor waited for.
+        let mut alone = std::process::Command::new("/bin/sh").args(["-c", "trap '' TERM; sleep 30"]).spawn().unwrap();
+        let t = Instant::now();
+        assert!(end(&mut alone, Instant::now() + Duration::from_secs(10)).unwrap().code().is_none());
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        std::thread::sleep(Duration::from_millis(3000));
+        assert!(!p("left").exists(), "the wrapper's helper was killed at the time given");
+    }
+
     #[test]
     fn a_replaced_sandbox_executable_has_a_new_probe_stamp() {
         let dir = tempfile::tempdir().unwrap();
@@ -950,6 +1110,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = path_layout(dir.path());
         assert_eq!(Facts::host().find_on("p", Some(&path)), Some(dir.path().join("c/p")));
+        // An absolute path when it may run; a relative one never.
+        let c = dir.path().join("c/p");
+        assert_eq!(Facts::host().find_on(c.to_str().unwrap(), None), Some(c.clone()));
+        assert_eq!(Facts::host().find_on(dir.path().join("b/p").to_str().unwrap(), None), None, "no execute bit");
+        assert_eq!(Facts::host().find_on("c/p", Some(dir.path().as_os_str())), None);
+        assert_eq!(Facts::host().find_on("./p", Some(&path)), None);
     }
 
     #[test]
@@ -994,6 +1160,9 @@ mod tests {
         assert_eq!(stop_argv(Os::Linux, 42, Stop::Tree), ["/bin/kill", "-KILL", "-42"]);
         assert_eq!(stop_argv(Os::Win32, 42, Stop::Tree), ["taskkill", "/F", "/T", "/PID", "42"]);
         assert_eq!(stop_argv(Os::Win32, 42, Stop::Ask), ["taskkill", "/PID", "42"]);
+        assert_eq!(stop_argv(Os::Linux, 42, Stop::AskTree), ["/bin/kill", "-TERM", "-42"]);
+        assert_eq!(stop_argv(Os::Darwin, 42, Stop::AskTree), ["/bin/kill", "-TERM", "-42"]);
+        assert_eq!(stop_argv(Os::Win32, 42, Stop::AskTree), ["taskkill", "/T", "/PID", "42"]);
         assert_eq!(started_argv(Os::Darwin, 7)[..3], ["/bin/ps", "-o", "lstart="]);
         assert!(started_argv(Os::Win32, 7)[4].contains("Get-Process -Id 7"));
         assert!(parents_argv(Os::Win32, 7)[4].contains("ParentProcessId"));

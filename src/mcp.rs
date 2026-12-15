@@ -1558,9 +1558,11 @@ impl Server {
                 // What is shown here is told: no call's result repeats it.
                 let told = |id: &String| qs.iter().any(|q| &q.id == id && crate::queue::answer_text(q).is_some());
                 self.talks.untold.lock().unwrap_or_else(|e| e.into_inner()).retain(|id| !told(id));
+                let me = self.session.as_ref().ok_or("ask_answers needs a session of a compartment")?;
+                let read = |s: &crate::queue::Said| crate::carried::read_by(&root, me, run, run, "ask_answers", s).unwrap_or_else(|why| format!("({why})"));
                 let rows: Vec<Value> = qs
                     .iter()
-                    .map(|q| json!({ "id": q.id, "question": q.title, "state": q.state, "automation": crate::queue::automation(batch.as_mut(),q,crate::clock::now_unix()), "answer": crate::queue::answer_text(q) }))
+                    .map(|q| json!({ "id": q.id, "question": read(&q.title), "state": q.state, "automation": crate::queue::automation(batch.as_mut(),q,crate::clock::now_unix()), "answer": crate::queue::answer_text(q).map(|a| read(&a)) }))
                     .collect();
                 Ok(pretty(&rows))
             }
@@ -1678,11 +1680,13 @@ impl Server {
             return None;
         }
         untold.retain(|id| !answered.iter().any(|q| &q.id == id));
+        let (root, me, run) = (self.root().ok()?, self.session.as_ref()?, self.run.as_deref()?);
         let lines: Vec<String> = answered
             .iter()
             .filter_map(|q| {
                 let a = q.answer.as_ref()?;
-                Some(format!("- {} ({}, {}): {}", q.id, a.by, crate::clock::rfc3339(a.at), crate::queue::answer_text(q)?))
+                let text = crate::carried::read_by(&root, me, run, run, "ask_answers", &crate::queue::answer_text(q)?).unwrap_or_else(|why| format!("({why})"));
+                Some(format!("- {} ({}, {}): {}", q.id, a.by, crate::clock::rfc3339(a.at), text))
             })
             .collect();
         Some(format!("[cpt] Answers to your questions (ask_person) came:\n{}", lines.join("\n")))

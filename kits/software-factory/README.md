@@ -15,6 +15,8 @@ an issue lands in the compartment's drop source (inbox/issues/…)
   ▼
 process develop (one matter)
   prepare    the matter's own checkout (trees/<matter>, a git worktree of the remote's base branch)
+  wait_tree  DEV_MCP_MAX_TREES trees are in use: no slot, no hold; asked again every 5 minutes
+             until one is free, then → implement
   implement  the implementer (no shell; writes trees/<matter>/ and work/ only; reviewed by a checker)
              runs the tests and checks of its own tree through the dev connector
              (an answer asked for here never stands in for verify or check)
@@ -48,6 +50,9 @@ process develop (one matter)
              passed → done; failed → base_broken: the matter is held, and its reason tells you
   Without that rule cpt merges nothing on its own. A matter enters implement at most 5 times, then waits for the person.
   `slots` (3) matters go at once; the rest wait to open.
+  end        however a matter ended (done, dropped, abandoned), cpt asks once for dev:release:
+             what its tree held uncommitted goes to work/removed/<matter>.patch (with its base
+             commit), then the tree goes (the kit's rule for `release` lets it go on its own)
 ```
 
 | Who | May | May not |
@@ -122,7 +127,8 @@ pull request's newest commit (check runs and commit statuses):
 | Word | When | What happens |
 | --- | --- | --- |
 | (nothing) | a check is pending, or GitHub has not worked out whether the pull request merges | the next look, 10 minutes later |
-| `failed` | every check ended and at least one failed, was cancelled or timed out | `read_ci`, then the implementer, on the same branch and pull request |
+| `failed` | every check ended and at least one ran and failed, or timed out | `read_ci`, then the implementer, on the same branch and pull request |
+| `not_run` | every check ended, none failed, and at least one did not run: cancelled (no runner took it, or someone cancelled it), never started, stale. `says` holds what GitHub wrote of it | `rerun_ci`: asked to run again ("Checks that did not run"); never the implementer |
 | `conflict` | it conflicts with its base (GitHub runs no checks then) | `verify`: the newest base is brought in and the tests run; what really conflicts goes to the implementer |
 | `passed` | every check passed, every one the base requires among them | `read_merge`, then the merge is asked for ("Merging by a rule") |
 | `incomplete` | none failed, but a required check did not run, or one waits for a person's approval | it waits for you |
@@ -152,6 +158,32 @@ changes, only that is followed.
   changes is still followed. A re-run is made at most once per commit (GitHub's own count of attempts, so a
   re-run of yours counts). Failing again after that, the matter waits in `wait_person`: merge,
   close or ask for changes as usual, or move it back to `review`.
+
+### Checks that did not run
+
+A check that ran and said no is a failure. One that never ran (GitHub cancels a job no runner
+took: "The job was not acquired by Runner of type hosted even after multiple attempts") said
+nothing of the code: it is `not_run`, with GitHub's words kept in the fact (`says`) and in what
+you are told. Only a failure means the change, or the base, is broken.
+
+- **Asked again**: `dev:rerun_not_run` runs the jobs of the commit again (GitHub's "re-run failed
+  jobs", which takes the cancelled ones too). It is a write: decided in `cpt act`, by you in
+  `cpt queue` or a rule with `tools = ["rerun_not_run"]`.
+- **Bounded**: at most `DEV_MCP_NOT_RUN_RERUNS` (2) times per commit, counted by GitHub's own
+  attempts, so a re-run you make on GitHub counts too; each only once
+  `DEV_MCP_NOT_RUN_WAIT_MINUTES` (10, at most 20) passed since they ended (the connector waits).
+- **Then told once**: still not run, the first matter to see it is held with the commit, the
+  checks and GitHub's words; the others wait. Run them on GitHub, then lift the hold. Commits
+  told of are kept in `work/reviews/base.told`, like a failing base's.
+- **The pull request's own checks** (`rerun_ci`): back to `review` once asked; used up, the
+  matter waits in `wait_person`. A later `rerun_failed` of the same commit is refused (GitHub
+  counts the attempts already made): a real failure after that is yours.
+- **The base** ("While the base fails" below) and **the factory's merge commit** (`rerun_merged`,
+  from `follow_base`): the same.
+- **Other services**: a cancelled check run of another app is `not_run` too, but cannot be run
+  again from here: you are told at once. A commit status cannot say it did not run (its `error`
+  is either), so it is `failed`, as before. `timed_out` stays `failed`: the job ran until its
+  time limit, and a test that hangs may be the change's.
 
 More of the kit depends on GitHub than `publish` did: the logs, the re-run and the comparison
 with the base are GitHub Actions'. A failed check of another service is followed too, with what
@@ -211,7 +243,7 @@ at the moment of merging:
 | it is the factory's own: the commit its `publish` pushed for this matter, to `DEV_MCP_BASE`, not a draft | yours |
 | none of its files, by their names now or before, is under `merge.by_person` | yours |
 | GitHub shows the whole difference, and it fits a reader (300 kB) | yours |
-| the newest commit of the base whose checks ended (of the last 10) passed | failed: it waits for the base (`wait_base`), the first to see that commit held to tell you; not to be known: the matter is held, with the reason |
+| the newest commit of the base whose checks ended (of the last 10) passed | failed: it waits for the base (`wait_base`), the first to see that commit held to tell you; did not run: they are asked to run again (`rerun_base`) and it waits, nobody held until the re-runs are used up; not to be known: the matter is held, with the reason |
 | what the second reader was given is unchanged | back to `review` |
 
 `cpt matter show <compartment>/<id>` says which one it was: the hold's reason, or the `summary` of
@@ -244,8 +276,9 @@ the last of its `acts`.
   stops a merge up to the moment the connector is called.
 - **After the factory's merge**: the matter follows the checks of the commit its merge made on
   the base (`follow_base`; the source's fact `merge.checks`, every 10 minutes) until every one
-  ended. All passed: `done`. One failed (a cancelled run counts as failed), or they cannot be
-  read: `base_broken`, where `dev:base_checks` reads them again and cpt holds that one matter.
+  ended. All passed: `done`. One did not run (cancelled, no runner): `rerun_merged`, where they
+  are asked to run again and followed again ("Checks that did not run"). One failed, or they
+  cannot be read: `base_broken`, where `dev:base_checks` reads them again and cpt holds that one matter.
   The hold's reason names the commit and the checks that failed: that is how you are told.
   Nothing is reverted or repaired by the factory. Lift the hold (the matter then ends), or move
   it to `done`. Checks that have not ended after 12 hours (CI that never starts) hold the
@@ -257,12 +290,34 @@ the last of its `acts`.
   of merging. A base whose state cannot be known (no commit of the last 10 with checks that
   ended, or more checks than are read) holds the matter, with the reason: a base without checks
   has no such net, so nothing is merged there automatically.
+- **While the base's checks did not run** (cancelled, no runner): the base is not broken, and
+  no merge is made by the factory until they ran. The matter asks for them to run again
+  (`rerun_base`) and waits in `wait_base`, as for a base still running: nobody is held. Every
+  matter that sees it may ask; GitHub's count of attempts is one for all. Used up: told once
+  (above), and the matters wait in `wait_base_told` until the base passes, without asking again.
+  A newer commit of the base that does not run is asked for by the next matter whose merge comes.
 - **Told once per failing commit, whoever broke it.** The first to see a commit of the base fail,
-  `base_checks` after the factory's merge or `merge_notes` of a matter about to be merged (a base
-  broken by a push or a merge on GitHub), holds its matter with the commit and the checks; every
-  other matter waits without a hold. The commits told of are kept in
+  `base_checks` after the factory's merge, `merge_notes` of a matter about to be merged (a base
+  broken by a push or a merge on GitHub) or the watch below, holds its matter with the commit and
+  the checks; every other matter waits without a hold. The commits told of are kept in
   `work/reviews/base.told` (the newest 100). Lift that hold and the matter waits like the others.
-  A base broken by someone else with no matter about to be merged is told by GitHub only.
+  Without a watch, a base broken by someone else with no matter about to be merged is told by
+  GitHub only.
+- **Watching the base** (from version 12 of the kit): put any file in the compartment's
+  `inbox/watch/` (one is enough); the intake opens a matter of the process `watch-base`. It has
+  no tree and takes no slot. The source looks at the base every 10 minutes (`base.checks`). When
+  it goes from passing to failing, `dev:watch_base` reads it again and cpt holds the watch: the
+  hold's reason names the commit, the failed jobs and the tests their logs name (the project
+  definition's `failures.names`; without it, the jobs only), such as
+  `main fails at 0123456789ab: Rust (ubuntu-latest) (a_program_panel_over_one_mib_is_refused…)`.
+  Once per commit, shared with the matters above. Lift the hold: the watch then waits for the
+  base to pass again, and tells nothing more until it does (a newer commit that still fails is the
+  same break). A base that is not known (checks not ended, not run, not to be read) holds nothing.
+  The repository is the one `gh` names for `repo/`; the branch, `DEV_MCP_BASE`. After 100 visits of its
+  state `look` (a break told takes two: the look, and the look after the hold is lifted) cpt
+  holds the watch for its `max_visits`: drop it (`cpt matter move <c>/<id> --to dropped`) and
+  put a new file in `inbox/watch/`. A base repaired and broken again between two of the source's
+  looks is one break to the watch (`docs/formal/work/factory_watch_base.py`).
 - Each time the base breaks while a matter waits to be merged takes one of `read_merge`'s 20 visits.
 - **Undoing a merge**: `git log` of the base or the log entry gives `merge_commit`. On a new
   branch `git revert -m 1 <merge_commit>` (without `-m 1` after a squash; after a rebase, each
@@ -403,6 +458,72 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MIN_FREE_GB`, `DEV_MCP_MIN_FREE_MEM_GB`, `DEV_MCP_JOBS`, `DEV_MCP_NICE`,
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
+
+## Moving from version 11 of the kit
+
+Version 12 of the kit adds the process `watch-base` ("Watching the base", under "Merging by a
+rule"). The process `develop` is the same (version 11). Nothing changes until you open a watch.
+From version 10, take the steps of "Moving from version 10 of the kit" first.
+
+1. Move the installed files aside and install (step 1 of "Moving from version 2 of the kit"):
+   `bin/gh-review.py` and `bin/dev-mcp.py` changed, and `processes/watch-base.toml` is new.
+2. Connection `dev`: add `"watch_base" = "reversible"` to `effects`; without it cpt holds the
+   watch that asks for it.
+3. Rules: add `"watch_base"` to the rule of `workspace`, `test`, … (it only reads); without it
+   each look waits in `cpt queue`.
+4. Label: add `[intake.watch]` (`kind = "drop"`) and `[process.watch-base]` with its `sha256`, as
+   `cpt kit status software-factory --compartment <c>` shows. Then put a file in `inbox/watch/`.
+
+## Moving from version 10 of the kit
+
+Version 11 of the kit (version 11 of the process `develop`) releases a matter's tree when the
+matter ends, however it ended (the process's `end`), and lets a matter wait for a free tree
+(`wait_tree`) instead of holding it. Before, only `tidy` (a merged or closed pull request)
+removed a tree, and an abandoned or dropped matter's tree stayed until you ran `dev:release`.
+From version 9, take the steps of "Moving from version 9 of the kit" too (its connection and
+rules) before you pin version 11.
+
+What changes for an installed version 10:
+
+- `dev:release` saves what a tree holds uncommitted to `DEV_MCP_KEPT/<matter>.patch` before it
+  removes the tree. Without `DEV_MCP_KEPT` in the connection's `env`, it no longer removes such
+  a tree: it answers an error that says so (add `DEV_MCP_KEPT`, step 2 of "Moving from version 4").
+- `dev:workspace` with `DEV_MCP_MAX_TREES` trees in use answers `full`, not an error. Under the
+  version 10 process nothing follows from `full`: the matter stays in `prepare` and is held after
+  its timeout (1h), as the error held it before. Pin version 11 to have it wait.
+
+1. Move the installed files aside and install: step 1 of "Moving from version 2 of the kit"
+   (`bin/dev-mcp.py` and `processes/develop.toml` change).
+2. Rules: add the kit's rule for `release` (`tools = ["release"]`, `irreversible = true`,
+   `mode = "live"`) **before** you pin. Without it each ended matter's release waits in
+   `cpt queue`.
+3. Pin the new `[process.develop] sha256`. The first tick asks for the release of every matter
+   that ended before, once each: a tree still there is removed (what it held uncommitted saved),
+   and one already gone answers "no tree". Matters under way go on from the state they are in.
+   A held matter is not asked until the hold is lifted.
+
+A release that answers an error (no `DEV_MCP_KEPT`, a patch over 64 MiB, a git step failing)
+removed nothing; the matter is held with "its end's write ended in error; dev:release said: …".
+Fix the cause and lift the hold (`cpt unhold matter:<compartment>/<matter>`): the next tick asks
+for the release again.
+
+## Moving from version 9 of the kit
+
+Version 10 of the kit (version 10 of the process `develop`) tells a check that did not run from
+one that failed ("Checks that did not run"). An installed version 9 runs as it did until you
+move: a cancelled check is a failure, and on the base it stops every automatic merge.
+
+1. Move the installed files aside and install (step 1 of "Moving from version 2 of the kit"):
+   `bin/gh-review.py` and `bin/dev-mcp.py` changed with the process. Install them together:
+   with the new source and the old process, `not_run` has no edge, and the matter waits where it
+   is (in `follow_base`, until its 12 hours hold it).
+2. Connection `dev`: add `"rerun_not_run" = "reversible"` to `effects`; without it cpt holds a
+   matter that asks for it. Optional: `DEV_MCP_NOT_RUN_RERUNS`, `DEV_MCP_NOT_RUN_WAIT_MINUTES`.
+3. Rules: to let re-runs go on their own, a rule with `tools = ["rerun_not_run"]`, as for
+   `rerun_failed`. Without it each waits in `cpt queue`, and the matter with it.
+4. Pin the new `[process.develop] sha256`. Matters under way go on from the state they are in. A
+   matter held because the base "fails" at a commit whose checks were only cancelled: lift the
+   hold, and it goes the new way. Nothing that passed before is refused now.
 
 ## Moving from version 8 of the kit
 
