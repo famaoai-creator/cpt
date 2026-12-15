@@ -118,11 +118,27 @@ fn a_refusal_is_exit_code_two_with_the_reason() {
 }
 
 #[test]
+fn it_publishes_context_windows_and_list_prices() {
+    let limits = Grok.describe().model_limits;
+    assert!(limits.iter().any(|m| m.model == "grok-4.7-build" && m.context == 500_000 && m.tier.as_deref() == Some("deep")));
+    assert!(limits.iter().any(|m| m.model == "grok-4.7-build-fast" && m.tier.as_deref() == Some("fast")));
+    let fast = limits.iter().filter(|m| m.tier.as_deref() == Some("fast")).map(|m| m.model.as_str()).collect::<Vec<_>>();
+    assert_eq!(fast.first(), Some(&"grok-4.3"), "model_tier=fast defaults to the cheaper id");
+    let build = limits.iter().find(|m| m.model == "grok-4.7-build").unwrap();
+    let p = build.price.as_ref().unwrap();
+    assert_eq!((p.prompt, p.completion, p.cache_read, p.cache_write), (2_000, 6_000, 500, 2_000));
+    assert_eq!((p.long_context_from, p.long_scale_halves), (Some(200_000), Some(4)));
+}
+
+#[test]
 fn what_a_session_used_comes_per_turn_and_model() {
     let file = json!({
         "sessionId": "s1", "updatedAt": "2026-12-05T10:00:00Z", "session": {},
         "turns": [{ "turnNumber": 1, "endedAt": "2026-12-05T10:00:00Z", "modelUsage": {
-            "grok-4.7-build": { "inputTokens": 17664, "outputTokens": 485, "cachedReadTokens": 8832, "cacheCreationTokens": 100, "reasoningTokens": 474 } } }]
+            "grok-4.7-build": {
+                "inputTokens": 17664, "outputTokens": 485, "cachedReadTokens": 8832, "cacheCreationTokens": 100,
+                "reasoningTokens": 474, "webSearchRequests": 3, "serviceTier": "priority", "region": "us-east-1", "batch": true
+            } } }]
     });
     let lines: Vec<String> = serde_json::to_string_pretty(&file).unwrap().lines().map(str::to_owned).collect();
     let u = Grok.usage(0, ".grok/sessions/x/s1/usage.json", &lines).unwrap();
@@ -130,6 +146,7 @@ fn what_a_session_used_comes_per_turn_and_model() {
     assert_eq!((u[0].input, u[0].cache_read, u[0].cache_write, u[0].output), (17664 - 8832 - 100, 8832, 100, 485));
     assert_eq!((u[0].conversation.as_deref(), u[0].model.as_deref(), u[0].id.as_deref()), (Some("s1"), Some("grok-4.7-build"), Some("s1:1:grok-4.7-build")));
     assert_eq!(u[0].time, Some(1796464800));
+    assert_eq!((u[0].web_searches, u[0].speed.as_deref(), u[0].geo.as_deref(), u[0].batch), (3, Some("priority"), Some("us"), true));
 }
 
 #[test]

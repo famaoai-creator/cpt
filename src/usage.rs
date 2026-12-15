@@ -315,7 +315,8 @@ pub fn report(root: &Path, prices: Option<&Prices>, by: &[&str], since: Option<&
                 })
                 .collect();
             let tokens = serde_json::from_value::<Tokens>(m["tokens"].clone()).ok();
-            let mode = crate::prices::Mode { per_call: false, speed: m["speed"].as_str(), geo: m["geo"].as_str() };
+            let mode =
+                crate::prices::Mode { per_call: false, speed: m["speed"].as_str(), geo: m["geo"].as_str(), batch: m["batch"].as_bool().unwrap_or(false) };
             let recorded = m["cost"].as_f64().filter(|n| *n >= 0.0);
             let same_currency = u["currency"].as_str().zip(prices).is_none_or(|(currency, p)| currency == p.currency);
             let cost = recorded

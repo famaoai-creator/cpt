@@ -112,6 +112,7 @@ pub fn claude_usage(v: &Value) -> Option<Usage> {
         web_searches: tokens(&u["server_tool_use"]["web_search_requests"]),
         speed: u["speed"].as_str().map(str::to_owned),
         geo: u["inference_geo"].as_str().map(str::to_owned),
+        batch: false,
         cumulative: false,
         run: None,
     })
@@ -203,6 +204,7 @@ impl Adapter for Claude {
                         cache_write: prompt * 5 / 4,
                         cache_write_1h: Some(prompt * 2),
                         long_context_from: None,
+                        long_scale_halves: None,
                     }),
                 })
                 .collect(),

@@ -25,6 +25,14 @@
 //!   times as much for a call of more than 100,000 input tokens. Whatever the file says,
 //!   fast mode doubles every token rate, US-only inference adds a tenth, and a web search
 //!   costs $10 per thousand.
+//! * Grok (xAI's pricing page, read 2026-12-08): adapter list prices carry the published
+//!   input, cached-input and output rates; from 200,000 input tokens every rate doubles
+//!   (`long_scale_halves = 4`). Grok Build's Fast variant lists the doubled short rates and
+//!   scales them by 1.5 from 200,000 (`long_scale_halves = 3`). Priority Processing doubles
+//!   every token rate; the US regional endpoint adds a tenth; Batch takes 20% off; a web
+//!   search costs $5 per thousand. A cache write without a rate costs what input costs.
+//!   Grok Build's product page bills long context above 256k for some plans; list prices
+//!   here follow the API threshold (200k).
 //! * Others: a cache write costs what input costs (Codex's), unless the file says more;
 //!   a cache read needs the file's rate.
 //!
@@ -43,8 +51,14 @@ pub struct ListPrice {
     pub cache_read: u64,
     pub cache_write: u64,
     pub cache_write_1h: Option<u64>,
-    /// First input count charged at 2x for input and cache, 1.5x for output.
+    /// First input count charged at the long-context tier. Without [`Self::long_scale_halves`]:
+    /// input and cache 2×, completion 1.5× (Codex). With it: every rate × halves/2 (Grok
+    /// uses 4 for 2× all; Grok Build Fast long context uses 3 for 1.5× of the listed rates).
     pub long_context_from: Option<u64>,
+    /// Uniform long-context multiplier in halves of a rate (4 = 2×, 3 = 1.5×). `None` keeps
+    /// Codex's split (2× input/cache, 1.5× completion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long_scale_halves: Option<u64>,
 }
 
 impl ListPrice {
@@ -59,11 +73,27 @@ impl ListPrice {
         };
         let mut tiers = Vec::new();
         if let Some(input_tokens_above) = self.long_context_from {
-            let mut long = scale(&rate, 2.0);
-            long.completion = rate.completion * 1.5;
-            tiers.push(Tier { input_tokens_above, rate: long });
+            // `Some(0)` would zero every long-context rate; skip the tier rather than guess.
+            let long = match self.long_scale_halves {
+                Some(0) => None,
+                Some(halves) => Some(scale(&rate, halves as f64 / 2.0)),
+                None => {
+                    let mut long = scale(&rate, 2.0);
+                    long.completion = rate.completion * 1.5;
+                    Some(long)
+                }
+            };
+            if let Some(rate) = long {
+                tiers.push(Tier { input_tokens_above, rate });
+            }
         }
         Entry { rate, tiers }
+    }
+
+    /// Whether this list price is safe to use as a default (a zero long-context scale
+    /// would undercharge).
+    pub fn usable(&self) -> bool {
+        self.long_scale_halves != Some(0)
     }
 }
 
@@ -112,10 +142,12 @@ pub struct Tokens {
 pub struct Mode<'a> {
     /// One call, so a long-context tier can apply.
     pub per_call: bool,
-    /// `fast` for Claude's fast mode.
+    /// `fast` for Claude's fast mode; `priority` for Grok Priority Processing.
     pub speed: Option<&'a str>,
-    /// `us` for Claude's US-only inference.
+    /// `us` for Claude US-only inference or Grok's US regional endpoint.
     pub geo: Option<&'a str>,
+    /// The call used a Batch API (Grok: 20% off).
+    pub batch: bool,
 }
 
 /// A price, and the published rules it took that the file did not give.
@@ -213,6 +245,7 @@ pub(crate) fn claude_cache_divisor(key: &str) -> u64 {
 /// Price a resolved registry entry. Missing rates stay unknown.
 pub fn cost(key: &str, e: &Entry, currency: &str, t: &Tokens, mode: Mode) -> Option<Priced> {
     let claude = key.starts_with("claude-");
+    let grok = key.starts_with("grok-");
     let mut derived = Vec::new();
     let mut r = if !mode.per_call {
         e.rate.clone()
@@ -246,9 +279,26 @@ pub fn cost(key: &str, e: &Entry, currency: &str, t: &Tokens, mode: Mode) -> Opt
             r = scale(&r, 1.1);
             derived.push("Claude US-only inference: 1.1x");
         }
-    } else if r.cache_write.is_none() && t.cache_write > 0 {
-        r.cache_write = Some(r.prompt);
-        derived.push("cache write at the input rate");
+    } else {
+        if r.cache_write.is_none() && t.cache_write > 0 {
+            r.cache_write = Some(r.prompt);
+            derived.push("cache write at the input rate");
+        }
+        if grok {
+            // Caching discounts are already in the rate; multipliers apply after.
+            if mode.speed == Some("priority") {
+                r = scale(&r, 2.0);
+                derived.push("Grok priority processing: 2x");
+            }
+            if mode.geo == Some("us") {
+                r = scale(&r, 1.1);
+                derived.push("Grok US regional endpoint: 1.1x");
+            }
+            if mode.batch {
+                r = scale(&r, 0.8);
+                derived.push("Grok Batch API: 20% off");
+            }
+        }
     }
     let need = |n: u64, r: Option<f64>| if n == 0 { Some(r.unwrap_or(0.0)) } else { r };
     let per_k = t.input as f64 * r.prompt
@@ -258,11 +308,18 @@ pub fn cost(key: &str, e: &Entry, currency: &str, t: &Tokens, mode: Mode) -> Opt
         + t.cache_write_1h as f64 * need(t.cache_write_1h, r.cache_write_1h)?;
     let mut cost = per_k / 1000.0;
     if t.web_searches > 0 {
-        if !claude || currency != "USD" {
+        if currency != "USD" {
             return None;
         }
-        cost += t.web_searches as f64 * 0.01;
-        derived.push("Claude web search: $10 per 1000");
+        if claude {
+            cost += t.web_searches as f64 * 0.01;
+            derived.push("Claude web search: $10 per 1000");
+        } else if grok {
+            cost += t.web_searches as f64 * 0.005;
+            derived.push("Grok web search: $5 per 1000");
+        } else {
+            return None;
+        }
     }
     (cost.is_finite() && cost >= 0.0).then_some(Priced { cost, derived })
 }
@@ -343,7 +400,7 @@ impl Prices {
     pub fn with_defaults(mut self, models: impl IntoIterator<Item = crate::ModelLimit>) -> Self {
         if self.currency == "USD" {
             for m in models {
-                if let Some(price) = m.price {
+                if let Some(price) = m.price.filter(|p| p.usable()) {
                     self.defaults.entry(m.model).or_insert_with(|| price.entry());
                 }
             }
@@ -417,11 +474,12 @@ pub fn by_model(usages: &[crate::Usage], prices: Option<&Prices>) -> serde_json:
         let name = u.model.clone().unwrap_or_else(|| "unknown".into());
         let speed = u.speed.clone().filter(|s| s != "standard");
         let geo = u.geo.clone().filter(|g| g != "global");
+        let batch = u.batch;
         let t = tokens_of(u);
-        let mode = Mode { per_call: !u.cumulative, speed: speed.as_deref(), geo: geo.as_deref() };
+        let mode = Mode { per_call: !u.cumulative, speed: speed.as_deref(), geo: geo.as_deref(), batch };
         let priced = prices.and_then(|p| p.cost(&name, &t, mode));
         // A missing cache rate on one call must not discard priced calls of the same model.
-        let e = m.entry((name, speed, geo, priced.is_none())).or_insert_with(|| Part { cost: Some(0.0), ..Part::default() });
+        let e = m.entry((name, speed, geo, batch, priced.is_none())).or_insert_with(|| Part { cost: Some(0.0), ..Part::default() });
         e.calls += 1;
         e.tokens.add(&t);
         if let Some(p) = &priced {
@@ -432,7 +490,7 @@ pub fn by_model(usages: &[crate::Usage], prices: Option<&Prices>) -> serde_json:
     }
     serde_json::Value::Array(
         m.into_iter()
-            .map(|((model, speed, geo, _), p)| {
+            .map(|((model, speed, geo, batch, _), p)| {
                 let mut v = serde_json::json!({ "model": model, "tokens": p.tokens,
                                     "cost": if prices.is_some() { serde_json::json!(p.cost) } else { serde_json::Value::Null },
                                     "calls": if p.totals { serde_json::Value::Null } else { serde_json::json!(p.calls) } });
@@ -441,6 +499,9 @@ pub fn by_model(usages: &[crate::Usage], prices: Option<&Prices>) -> serde_json:
                 }
                 if let Some(g) = geo {
                     v["geo"] = serde_json::json!(g);
+                }
+                if batch {
+                    v["batch"] = serde_json::json!(true);
                 }
                 if !p.derived.is_empty() {
                     v["derived"] = serde_json::json!(p.derived);
@@ -463,6 +524,30 @@ mod tests {
         assert_eq!(find(&models, &aliases, "base-special"), Some("beta"));
         assert_eq!(find(&models, &aliases, "base beta"), Some("base"));
         assert_eq!(find(&models, &aliases, "unknown"), None);
+    }
+
+    #[test]
+    fn a_uniform_long_scale_doubles_every_rate_including_completion() {
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+        let price = ListPrice {
+            prompt: 2_000,
+            completion: 6_000,
+            cache_read: 500,
+            cache_write: 2_000,
+            cache_write_1h: None,
+            long_context_from: Some(200_000),
+            long_scale_halves: Some(4),
+        };
+        let entry = price.entry();
+        assert_eq!(entry.tiers[0].input_tokens_above, 200_000);
+        assert!(near(entry.tiers[0].rate.prompt, 0.004));
+        assert!(near(entry.tiers[0].rate.completion, 0.012));
+        assert!(near(entry.tiers[0].rate.cache_read.unwrap(), 0.001));
+        let fast = ListPrice { prompt: 4_000, completion: 12_000, cache_read: 1_000, long_scale_halves: Some(3), ..price };
+        let long = &fast.entry().tiers[0].rate;
+        assert!(near(long.prompt, 0.006) && near(long.completion, 0.018));
+        let zero = ListPrice { long_scale_halves: Some(0), ..price };
+        assert!(!zero.usable() && zero.entry().tiers.is_empty());
     }
 
     #[test]
