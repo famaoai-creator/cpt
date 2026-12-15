@@ -137,7 +137,14 @@ impl Source {
     }
 }
 
-const PUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// The longest [`Encoder::push`] waits for the encoder to take a frame.
+pub(crate) const PUSH_TIMEOUT: Duration = Duration::from_secs(2);
+/// The longest [`Encoder::finish`] waits for the encoder to end once its input is closed. It
+/// is not shortened by an interrupt: the frames already taken are what the stop keeps.
+pub(crate) const FINISH_WAIT: Duration = Duration::from_secs(3);
+/// The longest [`Encoder::finish`] then waits for each of its two threads (the writer of its
+/// input, the reader of its output).
+pub(crate) const THREAD_WAIT: Duration = Duration::from_millis(500);
 
 pub(crate) struct Encoder {
     worker: Worker,
@@ -194,13 +201,13 @@ impl Encoder {
             if let Some(status) = self.worker.0.try_wait().map_err(|e| e.to_string())? {
                 break status;
             }
-            if start.elapsed() > Duration::from_secs(3) {
+            if start.elapsed() > FINISH_WAIT {
                 return Err("video encoder did not finish".into());
             }
             thread::sleep(Duration::from_millis(10));
         };
-        let output = self.result.recv_timeout(Duration::from_millis(500));
-        let written = self.written.recv_timeout(Duration::from_millis(500));
+        let output = self.result.recv_timeout(THREAD_WAIT);
+        let written = self.written.recv_timeout(THREAD_WAIT);
         finalize_output(status.success(), written, output, expected)
     }
 }
@@ -236,6 +243,29 @@ fn finalize_output(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A stop drops the camera source: its worker and what it started are gone at once,
+    /// not after a grace (its frames are already taken; the encoder needs the time).
+    #[cfg(unix)]
+    #[test]
+    fn a_dropped_worker_is_killed_at_once_with_its_group() {
+        let mut command = Command::new("sh");
+        command.args(["-c", "sleep 30 & echo $!; wait"]);
+        let mut worker = Worker::start(command, false).unwrap();
+        let mut line = String::new();
+        BufReader::new(worker.0.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let helper: u32 = line.trim().parse().unwrap();
+        let head = worker.0.id();
+        assert!(crate::platform::launch_group_alive(head));
+        let began = Instant::now();
+        drop(worker);
+        assert!(began.elapsed() < Duration::from_secs(1), "the drop waited {:?}", began.elapsed());
+        let gone = Instant::now() + Duration::from_secs(2);
+        while crate::platform::launch_group_alive(head) && Instant::now() < gone {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!crate::platform::launch_group_alive(head), "the helper {helper} outlived the drop");
+    }
     #[test]
     fn a_slow_encoder_cannot_block_the_input_or_hide_its_failure() {
         let (finished, wait) = mpsc::channel();

@@ -1187,7 +1187,13 @@ pub fn run(
             camera: selected,
             tool,
         };
-        return context.record(seconds, &running, &|| stopped(state, place, event));
+        // A signal is a stop: the frames taken until then are encoded and published and the
+        // end recorded, then cpt exits 130 (main). Every wait of the recording sees it: the
+        // loop looks at the stop at least every 100 ms (a frame is polled for at most that
+        // long), and a push or the encoder's end looks while it waits (seam::video). The
+        // audio paths do not look yet, so only this branch listens.
+        crate::interrupt::listen();
+        return context.record(seconds, &running, &|| Ok(crate::interrupt::by().is_some() || stopped(state, place, event)?));
     }
     let mut start_row = json!({"tool":tool,"access":if playing {"play"} else {"capture"},"event":if playing {"capture-audio-play-start"} else if streaming {"capture-audio-stream-start"} else if probe {"capture-device-probe-start"} else if camera {"capture-camera-start"} else if window {"capture-window-start"} else {"capture-audio-start"},
         "event_id":event,"compartment":place.compartment,"slot":slot,"expires":end,"registration_sha256":reg.sha256,"destination":destination});

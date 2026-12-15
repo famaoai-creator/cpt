@@ -2,12 +2,26 @@
 use super::*;
 use crate::seam::{
     media::CaptureDevices,
-    video::{Encoder, Source},
+    video::{Encoder, Source, FINISH_WAIT, PUSH_TIMEOUT, THREAD_WAIT},
 };
 use cpt_client::timeline::Stamp;
 use std::{num::NonZeroU32, time::Instant};
 
 const FINALIZE_MARGIN: Duration = Duration::from_secs(3);
+
+/// Once a stop (or a signal, which is one) is seen, the camera is killed at once and the
+/// encoder at work is let finish: a push under way (at most [`PUSH_TIMEOUT`]), then its end
+/// ([`FINISH_WAIT`]) and its two threads ([`THREAD_WAIT`] each), then the file is published
+/// and the end recorded. That fits, with a margin for the publishing and the rows, within
+/// [`crate::runtime::STOP_GRACE`], the time a `cpt loop run` gives a program it asked to end,
+/// so a recording stopped from outside keeps its file. Under `cpt ask` (2 s,
+/// [`crate::interrupt::INTERRUPT_GRACE`]) it does not fit, and the last segment can be lost.
+const _: () = assert!(
+    PUSH_TIMEOUT.as_millis() + FINISH_WAIT.as_millis() + 2 * THREAD_WAIT.as_millis() + STOP_MARGIN.as_millis() <= crate::runtime::STOP_GRACE.as_millis()
+);
+/// What [`STOP_GRACE`](crate::runtime::STOP_GRACE) keeps, after the encoder's waits, for
+/// publishing the file and recording the end.
+const STOP_MARGIN: Duration = Duration::from_secs(2);
 
 pub(super) struct Recording<'a> {
     pub place: &'a work::Place,
@@ -134,6 +148,14 @@ impl Recording<'_> {
                     let frame = match source.as_ref().unwrap().poll(wait) {
                         Ok(frame) => frame,
                         Err(error) if Instant::now() >= deadline && error == "window recording ended" => continue,
+                        // A source that fails once a stop came (a window's snapshot is a
+                        // bounded run, which ends at a signal) ends the recording as the stop
+                        // does: what was taken is kept.
+                        Err(_) if stop()? => {
+                            stopped = true;
+                            source.take();
+                            continue;
+                        }
                         Err(error) => return Err(error.into()),
                     };
                     if Instant::now() >= deadline {
