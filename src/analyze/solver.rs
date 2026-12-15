@@ -6,7 +6,9 @@
 //! * every answer is waited for until one deadline for the whole proof ([`DEADLINE`]): a
 //!   solver still checking then is stopped, and the proof fails;
 //! * a model is at most [`ANSWER_LIMIT`] bytes, a line at most
-//!   [`crate::stdio_rpc::LINE_LIMIT`]: more, and the solver is stopped and the proof fails;
+//!   [`crate::stdio_rpc::LINE_LIMIT`]: more, and the solver is stopped and the proof fails.
+//!   One line at most is read ahead, so what waits in memory stays within the model and two
+//!   lines, not a queue of long lines;
 //! * its standard error goes nowhere: a solver that writes much there is never held by a
 //!   full pipe nobody reads;
 //! * what cpt writes goes through a thread of its own, so a solver that does not read holds
@@ -99,7 +101,7 @@ impl Bounded {
         Ok(Bounded {
             child,
             input: Input { buf: Vec::new(), to: Some(to) },
-            output: Reader::of(stdout),
+            output: Reader::new(stdout, 1),
             until,
             who: who.to_owned(),
             stopped: Arc::new(Mutex::new(None)),
@@ -323,6 +325,26 @@ mod tests {
         assert_eq!(said, "proof solver \"fake\" exceeded 120 seconds");
         assert!(e.to_string().contains("exceeded"), "{e}");
         assert!(matches!(rt().block_on(s.check_sat()), Err(SolverError::SolverMarkedFailed)), "no more is asked of it");
+    }
+
+    /// What the solver writes past what is asked for is held back in its pipe, not read
+    /// ahead into memory a queue of long lines at a time.
+    #[test]
+    fn a_solver_writing_ahead_is_held_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let done = dir.path().join("done");
+        let mut c = Command::new("sh");
+        c.args([
+            "-c",
+            &format!(
+                "read l; echo unsat; i=0; while [ $i -lt 8 ]; do head -c 1048576 /dev/zero | tr '\\0' x; echo; i=$((i+1)); done; : > '{}'; cat >/dev/null",
+                done.display()
+            ),
+        ]);
+        let mut s = Bounded::start(c, "fake", Instant::now() + Duration::from_secs(30)).unwrap();
+        assert!(matches!(rt().block_on(s.check_sat()), Ok(Decision::Unsat)));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!done.exists(), "8 lines of 1 MiB were read ahead of the caller");
     }
 
     #[test]

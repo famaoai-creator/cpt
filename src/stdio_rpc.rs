@@ -97,7 +97,7 @@ pub struct Reader {
 
 impl Reader {
     /// Read `from` on a thread of its own, at most `queue` lines ahead of the caller.
-    fn new(from: impl Read + Send + 'static, queue: usize) -> Reader {
+    pub(crate) fn new(from: impl Read + Send + 'static, queue: usize) -> Reader {
         let (tx, lines) = mpsc::sync_channel(queue);
         std::thread::spawn(move || read_lines(from, &tx));
         Reader { lines }
