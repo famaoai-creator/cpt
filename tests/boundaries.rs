@@ -1295,7 +1295,7 @@ fn unbounded_reads_in_the_core_do_not_grow() {
 /// different lines. The copies in src/ go into a hasher or a sink, which keep nothing.
 #[test]
 fn unbounded_stream_reads_in_the_core_do_not_grow() {
-    const COUNT: [(&str, usize); 4] = [("lines() on a reader", 4), ("read_to_end(", 8), ("read_line(", 12), ("from_reader(", 0)];
+    const COUNT: [(&str, usize); 4] = [("lines() on a reader", 1), ("read_to_end(", 8), ("read_line(", 11), ("from_reader(", 0)];
     let mut found: [Vec<String>; 4] = Default::default();
     for (file, n, line) in core_code() {
         let reader_lines = line.matches(".lock().lines()").count() + usize::from(line.contains("BufReader::new(") && line.contains(".lines()"));
