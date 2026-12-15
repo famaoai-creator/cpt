@@ -782,6 +782,8 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
     })?;
     // Recorded before the call: a call not in the log never happened.
     log(root, &e, "executing", json!({ "inline": false, "by": by }))?;
+
+    // External calls can block. Keep them outside the state transition above.
     // A person (or a rule) making a write a key did not say OK about: the person is told once.
     let _ = crate::doubtful::went_ahead(root, state, Some(config), "act", &format!("{c}:{id}"), by, now);
     let answer = call(root, config, c, &e.connection, &e.tool, &e.args);
