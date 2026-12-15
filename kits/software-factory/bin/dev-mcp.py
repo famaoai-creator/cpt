@@ -66,9 +66,7 @@ Tools:
               tests it removes or changes, written to DEV_MCP_REVIEWS/<matter>.merge.md for a
               second reader. Where the base's own checks fail it answers `base`: the matter
               waits for the base (no hold), and no merge is made by the factory until it
-              passes. The first to see a commit of the base fail (this, or base_checks) answers
-              an error instead, so cpt holds that one matter and the person is told once
-              (DEV_MCP_REVIEWS/base.told). Where whether they pass cannot be known, an error:
+              passes. The watch and post-merge checks share notifications. Where whether they pass cannot be known, an error:
               cpt holds the matter. Where they did not run (cancelled, no runner), `not_run`
               with the commit: no merge, no hold, and the process asks for rerun_not_run.
   merge       the PR merged at the commit `sha`, by DEV_MCP_MERGE_METHOD (merge, squash or
@@ -411,11 +409,11 @@ TOOLS = [{
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}, "head": {"type": "string"}, "base_failed": {"type": "string"}}, "required": ["matter", "repo", "pr", "head"]}
 }, {
     "name": "merge_notes",
-    "description": "Whether the factory may merge the matter's pull request as it is now (its checks, reviews, files and the base's own checks), and the whole difference with the tests it removes or changes, written to DEV_MCP_REVIEWS/<matter>.merge.md for the second reader. Merges nothing. Returns status success, again (look at the review anew) or person (theirs to merge), and sha, notes, notes_sha256.",
+    "description": "Whether the factory may merge the matter's pull request as it is now (its checks, reviews, files and the base's own checks), and the whole difference with the tests it removes or changes, written to DEV_MCP_REVIEWS/<matter>.merge.md for the second reader. Merges nothing. Returns status success, base (wait for the base), again (look at the review anew) or person (theirs to merge), and sha, notes, notes_sha256.",
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}}, "required": ["matter", "repo", "pr"]}
 }, {
     "name": "merge",
-    "description": "Merge the matter's pull request at the commit `sha`, if everything merge_notes looked at still holds and its text is still the one of notes_sha256; GitHub is told the commit. Irreversible. `notes` and `reader` are for whoever decides. Returns status success, again or person (not merged, with why).",
+    "description": "Merge the matter's pull request at the commit `sha`, if everything merge_notes looked at still holds and its text is still the one of notes_sha256; GitHub is told the commit. Irreversible. `notes` and `reader` are for whoever decides. Returns status success, base (wait for the base), again or person (not merged, with why).",
     "inputSchema": {"type": "object", "properties": {"matter": {"type": "string"}, "repo": {"type": "string"}, "pr": {"type": "string"}, "sha": {"type": "string"}, "notes": {"type": "string"}, "notes_sha256": {"type": "string"}, "reader": {"type": "string"}}, "required": ["matter", "repo", "pr", "sha", "notes_sha256"]}
 }, {
     "name": "base_checks",
@@ -1436,11 +1434,8 @@ def short(names):
 TOLD_KEPT = 100  # the newest commits of a failing base the person was told of, remembered
 
 def first_to_tell(commit):
-    """Whether the person is yet to be told that the base fails at `commit`, recorded at once:
-    whichever comes first, base_checks after the factory's merge, merge_notes of a matter about
-    to be merged or watch_base (the base broken by anyone), holds its matter and tells; the rest wait without a
-    hold. Kept beside the matters' notes, as `base.told` (a matter's id has no '.'), locked
-    while it is read and written, as matters run at once."""
+    """Record the first report from watch_base or post-merge base_checks under
+    one lock in base.told. Pre-merge matters wait without consuming this report."""
     os.makedirs(REVIEWS, exist_ok=True)
     with open(os.path.join(REVIEWS, "base.told"), "a+", encoding="utf-8") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
@@ -1596,10 +1591,8 @@ def merge_notes(args):
             raise Stop("person", f"the change is {len(text)} bytes to read, more than the {NOTES_MOST} a second reader is given")
     except Stop as e:
         # An error's summary becomes the reason of cpt's hold: there the person is told. A base
-        # that fails is told once, by the first matter to see it; the others wait for it.
-        if e.what == "base" and first_to_tell(e.commit):
-            return {"status": "error", "summary": told(f"{e}. Told once, here: the other matters wait and go on when it passes. "
-                                                       "Nothing is reverted. Lift this hold: this one waits too")}, True
+        # that fails is no error but an answer of its own (`base`): the matter waits for it,
+        # held by nothing, and goes on by itself once it passes.
         commit = {"commit": e.commit} if e.what == "not_run" else {}
         return {"status": "error" if e.what == "hold" else e.what, "summary": told(str(e)), **commit}, e.what == "hold"
     os.makedirs(REVIEWS, exist_ok=True)
@@ -1632,7 +1625,10 @@ def merge(args):
     except Stop as e:
         # `hold` too: merge_notes, which comes next, finds the same and holds the matter, and
         # once the hold is lifted it can be asked again (an irreversible write is asked once).
-        return again(e) if e.what != "person" else ({"status": "person", "sha": sha, "summary": told(f"not merged: {e}")}, False)
+        # A base that fails: the matter waits for it, as from merge_notes.
+        if e.what in ("person", "base"):
+            return {"status": e.what, "sha": sha, "summary": told(f"not merged: {e}")}, False
+        return again(e)
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         return again(f"what must hold could not be read: {e}")
     done, refused = {}, ""
@@ -1688,8 +1684,7 @@ def base_checks(args):
     if now.get("state") == "passed":
         return {"status": "success", "commit": sha, "summary": f"{base} passes again at {now['commit'][:12]}, after {merged} at {sha[:12]}"}, False
     if word and word["state"] == "failed" and not first_to_tell(sha):
-        # Told already: by a matter about to be merged that saw it first, or by this one
-        # before its hold was lifted.
+        # Already reported by the watch or by this matter before its hold was lifted.
         return {"status": "success", "commit": sha, "summary": f"{base} fails at {sha[:12]}, {merged}: you were told already"}, False
     if word and word["state"] == "failed":
         return {"status": "error", "commit": sha, "failed": word["names"], "summary": told(
@@ -1718,7 +1713,7 @@ def watch_base(args):
     """The base watched apart from any pull request (the process watch-base), so that the person
     hears of a broken base when it breaks, not when a matter's merge runs into it. The newest
     commit whose checks ended, as merge_notes looks at it. Failed, and nobody told of that commit
-    yet (base.told, shared with merge_notes and base_checks): an error that names the commit, the
+    yet (base.told, shared with base_checks): an error that names the commit, the
     jobs that failed and their tests, so cpt holds the watch and its reason tells the person.
     Told already: `told`. Not known (not ended, not run, not to be read): `waits`, never a hold:
     the matters about to be merged deal with those. The repository is the one gh names for the
