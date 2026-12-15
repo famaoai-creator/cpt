@@ -7,16 +7,16 @@ pub(crate) fn secret_uses(config: &Path) -> std::collections::BTreeMap<String, V
     std::fs::read_to_string(config.join(cpt::connect::CONNECTIONS_FILE)).map(|t| cpt::connect::Connections::secret_uses(&t)).unwrap_or_default()
 }
 
-/// The allow list of compartment `id`'s label in the tree around `cwd` (empty if none is found).
-pub(crate) fn label_allow(id: &cpt::CompartmentId, cwd: &Path) -> Vec<String> {
-    let Some(root) = find_root(cwd) else { return Vec::new() };
-    cpt::run::compartments(&root)
-        .unwrap_or_default()
-        .into_iter()
-        .find(|(c, _)| c == id)
-        .and_then(|(_, d)| cpt::label::read(&d).ok())
-        .map(|l| l.allow)
-        .unwrap_or_default()
+/// The allow list of compartment `id`'s label in the tree around `cwd` (empty if none is
+/// found or it does not parse); a label too long to read is an error.
+pub(crate) fn label_allow(id: &cpt::CompartmentId, cwd: &Path) -> Result<Vec<String>, String> {
+    let Some(root) = find_root(cwd) else { return Ok(Vec::new()) };
+    let Some((_, dir)) = cpt::run::compartments(&root).unwrap_or_default().into_iter().find(|(c, _)| c == id) else { return Ok(Vec::new()) };
+    match cpt::label::read_text(&dir) {
+        Ok(t) => Ok(cpt::label::Label::parse(&t).map(|l| l.allow).unwrap_or_default()),
+        Err(e) if cpt::label::too_large(&e) => Err(e.to_string()),
+        Err(_) => Ok(Vec::new()),
+    }
 }
 
 /// `cpt secret`: each compartment's secrets, in the OS's credential store.
@@ -62,7 +62,7 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                     i.name
                 }).collect();
                 // What the connections this compartment's label allows need and it has not stored.
-                let allow = label_allow(&id, cwd);
+                let allow = label_allow(&id, cwd)?;
                 for (secret, users) in &uses {
                     let wanted: Vec<&String> = users.iter().filter(|u| allow.iter().any(|a| cpt::label::covers(a, u))).collect();
                     if !wanted.is_empty() && !stored.contains(secret) {
@@ -118,7 +118,7 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                     config.join(cpt::connect::CONNECTIONS_FILE).display()
                 ),
                 Some(users) => {
-                    let allow = label_allow(&id, cwd);
+                    let allow = label_allow(&id, cwd)?;
                     if !users.iter().any(|u| allow.iter().any(|a| cpt::label::covers(a, u))) {
                         eprintln!("cpt: note: '{name}' is used by {}, which '{id}''s label does not allow", users.join(", "));
                     }

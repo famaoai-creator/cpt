@@ -263,8 +263,14 @@ pub fn list(root: &Path, compartments: Option<&[CompartmentId]>, w: &Window) -> 
     }
     // And the end of a compartment (its until, see crate::expiry).
     for (id, dir) in crate::run::compartments(root)?.into_iter().filter(|(id, _)| wanted.contains(id)) {
-        let Some(l) = crate::label::read(&dir).ok() else {
-            continue;
+        let l = match crate::label::read_text(&dir) {
+            Ok(t) => match crate::label::Label::parse(&t) {
+                Ok(l) => l,
+                Err(_) => continue,
+            },
+            // A label too long to read could hide its end: said, not passed over.
+            Err(e) if crate::label::too_large(&e) => return Err(e.to_string()),
+            Err(_) => continue,
         };
         let (Some(u), crate::label::Status::Active) = (&l.until, l.status) else { continue };
         let Ok((start_unix, all_day)) = when("until", u) else { continue };

@@ -116,7 +116,18 @@ pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64
     let mut done = Vec::new();
     let covered = |c: &str| policy.rules.iter().any(|r| r.covers("backup") && (r.rule.compartment == "*" || r.rule.compartment == c));
     for (c, dir) in cpt::run::compartments(root)? {
-        let Ok(label) = cpt::Label::parse(&cpt::label::read_text(&dir).unwrap_or_default()) else { continue };
+        let text = match cpt::label::read_text(&dir) {
+            Ok(t) => t,
+            // Too long to read is said, not passed over as a compartment without backups.
+            Err(e) if cpt::label::too_large(&e) => {
+                if covered(c.as_str()) {
+                    done.push(json!({ "decision": "backup", "compartment": c, "not_done": e.to_string() }));
+                }
+                continue;
+            }
+            Err(_) => String::new(),
+        };
+        let Ok(label) = cpt::Label::parse(&text) else { continue };
         if label.status != cpt::label::Status::Active || !covered(c.as_str()) {
             continue;
         }

@@ -14,10 +14,28 @@ pub fn is_marker(name: &str) -> bool {
     n == LABEL_FILE || n == ROOT_FILE || n == crate::agreement::AGREEMENTS_FILE
 }
 
-/// The text of the label file in compartment folder `dir`. Every error names the file.
+/// The largest label file cpt reads, as for the operator's other files
+/// ([`crate::ext::MAX_CONFIG_TEXT`]). A longer one is an error wherever it is read, never
+/// passed over as if the compartment had none.
+pub const MAX_LABEL_BYTES: usize = crate::ext::MAX_CONFIG_TEXT;
+
+/// The text of the label file in compartment folder `dir`, when it is at most
+/// [`MAX_LABEL_BYTES`]. Every error names the file; a longer file is an error of kind
+/// [`std::io::ErrorKind::FileTooLarge`] (see [`too_large`]).
 pub fn read_text(dir: &std::path::Path) -> std::io::Result<String> {
     let file = dir.join(LABEL_FILE);
-    std::fs::read_to_string(&file).map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", file.display())))
+    cpt_client::files::read_text_at_most(&file, MAX_LABEL_BYTES as u64).map_err(|e| match cpt_client::files::too_large(&e) {
+        Some(_) => std::io::Error::new(
+            std::io::ErrorKind::FileTooLarge,
+            format!("{}: larger than {} MiB, the most a label may be: shorten it", file.display(), MAX_LABEL_BYTES >> 20),
+        ),
+        None => e,
+    })
+}
+
+/// Whether `e`, from [`read_text`], is a label longer than [`MAX_LABEL_BYTES`].
+pub fn too_large(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::FileTooLarge
 }
 
 /// The label in compartment folder `dir`: one that cannot be read or parsed is an error.
@@ -454,6 +472,10 @@ pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<St
 /// Whether `text` may replace the label `before` of `cid` (as `set` checks it): it parses,
 /// keeps the compartment and whether it is personal, and allows only defined names.
 fn holds(cid: &CompartmentId, before: &str, text: &str, known: &dyn Fn(&str) -> bool) -> Result<Label, String> {
+    // A label cpt would not read back is not written.
+    if text.len() > MAX_LABEL_BYTES {
+        return Err(format!("a label is at most {} MiB", MAX_LABEL_BYTES >> 20));
+    }
     let l = Label::parse(text)?;
     if &l.compartment != cid {
         return Err(format!("the label says compartment {:?}: a label's compartment is not changed here", l.compartment.as_str()));
