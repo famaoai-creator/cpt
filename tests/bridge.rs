@@ -247,7 +247,17 @@ fn a_line_over_the_limit_from_the_agent_stops_the_bridge_and_is_never_cut() {
 #[test]
 fn a_line_over_the_limit_from_the_connector_stops_the_bridge() {
     let t = tree("");
-    let (o, out) = run_bridge(&t, &[("FAKE_HUGE", "1")], &[INIT, CALL_SEARCH].join("\n"));
+    let (child, mut stdin) = spawn_bridge(&t, &[("FAKE_HUGE", "1")]);
+    // The agent's side stays open until the bridge stops by itself: once the agent closes,
+    // the bridge gives the connector 10 s and then kills it, and a connector killed in the
+    // middle of its 64 MiB line leaves a short line, not one over the limit (a slow machine
+    // took longer than that when the side was closed after a fixed sleep).
+    std::thread::spawn(move || {
+        let _ = writeln!(stdin, "{INIT}\n{CALL_SEARCH}");
+        std::thread::sleep(std::time::Duration::from_secs(300));
+    });
+    let o = child.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout);
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(!o.status.success(), "{stderr}");
     assert!(stderr.contains("the connector wrote a line over 64 MiB"), "{stderr}");
