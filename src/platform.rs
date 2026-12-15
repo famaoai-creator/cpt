@@ -423,22 +423,37 @@ fn wait_for(child: &mut std::process::Child, until: std::time::Instant) -> Optio
 /// Windows has no polite signal for a group, so there the tree is killed at once, as it is
 /// everywhere when `until` is already past.
 pub fn end(child: &mut std::process::Child, until: std::time::Instant) -> std::io::Result<std::process::ExitStatus> {
-    if std::time::Instant::now() < until && matches!(child.try_wait(), Ok(None)) && ask_tree(child.id()) {
-        if let Some(s) = wait_for(child, until) {
-            let pid = child.id();
-            while launch_group_alive(pid) {
-                if std::time::Instant::now() >= until {
-                    stop(pid, Stop::Tree);
-                    break;
+    end_all(&mut [child], until).pop().unwrap_or_else(|| Err(std::io::Error::other("no child")))
+}
+
+/// [`end`] for several children at once, with one shared time: every one is asked first,
+/// then each has what is left of the time until `until`, so the last is not left without
+/// it. Their statuses, in their order.
+pub fn end_all(children: &mut [&mut std::process::Child], until: std::time::Instant) -> Vec<std::io::Result<std::process::ExitStatus>> {
+    let asked: Vec<bool> =
+        children.iter_mut().map(|child| std::time::Instant::now() < until && matches!(child.try_wait(), Ok(None)) && ask_tree(child.id())).collect();
+    children
+        .iter_mut()
+        .zip(asked)
+        .map(|(child, asked)| {
+            if asked {
+                if let Some(s) = wait_for(child, until) {
+                    let pid = child.id();
+                    while launch_group_alive(pid) {
+                        if std::time::Instant::now() >= until {
+                            stop(pid, Stop::Tree);
+                            break;
+                        }
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                    }
+                    return Ok(s);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            return Ok(s);
-        }
-    }
-    stop(child.id(), Stop::Tree);
-    let _ = child.kill();
-    child.wait()
+            stop(child.id(), Stop::Tree);
+            let _ = child.kill();
+            child.wait()
+        })
+        .collect()
 }
 
 /// Ask the group `pid` heads to end: true if there is one and it took the order. Windows
