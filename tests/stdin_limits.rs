@@ -58,7 +58,7 @@ fn a_request_on_stdin_over_1_mib_is_refused_not_cut() {
         c.args(args);
         let o = with_input(c, &request_of_len(label, MIB + 1));
         assert!(!o.status.success(), "{args:?}: {}", all(&o));
-        assert!(all(&o).contains(&format!("{name}: the request on standard input is larger than 1 MiB")), "{args:?}: {}", all(&o));
+        assert!(all(&o).contains(&format!("{name}: the request on standard input is larger than 1 MiB: send a smaller one")), "{args:?}: {}", all(&o));
     }
 }
 

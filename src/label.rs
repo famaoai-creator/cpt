@@ -474,7 +474,7 @@ pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<St
 fn holds(cid: &CompartmentId, before: &str, text: &str, known: &dyn Fn(&str) -> bool) -> Result<Label, String> {
     // A label cpt would not read back is not written.
     if text.len() > MAX_LABEL_BYTES {
-        return Err(format!("a label is at most {} MiB", MAX_LABEL_BYTES >> 20));
+        return Err(format!("a label is at most {} MiB: shorten it", MAX_LABEL_BYTES >> 20));
     }
     let l = Label::parse(text)?;
     if &l.compartment != cid {

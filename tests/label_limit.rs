@@ -40,7 +40,7 @@ fn a_label_longer_than_the_limit_is_not_written() {
     let t = Tree::new();
     t.label("a", "a", "");
     let e = cpt::label::check(&t.root, "a", &label_of_len("a", "", MIB + 1), &|_| true).unwrap_err();
-    assert!(e.to_string().contains("a label is at most 1 MiB"), "{e}");
+    assert!(e.to_string().contains("a label is at most 1 MiB: shorten it"), "{e}");
     assert!(cpt::label::check(&t.root, "a", &label_of_len("a", "", MIB), &|_| true).is_ok());
 }
 
