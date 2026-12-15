@@ -19,12 +19,13 @@ impl Worker {
         command.spawn().map(Self).map_err(|e| format!("could not start video backend: {e}"))
     }
 }
+/// Killed at once with its group: a camera's frames are already taken, and an encoder that
+/// is dropped was given its time by [`Encoder::finish`]. A worker already reaped (the
+/// encoder, by `finish`) is left alone: its id no longer names its group (G1).
 impl Drop for Worker {
     fn drop(&mut self) {
         if !matches!(self.0.try_wait(), Ok(Some(_))) {
-            crate::platform::stop(self.0.id(), crate::platform::Stop::Tree);
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            let _ = crate::platform::end(&mut self.0, Instant::now());
         }
     }
 }

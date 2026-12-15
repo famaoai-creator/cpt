@@ -3,7 +3,9 @@
 Code: src/stdio_rpc.rs `Lines::ended`, `Lines::reaped`, `Lines::finish`, `Lines::stop`
   (and src/platform.rs `end`, which asks the group to end (TERM), gives the whole group until
   a time, and kills the group before it reaps; a child reaped in that time leaves the rest
-  of its group the rest of the time, killed at its end only when just seen alive)
+  of its group the rest of the time, killed at its end only when just seen alive;
+  and src/seam/video.rs `Worker`'s drop, which ends an unreaped worker through `end` at once
+  and leaves alone a worker that `Encoder::finish` already reaped)
 Property: cpt never sends a group signal by the child's id once that id may name another
   process's group (G1). The id names the child's group while the child is unreaped (a
   zombie keeps it) or while any of its group is left; once the child is reaped and its group
