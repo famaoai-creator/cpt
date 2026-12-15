@@ -596,13 +596,15 @@ pub fn tick(root: &Path, config: &Path, state: &Path) -> Result<Vec<String>, Str
         }
         Ok(true)
     })?;
-    write(state, SEEN_FILE, &json!({ "seq": last }))?;
     let mut told = Vec::new();
     for d in f.found.iter().filter(|d| !BUILT_IN.contains(&d.pattern.as_str())) {
         if let Some(id) = tell(root, state, Some(config), d)? {
             told.push(id);
         }
     }
+    // Advance only after queueing succeeds. A retry skips notices already
+    // queued because tell uses inform_once with the same audit subject.
+    write(state, SEEN_FILE, &json!({ "seq": last }))?;
     Ok(told)
 }
 

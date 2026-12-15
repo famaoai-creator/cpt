@@ -120,7 +120,7 @@ cpt が起動するプログラムは、すべて一つの関数で絶対パス�
 
 知らせはどれも監査ログにも1行残ります（`event = "doubtful"`）。`cpt autonomy doubtful` が監査ログから一覧にします。この変更の前に起きた `went-ahead` と `keys-disagree` も、鍵の行から見つけます。
 
-型は `<config>/doubtful.toml` で変えられます。
+型は `<config>/doubtful.toml` で変えられます。独自の型で Queue への登録に失敗した場合は、次の `cpt autonomy tick` で再試行します。登録済みの同じ通知は重複させません。
 
 ```toml
 off = ["keys-disagree"]            # 知らせない型
