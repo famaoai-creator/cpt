@@ -61,6 +61,7 @@ const MAX_ANSWERS: usize = 8;
 const FIRST_WORDS: usize = 80;
 /// Bounds on the operator's file.
 const MAX_SETTINGS_BYTES: u64 = 64 << 10;
+const MAX_STATE_BYTES: u64 = 32 << 20;
 const MAX_PATTERNS: usize = 64;
 const MAX_FIELDS: usize = 16;
 const MAX_ROUTES: usize = 16;
@@ -237,15 +238,11 @@ impl Settings {
     /// The operator's settings; none when there is no file.
     pub fn load(config: &Path, state: &Path) -> Result<Settings, String> {
         let p = config.join(CONFIG_FILE);
-        let meta = match std::fs::metadata(&p) {
-            Ok(m) => m,
+        let text = match cpt_client::files::read_text_at_most(&p, MAX_SETTINGS_BYTES) {
+            Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Settings::default()),
-            Err(e) => return Err(format!("{}: {e}", p.display())),
+            Err(e) => return Err(format!("cannot read doubtful settings: {e}")),
         };
-        if meta.len() > MAX_SETTINGS_BYTES {
-            return Err(format!("{}: larger than {} KiB", p.display(), MAX_SETTINGS_BYTES >> 10));
-        }
-        let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {e}", p.display()))?;
         let accepted = crate::ext::require_accepted_file(state, CONFIG_FILE, &crate::audit::sha256_hex(text.as_bytes())).is_ok();
         Settings::parse(&text, accepted)
     }
@@ -324,10 +321,10 @@ fn remember(map: &mut BTreeMap<String, Refused>, k: String, compartment: &str, a
 
 fn read_json<T: Default + serde::de::DeserializeOwned>(state: &Path, file: &str) -> Result<T, String> {
     let p = state.join(file);
-    match std::fs::read(&p) {
+    match cpt_client::files::read_file_at_most(&p, MAX_STATE_BYTES) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display())),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
-        Err(e) => Err(format!("{}: {e}", p.display())),
+        Err(e) => Err(format!("cannot read doubtful state: {e}")),
     }
 }
 
@@ -612,6 +609,16 @@ pub fn tick(root: &Path, config: &Path, state: &Path) -> Result<Vec<String>, Str
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn oversized_settings_and_state_are_refused_before_parsing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        std::fs::File::create(path.join(super::CONFIG_FILE)).unwrap().set_len(super::MAX_SETTINGS_BYTES + 1).unwrap();
+        assert!(super::Settings::load(path, path).unwrap_err().contains("cannot read doubtful settings"));
+        std::fs::File::create(path.join("state")).unwrap().set_len(super::MAX_STATE_BYTES + 1).unwrap();
+        assert!(super::read_json::<serde_json::Value>(path, "state").unwrap_err().contains("cannot read doubtful state"));
+    }
 
     fn finds(lines: &[serde_json::Value]) -> Vec<super::Doubt> {
         let mut f = super::Finder::default();
