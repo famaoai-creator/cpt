@@ -97,7 +97,7 @@ pub enum State {
 }
 
 /// An answer; its note carries what its question carries. Kept as [`StoredAnswer`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
     pub word: String,
     pub note: Said,
@@ -133,7 +133,7 @@ impl StoredAnswer {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Posted {
     pub channel: String,
     pub place: String,
@@ -147,7 +147,7 @@ pub struct Posted {
 /// A question. It is not `Serialize`: its title and answer may carry another compartment's
 /// information. The queue's file keeps it as [`Stored`]; the terminal shows it with
 /// [`Question::at_terminal`].
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(from = "Stored<C>", bound(deserialize = "C: Deserialize<'de>"))]
 pub struct Question<C> {
     pub tree: Option<String>,
@@ -315,7 +315,7 @@ impl Decides {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, PartialEq, Eq, Clone)]
 pub struct Store<C> {
     pub next: u64,
     pub questions: Vec<Question<C>>,

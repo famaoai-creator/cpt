@@ -38,10 +38,21 @@ pub fn asked(root: &Path, state: &Path, subject: &str) -> Result<bool, String> {
 }
 
 fn load(state: &Path) -> Result<Store, String> {
+    decode(state, snapshot(state)?.as_deref())
+}
+
+fn decode(state: &Path, bytes: Option<&[u8]>) -> Result<Store, String> {
+    match bytes {
+        Some(b) => serde_json::from_slice(b).map_err(|e| format!("{}: {e}", path(state).display())),
+        None => Ok(Store { next: 1, questions: Vec::new() }),
+    }
+}
+
+fn snapshot(state: &Path) -> Result<Option<Vec<u8>>, String> {
     let p = path(state);
     match fs::read(&p) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store { next: 1, questions: Vec::new() }),
+        Ok(b) => Ok(Some(b)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(format!("cannot read {}: {e}", p.display())),
     }
 }
@@ -54,12 +65,17 @@ fn save(state: &Path, s: &Store) -> Result<(), String> {
 fn locked<T>(state: &Path, f: impl FnOnce(&mut Store) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
     let dir = state.join("queue");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // Decode the atomically replaced file outside the critical section. Compare the
+    // actual bytes after locking (timestamps can collide). Never retry side effects.
+    let bytes = snapshot(state)?;
+    let prepared = decode(state, bytes.as_deref());
     let _lock = crate::platform::lock_file(&dir.join(".lock"))?;
-    let mut s = load(state)?;
-    let before = serde_json::to_value(&s).map_err(|e| e.to_string())?;
+    let latest = snapshot(state)?;
+    let before = if bytes == latest { prepared? } else { decode(state, latest.as_deref())? };
+    let mut s = before.clone();
     let out = f(&mut s)?;
     // Written only when something changed: every round syncs, most change nothing.
-    if serde_json::to_value(&s).map_err(|e| e.to_string())? != before {
+    if s != before {
         save(state, &s)?;
     }
     Ok(out)
@@ -233,8 +249,11 @@ pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, crate:
         s.sync(&tree, w, &keep, now);
         // Read under the queue's lock: a note put after a read outside it would be ended
         // with its cause standing, and never told again (docs/formal/work/inform_ends.py).
-        let standing = standing(root, state)?;
-        s.end_informs(|q| q.tree.as_deref().is_some_and(|t| t == tree).then(|| ended(&standing, q)).flatten(), now);
+        let relevant = |q: &Question| q.tree.as_deref() == Some(&tree) && q.kind == Kind::Inform && q.state == State::Open && q.from == q.subject;
+        if s.questions.iter().any(relevant) {
+            let standing = standing(root, state)?;
+            s.end_informs(|q| relevant(q).then(|| ended(&standing, q)).flatten(), now);
+        }
         Ok(s.questions.iter().filter(|q| q.in_tree(&tree)).cloned().collect())
     })
 }
