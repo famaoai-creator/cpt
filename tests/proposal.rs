@@ -29,7 +29,8 @@ fn a_proposed_label_waits_in_the_queue_and_only_the_person_applies_it() {
     let qs = cpt::queue::sync(&root, &state, 3).unwrap();
     let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
     assert_eq!(q.options, vec!["apply", "reject"]);
-    assert!(q.title.contains("+ allow = [\"claude\"]") && q.title.contains("to read its mail"), "{}", q.title);
+    let title = q.title.own().unwrap_or_default();
+    assert!(title.contains("+ allow = [\"claude\"]") && title.contains("to read its mail"), "{title}");
     let known = |n: &str| n == "claude";
     // A rule, an agent or a program does not apply it.
     for by in ["policy:r-1 (owner P)", "agent:run-1", "program"] {
@@ -84,8 +85,9 @@ fn a_proposal_shows_each_change_with_its_table_and_says_when_it_widens() {
     .unwrap();
     let qs = cpt::queue::sync(&root, &state, 2).unwrap();
     let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
-    assert!(q.title.contains("- [role.writer] connections = []"), "{}", q.title);
-    assert!(q.title.contains("WIDENS role.writer"), "{}", q.title);
+    let title = q.title.own().unwrap_or_default();
+    assert!(title.contains("- [role.writer] connections = []"), "{title}");
+    assert!(title.contains("WIDENS role.writer"), "{title}");
     // A change larger than the person is shown is not proposed; a policy longer either.
     let many: String = (0..41).map(|i| format!("[role.r{i}]\nshell = false\n")).collect();
     assert!(proposal::propose_label(&root, &state, "company-b", &format!("{both}{many}"), "many roles", "program", 3).is_err());

@@ -275,18 +275,28 @@ fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {
     crate::platform::isolate(&mut command);
     let mut child = command.spawn().map_err(|e| format!("cannot start {}: {e}", l.program.display()))?;
     let deadline = (l.timeout > 0).then(|| std::time::Instant::now() + std::time::Duration::from_secs(l.timeout as u64));
-    loop {
-        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-            return Ok(s.code().unwrap_or(-1));
+    // One wait, a slice at a time: until the timeout when it has one.
+    let status = loop {
+        let slice = std::time::Instant::now() + std::time::Duration::from_secs(1);
+        if let Some(s) = crate::platform::wait_until(&mut child, deadline.map_or(slice, |d| d.min(slice))) {
+            break s;
+        }
+        // `cpt loop run` was interrupted: its program is ended as at its timeout.
+        if crate::interrupt::by().is_some() {
+            let _ = crate::platform::end(&mut child, std::time::Instant::now() + crate::runtime::STOP_GRACE);
+            return Err(crate::runtime::INTERRUPTED.into());
         }
         if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
-            crate::platform::stop(child.id(), crate::platform::Stop::Tree);
-            let _ = child.kill();
-            let _ = child.wait();
+            // Asked first: a cpt command it runs (`cpt ask`) ends its own agent then.
+            let _ = crate::platform::end(&mut child, std::time::Instant::now() + crate::runtime::STOP_GRACE);
             return Err(format!("stopped after its timeout of {}", words(l.timeout)));
         }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
+        // A state that cannot be read is an error, as it was for a plain wait.
+        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
+            break s;
+        }
+    };
+    Ok(status.code().unwrap_or(-1))
 }
 
 /// Tell the person, once per stall, of each loop that stalled: an `inform` in its

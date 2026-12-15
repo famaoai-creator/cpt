@@ -22,7 +22,7 @@ use cpt_adapter::ask_event::{acp_server as acp, AskEvent};
 use cpt_services::act::ANSWER_WAIT;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::io::{BufRead, Read, Write};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -32,6 +32,10 @@ const MAX_STEPS: usize = 60;
 /// A file the Read tool returns whole; longer ones are cut, and say so.
 const READ_LIMIT: usize = 256 * 1024;
 const HOOK_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most of what `key_command` prints that is read: a key, not a file.
+const KEY_OUTPUT: usize = 64 << 10;
+/// The most of the hook's answer that is read: a longer one is cut, and refuses.
+const HOOK_OUTPUT: usize = 1 << 20;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
@@ -102,36 +106,35 @@ pub struct HookSays {
 
 /// Run the hook command with one event. `fail_closed`: an error refuses.
 pub fn hook(command: &str, payload: &Value, fail_closed: bool) -> HookSays {
-    let run = || -> Result<(String, bool), String> {
-        let mut child = crate::platform::shell(command)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("cannot start the hook: {e}"))?;
-        let input = payload.to_string();
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
-        let writer = std::thread::spawn(move || stdin.write_all(input.as_bytes()));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let mut stdout = child.stdout.take().ok_or("no stdout")?;
-        std::thread::spawn(move || {
-            let mut s = String::new();
-            let _ = stdout.read_to_string(&mut s);
-            let _ = tx.send(s);
-        });
-        let out = match rx.recv_timeout(HOOK_TIMEOUT) {
-            Ok(s) => s,
-            Err(_) => {
-                let _ = child.kill();
-                return Err("the hook did not answer".into());
-            }
+    let run = || -> Result<Heard, String> {
+        let bounds = crate::runtime::Bounds {
+            stdin: crate::runtime::Stdin::Bytes(payload.to_string().into_bytes()),
+            ..crate::runtime::Bounds::new(Some(HOOK_TIMEOUT), HOOK_OUTPUT)
         };
-        let _ = writer.join();
-        let status = child.wait().map_err(|e| e.to_string())?;
-        Ok((out, status.success()))
+        let ran = crate::runtime::run_bounded(crate::platform::shell(command), bounds).map_err(|e| format!("cannot start the hook: {e}"))?;
+        if ran.timed_out {
+            return Err("the hook did not answer".into());
+        }
+        Ok(Heard { out: String::from_utf8_lossy(&ran.output.stdout).into_owned(), ok: ran.output.status.success(), cut: ran.truncated.stdout })
     };
-    match run() {
-        Ok((out, ok)) => {
+    says(run(), fail_closed)
+}
+
+/// What was read of the hook's answer.
+struct Heard {
+    out: String,
+    /// It exited with success.
+    ok: bool,
+    /// Not all of it was read: what was is not its answer.
+    cut: bool,
+}
+
+/// What the hook's answer says. A cut answer is never read: it refuses, as a deny cut off
+/// could otherwise read as no deny.
+fn says(heard: Result<Heard, String>, fail_closed: bool) -> HookSays {
+    match heard {
+        Ok(Heard { cut: true, .. }) => HookSays { deny: Some("the hook's answer was cut, so the call is refused".into()), block: None },
+        Ok(Heard { out, ok, cut: false }) => {
             if let Some(r) = crate::hook::denied_reason(&out) {
                 return HookSays { deny: Some(r), block: None };
             }
@@ -159,7 +162,10 @@ struct Server {
 impl Server {
     fn start(name: &str, def: &Value) -> Result<Self, String> {
         let command = def["command"].as_str().ok_or_else(|| format!("MCP server '{name}': cpt's agent starts local servers only"))?;
-        let mut cmd = Command::new(command);
+        // Found on the PATH the server gets: its own setting's, else this process's.
+        let path = def["env"]["PATH"].as_str().map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
+        let program = cpt_client::platform::program(command, path.as_deref()).map_err(|e| format!("MCP server '{name}': {e}"))?;
+        let mut cmd = Command::new(program);
         cmd.args(def["args"].as_array().into_iter().flatten().filter_map(Value::as_str));
         for (k, v) in def["env"].as_object().into_iter().flatten() {
             if let Some(v) = v.as_str() {
@@ -263,6 +269,34 @@ fn new_id() -> String {
     format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
 }
 
+/// The key `key_command` prints, asked once, within `deadline`. It stays in cpt's process
+/// group and shares cpt's stderr, so one that asks for a password at the terminal can; at
+/// the deadline it is stopped.
+fn key_from(prog: &str, args: &[String], deadline: Duration) -> Result<String, String> {
+    let program = cpt_client::platform::program_on_path(prog).map_err(|e| format!("key_command: {e}"))?;
+    let mut c = Command::new(program);
+    c.args(args);
+    let bounds = crate::runtime::Bounds { group: false, ..crate::runtime::Bounds::new(Some(deadline), KEY_OUTPUT) };
+    let ran = crate::runtime::run_bounded(c, bounds).map_err(|e| format!("key_command {prog}: {e}"))?;
+    if ran.timed_out {
+        return Err(format!(
+            "key_command {prog} printed no key within {} s and was stopped: make it answer sooner (unlock its store first), or keep the key with `cpt secret set` and name it in key_secret",
+            deadline.as_secs()
+        ));
+    }
+    if !ran.output.status.success() {
+        return Err(format!("key_command {prog} failed ({})", ran.output.status));
+    }
+    if ran.truncated.stdout {
+        return Err(format!("key_command {prog} printed more than {} KiB, or left its output open; that is not a key", KEY_OUTPUT >> 10));
+    }
+    let k = String::from_utf8(ran.output.stdout).map_err(|_| "the key is not text")?.trim().to_owned();
+    if k.is_empty() {
+        return Err(format!("key_command {prog} printed no key"));
+    }
+    Ok(k)
+}
+
 fn valid_id(id: &str) -> bool {
     crate::name::id_ok(id)
 }
@@ -279,18 +313,7 @@ impl Agent {
                 Some(crate::secrets::Store::host(&dir)?.get(&id, name)?)
             }
             None => None,
-            Some((prog, args)) => {
-                let out =
-                    Command::new(prog).args(args).stdin(Stdio::null()).stderr(Stdio::inherit()).output().map_err(|e| format!("key_command {prog}: {e}"))?;
-                if !out.status.success() {
-                    return Err(format!("key_command {prog} failed ({})", out.status));
-                }
-                let k = String::from_utf8(out.stdout).map_err(|_| "the key is not text")?.trim().to_owned();
-                if k.is_empty() {
-                    return Err(format!("key_command {prog} printed no key"));
-                }
-                Some(k)
-            }
+            Some((prog, args)) => Some(key_from(prog, args, crate::runtime::ANSWER_DEADLINE)?),
         };
         let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(900))).http_status_as_error(false).build().into();
         let mut agent = Self {
@@ -875,4 +898,51 @@ fn serve_acp(agent: &mut Agent) -> Result<(), String> {
     }
     agent.close("other");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_cut_hook_answer_refuses_even_where_an_error_would_not() {
+        let cut = || Ok(Heard { out: "{}".into(), ok: true, cut: true });
+        assert!(says(cut(), false).deny.unwrap().contains("cut"), "a cut answer is never read as an allow");
+        assert!(says(cut(), true).deny.is_some());
+        // A whole answer is read as before; an error refuses only where the hook fails closed.
+        assert_eq!(says(Ok(Heard { out: "{}".into(), ok: true, cut: false }), false), HookSays::default());
+        assert_eq!(says(Err("no answer".into()), false), HookSays::default());
+        assert!(says(Err("no answer".into()), true).deny.is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn key_command_is_stopped_at_its_deadline() {
+        let sh = |script: &str| key_from("/bin/sh", &["-c".to_owned(), script.to_owned()], Duration::from_millis(300));
+        assert_eq!(sh("echo ' sk-test '").unwrap(), "sk-test");
+        let started = std::time::Instant::now();
+        let e = sh("sleep 30").unwrap_err();
+        assert!(e.contains("printed no key within") && e.contains("key_secret"), "{e}");
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(sh("echo locked >&2; exit 2").unwrap_err().contains("failed"));
+        assert!(sh("true").unwrap_err().contains("printed no key"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_that_answers_more_than_it_may_refuses() {
+        // Not JSON, so not a deny: read whole or cut, as before, it allowed the call.
+        let says = hook(&format!("cat >/dev/null; head -c {} /dev/zero", HOOK_OUTPUT + 1), &json!({}), false);
+        assert!(says.deny.as_deref().is_some_and(|r| r.contains("cut")), "{says:?}");
+        assert_eq!(hook("cat >/dev/null; echo '{}'", &json!({}), false), HookSays::default());
+        // The event reaches it on stdin; a hook that answers with what it read blocks here.
+        let says = hook("cat", &json!({ "decision": "block", "reason": "not yet" }), false);
+        assert_eq!(says.block.as_deref(), Some("not yet"));
+        // What it leaves holding its output is waited for no longer than the grace: then
+        // the answer is cut, and refuses.
+        let started = std::time::Instant::now();
+        let says = hook("cat >/dev/null; echo '{}'; (sleep 30) & exit 0", &json!({}), false);
+        assert!(started.elapsed() < Duration::from_secs(20));
+        assert!(says.deny.as_deref().is_some_and(|r| r.contains("cut")), "{says:?}");
+    }
 }

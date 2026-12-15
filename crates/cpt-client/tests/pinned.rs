@@ -18,9 +18,10 @@ impl Drop for Stop<'_> {
 #[test]
 fn pinned_programs_start_while_other_threads_start_children() {
     let dir = tempfile::tempdir().unwrap();
-    // Not executable and never run itself: only its copies are.
+    // Never run itself: only its copies are. A program cpt may run has its execute bit.
     let p = dir.path().join("prog.sh");
     std::fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let h = cpt_client::sha256_hex(std::fs::read(&p).unwrap());
     let stop = AtomicBool::new(false);
     std::thread::scope(|s| {

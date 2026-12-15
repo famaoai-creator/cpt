@@ -261,7 +261,7 @@ cpt ask --llm b-anthropic "…"                      # プログラムから（A
 | `protocol` | `anthropic`（Messages API）か `openai`（Chat Completions。多くの API とローカルのサーバが話す形） |
 | `url` | API の場所。https か、この機械（ホスト名がちょうど `localhost`・`127.0.0.1`・`[::1]`）への http だけ。資格情報（`user@`）・クエリ・フラグメントは書けません。既定は Anthropic か OpenAI |
 | `key_secret` | コンパートメントの秘密の名前（`cpt secret set <コンパートメント> <名前>` で人が入れたもの）。セッションのコンパートメントの値を、cpt が OS の保管庫から読む。同じ名前でもコンパートメントごとに別の値なので、コンパートメントごとに別のキー（と請求）になる。入っていなければ起動せず、入れ方を表示する。`key_command` とは併用不可 |
-| `key_command` | キーを出力するプログラムと引数（キーチェーン、`ant auth print-credentials --access-token` など）。キーは起動時に一度聞くだけで、ファイルにも環境変数にも置かない。ローカルのサーバでは不要 |
+| `key_command` | キーを出力するプログラムと引数（キーチェーン、`ant auth print-credentials --access-token` など）。キーは起動時に一度聞くだけで、ファイルにも環境変数にも置かない。60 秒以内にキーを出さなければ止めて起動しない。ローカルのサーバでは不要 |
 | `auth` | `x-api-key`（Anthropic の既定）か `bearer`（OpenAI の既定） |
 | `headers`・`body` | 追加のヘッダとリクエストの項目（cpt が決める項目が優先）。キーをヘッダに書くことは断る |
 | `max_tokens` | 1回の応答の上限（既定 16000） |
@@ -474,7 +474,9 @@ cpt cost --by run,model,effort
 
 **金額**
 
-- **価格表：** 金額は `<config>/model-prices.json` の定価で計算します。形式は Kyberion の `model-cost-registry.json` と同じで、そのまま置けます。
+- **標準単価** — Codex と Claude Code の adapter は組み込み版・WASM 版ともに、モデルごとの API 標準単価を持ちます。2026-12-15 時点の [OpenAI](https://developers.openai.com/api/docs/pricing) と [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing) の公表価格を使い、価格ファイルがなくても `cpt cost` で USD 換算できます。標準単価を使った精算は監査記録の `derived` に残ります。
+- **上書き** — `<config>/model-prices.json` のモデルや別名に一致すれば、その項目を優先します。形式は Kyberion の `model-cost-registry.json` と同じで、単価は1,000トークンあたりです。通貨が USD 以外なら標準単価は使いません。月次予算で起動を制御する場合は従来どおり価格ファイルが必要です。標準単価を使う設定は `{"models":{}}` です。
+- **Codex** — 例えば `gpt-6.3-astra` は100万トークンあたり入力8ドル、出力40ドル、キャッシュ読み取り0.40ドル、書き込み10ドルです。9モデルとも1回の入力合計が272,000トークンを超えると、その呼び出し全体の入力とキャッシュが2倍、出力が1.5倍になります。書き込みは30分の単価を使います。12時間の保持や高速処理などのオプション料金は区別しません。
 - **区分ごとの単価：** 入力、出力、キャッシュの読み込み、5分キャッシュへの書き込み、1時間キャッシュへの書き込みを、それぞれの単価で計算します。長い入力の段階料金は呼び出しごとに適用します。
 - **価格表にない単価の補い方：** Claude は Anthropic の公表規則で補います。
 
@@ -496,7 +498,8 @@ Claude Code の実際のセッション4件で確かめたところ、cpt の金
 
 `cpt context [<run>] [--compartment <c>] [--over <割合>]` は、会話ごとに、直近の呼び出しでモデルに渡したトークン数（入力・キャッシュ読み・キャッシュ書きの合計）、モデルの窓、その割合、要約された回数を出します（`cpt.context/1`）。読むのは `cpt cost` と同じエージェント自身の記録で、動いているセッションも読めます。run を指定しなければ、終わっていない run を出します。セッションからは自分の run だけが読めます（MCP の `context` ツールも同じです）。
 
-- 窓は `<config>/models.toml`（`[model."gpt-6.2-sol"] context = 400000`。名前の末尾の `*` は前方一致）、なければ adapter が示す表から取ります（`Describe` の `model_limits`。Claude のモデルの表は Claude Code の adapter が持ちます）。`models.toml` は運用者のファイルで、`cpt ext accept` の対象です。
+- 窓は `<config>/models.toml`（`[model."gpt-6.2-sol"] context = 400000`。名前の末尾の `*` は前方一致）、なければ adapter が示す表から取ります（`Describe` の `model_limits`。Claude Code と Codex の各 adapter が組み込み版と WASM 版で同じ表を使います）。`models.toml` は運用者のファイルで、`cpt ext accept` の対象です。
+- Codex の表は 2026-12-15 時点の `models_cache.json` で表示対象のモデルを収録し、窓には既定の `context_window` を使います。例えば `gpt-6.3-astra` は 272,000 トークンです。拡張した窓を使う場合は `models.toml` で上書きできます。
 - `cpt agents`（`cpt.agents/1`）は、起動できるエージェントごとに、取れるエフォートと、選べるモデル（adapter が示すものと、`models.toml` でそのエージェントに足したもの）を返します。モデルには区分 `tier`（`fast`・`balanced`・`deep`）が付きます。adapter が挙げないモデルは、`models.toml` に `[model."gpt-6.2"] agent = "codex"`、`tier = "deep"` のように足せます（窓が分からなければ `context` は書かなくて構いません）。コンソールはここから選択肢を作ります。
 - 要約の回数は、API の圧縮が記録した回数と、直前の呼び出しの 6 割未満に減った回数を足したものです。
 - **どうするかは core の外です。** 外のツールが `cpt context --over 0.8` を見て、`cpt tell` で締めくくりを促す、`cpt stop` して要約を渡した新しいセッションを始める、などを決めます。忘れても run の由来の印は外れません。

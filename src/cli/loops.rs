@@ -55,6 +55,9 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
         }
         ["run", name] => {
             let l = find(name)?;
+            // A signal from here on stops the loop's program as at its timeout, and the run is
+            // recorded (exit 130).
+            cpt::interrupt::listen();
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             let v = cpt::loops::run(&root, &state, &l, &exe)?;
             // Each run also looks after the others: one that stopped is told to the person.

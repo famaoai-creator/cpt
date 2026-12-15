@@ -45,6 +45,44 @@ fn a_property_holds_or_comes_back_with_a_counterexample() {
     assert_eq!(r.can_go_live, vec!["share"]);
 }
 
+/// A built-in solver is resolved once and started by that path: what was looked for on
+/// PATH is what runs, and a PATH of relative folders finds nothing.
+#[cfg(unix)]
+#[test]
+fn a_built_in_solver_runs_as_the_program_found_on_path() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path().canonicalize().unwrap();
+    fs::write(dir.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+    let bin = dir.join("bin");
+    let seen = dir.join("argv0");
+    tree::program(
+        &bin.join("cvc5"),
+        &format!(
+            "#!/bin/sh\nprintf '%s' \"$0\" > '{}'\nwhile IFS= read -r line; do case \"$line\" in '(check-sat)') echo unknown ;; esac; done\n",
+            seen.display()
+        ),
+    );
+    let verify = |path: &std::ffi::OsStr| {
+        tree::cpt()
+            .args(["autonomy", "verify", "--prove"])
+            .env("CPT_CONFIG_DIR", &dir)
+            .env("CPT_STATE_DIR", &dir)
+            .env("CPT_SMT", "cvc5")
+            .env_remove("CVC5")
+            .env("PATH", path)
+            .current_dir(&dir)
+            .output()
+            .unwrap()
+    };
+    let o = verify(bin.as_os_str());
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap_or_else(|_| panic!("{o:?}"));
+    assert_eq!(report["solver"], "cvc5", "{report}");
+    assert_eq!(fs::read_to_string(&seen).unwrap(), bin.join("cvc5").display().to_string());
+    let o = verify(std::ffi::OsStr::new("bin"));
+    let err = String::from_utf8_lossy(&o.stdout).into_owned() + &String::from_utf8_lossy(&o.stderr);
+    assert!(!o.status.success() && err.contains("cvc5 is not found"), "{err}");
+}
+
 #[cfg(unix)]
 #[test]
 fn operator_solver_speaks_smtlib_and_unknown_remains_inconclusive() {

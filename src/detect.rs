@@ -91,7 +91,7 @@ pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
         let mut candidates: Vec<PathBuf> = crate::platform::Facts::host().find_on(program, path_var).into_iter().collect();
         // Where the agent installs itself, as its adapter says (a daemon's PATH is short).
         if let Some(a) = crate::adapter::by_name(name) {
-            candidates.extend(crate::adapter::install_paths(a, Some(home)).into_iter().filter(|p| p.is_file()));
+            candidates.extend(crate::adapter::installed_at(a, Some(home)));
         }
         let Some((bin, ver)) = candidates.iter().find_map(|b| version(b, &args, Duration::from_secs(5)).map(|v| (b.clone(), v))) else {
             continue;

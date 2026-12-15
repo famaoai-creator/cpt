@@ -1,0 +1,69 @@
+schema = "cpt.process/1"
+name = "watch-base"
+version = 1
+start = "look"
+final = ["dropped"]
+open_on = { inbox = "watch" }
+
+# The base branch watched apart from any pull request, so that the person hears that it broke
+# when it breaks: develop tells only when a matter's merge runs into a failing base, and with
+# nothing to merge, nobody. A file put in the compartment's inbox/watch/ opens one watch; one is
+# enough. It has no tree and takes no slot.
+#
+# The source looks at the base on every round (gh-review's base.checks, every 10 minutes: the
+# newest commit whose checks ended, as a merge looks at it). From passing to failing, the
+# connector reads it again (dev:watch_base) and answers an error that names the commit, the
+# failed jobs and the tests their logs name: cpt holds the watch, and the hold's reason is how
+# the person is told. Once per failing commit, whoever saw it first (a matter about to be merged,
+# the factory's own merge, or this): told already, the watch only waits for the base to pass
+# again. Lifting the hold asks again (told already). Nothing is reverted or repaired here.
+
+# look: which repository and branch (the ones gh names for the base checkout, bound for the
+# source), and how the base stands now.
+[state.look]
+actions = [{ tool = "dev:watch_base", args = { matter = "{matter.id}" } }]
+do = "dev:watch_base"
+max_visits = 100
+
+[fact."base.checks"]
+from = "source:gh-review"
+
+[[edge]]
+from = "look"
+to = "watch"
+cause = { act = "dev:watch_base", is = { status = "passed" } }
+binds = { repo = "repo", base = "base" }
+
+[[edge]]
+from = "look"
+to = "watch"
+cause = { act = "dev:watch_base", is = { status = "waits" } }
+binds = { repo = "repo", base = "base" }
+
+[[edge]]
+from = "look"
+to = "broken"
+cause = { act = "dev:watch_base", is = { status = "told" } }
+binds = { repo = "repo", base = "base" }
+
+# watch: the base passes, or is not known yet. Only a failure moves it.
+[state.watch]
+
+[[edge]]
+from = "watch"
+to = "look"
+cause = { fact = "base.checks", is = { state = "failed" } }
+
+# broken: the person was told. It waits for the base to pass again, and tells nothing more
+# until it does: a newer commit that still fails is the same break.
+[state.broken]
+
+[[edge]]
+from = "broken"
+to = "watch"
+cause = { fact = "base.checks", is = { state = "passed" } }
+
+[[edge]]
+from = "*"
+to = "dropped"
+cause = { person = true }

@@ -680,15 +680,28 @@ mod tests {
 
     const PIN: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+    // Rooted paths in the fixtures need a drive on Windows. Keep relative
+    // paths relative so the rejection cases still exercise the parser.
+    fn path(name: &str) -> String {
+        if name.starts_with('/') && !Path::new(name).is_absolute() {
+            format!("C:{name}")
+        } else {
+            name.to_owned()
+        }
+    }
+
     fn one(target: &str) -> String {
+        let target = path(target);
+        let provenance = path("/opt/p");
         format!(
-            "[update.cpt]\ntarget = \"{target}\"\nprovenance = [\"/opt/p\"]\nprovenance_sha256 = \"{PIN}\"\nbase = \"main\"\ncompartment = \"ops\"\nstart = [\"{{target}}\", \"--version\"]\n"
+            "[update.cpt]\ntarget = \"{target}\"\nprovenance = [\"{provenance}\"]\nprovenance_sha256 = \"{PIN}\"\nbase = \"main\"\ncompartment = \"ops\"\nstart = [\"{{target}}\", \"--version\"]\n"
         )
     }
 
     #[test]
     fn an_update_is_read_with_its_defaults_and_refused_when_unclear_or_the_persons() {
-        let config = Path::new("/c");
+        let config = PathBuf::from(path("/c"));
+        let config = config.as_path();
         let u = &parse(&one("/opt/cpt"), config).unwrap()[0];
         assert_eq!((u.wait, u.scopes()), (0, vec!["update:cpt".to_owned(), "decision:update".to_owned()]));
         assert!(parse(&one("/c/kits/factory"), config).is_ok(), "a kit's programs go in by rule");
@@ -713,10 +726,11 @@ mod tests {
 
     #[test]
     fn a_build_goes_in_only_from_the_base_with_its_checks_passed_after_the_wait_and_not_marked_bad() {
-        let u = Update { wait: 600, ..parse(&one("/opt/cpt"), Path::new("/c")).unwrap().remove(0) };
+        let u = Update { wait: 600, ..parse(&one("/opt/cpt"), Path::new(&path("/c"))).unwrap().remove(0) };
+        let candidate = path("/b/cpt");
         let answer = |extra: &str| {
             format!(
-                "{{\"schema\":\"{CANDIDATE_SCHEMA}\",\"candidate\":\"/b/cpt\",\"sha256\":\"{}\",\"commit\":\"abc\",\"base\":\"main\",\"checks_passed\":true,\"merged_at\":1000,\"bad\":null{extra}}}",
+                "{{\"schema\":\"{CANDIDATE_SCHEMA}\",\"candidate\":\"{candidate}\",\"sha256\":\"{}\",\"commit\":\"abc\",\"base\":\"main\",\"checks_passed\":true,\"merged_at\":1000,\"bad\":null{extra}}}",
                 "a".repeat(64)
             )
         };
@@ -727,7 +741,7 @@ mod tests {
         assert!(eligible(&u, &Candidate { checks_passed: false, ..c.clone() }, 1600).unwrap_err().contains("check"));
         assert!(eligible(&u, &Candidate { bad: Some("reverted by def".into()), ..c.clone() }, 1600).unwrap_err().contains("reverted by def"));
         for bad in
-            [answer("").replace(CANDIDATE_SCHEMA, "cpt.x/1"), answer("").replace("/b/cpt", "b/cpt"), answer("").replace(&"a".repeat(64), "abc"), "[]".into()]
+            [answer("").replace(CANDIDATE_SCHEMA, "cpt.x/1"), answer("").replace(&candidate, "b/cpt"), answer("").replace(&"a".repeat(64), "abc"), "[]".into()]
         {
             assert!(parse_candidate(bad.as_bytes()).is_err(), "{bad}");
         }
@@ -753,10 +767,10 @@ mod tests {
         assert_eq!(digest(&a).unwrap(), digest(&b).unwrap());
         assert_eq!(digest(&t.path().join("none")).unwrap(), None);
         // A governed target's copies lie in the state folder, never among the operator's files.
-        let u = parse(&one("/c/kits/factory"), Path::new("/c")).unwrap().remove(0);
+        let u = parse(&one("/c/kits/factory"), Path::new(&path("/c"))).unwrap().remove(0);
         assert_eq!(u.aside(Path::new("/s"), "previous"), Path::new("/s/updates/cpt.previous"));
-        let u = parse(&one("/opt/cpt"), Path::new("/c")).unwrap().remove(0);
-        assert_eq!(u.aside(Path::new("/s"), "previous"), Path::new("/opt/cpt.previous"));
+        let u = parse(&one("/opt/cpt"), Path::new(&path("/c"))).unwrap().remove(0);
+        assert_eq!(u.aside(Path::new("/s"), "previous"), Path::new(&path("/opt/cpt.previous")));
     }
 
     #[test]
@@ -770,12 +784,14 @@ mod tests {
 
     #[test]
     fn only_a_loop_that_runs_nothing_but_the_update_is_its_own() {
-        let u = parse(&one("/opt/cpt"), Path::new("/c")).unwrap().remove(0);
-        let loops = crate::loops::parse(
-            "[loop.up]\ncompartment = \"ops\"\nprogram = \"/opt/cpt\"\nargs = [\"update\", \"run\", \"cpt\"]\nevery = \"5m\"\n\
-             [loop.work]\ncompartment = \"ops\"\nprogram = \"/bin/sh\"\nargs = [\"-c\", \"/opt/cpt update run cpt; do-work\"]\nevery = \"5m\"\n\
-             [loop.other]\ncompartment = \"ops\"\nprogram = \"/opt/cpt\"\nargs = [\"update\", \"run\", \"kit\"]\nevery = \"5m\"\n",
-        )
+        let u = parse(&one("/opt/cpt"), Path::new(&path("/c"))).unwrap().remove(0);
+        let cpt = path("/opt/cpt");
+        let shell = path("/bin/sh");
+        let loops = crate::loops::parse(&format!(
+            "[loop.up]\ncompartment = \"ops\"\nprogram = \"{cpt}\"\nargs = [\"update\", \"run\", \"cpt\"]\nevery = \"5m\"\n\
+             [loop.work]\ncompartment = \"ops\"\nprogram = \"{shell}\"\nargs = [\"-c\", \"/opt/cpt update run cpt; do-work\"]\nevery = \"5m\"\n\
+             [loop.other]\ncompartment = \"ops\"\nprogram = \"{cpt}\"\nargs = [\"update\", \"run\", \"kit\"]\nevery = \"5m\"\n",
+        ))
         .unwrap();
         assert_eq!(u.own_loops(&loops), ["up"]);
     }

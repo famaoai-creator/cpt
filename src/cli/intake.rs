@@ -631,7 +631,7 @@ pub(crate) fn os_schedule(
 }
 
 fn scheduler_output(argv: &[String]) -> Result<std::process::Output, String> {
-    let mut command = std::process::Command::new(&argv[0]);
+    let mut command = std::process::Command::new(cpt_client::platform::program_on_path(&argv[0])?);
     command.args(&argv[1..]).env("LC_ALL", "C");
     cpt::runtime::output_within(command, std::time::Duration::from_secs(30))
 }

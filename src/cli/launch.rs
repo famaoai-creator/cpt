@@ -108,20 +108,6 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if let Some(bad) = refused_arg(refusals, &extra, from_ask) {
                 return Err(format!("{}'s '{bad}' is not run as a compartment: {}", plan.agent_display, refusals.why).into());
             }
-            let program = std::env::var(&described.program_var).unwrap_or_else(|_| {
-                if described.program == "cpt" {
-                    exe.to_string_lossy().into_owned()
-                } else {
-                    described.program.clone()
-                }
-            });
-            // The adapter says whether this binary is the agent it knows how to hold.
-            if !print_only && !described.probe.is_empty() {
-                let args: Vec<&str> = described.probe.iter().map(String::as_str).collect();
-                if let Some(line) = cpt::detect::program_line(Path::new(&program), &args) {
-                    plan.adapter.program_version(&line)?;
-                }
-            }
             if print_only {
                 let files: Vec<_> = plan.files.iter().map(|(p, text)| json!({ "path": p, "text": text })).collect();
                 let skills: Vec<_> = plan.skills.iter().map(|s| json!({ "name": s.name, "from": s.from, "path": s.src, "sha256": s.sha256 })).collect();
@@ -132,6 +118,15 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                                     "env": plan.env, "args": plan.args, "files": files, "skills": skills }),
                 );
                 return Ok(ExitCode::SUCCESS);
+            }
+            // The program, resolved once: what is probed is what starts.
+            let program = cpt::adapter::program_to_run(&*plan.adapter, Some(&exe))?;
+            // The adapter says whether this binary is the agent it knows how to hold.
+            if !described.probe.is_empty() {
+                let args: Vec<&str> = described.probe.iter().map(String::as_str).collect();
+                if let Some(line) = cpt::detect::program_line(&program, &args) {
+                    plan.adapter.program_version(&line)?;
+                }
             }
             cpt::platform::create_private_dir(&plan.agent_home).map_err(|e| format!("cannot create {}: {e}", plan.agent_home.display()))?;
             // The settings cpt wrote in the agent's folder at its last launch: changed since?
@@ -316,7 +311,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             cmd.envs(plan.env.iter().map(|(k, v)| (k, v)));
             let err = cpt::platform::exec(cmd); // only returns on failure
             cpt::life::end(&plan.root, &run_id, "failed to start")?;
-            Err(format!("cannot start {program}: {err}").into())
+            Err(format!("cannot start {}: {err}", program.display()).into())
         }
         _ => Err(usage_of(&a)),
     }
@@ -353,6 +348,8 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             if rest.is_empty() {
                 return Err(CptError::usage("usage: cpt ask [--events] [--llm <name>] [--role <role>] [--model <model>] [--effort <effort>] [--resume <conversation>] [--ref <id>] [--carries <owner>:<agreement>]... <task> [<task>...]"));
             }
+            // A signal from here on ends the turn, stops the agent and records the end (exit 130).
+            cpt::interrupt::listen();
             let tasks: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
             let (chosen_name, adapter) = agent_for(&cwd, llm, role)?;
             let exe = cpt::ask::exe()?;

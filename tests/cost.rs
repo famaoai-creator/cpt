@@ -566,6 +566,15 @@ fn a_factory_role_is_portable_across_the_builtin_agents() {
 }
 
 #[test]
+fn codex_roles_can_use_the_builtin_catalogue() {
+    let t = T::new("\"b-gpt\"", "[b-gpt]\nkind='llm'\nagent='codex'\n");
+    for (tier, model) in [("deep", "gpt-6.3-astra"), ("balanced", "gpt-6.2-sol"), ("fast", "gpt-6-luna")] {
+        fs::write(t.root.join("b/.label.toml"), format!("compartment='company-b'\nallow=['b-gpt']\n[role.worker]\nmodel_tier='{tier}'\n")).unwrap();
+        assert_eq!(t.plan(&["--role", "worker"])["model"], model);
+    }
+}
+
+#[test]
 fn a_tier_respects_the_agent_and_model_list_and_requires_a_known_minimum_window() {
     let t = T::new("\"b-gpt\"", "[b-gpt]\nkind='llm'\nagent='codex'\nmodels=['tiny','usable']\n");
     fs::write(t.root.join("b/.label.toml"), "compartment='company-b'\nallow=['b-gpt']\n[role.worker]\nmodel_tier='fast'\nmin_context=8000\n").unwrap();
@@ -573,7 +582,7 @@ fn a_tier_respects_the_agent_and_model_list_and_requires_a_known_minimum_window(
     assert_eq!(t.plan(&["--role", "worker"])["model"], "usable");
     let (ok, _, err) = t.cpt(&["run", "--print", "--role", "worker", "--model", "tiny"]);
     assert!(!ok && err.contains("8000"), "{err}");
-    let t = T::new("\"b-gpt\"", "[b-gpt]\nkind='llm'\nagent='codex'\n");
+    let t = T::new("\"b-gpt\"", "[b-gpt]\nkind='llm'\nagent='codex'\nmodels=['only','test-*']\n");
     fs::write(t.root.join("b/.label.toml"), "compartment='company-b'\nallow=['b-gpt']\n[role.worker]\nmodel_tier='balanced'\n").unwrap();
     fs::write(t.config.join("models.toml"), "[model.only]\nagent='devin'\ntier='balanced'\n[model.'test-*']\nagent='codex'\ntier='balanced'\n").unwrap();
     let (ok, _, err) = t.cpt(&["run", "--print", "--role", "worker"]);
@@ -630,4 +639,65 @@ fn missing_counts_cannot_be_repriced_as_zero() {
     let rows = cpt::usage::report(&t.root, Some(&Prices::parse(PRICES).unwrap()), &["compartment"], None, None).unwrap();
     assert_eq!(rows[0].cost, None);
     assert!(rows[0].unpriced.contains("claude-opus-5-5"));
+}
+
+#[test]
+fn adapter_prices_cover_the_catalogues_and_respect_overrides() {
+    let rates = cpt::prices::effective(None);
+    let mode = Mode { per_call: true, ..Mode::default() };
+    for agent in ["codex", "claude"] {
+        for m in adapter::by_name(agent).unwrap().describe().model_limits {
+            assert!(rates.cost(&m.model, &Tokens { input: 1, output: 1, cache_read: 1, cache_write: 1, ..Tokens::default() }, mode).unwrap().cost > 0.0);
+        }
+    }
+    let id = "gpt-6.3-astra";
+    let mut t = Tokens { input: 271_000, cache_read: 500, cache_write: 500, output: 1000, ..Tokens::default() };
+    assert!(close(rates.cost(id, &t, mode).unwrap().cost, 2.2132));
+    t.input += 1;
+    assert!(close(rates.cost(id, &t, mode).unwrap().cost, 4.406416));
+    assert!(rates.find("gpt-6.3-astra-unknown").is_none());
+    assert_eq!(rates.find("claude-haiku-4-5-20251001"), Some("claude-haiku-4-5"));
+    let custom = cpt::prices::effective(Some(Prices::parse(r#"{"models":{"mine":{"prompt":1,"completion":2}},"aliases":{"gpt-6.3-astra":"mine"}}"#).unwrap()));
+    assert_eq!(custom.find(id), Some("mine"));
+    assert!(custom.cost(id, &t, mode).is_none(), "an override with missing cache rates stays incomplete");
+    assert!(custom.find("gpt-6.2-sol").is_some());
+    let eur = cpt::prices::effective(Some(Prices::parse(r#"{"currency":"EUR","models":{}}"#).unwrap()));
+    assert!(eur.find(id).is_none());
+}
+
+#[test]
+fn cost_prices_astra_rollouts_without_a_price_file_including_wasm() {
+    for llm in ["codex", "external"] {
+        let t = T::new(&format!("{llm:?}"), "");
+        if llm == "external" {
+            let module = fs::read("tests/fixtures/codex-wasm.wasm").unwrap();
+            let hash = cpt::audit::sha256_hex(&module);
+            fs::write(t.config.join("codex.wasm"), module).unwrap();
+            fs::write(t.config.join("connections.toml"), format!("[external]\nkind='llm'\nadapter='codex.wasm'\nadapter_sha256='{hash}'\n")).unwrap();
+        }
+        let b = cpt::CompartmentId::new("company-b").unwrap();
+        let mut more = serde_json::Map::new();
+        more.insert("agent_home".into(), json!(t.state));
+        cpt::life::start_with(&t.root, &b, "r1", llm, 1, more).unwrap();
+        let now = cpt::clock::rfc3339(cpt::clock::now_unix());
+        write(
+            &t.state.join("sessions/2026/12/15/rollout.jsonl"),
+            &[
+                json!({"type":"turn_context","payload":{"model":"gpt-6.3-astra"}}),
+                json!({"timestamp":now,"type":"event_msg","payload":{"type":"token_count","info":{
+                    "total_token_usage":{"total_tokens":1100},
+                    "last_token_usage":{"input_tokens":1000,"cached_input_tokens":500,"cache_write_input_tokens":100,"output_tokens":100}
+                }}}),
+            ],
+        );
+        cpt::life::end(&t.root, "r1", "other").unwrap();
+        let (ok, out, err) = t.cpt(&["cost"]);
+        assert!(ok, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert!(v["prices"].is_null() && v["currency"] == "USD" && v["total"]["complete"] == true, "{v}");
+        assert!(close(v["total"]["cost"].as_f64().unwrap(), 0.0084), "{llm}: {v}");
+        let eur = Prices::parse(r#"{"currency":"EUR","models":{}}"#).unwrap();
+        let rows = cpt::usage::report(&t.root, Some(&eur), &["model"], None, None).unwrap();
+        assert_eq!(rows[0].cost, None, "do not count settled USD as EUR");
+    }
 }

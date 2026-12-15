@@ -64,8 +64,8 @@ software-factory の工程 develop（キットの README）── cpt のプロ�
    - OS に依存するもの（メモリの量、優先度、スリープ）は、マシンのアダプター（[adapters/machine/cpt-machine.py](../adapters/machine/cpt-machine.py)、契約 `cpt.machine/1`）が受け持ちます。コネクタと窓口は OS を知りません。使うときは `DEV_MCP_MACHINE` にその絶対パスを書きます。
    - CPU：1つのビルドが使うコアは `DEV_MCP_JOBS`（コア数の半分）。アダプターがあれば、優先度を `DEV_MCP_NICE`（10）だけ下げて動かします。
    - メモリ：アダプターがあれば、使える量が `DEV_MCP_MIN_FREE_MEM_GB`（2）より少ない間は、ビルドを始めずに待ちます。
-   - 同時の案件の数は工程の `slots`（`processes/develop.toml`）、木の数の上限は `DEV_MCP_MAX_TREES`（8）。
-   - 木の片づけ：PR がマージか閉じられたら、`dev:tidy` が木を消します（PR の状態をコネクタが確かめ、開いている間は断るので、キットの規則で自動にしています）。落とした案件の木は、人が `dev:release` で消します。
+   - 同時の案件の数は工程の `slots`（`processes/develop.toml`）、木の数の上限は `DEV_MCP_MAX_TREES`（8）。上限に達した案件は止めずに `wait_tree` で待ち、木が空くと自分で進みます。
+   - 木の片づけ：PR がマージか閉じられたら、`dev:tidy` が木を消します（PR の状態をコネクタが確かめ、開いている間は断るので、キットの規則で自動にしています）。落とした・終えた・`cpt matter abandon` した案件の木は、工程の `end` が頼む `dev:release` が消します。コミットしていない変更は先に `work/removed/<案件>.patch`（元のコミット付き）に保存します。キットの `release` の規則で自動になります。
    - スリープ：アダプターがあり `DEV_MCP_AWAKE=1` なら、ビルドと検査の間はマシンを眠らせません（macOS は caffeinate、Linux は systemd-inhibit）。窓口の長いターンの間も眠らせないなら、窓口の設定に `stay_awake = "<アダプターの絶対パス>"` を書きます。
 8. 回し続けるもの（`cpt loop`）：取り込み（`cpt intake poll`）、工程の tick、窓口の tick。チャンネルで話すなら `cpt channel poll` も。
 9. PR を開くことまで任せるなら、キットの例の規則（`tools = ["publish"]`、`mode = "live"`）を足します。足さなければ、PR を開く前に cpt queue で人を待ちます。

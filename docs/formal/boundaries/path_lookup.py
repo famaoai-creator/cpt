@@ -1,8 +1,8 @@
 """Which program a bare name on PATH is: the one cpt checks is the one it starts.
 
-Code: crates/cpt-client/src/platform.rs `find_on`, `find_on_exts` (the one lookup); its users src/platform.rs `Facts::find_on`, `Facts::find` (the host's launches: src/ext.rs `pin_holds`, src/runtime.rs, src/perceive.rs, src/detect.rs, src/analyze.rs), src/proposal.rs `paths_in` (the check that an extension grant's PATH word is no program in the tree, cpt's configuration or its state, given the lookup by `propose_ext`), crates/cpt-client/src/pinned.rs `resolve`, crates/cpt-client/src/lib.rs `Cpt::installed`, projects/console/src/source.rs `find_cpt`, projects/browser/src/cdp.rs `candidates`
-Property: A (agree) for every PATH layout the checker and the launcher pick the same file, or both none; R (runs) the file picked is one the OS runs (on Unix a regular file with an execute bit, on Windows a regular file); W (where) the pick does not depend on the folder the caller runs in; N (named) a name that already has an extension (p.exe) picks the first absolute folder's runnable file of exactly that name, and no PATHEXT is added to it
-Result: holds for every layout of 3 PATH folders on Unix and on Windows, for a bare name p and for a name with an extension p.exe (each folder absolute or relative, the name a missing name, a folder, a file without an execute bit or a program, the name with .exe added missing or a program; a relative folder seen differently from two current folders: 12800 layouts per OS and name). The old pair (the checker's own lookup in src/proposal.rs: an execute bit, no extensions; the launcher's `Facts::find_on`: any file, PATHEXT) gives counterexamples to A: on Unix a file without an execute bit (the checker passes over it, the launcher takes it), on Windows p.exe alone (the checker sees nothing, the launcher starts it). Searching relative folders gives one to A (each caller's folder holds something else); dropping the execute bit gives one to R; adding PATHEXT to a name that has an extension (as find_on_exts did before it kept such a name as it is) gives one to N on Windows (p.exe.exe is picked, or p.exe is missed)
+Code: crates/cpt-client/src/platform.rs `find_on`, `find_on_exts` (the one lookup) and `program`, `program_exts`, `program_on_path` (the one resolution to an absolute path, which refuses `./x` and `bin/x`); its users src/platform.rs `Facts::find_on`, `Facts::find` (the host's launches: src/ext.rs `pin_holds`, src/runtime.rs, src/perceive.rs, src/detect.rs, src/analyze.rs), src/adapter/mod.rs `program_to_run`, `program_path`, `installed_at`, crates/cpt-client/src/pinned.rs `resolve`, `holds`; the spawn sites that start the resolved path and not the name (tests/boundaries.rs `every_program_the_core_starts_is_resolved_first` lists them all): src/gate.rs `Gate::answer`, src/agent.rs `Server::start` and `key_from`, src/mcp_bridge.rs `run_stdio`, src/cli/secrets.rs `with_secrets`, src/channel.rs `Prog::run_within`, src/cli/launch.rs, src/detect.rs `version`, src/hosted.rs `Use::command`, src/analyze.rs `prove_with_config`, src/runtime.rs `extract`, src/platform.rs `quiet`, src/cli/intake.rs `scheduler_output`, src/device.rs `deliver`, src/seam/snapshot.rs `capture_checked`, src/perceive.rs `helper`, src/boxed.rs `session_main`; src/proposal.rs `paths_in` (the check of an extension grant's program settings: a bare name is refused with the absolute path it names, see grant_program_names.py), crates/cpt-client/src/pinned.rs `resolve`, crates/cpt-client/src/lib.rs `Cpt::installed`, projects/console/src/source.rs `find_cpt`, projects/browser/src/cdp.rs `candidates`
+Property: A (agree) for every PATH layout the checker and the launcher pick the same file, or both none, and the launcher starts the file it picked (the resolved absolute path, never the name for the OS to look up again); R (runs) the file picked is one the OS runs (on Unix a regular file with an execute bit, on Windows a regular file); W (where) the pick does not depend on the folder the caller runs in; N (named) a name that already has an extension (p.exe) picks the first absolute folder's runnable file of exactly that name, and no PATHEXT is added to it
+Result: holds for every layout of 3 PATH folders on Unix and on Windows, for a bare name p and for a name with an extension p.exe (each folder absolute or relative, the name a missing name, a folder, a file without an execute bit or a program, the name with .exe added missing or a program; a relative folder seen differently from two current folders: 12800 layouts per OS and name). The old pair (the checker's own lookup in src/proposal.rs: an execute bit, no extensions; the launcher's `Facts::find_on`: any file, PATHEXT) gives counterexamples to A: on Unix a file without an execute bit (the checker passes over it, the launcher takes it), on Windows p.exe alone (the checker sees nothing, the launcher starts it). Searching relative folders gives one to A (each caller's folder holds something else); dropping the execute bit gives one to R; adding PATHEXT to a name that has an extension (as find_on_exts did before it kept such a name as it is) gives one to N on Windows (p.exe.exe is picked, or p.exe is missed). Starting the name instead of the path it resolved (the OS looks it up again: on Unix execvp, which takes relative folders too; on Windows Rust's search, which adds .exe only) gives one to A on both
 
 The model enumerates layouts rather than states: a lookup is a pure function of the PATH value
 and the files, run once by the checker and once by the launcher. A relative folder (`.`, an
@@ -15,8 +15,8 @@ Limits: the files do not change between the check and the launch (that is the pi
 crates/cpt-client/src/pinned.rs hashes the bytes that run). An extension that reads a grant's
 word and finds it with a lookup of its own is outside the model; cpt's own programs use
 `find_on`. PATH itself is the caller's: the checker and the launcher are given the same
-value. Whether a grant's PATH word is pinned to its absolute path when the grant is accepted
-is a separate open decision and is not modelled. One extension (`.exe`) stands for PATHEXT's
+value. An extension grant names its programs by absolute path (a bare name is refused when it is
+proposed); what that does when PATH changes after acceptance is grant_program_names.py. One extension (`.exe`) stands for PATHEXT's
 four: each is tried the same way. Whether a name has an extension is Rust's
 `Path::extension` (a leading dot alone, `.p`, is none), taken as given.
 """
@@ -117,6 +117,20 @@ def extension_again_pair(os_, dirs, name="p"):
     return find_on(os_, dirs, "checker", name, keep_extension=False), find_on(os_, dirs, "launcher", name, keep_extension=False)
 
 
+# Before every start went through `program`: the launcher checked with find_on, then gave
+# Command::new the name, and the OS looked it up again in its own way.
+def os_search_pair(os_, dirs, name="p"):
+    def os_search():
+        exts = (".exe",) if os_ == "windows" and not has_extension(name) else ("",)
+        for i, (rel, _, k) in enumerate(dirs):
+            for ext in exts:
+                if runs(os_, entry(k, name + ext, name)):
+                    return (i, "launcher" if rel else "abs", name + ext)
+        return None
+
+    return find_on(os_, dirs, "checker", name), os_search()
+
+
 def named(os_, dirs, name):
     """N: what a name with an extension must pick: the first absolute folder's runnable file
     of exactly that name."""
@@ -156,7 +170,7 @@ def main():
                 ok = False
             else:
                 print(f"{os_}: the one lookup holds A, R, W{' and N' if has_extension(asked) else ''} for {asked} in all {n} layouts")
-        for name, pair in (("the old pair of lookups", old_pair), ("searching relative folders", relative_pair), ("any file, no execute bit", any_file_pair)):
+        for name, pair in (("the old pair of lookups", old_pair), ("searching relative folders", relative_pair), ("any file, no execute bit", any_file_pair), ("starting the name, not the resolved path", os_search_pair)):
             bad, dirs, _ = check(pair, os_)
             if os_ == "windows" and pair is any_file_pair:
                 # On Windows any regular file is what runs: the execute bit is a Unix guard.
