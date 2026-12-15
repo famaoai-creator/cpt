@@ -375,7 +375,9 @@ mod twice;
     assert_eq!(paths, ["inner/deeper/u", "inner/t", "tests/helpers"], "{paths:?}");
 }
 
-/// The core's code (`src/`, its unit tests and comments aside): each line with what it says.
+/// The core's code (`src/`, its unit tests aside): each line with what it says, its comments
+/// (trailing and block ones too) blanked out and its strings kept. Lines left empty are not
+/// returned.
 fn core_code() -> Vec<(String, usize, String)> {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
@@ -386,9 +388,10 @@ fn core_code() -> Vec<(String, usize, String)> {
     for f in files.into_iter().filter(|f| !tests.contains(f)) {
         let rel = f.strip_prefix(&src).unwrap().display().to_string();
         let text = fs::read_to_string(&f).unwrap();
+        let code = blank(&text, true);
         // Braces are counted outside comments, strings and chars.
         let braces = blank(&text, false);
-        let mut lines = text.lines().zip(braces.lines()).enumerate().peekable();
+        let mut lines = code.lines().zip(braces.lines()).enumerate().peekable();
         while let Some((i, (line, _))) = lines.next() {
             let t = line.trim_start();
             // A unit-test module: skipped to its closing brace.
@@ -404,7 +407,7 @@ fn core_code() -> Vec<(String, usize, String)> {
                 }
                 continue;
             }
-            if t.starts_with("//") {
+            if t.is_empty() {
                 continue;
             }
             out.push((rel.clone(), i + 1, line.to_owned()));
