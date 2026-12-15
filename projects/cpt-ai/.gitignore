@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+*.sqlite
+*.jsonl
+*.gguf
+*.bin
+.DS_Store
+data/*
+!data/.gitkeep
