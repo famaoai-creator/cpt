@@ -148,8 +148,7 @@ fn api_base(b: &str) -> Result<String, String> {
 
 /// Now, as Slack writes a message's ts.
 fn now_ts() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    format!("{secs}.000000")
+    format!("{}.000000", cpt_client::now_unix())
 }
 
 fn ts_key(s: &str) -> f64 {

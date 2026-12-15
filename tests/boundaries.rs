@@ -522,6 +522,99 @@ fn generation_and_pricing_rules_have_one_implementation_in_the_crates() {
     assert!(found.is_empty(), "the core re-implements a rule a crate owns:\n{}", found.join("\n"));
 }
 
+/// Hashing, operating-system randomness and bounded reading are safety decisions, so they
+/// have one implementation: `cpt_client`. A project or crate uses that implementation (or
+/// `cpt`'s re-export), never another copy of the primitive or a second `read_at_most`.
+#[test]
+fn hashing_randomness_and_bounded_reading_have_one_implementation() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let workspace: toml::Table = toml::from_str(&fs::read_to_string(root.join("Cargo.toml")).unwrap()).unwrap();
+    for member in workspace["workspace"]["members"].as_array().unwrap() {
+        let member = member.as_str().unwrap();
+        let rel = if member == "." { ".".to_owned() } else { member.replace('\\', "/") };
+        let manifest_path = if member == "." { root.join("Cargo.toml") } else { root.join(member).join("Cargo.toml") };
+        let manifest: toml::Table = toml::from_str(&fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        let mut tables: Vec<(String, toml::Table)> = Vec::new();
+        for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            if let Some(deps) = manifest.get(section).and_then(|d| d.as_table()) {
+                tables.push((section.to_owned(), deps.clone()));
+            }
+        }
+        for (target, spec) in manifest.get("target").and_then(|t| t.as_table()).into_iter().flatten() {
+            for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                if let Some(deps) = spec.get(section).and_then(|d| d.as_table()) {
+                    tables.push((format!("target.{target}.{section}"), deps.clone()));
+                }
+            }
+        }
+        for (section, deps) in tables {
+            for (name, spec) in deps {
+                let package = spec.get("package").and_then(|p| p.as_str()).unwrap_or(&name);
+                let allowed = rel == "crates/cpt-client";
+                assert!(
+                    !["sha2", "getrandom"].contains(&package) || allowed,
+                    "{rel}: [{section}] {package}: hashing and randomness are cpt_client's one implementation"
+                );
+            }
+        }
+    }
+
+    let mut files = Vec::new();
+    for dir in ["src", "crates", "projects", "adapters"] {
+        sources(&root.join(dir), &mut files);
+    }
+    let implementation = "crates/cpt-client/src/lib.rs";
+    let mut found = Vec::new();
+    for file in files {
+        let rel = file.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        if rel == implementation {
+            continue;
+        }
+        let code = blank(&fs::read_to_string(&file).unwrap(), true);
+        for (n, line) in code.lines().enumerate() {
+            for primitive in ["sha2::", "use sha2;", "use sha2::", "use sha2 ", "extern crate sha2", "getrandom::", "use getrandom"] {
+                if line.contains(primitive) {
+                    found.push(format!("{rel}:{}: {primitive}", n + 1));
+                }
+            }
+            if line.contains("fn read_at_most(") {
+                found.push(format!("{rel}:{}: a second read_at_most", n + 1));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "use cpt_client::{{sha256_hex, sha256_file, Sha256, random_bytes, random_hex, uuid4}} and cpt_client::files::read_at_most instead:\n{}",
+        found.join("\n")
+    );
+}
+
+/// The hook's core decides in agent-neutral terms. Claude's adapter type, Claude-shaped
+/// event answers and the legacy `claude_session` audit field do not appear in `src/`;
+/// the one allowed legacy field read is `audit::agent_session`'s compatibility fallback
+/// for logs written before the field was renamed.
+#[test]
+fn the_core_keeps_agent_hooks_agent_neutral() {
+    let refused =
+        ["builtin::claude::Claude", "builtin::devin::Devin", "claude_stop(", "claude_block(", "claude_deny(", "claude_allow(", "claude_denied_reason("];
+    let mut found = Vec::new();
+    for (file, n, line) in core_code() {
+        for name in refused {
+            if line.contains(name) {
+                found.push(format!("src/{file}:{n}: {name}"));
+            }
+        }
+        if line.contains("claude_session") && !(file == "audit.rs" && line.contains("line[\"claude_session\"]")) {
+            found.push(format!("src/{file}:{n}: claude_session outside audit::agent_session's compatibility fallback"));
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "the hook core must stay agent-neutral; use the adapter seam (HookEventAnswer, render_event, fallback_deny) or audit::agent_session:\n{}",
+        found.join("\n")
+    );
+}
+
 /// What the core once branched on and now leaves to the extension points (adapters, drivers,
 /// the channel program): the core's code names none of these tools again. Where a name must
 /// stay, it is listed below with its reason.
@@ -1271,7 +1364,7 @@ Two changes that each lower it by one merge without a text conflict and then fai
 /// text is read by `webread::body_text`, with a limit, and counted there once.
 #[test]
 fn unbounded_reads_in_the_core_do_not_grow() {
-    const COUNT: usize = 172;
+    const COUNT: usize = 166;
     let found: Vec<String> = core_code()
         .into_iter()
         .flat_map(|(file, n, line)| {
@@ -1299,7 +1392,7 @@ fn unbounded_reads_in_the_core_do_not_grow() {
 /// different lines. The copies in src/ go into a hasher or a sink, which keep nothing.
 #[test]
 fn unbounded_stream_reads_in_the_core_do_not_grow() {
-    const COUNT: [(&str, usize); 4] = [("lines() on a reader", 1), ("read_to_end(", 8), ("read_line(", 11), ("from_reader(", 0)];
+    const COUNT: [(&str, usize); 4] = [("lines() on a reader", 0), ("read_to_end(", 7), ("read_line(", 8), ("from_reader(", 0)];
     let mut found: [Vec<String>; 4] = Default::default();
     for (file, n, line) in core_code() {
         let reader_lines = line.matches(".lock().lines()").count() + usize::from(line.contains("BufReader::new(") && line.contains(".lines()"));

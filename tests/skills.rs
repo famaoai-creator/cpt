@@ -65,7 +65,7 @@ impl Tree {
     fn call(&self, sid: &str, run: Option<&str>, home: Option<&Path>, tool: &str, file: &Path) -> Option<String> {
         let payload = json!({ "cwd": self.p("b"), "session_id": sid, "hook_event_name": "PreToolUse", "tool_name": tool, "tool_input": { "file_path": file } });
         let env = hook::HookEnv { session: Some("company-b"), run, agent_home: home, ..Default::default() };
-        hook::pre_tool_use(&payload.to_string(), &env).map(|o| hook::denied_reason(&o).unwrap_or(o))
+        test_hook::pre_tool_use(&payload.to_string(), &env).map(|o| cpt::adapter::claude_denied_reason(&o).unwrap_or(o))
     }
 }
 
@@ -127,7 +127,7 @@ fn a_compartments_skill_carries_what_it_was_written_from_into_the_next_session()
     assert_eq!(t.call("s1", None, None, "Write", &t.p("b/knowledge/skills/quote/SKILL.md")), None);
     t.w("b/knowledge/skills/quote/SKILL.md", "quote with A's prices");
     let start = json!({ "cwd": t.p("b"), "session_id": "s2", "hook_event_name": "SessionStart" });
-    assert_eq!(hook::pre_tool_use(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() }), None);
+    assert_eq!(test_hook::pre_tool_use(&start.to_string(), &hook::HookEnv { session: Some("company-b"), ..Default::default() }), None);
     assert_eq!(t.call("s2", None, None, "Write", &t.p("b/out.md")), None);
     let last = audit::read(&t.root, None, Some(1)).unwrap().remove(0);
     assert_eq!(last["derived_from"], json!([{ "agreement": "nda-ab", "owner": "company-a" }]));
@@ -315,3 +315,6 @@ fn a_kit_brings_skills_to_common_and_never_overwrites_one() {
     wk("kit.toml", "schema = \"cpt.kit/1\"\nname = \"ci\"\nversion = 2\nskills = [\"../elsewhere\"]\n");
     assert!(kit::load(&kit).unwrap_err().contains("skills/<name>"));
 }
+
+#[path = "support/hook.rs"]
+mod test_hook;

@@ -71,9 +71,7 @@ fn segment(s: &str) -> bool {
 }
 
 fn multipart(model: &str, prompt: &str, reference: Option<&[u8]>, field: &str) -> Result<(String, Vec<u8>), String> {
-    let mut random = [0u8; 16];
-    getrandom::getrandom(&mut random).map_err(|e| e.to_string())?;
-    let boundary = format!("cpt-{}", random.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    let boundary = format!("cpt-{}", cpt_client::random_hex(16)?);
     let mut body = Vec::new();
     for (name, value) in [("model", model), ("prompt", prompt)] {
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());

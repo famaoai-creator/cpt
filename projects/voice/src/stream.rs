@@ -3,10 +3,10 @@ use super::events;
 use super::turn::{Turns, Verdict};
 use super::{required, Result, MAX_SECONDS, SAMPLE_RATE};
 use cpt_client::Cpt;
+use cpt_client::Sha256;
 use hound::{WavReader, WavWriter};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufWriter;
@@ -303,7 +303,7 @@ pub(super) fn run(mode: &str, settings: &Value, source: Source<'_>, provider: &s
                         sent_samples += (length / 2) as u64;
                         seq += 1;
                     }
-                    ((seq, sent_samples), Some(format!("{:x}", hash.finalize())))
+                    ((seq, sent_samples), Some(hash.finish_hex()))
                 } else {
                     if let (Some(permit), Some(authorized)) = (&permit, &authorized) {
                         permit.recheck(authorized).await?;
@@ -1160,7 +1160,7 @@ async fn receive(
     Ok(Output {
         frames,
         clock: output_clock,
-        digest: format!("{:x}", hash.finalize()),
+        digest: hash.finish_hex(),
         first_audio_ms,
         first_signal_ms,
         provider_audio_seconds,

@@ -40,8 +40,8 @@ impl Tree {
         json!({ "cwd": self.p("b"), "session_id": format!("c-{run}"), "hook_event_name": event, "tool_name": tool, "tool_input": input }).to_string()
     }
     fn call_as(&self, env: &hook::HookEnv, run: &str, tool: &str, input: Value) -> Option<String> {
-        let out = hook::pre_tool_use(&self.payload("PreToolUse", run, tool, input), env)?;
-        Some(hook::denied_reason(&out).unwrap_or(out))
+        let out = test_hook::pre_tool_use(&self.payload("PreToolUse", run, tool, input), env)?;
+        Some(cpt::adapter::claude_denied_reason(&out).unwrap_or(out))
     }
     fn call(&self, run: &str, tool: &str, input: Value) -> Option<String> {
         let env = hook::HookEnv { session: Some("company-b"), run: Some(run), ..Default::default() };
@@ -215,7 +215,7 @@ fn the_launch_record_outweighs_the_session_variables() {
     life::stop(&t.root, "r5", "enough", "test").unwrap();
     child.wait().unwrap();
     let payload = json!({ "cwd": t.base, "session_id": "c-r5", "hook_event_name": "PreToolUse", "tool_name": "TodoWrite", "tool_input": {} });
-    let out = hook::pre_tool_use(&payload.to_string(), &honest).expect("refused");
+    let out = test_hook::pre_tool_use(&payload.to_string(), &honest).expect("refused");
     assert!(out.contains("stopped from outside"), "{out}");
 }
 
@@ -383,8 +383,11 @@ fn cpts_own_reader_stays_in_the_tree() {
     fs::create_dir_all(outside.parent().unwrap()).unwrap();
     fs::write(&outside, "A's memory").unwrap();
     let b = label::CompartmentId::new("company-b").unwrap();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
     let env = perceive::Env { config_dir: None, state_dir: &t.base.join("state") };
     let e = perceive::perceive("read".parse().unwrap(), &outside, None, &t.p("b"), &who, &env).unwrap_err();
     assert!(e.contains("outside the managed tree"), "{e}");
 }
+
+#[path = "support/hook.rs"]
+mod test_hook;

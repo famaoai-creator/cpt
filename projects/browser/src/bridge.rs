@@ -14,8 +14,8 @@
 //!   (a manifest file; on Windows its registry key).
 //!
 //! The extension never listens on a port; requests wait in the mailbox until it polls.
+use cpt_client::{hex, now_unix as now, random_bytes as random, rfc3339_unix as iso, uuid4 as uuid};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -32,52 +32,8 @@ const PAIRING_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 const KINDS: [&str; 4] = ["observe_tab", "local_infer", "notify", "control_step"];
 const LOCAL_TASKS: [&str; 8] = ["summarize", "classify", "extract", "translate", "detect_language", "proofread", "rewrite", "write"];
 
-pub fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
-}
-
 fn now_ns() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0)
-}
-
-/// `2026-12-08T10:00:00Z`.
-pub fn iso(t: i64) -> String {
-    let (days, secs) = (t.div_euclid(86_400), t.rem_euclid(86_400));
-    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z", secs / 3600, secs / 60 % 60, secs % 60)
-}
-
-pub(crate) fn random(n: usize) -> Result<Vec<u8>, String> {
-    let mut b = vec![0u8; n];
-    getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;
-    Ok(b)
-}
-
-pub(crate) fn hex(b: &[u8]) -> String {
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
-/// `bbr-` and a random UUID (the extension's request id).
-fn request_id() -> Result<String, String> {
-    uuid("bbr-")
-}
-
-/// `prefix` and a random UUID.
-pub(crate) fn uuid(prefix: &str) -> Result<String, String> {
-    let mut b = random(16)?;
-    b[6] = (b[6] & 0x0f) | 0x40;
-    b[8] = (b[8] & 0x3f) | 0x80;
-    let h = hex(&b);
-    Ok(format!("{prefix}{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -106,11 +62,10 @@ pub fn origin_of(url: &str) -> Option<String> {
     Some(format!("{scheme}://{authority}"))
 }
 
-fn sha256(s: &str) -> String {
-    hex(&Sha256::digest(s.as_bytes()))
-}
-
-pub(crate) fn clip(s: &str, n: usize) -> String {
+/// At most `n` characters, without adding an ellipsis: these fields have a hard wire or
+/// notification length. `cpt_client::clip` is for a person-facing quote and can exceed its
+/// count by the ellipsis it adds, so it is not the same operation.
+pub(crate) fn prefix(s: &str, n: usize) -> String {
     s.chars().take(n).collect()
 }
 
@@ -146,19 +101,7 @@ impl Mailbox {
     /// Write `v` whole or not at all (a temporary of this process, then renamed), readable
     /// by this user only.
     pub(crate) fn write(path: &Path, v: &Value) -> Result<(), String> {
-        let tmp = path.with_extension(format!("{}-{}.tmp", std::process::id(), now_ns()));
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        o.open(&tmp).and_then(|mut f| f.write_all(v.to_string().as_bytes())).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, path).map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            format!("cannot write {}: {e}", path.display())
-        })
+        cpt_client::files::replace_private(path, v.to_string().as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))
     }
 
     pub fn load(&self, id: &str) -> Result<Option<Value>, String> {
@@ -178,7 +121,7 @@ impl Mailbox {
             return Err(format!("no request kind {kind}"));
         }
         let ttl = ttl.clamp(30, 3600);
-        let id = request_id()?;
+        let id = uuid("bbr-")?;
         let rec = json!({
             "kind": "browser-bridge-request", "request_id": id, "request_kind": kind,
             "created_at": iso(at), "expires_at": iso(at + ttl), "created_unix": at, "expires_unix": at + ttl, "created_ns": now_ns(),
@@ -299,7 +242,7 @@ impl Mailbox {
             response["result"] = v.clone();
         }
         if let Some(e) = m["error"].as_str() {
-            response["error"] = json!(clip(e, 2000));
+            response["error"] = json!(prefix(e, 2000));
         }
         r["status"] = json!(status);
         r["response"] = response;
@@ -332,7 +275,7 @@ impl Mailbox {
         let salt = hex(&random(16)?);
         let ticket = format!("bit-{}", hex(&random(8)?));
         let ttl = ttl.clamp(30, 600);
-        let rec = json!({ "ticket": ticket, "salt": salt, "code_sha256": sha256(&format!("{salt}{code}")), "created_unix": at,
+        let rec = json!({ "ticket": ticket, "salt": salt, "code_sha256": cpt_client::sha256_hex(format!("{salt}{code}").as_bytes()), "created_unix": at,
                           "expires_unix": at + ttl, "origin": origin });
         Self::write(&self.ticket_path(&ticket), &rec)?;
         Ok((ticket, code))
@@ -357,7 +300,7 @@ impl Mailbox {
                 continue;
             }
             any = true;
-            if t["code_sha256"].as_str() == Some(sha256(&format!("{}{code}", t["salt"].as_str().unwrap_or_default())).as_str()) {
+            if t["code_sha256"].as_str() == Some(cpt_client::sha256_hex(format!("{}{code}", t["salt"].as_str().unwrap_or_default()).as_bytes()).as_str()) {
                 waiting.push(t);
             }
         }
@@ -415,7 +358,7 @@ pub fn send_page(inbox: &Path, m: &Value, at: i64) -> Result<Value, (&'static st
     if note.chars().count() > SEND_MAX_NOTE {
         return Err(bad("the note: 1,000 characters at most"));
     }
-    let title = clip(m["title"].as_str().unwrap_or_default(), 300).replace(['\n', '\r'], " ");
+    let title = prefix(m["title"].as_str().unwrap_or_default(), 300).replace(['\n', '\r'], " ");
     if !inbox.is_dir() {
         return Err(("not_configured", format!("{} がありません。self のラベルに [intake.browser]（kind = \"drop\"）を書き、cpt-browser install-host をやり直してください（フォルダを作ります）。", inbox.display())));
     }
@@ -773,7 +716,7 @@ pub fn call(mb: &Mailbox, out: Option<&Path>, name: &str, a: &Value) -> Result<S
                 m @ ("text" | "structure") => m,
                 m => return Err(format!("mode {m:?}: text or structure")),
             };
-            let mut p = json!({ "purpose": clip(purpose, 500), "mode": mode });
+            let mut p = json!({ "purpose": prefix(purpose, 500), "mode": mode });
             if !origins.is_empty() {
                 p["allowed_origins"] = json!(origins);
             }
@@ -801,7 +744,7 @@ pub fn call(mb: &Mailbox, out: Option<&Path>, name: &str, a: &Value) -> Result<S
                 l @ ("info" | "progress") => l,
                 l => return Err(format!("level {l:?}: info or progress")),
             };
-            let p = json!({ "level": level, "title": clip(a["title"].as_str().unwrap_or_default(), 120), "body": clip(a["body"].as_str().unwrap_or_default(), 2000) });
+            let p = json!({ "level": level, "title": prefix(a["title"].as_str().unwrap_or_default(), 120), "body": prefix(a["body"].as_str().unwrap_or_default(), 2000) });
             let r = mb.enqueue("notify", p, 3600, by, now())?;
             Ok(format!("shown: {}", r["request_id"].as_str().unwrap_or_default()))
         }
@@ -835,7 +778,7 @@ pub fn call(mb: &Mailbox, out: Option<&Path>, name: &str, a: &Value) -> Result<S
             let s = mb.control_open(&origin, purpose, a["minutes"].as_i64().unwrap_or(15), now())?;
             let _ = mb.enqueue(
                 "notify",
-                json!({ "level": "progress", "title": "cpt のセッションがこのブラウザを操作します", "body": format!("{origin}：{}", clip(purpose, 300)) }),
+                json!({ "level": "progress", "title": "cpt のセッションがこのブラウザを操作します", "body": format!("{origin}：{}", prefix(purpose, 300)) }),
                 600,
                 by,
                 now(),
@@ -872,7 +815,7 @@ mod tests {
         assert_eq!(iso(0), "1970-01-01T00:00:00Z");
         assert_eq!(iso(1_796_731_200), "2026-12-08T12:00:00Z");
         assert_eq!(iso(951_782_400), "2000-02-29T00:00:00Z");
-        let id = request_id().unwrap();
+        let id = uuid("bbr-").unwrap();
         assert!(valid_id(&id), "{id}");
         assert!(!valid_id("bbr-x") && !valid_id("../etc"));
     }

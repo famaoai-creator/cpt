@@ -2,7 +2,7 @@
 //! name and folder (`<name>-wasm`: a loaded adapter may not take a built-in's), nothing
 //! else changed. The feature picks which.
 use cpt_adapter::hosted::{Hosted, Op, Step};
-use cpt_adapter::{Adapter, AskProtocol, Describe, HookOut, Launch, Reach, Rules, Usage};
+use cpt_adapter::{Adapter, AskProtocol, Describe, HookEventAnswer, HookOut, Launch, Reach, Rules, Usage};
 use serde_json::Value;
 use std::path::Path;
 
@@ -46,6 +46,9 @@ impl Adapter for Wasm {
     }
     fn translate_hook(&self, payload: &mut Value) {
         Inner.translate_hook(payload);
+    }
+    fn render_event(&self, event: &str, answer: &HookEventAnswer) -> HookOut {
+        Inner.render_event(event, answer)
     }
     fn translate_answer(&self, event: &str, out: &mut HookOut) {
         Inner.translate_answer(event, out);

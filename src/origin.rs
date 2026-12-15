@@ -121,7 +121,7 @@ pub fn release(root: &Path, path: &Path, compartment: &CompartmentId, reviewer: 
 
 /// What a session has taken in so far: the agreement and owner of every cross-compartment
 /// read it was allowed, plus the origins of everything it read. `key` is a `cpt run`
-/// launch (`run`) or a Claude Code `session_id`.
+/// launch (`run`) or an agent conversation id (the hook payload's `session_id`).
 pub fn of_session(root: &Path, key: &str) -> Result<Origin, String> {
     crate::index::load(root)?.session(key)
 }

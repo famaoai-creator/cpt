@@ -350,9 +350,7 @@ impl Registry {
     fn write_state(&self, r: &Record, s: &State) -> Result<(), String> {
         let p = self.state_path(r);
         std::fs::create_dir_all(p.parent().unwrap()).map_err(|e| format!("{}: {e}", p.parent().unwrap().display()))?;
-        let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(s).unwrap()).map_err(|e| format!("{}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &p).map_err(|e| e.to_string())
+        cpt_client::files::replace(&p, &serde_json::to_vec_pretty(s).unwrap()).map_err(|e| format!("{}: {e}", p.display()))
     }
 
     /// The folders a tool's programs are in, managed ones first: the managed binary's

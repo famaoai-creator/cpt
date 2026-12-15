@@ -627,7 +627,7 @@ impl Ledger {
         let p = Self::path(state, c, source);
         let dir = p.parent().expect("has a folder");
         crate::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        write_new(&p, serde_json::to_string(self).map_err(|e| e.to_string())?.as_bytes())
+        write_whole(&p, serde_json::to_string(self).map_err(|e| e.to_string())?.as_bytes())
     }
 
     /// One more failure of `id`; true when it is now set aside (seen, not landed).
@@ -702,7 +702,7 @@ impl Works {
         let p = Self::path(state, c, source);
         let dir = p.parent().expect("has a folder");
         crate::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        write_new(&p, serde_json::to_string(self).map_err(|e| e.to_string())?.as_bytes())
+        write_whole(&p, serde_json::to_string(self).map_err(|e| e.to_string())?.as_bytes())
     }
 
     fn of(&self, key: &str) -> Option<&str> {
@@ -716,8 +716,8 @@ impl Works {
     }
 }
 
-/// Write `bytes` to `path` through a temp file of this writer's own, then rename.
-pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+/// Write `bytes` to `path` whole: a temporary file of this writer's own, then renamed.
+pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
     cpt_client::files::replace_private(path, bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
@@ -822,7 +822,7 @@ pub fn set_focus(root: &Path, state: &Path, to: Option<&CompartmentId>, now: i64
             }
             crate::platform::create_private_dir(p.parent().expect("in a folder"))
                 .map_err(|e| format!("{}: {e}", p.parent().expect("in a folder").display()))?;
-            write_new(&p, &serde_json::to_vec(&Focus { compartment: c.clone(), at: now, by: by.into(), until: now + for_secs }).map_err(|e| e.to_string())?)?;
+            write_whole(&p, &serde_json::to_vec(&Focus { compartment: c.clone(), at: now, by: by.into(), until: now + for_secs }).map_err(|e| e.to_string())?)?;
         }
         None => {
             let _ = fs::remove_file(&p);
@@ -949,7 +949,7 @@ pub(crate) fn land_with(
             }
         }
         fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-        write_new(&path, b)?;
+        write_whole(&path, b)?;
     }
     // A calendar's events: proposals for the agenda (what cannot be read is said in the
     // audit log; the item still lands).
@@ -1321,7 +1321,7 @@ fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &
         // What the system said of it, beside it: what the window was, for whoever reads it.
         let side = to.dir.join(format!("{base}.json"));
         let l = land(ctx, to, &to_source, &id, &hash, Some(&cap.bytes), &rel, &format!("intake:{}/{name}", c.id))?;
-        write_new(&side, &serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?)?;
+        write_whole(&side, &serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?)?;
         o.landed += 1;
         o.works.extend(l.works.iter().map(|w| format!("{}:{w}", to.id)));
         landed.push((format!("{}/{to_source}", to.id), l));

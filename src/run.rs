@@ -249,7 +249,7 @@ pub struct Input<'a> {
     /// cpt's own settings (`CPT_STATE_DIR`, `CPT_CONFIG_DIR`, what built-in drivers read) to pass on
     /// to the MCP server, which Claude Code starts with a bare environment.
     pub pass_env: &'a [(String, String)],
-    /// Where the compartments' Claude Code config folders live (`<state>/agents`).
+    /// Where the compartments' agent config folders live (`<state>/agents`).
     pub agents: &'a Path,
     /// cpt's config folder: connections and their credentials, closed to sessions.
     pub config_dir: &'a Path,

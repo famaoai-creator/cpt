@@ -109,7 +109,7 @@ fn load(state: &Path, c: &CompartmentId, work: &str) -> Book {
 fn save(state: &Path, c: &CompartmentId, work: &str, b: &Book) -> Result<(), String> {
     let p = book_path(state, c, work);
     crate::platform::create_private_dir(p.parent().expect("in a folder")).map_err(|e| format!("{}: {e}", p.parent().expect("in a folder").display()))?;
-    crate::intake::write_new(&p, &serde_json::to_vec(b).map_err(|e| e.to_string())?)
+    crate::intake::write_whole(&p, &serde_json::to_vec(b).map_err(|e| e.to_string())?)
 }
 
 fn hash_of(p: &Path) -> Option<String> {
@@ -354,7 +354,7 @@ pub fn take(state: &Path, nonce: &str, g: &Grant, role: &str) -> Result<u32, Str
         return Err(format!("no delegation left (at most {DELEGATIONS} per directing session)"));
     }
     now.left -= 1;
-    crate::intake::write_new(&p, &serde_json::to_vec(&now).map_err(|e| e.to_string())?)?;
+    crate::intake::write_whole(&p, &serde_json::to_vec(&now).map_err(|e| e.to_string())?)?;
     Ok(now.left)
 }
 
@@ -384,7 +384,7 @@ fn direct(
     };
     let gp = grant_path(state, &c.id, &nonce);
     crate::platform::create_private_dir(gp.parent().expect("in a folder")).map_err(|e| format!("{}: {e}", gp.parent().expect("in a folder").display()))?;
-    crate::intake::write_new(&gp, &serde_json::to_vec(&g).map_err(|e| e.to_string())?)?;
+    crate::intake::write_whole(&gp, &serde_json::to_vec(&g).map_err(|e| e.to_string())?)?;
     work::event(place, &w.id, "direct", by, json!({ "role": orchestrator, "why": crate::intake::error_class(why), "delegations": DELEGATIONS }))?;
     let done: Vec<String> = book.done.iter().map(|(i, _)| i.clone()).collect();
     let mut t = format!(

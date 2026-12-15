@@ -92,6 +92,46 @@ fn ask(t: &tree::Tree, bin: &Path) -> Child {
 }
 
 #[test]
+fn a_process_group_of_zombies_is_not_alive() {
+    let tmp = tempfile::tempdir().unwrap();
+    let ready = tmp.path().join("ready");
+    // wait_for checks existence, so publish the PID only once the file is complete.
+    let script = r#"import os, sys, time
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+ready = sys.argv[1]
+with open(ready + ".tmp", "w") as f:
+    f.write(str(pid))
+os.replace(ready + ".tmp", ready)
+time.sleep(30)
+"#;
+    let mut cmd = std::process::Command::new("python3");
+    cmd.arg("-c").arg(script).arg(&ready);
+    cpt::platform::isolate(&mut cmd);
+    let mut child = cmd.spawn().unwrap();
+    let pid = child.id();
+    wait_for(&ready);
+    let grandchild: u32 = fs::read_to_string(&ready).unwrap().trim().parse().unwrap();
+    assert!(cpt::platform::launch_group_alive(pid), "the leader runs");
+    let until = Instant::now() + Duration::from_secs(5);
+    while cpt::platform::alive(grandchild) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!cpt::platform::alive(grandchild), "the forked child is a zombie, not running");
+
+    assert!(cpt::platform::stop(pid, cpt::platform::Stop::Force), "end the group leader");
+    let until = Instant::now() + Duration::from_secs(5);
+    while cpt::platform::launch_group_alive(pid) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!cpt::platform::alive(pid), "the unreaped leader is a zombie, not running");
+    assert_eq!(cpt::platform::launch_groups_alive(&[pid]), [false], "zombies cannot write: the group is not alive");
+    cpt::platform::stop(pid, cpt::platform::Stop::Tree);
+    let _ = child.wait();
+}
+
+#[test]
 fn a_signal_to_cpt_ask_stops_its_agent_with_what_it_started_and_records_the_end() {
     let t = tree::Tree::new();
     let bin = agent(&t, false);

@@ -9,9 +9,9 @@
 //!   for one site, then each step is a tool call: looking is a read; ordinary steps and
 //!   risky ones are declared effects, so cpt's write decision (a rule or the person)
 //!   comes before any step reaches the mailbox. The extension runs a step on arrival.
-use crate::bridge::{clip, hex, iso, origin_of, random, uuid, Mailbox};
+use crate::bridge::{origin_of, prefix, Mailbox};
+use cpt_client::{hex, random_bytes as random, rfc3339_unix as iso, uuid4 as uuid};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 /// What a recording may hold (the extension's operation policy, and its navigation marks).
@@ -65,7 +65,7 @@ pub fn action_hash(a: &Value) -> String {
             o.insert(k.into(), v.clone());
         }
     }
-    hex(&Sha256::digest(canonical(&Value::Object(o)).as_bytes()))
+    cpt_client::sha256_hex(canonical(&Value::Object(o)).as_bytes())
 }
 
 fn plain_id(s: &str, prefix: &str) -> bool {
@@ -296,8 +296,10 @@ impl Mailbox {
         }
         let dir = self.sub("artifacts")?.join(id);
         std::fs::create_dir_all(&dir).map_err(|e| ("internal", e.to_string()))?;
-        let file = dir.join(format!("{name}-{}.{ext}", hex(&random(3).map_err(|e| ("internal", e))?)));
-        std::fs::write(&file, &data).map_err(|e| ("internal", e.to_string()))?;
+        let file = dir.join(format!("{name}-{}.{ext}", hex(&random(8).map_err(|e| ("internal", e))?)));
+        // Random only chooses the final name; creation still refuses to clobber, and the
+        // file appears whole (no partial artifact is left to copy).
+        cpt_client::files::create_new(&file, &data).map_err(|e| ("internal", e.to_string()))?;
         Ok(json!({ "ok": true, "name": name, "path": file, "mime": m["mime"], "bytes": data.len() }))
     }
 
@@ -314,7 +316,7 @@ impl Mailbox {
     }
 
     pub fn control_open(&self, origin: &str, purpose: &str, minutes: i64, at: i64) -> Result<Value, String> {
-        let s = json!({ "session_id": uuid("bcs-")?, "lease_id": uuid("lcs-")?, "origin": origin, "purpose": clip(purpose, 500),
+        let s = json!({ "session_id": uuid("bcs-")?, "lease_id": uuid("lcs-")?, "origin": origin, "purpose": prefix(purpose, 500),
                         "opened_at": iso(at), "expires_unix": at + minutes.clamp(1, 60) * 60 });
         Mailbox::write(&self.control_path(s["session_id"].as_str().unwrap_or_default())?, &s)?;
         Ok(s)

@@ -377,7 +377,7 @@ impl SignIn {
 
 impl Server {
     fn who(&self) -> Who<'_> {
-        Who { claude_session: None, run: self.run.as_deref(), session: self.session.as_ref() }
+        Who { agent_session: None, run: self.run.as_deref(), session: self.session.as_ref() }
     }
 
     /// The launch this session runs in, when it is recorded.

@@ -228,6 +228,13 @@ fn proc_stat(pid: u32) -> Option<String> {
     std::fs::read_to_string(answers::proc_stat_path(pid)).ok()
 }
 
+/// Whether a POSIX pid exists: an access refusal means it does; only ESRCH means it does not.
+#[cfg(unix)]
+fn unix_process_exists(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw) else { return false };
+    rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
+}
+
 /// Whether process `pid` runs on this machine (a zombie does not).
 pub fn alive(pid: u32) -> bool {
     if pid == 0 {
@@ -238,7 +245,14 @@ pub fn alive(pid: u32) -> bool {
         Os::Win32 => quiet(&alive_argv(Os::Win32, pid))
             .is_some_and(|o| answers::alive_answer(Os::Win32.name(), &String::from_utf8_lossy(&o.stdout), o.status.success(), pid)),
         #[cfg(unix)]
-        _ => i32::try_from(pid).ok().and_then(rustix::process::Pid::from_raw).is_some_and(|p| rustix::process::test_kill_process(p).is_ok()),
+        _ => {
+            if !unix_process_exists(pid) {
+                return false;
+            }
+            // kill(pid, 0) also answers for a zombie. Read the state where the platform has
+            // no /proc; when the state cannot be read, stay conservative: the pid exists.
+            quiet(&answers::state_argv(pid)).is_none_or(|o| answers::state_answer_alive(&String::from_utf8_lossy(&o.stdout), o.status.success()))
+        }
         #[cfg(not(unix))]
         os => quiet(&alive_argv(os, pid)).is_some_and(|o| answers::alive_answer(os.name(), &String::from_utf8_lossy(&o.stdout), o.status.success(), pid)),
     }
@@ -341,20 +355,72 @@ pub fn parents(pid: u32, max: usize) -> Vec<u32> {
     ancestry(pid, max).chain().to_vec()
 }
 
-/// A Unix launch that led a process group may have left writers in that
-/// group after its own exit. Only ESRCH establishes that the group is gone.
-pub fn launch_group_alive(pid: u32) -> bool {
+/// Linux: the process groups with a process that runs (a zombie does not), by `/proc`.
+/// `None`: the process table itself could not be read, not that every group is empty.
+#[cfg(unix)]
+fn linux_live_groups() -> Option<std::collections::BTreeSet<u32>> {
+    let mut rows = 0;
+    let mut live = std::collections::BTreeSet::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        if entry.file_name().to_string_lossy().parse::<u32>().is_err() {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else { continue };
+        let Some(group) = answers::proc_stat_group(&stat) else { continue };
+        rows += 1;
+        if answers::proc_stat_alive(&stat) {
+            live.insert(group);
+        }
+    }
+    (rows > 0).then_some(live)
+}
+
+/// macOS and other POSIX systems without `/proc`: the groups with a process that runs, by
+/// the process driver's `ps` answer. An empty successful answer means the groups ended
+/// between the cheap existence check and the look-up; malformed output is no answer.
+#[cfg(unix)]
+fn ps_live_groups(pgids: &[u32]) -> Option<std::collections::BTreeSet<u32>> {
+    let o = quiet(&answers::group_states_argv(pgids))?;
+    if !o.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&o.stdout);
+    answers::group_answer_live(&stdout).or(if stdout.trim().is_empty() { Some(std::collections::BTreeSet::new()) } else { None })
+}
+
+/// Whether each Unix process group led by one of `pids` has a process that runs. Zombies
+/// still make a group exist for `kill(2)`, but they do not run and cannot write, so a group
+/// with no other process is not alive. One table look-up covers the whole slice. When the
+/// states cannot be read, stay conservative: the cheap existence check found a group.
+pub fn launch_groups_alive(pids: &[u32]) -> Vec<bool> {
     #[cfg(unix)]
     {
         use rustix::process::{test_kill_process_group, Pid};
-        let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw) else { return false };
-        test_kill_process_group(group) != Err(rustix::io::Errno::SRCH)
+        let exists: Vec<bool> = pids
+            .iter()
+            .map(|pid| i32::try_from(*pid).ok().and_then(Pid::from_raw).is_some_and(|group| test_kill_process_group(group) != Err(rustix::io::Errno::SRCH)))
+            .collect();
+        let wanted: Vec<u32> = pids.iter().zip(&exists).filter_map(|(p, e)| e.then_some(*p)).collect();
+        if wanted.is_empty() {
+            return exists;
+        }
+        let live = match Os::host() {
+            Os::Linux => linux_live_groups(),
+            Os::Darwin => ps_live_groups(&wanted),
+            _ => None,
+        };
+        pids.iter().zip(exists).map(|(pid, exists)| exists && live.as_ref().is_none_or(|live| live.contains(pid))).collect()
     }
     #[cfg(not(unix))]
     {
-        let _ = pid;
-        false
+        vec![false; pids.len()]
     }
+}
+
+/// Whether the Unix process group `pid` led has a process that runs (see
+/// [`launch_groups_alive`]).
+pub fn launch_group_alive(pid: u32) -> bool {
+    launch_groups_alive(&[pid]).first().copied().unwrap_or(false)
 }
 
 /// Stop process `pid`. True if the OS took the order.

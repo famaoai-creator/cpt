@@ -78,7 +78,8 @@ fn a_hook_input_over_its_limit_is_refused() {
     let mut c = t.cpt("");
     c.args(["hook", "claude"]);
     let o = with_input(c, &vec![b' '; MIB + 1]);
-    assert!(all(&o).contains("hook input too large"), "{}", all(&o));
+    assert!(all(&o).contains("hook input exceeds the 1 MiB limit"), "{}", all(&o));
+    assert!(all(&o).contains("reduce the command or content embedded"), "{}", all(&o));
     let mut c = t.cpt("");
     c.args(["__media-hook", "claude"]);
     let o = with_input(c, &vec![b' '; 64 * 1024 + 1]);

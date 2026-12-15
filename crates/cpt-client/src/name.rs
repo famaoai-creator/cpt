@@ -54,6 +54,11 @@ pub fn check(what: &str, s: &str) -> Result<(), String> {
     }
 }
 
+/// [`id_ok`], in words, for an error.
+pub const ID_RULE: &str = "ASCII letters, digits, '-' and '_', at most 128, and not a Windows device name";
+/// [`reference_ok`], in words, for an error.
+pub const REFERENCE_RULE: &str = "ASCII letters, digits and '.', '_', ':', '/' or '-', at most 128";
+
 /// An id a program made (a launch, a session, an event, a tool): letters of either case,
 /// digits, `-` and `_`, at most [`ID_MAX`]. Safe in a path; not a name a person chooses.
 pub fn id_ok(s: &str) -> bool {
@@ -64,6 +69,24 @@ pub fn id_ok(s: &str) -> bool {
 /// `org/repo:12`): letters, digits and `._:/-`, at most [`ID_MAX`]. Never used as a path.
 pub fn reference_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= ID_MAX && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
+}
+
+/// [`id_ok`], or what to write instead: `<what> "<s>": use <ID_RULE>`.
+pub fn id_check(what: &str, s: &str) -> Result<(), String> {
+    if id_ok(s) {
+        Ok(())
+    } else {
+        Err(format!("{what} {s:?}: use {ID_RULE}"))
+    }
+}
+
+/// [`reference_ok`], or what to write instead: `<what> "<s>": use <REFERENCE_RULE>`.
+pub fn reference_check(what: &str, s: &str) -> Result<(), String> {
+    if reference_ok(s) {
+        Ok(())
+    } else {
+        Err(format!("{what} {s:?}: use {REFERENCE_RULE}"))
+    }
 }
 
 /// Whether `c` is a character no name or text carries: a control character, or a
@@ -134,5 +157,11 @@ mod tests {
     fn check_says_what_to_write() {
         assert!(check("loop", "Nightly").unwrap_err().contains("loop \"Nightly\": use lowercase letters"));
         assert!(check("loop", "nightly").is_ok());
+        assert!(id_check("work id", "bad/id").unwrap_err().contains("work id \"bad/id\": use ASCII letters, digits, '-' and '_', at most 128"));
+        assert!(id_check("work id", "w12").is_ok());
+        assert!(reference_check("project reference", "bad ref")
+            .unwrap_err()
+            .contains("project reference \"bad ref\": use ASCII letters, digits and '.', '_', ':', '/' or '-', at most 128"));
+        assert!(reference_check("project reference", "org/repo:12").is_ok());
     }
 }

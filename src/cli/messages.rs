@@ -343,15 +343,7 @@ pub(crate) fn store_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
     cpt::ext::registration_accepted(&state, &reg, grant.is_none() && person(env_session))?;
     cpt::store::scope_ok(&reg, &r.scope, &root)?;
     let state = cpt::store::state_for(&state, &root, &r.scope, r.tree_local)?;
-    let mut b = cpt::store::open(&config, &state, &r.ext, &r.scope)?;
-    let answer = cpt::store::call(b.as_mut(), &r)?;
-    // A migrate that applied nothing changed nothing: not a write on the record (programs
-    // migrate on every start; a panel on every read, and a console that reloads on new
-    // lines would otherwise feed itself).
-    let changed = !(r.op == "migrate" && answer["applied"].as_array().is_some_and(Vec::is_empty));
-    if cpt::store::writes(&r.op) && changed {
-        cpt::store::audited(&root, &r, &answer)?;
-    }
+    let answer = cpt::store::recorded(&config, &state, &root, &r)?;
     let held = answer.get("committed") != Some(&json!(false));
     print_json("cpt.store/1", &answer);
     Ok(if held { ExitCode::SUCCESS } else { ExitCode::from(1) })

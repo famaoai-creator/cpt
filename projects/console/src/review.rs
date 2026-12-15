@@ -53,11 +53,11 @@ const MAX_QUOTE: usize = 1000;
 const MAX_LINE: usize = 4000;
 const MAX_ROUNDS: usize = 999;
 
-fn sha256_hex(b: &[u8]) -> String {
-    cpt_client::sha256_hex(b)
-}
-
-fn id_ok(s: &str) -> bool {
+// An artifact's file stem is an outside file name, not a cpt-owned name: existing work may
+// arrive as `report.final@copy:2.md`, so cpt_client::name's rules would make it unreviewable.
+// It still has to be plain enough to derive the review files beside it (`<stem>.html`,
+// `<stem>.review-log.md`); a leading '-' would read as an option in the commands shown there.
+fn artifact_stem_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || "._:@-".contains(c))
 }
 
@@ -107,9 +107,7 @@ fn file_id(work: &str) -> String {
 /// Work `work` of `compartment`, as cpt answers for it: its first Markdown artifact, the
 /// compartment's `reviews` drop folder.
 pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, String> {
-    if !id_ok(work) {
-        return Err(format!("{work:?} is not a work id"));
-    }
+    cpt_client::name::id_check("work id", work)?;
     let folder = src.folder(compartment).ok_or(format!("no compartment {compartment}"))?.to_path_buf();
     let folder = folder.canonicalize().map_err(|e| format!("{}: {e}", folder.display()))?;
     // Compartments nested in this one's folder, as the console knows them and as cpt reads
@@ -148,7 +146,7 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
     let stem = artifact
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
-        .filter(|s| id_ok(s))
+        .filter(|s| artifact_stem_ok(s))
         .ok_or(format!("{}: its name is not a plain id (letters, digits, . _ : @ -)", artifact.display()))?;
     let rendered = inside(&folder, &others, &artifact.with_extension("html"));
     let log = artifact.with_file_name(format!("{stem}.review-log.md"));
@@ -181,7 +179,6 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
 /// inside the folder (and no nested compartment's) before it is opened and after, and the
 /// file opened is the one checked (a link swapped in meanwhile is refused).
 fn read_inside(t: &Target, p: &Path, max: u64) -> Result<Vec<u8>, String> {
-    use std::io::Read;
     let moved = || format!("{}: not a file in {}'s folder now (moved, or a link put in its place): open the review again", p.display(), t.compartment);
     let before = std::fs::symlink_metadata(p).map_err(|e| format!("{}: {e}", p.display()))?;
     if !before.file_type().is_file() {
@@ -196,12 +193,13 @@ fn read_inside(t: &Target, p: &Path, max: u64) -> Result<Vec<u8>, String> {
     if m.len() > max {
         return Err(format!("{}: larger than {max} bytes", p.display()));
     }
-    let mut b = Vec::new();
-    f.take(max + 1).read_to_end(&mut b).map_err(|e| format!("{}: {e}", p.display()))?;
-    if b.len() as u64 > max {
-        return Err(format!("{}: larger than {max} bytes", p.display()));
-    }
-    Ok(b)
+    cpt_client::files::read_at_most(f, max).map_err(|e| {
+        if cpt_client::files::too_large(&e).is_some() {
+            format!("{}: larger than {max} bytes", p.display())
+        } else {
+            format!("{}: {e}", p.display())
+        }
+    })
 }
 
 #[cfg(unix)]
@@ -369,7 +367,8 @@ pub fn view(src: &Source, compartment: &str, work: &str, ja: bool) -> Result<Val
             ja,
         )
     });
-    let rendered = t.rendered.as_ref().and_then(|p| read_inside(&t, p, MAX_RENDERED).ok().map(|b| json!({ "path": t.rel(p), "sha256": sha256_hex(&b) })));
+    let rendered =
+        t.rendered.as_ref().and_then(|p| read_inside(&t, p, MAX_RENDERED).ok().map(|b| json!({ "path": t.rel(p), "sha256": cpt_client::sha256_hex(&b) })));
     let ask = crate::panels::Ask { locale: if ja { "ja" } else { "en" }.into(), person: src.person.is_some(), ..Default::default() };
     let mut actions: Vec<Action> = Vec::new();
     if src.person.is_some() {
@@ -387,7 +386,7 @@ pub fn view(src: &Source, compartment: &str, work: &str, ja: bool) -> Result<Val
     Ok(json!({
         "schema": VIEW,
         "compartment": compartment, "work": work,
-        "artifact": t.rel(&t.artifact), "artifact_sha256": sha256_hex(&bytes),
+        "artifact": t.rel(&t.artifact), "artifact_sha256": cpt_client::sha256_hex(&bytes),
         "rendered": rendered,
         "blocks": bs,
         "history": h,
@@ -405,7 +404,7 @@ pub fn save(src: &Source, compartment: &str, work: &str, input: &Value, now: &st
     }
     let t = target(src, compartment, work)?;
     let bytes = read_inside(&t, &t.artifact, MAX_ARTIFACT)?;
-    let sha = sha256_hex(&bytes);
+    let sha = cpt_client::sha256_hex(&bytes);
     if input["artifact_sha256"].as_str() != Some(sha.as_str()) {
         return Err(format!("{} changed since the page read it: open the review again (your comments are not saved)", t.rel(&t.artifact)));
     }
@@ -453,7 +452,8 @@ pub fn save(src: &Source, compartment: &str, work: &str, input: &Value, now: &st
     if comments.is_empty() && edits.is_empty() {
         return Err("nothing to save: no comment and no edit".into());
     }
-    let rendered = t.rendered.as_ref().and_then(|p| read_inside(&t, p, MAX_RENDERED).ok().map(|b| json!({ "path": t.rel(p), "sha256": sha256_hex(&b) })));
+    let rendered =
+        t.rendered.as_ref().and_then(|p| read_inside(&t, p, MAX_RENDERED).ok().map(|b| json!({ "path": t.rel(p), "sha256": cpt_client::sha256_hex(&b) })));
     let not_ours = || format!("{}: the drop folder is not in {compartment}'s folder", t.drop_into.display());
     // Checked before a folder is made, and again after: nothing is made through a link.
     let mut there = t.drop_into.as_path();
@@ -490,7 +490,7 @@ pub fn save(src: &Source, compartment: &str, work: &str, input: &Value, now: &st
                 let file = t.rel(&path);
                 let note = reason(&t, n, &file, nc, ne, ja);
                 return Ok(json!({
-                    "saved": true, "round": n, "file": file, "sha256": sha256_hex(&std::fs::read(&path).unwrap_or_default()),
+                    "saved": true, "round": n, "file": file, "sha256": cpt_client::sha256_hex(std::fs::read(&path).unwrap_or_default()),
                     "comments": nc, "edits": ne, "rework_note": note,
                     "next": format!("cpt intake poll (takes it in), then cpt work review {work} --verdict rework --note <the note> in {compartment}'s folder"),
                 }));
@@ -502,17 +502,10 @@ pub fn save(src: &Source, compartment: &str, work: &str, input: &Value, now: &st
     Err("the round could not be numbered: try again".into())
 }
 
-/// Write `data` at `path`, which must not exist: through a dot-file (intake skips those)
-/// and a hard link, which fails if the name is taken.
+/// Write `data` at `path`, which must not exist: a dot-file of this write (intake skips
+/// those), published only if the name is still free.
 pub(crate) fn write_new(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let mut nonce = [0u8; 6];
-    let _ = getrandom::getrandom(&mut nonce);
-    let tmp = path.with_file_name(format!(".{name}.{}.tmp", nonce.iter().map(|x| format!("{x:02x}")).collect::<String>()));
-    std::fs::write(&tmp, data)?;
-    let r = std::fs::hard_link(&tmp, path);
-    let _ = std::fs::remove_file(&tmp);
-    r
+    cpt_client::files::create_new(path, data)
 }
 
 // ---- the rendered page, in a sandboxed frame ----
@@ -523,9 +516,7 @@ const TICKET_LIFE: Duration = Duration::from_secs(60);
 /// A one-use address for the rendered page of `t` (the frame cannot send the console's key).
 pub fn frame_ticket(t: &Target) -> Result<String, String> {
     let p = t.rendered.clone().ok_or(format!("no rendered page beside {} ({}.html)", t.rel(&t.artifact), t.stem))?;
-    let mut b = [0u8; 24];
-    getrandom::getrandom(&mut b).map_err(|e| e.to_string())?;
-    let ticket: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    let ticket = cpt_client::random_hex(24)?;
     let mut all = TICKETS.lock().map_err(|_| "tickets are not usable")?;
     all.retain(|(_, _, _, at)| at.elapsed() < TICKET_LIFE);
     if all.len() >= 64 {

@@ -1,4 +1,4 @@
-"""S3: the compartment a Claude session is pinned to (src/hook.rs session_pinned).
+"""S3: the compartment an agent session is pinned to (src/hook.rs session_pinned).
 
 Without CPT_SESSION (Claude Code with cpt's hook installed for every session), the first
 hook call of a session pins the compartment of its working directory in
@@ -72,7 +72,7 @@ def model(truncate=False, empty_is_none=False):
 
 if __name__ == "__main__":
     ok = True
-    print("S3 one Claude session, one compartment (hook calls at once)")
+    print("S3 one agent session, one compartment (hook calls at once)")
     ok &= not report("pin written with File::create (expect a counterexample)", check(*model(truncate=True)))
     ok &= not report("an empty pin read as no compartment (expect a counterexample)", check(*model(empty_is_none=True)))
     ok &= report("as merged: create_new, an empty pin refuses", check(*model()))

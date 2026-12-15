@@ -182,7 +182,7 @@ pub fn carry(root: &Path, compartment: &str, run: &str, who: &str, from: &str, t
         };
         let payload = serde_json::json!({ "hook_event_name": "PreToolUse", "session_id": "s", "cwd": root.join(who), "tool_name": tool, "tool_input": input });
         let env = cpt::hook::HookEnv { session: Some(compartment), run: Some(run), ..Default::default() };
-        assert_eq!(cpt::hook::pre_tool_use(&payload.to_string(), &env), None, "{tool} {rel}");
+        assert_eq!(cpt::hook::check(&cpt::adapter::builtin::claude::Claude, &payload.to_string(), &env, &root.join(who)), None, "{tool} {rel}");
     }
 }
 

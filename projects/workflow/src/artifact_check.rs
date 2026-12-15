@@ -1,5 +1,5 @@
 //! Operator-side review evidence. Each lookup uses the current Work, artifact and checker revision.
-use super::{checker, json, sql, st, Cpt, Criterion, Db, Digest, Path, Result, Sha256, Value, Work, EXT};
+use super::{checker, json, sql, st, Cpt, Criterion, Db, Path, Result, Value, Work, EXT};
 
 pub(super) fn report(cpt: &Cpt, db: &dyn Db, work: &Work, name: &str, execute: bool) -> Result<Value> {
     let settings = cpt.client().extension_settings(EXT)?;
@@ -53,20 +53,17 @@ pub(super) fn report(cpt: &Cpt, db: &dyn Db, work: &Work, name: &str, execute: b
         }
     };
     result["checker_sha256"] = json!(identity);
-    let binding = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&(
-            &cpt.compartment,
-            &work.compartment,
-            &work.id,
-            &work.opened_sha256,
-            work.reworks,
-            name,
-            spec.criterion,
-            hash,
-            &identity,
-        ))?)
-    );
+    let binding = cpt_client::sha256_hex(serde_json::to_vec(&(
+        &cpt.compartment,
+        &work.compartment,
+        &work.id,
+        &work.opened_sha256,
+        work.reworks,
+        name,
+        spec.criterion,
+        hash,
+        &identity,
+    ))?);
     if !execute {
         if let Some(row) = db.query(sql("SELECT result FROM artifact_checks WHERE binding=?1"), &[json!(binding)])?.first() {
             return Ok(serde_json::from_str(row["result"].as_str().ok_or("invalid stored checker result")?)?);

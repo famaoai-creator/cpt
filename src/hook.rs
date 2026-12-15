@@ -21,11 +21,11 @@
 //! that fails, crashes or is late answers no "allow", and the agent asks (or, with nobody
 //! there, refuses).
 //!
-//! A session with no compartment keeps Claude Code's normal behavior for every tool but the
+//! A session with no compartment keeps the agent's own permission flow for every tool but the
 //! file tools.
 
 use crate::access::{judge, Access, Decision};
-use crate::adapter::{Adapter, HookOut, Reach};
+use crate::adapter::{Adapter, HookEventAnswer, HookOut, Reach};
 use crate::audit;
 use crate::label::{CompartmentId, LABEL_FILE};
 use crate::locate::{find_root, locate, Location, Resolved};
@@ -34,6 +34,11 @@ use std::path::{Path, PathBuf};
 
 /// Input larger than this is refused rather than parsed.
 pub const MAX_INPUT_BYTES: usize = 1 << 20;
+
+/// The refusal for oversized hook input, with the limit and what can be reduced.
+pub fn input_too_large() -> String {
+    format!("hook input exceeds the 1 MiB limit ({MAX_INPUT_BYTES} bytes); reduce the command or content embedded in the agent's payload")
+}
 
 /// Which compartment the session acts for: `CPT_SESSION` if set, otherwise the
 /// compartment of the session's working directory.
@@ -49,14 +54,14 @@ pub fn session_for(env_session: Option<&str>, cwd: &Path) -> Result<Option<Compa
 pub struct HookEnv<'a> {
     /// `CPT_SESSION`: forces the compartment.
     pub session: Option<&'a str>,
-    /// Where each Claude session's compartment is pinned (`~/.local/state/cpt`).
+    /// Where each agent session's compartment is pinned (`~/.local/state/cpt`).
     /// Without it, the compartment is read from the working directory on every call.
     pub state_dir: Option<&'a Path>,
     /// `CPT_RUN`: the `cpt run` launch this hook belongs to. It ties the session's file
     /// tools and the cpt MCP server together, so what either one reads tags what the
     /// other writes.
     pub run: Option<&'a str>,
-    /// `CPT_AGENT_HOME`: the session's own Claude Code config folder (its memory). Read and
+    /// `CPT_AGENT_HOME`: the session's own agent config folder (its memory). Read and
     /// written freely, though it lies outside every managed tree.
     pub agent_home: Option<&'a Path>,
     /// `CPT_PRIVATE`: places outside the managed trees the session may not read, such as
@@ -93,36 +98,24 @@ fn broken_mark(env: &HookEnv) -> Option<PathBuf> {
     safe.then(|| state.join("broken").join(run))
 }
 
-/// Like [`pre_tool_use`], with no state directory (no pinning).
-pub fn pre_tool_use_unpinned(input: &str, env_session: Option<&str>) -> Option<String> {
-    pre_tool_use(input, &HookEnv { session: env_session, ..HookEnv::default() })
-}
-
-/// Evaluate one hook payload in the built-in default agent's JSON (Claude Code's). Returns the JSON to print, or `None` to
-/// stay silent and leave the decision to Claude Code's normal permission flow.
-pub fn pre_tool_use(input: &str, env: &HookEnv) -> Option<String> {
-    let cwd = std::env::current_dir().unwrap_or_default();
-    check(&crate::adapter::builtin::claude::Claude, input, env, &cwd).map(|r| deny(&r))
-}
-
-/// The same for Devin (in Claude Code's JSON, for tests: Devin itself gets [`run`]'s answer).
-pub fn devin(input: &str, env: &HookEnv, cwd: &Path) -> Option<String> {
-    check(&crate::adapter::builtin::devin::Devin, input, env, cwd).map(|r| deny(&r))
-}
-
 /// The hook of `cpt hook <agent>`: the decision, said the way the agent understands.
+/// Every adapter call is inside the catch: a panic while translating or rendering must no
+/// more become a crashed hook (which an agent may read as no refusal) than one while judging.
 pub fn run(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -> HookOut {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_translated(adapter, input, env, hook_cwd))).unwrap_or_else(|_| {
+        let reason = "compartment check crashed, refusing".to_owned();
+        HookOut { stdout: Some(cpt_adapter::fallback_deny(&reason)), stderr: Some(reason), exit: 2 }
+    })
+}
+
+fn run_translated(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -> HookOut {
     let translated = translated(adapter, input);
     let input = translated.as_str();
     let event = serde_json::from_str::<Value>(input).ok().and_then(|v| v["hook_event_name"].as_str().map(str::to_owned));
-    // cpt's answers to events other than a tool call are in Claude Code's terms; the
-    // adapter puts them in its agent's below.
-    let mut out = stop(input, env, hook_cwd).unwrap_or_else(|| decide(adapter, input, event.as_deref(), env, hook_cwd));
-    // Said the way the agent reads an answer to this event (see [`Adapter::translate_answer`]).
-    if let Some(e) = event.as_deref() {
-        adapter.translate_answer(e, &mut out);
+    if let Some(answer) = stop(input, env, hook_cwd) {
+        return adapter.render_event("Stop", &answer);
     }
-    out
+    decide(adapter, input, event.as_deref(), env, hook_cwd)
 }
 
 /// The answer to an event other than `Stop`, from a payload already translated.
@@ -130,22 +123,28 @@ fn decide(adapter: &dyn Adapter, input: &str, event: Option<&str>, env: &HookEnv
     // Translated once: an adapter's translation need not be idempotent, and the input
     // checked must be the one the agent runs.
     let verdict = verdict_of(adapter, input, env, hook_cwd, false);
-    match (event, verdict) {
+    let (mut out, event_answer) = match (event, verdict) {
         // A start or a shell command that could not be checked and recorded: the session
         // does not go on untagged. Agents that ignore the answer here meet the mark at
         // their next tool call.
-        (Some("SessionStart" | "PostToolUse"), Verdict::Deny(why)) => {
+        (Some(e @ ("SessionStart" | "PostToolUse")), Verdict::Deny(why)) => {
             if let Some(mark) = broken_mark(env) {
                 let _ = std::fs::create_dir_all(mark.parent().unwrap_or(&mark));
                 let _ = std::fs::write(&mark, &why);
             }
-            crate::adapter::claude_stop(&why)
+            (adapter.render_event(e, &HookEventAnswer::StopSession { reason: why }), true)
         }
-        (_, Verdict::Deny(why)) => adapter.render(Some(&why)),
+        (_, Verdict::Deny(why)) => (adapter.render(Some(&why)), false),
         // An agent with no way to say "allow" keeps its own question.
-        (_, Verdict::Allow(why)) => adapter.render_allow(&why).unwrap_or_else(|| adapter.render(None)),
-        (_, Verdict::Pass) => adapter.render(None),
+        (_, Verdict::Allow(why)) => (adapter.render_allow(&why).unwrap_or_else(|| adapter.render(None)), false),
+        (_, Verdict::Pass) => (adapter.render(None), false),
+    };
+    if !event_answer {
+        if let Some(e) = event {
+            adapter.translate_answer(e, &mut out);
+        }
     }
+    out
 }
 
 /// What the hook decided of one payload.
@@ -160,23 +159,23 @@ enum Verdict {
     Allow(String),
 }
 
-/// `Stop` (Claude Code's form, which Codex shares): when messages from other sessions came
-/// that it has not been told of, it does not stop yet but is told to read them. Each
-/// message is told once, so a session is never held for long. Anything else: `None`.
-/// The answer is in Claude Code's terms; [`run`] has the adapter put it in its agent's.
-pub fn stop(input: &str, env: &HookEnv, hook_cwd: &Path) -> Option<HookOut> {
+/// `Stop`: when messages from other sessions came that it has not been told of, it does
+/// not stop yet but is told to read them. Each message is told once, so a session is never
+/// held for long. Anything else: `None`. The answer is semantic; [`run`] has the adapter
+/// put it in its agent's terms.
+pub fn stop(input: &str, env: &HookEnv, hook_cwd: &Path) -> Option<HookEventAnswer> {
     let v: Value = serde_json::from_str(input).ok()?;
     if v["hook_event_name"] != "Stop" {
         return None;
     }
-    let quiet = HookOut { stdout: None, stderr: None, exit: 0 };
+    let quiet = HookEventAnswer::Quiet;
     let cwd = v["cwd"].as_str().map(PathBuf::from).unwrap_or_else(|| hook_cwd.to_path_buf());
     let (Some(run), Some(root)) = (env.run, tree(env, &cwd)) else { return Some(quiet) };
     // Messages from outside the compartments (`cpt tell`) are given now, with what they carry.
     if let Some(Ok(me)) = env.session.map(CompartmentId::new) {
         let told = match crate::mail::take_outside(&root, &me, run) {
             Ok(t) => t,
-            Err(e) => return Some(crate::adapter::claude_block(&format!("a message from outside could not be given: {e}"))),
+            Err(e) => return Some(HookEventAnswer::TellBeforeStop { reason: format!("a message from outside could not be given: {e}") }),
         };
         if !told.is_empty() {
             let text = format!(
@@ -186,14 +185,16 @@ pub fn stop(input: &str, env: &HookEnv, hook_cwd: &Path) -> Option<HookOut> {
                 crate::mail::FENCE_RULE,
                 told.iter().map(crate::mail::render).collect::<Vec<_>>().join("\n\n")
             );
-            return Some(crate::adapter::claude_block(&text));
+            return Some(HookEventAnswer::TellBeforeStop { reason: text });
         }
     }
     match crate::mail::announce(&root, run) {
-        Ok(n) if n > 0 => Some(crate::adapter::claude_block(&format!(
-            "{n} message(s) from other agent sessions of this compartment arrived. \
-             Read them with the cpt tool talk_inbox, and answer if they need it, before you finish."
-        ))),
+        Ok(n) if n > 0 => Some(HookEventAnswer::TellBeforeStop {
+            reason: format!(
+                "{n} message(s) from other agent sessions of this compartment arrived. \
+                 Read them with the cpt tool talk_inbox, and answer if they need it, before you finish."
+            ),
+        }),
         _ => Some(quiet),
     }
 }
@@ -215,7 +216,7 @@ fn verdict_of(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path
     // Adapters keep no state, so nothing is left half-changed by a panic.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         if input.len() > MAX_INPUT_BYTES {
-            return Err("hook input too large".to_owned());
+            return Err(input_too_large());
         }
         let mut v: Value = serde_json::from_str(input).map_err(|e| format!("invalid hook JSON: {e}"))?;
         if translate {
@@ -255,20 +256,11 @@ fn translated(adapter: &dyn Adapter, input: &str) -> String {
     }
 }
 
-/// The reason of a denial [`deny`] wrote.
-pub fn denied_reason(out: &str) -> Option<String> {
-    crate::adapter::claude_denied_reason(out)
-}
-
-pub fn deny(reason: &str) -> String {
-    crate::adapter::claude_deny(reason)
-}
-
 /// `Ok(Some(reason))` means deny. `allow` is set for a call that is not denied and that the
 /// agent need not ask about again (see [`approved`]).
 fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<String>) -> Result<Option<String>, String> {
     let cwd = PathBuf::from(v["cwd"].as_str().ok_or("missing cwd")?);
-    let claude_session = v["session_id"].as_str();
+    let agent_session = v["session_id"].as_str();
     if v["hook_event_name"] == "SessionEnd" {
         // `/clear` starts a new conversation in the same session; only a real exit ends it.
         let reason = v["reason"].as_str().unwrap_or("other");
@@ -281,30 +273,30 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
                     return Err(format!("cannot settle session {run} without its state directory"));
                 }
             }
-            settle(env, claude_session, &cwd, true)?;
+            settle(env, agent_session, &cwd, true)?;
             crate::life::end(&root, run, reason)?;
         }
         return Ok(None);
     }
     if v["hook_event_name"] == "PostToolUse" {
         // A shell command may have written files no file tool saw.
-        settle(env, claude_session, &cwd, false)?;
+        settle(env, agent_session, &cwd, false)?;
         return Ok(None);
     }
     if v["hook_event_name"] == "SessionStart" {
-        // Pin the compartment of the directory Claude Code was started in.
-        let session = session_pinned(env, claude_session, &cwd)?;
-        settle(env, claude_session, &cwd, false)?;
-        if let (Some(run), Some(conv), Some(root)) = (env.run, claude_session, tree(env, &cwd)) {
+        // Pin the compartment of the directory the agent was started in.
+        let session = session_pinned(env, agent_session, &cwd)?;
+        settle(env, agent_session, &cwd, false)?;
+        if let (Some(run), Some(conv), Some(root)) = (env.run, agent_session, tree(env, &cwd)) {
             continue_conversation(&root, run, conv, session.as_ref())?;
         }
-        // Claude Code loads the compartment's memory now, without a tool call: the session
+        // The agent loads the compartment's memory now, without a tool call: the session
         // starts out knowing whatever other compartments' information the memory carries.
         if let (Some(home), Some(root)) = (env.agent_home, tree(env, &cwd)) {
             let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
             let carried = crate::origin::of_path(&root, &home)?;
             if !carried.is_empty() {
-                memory_event(&root, "SessionStart", env, claude_session, session.as_ref(), Access::Read, &home, &carried)?;
+                memory_event(&root, "SessionStart", env, agent_session, session.as_ref(), Access::Read, &home, &carried)?;
             }
         }
         // The same for the instructions it loads from the folders (see instruction_names).
@@ -325,7 +317,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
                 if !carried.is_empty() {
                     let event = json!({
                         "tool": "SessionStart", "access": Access::Read, "allowed": true, "path": f, "loaded": true,
-                        "claude_session": claude_session, "run": env.run, "session": session, "compartment": session,
+                        "agent_session": agent_session, "run": env.run, "session": session, "compartment": session,
                         "derived_from": carried, "reason": "instructions the agent loads by itself",
                     });
                     audit::append(&root, &event)?;
@@ -426,7 +418,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
             return Ok(Some(reason.into()));
         }
     }
-    if let Some(refused) = tool_call(reach, tool, ti, env, claude_session, &cwd, &ask_gate)? {
+    if let Some(refused) = tool_call(reach, tool, ti, env, agent_session, &cwd, &ask_gate)? {
         return Ok(Some(refused));
     }
     if let Some(refused) = ask_gate() {
@@ -434,7 +426,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
     }
     // Only now, with the rules and the gate behind it and the call in the log.
     if v["hook_event_name"] == "PreToolUse" {
-        *allow = approved(adapter, tool, ti, env, claude_session, &cwd, confirm.as_ref());
+        *allow = approved(adapter, tool, ti, env, agent_session, &cwd, confirm.as_ref());
     }
     Ok(None)
 }
@@ -448,10 +440,10 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
 /// `None` leaves the agent's own permission flow in place: any other tool, a session with no
 /// compartment, and the tools the operator keeps for a person (`confirm`: the launch's
 /// record, else connections.toml; when neither can be read, every tool).
-fn approved(adapter: &dyn Adapter, tool: &str, ti: &Value, env: &HookEnv, claude_session: Option<&str>, cwd: &Path, confirm: Option<&Value>) -> Option<String> {
+fn approved(adapter: &dyn Adapter, tool: &str, ti: &Value, env: &HookEnv, agent_session: Option<&str>, cwd: &Path, confirm: Option<&Value>) -> Option<String> {
     let Ok(Reach::Connection(name)) = adapter.classify(tool, ti, cwd) else { return None };
     crate::hosted::kind_of(&name)?;
-    let session = session_pinned(env, claude_session, cwd).ok()??;
+    let session = session_pinned(env, agent_session, cwd).ok()??;
     let own = crate::adapter::mcp_tool_of(tool).unwrap_or(tool);
     let from_config;
     let confirm = match confirm {
@@ -486,7 +478,7 @@ fn tool_call(
     tool: &str,
     ti: &Value,
     env: &HookEnv,
-    claude_session: Option<&str>,
+    agent_session: Option<&str>,
     cwd: &Path,
     gate: &dyn Fn() -> Option<String>,
 ) -> Result<Option<String>, String> {
@@ -500,13 +492,13 @@ fn tool_call(
             }
             files.into_iter().map(|(a, p)| (a, cwd.join(p))).collect()
         }
-        Reach::Connection(name) => return connection(tool, &name, ti, env, claude_session, &cwd, gate),
-        Reach::McpServer(Some(server)) => return connection(tool, &server, ti, env, claude_session, &cwd, gate),
+        Reach::Connection(name) => return connection(tool, &name, ti, env, agent_session, &cwd, gate),
+        Reach::McpServer(Some(server)) => return connection(tool, &server, ti, env, agent_session, &cwd, gate),
         // Listing every server's resources: only cpt's are open to everyone.
-        Reach::McpServer(None) => return Ok(session_pinned(env, claude_session, &cwd)?.map(|_| "name the MCP server".to_owned())),
+        Reach::McpServer(None) => return Ok(session_pinned(env, agent_session, &cwd)?.map(|_| "name the MCP server".to_owned())),
         Reach::Inside => return Ok(None),
         Reach::Shell => {
-            let Some(s) = session_pinned(env, claude_session, &cwd)? else { return Ok(None) };
+            let Some(s) = session_pinned(env, agent_session, &cwd)? else { return Ok(None) };
             if let Some(why) = ended(env, &s, &cwd)? {
                 return Ok(Some(why));
             }
@@ -524,7 +516,7 @@ fn tool_call(
             if let Some(root) = tree(env, &cwd) {
                 let all = crate::run::compartments(&root)?;
                 let dir = all.iter().find(|(id, _)| id == &s).map(|(_, d)| d.clone());
-                if let (Some(dir), Some(key)) = (dir, env.run.or(claude_session)) {
+                if let (Some(dir), Some(key)) = (dir, env.run.or(agent_session)) {
                     // Everything the shell may read: its folder, common, and its memory.
                     let mut held = crate::origin::of_path(&root, &dir)?;
                     for (_, d) in all.iter().filter(|(id, _)| id.is_common()) {
@@ -539,7 +531,7 @@ fn tool_call(
                     if !new.is_empty() {
                         let event = json!({
                             "tool": tool, "access": Access::Read, "allowed": true, "path": dir, "shell": true,
-                            "claude_session": claude_session, "run": env.run, "session": s, "compartment": s,
+                            "agent_session": agent_session, "run": env.run, "session": s, "compartment": s,
                             "derived_from": new, "reason": "a shell command can read every file of the compartment",
                         });
                         if let Err(e) = audit::append(&root, &event) {
@@ -550,9 +542,9 @@ fn tool_call(
             }
             return Ok(None);
         }
-        Reach::Refuse(why) => return Ok(session_pinned(env, claude_session, &cwd)?.map(|s| format!("compartment '{s}': {why}"))),
+        Reach::Refuse(why) => return Ok(session_pinned(env, agent_session, &cwd)?.map(|s| format!("compartment '{s}': {why}"))),
         Reach::Unknown => {
-            return Ok(session_pinned(env, claude_session, &cwd)?.map(|s| {
+            return Ok(session_pinned(env, agent_session, &cwd)?.map(|s| {
                 format!(
                     "cpt does not know where the tool '{tool}' reaches, so compartment '{s}' does not use it \
                      (known: file tools, the shell, subagents, plans, the cpt tools, and connections the label allows)"
@@ -561,7 +553,7 @@ fn tool_call(
         }
     };
 
-    let session = session_pinned(env, claude_session, &cwd)?;
+    let session = session_pinned(env, agent_session, &cwd)?;
     for (access, path) in checks {
         let (target, mut d) = judge(session.as_ref(), access, &path, &cwd)?;
         if let (Some(_), Access::Read, true) = (session.as_ref(), access, target.path.is_dir()) {
@@ -591,13 +583,13 @@ fn tool_call(
                         return Ok(Some(why));
                     }
                     let tags = match access {
-                        Access::Write => match env.run.or(claude_session) {
+                        Access::Write => match env.run.or(agent_session) {
                             Some(key) => crate::origin::of_session(&root, key)?,
                             None => crate::origin::Origin::new(),
                         },
                         Access::Read => crate::origin::of_path(&root, &target.path)?,
                     };
-                    if let Err(e) = memory_event(&root, tool, env, claude_session, session.as_ref(), access, &target.path, &tags) {
+                    if let Err(e) = memory_event(&root, tool, env, agent_session, session.as_ref(), access, &target.path, &tags) {
                         return Ok(Some(format!("audit log unavailable, so the access is refused: {e}")));
                     }
                     continue;
@@ -621,7 +613,7 @@ fn tool_call(
         }
         if d.allowed && access == Access::Write {
             // What this session has seen of other compartments goes with what it writes.
-            if let (Some(id), Some(root)) = (env.run.or(claude_session), target.location.root()) {
+            if let (Some(id), Some(root)) = (env.run.or(agent_session), target.location.root()) {
                 d.origin = crate::origin::of_session(root, id)?;
             }
         }
@@ -632,7 +624,7 @@ fn tool_call(
                 d.origin = Default::default();
             }
         }
-        let who = Who { claude_session, run: env.run, session: session.as_ref() };
+        let who = Who { agent_session, run: env.run, session: session.as_ref() };
         record(tool, &who, access, &target, &d, &cwd)?;
         if !d.allowed {
             return Ok(Some(d.reason));
@@ -654,7 +646,7 @@ fn continue_conversation(root: &Path, run: &str, conv: &str, session: Option<&Co
         audit::append(
             root,
             &json!({ "tool": "SessionStart", "access": "session", "event": "conversation",
-                                      "run": run, "claude_session": conv, "compartment": session }),
+                                      "run": run, "agent_session": conv, "compartment": session }),
         )?;
     }
     let mut carried = crate::origin::of_session(root, conv)?;
@@ -669,7 +661,7 @@ fn continue_conversation(root: &Path, run: &str, conv: &str, session: Option<&Co
     audit::append(
         root,
         &json!({
-            "tool": "SessionStart", "access": "read", "allowed": true, "run": run, "claude_session": conv,
+            "tool": "SessionStart", "access": "read", "allowed": true, "run": run, "agent_session": conv,
             "session": session, "compartment": session, "derived_from": carried, "continues": earlier,
             "reason": "a continued conversation keeps what it read before",
         }),
@@ -726,7 +718,7 @@ fn private_rule(env: &HookEnv, path: &Path, access: Access) -> Option<(Decision,
         }
     }
     if env.agent_home.is_some_and(|h| path.starts_with(canon(h))) {
-        return Some((Decision::allow("this compartment's own Claude Code config"), true));
+        return Some((Decision::allow("this compartment's own agent config"), true));
     }
     env.private.iter().find(|p| path.starts_with(canon(p))).map(|p| {
         (Decision::deny(format!("{} is closed to compartment sessions (other sessions' memory or cpt's config, under {})", path.display(), p.display())), false)
@@ -740,7 +732,7 @@ fn memory_event(
     root: &Path,
     tool: &str,
     env: &HookEnv,
-    claude_session: Option<&str>,
+    agent_session: Option<&str>,
     session: Option<&CompartmentId>,
     access: Access,
     path: &Path,
@@ -748,7 +740,7 @@ fn memory_event(
 ) -> Result<(), String> {
     let event = json!({
         "tool": tool, "access": access, "allowed": true, "path": path, "memory": true,
-        "claude_session": claude_session, "run": env.run, "session": session, "compartment": session,
+        "agent_session": agent_session, "run": env.run, "session": session, "compartment": session,
         "derived_from": tags, "reason": "this compartment's memory",
     });
     audit::append(root, &event).map(|_| ())
@@ -981,9 +973,9 @@ fn imports(text: &str) -> Vec<String> {
 }
 
 /// Tag what the session's shell commands wrote since the last look (see [`crate::diff`]).
-fn settle(env: &HookEnv, claude_session: Option<&str>, cwd: &Path, last: bool) -> Result<(), String> {
+fn settle(env: &HookEnv, agent_session: Option<&str>, cwd: &Path, last: bool) -> Result<(), String> {
     let (Some(run), Some(state), Some(root)) = (env.run, env.state_dir, tree(env, cwd)) else { return Ok(()) };
-    let Some(session) = session_pinned(env, claude_session, cwd)? else { return Ok(()) };
+    let Some(session) = session_pinned(env, agent_session, cwd)? else { return Ok(()) };
     crate::diff::settle_run(&root, state, run, &session, "Bash", last).map(|_| ())
 }
 
@@ -1055,11 +1047,11 @@ fn connection(
     name: &str,
     input: &Value,
     env: &HookEnv,
-    claude_session: Option<&str>,
+    agent_session: Option<&str>,
     cwd: &Path,
     gate: &dyn Fn() -> Option<String>,
 ) -> Result<Option<String>, String> {
-    let Some(session) = session_pinned(env, claude_session, cwd)? else { return Ok(None) };
+    let Some(session) = session_pinned(env, agent_session, cwd)? else { return Ok(None) };
     let label = label_of(env, &session, cwd)?;
     let in_label = label.allow.iter().any(|n| crate::label::covers(n, name));
     let by_role = match (ended(env, &session, cwd)?, role_of(env, &session, cwd)?) {
@@ -1068,7 +1060,7 @@ fn connection(
         (None, None) => Ok(()),
     };
     let permitted = by_role.and_then(|()| {
-        if let (true, Some(root), Some(key)) = (in_label, tree(env, cwd), env.run.or(claude_session)) {
+        if let (true, Some(root), Some(key)) = (in_label, tree(env, cwd), env.run.or(agent_session)) {
             crate::policy::check_session_destinations(&root, key, &[name])?;
         }
         Ok(())
@@ -1091,7 +1083,7 @@ fn connection(
     if let Some(root) = tree(env, cwd) {
         let event = json!({
             "tool": tool, "access": "connect", "connection": name, "allowed": allowed,
-            "claude_session": claude_session, "run": env.run, "session": session,
+            "agent_session": agent_session, "run": env.run, "session": session,
             "compartment": session, "input_sha256": audit::sha256_hex(input.to_string().as_bytes()),
             "reason": reason,
         });
@@ -1139,16 +1131,16 @@ fn changes_outside(tool: &str, name: &str, env: &HookEnv) -> Option<String> {
     ))
 }
 
-/// The compartment a Claude session acts for. `CPT_SESSION` wins. Otherwise the first call
+/// The compartment an agent session acts for. `CPT_SESSION` wins. Otherwise the first call
 /// of a session (normally `SessionStart`) pins the compartment of its working directory
 /// under `<state_dir>/sessions/<session_id>`, and later calls use the pin, so moving to
 /// another folder mid-session (`cd ../company-b`) does not change who the session is.
 /// `-` pins "no compartment".
-fn session_pinned(env: &HookEnv, claude_session: Option<&str>, cwd: &Path) -> Result<Option<CompartmentId>, String> {
+fn session_pinned(env: &HookEnv, agent_session: Option<&str>, cwd: &Path) -> Result<Option<CompartmentId>, String> {
     if env.session.is_some_and(|s| !s.is_empty()) {
         return session_for(env.session, cwd);
     }
-    let (Some(dir), Some(id)) = (env.state_dir, claude_session) else {
+    let (Some(dir), Some(id)) = (env.state_dir, agent_session) else {
         return session_for(None, cwd);
     };
     let safe = crate::name::id_ok(id);
@@ -1187,7 +1179,7 @@ fn session_pinned(env: &HookEnv, claude_session: Option<&str>, cwd: &Path) -> Re
 /// Who is acting, as the audit log names it.
 #[derive(Debug, Clone, Copy)]
 pub struct Who<'a> {
-    pub claude_session: Option<&'a str>,
+    pub agent_session: Option<&'a str>,
     pub run: Option<&'a str>,
     pub session: Option<&'a CompartmentId>,
 }
@@ -1210,7 +1202,7 @@ pub fn record(tool: &str, who: &Who, access: Access, target: &Resolved, d: &Deci
     };
     let event = audit::Event {
         tool,
-        claude_session: who.claude_session,
+        agent_session: who.agent_session,
         run: who.run,
         session: who.session,
         access,

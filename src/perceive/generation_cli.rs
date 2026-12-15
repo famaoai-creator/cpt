@@ -201,9 +201,12 @@ pub(super) fn run(
         return Err("invalid or oversized generated file".into());
     }
     // The file may change after the check above: read no more than its limit.
-    let bytes = cpt_document::read_at_most(fs::File::open(file).map_err(|e| e.to_string())?, limit).map_err(|e| match e.kind() {
-        std::io::ErrorKind::FileTooLarge => "invalid or oversized generated file".to_string(),
-        _ => e.to_string(),
+    let bytes = cpt_client::files::read_file_at_most(file, limit as u64).map_err(|e| {
+        if cpt_client::files::too_large(&e).is_some() {
+            format!("{}: invalid or oversized generated file", file.display())
+        } else {
+            e.to_string()
+        }
     })?;
     let bytes = if ext == "png" {
         generation_api::as_png(bytes)?

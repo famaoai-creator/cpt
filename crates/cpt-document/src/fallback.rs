@@ -1,5 +1,4 @@
 use crate::model::{DocumentRead, DocumentSection, ReadOutput};
-use std::io::Read;
 use std::path::Path;
 
 fn unescape(s: &str) -> String {
@@ -78,11 +77,13 @@ fn entries(path: &Path) -> Result<Vec<(String, String)>, String> {
             continue;
         }
         let limit = remaining.min(16 * 1024 * 1024);
-        let mut data = Vec::new();
-        entry.take(limit as u64 + 1).read_to_end(&mut data).map_err(|e| format!("{name}: {e}"))?;
-        if data.len() > limit {
-            return Err(format!("{name}: OOXML text exceeds the fallback reader limit. Split the document into smaller parts"));
-        }
+        let data = cpt_client::files::read_at_most(entry, limit as u64).map_err(|e| {
+            if cpt_client::files::too_large(&e).is_some() {
+                format!("{name}: OOXML text exceeds the fallback reader limit. Split the document into smaller parts")
+            } else {
+                format!("{name}: {e}")
+            }
+        })?;
         remaining -= data.len();
         out.push((name, String::from_utf8_lossy(&data).into_owned()));
     }

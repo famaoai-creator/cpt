@@ -87,6 +87,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             Ok(ExitCode::SUCCESS)
         }
         ["audit", "follow", rest @ ..] => {
+            let mut previous = None;
             let (mut from, mut dir, mut until_now, mut only) = (None, None, false, None);
             let mut it = rest.iter();
             while let Some(arg) = it.next() {
@@ -96,6 +97,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                         from = Some(v.parse::<usize>().map_err(|_| format!("--from needs a line number (0 or more), not '{v}'"))?)
                     }
                     // A program that runs and ends (a tick): the lines there are now, then stop.
+                    "--after-hash" => previous = Some(*it.next().ok_or("--after-hash needs the preceding hash")?),
                     "--until-now" => until_now = true,
                     "--compartment" => only = Some(cpt::CompartmentId::new(it.next().ok_or("--compartment needs a name")?)?),
                     d if dir.is_none() => dir = Some(d),
@@ -103,15 +105,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                 }
             }
             let root = root_of(dir, &cwd)?;
-            match only {
-                // Only the compartment's own lines, so a program of one compartment does
-                // not read the others' (their places and hashes).
-                Some(c) => {
-                    let mut out = Only { c: c.as_str().to_owned(), inner: std::io::stdout(), buf: Vec::new() };
-                    cpt::audit::follow_while(&root, from, &mut out, &mut |_| !until_now)?;
-                }
-                None => cpt::audit::follow_while(&root, from, &mut std::io::stdout(), &mut |_| !until_now)?,
-            }
+            cpt::audit::follow_checked(&root, from, previous, only.as_ref(), &mut std::io::stdout(), &mut |_| !until_now)?;
             Ok(ExitCode::SUCCESS)
         }
         ["audit", "show", rest @ ..] => {
@@ -312,29 +306,5 @@ pub(crate) fn hold_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(usage_of(&a)),
-    }
-}
-
-/// Passes on the lines of `cpt audit follow` whose event is of compartment `c`.
-struct Only {
-    c: String,
-    inner: std::io::Stdout,
-    buf: Vec<u8>,
-}
-
-impl std::io::Write for Only {
-    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.buf.extend_from_slice(b);
-        while let Some(i) = self.buf.iter().position(|x| *x == b'\n') {
-            let line: Vec<u8> = self.buf.drain(..=i).collect();
-            let keep = serde_json::from_slice::<serde_json::Value>(&line).is_ok_and(|v| v["event"]["compartment"] == self.c.as_str());
-            if keep {
-                self.inner.write_all(&line)?;
-            }
-        }
-        Ok(b.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.inner.flush()
     }
 }

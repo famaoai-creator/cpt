@@ -176,12 +176,11 @@ fn the_stop_hook_tells_a_session_of_new_messages_once() {
     let env = cpt::hook::HookEnv { run: Some("run-2-2"), ..Default::default() };
     let input = json!({ "hook_event_name": "Stop", "cwd": t.root.join("company-b"), "session_id": "c" }).to_string();
     let cwd = t.root.join("company-b");
-    assert_eq!(cpt::hook::stop(&input, &env, &cwd).unwrap().stdout, None, "nothing came: it stops");
+    assert_eq!(cpt::hook::stop(&input, &env, &cwd), Some(cpt::adapter::HookEventAnswer::Quiet), "nothing came: it stops");
     cpt::mail::send(&t.root, &t.b, "run-1-1", "x", "run-2-2", "hi").unwrap();
-    let out: Value = serde_json::from_str(&cpt::hook::stop(&input, &env, &cwd).unwrap().stdout.unwrap()).unwrap();
-    assert_eq!(out["decision"], "block");
-    assert!(out["reason"].as_str().unwrap().contains("talk_inbox"));
-    assert_eq!(cpt::hook::stop(&input, &env, &cwd).unwrap().stdout, None, "told once, even if not read");
+    let Some(cpt::adapter::HookEventAnswer::TellBeforeStop { reason }) = cpt::hook::stop(&input, &env, &cwd) else { panic!("messages hold the stop once") };
+    assert!(reason.contains("talk_inbox"));
+    assert_eq!(cpt::hook::stop(&input, &env, &cwd), Some(cpt::adapter::HookEventAnswer::Quiet), "told once, even if not read");
     assert!(cpt::hook::stop(&json!({ "hook_event_name": "PreToolUse" }).to_string(), &env, &cwd).is_none(), "only Stop");
 }
 

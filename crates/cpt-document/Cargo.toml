@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+cpt-client = { path = "../cpt-client" }
 office_oxide = "=0.1.17"
 pdf_oxide = { version = "=0.3.78", default-features = false, features = ["legacy-crypto", "rendering"] }
 scraper = "=0.29.0"

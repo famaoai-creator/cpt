@@ -5,7 +5,7 @@
 //! text; anything that does not look like mainstream PresentationML is an error,
 //! never a guess.
 
-use std::io::{Cursor, Read, Write};
+use std::io::{Cursor, Write};
 
 const MAX_PARTS: usize = 4_000;
 const MAX_PART_BYTES: usize = 64 * 1024 * 1024;
@@ -22,11 +22,13 @@ fn zip_parts(input: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
             continue;
         }
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-        let mut bytes = Vec::new();
-        entry.take((MAX_PART_BYTES + 1) as u64).read_to_end(&mut bytes).map_err(|e| format!("{name}: {e}"))?;
-        if bytes.len() > MAX_PART_BYTES {
-            return Err(format!("{name} exceeds 64 MiB"));
-        }
+        let bytes = cpt_client::files::read_at_most(entry, MAX_PART_BYTES as u64).map_err(|e| {
+            if cpt_client::files::too_large(&e).is_some() {
+                format!("{name} exceeds 64 MiB")
+            } else {
+                format!("{name}: {e}")
+            }
+        })?;
         out.push((name, bytes));
     }
     Ok(out)

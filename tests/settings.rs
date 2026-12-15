@@ -26,7 +26,7 @@ fn write(t: &Tree, run: &str, file: &Path) -> Option<String> {
     let payload =
         json!({ "cwd": t.root.join("b"), "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": { "file_path": file } });
     let env = hook::HookEnv { session: Some("company-b"), run: Some(run), agent_home: Some(&t.home), ..Default::default() };
-    hook::pre_tool_use(&payload.to_string(), &env).map(|o| hook::denied_reason(&o).unwrap_or(o))
+    test_hook::pre_tool_use(&payload.to_string(), &env).map(|o| cpt::adapter::claude_denied_reason(&o).unwrap_or(o))
 }
 
 #[test]
@@ -84,3 +84,6 @@ fn a_fingerprint_names_each_file_in_a_folder() {
     assert_eq!(f.len(), 2);
     assert!(f.contains_key(&t.home.join("rules/a.rules").display().to_string()));
 }
+
+#[path = "support/hook.rs"]
+mod test_hook;

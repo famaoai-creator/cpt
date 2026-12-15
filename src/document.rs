@@ -81,7 +81,7 @@ where
                 tags.insert(Source { agreement: a.clone(), owner: owner.clone() });
             }
         }
-        if let (Some(key), Some(root)) = (who.run.or(who.claude_session), out_target.location.root()) {
+        if let (Some(key), Some(root)) = (who.run.or(who.agent_session), out_target.location.root()) {
             tags.extend(origin::of_session(root, key)?);
         }
         out_decision.origin = tags;
@@ -107,16 +107,13 @@ where
     if !out.parent().is_some_and(Path::is_dir) {
         return Err(format!("{}'s folder does not exist; make it first", out.display()).into());
     }
-    // Appear whole: write a sibling temporary file, then rename over the target's
-    // place. The pre-checked non-existence is checked once more at the last moment.
-    let tmp = out.with_file_name(format!(".{}.cpt-tmp-{}", out.file_name().and_then(|n| n.to_str()).unwrap_or("out"), std::process::id()));
-    std::fs::write(&tmp, &result.bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    if out.exists() && !request.force {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{} appeared while writing; nothing overwritten", out.display()).into());
-    }
-    if let Err(e) = std::fs::rename(&tmp, &out) {
-        let _ = std::fs::remove_file(&tmp);
+    // Appear whole, and make the last non-existence check the same filesystem step as
+    // publishing: another writer cannot slip between them.
+    let written = if request.force { cpt_client::files::replace(&out, &result.bytes) } else { cpt_client::files::create_new(&out, &result.bytes) };
+    if let Err(e) = written {
+        if !request.force && e.kind() == std::io::ErrorKind::AlreadyExists {
+            return Err(format!("{} appeared while writing; nothing overwritten", out.display()).into());
+        }
         return Err(format!("{}: {e}", out.display()).into());
     }
 

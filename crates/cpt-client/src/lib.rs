@@ -121,19 +121,87 @@ pub fn now_unix() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// `YYYY-MM-DDThh:mm:ssZ` (UTC) for a unix time. The conversion is cpt-core's one
+/// implementation; programs outside the core use it through this client.
+pub fn rfc3339_unix(unix: i64) -> String {
+    cpt_core::clock::rfc3339(unix)
+}
+
+/// Bytes as lowercase hexadecimal, without separators.
+pub fn hex(bytes: impl AsRef<[u8]>) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let bytes = bytes.as_ref();
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// `len` random bytes from the operating system.
+pub fn random_bytes(len: usize) -> Result<Vec<u8>, String> {
+    let mut bytes = vec![0u8; len];
+    getrandom::getrandom(&mut bytes).map_err(|e| format!("no randomness: {e}"))?;
+    Ok(bytes)
+}
+
+/// `len` random bytes from the operating system, as lowercase hexadecimal.
+pub fn random_hex(len: usize) -> Result<String, String> {
+    random_bytes(len).map(hex)
+}
+
+/// `prefix` and a random version-4 UUID (`prefix8f3c2a1e-…`).
+pub fn uuid4(prefix: &str) -> Result<String, String> {
+    let mut bytes = random_bytes(16)?;
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let h = hex(bytes);
+    Ok(format!("{prefix}{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
+}
+
 /// The SHA-256 of `bytes` as cpt writes hashes everywhere: 64 lowercase hex digits.
 pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     use sha2::Digest;
     format!("{:x}", sha2::Sha256::digest(bytes.as_ref()))
 }
 
+/// SHA-256 over bytes that arrive in pieces, finishing as [`sha256_hex`] writes it.
+/// Large streams use this instead of reimplementing the hash or its hex form locally.
+#[derive(Default)]
+pub struct Sha256(sha2::Sha256);
+
+impl Sha256 {
+    pub fn new() -> Sha256 {
+        Sha256(<sha2::Sha256 as sha2::Digest>::new())
+    }
+
+    pub fn update(&mut self, bytes: impl AsRef<[u8]>) {
+        sha2::Digest::update(&mut self.0, bytes);
+    }
+
+    pub fn finish_hex(self) -> String {
+        format!("{:x}", sha2::Digest::finalize(self.0))
+    }
+}
+
+impl std::io::Write for Sha256 {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// [`sha256_hex`] of the file at `path`, read in pieces: any size, in constant memory.
 pub fn sha256_file(path: &std::path::Path) -> Result<String, String> {
-    use sha2::Digest;
     let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut hash = sha2::Sha256::new();
+    let mut hash = Sha256::new();
     std::io::copy(&mut file, &mut hash).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(hash.finish_hex())
 }
 
 /// Whether `text` is a SHA-256 as [`sha256_hex`] writes it: 64 lowercase hex digits. Every
@@ -214,7 +282,6 @@ pub mod files {
     use std::fs::{File, TryLockError};
     use std::io::{self, BufRead, Read, Write};
     use std::path::Path;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     /// What was read went past its limit: nothing of it is used (it is never cut short).
     /// Carried in an [`io::Error`] of kind [`io::ErrorKind::FileTooLarge`] (a stream's too);
@@ -266,10 +333,18 @@ pub mod files {
         })
     }
 
+    /// All of `r` as UTF-8 text, when it is at most `limit` bytes.
+    pub fn read_string_at_most(r: impl Read, limit: u64) -> io::Result<String> {
+        String::from_utf8(read_at_most(r, limit)?).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "not UTF-8 text"))
+    }
+
     /// [`read_file_at_most`] as UTF-8 text.
     pub fn read_text_at_most(path: &Path, limit: u64) -> io::Result<String> {
-        String::from_utf8(read_file_at_most(path, limit)?)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, format!("{}: not UTF-8 text", path.display())))
+        File::open(path).and_then(|f| read_string_at_most(f, limit)).map_err(|e| match too_large(&e) {
+            Some(_) => over(limit, Some(path)),
+            None if e.kind() == io::ErrorKind::InvalidData => io::Error::new(io::ErrorKind::InvalidData, format!("{}: not UTF-8 text", path.display())),
+            None => io::Error::new(e.kind(), format!("{}: {e}", path.display())),
+        })
     }
 
     /// The next line of `r` without its `\n` (and a `\r` before it), when the line is at most
@@ -293,38 +368,65 @@ pub mod files {
     }
 
     /// Put `bytes` in place of the file `path` at once: written whole (and synced) to a new
-    /// file of this write's own beside it, then renamed over `path`. A reader sees the old
-    /// file or the new one, never half of one; two writes at once each rename a whole file.
-    /// The temporary name is a dot-file ending in `.tmp` (intake skips dot-files, cleanup
-    /// removes old `.tmp` files).
+    /// file of this write's own beside it, then moved over `path` in one step. A reader sees
+    /// the old file or the new one, never half of one; two writes at once each publish a
+    /// whole file. The temporary name is a random dot-file ending in `.tmp` (intake skips
+    /// dot-files, cleanup removes old `.tmp` files); it is removed if the write fails.
     pub fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        write(path, bytes, false)
+        write(path, bytes, false, true)
     }
 
     /// [`replace`], the file readable by its owner only (on Unix, mode 600).
     pub fn replace_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
-        write(path, bytes, true)
+        write(path, bytes, true, true)
     }
 
-    fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
-        static N: AtomicU64 = AtomicU64::new(0);
-        let name = path.file_name().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "no file name"))?;
-        let n = N.fetch_add(1, Ordering::Relaxed);
-        let tmp = path.with_file_name(format!(".{}.{}-{n}.tmp", name.to_string_lossy(), std::process::id()));
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create_new(true);
+    /// Put `bytes` at `path` as [`replace`] does, but only when no file is there: the
+    /// existence check and the publish are one filesystem step. If `path` already exists,
+    /// nothing is overwritten and the error's kind is [`io::ErrorKind::AlreadyExists`].
+    pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+        write(path, bytes, false, false)
+    }
+
+    fn write(path: &Path, bytes: &[u8], private: bool, overwrite: bool) -> io::Result<()> {
+        if path.file_name().is_none() {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "no file name"));
+        }
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let mut build = tempfile::Builder::new();
+        build.prefix(".cpt-").suffix(".tmp");
         #[cfg(unix)]
-        if private {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
+        use std::os::unix::fs::PermissionsExt;
+        #[cfg(unix)]
+        {
+            // 666 is the ordinary file mode before umask; 600 keeps a private file private.
+            build.permissions(std::fs::Permissions::from_mode(if private { 0o600 } else { 0o666 }));
         }
         #[cfg(not(unix))]
         let _ = private;
-        let r = o.open(&tmp).and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all())).and_then(|_| std::fs::rename(&tmp, path));
-        if r.is_err() {
-            let _ = std::fs::remove_file(&tmp);
+        // A replacement keeps the replaced file's Unix mode: atomically putting a new file
+        // in its place must not widen a 0600 document to the umask's default. Other metadata
+        // (ownership outside the writer, ACLs, xattrs) is not carried by this byte replacement.
+        #[cfg(unix)]
+        let replaced_mode = (!private && overwrite)
+            .then(|| std::fs::symlink_metadata(path).ok().filter(|m| m.file_type().is_file()).map(|m| m.permissions().mode() & 0o777))
+            .flatten();
+        let mut tmp = build.tempfile_in(parent)?;
+        #[cfg(unix)]
+        if let Some(mode) = replaced_mode {
+            tmp.as_file().set_permissions(std::fs::Permissions::from_mode(mode))?;
         }
-        r
+        tmp.write_all(bytes)?;
+        tmp.as_file().sync_all()?;
+        // tempfile's persist replaces an existing target on Windows too; plain rename does not.
+        // persist_noclobber uses a no-replace rename where the OS has one, so existence is
+        // not a separate check that another writer can race.
+        if overwrite {
+            tmp.persist(path).map_err(|e| e.error)?;
+        } else {
+            tmp.persist_noclobber(path).map_err(|e| e.error)?;
+        }
+        Ok(())
     }
 
     /// An open file whose OS lock this holds, let go when this is dropped. The lock is taken
@@ -714,7 +816,7 @@ impl Cpt {
 
     /// The state of program `ext` for `scope` (a compartment, or [`OPERATOR`]).
     pub fn store(&self, ext: &str, scope: &str) -> Store {
-        Store { cpt: self.clone(), ext: ext.into(), scope: scope.into(), tree_local: false, grant: None }
+        Store { cpt: self.clone(), ext: ext.into(), scope: scope.into(), tree_local: false, grant: None, operation_id: None }
     }
 
     /// Program `ext`'s questions to the person.
@@ -1019,12 +1121,12 @@ impl Statement {
     }
     /// Kept only if exactly `n` rows changed.
     pub fn changed(mut self, n: usize) -> Statement {
-        self.expect = Some(json!({ "changed": n }));
+        self.expect.get_or_insert_with(|| json!({}))["changed"] = json!(n);
         self
     }
     /// Kept only if it returns rows (`true`) or none (`false`).
     pub fn rows(mut self, some: bool) -> Statement {
-        self.expect = Some(json!({ "rows": some }));
+        self.expect.get_or_insert_with(|| json!({}))["rows"] = json!(some);
         self
     }
     fn json(&self) -> Value {
@@ -1061,9 +1163,16 @@ pub struct Store {
     scope: String,
     tree_local: bool,
     grant: Option<String>,
+    operation_id: Option<String>,
 }
 
 impl Store {
+    /// Use a fresh ID for one operator write. Reuse it only to retry that exact request.
+    pub fn operation_id(mut self, id: &str) -> Self {
+        self.operation_id = Some(id.to_owned());
+        self
+    }
+
     /// For the operator's scope: keep it per managed tree too. (A compartment's state is
     /// always per tree.)
     pub fn tree_local(mut self) -> Self {
@@ -1092,6 +1201,9 @@ impl Store {
 
     fn req(&self, op: &str) -> Value {
         let mut request = json!({ "schema": "cpt.store/1", "op": op, "ext": self.ext, "scope": self.scope });
+        if let Some(id) = &self.operation_id {
+            request["operation_id"] = json!(id);
+        }
         if self.tree_local {
             request["tree_local"] = json!(true);
         }
@@ -1563,6 +1675,10 @@ mod sha256_tests {
         let bytes: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
         std::fs::write(&p, &bytes).unwrap();
         assert_eq!(sha256_file(&p).unwrap(), sha256_hex(&bytes));
+        let mut stream = crate::Sha256::new();
+        stream.update(&bytes[..100]);
+        std::io::Write::write_all(&mut stream, &bytes[100..]).unwrap();
+        assert_eq!(stream.finish_hex(), sha256_hex(&bytes));
         std::fs::remove_file(&p).unwrap();
         let e = sha256_file(&p).unwrap_err();
         assert!(e.starts_with(&p.display().to_string()), "{e}");
@@ -1571,7 +1687,7 @@ mod sha256_tests {
 
 #[cfg(test)]
 mod bounded_read_tests {
-    use super::files::{read_at_most, read_file_at_most, read_line_at_most, read_text_at_most, too_large};
+    use super::files::{read_at_most, read_file_at_most, read_line_at_most, read_string_at_most, read_text_at_most, too_large};
     use std::io::{BufReader, ErrorKind};
 
     #[test]
@@ -1606,6 +1722,14 @@ mod bounded_read_tests {
     }
 
     #[test]
+    fn a_text_reader_is_utf8_whole_and_bounded() {
+        assert_eq!(read_string_at_most(&b"hello"[..], 5).unwrap(), "hello");
+        assert_eq!(read_string_at_most("あ".as_bytes(), 3).unwrap(), "あ");
+        assert!(too_large(&read_string_at_most(&b"abcdef"[..], 5).unwrap_err()).is_some());
+        assert_eq!(read_string_at_most(&b"\xff"[..], 5).unwrap_err().kind(), ErrorKind::InvalidData);
+    }
+
+    #[test]
     fn lines_are_read_one_by_one_up_to_their_limit() {
         let mut r = BufReader::new(&b"ab\r\ncd\n\nlast"[..]);
         let mut seen = Vec::new();
@@ -1621,5 +1745,79 @@ mod bounded_read_tests {
         }
         let e = read_line_at_most(&mut BufReader::new(&b"\xff\n"[..]), 4).unwrap_err();
         assert!(e.kind() == ErrorKind::InvalidData && too_large(&e).is_none());
+    }
+}
+
+#[cfg(test)]
+mod atomic_write_tests {
+    use super::files::{create_new, replace, replace_private};
+    use std::path::Path;
+
+    #[test]
+    fn a_file_is_replaced_whole_and_no_temporary_file_is_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, b"old").unwrap();
+        replace(&path, b"new").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        replace(&path, b"").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        let names: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["state.json"], "only the target remains");
+    }
+
+    #[test]
+    fn create_writes_once_and_refuses_to_clobber() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("once.json");
+        create_new(&path, b"first").unwrap();
+        let e = create_new(&path, b"second").unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        let names: Vec<String> = std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, ["once.json"], "only the target remains");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_replacement_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("secret.json");
+        replace_private(&path, b"secret").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_file_keeps_its_unix_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("document.txt");
+        std::fs::write(&path, b"old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        replace(&path, b"new").unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    #[test]
+    fn a_path_without_a_file_name_is_refused() {
+        assert_eq!(replace(Path::new(""), b"x").unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+    }
+}
+
+#[cfg(test)]
+mod common_format_tests {
+    #[test]
+    fn hex_random_and_uuid_have_the_shared_forms() {
+        assert_eq!(super::hex([0, 15, 16, 255]), "000f10ff");
+        assert_eq!(super::rfc3339_unix(0), "1970-01-01T00:00:00Z");
+        let h = super::random_hex(16).unwrap();
+        assert_eq!(h.len(), 32);
+        assert!(h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        let u = super::uuid4("x-").unwrap();
+        assert_eq!(u.len(), 38);
+        assert_eq!(u.as_bytes()[2 + 14], b'4');
+        assert!(matches!(u.as_bytes()[2 + 19], b'8' | b'9' | b'a' | b'b'));
     }
 }
