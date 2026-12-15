@@ -797,6 +797,10 @@ fn unaccounted_cleared(root: &Path, c: &Compartment, m: &Matter) -> Result<bool,
     Ok(cleared)
 }
 
+/// How the hold's reason begins when the state's write ended in error: a state's `lift`
+/// lifts only such a hold (see `lift_ended`).
+const DO_ERROR: &str = "its state's write (do) ended in error";
+
 /// Why the matter is held for its state's write, if it is: the write ended in error or its
 /// answer is unknown; or a write of the compartment cannot be told apart from it. An error is
 /// told in the connector's own words (its answer's `summary`), as the matter's record has them.
@@ -941,6 +945,84 @@ fn hold(root: &Path, state: &Path, c: &CompartmentId, m: &str, reason: &str) -> 
     crate::autonomy::hold(root, state, &format!("matter:{c}/{m}"), reason, "matter").map(|_| ())
 }
 
+/// The operator's source `sid`.
+fn source_of(config: &Path, srcs: Result<&BTreeMap<String, Source>, String>, sid: &str) -> Result<Source, String> {
+    srcs.and_then(|all| all.get(sid).cloned().ok_or_else(|| format!("no source '{sid}' in {}", config.join(SOURCES_FILE).display())))
+}
+
+/// Whether `src` is to be asked for `key` (`<matter>/<source>`) now: its `every` passed since
+/// it last was, or an event came since. Noted as asked when it is.
+fn due(c: &Compartment, src: &Source, pulled: &mut BTreeMap<String, i64>, key: String, now: i64) -> Result<bool, String> {
+    let every = src.every.as_deref().map(crate::intake::duration).transpose()?.unwrap_or(300);
+    let pushed = src.events.as_deref().and_then(|e| newest_event(c, e));
+    if pulled.get(&key).is_some_and(|t| now - t < every && pushed.is_none_or(|p| p < *t)) {
+        return Ok(false);
+    }
+    pulled.insert(key, now);
+    Ok(true)
+}
+
+/// [`pull`], with its line in the audit log: the outer error is the log's, the inner the pull's.
+#[allow(clippy::too_many_arguments)]
+fn pull_logged(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &Compartment,
+    m: &Matter,
+    sid: &str,
+    src: &Source,
+    wanted: &[String],
+) -> Result<Result<usize, String>, String> {
+    let r = pull(root, config, state, c, m, sid, src, wanted);
+    audit::append(
+        root,
+        &json!({ "tool": "cpt matter", "access": "matter-source", "allowed": r.is_ok(), "compartment": c.id.as_str(),
+                 "matter": m.id, "source": sid, "facts": r.as_ref().ok(), "error": r.as_ref().err().map(|e| crate::intake::error_class(e)) }),
+    )?;
+    Ok(r)
+}
+
+/// Lift hold `h` of matter `id` when what it was put for has ended: its state declares `lift`,
+/// cpt put the hold on this matter because the state's write ended in error with the declared
+/// words, and the declared source, asked when due as for any matter, now records the fact with
+/// the declared values. Any other hold is left alone. Once lifted, the write is asked again
+/// (when reversible: see `do_already_asked`).
+#[allow(clippy::too_many_arguments)]
+fn lift_ended(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &Compartment,
+    p: &Process,
+    id: &str,
+    h: &crate::autonomy::Hold,
+    srcs: Result<&BTreeMap<String, Source>, String>,
+    pulled: &mut BTreeMap<String, i64>,
+    now: i64,
+) -> Result<(), String> {
+    let m = load(root, &c.id)?.remove(id).ok_or("a matter left the log")?;
+    let Some(l) = p.state.get(&m.state).and_then(|s| s.lift.as_ref()) else { return Ok(()) };
+    let ours = h.scope == format!("matter:{}/{id}", c.id) && h.by == "matter" && h.reason.starts_with(DO_ERROR) && h.reason.contains(l.said.as_str());
+    // A fact of the same second as the hold may be older than what it was put for.
+    if !ours || crate::clock::parse(&h.at).is_none_or(|at| now <= at) {
+        return Ok(());
+    }
+    let Some(Ok(From::Source(sid))) = p.fact.get(&l.fact).map(crate::process::FactDecl::origin) else { return Ok(()) };
+    let src = source_of(config, srcs, &sid)?;
+    if !due(c, &src, pulled, format!("{id}/{sid}"), now)? {
+        return Ok(());
+    }
+    let before = m.facts.iter().map(|f| f.seq).max().unwrap_or(0);
+    pull_logged(root, config, state, c, &m, &sid, &src, std::slice::from_ref(&l.fact))??;
+    let m = load(root, &c.id)?.remove(id).ok_or("a matter left the log")?;
+    if m.facts.iter().any(|f| f.seq > before && f.name == l.fact && cpt_work::matter::matches(&m, &l.is, &f.value)) {
+        let is = serde_json::to_string(&l.is).unwrap_or_default();
+        crate::autonomy::unhold_ended(root, state, h, "cpt", &format!("source '{sid}' says {} {is}: what the hold was for has ended", l.fact))?;
+    }
+    Ok(())
+}
+
 /// One pass over every compartment's matters: open matters for new items, ask sources,
 /// pass edges whose causes are recorded, hold what overstays. What it did, as JSON.
 pub fn tick(root: &Path, config: &Path, state: &Path, now: i64) -> Result<Value, String> {
@@ -1020,7 +1102,12 @@ fn tick_one(
     let mut pulled: BTreeMap<String, i64> = fs::read(&pulled_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let actives: Vec<String> = load(root, &c.id)?.into_values().filter(|m| m.process == name && m.status == Status::Active).map(|m| m.id).collect();
     for id in actives {
-        if crate::autonomy::held(state, &scopes(&c.id, name, &id))?.is_some() {
+        if let Some(h) = crate::autonomy::held(state, &scopes(&c.id, name, &id))? {
+            // A hold cpt put for an error that has ended since is lifted (the state's `lift`);
+            // the matter goes on at the next tick.
+            if let Err(e) = lift_ended(root, config, state, c, &p, &id, &h, srcs.clone(), &mut pulled, now) {
+                errors.push(json!({ "matter": id, "error": e }));
+            }
             continue;
         }
         // A state-entry write whose first request failed before an envelope existed is
@@ -1058,28 +1145,17 @@ fn tick_one(
             }
         }
         for (sid, wanted) in by_source {
-            let key = format!("{id}/{sid}");
-            let r = srcs.clone().and_then(|all| all.get(&sid).cloned().ok_or_else(|| format!("no source '{sid}' in {}", config.join(SOURCES_FILE).display())));
-            let src = match r {
+            let src = match source_of(config, srcs.clone(), &sid) {
                 Ok(s) => s,
                 Err(e) => {
                     errors.push(json!({ "matter": id, "error": e }));
                     continue;
                 }
             };
-            let every = src.every.as_deref().map(crate::intake::duration).transpose()?.unwrap_or(300);
-            let pushed = src.events.as_deref().and_then(|e| newest_event(c, e));
-            if pulled.get(&key).is_some_and(|t| now - t < every && pushed.is_none_or(|p| p < *t)) {
+            if !due(c, &src, &mut pulled, format!("{id}/{sid}"), now)? {
                 continue;
             }
-            pulled.insert(key, now);
-            let r = pull(root, config, state, c, &m, &sid, &src, &wanted);
-            audit::append(
-                root,
-                &json!({ "tool": "cpt matter", "access": "matter-source", "allowed": r.is_ok(), "compartment": c.id.as_str(),
-                                         "matter": id, "source": sid, "facts": r.as_ref().ok(), "error": r.as_ref().err().map(|e| crate::intake::error_class(e)) }),
-            )?;
-            if let Err(e) = r {
+            if let Err(e) = pull_logged(root, config, state, c, &m, &sid, &src, &wanted)? {
                 errors.push(json!({ "matter": id, "source": sid, "error": e }));
             }
         }

@@ -161,7 +161,7 @@ mod zone;
 
 pub use cedar_text::{as_cedar, binding};
 pub use decide::{consider, decide, gather, goes_on, ledger, live_on, person_decided, record, still_live, Ask, Considered, Decided, Outcome, Ready};
-pub use holds::{check_scope, held, hold, holds, unhold, unhold_by_rule, Hold};
+pub use holds::{check_scope, held, hold, holds, unhold, unhold_by_rule, unhold_ended, Hold};
 pub use kernel::Facts;
 pub use load::load;
 pub use matching::{scope_compartment, scopes_of};
