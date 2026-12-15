@@ -359,11 +359,13 @@ pub fn confirm_start(root: &Path, id: &CompartmentId, run: &str) -> Result<(), S
 
 /// Record that session `run` ended (Claude Code's `SessionEnd`), once.
 pub fn end(root: &Path, run: &str, reason: &str) -> Result<(), String> {
+    let Some(r) = runs(root)?.into_iter().find(|r| r.run == run) else { return Ok(()) };
+    let _capture = origin::disclosure_lock(root, &r.compartment)?;
+    // Looked at under the lock: two that end the same launch at once (a sweep and the
+    // starter's close, both stopping a talk peer) record its end once.
     if runs(root)?.iter().any(|r| r.run == run && r.status != RunStatus::Running) {
         return Ok(());
     }
-    let Some(r) = runs(root)?.into_iter().find(|r| r.run == run) else { return Ok(()) };
-    let _capture = origin::disclosure_lock(root, &r.compartment)?;
     event(root, json!({ "tool": "cpt run", "access": "session", "event": "end", "compartment": r.compartment, "run": run, "reason": reason }))
 }
 
@@ -825,6 +827,31 @@ mod tests {
         assert!(!same_process(Some("t1"), || Some("t2".into())), "a later process given the same pid");
         assert!(same_process(Some("t1"), || None), "the start time could not be read: not taken as gone");
         assert!(same_process(None, || Some("t2".into())));
+    }
+
+    #[test]
+    fn a_launch_ended_by_two_at_once_has_one_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join(crate::label::ROOT_FILE), "").unwrap();
+        let id = CompartmentId::new("company-a").unwrap();
+        new_compartment(&root, &id, "person:me").unwrap();
+        for n in 0..8 {
+            let run = format!("r{n}");
+            start(&root, &id, &run, "claude", std::process::id()).unwrap();
+            let both: Vec<_> = (0..2)
+                .map(|_| {
+                    let (root, run) = (root.clone(), run.clone());
+                    std::thread::spawn(move || end(&root, &run, "both").unwrap())
+                })
+                .collect();
+            for t in both {
+                t.join().unwrap();
+            }
+        }
+        let log = crate::audit::read(&root, None, None).unwrap();
+        let ends = log.iter().filter(|e| e["event"] == "end").count();
+        assert_eq!(ends, 8, "one end per launch");
     }
 
     #[test]
