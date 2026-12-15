@@ -139,6 +139,26 @@ fn call(c: &RwLock<Console>, method: &str, path: &str, body: Option<&Value>) -> 
     (r.status, serde_json::from_slice(&r.body).unwrap_or(Value::Null))
 }
 
+/// A grant as `cpt console grant` keeps it, for this test process (there is no terminal
+/// in tests). Only the accept check below uses it; the console runs cpt itself, so the
+/// process parentage the grant checks is the real one.
+fn plant_console_grant(t: &T, id: &str, secret: &str) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+    let grant = json!({
+        "id": id,
+        "sha256": cpt_client::sha256_hex(secret.as_bytes()),
+        "pid": std::process::id(),
+        "pid_started": null,
+        "root": t.root.canonicalize().unwrap(),
+        "by": "person:test",
+        "created": now,
+        "expires": now + 3600,
+    });
+    let dir = t.base.join("state/console-grants");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{id}.json")), grant.to_string()).unwrap();
+}
+
 fn view(c: &RwLock<Console>, t: &T) -> Value {
     view_of(c, &t.work)
 }
@@ -298,6 +318,209 @@ fn a_review_round_is_new_numbered_the_person_s_and_reworks_the_one_work() {
 }
 
 #[test]
+fn an_extension_program_is_registered_from_the_page_but_waits_for_accept() {
+    let _s = serial();
+    let t = T::new(true);
+    let c = t.console(true);
+    let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    plant_console_grant(&t, "g-0a1b", secret);
+    c.write().unwrap().source.person = Some(format!("g-0a1b.{secret}"));
+    let program = std::env::current_exe().unwrap();
+    let body = json!({
+        "name": "desk",
+        "title": "窓口",
+        "program": program,
+        "args": ["--settings", cpt_exe(), "panel"],
+        "timeout": 120,
+    });
+
+    // A view-only console cannot write the governed registration.
+    let nobody = t.console(false);
+    let (_, refused) = call(&nobody, "POST", "/api/extensions/panel", Some(&json!({ "name": "desk", "program": "invalid" })));
+    assert!(refused["problems"][0].as_str().unwrap().contains("acts for no one"), "{refused}");
+    let (st, v) = call(&nobody, "POST", "/api/extensions/panel", Some(&body));
+    assert_eq!((st, v["saved"].as_bool()), (200, Some(false)), "{v}");
+    assert!(v["problems"][0].as_str().unwrap().contains("acts for no one"), "{v}");
+    assert!(!t.base.join("config/ext/console.toml").is_file());
+
+    // A console that has started once has already established cpt's extension baseline
+    // (`cpt settings console` does that even when the registration itself is absent). Do
+    // the same here, so this write is a change the person must accept rather than cpt's
+    // first-use baseline.
+    let (ok, out) = t.cpt(None, &["ext", "status"]);
+    assert!(ok, "{out}");
+
+    // The person's console writes it through cpt. Before accept, the written file is shown
+    // as waiting rather than active; cpt still refuses to load it as settings.
+    let (st, v) = call(&c, "POST", "/api/extensions/panel", Some(&body));
+    assert_eq!((st, v["saved"].as_bool()), (200, Some(true)), "{v}");
+    let registration = t.base.join("config/ext/console.toml");
+    let first = fs::read_to_string(&registration).unwrap();
+    assert!(first.contains("[[panel]]") && first.contains("name = \"desk\"") && first.contains("timeout = 120"), "{first}");
+    let sha = cpt_client::sha256_file(&program).unwrap();
+    assert!(first.contains(&format!("sha256 = \"{sha}\"")), "{first}");
+    let (st, inv) = call(&c, "GET", "/api/extensions", None);
+    assert_eq!(st, 200, "{inv}");
+    let desk = inv["panels"].as_array().unwrap().iter().find(|p| p["name"] == "desk").unwrap();
+    assert_eq!(desk["state"], "waiting", "{inv}");
+    assert_eq!(desk["program_state"], "matches", "{inv}");
+    let (ok, settings) = t.cpt(None, &["settings", "console"]);
+    assert!(!ok && settings.contains("accept"), "{settings}");
+
+    // The same name is not overwritten silently; an explicit replace is. Bad names,
+    // relative programs and non-numeric timeouts are refused before anything is written.
+    let before = fs::read_to_string(&registration).unwrap();
+    let (_, v) = call(&c, "POST", "/api/extensions/panel", Some(&body));
+    assert_eq!(v["saved"], false, "{v}");
+    assert!(v["problems"][0].as_str().unwrap().contains("already registered"), "{v}");
+    assert_eq!(fs::read_to_string(&registration).unwrap(), before);
+    for patch in [json!({ "name": "Desk" }), json!({ "program": "target/debug/cpt-desk" }), json!({ "timeout": "soon" })] {
+        let mut bad = body.clone();
+        for (k, v) in patch.as_object().unwrap() {
+            bad[k] = v.clone();
+        }
+        let (_, v) = call(&c, "POST", "/api/extensions/panel", Some(&bad));
+        assert_eq!(v["saved"], false, "{patch}: {v}");
+    }
+
+    let mut again = body.clone();
+    again["replace"] = json!(true);
+    again["title"] = json!("窓口とスレッド");
+    let (_, v) = call(&c, "POST", "/api/extensions/panel", Some(&again));
+    assert_eq!(v["saved"], true, "{v}");
+    let text = fs::read_to_string(&registration).unwrap();
+    assert!(text.contains("title = \"窓口とスレッド\""), "{text}");
+    assert_eq!(text.matches("name = \"desk\"").count(), 1, "{text}");
+
+    // The two panels a layout needs can be written in one governed change, so one accept
+    // makes the pair usable. A repeated name inside that change is refused before writing.
+    let pair = json!({
+        "panels": [
+            { "name": "desk-chat", "title": "会話", "program": program, "args": ["--settings", cpt_exe(), "panel", "chat"], "timeout": 120 },
+            { "name": "desk-extra", "title": "補助", "program": program, "args": ["--settings", cpt_exe(), "panel"], "timeout": 120 },
+        ]
+    });
+    let before_pair = fs::read_to_string(&registration).unwrap();
+    let mut duplicated = pair.clone();
+    duplicated["panels"][1]["name"] = json!("desk-chat");
+    let (_, v) = call(&c, "POST", "/api/extensions/panels", Some(&duplicated));
+    assert_eq!(v["saved"], false, "{v}");
+    assert_eq!(fs::read_to_string(&registration).unwrap(), before_pair);
+    let (_, v) = call(&c, "POST", "/api/extensions/panels", Some(&pair));
+    assert_eq!(v["saved"], true, "{v}");
+    let text = fs::read_to_string(&registration).unwrap();
+    assert!(text.contains("name = \"desk-chat\"") && text.contains("name = \"desk-extra\""), "{text}");
+
+    // Voice is the same governed registration, and accept then makes the settings readable.
+    let voice = json!({ "program": program, "args": ["--settings", cpt_exe(), "transcribe-utterance", "local"], "timeout": 60 });
+    let (_, v) = call(&c, "POST", "/api/extensions/voice", Some(&voice));
+    assert_eq!(v["saved"], true, "{v}");
+    assert!(fs::read_to_string(&registration).unwrap().contains("[voice]"));
+    let (st, v) = call(&c, "POST", "/api/act", Some(&json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept"] }, "input": {} })));
+    assert_eq!(st, 200, "{v}");
+    let (ok, settings) = t.cpt(None, &["settings", "console"]);
+    assert!(ok, "{settings}");
+    let settings: Value = serde_json::from_str(&settings).unwrap();
+    assert_eq!(settings["settings"]["panel"][0]["name"], "desk", "{settings}");
+    assert_eq!(settings["settings"]["voice"]["command"].as_array().unwrap()[0].as_str(), program.to_str(), "{settings}");
+}
+
+#[test]
+fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() {
+    let _s = serial();
+    let t = T::new(true);
+    let c = t.console(true);
+    let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    plant_console_grant(&t, "g-f012", secret);
+    c.write().unwrap().source.person = Some(format!("g-f012.{secret}"));
+    // Establish cpt's extension baseline, so the install below is a change the person accepts.
+    let (ok, out) = t.cpt(None, &["ext", "status"]);
+    assert!(ok, "{out}");
+
+    let (st, avail) = call(&c, "GET", "/api/forms/available", None);
+    assert_eq!(st, 200, "{avail}");
+    let desk = avail["items"].as_array().unwrap().iter().find(|f| f["project"] == "desk").unwrap_or_else(|| panic!("{avail}"));
+    assert_eq!(desk["state"], "not-installed", "{desk}");
+    assert_eq!(desk["settings_file"], "ext/desk.toml", "{desk}");
+
+    // View-only is refused before the governed file changes.
+    let nobody = t.console(false);
+    let (st, v) = call(&nobody, "POST", "/api/forms/install", Some(&json!({ "project": "desk" })));
+    assert_eq!((st, v["saved"].as_bool()), (200, Some(false)), "{v}");
+
+    let (st, v) = call(&c, "POST", "/api/forms/install", Some(&json!({ "project": "desk", "sha256": "0".repeat(64) })));
+    assert_eq!((st, v["saved"].as_bool()), (200, Some(false)), "{v}");
+    assert!(!t.base.join("config/ext/console/forms/desk.json").exists());
+
+    let (st, v) = call(&c, "POST", "/api/forms/install", Some(&json!({ "project": "desk", "sha256": desk["sha256"] })));
+    assert_eq!((st, v["saved"].as_bool(), v["accept"].as_bool()), (200, Some(true), Some(true)), "{v}");
+    let registration = t.base.join("config/ext/console.toml");
+    let text = fs::read_to_string(&registration).unwrap();
+    assert!(text.contains("[[form]]") && text.contains("name = \"project-desk\"") && text.contains("console/forms/desk.json"), "{text}");
+    let asset = t.base.join("config/ext/console/forms/desk.json");
+    assert!(asset.is_file(), "the pinned form is installed beside the registration");
+    let sha = cpt_client::sha256_file(&asset).unwrap();
+    assert!(text.contains(&format!("sha256 = \"{sha}\"")), "{text}");
+
+    // Before the explicit accept, cpt still refuses to load the changed registration as settings.
+    let (ok, settings) = t.cpt(None, &["settings", "console"]);
+    assert!(!ok && settings.contains("accept"), "{settings}");
+    let (st, forms) = call(&c, "GET", "/api/forms", None);
+    assert_eq!(st, 200, "{forms}");
+    let pending = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
+    assert_eq!((forms["accepted"].as_bool(), pending["form"]["file"].as_str()), (Some(false), Some("ext/desk.toml")), "{forms}");
+
+    let (st, v) = call(&c, "POST", "/api/act", Some(&json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept"] }, "input": {} })));
+    assert_eq!(st, 200, "{v}");
+    let (st, forms) = call(&c, "GET", "/api/forms", None);
+    assert_eq!(st, 200, "{forms}");
+    let form = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
+    assert_eq!(form["form"]["file"], "ext/desk.toml", "{form}");
+    let (st, avail) = call(&c, "GET", "/api/forms/available", None);
+    assert_eq!(st, 200, "{avail}");
+    let desk = avail["items"].as_array().unwrap().iter().find(|f| f["project"] == "desk").unwrap();
+    assert_eq!(desk["state"], "current", "{desk}");
+
+    // The form then writes desk's own settings as values: the compartment's folder, the
+    // thread roles and the state scopes. An object the page drew but the person did not use
+    // does not become an empty TOML table.
+    let sha = form["sha256"].as_str().unwrap_or_default().to_owned();
+    let folder = t.root.join("b").canonicalize().unwrap().to_string_lossy().into_owned();
+    let values = json!({
+        "desks": { "example-co": { "folder": folder, "roles": ["writer"], "improve": {} } },
+        "cpt": { "scopes": ["example-co"] },
+    });
+    let (st, v) = call(&c, "PUT", "/api/forms/project-desk", Some(&json!({ "values": values, "if_sha256": sha })));
+    assert_eq!((st, v["saved"].as_bool(), v["accept"].as_bool()), (200, Some(true), Some(true)), "{v}");
+    let settings = fs::read_to_string(t.base.join("config/ext/desk.toml")).unwrap();
+    assert!(settings.contains("[desks.example-co]") && settings.contains("roles = [\"writer\"]"), "{settings}");
+    assert!(settings.contains("[cpt]") && settings.contains("scopes = [\"example-co\"]"), "{settings}");
+    assert!(!settings.contains("[improve]"), "{settings}");
+
+    // While that save waits for accept, the form stays visible for review (disabled in the
+    // page), rather than turning into "no forms". Accepting makes the same values active.
+    let (st, forms) = call(&c, "GET", "/api/forms", None);
+    assert_eq!(st, 200, "{forms}");
+    let pending = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
+    assert_eq!((forms["accepted"].as_bool(), pending["values"]["desks"]["example-co"]["roles"][0].as_str()), (Some(false), Some("writer")), "{forms}");
+    let (st, again) = call(&c, "PUT", "/api/forms/project-desk", Some(&json!({ "values": values, "if_sha256": forms["items"][0]["sha256"] })));
+    assert_eq!(st, 200, "{again}");
+    assert!(again["saved"] == false && again["problems"][0].as_str().unwrap().contains("waits for cpt ext accept"), "{again}");
+    let (st, v) = call(&c, "POST", "/api/act", Some(&json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept"] }, "input": {} })));
+    assert_eq!(st, 200, "{v}");
+    let (st, forms) = call(&c, "GET", "/api/forms", None);
+    assert_eq!(st, 200, "{forms}");
+    let active = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
+    assert_eq!((forms["accepted"].as_bool(), active["values"]["cpt"]["scopes"][0].as_str()), (Some(true), Some("example-co")), "{forms}");
+
+    // Even an already loaded form must stop when an external edit needs approval.
+    fs::write(&registration, format!("{text}\n# changed outside the console\n")).unwrap();
+    let (_, stale) = call(&c, "PUT", "/api/forms/project-desk", Some(&json!({ "values": values, "if_sha256": active["sha256"] })));
+    assert!(stale["saved"] == false && stale["problems"][0].as_str().unwrap().contains("waits for cpt ext accept"), "{stale}");
+    assert_eq!(fs::read_to_string(t.base.join("config/ext/desk.toml")).unwrap(), settings);
+}
+
+#[test]
 fn two_artifacts_with_one_file_name_keep_their_own_review_rounds() {
     let _s = serial();
     let t = T::new(true);
@@ -376,6 +599,29 @@ fn an_artifact_in_a_nested_compartment_is_not_reviewed_from_the_outer_one() {
     assert!(st == 409 && e["error"].as_str().unwrap().contains("nested"), "{e}");
     // The outer compartment's own artifact is still reviewed.
     view(&c, &t);
+}
+
+#[test]
+fn a_model_listing_without_a_window_is_written_and_cpt_agents_offers_it() {
+    let _s = serial();
+    let t = T::new(true);
+    let c = t.console(true);
+    let (st, v) = call(&c, "PUT", "/api/models", Some(&json!({ "model": "gpt-6.2", "agent": "codex", "tier": "deep" })));
+    assert_eq!((st, v["saved"].clone()), (200, json!(true)), "{v}");
+    let text = fs::read_to_string(t.base.join("config/models.toml")).unwrap();
+    assert!(text.contains("agent = \"codex\"") && text.contains("tier = \"deep\"") && !text.contains("context"), "{text}");
+    let (ok, out) = t.cpt(None, &["agents"]);
+    assert!(ok, "{out}");
+    let agents: Value = serde_json::from_str(&out).unwrap();
+    let codex = agents["items"].as_array().unwrap().iter().find(|a| a["name"] == "codex").unwrap();
+    let model = codex["models"].as_array().unwrap().iter().find(|m| m["model"] == "gpt-6.2").unwrap();
+    assert_eq!(model["tier"], "deep");
+
+    // The operator's file is still checked as cpt reads it: an unknown agent is not written.
+    let before = fs::read_to_string(t.base.join("config/models.toml")).unwrap();
+    let (st, v) = call(&c, "PUT", "/api/models", Some(&json!({ "model": "x", "agent": "not-an-agent" })));
+    assert_eq!((st, v["saved"].clone()), (200, json!(false)), "{v}");
+    assert_eq!(fs::read_to_string(t.base.join("config/models.toml")).unwrap(), before);
 }
 
 #[test]

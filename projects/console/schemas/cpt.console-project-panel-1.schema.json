@@ -36,7 +36,7 @@
         "title",
         "schema"
       ],
-      "description": "the operator's file it sets (ext/<name>.toml, not console), a title and description ({ja, en} or one text), and a JSON Schema subset: type, title, description, enum, minimum, maximum, default, required, properties, additionalProperties (a table of named tables), items, x-path (an absolute path), x-choices-from (agents | llms | connections | compartments | efforts | models: the choices are cpt's). At most 200 fields, 4 deep.",
+      "description": "the operator's file it sets (ext/<name>.toml, not console), a title and description ({ja, en} or one text), and a JSON Schema subset: type, title, description, enum, minimum, maximum, default, required, properties, additionalProperties (a table of named tables), items, x-path (an absolute path), x-order (display order), x-collapsed (draw an object closed), x-entry-choices-from (choices for a table entry's name), x-choices-from (agents | llms | connections | compartments | compartment-folders | efforts | models | roles | channels | intakes: the choices are cpt's). At most 200 fields, 4 deep.",
       "properties": {
         "file": {
           "type": "string",

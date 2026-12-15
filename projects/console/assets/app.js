@@ -17,7 +17,11 @@ const KEY = sessionStorage.getItem("cpt-console-key") || "";
 async function api(method, path, body) {
   const r = await fetch(path, { method, headers: { "X-Cpt-Console": KEY, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store" });
   let j; try { j = await r.json(); } catch { j = { error: `HTTP ${r.status}` }; }
-  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  if (!r.ok) {
+    const x = new Error(j.error || `HTTP ${r.status}`);
+    if (S.desc && isKeyError(x)) showKeyHelp(true);
+    throw x;
+  }
   return j;
 }
 
@@ -36,6 +40,39 @@ function h(tag, attrs, ...kids) {
   return el;
 }
 const $ = (id) => document.getElementById(id);
+
+// ---------------------------------------------------------------- the key
+// Opened without the key (or with an old one), the page must not sit dead: say what the
+// key is, where the address comes from, and take a pasted address or key as the way back
+// (Apple HIG: an empty or blocked state explains itself and offers the next step).
+function showKeyHelp(wrong) {
+  const tt = WORDS[(navigator.language || "ja").startsWith("en") ? "en" : "ja"];
+  const input = h("input", { type: "text", class: "kb-input key-input", placeholder: "http://127.0.0.1:4570/#k=…", "aria-label": tt.keyPaste, autocomplete: "off", spellcheck: "false" });
+  const msg = h("div", { class: "key-msg", role: "alert" });
+  const open = () => {
+    const v = input.value.trim();
+    const m = /(?:#k=)?([0-9a-f]{24,128})/i.exec(v);
+    if (!m) { msg.replaceChildren(callout("danger", tt.keyBad)); input.focus(); return; }
+    sessionStorage.setItem("cpt-console-key", m[1].toLowerCase());
+    location.reload();
+  };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") open(); });
+  const page = h("div", { class: "key-help" },
+    h("div", { class: "key-card" },
+      h("div", { class: "brand key-brand" }, h("span", { class: "logo", "aria-hidden": true, text: "◧" }), h("span", { text: "cpt" })),
+      h("h1", { text: wrong ? tt.keyWrong : tt.keyNeeded }),
+      h("p", { class: "key-why", text: tt.keyWhy }),
+      h("ol", { class: "key-steps" }, h("li", {}, tt.keyHow1pre, h("code", { text: "cpt-console gui" }), tt.keyHow1post), h("li", { text: tt.keyHow2 })),
+      wrong ? h("p", { class: "key-why", text: tt.keyWrongHint }) : null,
+      h("p", { class: "key-paste-label", text: tt.keyPaste }),
+      h("div", { class: "row key-row" }, input, h("button", { type: "button", class: "kb-btn kb-btn--primary", onclick: open }, tt.keyOpen)),
+      msg));
+  document.body.replaceChildren(page);
+  input.focus();
+}
+// The server's words for a missing or wrong key (server.rs `allowed`); matched loosely so
+// a reworded error still lands on the guidance rather than a dead panel.
+const isKeyError = (e) => /console's key|key is missing or wrong/i.test(String(e?.message || e));
 
 // ---------------------------------------------------------------- the kit
 let MESSAGES = {};
@@ -89,6 +126,17 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       noSurface: "（なし：拡張の質問は端末で答えます）", extPanels: "拡張のパネル", extViews: "表示スクリプト", fileHint: "コメントは残ります。保存の前に検査します。",
       confirm: "確認", go: "移動", terminalCmd: "端末で実行するコマンド", deleteLayout: "このレイアウトを消しますか", searchCmd: "コマンドを入力…",
       switchTo: "レイアウト", compartmentFilter: "コンパートメントで絞る", kbd: "キー", cmd: "コマンド",
+      panelJump: "パネルへ移動", secLayout: "レイアウト", secCompartment: "コンパートメント", secPanel: "パネル", secSettings: "設定", secKit: "キット", secAction: "操作", secRow: "画面の項目",
+      noMatches: "見つかりません", paletteHint: "↑↓ で選び Enter で実行", helpMove: "移動", helpPanel: "パネル", helpApp: "画面",
+      cmdAct: "行やカードの最初の操作", cmdSearch: "パネルを絞り込む", cmdFocusNext: "次のパネルへ", cmdFocusPrev: "前のパネルへ", cmdDrawerClose: "引き出しを閉じる", cmdCompartment: "コンパートメントで絞る",
+      openSettingsFor: "設定を開く", noCompartments: "コンパートメントはまだありません", noCompartmentsHint: "作業の領域を作ると、ここに並びます", makeOne: "作る",
+      clearFilter: "絞り込みを消す", filterRows: (n, total) => `${n}/${total}`,
+      keyNeeded: "このコンソールは鍵つきのアドレスで開きます", keyWrong: "鍵が合いません",
+      keyWhy: "この画面は、この機械の人だけが使えるように、起動のたびに違う鍵をアドレスに載せます。鍵は # の後ろにあるので、ネットワークには送られません。",
+      keyHow1pre: "端末で ", keyHow1post: " を起動（または起動し直し）ます",
+      keyHow2: "表示される http://127.0.0.1:<番号>/#k=… というアドレスを、そのままブラウザで開きます",
+      keyWrongHint: "コンソールを起動し直すと鍵は変わります。古いアドレスやブックマークでは開けません。起動している端末に出ている新しいアドレスを使ってください。",
+      keyPaste: "鍵つきのアドレス（または鍵だけ）を貼って開くこともできます", keyOpen: "開く", keyBad: "鍵の形ではありません（16進数の鍵だけ、または #k= を含むアドレスを貼ってください）",
       operator: "運用者のファイル", acting: "あなたとして操作できます", viewOnly: "見るだけ", viewOnlyHint: "端末で cpt-console gui を起動すると、この画面から承認・判定・回答ができます",
       accept: "承認する", pick: "ファイルを選ぶ", newFile: "新しいファイル（ext/x.toml など）", changedFiles: "承認後に変わったファイル", allAccepted: "承認どおりです",
       opHint: "保存すると、承認するまでこのファイルに頼る自動の処理は止まります。", done: "済みました", working: "実行中", required: "必須です",
@@ -112,6 +160,17 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       noSurface: "(none: extensions' questions are answered at the terminal)", extPanels: "Extension panels", extViews: "View scripts", fileHint: "Comments are kept. Checked before it is saved.",
       confirm: "Confirm", go: "Go", terminalCmd: "Command run in the terminal", deleteLayout: "Delete this layout?", searchCmd: "Type a command…",
       switchTo: "Layout", compartmentFilter: "Show compartment", kbd: "Key", cmd: "Command",
+      panelJump: "Go to panel", secLayout: "Layouts", secCompartment: "Compartments", secPanel: "Panels", secSettings: "Settings", secKit: "Kits", secAction: "Actions", secRow: "On screen",
+      noMatches: "Nothing matches", paletteHint: "arrows pick, Enter runs", helpMove: "Moving", helpPanel: "Panels", helpApp: "The console",
+      cmdAct: "The row's or card's first action", cmdSearch: "Filter the panel", cmdFocusNext: "Next panel", cmdFocusPrev: "Previous panel", cmdDrawerClose: "Close the drawer", cmdCompartment: "Show one compartment",
+      openSettingsFor: "Open the settings", noCompartments: "No compartment yet", noCompartmentsHint: "Make a compartment and it is listed here", makeOne: "Make one",
+      clearFilter: "Clear the filter", filterRows: (n, total) => `${n}/${total}`,
+      keyNeeded: "This console opens with the key in its address", keyWrong: "The key does not match",
+      keyWhy: "So that only the person on this machine can use it, the console carries a fresh key in its address on every start. The key sits after #, so it is never sent to the network.",
+      keyHow1pre: "Start (or restart) ", keyHow1post: " at a terminal",
+      keyHow2: "Open the address it prints, http://127.0.0.1:<port>/#k=…, as it is",
+      keyWrongHint: "The key changes when the console restarts. An old address or bookmark cannot open it: use the new address in the terminal it runs in.",
+      keyPaste: "You can also paste the keyed address (or the key alone)", keyOpen: "Open", keyBad: "Not a key (paste the hex key alone, or an address containing #k=)",
       operator: "Operator's files", acting: "Acting for you", viewOnly: "View only", viewOnlyHint: "Start cpt-console gui at a terminal to accept, review and answer from here",
       accept: "Accept", pick: "Pick a file", newFile: "New file (ext/x.toml, ...)", changedFiles: "Changed since accepted", allAccepted: "As accepted",
       opHint: "Once saved, what relies on this file stops until you accept it.", done: "Done", working: "Working", required: "needed",
@@ -163,7 +222,13 @@ const cell = (kind, v, row) => (cells.get(kind) || cells.get("text"))(v, row);
 const ACTS = new WeakMap();
 const remember = (el, actions, ctx) => { if (actions && actions.length) { ACTS.set(el, { actions, ctx }); el.dataset.acts = "1"; } };
 const emptyEl = (text) => kb("ui:empty-state", { title: text || T.nothing });
-const filtered = (list, q, text) => (q ? list.filter((x) => text(x).toLowerCase().includes(q.toLowerCase())) : list);
+// A panel's filter: every word must be in the row (order free), as the tables of Linear or
+// Notion narrow theirs. "review acme" keeps the rows that carry both.
+const filtered = (list, q, text) => {
+  const tokens = (q || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return list;
+  return list.filter((x) => { const t = text(x).toLowerCase(); return tokens.every((tk) => t.includes(tk)); });
+};
 
 views.set("table", (el, v, ctx) => {
   if (!v.rows.length) return el.append(emptyEl(v.empty));
@@ -413,11 +478,11 @@ async function post(action, input) {
 async function doAction(a, ctx) {
   switch (a.kind) {
     case "copy":
-      try { await navigator.clipboard.writeText(a.text); toast(`${T.copied}: ${a.text}`); } catch { await modal(a.label, kb("ui:code", { code: a.text }), [{ label: T.close, result: true }]); }
+      try { await navigator.clipboard.writeText(a.text); toast(`${T.copied}${a.text.length > 80 || a.text.includes("\n") ? "" : `: ${a.text}`}`); } catch { await modal(a.label, kb("ui:code", { code: a.text }), [{ label: T.close, result: true }]); }
       return;
     case "go":
       closeDrawer();
-      if (a.layout.startsWith("settings:")) return openSettings(a.layout.slice(9), a.filter && a.filter.file);
+      if (a.layout.startsWith("settings:")) return openSettings(a.layout.slice(9), a.filter || undefined);
       if (a.filter && a.filter.compartment) S.compartment = a.filter.compartment;
       showLayout(a.layout); return;
     case "review":
@@ -427,7 +492,12 @@ async function doAction(a, ctx) {
       const v = await personForm(a);
       if (!v) return;
       const r = await post(a, v);
-      if (r) { toast(`${T.done}: ${r.done}`); closeDrawer(); refreshAll(); }
+      if (r) {
+        toast(`${T.done}: ${r.done}`); closeDrawer();
+        // ext accept changes what the server itself has loaded (extensions and the problems
+        // shown in chrome), not only what panels would read.
+        if (a.argv?.[0] === "ext" && a.argv?.[1] === "accept") await reload(); else refreshAll();
+      }
       return;
     }
     case "program": {
@@ -566,14 +636,14 @@ async function openReview(c, w) {
   ];
   await modal(`${R.title}: ${w}`, body, [{ label: T.close, result: true, variant: "ghost" }], true);
 }
-// A small question over the review (the review's dialog stays open beneath).
-function modalStack(title, body, value) {
+// A small question over another dialog (that dialog stays open beneath).
+function modalStack(title, body, value, ok) {
   const d = h("dialog", { class: "modal" });
   document.body.append(d);
   return new Promise((resolve) => {
     const done = (x) => { d.close(); d.remove(); resolve(x); };
     d.append(h("div", { class: "m-head" }, h("h2", { text: title })), h("div", { class: "m-body" }, body),
-      h("div", { class: "m-foot" }, btn(T.cancel, "ghost", () => done(null)), btn(T.ok, "primary", () => { const x = value(); if (x !== undefined) done(x); })));
+      h("div", { class: "m-foot" }, btn(T.cancel, "ghost", () => done(null)), btn(ok?.label || T.ok, ok?.variant || "primary", () => { const x = value(); if (x !== undefined) done(x); })));
     d.addEventListener("cancel", () => done(null));
     d.showModal();
   });
@@ -625,7 +695,7 @@ async function personForm(a) {
   }
   const msg = h("div", { class: "fmsg", role: "alert" });
   body.push(msg);
-  return modal(a.label, body, [{ label: T.cancel, result: null, variant: "ghost" }, { label: a.label, variant: a.tone === "bad" ? "danger" : "primary", value: () => {
+  const answer = () => {
     const out = {};
     for (const f of a.fields || []) {
       const v = String(inputs[f.name].get() ?? "").trim();
@@ -633,7 +703,11 @@ async function personForm(a) {
       out[f.name] = v;
     }
     return out;
-  } }]);
+  };
+  // Settings itself uses the page's one modal. A person's confirmation asked from it
+  // (accepting extensions, for instance) must sit above it, not close it underneath.
+  if ($("modal").open) return modalStack(a.label, body, answer, { label: a.label, variant: a.tone === "bad" ? "danger" : "primary" });
+  return modal(a.label, body, [{ label: T.cancel, result: null, variant: "ghost" }, { label: a.label, variant: a.tone === "bad" ? "danger" : "primary", value: answer }]);
 }
 
 // ---------------------------------------------------------------- look
@@ -681,10 +755,25 @@ function drawChrome() {
     c.layout[n].title || n, h("span", { class: "count", "data-layout": n, hidden: true }))));
   $("side-title").textContent = T.compartments;
   const comp = (name, label) => h("li", {}, h("button", { type: "button", "aria-current": String(S.compartment === name), onclick: () => { S.compartment = name; drawChrome(); loadLayout(); } }, h("span", { class: "dot" }), label));
-  $("compartments").replaceChildren(comp(null, T.all), ...S.desc.compartments.map((x) => comp(x, x)));
-  $("side-foot").textContent = S.desc.root;
+  const compItems = [comp(null, T.all), ...S.desc.compartments.map((x) => comp(x, x))];
+  // No compartment yet: the sidebar itself leads to making one, rather than sitting empty.
+  if (!S.desc.compartments.length) compItems.push(h("li", { class: "side-empty" },
+    h("div", { class: "side-empty-title", text: T.noCompartments }),
+    h("div", { class: "side-empty-hint", text: T.noCompartmentsHint }),
+    h("button", { type: "button", class: "kb-btn kb-btn--secondary kb-btn--sm", onclick: () => openSettings("compartments") }, T.makeOne)));
+  $("compartments").replaceChildren(...compItems);
+  $("side-foot").replaceChildren(h("div", { class: "side-root", text: S.desc.root }), h("div", { class: "side-hint" }, h("kbd", { text: "ctrl+k" }), " ", T.palette));
   const p = $("problems");
-  if (S.desc.problems.length) { p.hidden = false; p.replaceChildren(kb("ui:callout", { tone: "danger", title: T.problems, body: S.desc.problems.join("\n") })); } else p.hidden = true;
+  if (S.desc.problems.length) {
+    p.hidden = false;
+    const c = kb("ui:callout", { tone: "danger", title: T.problems, body: S.desc.problems.join("\n") });
+    // One click goes where they are fixed (Apple HIG: an alert offers the way out, not
+    // only the bad news).
+    c.tabIndex = 0; c.setAttribute("role", "button"); c.style.cursor = "pointer"; c.title = T.openSettingsFor;
+    c.addEventListener("click", () => openSettings("home"));
+    c.addEventListener("keydown", (e) => { if (e.key === "Enter") openSettings("home"); });
+    p.replaceChildren(c);
+  } else p.hidden = true;
   $("btn-pause").setAttribute("aria-pressed", String(S.paused));
   $("btn-pause").title = S.paused ? T.resume : T.pause;
   setStatus();
@@ -725,15 +814,30 @@ function makeFrame(spec, index) {
   const hint = h("span", { class: "hint" });
   const when = h("span", { class: "when" });
   const body = h("div", { class: "panel-body" }, kb("ui:skeleton", { lines: 3, shape: "table" }));
-  const filter = h("input", { class: "filter kb-input", type: "search", placeholder: T.filter, "aria-label": T.filter, hidden: true });
+  const filter = h("input", { class: "filter kb-input", type: "search", placeholder: T.filter, "aria-label": T.filter });
+  const filterCount = h("span", { class: "filter-count", hidden: true });
+  const filterWrap = h("div", { class: "filter-wrap", hidden: true }, filter, filterCount);
+  // The magnifier in the head opens the filter even when few rows would keep it hidden;
+  // it is there only for the views a filter understands (set in renderFrame).
+  const filterBtn = h("button", { type: "button", class: "icon panel-filter-btn", "aria-label": T.filter, title: `${T.filter} (/)`, text: "⌕", hidden: true });
   const refresh = h("button", { type: "button", class: "icon", "aria-label": T.refresh, title: T.refresh, text: "⟳" });
   const headActs = h("span", { class: "head-acts" });
   const el = h("section", { class: "panel", "aria-labelledby": `p${index}`, style: { "grid-column": `span ${Math.min(spec.span, S.desc.config.layout[S.layout].columns)}`, "grid-row": `span ${spec.rows}` } },
-    h("div", { class: "panel-head" }, title, count, hint, headActs, when, refresh), filter, body);
+    h("div", { class: "panel-head" }, title, count, hint, headActs, when, filterBtn, refresh), filterWrap, body);
   title.id = `p${index}`;
-  const f = { spec, index, el, body, title, count, hint, when, filter, headActs, data: null, ctx: null };
+  const f = { spec, index, el, body, title, count, hint, when, filter, filterBtn, filterWrap, filterCount, filterForced: false, headActs, data: null, ctx: null };
   f.ctx = { query: "", sort: null, frame: f, rerender: () => renderFrame(f) };
   filter.addEventListener("input", () => { f.ctx.query = filter.value; renderFrame(f); });
+  filter.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    e.stopPropagation();
+    if (filter.value) { filter.value = ""; f.ctx.query = ""; renderFrame(f); }
+    else { f.filterForced = false; renderFrame(f); filterBtn.focus(); }
+  });
+  filterBtn.addEventListener("click", () => {
+    if (!filterWrap.hidden) { f.filterForced = false; filter.value = ""; f.ctx.query = ""; renderFrame(f); }
+    else { f.filterForced = true; renderFrame(f); filter.focus(); }
+  });
   refresh.addEventListener("click", () => loadPanel(f));
   el.addEventListener("focusin", () => setFocus(index, false));
   return f;
@@ -767,7 +871,13 @@ function renderFrame(f) {
   if (p.badge != null) { f.count.hidden = false; f.count.textContent = String(p.badge); f.count.classList.toggle("hot", p.badge > 0); } else f.count.hidden = true;
   f.headActs.replaceChildren(...(p.actions || []).map((a) => btn(a.label, a.tone === "bad" ? "danger" : "ghost", () => doAction(a, f.ctx), { small: true })));
   const t = p.view.type;
-  f.filter.hidden = !["table", "list", "timeline", "calendar", "board"].includes(t) || countOf(p.view) < 8;
+  const filterable = ["table", "list", "timeline", "calendar", "board"].includes(t);
+  f.filterBtn.hidden = !filterable;
+  // Enough rows: the filter shows by itself. Fewer: the magnifier in the head still opens
+  // it. Once hidden again (Esc, the button), the text and the query go with it.
+  const auto = filterable && countOf(p.view) >= 8;
+  f.filterWrap.hidden = !filterable || !(auto || f.filterForced);
+  if (f.filterWrap.hidden && f.filter.value) { f.filter.value = ""; f.ctx.query = ""; }
   const scroll = f.body.scrollTop;
   f.body.replaceChildren();
   const draw = views.get(t);
@@ -775,6 +885,12 @@ function renderFrame(f) {
     if (draw) draw(f.body, p.view, f.ctx);
     else f.body.append(kb("ui:code", { code: JSON.stringify(p.view, null, 2), language: "json" }));
   } catch (e) { f.body.replaceChildren(callout("danger", `view ${t}: ${e.message}`)); }
+  // While filtering, how many rows of the whole the filter keeps (tables and lists).
+  if (f.ctx.query && !f.filterWrap.hidden) {
+    const shown = f.body.querySelectorAll("tbody tr, .kb-list__item, .card, .cal-chip").length;
+    f.filterCount.hidden = false;
+    f.filterCount.textContent = T.filterRows(shown, countOf(p.view));
+  } else f.filterCount.hidden = true;
   f.body.scrollTop = scroll;
 }
 const countOf = (v) => v.lanes ? v.lanes.reduce((n, l) => n + (l.items || []).length, 0) : (v.rows || v.items || v.events || v.entries || []).length;
@@ -851,19 +967,143 @@ document.addEventListener("keydown", (e) => {
   if (next) { e.preventDefault(); next.focus(); next.scrollIntoView({ block: "nearest" }); }
 });
 
+// Fuzzy matching, as the pickers of VS Code, Raycast or Linear do it: every token of the
+// query must be a subsequence of the text; hits at a word's start and consecutive hits
+// score higher, an exact substring higher still. `positions` marks the matched letters.
+function fuzzOne(q, t) {
+  let start = 0, score = 0, prev = -2; const positions = [];
+  for (let i = 0; i < q.length; i++) {
+    const idx = t.indexOf(q[i], start);
+    if (idx < 0) return null;
+    positions.push(idx);
+    const wordStart = idx === 0 || /[\s\-_\/:：・（(\[]/.test(t[idx - 1]);
+    score += 1 + (idx === prev + 1 ? 3 : 0) + (wordStart ? 5 : 0);
+    prev = idx; start = idx + 1;
+  }
+  const sub = t.indexOf(q);
+  if (sub >= 0) score += 12 + (sub === 0 ? 6 : 0) - Math.min(sub, 20) * 0.2;
+  return { score, positions };
+}
+function fuzz(query, text) {
+  const tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (!tokens.length) return { score: 0, positions: [] };
+  const hay = text.toLowerCase();
+  let score = 0; const positions = [];
+  for (const tk of tokens) {
+    const m = fuzzOne(tk, hay);
+    if (!m) return null;
+    score += m.score; positions.push(...m.positions);
+  }
+  return { score: score - hay.length * 0.05, positions: [...new Set(positions)].sort((a, b) => a - b) };
+}
+// The label with its matched letters in <mark> (positions are indexes into the lowercase
+// text; letters beyond the label's own length belong to the keywords and are not drawn).
+function marked(label, positions) {
+  const set = new Set((positions || []).filter((i) => i < label.length));
+  if (!set.size) return document.createTextNode(label);
+  const frag = document.createDocumentFragment();
+  let cur = "", inMark = false;
+  const flush = () => { if (!cur) return; frag.append(inMark ? h("mark", { text: cur }) : document.createTextNode(cur)); cur = ""; };
+  for (let i = 0; i < label.length; i++) {
+    const hit = set.has(i);
+    if (hit !== inMark) { flush(); inMark = hit; }
+    cur += label[i];
+  }
+  flush();
+  return frag;
+}
+
+// The palette's target: the label first (a hit there outranks any keyword hit), then the
+// label with its keywords. The length penalty counts the label only, or long keyword
+// strings (a table row's cells) would sink under short commands for the same match.
+function fuzzTarget(query, label, keywords) {
+  const lm = fuzz(query, label);
+  if (lm) return { score: lm.score + 8, positions: lm.positions };
+  if (!keywords) return null;
+  const full = `${label} ${keywords}`;
+  const km = fuzz(query, full);
+  if (!km) return null;
+  return { score: km.score + (full.length - label.length) * 0.05, positions: km.positions };
+}
+
+// The settings sections' search words live in settings.js (one list for the nav and the
+// palette); the module is read once, the first time the palette opens.
+let SETTINGS_KEYWORDS = null;
+async function loadSettingsKeywords() {
+  if (SETTINGS_KEYWORDS) return;
+  try { const m = await import("/settings.js"); SETTINGS_KEYWORDS = m.SETTINGS_SEARCH || {}; } catch { SETTINGS_KEYWORDS = {}; }
+}
+const settingsKeywords = (id) => SETTINGS_KEYWORDS ? ((SETTINGS_KEYWORDS[S.desc?.config.locale === "en" ? "en" : "ja"] || {})[id] || "") : "";
+
 // ---------------------------------------------------------------- commands & keys
+// What the palette offers, grouped: layouts, compartments, the panels of the layout on
+// show (jump straight to one), the settings' sections, the kits, and the actions.
 function commands() {
   const list = [];
-  for (const n of layoutNames()) list.push({ label: `${T.switchTo}: ${S.desc.config.layout[n].title || n}`, run: () => showLayout(n), cmd: `layout ${n}` });
-  list.push({ label: `${T.compartmentFilter}: ${T.all}`, run: () => { S.compartment = null; drawChrome(); loadLayout(); } });
-  for (const c of S.desc.compartments) list.push({ label: `${T.compartmentFilter}: ${c}`, run: () => { S.compartment = c; drawChrome(); loadLayout(); } });
-  list.push({ label: T.refresh, run: refreshAll, cmd: "refresh" }, { label: S.paused ? T.resume : T.pause, run: togglePause, cmd: "pause" },
-    { label: T.theme, run: cycleTheme, cmd: "theme" }, { label: T.settings, run: () => openSettings(), cmd: "settings" }, { label: T.help, run: showHelp, cmd: "help" });
-  for (const t of SETTING_TABS) list.push({ label: `${T.settings}: ${T[`set_${t}`] || t}`, run: () => openSettings(t) });
-  list.push({ label: T.kits, run: () => openKits(), cmd: "kits" });
+  const push = (section, x) => list.push({ section, ...x });
+  for (const n of layoutNames()) push("layout", { label: `${T.switchTo}: ${S.desc.config.layout[n].title || n}`, run: () => showLayout(n), cmd: `layout ${n}`, keywords: n });
+  push("compartment", { label: `${T.compartmentFilter}: ${T.all}`, run: () => { S.compartment = null; drawChrome(); loadLayout(); }, cmd: "compartment" });
+  for (const c of S.desc.compartments) push("compartment", { label: `${T.compartmentFilter}: ${c}`, run: () => { S.compartment = c; drawChrome(); loadLayout(); }, cmd: `compartment ${c}`, keywords: c });
+  for (const f of S.frames) {
+    const title = f.data?.title || f.spec.title || (S.desc.panels.find((p) => p.name === f.spec.use)?.title ?? f.spec.use);
+    push("panel", { label: `${T.panelJump}: ${title}`, run: () => setFocus(f.index), keywords: `${f.spec.use} panel` });
+  }
+  push("settings", { label: T.settings, run: () => openSettings(), cmd: "settings" });
+  for (const t of SETTING_TABS) push("settings", { label: `${T.settings}: ${T[`set_${t}`] || t}`, run: () => openSettings(t), keywords: settingsKeywords(t) });
+  push("kit", { label: T.kits, run: () => openKits(), cmd: "kits", keywords: "kit" });
+  push("action", { label: T.refresh, run: refreshAll, cmd: "refresh" });
+  push("action", { label: S.paused ? T.resume : T.pause, run: togglePause, cmd: "pause" });
+  push("action", { label: T.theme, run: cycleTheme, cmd: "theme" });
+  push("action", { label: T.help, run: showHelp, cmd: "help" });
   const keyOf = Object.fromEntries(Object.entries(S.desc.config.keys).map(([k, v]) => [v, k]));
   for (const x of list) x.key = x.cmd ? keyOf[x.cmd] : undefined;
   return list;
+}
+const SECTION_NAME = () => ({ layout: T.secLayout, compartment: T.secCompartment, panel: T.secPanel, settings: T.secSettings, kit: T.secKit, action: T.secAction, row: T.secRow });
+// What is on the screen right now, as search results: a table's rows and a list's items,
+// opening their detail straight from the palette. They only join a typed search (the empty
+// palette stays a list of commands); a row in two panels is offered once.
+function contentItems() {
+  const out = [], seen = new Set();
+  for (const f of S.frames) {
+    const v = f.data?.view;
+    if (!v) continue;
+    const panelTitle = f.data?.title || f.spec.title || (S.desc.panels.find((p) => p.name === f.spec.use)?.title ?? f.spec.use);
+    if (v.type === "table" && v.columns?.length) {
+      const firstKey = v.columns[0].key;
+      for (const r of (v.rows || []).slice(0, 60)) {
+        const title = plain(r.cells?.[firstKey]);
+        if (!title || seen.has(`t:${title}`)) continue;
+        seen.add(`t:${title}`);
+        out.push({ section: "row", searchOnly: true, label: title, hint: panelTitle, keywords: Object.values(r.cells || {}).map(plain).join(" "),
+          run: () => { setFocus(f.index, false); openDetail(r, v.columns, f.ctx); } });
+      }
+    } else if (v.type === "list") {
+      for (const i of (v.items || []).slice(0, 60)) {
+        if (!i.title || seen.has(`l:${i.title}`)) continue;
+        seen.add(`l:${i.title}`);
+        out.push({ section: "row", searchOnly: true, label: i.title, hint: panelTitle, keywords: `${i.subtitle || ""} ${(i.badges || []).join(" ")}`,
+          run: () => { setFocus(f.index, false); openItem(i, f.ctx); } });
+      }
+    } else if (v.type === "timeline") {
+      for (const e of (v.events || []).slice(0, 60)) {
+        if (!e.title || seen.has(`e:${e.title}`)) continue;
+        seen.add(`e:${e.title}`);
+        out.push({ section: "row", searchOnly: true, label: e.title, hint: panelTitle, keywords: `${e.body || ""} ${e.time || ""}`,
+          run: () => { setFocus(f.index, false); openEvent(e); } });
+      }
+    } else if (v.type === "board") {
+      for (const l of v.lanes || []) {
+        for (const i of (l.items || []).slice(0, 30)) {
+          if (!i.title || seen.has(`b:${i.title}`)) continue;
+          seen.add(`b:${i.title}`);
+          out.push({ section: "row", searchOnly: true, label: i.title, hint: panelTitle, keywords: `${i.subtitle || ""} ${(i.badges || []).join(" ")} ${l.title || ""}`,
+            run: () => { setFocus(f.index, false); openItem(i, f.ctx); } });
+        }
+      }
+    }
+  }
+  return out;
 }
 function run(cmd) {
   const [c, arg] = cmd.split(/\s+/);
@@ -871,7 +1111,7 @@ function run(cmd) {
     case "layout": return showLayout(arg);
     case "refresh": return refreshAll();
     case "pause": return togglePause();
-    case "search": { const f = S.frames[Math.max(0, S.focus)]; if (f) { f.filter.hidden = false; f.filter.focus(); } return; }
+    case "search": { const f = S.frames[Math.max(0, S.focus)]; if (f && !f.filterBtn.hidden) { f.filterForced = true; renderFrame(f); f.filter.focus(); f.filter.select(); } return; }
     case "palette": return openPalette();
     case "help": return showHelp();
     case "settings": return openSettings();
@@ -894,25 +1134,78 @@ function run(cmd) {
 function togglePause() { S.paused = !S.paused; drawChrome(); if (!S.paused) refreshAll(); }
 
 function openPalette() {
-  const all = commands();
-  let sel = 0, shown = all;
+  let all = commands(), extras = [];
+  let sel = 0, shown = [];
   const input = h("input", { type: "text", class: "kb-input", placeholder: T.searchCmd, "aria-label": T.palette });
-  const ul = h("ul", { role: "listbox" });
-  const draw = () => { ul.replaceChildren(...shown.map((c, i) => h("li", { role: "option", "aria-selected": String(i === sel), onclick: () => pick(i) }, c.label, c.key ? h("kbd", { text: c.key }) : null))); };
+  const ul = h("ul", { role: "listbox", class: "palette-list" });
   const d = $("modal");
   d.classList.remove("wide");
-  const pick = (i) => { const c = shown[i]; d.close(); if (c) c.run(); };
-  input.addEventListener("input", () => { const q = input.value.toLowerCase(); shown = all.filter((c) => c.label.toLowerCase().includes(q)); sel = 0; draw(); });
+  const pick = (i) => { const c = shown[i]; if (!c) return; d.close(); c.run(); };
+  const markSel = () => ul.querySelectorAll('[role="option"]').forEach((li, i) => li.setAttribute("aria-selected", String(i === sel)));
+  // One row: the label (matched letters marked when searching), the section it belongs
+  // to while searching, the key it is bound to.
+  const row = (c, i, positions) => h("li", { role: "option", "aria-selected": String(i === sel), onclick: () => pick(i),
+    onmouseenter: () => { if (sel !== i) { sel = i; markSel(); } } },
+    h("span", { class: "palette-label" }, marked(c.label, positions)),
+    input.value.trim() && c.section ? h("span", { class: "palette-sec", text: c.hint || (SECTION_NAME()[c.section] || c.section) }) : null,
+    c.key ? h("kbd", { text: c.key }) : null);
+  const draw = () => {
+    const q = input.value.trim();
+    const rows = [];
+    if (!q) {
+      // Nothing typed: the commands, grouped under their section (the rows on the screen
+      // join only a typed search, or the first thing seen would be noise).
+      shown = all.filter((c) => !c.searchOnly);
+      let last = null, idx = 0;
+      for (const c of shown) {
+        if (c.section !== last) { rows.push(h("li", { class: "palette-group", text: (SECTION_NAME()[c.section] || c.section) })); last = c.section; }
+        rows.push(row(c, idx++));
+      }
+    } else {
+      const universe = all.concat(contentItems());
+      const scored = universe.map((c) => ({ c, m: fuzzTarget(q, c.label, c.keywords) })).filter((x) => x.m).sort((a, b) => b.m.score - a.m.score).slice(0, 30);
+      shown = scored.map((x) => x.c);
+      scored.forEach((x, i) => rows.push(row(x.c, i, x.m.positions)));
+      if (!rows.length) rows.push(h("li", { class: "palette-group", text: T.noMatches }));
+    }
+    sel = Math.max(0, Math.min(sel, shown.length - 1));
+    ul.replaceChildren(...rows);
+    ul.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  };
+  input.addEventListener("input", () => { sel = 0; draw(); });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowDown") { sel = Math.min(shown.length - 1, sel + 1); draw(); e.preventDefault(); }
-    else if (e.key === "ArrowUp") { sel = Math.max(0, sel - 1); draw(); e.preventDefault(); }
+    const down = e.key === "ArrowDown" || (e.ctrlKey && e.key === "n"), up = e.key === "ArrowUp" || (e.ctrlKey && e.key === "p");
+    if (down || up) { sel = (sel + (down ? 1 : -1) + shown.length) % Math.max(1, shown.length); draw(); e.preventDefault(); }
     else if (e.key === "Enter") { pick(sel); e.preventDefault(); }
   });
-  d.replaceChildren(h("div", { class: "palette" }, input, ul)); draw(); d.showModal(); input.focus();
+  // The kits and the settings sections' search words are read once the palette is open:
+  // they join the list in place, the query and the selection are kept.
+  const rebuild = () => { if (!d.open) return; const q = input.value, at = sel; all = commands().concat(extras); input.value = q; sel = at; draw(); };
+  loadSettingsKeywords().then(rebuild);
+  api("GET", "/api/kits").then((r) => {
+    extras = (r.items || []).map((k) => ({ section: "kit", label: `${T.kits}: ${k.kit}`, keywords: "kit", run: () => openKits(k.kit) }));
+    rebuild();
+  }).catch(() => {});
+  d.replaceChildren(h("div", { class: "palette" }, input, ul, h("div", { class: "palette-foot", text: T.paletteHint })));
+  draw(); d.showModal(); input.focus();
 }
 
 const keysTable = (keys) => kb("ui:table", { columns: [{ key: "k", label: T.kbd, mono: true }, { key: "c", label: T.cmd }], rows: Object.entries(keys).map(([k, c]) => ({ k, c })) });
-function showHelp() { modal(T.help, keysTable(S.desc.config.keys), [{ label: T.close, result: true }]); }
+// The keys, grouped by what they do (moving, one panel, the console), each with the words
+// the palette uses for the same command instead of the command's internal name.
+const CMD_GROUP = { layout: "helpMove", compartment: "helpMove", "focus-next": "helpMove", "focus-prev": "helpMove", "drawer-close": "helpMove",
+  search: "helpPanel", act: "helpPanel", refresh: "helpPanel",
+  palette: "helpApp", settings: "helpApp", kits: "helpApp", help: "helpApp", theme: "helpApp", pause: "helpApp", voice: "helpApp" };
+function showHelp() {
+  const items = commands();
+  const FALLBACK = { act: () => T.cmdAct, search: () => T.cmdSearch, "focus-next": () => T.cmdFocusNext, "focus-prev": () => T.cmdFocusPrev, "drawer-close": () => T.cmdDrawerClose, compartment: () => T.cmdCompartment };
+  const labelOf = (cmd) => items.find((x) => x.cmd === cmd)?.label || (FALLBACK[cmd.split(/\s+/)[0]] ? FALLBACK[cmd.split(/\s+/)[0]]() : cmd);
+  const groups = { helpMove: [], helpPanel: [], helpApp: [] };
+  for (const [k, c] of Object.entries(S.desc.config.keys)) (groups[CMD_GROUP[c.split(/\s+/)[0]] || "helpApp"] || groups.helpApp).push({ k, c: labelOf(c) });
+  const body = h("div", { class: "help-groups" }, ["helpMove", "helpPanel", "helpApp"].filter((g) => groups[g].length)
+    .map((g) => kb("ui:settings-group", { title: T[g] }, keysTable(Object.fromEntries(groups[g].map((x) => [x.k, x.c]))))));
+  modal(T.help, body, [{ label: T.close, result: true }]);
+}
 
 function keyName(e) {
   let k = e.key === " " ? "space" : e.key.toLowerCase();
@@ -948,19 +1241,22 @@ async function reload() { const loc = S.desc?.config.locale; S.desc = await api(
 // voice.js), loaded when first used; they get the page's helpers here, nothing global.
 const E = {
   get S() { return S; }, get T() { return T; }, key: () => KEY,
-  $, h, kb, field, btn, opts, callout, toast, modal, modalStack, api, doAction, reload, setValue, saveSetting,
+  $, h, kb, field, btn, opts, callout, toast, modal, modalStack, api, doAction, reload, setValue, saveSetting, fuzz,
   emptyEl, badgeEl, keysTable, openReview, layoutEditor: () => layoutEditor(), operatorEditor: (f) => operatorEditor(f),
   kitPane: (o) => kitsMod.kitPane(E, o), openKits: (k) => openKits(k),
 };
 let kitsMod = null;
 const group = (title, description, ...rows) => kb("ui:settings-group", { title, description: description || undefined }, ...rows);
 const SETTING_TABS = ["home", "ai", "compartments", "devices", "look", "layouts", "keys", "operator", "file", "ext"];
-async function openSettings(tab = "home", file) {
+async function openSettings(tab = "home", arg) {
   try {
     kitsMod = kitsMod || await import("/kits.js");
     const m = await import("/settings.js");
     if ($("modal").open) $("modal").close();
-    m.openSettingsPage(E, tab === "llms" ? "ai" : tab === "compartments2" ? "compartments" : tab, file);
+    // A Go action carries its whole filter ({file, panel, ...}); a caller that passes a
+    // string still means the operator's file.
+    const filter = arg && typeof arg === "object" ? arg : arg ? { file: arg } : undefined;
+    m.openSettingsPage(E, tab === "llms" ? "ai" : tab === "compartments2" ? "compartments" : tab, filter);
   } catch (e) { toast(e.message, "bad"); }
 }
 async function openKits(kit) {
@@ -981,7 +1277,10 @@ async function saveSetting(method, path, body, after) {
     const r = await api(method, path, body);
     if (!r.saved) { toast(`${T.notSaved}: ${(r.problems || []).join(" / ")}`, "bad"); return false; }
     toast(r.accept ? T.needAccept : T.labelSaved);
-    if (after) after();
+    // These writes change cpt's governed state. Read the console description again so the
+    // first-run checklist, compartments and chrome problems do not keep the pre-write answer.
+    await reload();
+    if (after) await after();
     return true;
   } catch (e) { toast(e.message, "bad"); return false; }
 }
@@ -990,7 +1289,6 @@ function acceptBar(st, person, again) {
   if (!st || st.accepted !== false) return null;
   const c = callout("warning", `${T.changedFiles}: ${changed.join(", ")}`, T.opHint);
   if (person) c.append(h("div", { class: "row" }, btn(T.accept, "primary", async () => {
-    $("modal").close();
     await doAction({ kind: "person", label: T.accept, argv: ["ext", "accept"], fields: [], confirm: `${T.changedFiles}: ${changed.join(", ")}` });
     await reload(); again();
   })));
@@ -1089,7 +1387,9 @@ async function start() {
   $("drawer-close").onclick = closeDrawer;
   $("scrim").onclick = closeDrawer;
   document.addEventListener("visibilitychange", () => { if (!document.hidden && !S.paused && S.frames.length) { S.missed = false; refreshAll(); } });
+  if (!KEY) return showKeyHelp(false);
   try { S.desc = await api("GET", "/api/console"); } catch (e) {
+    if (isKeyError(e)) return showKeyHelp(true);
     $("grid").replaceChildren(h("div", { class: "panel" }, callout("danger", e.message)));
     return;
   }

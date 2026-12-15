@@ -360,6 +360,7 @@ const INTERNAL: u8 = 3;
 pub struct Sqlite {
     c: rusqlite::Connection,
     mode: Arc<AtomicU8>,
+    migrate_lock: PathBuf,
 }
 
 /// The words a backend ends a refusal with: what an extension's SQL may not do. [`call`]
@@ -421,6 +422,12 @@ impl Sqlite {
         let dir = state.join("store").join(ext);
         crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let file = dir.join(if scope == OPERATOR { "operator.sqlite".to_owned() } else { format!("c-{scope}.sqlite") });
+        // Switching a new database to WAL can return SQLITE_BUSY even with a busy
+        // timeout. Serialize initialization with other openers and migrations.
+        let mut lock = file.as_os_str().to_os_string();
+        lock.push(".migrate.lock");
+        let migrate_lock = PathBuf::from(lock);
+        let _opening = crate::platform::lock_file(&migrate_lock)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -440,7 +447,7 @@ impl Sqlite {
         let mode = Arc::new(AtomicU8::new(READ_ONLY));
         let m = mode.clone();
         c.authorizer(Some(move |ctx: AuthContext<'_>| authorize(m.load(Ordering::SeqCst), &ctx)));
-        Ok(Sqlite { c, mode })
+        Ok(Sqlite { c, mode, migrate_lock })
     }
 
     fn set(&self, m: u8) {
@@ -509,6 +516,11 @@ impl Backend for Sqlite {
     }
 
     fn migrate(&mut self, steps: &[(i64, String)]) -> Result<Value, String> {
+        // The migration table is read before any one step's transaction. Two programs that
+        // start together would otherwise both read it as empty and the second would try the
+        // same CREATE TABLE after the first committed it. Keep one file lock for the whole
+        // migration of this database; the steps themselves still commit one at a time.
+        let _migration = crate::platform::lock_file(&self.migrate_lock)?;
         self.set(INTERNAL);
         let applied: BTreeMap<i64, String> = {
             let mut st = self.c.prepare("SELECT version, sha256 FROM cpt_migrations").map_err(sqlerr)?;

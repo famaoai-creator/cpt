@@ -22,6 +22,9 @@ const MAX_REGISTRATION_BYTES: u64 = 256 << 10;
 pub struct Contribution {
     pub project: String,
     pub body: Body,
+    /// The form object exactly as the contribution file had it. Installing it byte for byte
+    /// keeps the order and spacing the person reviews in the governed copy.
+    raw_form: Vec<u8>,
 }
 
 /// What a project contributes: a static panel (`kind = "static"`), or a form for its own
@@ -51,16 +54,17 @@ impl Contribution {
         }
     }
 
-    /// The bytes installed (and pinned).
+    /// The bytes installed (and pinned). A form keeps its source object's byte order so
+    /// the governed copy reads as the project wrote it; the page's own order is `x-order`.
     fn normalized(&self) -> Result<Vec<u8>, String> {
         match &self.body {
             Body::Panel(p) => normalized_panel(p),
-            Body::Form(f) => {
-                let mut b = serde_json::to_vec_pretty(f).map_err(|e| e.to_string())?;
-                b.push(b'\n');
-                Ok(b)
-            }
+            Body::Form(_) => Ok(self.raw_form.clone()),
         }
+    }
+
+    pub(crate) fn sha256(&self) -> Result<String, String> {
+        Ok(cpt_client::sha256_hex(self.normalized()?))
     }
 
     /// The installed copy, relative to `<config>/ext`.
@@ -129,6 +133,65 @@ pub struct Installation {
     pub sha256: String,
 }
 
+/// The `console.form.json` files of projects beside this console's build, newest checkout
+/// first. Installing one is still explicit; this only finds what may be installed. A release
+/// layout without a `projects/` directory simply discovers none.
+pub fn discovered_form_files() -> Vec<PathBuf> {
+    let mut projects_dirs: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors() {
+            let p = ancestor.join("projects");
+            if p.is_dir() && !projects_dirs.contains(&p) {
+                projects_dirs.push(p);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for projects in projects_dirs {
+        out.extend(form_files_under(&projects));
+    }
+    out.sort();
+    out.dedup();
+    out.truncate(100);
+    out
+}
+
+fn form_files_under(projects: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let entries: Vec<_> = match std::fs::read_dir(projects) {
+        Ok(e) => e.flatten().take(200).collect(),
+        Err(_) => return out,
+    };
+    for entry in entries {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let f = entry.path().join("console.form.json");
+            if f.is_file() {
+                out.push(f);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Whether a discovered project offers a settings form for `file` (`ext/<name>.toml`).
+/// The panel guidance uses this only to send the person to the form installer; installing
+/// it remains explicit.
+pub fn discovered_form_for(file: &str) -> bool {
+    discovered_form_files().iter().any(|path| {
+        read_contribution(path, &[]).ok().is_some_and(|c| match c.body {
+            Body::Form(f) => f.file == file,
+            Body::Panel(_) => false,
+        })
+    })
+}
+
+#[derive(Deserialize)]
+struct RawForm<'a> {
+    #[serde(borrow)]
+    form: Option<&'a serde_json::value::RawValue>,
+}
+
 /// Read and check a contribution file. `views` are the custom view types the console's
 /// current registration declares; built-in views are checked by the panel itself.
 pub fn read_contribution(path: &Path, views: &[String]) -> Result<Contribution, String> {
@@ -137,6 +200,8 @@ pub fn read_contribution(path: &Path, views: &[String]) -> Result<Contribution, 
     if bytes.len() as u64 > MAX_BYTES {
         return Err(format!("{}: larger than 1 MiB", path.display()));
     }
+    let raw: RawForm = serde_json::from_slice(&bytes).map_err(|e| format!("{}: not {SCHEMA}: {e}", path.display()))?;
+    let raw_form = raw.form.map(|f| f.get().as_bytes().to_vec()).unwrap_or_default();
     let c: ContributionFile = serde_json::from_slice(&bytes).map_err(|e| format!("{}: not {SCHEMA}: {e}", path.display()))?;
     if c.schema != SCHEMA {
         return Err(format!("{}: schema {:?}: {SCHEMA}", path.display(), c.schema));
@@ -150,11 +215,11 @@ pub fn read_contribution(path: &Path, views: &[String]) -> Result<Contribution, 
                 return Err(format!("{}: panel.title is empty", path.display()));
             }
             panel.check(views).map_err(|e| format!("{}: panel: {e}", path.display()))?;
-            Ok(Contribution { project: c.project, body: Body::Panel(panel) })
+            Ok(Contribution { project: c.project, body: Body::Panel(panel), raw_form: Vec::new() })
         }
         ("form", None, Some(form)) => {
             form.check().map_err(|e| format!("{}: form: {e}", path.display()))?;
-            Ok(Contribution { project: c.project, body: Body::Form(form) })
+            Ok(Contribution { project: c.project, body: Body::Form(form), raw_form })
         }
         ("static" | "form", _, _) => {
             Err(format!("{}: kind {:?} has its {} and nothing else", path.display(), c.kind, if c.kind == "form" { "form" } else { "panel" }))
@@ -223,8 +288,7 @@ fn registered(text: &str, section: &str, name: &str) -> Result<Option<toml::Valu
 pub fn installation_status(c: &Contribution, registration_text: &str, config: &Path) -> Result<Installation, String> {
     let panel = format!("project-{}", c.project);
     let file = c.asset();
-    let bytes = c.normalized()?;
-    let sha256 = cpt_client::sha256_hex(&bytes);
+    let sha256 = c.sha256()?;
     let Some(registration) = registered(registration_text, c.place().0, &panel)? else {
         return Ok(Installation { state: InstallState::NotRegistered, panel, file, sha256 });
     };
@@ -443,6 +507,18 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn form_discovery_finds_only_project_form_contributions() {
+        let d = tempfile::tempdir().unwrap();
+        let projects = d.path().join("projects");
+        std::fs::create_dir_all(projects.join("desk")).unwrap();
+        std::fs::create_dir_all(projects.join("voice")).unwrap();
+        std::fs::write(projects.join("desk/console.form.json"), "{}").unwrap();
+        std::fs::write(projects.join("voice/console.panel.json"), "{}").unwrap();
+        let found = form_files_under(&projects);
+        assert_eq!(found, vec![projects.join("desk/console.form.json")]);
+    }
+
     /// A config folder written directly, as cpt config put writes it, `if_sha256` too
     /// (cpt's own tests check what it refuses: links, files it does not govern, texts it
     /// would not read, a file changed since it was read).
@@ -623,6 +699,32 @@ mod tests {
         assert!(new.contains("name = \"crm\""));
         assert_eq!(new.matches("project-documents").count(), 1);
         assert!(new.contains("sha256 = \"22\""));
+    }
+
+    #[test]
+    fn an_installed_form_keeps_the_order_the_project_wrote() {
+        let d = tempfile::tempdir().unwrap();
+        let path = d.path().join("console.form.json");
+        let text = r#"{
+  "schema": "cpt.console-project-panel/1",
+  "project": "desk",
+  "kind": "form",
+  "form": {
+    "file": "ext/desk.toml",
+    "title": "Desk",
+    "schema": { "type": "object", "properties": {
+      "zz": { "type": "string" },
+      "aa": { "type": "string" }
+    } }
+  }
+}
+"#;
+        std::fs::write(&path, text).unwrap();
+        let config = d.path().join("config");
+        let installed = install_with_layout(&path, &d.path().join("console.toml"), &Folder(config.clone()), false).unwrap();
+        let asset = std::fs::read_to_string(config.join("ext/console/forms/desk.json")).unwrap();
+        assert!(asset.find("\"zz\"").unwrap() < asset.find("\"aa\"").unwrap(), "{asset}");
+        assert_eq!(installed.sha256, sha(&asset));
     }
 
     #[test]

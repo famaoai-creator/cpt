@@ -180,7 +180,30 @@ pub fn drop_file(c: &Console, b: &Value) -> Result<Value, String> {
 pub fn forms(c: &Console) -> Value {
     let mut out = Vec::new();
     let mut problems = Vec::new();
-    for f in c.ext.forms() {
+    let accepted = accepted(c);
+    let mut pending = None;
+    // While any operator file waits for accept, cpt refuses to hand the extension
+    // registration to programs. The page may still show that registration as data (it
+    // runs nothing): parse the same file text through the same checks.
+    if c.ext.forms.is_empty() && !accepted && c.source.person.is_some() {
+        match crate::server::read_operator(c, "ext/console.toml") {
+            Ok(v) if v["exists"] == true => {
+                let text = v["text"].as_str().unwrap_or_default();
+                let path = std::path::PathBuf::from(v["path"].as_str().unwrap_or_default());
+                match crate::extension::Extensions::from_operator_text(text, &path) {
+                    Ok(x) => pending = Some(x),
+                    Err(e) => problems.push(e),
+                }
+            }
+            Ok(_) => {}
+            Err(e) => problems.push(e),
+        }
+    }
+    if let Some(x) = pending.as_ref() {
+        problems.extend(x.problems.iter().cloned());
+    }
+    let registered = pending.as_ref().unwrap_or(&c.ext);
+    for f in registered.forms() {
         match f {
             Ok((name, form)) => {
                 let (values, sha256, error) = match crate::server::read_operator(c, &form.file) {
@@ -198,12 +221,16 @@ pub fn forms(c: &Console) -> Value {
             Err(e) => problems.push(e),
         }
     }
-    json!({ "items": out, "problems": problems, "person": c.source.person.is_some() })
+    json!({ "items": out, "problems": problems, "person": c.source.person.is_some(), "accepted": accepted })
 }
 
 /// Save a form: `{values, if_sha256}` set in its file's current text, written through cpt.
 pub fn put_form(c: &Console, name: &str, b: &Value) -> Result<Value, String> {
     need_person(c)?;
+    // Other consoles and the CLI can change the approval state without reloading us.
+    if !accepted(c) {
+        return Err(format!("form {name} waits for cpt ext accept: accept the pending registration before changing it again"));
+    }
     let form = c.ext.forms().into_iter().flatten().find(|(n, _)| n == name).map(|(_, f)| f).ok_or(format!("no form {name}"))?;
     let now = crate::server::read_operator(c, &form.file)?;
     let was = now["sha256"].as_str().unwrap_or_default();

@@ -4,6 +4,7 @@
 //! * [`model`]: what a panel shows (`cpt.panel/1`) and what a person may do (actions);
 //! * [`panels`]: the built-in panels, made from cpt's answers;
 //! * [`project_panel`]: projects' static panel contributions, installed as governed files;
+//! * [`ext_setup`]: writing panel/voice entries of that governed registration from the GUI;
 //! * [`extension`]: entry points (`<config>/ext/console.toml`, governed): panel programs,
 //!   view scripts, the terminal;
 //! * [`actions`]: what is done for the person, checked again here;
@@ -13,6 +14,7 @@
 
 pub mod actions;
 pub mod config;
+pub mod ext_setup;
 pub mod extension;
 pub mod flows;
 pub mod form;
@@ -145,7 +147,15 @@ impl Console {
         let layouts: Vec<String> = self.config.layout.keys().cloned().collect();
         if let Some(name) = spec.kind.strip_prefix("ext:") {
             let req = json!({ "filter": spec.filter, "options": spec.options, "locale": self.config.locale, "compartment": compartment });
-            let p = self.ext.run_panel(&self.source, name, &req).unwrap_or_else(|e| Panel::error(spec.title.as_deref().unwrap_or(name), e, None));
+            let missing = !self.ext.has_panel(name);
+            let p = self.ext.run_panel(&self.source, name, &req).unwrap_or_else(|e| {
+                let form = match extension::extension_settings_file(&e) {
+                    Some(file) if self.ext.has_form_for(&file) => extension::FormState::Installed,
+                    Some(file) if project_panel::discovered_form_for(&file) => extension::FormState::Installable,
+                    _ => extension::FormState::Unavailable,
+                };
+                extension::failure_panel(spec.title.as_deref().unwrap_or(name), name, &e, &self.config.locale, &self.ext.problems, missing, form)
+            });
             let p = match &spec.title {
                 Some(t) => Panel { title: t.clone(), ..p },
                 None => p,

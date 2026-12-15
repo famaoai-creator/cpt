@@ -23,7 +23,8 @@
 //! Keywords taken: `type` (string, integer, number, boolean, array of strings, object),
 //! `title`, `description`, `enum`, `minimum`, `maximum`, `default`, `required`,
 //! `properties`, `additionalProperties` (an object: a table of named tables, as
-//! `[providers.<name>]`), `x-path` (an absolute path), `x-choices-from` (choices cpt lists:
+//! `[providers.<name>]`), `x-path` (an absolute path), `x-order` (how the page orders
+//! fields), `x-collapsed` (an object first drawn closed), `x-entry-choices-from` (choices for a table entry's name), `x-choices-from` (choices cpt lists:
 //! [`CHOICES_FROM`]). Anything else is refused, so a form never means more than the console
 //! draws.
 
@@ -32,7 +33,8 @@ use serde_json::{Map, Value};
 use toml_edit::{value, Array, DocumentMut, Item, Table};
 
 /// The lists a field may take its choices from (the console reads them from cpt).
-pub const CHOICES_FROM: &[&str] = &["agents", "llms", "connections", "compartments", "efforts", "models"];
+pub const CHOICES_FROM: &[&str] =
+    &["agents", "llms", "connections", "compartments", "compartment-folders", "efforts", "models", "roles", "channels", "intakes"];
 const KEYWORDS: &[&str] = &[
     "type",
     "title",
@@ -47,6 +49,9 @@ const KEYWORDS: &[&str] = &[
     "items",
     "x-path",
     "x-choices-from",
+    "x-order",
+    "x-collapsed",
+    "x-entry-choices-from",
 ];
 const MAX_FIELDS: usize = 200;
 const MAX_DEPTH: usize = 4;
@@ -102,6 +107,20 @@ fn check_schema(s: &Value, at: &str, depth: usize, n: &mut usize) -> Result<(), 
     if let Some(c) = o.get("x-choices-from") {
         if !c.as_str().is_some_and(|c| CHOICES_FROM.contains(&c)) {
             return Err(format!("{at}.x-choices-from: one of {}", CHOICES_FROM.join(", ")));
+        }
+    }
+    if o.get("x-order").is_some_and(|x| !x.as_f64().is_some_and(|n| n.is_finite() && (0.0..=1000.0).contains(&n))) {
+        return Err(format!("{at}.x-order: a number from 0 to 1000"));
+    }
+    if o.get("x-collapsed").is_some_and(|x| !x.is_boolean()) {
+        return Err(format!("{at}.x-collapsed: true or false"));
+    }
+    if let Some(c) = o.get("x-entry-choices-from") {
+        if !o.get("additionalProperties").is_some_and(|a| a.is_object()) {
+            return Err(format!("{at}.x-entry-choices-from: only on a table of named entries"));
+        }
+        if !c.as_str().is_some_and(|c| CHOICES_FROM.contains(&c)) {
+            return Err(format!("{at}.x-entry-choices-from: one of {}", CHOICES_FROM.join(", ")));
         }
     }
     match o.get("type").and_then(Value::as_str) {
@@ -227,6 +246,9 @@ fn set_table(t: &mut Table, schema: &Value, values: &Value, at: &str) -> Result<
             }
             let sub = t.entry(k).or_insert(Item::Table(Table::new())).as_table_mut().ok_or(format!("{} is not a table", path(k)))?;
             set_table(sub, each, v, &path(k))?;
+            if sub.is_empty() {
+                t.remove(k);
+            }
         }
     }
     Ok(())
@@ -249,10 +271,28 @@ fn set_key(t: &mut Table, k: &str, s: &Value, v: &Value, at: &str) -> Result<(),
     let item = match s["type"].as_str() {
         Some("object") => {
             if v.is_null() {
+                t.remove(k);
                 return Ok(());
             }
-            let sub = t.entry(k).or_insert(Item::Table(Table::new())).as_table_mut().ok_or(format!("{at} is not a table"))?;
-            return set_table(sub, s, v, at);
+            // The page draws every object field, touched or not. Do not create a table for
+            // one the person left empty; do merge one that already exists, so clearing one
+            // key does not drop the keys the form did not send.
+            if !t.contains_key(k) && v.as_object().is_some_and(|o| o.is_empty()) {
+                return Ok(());
+            }
+            if !t.contains_key(k) {
+                let mut table = Table::new();
+                if s["additionalProperties"].is_object() {
+                    table.set_implicit(true);
+                }
+                t.insert(k, Item::Table(table));
+            }
+            let sub = t.get_mut(k).and_then(Item::as_table_mut).ok_or(format!("{at} is not a table"))?;
+            set_table(sub, s, v, at)?;
+            if sub.is_empty() {
+                t.remove(k);
+            }
+            return Ok(());
         }
         Some("string") => {
             let x = v.as_str().ok_or(format!("{at}: a text"))?.trim();
@@ -354,6 +394,7 @@ mod tests {
         )
         .unwrap();
         assert!(t.contains("# mine") && t.contains("# kept") && t.contains("weights = \"/w.bin\""), "{t}");
+        assert!(!t.contains("[providers]\n"), "{t}");
         let v: toml::Table = toml::from_str(&t).unwrap();
         assert_eq!(v["providers"]["local"]["timeout_seconds"].as_integer(), Some(600));
         assert_eq!(v["providers"]["cloud"]["env"].as_array().unwrap().len(), 1);
@@ -395,7 +436,55 @@ mod tests {
         f.schema["properties"]["folder"]["pattern"] = json!(".*");
         assert!(f.check().unwrap_err().contains("pattern"));
         let mut f = voice();
+        f.schema["properties"]["folder"]["x-choices-from"] = json!("compartment-folders");
+        f.check().unwrap();
+        let mut f = voice();
+        f.schema["properties"]["folder"]["x-choices-from"] = json!("channels");
+        f.check().unwrap();
+        let mut f = voice();
+        f.schema["properties"]["folder"]["x-choices-from"] = json!("intakes");
+        f.check().unwrap();
+        let mut f = voice();
+        f.schema["properties"]["folder"]["x-order"] = json!(10);
+        f.schema["properties"]["providers"]["x-collapsed"] = json!(true);
+        f.check().unwrap();
+        f.schema["properties"]["providers"]["x-collapsed"] = json!("yes");
+        assert!(f.check().is_err());
+        let mut f = voice();
+        f.schema["properties"]["providers"]["x-entry-choices-from"] = json!("compartments");
+        f.check().unwrap();
+        f.schema["properties"]["providers"]["x-entry-choices-from"] = json!("secrets");
+        assert!(f.check().is_err());
+        let mut f = voice();
+        f.schema["properties"]["folder"]["x-entry-choices-from"] = json!("compartments");
+        assert!(f.check().is_err(), "entry choices belong to a table of named entries");
+        let mut f = voice();
+        f.schema["properties"]["folder"]["x-order"] = json!(10);
+        f.check().unwrap();
+        let mut f = voice();
+        f.schema["properties"]["folder"]["x-order"] = json!("first");
+        assert!(f.check().is_err());
+        let mut f = voice();
         f.schema["properties"]["folder"]["x-choices-from"] = json!("secrets");
         assert!(f.check().is_err());
+    }
+
+    #[test]
+    fn an_untouched_object_field_does_not_become_an_empty_toml_table() {
+        let f: Form = serde_json::from_value(json!({
+            "file": "ext/desk.toml",
+            "title": "Desk",
+            "schema": { "type": "object", "properties": {
+                "compartment": { "type": "string" },
+                "improve": { "type": "object", "properties": {
+                    "role": { "type": "string" },
+                    "below": { "type": "number" } } } } }
+        }))
+        .unwrap();
+        let out = apply(&f, "", &json!({ "compartment": "acme", "improve": {} })).unwrap();
+        assert!(out.contains("compartment = \"acme\""), "{out}");
+        assert!(!out.contains("[improve]"), "{out}");
+        let out = apply(&f, "", &json!({ "compartment": "acme", "improve": { "role": "improver" } })).unwrap();
+        assert!(out.contains("[improve]") && out.contains("role = \"improver\""), "{out}");
     }
 }

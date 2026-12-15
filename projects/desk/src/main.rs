@@ -1934,7 +1934,17 @@ const USAGE: &str = "usage: cpt-desk --settings <absolute-cpt> [--to <compartmen
     say [@<compartment>] <message> | tick | threads | thread <id> | log [n] | close <id> | panel [chat] \
     | improve list | improve stop <recipe> | improve resume <recipe>";
 
-fn main() -> Result<std::process::ExitCode> {
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("cpt-desk: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<std::process::ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [flag, exe, rest @ ..] = args.as_slice() else { return Err(USAGE.into()) };
     if flag != "--settings" {
@@ -2787,6 +2797,26 @@ mod tests {
             assert!(gone, "the adapter ended");
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+
+    #[test]
+    fn the_console_form_sets_the_state_scopes_desk_needs() {
+        let form: Value = serde_json::from_str(include_str!("../console.form.json")).unwrap();
+        let props = &form["form"]["schema"]["properties"];
+        assert_eq!(props["cpt"]["properties"]["scopes"]["type"], "array");
+        assert_eq!(props["cpt"]["properties"]["scopes"]["x-choices-from"], "compartments");
+        assert_eq!(props["desks"]["additionalProperties"]["properties"]["roles"]["x-choices-from"], "roles");
+        assert_eq!(props["desks"]["additionalProperties"]["properties"]["folder"]["x-choices-from"], "compartment-folders");
+        let order = |field: &Value| field["x-order"].as_f64().expect("explicit numeric form order");
+        assert!(order(&props["cpt"]) < order(&props["desks"]), "choose state scopes before adding desks");
+        assert_eq!(props["desks"]["x-entry-choices-from"], "compartments");
+        let desk = &props["desks"]["additionalProperties"]["properties"];
+        for (before, after) in [("folder", "roles"), ("roles", "coordinator"), ("coordinator", "channels")] {
+            assert!(order(&desk[before]) < order(&desk[after]), "{before} before {after}");
+        }
+        assert_eq!(desk["channels"]["x-choices-from"], "channels");
+        assert_eq!(desk["issues"]["x-choices-from"], "intakes");
+        assert_eq!(desk["improve"]["x-collapsed"], true);
     }
 
     #[test]
