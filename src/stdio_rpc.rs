@@ -24,7 +24,7 @@
 use cpt_adapter::mcp::{self, Incoming};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
@@ -78,6 +78,46 @@ enum Line {
     TooLong,
 }
 
+/// Lines read from one source by a thread of their own, each at most [`LINE_LIMIT`] bytes,
+/// at most a queue's worth read ahead of the caller: a source that writes more than that
+/// while nobody reads is held back (its pipe fills), not kept in memory.
+pub struct Reader {
+    lines: Receiver<Line>,
+}
+
+impl Reader {
+    /// Read `from` on a thread of its own, at most `queue` lines ahead of the caller.
+    fn new(from: impl Read + Send + 'static, queue: usize) -> Reader {
+        let (tx, lines) = mpsc::sync_channel(queue);
+        std::thread::spawn(move || read_lines(from, &tx));
+        Reader { lines }
+    }
+
+    /// The next line (without its newline), waiting until `until` at most:
+    /// [`Failure::Late`] then, [`Failure::Ended`] once the source is closed,
+    /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it),
+    /// [`Failure::Interrupted`] within [`SLICE`] of cpt's interrupt ([`crate::interrupt`]).
+    /// Past `until` it is late even with lines waiting: a source that never stops writing
+    /// cannot hold the caller past its deadline.
+    pub fn next(&mut self, until: Instant) -> Result<Vec<u8>, Failure> {
+        loop {
+            if crate::interrupt::by().is_some() {
+                return Err(Failure::Interrupted);
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(Failure::Late);
+            }
+            match self.lines.recv_timeout(left.min(SLICE)) {
+                Ok(Line::Text(l)) => return Ok(l),
+                Ok(Line::TooLong) => return Err(Failure::TooLong),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Failure::Ended),
+            }
+        }
+    }
+}
+
 /// One program on its stdio, a line at a time: what [`Session`] speaks JSON-RPC over.
 ///
 /// It holds the process, a thread that reads the program's lines (each at most
@@ -88,7 +128,7 @@ pub struct Lines {
     child: Child,
     /// To the thread that writes the program's stdin; `None` once the input is closed.
     writes: Option<SyncSender<Vec<u8>>>,
-    lines: Receiver<Line>,
+    lines: Reader,
     /// The program was reaped (and its group stopped then): its id may name another
     /// process now, so nothing is signalled by it any more.
     stopped: bool,
@@ -105,8 +145,7 @@ impl Lines {
             let _ = crate::platform::end(&mut child, Instant::now());
             return Err(std::io::Error::other("the program's stdio is not piped"));
         };
-        let (tx, lines) = mpsc::sync_channel(READ_QUEUE);
-        std::thread::spawn(move || read_lines(stdout, &tx));
+        let lines = Reader::new(stdout, READ_QUEUE);
         let (writes, queue) = mpsc::sync_channel(WRITE_QUEUE);
         std::thread::spawn(move || write_lines(stdin, queue));
         Ok(Lines { child, writes: Some(writes), lines, stopped: false, status: None })
@@ -131,28 +170,9 @@ impl Lines {
         }
     }
 
-    /// The program's next line (without its newline), waiting until `until` at most:
-    /// [`Failure::Late`] then, [`Failure::Ended`] once its output is closed,
-    /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it),
-    /// [`Failure::Interrupted`] within [`SLICE`] of cpt's interrupt ([`crate::interrupt`]).
-    /// Past `until` it is late even with lines waiting: a program that never stops writing
-    /// cannot hold the caller past its deadline.
+    /// The program's next line: see [`Reader::next`].
     pub fn next(&mut self, until: Instant) -> Result<Vec<u8>, Failure> {
-        loop {
-            if crate::interrupt::by().is_some() {
-                return Err(Failure::Interrupted);
-            }
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(Failure::Late);
-            }
-            match self.lines.recv_timeout(left.min(SLICE)) {
-                Ok(Line::Text(l)) => return Ok(l),
-                Ok(Line::TooLong) => return Err(Failure::TooLong),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err(Failure::Ended),
-            }
-        }
+        self.lines.next(until)
     }
 
     /// Whether the program has ended (or was stopped). One found ended is reaped here, and
@@ -180,9 +200,22 @@ impl Lines {
     /// it `grace` to end by itself, then stop it, with what it started, and reap it. Its exit
     /// status when it ended by itself; `None` when cpt stopped it.
     pub fn finish(mut self, grace: Duration) -> Option<ExitStatus> {
+        self.close_input();
+        self.finish_by(Instant::now() + grace)
+    }
+
+    /// Close the program's input, once what waits is written: a program that ends at the end
+    /// of its input begins to end now. Nothing more is written.
+    pub fn close_input(&mut self) {
         self.writes = None;
+    }
+
+    /// Give the program until `until` to end by itself (its input closed or not), then stop
+    /// it, with what it started, and reap it. Its exit status when it ended by itself; `None`
+    /// when cpt stopped it.
+    pub fn finish_by(mut self, until: Instant) -> Option<ExitStatus> {
         if !self.stopped {
-            match crate::platform::wait_until(&mut self.child, Instant::now() + grace) {
+            match crate::platform::wait_until(&mut self.child, until) {
                 Some(s) => self.reaped(s),
                 None => self.stop(),
             }
@@ -280,9 +313,9 @@ fn write_lines(mut stdin: ChildStdin, queue: Receiver<Vec<u8>>) {
     }
 }
 
-/// The program's lines, each at most [`LINE_LIMIT`] bytes; a longer one ends the reading.
-/// Each waits for room in the queue: the program is held back while the caller does not read.
-fn read_lines(out: ChildStdout, tx: &SyncSender<Line>) {
+/// The source's lines, each at most [`LINE_LIMIT`] bytes; a longer one ends the reading.
+/// Each waits for room in the queue: the source is held back while the caller does not read.
+fn read_lines(out: impl Read, tx: &SyncSender<Line>) {
     let mut r = BufReader::new(out);
     loop {
         let mut buf = Vec::new();
