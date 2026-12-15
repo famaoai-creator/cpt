@@ -77,6 +77,7 @@ pub const POINTS: &[Point] = &[
     Point { kind: "judge", class: Class::Narrow, extends: "a typed judgment (bool, score, choice) a rule asks before deciding, beside its key roles", declared_in: "<config>/judges.toml [judge.<id>]; keys = [\"judge:<id>\"] in a rule", contract: "cpt.judgment/1", trust: "sha256 pin, cpt's box, no network; can only say not yet; every judgment recorded and compared with the person's later decisions" },
     Point { kind: "role", class: Class::Narrow, extends: "a narrower set for one kind of work", declared_in: "[role.<name>] in a label", contract: "TOML", trust: "only narrows the label" },
     Point { kind: "loop", class: Class::Observe, extends: "a program the OS runs again and again for one compartment (an extension's tick), and noticing when it stops", declared_in: "<config>/loops.toml [loop.<name>]", contract: "the program's own; run by cpt loop run (holds, one at a time, timeout, recorded)", trust: "the person's governed file; optional sha256 pin; the program acts only through cpt's commands; stops on a hold" },
+    Point { kind: "update", class: Class::Observe, extends: "where a new build of cpt, of a kit's programs or of a tool comes from: its commit, base, checks, merge time, whether a later commit marks it bad", declared_in: "<config>/updates.toml [update.<name>] provenance", contract: "cpt.update-candidate/1 (schemas/cpt.update-candidate-1.schema.json)", trust: "sha256 pin, cleared environment; it only tells: cpt installs on a live update rule naming it, checks, and puts back" },
     Point { kind: "observer", class: Class::Observe, extends: "a program that follows what cpt records", declared_in: "the program's own", contract: "cpt audit follow (schemas/cpt.audit-follow-1), cpt.*/1 answers", trust: "reads; acts only through cpt's commands" },
     Point { kind: "connector", class: Class::Carry, extends: "an MCP server a session calls", declared_in: "<config>/connections.toml (kind = \"connector\"), reads = [...], effects = {...}", contract: "MCP", trust: "a label allows it; its reads are called freely; a write declared in effects passes cpt's one decision (inline, deferred or refused: cpt act); any other tool is refused at the bridge" },
     Point { kind: "bundle-put", class: Class::Carry, extends: "where a backup generation goes besides a plain folder (encrypted storage, a cloud bucket, a backup tool), and its removal there", declared_in: "<config>/backup.toml [put.<name>]; put = \"<name>\" in a label's [backup.<place>]", contract: "cpt.bundle-put/1 (schemas/cpt.bundle-put-1.schema.json): put, remove", trust: "sha256 pin required, cleared environment; carries a generation cpt made, decides nothing; a disposal's removal is recorded only once the worker confirms it" },
@@ -257,13 +258,23 @@ pub const GOVERNED: &[&str] = &[
     crate::analyze::SOLVERS_FILE,
     "ext/",
     "generation-extensions/",
+    crate::update::FILE,
 ];
 
 /// The operator's files that declare limits (the gate, control packs) or grants
-/// (extension registrations): a program may write them through `cpt config put`, but only
-/// the person accepts a change to them. A rule that accepted them could accept the change
-/// that lifts its own limit.
-pub const PERSONS_TO_ACCEPT: &[&str] = &["gate.toml", "gate.cedar", "controls/", "ext/", crate::analyze::SOLVERS_FILE];
+/// (extension registrations), and what an update installs and how it is checked: a program
+/// may write them through `cpt config put`, but only the person accepts a change to them. A
+/// rule that accepted them could accept the change that lifts its own limit.
+pub const PERSONS_TO_ACCEPT: &[&str] = &[
+    "gate.toml",
+    "gate.cedar",
+    "controls/",
+    // These files register programs the host can run.
+    "ext/",
+    crate::analyze::SOLVERS_FILE,
+    // Rules must not replace the program that verifies updates.
+    crate::update::FILE,
+];
 
 /// Whether `file` is one of `files` (a name, or a folder written with a trailing `/`).
 pub fn file_in(files: &[String], file: &str) -> bool {
@@ -474,6 +485,36 @@ pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &
     }
     crate::channel::write_json(&path, &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))?;
     Ok(h)
+}
+
+/// The operator's files at `prefix` (a file, or a folder and what is in it), accepted as they
+/// are now by `by`, and nothing else: what an update installed there (`proposal`: which).
+/// One gone is no longer accepted. The files' new sha256, by path.
+pub fn accept_under(
+    root: Option<&Path>,
+    config: &Path,
+    state: &Path,
+    prefix: &str,
+    by: &str,
+    proposal: &str,
+) -> Result<std::collections::BTreeMap<String, String>, String> {
+    standing(root, config, state)?;
+    let path = state.join(ACCEPTED);
+    let v: Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| format!("{}: cannot be read", path.display()))?;
+    let mut files: std::collections::BTreeMap<String, String> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
+    let under = |k: &str| k == prefix || k.starts_with(&format!("{prefix}/"));
+    files.retain(|k, _| !under(k));
+    let now: std::collections::BTreeMap<String, String> = fingerprint(config).into_iter().filter(|(k, _)| under(k)).collect();
+    files.extend(now.clone());
+    let d = digest(&files);
+    if let Some(root) = root {
+        crate::audit::append(
+            root,
+            &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": now, "under": prefix, "files_sha256": d, "proposal": proposal, "by": by }),
+        )?;
+    }
+    crate::channel::write_json(&path, &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))?;
+    Ok(now)
 }
 
 /// Whether what runs now may use the operator's files: always for the person at a

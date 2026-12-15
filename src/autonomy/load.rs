@@ -212,6 +212,12 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 crate::ext::rule_may_accept(f).map_err(|e| format!("{}: a config rule: {e}", path.display()))?;
             }
         }
+        if d == "update" && (r.what.is_empty() || r.compartment != "*" || !r.what.iter().all(|w| crate::name::ok(w))) {
+            return Err(format!(
+                "{}: an update rule names the updates of updates.toml it installs (what = [\"<name>\"]), and is for the whole tree (compartment = \"*\")",
+                path.display()
+            ));
+        }
         if d == "filter" {
             if r.what.is_empty() {
                 return Err(format!("{}: a filter rule names the kinds of findings it may let through (what = [\"pii\", ...])", path.display()));
@@ -303,6 +309,12 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             }
             if spec.actions.iter().any(|a| a == "config") {
                 return Err(format!("{origin}: rule {}: a config rule is written in {POLICY_FILE} (it names the files it may accept, and cpt keeps the gate, controls and ext the person's); Cedar may forbid config", spec.name));
+            }
+            if spec.actions.iter().any(|a| a == "update") {
+                return Err(format!(
+                    "{origin}: rule {}: an update rule is written in {POLICY_FILE} (it names the updates it installs); Cedar may forbid update",
+                    spec.name
+                ));
             }
             if spec.actions.iter().any(|a| a == "record") {
                 return Err(format!("{origin}: rule {}: a record rule is written in {POLICY_FILE} (cpt checks its calendar source, start window and daily cap); Cedar may forbid record", spec.name));
