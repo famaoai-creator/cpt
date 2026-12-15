@@ -23,6 +23,7 @@ fn agent(t: &tree::Tree, deaf: bool) -> PathBuf {
         &r#"#!/bin/sh
 [ "$1" = --version ] && exit 0
 echo $$ > "$0.pid"
+echo $$ >> "$0.pids"
 ON_TERM
 while IFS= read -r msg; do
     id=$(printf '%s' "$msg" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
@@ -73,11 +74,17 @@ fn ended(child: &mut Child, within: Duration) -> std::process::ExitStatus {
 
 /// Whether the launch's end was recorded with `reason` in the tree's audit log.
 fn ended_as(t: &tree::Tree, reason: &str) -> bool {
+    ends_as(t, reason) > 0
+}
+
+/// How many launches' ends were recorded with `reason`.
+fn ends_as(t: &tree::Tree, reason: &str) -> usize {
     fs::read_to_string(t.root.join(".cpt/audit.jsonl"))
         .unwrap_or_default()
         .lines()
         .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
-        .any(|e| e["event"] == "end" && e["reason"] == reason)
+        .filter(|e| e["event"] == "end" && e["reason"] == reason)
+        .count()
 }
 
 fn ask(t: &tree::Tree, bin: &Path) -> Child {
@@ -165,4 +172,36 @@ fn a_loop_past_its_timeout_lets_the_cpt_ask_it_runs_stop_its_agent() {
     assert!(bin.with_extension("term").exists(), "cpt ask asked its agent to end");
     assert!(!cpt::platform::launch_group_alive(agent), "nothing of the agent's group is left");
     assert!(ended_as(&t, "cpt ask interrupted"), "cpt ask recorded the end before the loop's kill");
+}
+
+#[test]
+fn a_signal_to_cpt_talk_stops_every_member_at_once_and_records_each_end() {
+    let t = tree::Tree::new();
+    let bin = agent(&t, false);
+    let mut talk = t
+        .cpt("company-b")
+        .env("CPT_CODEX", &bin)
+        .args(["talk", "--member", "a=codex", "--member", "b=codex", "--turns", "2", "go"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The first member takes its turn (and never answers it); the second waits for its own.
+    wait_for(&bin.with_extension("turn"));
+    let members: Vec<u32> = fs::read_to_string(bin.with_extension("pids")).unwrap().lines().map(|l| l.trim().parse().unwrap()).collect();
+    assert_eq!(members.len(), 2);
+    assert!(members.iter().all(|m| cpt::platform::launch_group_alive(*m)), "each member heads its group");
+    let sent = Instant::now();
+    signal(talk.id());
+    let status = ended(&mut talk, Duration::from_secs(10));
+    let out = talk.wait_with_output().unwrap();
+    assert_eq!(status.code(), Some(130), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(sent.elapsed() < Duration::from_secs(8), "{:?}", sent.elapsed());
+    for m in &members {
+        assert!(!cpt::platform::launch_group_alive(*m), "nothing of member {m}'s group is left");
+    }
+    assert_eq!(ends_as(&t, "cpt ask interrupted"), 2, "both ends are recorded");
+    // What was said so far is reported: the interrupted turn, as an error.
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    assert_eq!(v["said"][0]["error"], "cpt ask was interrupted", "{}", String::from_utf8_lossy(&out.stdout));
 }

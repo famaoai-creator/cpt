@@ -382,7 +382,9 @@ const CLOSE_GONE: Duration = Duration::from_secs(2);
 // Interrupted, cpt ask stops its agent (within the interrupt's grace), waits for its group to
 // be gone, and records the end: all of it well within the time a cpt that runs it (a loop,
 // cpt-eval) gives it once asked, so a kill from there never comes first (stop_chain.py S2).
-// Five seconds are left for the recording.
+// Five seconds are left for the recording. `close_all` shares the grace and the gone wait
+// among any number of sessions; only the recordings add up, one per session, so `cpt talk`
+// stays within it for a few members (talk_close.py, N up to 4).
 const _: () = assert!(crate::interrupt::INTERRUPT_GRACE.as_secs() + CLOSE_GONE.as_secs() + 5 <= crate::runtime::STOP_GRACE.as_secs());
 
 /// How a session talks to its agent.
@@ -471,7 +473,7 @@ impl Session {
         if self.run.is_none() {
             let pid = self.lines.id();
             let until = Instant::now() + Duration::from_secs(15);
-            while self.run.is_none() && Instant::now() < until {
+            while self.run.is_none() && Instant::now() < until && crate::interrupt::by().is_none() {
                 self.run = crate::life::runs(&self.root).ok().and_then(|rs| launch_of(rs, pid, self.child_started.as_deref())).map(|x| x.run);
                 if self.run.is_none() {
                     if self.lines.ended() {
@@ -574,14 +576,7 @@ impl Session {
 
     /// End the session: let the agent close (its SessionEnd), record the end, and report.
     pub fn close(self) -> Result<Asked, String> {
-        let (lines, ended) = self.part();
-        // Closing its input ends the agent (Claude Code, an ACP agent); Codex is stopped,
-        // with what it started.
-        lines.finish(CLOSE_GRACE);
-        // What was stopped is gone a moment later; its end is recorded here, not deferred
-        // to a sweep as if something of it were still writing.
-        wait_gone(&[ended.pid], Instant::now() + CLOSE_GONE);
-        ended.record()
+        close_all(vec![self]).pop().unwrap_or_else(|| Err("no session to close".into()))
     }
 
     /// The session in its two halves: the agent's lines, to stop it by, and what its end is
@@ -632,6 +627,27 @@ impl Ended {
         };
         Ok(Asked { llm: self.llm, conversation: self.conversation, run, turns: self.turns, facts })
     }
+}
+
+/// End several sessions at once (a talk's members; one for [`Session::close`]), with shared
+/// times, so the close takes as long for many as for one: every agent's input is closed, all
+/// have one [`CLOSE_GRACE`] to end by themselves, the rest are stopped together (asked first
+/// until the interrupt's time once cpt was interrupted, at once otherwise), one
+/// [`CLOSE_GONE`] wait covers all their groups, then each end is recorded, one after
+/// another. Each session's report, in their order.
+pub fn close_all(sessions: Vec<Session>) -> Vec<Result<Asked, String>> {
+    let (mut lines, ended): (Vec<Lines>, Vec<Ended>) = sessions.into_iter().map(Session::part).unzip();
+    // Closing its input ends the agent (Claude Code, an ACP agent); Codex is stopped, with
+    // what it started.
+    for l in &mut lines {
+        l.close_input();
+    }
+    crate::stdio_rpc::finish_all(lines, Instant::now() + CLOSE_GRACE);
+    // What was stopped is gone a moment later; its end is recorded here, not deferred to a
+    // sweep as if something of it were still writing.
+    let pids: Vec<u32> = ended.iter().map(|e| e.pid).collect();
+    wait_gone(&pids, Instant::now() + CLOSE_GONE);
+    ended.into_iter().map(Ended::record).collect()
 }
 
 /// Wait until `until` at most for the groups the processes `pids` headed to be gone.

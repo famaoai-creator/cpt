@@ -1053,6 +1053,34 @@ mod tests {
     }
 
     #[test]
+    fn end_all_asks_every_child_first_and_they_share_one_time() {
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().unwrap();
+        // Two that are slow to end once asked (half the time each) and one deaf to it: each
+        // asked one ends with its own status, the deaf one is killed at the time given, and
+        // the whole takes that time once, not once per child.
+        let start = |name: &str, on_term: &str| {
+            let mut c = std::process::Command::new("/bin/sh");
+            let ready = dir.path().join(format!("{name}.ready"));
+            c.args(["-c", &format!("trap '{on_term}' TERM; : > '{}'; while :; do sleep 0.05; done", ready.display())]).stderr(std::process::Stdio::null());
+            isolate(&mut c);
+            let child = c.spawn().unwrap();
+            let until = Instant::now() + Duration::from_secs(10);
+            while !ready.exists() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            child
+        };
+        let (mut a, mut b, mut deaf) = (start("a", "sleep 0.4; exit 6"), start("b", "sleep 0.4; exit 7"), start("c", ""));
+        let t = Instant::now();
+        let got = end_all(&mut [&mut a, &mut b, &mut deaf], Instant::now() + Duration::from_millis(800));
+        let took = t.elapsed();
+        let codes: Vec<Option<i32>> = got.into_iter().map(|s| s.unwrap().code()).collect();
+        assert_eq!(codes, vec![Some(6), Some(7), None], "both were asked before the time was up; the deaf one was killed");
+        assert!(took >= Duration::from_millis(750) && took < Duration::from_millis(1500), "one shared time: {took:?}");
+    }
+
+    #[test]
     fn a_replaced_sandbox_executable_has_a_new_probe_stamp() {
         let dir = tempfile::tempdir().unwrap();
         let executable = dir.path().join("wrapper");

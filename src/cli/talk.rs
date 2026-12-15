@@ -98,6 +98,9 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             },
         })
         .collect();
+    // A signal from here on ends the turn, stops every member (all at once) and records
+    // their ends; what was said so far is reported, and cpt exits 130.
+    cpt::interrupt::listen();
     let mut talk = cpt::talk::Talk::open(&topic, list, cwd)?;
     eprintln!("cpt: {} with {}", talk.id, talk.members().join(", "));
     if !stdin {

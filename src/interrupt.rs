@@ -5,6 +5,10 @@
 //! taken are kept; the audio recording does not listen yet). Only they [`listen`]; a
 //! command that execs (`cpt run`, `cpt __with-secrets`) never does, so the program it
 //! becomes gets the signal as it is.
+//! and must stop them: `cpt ask` (its agent), `cpt talk`
+//! (its members, all at once), `cpt loop run` (its loop's program) and `cpt-eval` (the `cpt`
+//! it runs). Only they [`listen`]; a command that execs (`cpt run`,
+//! `cpt __with-secrets`) never does, so the program it becomes gets the signal as it is.
 //!
 //! The first SIGINT, SIGTERM or SIGHUP (Ctrl-C, or the console closing, on Windows) sets the
 //! time by which the children must be stopped: [`by`]. The handler does nothing else and

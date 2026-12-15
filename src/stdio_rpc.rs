@@ -258,14 +258,8 @@ impl Lines {
     /// Give the program until `until` to end by itself (its input closed or not), then stop
     /// it, with what it started, and reap it. Its exit status when it ended by itself; `None`
     /// when cpt stopped it.
-    pub fn finish_by(mut self, until: Instant) -> Option<ExitStatus> {
-        if !self.stopped {
-            match crate::platform::wait_until(&mut self.child, until) {
-                Some(s) => self.reaped(s),
-                None => self.stop(),
-            }
-        }
-        self.status
+    pub fn finish_by(self, until: Instant) -> Option<ExitStatus> {
+        finish_all(vec![self], until).pop().flatten()
     }
 
     /// Stop the program, with what it started, and reap it; no more is written. Once only.
@@ -279,6 +273,33 @@ impl Lines {
             let _ = crate::platform::end(&mut self.child, crate::interrupt::by().unwrap_or_else(Instant::now));
         }
     }
+}
+
+/// [`Lines::finish_by`] for several programs at once, with shared times: each has until
+/// `until` to end by itself, then those left are stopped together through
+/// [`crate::platform::end_all`] (asked first, all at once, and killed at the interrupt's time
+/// once cpt was interrupted; at once otherwise). Their exit statuses, in their order: `None`
+/// for one cpt stopped.
+pub fn finish_all(mut all: Vec<Lines>, until: Instant) -> Vec<Option<ExitStatus>> {
+    for l in &mut all {
+        if !l.stopped {
+            // Once interrupted, this only looks: the interrupt's time is for the stop below.
+            if let Some(s) = crate::platform::wait_until(&mut l.child, until) {
+                l.reaped(s);
+            }
+        }
+    }
+    let mut left: Vec<&mut Child> = all
+        .iter_mut()
+        .filter(|l| !l.stopped)
+        .map(|l| {
+            l.writes = None;
+            l.stopped = true;
+            &mut l.child
+        })
+        .collect();
+    let _ = crate::platform::end_all(&mut left, crate::interrupt::by().unwrap_or_else(Instant::now));
+    all.iter().map(|l| l.status).collect()
 }
 
 impl Drop for Lines {
