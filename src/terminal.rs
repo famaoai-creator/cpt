@@ -9,7 +9,9 @@
 //! prompt and echo as they would for a person; on Windows it gets pipes.
 //!
 //! Each terminal lives an hour at most and at most [`MAX_OPEN`] are open; all end with the
-//! session's MCP server. Output kept unread is capped ([`KEEP`], oldest dropped and said
+//! session's MCP server. On macOS and Linux they also end when the server is killed, and at
+//! their hour though no call comes, in every box (`boxed::Prepared::spawn`'s watcher); on
+//! Windows only when the server ends by itself. Output kept unread is capped ([`KEEP`], oldest dropped and said
 //! so). The start, each input and the end are recorded in the audit log by hash only (what
 //! is typed can be a secret).
 use serde_json::json;

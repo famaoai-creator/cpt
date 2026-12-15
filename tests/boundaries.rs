@@ -1355,6 +1355,7 @@ fn every_program_the_core_starts_is_resolved_first() {
         ("bin/cpt-eval.rs", "cpt_bin", "cpt beside cpt-eval (current_exe's folder)"),
         ("boxed.rs", r#""""#, "a placeholder swapped in for the command taken out; never started"),
         ("boxed.rs", "resolved", "cpt __session: platform::program_on_path"),
+        ("boxed.rs", "exe()?", "cpt itself (CPT_EXE or current_exe), a terminal's watcher"),
         ("channel.rs", "cpt_client::platform::program(prog, path.as_deref())?", "an unpinned backend, on the PATH it gets"),
         ("cli/intake.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the host scheduler's program"),
         ("cli/launch.rs", "&program", "adapter::program_to_run"),
