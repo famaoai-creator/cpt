@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 /// The longest a media program's thread is waited for once the program is done: each of the
@@ -217,6 +218,35 @@ pub(super) fn collect(
     collect_until(command, listing, max, timeout, authorize, || Ok(false))
 }
 
+/// How often a capture loop looks at `finish` (the stop) and `authorize`.
+pub(super) const RECHECK: Duration = Duration::from_millis(100);
+
+/// Whether a capture program that ended (or closed its output) did so because of a stop.
+/// It is in cpt's group and dies of the same signal that sets the stop, on its own schedule:
+/// cpt can find it gone before the flag is set. So `finish` is looked at again for up to
+/// [`RECHECK`] (the settle) before the end counts as the program's own. A real device failure
+/// is reported that much later; a stop that comes later still is lost, as before.
+pub(super) fn ended_by_stop(finish: &mut impl FnMut() -> Result<bool, String>) -> Result<bool, String> {
+    let until = Instant::now() + RECHECK;
+    loop {
+        if finish()? {
+            return Ok(true);
+        }
+        if Instant::now() >= until {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// What a reader thread sent: at once with `until` None, else by then.
+fn received<T>(from: &mpsc::Receiver<T>, until: Option<Instant>) -> Result<T, mpsc::RecvTimeoutError> {
+    match until {
+        Some(until) => from.recv_timeout(until.saturating_duration_since(Instant::now())),
+        None => from.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+    }
+}
+
 pub(super) fn collect_until(
     mut command: Command,
     listing: bool,
@@ -238,15 +268,24 @@ pub(super) fn collect_until(
     } else {
         Box::new(child.stdout.take().expect("the media program's stdout is piped"))
     };
+    // The readers send what they read, so that a wait for them can be bounded.
     let diagnostics = child.stderr.take().map(|mut stderr| {
+        let (send, diagnostics) = mpsc::channel();
         std::thread::spawn(move || {
-            let mut bounded = Vec::new();
-            (&mut stderr).take(STDERR_BYTES as u64).read_to_end(&mut bounded)?;
-            std::io::copy(&mut stderr, &mut std::io::sink())?;
-            Ok::<_, std::io::Error>(bounded)
-        })
+            let read = (|| {
+                let mut bounded = Vec::new();
+                (&mut stderr).take(STDERR_BYTES as u64).read_to_end(&mut bounded)?;
+                std::io::copy(&mut stderr, &mut std::io::sink())?;
+                Ok::<_, std::io::Error>(bounded)
+            })();
+            let _ = send.send(read);
+        });
+        diagnostics
     });
-    let reader = std::thread::spawn(move || cpt_client::files::read_at_most(stream, max as u64));
+    let (send, reader) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(cpt_client::files::read_at_most(stream, max as u64));
+    });
     let deadline = Instant::now() + timeout;
     let mut recheck = Instant::now();
     // Ok(None): closed early by `finish`; what was read until then is the result.
@@ -261,10 +300,15 @@ pub(super) fn collect_until(
             if let Err(error) = authorize() {
                 break Err(error);
             }
-            recheck = now + Duration::from_millis(100);
+            recheck = now + RECHECK;
         }
         match child.try_wait() {
-            Ok(Some(status)) => break Ok(Some(status)),
+            Ok(Some(status)) if listing || status.success() => break Ok(Some(status)),
+            Ok(Some(status)) => match ended_by_stop(&mut finish) {
+                Ok(true) => break Ok(None),
+                Ok(false) => break Ok(Some(status)),
+                Err(error) => break Err(error),
+            },
             Ok(None) if Instant::now() < deadline => {}
             Ok(None) => break Err("media backend exceeded its time limit".to_owned()),
             Err(error) => break Err(error.to_string()),
@@ -276,13 +320,24 @@ pub(super) fn collect_until(
         let _ = child.wait();
     }
     let status = status?;
+    // After a stop the program is gone (killed, or ended with the stop), but a child it left
+    // may still hold its output: both readers are waited for THREAD_WAIT at most, together.
+    // Past it nothing is kept: the read is not whole, and a stop must not wait out the segment.
+    let until = status.is_none().then(|| Instant::now() + THREAD_WAIT);
     let over = |e: std::io::Error| match cpt_client::files::too_large(&e) {
         Some(_) => "device backend exceeded the allowed sample size".to_owned(),
         None => e.to_string(),
     };
-    let mut bytes = reader.join().map_err(|_| "media reader stopped")?.map_err(over)?;
+    let mut bytes = match received(&reader, until) {
+        Ok(read) => read.map_err(over)?,
+        Err(mpsc::RecvTimeoutError::Timeout) => return Err(format!(
+            "the capture program's output did not end within {} ms of the stop, so the segment is not kept: the capture-audio device driver's command leaves a child holding it. Make the command run the capture program itself (exec), not under a wrapper that outlives it",
+            THREAD_WAIT.as_millis()
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => return Err("media reader stopped".into()),
+    };
     let stdout = listed.map(|listed| listed.join().map_err(|_| "media reader stopped")?.map_err(over)).transpose()?;
-    let diagnostics = diagnostics.and_then(|reader| reader.join().ok().and_then(Result::ok));
+    let diagnostics = diagnostics.and_then(|diagnostics| received(&diagnostics, until).ok().and_then(Result::ok));
     bytes.extend(stdout.unwrap_or_default());
     if !listing && status.is_some_and(|status| !status.success()) {
         return Err(device_failure(diagnostics.as_deref().unwrap_or_default()).into());
