@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.console-extension-inventory/1",
+  "title": "Extension panels and voice transcription known to the console",
+  "description": "GET /api/extensions (projects/console/src/ext_setup.rs). The console reads the accepted extension settings through cpt and the pending registration text through cpt config get; it does not execute a registered program to make this inventory. Owner: projects/console (the writer); the console's settings page is the reader.",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": [
+    "schema",
+    "person",
+    "file",
+    "waiting",
+    "panels",
+    "voice",
+    "presets"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.console-extension-inventory/1"
+    },
+    "person": {
+      "type": "boolean",
+      "description": "whether this console may write settings and accept them"
+    },
+    "file": {
+      "const": "ext/console.toml"
+    },
+    "waiting": {
+      "type": "boolean",
+      "description": "whether cpt ext status says extension files wait for accept"
+    },
+    "status": {
+      "type": ["object", "null"],
+      "description": "cpt ext status, passed through"
+    },
+    "read_error": {
+      "type": ["string", "null"]
+    },
+    "parse_error": {
+      "type": ["string", "null"]
+    },
+    "load_problems": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "panels": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "state", "active", "used_in"],
+        "properties": {
+          "name": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "file": { "type": "string" },
+          "command": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "sha256": { "type": "string" },
+          "timeout": { "type": "integer" },
+          "state": {
+            "type": "string",
+            "enum": ["missing", "written", "waiting", "active"]
+          },
+          "active": { "type": "boolean" },
+          "used_in": {
+            "type": "array",
+            "items": { "type": "string" },
+            "description": "layouts whose panels use this extension"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "voice": {
+      "type": "object",
+      "required": ["state", "active"],
+      "properties": {
+        "command": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "args": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "sha256": { "type": "string" },
+        "timeout": { "type": "integer" },
+        "state": {
+          "type": "string",
+          "enum": ["missing", "written", "waiting", "active"]
+        },
+        "active": { "type": "boolean" }
+      },
+      "additionalProperties": true
+    },
+    "presets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "program", "args", "timeout"],
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "description": { "type": "string" },
+          "program": { "type": "string" },
+          "args": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "timeout": { "type": "integer" },
+          "needs_settings": { "type": "boolean" },
+          "settings_hint": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

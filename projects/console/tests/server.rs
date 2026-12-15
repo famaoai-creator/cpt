@@ -178,6 +178,55 @@ fn kits_forms_and_voice_ask_cpt_and_act_only_for_the_person() {
     assert!(String::from_utf8_lossy(&r.body).contains("no voice program"));
 }
 
+#[cfg(unix)]
+#[test]
+fn a_compartment_is_made_through_cpt_new_as_the_person() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    let body = json!({ "name": "company-b", "until": "2027-01-01", "grace": "3d", "end": "close" });
+    let (_, v) = call(&c, "POST", "/api/compartments", Some(body.clone()));
+    assert_eq!(v["saved"], false, "a view-only console cannot make one: {v}");
+    assert!(v["problems"][0].as_str().unwrap().contains("acts for no one"), "{v}");
+
+    let log = d.path().join("args");
+    let exe = d.path().join("cpt");
+    std::fs::write(&exe, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\nprintf '%s\\n' {}\n", log.display(), d.path().join("company-b").display())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let mut g = c.write().unwrap();
+        g.source.exe = exe;
+        g.source.person = Some("test-grant".into());
+    }
+    let (s, v) = call(&c, "POST", "/api/compartments", Some(body));
+    assert_eq!((s, v["saved"].clone()), (200, json!(true)), "{v}");
+    let args = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(args.lines().take(8).collect::<Vec<_>>(), ["new", "company-b", "--until", "2027-01-01", "--grace", "3d", "--end", "close"], "{args}");
+    assert!(args.lines().skip(8).any(|l| l == "show" || l == "console"), "the console reads its state again: {args}");
+}
+
+#[cfg(unix)]
+#[test]
+fn accepting_extensions_reads_cpts_state_again() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    let log = d.path().join("args");
+    let exe = d.path().join("cpt");
+    std::fs::write(&exe, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\nprintf '%s\\n' '{{}}'\n", log.display())).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let mut g = c.write().unwrap();
+        g.source.exe = exe;
+        g.source.person = Some("test-grant".into());
+    }
+    let (s, v) = call(&c, "POST", "/api/act", Some(json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept"] }, "input": {} })));
+    assert_eq!(s, 200, "{v}");
+    let args = std::fs::read_to_string(&log).unwrap();
+    assert_eq!(args.lines().take(2).collect::<Vec<_>>(), ["ext", "accept"], "{args}");
+    assert!(args.lines().skip(2).any(|l| l == "show" || l == "console"), "the running console does not keep the state from before the accept: {args}");
+}
+
 #[test]
 fn the_settings_kits_and_voice_modules_are_the_pages_own_and_it_asks_only_for_the_microphone() {
     let d = tempfile::tempdir().unwrap();
@@ -190,6 +239,10 @@ fn the_settings_kits_and_voice_modules_are_the_pages_own_and_it_asks_only_for_th
         assert!(body.contains("export function"), "{m}");
         // No agent, model or effort is named by the page: they come from cpt.
         assert!(!body.contains("\"claude\"") && !body.contains("\"xhigh\""), "{m}");
+        if m == "/settings.js" {
+            assert!(body.contains("/api/compartments"), "compartment creation is wired through cpt: {m}");
+            assert!(body.contains("start-step"), "the first-run order is on the home page: {m}");
+        }
     }
     // No browser speech service: the audio goes to this console only.
     let voice = handle(&c, KEY, PORT, &req("GET", "/voice.js", &[(h.0, &h.1)], None));

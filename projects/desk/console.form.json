@@ -1,0 +1,272 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "desk",
+  "kind": "form",
+  "form": {
+    "file": "ext/desk.toml",
+    "title": {
+      "ja": "窓口（desk）",
+      "en": "Desk"
+    },
+    "description": {
+      "ja": "コンパートメントごとの窓口です。最初に「状態を持つ範囲」でコンパートメントを選び、「追加」で同じ名前の項目を作って、そのフォルダーとスレッドに使う役割を設定します。保存すると承認待ちになり、cpt ext accept で有効になります。まとめ役は書き込みとシェルを持たない役割をラベルに用意してください。",
+      "en": "One desk per compartment. First pick the compartment in Where it keeps state, then add an entry of the same name and set its folder and the roles its threads use. Saving waits for cpt ext accept. Give the coordinator role no write access and no shell in the label."
+    },
+    "schema": {
+      "type": "object",
+      "properties": {
+        "desks": {
+          "type": "object",
+          "x-order": 10,
+          "title": {
+            "ja": "コンパートメントごとの窓口",
+            "en": "Desks by compartment"
+          },
+          "description": {
+            "ja": "項目名はコンパートメント名です（例: company-a）。上の「状態を持つ範囲」にも同じコンパートメントを選んでください。",
+            "en": "Name each entry as its compartment (for example company-a). Pick the same compartment in Where it keeps state above."
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "folder",
+              "roles"
+            ],
+            "properties": {
+              "folder": {
+                "type": "string",
+                "x-order": 10,
+                "x-path": true,
+                "x-choices-from": "compartment-folders",
+                "title": {
+                  "ja": "コンパートメントのフォルダー",
+                  "en": "Compartment folder"
+                },
+                "description": {
+                  "ja": "tree/<コンパートメント> の絶対パス",
+                  "en": "The absolute path of tree/<compartment>"
+                }
+              },
+              "roles": {
+                "type": "array",
+                "x-order": 20,
+                "items": {
+                  "type": "string"
+                },
+                "x-choices-from": "roles",
+                "title": {
+                  "ja": "スレッドが使える役割",
+                  "en": "Roles threads may use"
+                },
+                "description": {
+                  "ja": "ラベルの [role.<名前>] から選びます。まとめ役は入れません。",
+                  "en": "Choose roles from the label's [role.<name>]. Do not include the coordinator."
+                }
+              },
+              "coordinator": {
+                "type": "string",
+                "x-order": 30,
+                "default": "coordinator",
+                "title": {
+                  "ja": "まとめ役の役割",
+                  "en": "Coordinator role"
+                },
+                "description": {
+                  "ja": "write = [] で shell = false の役割。desk が起動時に確かめます。",
+                  "en": "A role with write = [] and shell = false; desk checks it when it starts."
+                }
+              },
+              "max_open": {
+                "type": "integer",
+                "x-order": 51,
+                "minimum": 1,
+                "maximum": 50,
+                "default": 8,
+                "title": {
+                  "ja": "開けるスレッド数",
+                  "en": "Open threads"
+                }
+              },
+              "max_turns": {
+                "type": "integer",
+                "x-order": 52,
+                "minimum": 1,
+                "maximum": 20,
+                "default": 3,
+                "title": {
+                  "ja": "1回の tick で進めるターン数",
+                  "en": "Turns per tick"
+                }
+              },
+              "daily_turns": {
+                "type": "integer",
+                "x-order": 53,
+                "minimum": 1,
+                "maximum": 1000,
+                "default": 50,
+                "title": {
+                  "ja": "24時間のターン数",
+                  "en": "Turns in 24 hours"
+                }
+              },
+              "parallel": {
+                "type": "integer",
+                "x-order": 50,
+                "minimum": 1,
+                "maximum": 16,
+                "default": 2,
+                "title": {
+                  "ja": "同時に進めるターン数",
+                  "en": "Parallel turns"
+                }
+              },
+              "max_turn_minutes": {
+                "type": "integer",
+                "x-order": 54,
+                "minimum": 0,
+                "maximum": 10080,
+                "title": {
+                  "ja": "1ターンの上限（分、0は制限なし）",
+                  "en": "Turn limit (minutes, 0: none)"
+                }
+              },
+              "channels": {
+                "type": "array",
+                "x-order": 40,
+                "items": {
+                  "type": "string"
+                },
+                "x-choices-from": "channels",
+                "title": {
+                  "ja": "窓口が答えるチャンネル",
+                  "en": "Channels the desk answers"
+                },
+                "description": {
+                  "ja": "ラベルの [channel.<名前>] の名前。空のままならコンソールだけで話します。",
+                  "en": "Names of the label's [channel.<name>]. Empty: talk in the console only."
+                }
+              },
+              "issues": {
+                "type": "string",
+                "x-order": 45,
+                "x-choices-from": "intakes",
+                "title": {
+                  "ja": "改善の issue を置く取り込み元",
+                  "en": "Drop source for improvement issues"
+                },
+                "description": {
+                  "ja": "ラベルにある drop の取り込み元。空なら issue を置きません。",
+                  "en": "A drop source of the label. Empty: no issues are filed."
+                }
+              },
+              "improve": {
+                "type": "object",
+                "x-order": 90,
+                "x-collapsed": true,
+                "title": {
+                  "ja": "手順の自律改善（任意）",
+                  "en": "Procedure improvement (optional)"
+                },
+                "description": {
+                  "ja": "空のままなら無効です。使うときは role だけでも入れます。",
+                  "en": "Leave empty to keep it off. Set at least role to use it."
+                },
+                "properties": {
+                  "role": {
+                    "type": "string",
+                    "x-choices-from": "roles",
+                    "title": {
+                      "ja": "手順書を直す役割",
+                      "en": "Role that rewrites procedures"
+                    }
+                  },
+                  "min_decided": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 100,
+                    "default": 10,
+                    "title": {
+                      "ja": "判定に使う作業数",
+                      "en": "Decided works per verdict"
+                    }
+                  },
+                  "below": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1,
+                    "default": 0.7,
+                    "title": {
+                      "ja": "初回受理率がこれ未満なら直す",
+                      "en": "Improve below this first-pass rate"
+                    }
+                  },
+                  "margin": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 0.5,
+                    "default": 0.1,
+                    "title": {
+                      "ja": "悪化とみなす差",
+                      "en": "Regression margin"
+                    }
+                  },
+                  "max_attempts": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 20,
+                    "default": 3,
+                    "title": {
+                      "ja": "1つのレシピに頼める回数",
+                      "en": "Attempts per recipe"
+                    }
+                  },
+                  "expire_days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 365,
+                    "default": 30,
+                    "title": {
+                      "ja": "判定を待つ日数",
+                      "en": "Days before a verdict expires"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "x-entry-choices-from": "compartments"
+        },
+        "cpt": {
+          "type": "object",
+          "x-order": 5,
+          "title": {
+            "ja": "状態を持つ範囲（先に選ぶ）",
+            "en": "Where it keeps state (pick first)"
+          },
+          "description": {
+            "ja": "desk が台帳を持つコンパートメントです。窓口を作る前に、同じコンパートメントにチェックを付けてください。ここも承認待ちになり、選んだ範囲以外には状態を持てません。",
+            "en": "The compartments whose ledgers desk keeps. Before adding a desk, tick the same compartment here. This too waits for accept; it keeps no state outside the picked scopes."
+          },
+          "properties": {
+            "scopes": {
+              "type": "array",
+              "x-order": 10,
+              "items": {
+                "type": "string"
+              },
+              "x-choices-from": "compartments",
+              "title": {
+                "ja": "コンパートメント",
+                "en": "Compartments"
+              },
+              "description": {
+                "ja": "上の窓口と同じコンパートメントを選んでください",
+                "en": "Pick the same compartments as the desks above"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

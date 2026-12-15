@@ -126,6 +126,37 @@ fn a_programs_state_is_kept_per_compartment_and_its_sql_stays_in_its_own_tables(
 }
 
 #[test]
+fn migrations_that_start_together_are_serialized_per_database() {
+    let t = T::new();
+    use cpt::store::Backend;
+    // Several statements in one step widen the window in which a second migrator, having
+    // read the migration table before the first committed, would try the same CREATE TABLE.
+    let sql = (0..40).map(|n| format!("CREATE TABLE item_{n} (id INTEGER PRIMARY KEY)")).collect::<Vec<_>>().join("; ");
+    let steps = vec![(1, sql)];
+    let workers = 8;
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers));
+    let dbs: Vec<_> = (0..workers).map(|_| cpt::store::Sqlite::open(&t.state, "race", "company-a").unwrap()).collect();
+    let handles: Vec<_> = dbs
+        .into_iter()
+        .map(|mut db| {
+            let barrier = barrier.clone();
+            let steps = steps.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                db.migrate(&steps)
+            })
+        })
+        .collect();
+    let mut applied = Vec::new();
+    for h in handles {
+        let answer = h.join().unwrap().unwrap();
+        applied.push(answer["applied"].as_array().unwrap().len());
+    }
+    assert_eq!(applied.iter().filter(|n| **n == 1).count(), 1, "one migrator applies the step: {applied:?}");
+    assert_eq!(applied.iter().filter(|n| **n == 0).count(), workers - 1, "the rest see it as applied: {applied:?}");
+}
+
+#[test]
 fn every_shape_of_answer_goes_through_the_client_and_its_errors_keep_their_kind() {
     let t = T::new();
     let cpt = t.cpt();

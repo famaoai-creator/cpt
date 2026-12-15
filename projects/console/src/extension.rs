@@ -44,7 +44,7 @@
 //! (`{"schema":"cpt.panel-request/1","panel":"crm","filter":{...},"options":{...},"locale":"ja"}`),
 //! runs in the tree's folder with a cleared environment, and writes one `cpt.panel/1`.
 
-use crate::model::Panel;
+use crate::model::{Action, Panel, View};
 use crate::source::Source;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -178,6 +178,183 @@ fn read_static_panel(p: &Path) -> Result<(Vec<u8>, String), String> {
     Ok((bytes, digest))
 }
 
+/// Whether a settings-load problem is only cpt's expected stop before `cpt ext accept`.
+/// That stop is already said in the guidance; repeating cpt's long refusal there makes the
+/// first setup look like a failure.
+pub(crate) fn pending_accept_problem(problem: &str) -> bool {
+    problem.contains("operator's files changed since the person accepted them") && problem.contains("cpt ext accept")
+}
+
+/// An extension panel that could not be built, as a short headline plus what to do next.
+/// The detailed error (including the program's own diagnostics) stays under the guidance:
+/// a long one-line error as the title makes the panel itself hard to read.
+pub fn failure_panel(title: &str, name: &str, error: &str, locale: &str, ext_problems: &[String], missing: bool, has_form: bool) -> Panel {
+    failure_panel_with_form_state(title, name, error, locale, ext_problems, missing, has_form, false)
+}
+
+/// [`failure_panel`], knowing also that a project beside the console offers a form that is
+/// not installed yet.
+pub fn failure_panel_with_form_state(
+    title: &str,
+    name: &str,
+    error: &str,
+    locale: &str,
+    ext_problems: &[String],
+    missing: bool,
+    has_form: bool,
+    installable_form: bool,
+) -> Panel {
+    let ja = locale != "en";
+    let missing_settings = !missing && extension_settings_file(error).is_some() && error.contains(" is not registered: the person writes ");
+    let pin_changed = !missing && (error.contains("changed since it was pinned") || error.contains("is not the program that was pinned"));
+    let message = if pin_changed {
+        if ja {
+            format!("{name} のプログラムが登録時から変わっています")
+        } else {
+            format!("{name}'s program changed since registration")
+        }
+    } else {
+        match (ja, missing, missing_settings) {
+            (true, true, _) => format!("{name} はまだ登録されていません"),
+            (true, false, true) => format!("{name} の設定がまだありません"),
+            (true, false, false) => format!("{name} が答えませんでした"),
+            (false, true, _) => format!("{name} is not registered yet"),
+            (false, false, true) => format!("{name} is not set up yet"),
+            (false, false, false) => format!("{name} did not answer"),
+        }
+    };
+    let template = format!(
+        "[[panel]]\nname = \"{name}\"\ncommand = [\"/absolute/path/to/panel-program\", \"...\"]\nsha256 = \"<64 hex digits of the program>\"\ntimeout = 120"
+    );
+    let lead = if pin_changed {
+        if ja {
+            "プログラムは sha256 で固定されているため、変わったものは実行していません。アップデートしたものなら、設定 › 拡張で登録を書き直してピン留めを更新し、承認してください。アップデートの覚えがなければ、登録を更新する前にプログラムの変更元を確かめてください。"
+        } else {
+            "The program is pinned by sha256, so the changed program did not run. If this was your update, write the registration again in Settings › Extensions to update the pin, then accept it. If you did not update it, find out why the program changed before re-registering it."
+        }
+        .to_owned()
+    } else {
+        match (ja, missing) {
+        (true, true) => format!(
+            "右上の「登録する」を押すと、設定 › 拡張で登録できます。sha256 を計算して固定し、この時点ではプログラムを実行しません。書いたあと、設定に出る承認待ちで「承認する」を押すと使えます（端末では cpt ext accept）。\n\n手で書く場合は <config>/ext/console.toml に次の形です。コマンドの実際の引数は、その拡張の README と console.toml の use = \"ext:{name}\" のそばのコメントにあります。\n{template}"
+        ),
+        (true, false) if missing_settings && has_form => "「フォームで設定する」を開き、コンパートメントの項目を足して保存し、承認待ちから承認してください。フォームには選べるコンパートメント・フォルダー・役割が出ます。".to_owned(),
+        (true, false) if missing_settings && installable_form => "この拡張には設定フォームがあります。「フォームを見る」で音声・機器を開き、フォームを入れてからコンパートメントの項目を足してください。保存後は承認待ちから承認します。".to_owned(),
+        (true, false) if has_form => "プログラムの診断を下に示します。設定 › 音声・機器のフォームで拡張自身の設定を確かめてください。raw の TOML も開けます。".to_owned(),
+        (true, false) => "プログラムの診断を下に示します。まず診断が示す拡張自身の設定ファイルと、ext/console.toml の登録を確かめてください。".to_owned(),
+        (false, true) => format!(
+            "Use Register at the top right to register it in Settings › Extensions. It computes and pins the sha256 and does not execute the program yet. Then use Accept in the pending changes in Settings (or cpt ext accept at a terminal).\n\nTo write it by hand, use this shape in <config>/ext/console.toml. The command's real arguments are in the extension's README and in the comment beside use = \"ext:{name}\" in console.toml.\n{template}"
+        ),
+        (false, false) if missing_settings && has_form => "Open Set it in the form, add the compartment's entry, save it, then accept the pending change. The form offers the compartments, folders and roles it can choose.".to_owned(),
+        (false, false) if missing_settings && installable_form => "This extension has a settings form. Open Find the form, install it in Voice & devices, then add the compartment's entry. Accept the pending change after saving.".to_owned(),
+        (false, false) if has_form => "The program's diagnostics are below. Check the extension's own settings in the form in Settings › Voice & devices; the raw TOML can be opened too.".to_owned(),
+        (false, false) => "The program's diagnostics are below. Check the extension settings file they name, and its registration in ext/console.toml, first.".to_owned(),
+        }
+    };
+    // Not registered is a setup state, not a failure of what is running: show it as the
+    // panel's guidance. A program that was registered and failed stays an error.
+    if missing {
+        let mut file_filter = serde_json::Map::new();
+        file_filter.insert("file".into(), json!("ext/console.toml"));
+        let mut register_filter = serde_json::Map::new();
+        register_filter.insert("panel".into(), json!(name));
+        let open = Action::Go {
+            label: if ja { "登録ファイルを開く".into() } else { "Open the registration file".into() },
+            layout: "settings:operator".into(),
+            filter: file_filter,
+        };
+        let register =
+            Action::Go { label: if ja { "登録する".into() } else { "Register it".into() }, layout: "settings:ext".into(), filter: register_filter };
+        if !ext_problems.is_empty() {
+            // When cpt cannot read the extension settings (often because they wait for
+            // accept), absence from the loaded list does not mean the panel is unregistered.
+            let shown: Vec<&str> = ext_problems.iter().map(String::as_str).filter(|p| !pending_accept_problem(p)).collect();
+            let guidance = if ja {
+                "拡張の設定をいまは読めません\n\nまず ext/console.toml と承認待ちの変更を確かめてください。登録を書いたばかりなら、設定の承認待ちから承認するか、端末で cpt ext accept を実行します。"
+            } else {
+                "The extension settings cannot be read now\n\nCheck ext/console.toml and the changes waiting for accept. If you have just registered it, accept them in Settings or run cpt ext accept at a terminal."
+            };
+            let text = if shown.is_empty() { guidance.to_owned() } else { format!("{guidance}\n\n---\n{}", shown.join("\n")) };
+            return Panel { schema: crate::model::SCHEMA.into(), title: title.into(), badge: None, hint: None, view: View::Text { text }, actions: vec![open] };
+        }
+        Panel {
+            schema: crate::model::SCHEMA.into(),
+            title: title.into(),
+            badge: None,
+            hint: None,
+            view: View::Text { text: format!("{message}\n\n{lead}") },
+            actions: vec![register],
+        }
+    } else {
+        let mut actions = Vec::new();
+        if pin_changed {
+            let mut filter = serde_json::Map::new();
+            filter.insert("panel".into(), json!(name));
+            actions.push(Action::Go {
+                label: if ja { "登録を更新する".into() } else { "Update the registration".into() },
+                layout: "settings:ext".into(),
+                filter,
+            });
+        }
+        if let Some(file) = extension_settings_file(error) {
+            if has_form {
+                let mut form_filter = serde_json::Map::new();
+                form_filter.insert("file".into(), json!(file.clone()));
+                actions.push(Action::Go {
+                    label: if ja { "フォームで設定する".into() } else { "Set it in the form".into() },
+                    layout: "settings:devices".into(),
+                    filter: form_filter,
+                });
+            } else if installable_form {
+                let mut form_filter = serde_json::Map::new();
+                form_filter.insert("file".into(), json!(file.clone()));
+                actions.push(Action::Go {
+                    label: if ja { "フォームを見る".into() } else { "Find the form".into() },
+                    layout: "settings:devices".into(),
+                    filter: form_filter,
+                });
+            }
+            let mut filter = serde_json::Map::new();
+            filter.insert("file".into(), json!(file));
+            actions.push(Action::Go {
+                label: if ja { "診断の設定ファイルを開く".into() } else { "Open the settings file from the diagnostic".into() },
+                layout: "settings:operator".into(),
+                filter,
+            });
+        }
+        if missing_settings {
+            // A settings file that is not there yet is the next setup step, not a broken
+            // program. Keep cpt's exact reason under the guidance.
+            return Panel {
+                schema: crate::model::SCHEMA.into(),
+                title: title.into(),
+                badge: None,
+                hint: None,
+                view: View::Text { text: format!("{message}\n\n{lead}\n\n---\n{error}") },
+                actions,
+            };
+        }
+        let mut p = Panel::error(title, message, Some(format!("{lead}\n\n---\n{error}")));
+        p.actions = actions;
+        p
+    }
+}
+
+/// The extension settings file a program's diagnostic names, if it names one exactly. A
+/// panel's own name is not enough (`desk-chat` is served by the `desk` extension, for
+/// instance); the diagnostic is the extension's own words.
+pub(crate) fn extension_settings_file(error: &str) -> Option<String> {
+    for (i, _) in error.match_indices("ext/") {
+        let rest = &error[i + 4..];
+        let end = rest.find(".toml").map(|e| e + 5)?;
+        let name = &rest[..end - 5];
+        if name != "console" && cpt_client::name::ok(name) {
+            return Some(format!("ext/{name}.toml"));
+        }
+    }
+    None
+}
+
 impl Extensions {
     /// Read the registration through cpt (`cpt settings console`); none is no extensions.
     pub fn load(src: &Source, name: &str) -> Extensions {
@@ -192,6 +369,18 @@ impl Extensions {
 
     pub fn from_settings(v: &Value) -> Extensions {
         Self::from_settings_at(v, None)
+    }
+
+    /// Parse the operator file's text through the same checks as the settings cpt gives.
+    /// This is for showing a registration that still waits for the person's accept; it
+    /// runs nothing. `[cpt]` is cpt's part of the file, not one of the extension entries.
+    pub fn from_operator_text(text: &str, file: &Path) -> Result<Extensions, String> {
+        let mut table: toml::Table = toml::from_str(text).map_err(|e| format!("{}: {e}", file.display()))?;
+        let cpt = table.remove("cpt");
+        let surface = cpt.as_ref().and_then(|c| c.get("surface")).and_then(|v| v.as_bool()).unwrap_or(false);
+        let settings = serde_json::to_value(table).map_err(|e| format!("{}: {e}", file.display()))?;
+        let v = json!({ "settings": settings, "surface": surface });
+        Ok(Self::from_settings_at(&v, file.parent()))
     }
 
     /// Read the settings cpt gave, resolving a static panel's relative `file` beside the
@@ -291,6 +480,11 @@ impl Extensions {
     }
 
     /// The forms, each as pinned: `(name, form)`, or why one is not used.
+    /// Whether one of the registered forms sets this extension file.
+    pub fn has_form_for(&self, file: &str) -> bool {
+        self.forms().into_iter().flatten().any(|(_, f)| f.file == file)
+    }
+
     pub fn forms(&self) -> Vec<Result<(String, crate::form::Form), String>> {
         self.forms
             .iter()
@@ -361,15 +555,14 @@ impl Extensions {
         Ok(bytes)
     }
 
+    /// Whether a panel of this name is registered in the settings cpt read.
+    pub fn has_panel(&self, name: &str) -> bool {
+        self.panels.iter().any(|p| p.name == name)
+    }
+
     /// Run panel `name`'s program for this request.
     pub fn run_panel(&self, src: &Source, name: &str, request: &Value) -> Result<Panel, String> {
-        let p = self
-            .panels
-            .iter()
-            .find(|p| p.name == name)
-            .ok_or(format!(
-                "no extension panel {name}: register it in <config>/ext/console.toml ([[panel]] name = \"{name}\", its command or file and sha256), then run cpt ext accept at a terminal (the extension's README says what to write)"
-            ))?;
+        let p = self.panels.iter().find(|p| p.name == name).ok_or(format!("no extension panel {name}"))?;
         let bytes = match &p.file {
             Some(path) => {
                 let (bytes, digest) = read_static_panel(path)?;
@@ -407,7 +600,7 @@ fn run_pinned(src: &Source, what: &str, command: &[String], sha256: &str, timeou
     // The panel that runs is the copy the pin was checked on: replacing its program
     // after the check, or while it is being read, changes nothing.
     let (mut cmd, _pinned) = cpt_client::pinned::pinned_command(&command[0], sha256).map_err(|e| format!("{}: it does not run", e))?;
-    cmd.args(&command[1..]).current_dir(&src.root).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.args(&command[1..]).current_dir(&src.root).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // What a program for cpt keeps (so it may call cpt in the same configuration).
     cmd.envs(cpt_client::kept_env());
     let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
@@ -418,12 +611,11 @@ fn run_pinned(src: &Source, what: &str, command: &[String], sha256: &str, timeou
             let _ = i.write_all(&input);
         }
     });
-    let mut out = child.stdout.take().ok_or("no output")?;
-    let reader = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = out.by_ref().take(max + 1).read_to_end(&mut b);
-        b
-    });
+    let out = child.stdout.take().ok_or("no output")?;
+    let err = child.stderr.take().ok_or("no error output")?;
+    let cap = usize::try_from(max).unwrap_or(usize::MAX);
+    let reader = std::thread::spawn(move || read_capped(out, cap));
+    let err_reader = std::thread::spawn(move || read_capped(err, 8 * 1024));
     let until = Instant::now() + Duration::from_secs(timeout);
     let status = loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
@@ -437,15 +629,46 @@ fn run_pinned(src: &Source, what: &str, command: &[String], sha256: &str, timeou
         std::thread::sleep(Duration::from_millis(20));
     };
     let _ = writer.join();
-    let bytes = reader.join().map_err(|_| "the output could not be read")?;
+    let (bytes, over) = reader.join().map_err(|_| "the output could not be read")?;
+    let (err_bytes, err_over) = err_reader.join().map_err(|_| "the error output could not be read")?;
     if !status.success() {
-        return Err(format!("{what} exited {status}"));
+        let detail = String::from_utf8_lossy(&err_bytes);
+        let detail = detail.trim();
+        let mut msg = format!("{what} exited {status}");
+        if !detail.is_empty() {
+            msg.push_str(": ");
+            msg.push_str(&cpt_client::clip(detail, 2_000));
+            if err_over {
+                msg.push('…');
+            }
+        }
+        return Err(msg);
     }
-    if bytes.len() as u64 > max {
+    if over {
         let size = if max >= 1 << 20 { format!("{} MiB", max >> 20) } else { format!("{} KiB", max >> 10) };
         return Err(format!("{what} exceeds {size}"));
     }
     Ok(bytes)
+}
+
+/// Read all of `r`, keeping at most `max` bytes and saying whether more came. The rest is
+/// still read: a program must not block on a full pipe because its diagnostics were long.
+fn read_capped(mut r: impl Read, max: usize) -> (Vec<u8>, bool) {
+    let mut out = Vec::new();
+    let mut over = false;
+    let mut buf = [0u8; 8192];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                let room = max.saturating_sub(out.len());
+                let keep = n.min(room);
+                out.extend_from_slice(&buf[..keep]);
+                over |= keep < n;
+            }
+        }
+    }
+    (out, over)
 }
 
 #[cfg(test)]
@@ -456,5 +679,116 @@ mod tests {
     fn a_relative_panel_file_is_based_on_the_registration_files_folder() {
         assert_eq!(settings_file_base(&json!({ "file": "/config/ext/console.toml" })), Some(PathBuf::from("/config/ext")));
         assert_eq!(settings_file_base(&json!({})), None);
+    }
+
+    #[test]
+    fn an_unregistered_panel_is_guidance_with_the_registration_steps() {
+        let detail = "no extension panel desk-chat";
+        let p = failure_panel("窓口との会話", "desk-chat", detail, "ja", &[], true, false);
+        let crate::model::View::Text { text } = p.view else { panic!("guidance is not an error") };
+        assert!(text.starts_with("desk-chat はまだ登録されていません"), "{text}");
+        assert!(text.contains("<config>/ext/console.toml"), "{text}");
+        assert!(text.contains("cpt ext accept"), "{text}");
+        assert!(!text.contains(detail), "the setup guidance is not followed by a redundant raw error");
+        assert_eq!(p.actions.len(), 1, "one clear next action, with the advanced file left to Settings: {:?}", p.actions);
+        assert!(
+            matches!(&p.actions[0], Action::Go { layout, filter, .. } if layout == "settings:ext" && filter["panel"] == "desk-chat"),
+            "registration is one open away: {:?}",
+            p.actions
+        );
+    }
+
+    #[test]
+    fn unreadable_extension_settings_are_not_called_unregistered() {
+        let p = failure_panel("窓口との会話", "desk-chat", "no extension panel desk-chat", "ja", &["ext/console.toml: waiting for accept".into()], true, false);
+        let crate::model::View::Text { text } = p.view else { panic!("guidance is not an error") };
+        assert!(text.starts_with("拡張の設定をいまは読めません"), "{text}");
+        assert!(!text.contains("まだ登録されていません"), "{text}");
+        assert!(text.contains("waiting for accept"), "{text}");
+        assert_eq!(p.actions.len(), 1, "only the file opens while the registration cannot be read");
+    }
+
+    #[test]
+    fn the_expected_wait_for_accept_is_not_repeated_as_a_raw_error() {
+        let problem = "ext/console.toml: the operator's files changed since the person accepted them (ext/console.toml (new)): nothing runs on its own until the person looks and runs cpt ext accept (refused)";
+        assert!(pending_accept_problem(problem));
+        let p = failure_panel("窓口との会話", "desk-chat", "no extension panel desk-chat", "ja", &[problem.into()], true, false);
+        let crate::model::View::Text { text } = p.view else { panic!("guidance is not an error") };
+        assert!(text.contains("承認待ち"), "{text}");
+        assert!(!text.contains("operator's files changed"), "{text}");
+        let with_real_problem = failure_panel(
+            "窓口との会話",
+            "desk-chat",
+            "no extension panel desk-chat",
+            "ja",
+            &[problem.into(), "ext/console.toml: malformed panel".into()],
+            true,
+            false,
+        );
+        let crate::model::View::Text { text } = with_real_problem.view else { panic!("guidance is not an error") };
+        assert!(text.contains("malformed panel"), "{text}");
+        assert!(!text.contains("operator's files changed"), "{text}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_panel_programs_diagnostics_are_in_the_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let prog = dir.path().join("panel.sh");
+        std::fs::write(&prog, "#!/bin/sh\ncat >/dev/null\necho 'extension desk is not registered' >&2\nexit 7\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let pin = cpt_client::sha256_hex(std::fs::read(&prog).unwrap());
+        let src = Source { exe: PathBuf::from("/nonexistent/cpt"), root: dir.path().to_path_buf(), compartments: vec![], person: None };
+        let command = vec![prog.to_string_lossy().into_owned()];
+        let e = run_pinned(&src, "panel desk-chat", &command, &pin, 5, b"{}", 1024).unwrap_err();
+        assert!(e.contains("exited"), "{e}");
+        assert!(e.contains("extension desk is not registered"), "{e}");
+    }
+
+    #[test]
+    fn a_failed_panels_diagnostic_opens_the_settings_file_it_names() {
+        let error = "panel desk-chat exited exit status: 1: extension 'desk' is not registered: the person writes /private/tmp/config/ext/desk.toml";
+        let p = failure_panel("窓口との会話", "desk-chat", error, "ja", &[], false, false);
+        assert!(
+            matches!(&p.actions.first(), Some(Action::Go { layout, filter, .. }) if layout == "settings:operator" && filter["file"] == "ext/desk.toml"),
+            "the file the diagnostic names is one open away: {:?}",
+            p.actions
+        );
+        assert_eq!(extension_settings_file("ext/console.toml"), None);
+        assert_eq!(extension_settings_file("write /x/ext/desk.toml now"), Some("ext/desk.toml".to_owned()));
+        let with_form = failure_panel("窓口との会話", "desk-chat", error, "ja", &[], false, true);
+        assert!(
+            matches!(&with_form.actions.first(), Some(Action::Go { layout, .. }) if layout == "settings:devices"),
+            "a form is the first way to fix it: {:?}",
+            with_form.actions
+        );
+    }
+
+    #[test]
+    fn a_changed_pinned_program_is_explained_as_a_registration_update() {
+        let error = "panel desk: /opt/cpt/cpt-desk is not the program that was pinned (sha256 abc, pinned def): not run";
+        let p = failure_panel("窓口", "desk", error, "ja", &[], false, false);
+        let crate::model::View::Error { message, hint } = p.view else { panic!("a pin mismatch is shown as the protected failure") };
+        assert!(message.contains("登録時から変わっています"), "{message}");
+        let detail = hint.unwrap_or_default();
+        assert!(detail.contains("ピン留めを更新"), "{detail}");
+        assert!(detail.contains("変更元を確かめ"), "{detail}");
+        assert!(
+            matches!(&p.actions.first(), Some(Action::Go { layout, filter, .. }) if layout == "settings:ext" && filter["panel"] == "desk"),
+            "updating the registration is one open away: {:?}",
+            p.actions
+        );
+    }
+
+    #[test]
+    fn a_missing_extension_settings_file_is_setup_guidance() {
+        let error = "Error: extension 'desk' is not registered: the person writes /cfg/ext/desk.toml";
+        let p = failure_panel("窓口との会話", "desk", error, "ja", &[], false, true);
+        let crate::model::View::Text { text } = p.view else { panic!("a missing settings file is setup guidance, not a red failure") };
+        assert!(text.contains("desk の設定がまだありません"), "{text}");
+        assert!(text.contains("フォームで設定する"), "{text}");
+        assert!(text.contains(error), "cpt's exact reason stays below: {text}");
+        assert!(p.actions.iter().any(|a| matches!(a, Action::Go { layout, .. } if layout == "settings:devices")));
     }
 }

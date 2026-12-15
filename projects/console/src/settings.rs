@@ -60,7 +60,8 @@ pub fn put_llm(c: &Console, b: &Value) -> Result<Value, String> {
     Ok(json!({ "saved": true, "accept": true }))
 }
 
-/// Set or remove a model's context window in models.toml: `{model, context?, output?, remove?}`.
+/// Set or remove a model's window or adapter listing in models.toml:
+/// `{model, agent?, tier?, context?, output?, remove?}`.
 pub fn put_window(c: &Console, b: &Value) -> Result<Value, String> {
     need_person(c)?;
     let current = crate::server::read_operator(c, "models.toml")?;
@@ -82,15 +83,35 @@ pub fn put_label(c: &Console, id: &str, b: &Value) -> Result<Value, String> {
     Ok(json!({ "saved": true, "answer": v }))
 }
 
+/// Make a compartment through cpt (`cpt new`), as the person. Its label allows nothing at
+/// first; the console only asks cpt to do its own checked creation, it does not write the
+/// tree itself.
+pub fn new_compartment(c: &Console, b: &Value) -> Result<Value, String> {
+    need_person(c)?;
+    let name = b["name"].as_str().unwrap_or_default().trim();
+    if name.is_empty() {
+        return Err("name: the compartment's name".into());
+    }
+    let mut args = vec!["new".to_owned(), name.to_owned()];
+    for (key, flag) in [("until", "--until"), ("grace", "--grace"), ("end", "--end")] {
+        let v = b[key].as_str().unwrap_or_default().trim();
+        if !v.is_empty() {
+            args.push(flag.to_owned());
+            args.push(v.to_owned());
+        }
+    }
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let v = c.source.person_run(None, &refs)?;
+    Ok(json!({ "saved": true, "answer": v }))
+}
+
 /// connections.toml's text with the change `b` made (see [`put_llm`]).
 pub fn llm_text(text: &str, b: &Value) -> Result<String, String> {
     Ok(if let Some(add) = b["add"].as_str() {
         format!("{}\n{}\n", text.trim_end(), add.trim())
     } else {
         let name = b["name"].as_str().unwrap_or_default().trim();
-        if name.is_empty() || !name.chars().all(|x| x.is_ascii_alphanumeric() || x == '-' || x == '_') {
-            return Err("a contract's name is letters, digits, - and _".into());
-        }
+        cpt_client::name::check("a contract", name)?;
         let mut d = doc(text)?;
         if b["remove"] == true {
             d.remove(name);
@@ -98,8 +119,12 @@ pub fn llm_text(text: &str, b: &Value) -> Result<String, String> {
             let exists = d.contains_key(name);
             let t = d.entry(name).or_insert(Item::Table(Table::new())).as_table_mut().ok_or(format!("{name} is not a table"))?;
             if !exists {
+                let agent = b["agent"].as_str().unwrap_or_default().trim();
+                if agent.is_empty() {
+                    return Err("agent: choose the agent this contract uses".into());
+                }
                 t.insert("kind", value("llm"));
-                t.insert("agent", value(b["agent"].as_str().unwrap_or("claude")));
+                t.insert("agent", value(agent));
             } else if t.get("kind").and_then(|k| k.as_str()) != Some("llm") {
                 return Err(format!("{name} is not an LLM contract"));
             }
@@ -129,11 +154,38 @@ pub fn window_text(text: &str, b: &Value) -> Result<String, String> {
         models.remove(model);
     } else {
         let num = |k: &str| b[k].as_u64().or_else(|| b[k].as_str().and_then(|s| s.replace([',', '_'], "").trim().parse().ok()));
-        let context = num("context").filter(|x| *x > 0).ok_or("context: a positive number of tokens")?;
+        let given = |k: &str| b[k].as_u64().is_some() || b[k].as_str().is_some_and(|s| !s.trim().is_empty());
+        let context = num("context").filter(|x| *x > 0);
+        if context.is_none() && given("context") {
+            return Err("context: a positive number of tokens".into());
+        }
+        let output = num("output").filter(|x| *x > 0);
+        if output.is_none() && given("output") {
+            return Err("output: a positive number of tokens".into());
+        }
+        let agent = b["agent"].as_str().unwrap_or_default().trim();
+        if agent.chars().any(|x| x.is_whitespace() || x.is_control()) {
+            return Err("agent: one word, as cpt agents names it".into());
+        }
+        if context.is_none() && agent.is_empty() {
+            return Err("context or agent: a model the adapter does not list needs its agent; a context window alone may also be set".into());
+        }
         let mut t = Table::new();
-        t.insert("context", value(context as i64));
-        if let Some(o) = num("output").filter(|x| *x > 0) {
+        if let Some(context) = context {
+            t.insert("context", value(context as i64));
+        }
+        if let Some(o) = output {
             t.insert("output", value(o as i64));
+        }
+        if !agent.is_empty() {
+            t.insert("agent", value(agent));
+        }
+        let tier = b["tier"].as_str().unwrap_or_default().trim();
+        if !tier.is_empty() {
+            if tier.chars().any(|x| x.is_whitespace() || x.is_control()) {
+                return Err("tier: one word (fast, balanced or deep)".into());
+            }
+            t.insert("tier", value(tier));
         }
         models.insert(model, Item::Table(t));
     }
@@ -207,6 +259,15 @@ mod tests {
         assert_eq!(v["model"]["my-model-*"]["context"].as_integer(), Some(200_000));
         assert!(w.contains("# w"));
         assert!(window_text("", &json!({ "model": "m", "context": 0 })).is_err());
+        assert!(window_text("", &json!({ "model": "m", "agent": "codex", "output": "many" })).is_err());
+        assert!(window_text("", &json!({ "model": "m" })).is_err(), "context or agent is required");
+        let w = window_text("", &json!({ "model": "gpt-6.2", "agent": "codex", "tier": "deep" })).unwrap();
+        let v: toml::Table = toml::from_str(&w).unwrap();
+        assert_eq!(v["model"]["gpt-6.2"]["agent"].as_str(), Some("codex"));
+        assert_eq!(v["model"]["gpt-6.2"]["tier"].as_str(), Some("deep"));
+        assert!(v["model"]["gpt-6.2"].get("context").is_none(), "a listing need not know the window");
+        assert!(llm_text("", &json!({ "name": "mine", "model": "m" })).is_err(), "a new contract chooses its agent");
+        assert!(llm_text("", &json!({ "name": "Mine", "agent": "codex" })).is_err(), "the shared name rules apply");
 
         let label = "# acme\ncompartment = \"company-a\"\nallow = [\"claude\"]\n\n[intake.mail]\nkind = \"folder\"\n";
         let t = label_text(label, &json!({ "allow": ["claude", "b-sonnet"], "roles": [{ "name": "reviewer", "llms": ["b-sonnet"], "write": ["review"], "shell": false, "connections": null }] })).unwrap();

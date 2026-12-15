@@ -8,7 +8,7 @@
 //!   of extensions are served only as pinned (`[[view]]`, SHA-256).
 //!
 //! API (JSON): `GET /api/events` (server-sent events: what changed, where; crate::live), `GET /api/console`, `GET /api/layout/<name>?compartment=`, `GET /api/panel?layout=&index=&compartment=`,
-//! `POST /api/act`, `GET|PUT /api/settings` (the file's text), `POST /api/settings/value`,
+//! `POST /api/act`, `POST /api/compartments` (cpt new), `GET|PUT /api/settings` (the file's text), `POST /api/settings/value`,
 //! `PUT|DELETE /api/layouts/<name>`, `GET|POST /api/review` (a Work's artifact, one new
 //! review round), `GET /api/review/history`, `POST /api/review/frame` (a one-use address of
 //! the rendered page, `GET /frame/<ticket>`, served sandboxed: no scripts).
@@ -338,6 +338,83 @@ pub(crate) fn write_operator(c: &Console, file: &str, text: &str, if_sha256: Opt
     }
 }
 
+/// The settings forms found beside this console's build, with how they stand against the
+/// governed registration. They are read as data only; installing one is a separate explicit
+/// operation and still waits for the person's accept.
+fn available_forms(c: &Console) -> Result<Value, String> {
+    let client = c.source.client(None);
+    let (registration, _) = crate::project_panel::registration_of(&client)?;
+    let views = crate::project_panel::registered_views(&registration).map_err(|e| format!("ext/console.toml: {e}"))?;
+    let config = crate::source::config_folder(&c.source.exe)?;
+    let mut items = Vec::new();
+    for path in crate::project_panel::discovered_form_files() {
+        match crate::project_panel::read_contribution(&path, &views) {
+            Ok(contribution) => {
+                let crate::project_panel::Body::Form(form) = &contribution.body else { continue };
+                let installation = crate::project_panel::installation_status(&contribution, &registration, &config)?;
+                items.push(json!({
+                    "project": contribution.project,
+                    "title": form.title,
+                    "description": form.description,
+                    "settings_file": form.file,
+                    "path": path,
+                    "state": installation.state.word(),
+                    "sha256": installation.sha256,
+                }));
+            }
+            Err(e) => items.push(json!({ "path": path, "error": e })),
+        }
+    }
+    Ok(json!({ "person": c.source.person.is_some(), "items": items }))
+}
+
+/// Install one discovered settings form. The contribution itself was checked again from
+/// disk just now; the copy and its registration go through cpt as governed operator files.
+fn install_available_form(c: &Console, b: &Value) -> Result<Value, String> {
+    for_the_person(c)?;
+    let project = b["project"].as_str().ok_or("project")?;
+    let client = c.source.client(None);
+    let (registration, _) = crate::project_panel::registration_of(&client)?;
+    let views = crate::project_panel::registered_views(&registration).map_err(|e| format!("ext/console.toml: {e}"))?;
+    let mut found = None;
+    for path in crate::project_panel::discovered_form_files() {
+        let contribution = crate::project_panel::read_contribution(&path, &views)?;
+        if contribution.project == project && matches!(contribution.body, crate::project_panel::Body::Form(_)) {
+            found = Some(contribution);
+            break;
+        }
+    }
+    let contribution = found.ok_or_else(|| format!("no installable settings form for project {project:?}"))?;
+    let done = crate::project_panel::install_contribution_with_layout(&contribution, &c.path, &client, false)?;
+    Ok(json!({ "saved": true, "accept": true, "project": project, "sha256": done.sha256, "path": done.registration }))
+}
+
+/// Read cpt's state again after a change the console asked it to make. Extensions are part
+/// of that state: accepting them, or writing an operator's file that now waits for accept,
+/// must not leave the running console drawing what it read before.
+fn reload_after_change(console: &RwLock<Console>) {
+    if let Ok(mut c) = console.write() {
+        let _ = c.reload();
+    }
+}
+
+/// Run one settings change as the console's person and, only when it was written, read
+/// cpt's state again. Every settings write goes through this one shape so a saved change
+/// cannot leave the running console drawing yesterday's extensions or compartments.
+fn mutate_setting(console: &RwLock<Console>, change: impl FnOnce(&Console) -> Result<Value, String>) -> Response {
+    let (out, changed) = match console.read() {
+        Ok(c) => match change(&c) {
+            Ok(v) => (ok_json(v), true),
+            Err(e) => (ok_json(json!({ "saved": false, "problems": [e] })), false),
+        },
+        Err(_) => (err(500, "the console is not usable"), false),
+    };
+    if changed {
+        reload_after_change(console);
+    }
+    out
+}
+
 pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) -> Response {
     if let Err(e) = allowed(req, key, port) {
         return err(403, e);
@@ -402,13 +479,20 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Ok(a) => a,
                 Err(e) => return err(400, format!("not an action: {e}")),
             };
-            match read() {
+            // Of the person's commands, accepting extensions is the one that changes what
+            // this console has loaded. Work and decisions are read from cpt when a panel is drawn.
+            let person = matches!(&action, Action::Person { argv, .. } if argv.len() == 2 && argv[0] == "ext" && argv[1] == "accept");
+            let out = match read() {
                 Ok(c) => match crate::actions::act(&c.source, &c.ext, c.config.surface.as_deref(), &action, &b["input"], &c.config.locale) {
                     Ok(v) => ok_json(v),
                     Err(e) => err(409, e),
                 },
                 Err(r) => r,
+            };
+            if person && out.status == 200 {
+                reload_after_change(console);
             }
+            out
         }
         ("GET", p) if p.starts_with("/frame/") => match crate::review::frame_page(&p["/frame/".len()..]) {
             Ok(body) => Response { status: 200, kind: "text/html; charset=utf-8", body, csp: FRAME_CSP },
@@ -485,13 +569,31 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             let (Some(file), Some(text)) = (b["file"].as_str(), b["text"].as_str()) else {
                 return err(400, "file and text");
             };
-            match read() {
-                Ok(c) => match write_operator(&c, file, text, b["if_sha256"].as_str()) {
-                    Ok((p, sha256)) => ok_json(json!({ "saved": true, "path": p, "sha256": sha256 })),
-                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
-                },
-                Err(r) => r,
-            }
+            mutate_setting(console, |c| {
+                write_operator(c, file, text, b["if_sha256"].as_str()).map(|(p, sha256)| json!({ "saved": true, "path": p, "sha256": sha256 }))
+            })
+        }
+        ("GET", "/api/extensions") => match read() {
+            Ok(c) => match crate::ext_setup::inventory(&c) {
+                Ok(v) => ok_json(v),
+                Err(e) => err(409, e),
+            },
+            Err(r) => r,
+        },
+        ("POST", "/api/extensions/panel" | "/api/extensions/panels" | "/api/extensions/voice") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            mutate_setting(console, |c| {
+                if req.path.ends_with("/panels") {
+                    crate::ext_setup::put_panels(c, &b)
+                } else if req.path.ends_with("/panel") {
+                    crate::ext_setup::put_panel(c, &b)
+                } else {
+                    crate::ext_setup::put_voice(c, &b)
+                }
+            })
         }
         ("GET", "/api/llms") => match read() {
             Ok(c) => {
@@ -514,26 +616,23 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Ok(b) => b,
                 Err(r) => return r,
             };
-            match read() {
-                Ok(c) => match crate::settings::put_llm(&c, &b) {
-                    Ok(v) => ok_json(v),
-                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
-                },
-                Err(r) => r,
-            }
+            mutate_setting(console, |c| crate::settings::put_llm(c, &b))
         }
         ("PUT", "/api/models") => {
             let b = match body_json(req) {
                 Ok(b) => b,
                 Err(r) => return r,
             };
-            match read() {
-                Ok(c) => match crate::settings::put_window(&c, &b) {
-                    Ok(v) => ok_json(v),
-                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
-                },
-                Err(r) => r,
-            }
+            mutate_setting(console, |c| crate::settings::put_window(c, &b))
+        }
+        ("POST", "/api/compartments") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            // The sidebar and settings read the compartments from this console; cpt is read
+            // again rather than adding what the request merely meant to make.
+            mutate_setting(console, |c| crate::settings::new_compartment(c, &b))
         }
         ("GET", "/api/labels") => match read() {
             Ok(c) => match c.source.json(None, &["label", "show"], "cpt.labels/1") {
@@ -569,13 +668,21 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Ok(b) => b,
                 Err(r) => return r,
             };
-            match read() {
-                Ok(c) => match if p.ends_with("adopt") { crate::flows::adopt(&c, &b) } else { crate::flows::drop_file(&c, &b) } {
-                    Ok(v) => ok_json(v),
-                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
-                },
-                Err(r) => r,
-            }
+            mutate_setting(console, |c| if p.ends_with("adopt") { crate::flows::adopt(c, &b) } else { crate::flows::drop_file(c, &b) })
+        }
+        ("GET", "/api/forms/available") => match read() {
+            Ok(c) => match available_forms(&c) {
+                Ok(v) => ok_json(v),
+                Err(e) => err(409, e),
+            },
+            Err(r) => r,
+        },
+        ("POST", "/api/forms/install") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            mutate_setting(console, |c| install_available_form(c, &b))
         }
         ("GET", "/api/forms") => match read() {
             Ok(c) => ok_json(crate::flows::forms(&c)),
@@ -587,13 +694,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Ok(b) => b,
                 Err(r) => return r,
             };
-            match read() {
-                Ok(c) => match crate::flows::put_form(&c, name, &b) {
-                    Ok(v) => ok_json(v),
-                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
-                },
-                Err(r) => r,
-            }
+            mutate_setting(console, |c| crate::flows::put_form(c, name, &b))
         }
         // Push-to-talk: the WAV the page made (16 kHz mono), transcribed by the registered
         // program; the audio is not kept here, only the text goes back to the page.
@@ -618,13 +719,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Ok(b) => b,
                 Err(r) => return r,
             };
-            match read() {
-                Ok(c) => match crate::settings::put_label(&c, id, &b) {
-                    Ok(v) => ok_json(v),
-                    Err(e) => ok_json(json!({ "saved": false, "problems": [e] })),
-                },
-                Err(r) => r,
-            }
+            mutate_setting(console, |c| crate::settings::put_label(c, id, &b))
         }
         ("GET", "/api/settings") => match read() {
             Ok(c) => ok_json(json!({ "text": settings_text(&c), "path": c.path, "exists": c.path.is_file() })),

@@ -36,6 +36,20 @@ fn t<'a>(req: &Value, ja_text: &'a str, en: &'a str) -> &'a str {
     }
 }
 
+/// A store or settings error as the next setup step when the panel can know it. cpt's exact
+/// reason stays at the end; the person should not have to know what `[cpt] scopes` means
+/// before being told where to set it.
+fn explain_error(req: &Value, compartment: &str, error: &str) -> String {
+    if error.contains("may not keep state") && error.contains("[cpt] scopes") {
+        return if ja(req) {
+            format!("{compartment}: desk が状態を持てません。設定 › 音声・機器 の窓口フォームで「状態を持つ範囲」に {compartment} を選び、保存して承認してください。\n（cpt の理由: {error}）")
+        } else {
+            format!("{compartment}: the desk may keep no state. In Settings › Voice & devices, pick {compartment} in Where it keeps state in the desk form, save it and accept the change.\n(cpt's reason: {error})")
+        };
+    }
+    format!("{compartment}: {error}")
+}
+
 /// A unix time as RFC 3339 (UTC), for the console's timeline.
 fn rfc3339(t: i64) -> String {
     // Days to a civil date (H. Hinnant's algorithm).
@@ -112,7 +126,7 @@ fn conversation(base: &cpt_client::Cpt, desks: &[Desk], req: &Value) -> (Vec<Val
                     events.push((at, json!({ "time": rfc3339(at), "title": title, "body": text, "tone": tone, "compartment": c })));
                 }
             }
-            Err(e) => errors.push(format!("{c}: {e}")),
+            Err(e) => errors.push(explain_error(req, c, &e.to_string())),
         }
     }
     events.sort_by_key(|e| std::cmp::Reverse(e.0));
@@ -382,7 +396,7 @@ pub(crate) fn panel(base: &cpt_client::Cpt, desks: &[Desk], req: &Value, view: V
                 }
                 replies.extend(last);
             }
-            Err(e) => errors.push(format!("{}: {e}", d.0)),
+            Err(e) => errors.push(explain_error(req, &d.0, &e.to_string())),
         }
     }
     let stopped = by_lane[3].len() as u64;
@@ -436,6 +450,17 @@ mod tests {
         assert_eq!(speaker(&ja, "person"), ("あなた".to_owned(), "info"));
         assert_eq!(speaker(&ja, "thread:t3").0, "スレッド t3");
         assert_eq!(speaker(&json!({"locale": "en"}), "desk"), ("Desk".to_owned(), "ok"));
+    }
+
+    #[test]
+    fn a_missing_state_scope_is_explained_as_the_next_form_step() {
+        let error = "extension 'desk' may not keep state for 'first-co': the person lists it in [cpt] scopes in /cfg/ext/desk.toml";
+        let text = explain_error(&json!({"locale": "ja"}), "first-co", error);
+        assert!(text.contains("状態を持つ範囲"), "{text}");
+        assert!(text.contains("保存して承認"), "{text}");
+        assert!(text.contains(error), "cpt's exact reason stays: {text}");
+        let english = explain_error(&json!({"locale": "en"}), "first-co", error);
+        assert!(english.contains("Where it keeps state"), "{english}");
     }
 
     #[test]

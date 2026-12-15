@@ -172,10 +172,10 @@ main ではすでに `cpt config get` / `cpt config put`（`if_sha256` つき）
 
 プロジェクトが、自分の運用者ファイルの入力欄を宣言します。
 
-- **形**：独自の書き方は作りません。`schemas/` と同じ JSON Schema の部分集合に、`x-choices-from` を足すだけにします。値は閉じた列挙で、`llms`、`models:<agent>`、`efforts:<agent>`、`compartments`、`connections` のどれかです。
+- **形**：独自の書き方は作りません。`schemas/` と同じ JSON Schema の部分集合に、`x-choices-from`・`x-entry-choices-from`・`x-order`・`x-collapsed` を足すだけにします。選択肢は閉じた列挙で、`agents`、`llms`、`connections`、`compartments`、`compartment-folders`、`efforts`、`models`、`roles`、`channels`、`intakes` のどれかです。
 - **表示と形の確かめ**：Console はフォームが名指しする鍵だけを書き、型・列挙・範囲・絶対パス・必須を確かめます。値がそのファイルとして正しいかは、それを読むプロジェクトが決めます（読むときに断ります）。プロジェクトは `[[form]]` に、sha256 で固定した検査（`check`、`cpt.settings-check-request/1` → `cpt.settings-check/1`）を登録できます。登録されていれば、コンソールは保存の前に尋ね、断られたら書きません。最初は `cpt-voice check-settings` です。
 - **入れ方**：今の `console.panel.json` の contribution に `kind = "form"` を足します。入れ方（`cpt-console project-panel install`、`ext/console/` に固定、`cpt ext accept`）は増やしません（ポリシー §4）。
-- **最初の2つ**：`ext/voice.toml`（`projects/voice/console.form.json`）と `ext/media.toml`（`projects/playground/console.form.json`。`[[grants]]` と `[cpt]` は書かずに残す）です。
+- **最初のもの**：`ext/voice.toml`（`projects/voice/console.form.json`）、`ext/media.toml`（`projects/playground/console.form.json`。`[[grants]]` と `[cpt]` は書かずに残す）、`ext/desk.toml`（`projects/desk/console.form.json`。窓口ごとの役割と `[cpt] scopes` を選ぶ）です。
 
 ## 6. キット
 

@@ -360,6 +360,7 @@ const INTERNAL: u8 = 3;
 pub struct Sqlite {
     c: rusqlite::Connection,
     mode: Arc<AtomicU8>,
+    migrate_lock: PathBuf,
 }
 
 /// The words a backend ends a refusal with: what an extension's SQL may not do. [`call`]
@@ -440,7 +441,9 @@ impl Sqlite {
         let mode = Arc::new(AtomicU8::new(READ_ONLY));
         let m = mode.clone();
         c.authorizer(Some(move |ctx: AuthContext<'_>| authorize(m.load(Ordering::SeqCst), &ctx)));
-        Ok(Sqlite { c, mode })
+        let mut migrate_lock = file.as_os_str().to_os_string();
+        migrate_lock.push(".migrate.lock");
+        Ok(Sqlite { c, mode, migrate_lock: PathBuf::from(migrate_lock) })
     }
 
     fn set(&self, m: u8) {
@@ -509,6 +512,11 @@ impl Backend for Sqlite {
     }
 
     fn migrate(&mut self, steps: &[(i64, String)]) -> Result<Value, String> {
+        // The migration table is read before any one step's transaction. Two programs that
+        // start together would otherwise both read it as empty and the second would try the
+        // same CREATE TABLE after the first committed it. Keep one file lock for the whole
+        // migration of this database; the steps themselves still commit one at a time.
+        let _migration = crate::platform::lock_file(&self.migrate_lock)?;
         self.set(INTERNAL);
         let applied: BTreeMap<i64, String> = {
             let mut st = self.c.prepare("SELECT version, sha256 FROM cpt_migrations").map_err(sqlerr)?;
