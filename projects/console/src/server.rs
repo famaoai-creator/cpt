@@ -376,15 +376,18 @@ fn install_available_form(c: &Console, b: &Value) -> Result<Value, String> {
     let client = c.source.client(None);
     let (registration, _) = crate::project_panel::registration_of(&client)?;
     let views = crate::project_panel::registered_views(&registration).map_err(|e| format!("ext/console.toml: {e}"))?;
+    let expected = b["sha256"].as_str().ok_or("choose a form from the current list")?;
     let mut found = None;
     for path in crate::project_panel::discovered_form_files() {
-        let contribution = crate::project_panel::read_contribution(&path, &views)?;
-        if contribution.project == project && matches!(contribution.body, crate::project_panel::Body::Form(_)) {
+        // Another project's broken form must not block this one. Match the exact
+        // bytes shown in the list even when two builds offer the same project.
+        let Ok(contribution) = crate::project_panel::read_contribution(&path, &views) else { continue };
+        if contribution.project == project && matches!(contribution.body, crate::project_panel::Body::Form(_)) && contribution.sha256()? == expected {
             found = Some(contribution);
             break;
         }
     }
-    let contribution = found.ok_or_else(|| format!("no installable settings form for project {project:?}"))?;
+    let contribution = found.ok_or_else(|| format!("settings form for {project:?} changed or disappeared: refresh the list"))?;
     let done = crate::project_panel::install_contribution_with_layout(&contribution, &c.path, &client, false)?;
     Ok(json!({ "saved": true, "accept": true, "project": project, "sha256": done.sha256, "path": done.registration }))
 }
@@ -586,6 +589,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Err(r) => return r,
             };
             mutate_setting(console, |c| {
+                for_the_person(c)?;
                 if req.path.ends_with("/panels") {
                     crate::ext_setup::put_panels(c, &b)
                 } else if req.path.ends_with("/panel") {

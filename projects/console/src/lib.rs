@@ -149,19 +149,12 @@ impl Console {
             let req = json!({ "filter": spec.filter, "options": spec.options, "locale": self.config.locale, "compartment": compartment });
             let missing = !self.ext.has_panel(name);
             let p = self.ext.run_panel(&self.source, name, &req).unwrap_or_else(|e| {
-                let settings_file = extension::extension_settings_file(&e);
-                let has_form = settings_file.as_ref().is_some_and(|file| self.ext.has_form_for(file));
-                let installable_form = !has_form && settings_file.as_ref().is_some_and(|file| project_panel::discovered_form_for(file));
-                extension::failure_panel_with_form_state(
-                    spec.title.as_deref().unwrap_or(name),
-                    name,
-                    &e,
-                    &self.config.locale,
-                    &self.ext.problems,
-                    missing,
-                    has_form,
-                    installable_form,
-                )
+                let form = match extension::extension_settings_file(&e) {
+                    Some(file) if self.ext.has_form_for(&file) => extension::FormState::Installed,
+                    Some(file) if project_panel::discovered_form_for(&file) => extension::FormState::Installable,
+                    _ => extension::FormState::Unavailable,
+                };
+                extension::failure_panel(spec.title.as_deref().unwrap_or(name), name, &e, &self.config.locale, &self.ext.problems, missing, form)
             });
             let p = match &spec.title {
                 Some(t) => Panel { title: t.clone(), ..p },

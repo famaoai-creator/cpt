@@ -135,15 +135,17 @@ fn migrations_that_start_together_are_serialized_per_database() {
     let steps = vec![(1, sql)];
     let workers = 8;
     let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers));
-    let dbs: Vec<_> = (0..workers).map(|_| cpt::store::Sqlite::open(&t.state, "race", "company-a").unwrap()).collect();
-    let handles: Vec<_> = dbs
-        .into_iter()
-        .map(|mut db| {
+    let handles: Vec<_> = (0..workers)
+        .map(|_| {
+            let state = t.state.clone();
             let barrier = barrier.clone();
             let steps = steps.clone();
             std::thread::spawn(move || {
                 barrier.wait();
-                db.migrate(&steps)
+                let db = cpt::store::Sqlite::open(&state, "race", "company-a");
+                // Wait even on an open error so no other worker is stranded.
+                barrier.wait();
+                db?.migrate(&steps)
             })
         })
         .collect();

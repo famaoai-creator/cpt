@@ -578,7 +578,7 @@ function devices(E, arg, again, go) {
       return E.h("div", { class: "expander" },
         E.h("div", { class: "row" }, E.h("strong", { text: title }), E.kb("ui:badge", { label: stateWord[f.state] || f.state, tone: f.state === "current" ? "success" : "neutral" }),
           E.h("span", { style: { "margin-left": "auto" } }, E.btn(L.installForm, "secondary", async () => {
-            await E.saveSetting("POST", "/api/forms/install", { project: f.project }, again);
+            await E.saveSetting("POST", "/api/forms/install", { project: f.project, sha256: f.sha256 }, again);
           }, { small: true, disabled: ro || blocked }))),
         E.kb("ui:text", { text: `${f.settings_file} — ${f.path}`, variant: "caption" }),
         f.description ? E.kb("ui:text", { text: said(E, f.description), variant: "caption" }) : null);

@@ -422,6 +422,12 @@ impl Sqlite {
         let dir = state.join("store").join(ext);
         crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let file = dir.join(if scope == OPERATOR { "operator.sqlite".to_owned() } else { format!("c-{scope}.sqlite") });
+        // Switching a new database to WAL can return SQLITE_BUSY even with a busy
+        // timeout. Serialize initialization with other openers and migrations.
+        let mut lock = file.as_os_str().to_os_string();
+        lock.push(".migrate.lock");
+        let migrate_lock = PathBuf::from(lock);
+        let _opening = crate::platform::lock_file(&migrate_lock)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -441,9 +447,7 @@ impl Sqlite {
         let mode = Arc::new(AtomicU8::new(READ_ONLY));
         let m = mode.clone();
         c.authorizer(Some(move |ctx: AuthContext<'_>| authorize(m.load(Ordering::SeqCst), &ctx)));
-        let mut migrate_lock = file.as_os_str().to_os_string();
-        migrate_lock.push(".migrate.lock");
-        Ok(Sqlite { c, mode, migrate_lock: PathBuf::from(migrate_lock) })
+        Ok(Sqlite { c, mode, migrate_lock })
     }
 
     fn set(&self, m: u8) {

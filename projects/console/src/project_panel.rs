@@ -63,6 +63,10 @@ impl Contribution {
         }
     }
 
+    pub(crate) fn sha256(&self) -> Result<String, String> {
+        Ok(cpt_client::sha256_hex(self.normalized()?))
+    }
+
     /// The installed copy, relative to `<config>/ext`.
     pub fn asset(&self) -> String {
         format!("{}/{}.json", self.place().1, self.project)
@@ -284,8 +288,7 @@ fn registered(text: &str, section: &str, name: &str) -> Result<Option<toml::Valu
 pub fn installation_status(c: &Contribution, registration_text: &str, config: &Path) -> Result<Installation, String> {
     let panel = format!("project-{}", c.project);
     let file = c.asset();
-    let bytes = c.normalized()?;
-    let sha256 = cpt_client::sha256_hex(&bytes);
+    let sha256 = c.sha256()?;
     let Some(registration) = registered(registration_text, c.place().0, &panel)? else {
         return Ok(Installation { state: InstallState::NotRegistered, panel, file, sha256 });
     };

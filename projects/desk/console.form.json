@@ -260,8 +260,8 @@
                 "en": "Compartments"
               },
               "description": {
-                "ja": "上の窓口と同じコンパートメントを選んでください",
-                "en": "Pick the same compartments as the desks above"
+                "ja": "これから窓口を作るコンパートメントを選んでください",
+                "en": "Pick the compartments where you will add desks"
               }
             }
           }

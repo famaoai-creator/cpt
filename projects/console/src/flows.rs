@@ -181,7 +181,6 @@ pub fn forms(c: &Console) -> Value {
     let mut out = Vec::new();
     let mut problems = Vec::new();
     let accepted = accepted(c);
-    let mut registered = std::borrow::Cow::Borrowed(&c.ext);
     let mut pending = None;
     // While any operator file waits for accept, cpt refuses to hand the extension
     // registration to programs. The page may still show that registration as data (it
@@ -202,8 +201,8 @@ pub fn forms(c: &Console) -> Value {
     }
     if let Some(x) = pending.as_ref() {
         problems.extend(x.problems.iter().cloned());
-        registered = std::borrow::Cow::Owned(x.clone());
     }
+    let registered = pending.as_ref().unwrap_or(&c.ext);
     for f in registered.forms() {
         match f {
             Ok((name, form)) => {
@@ -228,11 +227,11 @@ pub fn forms(c: &Console) -> Value {
 /// Save a form: `{values, if_sha256}` set in its file's current text, written through cpt.
 pub fn put_form(c: &Console, name: &str, b: &Value) -> Result<Value, String> {
     need_person(c)?;
-    let form = match c.ext.forms().into_iter().flatten().find(|(n, _)| n == name).map(|(_, f)| f) {
-        Some(f) => f,
-        None if !accepted(c) => return Err(format!("form {name} waits for cpt ext accept: accept the pending registration before changing it again")),
-        None => return Err(format!("no form {name}")),
-    };
+    // Other consoles and the CLI can change the approval state without reloading us.
+    if !accepted(c) {
+        return Err(format!("form {name} waits for cpt ext accept: accept the pending registration before changing it again"));
+    }
+    let form = c.ext.forms().into_iter().flatten().find(|(n, _)| n == name).map(|(_, f)| f).ok_or(format!("no form {name}"))?;
     let now = crate::server::read_operator(c, &form.file)?;
     let was = now["sha256"].as_str().unwrap_or_default();
     if b["if_sha256"].as_str().is_some_and(|w| w != was) {

@@ -185,25 +185,18 @@ pub(crate) fn pending_accept_problem(problem: &str) -> bool {
     problem.contains("operator's files changed since the person accepted them") && problem.contains("cpt ext accept")
 }
 
+pub enum FormState {
+    Unavailable,
+    Installable,
+    Installed,
+}
+
 /// An extension panel that could not be built, as a short headline plus what to do next.
 /// The detailed error (including the program's own diagnostics) stays under the guidance:
 /// a long one-line error as the title makes the panel itself hard to read.
-pub fn failure_panel(title: &str, name: &str, error: &str, locale: &str, ext_problems: &[String], missing: bool, has_form: bool) -> Panel {
-    failure_panel_with_form_state(title, name, error, locale, ext_problems, missing, has_form, false)
-}
-
-/// [`failure_panel`], knowing also that a project beside the console offers a form that is
-/// not installed yet.
-pub fn failure_panel_with_form_state(
-    title: &str,
-    name: &str,
-    error: &str,
-    locale: &str,
-    ext_problems: &[String],
-    missing: bool,
-    has_form: bool,
-    installable_form: bool,
-) -> Panel {
+pub fn failure_panel(title: &str, name: &str, error: &str, locale: &str, ext_problems: &[String], missing: bool, form: FormState) -> Panel {
+    let has_form = matches!(form, FormState::Installed);
+    let installable_form = matches!(form, FormState::Installable);
     let ja = locale != "en";
     let missing_settings = !missing && extension_settings_file(error).is_some() && error.contains(" is not registered: the person writes ");
     let pin_changed = !missing && (error.contains("changed since it was pinned") || error.contains("is not the program that was pinned"));
@@ -684,7 +677,7 @@ mod tests {
     #[test]
     fn an_unregistered_panel_is_guidance_with_the_registration_steps() {
         let detail = "no extension panel desk-chat";
-        let p = failure_panel("窓口との会話", "desk-chat", detail, "ja", &[], true, false);
+        let p = failure_panel("窓口との会話", "desk-chat", detail, "ja", &[], true, FormState::Unavailable);
         let crate::model::View::Text { text } = p.view else { panic!("guidance is not an error") };
         assert!(text.starts_with("desk-chat はまだ登録されていません"), "{text}");
         assert!(text.contains("<config>/ext/console.toml"), "{text}");
@@ -700,7 +693,15 @@ mod tests {
 
     #[test]
     fn unreadable_extension_settings_are_not_called_unregistered() {
-        let p = failure_panel("窓口との会話", "desk-chat", "no extension panel desk-chat", "ja", &["ext/console.toml: waiting for accept".into()], true, false);
+        let p = failure_panel(
+            "窓口との会話",
+            "desk-chat",
+            "no extension panel desk-chat",
+            "ja",
+            &["ext/console.toml: waiting for accept".into()],
+            true,
+            FormState::Unavailable,
+        );
         let crate::model::View::Text { text } = p.view else { panic!("guidance is not an error") };
         assert!(text.starts_with("拡張の設定をいまは読めません"), "{text}");
         assert!(!text.contains("まだ登録されていません"), "{text}");
@@ -712,7 +713,7 @@ mod tests {
     fn the_expected_wait_for_accept_is_not_repeated_as_a_raw_error() {
         let problem = "ext/console.toml: the operator's files changed since the person accepted them (ext/console.toml (new)): nothing runs on its own until the person looks and runs cpt ext accept (refused)";
         assert!(pending_accept_problem(problem));
-        let p = failure_panel("窓口との会話", "desk-chat", "no extension panel desk-chat", "ja", &[problem.into()], true, false);
+        let p = failure_panel("窓口との会話", "desk-chat", "no extension panel desk-chat", "ja", &[problem.into()], true, FormState::Unavailable);
         let crate::model::View::Text { text } = p.view else { panic!("guidance is not an error") };
         assert!(text.contains("承認待ち"), "{text}");
         assert!(!text.contains("operator's files changed"), "{text}");
@@ -723,7 +724,7 @@ mod tests {
             "ja",
             &[problem.into(), "ext/console.toml: malformed panel".into()],
             true,
-            false,
+            FormState::Unavailable,
         );
         let crate::model::View::Text { text } = with_real_problem.view else { panic!("guidance is not an error") };
         assert!(text.contains("malformed panel"), "{text}");
@@ -749,7 +750,7 @@ mod tests {
     #[test]
     fn a_failed_panels_diagnostic_opens_the_settings_file_it_names() {
         let error = "panel desk-chat exited exit status: 1: extension 'desk' is not registered: the person writes /private/tmp/config/ext/desk.toml";
-        let p = failure_panel("窓口との会話", "desk-chat", error, "ja", &[], false, false);
+        let p = failure_panel("窓口との会話", "desk-chat", error, "ja", &[], false, FormState::Unavailable);
         assert!(
             matches!(&p.actions.first(), Some(Action::Go { layout, filter, .. }) if layout == "settings:operator" && filter["file"] == "ext/desk.toml"),
             "the file the diagnostic names is one open away: {:?}",
@@ -757,7 +758,7 @@ mod tests {
         );
         assert_eq!(extension_settings_file("ext/console.toml"), None);
         assert_eq!(extension_settings_file("write /x/ext/desk.toml now"), Some("ext/desk.toml".to_owned()));
-        let with_form = failure_panel("窓口との会話", "desk-chat", error, "ja", &[], false, true);
+        let with_form = failure_panel("窓口との会話", "desk-chat", error, "ja", &[], false, FormState::Installed);
         assert!(
             matches!(&with_form.actions.first(), Some(Action::Go { layout, .. }) if layout == "settings:devices"),
             "a form is the first way to fix it: {:?}",
@@ -768,7 +769,7 @@ mod tests {
     #[test]
     fn a_changed_pinned_program_is_explained_as_a_registration_update() {
         let error = "panel desk: /opt/cpt/cpt-desk is not the program that was pinned (sha256 abc, pinned def): not run";
-        let p = failure_panel("窓口", "desk", error, "ja", &[], false, false);
+        let p = failure_panel("窓口", "desk", error, "ja", &[], false, FormState::Unavailable);
         let crate::model::View::Error { message, hint } = p.view else { panic!("a pin mismatch is shown as the protected failure") };
         assert!(message.contains("登録時から変わっています"), "{message}");
         let detail = hint.unwrap_or_default();
@@ -784,7 +785,7 @@ mod tests {
     #[test]
     fn a_missing_extension_settings_file_is_setup_guidance() {
         let error = "Error: extension 'desk' is not registered: the person writes /cfg/ext/desk.toml";
-        let p = failure_panel("窓口との会話", "desk", error, "ja", &[], false, true);
+        let p = failure_panel("窓口との会話", "desk", error, "ja", &[], false, FormState::Installed);
         let crate::model::View::Text { text } = p.view else { panic!("a missing settings file is setup guidance, not a red failure") };
         assert!(text.contains("desk の設定がまだありません"), "{text}");
         assert!(text.contains("フォームで設定する"), "{text}");

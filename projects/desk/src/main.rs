@@ -2807,11 +2807,12 @@ mod tests {
         assert_eq!(props["cpt"]["properties"]["scopes"]["x-choices-from"], "compartments");
         assert_eq!(props["desks"]["additionalProperties"]["properties"]["roles"]["x-choices-from"], "roles");
         assert_eq!(props["desks"]["additionalProperties"]["properties"]["folder"]["x-choices-from"], "compartment-folders");
-        assert!(props["desks"]["x-order"].as_f64() < props["cpt"]["x-order"].as_f64());
+        let order = |field: &Value| field["x-order"].as_f64().expect("explicit numeric form order");
+        assert!(order(&props["cpt"]) < order(&props["desks"]), "choose state scopes before adding desks");
         assert_eq!(props["desks"]["x-entry-choices-from"], "compartments");
         let desk = &props["desks"]["additionalProperties"]["properties"];
         for (before, after) in [("folder", "roles"), ("roles", "coordinator"), ("coordinator", "channels")] {
-            assert!(desk[before]["x-order"].as_f64() < desk[after]["x-order"].as_f64(), "{before} before {after}");
+            assert!(order(&desk[before]) < order(&desk[after]), "{before} before {after}");
         }
         assert_eq!(desk["channels"]["x-choices-from"], "channels");
         assert_eq!(desk["issues"]["x-choices-from"], "intakes");

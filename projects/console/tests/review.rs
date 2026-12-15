@@ -336,6 +336,8 @@ fn an_extension_program_is_registered_from_the_page_but_waits_for_accept() {
 
     // A view-only console cannot write the governed registration.
     let nobody = t.console(false);
+    let (_, refused) = call(&nobody, "POST", "/api/extensions/panel", Some(&json!({ "name": "desk", "program": "invalid" })));
+    assert!(refused["problems"][0].as_str().unwrap().contains("acts for no one"), "{refused}");
     let (st, v) = call(&nobody, "POST", "/api/extensions/panel", Some(&body));
     assert_eq!((st, v["saved"].as_bool()), (200, Some(false)), "{v}");
     assert!(v["problems"][0].as_str().unwrap().contains("acts for no one"), "{v}");
@@ -437,7 +439,7 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
 
     let (st, avail) = call(&c, "GET", "/api/forms/available", None);
     assert_eq!(st, 200, "{avail}");
-    let desk = avail["items"].as_array().unwrap().iter().find(|f| f["project"] == "desk").expect(&format!("{avail}"));
+    let desk = avail["items"].as_array().unwrap().iter().find(|f| f["project"] == "desk").unwrap_or_else(|| panic!("{avail}"));
     assert_eq!(desk["state"], "not-installed", "{desk}");
     assert_eq!(desk["settings_file"], "ext/desk.toml", "{desk}");
 
@@ -446,7 +448,11 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
     let (st, v) = call(&nobody, "POST", "/api/forms/install", Some(&json!({ "project": "desk" })));
     assert_eq!((st, v["saved"].as_bool()), (200, Some(false)), "{v}");
 
-    let (st, v) = call(&c, "POST", "/api/forms/install", Some(&json!({ "project": "desk" })));
+    let (st, v) = call(&c, "POST", "/api/forms/install", Some(&json!({ "project": "desk", "sha256": "0".repeat(64) })));
+    assert_eq!((st, v["saved"].as_bool()), (200, Some(false)), "{v}");
+    assert!(!t.base.join("config/ext/console/forms/desk.json").exists());
+
+    let (st, v) = call(&c, "POST", "/api/forms/install", Some(&json!({ "project": "desk", "sha256": desk["sha256"] })));
     assert_eq!((st, v["saved"].as_bool(), v["accept"].as_bool()), (200, Some(true), Some(true)), "{v}");
     let registration = t.base.join("config/ext/console.toml");
     let text = fs::read_to_string(&registration).unwrap();
@@ -461,14 +467,14 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
     assert!(!ok && settings.contains("accept"), "{settings}");
     let (st, forms) = call(&c, "GET", "/api/forms", None);
     assert_eq!(st, 200, "{forms}");
-    let pending = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").expect(&format!("{forms}"));
+    let pending = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
     assert_eq!((forms["accepted"].as_bool(), pending["form"]["file"].as_str()), (Some(false), Some("ext/desk.toml")), "{forms}");
 
     let (st, v) = call(&c, "POST", "/api/act", Some(&json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept"] }, "input": {} })));
     assert_eq!(st, 200, "{v}");
     let (st, forms) = call(&c, "GET", "/api/forms", None);
     assert_eq!(st, 200, "{forms}");
-    let form = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").expect(&format!("{forms}"));
+    let form = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
     assert_eq!(form["form"]["file"], "ext/desk.toml", "{form}");
     let (st, avail) = call(&c, "GET", "/api/forms/available", None);
     assert_eq!(st, 200, "{avail}");
@@ -495,7 +501,7 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
     // page), rather than turning into "no forms". Accepting makes the same values active.
     let (st, forms) = call(&c, "GET", "/api/forms", None);
     assert_eq!(st, 200, "{forms}");
-    let pending = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").expect(&format!("{forms}"));
+    let pending = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
     assert_eq!((forms["accepted"].as_bool(), pending["values"]["desks"]["example-co"]["roles"][0].as_str()), (Some(false), Some("writer")), "{forms}");
     let (st, again) = call(&c, "PUT", "/api/forms/project-desk", Some(&json!({ "values": values, "if_sha256": forms["items"][0]["sha256"] })));
     assert_eq!(st, 200, "{again}");
@@ -504,8 +510,14 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
     assert_eq!(st, 200, "{v}");
     let (st, forms) = call(&c, "GET", "/api/forms", None);
     assert_eq!(st, 200, "{forms}");
-    let active = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").expect(&format!("{forms}"));
+    let active = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
     assert_eq!((forms["accepted"].as_bool(), active["values"]["cpt"]["scopes"][0].as_str()), (Some(true), Some("example-co")), "{forms}");
+
+    // Even an already loaded form must stop when an external edit needs approval.
+    fs::write(&registration, format!("{text}\n# changed outside the console\n")).unwrap();
+    let (_, stale) = call(&c, "PUT", "/api/forms/project-desk", Some(&json!({ "values": values, "if_sha256": active["sha256"] })));
+    assert!(stale["saved"] == false && stale["problems"][0].as_str().unwrap().contains("waits for cpt ext accept"), "{stale}");
+    assert_eq!(fs::read_to_string(t.base.join("config/ext/desk.toml")).unwrap(), settings);
 }
 
 #[test]

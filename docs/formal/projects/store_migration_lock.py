@@ -1,4 +1,8 @@
-"""F14: concurrent migrations of one store database (src/store.rs, `Sqlite::migrate`).
+"""Concurrent migrations of one store database (src/store.rs, `Sqlite::migrate`).
+
+Code: src/store.rs Sqlite::migrate
+Property: Concurrent identical migrations apply each step once without duplicate objects.
+Result: 43 reachable states with the lock, a four-action counterexample without it.
 
 A migration first reads `cpt_migrations`, then applies each step whose version is not in
 that reading. One step's SQL and its row in `cpt_migrations` commit in one transaction, so
@@ -82,7 +86,7 @@ def model(whole_migration_lock=True):
 
 if __name__ == "__main__":
     ok = True
-    print("F14 store migrations: the same migrations may start together")
+    print("Store migrations: the same migrations may start together")
     ok &= not report("no whole-migration lock (expect a counterexample)", check(*model(whole_migration_lock=False)))
     ok &= report("one file lock per database for the whole migration", check(*model()))
     sys.exit(0 if ok else 1)
