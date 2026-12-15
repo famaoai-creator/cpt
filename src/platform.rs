@@ -1025,7 +1025,7 @@ mod tests {
             c.args(["-c", &script]).stderr(std::process::Stdio::null());
             isolate(&mut c);
             let child = c.spawn().unwrap();
-            // The shell has set its traps once it says so.
+            // The shell (and the helper it starts) has set its traps once it says so.
             let until = Instant::now() + Duration::from_secs(10);
             while !p("ready").exists() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(10));
@@ -1037,8 +1037,9 @@ mod tests {
         // in its group that cleans up when asked is given the time for it, though its head
         // was reaped first; end returns once the group is gone, not at the time given.
         let mut polite = grouped(format!(
-            "(trap 'sleep 0.5; : > {cleaned}; exit 0' TERM; while :; do sleep 0.05; done) & trap ': > {asked}; exit 5' TERM; : > '{ready}'; while :; do sleep 0.05; done",
+            "(trap 'sleep 0.5; : > {cleaned}; exit 0' TERM; : > '{helper}'; while :; do sleep 0.05; done) & trap ': > {asked}; exit 5' TERM; until [ -e '{helper}' ]; do sleep 0.01; done; : > '{ready}'; while :; do sleep 0.05; done",
             cleaned = p("cleaned").display(),
+            helper = p("helper").display(),
             asked = p("asked").display(),
             ready = p("ready").display()
         ));
