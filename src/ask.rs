@@ -615,7 +615,7 @@ impl Ended {
         // look at what shell commands wrote).
         let reason = if crate::interrupt::by().is_some() { "cpt ask interrupted" } else { "cpt ask finished" };
         if let Some(l) = &launch {
-            record_end(&self.root, self.state_dir.as_deref(), l, reason)?;
+            crate::life::record_end(&self.root, self.state_dir.as_deref(), l, reason)?;
         }
         let run = launch.map(|x| x.run);
         let facts = match &run {
@@ -624,21 +624,6 @@ impl Ended {
         };
         Ok(Asked { llm: self.llm, conversation: self.conversation, run, turns: self.turns, facts })
     }
-}
-
-/// Record that launch `l` ended for `reason`, if it still runs by the log: after the last look
-/// at what shell commands wrote (with `state`), or left to the sweep while something of it
-/// may still write under another compartment's information ([`crate::life::defer_end`]).
-fn record_end(root: &Path, state: Option<&Path>, l: &crate::life::Run, reason: &str) -> Result<(), String> {
-    if l.status != crate::life::RunStatus::Running || crate::life::defer_end(root, l, reason)? {
-        return Ok(());
-    }
-    if let Some(state) = state {
-        crate::diff::settle_run(root, state, &l.run, &l.compartment, "Bash", true)?;
-    } else if crate::origin::foreign(root, &l.compartment, &l.run)? {
-        return Err(format!("cannot settle session {} without its state directory", l.run));
-    }
-    crate::life::end(root, &l.run, reason)
 }
 
 /// End several sessions at once (a talk's members; one for [`Session::close`]), with shared
@@ -670,13 +655,13 @@ pub fn close_all(sessions: Vec<Session>) -> Vec<Result<Asked, String>> {
             }
         }
     }
-    let stopped = stop_peers(peers.iter().map(|(_, _, p)| p));
+    let stopped = crate::life::stop_peers(peers.iter().map(|(_, _, p)| p), crate::interrupt::by().unwrap_or_else(Instant::now));
     // What was stopped is gone a moment later; its end is recorded here, not deferred to a
     // sweep as if something of it were still writing.
     let pids: Vec<u32> = ended.iter().map(|e| e.pid).chain(stopped).collect();
-    wait_gone(&pids, Instant::now() + CLOSE_GONE);
+    crate::life::wait_gone(&pids, Instant::now() + CLOSE_GONE);
     for (root, state, p) in &peers {
-        if let Err(why) = record_end(root, state.as_deref(), p, "the session that started it to talk ended") {
+        if let Err(why) = crate::life::record_end(root, state.as_deref(), p, "the session that started it to talk ended") {
             trouble.get_or_insert(format!("cannot record the end of the talk peer {}: {why}", p.run));
         }
     }
@@ -698,39 +683,6 @@ fn peers_of(root: &Path, run: &str) -> Result<Vec<crate::life::Run>, String> {
         }
     }
     Ok(peers)
-}
-
-/// Stop the groups of `peers` (each heads its own, by the pid its launch recorded): asked
-/// first (SIGTERM) until the interrupt's time once cpt was interrupted, then killed; at once
-/// otherwise, as [`Lines::stop`] does. A peer is signalled only while its recorded pid is still
-/// its process ([`crate::life::running`]): a pid given to another process since is left
-/// alone. The pids of the groups signalled.
-fn stop_peers<'a>(peers: impl Iterator<Item = &'a crate::life::Run>) -> Vec<u32> {
-    let live: Vec<&crate::life::Run> = peers.filter(|r| crate::life::running(r)).collect();
-    let pids: Vec<u32> = live.iter().map(|r| r.pid).collect();
-    let until = crate::interrupt::by().unwrap_or_else(Instant::now);
-    // Windows has no polite order for a group (see `platform::end`).
-    if cfg!(unix) && Instant::now() < until {
-        for pid in &pids {
-            crate::platform::stop(*pid, crate::platform::Stop::AskTree);
-        }
-        wait_gone(&pids, until);
-    }
-    for r in live {
-        // Seen running just above, so its id names its group while any of the group is left;
-        // a peer whose group is gone is not signalled by its id again.
-        if crate::platform::launch_group_alive(r.pid) || crate::life::running(r) {
-            crate::platform::stop(r.pid, crate::platform::Stop::Tree);
-        }
-    }
-    pids
-}
-
-/// Wait until `until` at most for the groups the processes `pids` headed to be gone.
-fn wait_gone(pids: &[u32], until: Instant) {
-    while pids.iter().any(|p| crate::platform::launch_group_alive(*p)) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// The launch of the process `pid` that started at `started`: the latest run with both. A run

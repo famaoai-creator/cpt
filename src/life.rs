@@ -31,6 +31,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub const INBOX: &str = "inbox";
 pub const WORK: &str = "work";
@@ -530,6 +531,53 @@ pub(crate) fn defer_end(root: &Path, r: &Run, reason: &str) -> Result<bool, Stri
         return Ok(true);
     }
     Ok(false)
+}
+
+/// Record that launch `l` ended for `reason`, if it still runs by the log: after the last look
+/// at what shell commands wrote (with `state`), or left to the sweep while something of it
+/// may still write under another compartment's information ([`defer_end`]).
+pub(crate) fn record_end(root: &Path, state: Option<&Path>, l: &Run, reason: &str) -> Result<(), String> {
+    if l.status != RunStatus::Running || defer_end(root, l, reason)? {
+        return Ok(());
+    }
+    if let Some(state) = state {
+        crate::diff::settle_run(root, state, &l.run, &l.compartment, "Bash", true)?;
+    } else if origin::foreign(root, &l.compartment, &l.run)? {
+        return Err(format!("cannot settle session {} without its state directory", l.run));
+    }
+    end(root, &l.run, reason)
+}
+
+/// Stop the groups of `peers` (each heads its own, by the pid its launch recorded): asked
+/// first (SIGTERM) and given until `until`, then killed; at once when `until` has passed, as
+/// [`crate::stdio_rpc::Lines::stop`] does. A peer is signalled only while its recorded pid is
+/// still its process ([`running`]): a pid given to another process since is left alone. The
+/// pids of the groups signalled.
+pub(crate) fn stop_peers<'a>(peers: impl Iterator<Item = &'a Run>, until: Instant) -> Vec<u32> {
+    let live: Vec<&Run> = peers.filter(|r| running(r)).collect();
+    let pids: Vec<u32> = live.iter().map(|r| r.pid).collect();
+    // Windows has no polite order for a group (see `platform::end`).
+    if cfg!(unix) && Instant::now() < until {
+        for pid in &pids {
+            crate::platform::stop(*pid, crate::platform::Stop::AskTree);
+        }
+        wait_gone(&pids, until);
+    }
+    for r in live {
+        // Seen running just above, so its id names its group while any of the group is left;
+        // a peer whose group is gone is not signalled by its id again.
+        if crate::platform::launch_group_alive(r.pid) || running(r) {
+            crate::platform::stop(r.pid, crate::platform::Stop::Tree);
+        }
+    }
+    pids
+}
+
+/// Wait until `until` at most for the groups the processes `pids` headed to be gone.
+pub(crate) fn wait_gone(pids: &[u32], until: Instant) {
+    while pids.iter().any(|p| crate::platform::launch_group_alive(*p)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Record as aborted every running session of `id` whose process is gone, after tagging
