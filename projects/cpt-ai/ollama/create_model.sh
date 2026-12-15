@@ -34,7 +34,7 @@ if command -v ollama >/dev/null 2>&1 && ollama show --modelfile qwen3.5:4b >/dev
     } > "$OUT_MODELFILE"
     echo "Generated $OUT_MODELFILE (reusing template/renderer from qwen3.5:4b)"
 else
-    /opt/homebrew/bin/python3 - "$SCRIPT_DIR/Modelfile.template" "$ABS_GGUF" "$OUT_MODELFILE" <<'PY'
+    "${PYTHON:-python3}" - "$SCRIPT_DIR/Modelfile.template" "$ABS_GGUF" "$OUT_MODELFILE" <<'PY'
 import sys
 from pathlib import Path
 tmpl = Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -45,4 +45,4 @@ fi
 
 ollama create "$MODEL_NAME" -f "$OUT_MODELFILE"
 echo "Created Ollama model: $MODEL_NAME"
-echo "Run with: /opt/homebrew/bin/python3 $SCRIPT_DIR/../cpt_ai/runner.py --model $MODEL_NAME"
+echo "Run with: ${PYTHON:-python3} $SCRIPT_DIR/../cpt_ai/runner.py --model $MODEL_NAME"

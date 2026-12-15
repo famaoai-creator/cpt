@@ -1,0 +1,26 @@
+"""CPT command transport. Load the client shipped beside this kit, never from the indexed tree."""
+import subprocess
+import sys
+from pathlib import Path
+
+from cpt_ai import PACKAGE_ROOT
+
+sys.path.insert(0, str(PACKAGE_ROOT.parents[1] / "crates/cpt-client/python"))
+try:
+    from cpt_client import Cpt, CptError
+finally:
+    sys.path.pop(0)
+
+DEVNULL = subprocess.DEVNULL
+SubprocessError = subprocess.SubprocessError
+TimeoutExpired = subprocess.TimeoutExpired
+
+
+def snapshot(binary: str, cwd: Path) -> dict:
+    return Cpt(binary, cwd=str(cwd)).call(["audit", "snapshot"], "cpt.audit-snapshot/1", timeout=5).value
+
+
+def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:
+    """Raw help, previews and user-selected commands may return non-JSON output."""
+    client = Cpt(argv[0])
+    return subprocess.run(argv, env=client.environment(), **kwargs)

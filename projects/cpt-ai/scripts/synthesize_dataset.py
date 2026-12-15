@@ -15,8 +15,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cpt_ai import DEFAULT_INDEX_PATH, PACKAGE_ROOT, resolve_cpt_bin, resolve_cpt_repo
-from cpt_ai.corpus import build_index
+from cpt_ai import PACKAGE_ROOT, resolve_cpt_bin, resolve_cpt_repo
 from cpt_ai.dataset import discover_cpt_subcommands, make_example, make_tool_call, validate_example
 from cpt_ai.tools import ToolExecutor
 
@@ -174,9 +173,7 @@ def main() -> int:
         return 2
 
     repo_dir = resolve_cpt_repo()
-    cpt_bin = resolve_cpt_bin()
-    if not DEFAULT_INDEX_PATH.is_file():
-        build_index(repo_dir, cpt_bin, DEFAULT_INDEX_PATH)
+    cpt_bin = resolve_cpt_bin(repo_dir)
 
     executor = ToolExecutor(default_cwd=repo_dir, cpt_bin=cpt_bin, repo_dir=repo_dir, dry_run=True)
     known_subcommands = discover_cpt_subcommands(cpt_bin)

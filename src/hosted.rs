@@ -20,7 +20,7 @@ const MAX_STEPS: usize = 16;
 /// The built-in adapters whose sign-in reaches hosted connectors, with how. A loaded adapter
 /// does not take a built-in's `allow` names, so only built-ins are asked.
 pub fn all() -> Vec<(&'static dyn Adapter, Hosted)> {
-    crate::adapter::all().into_iter().filter_map(|a| a.hosted().map(|h| (a, h))).collect()
+    crate::adapter::all().iter().copied().filter_map(|a| a.hosted().map(|h| (a, h))).collect()
 }
 
 /// The `allow` names of every sign-in's connectors, all of them (`claude-ai`, `chatgpt`);

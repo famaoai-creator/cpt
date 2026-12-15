@@ -17,24 +17,22 @@ use std::sync::Arc;
 /// compartment that allows no LLM is told to allow: Claude Code, the first cpt had.
 pub const DEFAULT: &str = "claude";
 
-/// Every built-in adapter, in the order `cpt llms` lists them.
-pub fn all() -> [&'static dyn Adapter; 7] {
-    [&claude::Claude, &codex::Codex, &devin::Devin, &grok::Grok, &cursor::Cursor, &agy::Agy, &api::Api]
-}
+/// A single ordered list supplies the static views and owned handles.
+macro_rules! adapters {
+    ($($adapter:path),+) => {
+        pub fn all() -> &'static [&'static dyn Adapter] {
+            &[$(&$adapter),+]
+        }
 
-/// The built-in adapter named `name`, owned.
-pub fn new(name: &str) -> Option<Arc<dyn Adapter>> {
-    Some(match name {
-        "claude" => Arc::new(claude::Claude),
-        "codex" => Arc::new(codex::Codex),
-        "devin" => Arc::new(devin::Devin),
-        "grok" => Arc::new(grok::Grok),
-        "cursor" => Arc::new(cursor::Cursor),
-        "agy" => Arc::new(agy::Agy),
-        "api" => Arc::new(api::Api),
-        _ => return None,
-    })
+        pub fn new(name: &str) -> Option<Arc<dyn Adapter>> {
+            $(if $adapter.describe().name == name {
+                return Some(Arc::new($adapter));
+            })+
+            None
+        }
+    };
 }
+adapters!(claude::Claude, codex::Codex, devin::Devin, grok::Grok, cursor::Cursor, agy::Agy, api::Api);
 
 /// A Claude model id as the table names it: without a cloud's prefix or suffix, a date,
 /// or a Claude Code window mark (`[1m]`).

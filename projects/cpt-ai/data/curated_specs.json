@@ -145,8 +145,8 @@
     "steps": [
       {
         "id": "c1",
-        "tool": "cpt_read_cmd",
-        "arguments": {"args": ["llms"], "cwd": "."},
+        "tool": "cpt_run_cmd",
+        "arguments": {"args": ["llms"], "cwd": ".", "reason": "外部プログラムを起動してモデルを検出します"},
         "output": {"command": "cpt llms", "cwd": ".", "exit_code": 0, "stdout": "# detected local server http://localhost:11434/v1", "stderr": ""}
       },
       {
@@ -208,11 +208,11 @@
       {
         "id": "c4",
         "tool": "cpt_read_cmd",
-        "arguments": {"args": ["audit", "verify"], "cwd": "."},
-        "output": {"command": "cpt audit verify", "cwd": ".", "exit_code": 0, "stdout": "{\"schema\":\"cpt.audit-verify/1\",\"ok\":true}", "stderr": ""}
+        "arguments": {"args": ["audit", "snapshot"], "cwd": "."},
+        "output": {"command": "cpt audit snapshot", "cwd": ".", "exit_code": 0, "stdout": "{\"schema\":\"cpt.audit-snapshot/1\",\"audit_ok\":true}", "stderr": ""}
       }
     ],
-    "assistant": "現在の状態を確認しました。\n- `cpt queue`: 待機中の項目はありません（0件）。\n- `cpt matter list`: 進行中・待機中の案件はありません。\n- `cpt act list`: 保留中の書き込みはありません。\n- `cpt audit verify`: 監査ログの検証は正常（`ok: true`）です。"
+    "assistant": "現在の状態を確認しました。\n- `cpt queue`: 待機中の項目はありません（0件）。\n- `cpt matter list`: 進行中・待機中の案件はありません。\n- `cpt act list`: 保留中の書き込みはありません。\n- `cpt audit snapshot`: 監査ログの検証は正常（`audit_ok: true`）です。"
   },
   {
     "id": "role_reviewer_setup",
@@ -399,16 +399,16 @@
         "arguments": {"cwd": "."},
         "output": {
           "cpt_bin": "cpt",
-          "cpt_version": "0.1.0",
+          "cpt_version": "cpt 0.1.0",
           "cwd": ".",
           "managed_root": null,
           "compartments": [],
-          "caller": {"schema": "cpt.caller/1", "kind": "person"},
+          "caller": {"session": false},
           "audit_ok": null,
-          "llms_detected": ["claude", "ollama: qwen3.5:4b"]
+          "llms_detected": ["claude"]
         }
       }
     ],
-    "assistant": "`cpt_env_status` で現在の環境を確認しました。\n\n- **管理ルート**: 未作成（`.cpt-root.toml` はまだありません）\n- **既存区画**: 0 件\n- **実行コンテキスト**: `person`（`cpt run` セッション外）\n- **検出された LLM**: `claude`, `ollama: qwen3.5:4b`\n\n管理ルートを作成して新しい区画（例: `company-a`）を初期化する場合はフォルダ名と区画名をお知らせください。"
+    "assistant": "`cpt_env_status` で現在の環境を確認しました。\n\n- **管理ルート**: 未作成（`.cpt-root.toml` はまだありません）\n- **既存区画**: 0 件\n- **実行コンテキスト**: セッション環境変数なし\n- **検出されたエージェント実行ファイル**: `claude`\n\n管理ルートを作成して新しい区画（例: `company-a`）を初期化する場合はフォルダ名と区画名をお知らせください。"
   }
 ]

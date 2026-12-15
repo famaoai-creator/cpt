@@ -527,7 +527,7 @@ fn a_committed_write_recovers_its_audit_and_retries_only_once() {
     assert!(pending.held);
     assert_eq!(pending.value["committed"], true);
     assert_eq!(pending.value["audit_pending"], true);
-    assert_eq!(store.get("once").unwrap().version, 1);
+    assert!(store.get_with_status("once").unwrap().audit_pending);
     assert!(store.put("blocked", &json!(1)).is_err());
     fs::remove_dir(&log).unwrap();
     if saved.exists() {
@@ -569,4 +569,24 @@ fn simultaneous_retries_share_a_receipt_and_one_delivery() {
     }
     assert_eq!(s.get("count").unwrap().version, 1);
     assert_eq!(cpt::audit::read(&t.root, None, None).unwrap().iter().filter(|v| v["event"] == "stored").count(), 1);
+}
+
+#[test]
+fn local_and_cli_follow_the_same_store_contract() {
+    fn check(db: &dyn cpt_client::Db) {
+        let step = Sql::same("CREATE TABLE t(x BLOB)");
+        assert!(db.migrate(&[(1, step.clone()), (2, step.clone())]).is_err());
+        assert_eq!(db.migrate(&[(1, step)]).unwrap(), [1]);
+        assert!(db.migrate(&[(1, Sql::same("CREATE TABLE changed(x)"))]).is_err());
+        let stmt = || Statement::new(Sql::same("INSERT INTO t VALUES(x'0123') RETURNING x")).rows(true);
+        assert!(!db.tx(&[stmt().changed(0)]).unwrap().committed);
+        assert!(db.query(Sql::same("SELECT * FROM t"), &[]).unwrap().is_empty());
+        let result = db.tx(&[stmt().changed(1)]).unwrap();
+        assert!(result.committed);
+        assert_eq!(result.results[0]["rows"][0]["x"], json!({"$blob":"0123"}));
+        assert!(db.query(Sql::same("DELETE FROM t"), &[]).is_err());
+    }
+    check(&cpt_client::local::Local::new(&[]));
+    let t = T::new();
+    check(&t.cpt().store("workflow", "company-a"));
 }

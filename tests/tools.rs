@@ -367,3 +367,19 @@ fn a_pin_of_either_case_is_read_and_kept_lowercase_everywhere() {
     let e = cpt::label::Label::parse("compartment = \"acme\"\n[process.p]\nfile = \"p.toml\"\nsha256 = \"0g\"\n").unwrap_err();
     assert!(e.contains("process 'p': sha256") && e.contains("64 hex digits"), "{e}");
 }
+
+#[test]
+fn runtime_uses_injected_path_and_python_and_rejects_duplicate_overrides() {
+    let m = Machine::new();
+    let record = runtime_record::record("pytool", "python", "python3", &["--version"], &["any"]);
+    m.add("one", &record);
+    let load =
+        || Registry::load_with(Some(&m.config), &m.state, Facts::of(Os::Linux), "x64", cpt::runtime::RuntimeEnv { path: None, python_version: "3.13".into() });
+    let reg = load().unwrap();
+    assert!(reg.on_path("cargo").is_none());
+    let plan = reg.plan(reg.get("pytool").unwrap()).unwrap();
+    assert!(plan.steps[0].iter().any(|arg| arg == "3.13"));
+    m.add("two", &record);
+    let err = load().err().unwrap();
+    assert!(err.contains("duplicate runtime pytool") && err.contains("one.json") && err.contains("two.json"));
+}

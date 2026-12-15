@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.audit-snapshot/1",
+  "title": "Read-only CPT workspace snapshot",
+  "x-owner": "core",
+  "type": "object",
+  "required": ["schema", "managed_root", "compartments", "audit_ok", "cpt_version", "caller", "llms_detected"],
+  "properties": {
+    "schema": {"const": "cpt.audit-snapshot/1"},
+    "managed_root": {"type": ["string", "null"]},
+    "compartments": {"type": "array", "items": {"type": "string"}},
+    "audit_ok": {"type": ["boolean", "null"], "description": "Best-effort chain verification without repair. Null outside a managed tree."},
+    "cpt_version": {"type": "string"},
+    "caller": {"type": "object", "required": ["session"], "properties": {"session": {"type": "boolean"}}},
+    "llms_detected": {"type": "array", "items": {"type": "string"}, "description": "Built-in agent programs found without executing them."}
+  }
+}

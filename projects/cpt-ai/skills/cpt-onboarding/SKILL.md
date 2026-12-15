@@ -9,10 +9,10 @@ description: Guide a user through initial setup, compartment/agreement configura
 
 ## 利用する MCP ツール
 
-- `cpt_env_status(cwd)`: 作業ディレクトリの管理ルート・既存区画・`caller`・監査ログ・検出 LLM を 1 回で一括取得
+- `cpt_env_status(cwd)`: 作業ディレクトリの管理ルート・既存区画・セッション環境・監査ログ・検出したエージェント実行ファイル を 1 回で一括取得
 - `cpt_docs_search(query, top_k)`: 仕様・設計・TOML 形式・エラー対処を公式ドキュメントから検索
 - `cpt_help(subcommand)`: 最新の `cpt` サブコマンド構文とオプションを確認
-- `cpt_read_cmd(args, cwd)`: 読み取り専用の確認コマンド（`caller`, `check`, `which`, `label show`, `agreement list`, `llms`, `audit verify`, `autonomy verify`, `queue` 等）を実行
+- `cpt_read_cmd(args, cwd)`: 読み取り専用の確認コマンド（`check`, `which`, `label show`, `agreement list`, `audit snapshot`, `autonomy verify`, `queue` 等）を実行
 - `cpt_validate_toml(content, filename)`: 書き込む前に `.label.toml` / `.cpt-agreements.toml` / `connections.toml` / `autonomy.toml` の構文と構造を検証
 
 ---
@@ -20,7 +20,7 @@ description: Guide a user through initial setup, compartment/agreement configura
 ## オンボーディング手順（6 ステップ）
 
 ### Step 1: 実行環境（セッション外か中か）の確認
-1. まず `cpt_env_status(cwd=".")` を 1 回呼び出し、現在位置が管理ツリー内か、既存区画・ローカル LLM・`caller` 状態がどうなっているかを一括で確認する。
+1. まず `cpt_env_status(cwd=".")` を 1 回呼び出し、現在位置が管理ツリー内か、既存区画・エージェント実行ファイル・セッション環境がどうなっているかを一括で確認する。
 2. `cpt run` セッションの**外**（通常の端末・IDE のエージェント）で動いている場合、`cpt new`・`cpt close`・`cpt share`・`cpt release`・`cpt autonomy init`・`cpt ext accept` 等のセットアップ操作をユーザー確認のうえ実行できる。
 3. `cpt run` セッションの**中**（`CPT_SESSION` が設定されている）にいる場合、それらは `people_only` で失敗するため、ユーザーに端末から実行するコマンドを案内する（`cpt label propose` / `cpt autonomy propose` / `cpt ext propose` で案を出して `cpt queue` に回す方法も案内可）。
 
@@ -28,7 +28,7 @@ description: Guide a user through initial setup, compartment/agreement configura
 ユーザーに次の 5 点を聞く（すでに指示されていれば省略）：
 1. **管理ツリーのルートフォルダ**（`.cpt-root.toml` を置く場所、例：`~/work`）
 2. **作成する区画（コンパートメント）**（例：`company-a`, `company-b`, 共通読み取り用 `common`）
-3. **各区画で使う LLM・接続先**（`cpt llms` の結果をもとに `claude` / `codex` / `b-local` 等を選択）
+3. **各区画で使う LLM・接続先**（利用者が確認した `cpt llms` の結果をもとに `claude` / `codex` / `b-local` 等を選択）
 4. **区画間の開示契約が必要か**（誰が誰のどのフォルダをいつまで読めるようにするか）
 5. **自律判断（`autonomy.toml`）を使うか**（最初は `mode = "shadow"` 推奨）
 
