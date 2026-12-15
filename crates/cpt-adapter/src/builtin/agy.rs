@@ -13,14 +13,65 @@
 //! refuse with `{"decision": "deny"}`, and at `Stop` go on with `{"decision": "continue"}`.
 
 use crate::{
-    strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, MediaAuthFile, MediaFile, MediaJob, Reach, Refusals,
-    Rules, Usage, UsageSource,
+    strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, MediaAuthFile, MediaFile, MediaJob, ModelLimit,
+    Reach, Refusals, Rules, Usage, UsageSource,
 };
 use serde_json::{json, Value};
 use std::path::{Component, Path};
 
 #[derive(Debug)]
 pub struct Agy;
+
+struct AgyModel {
+    id: &'static str,
+    context: u64,
+    output: u64,
+    tier: &'static str,
+    prompt: u64,
+    completion: u64,
+    cache_read: u64,
+    cache_write: u64,
+    long_context_from: Option<u64>,
+}
+
+impl AgyModel {
+    const fn gemini4(id: &'static str, tier: &'static str, prompt: u64) -> Self {
+        Self {
+            id,
+            context: 1_048_576,
+            output: 65_536,
+            tier,
+            prompt,
+            completion: prompt * 5,
+            cache_read: prompt / 20,
+            cache_write: prompt * 5 / 4,
+            long_context_from: None,
+        }
+    }
+
+    const fn gemini3(id: &'static str, tier: &'static str, prompt: u64, completion: u64, long_context_from: Option<u64>) -> Self {
+        Self { id, context: 1_048_576, output: 65_536, tier, prompt, completion, cache_read: prompt / 10, cache_write: prompt, long_context_from }
+    }
+}
+
+// Antigravity CLI / Gemini API models (ai.google.dev/gemini-api/docs/pricing, 2026-12-16).
+// id, tier, prompt / completion / cache_read / cache_write (USD per billion tokens),
+// long_context_from (None = flat across 1M; Some(200_001) = 2x input/cache, 1.5x output above 200k).
+// The first model in each tier is the default for roles requesting that tier (`model_tier`).
+const AGY_MODELS: &[AgyModel] = &[
+    AgyModel::gemini4("gemini-4-carbon", "deep", 4_000),
+    AgyModel::gemini4("gemini-4-neon", "balanced", 3_000),
+    AgyModel::gemini4("gemini-4-hydrogen", "fast", 1_500),
+    // Deprecated; routes to Gemini 4 Carbon at Carbon rates.
+    AgyModel::gemini4("gemini-4-argon", "deep", 4_000),
+    // Gemini 3.8 / 3.6 Flash introductory pricing through 2026-12-31 ($1.50/$7.50 from 2027-01-01).
+    AgyModel::gemini3("gemini-3.8-flash", "fast", 750, 3_750, None),
+    AgyModel::gemini3("gemini-3.6-flash", "fast", 750, 3_750, None),
+    AgyModel::gemini3("gemini-3.5-flash", "fast", 1_500, 9_000, None),
+    AgyModel::gemini3("gemini-3.5-flash-lite", "fast", 300, 2_500, None),
+    AgyModel::gemini3("gemini-3.1-pro", "deep", 2_000, 12_000, Some(200_001)),
+    AgyModel::gemini3("gemini-3.1-flash-lite", "fast", 250, 1_500, None),
+];
 
 /// Keys of `settings.json` cpt writes.
 const RESERVED: &[&str] = &[
@@ -33,12 +84,30 @@ const RESERVED: &[&str] = &[
     "modelProvider",
     "statusLine",
     "includeDefaultCustomizations",
+    "agentMode",
+    "effort",
+    "enableTerminalSandbox",
+    "sandboxProxy",
+    "disableTelemetry",
+    "orchestrator",
+    "customModels",
 ];
 
 const SHELL: &[&str] = &["run_command", "manage_task", "send_command_input", "command_status", "read_terminal"];
-const SUBAGENTS: &[&str] = &["invoke_subagent", "manage_subagents", "browser_subagent"];
+const SUBAGENTS: &[&str] = &["invoke_subagent", "manage_subagents", "browser_subagent", "define_subagent", "send_message", "swarm"];
 /// Plans, questions, task lists, and what the agent says to the person.
-const INSIDE: &[&str] = &["task_boundary", "notify_user", "ask_user", "ask_user_question", "todo_write", "update_plan", "list_resources"];
+const INSIDE: &[&str] = &[
+    "task_boundary",
+    "notify_user",
+    "ask_user",
+    "ask_user_question",
+    "ask_question",
+    "todo_write",
+    "update_plan",
+    "exit_plan_mode",
+    "update_steps",
+    "list_resources",
+];
 
 const UNIFIED_AUTH: &[MediaAuthFile] = &[
     MediaAuthFile {
@@ -166,6 +235,10 @@ impl Adapter for Agy {
                     "--ide-mcp-port",
                     "--ide_mcp_port",
                     "--include-default-customizations",
+                    "--log-file",
+                    "--cli_log_file",
+                    "--cli-dir-name",
+                    "--cloud-code-endpoint",
                 ]),
                 // Its ACP server, for cpt ask.
                 ask_only: strings(&["acp"]),
@@ -178,25 +251,44 @@ impl Adapter for Agy {
                     .into(),
             },
             cwd_env: None,
-            efforts: strings(&["low", "medium", "high", "xhigh", "max"]),
+            efforts: strings(&["none", "low", "medium", "high", "xhigh", "max"]),
             // Each conversation's full transcript: one line per model call with its tokens.
             protected: crate::strings(&[".gemini/settings.json", ".gemini/config/", ".gemini/antigravity-cli/settings.json"]),
-            skills: Vec::new(),
+            // `~/.gemini/config/skills/`: Antigravity's global discovery directory (already protected).
+            skills: strings(&[".gemini/config/skills/"]),
             shell_mediated: true,
             probe: strings(&["--help"]),
-            own_env: Vec::new(),
-            headless: Vec::new(),
+            own_env: strings(&["AGY_"]),
+            headless: strings(&["-p", "{prompt}", "--output-format", "json"]),
             credentials: Vec::new(),
             sign_in: true,
             usage: vec![UsageSource { glob: ".gemini/antigravity-cli/brain/*/.system_generated/logs/transcript_full.jsonl".into(), sqlite: None }],
             // What the agent was seen to load at its start, by a probe (2026-12-10: a
             // codeword in each candidate file, the agent asked for the codewords it was given).
             instructions: strings(&["GEMINI.md", "AGENTS.md"]),
-            model_limits: Vec::new(),
+            model_limits: AGY_MODELS
+                .iter()
+                .map(|m| ModelLimit {
+                    model: m.id.into(),
+                    context: m.context,
+                    output: Some(m.output),
+                    tier: Some(m.tier.into()),
+                    price: Some(crate::pricing::ListPrice {
+                        prompt: m.prompt,
+                        completion: m.completion,
+                        cache_read: m.cache_read,
+                        cache_write: m.cache_write,
+                        cache_write_1h: None,
+                        long_context_from: m.long_context_from,
+                        long_scale_halves: None,
+                    }),
+                })
+                .collect(),
             // cpt's servers are in the mcp_config.json cpt writes; nothing else is loaded.
             mcp: Some(McpLoading::default()),
-            memory: Vec::new(),
-            home_private: Vec::new(),
+            // Conversations and transcripts; excludes OAuth tokens in antigravity-cli/.
+            memory: strings(&[".gemini/antigravity-cli/brain/"]),
+            home_private: strings(&[".gemini/"]),
             endpoint_setting: None,
         }
     }
@@ -238,6 +330,8 @@ impl Adapter for Agy {
                 "the compartment does not run Antigravity's shell: its sandbox can be left and cpt cannot set what it hides; use the file tools and the cpt tools".into(),
             ),
             t if SUBAGENTS.contains(&t) => Reach::Refuse("subagents are off: cpt does not see whether its hooks reach them".into()),
+            "run_workflow" => Reach::Refuse("workflows are off: they run Python and child agents outside the compartment's rules".into()),
+            "schedule" => Reach::Refuse("scheduled timers and crons are off in a compartment session".into()),
             "read_file" | "view_file" | "view_file_outline" | "view_code_item" => {
                 Reach::Files(vec![(Access::Read, need(&["Path", "AbsolutePath", "File", "TargetFile"])?)])
             }
@@ -317,6 +411,17 @@ impl Adapter for Agy {
                 input: tokens(&v["input_tokens"]),
                 output: tokens(&v["output_tokens"]),
                 cache_read: tokens(&v["cache_read_tokens"]),
+                cache_write: tokens(&v["cache_write_tokens"]).max(tokens(&v["cache_creation_tokens"])),
+                cache_write_1h: tokens(&v["cache_write_1h_tokens"]),
+                web_searches: tokens(&v["web_search_requests"]).max(tokens(&v["grounding_queries"])),
+                speed: v["speed"].as_str().or_else(|| v["service_tier"].as_str()).filter(|s| !s.is_empty() && *s != "standard").map(str::to_owned),
+                geo: v["inference_geo"]
+                    .as_str()
+                    .or_else(|| v["region"].as_str())
+                    .or_else(|| v["location"].as_str())
+                    .filter(|g| !g.is_empty() && *g != "global")
+                    .map(str::to_owned),
+                batch: v["batch"].as_bool().unwrap_or(false),
                 ..Usage::default()
             })
             .collect())
@@ -326,13 +431,35 @@ impl Adapter for Agy {
     fn ask(&self, _resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {
         Some((strings(&["acp"]), AskProtocol::Acp))
     }
+
+    fn install_paths(&self) -> Vec<String> {
+        strings(&["~/.local/bin/agy", "~/.antigravity/bin/agy"])
+    }
+
+    fn explain_failure(&self, error: &str) -> Option<String> {
+        (error.contains("Not logged in") || error.contains("agy login") || error.contains("Authentication required") || error.contains("unauthenticated"))
+            .then(|| format!("{error} (this compartment's Antigravity CLI has no sign-in yet: run `cpt run --llm agy -- login` or `cpt run --llm agy` once)"))
+    }
+
+    fn usage_limit(&self, error: &str) -> Option<crate::UsageLimit> {
+        let e = error.to_lowercase();
+        if !(e.contains("5-hour usage limit") || e.contains("usage limit") || e.contains("non_retryable_quota_exceeded") || e.contains("quota exceeded")) {
+            return None;
+        }
+        let named = e.split("resets ").nth(1).map(|t| t.strip_prefix("at ").unwrap_or(t));
+        Some(crate::UsageLimit { resets: named.and_then(super::claude::time_of_day) })
+    }
 }
 
 /// `settings.json`: deny rules for what the compartment closes (its file tools also go
-/// through the hook), the model the person chose, and no default customizations of
-/// Antigravity's that would bring in rules or skills from elsewhere.
+/// through the hook), the model the person chose, telemetry off, and no default
+/// customizations of Antigravity's that would bring in rules or skills from elsewhere.
 fn settings(r: &Rules) -> Value {
-    let mut deny: Vec<String> = r.hidden.iter().map(|p| format!("read_file({p})")).collect();
+    let mut deny: Vec<String> = vec!["command(*)".into()];
+    if !r.web {
+        deny.push("read_url(*)".into());
+    }
+    deny.extend(r.hidden.iter().map(|p| format!("read_file({p})")));
     deny.extend(r.hidden.iter().chain(&r.read_only).map(|p| format!("write_file({p})")));
     for f in [".agents", ".agent", "_agents", "_agent"] {
         deny.push(format!("write_file({}/{f})", r.dir));
@@ -342,6 +469,7 @@ fn settings(r: &Rules) -> Value {
         "trustedWorkspaces": [],
         "allowNonWorkspaceAccess": true,
         "includeDefaultCustomizations": false,
+        "disableTelemetry": true,
     });
     if let Some(m) = &r.model {
         s["model"] = json!(m);

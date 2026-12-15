@@ -391,11 +391,16 @@ mod tests {
         assert_eq!(normalize("us.anthropic.claude-sonnet-4-5-20250929-v1:0"), "claude-sonnet-4-5");
         assert_eq!(normalize("claude-opus-5-5[1m]"), "claude-opus-5-5");
         assert_eq!(normalize("claude-sonnet-4-6@20260101"), "claude-sonnet-4-6");
+        assert_eq!(normalize("gemini-4-neon-high"), "gemini-4-neon");
+        assert_eq!(normalize("claude-opus-5-5-max"), "claude-opus-5-5");
+        assert_eq!(normalize("models/gemini-4-hydrogen"), "gemini-4-hydrogen");
+        assert_eq!(normalize("gemini-3.1-pro-preview"), "gemini-3.1-pro");
         let l = Limits::default();
         assert_eq!(l.of("claude-haiku-4-5-20251001").unwrap().context, 200_000);
         assert_eq!(l.of("claude-opus-5-5").unwrap().context, 1_000_000);
         assert_eq!(l.of("gpt-6.2-sol").unwrap().context, 500_000);
         assert_eq!(l.of("gpt-6.3-astra").unwrap(), Limit { context: 272_000, output: None, source: "builtin".into() });
+        assert_eq!(l.of("gemini-4-neon-high").unwrap(), Limit { context: 1_048_576, output: Some(65_536), source: "builtin".into() });
         assert!(l.of("gpt-unknown").is_none());
     }
 

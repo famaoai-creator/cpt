@@ -575,6 +575,15 @@ fn codex_roles_can_use_the_builtin_catalogue() {
 }
 
 #[test]
+fn agy_roles_can_use_the_builtin_catalogue() {
+    let t = T::new("\"b-agy\"", "[b-agy]\nkind='llm'\nagent='agy'\n");
+    for (tier, model) in [("deep", "gemini-4-carbon"), ("balanced", "gemini-4-neon"), ("fast", "gemini-4-hydrogen")] {
+        fs::write(t.root.join("b/.label.toml"), format!("compartment='company-b'\nallow=['b-agy']\n[role.worker]\nmodel_tier='{tier}'\n")).unwrap();
+        assert_eq!(t.plan(&["--role", "worker"])["model"], model);
+    }
+}
+
+#[test]
 fn a_tier_respects_the_agent_and_model_list_and_requires_a_known_minimum_window() {
     let t = T::new("\"b-gpt\"", "[b-gpt]\nkind='llm'\nagent='codex'\nmodels=['tiny','usable']\n");
     fs::write(t.root.join("b/.label.toml"), "compartment='company-b'\nallow=['b-gpt']\n[role.worker]\nmodel_tier='fast'\nmin_context=8000\n").unwrap();
@@ -645,7 +654,7 @@ fn missing_counts_cannot_be_repriced_as_zero() {
 fn adapter_prices_cover_the_catalogues_and_respect_overrides() {
     let rates = cpt::prices::effective(None);
     let mode = Mode { per_call: true, ..Mode::default() };
-    for agent in ["codex", "claude", "grok"] {
+    for agent in ["codex", "claude", "grok", "agy"] {
         for m in adapter::by_name(agent).unwrap().describe().model_limits {
             assert!(rates.cost(&m.model, &Tokens { input: 1, output: 1, cache_read: 1, cache_write: 1, ..Tokens::default() }, mode).unwrap().cost > 0.0);
         }
@@ -668,7 +677,24 @@ fn adapter_prices_cover_the_catalogues_and_respect_overrides() {
     assert!(close(x.cost, 0.2 * 2.0 * 1.1 * 0.8 + 5.0), "{x:?}");
     assert!(x.derived.iter().any(|d| d.contains("priority")) && x.derived.iter().any(|d| d.contains("US")) && x.derived.iter().any(|d| d.contains("Batch")));
     assert!(rates.find("gpt-6.3-astra-unknown").is_none());
+    assert!(rates.find("gemini-4-neon-unknown").is_none());
     assert_eq!(rates.find("claude-haiku-4-5-20251001"), Some("claude-haiku-4-5"));
+    assert_eq!(rates.find("claude-opus-5-5-high"), Some("claude-opus-5-5"));
+    assert_eq!(rates.find("gemini-4-neon-high"), Some("gemini-4-neon"));
+    assert_eq!(rates.find("models/gemini-4-hydrogen"), Some("gemini-4-hydrogen"));
+    assert_eq!(rates.find("gemini-3.1-pro-preview"), Some("gemini-3.1-pro"));
+
+    // Antigravity / Gemini: Gemini 4 keeps flat rates past 200k; 1.1x non-global; 0.5x Batch; $14/1000 grounding.
+    let g4_long = Tokens { input: 250_000, cache_read: 100_000, output: 10_000, ..Tokens::default() };
+    assert!(close(rates.cost("gemini-4-neon-high", &g4_long, mode).unwrap().cost, 0.75 + 0.015 + 0.15));
+    let g4_extras = Tokens { input: 100_000, web_searches: 1000, ..Tokens::default() };
+    let gx = rates.cost("gemini-4-neon", &g4_extras, Mode { geo: Some("us-central1"), batch: true, ..mode }).unwrap();
+    assert!(close(gx.cost, 0.3 * 1.1 * 0.5 + 14.0), "{gx:?}");
+    // Gemini 3.1 Pro: 2x input/cache and 1.5x output above 200,000 input tokens.
+    let pro_short = Tokens { input: 200_000, output: 1_000, ..Tokens::default() };
+    assert!(close(rates.cost("gemini-3.1-pro-preview", &pro_short, mode).unwrap().cost, 0.4 + 0.012));
+    let pro_long = Tokens { input: 200_000, cache_read: 1, output: 1_000, ..Tokens::default() };
+    assert!(close(rates.cost("gemini-3.1-pro-preview", &pro_long, mode).unwrap().cost, 0.8 + 0.0000004 + 0.018));
     let custom = cpt::prices::effective(Some(Prices::parse(r#"{"models":{"mine":{"prompt":1,"completion":2}},"aliases":{"gpt-6.3-astra":"mine"}}"#).unwrap()));
     assert_eq!(custom.find(id), Some("mine"));
     assert!(custom.cost(id, &t, mode).is_none(), "an override with missing cache rates stays incomplete");
@@ -705,6 +731,30 @@ fn cost_prices_grok_sessions_without_a_price_file() {
     assert!(v["prices"].is_null() && v["currency"] == "USD" && v["total"]["complete"] == true, "{v}");
     // Fresh 500 × $2/1M + out 100 × $6/1M + read 400 × $0.50/1M + write 100 × $2/1M + 2 web × $0.005.
     assert!(close(v["total"]["cost"].as_f64().unwrap(), 0.012), "{v}");
+}
+
+#[test]
+fn cost_prices_agy_sessions_without_a_price_file() {
+    let t = T::new("\"agy\"", "");
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let mut more = serde_json::Map::new();
+    more.insert("agent_home".into(), json!(t.state));
+    cpt::life::start_with(&t.root, &b, "r1", "agy", 1, more).unwrap();
+    let now = cpt::clock::rfc3339(cpt::clock::now_unix());
+    write(
+        &t.state.join(".gemini/antigravity-cli/brain/c1/.system_generated/logs/transcript_full.jsonl"),
+        &[json!({
+            "step_index": 1, "source": "MODEL", "created_at": now, "model": "gemini-4-neon-high",
+            "input_tokens": 1000, "cache_read_tokens": 1000, "output_tokens": 100
+        })],
+    );
+    cpt::life::end(&t.root, "r1", "other").unwrap();
+    let (ok, out, err) = t.cpt(&["cost"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["prices"].is_null() && v["currency"] == "USD" && v["total"]["complete"] == true, "{v}");
+    // 1000 × $3/1M + 1000 × $0.15/1M + 100 × $15/1M = 0.003 + 0.00015 + 0.0015 = 0.00465.
+    assert!(close(v["total"]["cost"].as_f64().unwrap(), 0.00465), "{v}");
 }
 
 #[test]

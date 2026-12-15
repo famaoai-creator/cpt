@@ -34,8 +34,8 @@ macro_rules! adapters {
 }
 adapters!(claude::Claude, codex::Codex, devin::Devin, grok::Grok, cursor::Cursor, agy::Agy, api::Api);
 
-/// A Claude model id as the table names it: without a cloud's prefix or suffix, a date,
-/// or a Claude Code window mark (`[1m]`).
+/// A model id as the table names it: without a cloud/API prefix, a date, a `-preview`
+/// marker on Gemini, a Claude Code window mark (`[1m]`), or an Antigravity effort suffix.
 pub fn normalize_model(model: &str) -> String {
     let mut m = model.trim().to_ascii_lowercase();
     if let Some(i) = m.find('[') {
@@ -43,6 +43,10 @@ pub fn normalize_model(model: &str) -> String {
     }
     if let Some(i) = m.find("anthropic.") {
         m = m[i + "anthropic.".len()..].to_owned();
+    } else if let Some(i) = m.rfind("models/") {
+        m = m[i + "models/".len()..].to_owned();
+    } else if let Some(s) = m.strip_prefix("google/") {
+        m = s.to_owned();
     }
     for cut in ['@', ':'] {
         if let Some(i) = m.find(cut) {
@@ -56,6 +60,19 @@ pub fn normalize_model(model: &str) -> String {
     if let Some(i) = m.rfind('-') {
         if m.len() - i == 9 && m[i + 1..].bytes().all(|b| b.is_ascii_digit()) {
             m.truncate(i);
+        }
+    }
+    if m.starts_with("gemini-") || m.starts_with("claude-") {
+        for suffix in ["-none", "-low", "-medium", "-high", "-xhigh", "-max"] {
+            if let Some(s) = m.strip_suffix(suffix) {
+                m = s.to_owned();
+                break;
+            }
+        }
+    }
+    if m.starts_with("gemini-") {
+        if let Some(s) = m.strip_suffix("-preview") {
+            m = s.to_owned();
         }
     }
     m
