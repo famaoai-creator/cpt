@@ -178,6 +178,8 @@ cpt が実行して答えを読むプログラムの出力は、上限を超え�
 
 区画のラベル（`.label.toml`）は 1 MiB まで読みます。これまでは大きさを見ずに全部読んでいました。1 MiB を超えるラベルは、読むところすべてでエラー（`<ファイル>: larger than 1 MiB, the most a label may be: shorten it`）になり、読めないラベルと同じく、その区画は無いものとして扱い、中のものには誰も触れません。`cpt autonomy tick` はそのラベルを毎回 `label_error` に挙げます。`cpt label set`（と `cpt label check`）は 1 MiB を超えるラベルを書きません（`a label is at most 1 MiB`）。cpt が書くラベルがこれを超えることはありません。手で 1 MiB を超えるラベルを書いていた場合は、1 MiB 以下に縮めてください。
 
+標準入力で JSON の要求を読むコマンド（`cpt label check`・`set`・`propose`、`cpt connections check`、`cpt autonomy propose`）は、1 MiB を超える入力を断るようになりました（`<コマンド>: the request on standard input is larger than 1 MiB`）。これまでは 1 MiB で黙って切り、前の部分だけを読んでいました。切れた JSON はたいてい読めずに失敗していましたが、何が起きたかは分かりませんでした。要求は 1 MiB 以下にしてください。これまでも上限を超えると断っていたもの（`cpt secret set` の 64 KiB、`cpt hook` の 1 MiB、メディアの hook の 64 KiB、運用者のテンプレートのファイル）は、これまでどおりの文で断ります。
+
 チャンネルのプログラム（`channels.toml` の `[backend.<名前>]`、同梱の `cpt-channel-<kind>`）には、1つの要求に 60 秒の期限を設けました。これまでは期限が無く、答えないプログラムを cpt はいつまでも待っていました。期限を過ぎると、そのプログラムと、それが起こしたものを止め、`the channel backend <プログラム> did not answer within 60 s` で失敗します。答えは 64 MiB までで、超えたものは読みません。期限は設定では変えられないので、遅いプログラムは 60 秒以内に答えるように直してください（読み取りなら1ページのメッセージを減らします）。要求は答えを読みながら書くようになり、大きな要求でプログラムと cpt が互いを待って止まることも無くなりました。
 
 `cpt agent`（`agent = "api"`）の `key_command` にも、同じ 60 秒の期限を設けました。これまでは期限が無く、キーを出さないプログラムで起動が止まったままでした。期限を過ぎると止めて `key_command <プログラム> printed no key within 60 s` で起動しません。端末でパスワードを尋ねるプログラムは、これまでどおり尋ねられます。ただし 60 秒以内に答えてください。間に合わないときは、先に保管庫の鍵を開けておくか、キーを `cpt secret set` で入れて `key_secret` で指定してください。出力は 64 KiB までです。

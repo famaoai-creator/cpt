@@ -1399,6 +1399,20 @@ fn ask(prompt: &str) -> Result<String, CptError> {
 }
 
 /// The operator's configuration: `$CPT_CONFIG_DIR`, else `~/.config/cpt`.
+/// The most a command reads as its request on standard input (`cpt label set`, `cpt
+/// autonomy propose` and others).
+const STDIN_REQUEST_BYTES: u64 = 1 << 20;
+
+/// All of standard input as text, when it is at most [`STDIN_REQUEST_BYTES`]: a longer
+/// request is refused, never cut and read in part.
+fn stdin_request(what: &str) -> Result<String, String> {
+    let bytes = cpt_client::files::read_at_most(std::io::stdin().lock(), STDIN_REQUEST_BYTES).map_err(|e| match cpt_client::files::too_large(&e) {
+        Some(_) => format!("{what}: the request on standard input is larger than {} MiB", STDIN_REQUEST_BYTES >> 20),
+        None => format!("{what}: cannot read standard input: {e}"),
+    })?;
+    String::from_utf8(bytes).map_err(|_| format!("{what}: the request on standard input is not UTF-8 text"))
+}
+
 fn config_dir() -> Option<PathBuf> {
     cpt_client::env::config_dir().map(|p| settled(&p))
 }
