@@ -574,18 +574,43 @@ impl Session {
 
     /// End the session: let the agent close (its SessionEnd), record the end, and report.
     pub fn close(self) -> Result<Asked, String> {
-        let conversation = self.conversation();
-        let pid = self.lines.id();
+        let (lines, ended) = self.part();
         // Closing its input ends the agent (Claude Code, an ACP agent); Codex is stopped,
         // with what it started.
-        self.lines.finish(CLOSE_GRACE);
+        lines.finish(CLOSE_GRACE);
         // What was stopped is gone a moment later; its end is recorded here, not deferred
         // to a sweep as if something of it were still writing.
-        let gone = Instant::now() + CLOSE_GONE;
-        while crate::platform::launch_group_alive(pid) && Instant::now() < gone {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let launch = launch_of(crate::life::runs(&self.root)?, pid, self.child_started.as_deref());
+        wait_gone(&[ended.pid], Instant::now() + CLOSE_GONE);
+        ended.record()
+    }
+
+    /// The session in its two halves: the agent's lines, to stop it by, and what its end is
+    /// recorded from once it is stopped.
+    fn part(self) -> (Lines, Ended) {
+        let conversation = self.conversation();
+        let pid = self.lines.id();
+        let ended =
+            Ended { root: self.root, state_dir: self.state_dir, llm: self.llm, conversation, turns: self.turns, pid, child_started: self.child_started };
+        (self.lines, ended)
+    }
+}
+
+/// What is left of a session once its agent is stopped: what its end is recorded from.
+struct Ended {
+    root: PathBuf,
+    state_dir: Option<PathBuf>,
+    llm: String,
+    conversation: Option<String>,
+    turns: Vec<Turn>,
+    /// The child's id (`cpt run`, then the agent it became), which named its group.
+    pid: u32,
+    child_started: Option<String>,
+}
+
+impl Ended {
+    /// Record the end of the launch (once its agent was stopped) and report.
+    fn record(self) -> Result<Asked, String> {
+        let launch = launch_of(crate::life::runs(&self.root)?, self.pid, self.child_started.as_deref());
         // Codex's app-server ends without its SessionEnd hook when its client goes; the
         // client knows the session ended as planned, so it records the end (after the last
         // look at what shell commands wrote).
@@ -605,7 +630,14 @@ impl Session {
             Some(id) => facts(&self.root, id)?,
             None => Facts::default(),
         };
-        Ok(Asked { llm: self.llm, conversation, run, turns: self.turns, facts })
+        Ok(Asked { llm: self.llm, conversation: self.conversation, run, turns: self.turns, facts })
+    }
+}
+
+/// Wait until `until` at most for the groups the processes `pids` headed to be gone.
+fn wait_gone(pids: &[u32], until: Instant) {
+    while pids.iter().any(|p| crate::platform::launch_group_alive(*p)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
