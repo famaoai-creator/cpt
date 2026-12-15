@@ -1120,6 +1120,7 @@ mod tests {
         assert!(watcher.join().unwrap() < Duration::from_millis(1000), "its group was stopped before the others' time was up");
     }
 
+    #[cfg(unix)]
     #[test]
     fn end_all_asks_every_child_first_and_they_share_one_time() {
         use std::time::{Duration, Instant};
