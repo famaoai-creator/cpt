@@ -11,7 +11,7 @@ pub struct Perceived {
     pub text: String,
     /// Structured document metadata when the document engine read the input.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub document: Option<cpt_document::DocumentRead>,
+    pub document: Option<super::documents::Metadata>,
     /// The extension-owned structured form of the result. For a document this is the
     /// same value as the compatibility `document` field, unless it exceeds the payload cap.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -44,24 +44,17 @@ pub struct PayloadOmitted {
 }
 
 impl Perceived {
-    /// Set the document's compatibility field and its payload together: the read,
-    /// URL-read and OCR paths cannot drift apart. The cap is measured after serializing
-    /// the payload as compact UTF-8 JSON; exactly the cap still goes out.
-    pub(super) fn set_document(&mut self, document: cpt_document::DocumentRead) {
+    /// Apply the wire cap to any extension-owned payload.
+    pub(super) fn set_payload(&mut self, schema: String, payload: serde_json::Value) {
         self.payload = None;
         self.payload_omitted = None;
-        let bytes = serde_json::to_vec(&document).expect("DocumentRead serializes");
-        if bytes.len() <= MAX_ACT_PAYLOAD_BYTES {
-            self.payload = Some(serde_json::from_slice(&bytes).expect("DocumentRead payload round-trips"));
+        let bytes = serde_json::to_vec(&payload).expect("JSON value serializes").len();
+        if bytes <= MAX_ACT_PAYLOAD_BYTES {
+            self.payload = Some(payload);
         } else {
-            self.payload_omitted = Some(PayloadOmitted {
-                schema: document.schema.clone(),
-                reason: "payload exceeds the compact serialized UTF-8 size limit".into(),
-                bytes: bytes.len(),
-                limit: MAX_ACT_PAYLOAD_BYTES,
-            });
+            self.payload_omitted =
+                Some(PayloadOmitted { schema, reason: "payload exceeds the compact serialized UTF-8 size limit".into(), bytes, limit: MAX_ACT_PAYLOAD_BYTES });
         }
-        self.document = Some(document);
     }
 }
 

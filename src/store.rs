@@ -60,7 +60,7 @@ pub const EXT_DIR: &str = "ext";
 /// The scope of what holds no compartment's information.
 pub const OPERATOR: &str = "operator";
 /// At most this many rows in one answer (the answer says `truncated`).
-pub const MAX_ROWS: usize = 10_000;
+pub use cpt_client::sqlite::MAX_ROWS;
 /// A request is at most this large.
 pub const MAX_REQUEST: u64 = 16 << 20;
 
@@ -351,19 +351,21 @@ pub trait Backend {
 
 // ---------------------------------------------------------------- SQLite
 
+mod delivery;
 mod sqlite;
-pub use sqlite::{recorded, Sqlite, REFUSED};
+pub use delivery::recorded;
+pub use sqlite::{Sqlite, REFUSED};
 
 // ---------------------------------------------------------------- the call
 
 /// Open the backend the person chose for `ext` in `scope`.
 pub fn open(config: &Path, state: &Path, ext: &str, scope: &str) -> Result<Box<dyn Backend>, String> {
-    Ok(Box::new(open_sqlite(config, state, ext, scope)?))
+    Ok(open_durable(config, state, ext, scope)?)
 }
 
-fn open_sqlite(config: &Path, state: &Path, ext: &str, scope: &str) -> Result<Sqlite, String> {
+fn open_durable(config: &Path, state: &Path, ext: &str, scope: &str) -> Result<Box<dyn delivery::Durable>, String> {
     match dialect(config)? {
-        Dialect::Sqlite => Sqlite::open(state, ext, scope),
+        Dialect::Sqlite => Ok(Box::new(Sqlite::open(state, ext, scope)?)),
         Dialect::Postgres => {
             Err("the postgres backend is in the contract but not in this build of cpt yet (statements already carry their postgres SQL)".into())
         }

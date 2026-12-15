@@ -182,6 +182,10 @@ fn python_outside_the_core_reaches_cpt_through_its_client() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     // Programs that start something other than cpt, and why.
     let starts_others = [
+        ("projects/console/tools/sync-kyberion-ui.py", "git for UI sync"),
+        ("projects/playground/calendar/google.py", "calendar command"),
+        ("projects/voice/adapters/macos/tts.py", "macOS speech tools"),
+        ("projects/cpt-ai/cpt_ai/cli.py", "client transport for raw CLI output"),
         (
             "kits/software-factory/bin/dev-mcp.py",
             "runs the project's declared test and check commands, git, gh and the machine adapter for the development MCP server; never cpt",
@@ -212,6 +216,7 @@ fn python_outside_the_core_reaches_cpt_through_its_client() {
     let mut files = Vec::new();
     python(&root.join("kits"), &mut files);
     python(&root.join("adapters"), &mut files);
+    python(&root.join("projects"), &mut files);
     assert!(!files.is_empty(), "no Python found under kits/ or adapters/");
     let canonical = fs::read(root.join("crates/cpt-client/python/cpt_client.py")).unwrap();
     let names = cpt_env_names();
@@ -219,6 +224,9 @@ fn python_outside_the_core_reaches_cpt_through_its_client() {
     let mut found = Vec::new();
     for f in &files {
         let rel = f.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
+        if rel.starts_with("projects/") && rel.contains("/tests/") {
+            continue;
+        }
         let bytes = fs::read(f).unwrap();
         // The client's copies are the client (tests/python_client.rs keeps them equal).
         if f.file_name().is_some_and(|n| n == "cpt_client.py") {
@@ -227,7 +235,22 @@ fn python_outside_the_core_reaches_cpt_through_its_client() {
         }
         let text = String::from_utf8_lossy(&bytes);
         for (i, line) in text.lines().enumerate() {
+            if rel.starts_with("projects/") && ["/Volumes/", "/Users/", "/opt/homebrew/"].iter().any(|p| line.contains(p)) {
+                found.push(format!("{rel}:{}: machine-specific path", i + 1));
+            }
             for b in banned {
+                // The assistant describes public config names in prompts and validates supplied TOML.
+                // It must still ask the CLI to discover them on disk.
+                if rel == "projects/cpt-ai/scripts/eval_runner.py" && line.contains(".write_text(") && matches!(b, ".label.toml" | ".cpt-root.toml") {
+                    // Synthetic sandbox fixture, never used for discovery.
+                    continue;
+                }
+                if rel.starts_with("projects/cpt-ai/")
+                    && matches!(b, ".label.toml" | ".cpt-root.toml")
+                    && ![".is_file(", ".exists(", ".read_", " / \".", "open("].iter().any(|x| line.contains(x))
+                {
+                    continue;
+                }
                 if line.contains(b) {
                     found.push(format!("{rel}:{}: {b}", i + 1));
                 }
@@ -1472,8 +1495,8 @@ fn every_program_the_core_starts_is_resolved_first() {
         ("runtime.rs", "program", "Facts::find"),
         ("runtime.rs", "p", "Facts::find"),
         ("runtime.rs", "&argv[0]", "the package driver's absolute /usr/sbin/pkgutil and /usr/bin/sudo"),
-        ("runtime.rs", "cpt_client::platform::program_on_path(&list[0])?", "the archive driver's program"),
-        ("runtime.rs", "cpt_client::platform::program_on_path(&unpack[0])?", "the archive driver's program"),
+        ("runtime.rs", "cpt_client::platform::program_exts(&list[0], path, exts)?", "the archive driver's program"),
+        ("runtime.rs", "cpt_client::platform::program_exts(&unpack[0], path, exts)?", "the archive driver's program"),
         ("seam/media.rs", "executable", "the media settings' program, taken only as an absolute path to a file"),
         ("update.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the absolute check program after expanding the update target"),
         ("seam/snapshot.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the capture backend's program"),

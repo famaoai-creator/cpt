@@ -317,3 +317,12 @@ fn an_adapter_that_does_not_say_where_its_agent_loads_mcp_servers_is_refused() {
     let err = cpt::run::other_mcp_servers(t.path(), t.path(), &Silent, &home).unwrap_err();
     assert!(err.contains("does not say where"), "{err}");
 }
+
+#[test]
+fn adapter_inventory_reports_invalid_configuration_alongside_builtins() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join(cpt::connect::CONNECTIONS_FILE), "[invalid").unwrap();
+    let inventory = adapter::inventory(Some(dir.path()));
+    assert_eq!(inventory.adapters.len(), adapter::all().len());
+    assert_eq!(inventory.errors.len(), 1);
+}

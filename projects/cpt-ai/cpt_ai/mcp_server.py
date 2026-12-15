@@ -11,7 +11,7 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cpt_ai import DEFAULT_INDEX_PATH, PACKAGE_ROOT, resolve_cpt_repo
+from cpt_ai import PACKAGE_ROOT, resolve_cpt_repo
 from cpt_ai.tools import TOOL_SCHEMAS, ToolExecutor, validate_cpt_toml
 
 MAX_LINE_BYTES = 1_048_576  # 1 MiB limit per JSON-RPC line
@@ -251,10 +251,10 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="cpt-onboarding stdio MCP server.")
     parser.add_argument("--cwd", default=".", help="Default working directory for cpt commands")
     parser.add_argument("--repo", type=Path, default=None, help="Path to cpt repository")
-    parser.add_argument("--index", type=Path, default=DEFAULT_INDEX_PATH, help="Docs SQLite index path")
+    parser.add_argument("--index", type=Path, default=None, help="Docs SQLite index path")
     args = parser.parse_args()
 
-    repo_dir = args.repo.resolve() if args.repo else resolve_cpt_repo()
+    repo_dir = resolve_cpt_repo(args.repo)
     executor = ToolExecutor(
         default_cwd=args.cwd,
         repo_dir=repo_dir,

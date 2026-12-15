@@ -18,7 +18,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
         ["init", rest @ ..] => {
             // Writing the policy is the person's: it is what they answer for.
             people_only("cpt autonomy init", env_session)?;
-            let (mut name, mut owner, mut tz, mut replace) = (cpt::templates::DEFAULT, None, "+09:00", false);
+            let (mut name, mut owner, mut tz, mut replace) = (cpt::templates::DEFAULT, None, cpt::autonomy::DEFAULT_TZ, false);
             let mut i = 0;
             while i < rest.len() {
                 match (rest[i], rest.get(i + 1)) {

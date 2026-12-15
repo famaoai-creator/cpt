@@ -6,14 +6,14 @@ import difflib
 import json
 import re
 import shlex
-import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
-from cpt_ai import DEFAULT_INDEX_PATH, resolve_cpt_bin, resolve_cpt_repo
-from cpt_ai.corpus import build_index, is_index_stale, search_index
+from cpt_ai import cli
+from cpt_ai import default_index_path, resolve_cpt_bin, resolve_cpt_repo
+from cpt_ai.corpus import search_current
 
 MAX_OUTPUT_CHARS = 8000
 MAX_READ_BYTES = 128 * 1024
@@ -43,8 +43,8 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "cpt_env_status",
             "description": (
                 "Inspect the current workspace and `cpt` environment in one read-only snapshot "
-                "(cpt binary/version, nearest .cpt-root.toml, existing compartments, caller status, "
-                "audit health, and detected local LLMs)."
+                "(cpt binary/version, nearest .cpt-root.toml, existing compartments, session environment, "
+                "audit health, and installed agent programs)."
             ),
             "parameters": {
                 "type": "object",
@@ -108,7 +108,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "cpt_read_cmd",
             "description": (
                 "Execute a read-only `cpt` verification/inspection command automatically "
-                "(e.g. check, which, label show, agreement list, audit verify, llms, queue, work list, autonomy verify)."
+                "(e.g. check, which, label show, agreement list, audit snapshot, queue, work list, autonomy verify)."
             ),
             "parameters": {
                 "type": "object",
@@ -212,11 +212,9 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 # Read-only commands allowed in `cpt_read_cmd`.
 READ_ONLY_SUBCOMMANDS: dict[str, set[str] | None] = {
     "which": None,
-    "caller": None,
     "check": None,
     "policy": None,
     "sessions": None,
-    "llms": None,
     "models": None,
     "agents": None,
     "cost": None,
@@ -232,7 +230,7 @@ READ_ONLY_SUBCOMMANDS: dict[str, set[str] | None] = {
     "matter": {"list", "show", "status"},
     "act": {"list", "show"},
     "autonomy": {"", "show", "digest", "samples", "templates", "doubtful", "verify", "schema", "status"},
-    "audit": {"verify", "show", "stats", "follow"},
+    "audit": {"snapshot", "show", "stats", "follow"},
     "intake": {"", "status", "triage"},
     "secret": {"", "list"},
     "connectors": {"", "detect", "chatgpt", "claude-ai"},
@@ -247,7 +245,7 @@ READ_ONLY_SUBCOMMANDS: dict[str, set[str] | None] = {
 
 # Mutating verbs rejected anywhere in positional args for each command.
 FORBIDDEN_MUTATING_VERBS: dict[str, set[str]] = {
-    "audit": {"prune", "restore", "seal"},
+    "audit": {"verify", "prune", "restore", "seal"},
     "autonomy": {"init", "check", "tick", "propose"},
     "ext": {"accept", "propose", "register"},
     "label": {"set", "propose"},
@@ -513,9 +511,9 @@ class ToolExecutor:
         confirm_fn: Callable[[str], bool] | None = None,
     ) -> None:
         self.default_cwd = Path(default_cwd or Path.cwd()).resolve()
-        self.cpt_bin = cpt_bin or resolve_cpt_bin()
         self.repo_dir = (repo_dir or resolve_cpt_repo()).resolve()
-        self.index_path = (index_path or DEFAULT_INDEX_PATH).resolve()
+        self.cpt_bin = resolve_cpt_bin(self.repo_dir, cpt_bin)
+        self.index_path = (index_path or default_index_path(self.repo_dir)).resolve()
         self.dry_run = dry_run
         self.confirm_fn = confirm_fn or _default_confirm
 
@@ -577,82 +575,28 @@ class ToolExecutor:
         except Exception as exc:  # noqa: BLE001
             return f"Error executing {name}: {exc}"
 
-    def _quick_cmd(self, args: list[str], cwd: Path, timeout: int = 5) -> subprocess.CompletedProcess[str] | None:
-        try:
-            return subprocess.run(
-                [self.cpt_bin, *args],
-                cwd=str(cwd),
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                text=True,
-                timeout=timeout,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-
     def cpt_env_status(self, cwd: str = ".") -> str:
         """Return a fast read-only JSON snapshot of the workspace and cpt setup."""
         target = self._resolve_cwd(cwd)
         if not target.is_dir():
             return f"Error: directory does not exist: {target}"
 
-        managed_root: Path | None = None
-        for candidate in (target, *target.parents):
-            if (candidate / ".cpt-root.toml").is_file():
-                managed_root = candidate
-                break
-
-        compartments: list[str] = []
-        scan_root = managed_root or target
         try:
-            for child in sorted(scan_root.iterdir()):
-                if child.is_dir() and (child / ".label.toml").is_file():
-                    compartments.append(child.name)
-        except OSError:
-            pass
-
-        ver_proc = self._quick_cmd(["--version"], target, timeout=5)
-        caller_proc = self._quick_cmd(["caller"], target, timeout=5)
-        llms_proc = self._quick_cmd(["llms"], target, timeout=5)
-
-        audit_ok: bool | None = None
-        if managed_root is not None:
-            audit_proc = self._quick_cmd(["audit", "verify"], managed_root, timeout=5)
-            if audit_proc is not None:
-                audit_ok = audit_proc.returncode == 0
-
-        caller_val: Any = caller_proc.stdout.strip() if caller_proc else None
-        if isinstance(caller_val, str) and caller_val.startswith("{"):
-            try:
-                caller_val = json.loads(caller_val)
-            except json.JSONDecodeError:
-                pass
-
-        llms_out = (llms_proc.stdout.strip() if llms_proc else "")
-        llms_lines = [l for l in llms_out.splitlines() if l.strip()][:20]
-
-        snapshot = {
-            "cpt_bin": self.cpt_bin,
-            "cpt_version": ver_proc.stdout.strip() if ver_proc else None,
-            "cwd": str(target),
-            "managed_root": str(managed_root) if managed_root else None,
-            "compartments": compartments,
-            "caller": caller_val,
-            "audit_ok": audit_ok,
-            "llms_detected": llms_lines,
-        }
-        return _truncate(json.dumps(snapshot, ensure_ascii=False, indent=2))
+            snapshot = cli.snapshot(self.cpt_bin, target)
+        except cli.CptError as exc:
+            return f"Error: cpt audit snapshot failed: {exc}"
+        snapshot.update(cpt_bin=self.cpt_bin, cwd=str(target))
+        return json.dumps(snapshot, ensure_ascii=False, indent=2)
 
     def cpt_help(self, subcommand: str = "") -> str:
         tokens = shlex.split(subcommand.strip()) if subcommand.strip() else []
         if tokens and tokens[0] == "cpt":
             tokens = tokens[1:]
         cmd = [self.cpt_bin, "help", *tokens] if tokens else [self.cpt_bin, "--help"]
-        proc = subprocess.run(
+        proc = cli.run(
             cmd,
             cwd=str(self.default_cwd),
-            stdin=subprocess.DEVNULL,
+            stdin=cli.DEVNULL,
             capture_output=True,
             text=True,
             timeout=10,
@@ -665,9 +609,7 @@ class ToolExecutor:
         if not query.strip():
             return "Error: `query` must not be empty."
         top_k = max(1, min(10, top_k))
-        if is_index_stale(self.index_path, self.repo_dir):
-            build_index(self.repo_dir, self.cpt_bin, self.index_path)
-        hits = search_index(self.index_path, query, top_k=top_k)
+        hits = search_current(self.repo_dir, self.cpt_bin, self.index_path, query, top_k)
         if not hits:
             return f"No documentation matches found for: {query}"
         parts: list[str] = []
@@ -700,13 +642,13 @@ class ToolExecutor:
         if stdin_text is not None:
             run_kwargs["input"] = stdin_text
         elif not inherit_stdin:
-            run_kwargs["stdin"] = subprocess.DEVNULL
+            run_kwargs["stdin"] = cli.DEVNULL
         # When inherit_stdin=True (used by cpt_run_cmd), stdin is inherited so `cpt`
         # sees `stdin.is_terminal()` when cpt-ai runs from the user's terminal.
 
         try:
-            proc = subprocess.run([self.cpt_bin, *cleaned], **run_kwargs)
-        except subprocess.TimeoutExpired:
+            proc = cli.run([self.cpt_bin, *cleaned], **run_kwargs)
+        except cli.TimeoutExpired:
             return f"Error: command timed out after {timeout}s: cpt {' '.join(shlex.quote(a) for a in cleaned)}"
 
         payload = {

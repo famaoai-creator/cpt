@@ -14,22 +14,39 @@ pub mod wasm;
 pub type Handle = Arc<dyn Adapter>;
 
 /// The built-in adapters.
-pub fn all() -> [&'static dyn Adapter; 7] {
+pub fn all() -> &'static [&'static dyn Adapter] {
     builtin::all()
 }
 
 /// Every adapter: the built-in ones, and those the LLM connections of `config` load
 /// (WebAssembly); one that cannot be loaded now is left out.
 pub fn every(config: Option<&Path>) -> Vec<Handle> {
-    let mut out: Vec<Handle> = builtin_names().iter().filter_map(|n| handle_by_name(n)).collect();
+    inventory(config).adapters
+}
+pub struct Inventory {
+    pub adapters: Vec<Handle>,
+    pub errors: Vec<String>,
+}
+/// Report unavailable connections alongside the usable ones.
+pub fn inventory(config: Option<&Path>) -> Inventory {
+    let mut out = Inventory { adapters: builtin_names().iter().filter_map(|n| handle_by_name(n)).collect(), errors: vec![] };
     let Some(config) = config else { return out };
-    let Ok(c) = crate::connect::Connections::load(config) else { return out };
+    let c = match crate::connect::Connections::load(config) {
+        Ok(c) => c,
+        Err(e) => {
+            out.errors.push(e.to_string());
+            return out;
+        }
+    };
     for name in c.names() {
         if let Some(k @ Kind::Llm { agent: Agent::Wasm, .. }) = c.kind(&name) {
-            if let Ok(a) = resolve(&k, config) {
-                if !out.iter().any(|o| o.describe().home_suffix == a.describe().home_suffix) {
-                    out.push(a);
+            match resolve(&k, config) {
+                Ok(a) => {
+                    if !out.adapters.iter().any(|o| o.describe().home_suffix == a.describe().home_suffix) {
+                        out.adapters.push(a)
+                    }
                 }
+                Err(e) => out.errors.push(format!("{name}: {e}")),
             }
         }
     }
@@ -125,7 +142,7 @@ pub fn read_spilled(adapter: &dyn Adapter, text: &str, within: &Path) -> Result<
 
 /// The built-in adapter named on a hook's command line (`cpt hook <name>`).
 pub fn by_name(name: &str) -> Option<&'static dyn Adapter> {
-    all().into_iter().find(|a| a.describe().name == name)
+    all().iter().copied().find(|a| a.describe().name == name)
 }
 
 /// A built-in adapter by its name, as a handle.

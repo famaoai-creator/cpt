@@ -8,6 +8,25 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
+        ["audit", "snapshot"] => {
+            let root = find_root(&cwd);
+            let compartments =
+                if let Some(root) = &root { cpt::run::compartments(root)?.into_iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>() } else { Vec::new() };
+            let audit_ok = root.as_ref().map(|r| audit::verify_snapshot(r).is_ok());
+            let llms: Vec<_> = cpt::adapter::all().iter().filter(|a| cpt::adapter::program_path(**a).is_some()).map(|a| a.describe().name).collect();
+            print_json(
+                "cpt.audit-snapshot/1",
+                &json!({
+                    "managed_root": root,
+                    "compartments": compartments,
+                    "audit_ok": audit_ok,
+                    "cpt_version": concat!("cpt ", env!("CARGO_PKG_VERSION")),
+                    "llms_detected": llms,
+                    "caller": {"session": env_session.is_some()}
+                }),
+            );
+            Ok(ExitCode::SUCCESS)
+        }
         ["audit", "verify", "--against", place, rest @ ..] => {
             let root = root_of(rest.first().copied(), &cwd)?;
             let config = config_dir().ok_or("HOME is not set")?;

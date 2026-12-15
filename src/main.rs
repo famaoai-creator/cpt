@@ -332,6 +332,7 @@ Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shad
                                            left, prune log segments past keep_days (cpt intake poll runs it)
 
 The audit log:
+  cpt audit snapshot                       inspect the tree and audit chain without repair or probes
   cpt audit verify [<dir>]                 recompute the whole chain, rebuild the index (exit 1 = broken)
   cpt audit show [--agreement <id>] [-n N] [<dir>]
                                            print lines; --agreement gives the disclosure ledger

@@ -10,7 +10,8 @@ publish = false
 # Cpt::async_command and Cpt::call_async, for programs on tokio.
 tokio = ["dep:tokio"]
 # local::Local, an in-memory SQLite store with cpt's semantics, for programs' tests.
-local-store = ["dep:rusqlite"]
+sqlite = ["dep:rusqlite"]
+local-store = ["sqlite"]
 
 [dependencies]
 cpt-core = { path = "../cpt-core" }

@@ -111,6 +111,7 @@ cpt help                                  # コマンドの一覧（cpt --versio
 `policy` は、すべての入力の `allow` の共通部分を返します（印の元のコンパートメントのラベルも含めます）。共通の LLM が無ければ `allow` に LLM は残らず、どこにも出せません。
 
 ```sh
+cpt audit snapshot                                # 監査ログの検査と区画一覧。索引更新・修復・外部コマンド実行なし
 cpt audit verify [<dir>]                           # 監査ログのハッシュチェーンを検証（壊れていれば exit 1）
 cpt audit show [--agreement <id>] [-n N] [<dir>]   # ログを表示。--agreement でその契約の開示台帳
 ```

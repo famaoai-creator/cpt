@@ -6,15 +6,15 @@ from __future__ import annotations
 import argparse
 import json
 import random
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cpt_ai import DEFAULT_INDEX_PATH, PACKAGE_ROOT, resolve_cpt_bin, resolve_cpt_repo
-from cpt_ai.corpus import build_index, search_index
+from cpt_ai import cli
+from cpt_ai import default_index_path, PACKAGE_ROOT, resolve_cpt_bin, resolve_cpt_repo
+from cpt_ai.corpus import current_index, search_index
 from cpt_ai.dataset import discover_cpt_subcommands, make_example, make_tool_call, validate_example
 
 
@@ -45,7 +45,7 @@ def build_curated_examples(cpt_bin: str, index_path: Path) -> list[dict[str, Any
 
     def help_hit(sub: str) -> str:
         args = [cpt_bin, "help", sub] if sub else [cpt_bin, "--help"]
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=10, check=False)
+        proc = cli.run(args, capture_output=True, text=True, timeout=10, check=False)
         out = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
         return f"exit_code={proc.returncode}\n{out.strip()}"
 
@@ -103,7 +103,7 @@ def _parse_help_entries(help_text: str) -> list[tuple[str, str, str]]:
 
 def build_help_qa_examples(cpt_bin: str) -> list[dict[str, Any]]:
     """Generate grounded `cpt_help` tool-calling trajectories from live `cpt --help`."""
-    proc = subprocess.run([cpt_bin, "--help"], capture_output=True, text=True, timeout=10, check=False)
+    proc = cli.run([cpt_bin, "--help"], capture_output=True, text=True, timeout=10, check=False)
     help_text = (proc.stdout or "") + "\n" + (proc.stderr or "")
     entries = _parse_help_entries(help_text)
 
@@ -122,7 +122,7 @@ def build_help_qa_examples(cpt_bin: str) -> list[dict[str, Any]]:
             continue
         seen_subs.add(sub)
         if sub not in help_cache:
-            hproc = subprocess.run([cpt_bin, "help", sub], capture_output=True, text=True, timeout=10, check=False)
+            hproc = cli.run([cpt_bin, "help", sub], capture_output=True, text=True, timeout=10, check=False)
             hout = (hproc.stdout or "") + ("\n" + hproc.stderr if hproc.stderr else "")
             if hproc.returncode != 0 or not hout.strip():
                 continue
@@ -271,22 +271,21 @@ def build_docs_qa_examples(index_path: Path) -> list[dict[str, Any]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Build validated SFT seed dataset.")
     parser.add_argument("--repo", type=Path, default=None, help="Path to cpt repository")
-    parser.add_argument("--index", type=Path, default=DEFAULT_INDEX_PATH, help="Docs SQLite index path")
+    parser.add_argument("--index", type=Path, default=None, help="Docs SQLite index path")
     parser.add_argument("--out-dir", type=Path, default=PACKAGE_ROOT / "data", help="Output directory")
     parser.add_argument("--val-ratio", type=float, default=0.1, help="Validation split ratio")
     parser.add_argument("--seed", type=int, default=42, help="Random seed")
     args = parser.parse_args()
 
-    repo_dir = args.repo.resolve() if args.repo else resolve_cpt_repo()
-    cpt_bin = resolve_cpt_bin()
+    repo_dir = resolve_cpt_repo(args.repo)
+    cpt_bin = resolve_cpt_bin(repo_dir)
 
-    if not args.index.is_file():
-        build_index(repo_dir, cpt_bin, args.index)
-
+    args.index = args.index or default_index_path(repo_dir)
+    with current_index(repo_dir, cpt_bin, args.index):
+        curated = build_curated_examples(cpt_bin, args.index)
+        docs_qa = build_docs_qa_examples(args.index)
     known_subcommands = discover_cpt_subcommands(cpt_bin)
-    curated = build_curated_examples(cpt_bin, args.index)
     help_qa = build_help_qa_examples(cpt_bin)
-    docs_qa = build_docs_qa_examples(args.index)
 
     all_examples = curated + help_qa + docs_qa
     valid_examples: list[dict[str, Any]] = []

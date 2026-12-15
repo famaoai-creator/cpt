@@ -1166,6 +1166,13 @@ pub struct Store {
     operation_id: Option<String>,
 }
 
+pub type KvEntry = (String, Value, i64);
+/// The typed result and whether a later call must finish audit delivery.
+#[derive(Debug)]
+pub struct StoreOutcome<T> {
+    pub value: T,
+    pub audit_pending: bool,
+}
 impl Store {
     /// Use a fresh ID for one operator write. Reuse it only to retry that exact request.
     pub fn operation_id(mut self, id: &str) -> Self {
@@ -1219,87 +1226,148 @@ impl Store {
 
     /// The backend's dialect (`sqlite`, `postgres`).
     pub fn dialect(&self) -> Result<String, Error> {
-        Ok(self.go(&self.req("info"))?.value["dialect"].as_str().unwrap_or_default().to_owned())
+        Ok(self.dialect_with_status()?.value)
+    }
+    pub fn dialect_with_status(&self) -> Result<StoreOutcome<String>, Error> {
+        let answer = self.go(&self.req("info"))?;
+        let audit_pending = answer.value["audit_pending"] == true;
+        Ok(StoreOutcome { audit_pending, value: answer.value["dialect"].as_str().unwrap_or_default().to_owned() })
     }
 
     /// Apply the steps not applied yet (a step may hold several statements). A step that
     /// ran may not change: add a new one.
     pub fn migrate(&self, steps: &[(i64, Sql)]) -> Result<Vec<i64>, Error> {
+        Ok(self.migrate_with_status(steps)?.value)
+    }
+    pub fn migrate_with_status(&self, steps: &[(i64, Sql)]) -> Result<StoreOutcome<Vec<i64>>, Error> {
         let mut r = self.req("migrate");
         r["steps"] = steps.iter().map(|(v, s)| json!({ "version": v, "sql": s.0 })).collect();
-        let a = self.go(&r)?;
-        Ok(a.value["applied"].as_array().map(|x| x.iter().filter_map(Value::as_i64).collect()).unwrap_or_default())
+        let answer = self.go(&r)?;
+        let audit_pending = answer.value["audit_pending"] == true;
+        let a = answer;
+        Ok(StoreOutcome { audit_pending, value: a.value["applied"].as_array().map(|x| x.iter().filter_map(Value::as_i64).collect()).unwrap_or_default() })
     }
 
     /// A read-only statement's rows (each an object by column name).
     pub fn query(&self, sql: Sql, params: &[Value]) -> Result<Vec<Value>, Error> {
+        Ok(self.query_with_status(sql, params)?.value)
+    }
+    pub fn query_with_status(&self, sql: Sql, params: &[Value]) -> Result<StoreOutcome<Vec<Value>>, Error> {
         let mut r = self.req("query");
         r["sql"] = sql.0;
         r["params"] = json!(params);
-        Ok(self.go(&r)?.value["rows"].as_array().cloned().unwrap_or_default())
+        let answer = self.go(&r)?;
+        let audit_pending = answer.value["audit_pending"] == true;
+        Ok(StoreOutcome { audit_pending, value: answer.value["rows"].as_array().cloned().unwrap_or_default() })
     }
 
     /// One statement, its own transaction: how many rows changed.
     pub fn exec(&self, sql: Sql, params: &[Value]) -> Result<u64, Error> {
+        Ok(self.exec_with_status(sql, params)?.value)
+    }
+    pub fn exec_with_status(&self, sql: Sql, params: &[Value]) -> Result<StoreOutcome<u64>, Error> {
         let mut r = self.req("exec");
         r["sql"] = sql.0;
         r["params"] = json!(params);
-        Ok(self.go(&r)?.value["results"][0]["changed"].as_u64().unwrap_or_default())
+        let answer = self.go(&r)?;
+        let audit_pending = answer.value["audit_pending"] == true;
+        Ok(StoreOutcome { audit_pending, value: answer.value["results"][0]["changed"].as_u64().unwrap_or_default() })
     }
 
     /// Statements in one transaction, kept only if every expectation holds.
     pub fn tx(&self, statements: &[Statement]) -> Result<Tx, Error> {
+        Ok(self.tx_with_status(statements)?.value)
+    }
+    pub fn tx_with_status(&self, statements: &[Statement]) -> Result<StoreOutcome<Tx>, Error> {
         let mut r = self.req("tx");
         r["statements"] = statements.iter().map(Statement::json).collect();
-        let a = self.go(&r)?;
-        Ok(Tx {
-            committed: a.value["committed"] == true,
-            results: a.value["results"].as_array().cloned().unwrap_or_default(),
-            failed: a.value.get("failed").cloned(),
+        let answer = self.go(&r)?;
+        let audit_pending = answer.value["audit_pending"] == true;
+        let a = answer;
+        Ok(StoreOutcome {
+            audit_pending,
+            value: Tx {
+                committed: a.value["committed"] == true,
+                results: a.value["results"].as_array().cloned().unwrap_or_default(),
+                failed: a.value.get("failed").cloned(),
+            },
         })
     }
 
     pub fn get(&self, key: &str) -> Result<Kv, Error> {
+        Ok(self.get_with_status(key)?.value)
+    }
+    pub fn get_with_status(&self, key: &str) -> Result<StoreOutcome<Kv>, Error> {
         let mut r = self.req("kv.get");
         r["key"] = json!(key);
-        let a = self.go(&r)?.value;
-        Ok(Kv { value: if a["found"] == true { Some(a["value"].clone()) } else { None }, version: a["version"].as_i64().unwrap_or_default() })
+        let answer = self.go(&r)?;
+        let audit_pending = answer.value["audit_pending"] == true;
+        let a = answer.value;
+        Ok(StoreOutcome {
+            audit_pending,
+            value: Kv { value: if a["found"] == true { Some(a["value"].clone()) } else { None }, version: a["version"].as_i64().unwrap_or_default() },
+        })
     }
 
     pub fn put(&self, key: &str, value: &Value) -> Result<(), Error> {
+        self.put_with_status(key, value).map(|_| ())
+    }
+    pub fn put_with_status(&self, key: &str, value: &Value) -> Result<StoreOutcome<()>, Error> {
         let mut r = self.req("kv.put");
         r["key"] = json!(key);
         r["value"] = value.clone();
-        self.go(&r).map(|_| ())
+        let answer = self.go(&r)?;
+        let audit_pending = answer.value["audit_pending"] == true;
+        Ok(StoreOutcome { audit_pending, value: () })
     }
 
     /// Set `key` only if its version is still `version` (0: only if it does not exist):
     /// the new version, or `None` when someone changed it first.
     pub fn cas(&self, key: &str, value: &Value, version: i64) -> Result<Option<i64>, Error> {
+        Ok(self.cas_with_status(key, value, version)?.value)
+    }
+    pub fn cas_with_status(&self, key: &str, value: &Value, version: i64) -> Result<StoreOutcome<Option<i64>>, Error> {
         let mut r = self.req("kv.cas");
         r["key"] = json!(key);
         r["value"] = value.clone();
         r["version"] = json!(version);
-        Ok(self.go(&r)?.value["version"].as_i64())
+        let answer = self.go(&r)?;
+        let audit_pending = answer.value["audit_pending"] == true;
+        Ok(StoreOutcome { audit_pending, value: answer.value["version"].as_i64() })
     }
 
     /// Keys starting with `prefix`, in order: `(key, value, version)`.
     pub fn list(&self, prefix: &str) -> Result<Vec<(String, Value, i64)>, Error> {
+        Ok(self.list_with_status(prefix)?.value)
+    }
+    pub fn list_with_status(&self, prefix: &str) -> Result<StoreOutcome<Vec<KvEntry>>, Error> {
         let mut r = self.req("kv.list");
         r["prefix"] = json!(prefix);
-        let a = self.go(&r)?.value;
-        Ok(a["items"]
-            .as_array()
-            .map(|xs| {
-                xs.iter().map(|x| (x["key"].as_str().unwrap_or_default().to_owned(), x["value"].clone(), x["version"].as_i64().unwrap_or_default())).collect()
-            })
-            .unwrap_or_default())
+        let answer = self.go(&r)?;
+        let audit_pending = answer.value["audit_pending"] == true;
+        let a = answer.value;
+        Ok(StoreOutcome {
+            audit_pending,
+            value: a["items"]
+                .as_array()
+                .map(|xs| {
+                    xs.iter()
+                        .map(|x| (x["key"].as_str().unwrap_or_default().to_owned(), x["value"].clone(), x["version"].as_i64().unwrap_or_default()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        })
     }
 
     pub fn delete(&self, key: &str) -> Result<bool, Error> {
+        Ok(self.delete_with_status(key)?.value)
+    }
+    pub fn delete_with_status(&self, key: &str) -> Result<StoreOutcome<bool>, Error> {
         let mut r = self.req("kv.delete");
         r["key"] = json!(key);
-        Ok(self.go(&r)?.value["deleted"] == true)
+        let answer = self.go(&r)?;
+        let audit_pending = answer.value["audit_pending"] == true;
+        Ok(StoreOutcome { audit_pending, value: answer.value["deleted"] == true })
     }
 }
 
@@ -1323,6 +1391,9 @@ impl Db for Store {
     }
 }
 
+#[cfg(feature = "sqlite")]
+pub mod sqlite;
+
 /// A store for a program's tests: SQLite in memory, kept as cpt's SQLite backend keeps it
 /// (one IMMEDIATE transaction per `tx`, nothing kept when an expectation does not hold, the
 /// same answers). It does not refuse what cpt refuses (ATTACH, pragmas, `cpt_*`): test
@@ -1330,21 +1401,10 @@ impl Db for Store {
 #[cfg(feature = "local-store")]
 pub mod local {
     use super::{err, Db, Error, Sql, Statement, Tx};
-    use rusqlite::types::Value as Q;
-    use serde_json::{json, Map, Value};
+    use serde_json::{json, Value};
     use std::sync::Mutex;
 
     pub struct Local(Mutex<rusqlite::Connection>);
-
-    fn q(v: &Value) -> Q {
-        match v {
-            Value::Null => Q::Null,
-            Value::Bool(b) => Q::Integer(*b as i64),
-            Value::Number(n) => n.as_i64().map(Q::Integer).unwrap_or_else(|| Q::Real(n.as_f64().unwrap_or_default())),
-            Value::String(s) => Q::Text(s.clone()),
-            other => Q::Text(other.to_string()),
-        }
-    }
 
     fn e(x: rusqlite::Error) -> Error {
         err("store", x.to_string())
@@ -1352,32 +1412,8 @@ pub mod local {
 
     /// `(answer, changed, rows)`, as cpt answers one statement.
     fn one(c: &rusqlite::Connection, text: &str, params: &[Value]) -> Result<(Value, usize, usize), Error> {
-        let mut s = c.prepare(text).map_err(e)?;
-        let names: Vec<String> = s.column_names().into_iter().map(str::to_owned).collect();
-        if names.is_empty() {
-            let n = s.execute(rusqlite::params_from_iter(params.iter().map(q))).map_err(e)?;
-            return Ok((json!({ "changed": n }), n, 0));
-        }
-        let mut out = Vec::new();
-        let mut r = s.query(rusqlite::params_from_iter(params.iter().map(q))).map_err(e)?;
-        while let Some(row) = r.next().map_err(e)? {
-            let mut o = Map::new();
-            for (i, n) in names.iter().enumerate() {
-                let v = match row.get::<_, Q>(i).map_err(e)? {
-                    Q::Null => Value::Null,
-                    Q::Integer(x) => json!(x),
-                    Q::Real(x) => json!(x),
-                    Q::Text(t) => json!(t),
-                    Q::Blob(_) => Value::Null,
-                };
-                o.insert(n.clone(), v);
-            }
-            out.push(Value::Object(o));
-        }
-        let n = out.len();
-        Ok((json!({ "columns": names, "rows": out, "truncated": false }), 0, n))
+        super::sqlite::run_one(c, text, params).map_err(e)
     }
-
     impl Local {
         /// An empty store with `steps` applied.
         pub fn new(steps: &[(i64, Sql)]) -> Local {
@@ -1400,23 +1436,33 @@ pub mod local {
 
     impl Db for Local {
         fn migrate(&self, steps: &[(i64, Sql)]) -> Result<Vec<i64>, Error> {
-            // As cpt's store: a step applied once is not applied again.
-            let c = self.0.lock().unwrap();
-            c.execute_batch("CREATE TABLE IF NOT EXISTS local_steps (version INTEGER PRIMARY KEY)").map_err(e)?;
+            let mut conn = self.0.lock().unwrap();
+            let c = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(e)?;
+            c.execute_batch("CREATE TABLE IF NOT EXISTS local_steps (version INTEGER PRIMARY KEY, sha256 TEXT NOT NULL)").map_err(e)?;
+            let prior = {
+                let mut st = c.prepare("SELECT version,sha256 FROM local_steps").map_err(e)?;
+                let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).map_err(e)?;
+                rows.collect::<Result<_, _>>().map_err(e)?
+            };
+            let steps = steps
+                .iter()
+                .map(|(v, s)| s.text("sqlite").map(|sql| (*v, sql.to_owned())).ok_or_else(|| err("refused", "no sqlite text")))
+                .collect::<Result<Vec<_>, _>>()?;
             let mut applied = Vec::new();
-            for (v, s) in steps {
-                let done: bool = c.query_row("SELECT count(*) > 0 FROM local_steps WHERE version = ?1", [v], |r| r.get(0)).map_err(e)?;
-                if !done {
-                    c.execute_batch(s.text("sqlite").ok_or_else(|| err("refused", "no sqlite text"))?).map_err(e)?;
-                    c.execute("INSERT INTO local_steps (version) VALUES (?1)", [v]).map_err(e)?;
-                    applied.push(*v);
-                }
+            for (v, sql, sha) in super::sqlite::migration_plan(&prior, &steps).map_err(|msg| err("store", msg))? {
+                c.execute_batch(sql).map_err(e)?;
+                c.execute("INSERT INTO local_steps VALUES (?1,?2)", rusqlite::params![v, sha]).map_err(e)?;
+                applied.push(v);
             }
+            c.commit().map_err(e)?;
             Ok(applied)
         }
         fn query(&self, sql: Sql, params: &[Value]) -> Result<Vec<Value>, Error> {
             let c = self.0.lock().unwrap();
             let text = sql.text("sqlite").ok_or_else(|| err("refused", "no sqlite text"))?;
+            if !c.prepare(text).map_err(e)?.readonly() {
+                return Err(err("refused", "query must be read-only"));
+            }
             Ok(one(&c, text, params)?.0["rows"].as_array().cloned().unwrap_or_default())
         }
         fn tx(&self, statements: &[Statement]) -> Result<Tx, Error> {
@@ -1429,7 +1475,7 @@ pub mod local {
                 let (v, changed, rows) = one(&tx, text, params).map_err(|x| err("store", format!("statement {i}: {}", x.message)))?;
                 results.push(v);
                 if let Some(x) = expect {
-                    let bad = x["changed"].as_u64().is_some_and(|n| n as usize != changed) || x["rows"].as_bool().is_some_and(|w| w != (rows > 0));
+                    let bad = super::sqlite::expectation_failed(x["changed"].as_u64().map(|n| n as usize), x["rows"].as_bool(), changed, rows);
                     if bad {
                         return Ok(Tx { committed: false, results, failed: Some(json!({ "statement": i, "expected": x, "changed": changed, "rows": rows })) });
                     }

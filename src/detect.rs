@@ -76,7 +76,7 @@ fn version(bin: &Path, args: &[&str], limit: Duration) -> Option<String> {
 pub fn agents(home: &Path, path_var: Option<&std::ffi::OsStr>) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     let mut seen: Vec<PathBuf> = Vec::new();
-    let builtin = crate::adapter::all().into_iter().map(|a| a.describe()).filter(|d| !d.probe.is_empty()).map(|d| (d.name, d.program, d.probe));
+    let builtin = crate::adapter::all().iter().copied().map(|a| a.describe()).filter(|d| !d.probe.is_empty()).map(|d| (d.name, d.program, d.probe));
     // Agent programs no adapter runs, as the adapters' catalog names them: for information.
     let others = signs().into_iter().filter_map(|s| match s {
         Sign::Program { name, program, probe } => Some((name, program, probe)),

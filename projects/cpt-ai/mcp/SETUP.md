@@ -9,7 +9,7 @@
 python3 projects/cpt-ai/scripts/build_index.py
 ```
 
-（※ macOS でシステム標準の `python3` が古い場合は `python3` の代わりに `/opt/homebrew/bin/python3` を指定してください）
+（※ macOS でシステム標準の `python3` が古い場合は `python3` の代わりに `python3.11` を指定してください）
 
 ---
 
@@ -78,10 +78,10 @@ ln -s /ABS/PATH/TO/projects/cpt-ai/skills/cpt-onboarding ~/.gemini/antigravity-c
 ### Tools
 | ツール名 | 内容 |
 |---|---|
-| `cpt_env_status` | 管理ルート・既存区画・`caller`・監査ログ・検出 LLM を 1 回で一括確認 |
+| `cpt_env_status` | 管理ルート・既存区画・セッション環境・監査ログ・検出したエージェント実行ファイル を 1 回で一括確認 |
 | `cpt_docs_search` | 日本語バイグラム + CLI トークンで `docs/`・`schemas/`・`README.md` を検索（更新自動検知付き） |
 | `cpt_help` | 実行環境の `cpt` バイナリから最新の `cpt help <cmd>` を取得 |
-| `cpt_read_cmd` | 許可リスト内の読み取り専用コマンド（`check`, `which`, `label show`, `agreement list`, `llms`, `audit verify`, `autonomy verify`, `queue` 等）を実行 |
+| `cpt_read_cmd` | 許可リスト内の読み取り専用コマンド（`check`, `which`, `label show`, `agreement list`, `audit snapshot`, `autonomy verify`, `queue` 等）を実行 |
 | `cpt_validate_toml` | `.label.toml`・`.cpt-agreements.toml`・`connections.toml`・`autonomy.toml` の構文と構造ルールを事前検証 |
 
 ### Prompts

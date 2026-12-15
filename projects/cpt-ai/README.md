@@ -7,10 +7,12 @@
 
 ---
 
+コマンドは `projects/cpt-ai` から実行します。別のチェックアウトは `CPT_REPO`、対応する実行ファイルは `CPT_BIN` で指定できます。検索DBは `$XDG_STATE_HOME/cpt-ai`（既定 `~/.local/state/cpt-ai`）の下でチェックアウトごとに分離されます。`CPT_AI_INDEX` で保存先を指定できます。
+
 ## ディレクトリ構成
 
 - `cpt_ai/`
-  - `__init__.py`: `cpt` バイナリ・リポジトリ解決（`CPT_BIN` / `PATH` / `target/{debug,release}/cpt`）
+  - `__init__.py`: `cpt` バイナリ・リポジトリ解決（`CPT_BIN` / `target/{debug,release}/cpt` / `PATH`）
   - `prompts.py`: 推論・学習共通のシステムプロンプト
   - `corpus.py`: 日本語バイグラム + CLI トークンの SQLite ハイブリッド検索インデックス
   - `tools.py`: 安全なツール定義・読み取り専用ホワイトリスト・TOML 検証・確認付き実行
@@ -20,7 +22,7 @@
 - `skills/cpt-onboarding/SKILL.md`: Claude Code / Codex / Antigravity 向けオンボーディング Skill
 - `mcp/SETUP.md`: 定額 CLI エージェントへの MCP + Skill 登録ガイド
 - `scripts/`
-  - `build_index.py`: `data/docs_index.sqlite` の構築と検索テスト
+  - `build_index.py`: リポジトリ別の検索インデックス の構築と検索テスト
   - `extract_corpus.py`: `docs/`・`schemas/`・`cpt help` を `data/corpus_chunks.jsonl` へ抽出
   - `build_seed_dataset.py`: 検証済みシード学習データ（`data/train_seed.jsonl` / `val_seed.jsonl`）生成
   - `synthesize_dataset.py`: 任意で上位 LLM API を使い 1,500 件規模へデータ拡張
@@ -82,8 +84,8 @@ python3 cpt_ai/runner.py \
 ### 2-a. 検証済みシードデータ（API キー不要・即時生成）
 
 ```sh
-/opt/homebrew/bin/python3 /Volumes/data/new/cpt-ai/scripts/extract_corpus.py
-/opt/homebrew/bin/python3 /Volumes/data/new/cpt-ai/scripts/build_seed_dataset.py
+python3 ./scripts/extract_corpus.py
+python3 ./scripts/build_seed_dataset.py
 ```
 
 `data/train_seed.jsonl` と `data/val_seed.jsonl` が出力されます（すべての `write_file` の TOML 構文、`cpt_read_cmd` の読み取り専用ホワイトリスト、実在 `cpt` サブコマンドを自動検証済み）。
@@ -94,7 +96,7 @@ python3 cpt_ai/runner.py \
 
 ```sh
 export GEMINI_API_KEY="your-key"
-/opt/homebrew/bin/python3 /Volumes/data/new/cpt-ai/scripts/synthesize_dataset.py \
+python3 ./scripts/synthesize_dataset.py \
   --model gemini-2.5-flash \
   --target-count 1500
 ```
@@ -116,17 +118,17 @@ export GEMINI_API_KEY="your-key"
 ダウンロードした `.gguf` を Ollama に登録します：
 
 ```sh
-/Volumes/data/new/cpt-ai/ollama/create_model.sh ~/Downloads/cpt-qwen35-4b-Q4_K_M.gguf cpt-ops
+./ollama/create_model.sh ~/Downloads/cpt-qwen35-4b-Q4_K_M.gguf cpt-ops
 
 # 専用モデルとして起動
-/opt/homebrew/bin/python3 /Volumes/data/new/cpt-ai/cpt_ai/runner.py --model cpt-ops
+python3 ./cpt_ai/runner.py --model cpt-ops
 ```
 
 `llama-server` で直接起動する場合（GGUF 内蔵の Jinja テンプレートを使用）：
 
 ```sh
-/opt/homebrew/bin/llama-server -m ~/Downloads/cpt-qwen35-4b-Q4_K_M.gguf --jinja --port 8080
-/opt/homebrew/bin/python3 /Volumes/data/new/cpt-ai/cpt_ai/runner.py \
+llama-server -m ~/Downloads/cpt-qwen35-4b-Q4_K_M.gguf --jinja --port 8080
+python3 ./cpt_ai/runner.py \
   --base-url http://localhost:8080/v1 \
   --model cpt-ops
 ```
@@ -134,8 +136,8 @@ export GEMINI_API_KEY="your-key"
 学習前後の性能を同じ 12 シナリオで比較できます：
 
 ```sh
-/opt/homebrew/bin/python3 /Volumes/data/new/cpt-ai/scripts/eval_runner.py --model qwen3.5:4b --json-out data/eval_base.json
-/opt/homebrew/bin/python3 /Volumes/data/new/cpt-ai/scripts/eval_runner.py --model cpt-ops --json-out data/eval_ft.json
+python3 ./scripts/eval_runner.py --model qwen3.5:4b --json-out data/eval_base.json
+python3 ./scripts/eval_runner.py --model cpt-ops --json-out data/eval_ft.json
 ```
 
 ---
@@ -143,5 +145,5 @@ export GEMINI_API_KEY="your-key"
 ## テスト
 
 ```sh
-/opt/homebrew/bin/python3 -m unittest discover -s /Volumes/data/new/cpt-ai/tests -v
+python3 -m unittest discover -s ./tests -v
 ```
