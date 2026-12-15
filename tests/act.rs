@@ -2363,3 +2363,24 @@ fn a_missing_envelope_outside_a_matter_does_not_block_its_first_write() {
     }
     assert_eq!(t.log().iter().filter(|l| l["event"] == "asked" && l["ctool"] == "merge").count(), 1);
 }
+
+#[test]
+fn a_changed_envelope_cannot_close_a_pending_write_by_naming_an_ended_matter() {
+    let t = T::new();
+    t.use_process(LOOP);
+    let _ = t.opened();
+    let (ok, _, all) = t.cpt(&["matter", "abandon", "company-b/m1", "--reason", "finished"]);
+    assert!(ok, "{all}");
+    t.launch("r1", None);
+    assert!(text(&t.call("r1", "create_issue", json!({"title":"x"}))).contains("Not done yet"));
+    let id = t.acts()[0]["act"].as_str().unwrap().rsplit('/').next().unwrap().to_owned();
+    let file = t.root.join(format!("b/out/act/{id}.json"));
+    let mut row: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    row["matter"] = json!("m1");
+    fs::write(file, row.to_string()).unwrap();
+    let (ok, _, all) = t.cpt(&["matter", "tick"]);
+    assert!(ok, "{all}");
+    assert_eq!(t.acts()[0]["status"], "pending");
+    assert!(t.log().iter().all(|l| l["event"] != "closed"));
+    assert!(t.seen().is_empty());
+}

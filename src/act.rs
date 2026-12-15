@@ -269,8 +269,14 @@ pub fn close_if_left(root: &Path, state: &Path, e: &Envelope, now: i64) -> Resul
         _ => (e.matter_state.clone(), e.matter_entry),
     };
     let Some(why) = crate::matter::left_behind(&matter, asked_in.as_deref(), entry) else { return Ok(None) };
+    let asked = pin(e)?;
     let closed = with_fates(state, c, |f| {
         let Some(x) = f.get_mut(&e.id).filter(|x| x.status == Status::Pending) else { return Ok(false) };
+        // Closing is final. Only the envelope originally requested can establish
+        // which matter left the write behind.
+        if x.sha256.as_deref() != Some(asked.as_str()) {
+            return Err(crate::CptError::refused(format!("action {} cannot be closed automatically: its envelope changed or has no fingerprint", e.id)));
+        }
         x.status = Status::Closed;
         x.at = Some(now);
         x.by = Some(CLOSED_BY.into());

@@ -80,7 +80,7 @@ cpt check --as company-b write "$file"
 - [区画を作成](docs/reference/access.md#setup)し、ラベルの [`allow`](docs/reference/network.md#allow) を確認します。実際の作業は [`cpt run`](docs/reference/agents.md#run) から始めます。シェルで直接実行するプログラムに `cpt check` の判定が自動適用されることはありません。
 - [隔離の限界](docs/reference/agents.md#limits)はエージェントや OS によって異なります。外向き通信をプロキシ経由にする `cpt::boxed` は [macOS のサンドボックスでのみ利用できます](docs/egress-enforcement.md#limits)。Linux・VM の箱ではこの構成を拒否します。
 - 開示後のコピーや要約には[由来の制約](docs/reference/access.md#origin)が関わります。自動判断を任せる前に[影モードと統制](docs/reference/autonomy.md)を確認してください。鍵（読むだけの役割）のある規則が待たせた書き込みは、`cpt matter tick` と `cpt autonomy tick` が鍵に読ませて決めます。手でコマンドを打つ必要はありません（[鍵のある規則が待つもの](docs/reference/autonomy.md)）。
-- 案件が終わった、または書き込みを頼んだ状態を出た後も判断を待っていた書き込みは、cpt が閉じます（`closed`。理由・`by = "cpt"`・時刻を記録し、規則にも鍵にも尋ねず、`cpt queue` にも出しません）。この版にした後の最初の tick で、すでに残っているものも閉じます（[案件が離れた書き込み](docs/reference/process.md)）。
+- 案件が終わった、または書き込みを頼んだ状態を出た後も判断を待っていた書き込みは、cpt が閉じます（`closed`。理由・`by = "cpt"`・時刻を記録し、規則にも鍵にも尋ねず、`cpt queue` にも出しません）。この版にした後の最初の tick で、すでに残っているものも閉じます。依頼時の指紋がない場合や、依頼の内容が変わっている場合は、自動で閉じずに判断待ちのまま残します（[案件が離れた書き込み](docs/reference/process.md)）。
 - 仕事について人が書いたことと、セッションの質問・回答は、次のエージェントのタスク、レビュー役、鍵に伝わります。ただし、他の区画の情報を含む質問（`carries`）とその回答は伝わらず、そういう質問があることと、端末（`cpt queue`）で読めることだけが伝わります。Queue のファイルが読めないときも仕事は止まらず、タスクにはそのことが書かれます。鍵だけは記録が読めないと判定しません。
 
 設定に書く SHA-256 のピン（`tool-runtimes/*.json` の `sha256`、`filters.toml`・`judges.toml`・`sources.toml`・`loops.toml`・`backup.toml` の `[put.*]` の `sha256`、ラベルの `[process.*]` の `sha256`、`connections.toml` の `adapter_sha256`・`driver_sha256`、Console の `ext/console.toml` の `sha256`・`check_sha256`、`cpt ext accept --sha256`）は、16進64桁を大文字でも小文字でも受け付け、小文字にそろえて扱います（Windows の `Get-FileHash` の出力をそのまま貼れます）。16進64桁でないピンは、そのキーを名指しする `64 hex digits` のエラーで読み込まれません。
