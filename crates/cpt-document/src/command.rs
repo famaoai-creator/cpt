@@ -18,6 +18,10 @@ pub struct OpResult {
 
 pub trait Host {
     type Error: From<String> + From<&'static str>;
+    /// Optional operator-provided fallback for encrypted PDFs.
+    fn document_password(&self) -> Option<String> {
+        None
+    }
     fn usage(&self, words: &[&str]) -> Self::Error;
     fn run(&self, request: &OpRequest, transform: impl FnOnce(&[&[u8]]) -> Result<OpResult, String>) -> Result<Value, Self::Error>;
 }
@@ -243,11 +247,11 @@ pub fn write<H: Host>(host: &H, rest: &[&str], cwd: &Path) -> Result<Value, H::E
                         let (out_bytes, report) = if encrypting {
                             let user = password
                                 .map(str::to_string)
-                                .or_else(|| std::env::var("CPT_DOCUMENT_PASSWORD").ok())
+                                .or_else(|| host.document_password())
                                 .ok_or("pdf encrypt needs --password or CPT_DOCUMENT_PASSWORD (the env var keeps the password out of the process list)")?;
                             crate::ops::pdf_encrypt(bytes[0], &user, owner_password.unwrap_or(""))?
                         } else {
-                            let user = password.map(str::to_string).or_else(|| std::env::var("CPT_DOCUMENT_PASSWORD").ok());
+                            let user = password.map(str::to_string).or_else(|| host.document_password());
                             crate::ops::pdf_decrypt_with_password(bytes[0], user.as_deref())?
                         };
                         Ok(OpResult { bytes: out_bytes, detail: report.changed })

@@ -42,6 +42,10 @@ struct DocumentHost<'a> {
 }
 impl cpt_document::command::Host for DocumentHost<'_> {
     type Error = CptError;
+    fn document_password(&self) -> Option<String> {
+        std::env::var("CPT_DOCUMENT_PASSWORD").ok()
+    }
+
     fn usage(&self, words: &[&str]) -> CptError {
         usage_of(words)
     }

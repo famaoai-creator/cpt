@@ -26,7 +26,7 @@ pub type Work = cpt_work::work::Work<CompartmentId>;
 /// Who acts: a person at a terminal, or an agent (named by its run).
 pub fn actor(person: bool, run: Option<&str>) -> String {
     match (person, run) {
-        (true, _) => format!("person:{}", std::env::var("USER").unwrap_or_else(|_| "unknown".into())),
+        (true, _) => format!("person:{}", cpt_client::env::operator_name()),
         (false, Some(r)) => format!("agent:{r}"),
         (false, None) => "agent".into(),
     }

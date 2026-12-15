@@ -121,10 +121,12 @@ fn head_done(buf: &[u8]) -> Option<usize> {
 fn tunnel_plain(a: TcpStream, b: TcpStream) {
     let Ok(mut ar) = a.try_clone() else { return };
     let Ok(mut bw) = b.try_clone() else { return };
-    let t = std::thread::spawn(move || {
+    let Ok(t) = std::thread::Builder::new().spawn(move || {
         let _ = std::io::copy(&mut ar, &mut bw);
         let _ = bw.shutdown(std::net::Shutdown::Both);
-    });
+    }) else {
+        return;
+    };
     let mut br = b;
     let mut aw = a;
     let _ = std::io::copy(&mut br, &mut aw);
@@ -134,7 +136,10 @@ fn tunnel_plain(a: TcpStream, b: TcpStream) {
 
 /// Serve one connection of the proxy.
 fn conn(mut client: TcpStream, list: &[String], root: &Path, run: &str) {
-    let _ = client.set_read_timeout(Some(Duration::from_secs(30)));
+    let head_timeout = Some(Duration::from_secs(30));
+    if client.set_read_timeout(head_timeout).is_err() || client.set_write_timeout(head_timeout).is_err() {
+        return;
+    }
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     // Read the head of the request.
@@ -217,8 +222,11 @@ fn conn(mut client: TcpStream, list: &[String], root: &Path, run: &str) {
     };
     // A tunnel quiet for this long is closed: no thread waits for ever.
     let idle = Some(Duration::from_secs(300));
-    let _ = client.set_read_timeout(idle);
-    let _ = upstream.set_read_timeout(idle);
+    for socket in [&client, &upstream] {
+        if socket.set_read_timeout(idle).is_err() || socket.set_write_timeout(idle).is_err() {
+            return;
+        }
+    }
     if connect {
         let _ = client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
         // Whatever was already read past the head belongs to the tunnel (rare, but legal).
@@ -254,9 +262,27 @@ fn conn(mut client: TcpStream, list: &[String], root: &Path, run: &str) {
     }
 }
 
+/// Only the accept loop can issue permits. Workers drop their permit after both
+/// directions finish, including on error or a failed thread launch.
+struct Connections {
+    active: std::sync::Arc<()>,
+    limit: usize,
+}
+
+impl Connections {
+    fn acquire(&mut self) -> Option<std::sync::Arc<()>> {
+        (std::sync::Arc::strong_count(&self.active) <= self.limit).then(|| self.active.clone())
+    }
+}
+
 /// Run the proxy: listen on loopback, print the port, serve until stdin closes.
 /// `list` is the allowlist, `root`/`run` where passages are recorded.
 pub fn run(list: &[String], root: &Path, run: &str) -> Result<(), String> {
+    run_with_limit(list, root, run, 64)
+}
+
+pub fn run_with_limit(list: &[String], root: &Path, run: &str, limit: usize) -> Result<(), String> {
+    let mut connections = Connections { active: Default::default(), limit };
     let _ = COMPARTMENT.set(std::env::var("CPT_EGRESS_COMPARTMENT").unwrap_or_default());
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("cannot listen on loopback: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
@@ -288,11 +314,22 @@ pub fn run(list: &[String], root: &Path, run: &str) -> Result<(), String> {
         }
         match listener.accept() {
             Ok((client, _)) => {
+                let Some(permit) = connections.acquire() else {
+                    // No waiting queue: reply best-effort without blocking the accept loop.
+                    let mut client = client;
+                    if client.set_nonblocking(true).is_ok() {
+                        let _ = client.write_all(b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                    }
+                    continue;
+                };
                 // Accepted sockets inherit the listener's non-blocking flag: back to
                 // blocking, or every copy ends in WouldBlock and the tunnels die at once.
                 let _ = client.set_nonblocking(false);
                 let (list, root, run) = (list.to_vec(), root.to_path_buf(), run.to_owned());
-                std::thread::spawn(move || conn(client, &list, &root, &run));
+                let _ = std::thread::Builder::new().spawn(move || {
+                    let _permit = permit;
+                    conn(client, &list, &root, &run);
+                });
             }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(25)),
             Err(_) => std::thread::sleep(Duration::from_millis(25)),
@@ -407,6 +444,16 @@ pub fn check_host(h: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn saturated_proxy_recovers_when_a_connection_finishes() {
+        let mut connections = super::Connections { active: Default::default(), limit: 2 };
+        let first = connections.acquire().unwrap();
+        let _second = connections.acquire().unwrap();
+        assert!(connections.acquire().is_none());
+        drop(first);
+        assert!(connections.acquire().is_some());
+    }
+
     #[test]
     fn the_allowlist_matches_hosts_and_subdomains() {
         let list = vec!["github.com".to_owned(), "anthropic.com".to_owned()];

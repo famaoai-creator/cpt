@@ -250,6 +250,21 @@ pub mod env {
 
     use std::path::PathBuf;
 
+    /// Display name for local audit records, never an authorization credential.
+    pub fn operator_name() -> String {
+        operator_from(|key| std::env::var(key).ok())
+    }
+
+    fn operator_from(get: impl Fn(&str) -> Option<String>) -> String {
+        ["USER", "USERNAME"].into_iter().filter_map(get).find(|s| !s.trim().is_empty()).unwrap_or_else(|| "unknown".into())
+    }
+
+    #[test]
+    fn operator_names_include_windows_and_ignore_empty_values() {
+        assert_eq!(operator_from(|k| Some(if k == "USER" { " " } else { "operator" }.into())), "operator");
+        assert_eq!(operator_from(|_| None), "unknown");
+    }
+
     /// The user's home folder: `HOME`, else (Windows) `USERPROFILE`; an empty value is none.
     pub fn home() -> Option<PathBuf> {
         ["HOME", "USERPROFILE"].iter().filter_map(std::env::var_os).find(|h| !h.is_empty()).map(PathBuf::from)
@@ -433,10 +448,32 @@ pub mod files {
     pub struct Locked(File);
 
     impl Locked {
-        /// Lock `file`, waiting for whoever holds it.
+        /// Bound contention even if the owner is stalled. Never break another owner's lock.
         pub fn wait(file: File) -> io::Result<Locked> {
-            file.lock()?;
-            Ok(Locked(file))
+            Self::wait_for(file, std::time::Duration::from_secs(30))
+        }
+
+        pub fn wait_for(file: File, timeout: std::time::Duration) -> io::Result<Locked> {
+            use std::time::{Duration, Instant};
+            let start = Instant::now();
+            let mut delay = Duration::from_micros(100);
+            loop {
+                match file.try_lock() {
+                    Ok(()) => return Ok(Locked(file)),
+                    Err(TryLockError::Error(e)) => return Err(e),
+                    Err(TryLockError::WouldBlock) => {}
+                }
+                let left = timeout.saturating_sub(start.elapsed());
+                if left.is_zero() {
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, format!("lock busy after {timeout:?}")));
+                }
+                std::thread::sleep(delay.min(left));
+                // Backing off immediately lets new arrivals repeatedly overtake audit
+                // writers. Reserve the slower polling for unusually long holds.
+                if start.elapsed() > Duration::from_millis(250) {
+                    delay = (delay * 2).min(Duration::from_millis(10));
+                }
+            }
         }
 
         /// Lock `file` without waiting: `None` when another holds it.

@@ -86,6 +86,9 @@ fn a_lock_is_one_holders_until_its_guard_is_dropped() {
     let p = d.join("a.lock");
     let held = files::Locked::take(lock_file(&p)).unwrap().expect("free");
     assert!(files::Locked::take(lock_file(&p)).unwrap().is_none(), "held");
+    let err = files::Locked::wait_for(lock_file(&p), std::time::Duration::from_millis(5)).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    assert!(files::Locked::take(lock_file(&p)).unwrap().is_none());
     drop(held);
     let waited = files::Locked::wait(lock_file(&p)).unwrap();
     assert!(files::Locked::take(lock_file(&p)).unwrap().is_none(), "held by the one that waited");

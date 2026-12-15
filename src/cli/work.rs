@@ -552,7 +552,7 @@ pub(crate) fn release(file: &str, reason: &str, cwd: &Path, env_session: Option<
         eprintln!("cpt: not released");
         return Ok(ExitCode::from(1));
     }
-    let reviewer = std::env::var("USER").unwrap_or_else(|_| "unknown".into());
+    let reviewer = cpt_client::env::operator_name();
     if let Some(state) = state_dir() {
         cpt::autonomy::person_decided(&state, &["release"], &r.path.display().to_string(), "release", &reviewer)?;
     }
