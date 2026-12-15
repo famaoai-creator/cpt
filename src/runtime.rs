@@ -31,16 +31,7 @@ use std::time::Duration;
 
 pub const DIR: &str = "tool-runtimes";
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Backend {
-    pub kind: String,
-    pub command: String,
-    #[serde(default)]
-    pub args: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}
+pub use cpt_adapter::driver::runtimes::Backend;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -273,6 +264,8 @@ impl RuntimeEnv {
 /// The tools of this machine: records, the managed root, the platform.
 pub struct Registry {
     environment: RuntimeEnv,
+    // Only host registries may consult per-agent installation paths and overrides.
+    host_installations: bool,
     pub records: BTreeMap<String, Record>,
     /// `<state>/runtime`, as Kyberion's `active/shared/runtime`: managed environments (`tool-runtimes/<id>`) and their state files.
     pub root: PathBuf,
@@ -313,7 +306,9 @@ pub use cpt_client::sha256_file;
 impl Registry {
     /// The bundled records, then the operator's (`<config>/tool-runtimes/*.json`).
     pub fn load(config_dir: Option<&Path>, state_dir: &Path) -> Result<Registry, String> {
-        Self::load_for(config_dir, state_dir, Facts::host(), host_arch())
+        let mut registry = Self::load_for(config_dir, state_dir, Facts::host(), host_arch())?;
+        registry.host_installations = true;
+        Ok(registry)
     }
 
     pub fn load_for(config_dir: Option<&Path>, state_dir: &Path, facts: Facts, arch: &str) -> Result<Registry, String> {
@@ -348,7 +343,15 @@ impl Registry {
                 }
             }
         }
-        Ok(Registry { environment, records, root: state_dir.join("runtime"), facts, arch: arch.to_owned() })
+        Ok(Registry { environment, host_installations: false, records, root: state_dir.join("runtime"), facts, arch: arch.to_owned() })
+    }
+
+    pub(crate) fn adapter_program(&self, a: &dyn crate::adapter::Adapter) -> Result<PathBuf, String> {
+        if self.host_installations {
+            crate::adapter::program_to_run_on(a, None, self.environment.path.as_deref())
+        } else {
+            cpt_client::platform::program_exts(&a.describe().program, self.environment.path.as_deref(), self.facts.path_exts)
+        }
     }
 
     pub fn on_path(&self, name: &str) -> Option<PathBuf> {
@@ -671,31 +674,14 @@ impl Registry {
         let b = r
             .install_backend_for(self.facts.os)
             .ok_or_else(|| format!("{}'s record says nothing about installing it on {}", r.tool_id, self.facts.os.name()))?;
-        let mut cmd = vec![b.command.clone()];
-        cmd.extend(b.args.iter().cloned());
-        let mut env_vars = BTreeMap::new();
-        let cache = self.root.join("cache");
-        if b.command == "uv" && b.args.first().map(String::as_str) == Some("pip") && b.args.get(1).map(String::as_str) == Some("install") {
-            let py = self.facts.venv_pythons(&env)[0].clone();
-            let version = self.environment.python_version.clone();
-            env_vars.insert("UV_CACHE_DIR".into(), cache.join("uv").display().to_string());
-            let mut install = vec!["uv".into(), "pip".into(), "install".into(), "--python".into(), py.display().to_string()];
-            install.extend(b.args[2..].iter().cloned());
-            let mut steps = Vec::new();
-            if self.python(r).is_none() {
-                steps.push(vec!["uv".into(), "venv".into(), "--python".into(), version, env.display().to_string()]);
-            }
-            steps.push(install);
-            return Ok(Plan { origin: "managed_python".into(), steps, target: Some(py), env: env_vars, note: b.description.clone() });
-        }
-        if b.command == "uv" && b.args.first().map(String::as_str) == Some("tool") {
-            env_vars.insert("UV_TOOL_DIR".into(), env.join("tools").display().to_string());
-            env_vars.insert("UV_TOOL_BIN_DIR".into(), env.join("bin").display().to_string());
-            env_vars.insert("UV_CACHE_DIR".into(), cache.join("uv").display().to_string());
-            return Ok(Plan { origin: "uv_tool".into(), steps: vec![cmd], target: Some(env.join("bin")), env: env_vars, note: b.description.clone() });
-        }
-        // brew, winget, apt...: the tool lands on the host; the managed folder keeps the record.
-        Ok(Plan { origin: "external_installer".into(), steps: vec![cmd], target: None, env: env_vars, note: b.description.clone() })
+        Ok(cpt_adapter::driver::runtimes::install_plan(
+            b,
+            &env,
+            &self.root,
+            self.facts.venv_pythons(&env)[0].clone(),
+            self.python(r).is_some(),
+            &self.environment.python_version,
+        ))
     }
 
     /// Install `r` as its plan says (a person runs this), then record it.
@@ -857,18 +843,7 @@ impl Registry {
     }
 }
 
-/// What an install would run.
-#[derive(Debug, Clone, Serialize)]
-pub struct Plan {
-    pub origin: String,
-    pub steps: Vec<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub target: Option<PathBuf>,
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub env: BTreeMap<String, String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-}
+pub use cpt_adapter::driver::runtimes::Plan;
 
 fn argv(b: &Backend) -> Vec<String> {
     let mut v = vec![b.command.clone()];
