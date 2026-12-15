@@ -296,7 +296,7 @@ the last of its `acts`.
 - **Told once, when the factory's own merge broke it.** `base_checks` holds its matter with the
   commit and the checks; the commits told of are kept in `work/reviews/base.told` (the newest
   100), so lifting that hold does not tell again. A base broken by someone else (a push or a
-  merge on GitHub) is told by GitHub; here the matters about to be merged show in `wait_base`
+  merge on GitHub) is reported by the optional watch below or by GitHub; here the matters about to be merged show in `wait_base`
   (`cpt matter list`). Up to version 11 of the process, the first matter about to be merged to
   see such a commit was held to tell you.
 - **While the base's checks did not run** (cancelled, no runner): the base is not broken, and
@@ -313,6 +313,21 @@ the last of its `acts`.
   goes on to the merge or waits, `base_broken` ends. Any other hold (the base cannot be known,
   checks that did not run, a permission, yours) stays for you. A `cpt hold all` or
   `cpt hold decision:unhold` stops these lifts too.
+- **Watching the base** (from version 12 of the kit): put any file in the compartment's
+  `inbox/watch/` (one is enough); the intake opens a matter of the process `watch-base`. It has
+  no tree and takes no slot. The source looks at the base every 10 minutes (`base.checks`). When
+  it goes from passing to failing, `dev:watch_base` reads it again and cpt holds the watch: the
+  hold's reason names the commit, the failed jobs and the tests their logs name (the project
+  definition's `failures.names`; without it, the jobs only), such as
+  `main fails at 0123456789ab: Rust (ubuntu-latest) (a_program_panel_over_one_mib_is_refused…)`.
+  Once per commit, shared with post-merge checks. Lift the hold: the watch then waits for the
+  base to pass again, and tells nothing more until it does (a newer commit that still fails is the
+  same break). A base that is not known (checks not ended, not run, not to be read) holds nothing.
+  The repository is the one `gh` names for `repo/`; the branch, `DEV_MCP_BASE`. After 100 visits of its
+  state `look` (a break told takes two: the look, and the look after the hold is lifted) cpt
+  holds the watch for its `max_visits`: drop it (`cpt matter move <c>/<id> --to dropped`) and
+  put a new file in `inbox/watch/`. A base repaired and broken again between two of the source's
+  looks is one break to the watch (`docs/formal/work/factory_watch_base.py`).
 - Each time the base breaks while a matter waits to be merged takes one of `read_merge`'s 20 visits.
 - **Undoing a merge**: `git log` of the base or the log entry gives `merge_commit`. On a new
   branch `git revert -m 1 <merge_commit>` (without `-m 1` after a squash; after a rebase, each
@@ -454,12 +469,12 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
 
-## Moving from version 11 of the kit
+## Moving from version 12 of the kit
 
-Version 12 of the kit (version 12 of the process `develop`) has a matter about to be merged wait
+Version 13 of the kit (version 12 of the process `develop`) has a matter about to be merged wait
 for a failing base whichever step finds it, and has cpt lift the holds an earlier version put for
-a failing base once it passes ("While the base fails"). An installed version 11 runs as it did
-until you move. From version 10 or 9, do the steps of "Moving from version 10 of the kit" (and
+a failing base once it passes ("While the base fails"). An installed version 12 runs as it did
+until you move. From version 11, install the watch changes below as well. From version 10 or 9, do the steps of "Moving from version 10 of the kit" (and
 "Moving from version 9 of the kit") too, before you pin; the install of step 1 covers all of
 their files.
 
@@ -479,6 +494,21 @@ What changes for files and data you have:
 1. Move the installed files aside and install: step 1 of "Moving from version 2 of the kit"
    (`bin/dev-mcp.py` and `processes/develop.toml`).
 2. Pin the new `[process.develop] sha256`. Matters under way go on from the state they are in.
+
+## Moving from version 11 of the kit
+
+Version 12 of the kit adds the process `watch-base` ("Watching the base", under "Merging by a
+rule"). The process `develop` is the same (version 11). Nothing changes until you open a watch.
+From version 10, take the steps of "Moving from version 10 of the kit" first.
+
+1. Move the installed files aside and install (step 1 of "Moving from version 2 of the kit"):
+   `bin/gh-review.py` and `bin/dev-mcp.py` changed, and `processes/watch-base.toml` is new.
+2. Connection `dev`: add `"watch_base" = "reversible"` to `effects`; without it cpt holds the
+   watch that asks for it.
+3. Rules: add `"watch_base"` to the rule of `workspace`, `test`, … (it only reads); without it
+   each look waits in `cpt queue`.
+4. Label: add `[intake.watch]` (`kind = "drop"`) and `[process.watch-base]` with its `sha256`, as
+   `cpt kit status software-factory --compartment <c>` shows. Then put a file in `inbox/watch/`.
 
 ## Moving from version 10 of the kit
 

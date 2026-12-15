@@ -1244,3 +1244,91 @@ fn unbounded_stream_reads_in_the_core_do_not_grow() {
         over.join("\n")
     );
 }
+
+/// What `Command::new(` is given on each of `line`'s calls: the text up to its closing parenthesis.
+fn command_new_args(line: &str) -> Vec<String> {
+    line.match_indices("Command::new(")
+        .map(|(i, m)| {
+            let rest = &line[i + m.len()..];
+            let mut depth = 1;
+            let end = rest
+                .char_indices()
+                .find(|(_, c)| {
+                    depth += match c {
+                        '(' => 1,
+                        ')' => -1,
+                        _ => 0,
+                    };
+                    depth == 0
+                })
+                .map_or(rest.len(), |(j, _)| j);
+            rest[..end].to_owned()
+        })
+        .collect()
+}
+
+/// Every program the core starts is resolved first, by `cpt_client::platform::program` (or
+/// what is built on it: `program_on_path`, `Facts::find_on`, `adapter::program_to_run`,
+/// `pinned::pinned_command`), and started by that absolute path: what cpt checked is what
+/// runs, never what the OS finds for a name. `Command::new(` in src/ outside tests is given
+/// only a value on this list, each with why it is resolved. A new start resolves its program
+/// the same way and is added here.
+#[test]
+fn every_program_the_core_starts_is_resolved_first() {
+    let allowed: &[(&str, &str, &str)] = &[
+        ("act.rs", r#"spec["command"].as_str().ok_or("no command")?"#, "cpt's own bridge: the current_exe() connect::for_session was given"),
+        ("agent.rs", "program", "platform::program, on the MCP server's PATH; key_command on this process's"),
+        ("analyze.rs", "program", "platform::program_on_path, for the built-in and the operator's solvers"),
+        ("ask.rs", "r.cpt_exe", "cpt itself (current_exe)"),
+        ("bin/cpt-eval.rs", "cpt_bin", "cpt beside cpt-eval (current_exe's folder)"),
+        ("boxed.rs", r#""""#, "a placeholder swapped in for the command taken out; never started"),
+        ("boxed.rs", "resolved", "cpt __session: platform::program_on_path"),
+        ("channel.rs", "cpt_client::platform::program(prog, path.as_deref())?", "an unpinned backend, on the PATH it gets"),
+        ("cli/intake.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the host scheduler's program"),
+        ("cli/launch.rs", "&program", "adapter::program_to_run"),
+        ("cli/secrets.rs", "resolved", "platform::program_on_path, before the secrets are filled in"),
+        ("detect.rs", "bin", "a candidate from Facts::find_on or adapter::installed_at"),
+        ("device.rs", "program", "platform::program_on_path"),
+        ("egress.rs", "exe", "cpt itself (current_exe)"),
+        ("gate.rs", "program", "platform::program_on_path"),
+        ("hosted.rs", "&self.program", "adapter::program_to_run"),
+        ("loops.rs", "&l.program", "a loop's program, refused at load unless absolute"),
+        ("mcp_bridge.rs", "program", "platform::program, on the connector's PATH"),
+        ("perceive.rs", "program", "platform::program_on_path (a helper's compiler)"),
+        ("platform.rs", "program", "quiet: platform::program_on_path; the sandbox runners: argv[0] is the sandbox driver's bin, which Sandbox::resolve found through Facts::find (or seatbelt's absolute path)"),
+        ("platform.rs", "&argv[0]", "shell(): the OS's shell, /bin/sh, or cmd.exe, which Windows takes from its system folder"),
+        ("platform.rs", "bin", "Sandbox::resolve's lookup: Facts::find, canonicalized"),
+        ("runtime.rs", "&program", "Registry::find: a managed tool's own file, or Facts::find"),
+        ("runtime.rs", "program", "Facts::find"),
+        ("runtime.rs", "p", "Facts::find"),
+        ("runtime.rs", "&argv[0]", "the package driver's absolute /usr/sbin/pkgutil and /usr/bin/sudo"),
+        ("runtime.rs", "cpt_client::platform::program_on_path(&list[0])?", "the archive driver's program"),
+        ("runtime.rs", "cpt_client::platform::program_on_path(&unpack[0])?", "the archive driver's program"),
+        ("seam/media.rs", "executable", "the media settings' program, taken only as an absolute path to a file"),
+        ("seam/snapshot.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the capture backend's program"),
+    ];
+    let mut found = Vec::new();
+    let mut used = BTreeSet::new();
+    for (file, n, line) in core_code() {
+        for arg in command_new_args(&line) {
+            match allowed.iter().position(|(f, a, _)| *f == file && *a == arg) {
+                Some(i) => {
+                    used.insert(i);
+                }
+                None => found.push(format!("src/{file}:{n}: Command::new({arg})")),
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "a program is started by a value not known to be resolved: resolve it with cpt_client::platform::program (program_on_path) and start that path, then list it here with why:\n{}",
+        found.join("\n")
+    );
+    let stale: Vec<_> = allowed.iter().enumerate().filter(|(i, _)| !used.contains(i)).map(|(_, (f, a, _))| format!("{f}: {a}")).collect();
+    assert!(stale.is_empty(), "listed but no longer in src/: {stale:?}");
+}
+
+#[test]
+fn the_argument_of_command_new_is_read_to_its_closing_parenthesis() {
+    assert_eq!(command_new_args(r#"let c = Command::new(f(a, b)?).arg(x); tokio::process::Command::new("z");"#), ["f(a, b)?", r#""z""#]);
+}

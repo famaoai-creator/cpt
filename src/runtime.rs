@@ -858,7 +858,7 @@ fn extract(driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path
     let archive_name = archive.to_string_lossy();
     let list = driver.list(&archive_name);
     let unpack = driver.extract(&archive_name, &dir.to_string_lossy());
-    let o = Command::new(&list[0]).args(&list[1..]).output().map_err(|e| format!("cannot run {}: {e}", list[0]))?;
+    let o = Command::new(cpt_client::platform::program_on_path(&list[0])?).args(&list[1..]).output().map_err(|e| format!("cannot run {}: {e}", list[0]))?;
     if !o.status.success() {
         return Err(format!("cannot list {}", archive.display()));
     }
@@ -868,7 +868,8 @@ fn extract(driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path
             return Err(format!("the archive has an entry outside its folder: {entry:?}; nothing was extracted"));
         }
     }
-    let o = Command::new(&unpack[0]).args(&unpack[1..]).output().map_err(|e| format!("cannot run {}: {e}", unpack[0]))?;
+    let o =
+        Command::new(cpt_client::platform::program_on_path(&unpack[0])?).args(&unpack[1..]).output().map_err(|e| format!("cannot run {}: {e}", unpack[0]))?;
     if !o.status.success() {
         return Err(format!("extracting {} failed: {}", archive.display(), tail(&String::from_utf8_lossy(&o.stderr), 400)));
     }
@@ -1308,6 +1309,12 @@ mod tests {
         std::fs::write(&archive, "./entry").unwrap();
         extract(driver, &archive, dir.path()).unwrap();
         assert!(dir.path().join("extracted").is_file());
+        // The archive program is resolved like every program cpt runs: not by a relative path.
+        let up: PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
+        let relative =
+            cpt_adapter::driver::archives::ArchiveDriver { program: up.join(program.strip_prefix("/").unwrap()).display().to_string(), ..driver.clone() };
+        assert!(Path::new(&relative.program).is_file());
+        assert!(extract(&relative, &archive, dir.path()).unwrap_err().contains("relative path"));
     }
 
     #[test]

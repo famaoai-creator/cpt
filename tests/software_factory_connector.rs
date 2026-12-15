@@ -1126,6 +1126,89 @@ fn a_base_broken_by_the_factorys_merge_is_told_with_its_commit_and_checks_once_t
     assert_eq!(m.writes(), "");
 }
 
+/// Main of 2026-12-14 (m20.ci): it failed in `Rust (ubuntu-latest)` with nothing about to be
+/// merged, and nobody heard of it. The watch tells once, when it goes from passing to failing,
+/// with the job and the test its log names; a matter that comes to merge then waits unheld.
+#[test]
+fn a_base_that_breaks_with_nothing_to_merge_is_told_once_with_its_failed_job_and_test() {
+    let mut m = Mergeable::new();
+    let names = json!({"test": {"argv": ["true"]}, "failures": {"names": "^test (.+?) \\.\\.\\. FAILED$"}});
+    let project = definition(&m.o.base, "q", names);
+    m.o.env.push(("DEV_MCP_PROJECT", project));
+    // What `gh repo view` names for the base checkout.
+    m.o.github("view", "o/r\n");
+    let watch = || m.o.call("watch_base", json!({}));
+    let v = watch();
+    assert_eq!((v["status"].as_str(), v["repo"].as_str(), v["base"].as_str()), (Some("passed"), Some("o/r"), Some("main")), "{v}");
+
+    let at = "2".repeat(40);
+    m.o.github("repos/o/r/commits?sha=main&per_page=10", &json!([{ "sha": at }, { "sha": MAIN }]).to_string());
+    let mut rust = check_run("Rust (ubuntu-latest)", "failure");
+    rust["details_url"] = json!("https://github.com/o/r/actions/runs/90/job/901");
+    m.checks(&at, json!([rust, check_run("docs", "success")]));
+    let log = "test a_program_panel_draws ... ok\ntest a_program_panel_over_one_mib_is_refused ... FAILED\n\nfailures:\n##[error]Process completed with exit code 101.\n";
+    m.o.github("repos/o/r/actions/jobs/901/logs", log);
+    // A PR seeing the failure first must leave the watch free to report it.
+    assert_eq!(m.notes()["status"], "base");
+    let v = watch();
+    let why = why_kept(&v);
+    assert!(v["status"] == "error" && v["commit"] == at.as_str() && v["repo"] == "o/r", "{v}");
+    assert!(why.starts_with("main fails at 222222222222: Rust (ubuntu-latest) (a_program_panel_over_one_mib_is_refused)."), "{why}");
+    assert!(!why.contains("a_program_panel_draws") && !why.contains("docs"), "{why}");
+    // Once per commit, whoever looks next: the watch, or a matter about to be merged.
+    assert_eq!(watch()["status"], "told");
+    let v = m.notes();
+    assert!(v["status"] == "base" && why_kept(&v).contains("main itself fails at 222222222222"), "{v}");
+    // Passing again; then not to be read, which is no failure and holds nothing.
+    m.o.github("repos/o/r/commits?sha=main&per_page=10", &json!([{ "sha": MAIN }, { "sha": at }]).to_string());
+    assert_eq!(watch()["status"], "passed");
+    fs::remove_file(m.o.base.join("gh/repos_o_r_commits_sha_main_per_page_10")).unwrap();
+    assert_eq!(watch()["status"], "waits");
+    assert_eq!(m.writes(), "");
+    // No repository named: an error, nothing guessed.
+    m.o.github("view", "\n");
+    assert_eq!(watch()["status"], "error");
+
+    // The source follows the watch by its values repo and base, without a pull request.
+    let t = tempfile::tempdir().unwrap();
+    let answers = json!({
+        "/repos/o/r/commits?sha=main&per_page=10": [{"sha": HEAD}],
+        RUNS: {"check_runs": [check_run("linux", "failure")]},
+        STATUS: {"statuses": []}
+    });
+    let (file, req) = (t.path().join("answers.json"), t.path().join("req.json"));
+    fs::write(&file, answers.to_string()).unwrap();
+    let ask = |base: &str| -> Value {
+        fs::write(&req, json!({"schema": "cpt.fact/1", "facts": ["base.checks"], "vars": {"id": "w1", "repo": "o/r", "base": base}}).to_string()).unwrap();
+        let o = Command::new("python3").arg(kit().join("bin/gh-review.py")).arg("--recorded").arg(&file).arg(&req).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()["facts"].clone()
+    };
+    let facts = ask("main");
+    assert_eq!((facts[0]["name"].as_str(), facts[0]["value"]["state"].as_str()), (Some("base.checks"), Some("failed")), "{facts}");
+    assert_eq!(ask("-main"), json!([]), "a branch that is not one: no fact");
+
+    // The process: only a failure leaves watch; once told, only a pass ends the break.
+    let p = cpt::process::Process::parse(&fs::read_to_string(kit().join("processes/watch-base.toml")).unwrap()).unwrap();
+    let goes = |from: &str, cause: &str, word: &str| -> Option<String> {
+        let is = |e: &cpt::process::Edge| e.cause.is.get("state").or(e.cause.is.get("status")).and_then(|v| v.as_str()) == Some(word);
+        let named = |e: &cpt::process::Edge| e.cause.fact.as_deref() == Some(cause) || e.cause.act.as_deref() == Some(cause);
+        p.leaving(from).find(|(_, e)| named(e) && is(e)).map(|(_, e)| e.to.clone())
+    };
+    for (from, cause, word, to) in [
+        ("look", "dev:watch_base", "passed", Some("watch")),
+        ("look", "dev:watch_base", "waits", Some("watch")),
+        ("look", "dev:watch_base", "told", Some("broken")),
+        ("watch", "base.checks", "failed", Some("look")),
+        ("watch", "base.checks", "unknown", None),
+        ("watch", "base.checks", "not_run", None),
+        ("broken", "base.checks", "failed", None),
+        ("broken", "base.checks", "passed", Some("watch")),
+    ] {
+        assert_eq!(goes(from, cause, word).as_deref(), to, "{from} on {cause} {word}");
+    }
+}
+
 /// Main's CI of 2026-12-14: `Rust (macos-latest)` cancelled because no runner took it, every
 /// other job passed. The source says `not_run`, with GitHub's own words, never `failed`, of the
 /// pull request, the base and a merge's commit alike. A check that ran and said no still wins, a
@@ -1386,13 +1469,15 @@ fn the_process_sends_failed_ci_to_the_implementer_and_a_conflict_to_verify_and_w
     assert_eq!(who, ["rerun"]);
 }
 
-/// The kit's own process passes cpt's check (its states, edges, binds and slots).
+/// The kit's own processes pass cpt's check (their states, edges, binds and slots).
 #[test]
 fn the_kits_develop_process_passes_the_check() {
-    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/software-factory/processes/develop.toml");
-    let o = tree::cpt().args(["process", "check", p.to_str().unwrap()]).output().unwrap();
-    let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
-    assert!(o.status.success() && v["ok"] == true, "{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    for file in ["develop.toml", "watch-base.toml"] {
+        let p = kit().join("processes").join(file);
+        let o = tree::cpt().args(["process", "check", p.to_str().unwrap()]).output().unwrap();
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+        assert!(o.status.success() && v["ok"] == true, "{file}: {}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    }
 }
 
 /// An ended matter's tree is released (the process's end asks): one with nothing uncommitted

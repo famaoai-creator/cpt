@@ -165,15 +165,11 @@ impl Facts {
         env.join(self.venv_bin_dir)
     }
 
-    /// Program `name` as found on `path` (a PATH value), without running anything: a name
-    /// with a folder in it is taken as it is. The search is `cpt_client::platform::find_on`'s,
-    /// with this platform's extensions.
+    /// Program `name` as found on `path` (a PATH value), without running anything: an
+    /// absolute path as it is, when it may run; no relative path. The resolution is
+    /// `cpt_client::platform::program`'s, with this platform's extensions.
     pub fn find_on(&self, name: &str, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
-        let p = Path::new(name);
-        if p.components().count() > 1 || p.is_absolute() {
-            return p.is_file().then(|| p.to_path_buf());
-        }
-        cpt_client::platform::find_on_exts(name, path?, self.path_exts)
+        cpt_client::platform::program_exts(name, path, self.path_exts).ok()
     }
 
     /// Program `name` on this process's PATH.
@@ -224,6 +220,7 @@ use cpt_adapter::driver::process as answers;
 
 fn quiet(argv: &[String]) -> Option<std::process::Output> {
     let (program, args) = argv.split_first()?;
+    let program = cpt_client::platform::program_on_path(program).ok()?;
     std::process::Command::new(program).args(args).env("LC_ALL", "C").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().ok()
 }
 
@@ -1113,6 +1110,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = path_layout(dir.path());
         assert_eq!(Facts::host().find_on("p", Some(&path)), Some(dir.path().join("c/p")));
+        // An absolute path when it may run; a relative one never.
+        let c = dir.path().join("c/p");
+        assert_eq!(Facts::host().find_on(c.to_str().unwrap(), None), Some(c.clone()));
+        assert_eq!(Facts::host().find_on(dir.path().join("b/p").to_str().unwrap(), None), None, "no execute bit");
+        assert_eq!(Facts::host().find_on("c/p", Some(dir.path().as_os_str())), None);
+        assert_eq!(Facts::host().find_on("./p", Some(&path)), None);
     }
 
     #[test]

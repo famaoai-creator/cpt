@@ -154,7 +154,9 @@ impl Gate {
     }
 
     fn answer(&self, request: &Value) -> Result<Option<String>, String> {
-        let mut cmd = Command::new(&self.command[0]);
+        // The program on the PATH it is given (this process's): what is resolved is what runs.
+        let program = cpt_client::platform::program_on_path(&self.command[0])?;
+        let mut cmd = Command::new(program);
         cmd.args(&self.command[1..]).env_clear();
         for k in ["PATH", "HOME", "CPT_CONFIG_DIR", "CPT_STATE_DIR"] {
             if let Some(v) = std::env::var_os(k) {
@@ -370,6 +372,26 @@ mod cedar_tests {
         let g = Gate { command: vec![program.display().to_string()], timeout_ms: 5000, points: all_points(), cedar: None, store: None };
         let r = g.ask(&json!({ "point": "tool" })).expect("a cut answer refuses");
         assert!(r.contains("longer than"), "{r}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_runs_only_as_a_program_resolved_to_an_absolute_path() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("gate");
+        std::fs::write(&program, "#!/bin/sh\ncat >/dev/null\necho '{\"decision\":\"allow\"}'\n").unwrap();
+        let g = |command: &str| Gate { command: vec![command.to_owned()], timeout_ms: 5000, points: all_points(), cedar: None, store: None };
+        let abs = program.display().to_string();
+        // Not runnable (no execute bit): refused, not started through a shell's fallback.
+        assert!(g(&abs).ask(&json!({ "point": "tool" })).unwrap().contains("execute bit"));
+        crate::platform::make_executable(&program).unwrap();
+        assert_eq!(g(&abs).ask(&json!({ "point": "tool" })), None);
+        // The same file by a relative path, which leads to it from here: refused.
+        let up: std::path::PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
+        let relative = up.join(program.strip_prefix("/").unwrap());
+        assert!(relative.is_file());
+        let r = g(relative.to_str().unwrap()).ask(&json!({ "point": "tool" })).unwrap();
+        assert!(r.contains("did not answer") && r.contains("relative path"), "{r}");
     }
 
     #[cfg(unix)]

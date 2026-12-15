@@ -104,6 +104,26 @@ fn removing_the_variables_does_not_hide_a_running_agent() {
     assert_eq!((v["session"].clone(), v["by"].clone()), (Value::Bool(true), Value::from("parents")), "{v}");
 }
 
+/// The agent's program is resolved once, to an absolute path, and started by that path: a
+/// bare name on PATH, never a relative path (it would lead wherever cpt runs).
+#[cfg(unix)]
+#[test]
+fn a_launch_starts_the_agent_by_the_absolute_path_it_resolved() {
+    let t = T::new();
+    let bin = t.state.join("bin");
+    let seen = t.state.join("argv0");
+    tree::program(&bin.join("fake-claude"), &format!("#!/bin/sh\nprintf '%s' \"$0\" > '{}'\n", seen.display()));
+    let path = std::env::join_paths(std::iter::once(bin.clone()).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()))).unwrap();
+    let out = t.command(&["run"]).env("CPT_CLAUDE", "fake-claude").env("PATH", &path).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read_to_string(&seen).unwrap(), bin.join("fake-claude").display().to_string());
+    // The same program by a path relative to where cpt runs: refused before anything starts.
+    tree::program(&t.root.join("b/fake-claude"), "#!/bin/sh\nexit 0\n");
+    let out = t.command(&["run"]).env("CPT_CLAUDE", "./fake-claude").output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("CPT_CLAUDE") && err.contains("relative path"), "{err}");
+}
+
 #[test]
 fn require_operator_refuses_a_session_with_kind_people_only() {
     let t = T::new();

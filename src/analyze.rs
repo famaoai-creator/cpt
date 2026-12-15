@@ -185,7 +185,10 @@ pub fn prove_with_config(
 ) -> Result<Report, String> {
     let mut command;
     let (start_hint, error_hint, timeout) = if let Some(builtin) = cpt_adapter::driver::solvers::builtin(which) {
-        command = tokio::process::Command::new(builtin.command);
+        // The solver that was looked for is the one that runs: resolved once, started by its path.
+        let named = builtin.command.to_str().ok_or_else(|| format!("cannot start {which}{}: its path is not text", builtin.start_hint))?;
+        let program = cpt_client::platform::program_on_path(named).map_err(|e| format!("cannot start {which}{}: {e}", builtin.start_hint))?;
+        command = tokio::process::Command::new(program);
         command.args(builtin.args);
         (builtin.start_hint, builtin.error_hint, None)
     } else {
@@ -193,6 +196,7 @@ pub fn prove_with_config(
         let custom = custom_solver(config, state, which)?;
         let SolverProtocol::Smtlib2Stdio = custom.protocol;
         let (program, args) = custom.command.split_first().ok_or("proof solver command is empty")?;
+        let program = cpt_client::platform::program_on_path(program).map_err(|e| format!("proof solver {which:?}: {e}"))?;
         command = tokio::process::Command::new(program);
         command.args(args).current_dir(config).kill_on_drop(true);
         ("", None, Some(CUSTOM_PROOF_TIMEOUT))
