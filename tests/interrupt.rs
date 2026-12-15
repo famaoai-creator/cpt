@@ -250,7 +250,7 @@ fn a_signal_to_cpt_talk_stops_every_member_at_once_and_records_each_end() {
 /// ask's agent it starts its own `cpt mcp`, has it start a peer (`talk_start`), and never
 /// answers its turn; as the peer, it heads its group with a helper in it, answers, and runs on
 /// even once its input is closed. Files in `base`: `mcp.pid`, `peer.pid`, `started`.
-fn talker(t: &tree::Tree) -> PathBuf {
+fn talker(t: &tree::Tree, hold_peer_probe: bool) -> PathBuf {
     t.label("company-b", "company-b", "allow = [\"claude\"]\n[talk]\npeers = 1\n");
     let base = t.base.join("talker");
     fs::create_dir_all(&base).unwrap();
@@ -258,14 +258,22 @@ fn talker(t: &tree::Tree) -> PathBuf {
     let py = format!(
         r#"
 import json, os, subprocess, sys, time
-if "--version" in sys.argv:
-    sys.exit(0)
 BASE, BIN, CPT = {base:?}, {bin:?}, {cpt:?}
 def say(v):
     print(json.dumps(v), flush=True)
-def put(name, text):
+def put(name, text=""):
     open(BASE + "/" + name + ".tmp", "w").write(text)
     os.rename(BASE + "/" + name + ".tmp", BASE + "/" + name)
+if "--version" in sys.argv:
+    if {hold_peer_probe}:
+        parent = subprocess.check_output(["ps", "-o", "args=", "-p", str(os.getppid())], text=True)
+        if "--talk-peer-of" in parent:
+            put("probe.pid", str(os.getpid()))
+            for _ in range(1500):
+                if os.path.exists(BASE + "/probe.release"):
+                    break
+                time.sleep(0.02)
+    sys.exit(0)
 if os.environ.get("CPT_TALK_PEER_OF"):
     put("peer.pid", str(os.getpid()))
     subprocess.Popen(["sleep", "60"])
@@ -290,6 +298,7 @@ time.sleep(60)
         cpt = env!("CARGO_BIN_EXE_cpt"),
         state = t.state.display().to_string(),
         config = t.config.display().to_string(),
+        hold_peer_probe = if hold_peer_probe { "True" } else { "False" },
     );
     fs::write(base.join("agent.py"), py).unwrap();
     tree::program(&bin, &format!("#!/bin/sh\nexec python3 '{}' \"$@\"\n", base.join("agent.py").display()));
@@ -298,7 +307,7 @@ time.sleep(60)
 
 fn a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(kill_mcp_first: bool) {
     let t = tree::Tree::new();
-    let bin = talker(&t);
+    let bin = talker(&t, false);
     let base = bin.parent().unwrap().to_path_buf();
     let mut ask =
         t.cpt("company-b").env("CPT_CLAUDE", &bin).args(["ask", "--llm", "claude", "go"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
@@ -338,6 +347,46 @@ fn a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started_by_their_record() {
 #[test]
 fn the_peers_are_stopped_also_when_the_agent_killed_its_cpt_mcp_first() {
     a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(true);
+}
+
+/// A close in the window between the peer's `cpt run` starting and its launch being recorded
+/// cannot lose the peer: until the record exists the run shares the starter's group, so it
+/// ends with that group. The stand-in holds the peer's version probe while `cpt ask` is
+/// interrupted, then releases it; a run that escaped the group before recording would finish
+/// the probe and record or start the peer afterwards.
+#[test]
+fn a_close_while_a_talk_peers_launch_is_not_recorded_yet_cannot_lose_it() {
+    let t = tree::Tree::new();
+    let bin = talker(&t, true);
+    let base = bin.parent().unwrap().to_path_buf();
+    let mut ask =
+        t.cpt("company-b").env("CPT_CLAUDE", &bin).args(["ask", "--llm", "claude", "go"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    wait_for(&base.join("started"));
+    wait_for(&base.join("probe.pid"));
+    signal(ask.id());
+    let status = ended(&mut ask, Duration::from_secs(15));
+    let out = ask.wait_with_output().unwrap();
+    fs::write(base.join("probe.release"), "").unwrap();
+
+    // A `cpt run` that wrongly escaped the starter's group before recording needs this time
+    // to finish the probe and become the peer.
+    let until = Instant::now() + Duration::from_secs(2);
+    while !base.join("peer.pid").exists() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let started = base.join("peer.pid").exists();
+    if started {
+        let peer: u32 = fs::read_to_string(base.join("peer.pid")).unwrap().trim().parse().unwrap();
+        cpt::platform::stop(peer, cpt::platform::Stop::Tree);
+    }
+    let audit = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap_or_default();
+    let recorded_after_close =
+        audit.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()).any(|e| e["event"] == "start" && e["peer_of"].is_string());
+    assert_eq!(status.code(), Some(130), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!recorded_after_close, "the peer's launch was recorded after its starter's close had already looked");
+    assert!(!started, "the unrecorded peer started after its starter was gone");
+    assert!(ended_as(&t, "cpt ask interrupted"), "cpt ask's own end is recorded");
+    assert_eq!(ends_as(&t, "the session that started it to talk ended"), 0, "there was no recorded peer to end");
 }
 
 /// Stand-ins for a talk peer of each protocol (`claude`: stream-json, `codex`: Codex's

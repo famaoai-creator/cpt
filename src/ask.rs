@@ -223,10 +223,15 @@ fn start(r: &Request, agent_args: &[&str], gate: Option<&str>) -> Result<(Lines,
     }
     cmd.arg("--").args(agent_args).current_dir(r.cwd);
     // The child (`cpt run`, then the agent it becomes) heads its own group, so that ending
-    // it ends what the agent started too. `cpt run` makes no session or group of its own
-    // (only a boxed command's `cpt __session` does, for that command). A terminal's Ctrl-C
-    // now reaches cpt ask alone; the agent learns of it from its input closing.
-    crate::platform::isolate(&mut cmd);
+    // it ends what the agent started too. On unix a talk peer stays in its starter's group
+    // until `cpt run` has recorded its start, and only then moves into a group of its own:
+    // a close of the starter either finds it still in the group it stops, or finds its
+    // record once it has left. Windows stops a tree by parentage, so this ordering is not
+    // needed there. A terminal's Ctrl-C now reaches cpt ask alone; the agent learns of it
+    // from its input closing.
+    if r.peer_of.is_none() || cfg!(not(unix)) {
+        crate::platform::isolate(&mut cmd);
+    }
     let (err, to_err) = std::io::pipe().map_err(|e| format!("cannot start cpt run: {e}"))?;
     cmd.stderr(to_err);
     // `cmd`, with its end of the error pipe, is gone once started: the pipe ends with the child.
@@ -695,9 +700,11 @@ impl Ended {
 /// until the interrupt's time once cpt was interrupted, at once otherwise). Then the talk
 /// peers their launches started (`talk_start` of [`crate::mcp`], each in a group of its own)
 /// are stopped by their record, whatever became of the `cpt mcp` that started them (it is in
-/// the agent's group, so it was just stopped, or its agent ended it before). One
-/// [`CLOSE_GONE`] wait covers all their groups, then each end is recorded, one after
-/// another. Each session's report, in their order.
+/// the agent's group, so it was just stopped, or its agent ended it before). The look for
+/// them waits until the agents' groups are gone: a group sent its signal is not yet empty,
+/// and a peer's `cpt run` dying in it could finish one last write after an earlier look.
+/// One [`CLOSE_GONE`] covers both waits, then each end is recorded, one after another. Each
+/// session's report, in their order.
 pub fn close_all(sessions: Vec<Session>) -> Vec<Result<Asked, String>> {
     let (mut lines, ended): (Vec<Lines>, Vec<Ended>) = sessions.into_iter().map(Session::part).unzip();
     // Closing its input ends the agent (Claude Code, an ACP agent); Codex is stopped, with
@@ -706,7 +713,14 @@ pub fn close_all(sessions: Vec<Session>) -> Vec<Result<Asked, String>> {
         l.close_input();
     }
     crate::stdio_rpc::finish_all(lines, Instant::now() + CLOSE_GRACE);
-    // No more peers start now: what started them was in the groups just stopped.
+    // No more peers start once the groups that started them are gone — but a group sent its
+    // signal is not yet empty, and an unrecorded `cpt run` dying in it could finish one last
+    // write of its start after the look below. The look waits for the groups, then; the
+    // peers' own wait shares what is left of the same CLOSE_GONE, so a close takes it once
+    // at most, however the two waits divide it.
+    let gone_by = Instant::now() + CLOSE_GONE;
+    let agents: Vec<u32> = ended.iter().map(|e| e.pid).collect();
+    crate::life::wait_gone(&agents, gone_by);
     let launches: Vec<Result<Option<crate::life::Run>, String>> = ended.iter().map(Ended::launch).collect();
     let mut trouble = None;
     let mut peers = Vec::new();
@@ -721,8 +735,8 @@ pub fn close_all(sessions: Vec<Session>) -> Vec<Result<Asked, String>> {
     let stopped = crate::life::stop_peers(peers.iter().map(|(_, _, p)| p), crate::interrupt::by().unwrap_or_else(Instant::now));
     // What was stopped is gone a moment later; its end is recorded here, not deferred to a
     // sweep as if something of it were still writing.
-    let pids: Vec<u32> = ended.iter().map(|e| e.pid).chain(stopped).collect();
-    crate::life::wait_gone(&pids, Instant::now() + CLOSE_GONE);
+    let pids: Vec<u32> = agents.iter().copied().chain(stopped).collect();
+    crate::life::wait_gone(&pids, gone_by);
     for (root, state, p) in &peers {
         if let Err(why) = crate::life::record_end(root, state.as_deref(), p, "the session that started it to talk ended") {
             trouble.get_or_insert(format!("cannot record the end of the talk peer {}: {why}", p.run));
