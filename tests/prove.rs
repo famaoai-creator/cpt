@@ -159,3 +159,33 @@ fn a_session_cannot_start_a_custom_solver_from_substituted_config() {
         assert!(String::from_utf8_lossy(&o.stderr).contains("outside cpt run"), "{o:?}");
     }
 }
+
+/// z3 has no time limit of its own: cpt runs it bounded (one deadline for the proof, its
+/// answers capped, its standard error sent nowhere). What it proves is what symcc's own
+/// solver proves with the same z3 (here, declared as the operator's solver).
+#[cfg(unix)]
+#[test]
+fn z3_runs_bounded_and_proves_what_symccs_own_solver_proves() {
+    let Ok(z3) = cpt_client::platform::program_on_path("z3") else {
+        eprintln!("z3 not found: the proof is not run");
+        return;
+    };
+    let t = tempfile::tempdir().unwrap();
+    let p = policy(t.path(), "owner = \"P\"\npacks = []\n[[rule]]\ndecision = \"share\"\nkeys = [\"k\"]\nmode = \"live\"\n", None);
+    let two = "@id(\"share-needs-two-keys\") permit (principal, action == Cpt::Action::\"share\", resource) when { context.keys_named < 2 };";
+    fs::write(
+        t.path().join(cpt::analyze::SOLVERS_FILE),
+        format!("[solvers.local-z3]\nprotocol = \"smtlib2-stdio\"\ncommand = [{}, \"-in\", \"-smt2\"]\n", serde_json::to_string(&z3).unwrap()),
+    )
+    .unwrap();
+    cpt::ext::accept(None, t.path(), t.path(), "person:test").unwrap();
+    let ours = cpt::analyze::prove(&p, Some(two), None, "z3").unwrap();
+    let theirs = cpt::analyze::prove_with_config(&p, Some(two), None, "local-z3", Some((t.path(), t.path()))).unwrap();
+    assert_eq!(ours.solver, "z3");
+    let mut ours = serde_json::to_value(&ours).unwrap();
+    let mut theirs = serde_json::to_value(&theirs).unwrap();
+    ours["solver"] = serde_json::Value::Null;
+    theirs["solver"] = serde_json::Value::Null;
+    assert_eq!(ours, theirs);
+    assert!(ours["checked"].as_u64().unwrap() > 100, "{ours}");
+}

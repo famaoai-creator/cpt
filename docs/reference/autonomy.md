@@ -292,7 +292,7 @@ permit (principal, action == Cpt::Action::"share", resource) when { context has 
 permit (principal, action == Cpt::Action::"share", resource) when { context.keys_named < 2 };
 ```
 
-- **ソルバー**。既定は cvc5（環境変数 `CVC5` にパス、または PATH 上）です。見つからないときは z3 を使います。規則によって z3 が symcc の出力を受け付けない場合は cvc5 を使用してください。`--solver NAME` または環境変数 `CPT_SMT` で選べます。別のソルバーは `<config>/proof-solvers.toml` に宣言し、運用者が `cpt ext accept` で設定を受け入れると、セッション外の自動実行でも選べます。ファイルを変更した場合は、再度受け入れが必要です。証明結果は選んだソルバーの応答に依存するため、信頼できる実行ファイルを絶対パスで指定してください。追加したソルバーには証明全体で120秒の制限があり、超過すると証明はエラーで終了します。
+- **ソルバー**。既定は cvc5（環境変数 `CVC5` にパス、または PATH 上）です。見つからないときは z3 を使います。規則によって z3 が symcc の出力を受け付けない場合は cvc5 を使用してください。`--solver NAME` または環境変数 `CPT_SMT` で選べます。別のソルバーは `<config>/proof-solvers.toml` に宣言し、運用者が `cpt ext accept` で設定を受け入れると、セッション外の自動実行でも選べます。ファイルを変更した場合は、再度受け入れが必要です。証明結果は選んだソルバーの応答に依存するため、信頼できる実行ファイルを絶対パスで指定してください。追加したソルバーには証明全体で120秒の制限があり、超過すると証明はエラーで終了します。z3 にも証明全体で120秒の制限があります（z3 には時間の制限が無いためです。cvc5 は1回の判定ごとに60秒の `--tlimit` が付いているので、変わりません）。超えると z3 を止め、`proof solver "z3" exceeded 120 seconds` で終わります。z3 の答え（モデル）は 16 MiB までで、超えると `proof solver "z3" wrote an answer over 16 MiB, so cpt stopped it` で終わります。z3 の標準エラーは読みません。時間は設定では変えられません。
 
   ```toml
   [solvers.my-solver]

@@ -16,7 +16,7 @@
 
 use crate::autonomy::{as_cedar, Mode, Policy};
 use cedar_policy::{PolicySet, RequestEnv, Schema};
-use cedar_policy_symcc::solver::LocalSolver;
+use cedar_policy_symcc::solver::{LocalSolver, Solver};
 use cedar_policy_symcc::{CedarSymCompiler, CompiledPolicy, CompiledPolicySet, CompiledSchema};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -24,9 +24,10 @@ use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 
+mod solver;
+
 pub const PROPERTIES_FILE: &str = "autonomy.properties.cedar";
 pub const SOLVERS_FILE: &str = "proof-solvers.toml";
-const CUSTOM_PROOF_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Finding {
@@ -175,6 +176,15 @@ pub fn prove(p: &Policy, properties: Option<&str>, gate: Option<&str>, which: &s
     prove_with_config(p, properties, gate, which, None)
 }
 
+/// How the proof's solver is started.
+enum Start {
+    /// symcc's own solver (a built-in with a time limit of its own, or the operator's, bounded
+    /// by `timeout` when given).
+    Local(tokio::process::Command, Option<Duration>),
+    /// cpt's bounded solver ([`solver::Bounded`]): a built-in with no time limit of its own.
+    Bounded(std::process::Command),
+}
+
 /// Run a proof using a built-in solver or an executable declared in the operator's config.
 pub fn prove_with_config(
     p: &Policy,
@@ -183,40 +193,65 @@ pub fn prove_with_config(
     which: &str,
     config_and_state: Option<(&Path, &Path)>,
 ) -> Result<Report, String> {
-    let mut command;
-    let (start_hint, error_hint, timeout) = if let Some(builtin) = cpt_adapter::driver::solvers::builtin(which) {
+    let (start, start_hint, error_hint) = if let Some(builtin) = cpt_adapter::driver::solvers::builtin(which) {
         // The solver that was looked for is the one that runs: resolved once, started by its path.
         let named = builtin.command.to_str().ok_or_else(|| format!("cannot start {which}{}: its path is not text", builtin.start_hint))?;
         let program = cpt_client::platform::program_on_path(named).map_err(|e| format!("cannot start {which}{}: {e}", builtin.start_hint))?;
-        command = tokio::process::Command::new(program);
-        command.args(builtin.args);
-        (builtin.start_hint, builtin.error_hint, None)
+        let start = if builtin.bounded {
+            let mut command = std::process::Command::new(program);
+            command.args(builtin.args);
+            Start::Bounded(command)
+        } else {
+            let mut command = tokio::process::Command::new(program);
+            command.args(builtin.args);
+            Start::Local(command, None)
+        };
+        (start, builtin.start_hint, builtin.error_hint)
     } else {
         let (config, state) = config_and_state.ok_or_else(|| format!("unknown built-in proof solver {which:?}"))?;
         let custom = custom_solver(config, state, which)?;
         let SolverProtocol::Smtlib2Stdio = custom.protocol;
         let (program, args) = custom.command.split_first().ok_or("proof solver command is empty")?;
         let program = cpt_client::platform::program_on_path(program).map_err(|e| format!("proof solver {which:?}: {e}"))?;
-        command = tokio::process::Command::new(program);
+        let mut command = tokio::process::Command::new(program);
         command.args(args).current_dir(config).kill_on_drop(true);
-        ("", None, Some(CUSTOM_PROOF_TIMEOUT))
+        (Start::Local(command, Some(solver::DEADLINE)), "", None)
     };
     let rt = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build().map_err(|e| e.to_string())?;
-    rt.block_on(async {
-        let solver = LocalSolver::from_command(&mut command).map_err(|e| format!("cannot start {which}{start_hint}: {e}"))?;
-        let proof = prove_async(p, properties, gate, which, solver);
-        match timeout {
-            Some(limit) => tokio::time::timeout(limit, proof).await.map_err(|_| format!("proof solver {which:?} exceeded {} seconds", limit.as_secs()))?,
-            None => proof.await,
-        }
-    })
-    .map_err(|e| match error_hint {
+    let hinted = |e: String| match error_hint {
         Some(hint) if e.contains("solver error") => format!("{e} ({hint})"),
         _ => e,
-    })
+    };
+    match start {
+        Start::Local(mut command, timeout) => rt
+            .block_on(async {
+                let solver = LocalSolver::from_command(&mut command).map_err(|e| format!("cannot start {which}{start_hint}: {e}"))?;
+                let proof = prove_async(p, properties, gate, which, solver);
+                match timeout {
+                    Some(limit) => {
+                        tokio::time::timeout(limit, proof).await.map_err(|_| format!("proof solver {which:?} exceeded {} seconds", limit.as_secs()))?
+                    }
+                    None => proof.await,
+                }
+            })
+            .map_err(hinted),
+        Start::Bounded(command) => {
+            let solver = solver::Bounded::start(command, which, std::time::Instant::now() + solver::DEADLINE)
+                .map_err(|e| format!("cannot start {which}{start_hint}: {e}"))?;
+            let stopped = solver.stopped();
+            let proof = rt.block_on(prove_async(p, properties, gate, which, solver));
+            // Once cpt stopped the solver (late, an answer too long), that is the proof's
+            // error, said as cpt's: not a check left inconclusive, nor the solver's own error
+            // (with its hint).
+            if let Some(why) = stopped.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                return Err(why);
+            }
+            proof.map_err(hinted)
+        }
+    }
 }
 
-async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, which: &str, solver: LocalSolver) -> Result<Report, String> {
+async fn prove_async(p: &Policy, properties: Option<&str>, gate: Option<&str>, which: &str, solver: impl Solver + Send) -> Result<Report, String> {
     let mut compiler = CedarSymCompiler::new(solver).map_err(|e| e.to_string())?;
     let schema = crate::cedar::Kind::Pack.schema()?;
     let cschema = CompiledSchema::new(&schema).map_err(|e| e.to_string())?;
