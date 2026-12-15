@@ -73,6 +73,14 @@ struct PeerHandle {
     join: Option<std::thread::JoinHandle<()>>,
 }
 
+impl PeerHandle {
+    /// Tell the peer to end: its job closes its session. The job's thread, to join.
+    fn end(mut self) -> Option<std::thread::JoinHandle<()>> {
+        let _ = self.tx.send(PeerCmd::End);
+        self.join.take()
+    }
+}
+
 enum PeerCmd {
     Say(String),
     End,
@@ -938,9 +946,8 @@ impl Server {
             "talk_start" => self.start_peer(&root, me, run, &rules, s("name")?, s("llm")?, s("text")?, a["model"].as_str(), a["effort"].as_str()),
             "talk_end" => {
                 let n = s("name")?;
-                let mut p = self.talks.peers.lock().map_err(|_| "poisoned")?.active.remove(n).ok_or(format!("you started no session '{n}'"))?;
-                let _ = p.tx.send(PeerCmd::End);
-                if let Some(j) = p.join.take() {
+                let p = self.talks.peers.lock().map_err(|_| "poisoned")?.active.remove(n).ok_or(format!("you started no session '{n}'"))?;
+                if let Some(j) = p.end() {
                     self.talks.ending.lock().map_err(|_| "poisoned")?.push(j);
                 }
                 Ok(format!("'{n}' is ending"))
@@ -1137,9 +1144,8 @@ impl Server {
     pub fn end_talks(&self) {
         let peers = std::mem::take(&mut self.talks.peers.lock().unwrap_or_else(|e| e.into_inner()).active);
         let mut joins = std::mem::take(&mut *self.talks.ending.lock().unwrap_or_else(|e| e.into_inner()));
-        for (_, mut p) in peers {
-            let _ = p.tx.send(PeerCmd::End);
-            joins.extend(p.join.take());
+        for (_, p) in peers {
+            joins.extend(p.end());
         }
         for j in joins {
             let _ = j.join();
