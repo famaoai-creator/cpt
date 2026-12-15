@@ -22,7 +22,7 @@ use cpt_adapter::ask_event::{acp_server as acp, AskEvent};
 use cpt_services::act::ANSWER_WAIT;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
-use std::io::{BufRead, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -795,15 +795,18 @@ pub fn main(args: &[&str]) -> Result<(), crate::CptError> {
     let result = match task {
         Some(t) => agent.turn(t).map(|a| println!("{a}")),
         None => {
-            let stdin = std::io::stdin();
+            let mut input = crate::stdio_rpc::Reader::stdin();
             let mut out = Ok(());
             loop {
                 eprint!("> ");
-                let mut line = String::new();
-                match stdin.lock().read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
+                let line = match input.wait() {
+                    Ok(l) => String::from_utf8_lossy(&l).into_owned(),
+                    Err(crate::stdio_rpc::Failure::Ended) => break,
+                    Err(f) => {
+                        out = Err(f.input_text());
+                        break;
+                    }
+                };
                 let line = line.trim();
                 if line.is_empty() {
                     continue;
@@ -854,11 +857,15 @@ fn launched_by_cpt_run(path: &str, c: &Config) -> Result<(), String> {
 /// The Agent Client Protocol on stdio, for `cpt ask`: one session at a time. How its
 /// messages are read and written is the adapter crate's (`cpt_adapter::ask_event::acp_server`).
 fn serve_acp(agent: &mut Agent) -> Result<(), String> {
-    let stdin = std::io::stdin();
+    let mut input = crate::stdio_rpc::Reader::stdin();
     let mut out = std::io::stdout();
     let mut send = |v: Value| -> Result<(), String> { writeln!(out, "{v}").and_then(|_| out.flush()).map_err(|e| e.to_string()) };
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|e| e.to_string())?;
+    loop {
+        let line = match input.wait() {
+            Ok(l) => String::from_utf8(l).map_err(|_| "standard input is not UTF-8 text".to_owned())?,
+            Err(crate::stdio_rpc::Failure::Ended) => break,
+            Err(f) => return Err(f.input_text()),
+        };
         let Some(acp::Incoming { id, request }) = acp::parse(&line) else { continue };
         let result: Result<Value, String> = match request {
             acp::Request::Initialize => Ok(acp::initialized("cpt-agent", env!("CARGO_PKG_VERSION"), true)),

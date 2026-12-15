@@ -122,11 +122,20 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
         print_json("cpt.talk/1", &v);
         return Ok(if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS });
     }
-    // A program runs the talk: one JSON line in per turn, one out.
-    use std::io::BufRead;
+    // A program runs the talk: one JSON line in per turn, one out. A line over the limit ends
+    // the talk (its members closed) with that error.
     let mut out = std::io::stdout();
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
+    let mut input = cpt::stdio_rpc::Reader::stdin();
+    let mut failed = None;
+    loop {
+        let line = match input.wait() {
+            Ok(l) => String::from_utf8_lossy(&l).into_owned(),
+            Err(cpt::stdio_rpc::Failure::Ended) => break,
+            Err(f) => {
+                failed = Some(f.input_text());
+                break;
+            }
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -148,5 +157,8 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     }
     let report = talk.close()?;
     writeln!(out, "{}", json!({ "done": report })).map_err(|e| e.to_string())?;
-    Ok(ExitCode::SUCCESS)
+    match failed {
+        Some(e) => Err(e.into()),
+        None => Ok(ExitCode::SUCCESS),
+    }
 }

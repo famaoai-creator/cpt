@@ -71,6 +71,16 @@ impl Failure {
             Failure::Interrupted => format!("cpt was interrupted while {who} had not answered {method}"),
         }
     }
+
+    /// The failure of a line read from cpt's own standard input ([`Reader::stdin`]), in words.
+    pub fn input_text(&self) -> String {
+        match self {
+            Failure::TooLong => format!("a line over {} MiB on standard input", LINE_LIMIT >> 20),
+            Failure::Interrupted => "cpt was interrupted while it read its standard input".to_owned(),
+            Failure::Ended | Failure::Late => "standard input ended".to_owned(),
+            Failure::Answered(e) | Failure::Write(e) => format!("standard input: {e}"),
+        }
+    }
 }
 
 enum Line {
@@ -93,6 +103,44 @@ impl Reader {
         Reader { lines }
     }
 
+    /// Read `from` (a program's output) on a thread of its own, at most [`READ_QUEUE`] lines
+    /// ahead of the caller.
+    pub fn of(from: impl Read + Send + 'static) -> Reader {
+        Reader::new(from, READ_QUEUE)
+    }
+
+    /// cpt's own standard input, for a command a program drives a line at a time (`cpt mcp`,
+    /// `cpt talk --stdin`, `cpt agent`): each line at most [`LINE_LIMIT`] bytes, a longer one
+    /// refused, not cut. One line at most is read ahead (a queue of one), so what waits in
+    /// memory stays within two lines. Make one per process: its thread reads stdin to its end.
+    pub fn stdin() -> Reader {
+        Reader::new(std::io::stdin(), 1)
+    }
+
+    /// The next line, however long it takes: [`Failure::Ended`] at the end of the source,
+    /// [`Failure::TooLong`], or [`Failure::Interrupted`] within [`SLICE`] of cpt's interrupt.
+    /// (No deadline is made up for it: an `Instant` far ahead may overflow.)
+    pub fn wait(&mut self) -> Result<Vec<u8>, Failure> {
+        loop {
+            if let Some(got) = self.take(SLICE) {
+                return got;
+            }
+        }
+    }
+
+    /// A line, an end or an interrupt within `slice`; `None` if none came.
+    fn take(&mut self, slice: Duration) -> Option<Result<Vec<u8>, Failure>> {
+        if crate::interrupt::by().is_some() {
+            return Some(Err(Failure::Interrupted));
+        }
+        match self.lines.recv_timeout(slice) {
+            Ok(Line::Text(l)) => Some(Ok(l)),
+            Ok(Line::TooLong) => Some(Err(Failure::TooLong)),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => Some(Err(Failure::Ended)),
+        }
+    }
+
     /// The next line (without its newline), waiting until `until` at most:
     /// [`Failure::Late`] then, [`Failure::Ended`] once the source is closed,
     /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it),
@@ -108,11 +156,8 @@ impl Reader {
             if left.is_zero() {
                 return Err(Failure::Late);
             }
-            match self.lines.recv_timeout(left.min(SLICE)) {
-                Ok(Line::Text(l)) => return Ok(l),
-                Ok(Line::TooLong) => return Err(Failure::TooLong),
-                Err(RecvTimeoutError::Timeout) => {}
-                Err(RecvTimeoutError::Disconnected) => return Err(Failure::Ended),
+            if let Some(got) = self.take(left.min(SLICE)) {
+                return got;
             }
         }
     }
@@ -513,6 +558,20 @@ mod tests {
         std::thread::sleep(Duration::from_millis(1500));
         assert!(!left.exists(), "what it started was stopped when it was found ended");
         assert_eq!(lines.finish(Duration::ZERO).and_then(|s| s.code()), Some(4), "its own status");
+    }
+
+    #[test]
+    fn a_reader_with_no_deadline_takes_lines_to_the_end_and_refuses_one_over_the_limit() {
+        let input = format!("one\r\ntwo\n{}\nthree\n", "x".repeat(LINE_LIMIT + 1));
+        let mut r = Reader::new(std::io::Cursor::new(input.into_bytes()), 1);
+        assert_eq!(r.wait(), Ok(b"one\r".to_vec()));
+        assert_eq!(r.wait(), Ok(b"two".to_vec()));
+        assert_eq!(r.wait(), Err(Failure::TooLong), "refused, not cut");
+        assert_eq!(r.wait(), Err(Failure::Ended), "nothing is read past it");
+        assert_eq!(Failure::TooLong.input_text(), "a line over 64 MiB on standard input");
+        let mut r = Reader::new(std::io::Cursor::new(b"last".to_vec()), 1);
+        assert_eq!(r.wait(), Ok(b"last".to_vec()), "a last line without its newline");
+        assert_eq!(r.wait(), Err(Failure::Ended));
     }
 
     #[test]

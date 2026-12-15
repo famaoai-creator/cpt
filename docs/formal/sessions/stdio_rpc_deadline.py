@@ -3,7 +3,8 @@ however many lines it streams.
 
 Code: src/stdio_rpc.rs `Lines::send_line`, `Lines::next`, `write_lines`, `read_lines`,
   `Session::request`; src/ask.rs `Rpc::call`, `stream_json_turn` (cpt ask over the same `Lines`);
-  src/interrupt.rs `by` (read by `Lines::next`)
+  src/interrupt.rs `by` (read by `Lines::next`); src/stdio_rpc.rs `Reader::stdin`, `Reader::wait` (cpt's own
+  standard input: the same reader and line limit, with no deadline; D4 as before)
 Property: however the program behaves (reads what cpt writes or never does; answers, stays
   silent, or asks requests of its own that cpt declines), a request returns by the deadline
   (D1) and the lines waiting to be written never exceed the write queue (D2). A program that
