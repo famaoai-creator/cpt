@@ -2,7 +2,7 @@
 failing, with nothing about to be merged; once per break, whoever sees it first.
 
 Code: kits/software-factory/processes/watch-base.toml (the states `look`, `watch`, `broken`),
-  kits/software-factory/bin/dev-mcp.py `watch_base`, `first_to_tell`, `merge_notes`,
+  kits/software-factory/bin/dev-mcp.py `watch_base`, `first_to_tell`, `base_checks`,
   kits/software-factory/bin/gh-review.py `base_of` (the fact base.checks of a watch)
 Property: the person is told at most once of a break (W1); the watch never rests in `broken`
   while the base fails in a break nobody was told of: a later break is told too (W2); nobody is
@@ -13,14 +13,14 @@ Result: holds in every reachable state (running it prints how many). Each of the
 State: what the base's newest ended checks say (passed, failed, unknown: not ended, not run or
 not to be read), which break it is in, how many times the person was told of each break, which
 breaks are recorded as told (base.told), whether anyone was told while the base did not fail,
-where the watch is, and where one other matter about to be merged is.
+where the watch is, and where one post-merge matter is.
 
 Steps:
   github:   the base breaks (a new failing commit), is repaired, or cannot be known for a while.
   person:   lifts a hold.
-  source:   base.checks for the watch (watch, broken) and for the matter (wait_base).
+  source:   base.checks for the watch (watch, broken).
   cpt:      the edges of watch-base.toml; watch_base is asked on entering look and when its hold
-            is lifted; merge_notes on entering read_merge. Each records the failing commit
+            is lifted; base_checks after a merge. Each records the failing commit
             before it tells (one step: the record is locked).
 
 Known-bad variants: no record of what was told (the watch and the matter each tell: W1); broken
@@ -29,7 +29,7 @@ know for a failing one (W3).
 
 Limits: two breaks, one other matter. The source looks at every pass before the base breaks
 again (it looks every 10 minutes): a base repaired and broken again between two of its looks is
-one break to the watch, and that second break is told only by a matter about to be merged (W2
+one break to the watch, and a post-merge check may still report it (W2
 does not cover it). A newer commit that fails while the base still fails is
 the same break here, as the watch treats it (told once until the base passes again); develop's
 matters may still tell of that newer commit. What the hold's reason says (the commit, the jobs,
@@ -94,18 +94,12 @@ def model(once=True, back=True, strict=True):
             go("base.checks failed: look", w="look")
         elif w == "broken" and back and base == "passed" and not unseen:
             go("base.checks passed: watch", w="watch")
-        # The other matter: read_merge, wait_base.
-        if other == "idle":
-            go("pr.checks passed: read_merge", other="read_merge")
-        elif other == "read_merge":
-            if base != "failed":
-                go("merge_notes: merged or again", other="idle")
-            elif not tell("merge_notes: an error, held, told", other="held"):
-                go("merge_notes: base", other="wait_base")
-        elif other == "wait_base" and base == "passed":
-            go("base.checks passed: review", other="idle")
+        # Only a post-merge check shares the watch's notification record.
+        if other == "idle" and base == "failed":
+            if not tell("base_checks: held, told", other="held"):
+                go("base_checks: already told", other="done")
         elif other == "held":
-            go("the person lifts the matter's hold", other="read_merge")
+            go("the matter's hold is lifted", other="done")
         return out
 
     def invariant(s):

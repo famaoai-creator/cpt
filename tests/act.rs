@@ -1463,6 +1463,76 @@ fn the_hold_for_a_states_failed_do_says_what_the_connector_said() {
     assert!(recorded["value"]["summary"].as_str().unwrap().starts_with("missing permission: "), "{recorded}");
 }
 
+/// A state's `lift`: the hold cpt put because the state's write ended in error with the declared
+/// words is lifted by cpt, logged with who and why, once the declared source says what it waited
+/// for has ended (not while it still fails); the write is then asked again. A person's hold
+/// with the same words stays.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_hold_for_an_error_that_has_ended_is_lifted_by_cpt_and_no_other_hold_is() {
+    let t = T::new();
+    t.use_process(&SHIP.replace("do = \"fake:merge\"\n", LIFT));
+    let script = t.base.join("bin/source");
+    // Its answer beside it: the box lets it read its own folder.
+    tree::program(&script, &format!("#!/bin/sh\ncat {}\n", t.base.join("bin/base.json").display()));
+    let sha = cpt::runtime::sha256_file(&script).unwrap();
+    fs::write(t.config.join("sources.toml"), format!("[source.gh]\ncommand = [\"{}\"]\nsha256 = \"{sha}\"\nevery = \"0s\"\n", script.display())).unwrap();
+    let base = |state: &str| {
+        fs::write(t.base.join("bin/base.json"), format!("{{\"facts\":[{{\"name\":\"base.checks\",\"value\":{{\"state\":\"{state}\"}}}}]}}")).unwrap()
+    };
+    base("failed");
+    let connection = fs::read_to_string(t.config.join("connections.toml")).unwrap();
+    fs::write(t.config.join("connections.toml"), connection.replace("\"merge\" = \"irreversible\"", "\"merge\" = \"reversible\"")).unwrap();
+    let w = t.opened();
+    t.launch("r1", Some(&w));
+    t.policy("[[rule]]\ndecision = \"act\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    assert!(text(&t.call("r1", "create_issue", json!({ "title": "x" }))).contains("number"));
+    // The base fails: the merge's connector says so as an error, and cpt holds the matter.
+    let failed = format!("\"isError\": True, \"structuredContent\": {}", json!({ "status": "error", "summary": "main itself fails at 111111111111 (linux)" }));
+    fs::write(t.base.join("fake.py"), FAKE.replace("\"isError\": False", &failed)).unwrap();
+    let merges = || t.seen().iter().filter(|s| s["tool"] == "merge").count();
+    let show = || t.cpt(&["matter", "show", "company-b/m1"]).1;
+    let tick = || {
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        t.cpt(&["matter", "tick"]);
+    };
+    for _ in 0..2 {
+        tick();
+    }
+    let m = show();
+    assert!(m["state"] == "merge" && m["held"]["reason"].as_str().unwrap().contains("itself fails at"), "{m}");
+    // Still failing: held.
+    tick();
+    assert!(show()["held"].is_object(), "{}", show());
+    assert_eq!(merges(), 1);
+    // It passes: cpt lifts the hold, and says who and why.
+    fs::write(t.base.join("fake.py"), FAKE.replace("\"isError\": False", "\"isError\": False, \"structuredContent\": {\"status\": \"success\"}")).unwrap();
+    base("passed");
+    tick();
+    assert!(show()["held"].is_null(), "{}", show());
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let lifted = log.iter().find(|l| l["event"] == "unhold" && l["scope"] == "matter:company-b/m1").expect("an unhold in the log");
+    assert!(lifted["by"] == "cpt" && lifted["reason"].as_str().unwrap().contains("base.checks"), "{lifted}");
+    assert_eq!(merges(), 1, "lifted, not yet asked");
+    // A person's hold, with the same words, is the person's to lift.
+    let words = "its state's write (do) ended in error; fake:merge said: main itself fails at 111111111111";
+    assert!(cpt::autonomy::hold(&t.root, &t.state, "matter:company-b/m1", words, "person:test").unwrap());
+    tick();
+    let holder = || cpt::autonomy::holds(&t.state).unwrap().into_iter().find(|h| h.scope == "matter:company-b/m1").map(|h| h.by);
+    assert_eq!((holder().as_deref(), merges()), (Some("person:test"), 1));
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "matter:company-b/m1", "test").unwrap());
+    // Lifted after its answer: the merge is asked again, and goes through.
+    tick();
+    tick();
+    let m = show();
+    assert_eq!((m["state"].as_str(), merges()), (Some("done"), 2), "{m}");
+}
+
+/// A `lift` for the state `merge` of [`SHIP`]: put in place of its `do` line.
+#[cfg(target_os = "macos")]
+const LIFT: &str = "do = \"fake:merge\"\nlift = { fact = \"base.checks\", is = { state = \"passed\" }, said = \"itself fails at\" }\n\
+                    [fact.\"base.checks\"]\nfrom = \"source:gh\"\n";
+
 /// The software-factory kit as its `[request]` is adopted: while it implements, the session
 /// tests and checks its own matter's tree, and nothing else; what it is answered there does
 /// not stand in for cpt's own full run.
