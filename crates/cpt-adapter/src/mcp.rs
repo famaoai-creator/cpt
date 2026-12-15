@@ -100,6 +100,22 @@ pub enum Unclassified {
     DuplicateKey,
 }
 
+/// JSON-RPC's error code for a line that is not JSON.
+pub const PARSE_ERROR: i64 = -32700;
+/// JSON-RPC's error code for JSON that is not a request it takes (a batch, not an object, a
+/// key twice).
+pub const INVALID_REQUEST: i64 = -32600;
+
+impl Unclassified {
+    /// The JSON-RPC error code to answer it with.
+    pub fn code(self) -> i64 {
+        match self {
+            Unclassified::NotJson => PARSE_ERROR,
+            Unclassified::Batch | Unclassified::NotObject | Unclassified::DuplicateKey => INVALID_REQUEST,
+        }
+    }
+}
+
 impl std::fmt::Display for Unclassified {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -259,5 +275,13 @@ mod tests {
         // Too deep for serde_json is not JSON cpt reads.
         let deep = format!("{{\"a\":{}1{}}}", "[".repeat(200), "]".repeat(200));
         assert_eq!(message(deep.as_bytes()), Err(Unclassified::NotJson));
+    }
+
+    #[test]
+    fn each_unclassified_line_has_its_json_rpc_code() {
+        assert_eq!(Unclassified::NotJson.code(), -32700);
+        for why in [Unclassified::Batch, Unclassified::NotObject, Unclassified::DuplicateKey] {
+            assert_eq!(why.code(), -32600, "{why}");
+        }
     }
 }
