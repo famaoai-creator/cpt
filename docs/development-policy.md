@@ -44,7 +44,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
 | MCP の stdio JSON-RPC のメッセージの形とプロトコルの版（`MCP_PROTOCOL_VERSION`） | `cpt_adapter::mcp`（プログラムの起動、行の上限、期限、止めることはホストの `src/stdio_rpc.rs` だけ） |
 | 同梱するツールのレシピ | `crates/cpt-adapter/tool-runtimes/` と `cpt_adapter::driver::runtimes::BUNDLED`（形式は中核のまま） |
 | 知覚エンジンの宣言と組み込みの登録順 | `crates/cpt-perception`（ツールごとの呼び方の表、OCR helper、組み込みの知覚ドライバーを含む） |
-| PATH からプログラムを探す | `cpt_client::platform::find_on`（絶対パスのフォルダだけを PATH の順に、Unix は実行ビットのある通常ファイル、Windows は PATHEXT の拡張子も試す。フォルダを含む名前は探さない。中核の `platform::Facts::find`・`find_on`、拡張の案の検査（`proposal::paths_in` に渡す）、ピンの照合と起動、`Cpt::installed`、Console、ブラウザが使う。確かめるものと動かすものが同じプログラムになる。`tests/boundaries.rs` と `docs/formal/boundaries/path_lookup.py` が確かめる） |
+| PATH からプログラムを探す | `cpt_client::platform::find_on`、起動するプログラムを絶対パスに決める `cpt_client::platform::program`（絶対パスのフォルダだけを PATH の順に、Unix は実行ビットのある通常ファイル、Windows は PATHEXT の拡張子も試す。フォルダを含む名前は探さない。中核の `platform::Facts::find`・`find_on`、拡張の案の検査（`proposal::paths_in`。名前だけのプログラムは断り、見つけた絶対パスを示す）、ピンの照合と起動、`Cpt::installed`、Console、ブラウザが使う。確かめるものと動かすものが同じプログラムになる。`tests/boundaries.rs` と `docs/formal/boundaries/path_lookup.py` が確かめる） |
 
 これらのツール名が中核に現れないことは、`tests/boundaries.rs` の `the_core_names_no_tool_it_left_to_an_extension_point` が確かめます（例外はありません）。新しくツール固有の処理が要るときも、中核に書かず、まず一般的な入口を足します。
 

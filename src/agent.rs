@@ -162,7 +162,10 @@ struct Server {
 impl Server {
     fn start(name: &str, def: &Value) -> Result<Self, String> {
         let command = def["command"].as_str().ok_or_else(|| format!("MCP server '{name}': cpt's agent starts local servers only"))?;
-        let mut cmd = Command::new(command);
+        // Found on the PATH the server gets: its own setting's, else this process's.
+        let path = def["env"]["PATH"].as_str().map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
+        let program = cpt_client::platform::program(command, path.as_deref()).map_err(|e| format!("MCP server '{name}': {e}"))?;
+        let mut cmd = Command::new(program);
         cmd.args(def["args"].as_array().into_iter().flatten().filter_map(Value::as_str));
         for (k, v) in def["env"].as_object().into_iter().flatten() {
             if let Some(v) = v.as_str() {
@@ -270,7 +273,8 @@ fn new_id() -> String {
 /// group and shares cpt's stderr, so one that asks for a password at the terminal can; at
 /// the deadline it is stopped.
 fn key_from(prog: &str, args: &[String], deadline: Duration) -> Result<String, String> {
-    let mut c = Command::new(prog);
+    let program = cpt_client::platform::program_on_path(prog).map_err(|e| format!("key_command: {e}"))?;
+    let mut c = Command::new(program);
     c.args(args);
     let bounds = crate::runtime::Bounds { group: false, ..crate::runtime::Bounds::new(Some(deadline), KEY_OUTPUT) };
     let ran = crate::runtime::run_bounded(c, bounds).map_err(|e| format!("key_command {prog}: {e}"))?;

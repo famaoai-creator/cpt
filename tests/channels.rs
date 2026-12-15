@@ -464,6 +464,8 @@ fn an_extension_is_listed_with_its_pin_and_a_program_channel_runs_only_while_its
     let t = T::new(OPS);
     let prog = t.config.join("bin/chan.py");
     t.w(&prog, PROGRAM);
+    // Pinned below, it is the program itself: one the OS may run.
+    cpt::platform::make_executable(&prog).unwrap();
     let sha = cpt::runtime::sha256_file(&prog).unwrap();
     let py = cpt::platform::Facts::host().find("python3").unwrap();
     t.w(

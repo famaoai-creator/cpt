@@ -92,7 +92,7 @@ impl Use {
     pub fn open(adapter: &'static dyn Adapter, state_dir: &Path, compartment: &crate::CompartmentId) -> Result<Use, String> {
         let h = adapter.hosted().ok_or("this agent's sign-in reaches no connectors cpt can use")?;
         let d = adapter.describe();
-        let program = crate::adapter::program_path(adapter).ok_or_else(|| format!("{} ({}) is not installed on this machine", d.display, d.program))?;
+        let program = crate::adapter::program_to_run(adapter, None)?;
         if !signed_in(adapter, &h, state_dir, compartment) {
             return Err(format!(
                 "'{compartment}' has not signed in to {} here: a person adds '{}' to its label's allow if needed, runs cpt run --llm {} in it and signs in",

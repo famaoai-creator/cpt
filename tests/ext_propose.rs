@@ -274,28 +274,63 @@ fn a_proposed_grant_never_names_a_program_in_the_tree_or_cpts_folders() {
 }
 
 #[test]
-fn a_proposed_grant_gives_programs_by_absolute_path_and_the_queue_flags_words_that_are_programs() {
+fn a_proposed_grant_gives_programs_by_absolute_path_and_the_queue_flags_relative_paths() {
     let t = T::new();
     cpt::ext::standing(Some(&t.root), &t.config, &t.state).unwrap();
-    // Relative to a home or the current folder, or a command that is not absolute: refused.
+    // Relative to a home or the current folder, or a program that is not absolute: refused.
     for (line, shown) in [
         ("keep_awake = \"~/bin/awake\"\n", "~/bin/awake"),
         ("keep_awake = \"./awake.sh\"\n", "./awake.sh"),
         ("ffmpeg = \"../bin/ffmpeg\"\n", "../bin/ffmpeg"),
-        ("command = [\"python3\", \"x.py\"]\n", "python3"),
         ("command = \"bin/worker\"\n", "bin/worker"),
     ] {
         let err = t.propose(&format!("{line}{}", grant("[\"company-a\"]")), "why").unwrap_err();
         assert!(err.contains(shown) && err.contains("give the absolute path"), "{err}");
     }
-    // Absolute: proposed. A word that is a program on PATH, and a relative path, are named in
-    // the queue for the person.
-    let text = format!("ffmpeg = \"/opt/homebrew/bin/ffmpeg\"\nkeep_awake = \"sh\"\noutput = \"work/meetings\"\n{}", grant("[\"company-a\"]"));
+    // Absolute: proposed. A relative path is named in the queue for the person; an ordinary
+    // word is not, even when a program of that name is on PATH.
+    let text = format!("ffmpeg = \"/opt/homebrew/bin/ffmpeg\"\nstream_input = \"sh\"\nmode = \"sh\"\noutput = \"work/meetings\"\n{}", grant("[\"company-a\"]"));
     let p = t.propose(&text, "record").unwrap();
     let qs = cpt::queue::sync(&t.root, &t.state, 2).unwrap();
     let q = qs.iter().find(|q| q.subject == format!("proposal:{}", p.id)).expect("in the queue");
     let title = q.title.own().expect("a proposal is the compartment's own");
     assert!(title.contains("NAMES PATHS") && title.contains("/opt/homebrew/bin/ffmpeg"), "{title}");
-    assert!(title.contains("NOT ABSOLUTE") && title.contains("sh (/") && title.contains("work/meetings"), "{title}");
+    assert!(title.contains("NOT ABSOLUTE") && title.contains("work/meetings") && !title.contains("sh (/"), "{title}");
     assert!(!title.contains("only-in-the-body.example (") && !title.contains("weekly ("), "{title}");
+}
+
+#[test]
+fn a_proposed_grant_never_names_a_program_by_bare_name_and_the_error_gives_its_path() {
+    let t = T::new();
+    cpt::ext::standing(Some(&t.root), &t.config, &t.state).unwrap();
+    // The path the host finds for `sh` on PATH, as the error must name it.
+    let sh = cpt::platform::Facts::host().find("sh").expect("sh is on PATH");
+    for line in ["keep_awake = \"sh\"\n", "command = [\"sh\", \"-c\", \"true\"]\n", "[worker]\nprogram = \"sh\"\n", "ffmpeg = \"sh\"\n"] {
+        let text = if line.starts_with('[') { format!("{}{line}", grant("[\"company-a\"]")) } else { format!("{line}{}", grant("[\"company-a\"]")) };
+        let err = t.propose(&text, "why").unwrap_err();
+        assert!(err.contains(&format!("sh names {}: write that path instead", sh.display())), "{line}: {err}");
+    }
+    // Not on PATH: the error says so.
+    let err = t.propose(&format!("keep_awake = \"no-such-program-cpt-test\"\n{}", grant("[\"company-a\"]")), "why").unwrap_err();
+    assert!(err.contains("no-such-program-cpt-test is not found on PATH"), "{err}");
+    // The absolute path the error gave is proposed.
+    t.propose(&format!("keep_awake = '{}'\n{}", sh.display(), grant("[\"company-a\"]")), "why").unwrap();
+}
+
+#[test]
+fn ext_check_warns_of_an_accepted_grant_that_names_a_program_by_bare_name() {
+    let t = T::new();
+    // Written (and accepted) before proposals refused bare names.
+    t.w(&t.file(), &format!("keep_awake = \"sh\"\nmode = \"sh\"\n{}", grant("[\"company-a\"]")));
+    let sh = cpt::platform::Facts::host().find("sh").expect("sh is on PATH");
+    let (ok, out, err) = t.cpt_in("", &["ext", "check"], None);
+    assert!(ok, "a warning does not fail the check: {out} {err}");
+    let warnings = out["warnings"].as_array().expect("warnings");
+    assert_eq!(warnings.len(), 1, "only the program setting, not the ordinary word: {out}");
+    let w = warnings[0].as_str().unwrap();
+    assert!(w.contains("extension 'media'") && w.contains(&format!("sh names {}: write that path instead", sh.display())), "{w}");
+    // Given by its absolute path: nothing to warn of.
+    t.w(&t.file(), &format!("keep_awake = '{}'\n{}", sh.display(), grant("[\"company-a\"]")));
+    let (ok, out, _) = t.cpt_in("", &["ext", "check"], None);
+    assert!(ok && out["warnings"] == json!([]), "{out}");
 }

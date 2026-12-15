@@ -411,7 +411,11 @@ impl Prog {
                 let (cmd, g) = cpt_client::pinned::pinned_command(prog, sha)?;
                 (cmd, Some(g))
             }
-            None => (std::process::Command::new(prog), None),
+            None => {
+                // Found on the PATH it gets: its own setting's, else this process's.
+                let path = self.program.env.get("PATH").map(std::ffi::OsString::from).or_else(|| std::env::var_os("PATH"));
+                (std::process::Command::new(cpt_client::platform::program(prog, path.as_deref())?), None)
+            }
         };
         // What it needs and no more: not the person's environment (other tokens, keys).
         c.args(args);
