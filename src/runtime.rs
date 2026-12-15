@@ -945,12 +945,28 @@ pub struct Bounds<'a> {
     /// a deadline (the gate's, a hook's) holds as it is. [`STOP_GRACE`] for a program that
     /// stops others in turn.
     pub ask: Duration,
+    /// Once cpt is interrupted, return what it wrote until it was ended, with
+    /// [`Ran::interrupted`], instead of the error [`INTERRUPTED`]: its output is waited for
+    /// as after any end, within [`Bounds::grace`]. For a caller that keeps a run's output
+    /// as a record (cpt-eval); one that decides from the output reads
+    /// [`Ran::whole_stdout`], which refuses it.
+    pub keep_on_interrupt: bool,
 }
 
 impl Bounds<'static> {
     /// A deadline of `limit`, at most `output` bytes kept per stream, no stdin.
     pub fn new(limit: Option<Duration>, output: usize) -> Self {
-        Bounds { time: limit, output, stdin: Stdin::Null, check: &|| Ok(()), group: true, end_leftovers: false, grace: LEFTOVER_GRACE, ask: Duration::ZERO }
+        Bounds {
+            time: limit,
+            output,
+            stdin: Stdin::Null,
+            check: &|| Ok(()),
+            group: true,
+            end_leftovers: false,
+            grace: LEFTOVER_GRACE,
+            ask: Duration::ZERO,
+            keep_on_interrupt: false,
+        }
     }
 }
 
@@ -959,6 +975,9 @@ impl Bounds<'static> {
 pub struct Ran {
     pub output: std::process::Output,
     pub timed_out: bool,
+    /// cpt was interrupted and ended it ([`Bounds::keep_on_interrupt`]): the output is what
+    /// it wrote until then.
+    pub interrupted: bool,
     /// The streams whose kept output is not all the program wrote: over [`Bounds::output`],
     /// or held open past [`Bounds::grace`]. A cut stream is never read as an answer.
     pub truncated: Truncated,
@@ -977,6 +996,9 @@ impl Ran {
     pub fn whole_stdout(&self) -> Result<&[u8], String> {
         if self.timed_out {
             return Err("it did not end within its deadline".into());
+        }
+        if self.interrupted {
+            return Err("it was stopped when cpt was interrupted".into());
         }
         if self.truncated.stdout {
             return Err("its output was cut (over the limit, or held open after it ended)".into());
@@ -1052,17 +1074,21 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     let (out, out_reader) = read(child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
     let (err, err_reader) = read(child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>));
     let deadline = b.time.map(|t| std::time::Instant::now() + t);
-    let (status, timed_out) = loop {
-        // Interrupted: it is ended as at its deadline (asked first, given `b.ask`), and the
-        // call ends without waiting for what it left.
+    let (status, timed_out, interrupted) = loop {
+        // Interrupted: it is ended as at its deadline (asked first, given `b.ask`). The call
+        // then ends without waiting for what it left, or, keeping the output, waits for it
+        // as after any end: within the grace, so what holds the pipes cannot hold the call.
         if crate::interrupt::by().is_some() {
-            let _ = crate::platform::end(&mut child, std::time::Instant::now() + b.ask);
-            return Err(INTERRUPTED.into());
+            let ended = crate::platform::end(&mut child, std::time::Instant::now() + b.ask);
+            match ended {
+                Ok(s) if b.keep_on_interrupt => break (s, false, true),
+                _ => return Err(INTERRUPTED.into()),
+            }
         }
         match (b.check)().and_then(|()| child.try_wait().map_err(|e| e.to_string())) {
-            Ok(Some(s)) => break (s, false),
+            Ok(Some(s)) => break (s, false, false),
             Ok(None) if deadline.is_some_and(|d| std::time::Instant::now() >= d) => {
-                break (crate::platform::end(&mut child, std::time::Instant::now() + b.ask).map_err(|e| e.to_string())?, true)
+                break (crate::platform::end(&mut child, std::time::Instant::now() + b.ask).map_err(|e| e.to_string())?, true, false)
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(20)),
             Err(e) => {
@@ -1099,7 +1125,7 @@ pub fn run_bounded(mut c: Command, b: Bounds<'_>) -> Result<Ran, String> {
     };
     let (stdout, out_cut) = take(&out, held.0);
     let (stderr, err_cut) = take(&err, held.1);
-    Ok(Ran { output: std::process::Output { status, stdout, stderr }, timed_out, truncated: Truncated { stdout: out_cut, stderr: err_cut } })
+    Ok(Ran { output: std::process::Output { status, stdout, stderr }, timed_out, interrupted, truncated: Truncated { stdout: out_cut, stderr: err_cut } })
 }
 
 /// Run `c`, stopping it and what it started if it takes longer than `limit` (an error).
@@ -1152,6 +1178,43 @@ mod tests {
         // The convenience form calls a timeout an error.
         let e = output_within(sh("sleep 30"), Duration::from_millis(300)).unwrap_err();
         assert!(e.contains("took longer than"), "{e}");
+    }
+
+    /// Once cpt is interrupted, a run that keeps its output is asked to end as at its
+    /// deadline, and what it wrote (also once asked) is returned, marked interrupted and
+    /// refused as an answer. The signal is cpt's own, so the test runs in a child process
+    /// of the test binary: the flag it sets would stop every other test here.
+    #[cfg(unix)]
+    #[test]
+    fn an_interrupted_run_that_keeps_its_output_returns_what_it_wrote() {
+        const CHILD: &str = "CPT_TEST_INTERRUPTED_RUN";
+        if std::env::var_os(CHILD).is_none() {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args(["runtime::tests::an_interrupted_run_that_keeps_its_output_returns_what_it_wrote", "--exact", "--nocapture", "--test-threads=1"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&out.stderr));
+            return;
+        }
+        crate::interrupt::listen();
+        std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::INT);
+        });
+        let polite = "trap 'echo bye; exit 0' TERM; echo hi; while :; do sleep 0.05; done";
+        let t = std::time::Instant::now();
+        let b = Bounds { ask: Duration::from_secs(5), keep_on_interrupt: true, ..Bounds::new(Some(Duration::from_secs(30)), 1024) };
+        let ran = run_bounded(sh(polite), b).unwrap();
+        assert!(crate::interrupt::by().is_some());
+        assert!(ran.interrupted && !ran.timed_out, "interrupted, not timed out");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert_eq!(String::from_utf8_lossy(&ran.output.stdout), "hi\nbye\n", "kept, with what it said once asked");
+        assert!(ran.whole_stdout().unwrap_err().contains("interrupted"));
+        // Without it, the call is the error, and nothing is started once interrupted.
+        let e = run_bounded(sh("echo never"), Bounds::new(Some(Duration::from_secs(5)), 1024)).err();
+        assert_eq!(e.as_deref(), Some(INTERRUPTED));
     }
 
     #[cfg(unix)]

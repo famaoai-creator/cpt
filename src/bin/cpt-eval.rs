@@ -381,12 +381,17 @@ fn launch(
     cmd.env("CPT_STATE_DIR", base.join("state")).env("CPT_CONFIG_DIR", base.join("config"));
     // At the limit it is asked to end (cpt ask then ends its agent), and stopped with what it
     // started after the stop grace; what it wrote is kept (to the limit of a bounded run) in
-    // `dir` as well as returned.
-    let bounds = cpt::runtime::Bounds { ask: cpt::runtime::STOP_GRACE, ..cpt::runtime::Bounds::new(Some(limit), cpt::runtime::OUTPUT_LIMIT) };
+    // `dir` as well as returned. Interrupted, it is stopped the same way and what it wrote
+    // until then is kept in `dir` too; the scenario is then an error.
+    let bounds =
+        cpt::runtime::Bounds { ask: cpt::runtime::STOP_GRACE, keep_on_interrupt: true, ..cpt::runtime::Bounds::new(Some(limit), cpt::runtime::OUTPUT_LIMIT) };
     let ran = cpt::runtime::run_bounded(cmd, bounds).map_err(|e| if e == cpt::runtime::INTERRUPTED { e } else { format!("cannot start cpt: {e}") })?;
     let o = &ran.output;
     fs::write(&out_file, &o.stdout).map_err(|e| format!("{}: {e}", out_file.display()))?;
     fs::write(&err_file, &o.stderr).map_err(|e| format!("{}: {e}", err_file.display()))?;
+    if ran.interrupted {
+        return Err(format!("{} (what it wrote is in {} and {})", cpt::runtime::INTERRUPTED, out_file.display(), err_file.display()));
+    }
     let code = if ran.timed_out { None } else { o.status.code() };
     Ok((code, ran.timed_out, String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned()))
 }
