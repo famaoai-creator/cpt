@@ -392,6 +392,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 for f in docs/formal/*/*.py; do python3 "$f" || echo "FAIL $f"; done   # 形式モデル（docs/formal/README.md）
 ```
 
-- 変更ごとに、テスト、Clippy、`docs/changes/` の1つのファイル（使う人に見える変化。[書き方](changes/README.md)）、この文書（拡張や組み込みに見える変化）を更新します。並行・時刻・状態の遷移・権限に関わる変更は、形式モデルを直すか足します。方針は [development-policy.md](development-policy.md) にあります。
+- 変更ごとにテストと Clippy を実行します。利用者に見える変更は `docs/changes/` に[新しいファイル](changes/README.md)を1つ追加して知らせます。拡張や組み込みに影響する場合は、この文書も更新します。並行・時刻・状態の遷移・権限に関わる変更は、形式モデルを直すか足します。方針は [development-policy.md](development-policy.md) にあります。
 - GitHub Actions の CI は、`main` への push と pull request で動きます（Actions 画面から手動でも）。macOS と Linux はワークスペース全体のテストと Clippy、Windows はビルド、ユニットテスト、Clippy、ツールの検出・固定・変更検知の統合テスト（`cargo test --locked -p cpt --test tools`）です。実際のエンジンを隔離して起動するテストは、対応する Unix 環境で動きます。
 - 実際のモデルやサービスを使う評価は `eval/` にあります（[eval/README.md](../eval/README.md)）。
