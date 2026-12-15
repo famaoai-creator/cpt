@@ -1,0 +1,114 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.update-run/1",
+  "title": "cpt update run result",
+  "description": "One run of an update (cpt update run <name>): skipped, waiting, current, deferred, installed or put back. Exit 1 when it was put back.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "name"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.update-run/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "skipped": {
+      "type": "string",
+      "description": "Held: the hold's scope and reason."
+    },
+    "waiting": {
+      "type": "string",
+      "description": "Why the build may not go in yet: another base, a check not passed, the wait, a later commit marking it bad."
+    },
+    "deferred": {
+      "type": "string",
+      "description": "A loop or another run of the update is going: nothing was changed."
+    },
+    "current": {
+      "type": "boolean"
+    },
+    "waits_for_person": {
+      "type": "boolean",
+      "description": "A rule took this build in but for what the person was asked about; nothing more is done until the person installs it."
+    },
+    "installed": {
+      "type": "boolean"
+    },
+    "put_back": {
+      "type": "boolean"
+    },
+    "check": {
+      "enum": [
+        "start",
+        "settings",
+        "self-test"
+      ]
+    },
+    "error": {
+      "type": "string"
+    },
+    "by": {
+      "type": "string"
+    },
+    "from_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "to_sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "commit": {
+      "type": "string"
+    },
+    "added": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "changed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "removed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "held_back": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "What only the person installs (a changed self-test inside the target), kept as it was."
+    },
+    "asked": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "held": {
+      "type": "string"
+    },
+    "told": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  }
+}

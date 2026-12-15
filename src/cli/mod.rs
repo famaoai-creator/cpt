@@ -41,3 +41,5 @@ mod restore;
 pub(crate) use restore::*;
 mod handover;
 pub(crate) use handover::*;
+mod update;
+pub(crate) use update::*;

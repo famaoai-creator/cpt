@@ -12,6 +12,9 @@ pub enum Status {
     /// A key of the rule that would have made it said no, and the matter's process names
     /// where such a refusal goes: the call was not made, and never is.
     Refused,
+    /// Closed by cpt while it waited: the matter it was asked in ended, or left the stay of
+    /// the state that asked for it. Nobody decided it; the call was not made, and never is.
+    Closed,
 }
 
 /// Only old fates lack this field. A new write outside a matter is explicitly

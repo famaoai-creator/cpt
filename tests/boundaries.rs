@@ -1305,6 +1305,7 @@ fn every_program_the_core_starts_is_resolved_first() {
         ("runtime.rs", "cpt_client::platform::program_on_path(&list[0])?", "the archive driver's program"),
         ("runtime.rs", "cpt_client::platform::program_on_path(&unpack[0])?", "the archive driver's program"),
         ("seam/media.rs", "executable", "the media settings' program, taken only as an absolute path to a file"),
+        ("update.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the absolute check program after expanding the update target"),
         ("seam/snapshot.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the capture backend's program"),
     ];
     let mut found = Vec::new();

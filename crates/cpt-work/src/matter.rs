@@ -249,6 +249,24 @@ pub fn ended_why(matters: &BTreeMap<String, Matter>, opened_by: &str) -> Option<
     }
 }
 
+/// Why a write `m` asked for in state `asked_in` (in the stay entered at log sequence
+/// `entry`) is never to be made: the matter ended, or left that stay. It reads the matter's
+/// own state only. `None` while the stay goes on, or when the write names no state to tell by
+/// and the matter is active.
+pub fn left_behind(m: &Matter, asked_in: Option<&str>, entry: Option<u64>) -> Option<String> {
+    match m.status {
+        Status::Abandoned => return Some(format!("matter {} ended: abandoned", m.id)),
+        Status::Done => return Some(format!("matter {} ended: done (in state {})", m.id, m.state)),
+        Status::Active => {}
+    }
+    let state = asked_in?;
+    if state != m.state {
+        return Some(format!("matter {} left state {state} for {}", m.id, m.state));
+    }
+    // Back in the same state: that is a new stay, which asks for its own writes.
+    entry.filter(|n| *n != m.entered_seq).map(|_| format!("matter {} left state {state} and entered it again", m.id))
+}
+
 /// `{matter.<var>}` in `s` filled with the matter's value; `None` when it has none.
 pub fn subst(m: &Matter, s: &str) -> Option<String> {
     match s.strip_prefix("{matter.").and_then(|v| v.strip_suffix('}')) {

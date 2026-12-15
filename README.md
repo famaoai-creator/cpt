@@ -80,6 +80,7 @@ cpt check --as company-b write "$file"
 - [区画を作成](docs/reference/access.md#setup)し、ラベルの [`allow`](docs/reference/network.md#allow) を確認します。実際の作業は [`cpt run`](docs/reference/agents.md#run) から始めます。シェルで直接実行するプログラムに `cpt check` の判定が自動適用されることはありません。
 - [隔離の限界](docs/reference/agents.md#limits)はエージェントや OS によって異なります。外向き通信をプロキシ経由にする `cpt::boxed` は [macOS のサンドボックスでのみ利用できます](docs/egress-enforcement.md#limits)。Linux・VM の箱ではこの構成を拒否します。
 - 開示後のコピーや要約には[由来の制約](docs/reference/access.md#origin)が関わります。自動判断を任せる前に[影モードと統制](docs/reference/autonomy.md)を確認してください。鍵（読むだけの役割）のある規則が待たせた書き込みは、`cpt matter tick` と `cpt autonomy tick` が鍵に読ませて決めます。手でコマンドを打つ必要はありません（[鍵のある規則が待つもの](docs/reference/autonomy.md)）。
+- 案件が終わった、または書き込みを頼んだ状態を出た後も判断を待っていた書き込みは、cpt が閉じます（`closed`。理由・`by = "cpt"`・時刻を記録し、規則にも鍵にも尋ねず、`cpt queue` にも出しません）。この版にした後の最初の tick で、すでに残っているものも閉じます。依頼時の指紋がない場合や、依頼の内容が変わっている場合は、自動で閉じずに判断待ちのまま残します（[案件が離れた書き込み](docs/reference/process.md)）。
 - 仕事について人が書いたことと、セッションの質問・回答は、次のエージェントのタスク、レビュー役、鍵に伝わります。ただし、他の区画の情報を含む質問（`carries`）とその回答は伝わらず、そういう質問があることと、端末（`cpt queue`）で読めることだけが伝わります。Queue のファイルが読めないときも仕事は止まらず、タスクにはそのことが書かれます。鍵だけは記録が読めないと判定しません。
 
 設定に書く SHA-256 のピン（`tool-runtimes/*.json` の `sha256`、`filters.toml`・`judges.toml`・`sources.toml`・`loops.toml`・`backup.toml` の `[put.*]` の `sha256`、ラベルの `[process.*]` の `sha256`、`connections.toml` の `adapter_sha256`・`driver_sha256`、Console の `ext/console.toml` の `sha256`・`check_sha256`、`cpt ext accept --sha256`）は、16進64桁を大文字でも小文字でも受け付け、小文字にそろえて扱います（Windows の `Get-FileHash` の出力をそのまま貼れます）。16進64桁でないピンは、そのキーを名指しする `64 hex digits` のエラーで読み込まれません。
@@ -176,6 +177,16 @@ cpt が実行して答えを読むプログラムの出力は、上限を超え�
 工程の状態に `lift` を書けるようになりました（[案件と工程](docs/reference/process.md)）。状態の `do` がエラーで終わって cpt が止めた案件のうち、答えの言葉が `said` を含むものは、源の事実が書いた値になったときに cpt が hold を解きます（監査ログの `unhold` に `by = "cpt"` と理由が残ります）。ほかの hold は解きません。software-factory キットの版 13 はこれを使い、ベースが落ちて止まっていた案件を、ベースが通れば先へ進めます。マージ前の案件は、ベースが落ちていても止めずに `wait_base` で待ちます。版 12 から移すときは、`bin/dev-mcp.py` と工程を一緒に入れて固定し、その前に cpt を更新してください（古い cpt はこの工程を `unknown field lift` で断ります。[手順](kits/software-factory/README.md#moving-from-version-12-of-the-kit)）。
 
 定期実行（`loops.toml`）の `timeout` を過ぎたプログラムは、すぐには強制で止めず、まずプロセスグループごとに終わるよう頼み（SIGTERM）、10 秒のうちに終わらなければ強制で止めます（SIGKILL）。`cpt-eval` がシナリオの `cpt` を時間切れで止めるときも同じです。これまでは期限ですぐ強制で止めていたため、プログラムが始めたもの（`cpt ask` のエージェントなど）を片付ける間がありませんでした。そのため、`timeout` を過ぎた実行が終わるまで最大 10 秒長くかかります。SIGTERM を受けて終わるプログラムは、その間に片付けてください。運用者の門、hook、チャンネルのプログラム、`key_command` の期限はこれまでどおりで、期限ですぐ止めます。
+
+## 更新を規則で入れる
+
+`updates.toml` は 1 MiB、規則が入れ替え前に比較する自己テストは 16 MiB が上限です。超えると更新を止めます。
+
+`settings` を指定した場合、検査プログラムは終了コード 0 で `{"ok":true,"dropped":[]}` の形式の JSON を返す必要があります。除外した規則は `dropped` に `{"id":"規則名"}` として列挙します。結果を読み取れない場合、`ok` が false の場合、新たに除外した規則がある場合は、直前のビルドに戻します。
+
+cpt 自身、キットのプログラム、cpt が動かすツールの新しいビルドは、どれも同じやり方で規則に入れさせられます。人が `<config>/updates.toml` に `[update.<名前>]`（入れ替える先 `target`、ビルドの出どころを答えるピン留めのプログラム `provenance`・`provenance_sha256`、基点のブランチ `base`、マージ後に待つ時間 `wait`（既定 0）、知らせる区画 `compartment`、確認 `start`・`settings`・`self_test`）を書いて `cpt ext accept` し、`autonomy.toml` に `decision = "update"`、`compartment = "*"`、`what = ["<名前>"]` の規則を書きます。`cpt update run <名前>`（更新だけを動かすループ `args = ["update", "run", "<名前>"]` や定期実行から）は、ビルドが基点のコミットから作られ、必須の確認がすべて通り、`wait` が過ぎ、後のコミットが悪いと印を付けていない（取り消しや、運用者が名指しした hold）ときだけ、すべてのループの間（ループのロックの中）でそのまま入れ替え、前のものを `<target>.previous` に残します。そのあと、起動、運用者の今の設定の読み込み（`cpt autonomy verify` が通り、規則が落ちない）、自己テストを確かめ、どれかが失敗すれば前のものに自分で戻し、`update:<名前>` を hold して、区画のキューで一度だけ知らせます。入れたことと戻したことは、誰が（規則）、何から何へ、なぜを監査ログに残します。何が変わるかは `cpt ext status` と同じ形（`added`・`changed`・`removed`）で出ます。
+
+確認の中身（`target` の中の `self_test` のプログラム）が変わった、または新しく加わった更新は、規則はそこだけ元のまま残して（新しい自己テストはまだ走らせず）残りを入れ、行ごとの差分を付けて一度だけ人に尋ねます。キットのように `target` が運用者のファイルの中にあるときは、前のものと途中のコピーを状態フォルダー（`updates/`）に置き、入れたファイルだけを規則が受け入れたものとして記録します。人が端末で `cpt update run <名前>` を実行すると全部が入ります。制限と許可を宣言するファイルと規則そのもの（`gate.toml`、`controls/`、`ext/`、`autonomy.toml` など）を `target` にする更新は読み込みで断られます。規則が無ければ何も変わらず、これまでどおり人が入れます。`cpt update list` で各更新の状態を確かめられます。
 
 ## キットを一時的に外す
 

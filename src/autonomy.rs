@@ -20,7 +20,7 @@
 //!                            # | tools | schedule | new | close | secret-remove | capture
 //!                            # | send | act | answer | agenda | knowledge | label | define
 //!                            # | record | config | unhold | secret-set | filter | move
-//!                            # | decisions | console (every decision but NEVER's)
+//!                            # | decisions | console | update (every decision but NEVER's)
 //! compartment = "company-b"  # or "*"
 //! recipe = "digest"          # accept/rework: only works of this recipe
 //! mode = "live"              # shadow (the default) | live
@@ -99,6 +99,7 @@ pub const DELEGABLE: &[&str] = &[
     "move",
     "decisions",
     "console",
+    "update",
 ];
 /// record: the most a rule may start before an event's scheduled start, after it, and
 /// record past its scheduled end (minutes); the most events a day it may start.
@@ -135,7 +136,7 @@ pub const OPT_IN: &[(&str, &str)] = &[
 ];
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
-pub const WITH_WHAT: &[&str] = &["unhold", "secret-set", "filter", "move", "decisions", "console", "label", "restore", "send", "act", "rework"];
+pub const WITH_WHAT: &[&str] = &["unhold", "secret-set", "filter", "move", "decisions", "console", "label", "restore", "send", "act", "rework", "update"];
 
 /// The decisions cpt queue the person on a channel (`[[via]]`): what the question queue holds.
 pub const ASKED: &[&str] = &["accept", "send", "dispatch", "answer"];

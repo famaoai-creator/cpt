@@ -251,6 +251,44 @@ pub fn still_asked(root: &Path, config: &Path, state: &Path, e: &Envelope, matte
     Ok(now_in)
 }
 
+/// Who closes a write its matter left behind ([`close_if_left`]).
+pub const CLOSED_BY: &str = "cpt";
+
+/// Close the waiting write `e` when the matter it was asked in has ended or left the stay of
+/// the state that asked for it ([`crate::matter::left_behind`]). Nobody is asked: no rule, no
+/// key, no `daily`. The fate keeps why, by whom and when; the log has the same. `Some(why)`
+/// when its matter has left it behind (whether closed now or ended before); `None` while it is
+/// still asked for, or when it was asked in no matter.
+pub fn close_if_left(root: &Path, state: &Path, e: &Envelope, now: i64) -> Result<Option<String>, crate::CptError> {
+    let Some(m) = &e.matter else { return Ok(None) };
+    let c = &e.compartment;
+    let Some(matter) = crate::matter::load(root, c)?.remove(m) else { return Ok(None) };
+    // The stay it was asked in as cpt's own state keeps it (sessions may rewrite the envelope).
+    let (asked_in, entry) = match fates(state, c)?.remove(&e.id).map(|f| f.matter_key) {
+        Some(MatterKey::Entry { state, entry, .. }) => (Some(state), Some(entry)),
+        _ => (e.matter_state.clone(), e.matter_entry),
+    };
+    let Some(why) = crate::matter::left_behind(&matter, asked_in.as_deref(), entry) else { return Ok(None) };
+    let asked = pin(e)?;
+    let closed = with_fates(state, c, |f| {
+        let Some(x) = f.get_mut(&e.id).filter(|x| x.status == Status::Pending) else { return Ok(false) };
+        // Closing is final. Only the envelope originally requested can establish
+        // which matter left the write behind.
+        if x.sha256.as_deref() != Some(asked.as_str()) {
+            return Err(crate::CptError::refused(format!("action {} cannot be closed automatically: its envelope changed or has no fingerprint", e.id)));
+        }
+        x.status = Status::Closed;
+        x.at = Some(now);
+        x.by = Some(CLOSED_BY.into());
+        x.why = Some(why.clone());
+        Ok(true)
+    })?;
+    if closed {
+        log(root, e, "closed", json!({ "by": CLOSED_BY, "why": why }))?;
+    }
+    Ok(Some(why))
+}
+
 /// The decision for one write, before anything is called.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Verdict {
@@ -641,6 +679,9 @@ pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, 
                     format!("cpt act deliver {c}/{id}, or cpt act withdraw {c}/{id}")
                 });
             }
+            if f.status == Status::Closed {
+                row["closed"] = json!(f.why);
+            }
             if f.unsettled() {
                 row["waits"] = json!("no answer came, so whether it was made is not known: someone who looked says so");
                 row["next"] = json!(format!("cpt act settle {c}/{id} {MADE}|{NOT_MADE}"));
@@ -753,7 +794,13 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
     if e.derived_from.iter().any(|x| &x.owner != c) {
         return Err(crate::CptError::refused(format!("action {id} carries another compartment's information: it is not called")));
     }
+    // Under the matters' lock until it is recorded as executing: its matter does not move
+    // between the check that it is still asked for and its start.
+    let stay = e.matter.as_ref().map(|_| crate::matter::lock(state, c)).transpose()?;
     if let Some(m) = &e.matter {
+        if let Some(why) = close_if_left(root, state, &e, now)? {
+            return Err(crate::CptError::refused(format!("action {id} is not made: {why} (it is closed)")));
+        }
         still_asked(root, config, state, &e, m)?;
     }
     // What a filter holds is let through by the person first (cpt filter pass); a delivery,
@@ -782,6 +829,7 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
     })?;
     // Recorded before the call: a call not in the log never happened.
     log(root, &e, "executing", json!({ "inline": false, "by": by }))?;
+    drop(stay);
 
     // External calls can block. Keep them outside the state transition above.
     // A person (or a rule) making a write a key did not say OK about: the person is told once.
@@ -893,6 +941,11 @@ pub fn refuse(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &
     let Some(m) = &e.matter else {
         return Err(format!("action {id} was asked for in no matter: a person decides it").into());
     };
+    // As in [`deliver`]: its matter does not move while the refusal is recorded.
+    let _stay = crate::matter::lock(state, c)?;
+    if let Some(why) = close_if_left(root, state, &e, now)? {
+        return Err(crate::CptError::refused(format!("action {id} is not refused: {why} (it is closed)")));
+    }
     still_asked(root, config, state, &e, m)?;
     let mut text: String = no.text.trim().chars().take(KEY_WORDS).collect();
     if no.text.trim().chars().count() > KEY_WORDS {
