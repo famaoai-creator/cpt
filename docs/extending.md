@@ -162,7 +162,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
   - プログラム：標準入力に要求を1つ、標準出力に答えを1つ。環境変数は消して渡します。
   - cpt が話す既存の約束：MCP、エージェントの CLI。
 - **固定（ピン）：** WebAssembly は sha256 が無ければ読み込みません。プログラムは `sha256 = "..."` を横に書けば、一致する間だけ実行します（`command` の最初の要素のファイルを確かめます。スクリプトなら、シバンつきで実行できる形にしてください）。`cpt ext check` は一致しない固定（終了コード 1）と、固定していないプログラムを出します。受け入れ済みの拡張の許可がプログラムを名前だけで書いているときは、`warnings` に書き直す絶対パスを出します（終了コードは変えません）。
-- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は `connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/` です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
+- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は `connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/`、`doubtful.toml` です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
   - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。
   - 端末の人はそのまま使えます。変わったことは表示します。
   - 最初に見たときは、そのままを受け入れます（監査ログに「first use」と残します）。

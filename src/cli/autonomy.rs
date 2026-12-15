@@ -46,6 +46,12 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             }
             return Ok(ExitCode::SUCCESS);
         }
+        // Read from the log alone: it needs no policy, and finds runs from before one.
+        ["doubtful", dir @ ..] if dir.len() <= 1 => {
+            let root = root_of(dir.first().copied(), cwd)?;
+            print_json("cpt.autonomy-doubtful/1", &cpt::doubtful::listing(&root, &config, &state)?);
+            return Ok(ExitCode::SUCCESS);
+        }
         _ => {}
     }
     let policy = cpt::autonomy::load(&config)?;
@@ -307,5 +313,10 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
         Ok(answered) => done.extend(answered),
         Err(e) => done.push(json!({ "decision": "answer", "error": e.to_string() })),
     }
-    Ok(json!({ "done": done, "ends": ends, "flows": flows, "acts": acts, "matters": matters }))
+    // The operator's own doubtful patterns (doubtful.toml), over the lines since the last tick.
+    let doubtful = match cpt::doubtful::tick(root, &config, &state) {
+        Ok(told) => json!(told),
+        Err(e) => json!({ "error": e }),
+    };
+    Ok(json!({ "done": done, "ends": ends, "flows": flows, "acts": acts, "matters": matters, "doubtful": doubtful }))
 }

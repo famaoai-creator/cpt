@@ -254,6 +254,7 @@ pub const GOVERNED: &[&str] = &[
     "filters.toml",
     "loops.toml",
     "judges.toml",
+    crate::doubtful::CONFIG_FILE,
     crate::backup::CONFIG_FILE,
     crate::analyze::SOLVERS_FILE,
     "ext/",
@@ -269,6 +270,8 @@ pub const PERSONS_TO_ACCEPT: &[&str] = &[
     "gate.toml",
     "gate.cedar",
     "controls/",
+    // Silencing a safety notice requires the operator.
+    crate::doubtful::CONFIG_FILE,
     // These files register programs the host can run.
     "ext/",
     crate::analyze::SOLVERS_FILE,
