@@ -28,7 +28,8 @@ pub struct Prepared {
     /// The command makes its own session (`cpt __session`): no process group is set for it
     /// here, or it could not.
     sessioned: bool,
-    /// How long a command started with [`Prepared::spawn`] may live.
+    /// How long a command started with [`Prepared::spawn`] may live (its watcher's, on unix).
+    #[cfg(unix)]
     lifetime: std::time::Duration,
     /// The watcher of an unsessioned command (see [`watch_group`]), held to be reaped by
     /// [`Prepared::end`].
@@ -267,6 +268,7 @@ pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state
         hosts: if c.egress_proxy.is_some() { hosts } else { Vec::new() },
         scratch: Some(scratch),
         sessioned: session,
+        #[cfg(unix)]
         lifetime: std::time::Duration::from_secs(lifetime),
         #[cfg(unix)]
         watcher: None,
