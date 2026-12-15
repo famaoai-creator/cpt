@@ -229,7 +229,7 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
                                            (--stop: its sessions stop too)
   cpt work retract <id> --reason <text>... take back an accepted work: its results leave out/ (and
                                            share/), kept under work/retracted/<id>/; it waits for review
-  cpt audit follow [--from <line>] [--until-now] [--compartment <c>] [<dir>]
+  cpt audit follow [--from <line> [--after-hash <prev>]] [--until-now] [--compartment <c>] [<dir>]
                                            the audit log's lines as they are written, one JSON per line
                                            (--until-now: those there are now, then stop; --compartment:
                                            only that compartment's)
@@ -506,8 +506,7 @@ Low-level:
   cpt check [--as <id>] <read|write> <path>
                                            may the session read/write it (exit 1 = deny)
   cpt policy <path>...                     the connections every input allows
-  cpt hook <claude|codex|devin|grok|cursor|agy|api> | cpt hook llm <connection>
-                                           the agents' hook (JSON on stdin)
+  cpt hook <agent> | cpt hook llm <connection>  the agents' hook (JSON on stdin)
   cpt mcp                                  the MCP server cpt run gives each session
   cpt help | cpt --version
 
@@ -965,18 +964,16 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         }
         // Fail-closed hook for an isolated CLI media job.
         ["__media-hook", name] => {
-            use std::io::Read;
             let Some(adapter) = cpt::adapter::by_name(name) else {
                 let reason = format!("unknown media adapter '{name}'");
-                println!("{}", hook::deny(&reason));
+                println!("{}", cpt::adapter::fallback_deny(&reason));
                 eprintln!("{reason}");
                 return Ok(ExitCode::from(2));
             };
-            let mut input = String::new();
-            let deny = match std::io::stdin().take(65537).read_to_string(&mut input) {
+            let deny = match cpt_client::files::read_string_at_most(std::io::stdin().lock(), 65536) {
+                Err(e) if cpt_client::files::too_large(&e).is_some() => Some("media hook input exceeds 64 KiB".into()),
                 Err(e) => Some(format!("cannot read media hook input: {e}")),
-                Ok(_) if input.len() > 65536 => Some("media hook input exceeds 64 KiB".into()),
-                Ok(_) => match serde_json::from_str::<serde_json::Value>(&input) {
+                Ok(input) => match serde_json::from_str::<serde_json::Value>(&input) {
                     Ok(value) => adapter.check_media_tool(&value),
                     Err(e) => Some(format!("invalid media hook input: {e}")),
                 },
@@ -1209,7 +1206,7 @@ fn ask_agent() -> cpt::ask::Launcher {
 }
 
 fn who_for<'a>(session: Option<&'a cpt::CompartmentId>, run: Option<&'a str>) -> hook::Who<'a> {
-    hook::Who { claude_session: None, run, session }
+    hook::Who { agent_session: None, run, session }
 }
 
 /// Refuse unless a person runs this at a terminal, outside every agent session.

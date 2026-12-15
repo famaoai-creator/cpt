@@ -44,7 +44,7 @@ impl T {
         let payload = json!({ "hook_event_name": "PreToolUse", "session_id": "s", "cwd": self.p(who),
                               "tool_name": tool, "tool_input": input });
         let env = hook::HookEnv { session: Some(who), run: Some(run), ..Default::default() };
-        hook::pre_tool_use(&payload.to_string(), &env).map(|o| {
+        test_hook::pre_tool_use(&payload.to_string(), &env).map(|o| {
             let v: serde_json::Value = serde_json::from_str(&o).unwrap();
             v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_owned()
         })
@@ -147,7 +147,7 @@ fn a_session_ends_by_its_hook_or_is_found_aborted() {
     let end = |reason: &str| {
         let payload = json!({ "hook_event_name": "SessionEnd", "session_id": "s", "cwd": t.p("company-a"), "reason": reason });
         let env = hook::HookEnv { session: Some("company-a"), run: Some("r1"), ..Default::default() };
-        assert_eq!(hook::pre_tool_use(&payload.to_string(), &env), None);
+        assert_eq!(test_hook::pre_tool_use(&payload.to_string(), &env), None);
     };
     end("clear");
     assert_eq!(life::runs(&t.root).unwrap()[0].status, RunStatus::Running);
@@ -270,7 +270,7 @@ fn memory_passes_tags_on_to_the_next_session() {
         let env = hook::HookEnv { session: Some("company-b"), run: Some(run), agent_home: Some(&home), private: &private, ..Default::default() };
         let payload = json!({ "hook_event_name": event, "session_id": run, "cwd": t.p("company-b"),
                               "tool_name": tool, "tool_input": { "file_path": path, "content": "x" } });
-        hook::pre_tool_use(&payload.to_string(), &env)
+        test_hook::pre_tool_use(&payload.to_string(), &env)
     };
     let tags_of = |rel: &str| -> Vec<String> { origin::of_path(&t.root, &t.p(rel)).unwrap().iter().map(|s| s.owner.to_string()).collect() };
     t.w("company-a/share/company-b/price.md", "A price");
@@ -295,7 +295,7 @@ fn memory_passes_tags_on_to_the_next_session() {
     fs::create_dir_all(&c_home).unwrap();
     let env = hook::HookEnv { session: Some("company-c"), run: Some("rc"), agent_home: Some(&c_home), private: &private, ..Default::default() };
     let start = json!({ "hook_event_name": "SessionStart", "session_id": "rc", "cwd": t.p("company-c") });
-    assert_eq!(hook::pre_tool_use(&start.to_string(), &env), None);
+    assert_eq!(test_hook::pre_tool_use(&start.to_string(), &env), None);
     assert!(origin::of_session(&t.root, "rc").unwrap().is_empty());
 }
 
@@ -310,7 +310,7 @@ fn files_a_shell_command_writes_take_the_sessions_tags() {
         let env = hook::HookEnv { session: Some("company-b"), run: Some(run), state_dir: Some(&state), ..Default::default() };
         let payload = json!({ "hook_event_name": event, "session_id": run, "cwd": t.p("company-b"),
                               "tool_name": tool, "tool_input": input, "reason": "prompt_input_exit" });
-        hook::pre_tool_use(&payload.to_string(), &env)
+        test_hook::pre_tool_use(&payload.to_string(), &env)
     };
     let tags = |rel: &str| -> Vec<String> { origin::of_path(&t.root, &t.p(rel)).unwrap().iter().map(|s| s.owner.to_string()).collect() };
     t.w("company-a/share/company-b/price.md", "A price 42");
@@ -358,7 +358,7 @@ fn a_continued_conversation_keeps_what_it_read_before() {
         let env = hook::HookEnv { session: Some("company-b"), run: Some(run), state_dir: Some(&state), ..Default::default() };
         let payload = json!({ "hook_event_name": event, "session_id": conv, "cwd": t.p("company-b"),
                               "tool_name": tool, "tool_input": input, "source": "startup" });
-        hook::pre_tool_use(&payload.to_string(), &env)
+        test_hook::pre_tool_use(&payload.to_string(), &env)
     };
     let tags = |rel: &str| -> Vec<String> { origin::of_path(&t.root, &t.p(rel)).unwrap().iter().map(|s| s.owner.to_string()).collect() };
     t.w("company-a/share/company-b/price.md", "A price 42");
@@ -429,3 +429,6 @@ fn a_delivery_waits_while_a_verdict_holds_the_work_and_an_accepted_work_is_not_d
     assert!(again.contains("not open"), "{again}");
     assert_eq!(work::show(&place, &id).unwrap().status, work::Status::Accepted);
 }
+
+#[path = "support/hook.rs"]
+mod test_hook;

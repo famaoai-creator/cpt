@@ -7,13 +7,14 @@
   "type": "object",
   "required": ["schema", "op", "ext", "scope"],
   "properties": {
+    "operation_id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,128}$", "description": "Operator writes only. Reuse only for an identical retry in this tree, database and scope. The original answer is retained. audit_pending=true means delivery will retry on the next call." },
     "grant": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "The operator's gate only: the grant cpt gave this start of the gate in its request (cpt.gate/1 store.grant). It covers the extension gate.toml names, the operator's scope and the request's compartment; reads at every point, writes only at launch, never migrate." },
     "tree_local": { "type": "boolean", "default": false, "description": "The operator scope only: keep it per managed tree too. A compartment's state is always per managed tree (two trees may both have a company-a; they are not the same compartment)." },
     "schema": { "const": "cpt.store/1" },
     "op": { "enum": ["info", "migrate", "query", "exec", "tx", "kv.get", "kv.list", "kv.put", "kv.cas", "kv.delete"] },
     "ext": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,62}$", "description": "the registered extension" },
     "scope": { "type": "string", "description": "a compartment of the tree, or \"operator\" (what holds no compartment's information)" },
-    "steps": { "type": "array", "description": "migrate: in increasing version; a step that ran is recorded with its sha256 and may not change", "items": { "type": "object", "required": ["version", "sql"], "properties": { "version": { "type": "integer", "minimum": 1 }, "sql": { "$ref": "#/$defs/sql", "description": "may hold several statements" } }, "additionalProperties": false } },
+    "steps": { "type": "array", "description": "migrate: all steps in a single transaction, in increasing version; a step that ran is recorded with its sha256 and may not change", "items": { "type": "object", "required": ["version", "sql"], "properties": { "version": { "type": "integer", "minimum": 1 }, "sql": { "$ref": "#/$defs/sql", "description": "may hold several statements" } }, "additionalProperties": false } },
     "sql": { "$ref": "#/$defs/sql", "description": "query (read only) and exec: one statement" },
     "params": { "$ref": "#/$defs/params" },
     "statements": { "type": "array", "description": "tx: in one transaction, kept only if every expect holds", "items": { "type": "object", "required": ["sql"], "properties": { "sql": { "$ref": "#/$defs/sql" }, "params": { "$ref": "#/$defs/params" }, "expect": { "type": "object", "properties": { "changed": { "type": "integer", "minimum": 0 }, "rows": { "type": "boolean" } }, "additionalProperties": false } }, "additionalProperties": false } },
@@ -32,8 +33,8 @@
       ]
     },
     "params": { "type": "array", "description": "null, boolean (as 0/1), number, string; an object {\"$blob\": \"<hex>\"} is bytes; other arrays and objects are stored as their JSON text" },
-    "rows answer": { "type": "object", "properties": { "columns": { "type": "array", "items": { "type": "string" } }, "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean", "description": "more than 10000 rows" } } },
-    "tx answer": { "type": "object", "required": ["committed"], "properties": { "committed": { "type": "boolean" }, "results": { "type": "array", "description": "per statement: {changed} or a rows answer" }, "failed": { "type": "object", "description": "the statement whose expect did not hold" } } },
+    "rows answer": { "type": "object", "properties": { "changed": { "type": "integer", "minimum": 0, "description": "Direct changes for a statement with RETURNING" }, "columns": { "type": "array", "items": { "type": "string" } }, "rows": { "type": "array", "items": { "type": "object" } }, "truncated": { "type": "boolean", "description": "more than 10000 rows" } } },
+    "tx answer": { "type": "object", "required": ["committed"], "properties": { "operation_id": { "type": "string" }, "audit_pending": { "type": "boolean" }, "committed": { "type": "boolean" }, "results": { "type": "array", "description": "per statement: {changed} or a rows answer" }, "failed": { "type": "object", "description": "the statement whose expect did not hold" } } },
     "get answer": { "type": "object", "required": ["key", "found", "version"], "properties": { "key": { "type": "string" }, "found": { "type": "boolean" }, "value": {}, "version": { "type": "integer", "description": "0: no such key" } } },
     "list answer": { "type": "object", "required": ["items"], "properties": { "items": { "type": "array", "items": { "type": "object", "required": ["key", "value", "version"] } }, "truncated": { "type": "boolean", "description": "more than 10000 keys" } } },
     "write answer": { "type": "object", "required": ["key", "committed"], "properties": { "key": { "type": "string" }, "committed": { "type": "boolean" }, "version": { "type": ["integer", "null"], "description": "kv.cas: the new version, null when it did not hold" }, "deleted": { "type": "boolean", "description": "kv.delete" } } }

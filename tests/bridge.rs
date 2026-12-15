@@ -247,7 +247,23 @@ fn a_line_over_the_limit_from_the_agent_stops_the_bridge_and_is_never_cut() {
 #[test]
 fn a_line_over_the_limit_from_the_connector_stops_the_bridge() {
     let t = tree("");
-    let (o, out) = run_bridge(&t, &[("FAKE_HUGE", "1")], &[INIT, CALL_SEARCH].join("\n"));
+    let (child, mut stdin) = spawn_bridge(&t, &[("FAKE_HUGE", "1")]);
+    // Agent EOF starts a 10 s shutdown that can kill a slow connector mid-line.
+    // Keep stdin open until the bridge rejects the line, with a fallback for a stuck bridge.
+    // FAKE_HUGE writes immediately, so the bridge may already have closed its input.
+    if let Err(e) = writeln!(stdin, "{INIT}\n{CALL_SEARCH}") {
+        assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+    }
+    let (done, wait) = std::sync::mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let result = wait.recv_timeout(std::time::Duration::from_secs(300));
+        drop(stdin);
+        result
+    });
+    let o = child.wait_with_output().unwrap();
+    let _ = done.send(());
+    holder.join().unwrap().expect("bridge did not stop with agent stdin open");
+    let out = String::from_utf8_lossy(&o.stdout);
     let stderr = String::from_utf8_lossy(&o.stderr);
     assert!(!o.status.success(), "{stderr}");
     assert!(stderr.contains("the connector wrote a line over 64 MiB"), "{stderr}");

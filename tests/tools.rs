@@ -176,7 +176,7 @@ fn engines_resolve_only_declared_managed_executables_and_preserve_python() {
     let input = root.join("b/notes.upp");
     fs::write(&input, "quiet words").unwrap();
     let b = CompartmentId::new("company-b").unwrap();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
     let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
     let read = || perceive::perceive(Verb::Read, &input, None, &root.join("b"), &who, &env);
     assert_eq!(read().unwrap().text, "QUIET WORDS");
@@ -237,7 +237,7 @@ fn an_engine_runs_its_tool_from_the_managed_folder_and_the_log_says_which_progra
     fs::write(root.join("b/.label.toml"), "compartment = \"company-b\"\nallow = [\"upper-md\"]\n").unwrap();
     fs::write(root.join("b/notes.upp"), "quiet words").unwrap();
     let b = CompartmentId::new("company-b").unwrap();
-    let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
     let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
     let p = perceive::perceive(Verb::Read, &root.join("b/notes.upp"), None, &root.join("b"), &who, &env).unwrap();
     assert_eq!((p.engine.as_str(), p.text.as_str()), ("upper-md", "QUIET WORDS"));

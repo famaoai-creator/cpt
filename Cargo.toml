@@ -29,8 +29,6 @@ cpt-perception = { path = "crates/cpt-perception" }
 wasmi = { version = "0.40", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-sha2 = "0.10"
-getrandom = "0.2"
 toml = "0.8"
 # Time zones by name (Asia/Tokyo) for the autonomy policy, from a database built into cpt
 # (the same on every machine, whatever the OS has).

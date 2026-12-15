@@ -123,7 +123,7 @@ pub fn register(root: Option<&Path>, config: &Path, state: &Path, path: &Path, e
         return Err("the generation extension ID is already used by another connection or engine".into());
     }
     crate::ext::standing(root, config, state)?;
-    crate::intake::write_new(&target, &entry.bytes)?;
+    crate::intake::write_whole(&target, &entry.bytes)?;
     Ok(json!({"status":"pending-acceptance","extension":entry.describe()}))
 }
 

@@ -40,6 +40,48 @@ pub fn alive_argv(os: &str, pid: u32) -> Vec<String> {
     }
 }
 
+/// Argv printing `pid`'s process state on POSIX (`ps -o stat=`).
+pub fn state_argv(pid: u32) -> Vec<String> {
+    vec!["/bin/ps".into(), "-o".into(), "stat=".into(), "-p".into(), pid.to_string()]
+}
+
+/// Whether a successful [`state_argv`] answer says the process runs: its first state letter
+/// is not `Z` (a zombie does not). An empty answer does not.
+pub fn state_answer_alive(stdout: &str, success: bool) -> bool {
+    success && stdout.split_whitespace().next().is_some_and(|state| !state.starts_with('Z'))
+}
+
+/// Argv printing the process-group id and state of every process in the groups `pgids`
+/// (macOS `ps -g`, whose list names process-group leaders). Linux scans `/proc` instead.
+pub fn group_states_argv(pgids: &[u32]) -> Vec<String> {
+    let list = pgids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    vec!["/bin/ps".into(), "-o".into(), "pgid=,stat=".into(), "-g".into(), list]
+}
+
+/// The process groups a successful [`group_states_argv`] answer shows with a process that
+/// runs (a zombie does not). `None`: no row read at all, so the answer cannot be trusted;
+/// rows read, perhaps all zombies, are an answer.
+pub fn group_answer_live(stdout: &str) -> Option<std::collections::BTreeSet<u32>> {
+    let mut rows = 0;
+    let mut live = std::collections::BTreeSet::new();
+    for line in stdout.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(group), Some(state)) = (fields.next(), fields.next()) else { continue };
+        let Ok(group) = group.parse::<u32>() else { continue };
+        rows += 1;
+        if !state.starts_with('Z') {
+            live.insert(group);
+        }
+    }
+    (rows > 0).then_some(live)
+}
+
+/// Whether a successful [`group_states_argv`] answer has a process that runs in group
+/// `pgid`. `None` as in [`group_answer_live`].
+pub fn group_answer_alive(stdout: &str, pgid: u32) -> Option<bool> {
+    group_answer_live(stdout).map(|live| live.contains(&pgid))
+}
+
 /// Argv printing when `pid` started (macOS, Windows; Linux reads /proc).
 pub fn started_argv(os: &str, pid: u32) -> Vec<String> {
     match os {
@@ -109,6 +151,11 @@ pub fn proc_stat_parent(stat: &str) -> Option<u32> {
     proc_stat_fields(stat)?.get(1)?.parse::<u32>().ok()
 }
 
+/// The process group a `/proc/<pid>/stat` names.
+pub fn proc_stat_group(stat: &str) -> Option<u32> {
+    proc_stat_fields(stat)?.get(2)?.parse::<u32>().ok()
+}
+
 /// When the process started, as a `/proc/<pid>/stat` says (clock ticks after boot).
 pub fn proc_stat_started(stat: &str) -> Option<String> {
     Some(proc_stat_fields(stat)?.get(19)?.to_string())
@@ -169,6 +216,7 @@ mod tests {
         assert_eq!((f[0], f[1], f[19]), ("S", "77", "98765"));
         assert!(proc_stat_alive(stat));
         assert_eq!(proc_stat_parent(stat), Some(77));
+        assert_eq!(proc_stat_group(stat), Some(123));
         assert_eq!(proc_stat_started(stat).as_deref(), Some("98765"));
         let zombie = "9 (z) Z 1 9 9 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0";
         assert!(!proc_stat_alive(zombie));
@@ -178,7 +226,33 @@ mod tests {
             assert_eq!(proc_stat_started(bad), None);
         }
         assert_eq!(proc_stat_parent("1 (x) S notanumber"), None);
+        assert_eq!(proc_stat_group("1 (x) S notanumber"), None);
         assert_eq!(proc_stat_path(42), "/proc/42/stat");
+    }
+
+    #[test]
+    fn a_posix_state_answer_is_not_alive_when_it_is_a_zombie_or_empty() {
+        assert!(state_answer_alive("Ss\n", true));
+        assert!(state_answer_alive("R+\n", true));
+        assert!(!state_answer_alive("Z\n", true));
+        assert!(!state_answer_alive("Z+\n", true));
+        assert!(!state_answer_alive("", true));
+        assert!(!state_answer_alive("Ss\n", false));
+        assert_eq!(state_argv(42), ["/bin/ps", "-o", "stat=", "-p", "42"]);
+    }
+
+    #[test]
+    fn a_process_group_answer_counts_only_states_that_run() {
+        let out = "  420 Ss\n  420 Z\n  421 S\n";
+        assert_eq!(group_answer_alive(out, 420), Some(true));
+        assert_eq!(group_answer_alive("  420 Z\n  420 Z+\n", 420), Some(false));
+        assert_eq!(group_answer_alive("  421 S\n", 420), Some(false));
+        assert_eq!(group_answer_alive("not a process row", 420), None);
+        assert_eq!(group_answer_alive("", 420), None);
+        let live = group_answer_live(out).unwrap();
+        assert!(live.contains(&420) && live.contains(&421));
+        assert!(group_answer_live("  420 Z\n").unwrap().is_empty());
+        assert_eq!(group_states_argv(&[420, 421]), ["/bin/ps", "-o", "pgid=,stat=", "-g", "420,421"]);
     }
 
     #[test]

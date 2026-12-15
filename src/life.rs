@@ -385,9 +385,7 @@ pub const KEY_ENV: &str = "CPT_RUN_KEY";
 /// A new launch key: 32 random bytes, in hex. The launch's record keeps only its SHA-256
 /// (`key_sha256`), so the log does not let its reader be the launch.
 pub fn new_key() -> Result<String, String> {
-    let mut b = [0u8; 32];
-    getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
+    cpt_client::random_hex(32)
 }
 
 /// What a launch's record keeps of its key.
@@ -578,7 +576,7 @@ pub(crate) fn stop_peers<'a>(peers: impl Iterator<Item = &'a Run>, until: Instan
 
 /// Wait until `until` at most for the groups the processes `pids` headed to be gone.
 pub(crate) fn wait_gone(pids: &[u32], until: Instant) {
-    while pids.iter().any(|p| crate::platform::launch_group_alive(*p)) && Instant::now() < until {
+    while crate::platform::launch_groups_alive(pids).iter().any(|alive| *alive) && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(20));
     }
 }

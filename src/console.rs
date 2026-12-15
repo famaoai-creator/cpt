@@ -43,12 +43,6 @@ fn path(state: &Path, id: &str) -> PathBuf {
     state.join(DIR).join(format!("{id}.json"))
 }
 
-fn random_hex(n: usize) -> Result<String, String> {
-    let mut b = vec![0u8; n];
-    getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
-}
-
 /// Make a grant for console `pid` in tree `root` (the caller checked a person is at the
 /// terminal). Returns the grant and the secret to hand to the console (`<id>.<secret>`).
 pub fn grant(root: &Path, state: &Path, pid: u32, hours: u64, by: &str) -> Result<(Grant, String), String> {
@@ -59,8 +53,8 @@ pub fn grant(root: &Path, state: &Path, pid: u32, hours: u64, by: &str) -> Resul
     if crate::platform::parents(std::process::id(), 1).first() != Some(&pid) {
         return Err(format!("process {pid} did not start this cpt: a console asks for its own grant"));
     }
-    let id = format!("g-{}", random_hex(6)?);
-    let secret = random_hex(32)?;
+    let id = format!("g-{}", cpt_client::random_hex(6)?);
+    let secret = cpt_client::random_hex(32)?;
     let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
     let t = now();
     let g = Grant {

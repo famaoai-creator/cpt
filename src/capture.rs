@@ -1864,7 +1864,6 @@ fn recorded_until_before(place: &work::Place, event: &str, start: i64) -> Result
 }
 
 fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, window_slot: Option<(i64, &str)>) -> Result<Value, crate::CptError> {
-    use sha2::{Digest, Sha256};
     if !settings.output.starts_with("work") || !settings.output.components().all(|p| matches!(p, std::path::Component::Normal(_))) {
         return Err("output must be an existing directory under work/".into());
     }
@@ -1903,9 +1902,9 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
         let status = match path.symlink_metadata() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
             Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 * 1024 => {
-                let mut hasher = Sha256::new();
+                let mut hasher = cpt_client::Sha256::new();
                 let count = io::copy(&mut work::open_artifact(&path)?.take(64 * 1024 * 1024 + 1), &mut hasher).map_err(|e| e.to_string())?;
-                if count <= 64 * 1024 * 1024 && format!("{:x}", hasher.finalize()) == expected {
+                if count <= 64 * 1024 * 1024 && hasher.finish_hex() == expected {
                     "verified"
                 } else {
                     "changed"

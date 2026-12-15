@@ -147,9 +147,7 @@ struct Recorded {
 }
 
 fn session_key(name: &str) -> Result<String> {
-    if name.is_empty() || name.len() > 64 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)) {
-        return Err("use a session name of 1–64 ASCII letters, digits, underscores or hyphens".into());
-    }
+    cpt_client::name::check("a Playground session", name)?;
     Ok(format!("session:{name}"))
 }
 
@@ -346,4 +344,15 @@ fn main() -> Result<()> {
     };
     println!("{result}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_playground_session_uses_the_shared_name_rule() {
+        assert!(super::session_key("trial-1").is_ok());
+        assert!(super::session_key("Trial").is_err());
+        assert!(super::session_key(&"a".repeat(64)).is_err());
+        assert!(super::session_key("con").is_err());
+    }
 }

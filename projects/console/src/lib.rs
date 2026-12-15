@@ -37,35 +37,14 @@ use serde_json::{json, Map, Value};
 use source::Source;
 use std::path::{Path, PathBuf};
 
-/// Now (UTC): days since 1970 and seconds into the day.
-fn clock_parts() -> (i64, i64) {
-    let secs = cpt_client::now_unix();
-    (secs.div_euclid(86_400), secs.rem_euclid(86_400))
-}
-
-/// The civil date of a day since 1970 (Howard Hinnant).
-fn civil(days: i64) -> String {
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    format!("{y:04}-{m:02}-{d:02}")
-}
-
 /// Today, as `YYYY-MM-DD` (UTC), for commands the person copies.
 pub fn clock_today() -> String {
-    civil(clock_parts().0)
+    cpt_client::rfc3339_unix(cpt_client::now_unix())[..10].to_owned()
 }
 
 /// Now, as RFC 3339 in UTC (`YYYY-MM-DDThh:mm:ssZ`), for records the console writes.
 pub fn clock_now() -> String {
-    let (days, s) = clock_parts();
-    format!("{}T{:02}:{:02}:{:02}Z", civil(days), s / 3600, s / 60 % 60, s % 60)
+    cpt_client::rfc3339_unix(cpt_client::now_unix())
 }
 
 /// The console, as every face sees it.

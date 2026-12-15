@@ -259,6 +259,11 @@ fn a_module_says_an_events_answer_in_its_agents_terms_like_the_built_in_one() {
         w.translate_answer("Stop", &mut ow);
         b.translate_answer("Stop", &mut ob);
         assert_eq!(ow, ob, "{name}");
+        for answer in [cpt::adapter::HookEventAnswer::TellBeforeStop { reason: "read them".into() }, cpt::adapter::HookEventAnswer::Quiet] {
+            assert_eq!(w.render_event("Stop", &answer), b.render_event("Stop", &answer), "{name}: semantic event answer across the wire");
+        }
+        let stop = cpt::adapter::HookEventAnswer::StopSession { reason: "not recorded".into() };
+        assert_eq!(w.render_event("SessionStart", &stop), b.render_event("SessionStart", &stop), "{name}: stop answer across the wire");
         if name == "cursor" {
             assert_eq!(ow.stdout.as_deref(), Some(r#"{"followup_message":"read them"}"#));
         } else if name == "agy" {
@@ -281,6 +286,77 @@ fn a_module_says_an_events_answer_in_its_agents_terms_like_the_built_in_one() {
     }
 }
 
+/// A module built before `RenderEvent` has no way to answer that request. The host then
+/// uses the shared legacy event form and the module's older `TranslateAnswer` request, so
+/// an already pinned adapter still says the decision in its agent's terms.
+#[test]
+fn a_module_before_render_event_falls_back_to_translate_answer() {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cursor-wasm-legacy.wasm");
+    let w = WasmAdapter::load(&p, &sha(&p)).unwrap();
+    let answer = cpt::adapter::HookEventAnswer::TellBeforeStop { reason: "read them".into() };
+    let out = w.render_event("Stop", &answer);
+    assert_eq!(out.stdout.as_deref(), Some(r#"{"followup_message":"read them"}"#));
+    assert_eq!((out.stderr.as_deref(), out.exit), (None, 0));
+    // A request this module does not know is still compatibility, not a version verdict.
+    assert!(w.program_version("definitely not a cursor version").is_ok());
+}
+
+#[test]
+fn a_module_that_knows_program_version_but_fails_is_not_accepted_as_legacy() {
+    // The request byte after `{"call":"` is `p` only for ProgramVersion. Every other
+    // request here is Describe (the only one loading needs), which gets a small valid answer.
+    for (capabilities, message, refuse) in [
+        (None, "bad request inside the adapter", true),
+        (Some(json!(["program_version"])), "bad request: unknown variant `program_version`", true),
+        (Some(json!([])), "this request must not be sent", false),
+    ] {
+        let mut describe = json!({
+            "ok": {
+                "name": "bad-version", "display": "Bad Version", "home_suffix": ".bad-version",
+                "program": "bad-version", "program_var": "CPT_BAD_VERSION", "reserved_settings": [],
+                "refusals": { "subcommands": [], "flags": [], "ask_only": [], "project_files": [], "why": "" },
+                "cwd_env": null,
+            }
+        });
+        if let Some(calls) = capabilities {
+            describe["ok"]["capabilities"] = calls;
+        }
+        let describe = describe.to_string();
+        let error = json!({ "err": message }).to_string();
+        let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+        let (describe_at, error_at) = (2048u64, 4096u64);
+        let pack = |at: u64, text: &str| (at << 32) | text.len() as u64;
+        let wat = format!(
+            r#"(module
+             (memory (export "memory") 1)
+             (data (i32.const {describe_at}) "{}")
+             (data (i32.const {error_at}) "{}")
+             (func (export "cpt_abi_version") (result i32) i32.const 1)
+             (func (export "cpt_alloc") (param i32) (result i32) i32.const 1024)
+             (func (export "cpt_call") (param i32 i32) (result i64)
+               (if (result i64)
+                 (i32.eq (i32.load8_u offset=9 (local.get 0)) (i32.const 112))
+                 (then (i64.const {error_answer}))
+                 (else (i64.const {describe_answer})))))"#,
+            escape(&describe),
+            escape(&error),
+            describe_at = describe_at,
+            error_at = error_at,
+            describe_answer = pack(describe_at, &describe),
+            error_answer = pack(error_at, &error),
+        );
+        let t = tempfile::tempdir().unwrap();
+        let (p, h) = module(t.path(), "bad-version.wasm", &wat);
+        let w = WasmAdapter::load(&p, &h).unwrap();
+        let result = w.program_version("any version");
+        if refuse {
+            assert!(result.unwrap_err().contains(message));
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
 /// A launch run by a WebAssembly build of the Claude adapter checks the agent's folder with
 /// that module's guard, like the built-in one: MCP servers of its own (which Claude Code
 /// would start outside every sandbox without --strict-mcp-config) stop it.
@@ -292,4 +368,36 @@ fn a_webassembly_claude_adapter_refuses_a_folder_with_its_own_mcp_servers() {
     cpt::run::own_mcp_servers(&w, home.path()).unwrap();
     std::fs::write(home.path().join(".claude.json"), r#"{"mcpServers":{"x":{"command":"x"}}}"#).unwrap();
     assert!(cpt::run::own_mcp_servers(&w, home.path()).is_err());
+}
+
+#[test]
+fn a_guest_response_must_fit_before_decoding() {
+    let dir = tempfile::tempdir().unwrap();
+    for (result, why) in [(u32::MAX as u64, "exceeds the memory limit"), ((65535u64 << 32) | 2, "outside guest memory")] {
+        let wat = format!(
+            r#"(module (memory (export "memory") 1)
+            (func (export "cpt_abi_version") (result i32) i32.const 1)
+            (func (export "cpt_alloc") (param i32) (result i32) i32.const 0)
+            (func (export "cpt_call") (param i32 i32) (result i64) i64.const {result}))"#
+        );
+        let (path, hash) = module(dir.path(), "bounds.wasm", &wat);
+        let err = WasmAdapter::load(&path, &hash).unwrap_err();
+        assert!(err.contains(why), "{err}");
+    }
+}
+
+#[test]
+fn the_catalog_and_the_wire_use_the_loaders_versions() {
+    let points = cpt::ext::points();
+    for (kind, abi) in [("adapter", cpt_adapter::wire::ABI_VERSION), ("driver", cpt_adapter::driver::DRIVER_ABI_VERSION)] {
+        let p = points.iter().find(|p| p["kind"] == kind).unwrap();
+        assert_eq!(p["abi_version"], abi);
+        assert!(p["contract"].as_str().unwrap().contains(&format!("ABI {abi} ")));
+        assert_eq!(p["memory_bytes"], cpt::adapter::wasm::MEMORY_BYTES);
+        assert!(include_str!("../docs/extending.md").contains(&format!("{kind} は ABI {abi}")));
+    }
+    let builtin = adapter::for_agent(cpt::connect::Agent::Builtin("devin")).unwrap();
+    let response = cpt_adapter::wire::serve(builtin, br#"{"call":"describe"}"#);
+    let value = cpt_adapter::wire::answer(&response).unwrap();
+    assert_eq!(value["capabilities"], json!(cpt_adapter::wire::CAPABILITIES));
 }

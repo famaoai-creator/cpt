@@ -483,3 +483,90 @@ fn a_migrate_that_applies_nothing_is_not_a_write_on_the_record() {
     s.migrate(&steps).unwrap();
     assert_eq!(stored(), 1, "again, nothing applied: nothing written");
 }
+
+#[test]
+fn returning_checks_both_changed_and_rows() {
+    let t = T::new();
+    let s = t.cpt().store("workflow", "company-a");
+    s.migrate(&[(1, Sql::same("CREATE TABLE t(x INTEGER)"))]).unwrap();
+    let insert = || Statement::new(Sql::same("INSERT INTO t VALUES(7) RETURNING x"));
+    let bad = s.tx(&[insert().changed(0).rows(true)]).unwrap();
+    assert!(!bad.committed);
+    assert!(s.query(Sql::same("SELECT * FROM t"), &[]).unwrap().is_empty());
+    let ok = s.tx(&[insert().rows(true).changed(1), Statement::new(Sql::same("SELECT * FROM t")).changed(0)]).unwrap();
+    assert!(ok.committed);
+    assert_eq!(ok.results[0]["changed"], 1);
+    assert_eq!(ok.results[0]["rows"][0]["x"], 7);
+}
+
+#[test]
+fn a_failed_migration_batch_leaves_no_unrecorded_steps() {
+    let t = T::new();
+    let s = t.cpt().store("workflow", "company-a");
+    let step = Sql::same("CREATE TABLE t(x INTEGER)");
+    assert!(s.migrate(&[(1, step.clone()), (2, step.clone())]).is_err());
+    assert_eq!(s.migrate(&[(1, step)]).unwrap(), vec![1]);
+}
+
+#[test]
+fn a_committed_write_recovers_its_audit_and_retries_only_once() {
+    let t = T::new();
+    let c = t.cpt();
+    let store = c.store("workflow", OPERATOR);
+    let log = cpt::audit::log_path(&t.root);
+    // First use may also record the registration. Fail only the Store delivery.
+    store.dialect().unwrap();
+    let saved = t.root.join("before-failure");
+    let initial = cpt::audit::verify(&t.root).unwrap().lines;
+    if log.exists() {
+        fs::rename(&log, &saved).unwrap();
+    }
+    fs::create_dir_all(&log).unwrap();
+    let request = json!({"schema":"cpt.store/1","op":"kv.put","scope":OPERATOR,"ext":"workflow","key":"once","value":"private","operation_id":"retry-1"});
+    let pending = c.send(&["store"], &request, "cpt.store/1").unwrap();
+    assert!(pending.held);
+    assert_eq!(pending.value["committed"], true);
+    assert_eq!(pending.value["audit_pending"], true);
+    assert_eq!(store.get("once").unwrap().version, 1);
+    assert!(store.put("blocked", &json!(1)).is_err());
+    fs::remove_dir(&log).unwrap();
+    if saved.exists() {
+        fs::rename(&saved, &log).unwrap();
+    }
+    let replay = c.send(&["store"], &request, "cpt.store/1").unwrap();
+    assert!(replay.held && replay.value.get("audit_pending").is_none());
+    assert_eq!(store.get("once").unwrap().version, 1);
+    assert!(store.clone().operation_id("retry-1").put("once", &json!("changed")).is_err());
+    assert!(store.query(Sql::same("SELECT * FROM cpt_receipts"), &[]).is_err());
+    let events = cpt::audit::read(&t.root, None, Some(1)).unwrap();
+    assert_eq!(events.len(), 1);
+    assert!(!events[0].to_string().contains("private"));
+    // Simulate termination between log sync and acknowledging delivery.
+    let db = rusqlite::Connection::open(t.state.join("store/workflow/operator.sqlite")).unwrap();
+    db.execute(
+        "INSERT INTO cpt_outbox(tree,id,event,attempted) VALUES(?,?,?,1)",
+        rusqlite::params![cpt::store::tree_identity(&t.root).unwrap(), events[0]["delivery_id"].as_str().unwrap(), events[0].to_string()],
+    )
+    .unwrap();
+    assert_eq!(store.get("once").unwrap().version, 1);
+    assert_eq!(db.query_row("SELECT count(*) FROM cpt_outbox", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+    assert_eq!(cpt::audit::verify(&t.root).unwrap().lines, initial + 1);
+}
+
+#[test]
+fn simultaneous_retries_share_a_receipt_and_one_delivery() {
+    let t = T::new();
+    let s = t.cpt().store("workflow", "company-a");
+    s.dialect().unwrap();
+    let callers: Vec<_> = (0..6)
+        .map(|_| {
+            let scoped = s.clone().operation_id("parallel");
+            std::thread::spawn(move || scoped.put("count", &json!(42)))
+        })
+        .collect();
+    for call in callers {
+        call.join().unwrap().unwrap();
+    }
+    assert_eq!(s.get("count").unwrap().version, 1);
+    assert_eq!(cpt::audit::read(&t.root, None, None).unwrap().iter().filter(|v| v["event"] == "stored").count(), 1);
+}

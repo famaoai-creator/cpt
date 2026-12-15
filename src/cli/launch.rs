@@ -421,7 +421,7 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 // No adapter, no answer the agent understands: say no the common way.
                 Err(e) => {
                     let reason = format!("cannot load the adapter, refusing: {e}");
-                    println!("{}", hook::deny(&reason));
+                    println!("{}", cpt::adapter::fallback_deny(&reason));
                     eprintln!("{reason}");
                     return Ok(ExitCode::from(2));
                 }
@@ -439,10 +439,9 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                     std::process::exit(late.exit.into());
                 }
             });
-            let mut input = String::new();
-            let read = std::io::stdin().take(hook::MAX_INPUT_BYTES as u64 + 1).read_to_string(&mut input);
+            let read = cpt_client::files::read_string_at_most(std::io::stdin().lock(), hook::MAX_INPUT_BYTES as u64);
             let out = match read {
-                Ok(_) => {
+                Ok(input) => {
                     let state_dir = state_dir();
                     let run = std::env::var("CPT_RUN").ok();
                     let key = std::env::var(cpt::life::KEY_ENV).ok();
@@ -466,6 +465,7 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                     };
                     hook::run(&*adapter, &input, &env, &std::env::current_dir().unwrap_or_default())
                 }
+                Err(e) if cpt_client::files::too_large(&e).is_some() => adapter.render(Some(&hook::input_too_large())),
                 Err(e) => adapter.render(Some(&format!("cannot read hook input, refusing: {e}"))),
             };
             if HOOK_ANSWERED.swap(true, std::sync::atomic::Ordering::SeqCst) {

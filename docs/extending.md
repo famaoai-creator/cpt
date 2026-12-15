@@ -30,7 +30,8 @@ Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API 
 | `spilled_result(text)` | エージェントが大きすぎる道具の答えを渡さずにファイルへ逃がしたとき、その置き場所を返す（任意。既定は「逃がしていない」）。cpt は、エージェント用に cpt が作ったフォルダの中の普通のファイルだけを、16 MiB まで読み戻して消す。Claude Code の adapter は「Output has been saved to …」の案内を読む。WASM の adapter にも同じ要求が届く |
 | `hosted()` / `hosted_step(op, so_far, run_dir)` | そのエージェントのサインインが届く、ベンダーのコネクタ（claude.ai のコネクタ、ChatGPT のアプリ）の扱い方（任意。既定は「無し」）。`hosted()` は `allow` の名前（`claude-ai`）、データが通る先、サインインのフォルダを示す変数、起動前に確かめるファイルを返す。`hosted_step` は、一覧・道具の一覧・道具を探す・1回呼ぶの各操作について、それまでの結果を受けて次の一手（プログラムを1回起動する、JSON-RPC の要求を1つ送る、逃がした答えを読み戻す）か答えを返す。起動と読み戻しは cpt がし（`src/hosted.rs`）、許すかどうかと「読む道具だけ呼ぶ」判断も cpt に残る。WASM の adapter にも同じ要求が届き、知らない古いモジュールは「無し」として扱う |
 | `hosted_allow(wanted)` / `hosted_guard(name, path, home, text)` | 頼まれた名前をラベルの名前に直す（ChatGPT は `chatgpt:<slug>`）。サインインのフォルダのファイルが起動を妨げないか（Claude Code は自分の MCP サーバやプラグイン、Codex は `config.toml` の MCP サーバ）を判定する |
-| `translate_hook(payload)` / `translate_answer(event, out)` | フックの入力を cpt の読む形に直す（1回だけ当てる）。ツールの呼び出し以外のイベント（開始・終了・止まる前）への答えを、cpt が書いた Claude Code の形からエージェントの読む形に直す（Cursor は `followup_message`、Antigravity は止まる前の `decision` を `continue` にするなど。既定は直さない）。Antigravity の入力（`hookEventName`・`conversationId`・`toolCall`）を Claude Code の形に読むのも Antigravity の adapter の `translate_hook` で、中核はエージェントの形を見分けません。cpt が書く Claude Code の形（拒否、開始で止める、止まる前に伝える）は `cpt_adapter` の `claude_deny`・`claude_stop`・`claude_block` の一か所にあります。WASM の adapter にも同じ要求が届き、知らない古いモジュールは答えをそのままにする |
+| `render_event(event, answer)` | ツールの呼び出し以外のイベント（開始・終了・止まる前）への答えを、意味（止める・止まる前に知らせる・黙る）からそのエージェントの読む形にする（Cursor は `followup_message`、Antigravity は止まる前の `decision` を `continue` にするなど）。新しい adapter はこちらを実装する |
+| `translate_hook(payload)` / `translate_answer(event, out)` | フックの入力を cpt の読む形に直す（1回だけ当てる）。Antigravity の入力（`hookEventName`・`conversationId`・`toolCall`）を Claude Code の形に読むのも Antigravity の adapter の `translate_hook` で、中核はエージェントの形を見分けません。`translate_answer` は、`render_event` を持たない古い WASM adapter との互換だけに使う。従来の共有形式（拒否、開始で止める、止まる前に伝える）は `cpt_adapter` の `claude_deny`・`claude_stop`・`claude_block` の一か所にあり、知らない古いモジュールは答えをそのままにする |
 
 `install_paths()` は、PATH に無いときにプログラムを探す場所です（`~/` は本人のホーム。絶対パスでも `~/` でもないものと `..` を含むものは使いません）。`cpt llms` とコネクタの読み取りが使います（Claude Code は `~/.local/bin/claude` など）。エージェント自身のセッションが置く変数（Claude Code の `CLAUDECODE`・`CLAUDE_`、Cursor の `CURSOR_` など）は、adapter が `Describe` の `own_env` で示し、cpt はそれで始まる変数を起動元のシェルから渡しません（LLM のキーなどの変数も同じく渡しません）。`cpt connectors` が読む MCP の設定ファイルの場所と書き方（アドレスやヘッダーのキー、`type` が無いときの通信方式、プロジェクトごとの表）は、`cpt-adapter` の `mcp_configs` にまとめてあり、プログラムを足すときは表に1行足します（新しいキーを使うプログラムなら、同じファイルのキーの一覧にも足します）。
 
@@ -54,7 +55,7 @@ adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列で�
 ```
 
 - **作り方**：`crates/cpt-adapter` の `Adapter` trait を実装し、`cpt_adapter::export!(MyAdapter);` と書いて、`--target wasm32-unknown-unknown` の `cdylib` としてビルドします。Homebrew の rustc は wasm32 の標準ライブラリを持たないので、公式のツールチェーンを `RUSTC=<公式の rustc> cargo build --release --target wasm32-unknown-unknown --features claude` のように指定します。公式のツールチェーンは `rustup`（`--no-modify-path --profile minimal --target wasm32-unknown-unknown`）で `~/.rustup` に入れられ、`RUSTC=~/.rustup/toolchains/stable-<ホスト>/bin/rustc` と指定します。`Describe` の欄や trait のメソッドを足したら、`tests/fixtures/*-wasm.wasm` も作り直します（一致テストが、説明・起動・判定・拒否・使用量・インストール先・サインイン経由のコネクタの各手順を比べます）。例は `adapters/builtin-wasm` です（組み込みの adapter を名前とフォルダだけ変えて包んだもの。`--features claude` などで7つのどれかを選ぶ）。
-- **やり取り**：JSON を渡して JSON を受け取ります（`cpt_alloc` / `cpt_call`、ABI 版 1）。
+- **やり取り**：JSON を渡して JSON を受け取ります（`cpt_alloc` / `cpt_call`、ABI 版 1）。フックの道具呼び出し以外の答えは、cpt が `render_event` に意味（止める・止まる前に知らせる・黙る）で渡し、adapter がエージェントの形にします。`render_event` を持たない古いモジュールには、従来の共有形式と `translate_answer` に落ちるので、このために作り直す必要はありません。
 - **cpt が読み込む条件**：
   - ハッシュが一致する。
   - import がひとつもない（WASI なし：ファイル・ネットワーク・時計に触れない）。
@@ -158,7 +159,9 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 | translate | cpt の計画を相手の言葉に直す | アダプタ、ドライバ | `connections.toml`（adapter、driver） | WebAssembly ABI（adapter は 1、driver は 2） | sha256 必須、import なし。組み込みと突き合わせ |
 
 - **コントラクトの形は1つです。** プログラムやモジュールの拡張は、版のついた JSON（`cpt.<種類>/<n>`）で話します。運び方は3つです。
-  - WebAssembly：adapter は ABI 1、driver は ABI 2。import なし、sha256 で固定。
+  - WebAssembly：adapter は ABI 1、driver は ABI 2。import なし、sha256 で固定。モジュールのファイルと実行時メモリはそれぞれ最大 64 MiB。応答は割り当て済みのメモリ内に収まる必要があります。
+  - `cpt ext points` はローダーと同じ定数から `abi_version`、`memory_bytes`、`fuel` を示します。`cpt ext check` は固定した WASM の読み込みと宣言も検査します。
+  - adapter の `describe` 応答の `capabilities` は、追加の要求のうち受け付けるものを示す文字列の配列です。現在の対象は `render_event`、`program_version`、`usage_limit` です。空配列ならこの3つを呼びません。項目を持たない旧版に限り、未対応の要求へのエラーから互換処理を選びます。宣言しても権限は増えません。
   - プログラム：標準入力に要求を1つ、標準出力に答えを1つ。環境変数は消して渡します。
   - cpt が話す既存の約束：MCP、エージェントの CLI。
 - **固定（ピン）：** WebAssembly は sha256 が無ければ読み込みません。プログラムは `sha256 = "..."` を横に書けば、一致する間だけ実行します（`command` の最初の要素のファイルを確かめます。スクリプトなら、シバンつきで実行できる形にしてください）。`cpt ext check` は一致しない固定（終了コード 1）と、固定していないプログラムを出します。受け入れ済みの拡張の許可がプログラムを名前だけで書いているときは、`warnings` に書き直す絶対パスを出します（終了コードは変えません）。
@@ -214,7 +217,7 @@ cpt ext accept                    # 人が見て受け入れる
 ```
 
 - **新しい拡張点の足し方：**
-  1. `src/ext.rs` の `POINTS` に、クラス、コントラクト、宣言する場所、信頼のしかたを書きます。
+  1. `src/ext/catalog.rs` の `POINTS` に、クラス、コントラクト、宣言する場所、信頼のしかたを書きます。
   2. コントラクトのスキーマを `schemas/` に置きます。
   3. 偽物の実装を cpt が本物と同じように動かす適合テストを書きます（例：`tests/channels.rs` のプログラムチャンネル、`tests/wasm_adapter.rs`）。
   4. 許可を与える種類になるなら、それは拡張ではありません。人のファイルに書く項目として設計します。
@@ -260,14 +263,15 @@ surface = false                      # 人への問いを表示し、答えを�
   - PostgreSQL / Aurora 用の `postgres` も約束には入っていますが、この版にはまだ実装がありません。
   - 文は方言ごとに渡します（`{"sqlite": "...", "postgres": "..."}`、または両方に共通の1つの文字列）。cpt はバックエンドの方言の文を使います。無い方言は名前を挙げて断ります。
 - **できること：**
-  - `migrate`：版の順に適用します。適用済みの段は sha256 で覚え、変わっていたら断ります。
+  - `migrate`：1回の要求に含まれる全段を版の順にまとめて適用します。途中で失敗すると今回の変更をすべて戻します。適用済みの段は sha256 で覚え、変わっていたら断ります。
   - `query`：読むだけです（10000 行まで。超えたら `truncated`）。
-  - `exec`：文を1つ実行します。
+  - `exec`：文を1つ実行します。`RETURNING` 付きの更新では、変更件数 `changed` と返却行 `rows` の両方が返ります。`tx` の期待条件で両方を指定すると、両方の成立が必要です。
   - `tx`：複数の文を1つのトランザクションで実行します。`expect: {"changed": 1}` のような期待が外れたら何も残さず、終了コード 1 と `committed: false` で答えます。1回限りの承認を、ちょうど1回だけ使う、といったことに使います。
   - `kv.get|put|cas|list|delete`：表を作るまでもないものを置く、方言を問わないキーと値です。`kv.cas` は読んだ版がまだそのときだけ置きます（版 0 は「まだ無いときだけ」）。1回限りの借用（リース）を取る、といったことに使います。
   - `info`：バックエンドの方言。
 - **SQL ができないこと：** 別のデータベースをつなぐ（`ATTACH`）、プラグマ、仮想表、自前のトランザクション（cpt が持ちます）、cpt の表（`cpt_*`）。これらは種類 `refused` で断ります。
-- **監査：** 書き込みは監査ログに1行ずつ残します。残すのは文の sha256 で、値は残しません。
+- **監査の復旧**　更新と監査待ちの記録を同じ SQLite トランザクションで確定します。監査ログには文の sha256 と配信 ID を記録し、値は載せません。ログへの追記が失敗すると、応答に `audit_pending: true` が付きます。`committed: true` なら更新済みです。同じツリーとストアへの次の呼び出しで再配信します。復旧できるまで新たな書き込みを止め、読み取りは続けます。配信済みかどうかは保管中の監査ログの `delivery_id` で確認します。監査先の復旧後に `info` で再配信を確認してから古いログを削除してください。
+- **再試行**　運用者の書き込みには任意の `operation_id`（英数字と `._-` の1〜128文字）を指定できます。Rust では `store.clone().operation_id("order-42").put(...)` のように呼びます。応答が届かなかった場合、同じ管理ツリー・DB で同一の要求を再送すると最初の応答を返します。内容を変えて同じ ID を使うと拒否します。ID を指定した要求の応答は DB 内に保持し、自動削除しません。gate の一時許可と読み取りには指定できません。
 - `projects/workflow`（`cpt-workflow`）と `projects/control`（`cpt-control`）は、自分の表をこの store に置いています。
 - **使えるのはプログラムだけです。** エージェントのセッションは使えません。セッションの作業は、ラベルが決めるコンパートメントのフォルダに置きます。
 
@@ -314,7 +318,7 @@ match cpt.dialog("workflow").ask("company-a", &Question::confirm("w1 を今実�
 | `cpt ask` / `cpt talk` の報告 | 答えと、`facts.derived_from`（そのセッションが取り込んだ他のコンパートメントの情報）。答えの文章にも、それが入りうる |
 | `--ref <id>` | 外部ツール側の ID（Kyberion の task など）を、起動の記録・報告・拒否の口への問い合わせに残す |
 | `--carries <owner>:<agreement>` | 頼む文章が運ぶ他のコンパートメントの情報を宣言する。セッションはそれを取り込んだものとして扱われる |
-| `cpt audit follow [--from <行>] [--until-now] [--compartment <c>]` | 監査ログを、追記されるそばから1行ずつ受け取る。`--until-now` は今ある行までで終わる（タイマーで動くプログラム用）。`--compartment` は、そのコンパートメントの行だけを渡す |
+| `cpt audit follow [--from <行> [--after-hash <直前のハッシュ>]] [--until-now] [--compartment <c>]` | 改行まで揃い、連番とハッシュを検証した行だけを受け取る。再開するには最後の `line` に1を足して `--from` に、同じ行の `event.hash` を `--after-hash` に渡す。履歴が合わなければ停止する。`--until-now` は今ある行までで終わる（タイマーで動くプログラム用）。`--compartment` は、そのコンパートメントの行だけを渡す |
 | `cpt stop <run> --reason <理由>` | 動いているセッションを外から止める |
 | `cpt tell <run> (--carries … \| --carries-nothing) <文章>` | 動いているセッションに、印付きで伝える |
 | `<config>/gate.toml`（拒否の口） | 起動の前とツールの前に、外部のプログラムに問い合わせる。断ることしかできない |
@@ -392,6 +396,6 @@ cargo clippy --workspace --all-targets -- -D warnings
 for f in docs/formal/*/*.py; do python3 "$f" || echo "FAIL $f"; done   # 形式モデル（docs/formal/README.md）
 ```
 
-- 変更ごとに、テスト、Clippy、`docs/changes/` の1つのファイル（使う人に見える変化。[書き方](changes/README.md)）、この文書（拡張や組み込みに見える変化）を更新します。並行・時刻・状態の遷移・権限に関わる変更は、形式モデルを直すか足します。方針は [development-policy.md](development-policy.md) にあります。
+- 変更ごとにテストと Clippy を実行します。利用者に見える変更は `docs/changes/` に[新しいファイル](changes/README.md)を1つ追加して知らせます。拡張や組み込みに影響する場合は、この文書も更新します。並行・時刻・状態の遷移・権限に関わる変更は、形式モデルを直すか足します。方針は [development-policy.md](development-policy.md) にあります。
 - GitHub Actions の CI は、`main` への push と pull request で動きます（Actions 画面から手動でも）。macOS と Linux はワークスペース全体のテストと Clippy、Windows はビルド、ユニットテスト、Clippy、ツールの検出・固定・変更検知の統合テスト（`cargo test --locked -p cpt --test tools`）です。実際のエンジンを隔離して起動するテストは、対応する Unix 環境で動きます。
 - 実際のモデルやサービスを使う評価は `eval/` にあります（[eval/README.md](../eval/README.md)）。

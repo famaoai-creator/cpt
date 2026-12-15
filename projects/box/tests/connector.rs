@@ -70,8 +70,7 @@ fn a_search_and_a_download_stay_inside_the_granted_folder() {
     assert_eq!(found["items"][0]["id"], "1001");
     let got = r[1].as_ref().unwrap();
     assert_eq!(got["content_base64"], "JVBERjE=");
-    use sha2::Digest;
-    assert_eq!(got["sha256"], format!("{:x}", sha2::Sha256::digest(b"%PDF1")));
+    assert_eq!(got["sha256"], "071ba51d826053284a6642847585427ad1b571446ddc39524c1104a82d58dba0");
     assert_eq!(got["bytes"], 5);
     assert!(r[2].as_ref().unwrap_err().contains("outside the folders granted"), "{:?}", r[2]);
     assert!(r[3].as_ref().unwrap_err().contains("not among the folders granted"), "{:?}", r[3]);

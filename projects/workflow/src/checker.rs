@@ -42,12 +42,11 @@ fn read_file(path: &Path, limit: u64) -> Result<Vec<u8>> {
     if !file.metadata()?.is_file() {
         return Err("checker input is no longer a regular file".into());
     }
-    let mut bytes = Vec::new();
-    file.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err("checker input exceeds the size limit".into());
+    match cpt_client::files::read_at_most(file, limit) {
+        Ok(bytes) => Ok(bytes),
+        Err(e) if cpt_client::files::too_large(&e).is_some() => Err("checker input exceeds the size limit".into()),
+        Err(e) => Err(e.into()),
     }
-    Ok(bytes)
 }
 
 fn sha256(bytes: &[u8]) -> String {

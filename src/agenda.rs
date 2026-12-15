@@ -50,12 +50,6 @@ fn when(what: &str, s: &str) -> Result<(i64, bool), String> {
     Ok((t, cpt_services::agenda::all_day(s)))
 }
 
-fn random_hex(n: usize) -> Result<String, String> {
-    let mut b = vec![0u8; n];
-    getrandom::getrandom(&mut b).map_err(|e| format!("no randomness: {e}"))?;
-    Ok(b.iter().map(|x| format!("{x:02x}")).collect())
-}
-
 fn check_ref(root: &Path, c: &CompartmentId, r: &str) -> Result<String, String> {
     let r = clean("a reference", r, 200)?;
     if r.is_empty() || r.contains(char::is_whitespace) {
@@ -101,7 +95,7 @@ pub fn add(root: &Path, compartment: &str, s: &Spec, by: &str) -> Result<String,
     }
     let refs = refs.iter().map(|r| check_ref(root, &c, r)).collect::<Result<Vec<_>, _>>()?;
     let note = s.note.as_deref().map(|n| clean("the note", n, MAX_NOTE)).transpose()?.filter(|n| !n.is_empty());
-    let id = format!("a-{}", random_hex(6)?);
+    let id = format!("a-{}", cpt_client::random_hex(6)?);
     audit::append(
         root,
         &json!({ "tool": "cpt agenda", "access": ACCESS, "allowed": true, "event": "agenda-add", "compartment": c.as_str(),

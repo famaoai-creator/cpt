@@ -50,10 +50,13 @@ pub(super) struct Reference {
 }
 impl Reference {
     pub fn read(path: &Path, video: bool) -> Result<Self, String> {
-        let limit = if video { 64 << 20 } else { 16 << 20 };
-        let data = cpt_document::read_at_most(std::fs::File::open(path).map_err(|e| e.to_string())?, limit).map_err(|e| match e.kind() {
-            std::io::ErrorKind::FileTooLarge => format!("reference exceeds {} MiB", limit >> 20),
-            _ => e.to_string(),
+        let limit: usize = if video { 64 << 20 } else { 16 << 20 };
+        let data = cpt_client::files::read_file_at_most(path, limit as u64).map_err(|e| {
+            if cpt_client::files::too_large(&e).is_some() {
+                format!("{}: reference exceeds {} MiB", path.display(), limit >> 20)
+            } else {
+                e.to_string()
+            }
         })?;
         if video {
             if !cpt_adapter::driver::media::mp4::is_video(&data) {

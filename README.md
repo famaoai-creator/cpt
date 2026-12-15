@@ -4,6 +4,8 @@
 
 [10 分で試す](#demo) · [運用リファレンス](docs/operations.md) · [設計と保証範囲](docs/core-model.md) · [公開 API](docs/core-surface.md) · [変更の知らせ](docs/changes/)
 
+監査ログの新しい行では、エージェントの会話 ID を `agent_session` に書きます。以前の `claude_session` の行は、そのまま検証・索引できます。`cpt audit` の出力を読むプログラムは、保存済みの古い行を見るときだけ `claude_session` も読んでください。
+
 会社ごとの予定業務と登録済みの Work を照合し、未登録の業務と登録後の本人介入率を確認するには、[Workflow の集計コマンド](projects/workflow/README.md#予定業務の登録率と本人介入率)を使います。
 
 予定リストがなくても、対象会社のフォルダで `cpt-work-coverage --summary company-a` を実行すると、状態別の件数が分かります。`--lifecycle company-a` に切り替えると、[登録経路・本人の操作・受理状況](projects/workflow/README.md#会社ごとに業務の登録経路と受理状況を確認する)を Work ごとに確認できます。

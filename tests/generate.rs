@@ -53,7 +53,7 @@ fn machine() -> M {
 impl M {
     fn act(&self, pick: Pick, out: &str) -> Result<perceive::Acted, String> {
         let b = CompartmentId::new("company-b").unwrap();
-        let who = hook::Who { claude_session: None, run: Some("r1"), session: Some(&b) };
+        let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
         let env = perceive::Env { config_dir: Some(&self.config), state_dir: &self.state };
         perceive::act(Verb::Image, &self.root.join("b/work/prompt.txt"), Some(&self.root.join(out)), &self.root.join("b"), &who, &env, &pick)
             .map_err(String::from)
@@ -123,7 +123,7 @@ fn nothing_runs_when_a_file_may_not_be_written() {
     assert!(m.engine_rows().is_empty());
     // A verb no engine does: what the operator adds.
     let b = CompartmentId::new("company-b").unwrap();
-    let who = hook::Who { claude_session: None, run: None, session: Some(&b) };
+    let who = hook::Who { agent_session: None, run: None, session: Some(&b) };
     let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
     let e = perceive::act(Verb::Video, &m.root.join("b/work/prompt.txt"), Some(&m.root.join("b/work/v.mp4")), &m.root.join("b"), &who, &env, &Pick::default())
         .unwrap_err();
@@ -576,7 +576,7 @@ fn veo_fetches_only_same_base_files() {
         let m = model_machine(&format!("{url}/openai"), "video", "veo");
         let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
         let id = CompartmentId::new("company-b").unwrap();
-        let who = hook::Who { claude_session: None, run: Some("run"), session: Some(&id) };
+        let who = hook::Who { agent_session: None, run: Some("run"), session: Some(&id) };
         let out = m.root.join("b/work/art.mp4");
         let still = m.root.join("b/work/still.png");
         fs::write(&still, reference_fixture()).unwrap();
@@ -668,7 +668,7 @@ fn reference_permission_and_origin_are_combined_with_prompt() {
     fs::write(m.root.join("a/to-b/still.png"), &png).unwrap();
     fs::write(m.root.join("a/private.png"), &png).unwrap();
     let id = CompartmentId::new("company-b").unwrap();
-    let who = hook::Who { claude_session: None, run: Some("edit"), session: Some(&id) };
+    let who = hook::Who { agent_session: None, run: Some("edit"), session: Some(&id) };
     let env = perceive::Env { config_dir: Some(&m.config), state_dir: &m.state };
     let out = m.root.join("b/work/result.png");
     let call = |file: &str| {

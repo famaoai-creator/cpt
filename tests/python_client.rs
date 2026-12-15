@@ -5,6 +5,7 @@
 //! (exit 2 with one cpt.error/1 line). Kits carry a copy, which must be this file.
 use serde_json::{json, Value};
 use std::fs;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 #[path = "support/tree.rs"]
@@ -30,7 +31,17 @@ fn python(script: &str, args: &[&str], envs: &[(&str, &str)]) -> (Option<i32>, V
     }
     let o = c.output().unwrap();
     let out = String::from_utf8_lossy(&o.stdout).into_owned();
-    (o.status.code(), serde_json::from_str(&out).unwrap_or(Value::Null), format!("{out}{}", String::from_utf8_lossy(&o.stderr)))
+    // A child ended by a signal has no exit code: say which signal, so a failure names it.
+    let signal = o.status.signal().map(|s| format!("\n(python3 ended by signal {s})")).unwrap_or_default();
+    (o.status.code(), serde_json::from_str(&out).unwrap_or(Value::Null), format!("{out}{}{signal}", String::from_utf8_lossy(&o.stderr)))
+}
+
+#[test]
+fn python_reports_the_signal_and_preserves_stdout() {
+    let (code, value, all) = python("import os, signal\nprint(42, flush=True)\nos.kill(os.getpid(), signal.SIGKILL)", &[], &[]);
+    assert_eq!(code, None, "{all}");
+    assert_eq!(value, json!(42), "{all}");
+    assert!(all.contains("python3 ended by signal 9"), "{all}");
 }
 
 /// Calls `cpt <args>` for `schema` through the client; prints what came back.
@@ -229,8 +240,8 @@ fn a_program_s_error_is_one_cpt_error_line_with_a_kind_the_schema_knows() {
     // Anything else unexpected: an error, never a traceback; a finding is exit 1.
     let (code, _, all) = python("from cpt_client import run\nrun(lambda: 1 / 0)", &[], &[]);
     assert!(code == Some(2) && all.contains("cpt.error/1") && all.contains("ZeroDivisionError") && !all.contains("Traceback"), "{all}");
-    let (code, _, _) = python("from cpt_client import run, FOUND\nrun(lambda: FOUND)", &[], &[]);
-    assert_eq!(code, Some(1));
+    let (code, _, all) = python("from cpt_client import run, FOUND\nrun(lambda: FOUND)", &[], &[]);
+    assert_eq!(code, Some(1), "{all}");
 }
 
 #[test]

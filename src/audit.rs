@@ -37,6 +37,8 @@ pub const SEGMENTS_DIR: &str = "audit";
 const SEALS: &str = "seals.jsonl";
 /// The size past which `cpt run` seals the open segment (`CPT_AUDIT_SEGMENT_BYTES` changes it).
 pub const SEGMENT_BYTES: u64 = 64 << 20;
+/// Compact JSON bytes, excluding the newline. Independent of the rotation setting.
+pub const MAX_RECORD_BYTES: u64 = 64 << 20;
 /// How much of the end of the log is read at a time to find its last line.
 const TAIL_STEP: u64 = 64 * 1024;
 
@@ -44,8 +46,9 @@ const TAIL_STEP: u64 = 64 * 1024;
 #[derive(Debug, Clone, Serialize)]
 pub struct Event<'a> {
     pub tool: &'a str,
-    /// Claude Code's `session_id`, to tell one agent session from another.
-    pub claude_session: Option<&'a str>,
+    /// The agent's conversation id (the hook payload's `session_id`), to tell one agent
+    /// session from another.
+    pub agent_session: Option<&'a str>,
     /// `CPT_RUN`: the `cpt run` launch, shared by the hook and the cpt MCP server.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run: Option<&'a str>,
@@ -66,6 +69,12 @@ pub fn log_path(root: &Path) -> PathBuf {
 /// [`cpt_client::sha256_hex`], for byte slices (the one implementation).
 pub fn sha256_hex(bytes: &[u8]) -> String {
     cpt_client::sha256_hex(bytes)
+}
+
+/// The agent conversation of an audit line. Logs written before the field was named
+/// generically carry it as `claude_session`; those lines stay readable.
+pub fn agent_session(line: &Value) -> Option<&str> {
+    line["agent_session"].as_str().or_else(|| line["claude_session"].as_str())
 }
 
 /// A sealed segment of the log.
@@ -133,9 +142,11 @@ pub fn open_start(seals: &[Seal]) -> (u64, String) {
 /// The `seq` of the first line of a file, if it has a whole first line.
 fn first_seq(path: &Path) -> Option<u64> {
     let f = File::open(path).ok()?;
-    let mut line = String::new();
-    BufReader::new(f).read_line(&mut line).ok()?;
-    let v: Value = serde_json::from_str(line.trim_end()).ok()?;
+    let mut buf = Vec::new();
+    let Record::Whole(line, _) = record(&mut BufReader::new(f), &mut buf, path).ok()? else {
+        return None;
+    };
+    let v: Value = serde_json::from_str(line).ok()?;
     v["seq"].as_u64()
 }
 
@@ -168,12 +179,6 @@ fn lock(root: &Path) -> Result<crate::platform::Locked, String> {
     Ok(lock)
 }
 
-/// Append one event (an [`Event`], or any other JSON object) under an exclusive lock and
-/// flush it to disk. Returns the new line's hash.
-///
-/// A log that ends in the middle of a line (a crash or a full disk while writing) is
-/// mended first: the broken end is kept aside in `.cpt/audit.torn.<time>`, the log is cut
-/// back to its last whole line, and a `recovered` event records it.
 /// Make sure the log is in one piece after a seal cut short (the log's lock is held): a
 /// seal line written halfway is cut off, and a segment sealed but not moved is moved now,
 /// before anything is added after it.
@@ -215,36 +220,72 @@ fn sync_dir(dir: &Path) {
     }
 }
 
+/// Append one event (an [`Event`], or any other JSON object) under an exclusive lock and
+/// flush it to disk. Returns the new line's hash.
+///
+/// A log that ends in the middle of a line (a crash or a full disk while writing) is
+/// mended first: the broken end is kept aside in `.cpt/audit.torn.<time>`, the log is cut
+/// back to its last whole line, and a `recovered` event records it.
 pub fn append<T: Serialize + ?Sized>(root: &Path, event: &T) -> Result<String, String> {
     let _lock = lock(root)?;
     heal(root)?;
+    append_locked(root, event)
+}
+
+/// Reconcile an interrupted delivery under the same lock as rotation and append.
+/// A prior sync error may have left visible bytes, so sync again before acknowledging.
+pub(crate) fn append_unless(root: &Path, event: &Value, mut matches: impl FnMut(&Value) -> bool) -> Result<(), String> {
+    let _lock = lock(root)?;
+    heal(root)?;
+    let mut found = false;
+    stream::events(root, 0, &mut |v| {
+        found = matches(&v);
+        Ok(!found)
+    })?;
+    if !found {
+        append_locked(root, event)?;
+    } else {
+        match OpenOptions::new().write(true).open(log_path(root)) {
+            Ok(file) => file.sync_data().map_err(|e| e.to_string())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn append_locked<T: Serialize + ?Sized>(root: &Path, event: &T) -> Result<String, String> {
     let path = log_path(root);
     let mut file = OpenOptions::new().create(true).read(true).append(true).open(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    let (seq, prev) = match last_line(&mut file)? {
+    let tail = last_line(&mut file)?;
+    let first = matches!(&tail, Tail::Empty);
+    let (seq, prev) = match tail {
         Tail::Empty => open_start(&seals(root)?),
         Tail::Line(line) => after(&line)?,
         Tail::Torn { line, whole } => {
             let len = file.metadata().map_err(|e| e.to_string())?.len();
-            let mut torn = Vec::new();
             file.seek(SeekFrom::Start(whole)).map_err(|e| e.to_string())?;
-            file.read_to_end(&mut torn).map_err(|e| e.to_string())?;
-            let aside = root.join(AUDIT_DIR).join(format!("audit.torn.{}.{}", clock::now_unix(), std::process::id()));
-            File::create(&aside)
-                .and_then(|mut f| f.write_all(&torn).and_then(|_| f.sync_all()))
+            let aside = root.join(AUDIT_DIR).join(format!("audit.torn.{}.{}", clock::now_unix(), cpt_client::random_hex(8)?));
+            File::create_new(&aside)
+                .and_then(|mut f| std::io::copy(&mut file, &mut f).and_then(|_| f.sync_all()))
                 .map_err(|e| format!("cannot keep the broken end of the log aside: {e}"))?;
+            let torn_hash = cpt_client::sha256_file(&aside)?;
             file.set_len(whole).map_err(|e| format!("cannot cut the log back to its last whole line: {e}"))?;
             let (s, p) = match line {
                 Some(l) => after(&l)?,
                 None => open_start(&seals(root)?),
             };
             let note = serde_json::json!({ "tool": "cpt", "access": "note", "event": "recovered",
-                "torn_bytes": len - whole, "torn_sha256": sha256_hex(&torn), "kept_as": aside });
+                "torn_bytes": len - whole, "torn_sha256": torn_hash, "kept_as": aside });
             let h = write_line(&mut file, s, &p, &note)?;
             (s + 1, h)
         }
     };
-    write_line(&mut file, seq, &prev, event)
-    // The lock is released when `_lock` drops.
+    let hash = write_line(&mut file, seq, &prev, event)?;
+    if first {
+        sync_dir(&root.join(AUDIT_DIR));
+    }
+    Ok(hash)
 }
 
 fn after(line: &str) -> Result<(u64, String), String> {
@@ -266,6 +307,9 @@ fn write_line<T: Serialize + ?Sized>(file: &mut File, seq: u64, prev: &str, even
     let hash = chain_hash(prev, &body);
     body.insert("hash".into(), hash.clone().into());
     let mut line = Value::Object(body).to_string();
+    if line.len() as u64 > MAX_RECORD_BYTES {
+        return Err(format!("audit record exceeds {MAX_RECORD_BYTES} bytes"));
+    }
     line.push('\n');
     file.write_all(line.as_bytes()).map_err(|e| format!("cannot write audit log: {e}"))?;
     file.sync_data().map_err(|e| format!("cannot flush audit log: {e}"))?;
@@ -275,11 +319,12 @@ fn write_line<T: Serialize + ?Sized>(file: &mut File, seq: u64, prev: &str, even
 /// The hash of a line: SHA-256 over `prev`, a newline, and the line's fields other than
 /// `hash` as JSON with keys in sorted order.
 fn chain_hash(prev: &str, body: &Map<String, Value>) -> String {
-    let mut fields = body.clone();
-    fields.remove("hash");
-    let sorted: std::collections::BTreeMap<_, _> = fields.into_iter().collect();
-    let json = serde_json::to_string(&sorted).unwrap_or_default();
-    sha256_hex(format!("{prev}\n{json}").as_bytes())
+    let sorted: std::collections::BTreeMap<_, _> = body.iter().filter(|(k, _)| k.as_str() != "hash").collect();
+    let mut hash = cpt_client::Sha256::new();
+    hash.update(prev);
+    hash.update(b"\n");
+    serde_json::to_writer(&mut hash, &sorted).expect("writing JSON values to a digest is infallible");
+    hash.finish_hex()
 }
 
 enum Tail {
@@ -299,34 +344,28 @@ fn last_line(file: &mut File) -> Result<Tail, String> {
     if len == 0 {
         return Ok(Tail::Empty);
     }
-    // Bytes from `start` to the end, read back step by step until two newlines (or the
-    // start of the file) frame the last whole line.
-    let mut start = len;
-    let mut tail: Vec<u8> = Vec::new();
+    // Find offsets once, then read only the complete line. No growing prefix copies.
+    let mut end = len;
+    let mut whole = None;
+    let mut chunk = vec![0; TAIL_STEP as usize];
     loop {
-        let from = start.saturating_sub(TAIL_STEP);
-        let mut chunk = vec![0u8; (start - from) as usize];
-        file.seek(SeekFrom::Start(from)).map_err(|e| e.to_string())?;
-        file.read_exact(&mut chunk).map_err(|e| e.to_string())?;
-        chunk.extend_from_slice(&tail);
-        tail = chunk;
-        start = from;
-        let ends_whole = tail.last() == Some(&b'\n');
-        // Where the whole lines end, and the newline before the last whole line.
-        let whole_end = if ends_whole { Some(tail.len() - 1) } else { tail.iter().rposition(|b| *b == b'\n') };
-        let Some(we) = whole_end else {
-            if start == 0 {
-                return Ok(Tail::Torn { line: None, whole: 0 });
-            }
-            continue;
-        };
-        let before = tail[..we].iter().rposition(|b| *b == b'\n');
-        if before.is_none() && start > 0 {
-            continue;
+        let start = end.saturating_sub(TAIL_STEP);
+        let bytes = &mut chunk[..(end - start) as usize];
+        file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+        file.read_exact(bytes).map_err(|e| e.to_string())?;
+        let mut marks = bytes.iter().enumerate().rev().filter(|(_, b)| **b == b'\n').map(|(i, _)| start + i as u64 + 1);
+        if whole.is_none() {
+            whole = marks.next();
         }
-        let line_start = before.map_or(0, |i| i + 1);
-        let line = String::from_utf8(tail[line_start..we].to_vec()).map_err(|e| format!("audit log is not UTF-8: {e}"))?;
-        return Ok(if ends_whole { Tail::Line(line) } else { Tail::Torn { line: Some(line), whole: start + we as u64 + 1 } });
+        let previous = marks.next();
+        if previous.is_some() || start == 0 {
+            let Some(stop) = whole else { return Ok(Tail::Torn { line: None, whole: 0 }) };
+            let offset = previous.unwrap_or(0);
+            file.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+            let line = cpt_client::files::read_string_at_most(file.take(stop - offset - 1), MAX_RECORD_BYTES).map_err(|e| format!("audit log: {e}"))?;
+            return Ok(if stop == len { Tail::Line(line) } else { Tail::Torn { line: Some(line), whole: stop } });
+        }
+        end = start;
     }
 }
 
@@ -373,19 +412,16 @@ fn verify_file(path: &Path, mut seq: u64, mut prev: String) -> Result<(u64, Stri
     };
     let (mut bytes, mut from, mut to) = (0u64, String::new(), String::new());
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut buf = Vec::new();
     loop {
-        line.clear();
-        let n = reader.read_line(&mut line).map_err(|e| format!("{}: {e}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        bytes += n as u64;
         let at = format!("line {} of the log ({})", seq + 1, path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default());
-        if !line.ends_with('\n') {
-            return Err(format!("{at}: the log ends in the middle of a line (the next append mends it)"));
-        }
-        let (v, hash) = check_line(&prev, seq, line.trim_end_matches('\n')).map_err(|e| format!("{at}: {e}"))?;
+        let (line, n) = match record(&mut reader, &mut buf, path)? {
+            Record::End => break,
+            Record::Torn => return Err(format!("{at}: the log ends in the middle of a line (the next append mends it)")),
+            Record::Whole(line, n) => (line, n),
+        };
+        bytes += n as u64;
+        let (v, hash) = check_line(&prev, seq, line).map_err(|e| format!("{at}: {e}"))?;
         let time = v["time"].as_str().unwrap_or_default().to_owned();
         if from.is_empty() {
             from.clone_from(&time);
@@ -457,8 +493,7 @@ fn verify_now(root: &Path) -> Result<Verified, String> {
         if gap {
             return Err(format!("a sealed segment before {} is missing", s.file_name()));
         }
-        let bytes = fs::read(&p).map_err(|e| format!("cannot read {}: {e}", p.display()))?;
-        if bytes.len() as u64 != s.bytes || sha256_hex(&bytes) != s.sha256 {
+        if fs::metadata(&p).map_err(|e| e.to_string())?.len() != s.bytes || cpt_client::sha256_file(&p)? != s.sha256 {
             return Err(format!("sealed segment {} does not match its seal (length or SHA-256)", s.file_name()));
         }
         let (next, head, ..) = verify_file(&p, s.first, s.prev.clone())?;
@@ -493,7 +528,7 @@ pub fn seal(root: &Path, min_bytes: u64, then: &mut dyn FnMut(&Seal) -> Result<(
     if next == seq {
         return Ok(None);
     }
-    let sha = sha256_hex(&fs::read(&open).map_err(|e| format!("{}: {e}", open.display()))?);
+    let sha = cpt_client::sha256_file(&open)?;
     let s = Seal { first: seq, last: next - 1, prev, head, bytes, sha256: sha, from, to };
     let dir = segments_dir(root);
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
@@ -536,32 +571,9 @@ pub fn prune(root: &Path, before: &str, by: &str, keep_from: &mut dyn FnMut(&Sea
     Ok(gone)
 }
 
-/// Every line from `seq` `from` on, oldest first, across the kept segments, as text; `f`
-/// returns `false` to stop. Segments that end before `from` are not read.
-pub fn scan(root: &Path, from: u64, f: &mut dyn FnMut(u64, &str) -> Result<bool, String>) -> Result<(), String> {
-    let seals = seals(root)?;
-    let mut parts: Vec<(u64, PathBuf)> = Vec::new();
-    for s in seals.iter().filter(|s| s.last >= from) {
-        if let Some(p) = segment_file(root, &seals, s.first) {
-            parts.push((s.first, p));
-        }
-    }
-    let open = open_start(&seals).0;
-    if let Some(p) = segment_file(root, &seals, open) {
-        parts.push((open, p));
-    }
-    for (mut seq, p) in parts {
-        let Ok(file) = File::open(&p) else { continue };
-        for line in BufReader::new(file).lines() {
-            let line = line.map_err(|e| format!("{}: {e}", p.display()))?;
-            if seq >= from && !f(seq, &line)? {
-                return Ok(());
-            }
-            seq += 1;
-        }
-    }
-    Ok(())
-}
+mod stream;
+pub use stream::{follow, follow_checked, follow_while, scan, FOLLOW_SCHEMA};
+pub(crate) use stream::{record, Record};
 
 /// Read the log as JSON, optionally keeping only the lines of one agreement and the last
 /// `last` lines (which are found without reading the segments before them).
@@ -571,13 +583,9 @@ pub fn read(root: &Path, agreement: Option<&str>, last: Option<usize>) -> Result
         _ => 0,
     };
     let mut out: Vec<Value> = Vec::new();
-    scan(root, from, &mut |_, l| {
-        if agreement.is_none_or(|a| l.contains(a)) {
-            if let Ok(v) = serde_json::from_str::<Value>(l) {
-                if agreement.is_none_or(|a| v["agreement"] == a) {
-                    out.push(v);
-                }
-            }
+    stream::events(root, from, &mut |v| {
+        if agreement.is_none_or(|a| v["agreement"] == a) {
+            out.push(v);
         }
         Ok(true)
     })?;
@@ -587,43 +595,13 @@ pub fn read(root: &Path, agreement: Option<&str>, last: Option<usize>) -> Result
     Ok(out)
 }
 
-/// What `cpt audit follow` prints per line of the log.
-pub const FOLLOW_SCHEMA: &str = "cpt.audit-follow/1";
-
-/// Print the log's lines as they are appended, one JSON object per line:
-/// `{"schema", "line", "event"}`, `line` counting from 1 (its `seq` + 1: give it back as
-/// `from` to go on where a reader stopped). Without `from`, only lines appended from now
-/// on. Follows the log across sealed segments. Runs until the output closes or `go_on`
-/// (told how many lines were printed) says to stop.
-pub fn follow_while(root: &Path, from: Option<usize>, out: &mut dyn std::io::Write, go_on: &mut dyn FnMut(usize) -> bool) -> Result<(), String> {
-    // Where to start: a `seq`.
-    let mut next: u64 = match from {
-        Some(f) => (f.max(1) - 1) as u64,
-        None => crate::index::load(root)?.lines(),
-    };
-    let mut printed = 0usize;
-    loop {
-        let mut stop = false;
-        scan(root, next, &mut |seq, l| {
-            // Only whole, chained lines: a line being written is read next time.
-            let Ok(event) = serde_json::from_str::<Value>(l) else { return Ok(false) };
-            let v = serde_json::json!({ "schema": FOLLOW_SCHEMA, "line": seq + 1, "event": event });
-            if writeln!(out, "{v}").and_then(|_| out.flush()).is_err() {
-                stop = true;
-                return Ok(false);
-            }
-            printed += 1;
-            next = seq + 1;
-            Ok(true)
-        })?;
-        if stop || !go_on(printed) {
-            return Ok(());
-        }
-        std::thread::sleep(std::time::Duration::from_millis(300));
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn an_agent_session_reads_the_current_and_legacy_field_names() {
+        assert_eq!(super::agent_session(&serde_json::json!({"agent_session":"new"})), Some("new"));
+        assert_eq!(super::agent_session(&serde_json::json!({"claude_session":"old"})), Some("old"));
+        assert_eq!(super::agent_session(&serde_json::json!({"agent_session":"new","claude_session":"old"})), Some("new"));
+        assert_eq!(super::agent_session(&serde_json::json!({})), None);
     }
-}
-
-/// [`follow_while`], until the output closes.
-pub fn follow(root: &Path, from: Option<usize>, out: &mut dyn std::io::Write) -> Result<(), String> {
-    follow_while(root, from, out, &mut |_| true)
 }

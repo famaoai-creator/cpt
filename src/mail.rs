@@ -367,16 +367,14 @@ pub fn announce(root: &Path, run: &str) -> Result<usize, String> {
 /// text inside cannot pass itself off as the end of it and something after it (a note from
 /// the person, another message). 48 random bits from the OS.
 fn fence_tag() -> String {
-    let mut b = [0u8; 6];
-    if getrandom::getrandom(&mut b).is_err() {
+    cpt_client::random_hex(6).unwrap_or_else(|_| {
         // No randomness from the OS: the time, the process and a count, hashed.
         static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         let h = crate::audit::sha256_hex(format!("{t}:{}:{n}", std::process::id()).as_bytes());
-        return h[..12].to_owned();
-    }
-    b.iter().map(|x| format!("{x:02x}")).collect()
+        h[..12].to_owned()
+    })
 }
 
 /// `s` as a fence line's label: one line of text. A control character (a new line among

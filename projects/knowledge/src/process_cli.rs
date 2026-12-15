@@ -2,7 +2,6 @@ use crate::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use std::io::Read;
 
 #[derive(Deserialize)]
 struct Observation {
@@ -169,7 +168,16 @@ pub(super) fn run(cpt: &str, folder: &str, action: &str, rest: &[String]) -> Res
         ("comparison", [scope, digest]) => println!("{}", load(scope, digest)?),
         ("adopt", [_]) | ("adopt-saved", [_, _]) => {
             let expected: Value = match rest {
-                [path] => serde_json::from_reader(std::fs::File::open(path)?.take(1024 * 1024))?,
+                [path] => {
+                    let bytes = cpt_client::files::read_file_at_most(std::path::Path::new(path), 1024 * 1024).map_err(|e| {
+                        if cpt_client::files::too_large(&e).is_some() {
+                            std::io::Error::new(e.kind(), "comparison file exceeds 1 MiB")
+                        } else {
+                            e
+                        }
+                    })?;
+                    serde_json::from_slice(&bytes)?
+                }
                 [scope, digest] => load(scope, digest)?,
                 _ => unreachable!(),
             };

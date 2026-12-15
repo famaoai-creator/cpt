@@ -44,7 +44,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     "cpt.ext-points/1",
                     &json!({
                     "rule": "an extension may narrow, observe, carry, compute or translate; it never grants (grants are the person's files)",
-                    "points": cpt::ext::POINTS }),
+                    "points": cpt::ext::points() }),
                 ),
                 [] | ["list"] => print_json("cpt.ext/1", &json!({ "items": cpt::ext::installed(&config)? })),
                 ["status"] => {

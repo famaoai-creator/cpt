@@ -53,7 +53,7 @@ impl Tree {
             "cwd": self.p("b"), "session_id": sid, "hook_event_name": event, "tool_name": tool, "tool_input": input,
         });
         let env = hook::HookEnv { session: Some("company-b"), role, ..Default::default() };
-        let out = hook::pre_tool_use(&payload.to_string(), &env)?;
+        let out = test_hook::pre_tool_use(&payload.to_string(), &env)?;
         let v: Value = serde_json::from_str(&out).unwrap();
         Some(v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap_or(&out).to_owned())
     }
@@ -200,8 +200,11 @@ fn a_scoped_launch_stays_read_only_after_a_label_change() {
     for tool in ["Read", "Write", "Bash", "Task"] {
         let request = json!({"cwd":t.p("b"),"session_id":"s","hook_event_name":"PreToolUse","tool_name":tool,
             "tool_input":{"file_path":t.p("b/work/check.md"),"command":"pwd"}});
-        let denial = hook::pre_tool_use(&request.to_string(), &env);
+        let denial = test_hook::pre_tool_use(&request.to_string(), &env);
         assert_eq!(denial.is_none(), tool == "Read", "{tool}: {denial:?}");
     }
     assert_eq!(ask::facts(&t.root, run).unwrap().denied.len(), 3);
 }
+
+#[path = "support/hook.rs"]
+mod test_hook;

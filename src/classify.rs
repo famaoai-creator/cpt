@@ -83,7 +83,7 @@ fn save(root: &Path, state: &Path, c: &CompartmentId, source: &str, b: &Book) ->
     let p = book_path(&state.join("trees").join(crate::store::tree_identity(root)?), c, source);
     let dir = p.parent().expect("in a folder");
     crate::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    intake::write_new(&p, serde_json::to_string(b).map_err(|e| e.to_string())?.as_bytes())
+    intake::write_whole(&p, serde_json::to_string(b).map_err(|e| e.to_string())?.as_bytes())
 }
 
 /// The book of one source, locked while it is changed.

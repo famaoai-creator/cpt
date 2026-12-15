@@ -31,6 +31,17 @@ fn the_index_follows_the_log_as_it_grows() {
 }
 
 #[test]
+fn the_index_reads_the_legacy_agent_session_field() {
+    let (_t, root) = tree();
+    audit::append(&root, &json!({ "tool": "Read", "access": "read", "allowed": true, "claude_session": "conv-old", "path": "/x", "compartment": "company-a", "agreement": "nda" }))
+        .unwrap();
+    audit::append(&root, &json!({ "tool": "SessionStart", "access": "session", "event": "conversation", "run": "run-old", "claude_session": "conv-old", "compartment": "company-a" }))
+        .unwrap();
+    assert_eq!(origin::of_session(&root, "conv-old").unwrap().len(), 1);
+    assert!(index::load(&root).unwrap().links_of("conv-old").unwrap().contains("run-old"));
+}
+
+#[test]
 fn a_log_that_no_longer_continues_the_index_is_read_again_and_verified() {
     let (_t, root) = tree();
     read_event(&root, "run-1", "company-a");

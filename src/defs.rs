@@ -286,7 +286,7 @@ pub fn put(root: &Path, c: &CompartmentId, text: &str, how: Put, by: &str) -> Re
         &json!({ "tool": "cpt def", "access": ACCESS, "event": event, "allowed": true, "compartment": c, "type": h.kind, "name": h.name,
                  "sha256": sha, "before_sha256": before_sha, "bytes": text.len(), "by": by }),
     )?;
-    crate::intake::write_new(&path, text.as_bytes())?;
+    crate::intake::write_whole(&path, text.as_bytes())?;
     let mut v = summary(c, &h.kind, &h.name, &path, text);
     v["changed"] = json!(true);
     v["before_sha256"] = json!(before_sha);

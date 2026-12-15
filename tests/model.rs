@@ -222,7 +222,7 @@ fn hook(t: &Tree, cwd: &Path, session: Option<&str>, tool: &str, input: serde_js
         "session_id": "s", "hook_event_name": "PreToolUse", "cwd": cwd,
         "tool_name": tool, "tool_input": input,
     });
-    hook::pre_tool_use_unpinned(&payload.to_string(), session)
+    test_hook::pre_tool_use_unpinned(&payload.to_string(), session)
 }
 
 fn is_deny(out: &Option<String>) -> bool {
@@ -266,7 +266,7 @@ fn hook_fails_closed_and_ignores_other_tools() {
     let t = Tree::new();
     let cwd = t.p("a");
     assert_eq!(hook(&t, &cwd, None, "Bash", json!({"command": "ls"})), None, "shell is out of scope");
-    assert!(is_deny(&hook::pre_tool_use_unpinned("not json", None)));
+    assert!(is_deny(&test_hook::pre_tool_use_unpinned("not json", None)));
     assert!(is_deny(&hook(&t, &cwd, None, "Read", json!({}))));
     assert!(is_deny(&hook(&t, &cwd, Some("Bad Name"), "Read", json!({"file_path": "secret.md"}))));
 }
@@ -290,7 +290,7 @@ fn pinned(t: &Tree, state: &Path, id: &str, event: &str, cwd: &Path, tool_input:
         payload["tool_name"] = json!("Read");
         payload["tool_input"] = ti;
     }
-    hook::pre_tool_use(&payload.to_string(), &hook::HookEnv { session: None, state_dir: Some(state), run: None, ..Default::default() })
+    test_hook::pre_tool_use(&payload.to_string(), &hook::HookEnv { session: None, state_dir: Some(state), run: None, ..Default::default() })
 }
 
 #[test]
@@ -340,7 +340,7 @@ fn codex_tools_are_judged_by_what_they_reach() {
     let hook = |tool: &str, input: serde_json::Value| {
         let payload = serde_json::json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "cwd": t.join("b"),
                                           "tool_name": tool, "tool_input": input });
-        hook::check(codex, &payload.to_string(), &env, &t.join("b")).map(|r| hook::deny(&r))
+        hook::check(codex, &payload.to_string(), &env, &t.join("b")).map(|r| cpt::adapter::claude_deny(&r))
     };
     // Each agent's tools are its adapter's: Claude Code does not know apply_patch.
     let claude = cpt::adapter::for_agent(cpt::connect::Agent::Builtin("claude")).unwrap();
@@ -388,9 +388,9 @@ fn devin_tools_are_judged_by_what_they_reach() {
     // Devin may send no cwd: the hook's own directory stands in.
     let hook = |tool: &str, input: serde_json::Value| {
         let payload = serde_json::json!({ "hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": tool, "tool_input": input });
-        hook::devin(&payload.to_string(), &env, &t.join("b"))
+        test_hook::devin(&payload.to_string(), &env, &t.join("b"))
     };
-    let denied = |out: Option<String>| out.as_deref().and_then(hook::denied_reason);
+    let denied = |out: Option<String>| out.as_deref().and_then(cpt::adapter::claude_denied_reason);
     assert_eq!(hook("read", serde_json::json!({ "file_path": t.join("b/work/.keep") })), None);
     assert!(denied(hook("read", serde_json::json!({ "file_path": t.join("a/p.png") }))).is_some());
     assert!(denied(hook("edit", serde_json::json!({ "path": "inbox/x.md" }))).is_some(), "a fixed area, relative path");
@@ -404,3 +404,6 @@ fn devin_tools_are_judged_by_what_they_reach() {
     assert_eq!(hook("mcp_call_tool", serde_json::json!({ "server": "cpt", "tool": "read" })), None);
     assert!(denied(hook("mcp_call_tool", serde_json::json!({ "server": "gmail" }))).is_some());
 }
+
+#[path = "support/hook.rs"]
+mod test_hook;
