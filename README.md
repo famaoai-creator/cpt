@@ -2,7 +2,7 @@
 
 同じ端末で A 社と B 社の仕事をするとき、B 社のエージェントに A 社の資料を一部だけ読ませたい。CPT では、フォルダに所属を付け、公開する範囲と相手を契約で指定します。読み取った情報の由来を追跡し、操作の判断と結果を監査ログに残します。
 
-[10 分で試す](#demo) · [運用リファレンス](docs/operations.md) · [設計と保証範囲](docs/core-model.md) · [公開 API](docs/core-surface.md)
+[10 分で試す](#demo) · [運用リファレンス](docs/operations.md) · [設計と保証範囲](docs/core-model.md) · [公開 API](docs/core-surface.md) · [変更の知らせ](docs/changes/)
 
 監査ログの新しい行では、エージェントの会話 ID を `agent_session` に書きます。以前の `claude_session` の行は、そのまま検証・索引できます。`cpt audit` の出力を読むプログラムは、保存済みの古い行を見るときだけ `claude_session` も読んでください。
 

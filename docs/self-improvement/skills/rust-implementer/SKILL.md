@@ -34,4 +34,7 @@ definition (`docs/self-improvement/cpt.json`), and so is the document you must f
 
 - Do not edit the crate's public contract (schemas, CLI output shapes) unless the issue asks
   for it.
-- A user-visible change is written in `README.md` (Japanese) in the same change.
+- A user-visible change is written, in Japanese and in the same change, as one new file in
+  `docs/changes/` named for its topic (no number; see `docs/changes/README.md`). Do not
+  append paragraphs to the sections of the root `README.md`: matters running at the same
+  time all write at the ends of those sections, and the conflicts use up rework rounds.

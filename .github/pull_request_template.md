@@ -24,7 +24,7 @@
 - [ ] `cargo test` (scope: )
 - [ ] `cargo clippy --all-targets -- -D warnings`
 - [ ] `python3 docs/formal/check_all.py` (concurrency, time, state transitions, boundaries, permissions)
-- [ ] README updated for user-visible changes
+- [ ] User-visible changes written as a new file in `docs/changes/` (not appended to `README.md`)
 
 ## Review notes
 
