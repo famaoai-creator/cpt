@@ -36,6 +36,14 @@ fn python(script: &str, args: &[&str], envs: &[(&str, &str)]) -> (Option<i32>, V
     (o.status.code(), serde_json::from_str(&out).unwrap_or(Value::Null), format!("{out}{}{signal}", String::from_utf8_lossy(&o.stderr)))
 }
 
+#[test]
+fn python_reports_the_signal_and_preserves_stdout() {
+    let (code, value, all) = python("import os, signal\nprint(42, flush=True)\nos.kill(os.getpid(), signal.SIGKILL)", &[], &[]);
+    assert_eq!(code, None, "{all}");
+    assert_eq!(value, json!(42), "{all}");
+    assert!(all.contains("python3 ended by signal 9"), "{all}");
+}
+
 /// Calls `cpt <args>` for `schema` through the client; prints what came back.
 const CALL: &str = r#"
 import json, os, sys
@@ -232,8 +240,8 @@ fn a_program_s_error_is_one_cpt_error_line_with_a_kind_the_schema_knows() {
     // Anything else unexpected: an error, never a traceback; a finding is exit 1.
     let (code, _, all) = python("from cpt_client import run\nrun(lambda: 1 / 0)", &[], &[]);
     assert!(code == Some(2) && all.contains("cpt.error/1") && all.contains("ZeroDivisionError") && !all.contains("Traceback"), "{all}");
-    let (code, _, _) = python("from cpt_client import run, FOUND\nrun(lambda: FOUND)", &[], &[]);
-    assert_eq!(code, Some(1));
+    let (code, _, all) = python("from cpt_client import run, FOUND\nrun(lambda: FOUND)", &[], &[]);
+    assert_eq!(code, Some(1), "{all}");
 }
 
 #[test]
