@@ -53,6 +53,8 @@ const DIR: &str = "updates";
 const SECONDS: u64 = 120;
 /// The largest answer of the provenance program.
 const MAX_ANSWER: usize = 64 << 10;
+const MAX_CONFIG: u64 = 1 << 20;
+const MAX_SELF_TEST: u64 = 16 << 20;
 /// The largest build copied.
 const MAX_BYTES: u64 = 2 << 30;
 /// The most files a folder build has.
@@ -131,10 +133,10 @@ struct UpdatesFile {
 /// The updates of `<config>/updates.toml` (none if there is no file).
 pub fn read(config: &Path) -> Result<Vec<Update>, String> {
     let p = config.join(FILE);
-    let text = match fs::read_to_string(&p) {
+    let text = match cpt_client::files::read_text_at_most(&p, MAX_CONFIG) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("{}: {e}", p.display())),
+        Err(e) => return Err(format!("cannot read update settings: {e}")),
     };
     parse(&text, config).map_err(|e| format!("{}: {e}", p.display()))
 }
@@ -444,7 +446,7 @@ fn put_back(target: &Path, previous: &Path, failed: &Path) -> Result<(), String>
 /// operator's config and state, in the tree. Its output when it exits 0.
 fn run_check(argv: &[String], u: &Update, root: &Path, config: &Path, state: &Path) -> Result<Vec<u8>, String> {
     let argv: Vec<String> = argv.iter().map(|a| a.replace("{target}", &u.target.to_string_lossy())).collect();
-    let mut c = std::process::Command::new(&argv[0]);
+    let mut c = std::process::Command::new(cpt_client::platform::program_on_path(&argv[0])?);
     c.args(&argv[1..]);
     crate::ext::program_env(&mut c);
     c.env("CPT_CONFIG_DIR", config).env("CPT_STATE_DIR", state).current_dir(root);
@@ -499,7 +501,14 @@ struct HeldBack {
 fn hold_back(u: &Update, next: &Path) -> Result<Option<HeldBack>, String> {
     let Some(rel) = u.self_test_inside() else { return Ok(None) };
     let (now, new) = (u.target.join(rel), next.join(rel));
-    let (was, will) = (fs::read(&now).ok(), fs::read(&new).ok());
+    // Only absence means there is no self-test. Unreadable checks must
+    // stop the swap before either version is installed.
+    let read = |file: &Path| match cpt_client::files::read_file_at_most(file, MAX_SELF_TEST) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot compare self-tests: {e}")),
+    };
+    let (was, will) = (read(&now)?, read(&new)?);
     if was == will {
         return Ok(None);
     }
@@ -559,7 +568,7 @@ fn asked_path(state: &Path, name: &str) -> PathBuf {
 /// Whether build `c` of `u` went in by a rule but for what waits for the person, who was
 /// asked: a rule's next run finds nothing more to do (and takes no loop's lock for it).
 pub fn waits_for_person(state: &Path, u: &Update, c: &Candidate) -> bool {
-    fs::read_to_string(asked_path(state, &u.name)).ok().as_deref() == Some(c.sha256.as_str())
+    cpt_client::files::read_text_at_most(&asked_path(state, &u.name), 64).ok().as_deref() == Some(c.sha256.as_str())
 }
 
 /// The run's lock (`None`: another run of the same update is going).
@@ -696,6 +705,19 @@ mod tests {
         format!(
             "[update.cpt]\ntarget = \"{target}\"\nprovenance = [\"{provenance}\"]\nprovenance_sha256 = \"{PIN}\"\nbase = \"main\"\ncompartment = \"ops\"\nstart = [\"{{target}}\", \"--version\"]\n"
         )
+    }
+
+    #[test]
+    fn oversized_update_files_are_refused_before_installing() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path();
+        fs::File::create(config.join(FILE)).unwrap().set_len(MAX_CONFIG + 1).unwrap();
+        assert!(read(config).unwrap_err().contains(FILE));
+        let mut u = parse(&one("/opt/cpt"), config).unwrap().remove(0);
+        u.target = config.join("installed");
+        u.self_test = vec!["{target}/check".into()];
+        fs::File::create(config.join("check")).unwrap().set_len(MAX_SELF_TEST + 1).unwrap();
+        assert!(hold_back(&u, config).unwrap_err().contains("cannot compare self-tests"));
     }
 
     #[test]
