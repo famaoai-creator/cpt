@@ -193,8 +193,8 @@ impl Out {
 const REFUSED: i64 = -32000;
 
 /// The one message an agent's line carries, or `None`: a line that is not one JSON object
-/// (a batch, not JSON, a key twice) is answered with a JSON-RPC error (-32700 for what is
-/// not JSON, -32600 for the rest) and never passed on.
+/// (a batch, not JSON, a key twice, an id that is not an integer) is answered with a
+/// JSON-RPC error (-32700 for what is not JSON, -32600 for the rest) and never passed on.
 /// Its id is not read, so the error's id is null. Only what this returns is decided and
 /// relayed, serialized again: what the connector reads is what was decided.
 fn from_agent(out: &Out, line: &str) -> Option<Value> {
