@@ -19,13 +19,28 @@
 //! is refused: either would run cloud agents on this machine, outside the hook.
 
 use crate::{
-    strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, Reach, Refusals, Rules, Usage, UsageSource,
+    strings, tokens, unix_of_rfc3339, Access, Adapter, AskProtocol, Describe, HookOut, Launch, McpLoading, ModelLimit, Reach, Refusals, Rules, Usage,
+    UsageSource,
 };
 use serde_json::{json, Value};
 use std::path::Path;
 
 #[derive(Debug)]
 pub struct Grok;
+
+// Grok Build and API models (docs.grok.com/developers/pricing, 2026-12-08).
+// id, context, tier, prompt / completion / cache_read (USD per billion tokens),
+// long_scale_halves (4 = 2× all rates from 200k; 3 = 1.5× of the listed rates, Fast).
+// The first model in each tier is the default for roles requesting that tier
+// (`model_tier`); put the cheaper id first so "fast" does not pick Build Fast.
+const GROK_MODELS: &[(&str, u64, &str, u64, u64, u64, u64)] = &[
+    ("grok-4.7-build", 500_000, "deep", 2_000, 6_000, 500, 4),
+    ("grok-4.7", 500_000, "deep", 2_000, 6_000, 500, 4),
+    ("grok-4.6", 500_000, "balanced", 2_000, 6_000, 500, 4),
+    ("grok-4.5", 500_000, "balanced", 2_000, 6_000, 300, 4),
+    ("grok-4.3", 1_000_000, "fast", 1_250, 2_500, 200, 4),
+    ("grok-4.7-build-fast", 500_000, "fast", 4_000, 12_000, 1_000, 3),
+];
 
 /// Keys of `config.toml` cpt writes: a contract may not set them.
 const RESERVED: &[&str] = &[
@@ -222,7 +237,24 @@ impl Adapter for Grok {
                 ".cursor/rules",
                 ".grok/rules",
             ]),
-            model_limits: Vec::new(),
+            model_limits: GROK_MODELS
+                .iter()
+                .map(|&(model, context, tier, prompt, completion, cache_read, long_scale_halves)| ModelLimit {
+                    price: Some(crate::pricing::ListPrice {
+                        prompt,
+                        completion,
+                        cache_read,
+                        cache_write: prompt, // xAI bills cache writes at the input rate.
+                        cache_write_1h: None,
+                        long_context_from: Some(200_000),
+                        long_scale_halves: Some(long_scale_halves),
+                    }),
+                    model: model.into(),
+                    context,
+                    output: None,
+                    tier: Some(tier.into()),
+                })
+                .collect(),
             // cpt's servers are in the config cpt writes; a project's .mcp.json stops the
             // launch (refusals.project_files).
             mcp: Some(McpLoading::default()),
@@ -343,6 +375,16 @@ impl Adapter for Grok {
             let time = t["endedAt"].as_str().and_then(unix_of_rfc3339);
             for (model, u) in t["modelUsage"].as_object().into_iter().flatten() {
                 let (read, written) = (tokens(&u["cachedReadTokens"]), tokens(&u["cacheCreationTokens"]));
+                // Headless / usage.json may name web searches either way; the count is
+                // attributed to the active model (other rows stay 0).
+                let web = tokens(&u["webSearchRequests"]).max(tokens(&u["web_search_requests"]));
+                let tier = u["serviceTier"].as_str().or_else(|| u["service_tier"].as_str());
+                let geo = u["inferenceGeo"]
+                    .as_str()
+                    .or_else(|| u["inference_geo"].as_str())
+                    .or_else(|| u["region"].as_str())
+                    .filter(|g| !g.is_empty() && *g != "global")
+                    .map(|g| if g.eq_ignore_ascii_case("us") || g.starts_with("us-") { "us".into() } else { g.to_owned() });
                 out.push(Usage {
                     conversation: session.clone(),
                     id: Some(format!("{}:{n}:{model}", session.as_deref().unwrap_or_default())),
@@ -352,6 +394,10 @@ impl Adapter for Grok {
                     output: tokens(&u["outputTokens"]),
                     cache_read: read,
                     cache_write: written,
+                    web_searches: web,
+                    speed: (tier == Some("priority")).then(|| "priority".into()),
+                    geo,
+                    batch: u["batch"].as_bool().unwrap_or(false),
                     ..Usage::default()
                 });
             }

@@ -184,6 +184,7 @@ impl Adapter for Codex {
                         cache_write: prompt * 5 / 4, // Standard 30-minute write.
                         cache_write_1h: None,
                         long_context_from: Some(272_001),
+                        long_scale_halves: None,
                     }),
                     model: model.into(),
                     context,

@@ -473,12 +473,15 @@ pub struct Usage {
     /// Web searches the call made (priced apart from tokens).
     #[serde(default)]
     pub web_searches: u64,
-    /// How the call ran, where that changes its price: Claude's `speed` (`fast`) and
-    /// `inference_geo` (`us`).
+    /// How the call ran, where that changes its price: Claude's `speed` (`fast`), Grok's
+    /// Priority Processing (`priority`), and `inference_geo` / region (`us`).
     #[serde(default)]
     pub speed: Option<String>,
     #[serde(default)]
     pub geo: Option<String>,
+    /// The call used a Batch API (Grok: 20% off token rates when recorded).
+    #[serde(default)]
+    pub batch: bool,
     /// A running total of the conversation, not one call's.
     #[serde(default)]
     pub cumulative: bool,

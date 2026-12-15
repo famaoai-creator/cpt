@@ -645,7 +645,7 @@ fn missing_counts_cannot_be_repriced_as_zero() {
 fn adapter_prices_cover_the_catalogues_and_respect_overrides() {
     let rates = cpt::prices::effective(None);
     let mode = Mode { per_call: true, ..Mode::default() };
-    for agent in ["codex", "claude"] {
+    for agent in ["codex", "claude", "grok"] {
         for m in adapter::by_name(agent).unwrap().describe().model_limits {
             assert!(rates.cost(&m.model, &Tokens { input: 1, output: 1, cache_read: 1, cache_write: 1, ..Tokens::default() }, mode).unwrap().cost > 0.0);
         }
@@ -655,6 +655,18 @@ fn adapter_prices_cover_the_catalogues_and_respect_overrides() {
     assert!(close(rates.cost(id, &t, mode).unwrap().cost, 2.2132));
     t.input += 1;
     assert!(close(rates.cost(id, &t, mode).unwrap().cost, 4.406416));
+    // Grok: every rate doubles from 200k; Fast long context is 1.5× of its listed rates.
+    let short = Tokens { input: 100_000, output: 1_000, cache_read: 1_000, ..Tokens::default() };
+    assert!(close(rates.cost("grok-4.7-build", &short, mode).unwrap().cost, 0.2065));
+    let long = Tokens { input: 200_000, output: 1_000, cache_read: 1_000, ..Tokens::default() };
+    assert!(close(rates.cost("grok-4.7-build", &long, mode).unwrap().cost, 0.813));
+    assert!(close(rates.cost("grok-4.7-build-fast", &short, mode).unwrap().cost, 0.413));
+    assert!(close(rates.cost("grok-4.7-build-fast", &long, mode).unwrap().cost, 1.2195));
+    // Priority 2×, then US 1.1×, then Batch 0.8×; web search is $5 per 1000 (short context).
+    let extras = Tokens { input: 100_000, web_searches: 1000, ..Tokens::default() };
+    let x = rates.cost("grok-4.7", &extras, Mode { speed: Some("priority"), geo: Some("us"), batch: true, ..mode }).unwrap();
+    assert!(close(x.cost, 0.2 * 2.0 * 1.1 * 0.8 + 5.0), "{x:?}");
+    assert!(x.derived.iter().any(|d| d.contains("priority")) && x.derived.iter().any(|d| d.contains("US")) && x.derived.iter().any(|d| d.contains("Batch")));
     assert!(rates.find("gpt-6.3-astra-unknown").is_none());
     assert_eq!(rates.find("claude-haiku-4-5-20251001"), Some("claude-haiku-4-5"));
     let custom = cpt::prices::effective(Some(Prices::parse(r#"{"models":{"mine":{"prompt":1,"completion":2}},"aliases":{"gpt-6.3-astra":"mine"}}"#).unwrap()));
@@ -663,6 +675,36 @@ fn adapter_prices_cover_the_catalogues_and_respect_overrides() {
     assert!(custom.find("gpt-6.2-sol").is_some());
     let eur = cpt::prices::effective(Some(Prices::parse(r#"{"currency":"EUR","models":{}}"#).unwrap()));
     assert!(eur.find(id).is_none());
+}
+
+#[test]
+fn cost_prices_grok_sessions_without_a_price_file() {
+    let t = T::new("\"grok\"", "");
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let mut more = serde_json::Map::new();
+    more.insert("agent_home".into(), json!(t.state));
+    cpt::life::start_with(&t.root, &b, "r1", "grok", 1, more).unwrap();
+    let now = cpt::clock::rfc3339(cpt::clock::now_unix());
+    let usage = json!({
+        "sessionId": "s1",
+        "turns": [{ "turnNumber": 1, "endedAt": now, "modelUsage": {
+            "grok-4.7-build": {
+                "inputTokens": 1000, "outputTokens": 100, "cachedReadTokens": 400, "cacheCreationTokens": 100,
+                "webSearchRequests": 2
+            }
+        }}]
+    });
+    // Glob is `.grok/sessions/*/*/usage.json` (folder then session id).
+    let path = t.state.join(".grok/sessions/x/s1/usage.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, serde_json::to_string_pretty(&usage).unwrap()).unwrap();
+    cpt::life::end(&t.root, "r1", "other").unwrap();
+    let (ok, out, err) = t.cpt(&["cost"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(v["prices"].is_null() && v["currency"] == "USD" && v["total"]["complete"] == true, "{v}");
+    // Fresh 500 × $2/1M + out 100 × $6/1M + read 400 × $0.50/1M + write 100 × $2/1M + 2 web × $0.005.
+    assert!(close(v["total"]["cost"].as_f64().unwrap(), 0.012), "{v}");
 }
 
 #[test]
