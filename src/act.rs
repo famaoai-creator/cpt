@@ -827,6 +827,8 @@ pub fn deliver(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: 
     // Recorded before the call: a call not in the log never happened.
     log(root, &e, "executing", json!({ "inline": false, "by": by }))?;
     drop(stay);
+
+    // External calls can block. Keep them outside the state transition above.
     let answer = call(root, config, c, &e.connection, &e.tool, &e.args);
     finish(root, state, c, id, &answer, now)?;
     Ok(answer?)
