@@ -284,6 +284,114 @@ fn the_watcher_ends_the_group_when_its_starter_is_gone() {
     }
 }
 
+/// A command as an unsessioned box leaves it (a container's CLI): the head of its own
+/// process group, with a loop in the background that touches `marker` while it runs.
+#[cfg(unix)]
+fn unsessioned(marker: &std::path::Path) -> std::process::Child {
+    let mut sh = std::process::Command::new("/bin/sh");
+    tree::apart(&mut sh);
+    sh.args(["-c", &format!("(while :; do touch '{}'; sleep 0.1; done) & exec sleep 600", marker.display())])
+        .stdout(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .unwrap()
+}
+
+/// Wait at most `secs` for `child` to end (looked at once at least).
+#[cfg(unix)]
+fn ends_within(child: &mut std::process::Child, secs: u64) -> bool {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return true;
+        }
+        if std::time::Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// Whether `marker` is touched no more: what the group ran in the background is gone.
+#[cfg(unix)]
+fn untouched(marker: &std::path::Path) -> bool {
+    let _ = std::fs::remove_file(marker);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    !marker.exists()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_watcher_joined_from_outside_ends_the_group_when_its_starter_is_gone() {
+    unsafe { std::env::set_var("CPT_EXE", env!("CARGO_BIN_EXE_cpt")) };
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("alive");
+    let mut starter = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let mut group = unsessioned(&marker);
+    let watcher = cpt::boxed::watch_group(&group, starter.id(), Some(std::time::Duration::from_secs(60))).unwrap();
+    // Null standard input and output: it holds neither the command's terminal nor its starter's output.
+    if std::path::Path::new("/proc/self/fd").is_dir() {
+        for fd in 0..3 {
+            let to = std::fs::read_link(format!("/proc/{}/fd/{fd}", watcher.id())).unwrap();
+            assert_eq!(to, std::path::Path::new("/dev/null"), "fd {fd}");
+        }
+    }
+    assert!(!ends_within(&mut group, 1), "the group runs while its starter does");
+    starter.kill().unwrap();
+    starter.wait().unwrap();
+    assert!(ends_within(&mut group, 2), "the group outlived its starter");
+    assert!(untouched(&marker), "what the group ran in the background outlived its starter");
+    // Held and reaped: nothing of it is left.
+    let pid = watcher.id();
+    watcher.end();
+    assert!(!cpt::platform::alive(pid), "the watcher is reaped");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_watcher_joined_from_outside_ends_the_group_at_its_lifetime() {
+    unsafe { std::env::set_var("CPT_EXE", env!("CARGO_BIN_EXE_cpt")) };
+    let dir = tempfile::tempdir().unwrap();
+    let marker = dir.path().join("alive");
+    let mut group = unsessioned(&marker);
+    // A part of a second is a whole one, not none.
+    let watcher = cpt::boxed::watch_group(&group, std::process::id(), Some(std::time::Duration::from_millis(200))).unwrap();
+    assert!(!ends_within(&mut group, 0), "the group runs at first");
+    assert!(ends_within(&mut group, 4), "the group outlived its lifetime");
+    assert!(untouched(&marker));
+    watcher.end();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_watcher_with_no_lifetime_or_one_past_the_clock_keeps_watching() {
+    unsafe { std::env::set_var("CPT_EXE", env!("CARGO_BIN_EXE_cpt")) };
+    let dir = tempfile::tempdir().unwrap();
+    for seconds in [None, Some(u64::MAX)] {
+        let marker = dir.path().join("alive");
+        let mut group = unsessioned(&marker);
+        let mut w = std::process::Command::new(env!("CARGO_BIN_EXE_cpt"));
+        w.arg("__watch").arg(std::process::id().to_string()).args(seconds.map(|s| s.to_string()));
+        let mut watcher = w.process_group(group.id() as i32).stderr(std::process::Stdio::null()).spawn().unwrap();
+        // Before, a lifetime past the clock's range ended the watcher at once (an overflow).
+        assert!(!ends_within(&mut watcher, 1), "{seconds:?}: the watcher still watches");
+        assert!(!ends_within(&mut group, 0), "{seconds:?}");
+        cpt::platform::stop(group.id(), cpt::platform::Stop::Tree);
+        assert!(ends_within(&mut group, 5) && ends_within(&mut watcher, 5), "{seconds:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_watcher_that_cannot_join_the_group_is_an_error() {
+    unsafe { std::env::set_var("CPT_EXE", env!("CARGO_BIN_EXE_cpt")) };
+    // The command ended and was reaped: its group is gone, and nothing joins it.
+    let mut gone = std::process::Command::new("true").process_group(0).spawn().unwrap();
+    gone.wait().unwrap();
+    let e = cpt::boxed::watch_group(&gone, std::process::id(), None).err().expect("no group to join");
+    assert!(e.contains("cannot join its process group"), "{e}");
+}
+
 #[test]
 fn every_tool_description_reads_as_one_sentence_run() {
     let t = tree("agy");

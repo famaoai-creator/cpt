@@ -28,10 +28,15 @@
 //! process group, so a terminal's Ctrl-C reaches it only through cpt ask). Interrupted
 //! (`cpt ask` listens, see [`crate::interrupt`]), the turn ends at once, the agent's input is
 //! closed and its group asked to end (SIGTERM), it is killed at the interrupt's time, and the
-//! launch's end is recorded as `cpt ask interrupted`.
+//! launch's end is recorded as `cpt ask interrupted`. A session given a cancel
+//! ([`Request::cancel`], how `cpt mcp` ends a talk peer) is cut the same way once it is set:
+//! the wait in progress ends within [`crate::stdio_rpc::SLICE`], no turn starts after it, and
+//! the session closes as usual. However a turn was cut (a cancel, an interrupt, its time),
+//! the agent is first asked to cancel it in its own protocol where it has one
+//! ([`cpt_adapter::ask_event::rpc::Kind::cancel`]), ahead of the close of its input.
 
 use crate::adapter::AskProtocol;
-use crate::stdio_rpc::{Failure, Lines};
+use crate::stdio_rpc::{Cancel, Failure, Lines};
 use cpt_adapter::mcp::{self, Incoming};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -105,7 +110,14 @@ pub struct Request<'a> {
     /// The directing session that starts this one as a member of its team (see
     /// [`crate::orchestrate`]).
     pub delegated_by: Option<&'a str>,
+    /// Set by another thread to cut the session: the open, the wait for its launch or the
+    /// turn in progress ends within [`crate::stdio_rpc::SLICE`], and no turn starts after it.
+    /// The session is then closed as usual ([`Session::close`]).
+    pub cancel: Option<Cancel>,
 }
+
+/// A turn cut by the session's cancel ([`Request::cancel`]), in words.
+const CANCELLED: &str = "the turn was cancelled";
 
 /// What went wrong with the agent's lines, in words.
 fn agent_failed(f: Failure) -> String {
@@ -115,6 +127,7 @@ fn agent_failed(f: Failure) -> String {
         Failure::TooLong => format!("the agent wrote a line over {} MiB", crate::stdio_rpc::LINE_LIMIT >> 20),
         Failure::Write(e) => format!("cannot write to the agent: {e}"),
         Failure::Interrupted => "cpt ask was interrupted".to_owned(),
+        Failure::Cancelled => CANCELLED.to_owned(),
         Failure::Answered(e) => e,
     }
 }
@@ -243,15 +256,29 @@ fn stream_json_turn(
 struct Rpc {
     id: u64,
     kind: RpcKind,
+    /// A turn is open: its prompt was sent and its end not read. It holds the agent's
+    /// response to the prompt once it came (Codex's, which comes before the turn's end),
+    /// `Null` until then, kept as it is for the adapter's cancel ([`RpcKind::cancel`]).
+    open: Option<Value>,
 }
 
 impl Rpc {
+    fn new(kind: RpcKind) -> Rpc {
+        Rpc { id: 0, kind, open: None }
+    }
+
+    /// Send a request and wait for its result. With `on`, it is a turn's prompt: the turn is
+    /// open from its sending until its end is read (an error response is an end too), and
+    /// what the agent does meanwhile is said to `on`.
     fn call(&mut self, lines: &mut Lines, method: &str, params: Value, deadline: Instant, mut on: Option<&mut dyn FnMut(AskEvent)>) -> Result<Value, String> {
-        let until_turn_done = on.is_some() && self.kind == RpcKind::Codex;
+        let turn = on.is_some();
+        let until_turn_done = turn && self.kind == RpcKind::Codex;
         self.id += 1;
         let id = Value::from(self.id);
         lines.send_line(&mcp::request(self.id, method, params)).map_err(agent_failed)?;
-        let mut response = None;
+        if turn {
+            self.open = Some(Value::Null);
+        }
         loop {
             let line = lines.next(deadline).map_err(agent_failed)?;
             match mcp::read(&line) {
@@ -261,13 +288,15 @@ impl Rpc {
                 }
                 Some(Incoming::Response { id: rid, mut message }) if rid == id => {
                     if let Some(e) = message.get("error") {
+                        self.open = None;
                         return Err(format!("{method}: {e}"));
                     }
                     let result = message.get_mut("result").map(Value::take).unwrap_or_default();
                     if !until_turn_done {
+                        self.open = None;
                         return Ok(result);
                     }
-                    response = Some(result);
+                    self.open = Some(result);
                 }
                 Some(Incoming::Notification { message }) => {
                     // Discard replay during session/load without accumulating its text.
@@ -275,13 +304,34 @@ impl Rpc {
                     for event in wire::of(self.kind.protocol(), &message) {
                         emit(event);
                     }
-                    if until_turn_done && wire::done(self.kind.protocol(), &message)? {
-                        return Ok(response.unwrap_or(Value::Null));
+                    if until_turn_done {
+                        let done = wire::done(self.kind.protocol(), &message);
+                        if done != Ok(false) {
+                            let response = self.open.take().unwrap_or_default();
+                            done?;
+                            return Ok(response);
+                        }
                     }
                 }
                 _ => {}
             }
         }
+    }
+
+    /// A turn still open (cut by a cancel, an interrupt, its time or a failed line): ask the
+    /// agent, in its own protocol, to cancel it. Not waited for; a turn with no way to name it
+    /// yet is left to the close. No turn is open after this.
+    fn cancel_turn(&mut self, lines: &mut Lines, session: &str) {
+        let Some(started) = self.open.take() else { return };
+        let Some(m) = self.kind.cancel(session, Some(&started).filter(|v| !v.is_null())) else { return };
+        let line = if m.request {
+            self.id += 1;
+            mcp::request(self.id, m.method, m.params)
+        } else {
+            mcp::notification_with(m.method, m.params)
+        };
+        // A full queue or a closed input: the close stops the agent all the same.
+        let _ = lines.send_line(&line);
     }
 }
 
@@ -410,6 +460,8 @@ pub struct Session {
     /// launch is the one with its pid and this start time, not an older one given the pid.
     child_started: Option<String>,
     failed: bool,
+    /// Set to cut the session ([`Request::cancel`]); never set when none was given.
+    cancel: Cancel,
     /// What `cpt run` said of why it stopped (its refusals: a role, the operator's gate).
     said: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -427,13 +479,15 @@ impl Session {
         let (agent_args, protocol) = r.adapter.ask(r.resume).ok_or_else(|| format!("cpt ask does not drive {}", described.display))?;
         let agent_args: Vec<&str> = agent_args.iter().map(String::as_str).collect();
         let (mut lines, err) = start(r, &agent_args, gate)?;
+        let cancel = r.cancel.clone().unwrap_or_default();
+        lines.cancel_by(cancel.clone());
         let child_started = crate::life::process_started(lines.id());
         let said = cpt_said(err);
         let wire = match protocol {
             AskProtocol::ClaudeStreamJson => Wire::Claude { conversation: r.resume.map(str::to_owned) },
             AskProtocol::CodexAppServer | AskProtocol::Acp => {
                 let kind = if protocol == AskProtocol::CodexAppServer { RpcKind::Codex } else { RpcKind::Acp };
-                let mut rpc = Rpc { id: 0, kind };
+                let mut rpc = Rpc::new(kind);
                 let opened = (|| {
                     let boot = Instant::now() + Duration::from_secs(if kind == RpcKind::Codex { 60 } else { 90 });
                     let init = rpc.call(&mut lines, "initialize", kind.initialize(env!("CARGO_PKG_VERSION")), boot, None)?;
@@ -463,17 +517,19 @@ impl Session {
             run: None,
             child_started,
             failed: false,
+            cancel,
             said,
         })
     }
 
     /// The `cpt run` launch the agent runs in (its start is recorded before the agent
-    /// starts; this waits a little for it).
+    /// starts; this waits a little for it, and no more once cpt is interrupted or the
+    /// session cancelled).
     pub fn run(&mut self) -> Option<String> {
         if self.run.is_none() {
             let pid = self.lines.id();
             let until = Instant::now() + Duration::from_secs(15);
-            while self.run.is_none() && Instant::now() < until && crate::interrupt::by().is_none() {
+            while self.run.is_none() && Instant::now() < until && crate::interrupt::by().is_none() && !self.cancel.is_set() {
                 self.run = crate::life::runs(&self.root).ok().and_then(|rs| launch_of(rs, pid, self.child_started.as_deref())).map(|x| x.run);
                 if self.run.is_none() {
                     if self.lines.ended() {
@@ -501,12 +557,15 @@ impl Session {
         self.turn_with(task, &mut |_| {})
     }
 
-    /// [`Session::turn`], saying what the agent does as it does it.
+    /// [`Session::turn`], saying what the agent does as it does it. Once the session is
+    /// cancelled, nothing is sent to the agent: the turn fails at once.
     pub fn turn_with(&mut self, task: &str, on: &mut dyn FnMut(AskEvent)) -> Turn {
         let started = Instant::now();
         let deadline = started + self.timeout;
         let result = if self.failed {
             Err("the session stopped after an earlier error".to_owned())
+        } else if self.cancel.is_set() {
+            Err(CANCELLED.to_owned())
         } else {
             match &mut self.wire {
                 Wire::Claude { conversation } => stream_json_turn(&mut self.lines, conversation, task, deadline, on),
@@ -531,9 +590,9 @@ impl Session {
         };
         let (answer, error) = match result {
             Ok(a) => (a, None),
-            // Interrupted: the agent is stopped as the session closes, within the interrupt's
-            // time; nothing is waited for here.
-            Err(e) if crate::interrupt::by().is_some() => (String::new(), Some(e)),
+            // Interrupted or cancelled: the agent is stopped as the session closes (within the
+            // interrupt's time); nothing is waited for here.
+            Err(e) if crate::interrupt::by().is_some() || self.cancel.is_set() => (String::new(), Some(e)),
             Err(e) => {
                 // The output closes a moment before the process ends; what it said on its
                 // way out is read after it ended (and its error stream was drained).
@@ -580,8 +639,12 @@ impl Session {
     }
 
     /// The session in its two halves: the agent's lines, to stop it by, and what its end is
-    /// recorded from once it is stopped.
-    fn part(self) -> (Lines, Ended) {
+    /// recorded from once it is stopped. A turn still open is asked to cancel first, ahead of
+    /// the close of the agent's input (the writer keeps the order).
+    fn part(mut self) -> (Lines, Ended) {
+        if let Wire::Rpc { rpc, session } = &mut self.wire {
+            rpc.cancel_turn(&mut self.lines, session);
+        }
         let conversation = self.conversation();
         let pid = self.lines.id();
         let ended =
@@ -615,7 +678,7 @@ impl Ended {
         // look at what shell commands wrote).
         let reason = if crate::interrupt::by().is_some() { "cpt ask interrupted" } else { "cpt ask finished" };
         if let Some(l) = &launch {
-            record_end(&self.root, self.state_dir.as_deref(), l, reason)?;
+            crate::life::record_end(&self.root, self.state_dir.as_deref(), l, reason)?;
         }
         let run = launch.map(|x| x.run);
         let facts = match &run {
@@ -624,21 +687,6 @@ impl Ended {
         };
         Ok(Asked { llm: self.llm, conversation: self.conversation, run, turns: self.turns, facts })
     }
-}
-
-/// Record that launch `l` ended for `reason`, if it still runs by the log: after the last look
-/// at what shell commands wrote (with `state`), or left to the sweep while something of it
-/// may still write under another compartment's information ([`crate::life::defer_end`]).
-fn record_end(root: &Path, state: Option<&Path>, l: &crate::life::Run, reason: &str) -> Result<(), String> {
-    if l.status != crate::life::RunStatus::Running || crate::life::defer_end(root, l, reason)? {
-        return Ok(());
-    }
-    if let Some(state) = state {
-        crate::diff::settle_run(root, state, &l.run, &l.compartment, "Bash", true)?;
-    } else if crate::origin::foreign(root, &l.compartment, &l.run)? {
-        return Err(format!("cannot settle session {} without its state directory", l.run));
-    }
-    crate::life::end(root, &l.run, reason)
 }
 
 /// End several sessions at once (a talk's members; one for [`Session::close`]), with shared
@@ -670,13 +718,13 @@ pub fn close_all(sessions: Vec<Session>) -> Vec<Result<Asked, String>> {
             }
         }
     }
-    let stopped = stop_peers(peers.iter().map(|(_, _, p)| p));
+    let stopped = crate::life::stop_peers(peers.iter().map(|(_, _, p)| p), crate::interrupt::by().unwrap_or_else(Instant::now));
     // What was stopped is gone a moment later; its end is recorded here, not deferred to a
     // sweep as if something of it were still writing.
     let pids: Vec<u32> = ended.iter().map(|e| e.pid).chain(stopped).collect();
-    wait_gone(&pids, Instant::now() + CLOSE_GONE);
+    crate::life::wait_gone(&pids, Instant::now() + CLOSE_GONE);
     for (root, state, p) in &peers {
-        if let Err(why) = record_end(root, state.as_deref(), p, "the session that started it to talk ended") {
+        if let Err(why) = crate::life::record_end(root, state.as_deref(), p, "the session that started it to talk ended") {
             trouble.get_or_insert(format!("cannot record the end of the talk peer {}: {why}", p.run));
         }
     }
@@ -698,39 +746,6 @@ fn peers_of(root: &Path, run: &str) -> Result<Vec<crate::life::Run>, String> {
         }
     }
     Ok(peers)
-}
-
-/// Stop the groups of `peers` (each heads its own, by the pid its launch recorded): asked
-/// first (SIGTERM) until the interrupt's time once cpt was interrupted, then killed; at once
-/// otherwise, as [`Lines::stop`] does. A peer is signalled only while its recorded pid is still
-/// its process ([`crate::life::running`]): a pid given to another process since is left
-/// alone. The pids of the groups signalled.
-fn stop_peers<'a>(peers: impl Iterator<Item = &'a crate::life::Run>) -> Vec<u32> {
-    let live: Vec<&crate::life::Run> = peers.filter(|r| crate::life::running(r)).collect();
-    let pids: Vec<u32> = live.iter().map(|r| r.pid).collect();
-    let until = crate::interrupt::by().unwrap_or_else(Instant::now);
-    // Windows has no polite order for a group (see `platform::end`).
-    if cfg!(unix) && Instant::now() < until {
-        for pid in &pids {
-            crate::platform::stop(*pid, crate::platform::Stop::AskTree);
-        }
-        wait_gone(&pids, until);
-    }
-    for r in live {
-        // Seen running just above, so its id names its group while any of the group is left;
-        // a peer whose group is gone is not signalled by its id again.
-        if crate::platform::launch_group_alive(r.pid) || crate::life::running(r) {
-            crate::platform::stop(r.pid, crate::platform::Stop::Tree);
-        }
-    }
-    pids
-}
-
-/// Wait until `until` at most for the groups the processes `pids` headed to be gone.
-fn wait_gone(pids: &[u32], until: Instant) {
-    while pids.iter().any(|p| crate::platform::launch_group_alive(*p)) && Instant::now() < until {
-        std::thread::sleep(Duration::from_millis(20));
-    }
 }
 
 /// The launch of the process `pid` that started at `started`: the latest run with both. A run
@@ -866,6 +881,7 @@ impl Launcher {
                     state_dir: self.state.as_deref(),
                     peer_of: None,
                     delegated_by: self.delegated_by.as_deref(),
+                    cancel: None,
                 },
                 None,
                 &mut |event| started |= matches!(event, AskEvent::TurnStarted { .. }),
@@ -932,6 +948,113 @@ mod lines_tests {
         Instant::now() + Duration::from_secs(10)
     }
 
+    /// A session over `lines` (no `cpt run` under it), cut by `cancel`.
+    fn session(mut lines: Lines, wire: Wire, cancel: Cancel) -> Session {
+        lines.cancel_by(cancel.clone());
+        Session {
+            lines,
+            wire,
+            root: std::env::temp_dir(),
+            state_dir: None,
+            timeout: Duration::from_secs(30),
+            llm: "test".into(),
+            display: "test".into(),
+            turns: Vec::new(),
+            run: None,
+            child_started: None,
+            failed: false,
+            cancel,
+            said: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_cancel_cuts_the_turn_at_once_and_no_turn_starts_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        // An agent that takes its turn and never answers it.
+        let cancel = Cancel::default();
+        let mut s = session(sh(&format!("cat > '{}'", got.display())), Wire::Claude { conversation: None }, cancel.clone());
+        let set = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            set.set();
+        });
+        let t = Instant::now();
+        let turn = s.turn("first");
+        assert_eq!(turn.error.as_deref(), Some(CANCELLED));
+        // Not at the turn's time, and without the wait for what an ended agent said.
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        // The next turn sends nothing.
+        s.failed = false;
+        let t = Instant::now();
+        assert_eq!(s.turn("second").error.as_deref(), Some(CANCELLED));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        // Nor does the wait for its launch wait.
+        let t = Instant::now();
+        assert_eq!(s.run(), None);
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        let (lines, _) = s.part();
+        lines.finish(Duration::from_secs(5));
+        let read = std::fs::read_to_string(&got).unwrap();
+        assert!(read.contains("first") && !read.contains("second"), "{read}");
+    }
+
+    /// What an agent that ran `script` and then copied the rest of its input to `got` read
+    /// there, once the session was parted (a turn still open asked to cancel) and closed.
+    fn read_after_part(s: Session, got: &std::path::Path) -> Vec<Value> {
+        let (lines, _) = s.part();
+        lines.finish(Duration::from_secs(5));
+        std::fs::read_to_string(got).unwrap_or_default().lines().map(|l| serde_json::from_str(l).unwrap()).collect()
+    }
+
+    #[test]
+    fn a_cut_turn_is_cancelled_in_the_agents_protocol_before_its_input_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        let late = || Instant::now() + Duration::from_millis(300);
+        // Codex answers turn/start with its turn, and never completes it.
+        let lines = sh(&format!(r#"read a; echo '{{"id":1,"result":{{"turn":{{"id":"t9"}}}}}}'; cat > '{}'"#, got.display()));
+        let mut rpc = Rpc::new(RpcKind::Codex);
+        let mut lines = lines;
+        assert!(rpc.call(&mut lines, "turn/start", json!({}), late(), Some(&mut |_| {})).is_err());
+        let s = session(lines, Wire::Rpc { rpc, session: "th1".into() }, Cancel::default());
+        let read = read_after_part(s, &got);
+        assert_eq!(read, [json!({ "jsonrpc": "2.0", "id": 2, "method": "turn/interrupt", "params": { "threadId": "th1", "turnId": "t9" } })]);
+        // No answer to turn/start yet: no turn to name, nothing is sent; the close stops it.
+        let _ = std::fs::remove_file(&got);
+        let mut lines = sh(&format!("read a; cat > '{}'", got.display()));
+        let mut rpc = Rpc::new(RpcKind::Codex);
+        assert!(rpc.call(&mut lines, "turn/start", json!({}), late(), Some(&mut |_| {})).is_err());
+        assert!(read_after_part(session(lines, Wire::Rpc { rpc, session: "th1".into() }, Cancel::default()), &got).is_empty());
+        // ACP: the notification, whatever came.
+        let _ = std::fs::remove_file(&got);
+        let mut lines = sh(&format!("read a; cat > '{}'", got.display()));
+        let mut rpc = Rpc::new(RpcKind::Acp);
+        assert!(rpc.call(&mut lines, "session/prompt", json!({}), late(), Some(&mut |_| {})).is_err());
+        let read = read_after_part(session(lines, Wire::Rpc { rpc, session: "s1".into() }, Cancel::default()), &got);
+        assert_eq!(read, [json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": { "sessionId": "s1" } })]);
+    }
+
+    #[test]
+    fn a_turn_that_ended_is_not_cancelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        // Codex completes the turn; ACP answers its prompt; ACP answers with an error.
+        for (kind, script) in [
+            (RpcKind::Codex, r#"echo '{"id":1,"result":{"turn":{"id":"t9"}}}'; echo '{"method":"turn/completed","params":{"turn":{"status":"completed"}}}'"#),
+            (RpcKind::Codex, r#"echo '{"id":1,"result":{"turn":{"id":"t9"}}}'; echo '{"method":"turn/completed","params":{"turn":{"status":"failed"}}}'"#),
+            (RpcKind::Acp, r#"echo '{"id":1,"result":{"stopReason":"end_turn"}}'"#),
+            (RpcKind::Acp, r#"echo '{"id":1,"error":{"code":-1,"message":"no"}}'"#),
+        ] {
+            let _ = std::fs::remove_file(&got);
+            let mut lines = sh(&format!("read a; {script}; cat > '{}'", got.display()));
+            let mut rpc = Rpc::new(kind);
+            let _ = rpc.call(&mut lines, "turn", json!({}), soon(), Some(&mut |_| {}));
+            assert!(read_after_part(session(lines, Wire::Rpc { rpc, session: "s".into() }, Cancel::default()), &got).is_empty(), "{script}");
+        }
+    }
+
     #[test]
     fn what_cpt_run_says_is_found_past_lines_too_long_or_not_text_and_the_pipe_is_drained() {
         // Not text, a line far over the limit, then cpt's own refusal, then more than a pipe
@@ -977,7 +1100,7 @@ mod lines_tests {
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
         // The same with Codex's protocol.
         let mut lines = sh("sleep 30");
-        let mut rpc = Rpc { id: 0, kind: RpcKind::Codex };
+        let mut rpc = Rpc::new(RpcKind::Codex);
         let t = Instant::now();
         let e = rpc.call(&mut lines, "turn/start", json!({ "text": big }), Instant::now() + Duration::from_millis(500), None).unwrap_err();
         assert_eq!(e, "the agent did not answer in time");
@@ -997,7 +1120,7 @@ mod lines_tests {
                echo '{{"method":"turn/completed","params":{{"turn":{{"status":"completed"}}}}}}'; sleep 5"#,
             got.display()
         ));
-        let mut rpc = Rpc { id: 0, kind: RpcKind::Codex };
+        let mut rpc = Rpc::new(RpcKind::Codex);
         let mut said = Vec::new();
         let response = rpc.call(&mut lines, "turn/start", json!({}), soon(), Some(&mut |e| said.push(e))).unwrap();
         assert_eq!(response, json!({}));

@@ -1157,6 +1157,9 @@ pub fn run(
         }
         Ok(())
     };
+    // A stop: `cpt capture-audio stop` or `done`, or a signal once the branch listens
+    // (`interrupt::listen`). It closes what is being recorded and keeps it.
+    let stop_now = || -> Result<bool, String> { Ok(crate::interrupt::by().is_some() || stopped(state, place, event)?) };
     authorize()?;
     if after_window.is_some() {
         let expected = grant.window.as_ref().ok_or("this event does not have a window grant")?;
@@ -1190,10 +1193,10 @@ pub fn run(
         // A signal is a stop: the frames taken until then are encoded and published and the
         // end recorded, then cpt exits 130 (main). Every wait of the recording sees it: the
         // loop looks at the stop at least every 100 ms (a frame is polled for at most that
-        // long), and a push or the encoder's end looks while it waits (seam::video). The
-        // audio paths do not look yet, so only this branch listens.
+        // long), and a push or the encoder's end looks while it waits (seam::video). Of the
+        // audio paths only a segment looks (below); streams, playback and probes do not.
         crate::interrupt::listen();
-        return context.record(seconds, &running, &|| Ok(crate::interrupt::by().is_some() || stopped(state, place, event)?));
+        return context.record(seconds, &running, &stop_now);
     }
     let mut start_row = json!({"tool":tool,"access":if playing {"play"} else {"capture"},"event":if playing {"capture-audio-play-start"} else if streaming {"capture-audio-stream-start"} else if probe {"capture-device-probe-start"} else if camera {"capture-camera-start"} else if window {"capture-window-start"} else {"capture-audio-start"},
         "event_id":event,"compartment":place.compartment,"slot":slot,"expires":end,"registration_sha256":reg.sha256,"destination":destination});
@@ -1389,7 +1392,14 @@ pub fn run(
                     }
                     None => None,
                 };
-                let pcm = devices.capture(mic, loopback, seconds, expected_bytes, capture_timeout, running, || stopped(state, place, event));
+                // A signal is a stop from here: what was read is kept as `closed_early`, then
+                // cpt exits 130 (main). Every wait from here looks at it: the capture's loop
+                // every 100 ms, a program that ended with it (the settle), the readers'
+                // bounded join (seam::media), and the publish. Not earlier: listing the
+                // devices does not look. Under `cpt ask` (2 s) a long segment's WAV may not
+                // be written in time, and is lost.
+                crate::interrupt::listen();
+                let pcm = devices.capture(mic, loopback, seconds, expected_bytes, capture_timeout, running, stop_now);
                 if awake.is_some() {
                     drop(awake);
                     audit::append(
@@ -1401,7 +1411,7 @@ pub fn run(
                 pcm?
             };
             // Closed early by a stop: what it recorded until then, in whole frames.
-            let closed = !probe && pcm.len() < expected_bytes && stopped(state, place, event)?;
+            let closed = !probe && pcm.len() < expected_bytes && stop_now()?;
             if !probe && !closed && pcm.len() != expected_bytes {
                 return Err("audio capture ended before the planned PCM length".into());
             }

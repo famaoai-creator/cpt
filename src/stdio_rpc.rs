@@ -19,13 +19,17 @@
 //! * once cpt is interrupted ([`crate::interrupt`]) a wait ends within [`SLICE`] with
 //!   [`Failure::Interrupted`], and stopping the program asks it first (its input closed,
 //!   SIGTERM to its group) until the interrupt's time;
+//! * once a [`Cancel`] given to the lines is set, a wait ends within [`SLICE`] with
+//!   [`Failure::Cancelled`], and every wait after it too;
 //! * dropping the session stops the program.
 
 use cpt_adapter::mcp::{self, Incoming};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// The most bytes of one line read from the program (a tool's whole answer is one line).
@@ -39,8 +43,27 @@ pub const READ_QUEUE: usize = 16;
 /// requests and its declines of the program's). More: the program is not reading.
 pub const WRITE_QUEUE: usize = 64;
 
-/// The longest [`Lines::next`] waits before it looks again whether cpt was interrupted.
+/// The longest [`Lines::next`] waits before it looks again whether cpt was interrupted (or
+/// the wait cancelled).
 pub const SLICE: Duration = Duration::from_millis(50);
+
+/// A cancel one thread sets for waits on another: every wait of the lines it was given to
+/// ([`Lines::cancel_by`]) ends within [`SLICE`] with [`Failure::Cancelled`] once it is set.
+/// It stays set: a cancel is never lost, whenever it comes.
+#[derive(Debug, Clone, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    /// Cancel every wait, now and later.
+    pub fn set(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether it was set.
+    pub fn is_set(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
 
 /// Why a request got no result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +80,8 @@ pub enum Failure {
     Write(String),
     /// cpt was interrupted ([`crate::interrupt`]) while it waited.
     Interrupted,
+    /// The wait was cancelled ([`Cancel`]).
+    Cancelled,
 }
 
 impl Failure {
@@ -69,6 +94,7 @@ impl Failure {
             Failure::TooLong => format!("{who} wrote a line over {} MiB, so cpt stopped it", LINE_LIMIT >> 20),
             Failure::Write(e) => format!("{who}: {e}"),
             Failure::Interrupted => format!("cpt was interrupted while {who} had not answered {method}"),
+            Failure::Cancelled => format!("the wait for {who}'s answer to {method} was cancelled"),
         }
     }
 
@@ -77,6 +103,7 @@ impl Failure {
         match self {
             Failure::TooLong => format!("a line over {} MiB on standard input", LINE_LIMIT >> 20),
             Failure::Interrupted => "cpt was interrupted while it read its standard input".to_owned(),
+            Failure::Cancelled => "reading standard input was cancelled".to_owned(),
             Failure::Ended | Failure::Late => "standard input ended".to_owned(),
             Failure::Answered(e) | Failure::Write(e) => format!("standard input: {e}"),
         }
@@ -93,6 +120,8 @@ enum Line {
 /// while nobody reads is held back (its pipe fills), not kept in memory.
 pub struct Reader {
     lines: Receiver<Line>,
+    /// Ends every wait once set, as an interrupt does.
+    cancel: Option<Cancel>,
 }
 
 impl Reader {
@@ -100,7 +129,7 @@ impl Reader {
     pub(crate) fn new(from: impl Read + Send + 'static, queue: usize) -> Reader {
         let (tx, lines) = mpsc::sync_channel(queue);
         std::thread::spawn(move || read_lines(from, &tx));
-        Reader { lines }
+        Reader { lines, cancel: None }
     }
 
     /// Read `from` (a program's output) on a thread of its own, at most [`READ_QUEUE`] lines
@@ -128,10 +157,21 @@ impl Reader {
         }
     }
 
-    /// A line, an end or an interrupt within `slice`; `None` if none came.
-    fn take(&mut self, slice: Duration) -> Option<Result<Vec<u8>, Failure>> {
+    /// Why no wait may go on: cpt was interrupted, or the wait cancelled.
+    fn stopped(&self) -> Option<Failure> {
         if crate::interrupt::by().is_some() {
-            return Some(Err(Failure::Interrupted));
+            Some(Failure::Interrupted)
+        } else if self.cancel.as_ref().is_some_and(Cancel::is_set) {
+            Some(Failure::Cancelled)
+        } else {
+            None
+        }
+    }
+
+    /// A line, an end, an interrupt or a cancel within `slice`; `None` if none came.
+    fn take(&mut self, slice: Duration) -> Option<Result<Vec<u8>, Failure>> {
+        if let Some(why) = self.stopped() {
+            return Some(Err(why));
         }
         match self.lines.recv_timeout(slice) {
             Ok(Line::Text(l)) => Some(Ok(l)),
@@ -144,13 +184,14 @@ impl Reader {
     /// The next line (without its newline), waiting until `until` at most:
     /// [`Failure::Late`] then, [`Failure::Ended`] once the source is closed,
     /// [`Failure::TooLong`] for a line over [`LINE_LIMIT`] (and no more lines after it),
-    /// [`Failure::Interrupted`] within [`SLICE`] of cpt's interrupt ([`crate::interrupt`]).
+    /// [`Failure::Interrupted`] within [`SLICE`] of cpt's interrupt ([`crate::interrupt`]),
+    /// [`Failure::Cancelled`] within [`SLICE`] of its cancel.
     /// Past `until` it is late even with lines waiting: a source that never stops writing
     /// cannot hold the caller past its deadline.
     pub fn next(&mut self, until: Instant) -> Result<Vec<u8>, Failure> {
         loop {
-            if crate::interrupt::by().is_some() {
-                return Err(Failure::Interrupted);
+            if let Some(why) = self.stopped() {
+                return Err(why);
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -208,6 +249,12 @@ impl Lines {
     /// The program's process id.
     pub fn id(&self) -> u32 {
         self.child.id()
+    }
+
+    /// End every wait on the program's lines within [`SLICE`] once `cancel` is set
+    /// ([`Failure::Cancelled`]). What is written and the stop are as before.
+    pub fn cancel_by(&mut self, cancel: Cancel) {
+        self.lines.cancel = Some(cancel);
     }
 
     /// Hand `v`, as one line, to the writer: never waits for the program to read it. A
@@ -631,6 +678,41 @@ mod tests {
         assert_eq!(s.call("initialize", json!({}), soon()), Err(Failure::TooLong));
         assert!(s.lines.child.try_wait().unwrap().is_some(), "the program was stopped");
         assert!(Failure::TooLong.text("p", "m").contains("64 MiB"));
+    }
+
+    #[test]
+    fn a_cancel_ends_a_wait_within_a_slice_and_every_wait_after_it() {
+        let mut lines = Lines::start({
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        })
+        .unwrap();
+        let cancel = Cancel::default();
+        lines.cancel_by(cancel.clone());
+        let set = cancel.clone();
+        let t = Instant::now();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            set.set();
+        });
+        assert_eq!(lines.next(Instant::now() + Duration::from_secs(30)), Err(Failure::Cancelled));
+        let took = t.elapsed();
+        assert!(took >= Duration::from_millis(300) && took < Duration::from_secs(3), "not at the deadline: {took:?}");
+        // Set before the wait: seen at once, and it stays set.
+        let t = Instant::now();
+        assert_eq!(lines.next(Instant::now() + Duration::from_secs(30)), Err(Failure::Cancelled));
+        assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+        // Lines given no cancel are not cancelled by another's.
+        let mut other = Lines::start({
+            let mut c = Command::new("sleep");
+            c.arg("30");
+            c
+        })
+        .unwrap();
+        assert_eq!(other.next(Instant::now() + Duration::from_millis(200)), Err(Failure::Late));
+        let said = Failure::Cancelled.text("the agent", "turn");
+        assert!(said.contains("cancelled") && !said.contains("in time"), "{said}");
     }
 
     #[test]

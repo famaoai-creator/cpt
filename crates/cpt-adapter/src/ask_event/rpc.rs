@@ -3,6 +3,15 @@
 use crate::AskProtocol;
 use serde_json::{json, Value};
 
+/// A message for the host to send: a request (the host gives it its id) or a notification.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    pub method: &'static str,
+    pub params: Value,
+    /// A request, which the agent answers; otherwise a notification.
+    pub request: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Codex,
@@ -56,6 +65,26 @@ impl Kind {
         }
     }
 
+    /// How to ask the agent to cancel its turn in progress, in its own protocol: `session` is
+    /// the conversation's id, `started` the agent's whole response to the prompt (`prompt`'s
+    /// request), if it came, as the host kept it without reading it. `None` when there is no
+    /// way yet (Codex names the turn to cancel by the id in that response): the host's close
+    /// is then the only stop. The host does not wait for an answer.
+    ///
+    /// ACP: the `session/cancel` notification; the prompt then answers `cancelled`.
+    /// Codex: the `turn/interrupt` request with the thread and turn ids; the turn then
+    /// completes as `interrupted`. (Codex's form is not checked against a real Codex yet; a
+    /// form it refuses leaves the turn to the host's close, as with no cancel.)
+    pub fn cancel(self, session: &str, started: Option<&Value>) -> Option<Message> {
+        match self {
+            Self::Acp => Some(Message { method: "session/cancel", params: json!({"sessionId":session}), request: false }),
+            Self::Codex => {
+                let turn = started?["turn"]["id"].as_str()?;
+                Some(Message { method: "turn/interrupt", params: json!({"threadId":session, "turnId":turn}), request: true })
+            }
+        }
+    }
+
     pub fn answer(self, response: &Value, text: String) -> Result<String, String> {
         match (self, response["stopReason"].as_str()) {
             (Self::Acp, Some("refusal")) => Err("the agent refused".into()),
@@ -83,6 +112,22 @@ mod tests {
             assert_eq!(Codex.prompt(&id, "task"), ("turn/start", json!({"threadId":"new","input":[{"type":"text","text":"task","text_elements":[]}]})));
         }
         assert!(Codex.session_id(Some("old"), &Value::Null).is_err());
+    }
+
+    #[test]
+    fn a_turn_is_cancelled_in_each_protocols_own_terms() {
+        // ACP: a notification on the session, whatever the prompt's response.
+        let m = Acp.cancel("s1", None).unwrap();
+        assert_eq!((m.method, m.request), ("session/cancel", false));
+        assert_eq!(m.params, json!({"sessionId":"s1"}));
+        // Codex: a request naming the turn its turn/start answered with.
+        let started = json!({"turn":{"id":"t1","status":"inProgress","items":[]}});
+        let m = Codex.cancel("th1", Some(&started)).unwrap();
+        assert_eq!((m.method, m.request), ("turn/interrupt", true));
+        assert_eq!(m.params, json!({"threadId":"th1","turnId":"t1"}));
+        // No answer to turn/start yet, or one without the turn's id: no way to name it.
+        assert_eq!(Codex.cancel("th1", None), None);
+        assert_eq!(Codex.cancel("th1", Some(&json!({}))), None);
     }
 
     #[test]

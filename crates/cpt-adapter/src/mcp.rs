@@ -28,6 +28,11 @@ pub fn notification(method: &str) -> Value {
     json!({ "jsonrpc": "2.0", "method": method })
 }
 
+/// A notification with `params`.
+pub fn notification_with(method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "method": method, "params": params })
+}
+
 /// The params of an MCP `initialize` request from `client` at `version`.
 pub fn initialize(client: &str, version: &str) -> Value {
     json!({ "protocolVersion": MCP_PROTOCOL_VERSION, "capabilities": {}, "clientInfo": { "name": client, "version": version } })

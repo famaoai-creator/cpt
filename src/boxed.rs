@@ -28,6 +28,13 @@ pub struct Prepared {
     /// The command makes its own session (`cpt __session`): no process group is set for it
     /// here, or it could not.
     sessioned: bool,
+    /// How long a command started with [`Prepared::spawn`] may live (its watcher's, on unix).
+    #[cfg(unix)]
+    lifetime: std::time::Duration,
+    /// The watcher of an unsessioned command (see [`watch_group`]), held to be reaped by
+    /// [`Prepared::end`].
+    #[cfg(unix)]
+    watcher: Option<Watcher>,
 }
 
 impl Prepared {
@@ -56,16 +63,33 @@ impl Prepared {
     /// Start the boxed command and leave it running (a terminal), in its own process group,
     /// with `stdin`, `stdout` and `stderr`. The `Prepared` (its door, its scratch) must live
     /// as long as the command: end both with [`Prepared::end`].
+    ///
+    /// On unix the command's group ends with this cpt, however it ends (even killed), or
+    /// after its lifetime. A sessioned box starts its own watcher inside (see [`sessioned`]);
+    /// an unsessioned one (a container, whose command runs in its VM) gets one here, joined
+    /// to its group from outside ([`watch_group`]). A command whose group the watcher cannot
+    /// join is ended at once and refused: it would outlive cpt.
     pub fn spawn(&mut self, stdin: Stdio, stdout: Stdio, stderr: Stdio) -> Result<Child, String> {
         #[cfg(unix)]
         if !self.sessioned {
             use std::os::unix::process::CommandExt;
             self.cmd.process_group(0);
         }
-        let child = self.cmd.stdin(stdin).stdout(stdout).stderr(stderr).spawn().map_err(|e| format!("cannot start the boxed command: {e}"))?;
+        #[allow(unused_mut)]
+        let mut child = self.cmd.stdin(stdin).stdout(stdout).stderr(stderr).spawn().map_err(|e| format!("cannot start the boxed command: {e}"))?;
         // The command keeps what it was given until it is told otherwise: let go of the
         // child's ends here, so its output ends when it does.
         self.cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(unix)]
+        if !self.sessioned {
+            match watch_group(&child, std::process::id(), Some(self.lifetime)) {
+                Ok(w) => self.watcher = Some(w),
+                Err(e) => {
+                    let _ = crate::platform::end(&mut child, std::time::Instant::now());
+                    return Err(format!("the boxed command does not start: {e}"));
+                }
+            }
+        }
         Ok(child)
     }
 
@@ -77,6 +101,11 @@ impl Prepared {
         // killing bwrap ends that child (--die-with-parent), and its watcher then ends the
         // rest of its group.
         let _ = crate::platform::end(child, std::time::Instant::now());
+        // The group's kill ended the watcher with it (or it had ended the group itself).
+        #[cfg(unix)]
+        if let Some(w) = self.watcher.take() {
+            w.end();
+        }
         self.stop_proxy();
     }
 
@@ -233,7 +262,17 @@ pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state
     if let Some(d) = &door {
         cmd.envs(d.env());
     }
-    Ok(Prepared { cmd, proxy: door, hosts: if c.egress_proxy.is_some() { hosts } else { Vec::new() }, scratch: Some(scratch), sessioned: session })
+    Ok(Prepared {
+        cmd,
+        proxy: door,
+        hosts: if c.egress_proxy.is_some() { hosts } else { Vec::new() },
+        scratch: Some(scratch),
+        sessioned: session,
+        #[cfg(unix)]
+        lifetime: std::time::Duration::from_secs(lifetime),
+        #[cfg(unix)]
+        watcher: None,
+    })
 }
 
 /// Record a boxed command in the audit log (the proxy records its own passages): `ended`
@@ -302,18 +341,63 @@ pub fn session_main(tty: bool, argv: &[String]) -> String {
     format!("cpt __session: {program}: {e}")
 }
 
-/// `cpt __watch <pid> <seconds>`: in a boxed command's process group, end the group when
-/// the process `pid` (the one that started the command) is gone, when the group's leader
-/// (the command) has ended, or after `seconds`.
+/// A watcher (`cpt __watch`) in a command's process group, started by [`watch_group`].
+/// It is this cpt's child: [`Watcher::end`] reaps it, so no watcher is left a zombie for
+/// the life of `cpt mcp`.
 #[cfg(unix)]
-pub fn watch_main(starter: i32, seconds: u64) {
+pub struct Watcher(Child);
+
+#[cfg(unix)]
+impl Watcher {
+    /// Its pid.
+    pub fn id(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// End and reap it (once its group was killed, it has ended already).
+    pub fn end(mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Start a watcher (`cpt __watch`) in `child`'s process group (`child` heads one), joined
+/// from outside: it ends the group when the process `starter` is gone (even killed), when
+/// `child` has ended, or once `lifetime` (if any) has passed, as the watcher a sessioned
+/// box starts inside does ([`watch_main`]). Its standard input and output are null: it holds
+/// neither the command's pseudo-terminal (whose reader must see the end when the command
+/// ends) nor the starter's own output. An error if it cannot join the group (`child` has
+/// left it, or the group is gone): the caller must not leave the command running unwatched.
+///
+/// A starter's pid given to another process within one poll (500 ms) of its end keeps the
+/// group alive, but not past `lifetime`.
+#[cfg(unix)]
+pub fn watch_group(child: &Child, starter: u32, lifetime: Option<std::time::Duration>) -> Result<Watcher, String> {
+    use std::os::unix::process::CommandExt;
+    let group = i32::try_from(child.id()).map_err(|_| "the command's pid is out of range".to_owned())?;
+    let mut w = Command::new(exe()?);
+    w.arg("__watch").arg(starter.to_string());
+    if let Some(l) = lifetime {
+        // Whole seconds, rounded up: a part of a second is not cut to nothing.
+        w.arg((l.as_secs() + u64::from(l.subsec_nanos() > 0)).to_string());
+    }
+    w.process_group(group).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    w.spawn().map(Watcher).map_err(|e| format!("its watcher cannot join its process group: {e}"))
+}
+
+/// `cpt __watch <pid> [<seconds>]`: in a boxed command's process group, end the group when
+/// the process `pid` (the one that started the command) is gone, when the group's leader
+/// (the command) has ended, or after `seconds` (never without; nor when the time cannot be
+/// told, past the clock's range).
+#[cfg(unix)]
+pub fn watch_main(starter: i32, seconds: Option<u64>) {
     use rustix::process::{getpgid, kill_process_group, setpgid, test_kill_process, Pid, Signal};
-    let until = std::time::Instant::now() + std::time::Duration::from_secs(seconds);
+    let until = seconds.and_then(|s| std::time::Instant::now().checked_add(std::time::Duration::from_secs(s)));
     let alive = |p: Option<Pid>| p.is_some_and(|p| test_kill_process(p).is_ok());
     let leader = getpgid(None).ok();
     loop {
         std::thread::sleep(std::time::Duration::from_millis(500));
-        if !alive(Pid::from_raw(starter)) || !alive(leader) || std::time::Instant::now() >= until {
+        if !alive(Pid::from_raw(starter)) || !alive(leader) || until.is_some_and(|u| std::time::Instant::now() >= u) {
             // Leave the group before ending it: a SIGKILL to one's own group ends the
             // sender first, and macOS then stops delivering it to the rest of the group.
             let _ = setpgid(None, None);

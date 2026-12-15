@@ -951,8 +951,10 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Err(cpt::boxed::session_main(tty, &argv).into())
         }
         #[cfg(unix)]
-        ["__watch", pid, seconds] => {
-            cpt::boxed::watch_main(pid.parse().map_err(|_| "cpt __watch <pid> <seconds>")?, seconds.parse().map_err(|_| "cpt __watch <pid> <seconds>")?);
+        ["__watch", pid, seconds @ ..] if seconds.len() <= 1 => {
+            let usage = "cpt __watch <pid> [<seconds>]";
+            let seconds = seconds.first().map(|s| s.parse()).transpose().map_err(|_| usage)?;
+            cpt::boxed::watch_main(pid.parse().map_err(|_| usage)?, seconds);
             Ok(ExitCode::SUCCESS)
         }
         // The box's probe: exit 0 if a connection to host:port can be made.

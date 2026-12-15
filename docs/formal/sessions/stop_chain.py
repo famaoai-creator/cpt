@@ -2,9 +2,10 @@
 
 Code: src/interrupt.rs `listen`, `by`, `INTERRUPT_GRACE`; src/stdio_rpc.rs `Lines::next`,
   `Lines::stop`; src/platform.rs `end`, `wait_until`; src/ask.rs `Session::close`,
-  `close_all`, `peers_of`, `stop_peers`, `CLOSE_GONE`; src/runtime.rs `STOP_GRACE`, `run_bounded`;
+  `close_all`, `peers_of`, `CLOSE_GONE`; src/life.rs `stop_peers`, `wait_gone`, `record_end`; src/runtime.rs `STOP_GRACE`, `run_bounded`;
   src/loops.rs `launch`; src/bin/cpt-eval.rs `launch`; src/main.rs `main` (exit 130);
-  src/mcp.rs `PeerJob` (a peer is an `ask::Session` of `cpt mcp`'s, recorded with `peer_of`)
+  src/mcp.rs `PeerJob` (a peer is an `ask::Session` of `cpt mcp`'s, recorded with `peer_of`;
+  its `stdio_rpc::Cancel` ends the same waits with `Failure::Cancelled`: peer_cancel.py)
 Property: the outer runner (a loop past its timeout, cpt-eval past a scenario's limit, or a
   person's Ctrl-C) asks `cpt ask`'s group to end (SIGTERM), gives it STOP_GRACE, then kills
   it. When `cpt ask` ends by a catchable signal, the agent's group is empty (S1), and `cpt

@@ -1,5 +1,7 @@
 //! Audio capture, streaming and playback. Driver approval and inventory are shared with cameras.
 use super::media::{collect_until, named};
+#[cfg(unix)]
+use super::media::{ended_by_stop, RECHECK};
 pub use super::media::{program_settings, programs, Awake, CaptureDevices, Definition, Input};
 use cpt_adapter::driver::media::{CAPTURE, CAPTURE_MONO, SEGMENTS_300, SEGMENT_SECONDS_LEGACY, SEGMENT_SECONDS_MAX};
 #[cfg(unix)]
@@ -157,6 +159,8 @@ struct CapturePipe {
     stdout: std::process::ChildStdout,
     frame: [u8; 640],
     filled: usize,
+    /// All the bytes it gave.
+    taken: usize,
     eof: bool,
 }
 
@@ -169,14 +173,17 @@ impl CapturePipe {
         let stdout = child.0.stdout.take().ok_or("missing capture pipe")?;
         let flags = fcntl_getfl(&stdout).map_err(|error| error.to_string())?;
         fcntl_setfl(&stdout, flags | OFlags::NONBLOCK).map_err(|error| error.to_string())?;
-        Ok(Self { child, stdout, frame: [0; 640], filled: 0, eof: false })
+        Ok(Self { child, stdout, frame: [0; 640], filled: 0, taken: 0, eof: false })
     }
 
     fn fill(&mut self) -> std::io::Result<()> {
         while self.filled < self.frame.len() && !self.eof {
             match self.stdout.read(&mut self.frame[self.filled..]) {
                 Ok(0) => self.eof = true,
-                Ok(bytes) => self.filled += bytes,
+                Ok(bytes) => {
+                    self.filled += bytes;
+                    self.taken += bytes;
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
                 Err(error) => return Err(error),
@@ -204,6 +211,25 @@ fn read_capture(inputs: &mut [CapturePipe], output: &mut [u8]) -> std::io::Resul
     Ok(length)
 }
 
+/// Closed early: hand on what was read (the caller cuts a partial frame). The inputs end when
+/// the caller drops them.
+#[cfg(unix)]
+fn hand_on(mut output: impl std::io::Write, rest: &[u8], deadline: Instant) -> Result<usize, String> {
+    use std::io;
+    let mut sent = 0;
+    while sent < rest.len() {
+        match output.write(&rest[sent..]) {
+            Ok(0) => break,
+            Ok(written) => sent += written,
+            Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(5))
+            }
+            Err(error) => return Err(format!("audio consumer disconnected: {error}")),
+        }
+    }
+    Ok(sent)
+}
+
 #[cfg(unix)]
 fn forward_pcm(
     mut inputs: Vec<CapturePipe>,
@@ -223,6 +249,8 @@ fn forward_pcm(
     let mut filled = 0;
     let mut sent = 0;
     let mut eof = false;
+    // Whether the first end of an input was looked at (`media::ended_by_stop`).
+    let mut ended = false;
     loop {
         let now = Instant::now();
         if now >= deadline {
@@ -230,21 +258,10 @@ fn forward_pcm(
         }
         if now >= recheck {
             if finish()? {
-                // Closed early: hand on what was read, end the inputs (dropped), no more.
-                while sent < filled {
-                    match output.write(&frame[sent..filled]) {
-                        Ok(0) => break,
-                        Ok(written) => sent += written,
-                        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) && Instant::now() < deadline => {
-                            std::thread::sleep(Duration::from_millis(5))
-                        }
-                        Err(error) => return Err(format!("audio consumer disconnected: {error}")),
-                    }
-                }
-                return Ok((emitted + sent) / sample_bytes);
+                return Ok((emitted + sent + hand_on(&mut output, &frame[sent..filled], deadline)?) / sample_bytes);
             }
             authorize()?;
-            recheck = now + Duration::from_millis(100);
+            recheck = now + RECHECK;
         }
         if filled == frame.len() || (eof && filled > 0) {
             match output.write(&frame[sent..filled]) {
@@ -262,7 +279,22 @@ fn forward_pcm(
                 Err(error) => return Err(format!("audio consumer disconnected: {error}")),
             }
         } else if !eof {
-            match read_capture(&mut inputs, &mut frame[filled..]) {
+            let read = read_capture(&mut inputs, &mut frame[filled..]);
+            // The first end of an input short of its plan, or a read that fails: two programs
+            // that die of the signal end apart or mid-frame, which fails below unless it was a
+            // stop. An input that gave all it was planned to is not looked at (no settle).
+            let failed = matches!(&read, Err(error) if !matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted));
+            let short = match inputs.as_slice() {
+                [_] => matches!(read, Ok(0)) && emitted + filled < max,
+                all => all.iter().any(|input| input.eof && input.taken < max / all.len()),
+            };
+            if (failed || short) && !ended {
+                ended = true;
+                if ended_by_stop(&mut finish)? {
+                    return Ok((emitted + sent + hand_on(&mut output, &frame[sent..filled], deadline)?) / sample_bytes);
+                }
+            }
+            match read {
                 Ok(0) => {
                     if !filled.is_multiple_of(sample_bytes) {
                         return Err("capture ended with incomplete PCM".into());
@@ -420,6 +452,80 @@ mod tests {
         // Not closed: a revocation still keeps nothing.
         let error = collect_until(slow(), false, 1 << 20, Duration::from_secs(15), || Err("revoked".into()), || Ok(false)).unwrap_err();
         assert_eq!(error, "revoked");
+    }
+
+    /// A stop that is set `late` after the program left `mark`, as the signal's flag is set by
+    /// another thread while the program dies of the same signal.
+    #[cfg(unix)]
+    fn stop_after(mark: &Path, late: Duration) -> impl FnMut() -> Result<bool, String> + '_ {
+        let mut seen = None::<Instant>;
+        move || {
+            if mark.exists() {
+                seen.get_or_insert_with(Instant::now);
+            }
+            Ok(seen.is_some_and(|at| at.elapsed() >= late))
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_capture_program_that_ends_with_the_stop_closes_it_early_and_one_that_fails_alone_fails() {
+        let t = tempfile::tempdir().unwrap();
+        let mark = t.path().join("dead");
+        // It gives 0.1 s of PCM and dies (not a success), as ffmpeg does of a signal.
+        let dying = |script: &str| {
+            let _ = std::fs::remove_file(&mark);
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("{script}; touch {}; exit 1", mark.display())]);
+            command
+        };
+        // The flag comes 40 ms after the death: cpt sees the program gone first.
+        let bytes =
+            collect_until(dying("head -c 6400 /dev/zero"), false, 1 << 20, Duration::from_secs(10), || Ok(()), stop_after(&mark, Duration::from_millis(40)))
+                .unwrap();
+        assert_eq!(bytes.len(), 6400);
+        let error = collect_until(dying("head -c 6400 /dev/zero"), false, 1 << 20, Duration::from_secs(10), || Ok(()), || Ok(false)).unwrap_err();
+        assert_eq!(error, device_failure(b""));
+        // A flag later than the settle is not a stop.
+        let error =
+            collect_until(dying("head -c 6400 /dev/zero"), false, 1 << 20, Duration::from_secs(10), || Ok(()), stop_after(&mark, Duration::from_secs(2)))
+                .unwrap_err();
+        assert_eq!(error, device_failure(b""));
+
+        // Two mono programs: one dies mid-sample, the other ends whole.
+        let pair = || {
+            let mut whole = Command::new("/bin/sh");
+            whole.args(["-c", "head -c 6400 /dev/zero"]);
+            vec![CapturePipe::start(dying("head -c 6401 /dev/zero")).unwrap(), CapturePipe::start(whole).unwrap()]
+        };
+        let mut pcm = Vec::new();
+        let frames = forward_pcm(pair(), &mut pcm, Duration::from_secs(10), 1 << 20, 4, || Ok(()), stop_after(&mark, Duration::from_millis(40))).unwrap();
+        assert_eq!((frames, pcm.len()), (3200, 12800));
+        let error = forward_pcm(pair(), &mut Vec::new(), Duration::from_secs(10), 1 << 20, 4, || Ok(()), || Ok(false)).unwrap_err();
+        assert!(error.contains("different PCM frame counts"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn after_a_stop_an_output_a_child_holds_fails_within_the_thread_wait() {
+        let t = tempfile::tempdir().unwrap();
+        let mark = t.path().join("given");
+        // The capture program leaves a child holding `held` and waits.
+        let wrapped = |held: &str| {
+            let _ = std::fs::remove_file(&mark);
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("head -c 6400 /dev/zero; sleep 4 {held} & touch {}; exec sleep 20", mark.display())]);
+            command
+        };
+        let started = Instant::now();
+        let error = collect_until(wrapped(""), false, 1 << 20, Duration::from_secs(15), || Ok(()), stop_after(&mark, Duration::ZERO)).unwrap_err();
+        assert!(error.contains("did not end within 500 ms of the stop"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(3), "not waited out: {:?}", started.elapsed());
+        // Only its standard error held: what was read is kept, without the diagnostics.
+        let started = Instant::now();
+        let bytes = collect_until(wrapped(">/dev/null"), false, 1 << 20, Duration::from_secs(15), || Ok(()), stop_after(&mark, Duration::ZERO)).unwrap();
+        assert_eq!(bytes.len(), 6400);
+        assert!(started.elapsed() < Duration::from_secs(3), "not waited out: {:?}", started.elapsed());
     }
 
     #[cfg(unix)]

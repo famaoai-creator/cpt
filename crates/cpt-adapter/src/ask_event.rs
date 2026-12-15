@@ -189,6 +189,10 @@ pub fn done(protocol: AskProtocol, v: &Value) -> Result<bool, String> {
     Ok(true)
 }
 
+/// One turn's task over stream-json. Stream-json has no cancel cpt sends (see
+/// [`rpc::Kind::cancel`] for the others): Claude Code's `control_request` interrupt is not in
+/// its documented command-line interface and is not checked, so a turn cut by the host ends by
+/// the host's close of the agent.
 pub fn stream_input(task: &str) -> Value {
     json!({ "type": "user", "message": { "role": "user", "content": task } })
 }

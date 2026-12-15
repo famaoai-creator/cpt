@@ -95,6 +95,7 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                 state_dir: state.as_deref(),
                 peer_of: None,
                 delegated_by: None,
+                cancel: None,
             },
         })
         .collect();

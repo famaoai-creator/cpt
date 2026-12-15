@@ -9,6 +9,7 @@
 //! **Session**: `cpt run` records `start` (with the process id, which `exec` keeps for
 //! Claude Code); Claude Code's `SessionEnd` hook records `end`. A start with neither, whose
 //! process is gone, crashed or was killed: the next launch records it as `aborted`.
+//! A talk peer whose starter's launch has ended is stopped then too (see [`sweep`]).
 //!
 //! **Results**: a compartment's folder has four fixed areas.
 //! * `inbox/`: originals that came in. Sessions read them, never change them.
@@ -31,6 +32,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub const INBOX: &str = "inbox";
 pub const WORK: &str = "work";
@@ -357,11 +359,13 @@ pub fn confirm_start(root: &Path, id: &CompartmentId, run: &str) -> Result<(), S
 
 /// Record that session `run` ended (Claude Code's `SessionEnd`), once.
 pub fn end(root: &Path, run: &str, reason: &str) -> Result<(), String> {
+    let Some(r) = runs(root)?.into_iter().find(|r| r.run == run) else { return Ok(()) };
+    let _capture = origin::disclosure_lock(root, &r.compartment)?;
+    // Looked at under the lock: two that end the same launch at once (a sweep and the
+    // starter's close, both stopping a talk peer) record its end once.
     if runs(root)?.iter().any(|r| r.run == run && r.status != RunStatus::Running) {
         return Ok(());
     }
-    let Some(r) = runs(root)?.into_iter().find(|r| r.run == run) else { return Ok(()) };
-    let _capture = origin::disclosure_lock(root, &r.compartment)?;
     event(root, json!({ "tool": "cpt run", "access": "session", "event": "end", "compartment": r.compartment, "run": run, "reason": reason }))
 }
 
@@ -532,9 +536,57 @@ pub(crate) fn defer_end(root: &Path, r: &Run, reason: &str) -> Result<bool, Stri
     Ok(false)
 }
 
+/// Record that launch `l` ended for `reason`, if it still runs by the log: after the last look
+/// at what shell commands wrote (with `state`), or left to the sweep while something of it
+/// may still write under another compartment's information ([`defer_end`]).
+pub(crate) fn record_end(root: &Path, state: Option<&Path>, l: &Run, reason: &str) -> Result<(), String> {
+    if l.status != RunStatus::Running || defer_end(root, l, reason)? {
+        return Ok(());
+    }
+    if let Some(state) = state {
+        crate::diff::settle_run(root, state, &l.run, &l.compartment, "Bash", true)?;
+    } else if origin::foreign(root, &l.compartment, &l.run)? {
+        return Err(format!("cannot settle session {} without its state directory", l.run));
+    }
+    end(root, &l.run, reason)
+}
+
+/// Stop the groups of `peers` (each heads its own, by the pid its launch recorded): asked
+/// first (SIGTERM) and given until `until`, then killed; at once when `until` has passed, as
+/// [`crate::stdio_rpc::Lines::stop`] does. A peer is signalled only while its recorded pid is
+/// still its process ([`running`]): a pid given to another process since is left alone. The
+/// pids of the groups signalled.
+pub(crate) fn stop_peers<'a>(peers: impl Iterator<Item = &'a Run>, until: Instant) -> Vec<u32> {
+    let live: Vec<&Run> = peers.filter(|r| running(r)).collect();
+    let pids: Vec<u32> = live.iter().map(|r| r.pid).collect();
+    // Windows has no polite order for a group (see `platform::end`).
+    if cfg!(unix) && Instant::now() < until {
+        for pid in &pids {
+            crate::platform::stop(*pid, crate::platform::Stop::AskTree);
+        }
+        wait_gone(&pids, until);
+    }
+    for r in live {
+        // Seen running just above, so its id names its group while any of the group is left;
+        // a peer whose group is gone is not signalled by its id again.
+        if crate::platform::launch_group_alive(r.pid) || running(r) {
+            crate::platform::stop(r.pid, crate::platform::Stop::Tree);
+        }
+    }
+    pids
+}
+
+/// Wait until `until` at most for the groups the processes `pids` headed to be gone.
+pub(crate) fn wait_gone(pids: &[u32], until: Instant) {
+    while pids.iter().any(|p| crate::platform::launch_group_alive(*p)) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Record as aborted every running session of `id` whose process is gone, after tagging
 /// what it wrote since its last snapshot (with `state_dir`, see [`crate::diff`]). Returns
-/// their ids.
+/// their ids. Then stop the talk peers of `id` whose starter's launch has ended by the log
+/// (see [`stop_orphaned_peers`]).
 pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Result<Vec<String>, String> {
     let mut gone = Vec::new();
     for r in unfinished_runs(root)?.into_iter().filter(|r| &r.compartment == id) {
@@ -562,7 +614,51 @@ pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Resul
             gone.push(r.run);
         }
     }
+    stop_orphaned_peers(root, id, state_dir)?;
     Ok(gone)
+}
+
+/// Why the sweep ended a talk peer.
+const ORPHANED_PEER: &str = "the session that started it to talk had ended; stopped by the sweep";
+
+/// Stop the talk peers of `id` (launches recorded with `peer_of`) whose starter's launch has
+/// ended by the log, and record their ends ([`ORPHANED_PEER`]). `cpt ask` stops its own
+/// peers when it closes; a starter that ended outside `cpt ask` (its `cpt mcp` killed before
+/// it could end its peers, then its agent gone) leaves them running, each in a group of its
+/// own, with nobody to drive them. They are stopped as `cpt ask` stops its peers
+/// ([`stop_peers`]): asked first (SIGTERM) and given [`crate::interrupt::INTERRUPT_GRACE`], as
+/// under an interrupted `cpt ask`, then killed; only while the recorded pid is still the
+/// peer's (pid and start time). A starter still running keeps its peers, though its `cpt mcp`
+/// is gone: its agent may start another.
+fn stop_orphaned_peers(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Result<(), String> {
+    let peers = orphaned_peers(root, id)?;
+    if peers.is_empty() {
+        return Ok(());
+    }
+    let grace = crate::interrupt::INTERRUPT_GRACE;
+    let stopped = stop_peers(peers.iter(), Instant::now() + grace);
+    wait_gone(&stopped, Instant::now() + grace);
+    for p in &peers {
+        // Without the state folder a peer that read another compartment's information
+        // cannot be settled: its end is left to a sweep that has it (recorded as aborted).
+        if state_dir.is_some() || !origin::foreign(root, id, &p.run)? {
+            record_end(root, state_dir, p, ORPHANED_PEER)?;
+        }
+    }
+    Ok(())
+}
+
+/// The running launches of `id` started to talk by a launch that has ended by the log.
+fn orphaned_peers(root: &Path, id: &CompartmentId) -> Result<Vec<Run>, String> {
+    let index = crate::index::load(root)?;
+    let mut peers = Vec::new();
+    for (run, e) in index.running()? {
+        let Some(starter) = e.start["peer_of"].as_str() else { continue };
+        if index.launch(starter)?.is_some_and(|s| s.finished.is_some()) {
+            peers.extend(Some(run_from_entry(run, e)?).filter(|r| &r.compartment == id));
+        }
+    }
+    Ok(peers)
 }
 
 /// Remove what ended launches leave behind once `days` have passed since they ended: the
@@ -731,6 +827,31 @@ mod tests {
         assert!(!same_process(Some("t1"), || Some("t2".into())), "a later process given the same pid");
         assert!(same_process(Some("t1"), || None), "the start time could not be read: not taken as gone");
         assert!(same_process(None, || Some("t2".into())));
+    }
+
+    #[test]
+    fn a_launch_ended_by_two_at_once_has_one_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        fs::write(root.join(crate::label::ROOT_FILE), "").unwrap();
+        let id = CompartmentId::new("company-a").unwrap();
+        new_compartment(&root, &id, "person:me").unwrap();
+        for n in 0..8 {
+            let run = format!("r{n}");
+            start(&root, &id, &run, "claude", std::process::id()).unwrap();
+            let both: Vec<_> = (0..2)
+                .map(|_| {
+                    let (root, run) = (root.clone(), run.clone());
+                    std::thread::spawn(move || end(&root, &run, "both").unwrap())
+                })
+                .collect();
+            for t in both {
+                t.join().unwrap();
+            }
+        }
+        let log = crate::audit::read(&root, None, None).unwrap();
+        let ends = log.iter().filter(|e| e["event"] == "end").count();
+        assert_eq!(ends, 8, "one end per launch");
     }
 
     #[test]

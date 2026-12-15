@@ -689,6 +689,10 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("toolCallId", "an ACP field"),
         ("\"tool_call_update\"", "an ACP update"),
         ("\"end_turn\"", "an ACP stop reason"),
+        // How a Codex turn is cancelled is cpt_adapter::ask_event::rpc's (Kind::cancel): the
+        // core keeps the agent's response to the prompt as it is and hands it back.
+        ("\"turn/interrupt\"", "a Codex method"),
+        ("turnId", "a Codex field"),
         // How each OS's answers about processes read is cpt_adapter::driver::process's.
         ("tasklist", "a process listing's tool and format"),
         ("/proc/", "a process file's path and format"),
@@ -1355,6 +1359,7 @@ fn every_program_the_core_starts_is_resolved_first() {
         ("bin/cpt-eval.rs", "cpt_bin", "cpt beside cpt-eval (current_exe's folder)"),
         ("boxed.rs", r#""""#, "a placeholder swapped in for the command taken out; never started"),
         ("boxed.rs", "resolved", "cpt __session: platform::program_on_path"),
+        ("boxed.rs", "exe()?", "cpt itself (CPT_EXE or current_exe), a terminal's watcher"),
         ("channel.rs", "cpt_client::platform::program(prog, path.as_deref())?", "an unpinned backend, on the PATH it gets"),
         ("cli/intake.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the host scheduler's program"),
         ("cli/launch.rs", "&program", "adapter::program_to_run"),
