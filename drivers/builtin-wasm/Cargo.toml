@@ -18,7 +18,7 @@ meeting-audio-windows = []
 
 [dependencies]
 cpt-adapter = { path = "../../crates/cpt-adapter" }
-cpt-perception = { path = "../../crates/cpt-perception", optional = true }
+cpt-perception = { path = "../../crates/cpt-perception", optional = true, default-features = false }
 
 [profile.release]
 opt-level = "s"

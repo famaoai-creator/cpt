@@ -16,6 +16,13 @@ SubprocessError = subprocess.SubprocessError
 TimeoutExpired = subprocess.TimeoutExpired
 
 
+def check_name(binary: str, name: str) -> dict:
+    answer = Cpt(binary).call(["check", "name", name], "cpt.name-check/1", timeout=5).value
+    if not isinstance(answer.get("valid"), bool) or not isinstance(answer.get("rule"), str):
+        raise CptError("protocol", "Incomplete name check")
+    return answer
+
+
 def snapshot(binary: str, cwd: Path) -> dict:
     return Cpt(binary, cwd=str(cwd)).call(["audit", "snapshot"], "cpt.audit-snapshot/1", timeout=5).value
 

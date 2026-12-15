@@ -882,6 +882,7 @@ dependencies = [
 name = "cpt-adapter"
 version = "0.1.0"
 dependencies = [
+ "cpt-core",
  "serde",
  "serde_json",
  "toml",

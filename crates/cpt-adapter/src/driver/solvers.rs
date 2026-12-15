@@ -12,10 +12,11 @@ pub struct Solver {
     pub bounded: bool,
 }
 
-pub fn builtin(name: &str) -> Option<Solver> {
+pub const PROGRAM_VAR: &str = "CVC5";
+pub fn builtin(name: &str, program: Option<OsString>) -> Option<Solver> {
     match name {
         "cvc5" => Some(Solver {
-            command: std::env::var("CVC5").map_or_else(|_| "cvc5".into(), OsString::from),
+            command: program.unwrap_or_else(|| "cvc5".into()),
             args: &["--lang", "smt", "--tlimit=60000"],
             start_hint: " (CVC5 or PATH)",
             error_hint: None,
@@ -33,8 +34,8 @@ pub fn builtin(name: &str) -> Option<Solver> {
 }
 
 /// cvc5 when `CVC5` is set or it is on PATH (`on_path`: the host's lookup), else z3.
-pub fn default_name(on_path: &dyn Fn(&str) -> bool) -> &'static str {
-    if std::env::var_os("CVC5").is_some() || on_path("cvc5") {
+pub fn default_name(configured: bool, on_path: &dyn Fn(&str) -> bool) -> &'static str {
+    if configured || on_path("cvc5") {
         "cvc5"
     } else {
         "z3"

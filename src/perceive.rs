@@ -58,7 +58,7 @@ fn check_hosts(engine: &Engine) -> Result<(), String> {
 
 /// The engines that ship with cpt, declared by the bundled perception extension.
 pub fn builtin() -> Vec<Engine> {
-    cpt_perception::builtin(crate::platform::Os::host().name())
+    cpt_perception::builtin_with(crate::platform::Os::host().name(), |key| std::env::var(key).ok())
 }
 
 fn command_executables(engine: &Engine, reg: &Registry) -> Result<Vec<Option<PathBuf>>, String> {
@@ -137,11 +137,6 @@ impl Pick {
     }
 }
 
-/// The built-in engines that serve `role` (see [`Engine::roles`]).
-fn with_role(role: &str) -> Vec<Engine> {
-    builtin().into_iter().filter(|e| e.roles.iter().any(|r| r == role)).collect()
-}
-
 /// The operator's engines first, then the built-in ones.
 pub fn engines(config_dir: Option<&Path>) -> Result<Vec<Engine>, String> {
     let mut out = match config_dir {
@@ -155,16 +150,17 @@ pub fn engines(config_dir: Option<&Path>) -> Result<Vec<Engine>, String> {
 /// Whether `e` can run here: its platform, its tools (through `tools`, when given), the
 /// programs it needs on PATH. `Err` says why not.
 pub fn usable(e: &Engine, tools: Option<&Registry>) -> Result<(), String> {
-    let os = crate::platform::Os::host();
+    cpt_perception::engines::check_settings(e)?;
+    let os = tools.map_or_else(crate::platform::Os::host, |reg| reg.facts.os);
     if !e.runs_on(os.name()) {
         return Err(format!("runs on {}, not {}", e.platforms.join(", "), os.name()));
     }
     if let Some(adapter) = generation_cli::adapter(e) {
-        if !cfg!(unix) {
+        if !matches!(os, crate::platform::Os::Darwin | crate::platform::Os::Linux) {
             return Err("CLI generation requires Unix credential isolation".into());
         }
         // As it would be started: a program variable that leads nowhere says why.
-        crate::adapter::program_to_run(adapter, None)?;
+        tools.map_or_else(|| crate::adapter::program_to_run(adapter, None), |reg| reg.adapter_program(adapter))?;
     }
     if !e.tools.is_empty() {
         if let Some(reg) = tools {
@@ -179,7 +175,7 @@ pub fn usable(e: &Engine, tools: Option<&Registry>) -> Result<(), String> {
     } else {
         Vec::new()
     };
-    match needs.iter().find(|p| crate::platform::Facts::host().find(p).is_none()) {
+    match needs.iter().find(|p| tools.map_or_else(|| crate::platform::Facts::host().find(p), |reg| reg.on_path(p)).is_none()) {
         Some(p) => Err(format!("'{p}' is not installed ({})", cpt_client::platform::SEARCHED)),
         None => Ok(()),
     }
@@ -519,7 +515,20 @@ fn act_with(verb: Verb, input: &Path, out: Option<&Path>, cwd: &Path, who: &Who,
             }
             Ok(())
         };
-        match run_one(engine, &tool, target, o.as_deref(), who, env, &registry, reference.as_ref(), &generation.action, &derived_from, record_write) {
+        match run_one(
+            engine,
+            &tool,
+            target,
+            o.as_deref(),
+            who,
+            env,
+            &registry,
+            reference.as_ref(),
+            &generation.action,
+            &derived_from,
+            documents::Readers { all: &all, rule: &merged },
+            record_write,
+        ) {
             Ok(p) => {
                 results.push(p);
                 if pick.strategy != Strategy::All {
@@ -562,8 +571,18 @@ fn run_one(
     reference: Option<&generation::Reference>,
     action: &crate::generation_jobs::Action,
     origin: &Origin,
+    readers: documents::Readers,
     record_write: impl FnOnce() -> Result<(), String>,
 ) -> Result<Perceived, String> {
+    let (engine, document, retry) =
+        if matches!(engine.command.first().and_then(|word| cpt_perception::internal_entry(word)), Some(cpt_perception::InternalEntry::Document)) {
+            match documents::read(&target.path, registry, &readers)? {
+                documents::Read::Complete(result) => (engine, Some(*result), None),
+                documents::Read::Retry(reader, why) => (reader, None, Some(why)),
+            }
+        } else {
+            (engine, None, None)
+        };
     let prepared = match &engine.driver {
         Some(_) => Some(prepare(engine, &target.path, out, env, registry)?),
         None => None,
@@ -581,10 +600,10 @@ fn run_one(
     // Which programs saw the data: recorded before they run. An engine of the operator's
     // (it may send the data elsewhere) always is.
     if let Some(root) = target.location.root() {
-        if !used.is_empty() || prepared.is_some() || !engine.builtin {
+        if retry.is_some() || !used.is_empty() || prepared.is_some() || !engine.builtin {
             crate::audit::append(
                 root,
-                &serde_json::json!({ "tool": tool, "access": "engine", "event": "engine", "engine": engine.name, "builtin": engine.builtin,
+                &serde_json::json!({ "tool": tool, "access": "engine", "event": if retry.is_some() {"engine-fallback"}else{"engine"}, "why": retry,"engine": engine.name, "builtin": engine.builtin,
                     "run": who.run, "path": target.path, "out": out, "compartment": target.location.compartment(), "tools": used,
                     "program": program, "program_sha256": program.as_deref().and_then(|p| crate::runtime::sha256_file(p).ok()),
                     "managed_executables": executables.iter().flatten().map(|p| serde_json::json!({
@@ -652,7 +671,13 @@ fn run_one(
             let text = if action.writes() { String::new() } else { payload.to_string() };
             EngineOutput { text, document: None, payload: Some(payload) }
         }
-        None => run_engine(engine, &target.path, out, env, registry, root.as_deref(), &executables)?,
+        None => match document {
+            Some(output) => output,
+            None => run_engine(engine, &target.path, out, env, registry, root.as_deref(), &executables).map_err(|error| match retry {
+                Some(why) => format!("{why}; {} fallback failed: {error}", engine.name),
+                None => error,
+            })?,
+        },
     };
     let out = out.filter(|_| action.writes());
     if let Some(root) = root.as_deref().filter(|_| engine.verb.generates()) {
@@ -1172,7 +1197,7 @@ fn stderr_tail(err: &[u8]) -> String {
 /// extension's, [`cpt_perception::engines::helper`]), compiled once into cpt's state and run as a
 /// program in the job's box: compiling needs the person's caches, running does not.
 /// Named by the source's hash, so a new cpt compiles its own.
-fn helper(env: &Env, name: &str) -> Result<PathBuf, String> {
+fn helper(env: &Env, reg: &Registry, name: &str) -> Result<PathBuf, String> {
     let h = cpt_perception::engines::helper(name).ok_or_else(|| format!("no helper '{name}'"))?;
     let source = h.source.as_str();
     let dir = env.state_dir.join("helpers");
@@ -1186,7 +1211,9 @@ fn helper(env: &Env, name: &str) -> Result<PathBuf, String> {
     std::fs::write(&src, source).map_err(|e| format!("{}: {e}", src.display()))?;
     let argv: Vec<String> = h.compile.iter().map(|a| a.replace("{bin}", &tmp.to_string_lossy()).replace("{src}", &src.to_string_lossy())).collect();
     let (compiler, args) = argv.split_first().ok_or("the helper names no compiler")?;
-    let o = cpt_client::platform::program_on_path(compiler)
+    let o = reg
+        .on_path(compiler)
+        .ok_or_else(|| format!("cannot find {compiler}"))
         .and_then(|program| Command::new(program).args(args).output().map_err(|e| format!("cannot run {compiler}: {e}")));
     let _ = std::fs::remove_file(&src);
     let o = o?;
@@ -1341,7 +1368,7 @@ fn door(
 /// programs it runs in turn are found the same way (their folders lead PATH).
 fn program_of(engine: &Engine, reg: &Registry) -> Option<PathBuf> {
     if let Some(adapter) = generation_cli::adapter(engine) {
-        return crate::adapter::program_path(adapter);
+        return reg.adapter_program(adapter).ok();
     }
     let first = engine.command.first().filter(|c| !c.starts_with(cpt_perception::INTERNAL_PREFIX) && !c.starts_with('{'))?;
     engine.tools.iter().filter_map(|t| reg.records.get(t)).find_map(|r| reg.find(r, first).filter(|p| p.starts_with(&reg.root))).or_else(|| reg.on_path(first))
@@ -1372,9 +1399,7 @@ fn run_engine(
         Some(cpt_perception::InternalEntry::Text) => {
             return std::fs::read_to_string(input).map(EngineOutput::text).map_err(|e| format!("{}: {e}", input.display()))
         }
-        Some(cpt_perception::InternalEntry::Document) => {
-            return documents::read(input, out, env, reg, root);
-        }
+        Some(cpt_perception::InternalEntry::Document) => return Err("recursive document read".into()),
         Some(cpt_perception::InternalEntry::Ooxml) => return documents::read_ooxml(input),
         _ => {}
     }
@@ -1391,7 +1416,7 @@ fn run_engine(
             continue;
         }
         let v = match a.as_str() {
-            h if h.starts_with("{helper:") && h.ends_with('}') => helper(env, &h[8..h.len() - 1])?.to_string_lossy().into_owned(),
+            h if h.starts_with("{helper:") && h.ends_with('}') => helper(env, reg, &h[8..h.len() - 1])?.to_string_lossy().into_owned(),
             _ => a
                 .replace("{in}", &input.to_string_lossy())
                 .replace("{out}", &made.as_ref().map(|o| o.to_string_lossy().into_owned()).unwrap_or_default())
@@ -1607,7 +1632,7 @@ mod tests {
     #[test]
     fn driver_payloads_are_objects_with_a_schema_inside_the_size_limit() {
         assert_eq!(MAX_ACT_PAYLOAD_BYTES, cpt_adapter::driver::PAYLOAD_BYTES_MAX, "a payload cpt accepts fits the response envelope");
-        let engine = cpt_perception::builtin(crate::platform::Os::host().name()).into_iter().next().unwrap();
+        let engine = cpt_perception::builtin_with(crate::platform::Os::host().name(), |key| std::env::var(key).ok()).into_iter().next().unwrap();
         let output = |payload: serde_json::Value| DriverOutput { text: String::new(), payload: Some(payload) };
         for (payload, want) in [
             (serde_json::json!(["not", "an", "object"]), "JSON object"),

@@ -178,7 +178,7 @@ def handle_request(
         if name == "cpt_validate_toml":
             content = str(args.get("content", ""))
             filename = str(args.get("filename", ""))
-            ok, msg = validate_cpt_toml(content, filename)
+            ok, msg = validate_cpt_toml(content, filename, executor.cpt_bin)
             return _jsonrpc_result(
                 req_id,
                 {"content": [{"type": "text", "text": msg}], "isError": not ok},

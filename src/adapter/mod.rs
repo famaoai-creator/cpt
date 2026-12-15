@@ -77,16 +77,19 @@ pub fn program_path(a: &dyn Adapter) -> Option<std::path::PathBuf> {
 /// an adapter whose program is cpt, else [`program_path_on`] with this process's PATH and the
 /// person's home. Every launch, probe and sign-in use of an agent's program goes through here.
 pub fn program_to_run(a: &dyn Adapter, cpt_exe: Option<&Path>) -> Result<std::path::PathBuf, String> {
+    program_to_run_on(a, cpt_exe, std::env::var_os("PATH").as_deref())
+}
+
+pub(crate) fn program_to_run_on(a: &dyn Adapter, cpt_exe: Option<&Path>, path: Option<&std::ffi::OsStr>) -> Result<std::path::PathBuf, String> {
     let d = a.describe();
-    let path = std::env::var_os("PATH");
     if let Some(named) = std::env::var_os(&d.program_var) {
         let named = named.to_str().ok_or_else(|| format!("{} is not text", d.program_var))?;
-        return cpt_client::platform::program(named, path.as_deref()).map_err(|e| format!("{}: {e}", d.program_var));
+        return cpt_client::platform::program(named, path).map_err(|e| format!("{}: {e}", d.program_var));
     }
     if let Some(exe) = cpt_exe.filter(|_| d.program == "cpt") {
         return Ok(exe.to_path_buf());
     }
-    program_path_on(a, path.as_deref(), cpt_client::env::home().as_deref()).ok_or_else(|| {
+    program_path_on(a, path, cpt_client::env::home().as_deref()).ok_or_else(|| {
         format!("{} ({}) is not installed on this machine ({}); or name its program in {}", d.display, d.program, cpt_client::platform::SEARCHED, d.program_var)
     })
 }

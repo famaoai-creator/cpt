@@ -71,12 +71,7 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
     Error { kind: kind.into(), message: message.into() }
 }
 
-/// Where a secret (a key, a token) may go, and which URLs are this machine. The source is
-/// cpt's own check (`crates/cpt-adapter/src/endpoint.rs`), compiled here too, so a program
-/// outside the core decides as cpt does, with no second copy. (cpt-adapter depends on no cpt
-/// crate, and a program outside the core on no crate but this one.)
-#[path = "../../cpt-adapter/src/endpoint.rs"]
-pub mod endpoint;
+pub use cpt_core::endpoint;
 
 /// The variables cpt reads that programs built on it name. A program (or its tests) names
 /// them by these, never by cpt's internals or a copy of the string.
@@ -1796,7 +1791,9 @@ mod bounded_read_tests {
 
 #[cfg(test)]
 mod atomic_write_tests {
-    use super::files::{create_new, replace, replace_private};
+    #[cfg(unix)]
+    use super::files::replace_private;
+    use super::files::{create_new, replace};
     use std::path::Path;
 
     #[test]

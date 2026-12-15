@@ -253,12 +253,13 @@ pub fn prepare_as(root: &Path, dir: &Path, shell_cmd: &str, config: &Path, state
     if let Some(d) = &c.workdir {
         cmd.current_dir(d);
     }
-    cmd.env_clear()
-        .env("PATH", std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into()))
-        .env("LANG", std::env::var_os("LANG").unwrap_or_else(|| "C.UTF-8".into()))
-        .env("TERM", "dumb")
-        .env("HOME", &scratch)
-        .env("TMPDIR", &scratch);
+    cmd.env_clear().envs(cpt_client::platform::restricted_env(&scratch)).env("TERM", "dumb");
+    // Interactive commands retain the operator's search path and locale when set.
+    for key in ["PATH", "LANG"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
     if let Some(d) = &door {
         cmd.envs(d.env());
     }

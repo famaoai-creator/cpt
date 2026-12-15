@@ -6,10 +6,15 @@ version = 4
 name = "cpt-adapter"
 version = "0.1.0"
 dependencies = [
+ "cpt-core",
  "serde",
  "serde_json",
  "toml",
 ]
+
+[[package]]
+name = "cpt-core"
+version = "0.1.0"
 
 [[package]]
 name = "equivalent"

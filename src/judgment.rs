@@ -269,7 +269,7 @@ fn run(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, j:
     inner.push(req_path.display().to_string());
     let probe = std::env::current_exe().ok().filter(|e| e.file_stem().is_some_and(|s| s == "cpt")).map(|e| vec![e.display().to_string(), "__netprobe".into()]);
     let mut cmd = crate::platform::confine_native(&confine, &inner, probe.as_deref())?;
-    cmd.env_clear().env("PATH", "/usr/bin:/bin").env("HOME", &scratch).env("TMPDIR", &scratch).env("LANG", "C.UTF-8").current_dir(&scratch);
+    cmd.env_clear().envs(cpt_client::platform::restricted_env(&scratch)).current_dir(&scratch);
     let o = crate::runtime::output_within(cmd, std::time::Duration::from_secs(120))?;
     if !o.status.success() {
         return Err(format!("judge '{id}' failed ({})", o.status));

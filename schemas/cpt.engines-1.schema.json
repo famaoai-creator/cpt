@@ -35,6 +35,7 @@
             "type": "string",
             "description": "this machine or a connection"
           },
+          "roles": {"type":"array","items":{"enum":["ocr","fallback"]}},
           "estimate_microusd": {"type":["integer","null"],"minimum":0},
           "quality_rank": {"type":["integer","null"],"minimum":0,"maximum":65535},
           "source_video":{"type":"boolean"},

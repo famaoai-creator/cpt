@@ -132,7 +132,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - `close_requires_handover = true`：引き渡しの済んでいないコンパートメントのデータを、規則が消すこと（`cpt close --delete-data`）を断ります。データを残す close は規則のままです。Cedar では `forbid (principal, action == Cpt::Action::"close", resource) when { context.delete_data && !context.handed_over };` と同じです
   - `close_requires_backup = true`：最後のバックアップがそのときの中身を持っていないコンパートメントのデータを、規則が消すことを断ります。Cedar では `forbid (principal, action == Cpt::Action::"close", resource) when { context.delete_data && !context.backed_up };` と同じです
   - `backup_requires_owner_consent = true`：規則が作るバックアップには、持ち主の同意（契約の `backup = true`）がある契約の情報だけを入れます。申告で入るものは、tick では入れずに作り、プログラムからの `cpt backup pack` は人に回します。Cedar では `forbid (principal, action == Cpt::Action::"backup", resource) when { context has owner_consent && !context.owner_consent };` と同じです
-  - ひな形のパックは `templates/autonomy/fsa/fsa.toml`（金融庁の文書）と `templates/autonomy/nist/nist.toml`（NIST AI RMF、SP 800-53）です。`cpt autonomy init --template fsa` で入ります。法令や統制との対応は、使う側で確かめてください。
+  - ひな形のパックは `crates/cpt-services/templates/autonomy/fsa/fsa.toml`（金融庁の文書）と `crates/cpt-services/templates/autonomy/nist/nist.toml`（NIST AI RMF、SP 800-53）です。`cpt autonomy init --template fsa` で入ります。法令や統制との対応は、使う側で確かめてください。
 - **端末の操作を任せる：** 次の操作も規則で任せられます。人がターミナルで実行すれば、規則と関係なくその場で決まります。プログラム（Kyberion、スケジュール、`cpt intake watch`）から実行されたときは、live の規則があるときだけ通します（確認の入力はありません）。影モードの規則なら記録して断ります。セッションの中からは、規則があっても断ります。
 
   | decision | コマンド | 規則に書ける条件 |
@@ -230,7 +230,7 @@ cpt queue answer <q> apply      # 人の一語で適用（reject で見送り）
     - これまでの実績：`decided_today`、`agreed_in_a_row`
   - `@then("shadow")` を付けた forbid は、拒否する代わりに規則を影モードにとどめます。
   - `@reason("…")` は断るときの説明、`@id("…")` は監査ログや `cpt autonomy show` に出る名前です。
-  - 例は `templates/autonomy/fsa/fsa.example.cedar` です。
+  - 例は `crates/cpt-services/templates/autonomy/fsa/fsa.example.cedar` です。
 - **gate：** `<config>/gate.cedar` に置きます。`gate.toml` のプログラムと併用でき、その場合は Cedar が先に判定します。単独でも使えます。
   - 起動前（`launch`）の context：`llm`、`agent`、`model`、`effort`、`role`、`ref`
   - ツール呼び出し前（`tool`）の context：`tool`、`reads`/`writes`（パス）、`shell`、`connection`

@@ -16,7 +16,7 @@ ctx.interpolationQuality = .high
 ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
 let req = VNRecognizeTextRequest()
 req.recognitionLevel = .accurate
-req.recognitionLanguages = ["ja-JP", "en-US"]
+req.recognitionLanguages = CommandLine.arguments[2].split(separator: ",").map(String.init)
 req.usesLanguageCorrection = true
 do { try VNImageRequestHandler(cgImage: ctx.makeImage()!).perform([req]) } catch {
     FileHandle.standardError.write("\(error)\n".data(using: .utf8)!); exit(1)

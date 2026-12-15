@@ -1,6 +1,6 @@
 """Where cpt may send a secret: the host a client connects to, not how the URL begins.
 
-Code: crates/cpt-adapter/src/endpoint.rs `may_carry_secret`, `api_base`, `on_this_machine` (compiled into cpt-client too, as `cpt_client::endpoint`); its users crates/cpt-adapter/src/builtin/api.rs `launch` (the chat API LLM's url), src/generation_api.rs `check_base`, src/channel.rs (an http channel's url), src/mcp_bridge.rs `may_carry_secret`, src/usage.rs `on_this_machine` (calls there are not priced), adapters/channel-slack/src/main.rs `api_base`
+Code: crates/cpt-core/src/endpoint.rs `may_carry_secret`, `api_base`, `on_this_machine` (re-exported, as `cpt_client::endpoint`); its users crates/cpt-adapter/src/builtin/api.rs `launch` (the chat API LLM's url), src/generation_api.rs `check_base`, src/channel.rs (an http channel's url), src/mcp_bridge.rs `may_carry_secret`, src/usage.rs `on_this_machine` (calls there are not priced), adapters/channel-slack/src/main.rs `api_base`
 Property: S (sound) a URL that may carry a secret, if the client reads it at all, goes over https or to a loopback host; M (machine) a URL said to be on this machine, if the client reads it at all, connects to a loopback host; A (api base) an API base URL may carry a secret and holds no credentials, query or fragment; L (local kept) http to localhost, 127.0.0.1 and [::1], with or without a port and path, is accepted
 Result: holds for every URL built from the parts below (4 schemes x 10 credentials x 15 hosts x 5 ports x 10 tails = 30000 URLs). The prefix check it replaces (`starts_with("http://localhost")`, as the chat API LLM, http channels and pricing had it) gives counterexamples to S and M: "http://localhost.evil.example" and "http://localhost@evil.example"; ending the authority at "/" only and taking any character in it gives one to S: "http://evil.example#@localhost"
 
@@ -58,7 +58,7 @@ def client(url):
     return scheme, host.lower()
 
 
-# The implementation (crates/cpt-adapter/src/endpoint.rs), as written.
+# The implementation (crates/cpt-core/src/endpoint.rs), as written.
 def origin(url, ends="/?#", charset=True):
     if not all(33 <= ord(ch) <= 126 and ch not in "\\<>" for ch in url):
         return None

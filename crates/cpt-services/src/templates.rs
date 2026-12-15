@@ -1,12 +1,12 @@
 //! Bundled starting policies. External packs use the same base and cannot provide rules.
 pub const DEFAULT: &str = "autonomous";
-const BASE: &str = include_str!("../../../templates/autonomy/autonomous/autonomy.toml");
+const BASE: &str = include_str!("../templates/autonomy/autonomous/autonomy.toml");
 
 pub type Pack = (&'static str, &'static str);
 pub const BUNDLED: &[(&str, &str, &[Pack])] = &[
-    ("autonomous", include_str!("../../../templates/autonomy/autonomous/template.toml"), &[]),
-    ("fsa", include_str!("../../../templates/autonomy/fsa/template.toml"), &[("fsa", include_str!("../../../templates/autonomy/fsa/fsa.toml"))]),
-    ("nist", include_str!("../../../templates/autonomy/nist/template.toml"), &[("nist", include_str!("../../../templates/autonomy/nist/nist.toml"))]),
+    ("autonomous", include_str!("../templates/autonomy/autonomous/template.toml"), &[]),
+    ("fsa", include_str!("../templates/autonomy/fsa/template.toml"), &[("fsa", include_str!("../templates/autonomy/fsa/fsa.toml"))]),
+    ("nist", include_str!("../templates/autonomy/nist/template.toml"), &[("nist", include_str!("../templates/autonomy/nist/nist.toml"))]),
 ];
 
 /// Only the host supplies validated names, owner and zone. Substitute the owner last

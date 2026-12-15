@@ -85,7 +85,7 @@ enum SolverProtocol {
 fn parse_solvers(text: &str) -> Result<Solvers, String> {
     let solvers: Solvers = toml::from_str(text).map_err(|e| e.to_string())?;
     for (name, solver) in &solvers.solvers {
-        if !crate::runtime::valid_id(name) || cpt_adapter::driver::solvers::builtin(name).is_some() {
+        if !crate::runtime::valid_id(name) || cpt_adapter::driver::solvers::builtin(name, None).is_some() {
             return Err(format!("invalid or reserved proof solver name {name:?}"));
         }
         let (program, _) = solver.command.split_first().ok_or_else(|| format!("proof solver {name:?}: command is empty"))?;
@@ -114,7 +114,12 @@ fn custom_solver(config: &Path, state: &Path, name: &str) -> Result<SolverConfig
 
 /// The solver to use: `CPT_SMT` if set, otherwise the adapter's compatibility default.
 pub fn default_solver() -> String {
-    std::env::var("CPT_SMT").unwrap_or_else(|_| cpt_adapter::driver::solvers::default_name(&|p| crate::platform::Facts::host().find(p).is_some()).into())
+    std::env::var("CPT_SMT").unwrap_or_else(|_| {
+        cpt_adapter::driver::solvers::default_name(std::env::var_os(cpt_adapter::driver::solvers::PROGRAM_VAR).is_some(), &|p| {
+            crate::platform::Facts::host().find(p).is_some()
+        })
+        .into()
+    })
 }
 
 /// What cpt guarantees of every request it builds (`autonomy::decision_context`), as forbids
@@ -193,7 +198,8 @@ pub fn prove_with_config(
     which: &str,
     config_and_state: Option<(&Path, &Path)>,
 ) -> Result<Report, String> {
-    let (start, start_hint, error_hint) = if let Some(builtin) = cpt_adapter::driver::solvers::builtin(which) {
+    let program = std::env::var_os(cpt_adapter::driver::solvers::PROGRAM_VAR);
+    let (start, start_hint, error_hint) = if let Some(builtin) = cpt_adapter::driver::solvers::builtin(which, program) {
         // The solver that was looked for is the one that runs: resolved once, started by its path.
         let named = builtin.command.to_str().ok_or_else(|| format!("cannot start {which}{}: its path is not text", builtin.start_hint))?;
         let program = cpt_client::platform::program_on_path(named).map_err(|e| format!("cannot start {which}{}: {e}", builtin.start_hint))?;

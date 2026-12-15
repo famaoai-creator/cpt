@@ -18,15 +18,6 @@ from cpt_ai.corpus import search_current
 MAX_OUTPUT_CHARS = 8000
 MAX_READ_BYTES = 128 * 1024
 
-CPT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,62}$")
-WINDOWS_RESERVED_NAMES = {
-    "con",
-    "prn",
-    "aux",
-    "nul",
-    *(f"com{i}" for i in range(1, 10)),
-    *(f"lpt{i}" for i in range(1, 10)),
-}
 SHA256_HEX_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 SECRET_REDACT_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
@@ -406,7 +397,7 @@ def _find_sha256_warnings(node: Any, prefix: str = "") -> list[str]:
     return warnings
 
 
-def validate_cpt_toml(content: str, filename: str = "") -> tuple[bool, str]:
+def validate_cpt_toml(content: str, filename: str = "", cpt_bin: str | None = None) -> tuple[bool, str]:
     """Validate TOML syntax and return structural hints for cpt files."""
     try:
         parsed = tomllib.loads(content)
@@ -422,10 +413,12 @@ def validate_cpt_toml(content: str, filename: str = "") -> tuple[bool, str]:
         if not isinstance(comp, str) or not comp.strip():
             hints.append("Warning: .label.toml normally requires a non-empty string `compartment`.")
         else:
-            if not CPT_NAME_RE.fullmatch(comp) or comp.lower() in WINDOWS_RESERVED_NAMES:
-                hints.append(
-                    f"Warning: compartment name `{comp}` must match ^[a-z0-9][a-z0-9_-]{{0,62}}$ and avoid Windows reserved names."
-                )
+            try:
+                result = cli.check_name(cpt_bin or resolve_cpt_bin(), comp)
+                if not result["valid"]:
+                    hints.append(f"Warning: compartment name must follow this rule: {result['rule']}.")
+            except (cli.CptError, OSError, ValueError, cli.SubprocessError):
+                hints.append("Warning: compartment name could not be checked. Use a cpt version with check name.")
         roles = parsed.get("role")
         if isinstance(roles, dict):
             for role_name, role_cfg in roles.items():
@@ -729,7 +722,7 @@ class ToolExecutor:
             return f"Refused: writing directly to internal .cpt state directory is blocked ({target})."
 
         if target.suffix.lower() == ".toml":
-            ok, msg = validate_cpt_toml(content, target.name)
+            ok, msg = validate_cpt_toml(content, target.name, self.cpt_bin)
             if not ok:
                 return msg
 

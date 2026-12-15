@@ -54,6 +54,39 @@ fn e(name: &str, verb: &str, exts: &[&str], command: &[&str]) -> BuiltinEngine {
     }
 }
 
+pub const OCR_SETTINGS: [&str; 2] = ["CPT_OCR_VISION_LANGUAGES", "CPT_OCR_TESSERACT_LANGUAGES"];
+
+/// Native language identifiers differ. Keep each value a single argument.
+pub fn configure(engine: &mut BuiltinEngine, setting: &impl Fn(&str) -> Option<String>) {
+    let key = match engine.name.as_str() {
+        "apple-vision" => OCR_SETTINGS[0],
+        "tesseract" => OCR_SETTINGS[1],
+        _ => return,
+    };
+    if let Some(value) = setting(key).filter(|s| !s.is_empty()) {
+        *engine.command.last_mut().expect("language argument") = value;
+    }
+}
+
+pub fn check_settings(engine: &crate::Engine) -> Result<(), String> {
+    if engine.builtin && engine.roles.iter().any(|r| r == "ocr") {
+        let separator = match engine.name.as_str() {
+            "apple-vision" => ',',
+            "tesseract" => '+',
+            _ => return Ok(()),
+        };
+        let value = engine.command.last().ok_or("missing OCR language")?;
+        if value.len() > 256
+            || !value
+                .split(separator)
+                .all(|s| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')))
+        {
+            return Err(format!("{} needs language codes separated by {separator}", engine.name));
+        }
+    }
+    Ok(())
+}
+
 /// The built-in engines that run tools, in the order cpt tries them.
 pub fn table() -> Vec<Entry> {
     let pdftotext = BuiltinEngine {
@@ -70,7 +103,7 @@ pub fn table() -> Vec<Entry> {
         needs: strings(&["swiftc"]),
         platforms: strings(&["darwin"]),
         roles: strings(&["ocr"]),
-        ..e("apple-vision", "read", IMAGES, &["{helper:ocr}", "{in}"])
+        ..e("apple-vision", "read", IMAGES, &["{helper:ocr}", "{in}", "ja-JP,en-US"])
     };
     let tesseract = BuiltinEngine {
         tools: strings(&["tesseract"]),
@@ -134,7 +167,7 @@ pub fn select<'a>(
     check: impl Fn(&crate::Engine) -> Result<(), String>,
 ) -> Result<Candidates<'a>, String> {
     use crate::{Engine, Verb};
-    let fits_verb = |e: &&Engine| e.verb == verb && e.exts.iter().any(|x| x == ext);
+    let fits_verb = |e: &&Engine| (e.builtin || e.roles.is_empty() || !named.is_empty()) && e.verb == verb && e.exts.iter().any(|x| x == ext);
     let fits: Vec<&Engine> = if named.is_empty() {
         all.iter().filter(fits_verb).collect()
     } else {

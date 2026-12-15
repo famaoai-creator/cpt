@@ -13,19 +13,7 @@ use std::path::Path;
 /// Largest input a document operation reads (must agree with cpt-document's cap).
 const MAX_INPUT_BYTES: usize = cpt_document::ops::MAX_OP_INPUT_BYTES;
 
-pub struct OpRequest<'a> {
-    pub op: &'a str,
-    pub inputs: &'a [&'a Path],
-    pub output: &'a Path,
-    pub force: bool,
-}
-
-/// What an operation needs written, beyond its bytes: the op-specific detail of the
-/// receipt (pages, replacements, cells).
-pub struct OpResult {
-    pub bytes: Vec<u8>,
-    pub detail: Value,
-}
+pub use cpt_document::command::{OpRequest, OpResult};
 
 fn check_input(input: &Path, tool: &str, cwd: &Path, who: &Who) -> Result<(crate::locate::Resolved, crate::access::Decision, Vec<u8>), crate::CptError> {
     let (target, decision) = judge(who.session, Access::Read, input, cwd)?;

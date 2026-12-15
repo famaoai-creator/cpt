@@ -42,7 +42,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
 | CPAL によるライブの音声入力と再生（機器の列挙、ストリーム、再サンプル、ずれの補正） | `crates/cpt-cpal`（許可、時間と量の上限、標準入出力のパイプ、監査はホスト。機能 `cpal-input`・`cpal-playback` で組み込む。CPAL は WASM ドライバーの ABI ではなく、ホストに組み込む信頼済みの機器実装。ホストに入れないライブ音声の実装は、メディアドライバー契約で追加する） |
 | cpt 自身のエージェント（`cpt agent acp`）が話す ACP のメソッド名・項目名 | `cpt_adapter::ask_event::acp_server`（何をするか、許すかはホスト） |
 | MCP の stdio JSON-RPC のメッセージの形とプロトコルの版（`MCP_PROTOCOL_VERSION`） | `cpt_adapter::mcp`（プログラムの起動、行の上限、期限、止めることはホストの `src/stdio_rpc.rs` だけ） |
-| 同梱するツールのレシピ | `crates/cpt-adapter/tool-runtimes/` と `cpt_adapter::driver::runtimes::BUNDLED`（形式は中核のまま） |
+| 同梱するツールのレシピ | `crates/cpt-adapter/tool-runtimes/` と `cpt_adapter::driver::runtimes`（同梱一覧とインストール計画） |
 | 知覚エンジンの宣言と組み込みの登録順 | `crates/cpt-perception`（ツールごとの呼び方の表、OCR helper、組み込みの知覚ドライバーを含む） |
 | PATH からプログラムを探す | `cpt_client::platform::find_on`、起動するプログラムを絶対パスに決める `cpt_client::platform::program`（絶対パスのフォルダだけを PATH の順に、Unix は実行ビットのある通常ファイル、Windows は PATHEXT の拡張子も試す。フォルダを含む名前は探さない。中核の `platform::Facts::find`・`find_on`、拡張の案の検査（`proposal::paths_in`。名前だけのプログラムは断り、見つけた絶対パスを示す）、ピンの照合と起動、`Cpt::installed`、Console、ブラウザが使う。確かめるものと動かすものが同じプログラムになる。`tests/boundaries.rs` と `docs/formal/boundaries/path_lookup.py` が確かめる） |
 
@@ -51,7 +51,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
 ## 2. 責任は人、作業は AI（human on the loop）
 
 - cpt の考え方は「人が責任を持ち、AI に任せられる」です。日々の仕事は、人が介在しなくても進むことを前提にします。「人だけができる」操作を増やす方向には作りません。
-- 初期の方針はひな形 `autonomous`（`cpt autonomy init`）です。日々の判断を live の規則で任せ、抜き取りとブレーカーで見張ります。規制業界（金融機関など）では、ひな形 `fsa`、`nist` の統制パックや Cedar の forbid で細かく締めます。ひな形は `templates/autonomy/` にあり、新しい任せる判断を足すときは、`autonomous` に入れるか、入れない理由（権限を広げる、人にしかできない）を決めます。
+- 初期の方針はひな形 `autonomous`（`cpt autonomy init`）です。日々の判断を live の規則で任せ、抜き取りとブレーカーで見張ります。規制業界（金融機関など）では、ひな形 `fsa`、`nist` の統制パックや Cedar の forbid で細かく締めます。ひな形は `crates/cpt-services/templates/autonomy/` にあり、新しい任せる判断を足すときは、`autonomous` に入れるか、入れない理由（権限を広げる、人にしかできない）を決めます。
 - 人の判断にあたる操作は、`person_or_rule` を通して `<config>/autonomy.toml` の規則で任せられるようにします。新しい操作を足すときは、任せる判断（`DELEGABLE`）として設計します。
 - 日常の判断は原則として委任可能にします。委任の根拠を変える操作、独立した監督、監査の初期化、外部の権限は区別します。人に残すものを増やすときは、理由を書いてレビューを受けます。
   - 規則を書く・承認する：方針（`autonomy.toml`、`cpt autonomy init`）を書くこと、抜き取りの確認（`cpt autonomy check`）、制限と許可を宣言するファイル（統制パック、gate、拡張の許可）の変更を受け入れること（`cpt ext accept`、`cpt ext generation register`）。規則が自分を縛る制限を外せないようにするためです。
@@ -107,7 +107,7 @@ cpt は、Kyberion が肥大化した反省から作り直したものです。�
 
 - 中核に機能を足す前に、`projects/` や拡張で実現できないかを考えます。
 - 依存クレートは必要なときだけ足します。足すときは、ライセンスが MIT と両立すること、保守されていること、要る機能だけを `features` で選ぶことを確かめ、`Cargo.toml` に何のために要るかをコメントで書きます。挙動が安全に関わる依存（方針の判定など）は、版を `=` で固定します。
-- ワークスペースのクレートは crates.io に公開しません。どの `Cargo.toml` にも `publish = false` を書きます（`tests/boundaries.rs` が検査します）。`cpt_client::endpoint` は `#[path]` で `crates/cpt-adapter/src/endpoint.rs` をコンパイルするため、`cargo package` はクレートの外のファイルを含められずに失敗します。写しを作らずに一つの実装を保つための選択です。
+- ワークスペースのクレートは crates.io に公開しません。どの `Cargo.toml` にも `publish = false` を書きます（`tests/boundaries.rs` が検査します）。URL の判定は `cpt_core::endpoint` に置き、クライアントとアダプターが再公開します。別のクレートのソースを `#[path]` で取り込みません。
 - `unsafe` は書きません。OS を呼ぶ必要があるときは、安全な API を持つ依存（`rustix` など）を使います。新しいクレートには `#![forbid(unsafe_code)]` を付けます。
 - 足す前に、消せるものが無いかを見ます。使われなくなったコード、設定、文書は、同じ変更で消します。
 - 1つのファイルは1つの責務にします。1,000行を超えたファイルは、触るときに分けられないかを考えます（目安であり、強制ではありません）。

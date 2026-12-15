@@ -386,12 +386,7 @@ fn pull(root: &Path, config: &Path, state: &Path, c: &Compartment, m: &Matter, i
     let hide = confine.hide.clone();
     confine.read.retain(|r| !hide.iter().any(|h| h.starts_with(r) && h != r) || r == &item);
     confine.read.extend(events.iter().filter_map(|p| p.canonicalize().ok()));
-    let mut vars: Vec<(String, std::ffi::OsString)> = vec![
-        ("PATH".into(), "/usr/bin:/bin".into()),
-        ("HOME".into(), scratch_dir.clone().into()),
-        ("TMPDIR".into(), scratch_dir.clone().into()),
-        ("LANG".into(), "C.UTF-8".into()),
-    ];
+    let mut vars = cpt_client::platform::restricted_env(&scratch_dir);
     let run = format!("source:{id}:{}:{}", m.id, crate::clock::now_unix());
     let door = if src.hosts.is_empty() { None } else { Some(crate::egress::Door::open(&src.hosts, root, &run)?) };
     if let Some(d) = &door {

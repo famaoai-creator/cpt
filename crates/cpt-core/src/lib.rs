@@ -13,6 +13,7 @@ use alloc::string::String;
 
 pub mod carried;
 pub mod clock;
+pub mod endpoint;
 pub mod expiry;
 pub mod pattern;
 pub use pattern::matches_operation;

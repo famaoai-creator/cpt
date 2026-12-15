@@ -15,8 +15,8 @@
 use crate::extension::Extensions;
 use crate::model::Action;
 use crate::source::Source;
+use crate::terminal::open_terminal;
 use serde_json::{json, Value};
-use std::process::Command;
 
 fn token_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 128 && !s.starts_with('-') && s.chars().all(|c| c.is_ascii_alphanumeric() || "._:@/-".contains(c))
@@ -69,10 +69,6 @@ pub fn cpt_ok(argv: &[String]) -> Result<&'static str, String> {
     }
 }
 
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
-
 /// The shell line the terminal runs.
 pub fn script(src: &Source, argv: &[String], compartment: Option<&str>) -> Result<String, String> {
     terminal_ok(argv)?;
@@ -80,43 +76,12 @@ pub fn script(src: &Source, argv: &[String], compartment: Option<&str>) -> Resul
         Some(c) => src.folder(c).ok_or(format!("no compartment {c}"))?.to_path_buf(),
         None => src.root.clone(),
     };
-    let mut line = format!("cd {}", quote(&dir.to_string_lossy()));
-    if !argv.is_empty() {
-        line.push_str(" && ");
-        line.push_str(&quote(&src.exe.to_string_lossy()));
-        for a in argv {
-            line.push(' ');
-            line.push_str(&quote(a));
-        }
-    }
-    Ok(line)
-}
-
-/// Open a terminal that runs `line` (the person's own terminal program, or the OS's).
-fn open_terminal(ext: &Extensions, line: &str) -> Result<(), String> {
-    if std::env::var_os("CPT_CONSOLE_TERMINAL_DRYRUN").is_some() {
-        return Ok(());
-    }
-    let mut cmd = if let Some(t) = &ext.terminal {
-        let mut c = Command::new(&t.command[0]);
-        c.args(t.command[1..].iter().map(|a| a.replace("{script}", line)));
-        c
-    } else if cfg!(target_os = "macos") {
-        let esc = line.replace('\\', "\\\\").replace('"', "\\\"");
-        let mut c = Command::new("/usr/bin/osascript");
-        c.args(["-e", "tell application \"Terminal\" to activate", "-e", &format!("tell application \"Terminal\" to do script \"{esc}\"")]);
-        c
-    } else if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/c", "start", "cmd", "/k", line]);
-        c
-    } else {
-        let term = std::env::var("TERMINAL").unwrap_or_else(|_| "x-terminal-emulator".into());
-        let mut c = Command::new(term);
-        c.args(["-e", "sh", "-c", &format!("{line}; exec \"${{SHELL:-sh}}\"")]);
-        c
-    };
-    cmd.spawn().map(|_| ()).map_err(|e| format!("the terminal could not be opened ({e}); run it yourself: {line}"))
+    crate::terminal::render(
+        dir.to_str().ok_or("terminal directory must be Unicode")?,
+        src.exe.to_str().ok_or("terminal program must be Unicode")?,
+        argv,
+        cfg!(windows),
+    )
 }
 
 /// A person's command the console runs: its words, how many ids follow, the flags it may
@@ -397,6 +362,9 @@ mod tests {
     fn the_script_quotes_everything() {
         let src = Source { exe: "/opt/c p t/cpt".into(), root: "/t".into(), compartments: vec![("company-a".into(), "/t/it's a".into())], person: None };
         let s = script(&src, &v(&["work", "review", "w1"]), Some("company-a")).unwrap();
+        #[cfg(windows)]
+        assert!(s.contains("it''s a"));
+        #[cfg(not(windows))]
         assert_eq!(s, "cd '/t/it'\\''s a' && '/opt/c p t/cpt' 'work' 'review' 'w1'");
         assert!(script(&src, &v(&["work", "review", "w1"]), Some("company-z")).is_err());
     }

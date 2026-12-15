@@ -27,6 +27,7 @@ pub mod review;
 pub mod server;
 pub mod settings;
 pub mod source;
+mod terminal;
 pub mod text;
 pub mod ui_assets;
 

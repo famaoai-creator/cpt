@@ -620,13 +620,13 @@ class ReviewHardeningTests(unittest.TestCase):
             self.assertIn("command", out)
 
     def test_validate_cpt_toml_enhanced_rules(self) -> None:
-        ok, msg = validate_cpt_toml('compartment = "Company-A"\n', ".label.toml")
-        self.assertTrue(ok)
-        self.assertIn("^[a-z0-9]", msg)
-
-        ok, msg = validate_cpt_toml('compartment = "con"\n', ".label.toml")
-        self.assertTrue(ok)
-        self.assertIn("Windows reserved", msg)
+        from unittest.mock import patch
+        with patch("cpt_ai.cli.check_name", return_value={"valid": False, "rule": "client rule"}) as check:
+            for name in ("Company-A", "con", "com0", "lpt0"):
+                ok, msg = validate_cpt_toml(f'compartment = "{name}"', ".label.toml", "binary")
+                self.assertTrue(ok)
+                self.assertIn("client rule", msg)
+                check.assert_called_with("binary", name)
 
         ok, msg = validate_cpt_toml(
             '[bad]\nkind = "llm"\nsha256 = "nothex"\nsettings = { url = "http://example.com/v1" }\n',
