@@ -1,5 +1,5 @@
-//! Client messages for an agent on stdio. The host checks hooks before opening
-//! a Codex thread and keeps request ids, deadlines and process ownership.
+//! Client messages for an agent on stdio. The adapter checks hooks before opening
+//! a Codex thread. The host owns request ids, deadlines and the process.
 use crate::AskProtocol;
 use serde_json::{json, Value};
 
@@ -18,7 +18,92 @@ pub enum Kind {
     Acp,
 }
 
+/// Codex runs only hooks someone trusted, and its app-server does not take the
+/// command-line flag that trusts them. cpt wrote these hooks itself (into the
+/// compartment's own `CODEX_HOME`), so it trusts exactly those, by their current hash, and
+/// checks: a session whose cpt hooks would not run does not start.
+fn trust_cpt_hooks(cwd: &str, valid_name: fn(&str) -> bool, call: &mut impl FnMut(&str, Value) -> Result<Value, String>) -> Result<(), String> {
+    fn cpt_hooks(list: &Value, valid_name: fn(&str) -> bool) -> Vec<&Value> {
+        list["data"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|d| d["hooks"].as_array().into_iter().flatten())
+            .filter(|h| {
+                h["source"] == "user"
+                    && h["command"].as_str().is_some_and(|c| c.ends_with(" hook codex") || c.rsplit_once(" hook llm ").is_some_and(|(_, n)| valid_name(n)))
+            })
+            .collect()
+    }
+    // Only trust status may change. Listing order is not significant.
+    fn identities<'a>(hooks: &[&'a Value]) -> Vec<[Option<&'a str>; 3]> {
+        let mut ids: Vec<_> = hooks.iter().map(|h| ["command", "key", "currentHash"].map(|k| h[k].as_str())).collect();
+        ids.sort_unstable();
+        ids
+    }
+    let list = call("hooks/list", json!({ "cwd": cwd }))?;
+    let hooks = cpt_hooks(&list, valid_name);
+    if hooks.is_empty() {
+        return Err("Codex lists none of cpt's hooks; the session does not start".into());
+    }
+    let mut state = serde_json::Map::new();
+    for h in hooks.iter().filter(|h| h["trustStatus"] != "trusted") {
+        let (Some(key), Some(hash)) = (h["key"].as_str(), h["currentHash"].as_str()) else { continue };
+        state.insert(key.to_owned(), json!({ "trusted_hash": hash }));
+    }
+    if !state.is_empty() {
+        let edit = json!({ "keyPath": "hooks.state", "value": state, "mergeStrategy": "upsert" });
+        call("config/batchWrite", json!({ "edits": [edit], "reloadUserConfig": true }))?;
+    }
+    let verified = call("hooks/list", json!({ "cwd": cwd }))?;
+    let after = cpt_hooks(&verified, valid_name);
+    if identities(&hooks) != identities(&after) {
+        return Err("Codex hooks changed during verification; the session does not start. Check the hook configuration and retry.".into());
+    }
+    if let Some(h) = after.iter().find(|h| h["trustStatus"] != "trusted") {
+        return Err(format!("Codex does not trust cpt's hook {} ({}); the session does not start", h["key"], h["trustStatus"]));
+    }
+    Ok(())
+}
+
 impl Kind {
+    pub fn for_protocol(protocol: AskProtocol) -> Option<Self> {
+        match protocol {
+            AskProtocol::ClaudeStreamJson => None,
+            AskProtocol::CodexAppServer => Some(Self::Codex),
+            AskProtocol::Acp => Some(Self::Acp),
+        }
+    }
+
+    pub fn boot_seconds(self) -> u64 {
+        match self {
+            Self::Codex => 60,
+            Self::Acp => 90,
+        }
+    }
+
+    pub fn waits_for_completion(self) -> bool {
+        self == Self::Codex
+    }
+
+    /// The host supplies I/O under one deadline and validates configured adapter names.
+    pub fn start(
+        self,
+        version: &str,
+        cwd: &str,
+        resume: Option<&str>,
+        display: &str,
+        valid_name: fn(&str) -> bool,
+        mut call: impl FnMut(&str, Value) -> Result<Value, String>,
+    ) -> Result<String, String> {
+        let init = call("initialize", self.initialize(version))?;
+        if self == Self::Codex {
+            trust_cpt_hooks(cwd, valid_name, &mut call)?;
+        }
+        let (method, params) = self.open(cwd, resume, &init, display)?;
+        self.session_id(resume, &call(method, params)?)
+    }
+
     pub fn protocol(self) -> AskProtocol {
         match self {
             Self::Codex => AskProtocol::CodexAppServer,
@@ -98,6 +183,17 @@ impl Kind {
 #[cfg(test)]
 mod tests {
     use super::{Kind::*, *};
+
+    #[test]
+    fn a_changed_hook_stops_start_before_open() {
+        let mut methods = Vec::new();
+        let result = Codex.start("1", "/work", None, "test", |_| true, |method, _| {
+            methods.push(method.to_owned());
+            Ok(json!({"data":[{"hooks":[{"source":"user", "command":"cpt hook codex", "trustStatus":"trusted", "key":"a", "currentHash":methods.len().to_string()}]}]}))
+        });
+        assert!(result.unwrap_err().contains("changed"));
+        assert_eq!(methods, ["initialize", "hooks/list", "hooks/list"]);
+    }
 
     #[test]
     fn codex_never_requests_approval_and_uses_the_returned_thread() {

@@ -35,7 +35,6 @@
 //! the agent is first asked to cancel it in its own protocol where it has one
 //! ([`cpt_adapter::ask_event::rpc::Kind::cancel`]), ahead of the close of its input.
 
-use crate::adapter::AskProtocol;
 use crate::stdio_rpc::{Cancel, Failure, Lines};
 use cpt_adapter::mcp::{self, Incoming};
 use serde::Serialize;
@@ -277,7 +276,7 @@ impl Rpc {
     /// what the agent does meanwhile is said to `on`.
     fn call(&mut self, lines: &mut Lines, method: &str, params: Value, deadline: Instant, mut on: Option<&mut dyn FnMut(AskEvent)>) -> Result<Value, String> {
         let turn = on.is_some();
-        let until_turn_done = turn && self.kind == RpcKind::Codex;
+        let until_turn_done = turn && self.kind.waits_for_completion();
         self.id += 1;
         let id = Value::from(self.id);
         lines.send_line(&mcp::request(self.id, method, params)).map_err(agent_failed)?;
@@ -340,57 +339,6 @@ impl Rpc {
     }
 }
 
-/// Codex runs only hooks someone trusted, and its app-server does not take the
-/// command-line flag that trusts them. cpt wrote these hooks itself (into the
-/// compartment's own `CODEX_HOME`), so it trusts exactly those, by their current hash, and
-/// checks: a session whose cpt hooks would not run does not start.
-fn trust_cpt_hooks(rpc: &mut Rpc, lines: &mut Lines, cwd: &str, deadline: Instant) -> Result<(), String> {
-    fn cpt_hooks(list: &Value) -> Vec<&Value> {
-        list["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|d| d["hooks"].as_array().into_iter().flatten())
-            .filter(|h| h["source"] == "user" && h["command"].as_str().is_some_and(is_cpt_hook))
-            .collect()
-    }
-    // Only trust status may change. Listing order is not significant.
-    fn identities<'a>(hooks: &[&'a Value]) -> Vec<[Option<&'a str>; 3]> {
-        let mut ids: Vec<_> = hooks.iter().map(|h| ["command", "key", "currentHash"].map(|k| h[k].as_str())).collect();
-        ids.sort_unstable();
-        ids
-    }
-    let list = rpc.call(lines, "hooks/list", json!({ "cwd": cwd }), deadline, None)?;
-    let hooks = cpt_hooks(&list);
-    if hooks.is_empty() {
-        return Err("Codex lists none of cpt's hooks; the session does not start".into());
-    }
-    let mut state = serde_json::Map::new();
-    for h in hooks.iter().filter(|h| h["trustStatus"] != "trusted") {
-        let (Some(key), Some(hash)) = (h["key"].as_str(), h["currentHash"].as_str()) else { continue };
-        state.insert(key.to_owned(), json!({ "trusted_hash": hash }));
-    }
-    if !state.is_empty() {
-        let edit = json!({ "keyPath": "hooks.state", "value": state, "mergeStrategy": "upsert" });
-        rpc.call(lines, "config/batchWrite", json!({ "edits": [edit], "reloadUserConfig": true }), deadline, None)?;
-    }
-    let verified = rpc.call(lines, "hooks/list", json!({ "cwd": cwd }), deadline, None)?;
-    let after = cpt_hooks(&verified);
-    if identities(&hooks) != identities(&after) {
-        return Err("Codex hooks changed during verification; the session does not start. Check the hook configuration and retry.".into());
-    }
-    if let Some(h) = after.iter().find(|h| h["trustStatus"] != "trusted") {
-        return Err(format!("Codex does not trust cpt's hook {} ({}); the session does not start", h["key"], h["trustStatus"]));
-    }
-    Ok(())
-}
-
-/// A hook command cpt writes for Codex: its built-in adapter's, or a loaded one's
-/// (`cpt hook llm <name>`).
-fn is_cpt_hook(c: &str) -> bool {
-    c.ends_with(" hook codex") || c.rsplit_once(" hook llm ").is_some_and(|(_, n)| crate::name::ok(n))
-}
-
 /// The launch's records, from the audit log of the tree.
 pub fn facts(root: &Path, run: &str) -> Result<Facts, String> {
     let mut f = Facts::default();
@@ -444,7 +392,7 @@ const _: () = assert!(crate::interrupt::INTERRUPT_GRACE.as_secs() + CLOSE_GONE.a
 
 /// How a session talks to its agent.
 enum Wire {
-    Claude { conversation: Option<String> },
+    StreamJson { conversation: Option<String> },
     Rpc { rpc: Rpc, session: String },
 }
 
@@ -488,22 +436,15 @@ impl Session {
         lines.cancel_by(cancel.clone());
         let child_started = crate::life::process_started(lines.id());
         let said = cpt_said(err);
-        let wire = match protocol {
-            AskProtocol::ClaudeStreamJson => Wire::Claude { conversation: r.resume.map(str::to_owned) },
-            AskProtocol::CodexAppServer | AskProtocol::Acp => {
-                let kind = if protocol == AskProtocol::CodexAppServer { RpcKind::Codex } else { RpcKind::Acp };
+        let wire = match RpcKind::for_protocol(protocol) {
+            None => Wire::StreamJson { conversation: r.resume.map(str::to_owned) },
+            Some(kind) => {
                 let mut rpc = Rpc::new(kind);
-                let opened = (|| {
-                    let boot = Instant::now() + Duration::from_secs(if kind == RpcKind::Codex { 60 } else { 90 });
-                    let init = rpc.call(&mut lines, "initialize", kind.initialize(env!("CARGO_PKG_VERSION")), boot, None)?;
-                    let cwd = r.cwd.to_string_lossy();
-                    if kind == RpcKind::Codex {
-                        trust_cpt_hooks(&mut rpc, &mut lines, &cwd, boot)?;
-                    }
-                    let (method, params) = kind.open(&cwd, r.resume, &init, &described.display)?;
-                    let result = rpc.call(&mut lines, method, params, boot, None)?;
-                    kind.session_id(r.resume, &result)
-                })();
+                let boot = Instant::now() + Duration::from_secs(kind.boot_seconds());
+                let opened =
+                    kind.start(env!("CARGO_PKG_VERSION"), &r.cwd.to_string_lossy(), r.resume, &described.display, crate::name::ok, |method, params| {
+                        rpc.call(&mut lines, method, params, boot, None)
+                    });
                 match opened {
                     Ok(session) => Wire::Rpc { rpc, session },
                     Err(e) => return Err(failed_to_open(lines, &said, e)),
@@ -573,7 +514,7 @@ impl Session {
             Err(CANCELLED.to_owned())
         } else {
             match &mut self.wire {
-                Wire::Claude { conversation } => stream_json_turn(&mut self.lines, conversation, task, deadline, on),
+                Wire::StreamJson { conversation } => stream_json_turn(&mut self.lines, conversation, task, deadline, on),
                 Wire::Rpc { rpc, session } => (|| {
                     let mut text = String::new();
                     let (method, params) = rpc.kind.prompt(session, task);
@@ -633,7 +574,7 @@ impl Session {
     /// The id to continue the conversation with.
     pub fn conversation(&self) -> Option<String> {
         match &self.wire {
-            Wire::Claude { conversation, .. } => conversation.clone(),
+            Wire::StreamJson { conversation, .. } => conversation.clone(),
             Wire::Rpc { session, .. } => Some(session.clone()),
         }
     }
@@ -988,7 +929,7 @@ mod lines_tests {
         let got = dir.path().join("got");
         // An agent that takes its turn and never answers it.
         let cancel = Cancel::default();
-        let mut s = session(sh(&format!("cat > '{}'", got.display())), Wire::Claude { conversation: None }, cancel.clone());
+        let mut s = session(sh(&format!("cat > '{}'", got.display())), Wire::StreamJson { conversation: None }, cancel.clone());
         let set = cancel.clone();
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(300));
