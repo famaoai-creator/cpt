@@ -60,7 +60,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
     };
     let f: PolicyFile = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     let sha256 = Some(audit::sha256_hex(format!("{text}\n--\n{}", cedar_text.as_deref().unwrap_or_default()).as_bytes()));
-    let tz = f.tz.clone().unwrap_or_else(|| "+00:00".into());
+    let tz = f.tz.clone().unwrap_or_else(|| super::DEFAULT_TZ.into());
     let zone = parse_tz(&tz).map_err(|e| format!("{}: {e}", path.display()))?;
     let cedar_rules = match &cedar_text {
         Some(t) => Some(crate::cedar::parse_rules(t, &cedar_path.display().to_string(), DELEGABLE)?),

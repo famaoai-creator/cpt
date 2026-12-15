@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
 import sqlite3
-import subprocess
+import tempfile
 from collections import Counter
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable
+
+from cpt_ai import cli
 
 ASCII_RE = re.compile(r"[a-zA-Z0-9_./:-]{2,}")
 ASCII_SUB_RE = re.compile(r"[a-z0-9]{2,}")
@@ -253,10 +257,7 @@ def _iter_source_files(repo_dir: Path) -> tuple[list[Path], list[Path]]:
 
     docs_dir = repo_dir / "docs"
     if docs_dir.is_dir():
-        md_files.extend(sorted(docs_dir.glob("*.md")))
-        ref_dir = docs_dir / "reference"
-        if ref_dir.is_dir():
-            md_files.extend(sorted(ref_dir.glob("*.md")))
+        md_files.extend(sorted(docs_dir.rglob("*.md")))
 
     kits_dir = repo_dir / "kits"
     if kits_dir.is_dir():
@@ -270,39 +271,55 @@ def _iter_source_files(repo_dir: Path) -> tuple[list[Path], list[Path]]:
     return md_files, schema_files
 
 
-def source_mtime_max(repo_dir: Path) -> float:
-    """Return the newest modification timestamp across indexed repo files."""
-    md_files, schema_files = _iter_source_files(repo_dir)
-    newest = 0.0
-    for path in (*md_files, *schema_files):
-        try:
-            mtime = path.stat().st_mtime
-            if mtime > newest:
-                newest = mtime
-        except OSError:
-            continue
-    return newest
+def _manifest(repo: Path, binary: str | None) -> tuple[str, str]:
+    digest = hashlib.sha256(b"cpt-ai-index/2")
+    for group in _iter_source_files(repo):
+        for path in group:
+            digest.update(path.relative_to(repo).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(path.read_bytes()).digest())
+    identity = ""
+    if binary:
+        path = Path(binary).resolve()
+        stat = path.stat()
+        identity = json.dumps([str(path), stat.st_size, stat.st_mtime_ns, stat.st_ino])
+    return digest.hexdigest(), identity
 
 
-def is_index_stale(db_path: Path, repo_dir: Path) -> bool:
-    """Return True if the SQLite index does not exist or is older than source docs."""
+def is_index_stale(db_path: Path, repo_dir: Path, cpt_bin: str | None = None) -> bool:
     if not db_path.is_file():
         return True
-    newest_src = source_mtime_max(repo_dir)
     try:
-        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
-        try:
-            row = conn.execute("SELECT value FROM meta WHERE key = 'source_mtime_max'").fetchone()
-            if row is not None:
-                return newest_src > float(row[0]) + 1e-6
-        finally:
-            conn.close()
-    except (sqlite3.Error, ValueError):
+        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            meta = dict(conn.execute("SELECT key, value FROM meta"))
+    except sqlite3.Error:
         return True
-    try:
-        return newest_src > db_path.stat().st_mtime + 1e-6
-    except OSError:
-        return True
+    manifest, binary = _manifest(repo_dir, cpt_bin)
+    return (meta.get("repo_dir") != str(repo_dir.resolve())
+            or meta.get("manifest") != manifest
+            or (cpt_bin is not None and meta.get("binary") != binary))
+
+
+@contextmanager
+def _index_lock(path: Path):
+    # Use a stable sibling for the lock. The index itself is replaced atomically.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(path.with_name(path.name + ".lock"), timeout=60)) as lock:
+        lock.execute("BEGIN IMMEDIATE")
+        yield
+
+
+@contextmanager
+def current_index(repo: Path, binary: str | None, path: Path):
+    # Explicit index paths can be shared by two checkouts. Hold through the read.
+    with _index_lock(path):
+        if is_index_stale(path, repo, binary):
+            _rebuild(repo, binary, path)
+        yield path
+
+
+def search_current(repo: Path, binary: str | None, path: Path, query: str, top_k: int):
+    with current_index(repo, binary, path):
+        return search_index(path, query, top_k=top_k)
 
 
 def collect_corpus_chunks(repo_dir: Path, cpt_bin: str | None = None) -> list[CorpusChunk]:
@@ -323,7 +340,7 @@ def collect_corpus_chunks(repo_dir: Path, cpt_bin: str | None = None) -> list[Co
 
     if cpt_bin:
         try:
-            proc = subprocess.run(
+            proc = cli.run(
                 [cpt_bin, "--help"],
                 capture_output=True,
                 text=True,
@@ -333,7 +350,7 @@ def collect_corpus_chunks(repo_dir: Path, cpt_bin: str | None = None) -> list[Co
             help_out = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
             if help_out.strip():
                 chunks.extend(chunk_cpt_help(help_out))
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, cli.SubprocessError):
             pass
 
     return chunks
@@ -345,12 +362,24 @@ def build_index(
     db_path: Path,
 ) -> dict[str, int]:
     """Build or rebuild the SQLite hybrid search index."""
-    chunks = collect_corpus_chunks(repo_dir, cpt_bin)
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = db_path.with_suffix(".sqlite.tmp")
-    if tmp_path.exists():
-        tmp_path.unlink()
+    with _index_lock(db_path):
+        return _rebuild(repo_dir, cpt_bin, db_path)
 
+
+def _rebuild(repo: Path, binary: str | None, path: Path) -> dict[str, int]:
+    with tempfile.TemporaryDirectory(dir=path.parent) as folder:
+        tmp = Path(folder) / "index.sqlite"
+        manifest = _manifest(repo, binary)
+        stats = _write_index(repo, binary, tmp, manifest)
+        if _manifest(repo, binary) != manifest:
+            raise RuntimeError("Sources changed while indexing. Retry the search.")
+        tmp.replace(path)
+        return stats
+
+
+def _write_index(repo_dir: Path, cpt_bin: str | None, tmp_path: Path,
+                 manifest: tuple[str, str]) -> dict[str, int]:
+    chunks = collect_corpus_chunks(repo_dir, cpt_bin)
     conn = sqlite3.connect(str(tmp_path))
     try:
         conn.executescript(
@@ -398,21 +427,20 @@ def build_index(
         )
 
         avg_dl = (total_tokens / len(chunks)) if chunks else 1.0
-        src_max = source_mtime_max(repo_dir)
         meta_rows = [
             ("total_chunks", str(len(chunks))),
             ("total_terms", str(len({t for t, _, _ in posting_rows}))),
             ("avg_dl", f"{avg_dl:.4f}"),
             ("built_at", datetime.now(timezone.utc).isoformat()),
-            ("source_mtime_max", repr(src_max)),
-            ("repo_dir", str(repo_dir)),
+            ("manifest", manifest[0]),
+            ("binary", manifest[1]),
+            ("repo_dir", str(repo_dir.resolve())),
         ]
         conn.executemany("INSERT INTO meta (key, value) VALUES (?, ?)", meta_rows)
         conn.commit()
     finally:
         conn.close()
 
-    tmp_path.replace(db_path)
     return {
         "chunks": len(chunks),
         "postings": len(posting_rows),

@@ -5,12 +5,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from cpt_ai import cli
 from cpt_ai import PACKAGE_ROOT, resolve_cpt_bin, resolve_cpt_repo
 from cpt_ai.corpus import CorpusChunk, collect_corpus_chunks
 
@@ -81,7 +81,7 @@ def collect_subcommand_helps(cpt_bin: str) -> list[CorpusChunk]:
     chunks: list[CorpusChunk] = []
     for sub in SUBCOMMANDS_FOR_HELP:
         try:
-            proc = subprocess.run(
+            proc = cli.run(
                 [cpt_bin, "help", sub],
                 capture_output=True,
                 text=True,
@@ -97,7 +97,7 @@ def collect_subcommand_helps(cpt_bin: str) -> list[CorpusChunk]:
                         content=out,
                     )
                 )
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, cli.SubprocessError):
             continue
     return chunks
 
@@ -113,9 +113,9 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    repo_dir = args.repo.resolve() if args.repo else resolve_cpt_repo()
+    repo_dir = resolve_cpt_repo(args.repo)
     try:
-        cpt_bin = resolve_cpt_bin()
+        cpt_bin = resolve_cpt_bin(repo_dir)
     except FileNotFoundError:
         cpt_bin = None
 

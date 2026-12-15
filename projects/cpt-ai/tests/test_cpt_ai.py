@@ -29,6 +29,50 @@ from cpt_ai.tools import ToolExecutor, is_read_only_cpt_args, validate_cpt_toml
 
 
 class CorpusSearchTests(unittest.TestCase):
+    def test_checkout_identity_edits_deletions_and_concurrent_readers(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from cpt_ai import default_index_path
+        from cpt_ai.corpus import search_current
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            db = root / "shared.sqlite"
+            binary = resolve_cpt_bin()
+            a, b = root / "a", root / "b"
+            for repo, word in [(a, "alphazz"), (b, "betazz")]:
+                repo.mkdir()
+                path = repo / "README.md"
+                path.write_text(word)
+                os.utime(path, (1, 1))
+            if not os.getenv("CPT_AI_INDEX"):
+                self.assertNotEqual(default_index_path(a), default_index_path(b))
+            build_index(a, None, db)
+            self.assertTrue(is_index_stale(db, b))
+            path = a / "README.md"
+            path.write_text("changed")
+            os.utime(path, (1, 1))
+            self.assertTrue(is_index_stale(db, a))
+            build_index(a, None, db)
+            path.unlink()
+            self.assertTrue(is_index_stale(db, a))
+            path.write_text("alphazz")
+
+            def read(repo):
+                hits = search_current(repo, binary, db, "alphazz betazz", 5)
+                return [hit["content"] for hit in hits if hit["source"] == "README.md"]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                for repo, hits in zip([a, b], pool.map(read, [a, b])):
+                    self.assertEqual(hits, [(repo / "README.md").read_text()])
+
+    def test_rejects_invalid_explicit_repo_and_binary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            with self.assertRaises(FileNotFoundError):
+                resolve_cpt_repo(Path(tmpdir))
+            with self.assertRaises(FileNotFoundError):
+                resolve_cpt_bin(explicit=tmpdir)
+            (Path(tmpdir) / "Cargo.toml").write_text('[package]\nname="cpt"\nversion="999.0.0"')
+            with self.assertRaises(ValueError):
+                resolve_cpt_bin(Path(tmpdir), resolve_cpt_bin())
+
     def test_build_and_search_japanese_and_cli(self) -> None:
         repo = resolve_cpt_repo()
         cpt_bin = resolve_cpt_bin()
@@ -59,7 +103,9 @@ class ToolsSafetyTests(unittest.TestCase):
         self.assertTrue(is_read_only_cpt_args(["check", "--as", "b", "read", "x"])[0])
         self.assertTrue(is_read_only_cpt_args(["which", "a/x.txt"])[0])
         self.assertTrue(is_read_only_cpt_args(["label", "show", "company-a"])[0])
-        self.assertTrue(is_read_only_cpt_args(["audit", "verify"])[0])
+        for cmd in (["audit", "verify"], ["llms"], ["caller"]):
+            self.assertFalse(is_read_only_cpt_args(cmd)[0])
+        self.assertTrue(is_read_only_cpt_args(["audit", "snapshot"])[0])
         self.assertTrue(is_read_only_cpt_args(["autonomy", "verify"])[0])
         self.assertTrue(is_read_only_cpt_args(["queue", "list"])[0])
         self.assertTrue(is_read_only_cpt_args(["agenda", "--compartment", "a"])[0])
@@ -611,13 +657,16 @@ class ReviewHardeningTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             (root / ".cpt-root.toml").write_text("", encoding="utf-8")
-            (root / "company-a").mkdir()
-            (root / "company-a" / ".label.toml").write_text('compartment = "company-a"\n', encoding="utf-8")
+            (root / "directory").mkdir()
+            (root / "directory" / ".label.toml").write_text('compartment = "label-id"\n', encoding="utf-8")
             executor = ToolExecutor(default_cwd=root, dry_run=True)
+            before = set(root.rglob("*"))
             snap = json.loads(executor.cpt_env_status("."))
             self.assertEqual(snap["managed_root"], str(root.resolve()))
-            self.assertEqual(snap["compartments"], ["company-a"])
+            self.assertEqual(snap["compartments"], ["label-id"])
             self.assertIn("cpt_version", snap)
+            self.assertEqual(before, set(root.rglob("*")))
+            self.assertTrue(snap["audit_ok"])
             self.assertIn("caller", snap)
             self.assertIn("llms_detected", snap)
 

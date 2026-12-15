@@ -478,6 +478,11 @@ pub fn verify(root: &Path) -> Result<Verified, String> {
     settled(root, verify_now)
 }
 
+/// Non-healing snapshot. A concurrent seal can cause a transient error.
+pub fn verify_snapshot(root: &Path) -> Result<Verified, String> {
+    verify_now(root)
+}
+
 fn verify_now(root: &Path) -> Result<Verified, String> {
     let seals = seals(root)?;
     let mut kept = 0;

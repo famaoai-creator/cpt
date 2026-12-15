@@ -186,7 +186,7 @@ pub(crate) fn valid_id(id: &str) -> bool {
     crate::name::id_ok(id)
 }
 
-fn parse(text: &str, from: &str) -> Result<Vec<Record>, String> {
+fn parse(text: &str, from: &str, os: Os) -> Result<Vec<Record>, String> {
     let mut env: Envelope = serde_json::from_str(text).map_err(|e| format!("{from}: {e}"))?;
     for r in &mut env.tools {
         if !valid_id(&r.tool_id) {
@@ -212,7 +212,7 @@ fn parse(text: &str, from: &str) -> Result<Vec<Record>, String> {
                     return Err(format!("{from}: a pkg installs as the administrator, so it names its signer"))
                 }
                 Some("pkg") => {}
-                Some(kind) if !kind.trim().is_empty() => mb.driver(kind, Os::host()).and_then(|d| d.validate()).map_err(|e| format!("{from}: {e}"))?,
+                Some(kind) if !kind.trim().is_empty() => mb.driver(kind, os).and_then(|d| d.validate()).map_err(|e| format!("{from}: {e}"))?,
                 Some(_) => return Err(format!("{from}: empty archive format")),
             }
             for (k, a) in &mut mb.artifacts {
@@ -259,8 +259,20 @@ pub struct State {
     pub version: Option<String>,
 }
 
+/// Capture host defaults once. Tests and cross-platform planning can supply both inputs.
+pub struct RuntimeEnv {
+    pub path: Option<std::ffi::OsString>,
+    pub python_version: String,
+}
+impl RuntimeEnv {
+    pub fn host() -> Self {
+        Self { path: std::env::var_os("PATH"), python_version: std::env::var("CPT_MANAGED_PYTHON_VERSION").unwrap_or_else(|_| "3.11".into()) }
+    }
+}
+
 /// The tools of this machine: records, the managed root, the platform.
 pub struct Registry {
+    environment: RuntimeEnv,
     pub records: BTreeMap<String, Record>,
     /// `<state>/runtime`, as Kyberion's `active/shared/runtime`: managed environments (`tool-runtimes/<id>`) and their state files.
     pub root: PathBuf,
@@ -305,9 +317,15 @@ impl Registry {
     }
 
     pub fn load_for(config_dir: Option<&Path>, state_dir: &Path, facts: Facts, arch: &str) -> Result<Registry, String> {
+        Self::load_with(config_dir, state_dir, facts, arch, RuntimeEnv::host())
+    }
+    pub fn load_with(config_dir: Option<&Path>, state_dir: &Path, facts: Facts, arch: &str, environment: RuntimeEnv) -> Result<Registry, String> {
         let mut records = BTreeMap::new();
         for (i, (_, text)) in cpt_adapter::driver::runtimes::BUNDLED.iter().enumerate() {
-            for r in parse(text, &format!("bundled record {i}"))? {
+            for r in parse(text, &format!("bundled record {i}"), facts.os)? {
+                if records.contains_key(&r.tool_id) {
+                    return Err(format!("duplicate bundled runtime {}", r.tool_id));
+                }
                 records.insert(r.tool_id.clone(), r);
             }
         }
@@ -319,14 +337,22 @@ impl Registry {
                 .filter(|p| p.file_name().is_some_and(|n| n != "index.json"))
                 .collect();
             files.sort();
+            let mut overrides = BTreeMap::new();
             for f in files {
                 let text = std::fs::read_to_string(&f).map_err(|e| format!("{}: {e}", f.display()))?;
-                for r in parse(&text, &f.display().to_string())? {
+                for r in parse(&text, &f.display().to_string(), facts.os)? {
+                    if let Some(first) = overrides.insert(r.tool_id.clone(), f.clone()) {
+                        return Err(format!("duplicate runtime {} in {} and {}", r.tool_id, first.display(), f.display()));
+                    }
                     records.insert(r.tool_id.clone(), r);
                 }
             }
         }
-        Ok(Registry { records, root: state_dir.join("runtime"), facts, arch: arch.to_owned() })
+        Ok(Registry { environment, records, root: state_dir.join("runtime"), facts, arch: arch.to_owned() })
+    }
+
+    pub fn on_path(&self, name: &str) -> Option<PathBuf> {
+        self.facts.find_on(name, self.environment.path.as_deref())
     }
 
     pub fn get(&self, id: &str) -> Result<&Record, String> {
@@ -424,7 +450,7 @@ impl Registry {
                 return Some(p);
             }
         }
-        self.facts.find(name)
+        self.facts.find_on(name, self.environment.path.as_deref())
     }
 
     /// Program `name` as a program *of tool `r`*, for a step a driver planned: in the tool's
@@ -444,7 +470,7 @@ impl Registry {
         if let Some(p) = self.managed_binary_path(r).filter(|p| p.is_file() && p.file_stem().and_then(|s| s.to_str()) == Some(name)) {
             return Some(p);
         }
-        (name == r.program()).then(|| self.facts.find(name)).flatten()
+        (name == r.program()).then(|| self.facts.find_on(name, self.environment.path.as_deref())).flatten()
     }
 
     /// A hash of a Python environment's packages: the names of its `.dist-info` folders,
@@ -558,6 +584,10 @@ impl Registry {
             .collect()
     }
 
+    pub fn tool_path(&self, ids: &[String]) -> Option<std::ffi::OsString> {
+        self.path_for(ids, self.environment.path.as_deref())
+    }
+
     /// PATH for a program that uses `ids`: their managed folders, then the PATH given.
     pub fn path_for(&self, ids: &[String], path: Option<&std::ffi::OsStr>) -> Option<std::ffi::OsString> {
         let mut dirs: Vec<PathBuf> = ids.iter().filter_map(|i| self.records.get(i)).flat_map(|r| self.bin_dirs(r)).collect();
@@ -582,7 +612,7 @@ impl Registry {
         let program = self.find(r, &b.command).ok_or_else(|| format!("'{}' is not found", b.command))?;
         let mut c = Command::new(&program);
         c.args(&b.args);
-        if let Some(p) = self.path_for(std::slice::from_ref(&r.tool_id), std::env::var_os("PATH").as_deref()) {
+        if let Some(p) = self.tool_path(std::slice::from_ref(&r.tool_id)) {
             c.env("PATH", p);
         }
         let o = output_within(c, Duration::from_secs(20))?;
@@ -647,7 +677,7 @@ impl Registry {
         let cache = self.root.join("cache");
         if b.command == "uv" && b.args.first().map(String::as_str) == Some("pip") && b.args.get(1).map(String::as_str) == Some("install") {
             let py = self.facts.venv_pythons(&env)[0].clone();
-            let version = std::env::var("CPT_MANAGED_PYTHON_VERSION").unwrap_or_else(|_| "3.11".into());
+            let version = self.environment.python_version.clone();
             env_vars.insert("UV_CACHE_DIR".into(), cache.join("uv").display().to_string());
             let mut install = vec!["uv".into(), "pip".into(), "install".into(), "--python".into(), py.display().to_string()];
             install.extend(b.args[2..].iter().cloned());
@@ -685,10 +715,10 @@ impl Registry {
                 for step in &plan.steps {
                     let program = self
                         .facts
-                        .find(&step[0])
+                        .find_on(&step[0], self.environment.path.as_deref())
                         .ok_or_else(|| format!("'{}' is not installed on this machine; install it first ({})", step[0], cpt_client::platform::SEARCHED))?;
                     let mut c = Command::new(program);
-                    c.args(&step[1..]).envs(&plan.env);
+                    c.args(&step[1..]).env("PATH", self.environment.path.as_deref().unwrap_or_default()).envs(&plan.env);
                     let o = output_within(c, Duration::from_secs(1800))?;
                     if !o.status.success() {
                         let err = String::from_utf8_lossy(&o.stderr);
@@ -723,7 +753,7 @@ impl Registry {
         let (mb, _) = r.artifact_for(self.facts.os, &self.arch).ok_or("no package for this machine")?;
         for b in &r.before_install {
             // Best effort: nothing to stop on a first install.
-            if let Some(p) = self.facts.find(&b.command) {
+            if let Some(p) = self.facts.find_on(&b.command, self.environment.path.as_deref()) {
                 let mut c = Command::new(p);
                 c.args(&b.args);
                 let _ = output_within(c, Duration::from_secs(120));
@@ -743,7 +773,7 @@ impl Registry {
             return Err(format!("{} failed ({st})", argv.join(" ")));
         }
         for b in &r.after_install {
-            let p = self.facts.find(&b.command).ok_or_else(|| format!("'{}' is not found after installing", b.command))?;
+            let p = self.facts.find_on(&b.command, self.environment.path.as_deref()).ok_or_else(|| format!("'{}' is not found after installing", b.command))?;
             eprintln!("cpt: {} {}", b.command, b.args.join(" "));
             let st = Command::new(p).args(&b.args).status().map_err(|e| e.to_string())?;
             if !st.success() {
@@ -771,7 +801,7 @@ impl Registry {
         cpt_client::pinned::write_program(&staging, &mut data.as_slice())?;
         let result = match mb.archive.as_deref() {
             None | Some("pkg") => std::fs::rename(&staging, &target).map_err(|e| e.to_string()),
-            Some(kind) => mb.driver(kind, self.facts.os).and_then(|driver| extract(&driver, &staging, &dir)),
+            Some(kind) => mb.driver(kind, self.facts.os).and_then(|driver| extract_for(self, &driver, &staging, &dir)),
         };
         let _ = std::fs::remove_file(&staging);
         result?;
@@ -852,11 +882,16 @@ fn tail(s: &str, n: usize) -> String {
 }
 
 /// An archive's entries are checked to stay in `dir` before anything is extracted.
-fn extract(driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path, dir: &Path) -> Result<(), String> {
+fn extract_for(registry: &Registry, driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path, dir: &Path) -> Result<(), String> {
+    let path = registry.environment.path.as_deref();
+    let exts = registry.facts.path_exts;
     let archive_name = archive.to_string_lossy();
     let list = driver.list(&archive_name);
     let unpack = driver.extract(&archive_name, &dir.to_string_lossy());
-    let o = Command::new(cpt_client::platform::program_on_path(&list[0])?).args(&list[1..]).output().map_err(|e| format!("cannot run {}: {e}", list[0]))?;
+    let o = Command::new(cpt_client::platform::program_exts(&list[0], path, exts)?)
+        .args(&list[1..])
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", list[0]))?;
     if !o.status.success() {
         return Err(format!("cannot list {}", archive.display()));
     }
@@ -866,8 +901,10 @@ fn extract(driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path
             return Err(format!("the archive has an entry outside its folder: {entry:?}; nothing was extracted"));
         }
     }
-    let o =
-        Command::new(cpt_client::platform::program_on_path(&unpack[0])?).args(&unpack[1..]).output().map_err(|e| format!("cannot run {}: {e}", unpack[0]))?;
+    let o = Command::new(cpt_client::platform::program_exts(&unpack[0], path, exts)?)
+        .args(&unpack[1..])
+        .output()
+        .map_err(|e| format!("cannot run {}: {e}", unpack[0]))?;
     if !o.status.success() {
         return Err(format!("extracting {} failed: {}", archive.display(), tail(&String::from_utf8_lossy(&o.stderr), 400)));
     }
@@ -1352,7 +1389,7 @@ mod tests {
         let managed = &mut record["tools"][0]["managed_binary"];
         managed["archive_driver"] = serde_json::json!({"program": program, "list":["list","{archive}"], "extract":["unpack","{archive}","{directory}"]});
         managed["archive"] = "pkg".into();
-        assert!(parse(&record.to_string(), "test").unwrap_err().contains("other than pkg"));
+        assert!(parse(&record.to_string(), "test", Os::Darwin).unwrap_err().contains("other than pkg"));
         record["tools"][0]["managed_binary"]["archive"] = "custom".into();
         let record_dir = dir.path().join(DIR);
         std::fs::create_dir(&record_dir).unwrap();
@@ -1365,17 +1402,17 @@ mod tests {
         assert_eq!(plan.steps[2], driver.extract("{download}", &plan.target.unwrap().parent().unwrap().to_string_lossy()));
         let archive = dir.path().join("archive file");
         std::fs::write(&archive, "../outside").unwrap();
-        assert!(extract(driver, &archive, dir.path()).unwrap_err().contains("nothing was extracted"));
+        assert!(extract_for(&registry, driver, &archive, dir.path()).unwrap_err().contains("nothing was extracted"));
         assert!(!dir.path().join("extracted").exists());
         std::fs::write(&archive, "./entry").unwrap();
-        extract(driver, &archive, dir.path()).unwrap();
+        extract_for(&registry, driver, &archive, dir.path()).unwrap();
         assert!(dir.path().join("extracted").is_file());
         // The archive program is resolved like every program cpt runs: not by a relative path.
         let up: PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
         let relative =
             cpt_adapter::driver::archives::ArchiveDriver { program: up.join(program.strip_prefix("/").unwrap()).display().to_string(), ..driver.clone() };
         assert!(Path::new(&relative.program).is_file());
-        assert!(extract(&relative, &archive, dir.path()).unwrap_err().contains("relative path"));
+        assert!(extract_for(&registry, &relative, &archive, dir.path()).unwrap_err().contains("relative path"));
     }
 
     #[test]

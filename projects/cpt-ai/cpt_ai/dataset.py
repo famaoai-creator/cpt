@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
 
+from cpt_ai import cli
 from cpt_ai.prompts import SYSTEM_PROMPT
 from cpt_ai.tools import TOOL_SCHEMAS, is_read_only_cpt_args
 
@@ -20,7 +20,7 @@ TOOL_REQUIRED_ARGS = {
 
 def discover_cpt_subcommands(cpt_bin: str) -> set[str]:
     """Parse known top-level subcommands from `cpt --help`."""
-    proc = subprocess.run(
+    proc = cli.run(
         [cpt_bin, "--help"],
         capture_output=True,
         text=True,

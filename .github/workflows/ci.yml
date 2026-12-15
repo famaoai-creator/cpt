@@ -74,6 +74,12 @@ jobs:
       - name: Check external audio backends without CPAL
         run: cargo +stable check --locked -p cpt --no-default-features
 
+      - name: Test cpt-ai against the workspace CLI
+        if: runner.os == 'Linux'
+        run: |
+          cargo +stable build --locked -p cpt --bin cpt
+          CPT_BIN="$PWD/target/debug/cpt" XDG_STATE_HOME="$RUNNER_TEMP/cpt-ai" python3 -B -m unittest discover -s projects/cpt-ai/tests
+
       - name: Test scheduled intake with the built CPT CLI
         if: runner.os != 'Windows'
         shell: bash

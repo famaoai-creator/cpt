@@ -248,6 +248,9 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             let home = cpt_client::env::home().ok_or("HOME is not set")?;
             let config = config_dir().ok_or("HOME is not set")?;
             let defined = cpt::connect::Connections::load(&config)?;
+            for error in cpt::adapter::inventory(Some(&config)).errors {
+                eprintln!("cpt llms: {error}");
+            }
             let found = cpt::detect::detect(&home);
             let mut missing = String::new();
             let rows: Vec<_> = found
