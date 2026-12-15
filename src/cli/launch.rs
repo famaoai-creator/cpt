@@ -383,6 +383,7 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     state_dir: state_dir().as_deref(),
                     peer_of: None,
                     delegated_by: None,
+                    cancel: None,
                 },
                 required_gate,
                 &mut say,

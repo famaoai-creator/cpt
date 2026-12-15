@@ -71,11 +71,15 @@ struct PeerHandle {
     run: Arc<Mutex<Option<String>>>,
     state: Arc<Mutex<String>>,
     join: Option<std::thread::JoinHandle<()>>,
+    /// Cuts the peer's session: its turn in progress, or its open.
+    cancel: crate::stdio_rpc::Cancel,
 }
 
 impl PeerHandle {
-    /// Tell the peer to end: its job closes its session. The job's thread, to join.
+    /// End the peer: cut its turn in progress (or its open) and drop what waits for it; no
+    /// reply is mailed after this. Its job closes its session. The job's thread, to join.
     fn end(mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.cancel.set();
         let _ = self.tx.send(PeerCmd::End);
         self.join.take()
     }
@@ -133,7 +137,7 @@ fn talk_tools() -> Vec<Value> {
                      "effort": { "type": "string", "description": "optional: an effort that LLM takes" } }),
             &["name", "llm", "text"],
         ),
-        tool("talk_end", "End a session you started.", json!({ "name": { "type": "string", "description": "the name you gave it in talk_start" } }), &["name"]),
+        tool("talk_end", "End a session you started. A turn it is taking is cut and messages it has not taken yet are dropped: no reply comes for them. Read its reply (talk_inbox) first if you need it.", json!({ "name": { "type": "string", "description": "the name you gave it in talk_start" } }), &["name"]),
     ]
 }
 
@@ -1009,6 +1013,7 @@ impl Server {
             let (tx, rx) = mpsc::channel();
             let peer_run = Arc::new(Mutex::new(None));
             let state = Arc::new(Mutex::new("starting".to_owned()));
+            let cancel = crate::stdio_rpc::Cancel::default();
             let job = PeerJob {
                 root: root.to_path_buf(),
                 compartment: me.clone(),
@@ -1023,11 +1028,12 @@ impl Server {
                 state_dir: self.state_dir.clone(),
                 run: peer_run.clone(),
                 state: state.clone(),
+                cancel: cancel.clone(),
             };
             tx.send(PeerCmd::Say(text.to_owned())).map_err(|_| "the session did not start")?;
             let join = std::thread::spawn(move || job.drive(rx));
             peers.started = Some(taken + 1);
-            peers.active.insert(name.to_owned(), PeerHandle { tx, llm: llm.to_owned(), run: peer_run, state, join: Some(join) });
+            peers.active.insert(name.to_owned(), PeerHandle { tx, llm: llm.to_owned(), run: peer_run, state, join: Some(join), cancel });
         }
         Ok(format!("starting '{name}' ({llm}); its reply arrives in talk_inbox"))
     }
@@ -1781,6 +1787,8 @@ struct PeerJob {
     state_dir: PathBuf,
     run: Arc<Mutex<Option<String>>>,
     state: Arc<Mutex<String>>,
+    /// Set when the starter ends the peer ([`PeerHandle::end`]).
+    cancel: crate::stdio_rpc::Cancel,
 }
 
 impl PeerJob {
@@ -1815,12 +1823,29 @@ impl PeerJob {
             state_dir: Some(&self.state_dir),
             peer_of: Some(&self.starter),
             delegated_by: None,
+            cancel: Some(self.cancel.clone()),
         };
         let mut session = crate::ask::Session::open(&req)?;
-        let peer_run = session.run().ok_or("the session has no launch")?;
+        // However the talk ends, the session is closed: its end is recorded.
+        let talked = self.talk(&mut session, rx);
+        self.set("ended");
+        let closed = session.close().map(|_| ());
+        talked.and(closed)
+    }
+
+    /// Each message from the starter a turn, each answer to its mailbox, until the starter
+    /// ends the peer or a turn fails.
+    fn talk(&self, session: &mut crate::ask::Session, rx: &mpsc::Receiver<PeerCmd>) -> Result<(), String> {
+        let Some(peer_run) = session.run() else {
+            return if self.cancel.is_set() { Ok(()) } else { Err("the session has no launch".into()) };
+        };
         *self.run.lock().unwrap_or_else(|e| e.into_inner()) = Some(peer_run.clone());
         let mut first = true;
         while let Ok(PeerCmd::Say(text)) = rx.recv() {
+            // Ended by the starter: what still waits is dropped, and no turn starts.
+            if self.cancel.is_set() {
+                break;
+            }
             self.set("answering");
             if first {
                 // Later turns are counted by talk_send; the first came with talk_start.
@@ -1844,6 +1869,11 @@ impl PeerJob {
             m.push_str(&crate::mail::fence("the starting session said", &text, "end"));
             m.push_str(&format!("\n\nReply as '{}'.", self.name));
             let t = session.turn(&m);
+            // The one point that decides whether a reply is mailed: nothing once the starter
+            // ended the peer (a turn it cut, or one that ended in the same instant).
+            if self.cancel.is_set() {
+                break;
+            }
             let reply = match &t.error {
                 None => t.answer.clone(),
                 Some(e) => format!("(cpt: '{}' failed to answer: {e})", self.name),
@@ -1854,7 +1884,6 @@ impl PeerJob {
             }
             self.set("waiting");
         }
-        self.set("ended");
-        session.close().map(|_| ())
+        Ok(())
     }
 }

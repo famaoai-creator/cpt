@@ -299,3 +299,216 @@ fn a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started_by_their_record() {
 fn the_peers_are_stopped_also_when_the_agent_killed_its_cpt_mcp_first() {
     a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(true);
 }
+
+/// Stand-ins for a talk peer of each protocol (`claude`: stream-json, `codex`: Codex's
+/// app-server, `devin`: ACP), in `company-b`, whose sessions may each start one peer. Each
+/// opens its session, leaves a helper running in its group, takes its turn and never answers
+/// it, and runs on once its input is closed. Files in `base`, by kind: `<kind>.pid`,
+/// `<kind>.turn` (the turn began), `<kind>.in` (every line it read), `<kind>.eof`.
+fn peers(t: &tree::Tree) -> PathBuf {
+    t.label("company-b", "company-b", "allow = [\"claude\", \"codex\", \"devin\"]\n[talk]\npeers = 1\n");
+    let base = t.base.join("peers");
+    fs::create_dir_all(&base).unwrap();
+    let hooks = r#"{"data":[{"hooks":[{"source":"user","command":"cpt hook codex","trustStatus":"trusted","key":"key","currentHash":"hash1"}]}]}"#;
+    let py = format!(
+        r#"
+import json, os, subprocess, sys, time
+KIND, ARGS = sys.argv[1], sys.argv[2:]
+if "--version" in ARGS:
+    sys.exit(0)
+BASE = {base:?}
+def say(v):
+    print(json.dumps(v), flush=True)
+def put(name, text=""):
+    p = BASE + "/" + KIND + "." + name
+    open(p + ".tmp", "w").write(text)
+    os.rename(p + ".tmp", p)
+put("pid", str(os.getpid()))
+subprocess.Popen(["sleep", "60"])
+log = open(BASE + "/" + KIND + ".in", "a")
+turn = None
+for line in sys.stdin:
+    log.write(line)
+    log.flush()
+    m = json.loads(line)
+    if KIND == "claude":
+        if m.get("type") == "user":
+            put("turn")
+        continue
+    method, rid = m.get("method"), m.get("id")
+    if method == "initialize":
+        say({{"jsonrpc": "2.0", "id": rid, "result": {{}}}})
+    elif method == "hooks/list":
+        say({{"jsonrpc": "2.0", "id": rid, "result": {hooks}}})
+    elif method == "thread/start":
+        say({{"jsonrpc": "2.0", "id": rid, "result": {{"thread": {{"id": "thread1"}}}}}})
+    elif method == "session/new":
+        say({{"jsonrpc": "2.0", "id": rid, "result": {{"sessionId": "session1"}}}})
+    elif method in ("turn/start", "session/prompt"):
+        turn = rid
+        if method == "turn/start":
+            say({{"jsonrpc": "2.0", "id": rid, "result": {{"turn": {{"id": "turn1", "status": "inProgress", "items": []}}}}}})
+        put("turn")
+    elif method == "turn/interrupt":
+        say({{"jsonrpc": "2.0", "id": rid, "result": {{}}}})
+        say({{"jsonrpc": "2.0", "method": "turn/completed", "params": {{"threadId": "thread1", "turn": {{"id": "turn1", "status": "interrupted"}}}}}})
+    elif method == "session/cancel":
+        say({{"jsonrpc": "2.0", "id": turn, "result": {{"stopReason": "cancelled"}}}})
+put("eof")
+time.sleep(60)
+"#,
+        base = base.display().to_string(),
+    );
+    fs::write(base.join("peer.py"), py).unwrap();
+    for kind in ["claude", "codex", "devin"] {
+        tree::program(&base.join(kind), &format!("#!/bin/sh\nexec python3 '{}' {kind} \"$@\"\n", base.join("peer.py").display()));
+    }
+    // The starting session: a launch this test stands for.
+    let b = cpt::label::CompartmentId::new("company-b").unwrap();
+    cpt::life::start_with(&t.root, &b, "run-1-1", "claude", std::process::id(), Default::default()).unwrap();
+    base
+}
+
+/// `cpt mcp` of the starting session, with the stand-ins as the agents, and a way to call its
+/// tools: each call writes one request and reads its answer.
+struct Mcp {
+    child: Child,
+    input: Option<std::process::ChildStdin>,
+    output: std::io::BufReader<std::process::ChildStdout>,
+    n: u64,
+}
+
+impl Mcp {
+    fn start(t: &tree::Tree, base: &Path) -> Mcp {
+        let mut child = t
+            .cpt("company-b")
+            .arg("mcp")
+            .env("CPT_SESSION", "company-b")
+            .env("CPT_RUN", "run-1-1")
+            .env("CPT_CLAUDE", base.join("claude"))
+            .env("CPT_CODEX", base.join("codex"))
+            .env("CPT_DEVIN", base.join("devin"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take();
+        let output = std::io::BufReader::new(child.stdout.take().unwrap());
+        Mcp { child, input, output, n: 0 }
+    }
+
+    fn call(&mut self, name: &str, args: serde_json::Value) -> (bool, String) {
+        use std::io::{BufRead, Write};
+        self.n += 1;
+        let msg = serde_json::json!({ "jsonrpc": "2.0", "id": self.n, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        writeln!(self.input.as_mut().unwrap(), "{msg}").unwrap();
+        let mut line = String::new();
+        self.output.read_line(&mut line).unwrap();
+        let r: serde_json::Value = serde_json::from_str(&line).unwrap();
+        (r["result"]["isError"] == false, r["result"]["content"][0]["text"].as_str().unwrap_or_default().to_owned())
+    }
+}
+
+impl Drop for Mcp {
+    /// A test that failed leaves no `cpt mcp` behind (it would hold the test's output open).
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The peer's launch (`cpt run` became the agent, so it has the agent's pid).
+fn peer_launch(t: &tree::Tree, pid: u32) -> Option<cpt::life::Run> {
+    cpt::life::runs(&t.root).unwrap().into_iter().find(|r| r.pid == pid)
+}
+
+/// Start a peer of `kind` and wait until its turn began: its pid.
+fn peer_in_its_turn(t: &tree::Tree, base: &Path, mcp: &mut Mcp, kind: &str) -> u32 {
+    let (ok, out) = mcp.call("talk_start", serde_json::json!({ "name": "p", "llm": kind, "text": "hi" }));
+    assert!(ok, "{out}");
+    wait_for(&base.join(format!("{kind}.turn")));
+    let pid: u32 = fs::read_to_string(base.join(format!("{kind}.pid"))).unwrap().trim().parse().unwrap();
+    assert!(cpt::platform::launch_group_alive(pid), "the peer heads a group of its own");
+    let until = Instant::now() + Duration::from_secs(30);
+    while peer_launch(t, pid).is_none() {
+        assert!(Instant::now() < until, "the peer's launch was never recorded");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    pid
+}
+
+/// Wait at most `within` for the peer's group to be gone and its end recorded: how long it took.
+fn peer_ended(t: &tree::Tree, pid: u32, within: Duration) -> Duration {
+    let from = Instant::now();
+    loop {
+        let recorded = peer_launch(t, pid).is_some_and(|r| r.status != cpt::life::RunStatus::Running);
+        if recorded && !cpt::platform::launch_group_alive(pid) {
+            return from.elapsed();
+        }
+        if from.elapsed() > within {
+            cpt::platform::stop(pid, cpt::platform::Stop::Tree);
+            panic!("the peer was not stopped and recorded within {within:?} (recorded: {recorded})");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// How many messages `run` sent (mailed replies, for a peer).
+fn sent_by(t: &tree::Tree, run: &str) -> usize {
+    cpt::audit::read(&t.root, None, None).unwrap().iter().filter(|e| e["event"] == "sent" && e["run"] == run).count()
+}
+
+/// `talk_end` on a peer in the middle of its turn: the turn is cut, a message queued behind it
+/// is dropped, no reply is mailed, and the peer's group is gone and its end recorded within
+/// the close (CLOSE_GRACE, CLOSE_GONE, the recording), not after its turn's 600 s.
+fn talk_end_cuts_a_peer_turn(kind: &str) {
+    let t = tree::Tree::new();
+    let base = peers(&t);
+    let mut mcp = Mcp::start(&t, &base);
+    let pid = peer_in_its_turn(&t, &base, &mut mcp, kind);
+    let run = peer_launch(&t, pid).unwrap().run;
+    let (ok, out) = mcp.call("talk_send", serde_json::json!({ "to": "p", "text": "and then" }));
+    assert!(ok, "{out}");
+    let asked = Instant::now();
+    let (ok, out) = mcp.call("talk_end", serde_json::json!({ "name": "p" }));
+    assert!(ok, "{out}");
+    assert!(asked.elapsed() < Duration::from_secs(5), "talk_end does not wait for the close: {:?}", asked.elapsed());
+    let took = peer_ended(&t, pid, Duration::from_secs(20));
+    assert!(took < Duration::from_secs(16), "{took:?}");
+    let (ok, inbox) = mcp.call("talk_inbox", serde_json::json!({}));
+    assert!(ok && inbox == "no messages", "no reply is mailed for a cut turn: {inbox}");
+    assert_eq!(sent_by(&t, &run), 0, "no reply is mailed for a cut turn");
+    let read = fs::read_to_string(base.join(format!("{kind}.in"))).unwrap();
+    assert!(!read.contains("and then"), "the queued message was dropped: {read}");
+    drop(mcp.input.take());
+    assert!(ended(&mut mcp.child, Duration::from_secs(10)).success());
+}
+
+#[test]
+fn talk_end_cuts_a_stream_json_peer_turn() {
+    talk_end_cuts_a_peer_turn("claude");
+}
+
+#[test]
+fn talk_end_cuts_a_codex_peer_turn() {
+    talk_end_cuts_a_peer_turn("codex");
+}
+
+#[test]
+fn talk_end_cuts_an_acp_peer_turn() {
+    talk_end_cuts_a_peer_turn("devin");
+}
+
+#[test]
+fn the_end_of_cpt_mcps_input_does_not_wait_for_a_peer_turn() {
+    let t = tree::Tree::new();
+    let base = peers(&t);
+    let mut mcp = Mcp::start(&t, &base);
+    let pid = peer_in_its_turn(&t, &base, &mut mcp, "claude");
+    let closed = Instant::now();
+    drop(mcp.input.take());
+    let status = ended(&mut mcp.child, Duration::from_secs(20));
+    assert!(status.success(), "{status:?}");
+    assert!(closed.elapsed() < Duration::from_secs(16), "{:?}", closed.elapsed());
+    peer_ended(&t, pid, Duration::from_secs(1));
+}

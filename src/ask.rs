@@ -28,10 +28,13 @@
 //! process group, so a terminal's Ctrl-C reaches it only through cpt ask). Interrupted
 //! (`cpt ask` listens, see [`crate::interrupt`]), the turn ends at once, the agent's input is
 //! closed and its group asked to end (SIGTERM), it is killed at the interrupt's time, and the
-//! launch's end is recorded as `cpt ask interrupted`.
+//! launch's end is recorded as `cpt ask interrupted`. A session given a cancel
+//! ([`Request::cancel`], how `cpt mcp` ends a talk peer) is cut the same way once it is set:
+//! the wait in progress ends within [`crate::stdio_rpc::SLICE`], no turn starts after it, and
+//! the session closes as usual.
 
 use crate::adapter::AskProtocol;
-use crate::stdio_rpc::{Failure, Lines};
+use crate::stdio_rpc::{Cancel, Failure, Lines};
 use cpt_adapter::mcp::{self, Incoming};
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -105,7 +108,14 @@ pub struct Request<'a> {
     /// The directing session that starts this one as a member of its team (see
     /// [`crate::orchestrate`]).
     pub delegated_by: Option<&'a str>,
+    /// Set by another thread to cut the session: the open, the wait for its launch or the
+    /// turn in progress ends within [`crate::stdio_rpc::SLICE`], and no turn starts after it.
+    /// The session is then closed as usual ([`Session::close`]).
+    pub cancel: Option<Cancel>,
 }
+
+/// A turn cut by the session's cancel ([`Request::cancel`]), in words.
+const CANCELLED: &str = "the turn was cancelled";
 
 /// What went wrong with the agent's lines, in words.
 fn agent_failed(f: Failure) -> String {
@@ -115,6 +125,7 @@ fn agent_failed(f: Failure) -> String {
         Failure::TooLong => format!("the agent wrote a line over {} MiB", crate::stdio_rpc::LINE_LIMIT >> 20),
         Failure::Write(e) => format!("cannot write to the agent: {e}"),
         Failure::Interrupted => "cpt ask was interrupted".to_owned(),
+        Failure::Cancelled => CANCELLED.to_owned(),
         Failure::Answered(e) => e,
     }
 }
@@ -410,6 +421,8 @@ pub struct Session {
     /// launch is the one with its pid and this start time, not an older one given the pid.
     child_started: Option<String>,
     failed: bool,
+    /// Set to cut the session ([`Request::cancel`]); never set when none was given.
+    cancel: Cancel,
     /// What `cpt run` said of why it stopped (its refusals: a role, the operator's gate).
     said: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
@@ -427,6 +440,8 @@ impl Session {
         let (agent_args, protocol) = r.adapter.ask(r.resume).ok_or_else(|| format!("cpt ask does not drive {}", described.display))?;
         let agent_args: Vec<&str> = agent_args.iter().map(String::as_str).collect();
         let (mut lines, err) = start(r, &agent_args, gate)?;
+        let cancel = r.cancel.clone().unwrap_or_default();
+        lines.cancel_by(cancel.clone());
         let child_started = crate::life::process_started(lines.id());
         let said = cpt_said(err);
         let wire = match protocol {
@@ -463,17 +478,19 @@ impl Session {
             run: None,
             child_started,
             failed: false,
+            cancel,
             said,
         })
     }
 
     /// The `cpt run` launch the agent runs in (its start is recorded before the agent
-    /// starts; this waits a little for it).
+    /// starts; this waits a little for it, and no more once cpt is interrupted or the
+    /// session cancelled).
     pub fn run(&mut self) -> Option<String> {
         if self.run.is_none() {
             let pid = self.lines.id();
             let until = Instant::now() + Duration::from_secs(15);
-            while self.run.is_none() && Instant::now() < until && crate::interrupt::by().is_none() {
+            while self.run.is_none() && Instant::now() < until && crate::interrupt::by().is_none() && !self.cancel.is_set() {
                 self.run = crate::life::runs(&self.root).ok().and_then(|rs| launch_of(rs, pid, self.child_started.as_deref())).map(|x| x.run);
                 if self.run.is_none() {
                     if self.lines.ended() {
@@ -501,12 +518,15 @@ impl Session {
         self.turn_with(task, &mut |_| {})
     }
 
-    /// [`Session::turn`], saying what the agent does as it does it.
+    /// [`Session::turn`], saying what the agent does as it does it. Once the session is
+    /// cancelled, nothing is sent to the agent: the turn fails at once.
     pub fn turn_with(&mut self, task: &str, on: &mut dyn FnMut(AskEvent)) -> Turn {
         let started = Instant::now();
         let deadline = started + self.timeout;
         let result = if self.failed {
             Err("the session stopped after an earlier error".to_owned())
+        } else if self.cancel.is_set() {
+            Err(CANCELLED.to_owned())
         } else {
             match &mut self.wire {
                 Wire::Claude { conversation } => stream_json_turn(&mut self.lines, conversation, task, deadline, on),
@@ -531,9 +551,9 @@ impl Session {
         };
         let (answer, error) = match result {
             Ok(a) => (a, None),
-            // Interrupted: the agent is stopped as the session closes, within the interrupt's
-            // time; nothing is waited for here.
-            Err(e) if crate::interrupt::by().is_some() => (String::new(), Some(e)),
+            // Interrupted or cancelled: the agent is stopped as the session closes (within the
+            // interrupt's time); nothing is waited for here.
+            Err(e) if crate::interrupt::by().is_some() || self.cancel.is_set() => (String::new(), Some(e)),
             Err(e) => {
                 // The output closes a moment before the process ends; what it said on its
                 // way out is read after it ended (and its error stream was drained).
@@ -818,6 +838,7 @@ impl Launcher {
                     state_dir: self.state.as_deref(),
                     peer_of: None,
                     delegated_by: self.delegated_by.as_deref(),
+                    cancel: None,
                 },
                 None,
                 &mut |event| started |= matches!(event, AskEvent::TurnStarted { .. }),
@@ -882,6 +903,58 @@ mod lines_tests {
 
     fn soon() -> Instant {
         Instant::now() + Duration::from_secs(10)
+    }
+
+    /// A session over `lines` (no `cpt run` under it), cut by `cancel`.
+    fn session(mut lines: Lines, wire: Wire, cancel: Cancel) -> Session {
+        lines.cancel_by(cancel.clone());
+        Session {
+            lines,
+            wire,
+            root: std::env::temp_dir(),
+            state_dir: None,
+            timeout: Duration::from_secs(30),
+            llm: "test".into(),
+            display: "test".into(),
+            turns: Vec::new(),
+            run: None,
+            child_started: None,
+            failed: false,
+            cancel,
+            said: Default::default(),
+        }
+    }
+
+    #[test]
+    fn a_cancel_cuts_the_turn_at_once_and_no_turn_starts_after_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let got = dir.path().join("got");
+        // An agent that takes its turn and never answers it.
+        let cancel = Cancel::default();
+        let mut s = session(sh(&format!("cat > '{}'", got.display())), Wire::Claude { conversation: None }, cancel.clone());
+        let set = cancel.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            set.set();
+        });
+        let t = Instant::now();
+        let turn = s.turn("first");
+        assert_eq!(turn.error.as_deref(), Some(CANCELLED));
+        // Not at the turn's time, and without the wait for what an ended agent said.
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        // The next turn sends nothing.
+        s.failed = false;
+        let t = Instant::now();
+        assert_eq!(s.turn("second").error.as_deref(), Some(CANCELLED));
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        // Nor does the wait for its launch wait.
+        let t = Instant::now();
+        assert_eq!(s.run(), None);
+        assert!(t.elapsed() < Duration::from_secs(2), "{:?}", t.elapsed());
+        let (lines, _) = s.part();
+        lines.finish(Duration::from_secs(5));
+        let read = std::fs::read_to_string(&got).unwrap();
+        assert!(read.contains("first") && !read.contains("second"), "{read}");
     }
 
     #[test]
