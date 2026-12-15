@@ -219,11 +219,24 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
 pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serde_json::Value, CptError> {
     let mut out = Vec::new();
     for (e, f) in cpt::act::pending(root, state)? {
+        // A write its matter has left behind (ended, or left the state's stay that asked for
+        // it) is closed by cpt: no rule is asked (that would count toward its `daily`), no key
+        // turned, and the person is not asked about it any more.
+        match cpt::act::close_if_left(root, state, &e, cpt::clock::now_unix()) {
+            Ok(Some(why)) => {
+                out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "closed": why }));
+                continue;
+            }
+            Ok(None) => {}
+            Err(why) => {
+                out.push(json!({ "act": format!("{}/{}", e.compartment, e.id), "not_done": why.message }));
+                continue;
+            }
+        }
         if f.shadowed {
             continue;
         }
-        // A write its matter has left behind is not made: no rule is asked (that would count
-        // toward its `daily`), no key turned.
+        // Not made while the matter cannot have it now (held, or no longer one of its actions).
         let mctx = match e.matter.as_deref().map(|m| cpt::act::still_asked(root, config, state, &e, m)).transpose() {
             Ok(m) => m,
             Err(why) => {
@@ -469,7 +482,11 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             if let Some(why) = cpt::filter::person_only_any(&cpt::act::filtered_now(&state, &e)) {
                 return Err(format!("{why}; cpt filter list --compartment {c} shows it").into());
             }
-            let mctx = e.matter.as_deref().map(|m| cpt::act::matter_allows(&root, &config, &state, &c, m, &e.action(), &e.args)).transpose()?;
+            // One its matter left behind is closed, and nobody decides it (no key is turned).
+            if let Some(why) = cpt::act::close_if_left(&root, &state, &e, cpt::clock::now_unix())? {
+                return Err(CptError::refused(format!("{r} is not made: {why} (it is closed)")));
+            }
+            let mctx = e.matter.as_deref().map(|m| cpt::act::still_asked(&root, &config, &state, &e, m)).transpose()?;
             let subject = format!("{c}:{id}");
             let a = cpt::act::ask(&e, &subject, mctx.as_ref(), cpt::act::flags_now(&state, &e));
             // A program's delivery is a rule's decision, as at a tick: the same keys, the same task,

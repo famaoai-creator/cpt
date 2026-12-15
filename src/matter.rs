@@ -33,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use cpt_work::matter::{ended_why, fold, ActRec, FactRec, Matter, Status, Wait, WriteIndex, ACCESS};
+pub use cpt_work::matter::{ended_why, fold, left_behind, ActRec, FactRec, Matter, Status, Wait, WriteIndex, ACCESS};
 use cpt_work::matter::{full, key_of, Passing, Waiter};
 /// The operator's source programs: `<config>/sources.toml`.
 pub const SOURCES_FILE: &str = "sources.toml";
@@ -167,8 +167,10 @@ pub fn scopes(c: &CompartmentId, process: &str, matter: &str) -> Vec<String> {
     vec![format!("compartment:{c}"), format!("process:{c}/{process}"), format!("matter:{c}/{matter}")]
 }
 
-/// A per-compartment lock: one writer of matters at a time.
-fn lock(state: &Path, c: &CompartmentId) -> Result<crate::platform::Locked, String> {
+/// A per-compartment lock: one writer of matters at a time. A waiting write is started
+/// under it too ([`crate::act::deliver`]), so no matter moves between the check that it is
+/// still asked for and its start.
+pub(crate) fn lock(state: &Path, c: &CompartmentId) -> Result<crate::platform::Locked, String> {
     let d = state.join("matter");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let f = crate::platform::lock_file(&d.join(format!("{c}.lock")))?;
@@ -674,8 +676,8 @@ fn do_acts(state: &Path, c: &Compartment, m: &Matter, tool: &str) -> Result<DoAc
         }
         // Before the keys: the envelope is the only record of what the write was. It counts
         // only if it is verifiably what was asked (its fingerprint is in the fate). A write
-        // someone withdrew is accounted for already.
-        if fate.status == crate::act::Status::Withdrawn {
+        // someone withdrew, or cpt closed, is accounted for already.
+        if matches!(fate.status, crate::act::Status::Withdrawn | crate::act::Status::Closed) {
             continue;
         }
         let verified =
