@@ -263,7 +263,14 @@ pub const GOVERNED: &[&str] = &[
 /// (extension registrations): a program may write them through `cpt config put`, but only
 /// the person accepts a change to them. A rule that accepted them could accept the change
 /// that lifts its own limit.
-pub const PERSONS_TO_ACCEPT: &[&str] = &["gate.toml", "gate.cedar", "controls/", "ext/", crate::analyze::SOLVERS_FILE];
+pub const PERSONS_TO_ACCEPT: &[&str] = &[
+    "gate.toml",
+    "gate.cedar",
+    "controls/",
+    // These files register programs the host can run.
+    "ext/",
+    crate::analyze::SOLVERS_FILE,
+];
 
 /// Whether `file` is one of `files` (a name, or a folder written with a trailing `/`).
 pub fn file_in(files: &[String], file: &str) -> bool {
