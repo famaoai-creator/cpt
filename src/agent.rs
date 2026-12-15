@@ -173,6 +173,8 @@ impl Server {
             }
         }
         cmd.stderr(Stdio::null());
+        // Not isolated: the server stays in cpt agent's group (cpt ask's agent group), which
+        // cpt ask asks to end and kills as a whole (see `stdio_rpc::Lines::start`).
         let session = crate::stdio_rpc::Session::start(cmd).map_err(|e| format!("MCP server '{name}': {e}"))?;
         Ok(Self { name: name.to_owned(), session })
     }
@@ -910,6 +912,15 @@ fn serve_acp(agent: &mut Agent) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn an_mcp_server_of_cpt_agent_stays_in_its_agents_group() {
+        use rustix::process::{getpgid, Pid};
+        let server = Server::start("s", &json!({ "command": "sleep", "args": ["30"] })).unwrap();
+        let pid = Pid::from_raw(server.session.id() as i32).unwrap();
+        assert_eq!(getpgid(Some(pid)).unwrap(), getpgid(None).unwrap(), "in the group cpt ask ends as a whole");
+    }
 
     #[test]
     fn a_cut_hook_answer_refuses_even_where_an_error_would_not() {

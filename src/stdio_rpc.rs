@@ -184,6 +184,15 @@ pub struct Lines {
 impl Lines {
     /// Start `cmd` with its stdin and stdout piped here (its stderr and the rest as the
     /// caller set them).
+    ///
+    /// It is not put in a process group of its own: that is the caller's choice
+    /// ([`crate::platform::isolate`] before this), and it stays one. `cpt ask`'s agent and a
+    /// sign-in's hosted server are isolated by their callers, so that stopping them stops what
+    /// they started. `cpt agent`'s MCP servers and `cpt act`'s bridge are not: they must stay
+    /// in the group of the `cpt` that started them, which is what `cpt ask` (or a loop's
+    /// timeout) ends as a whole; isolated, they would leave that group and outlive a kill of
+    /// their `cpt`. The cost: what such a program starts itself (`npx`, then node) outlives
+    /// [`Lines::stop`] until that group ends.
     pub fn start(mut cmd: Command) -> std::io::Result<Lines> {
         let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
         let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
@@ -319,6 +328,11 @@ impl Session {
     /// as the caller set them).
     pub fn start(cmd: Command) -> std::io::Result<Session> {
         Ok(Session { lines: Lines::start(cmd)?, next: 0 })
+    }
+
+    /// The program's process id.
+    pub fn id(&self) -> u32 {
+        self.lines.id()
     }
 
     /// Hand `v` to the writer: never waits for the program to read it.
@@ -593,6 +607,22 @@ mod tests {
         let mut r = Reader::new(std::io::Cursor::new(b"last".to_vec()), 1);
         assert_eq!(r.wait(), Ok(b"last".to_vec()), "a last line without its newline");
         assert_eq!(r.wait(), Err(Failure::Ended));
+    }
+
+    #[test]
+    fn a_program_is_started_in_its_callers_group_unless_the_caller_isolates_it() {
+        use rustix::process::{getpgid, Pid};
+        let group = |pid: u32| getpgid(Pid::from_raw(pid as i32)).unwrap();
+        let mine = getpgid(None).unwrap();
+        let mut c = Command::new("sleep");
+        c.arg("30");
+        let lines = Lines::start(c).unwrap();
+        assert_eq!(group(lines.id()), mine, "not grouped by Lines::start");
+        let mut c = Command::new("sleep");
+        c.arg("30");
+        crate::platform::isolate(&mut c);
+        let lines = Lines::start(c).unwrap();
+        assert_eq!(group(lines.id()), Pid::from_raw(lines.id() as i32).unwrap(), "the caller's choice holds");
     }
 
     #[test]
