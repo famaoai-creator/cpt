@@ -45,6 +45,8 @@ fact. With `commit`.
 `base.checks`: the base branch now, as the dev connector's merge looks at it: the newest of
 its last BASE_COMMITS commits whose checks ended. `passed`, `failed` (a failure counts at
 once, `names`), `not_run` (`names`, `says`), or `unknown` (`why`). With `commit`.
+For a matter of the process watch-base, which has no pull request, the branch is its value
+`base` (bound with `repo` by dev:watch_base), and this is the only fact answered.
 
 Failed, not run and passed are three words for any CI: a check run says which by its
 conclusion (NOT_RUN below). A commit status cannot tell "not run" from "failed" (its `error`
@@ -313,10 +315,17 @@ def recorded(path):
     return get
 
 
+BRANCH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
+
+
 def answer(get, req, askers):
     want = set(req.get("facts") or [])
-    repo, pr = (req.get("vars") or {}).get("repo", ""), (req.get("vars") or {}).get("pr", "")
+    values = req.get("vars") or {}
+    repo, pr = values.get("repo", ""), values.get("pr", "")
     facts = []
+    if repo.count("/") == 1 and not pr and "base.checks" in want and BRANCH.match(values.get("base", "")):
+        # A watch of the base (the process watch-base): no pull request, the branch named.
+        return [{"name": "base.checks", "value": or_unknown(lambda: base_of(get, repo, values["base"]))}]
     if not {"pr.review", "pr.checks", "merge.checks", "base.checks"} & want or repo.count("/") != 1 or not pr.isdigit():
         return facts
     pull = get(f"/repos/{repo}/pulls/{pr}")

@@ -297,11 +297,27 @@ the last of its `acts`.
   (above), and the matters wait in `wait_base_told` until the base passes, without asking again.
   A newer commit of the base that does not run is asked for by the next matter whose merge comes.
 - **Told once per failing commit, whoever broke it.** The first to see a commit of the base fail,
-  `base_checks` after the factory's merge or `merge_notes` of a matter about to be merged (a base
-  broken by a push or a merge on GitHub), holds its matter with the commit and the checks; every
-  other matter waits without a hold. The commits told of are kept in
+  `base_checks` after the factory's merge, `merge_notes` of a matter about to be merged (a base
+  broken by a push or a merge on GitHub) or the watch below, holds its matter with the commit and
+  the checks; every other matter waits without a hold. The commits told of are kept in
   `work/reviews/base.told` (the newest 100). Lift that hold and the matter waits like the others.
-  A base broken by someone else with no matter about to be merged is told by GitHub only.
+  Without a watch, a base broken by someone else with no matter about to be merged is told by
+  GitHub only.
+- **Watching the base** (from version 12 of the kit): put any file in the compartment's
+  `inbox/watch/` (one is enough); the intake opens a matter of the process `watch-base`. It has
+  no tree and takes no slot. The source looks at the base every 10 minutes (`base.checks`). When
+  it goes from passing to failing, `dev:watch_base` reads it again and cpt holds the watch: the
+  hold's reason names the commit, the failed jobs and the tests their logs name (the project
+  definition's `failures.names`; without it, the jobs only), such as
+  `main fails at 0123456789ab: Rust (ubuntu-latest) (a_program_panel_over_one_mib_is_refused…)`.
+  Once per commit, shared with the matters above. Lift the hold: the watch then waits for the
+  base to pass again, and tells nothing more until it does (a newer commit that still fails is the
+  same break). A base that is not known (checks not ended, not run, not to be read) holds nothing.
+  The repository is the one `gh` names for `repo/`; the branch, `DEV_MCP_BASE`. After 100 visits of its
+  state `look` (a break told takes two: the look, and the look after the hold is lifted) cpt
+  holds the watch for its `max_visits`: drop it (`cpt matter move <c>/<id> --to dropped`) and
+  put a new file in `inbox/watch/`. A base repaired and broken again between two of the source's
+  looks is one break to the watch (`docs/formal/work/factory_watch_base.py`).
 - Each time the base breaks while a matter waits to be merged takes one of `read_merge`'s 20 visits.
 - **Undoing a merge**: `git log` of the base or the log entry gives `merge_commit`. On a new
   branch `git revert -m 1 <merge_commit>` (without `-m 1` after a squash; after a rebase, each
@@ -442,6 +458,21 @@ Other settings of the connection's `env`: the base branch and remote (`DEV_MCP_B
 `DEV_MCP_MIN_FREE_GB`, `DEV_MCP_MIN_FREE_MEM_GB`, `DEV_MCP_JOBS`, `DEV_MCP_NICE`,
 `DEV_MCP_MAX_TREES`, `DEV_MCP_WAIT_MINUTES`, `DEV_MCP_SHARED_TARGET`, `DEV_MCP_LEAN`,
 `DEV_MCP_MACHINE`, `DEV_MCP_AWAKE`). They are described at the top of `bin/dev-mcp.py`.
+
+## Moving from version 11 of the kit
+
+Version 12 of the kit adds the process `watch-base` ("Watching the base", under "Merging by a
+rule"). The process `develop` is the same (version 11). Nothing changes until you open a watch.
+From version 10, take the steps of "Moving from version 10 of the kit" first.
+
+1. Move the installed files aside and install (step 1 of "Moving from version 2 of the kit"):
+   `bin/gh-review.py` and `bin/dev-mcp.py` changed, and `processes/watch-base.toml` is new.
+2. Connection `dev`: add `"watch_base" = "reversible"` to `effects`; without it cpt holds the
+   watch that asks for it.
+3. Rules: add `"watch_base"` to the rule of `workspace`, `test`, … (it only reads); without it
+   each look waits in `cpt queue`.
+4. Label: add `[intake.watch]` (`kind = "drop"`) and `[process.watch-base]` with its `sha256`, as
+   `cpt kit status software-factory --compartment <c>` shows. Then put a file in `inbox/watch/`.
 
 ## Moving from version 10 of the kit
 

@@ -1,8 +1,8 @@
 schema = "cpt.kit/1"
 name = "software-factory"
-version = 11
-description = "Continuous development loop for any project: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; before the reviewer reads a delivery and again after accept, cpt runs the project's full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, on failed CI and on a conflict with the base, asks for the merge once every check passed (the person's, unless they write a rule for it), follows the base's checks after its own merge and tells the person at once when they fail, and removes the worktree once the PR is merged or closed. What the tests and checks are is the operator's project definition, apart from the kit."
-processes = ["processes/develop.toml"]
+version = 12
+description = "Continuous development loop for any project: an issue opens a matter in its own worktree, the implementer (no shell) changes it and builds/tests only through the dev connector's audited acts; before the reviewer reads a delivery and again after accept, cpt runs the project's full tests and the operator's checks itself, loops failures back, opens a pull request for the person to review (a write decided by a rule or the person), goes another round on requested changes, on failed CI and on a conflict with the base, asks for the merge once every check passed (the person's, unless they write a rule for it), follows the base's checks after its own merge and tells the person at once when they fail (and, with a watch opened, whoever broke the base), and removes the worktree once the PR is merged or closed. What the tests and checks are is the operator's project definition, apart from the kit."
+processes = ["processes/develop.toml", "processes/watch-base.toml"]
 skills = ["skills/implementer", "skills/scout"]
 programs = ["bin/dev-mcp.py", "bin/factory-status.py"]
 
@@ -25,6 +25,11 @@ label = """
 allow = ["factory-llm", "dev"]
 
 [intake.issues]
+kind = "drop"
+
+# A file put in inbox/watch/ opens one watch of the base (process watch-base): the person is told
+# when the base breaks, whoever broke it, not only when a merge runs into it. One is enough.
+[intake.watch]
 kind = "drop"
 
 [recipe.fix]
@@ -86,6 +91,10 @@ connections = []
 [process.develop]
 file = "develop.toml"
 sha256 = "filled-by-cpt-kit-status"
+
+[process.watch-base]
+file = "watch-base.toml"
+sha256 = "filled-by-cpt-kit-status"
 """
 connections = """
 [factory-llm]
@@ -98,7 +107,7 @@ kind = "llm"
 kind = "connector"
 command = "python3"
 args = ["<config>/kits/software-factory/bin/dev-mcp.py"]
-effects = { "test" = "reversible", "checks" = "reversible", "project" = "reversible", "remove" = "reversible", "rename" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "ci_notes" = "reversible", "rerun_failed" = "reversible", "merge_notes" = "reversible", "merge" = "irreversible", "base_checks" = "reversible", "rerun_not_run" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
+effects = { "test" = "reversible", "checks" = "reversible", "project" = "reversible", "remove" = "reversible", "rename" = "reversible", "publish" = "reversible", "workspace" = "reversible", "review_notes" = "reversible", "ci_notes" = "reversible", "rerun_failed" = "reversible", "merge_notes" = "reversible", "merge" = "irreversible", "base_checks" = "reversible", "watch_base" = "reversible", "rerun_not_run" = "reversible", "tidy" = "irreversible", "release" = "irreversible" }
 env = { DEV_MCP_ALLOWED_ROOT = "{compartment}/repo", DEV_MCP_DEFAULT_DIR = "{compartment}/repo", DEV_MCP_TREES = "{compartment}/trees", DEV_MCP_REVIEWS = "{compartment}/work/reviews", DEV_MCP_NOTES = "{compartment}/work/changes", DEV_MCP_FAILURES = "{compartment}/work/failures", DEV_MCP_KEPT = "{compartment}/work/removed" }
 # remove and rename change one file of a matter's tree. A removed file git does not hold as it
 # is (never committed, or changed since) is first copied to DEV_MCP_KEPT/<matter>/<time>/<path>;
@@ -132,7 +141,7 @@ autonomy = """
 [[rule]]
 decision = "act"
 compartment = "<compartment>"
-tools = ["workspace", "test", "checks", "project", "remove", "rename", "review_notes", "ci_notes", "merge_notes", "base_checks"]
+tools = ["workspace", "test", "checks", "project", "remove", "rename", "review_notes", "ci_notes", "merge_notes", "base_checks", "watch_base"]
 mode = "live"
 
 # Removing a matter's tree once its pull request is merged or closed: the connector checks
