@@ -1,6 +1,6 @@
 //! File-backed device capture. Routing, event policy and publication stay with the caller.
 use super::{Backend, Config};
-use std::{fs, io::Read};
+use std::fs;
 
 fn config() -> Result<Config, String> {
     Config::load(cpt_client::env::config_dir().as_deref())
@@ -136,8 +136,10 @@ fn capture_checked(
         if !meta.is_file() || crate::platform::file_id(&m) != crate::platform::file_id(&meta) {
             return Err("the capture file changed before it could be read".into());
         }
-        let mut bytes = Vec::new();
-        file.take(CAPTURE_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+        let bytes = cpt_client::files::read_at_most(file, CAPTURE_BYTES).map_err(|e| match cpt_client::files::too_large(&e) {
+            Some(_) => "the capture file changed size".to_owned(),
+            None => e.to_string(),
+        })?;
         if bytes.len() as u64 != m.len() {
             return Err("the capture file changed size".into());
         }

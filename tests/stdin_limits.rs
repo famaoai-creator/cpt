@@ -95,3 +95,16 @@ fn an_operators_template_file_over_its_limit_is_refused() {
     let o = t.cpt("").args(["autonomy", "templates"]).output().unwrap();
     assert!(all(&o).contains("template.toml exceeds 16384 bytes"), "{}", all(&o));
 }
+
+#[test]
+fn a_store_request_over_16_mib_is_refused() {
+    let t = Tree::new();
+    let f = t.base.join("req.json");
+    std::fs::write(&f, vec![b' '; 16 * MIB + 1]).unwrap();
+    let o = t.cpt("").args(["store", "--in", f.to_str().unwrap()]).output().unwrap();
+    assert!(!o.status.success() && all(&o).contains("the request is larger than 16 MiB"), "{}", all(&o));
+    let mut c = t.cpt("");
+    c.arg("dialog");
+    let o = with_input(c, &vec![b' '; 16 * MIB + 1]);
+    assert!(!o.status.success() && all(&o).contains("the request is larger than 16 MiB"), "{}", all(&o));
+}

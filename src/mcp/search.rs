@@ -3,7 +3,6 @@
 use super::Server;
 use crate::{access, audit, locate, origin, platform};
 use serde_json::json;
-use std::io::Read;
 use std::path::Path;
 
 const FILE_BYTES: u64 = 1 << 20;
@@ -97,13 +96,22 @@ impl Server {
                 skipped += 1;
                 continue;
             };
-            let mut buf = Vec::new();
-            if !file.metadata().is_ok_and(|m| m.is_file()) || file.take(FILE_BYTES + 1).read_to_end(&mut buf).is_err() {
-                skipped += 1;
-                continue;
-            }
+            let read = if file.metadata().is_ok_and(|m| m.is_file()) { Some(cpt_client::files::read_at_most(file, FILE_BYTES)) } else { None };
+            let buf = match read {
+                Some(Ok(buf)) => buf,
+                // What was read of it still counts against the search's budget.
+                Some(Err(e)) if cpt_client::files::too_large(&e).is_some() => {
+                    bytes += FILE_BYTES as usize + 1;
+                    skipped += 1;
+                    continue;
+                }
+                _ => {
+                    skipped += 1;
+                    continue;
+                }
+            };
             bytes += buf.len();
-            if buf.len() as u64 > FILE_BYTES || buf.contains(&0) {
+            if buf.contains(&0) {
                 skipped += 1;
                 continue;
             }

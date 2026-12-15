@@ -226,10 +226,7 @@ pub(super) fn collect_until(
     // it is read from both, stderr first, each as long as a listing may be.
     let listed = listing.then(|| {
         let stdout = child.stdout.take().expect("the media program's stdout is piped");
-        std::thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stdout.take((max + 1) as u64).read_to_end(&mut bytes).map(|_| bytes)
-        })
+        std::thread::spawn(move || cpt_client::files::read_at_most(stdout, max as u64))
     });
     let stream: Box<dyn Read + Send> = if listing {
         Box::new(child.stderr.take().expect("the media program's stderr is piped"))
@@ -244,10 +241,7 @@ pub(super) fn collect_until(
             Ok::<_, std::io::Error>(bounded)
         })
     });
-    let reader = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stream.take((max + 1) as u64).read_to_end(&mut bytes).map(|_| bytes)
-    });
+    let reader = std::thread::spawn(move || cpt_client::files::read_at_most(stream, max as u64));
     let deadline = Instant::now() + timeout;
     let mut recheck = Instant::now();
     // Ok(None): closed early by `finish`; what was read until then is the result.
@@ -277,12 +271,13 @@ pub(super) fn collect_until(
         let _ = child.wait();
     }
     let status = status?;
-    let mut bytes = reader.join().map_err(|_| "media reader stopped")?.map_err(|e| e.to_string())?;
-    let stdout = listed.map(|listed| listed.join().map_err(|_| "media reader stopped")?.map_err(|e| e.to_string())).transpose()?;
+    let over = |e: std::io::Error| match cpt_client::files::too_large(&e) {
+        Some(_) => "device backend exceeded the allowed sample size".to_owned(),
+        None => e.to_string(),
+    };
+    let mut bytes = reader.join().map_err(|_| "media reader stopped")?.map_err(over)?;
+    let stdout = listed.map(|listed| listed.join().map_err(|_| "media reader stopped")?.map_err(over)).transpose()?;
     let diagnostics = diagnostics.and_then(|reader| reader.join().ok().and_then(Result::ok));
-    if bytes.len() > max || stdout.as_ref().is_some_and(|out| out.len() > max) {
-        return Err("device backend exceeded the allowed sample size".into());
-    }
     bytes.extend(stdout.unwrap_or_default());
     if !listing && status.is_some_and(|status| !status.success()) {
         return Err(device_failure(diagnostics.as_deref().unwrap_or_default()).into());

@@ -1171,7 +1171,7 @@ fn unbounded_reads_in_the_core_do_not_grow() {
 /// `runtime::run_bounded`, which keeps a bounded part of its output and says when it cut.
 #[test]
 fn unbounded_stream_reads_in_the_core_do_not_grow() {
-    const MOST: [(&str, usize); 3] = [("lines() on a reader", 4), ("read_to_end(", 20), ("read_line(", 12)];
+    const MOST: [(&str, usize); 3] = [("lines() on a reader", 4), ("read_to_end(", 8), ("read_line(", 12)];
     let mut found: [Vec<String>; 3] = Default::default();
     for (file, n, line) in core_code() {
         let reader_lines = line.matches(".lock().lines()").count() + usize::from(line.contains("BufReader::new(") && line.contains(".lines()"));

@@ -552,7 +552,6 @@ fn promote_skill(
 pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut(Value) -> Result<(), String>) -> Result<(), String> {
     use crate::access::{decide, Access, Context};
     use crate::locate::{locate, Location};
-    use std::io::Read;
 
     const MAX_NOTE_BYTES: u64 = 1024 * 1024;
     let Location::Compartment { label, label_dir, root } = locate(cwd, cwd)?.location else {
@@ -619,11 +618,11 @@ pub fn snapshot(cwd: &Path, selected: Option<(&str, &str)>, mut emit: impl FnMut
                 continue;
             }
             let file = crate::work::open_artifact(&target.path)?;
-            let mut bytes = Vec::new();
-            file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
-            if bytes.len() as u64 > MAX_NOTE_BYTES {
-                continue;
-            }
+            let bytes = match cpt_client::files::read_at_most(file, MAX_NOTE_BYTES) {
+                Ok(b) => b,
+                Err(e) if cpt_client::files::too_large(&e).is_some() => continue,
+                Err(e) => return Err(e.to_string()),
+            };
             let Ok(text) = String::from_utf8(bytes) else { continue };
             emit(json!({
                 "schema": "cpt.knowledge-snapshot/1", "kind": "note",

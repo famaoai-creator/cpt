@@ -281,27 +281,26 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
 /// it is not a terminal). Whether it came from a file (standard input is then free for the
 /// person).
 pub(crate) fn request_of(args: &[&str]) -> Result<(serde_json::Value, bool), CptError> {
-    use std::io::{IsTerminal, Read};
+    use std::io::IsTerminal;
     let limit = cpt::store::MAX_REQUEST;
+    let over = |e: std::io::Error, file: Option<&str>| match (cpt_client::files::too_large(&e), file) {
+        (Some(_), _) => "the request is larger than 16 MiB".to_owned(),
+        (None, Some(f)) => format!("{f}: {e}"),
+        (None, None) => e.to_string(),
+    };
     let (bytes, file) = match args {
         [] => {
             if std::io::stdin().is_terminal() {
                 return Err(CptError::usage("usage: the request is JSON on standard input, or --in <file>"));
             }
-            let mut b = Vec::new();
-            std::io::stdin().lock().take(limit + 1).read_to_end(&mut b).map_err(|e| e.to_string())?;
-            (b, false)
+            (cpt_client::files::read_at_most(std::io::stdin().lock(), limit).map_err(|e| over(e, None))?, false)
         }
         ["--in", f] => {
-            let mut b = Vec::new();
-            std::fs::File::open(f).map_err(|e| format!("{f}: {e}"))?.take(limit + 1).read_to_end(&mut b).map_err(|e| format!("{f}: {e}"))?;
-            (b, true)
+            let file = std::fs::File::open(f).map_err(|e| format!("{f}: {e}"))?;
+            (cpt_client::files::read_at_most(file, limit).map_err(|e| over(e, Some(f)))?, true)
         }
         _ => return Err(CptError::usage("usage: cpt store|dialog [--in <file>] (the request is JSON)")),
     };
-    if bytes.len() as u64 > limit {
-        return Err("the request is larger than 16 MiB".into());
-    }
     Ok((serde_json::from_slice(&bytes).map_err(|e| format!("the request is not JSON: {e}"))?, file))
 }
 

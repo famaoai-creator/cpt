@@ -2,7 +2,6 @@
 use crate::perceive::Engine;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::Path;
 
 pub const DIR: &str = "generation-extensions";
@@ -21,11 +20,10 @@ pub struct Entry {
 impl Entry {
     fn read(path: &Path) -> Result<Self, String> {
         let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let mut bytes = Vec::new();
-        file.take(MAX_MANIFEST + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > MAX_MANIFEST {
-            return Err("generation extension manifest exceeds 64 KiB".into());
-        }
+        let bytes = cpt_client::files::read_at_most(file, MAX_MANIFEST).map_err(|e| match cpt_client::files::too_large(&e) {
+            Some(_) => "generation extension manifest exceeds 64 KiB".to_owned(),
+            None => e.to_string(),
+        })?;
         let (engine, backend) = cpt_perception::registry::parse(&bytes, &path.display().to_string())?;
         crate::perceive::check_operator_engine(&engine)?;
         Ok(Self { engine, backend, bytes })
@@ -140,6 +138,16 @@ mod tests {
         let path = dir.path().join("x.json");
         std::fs::write(&path, manifest.to_string()).unwrap();
         Entry::read(&path)
+    }
+
+    #[test]
+    fn a_manifest_over_64_kib_is_refused_at_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.json");
+        std::fs::write(&path, " ".repeat(MAX_MANIFEST as usize + 1)).unwrap();
+        assert_eq!(Entry::read(&path).err().as_deref(), Some("generation extension manifest exceeds 64 KiB"));
+        std::fs::write(&path, " ".repeat(MAX_MANIFEST as usize)).unwrap();
+        assert_ne!(Entry::read(&path).err().as_deref(), Some("generation extension manifest exceeds 64 KiB"));
     }
 
     /// An absolute program on every OS (`/bin/gen` is not absolute on Windows).

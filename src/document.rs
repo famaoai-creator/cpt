@@ -8,7 +8,6 @@ use crate::access::{judge, Access};
 use crate::hook::{self, Who};
 use crate::origin::{self, Origin, Source};
 use serde_json::{json, Value};
-use std::io::Read;
 use std::path::Path;
 
 /// Largest input a document operation reads (must agree with cpt-document's cap).
@@ -48,11 +47,13 @@ fn check_input(input: &Path, tool: &str, cwd: &Path, who: &Who) -> Result<(crate
         return Err(too_large().into());
     }
     // The file can grow after metadata was checked.
-    let mut bytes = Vec::with_capacity(size as usize);
-    file.take(MAX_INPUT_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(io_error)?;
-    if bytes.len() > MAX_INPUT_BYTES {
-        return Err(too_large().into());
-    }
+    let bytes = cpt_client::files::read_at_most(file, MAX_INPUT_BYTES as u64).map_err(|e| {
+        if cpt_client::files::too_large(&e).is_some() {
+            too_large()
+        } else {
+            io_error(e)
+        }
+    })?;
     Ok((target, decision, bytes))
 }
 

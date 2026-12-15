@@ -734,16 +734,18 @@ pub fn draft_work(
     by: &str,
     now: i64,
 ) -> Result<Envelope, crate::CptError> {
-    use std::io::Read;
     let _acceptance = crate::work::lock_acceptance(place, work_id)?;
     let binding = crate::work::accepted_artifact(place, work_id, criterion)?;
     let path = place.dir.join(crate::life::OUT).join(&binding.path);
     let origin = crate::origin::of_path(&place.root, &path)?;
-    let mut bytes = Vec::new();
-    crate::work::open_artifact(&path)?.take((MAX_TEXT * 4 + 1) as u64).read_to_end(&mut bytes).map_err(|err| err.to_string())?;
-    if bytes.len() > MAX_TEXT * 4 || audit::sha256_hex(&bytes) != binding.sha256 {
+    let bytes = match cpt_client::files::read_at_most(crate::work::open_artifact(&path)?, (MAX_TEXT * 4) as u64) {
+        Ok(b) => Some(b),
+        Err(e) if cpt_client::files::too_large(&e).is_some() => None,
+        Err(e) => return Err(e.to_string().into()),
+    };
+    let Some(bytes) = bytes.filter(|b| audit::sha256_hex(b) == binding.sha256) else {
         return Err("accepted artifact is too large or changed while drafting".into());
-    }
+    };
     let text = String::from_utf8(bytes).map_err(|_| "only UTF-8 text artifacts can be drafted")?;
     let route = audit::sha256_hex(&serde_json::to_vec(&(channel, to)).map_err(|err| err.to_string())?);
     let reference = format!("{work_id}:{criterion}:{}:{}", binding.acceptance_seq, &route[..24]);

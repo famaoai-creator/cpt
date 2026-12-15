@@ -198,14 +198,15 @@ pub fn reference(source: &str, key: &str) -> String {
 
 fn calendar_bytes<'a>(dir: &Path, rel: &str, bytes: Option<&'a [u8]>) -> Result<std::borrow::Cow<'a, [u8]>, String> {
     use std::borrow::Cow;
-    use std::io::Read;
     let data = match bytes {
         Some(b) => Cow::Borrowed(b),
         None => {
             let path = dir.join(rel);
-            let mut buf = Vec::new();
-            std::fs::File::open(&path).and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut buf)).map_err(|e| format!("{}: {e}", path.display()))?;
-            Cow::Owned(buf)
+            let read = std::fs::File::open(&path).and_then(|file| cpt_client::files::read_at_most(file, MAX_BYTES));
+            Cow::Owned(read.map_err(|e| match cpt_client::files::too_large(&e) {
+                Some(_) => "too large to read as a calendar".to_owned(),
+                None => format!("{}: {e}", path.display()),
+            })?)
         }
     };
     if data.len() as u64 > MAX_BYTES {
@@ -461,7 +462,8 @@ mod tests {
         for ok in [true, false] {
             std::fs::write(dir.path().join("a"), &data).unwrap();
             for bytes in [Some(data.as_slice()), None] {
-                assert_eq!(calendar_bytes(dir.path(), "a", bytes).is_ok(), ok);
+                let r = calendar_bytes(dir.path(), "a", bytes);
+                assert_eq!(r.as_ref().err().map(String::as_str), (!ok).then_some("too large to read as a calendar"));
             }
             data.push(0);
         }
