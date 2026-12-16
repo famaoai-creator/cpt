@@ -265,10 +265,8 @@ fn file_tools(web: bool) -> Vec<ToolDef> {
     tools
 }
 
-fn new_id() -> String {
-    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    let h = crate::audit::sha256_hex(format!("{}-{}-{}", n.as_nanos(), std::process::id(), std::thread::current().name().unwrap_or("")).as_bytes());
-    format!("{}-{}-{}-{}-{}", &h[0..8], &h[8..12], &h[12..16], &h[16..20], &h[20..32])
+fn new_id() -> Result<String, String> {
+    cpt_client::uuid4("")
 }
 
 /// The key `key_command` prints, asked once, within `deadline`. It stays in cpt's process
@@ -317,7 +315,8 @@ impl Agent {
             None => None,
             Some((prog, args)) => Some(key_from(prog, args, crate::runtime::ANSWER_DEADLINE)?),
         };
-        let http: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(900))).http_status_as_error(false).build().into();
+        let http: ureq::Agent =
+            ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(900))).max_redirects(0).http_status_as_error(false).build().into();
         let mut agent = Self {
             protocol,
             endpoint,
@@ -399,7 +398,7 @@ impl Agent {
                 self.messages = v["messages"].as_array().cloned().unwrap_or_default();
             }
             None => {
-                self.conversation = new_id();
+                self.conversation = new_id()?;
                 self.messages.clear();
             }
         }
@@ -624,12 +623,22 @@ fn html_text(html: &str) -> String {
 /// another file) between the hook's look and now: the file opened must be the one found
 /// at the path's real location, with no link on the way.
 fn open_same(p: &Path, write: bool) -> Result<std::fs::File, crate::CptError> {
+    if std::fs::symlink_metadata(p).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(crate::CptError::refused(format!("{} is a link; refused", p.display())));
+    }
     let real = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
+    if !p.parent().and_then(|d| d.canonicalize().ok()).is_some_and(|d| p.file_name().is_some_and(|n| d.join(n) == real)) {
+        return Err(crate::CptError::refused(format!("{} is a link; refused", p.display())));
+    }
     let before = std::fs::symlink_metadata(&real).map_err(|e| format!("{}: {e}", p.display()))?;
     if !before.is_file() {
         return Err(format!("{} is not a file", p.display()).into());
     }
-    let f = std::fs::OpenOptions::new().read(true).write(write).open(&real).map_err(|e| format!("{}: {e}", p.display()))?;
+    let f = if write {
+        std::fs::OpenOptions::new().read(true).write(true).open(&real).map_err(|e| format!("{}: {e}", p.display()))?
+    } else {
+        crate::platform::open_in_place(&real).map_err(|e| format!("{}: {e}", p.display()))?
+    };
     let after = f.metadata().map_err(|e| e.to_string())?;
     let again = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
     if crate::platform::file_id(&after) != crate::platform::file_id(&before) || again != real {
@@ -639,10 +648,7 @@ fn open_same(p: &Path, write: bool) -> Result<std::fs::File, crate::CptError> {
 }
 
 fn read_same(p: &Path) -> Result<Vec<u8>, String> {
-    use std::io::Read;
-    let mut b = Vec::new();
-    open_same(p, false)?.read_to_end(&mut b).map_err(|e| format!("{}: {e}", p.display()))?;
-    Ok(b)
+    cpt_client::files::read_at_most(open_same(p, false)?, 16 << 20).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 /// Write a file the hook judged: an existing one through [`open_same`], a new one created

@@ -161,6 +161,7 @@ pub(crate) fn mcp_bridge(compartment: &str, own_call: bool) -> Result<ExitCode, 
     let store = cpt::secrets::Store::host(&config_dir().ok_or("HOME is not set")?)?;
     let env = |k: &str| std::env::var(k).ok();
     let name = std::env::var("CPT_MCP_NAME").unwrap_or_else(|_| id.as_str().to_owned());
+    cpt::name::check("connector name", &name)?;
     let policy = std::sync::Arc::new(cpt::mcp_bridge::Policy::load(&name, &env));
     if let Ok(command) = std::env::var("CPT_MCP_COMMAND") {
         let mut args: Vec<String> =
@@ -192,7 +193,14 @@ pub(crate) fn mcp_bridge(compartment: &str, own_call: bool) -> Result<ExitCode, 
         };
         let work = if uses("{work}") {
             let dir = compartment_dir.as_ref().expect("compartment_dir is present when {work} is used");
-            let w = dir.join("work").join(&name);
+            let work_root = dir.join("work");
+            if std::fs::symlink_metadata(&work_root).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(CptError::refused(format!("{} is a link", work_root.display())));
+            }
+            let w = work_root.join(&name);
+            if std::fs::symlink_metadata(&w).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(CptError::refused(format!("{} is a link", w.display())));
+            }
             std::fs::create_dir_all(&w).map_err(|e| format!("cannot create {}: {e}", w.display()))?;
             Some(w.to_string_lossy().into_owned())
         } else {

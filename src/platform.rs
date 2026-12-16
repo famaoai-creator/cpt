@@ -235,6 +235,19 @@ fn unix_process_exists(pid: u32) -> bool {
     rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
 }
 
+/// Whether the OS positively says `pid` is gone (POSIX `ESRCH`). When the OS cannot tell
+/// (e.g. non-Unix or permission error), returns `false` (conservative).
+pub(crate) fn pid_definitely_gone(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        !unix_process_exists(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        pid == 0
+    }
+}
+
 /// Whether process `pid` runs on this machine (a zombie does not).
 pub fn alive(pid: u32) -> bool {
     if pid == 0 {
@@ -598,7 +611,13 @@ pub fn shell(line: &str) -> std::process::Command {
 /// is the agent's). Windows cannot replace a process: cpt starts it, waits, and exits with
 /// its code (the recorded pid is then cpt's, whose tree [`Stop::Tree`] ends). Returns
 /// only if it could not start.
-pub fn exec(mut cmd: std::process::Command) -> std::io::Error {
+pub fn exec(cmd: std::process::Command) -> std::io::Error {
+    exec_with_cleanup(cmd, || {})
+}
+
+/// Run cleanup after a waited child exits. On Unix the child replaces this process,
+/// so the next launch scan handles cleanup after the recorded PID disappears.
+pub fn exec_with_cleanup(mut cmd: std::process::Command, _cleanup: impl FnOnce()) -> std::io::Error {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -607,7 +626,10 @@ pub fn exec(mut cmd: std::process::Command) -> std::io::Error {
     #[cfg(not(unix))]
     {
         match cmd.status() {
-            Ok(s) => std::process::exit(s.code().unwrap_or(1)),
+            Ok(s) => {
+                _cleanup();
+                std::process::exit(s.code().unwrap_or(1))
+            }
             Err(e) => e,
         }
     }
@@ -1073,6 +1095,12 @@ fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_absent_processes_are_reported_gone() {
+        assert!(pid_definitely_gone(0));
+        assert!(!pid_definitely_gone(std::process::id()));
+    }
 
     #[cfg(unix)]
     #[test]

@@ -13,7 +13,11 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let compartments =
                 if let Some(root) = &root { cpt::run::compartments(root)?.into_iter().map(|(id, _)| id.to_string()).collect::<Vec<_>>() } else { Vec::new() };
             let audit_ok = root.as_ref().map(|r| audit::verify_snapshot(r).is_ok());
-            let llms: Vec<_> = cpt::adapter::all().iter().filter(|a| cpt::adapter::program_path(**a).is_some()).map(|a| a.describe().name).collect();
+            let llms: Vec<_> = cpt::adapter::every(config_dir().as_deref())
+                .into_iter()
+                .filter(|a| cpt::adapter::program_path(&**a).is_some())
+                .map(|a| a.describe().name)
+                .collect();
             print_json(
                 "cpt.audit-snapshot/1",
                 &json!({

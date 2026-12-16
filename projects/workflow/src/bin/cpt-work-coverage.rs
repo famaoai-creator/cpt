@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Compare an independent list of obligations with one compartment's Work events.
 use cpt_client::{name, Cpt};
 use serde::Deserialize;

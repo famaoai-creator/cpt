@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use base64::{engine::general_purpose::STANDARD, Engine};
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
 use serde_json::{json, Value};

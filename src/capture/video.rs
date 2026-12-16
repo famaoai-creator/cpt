@@ -44,7 +44,7 @@ impl Recording<'_> {
         let folder = output_directory(self.place, &self.settings.output)?;
         let (kind, fps) = if self.window.is_some() { ("window", 5) } else { ("camera", 15) };
         let artifact = if self.window.is_some() { Artifact::WindowVideo } else { Artifact::CameraVideo };
-        let rate = NonZeroU32::new(fps).unwrap();
+        let rate = NonZeroU32::new(fps).ok_or("fps must be non-zero")?;
         let segment_frames = u64::from(self.settings.segment_seconds) * u64::from(fps);
         let position = |index| Stamp::at(0, index, rate).pts_us;
         let inventory;
@@ -145,7 +145,8 @@ impl Recording<'_> {
                 } else {
                     let due = origin.map_or(deadline, |start: Instant| start + Duration::from_micros(position(total)) + tolerance);
                     let wait = deadline.min(due).min(recheck).saturating_duration_since(now);
-                    let frame = match source.as_ref().unwrap().poll(wait) {
+                    let Some(active) = source.as_ref() else { continue };
+                    let frame = match active.poll(wait) {
                         Ok(frame) => frame,
                         Err(error) if Instant::now() >= deadline && error == "window recording ended" => continue,
                         // A source that fails once a stop came (a window's snapshot is a
@@ -182,7 +183,7 @@ impl Recording<'_> {
                     if total > 0 && start.elapsed() < Duration::from_micros(position(total)) + tolerance {
                         continue;
                     }
-                    let frame = latest.as_ref().unwrap();
+                    let Some(frame) = latest.as_ref() else { continue };
                     if frame.received.elapsed() > Duration::from_secs(2) {
                         return Err("video input stalled".into());
                     }
@@ -190,10 +191,11 @@ impl Recording<'_> {
                         repeated += 1;
                     }
                     last = Some(frame.received);
-                    if encoder.is_none() {
-                        encoder = Some(Encoder::start(self.devices, kind)?);
-                    }
-                    encoder.as_ref().unwrap().push(&frame.bytes, &mut || during_encoding(&mut source, &mut stopped))?;
+                    let enc = match encoder.as_ref() {
+                        Some(e) => e,
+                        None => encoder.insert(Encoder::start(self.devices, kind)?),
+                    };
+                    enc.push(&frame.bytes, &mut || during_encoding(&mut source, &mut stopped))?;
                     total += 1;
                     if total - saved < segment_frames {
                         continue;
@@ -202,7 +204,7 @@ impl Recording<'_> {
                 let pts = position(saved);
                 let slot = (origin_us + pts) / 1_000_000;
                 let target = folder.join(artifact.file_name(event, slot, None));
-                let bytes = encoder.take().unwrap().finish(total - saved, &mut || during_encoding(&mut source, &mut stopped))?;
+                let bytes = encoder.take().ok_or("missing video encoder")?.finish(total - saved, &mut || during_encoding(&mut source, &mut stopped))?;
                 let hash = audit::sha256_hex(&bytes);
                 check()?;
                 platform::publish_new_work_file(&self.place.root, &target, &bytes).map_err(|e| e.to_string())?;

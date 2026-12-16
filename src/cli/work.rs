@@ -516,6 +516,9 @@ pub(crate) fn release(file: &str, reason: &str, cwd: &Path, env_session: Option<
     let Location::Compartment { label, root, .. } = &r.location else {
         return Err(format!("{} is not in a compartment", r.path.display()).into());
     };
+    if under_a_session_for(Some(root)) {
+        return Err(CptError::people_only("cpt release is for a person at a terminal, outside cpt run (CPT_SESSION is set, or an agent session started this)"));
+    }
     let tags = cpt::origin::of_path(root, &r.path)?;
     if tags.is_empty() {
         return Err(format!("{} carries no tag; nothing to release", r.path.display()).into());

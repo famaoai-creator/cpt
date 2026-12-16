@@ -301,6 +301,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 }
             }
             cpt::life::confirm_start(&plan.root, &plan.compartment, &run_id)?;
+            cpt::life::record_active_launch(&state, &plan.root, &run_id, std::process::id(), cpt::life::process_started(std::process::id()).as_deref())?;
             cpt::mail::take_in(&plan.root, &plan.compartment, &run_id, &carried, "what the words it was started with carry, as declared (--carries)")?;
             eprintln!("cpt: starting {} as compartment '{}' ({run_id})", plan.agent, plan.compartment);
             for n in &plan.notes {
@@ -319,8 +320,9 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 }
             }
             cmd.envs(plan.env.iter().map(|(k, v)| (k, v)));
-            let err = cpt::platform::exec(cmd); // only returns on failure
+            let err = cpt::platform::exec_with_cleanup(cmd, || cpt::life::clear_active_launch(&state, &run_id)); // only returns on failure
             cpt::life::end(&plan.root, &run_id, "failed to start")?;
+            cpt::life::clear_active_launch(&state, &run_id);
             Err(format!("cannot start {}: {err}", program.display()).into())
         }
         _ => Err(usage_of(&a)),
@@ -425,8 +427,11 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
     #[allow(unused_variables)]
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
-        ["hook", which @ ..] if hook_adapter(which).is_some() => {
-            let adapter = match hook_adapter(which).expect("checked") {
+        ["hook", which @ ..] => {
+            let Some(found) = hook_adapter(which) else {
+                return Err(usage_of(&a));
+            };
+            let adapter = match found {
                 Ok(a) => a,
                 // No adapter, no answer the agent understands: say no the common way.
                 Err(e) => {

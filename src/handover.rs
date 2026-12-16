@@ -193,10 +193,13 @@ pub fn plan(root: &Path, filters: Option<(&Path, &Path)>, c: &CompartmentId, to:
     }
     if include.contains(&Part::Audit) {
         let mut bytes = Vec::new();
-        for l in crate::audit::read(root, None, None)?.iter().filter(|l| l["compartment"].as_str() == Some(c.as_str())) {
-            bytes.extend(serde_json::to_vec(l).map_err(|e| e.to_string())?);
-            bytes.push(b'\n');
-        }
+        crate::audit::each(root, &mut |l| {
+            if l["compartment"].as_str() == Some(c.as_str()) {
+                bytes.extend(serde_json::to_vec(&l).map_err(|e| e.to_string())?);
+                bytes.push(b'\n');
+            }
+            Ok(true)
+        })?;
         p.files.push(Entry::of(AUDIT.into(), &bytes));
         p.sources.push(Source::Bytes(bytes));
     }
@@ -315,11 +318,14 @@ pub fn verify(dir: &Path, root: Option<&Path>) -> Result<Verified, String> {
 
 /// The log's handover lines (`handover-pack`, `handover-ack`), of compartment `c` or all.
 pub fn list(root: &Path, c: Option<&CompartmentId>) -> Result<Vec<Value>, String> {
-    Ok(crate::audit::read(root, None, None)?
-        .into_iter()
-        .filter(|l| l["event"] == "handover-pack" || l["event"] == "handover-ack")
-        .filter(|l| c.is_none_or(|c| l["compartment"].as_str() == Some(c.as_str())))
-        .collect())
+    let mut out = Vec::new();
+    crate::audit::each(root, &mut |l| {
+        if (l["event"] == "handover-pack" || l["event"] == "handover-ack") && c.is_none_or(|c| l["compartment"].as_str() == Some(c.as_str())) {
+            out.push(l);
+        }
+        Ok(true)
+    })?;
+    Ok(out)
 }
 
 /// The `handover-pack` line of bundle `id`.

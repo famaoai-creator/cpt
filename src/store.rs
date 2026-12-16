@@ -342,11 +342,11 @@ pub const OPS: &[(&str, bool)] = &[
 pub trait Backend {
     fn dialect(&self) -> Dialect;
     /// Apply the steps not applied yet, in order; refuse a step that changed.
-    fn migrate(&mut self, steps: &[(i64, String)]) -> Result<Value, String>;
+    fn migrate(&mut self, steps: &[(i64, String)]) -> Result<Value, crate::CptError>;
     /// A read-only statement's rows.
-    fn query(&mut self, sql: &str, params: &[Value]) -> Result<Value, String>;
+    fn query(&mut self, sql: &str, params: &[Value]) -> Result<Value, crate::CptError>;
     /// Statements in one transaction, kept only if every expectation holds.
-    fn tx(&mut self, stmts: &[(String, Vec<Value>, Option<Expect>)], internal: bool) -> Result<Value, String>;
+    fn tx(&mut self, stmts: &[(String, Vec<Value>, Option<Expect>)], internal: bool) -> Result<Value, crate::CptError>;
 }
 
 // ---------------------------------------------------------------- SQLite
@@ -359,11 +359,11 @@ pub use sqlite::{Sqlite, REFUSED};
 // ---------------------------------------------------------------- the call
 
 /// Open the backend the person chose for `ext` in `scope`.
-pub fn open(config: &Path, state: &Path, ext: &str, scope: &str) -> Result<Box<dyn Backend>, String> {
+pub fn open(config: &Path, state: &Path, ext: &str, scope: &str) -> Result<Box<dyn Backend>, crate::CptError> {
     Ok(open_durable(config, state, ext, scope)?)
 }
 
-fn open_durable(config: &Path, state: &Path, ext: &str, scope: &str) -> Result<Box<dyn delivery::Durable>, String> {
+fn open_durable(config: &Path, state: &Path, ext: &str, scope: &str) -> Result<Box<dyn delivery::Durable>, crate::CptError> {
     match dialect(config)? {
         Dialect::Sqlite => Ok(Box::new(Sqlite::open(state, ext, scope)?)),
         Dialect::Postgres => {
@@ -398,10 +398,10 @@ fn need<'a, T>(v: &'a Option<T>, what: &str, op: &str) -> Result<&'a T, String> 
 /// Do one request. `Ok((answer, wrote))`; an answer with `committed: false` is not an error
 /// (an expectation that did not hold), but the caller exits 1 for it.
 pub fn call(b: &mut dyn Backend, r: &Request) -> Result<Value, crate::CptError> {
-    call_one(b, r).map_err(|e| if e.ends_with(REFUSED) { crate::CptError::refused(e) } else { e.into() })
+    call_one(b, r)
 }
 
-fn call_one(b: &mut dyn Backend, r: &Request) -> Result<Value, String> {
+fn call_one(b: &mut dyn Backend, r: &Request) -> Result<Value, crate::CptError> {
     let d = b.dialect();
     let op = r.op.as_str();
     match op {
@@ -464,7 +464,7 @@ fn call_one(b: &mut dyn Backend, r: &Request) -> Result<Value, String> {
             let v = b.tx(&[(kv_text(d, "delete"), vec![json!(key)], None)], true)?;
             Ok(json!({ "key": key, "committed": true, "deleted": v["results"][0]["changed"] == 1 }))
         }
-        other => Err(format!("unknown store op {other:?}: {}", OPS.iter().map(|o| o.0).collect::<Vec<_>>().join(", "))),
+        other => Err(crate::CptError::usage(format!("unknown store op {other:?}: {}", OPS.iter().map(|o| o.0).collect::<Vec<_>>().join(", ")))),
     }
 }
 

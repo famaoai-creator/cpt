@@ -448,9 +448,9 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
 
     // The agent's memory: this compartment's own folder, and nobody else's.
     let agent_home = i.agents.join(format!("{me}{}", described.home_suffix));
-    // The agents' own sign-ins and settings in the home, every built-in adapter's
-    // (`Describe::home_private`), whichever agent runs: a trailing `/` names a folder.
-    let agents_private: Vec<String> = crate::adapter::all().iter().flat_map(|a| a.describe().home_private).collect();
+    // The agents' own sign-ins and settings in the home, every built-in and registered
+    // WebAssembly adapter's (`Describe::home_private`), whichever agent runs: a trailing `/` names a folder.
+    let agents_private: Vec<String> = crate::adapter::every(Some(i.config_dir)).into_iter().flat_map(|a| a.describe().home_private).collect();
     let (private_dirs, private_files): (Vec<&String>, Vec<&String>) = agents_private.iter().partition(|p| p.ends_with('/'));
     let in_home = |p: &String| home.join(p.trim_end_matches('/'));
     let private: Vec<PathBuf> = agents_private

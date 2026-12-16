@@ -296,12 +296,18 @@ fn run(root: &Path, config: &Path, state: &Path, c: &CompartmentId, id: &str, j:
 // ---- the record -------------------------------------------------------------------------
 
 pub use cpt_services::judgment::{judge_of_key, scoped, Engines, Stat};
-use cpt_services::judgment::{tally, Settled};
+use cpt_services::judgment::{Settled, Tally};
 
 /// Every judge's record, from the audit log alone (what `refresh` keeps adds what a pruned
 /// log no longer has).
 pub fn stats(root: &Path) -> Result<BTreeMap<String, Stat>, String> {
-    Ok(tally(&audit::read(root, None, None)?, &mut BTreeMap::new(), &mut BTreeMap::new()))
+    let (mut settled, mut engines) = (BTreeMap::new(), BTreeMap::new());
+    let mut t = Tally::default();
+    audit::each(root, &mut |l| {
+        t.feed(&l, &mut settled, &mut engines);
+        Ok(true)
+    })?;
+    Ok(t.finish(&settled, &mut engines))
 }
 
 fn stats_path(state: &Path) -> PathBuf {
@@ -349,18 +355,17 @@ pub fn other_engine(state: &Path, key: &str, compartment: &str, decision: &str, 
 pub fn refresh(root: &Path, state: &Path) -> Result<BTreeMap<String, Stat>, String> {
     let dir = state.join("judgment");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join("refresh.lock"))
-        .map_err(|e| format!("cannot lock the judges' records: {e}"))?;
-    lock.lock().map_err(|e| format!("cannot lock the judges' records: {e}"))?;
+    let _lock = crate::platform::lock_file(&dir.join("refresh.lock"))?;
     // A file kept here that cannot be read stops the refresh before anything is written: it
     // may hold what a pruned log no longer has.
     let mut settled: BTreeMap<String, Settled> = read_kept(&settled_path(state))?;
     let mut engines = engines_kept(state)?;
-    let s = tally(&audit::read(root, None, None)?, &mut settled, &mut engines);
+    let mut t = Tally::default();
+    audit::each(root, &mut |l| {
+        t.feed(&l, &mut settled, &mut engines);
+        Ok(true)
+    })?;
+    let s = t.finish(&settled, &mut engines);
     let p = stats_path(state);
     if let Some(d) = p.parent() {
         fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;

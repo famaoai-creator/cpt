@@ -143,16 +143,18 @@ fn a_session_ends_by_its_hook_or_is_found_aborted() {
     life::start(&t.root, &a, "r1", "claude", std::process::id()).unwrap();
     life::start(&t.root, &a, "r2", "local", 999_999).unwrap(); // a process that is gone
 
+    life::record_active_launch(&t.state, &t.root, "r1", std::process::id(), None).unwrap();
     // SessionEnd: /clear is not an end; an exit is, once.
     let end = |reason: &str| {
         let payload = json!({ "hook_event_name": "SessionEnd", "session_id": "s", "cwd": t.p("company-a"), "reason": reason });
-        let env = hook::HookEnv { session: Some("company-a"), run: Some("r1"), ..Default::default() };
+        let env = hook::HookEnv { session: Some("company-a"), run: Some("r1"), state_dir: Some(&t.state), ..Default::default() };
         assert_eq!(test_hook::pre_tool_use(&payload.to_string(), &env), None);
     };
     end("clear");
     assert_eq!(life::runs(&t.root).unwrap()[0].status, RunStatus::Running);
     end("prompt_input_exit");
     end("other");
+    assert_eq!(life::active_launch_pids(&t.state).unwrap(), [std::process::id()], "the process still runs after its hook");
     let runs = life::runs(&t.root).unwrap();
     assert_eq!((runs[0].status, runs[0].reason.as_deref()), (RunStatus::Ended, Some("prompt_input_exit")));
 

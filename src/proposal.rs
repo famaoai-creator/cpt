@@ -400,8 +400,13 @@ fn audited(root: &Path, p: &Proposal) -> Result<bool, String> {
         return Ok(false);
     }
     let expected = proposal_event(root, p)?;
-    let actual =
-        crate::audit::read(root, None, None)?.into_iter().rev().find(|e| (e["event"] == "proposed" || e["event"] == "ext-proposed") && e["proposal"] == p.id);
+    let mut actual = None;
+    crate::audit::each(root, &mut |e| {
+        if (e["event"] == "proposed" || e["event"] == "ext-proposed") && e["proposal"] == p.id {
+            actual = Some(e);
+        }
+        Ok(true)
+    })?;
     Ok(actual.is_some_and(|e| expected.as_object().unwrap().iter().all(|(key, value)| e.get(key) == Some(value))))
 }
 

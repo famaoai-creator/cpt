@@ -115,6 +115,38 @@ fn nothing_else_acts_for_the_person() {
     plant(&other, "g-0a1e", std::process::id(), 3600);
     fs::copy(other.state.join("console-grants/g-0a1e.json"), t.state.join("console-grants/g-0a1e.json")).unwrap();
     assert!(refused(cpt(&t, &["ext", "accept"], Some(&format!("g-0a1e.{SECRET}")))));
+    // Grant bound to a tree does not act outside any tree (cwd outside managed tree).
+    let outside = tempfile::tempdir().unwrap();
+    let o = tree::cpt()
+        .args(["ext", "accept"])
+        .current_dir(outside.path())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", t.root.parent().unwrap())
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONSOLE_GRANT", format!("g-0a1b.{SECRET}"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(refused(o), "a grant for one tree must not act outside it");
+    // A forged secret with a valid grant id cannot revoke another grant.
+    let o = cpt(&t, &["console", "revoke", "g-0a1b"], Some("g-0a1b.ffff"));
+    assert!(!o.status.success(), "forged grant token must not revoke");
+    assert!(t.state.join("console-grants/g-0a1b.json").is_file());
+    // A session cannot list console grants.
+    let o = tree::cpt()
+        .args(["console", "list"])
+        .current_dir(&t.root)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_SESSION", "company-a")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!o.status.success(), "session must not list console grants");
     // A grant is not made without a person at a terminal.
     let o = cpt(&t, &["console", "grant", "--pid", &std::process::id().to_string()], None);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("person at a terminal"));

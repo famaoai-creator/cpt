@@ -17,7 +17,7 @@ use crate::config::{self, Config, Layout};
 use crate::model::Action;
 use crate::Console;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
@@ -112,20 +112,28 @@ fn decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+const MAX_ACTIVE_CONNS: usize = 64;
+const MAX_SSE_CLIENTS: usize = 16;
+
+struct ConnGuard(Arc<std::sync::atomic::AtomicUsize>);
+impl Drop for ConnGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 fn read_request(s: &mut TcpStream) -> Result<Request, String> {
     let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
-    let mut line = String::new();
-    r.read_line(&mut line).map_err(|e| e.to_string())?;
+    let line = cpt_client::files::read_line_at_most(&mut r, 8192).map_err(|e| e.to_string())?.unwrap_or_default();
     let mut parts = line.split_whitespace();
     let method = parts.next().ok_or("no method")?.to_owned();
     let target = parts.next().ok_or("no target")?.to_owned();
     let mut headers = Vec::new();
-    loop {
-        let mut h = String::new();
-        if r.read_line(&mut h).map_err(|e| e.to_string())? == 0 || h == "\r\n" || h == "\n" {
+    while let Some(h) = cpt_client::files::read_line_at_most(&mut r, 8192).map_err(|e| e.to_string())? {
+        if h.is_empty() {
             break;
         }
-        if headers.len() > 100 || h.len() > 8192 {
+        if headers.len() > 100 {
             return Err("headers too large".into());
         }
         if let Some((k, v)) = h.split_once(':') {
@@ -190,16 +198,34 @@ impl Server {
         if let Ok(c) = self.console.read() {
             self.live.start(c.source.client(None));
         }
+        let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let active_sse = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for s in self.listener.incoming() {
             let Ok(mut s) = s else { continue };
+            if active_conns.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_ACTIVE_CONNS {
+                active_conns.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                drop(s);
+                continue;
+            }
+            let guard = ConnGuard(active_conns.clone());
+            let sse = active_sse.clone();
             let console = self.console.clone();
             let key = key.clone();
             let live = self.live.clone();
             std::thread::spawn(move || {
+                let _guard = guard;
                 let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
                 let r = match read_request(&mut s) {
                     Ok(req) if req.method == "GET" && req.path == "/api/events" => match allowed(&req, &key, port) {
-                        Ok(()) => return events(&mut s, &live, EVENTS_QUIET),
+                        Ok(()) => {
+                            if sse.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_SSE_CLIENTS {
+                                sse.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                                err(429, "too many event streams")
+                            } else {
+                                let _sse_guard = ConnGuard(sse);
+                                return events(&mut s, &live, EVENTS_QUIET);
+                            }
+                        }
                         Err(e) => err(403, e),
                     },
                     Ok(req) => handle(&console, &key, port, &req),

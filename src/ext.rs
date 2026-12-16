@@ -61,6 +61,11 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
         let command = if p.command.is_empty() { crate::channel::bundled(&id).map(|c| vec![c]).unwrap_or_default() } else { p.command };
         out.push(json!({ "kind": "channel", "id": id, "command": command, "sha256": p.sha256, "pinned": p.sha256.is_some() }));
     }
+    for (id, f) in crate::filter::load(config)? {
+        if id != "builtin" {
+            out.push(json!({ "kind": "filter", "id": id, "command": f.command, "sha256": f.sha256, "stages": f.stages, "pinned": f.sha256.is_some() }));
+        }
+    }
     for (id, w) in crate::backup::workers(config)? {
         out.push(json!({ "kind": "bundle-put", "id": id, "command": w.command, "sha256": w.sha256, "pinned": true }));
     }
@@ -117,7 +122,7 @@ pub fn check(config: &Path) -> Result<(Vec<String>, Vec<String>), String> {
         if x["pinned"] == false && x.get("command").is_some_and(|c| !c.is_null()) {
             unpinned.push(format!("{kind} '{id}': its program is not pinned (anyone who can change it changes what cpt runs)"));
         }
-        if matches!(kind, "channel" | "engine" | "bundle-put") {
+        if matches!(kind, "channel" | "engine" | "bundle-put" | "filter") {
             if let (Some(sha), Some(prog)) = (x["sha256"].as_str(), x["command"][0].as_str()) {
                 if let Err(e) = pin_holds(prog, sha) {
                     wrong.push(format!("{kind} '{id}': {e}"));
@@ -217,8 +222,11 @@ pub const PERSONS_TO_ACCEPT: &[&str] = &[
     "controls/",
     // Silencing a safety notice requires the operator.
     crate::doubtful::CONFIG_FILE,
+    // Filters guard secrets, cards, and prompt injections.
+    crate::filter::FILE,
     // These files register programs the host can run.
     "ext/",
+    "generation-extensions/",
     crate::analyze::SOLVERS_FILE,
     // Rules must not replace the program that verifies updates.
     crate::update::FILE,
@@ -323,16 +331,31 @@ pub struct Standing {
     pub at: Option<String>,
 }
 
+fn accepted_lock(state: &Path) -> Result<crate::platform::Locked, String> {
+    let dir = state.join("ext");
+    crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    crate::platform::lock_file(&dir.join("accepted.lock"))
+}
+
 /// Compare; the first time, take them as they are. A change is logged once.
 pub fn standing(root: Option<&Path>, config: &Path, state: &Path) -> Result<Standing, String> {
+    let _lock = accepted_lock(state)?;
+    standing_unlocked(root, config, state)
+}
+
+fn standing_unlocked(root: Option<&Path>, config: &Path, state: &Path) -> Result<Standing, String> {
     let mut now = fingerprint(config);
     let fingerprint = digest(&now);
     let path = state.join(ACCEPTED);
-    let Ok(bytes) = std::fs::read(&path) else {
-        // A solver controls proof verdicts and must be explicitly accepted by the operator.
-        let added = now.remove(crate::analyze::SOLVERS_FILE).map(|_| crate::analyze::SOLVERS_FILE.into()).into_iter().collect::<Vec<_>>();
-        record(root, state, &now, "first use")?;
-        return Ok(Standing { fingerprint, accepted: added.is_empty(), added, changed: vec![], removed: vec![], by: Some("first use".into()), at: None });
+    let bytes = match cpt_client::files::read_file_at_most(&path, MAX_CONFIG_TEXT as u64) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A solver controls proof verdicts and must be explicitly accepted by the operator.
+            let added = now.remove(crate::analyze::SOLVERS_FILE).map(|_| crate::analyze::SOLVERS_FILE.into()).into_iter().collect::<Vec<_>>();
+            record(root, state, &now, "first use")?;
+            return Ok(Standing { fingerprint, accepted: added.is_empty(), added, changed: vec![], removed: vec![], by: Some("first use".into()), at: None });
+        }
+        Err(e) => return Err(format!("{}: {e}", path.display())),
     };
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let was: std::collections::BTreeMap<String, String> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
@@ -362,7 +385,7 @@ pub fn standing(root: Option<&Path>, config: &Path, state: &Path) -> Result<Stan
 /// (so a person may write one), with whether it changed since the person accepted them.
 pub fn files(config: &Path, state: &Path) -> Vec<Value> {
     let now = fingerprint(config);
-    let was: std::collections::BTreeMap<String, String> = std::fs::read(state.join(ACCEPTED))
+    let was: std::collections::BTreeMap<String, String> = cpt_client::files::read_file_at_most(&state.join(ACCEPTED), MAX_CONFIG_TEXT as u64)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| serde_json::from_value(v["files"].clone()).ok())
@@ -402,7 +425,8 @@ fn record(root: Option<&Path>, state: &Path, files: &std::collections::BTreeMap<
 
 /// The person accepts the operator's files as they are now (`cpt ext accept`).
 pub fn accept(root: Option<&Path>, config: &Path, state: &Path, by: &str) -> Result<Standing, String> {
-    let before = standing(root, config, state)?;
+    let _lock = accepted_lock(state)?;
+    let before = standing_unlocked(root, config, state)?;
     record(root, state, &fingerprint(config), by)?;
     Ok(before)
 }
@@ -414,10 +438,12 @@ pub fn accept(root: Option<&Path>, config: &Path, state: &Path, by: &str) -> Res
 /// of what the person applied; a file that is not that (changed after it was written) is not
 /// accepted.
 pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &str, expected: &str, by: &str, proposal: &str) -> Result<String, String> {
+    let _lock = accepted_lock(state)?;
     // The first time, everything else is taken as it is, as `standing` does.
-    standing(root, config, state)?;
+    standing_unlocked(root, config, state)?;
     let path = state.join(ACCEPTED);
-    let v: Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| format!("{}: cannot be read", path.display()))?;
+    let bytes = cpt_client::files::read_file_at_most(&path, MAX_CONFIG_TEXT as u64).map_err(|e| format!("{}: {e}", path.display()))?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut files: std::collections::BTreeMap<String, String> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
     let h = crate::runtime::sha256_file(&config.join(relative))?;
     if !h.eq_ignore_ascii_case(expected) {
@@ -446,9 +472,11 @@ pub fn accept_under(
     by: &str,
     proposal: &str,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    standing(root, config, state)?;
+    let _lock = accepted_lock(state)?;
+    standing_unlocked(root, config, state)?;
     let path = state.join(ACCEPTED);
-    let v: Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).ok_or_else(|| format!("{}: cannot be read", path.display()))?;
+    let bytes = cpt_client::files::read_file_at_most(&path, MAX_CONFIG_TEXT as u64).map_err(|e| format!("{}: {e}", path.display()))?;
+    let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut files: std::collections::BTreeMap<String, String> = serde_json::from_value(v["files"].clone()).unwrap_or_default();
     let under = |k: &str| k == prefix || k.starts_with(&format!("{prefix}/"));
     files.retain(|k, _| !under(k));
@@ -557,6 +585,7 @@ pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
         crate::backup::CONFIG_FILE => crate::backup::check_config(text),
         _ => match file.strip_prefix(&format!("{}/", crate::store::EXT_DIR)).and_then(|n| n.strip_suffix(".toml")).filter(|n| !n.contains('/')) {
             Some(name) => crate::store::parse_registration(name, text.as_bytes(), file.into()).map(|_| ()),
+            None if file.starts_with("controls/") && file.ends_with(".cedar") => crate::cedar::Forbids::parse(crate::cedar::Kind::Pack, text, file).map(|_| ()),
             None if file.ends_with(".toml") => toml::from_str::<toml::Table>(text).map(|_| ()).map_err(|e| e.to_string()),
             None if file.ends_with(".json") => serde_json::from_str::<Value>(text).map(|_| ()).map_err(|e| e.to_string()),
             None => Ok(()),
@@ -588,7 +617,7 @@ pub fn config_put(
     if_sha256: Option<&str>,
     by: &str,
 ) -> Result<Value, crate::CptError> {
-    let p = governed_path(config, file)?;
+    let _ = governed_path(config, file)?;
     if text.len() > MAX_CONFIG_TEXT {
         return Err(crate::CptError::usage(format!("{file}: larger than 1 MiB")));
     }
@@ -596,12 +625,13 @@ pub fn config_put(
     // One writer at a time from the check to the rename: two with the same `if_sha256`
     // would both pass the check otherwise, and the later rename would drop the earlier change.
     let _lock = config_lock(state)?;
+    let p = governed_path(config, file)?;
     // A write queued before detach must not recreate the private folder.
     let mut parts = file.split('/');
     if let (Some(crate::kit::DIR), Some(name)) = (parts.next(), parts.next()) {
         crate::kit::check_install(config, name).map_err(crate::CptError::refused)?;
     }
-    let was = match std::fs::read(&p) {
+    let was = match cpt_client::files::read_file_at_most(&p, MAX_CONFIG_TEXT as u64) {
         Ok(b) => Some(b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", p.display()).into()),
@@ -632,7 +662,7 @@ pub fn config_put(
         std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
     }
     // A program (kits/<k>/bin/...) keeps the mode it had: the new text is written 0600.
-    let mode = was.as_ref().and_then(|_| std::fs::metadata(&p).ok()).map(|m| m.permissions());
+    let mode = was.as_ref().and_then(|_| std::fs::symlink_metadata(&p).ok().filter(|m| !m.file_type().is_symlink())).map(|m| m.permissions());
     crate::intake::write_whole(&p, text.as_bytes())?;
     if let Some(m) = mode {
         std::fs::set_permissions(&p, m).map_err(|e| format!("{}: {e}", p.display()))?;
@@ -702,5 +732,43 @@ mod config_tests {
         assert!(config_get(d.path(), "models.toml").unwrap_err().to_string().contains("larger than 1 MiB"));
         std::fs::write(d.path().join("models.toml"), b"\xff").unwrap();
         assert!(config_get(d.path(), "models.toml").unwrap_err().to_string().contains("not UTF-8"));
+    }
+
+    #[test]
+    fn person_only_files_controls_cedar_and_standing_errors() {
+        assert!(rule_may_accept("filters.toml").is_err());
+        assert!(rule_may_accept("generation-extensions/foo.json").is_err());
+        assert!(check_config_text("controls/bad.cedar", "permit(principal, action, resource);").is_err());
+        assert!(check_config_text("controls/good.cedar", "forbid(principal, action, resource);").is_ok());
+
+        let config = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(state.path().join(ACCEPTED)).unwrap();
+        assert!(standing(None, config.path(), state.path()).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn filter_extensions_are_listed_and_pin_checked() {
+        use std::os::unix::fs::PermissionsExt;
+        let config = tempfile::tempdir().unwrap();
+        let prog = config.path().join("my-filter.sh");
+        std::fs::write(&prog, "#!/bin/sh\necho '{\"verdict\":\"pass\"}'\n").unwrap();
+        std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let good_sha = cpt_client::sha256_file(&prog).unwrap();
+        std::fs::write(
+            config.path().join("filters.toml"),
+            format!("[filter.custom]\ncommand = [\"{}\"]\nsha256 = \"{good_sha}\"\nstages = [\"send\"]\n", prog.display()),
+        )
+        .unwrap();
+        let items = installed(config.path()).unwrap();
+        assert!(items.iter().any(|x| x["kind"] == "filter" && x["id"] == "custom" && x["pinned"] == true));
+        let (wrong, _) = check(config.path()).unwrap();
+        assert!(wrong.is_empty(), "{wrong:?}");
+
+        std::fs::write(&prog, "#!/bin/sh\necho changed\n").unwrap();
+        let (wrong, _) = check(config.path()).unwrap();
+        assert_eq!(wrong.len(), 1, "{wrong:?}");
+        assert!(wrong[0].contains("filter 'custom'"), "{wrong:?}");
     }
 }

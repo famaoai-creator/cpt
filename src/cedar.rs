@@ -39,7 +39,13 @@ impl Kind {
         }
     }
     pub fn schema(self) -> Result<Schema, String> {
-        Schema::from_cedarschema_str(self.schema_text()).map(|(s, _)| s).map_err(|e| format!("cpt's Cedar schema: {e}"))
+        static PACK: std::sync::OnceLock<Result<Schema, String>> = std::sync::OnceLock::new();
+        static GATE: std::sync::OnceLock<Result<Schema, String>> = std::sync::OnceLock::new();
+        let cache = match self {
+            Kind::Pack => &PACK,
+            Kind::Gate => &GATE,
+        };
+        cache.get_or_init(|| Schema::from_cedarschema_str(self.schema_text()).map(|(s, _)| s).map_err(|e| format!("cpt's Cedar schema: {e}"))).clone()
     }
 }
 

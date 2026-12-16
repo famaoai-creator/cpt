@@ -560,8 +560,7 @@ pub(crate) fn os_schedule(
     let apply = || -> Result<(), String> {
         let locks = state.join("schedule-locks");
         cpt::platform::create_private_dir(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
-        let lock = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(locks.join(job.key)).map_err(|e| e.to_string())?;
-        lock.lock().map_err(|e| format!("cannot lock schedule {}: {e}", sched.name))?;
+        let _lock = cpt::platform::lock_file(&locks.join(job.key))?;
         let installed = inspect()?;
         if installed {
             scheduler_run(&sched.remove)?;

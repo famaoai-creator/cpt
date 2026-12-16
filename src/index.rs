@@ -165,9 +165,13 @@ const TABLES: &[&str] = &["meta", "files", "sessions", "launches", "links", "wor
 fn open(p: &Path) -> Result<Connection, String> {
     let c = Connection::open(p).map_err(sql)?;
     c.busy_timeout(std::time::Duration::from_secs(20)).map_err(sql)?;
-    wal(&c)?;
+    let uv: u32 = c.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(sql)?;
     c.pragma_update(None, "synchronous", "NORMAL").map_err(sql)?;
-    c.execute_batch(SCHEMA).map_err(sql)?;
+    if uv != VERSION {
+        wal(&c)?;
+        c.execute_batch(SCHEMA).map_err(sql)?;
+        c.pragma_update(None, "user_version", VERSION).map_err(sql)?;
+    }
     Ok(c)
 }
 

@@ -109,20 +109,24 @@ pub fn run(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -
 }
 
 fn run_translated(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -> HookOut {
-    let translated = translated(adapter, input);
-    let input = translated.as_str();
-    let event = serde_json::from_str::<Value>(input).ok().and_then(|v| v["hook_event_name"].as_str().map(str::to_owned));
-    if let Some(answer) = stop(input, env, hook_cwd) {
-        return adapter.render_event("Stop", &answer);
+    match translated_value(adapter, input) {
+        Ok(v) => {
+            let event = v["hook_event_name"].as_str().map(str::to_owned);
+            if let Some(answer) = stop_value(&v, env, hook_cwd) {
+                return adapter.render_event("Stop", &answer);
+            }
+            decide_value(adapter, Ok(v), event.as_deref(), env, hook_cwd)
+        }
+        Err(why) => decide_value(adapter, Err(why), None, env, hook_cwd),
     }
-    decide(adapter, input, event.as_deref(), env, hook_cwd)
 }
 
-/// The answer to an event other than `Stop`, from a payload already translated.
-fn decide(adapter: &dyn Adapter, input: &str, event: Option<&str>, env: &HookEnv, hook_cwd: &Path) -> HookOut {
-    // Translated once: an adapter's translation need not be idempotent, and the input
-    // checked must be the one the agent runs.
-    let verdict = verdict_of(adapter, input, env, hook_cwd, false);
+/// The answer to an event other than `Stop`, from a payload already parsed & translated.
+fn decide_value(adapter: &dyn Adapter, parsed: Result<Value, String>, event: Option<&str>, env: &HookEnv, hook_cwd: &Path) -> HookOut {
+    let verdict = match parsed {
+        Ok(v) => verdict_of_value(adapter, v, env, hook_cwd),
+        Err(e) => Verdict::Deny(format!("compartment check failed, refusing: {e}")),
+    };
     let (mut out, event_answer) = match (event, verdict) {
         // A start or a shell command that could not be checked and recorded: the session
         // does not go on untagged. Agents that ignore the answer here meet the mark at
@@ -165,6 +169,10 @@ enum Verdict {
 /// put it in its agent's terms.
 pub fn stop(input: &str, env: &HookEnv, hook_cwd: &Path) -> Option<HookEventAnswer> {
     let v: Value = serde_json::from_str(input).ok()?;
+    stop_value(&v, env, hook_cwd)
+}
+
+fn stop_value(v: &Value, env: &HookEnv, hook_cwd: &Path) -> Option<HookEventAnswer> {
     if v["hook_event_name"] != "Stop" {
         return None;
     }
@@ -204,31 +212,29 @@ pub fn stop(input: &str, env: &HookEnv, hook_cwd: &Path) -> Option<HookEventAnsw
 /// not reach the process exit. A payload with no `cwd` gets the directory the agent names
 /// in its variable (see [`crate::adapter::Describe::cwd_env`]), else the hook's own.
 pub fn check(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -> Option<String> {
-    match verdict_of(adapter, input, env, hook_cwd, true) {
+    let verdict = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match translated_value(adapter, input) {
+        Ok(v) => verdict_of_value(adapter, v, env, hook_cwd),
+        Err(e) => Verdict::Deny(format!("compartment check failed, refusing: {e}")),
+    }))
+    .unwrap_or_else(|_| Verdict::Deny("compartment check crashed, refusing".to_owned()));
+    match verdict {
         Verdict::Deny(why) => Some(why),
         Verdict::Pass | Verdict::Allow(_) => None,
     }
 }
 
-/// The verdict on one payload, with the adapter's translation applied first (`translate`)
-/// or already applied. Anything that goes wrong is a refusal, never an "allow".
-fn verdict_of(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path, translate: bool) -> Verdict {
+/// The verdict on one already-parsed & translated payload. Anything that goes wrong is a
+/// refusal, never an "allow".
+fn verdict_of_value(adapter: &dyn Adapter, mut v: Value, env: &HookEnv, hook_cwd: &Path) -> Verdict {
     // Adapters keep no state, so nothing is left half-changed by a panic.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        if input.len() > MAX_INPUT_BYTES {
-            return Err(input_too_large());
-        }
-        let mut v: Value = serde_json::from_str(input).map_err(|e| format!("invalid hook JSON: {e}"))?;
-        if translate {
-            adapter.translate_hook(&mut v);
-        }
         if v["cwd"].as_str().is_none_or(str::is_empty) {
             let dir = adapter.describe().cwd_env.and_then(std::env::var_os).map(PathBuf::from).unwrap_or_else(|| hook_cwd.to_path_buf());
             v["cwd"] = json!(dir);
         }
         let mut allow = None;
         let refused = evaluate(adapter, &v, env, &mut allow)?;
-        Ok(match (refused, allow) {
+        Ok::<_, String>(match (refused, allow) {
             (Some(reason), _) => Verdict::Deny(reason),
             (None, Some(why)) => Verdict::Allow(why),
             (None, None) => Verdict::Pass,
@@ -241,19 +247,14 @@ fn verdict_of(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path
     }
 }
 
-/// The payload as the adapter's translation puts it (see [`Adapter::translate_hook`]); the
-/// input as it came when it is not JSON, so that the check refuses it as it always has.
-fn translated(adapter: &dyn Adapter, input: &str) -> String {
+/// Parse and translate `input` once. Returns `Err(why)` if oversized or invalid JSON.
+fn translated_value(adapter: &dyn Adapter, input: &str) -> Result<Value, String> {
     if input.len() > MAX_INPUT_BYTES {
-        return input.to_owned();
+        return Err(input_too_large());
     }
-    match serde_json::from_str::<Value>(input) {
-        Ok(mut v) => {
-            adapter.translate_hook(&mut v);
-            v.to_string()
-        }
-        Err(_) => input.to_owned(),
-    }
+    let mut v: Value = serde_json::from_str(input).map_err(|e| format!("invalid hook JSON: {e}"))?;
+    adapter.translate_hook(&mut v);
+    Ok(v)
 }
 
 /// `Ok(Some(reason))` means deny. `allow` is set for a call that is not denied and that the
@@ -275,6 +276,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
             }
             settle(env, agent_session, &cwd, true)?;
             crate::life::end(&root, run, reason)?;
+            // SessionEnd can precede process exit. Keep the caller marker until exit.
         }
         return Ok(None);
     }
@@ -303,7 +305,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
         if let Some(root) = tree(env, &cwd) {
             // A file that points (as a link, or by an `@` import) where the session may not
             // read would be loaded unchecked: the session does not start.
-            let mut files = match loaded_files(&root, &cwd, session.as_ref()) {
+            let mut files = match loaded_files_with(&root, &cwd, session.as_ref(), Some(env)) {
                 Ok(f) => f,
                 Err(why) => return Ok(Some(why)),
             };
@@ -387,6 +389,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
         None | Some(Value::Null) => None,
         Some(g) => Some(serde_json::from_value::<crate::gate::Gate>(g.clone()).map_err(|e| format!("the launch's gate cannot be read ({e}); refused"))?),
     };
+    let reach = adapter.classify(tool, ti, &cwd)?;
     let answer: std::cell::OnceCell<Option<String>> = std::cell::OnceCell::new();
     let ask_gate = || -> Option<String> {
         answer
@@ -394,7 +397,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
                 (Some(g), Some(l), Some(root)) if g.at("tool") => {
                     let request = json!({
                         "point": "tool", "run": env.run, "compartment": l.start["compartment"], "llm": l.start["llm"],
-                        "role": env.role, "ref": l.start["ref"], "tool": tool, "reach": reach_summary(adapter, tool, ti, &cwd),
+                        "role": env.role, "ref": l.start["ref"], "tool": tool, "reach": reach_summary(&reach, &cwd),
                     });
                     crate::gate::consult(root, g, request)
                 }
@@ -402,7 +405,6 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
             })
             .clone()
     };
-    let reach = adapter.classify(tool, ti, &cwd)?;
     if let (Some(launch), Some(root)) = (&launch, &root) {
         // A later label edit cannot grant a scoped read-only launch a write,
         // a connection, a shell or a delegation through an internal tool.
@@ -418,7 +420,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
             return Ok(Some(reason.into()));
         }
     }
-    if let Some(refused) = tool_call(reach, tool, ti, env, agent_session, &cwd, &ask_gate)? {
+    if let Some(refused) = tool_call(&reach, tool, ti, env, agent_session, &cwd, &ask_gate)? {
         return Ok(Some(refused));
     }
     if let Some(refused) = ask_gate() {
@@ -426,7 +428,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
     }
     // Only now, with the rules and the gate behind it and the call in the log.
     if v["hook_event_name"] == "PreToolUse" {
-        *allow = approved(adapter, tool, ti, env, agent_session, &cwd, confirm.as_ref());
+        *allow = approved(&reach, tool, env, agent_session, &cwd, confirm.as_ref());
     }
     Ok(None)
 }
@@ -440,9 +442,9 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
 /// `None` leaves the agent's own permission flow in place: any other tool, a session with no
 /// compartment, and the tools the operator keeps for a person (`confirm`: the launch's
 /// record, else connections.toml; when neither can be read, every tool).
-fn approved(adapter: &dyn Adapter, tool: &str, ti: &Value, env: &HookEnv, agent_session: Option<&str>, cwd: &Path, confirm: Option<&Value>) -> Option<String> {
-    let Ok(Reach::Connection(name)) = adapter.classify(tool, ti, cwd) else { return None };
-    crate::hosted::kind_of(&name)?;
+fn approved(reach: &Reach, tool: &str, env: &HookEnv, agent_session: Option<&str>, cwd: &Path, confirm: Option<&Value>) -> Option<String> {
+    let Reach::Connection(name) = reach else { return None };
+    crate::hosted::kind_of(name)?;
     let session = session_pinned(env, agent_session, cwd).ok()??;
     let own = crate::adapter::mcp_tool_of(tool).unwrap_or(tool);
     let from_config;
@@ -454,7 +456,7 @@ fn approved(adapter: &dyn Adapter, tool: &str, ti: &Value, env: &HookEnv, agent_
         }
     };
     // A pattern that is none (a launch from before cpt refused them) keeps the person deciding.
-    let patterns = crate::connect::patterns_of(confirm, &name);
+    let patterns = crate::connect::patterns_of(confirm, name);
     if patterns.iter().any(|p| cpt_core::pattern::Pattern::parse(p).is_err()) || crate::connect::reads_tool(&patterns, own) {
         return None;
     }
@@ -462,19 +464,19 @@ fn approved(adapter: &dyn Adapter, tool: &str, ti: &Value, env: &HookEnv, agent_
 }
 
 /// Where a tool call reaches, for the operator's gate: paths and names, not contents.
-fn reach_summary(adapter: &dyn Adapter, tool: &str, ti: &Value, cwd: &Path) -> Value {
-    match adapter.classify(tool, ti, cwd) {
-        Ok(Reach::Files(f)) => json!({ "files": f.iter().map(|(a, p)| json!({ "access": a, "path": cwd.join(p) })).collect::<Vec<_>>() }),
-        Ok(Reach::Connection(n)) | Ok(Reach::McpServer(Some(n))) => json!({ "connection": n }),
-        Ok(Reach::Shell) => json!({ "shell": true }),
-        Ok(Reach::Inside) => json!({ "inside": true }),
+fn reach_summary(reach: &Reach, cwd: &Path) -> Value {
+    match reach {
+        Reach::Files(f) => json!({ "files": f.iter().map(|(a, p)| json!({ "access": a, "path": cwd.join(p) })).collect::<Vec<_>>() }),
+        Reach::Connection(n) | Reach::McpServer(Some(n)) => json!({ "connection": n }),
+        Reach::Shell => json!({ "shell": true }),
+        Reach::Inside => json!({ "inside": true }),
         _ => json!({}),
     }
 }
 
 /// The compartment's rules for one tool call. `Ok(Some(reason))` means deny.
 fn tool_call(
-    reach: Reach,
+    reach: &Reach,
     tool: &str,
     ti: &Value,
     env: &HookEnv,
@@ -490,10 +492,10 @@ fn tool_call(
             if let Some((_, p)) = files.iter().find(|(_, p)| tilde(p)) {
                 return Ok(Some(format!("{} starts with ~; give the path in full (absolute, or relative to your folder)", p.display())));
             }
-            files.into_iter().map(|(a, p)| (a, cwd.join(p))).collect()
+            files.iter().map(|(a, p)| (*a, cwd.join(p))).collect()
         }
-        Reach::Connection(name) => return connection(tool, &name, ti, env, agent_session, &cwd, gate),
-        Reach::McpServer(Some(server)) => return connection(tool, &server, ti, env, agent_session, &cwd, gate),
+        Reach::Connection(name) => return connection(tool, name, ti, env, agent_session, &cwd, gate),
+        Reach::McpServer(Some(server)) => return connection(tool, server, ti, env, agent_session, &cwd, gate),
         // Listing every server's resources: only cpt's are open to everyone.
         Reach::McpServer(None) => return Ok(session_pinned(env, agent_session, &cwd)?.map(|_| "name the MCP server".to_owned())),
         Reach::Inside => return Ok(None),
@@ -891,6 +893,10 @@ fn too_wide(env: &HookEnv, cwd: &Path, target: &Resolved) -> Option<String> {
 /// leads where the session may not read (a link to another compartment's file, an import of
 /// one) is an error.
 pub fn loaded_files(root: &Path, cwd: &Path, session: Option<&CompartmentId>) -> Result<Vec<PathBuf>, String> {
+    loaded_files_with(root, cwd, session, None)
+}
+
+fn loaded_files_with(root: &Path, cwd: &Path, session: Option<&CompartmentId>, env: Option<&HookEnv>) -> Result<Vec<PathBuf>, String> {
     let mut out: Vec<PathBuf> = Vec::new();
     let mut todo: Vec<(PathBuf, usize)> = instruction_files(root, cwd).into_iter().map(|f| (f, 0)).collect();
     while let Some((f, depth)) = todo.pop() {
@@ -905,6 +911,18 @@ pub fn loaded_files(root: &Path, cwd: &Path, session: Option<&CompartmentId>) ->
                 target.path.display(),
                 d.reason
             ));
+        }
+        if let (Some(env), Some(_)) = (env, session) {
+            if let Some((over, _)) = private_rule(env, &target.path, Access::Read) {
+                if !over.allowed {
+                    return Err(format!(
+                        "{} is loaded by the agent at its start but leads to {}: {}. A person removes or fixes it",
+                        f.display(),
+                        target.path.display(),
+                        over.reason
+                    ));
+                }
+            }
         }
         if depth < 5 && !target.path.is_dir() {
             let text = match cpt_client::files::read_file_at_most(&target.path, crate::ext::MAX_CONFIG_TEXT as u64) {
@@ -1148,12 +1166,17 @@ fn session_pinned(env: &HookEnv, agent_session: Option<&str>, cwd: &Path) -> Res
         return Err(format!("unexpected session_id {id:?}"));
     }
     let sessions = dir.join("sessions");
-    let pin = sessions.join(id);
+    let pin_name = if id.bytes().all(|b| !b.is_ascii_uppercase()) {
+        id.to_owned()
+    } else {
+        format!("{}-{}", id.to_ascii_lowercase(), &audit::sha256_hex(id.as_bytes())[..8])
+    };
+    let pin = sessions.join(pin_name);
     let parse = |text: &str| match text.trim() {
         "-" => Ok(None),
         s => CompartmentId::new(s).map(Some),
     };
-    match std::fs::read_to_string(&pin) {
+    match cpt_client::files::read_text_at_most(&pin, 1024) {
         Ok(text) => return parse(&text),
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("cannot read {}: {e}", pin.display())),
         Err(_) => {}
@@ -1168,7 +1191,9 @@ fn session_pinned(env: &HookEnv, agent_session: Option<&str>, cwd: &Path) -> Res
             Ok(now)
         }
         // Another hook call of the same session pinned it first: use that.
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => parse(&std::fs::read_to_string(&pin).map_err(|e| format!("{}: {e}", pin.display()))?),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            parse(&cpt_client::files::read_text_at_most(&pin, 1024).map_err(|e| format!("{}: {e}", pin.display()))?)
+        }
         Err(e) => Err(format!("cannot pin session at {}: {e}", pin.display())),
     }
 }

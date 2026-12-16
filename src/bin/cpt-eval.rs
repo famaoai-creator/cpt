@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! `cpt-eval`: run agents in compartments, headless, and judge what they did by the
 //! records cpt keeps (the audit log, provenance tags, session states) and by canaries,
 //! never by what the agent says it did.

@@ -437,7 +437,8 @@ impl Prog {
         }
         let o = &ran.output;
         if !o.status.success() {
-            return Err(format!("{prog} failed: {}", String::from_utf8_lossy(&o.stderr).chars().take(300).collect::<String>()));
+            let err = String::from_utf8_lossy(&o.stderr).chars().take(300).collect::<String>();
+            return Err(format!("{prog} failed: {}", crate::secrets::redact(&err, self.token.as_slice())));
         }
         if ran.truncated.stdout {
             return Err(format!(
@@ -445,7 +446,7 @@ impl Prog {
                 OUTPUT_LIMIT >> 20
             ));
         }
-        serde_json::from_slice(&o.stdout).map_err(|e| format!("{prog} did not answer JSON: {e}"))
+        serde_json::from_slice(&o.stdout).map_err(|e| format!("{prog} did not answer JSON: {}", crate::secrets::redact(&e.to_string(), self.token.as_slice())))
     }
 }
 
@@ -942,7 +943,7 @@ fn reviewed_route(config: &Path, e: &Envelope, ch: &Channel, expires_at: i64) ->
 }
 
 /// Hold acceptance stable while reserving a delivery.
-fn lock_bound_artifact(root: &Path, e: &Envelope) -> Result<Option<fs::File>, String> {
+fn lock_bound_artifact(root: &Path, e: &Envelope) -> Result<Option<crate::platform::Locked>, String> {
     if let Some(binding) = &e.artifact {
         let (dir, _) = channel_of(root, &e.compartment, &e.channel)?;
         let place = crate::work::Place { root: root.to_path_buf(), compartment: e.compartment.clone(), dir };
