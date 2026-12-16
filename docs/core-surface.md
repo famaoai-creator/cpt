@@ -54,7 +54,7 @@ def            --type
 document       --out --to
 hold           --reason
 intake         --file --name --text
-kit            --compartment
+kit            --as --compartment
 read           --into --json --local
 run            --print --role --llm
 send           --text --thread

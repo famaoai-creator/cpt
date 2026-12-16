@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-diff/1",
+  "title": "cpt kit diff result",
+  "description": "The drift between an installed kit's working copies, its pristine copy (upstream/), and the operator's forks: which files are unmodified, modified, missing or no longer comparable, and for each fork whether upstream moved since. Read only, written by cpt kit diff.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "kit", "version", "upstream", "files", "forks"],
+  "properties": {
+    "schema": { "const": "cpt.kit-diff/1" },
+    "kit": { "type": "string" },
+    "version": { "type": "integer" },
+    "upstream": { "type": "boolean" },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["kind", "kit_file", "working", "status"],
+        "properties": {
+          "kind": { "enum": ["process", "program", "skill"] },
+          "kit_file": { "type": "string" },
+          "working": { "type": "string" },
+          "status": { "enum": ["unmodified", "modified", "missing", "unknown"] },
+          "working_sha256": { "type": ["string", "null"] },
+          "upstream_sha256": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "forks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["kind", "kit_file", "copy", "copy_exists", "upstream_changed"],
+        "properties": {
+          "kind": { "enum": ["process", "program", "skill"] },
+          "kit_file": { "type": "string" },
+          "copy": { "type": "string" },
+          "copy_exists": { "type": "boolean" },
+          "copy_sha256_then": { "type": "string" },
+          "copy_sha256_now": { "type": ["string", "null"] },
+          "upstream_sha256_then": { "type": "string" },
+          "upstream_sha256_now": { "type": ["string", "null"] },
+          "upstream_changed": { "type": "boolean" },
+          "kit_version_then": { "type": "integer" },
+          "kit_version_now": { "type": "integer" },
+          "forked_at": { "type": "string" },
+          "forked_by": { "type": "string" }
+        }
+      }
+    }
+  }
+}

@@ -195,6 +195,7 @@ pub const GOVERNED: &[&str] = &[
     "sources.toml",
     "processes/",
     "kits/",
+    "kits-local/",
     "filters.toml",
     "loops.toml",
     "judges.toml",
