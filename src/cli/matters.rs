@@ -451,7 +451,8 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 ..Default::default()
             };
             let (by, _) = person_or_rule("cpt kit publish", &a, env_session, &root, None)?;
-            let v = cpt::kit::index::publish(&root, &config, &state, std::path::Path::new(dir), index, &by, flags.get("publisher").map(String::as_str), Some(sha))?;
+            let v =
+                cpt::kit::index::publish(&root, &config, &state, std::path::Path::new(dir), index, &by, flags.get("publisher").map(String::as_str), Some(sha))?;
             print_json("cpt.kit-publish/1", &v);
             Ok(ExitCode::SUCCESS)
         }

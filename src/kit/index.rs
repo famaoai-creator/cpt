@@ -381,7 +381,16 @@ pub fn pack(state: &Path, dir: &Path, publisher: Option<&str>) -> Result<Value, 
 /// `decided_of`: the artifact hash the decision was about (the CLI packs first, so the
 /// decision's context can carry it). A kit that changed while deciding packs to another
 /// hash and is not published on this decision: what goes out is what was decided on.
-pub fn publish(root: &Path, config: &Path, state: &Path, dir: &Path, index: &str, by: &str, publisher: Option<&str>, decided_of: Option<&str>) -> Result<Value, String> {
+pub fn publish(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    dir: &Path,
+    index: &str,
+    by: &str,
+    publisher: Option<&str>,
+    decided_of: Option<&str>,
+) -> Result<Value, String> {
     // What the kit carries of another compartment's information, by the tree's record. The
     // marks live on the paths in the tree; files placed outside it carry no trace here, and
     // a shell copy never leaves one — this check is the first wall, not the only one.
