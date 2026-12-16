@@ -47,7 +47,8 @@ cpt-desk は `cpt-desk panel` でこの形を話します（projects/desk/README
 
 ## まだ端末が要ること
 
-- `cpt-console gui` の起動そのもの（人の許可は、端末で人が起動したコンソールにだけ与えられます）。
-- `cpt ext accept`（設定の変更の承認）と、`cpt new` / `cpt close` / `cpt share` などの人だけの操作。
+- `cpt-console gui` の起動と `cpt console grant`。人の許可は、端末で人が起動したコンソールにだけ与えられます。標準入力が端末でないときと `--view-only` は見るだけです。許可は画面からは出せません。
+- 見るだけの画面での人の操作。待ち行列の回答、作業の判定、`cpt ext accept` などは「端末で答える」「端末で判定する」「端末で確かめて承認する」で、決まったコマンドだけを入れた端末を開きます。
+- 許可がある画面では、その操作を画面で実行します。`cpt queue answer`、`cpt work review`、`cpt ext accept`、`cpt agenda`、`cpt unhold`、`cpt autonomy check`、`cpt hold`、`cpt stop`、`cpt release`、`cpt decisions` です（`projects/console/src/actions.rs` の `PERSON`）。
 - `cpt loop watch schedule install` と `cpt loop` の登録（OS のスケジューラーに書くので、人が端末で行います）。画面には、そのためのコマンドをコピーするボタンがあります。
-- cpt 自身が端末での答えを求める質問（「あなたを待つこと」の「端末で答える」）。
+- `PERSON` に無い人だけの操作（`cpt close`、`cpt share` など）。コンパートメントの作成（`cpt new`）は、許可がある画面の設定から行います。

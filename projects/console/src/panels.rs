@@ -79,8 +79,8 @@ pub const BUILTIN: &[Builtin] = &[
         name: "queue",
         ja: "待っていること",
         en: "Waiting on you",
-        hint_ja: "受理・送信・振り分け・質問。cpt の判断は端末で答えます",
-        hint_en: "Accept, send, dispatch, questions. cpt's decisions are answered at the terminal",
+        hint_ja: "受理・送信・振り分け・質問。人の許可がある画面ではここで答え、見るだけの画面は端末を開きます",
+        hint_en: "Accept, send, dispatch, questions. With the person's grant the console answers here; a view-only one opens a terminal",
         filters: &["compartment", "kind"],
     },
     Builtin {
@@ -505,6 +505,50 @@ fn queue_explains_automation_without_exposing_hidden_choices() {
     let person = serde_json::to_string(&queue_panel(&rows, &Ask { person: true, ..Default::default() })).unwrap();
     assert!(person.contains("private question") && person.contains("private option"));
     assert!(person.contains("\"brief\"") && person.contains("他のコンパートメントの情報を含むため"), "{person}");
+}
+
+/// The queue's words follow the grant: a console that acts for the person answers in the
+/// page; a view-only one still opens a terminal. The hint says the same split.
+#[test]
+fn a_granted_queue_row_answers_here_and_a_view_only_row_opens_a_terminal() {
+    let rows = [json!({
+        "id": "q-9",
+        "kind": "decide",
+        "decision": "accept",
+        "from": "session",
+        "compartment": "company-a",
+        "title": "Ship it",
+        "subject": "envelope:e1",
+        "options": ["yes", "no"]
+    })];
+    let kinds = |person: bool, locale: &str| -> Vec<(String, String)> {
+        let panel = queue_panel(&rows, &Ask { person, locale: locale.into(), surface: Some("console".into()), ..Default::default() });
+        let View::Table { rows, .. } = panel.view else { panic!("queue is a table") };
+        rows[0]
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                Action::Person { label, argv, .. } => Some((label.clone(), format!("person {}", argv.join(" ")))),
+                Action::Terminal { label, argv, .. } => Some((label.clone(), format!("terminal {}", argv.join(" ")))),
+                Action::Answer { label, .. } => Some((label.clone(), "dialog".into())),
+                Action::Copy { .. } => None,
+                other => Some(("?".into(), format!("{other:?}"))),
+            })
+            .collect()
+    };
+    let ja = kinds(true, "ja");
+    assert!(ja.iter().any(|(label, kind)| label == "答える" && kind == "person queue answer q-9"), "{ja:?}");
+    assert!(ja.iter().all(|(_, kind)| !kind.starts_with("terminal")), "{ja:?}");
+    let view = kinds(false, "ja");
+    assert!(view.iter().any(|(label, kind)| label == "端末で答える" && kind == "terminal queue"), "{view:?}");
+    assert!(view.iter().all(|(label, _)| label != "答える"), "{view:?}");
+    let en = kinds(true, "en");
+    assert!(en.iter().any(|(label, kind)| label == "Answer" && kind == "person queue answer q-9"), "{en:?}");
+    let en_view = kinds(false, "en");
+    assert!(en_view.iter().any(|(label, kind)| label == "Answer at the terminal" && kind == "terminal queue"), "{en_view:?}");
+    let hint = builtin("queue").expect("queue");
+    assert_eq!(hint.hint_ja, "受理・送信・振り分け・質問。人の許可がある画面ではここで答え、見るだけの画面は端末を開きます");
+    assert_eq!(hint.hint_en, "Accept, send, dispatch, questions. With the person's grant the console answers here; a view-only one opens a terminal");
 }
 
 #[test]
