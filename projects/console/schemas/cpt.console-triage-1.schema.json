@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.console-triage/1",
+  "title": "The console's triage list: items waiting for a person's judgment, in order",
+  "description": "The answer of the console's GET /api/triage (projects/console/src/panels/day.rs triage), read by the console page's triage mode (assets/triage.js). Each item carries the same actions its panel shows; the console checks every action again when it runs. Owner: projects/console (writer and reader).",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": ["schema", "total", "person", "items"],
+  "additionalProperties": true,
+  "properties": {
+    "schema": { "const": "cpt.console-triage/1" },
+    "total": { "type": "integer", "minimum": 0, "description": "the number of items" },
+    "person": { "type": "boolean", "description": "the request came from a person (not a program)" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "category", "category_label", "tone", "title", "actions"],
+        "properties": {
+          "id": { "type": "string", "description": "<category>:<key>, e.g. queue:12 or ext:accept" },
+          "category": { "type": "string", "enum": ["extensions", "queue", "work", "rule", "agenda"] },
+          "category_label": { "type": "string", "description": "the category in the request's locale" },
+          "tone": { "type": "string", "description": "info, warn or bad" },
+          "title": { "description": "what is waiting (text, or null when the panel had none)" },
+          "subtitle": { "description": "text or null" },
+          "compartment": { "type": ["string", "null"] },
+          "since": { "description": "when it began to wait (RFC 3339) or null" },
+          "brief": {
+            "type": ["object", "null"],
+            "description": "what is being decided, and why (the console's DecisionBrief)",
+            "required": ["summary"],
+            "properties": {
+              "summary": { "type": "string" },
+              "why": { "type": "string" },
+              "target": { "type": "string" },
+              "compartment": { "type": "string" },
+              "from": { "type": "string" },
+              "since": { "type": "string" },
+              "impact": { "type": "string" }
+            }
+          },
+          "actions": { "type": "array", "items": { "type": "object", "required": ["kind"] }, "description": "actions as in cpt.panel/1" },
+          "detail": { "description": "the item's detail as in cpt.panel/1, or null" }
+        }
+      }
+    }
+  }
+}
