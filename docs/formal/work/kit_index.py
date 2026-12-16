@@ -1,0 +1,103 @@
+"""A fetched artifact is kept only when it is whole and consistent, however the index writes it.
+
+Code: src/kit/index.rs fetch (verify_tree, the answered and expected hashes, the kit's
+own name and version) — the worker writes into a temporary sibling and cpt renames only
+a verified tree into kit-fetches/<hash>/.
+Property: an artifact kept in kit-fetches has no fault (every file as its manifest says,
+nothing unnamed, no links, the hash the worker answered, the kit it was asked as); a crash
+at any step leaves kit-fetches either whole or absent, never a partial tree.
+Result: verification holds over all 64 fault combinations, the crash protocol in all
+reachable states. Trusting the worker's answer alone keeps a tampered tree in 1 step;
+renaming before verifying shows a partial or faulty tree in 1.
+
+The worker is adversarial: it may write any tree and answer any hash. What the person then
+does with a kept artifact (review, cpt kit check, install) is not modelled; neither is the
+collision of two concurrent fetches (a rename of identical content is idempotent).
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from explore import check, report
+
+# Faults an adversarial index can write into the tree or its answer.
+TAMPERED = "tampered"     # a file's bytes differ from the manifest entry
+UNNAMED = "unnamed"       # a file the manifest does not name
+MISSING = "missing"       # a manifest-named file not in the tree
+LINK = "link"             # a link or special file in the tree
+LIED = "lied"             # the answered hash is not the tree's manifest hash
+WRONGKIT = "wrongkit"     # kit.toml is not the name/version asked for
+FAULTS = [TAMPERED, UNNAMED, MISSING, LINK, LIED, WRONGKIT]
+
+
+def verification(trusting=False):
+    # (faults frozenset, outcome): the adversary picks any subset of faults; the pipeline
+    # decides kept or removed. kept must mean faultless.
+    initial = (frozenset(), "writing")
+
+    def catches(faults, trusting):
+        if not trusting and faults & {TAMPERED, UNNAMED, MISSING, LINK}:
+            return True  # verify_tree reads the tree back
+        if faults & {LIED}:
+            return True  # the answer is compared with the tree's own hash
+        if faults & {WRONGKIT}:
+            return True  # the kit's own name and version are compared
+        return False
+
+    def actions(s):
+        faults, outcome = s
+        if outcome != "writing":
+            return
+        for pick in range(1 << len(FAULTS)):
+            chosen = frozenset(f for i, f in enumerate(FAULTS) if pick & (1 << i))
+            outcome2 = "removed" if catches(chosen, trusting) else "kept"
+            label = f"worker writes {sorted(chosen) or ['clean']}: {outcome2}"
+            yield label, (chosen, outcome2)
+
+    def invariant(s):
+        faults, outcome = s
+        if outcome == "kept" and faults:
+            return f"a tree with {sorted(faults)} was kept"
+
+    return check(initial, actions, invariant)
+
+
+def atomicity(old=False):
+    # (tmp, final): tmp is what the worker is writing beside kit-fetches (absent, partial,
+    # faulty, whole); final is what sits at kit-fetches/<hash> (absent, whole — anything
+    # else is the violation). cpt may stop dead in any state, so the invariant must hold in
+    # every one: a rename is the only way final appears, and in the verified protocol a
+    # rename happens only after verification passes.
+    initial = (None, None)
+
+    def actions(s):
+        tmp, final = s
+        if tmp is None:
+            yield "fetch begins: the worker writes beside", ("partial", final)
+        if tmp == "partial":
+            yield "the worker finishes a faulty tree", ("faulty", final)
+            yield "the worker finishes a whole tree", ("whole", final)
+        if old:
+            # Renaming whatever is there, then checking: the violation this protocol avoids.
+            if tmp in ("partial", "faulty", "whole") and final is None:
+                yield f"renamed unverified ({tmp})", (None, tmp)
+        else:
+            if tmp == "faulty":
+                yield "verification reads it back: refused, removed", (None, final)
+            if tmp == "whole" and final is None:
+                yield "verified: renamed into place whole", (None, "whole")
+
+    def invariant(s):
+        tmp, final = s
+        if final in ("partial", "faulty"):
+            return f"a {final} tree is visible in kit-fetches"
+
+    return check(initial, actions, invariant)
+
+
+if __name__ == "__main__":
+    ok = report("verification keeps only the consistent", verification())
+    ok &= not report("trusting the answer (expect a kept tampered tree)", verification(trusting=True))
+    ok &= report("a crash leaves nothing partial visible", atomicity())
+    ok &= not report("renaming before verifying (expect a visible faulty tree)", atomicity(old=True))
+    sys.exit(0 if ok else 1)

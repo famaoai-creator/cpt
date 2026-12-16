@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-search/1",
+  "title": "cpt kit search result",
+  "description": "The candidates a kit index claims to have for a query, carried for the person to read: cpt verifies none of it. Written by cpt kit search.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "index", "query", "candidates"],
+  "properties": {
+    "schema": { "const": "cpt.kit-search/1" },
+    "index": { "type": "string" },
+    "query": { "type": "string" },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "version", "sha256"],
+        "properties": {
+          "name": { "type": "string" },
+          "version": { "type": "integer" },
+          "description": { "type": "string" },
+          "publisher": { "type": "string", "description": "the publisher the index claims; cpt does not verify it" },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+          "ref": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

@@ -105,6 +105,7 @@ pub mod update;
 pub mod usage;
 pub mod webread;
 pub mod work;
+pub mod worker;
 
 pub use access::{decide, judge, Access, Context, Decision};
 pub use agreement::{Agreement, AGREEMENTS_FILE};

@@ -373,6 +373,31 @@ cpt kit upgrade software-factory <新版のフォルダ>        # 新しい版�
 
 `kits-local/` は統治される設定なので、変更はほかの設定と同じく `cpt ext accept` を待ちます。fork と upgrade は監査記録に残ります。
 
+#### キットを索引から探し、持ってくる（`cpt kit search`・`fetch`）
+
+キットを配る場所（フォルダ、git リポジトリ、市場のサービス）は、索引のワーカー（`cpt.kit-index/1`）として `<config>/kit-indexes.toml` に宣言します。運用者の管理するファイルで、プログラムの sha256 は必須です（変わったものは走りません）。索引は名指すだけで信頼されません：候補も発行者の主張も人が読む材料として運ぶだけで、検査は中身に対して行われます。
+
+```toml
+[index.company]
+command = ["/Users/me/.cargo/bin/cpt-kit-index-git"]
+sha256 = "<その sha256>"
+env = { CPT_INDEX_REMOTE = "git@git.example.com:kits/index.git" }
+```
+
+```sh
+cpt kit search company meeting          # 索引の言う候補を見る（読むだけ。検査はしない）
+cpt kit fetch company meeting-minutes@3           # <state>/kit-fetches/<ハッシュ>/ に置く
+cpt kit fetch company meeting-minutes@3 --hash <sha256>   # 期待する成果物のハッシュ付きなら食い違いを断る
+cpt kit check <state>/kit-fetches/<ハッシュ>      # 中身を読み、宣言と要求を検査する
+cpt kit install <state>/kit-fetches/<ハッシュ>    # 入れる（無垢な控え付き）
+```
+
+- 問い合わせは索引ごとに意味を持ちます（参照実装は名前と説明の部分一致）。空の問い合わせは「すべて」の意味で、索引の持つ候補を全部返します。
+- 成果物はキットのファイルとその目録（`manifest.json`、cpt.kit-bundle/1）で、目録自体の sha256 が成果物の名前（内容アドレス）です。fetch は、ワーカーが書いた木を cpt が読み返します：すべてのファイルが目録どおりであること、目録に無いファイルやリンクが無いこと、目録のハッシュがワーカーの答えと（付ければ）期待と一致すること、キット自身の kit.toml が求めた名前と版を名乗ること。1つでも食い違えば、木は残さず消します。置かれるのは検査を通ったものだけで、フォルダの名前は内容のハッシュなので、見たもの・入れるもの・誰かが言ったものが同じであることをいつでも確かめられます。
+- ネットワークに触れるのは運用者のコマンドだけで、セッションの中からは探せません。fetch は索引・版・ハッシュ・誰がとともに監査記録に残ります。キットはコンパートメントの情報ではないので、由来の印や intake の対象にはなりません。
+- 参照実装は2つ同梱です：`cpt-kit-index-folder`（フォルダを索引にする。`kits/<名前>/<版>/` の形。publish も受け付ける）と `cpt-kit-index-git`（git リポジトリを索引にする。同じ形をリポジトリの中に。`CPT_INDEX_REMOTE` が必須で、ミラーをキャッシュするのでネットワークが無くても持っているものには答えられる。この版では publish は受け付けない）。`cargo install --path adapters/kit-index-git` で入ります。
+- 索引への公開（`cpt kit publish`）は開示の判断を伴うため、この仕組みのあとの段階です（[構想](../../docs/kit-sharing-concept.md)の節4）。契約には publish の操作がありますが、中核が呼ぶのはまだ search と fetch だけです。
+
 #### 必要な定義を宣言する（`cpt.kit/2` の `[requires]`）
 
 キットが、コンパートメントごとの定義（[定義](agenda.md#def)、`cpt def`）のうち、どの型を使うかを宣言できます。`schema = "cpt.kit/2"` にして `[requires]` を書きます（`cpt.kit/2` は `cpt.kit/1` に `[requires]` を足しただけで、ほかは同じです。`cpt.kit/1` のキットはそのまま使え、`[requires]` を書くと断ります）。

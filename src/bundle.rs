@@ -193,16 +193,15 @@ pub fn check(dir: &Path, schemas: &[&str]) -> Result<Checked, String> {
         }
         named.insert(e.path.clone());
         let f = dir.join(&e.path);
-        match fs::symlink_metadata(&f) {
-            Ok(md) if md.is_file() => {}
+        let md = match fs::symlink_metadata(&f) {
+            Ok(md) if md.is_file() => md,
             _ => {
                 c.problems.push(format!("{}: missing", e.path));
                 c.missing.push(e.path.clone());
                 continue;
             }
-        }
-        let b = fs::read(&f).map_err(|err| format!("{}: {err}", f.display()))?;
-        if b.len() as u64 != e.size || crate::audit::sha256_hex(&b) != e.sha256 {
+        };
+        if md.len() != e.size || crate::runtime::sha256_file(&f).map_err(|err| format!("{}: {err}", f.display()))? != e.sha256 {
             c.problems.push(format!("{}: changed since it was packed", e.path));
         }
     }

@@ -1,0 +1,11 @@
+[package]
+name = "cpt-kit-index-folder"
+version = "0.1.0"
+edition = "2021"
+description = "A sample cpt.kit-index/1 worker: a plain folder as an index of kits"
+license = "MIT"
+publish = false
+
+[dependencies]
+serde_json = "1"
+cpt-client = { path = "../../crates/cpt-client" }

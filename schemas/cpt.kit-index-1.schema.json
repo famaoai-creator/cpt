@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-index/1",
+  "title": "cpt kit index worker (cpt.kit-index/1)",
+  "x-owner": "core",
+  "description": "A worker that carries kit artifacts between cpt and an index of kits (a folder, a git repository, a market's service). The operator declares it in <config>/kit-indexes.toml ([index.<name>] command = [\"/abs/program\", ...], sha256 = \"...\" (required), env = { CPT_INDEX_... = \"...\" }, timeout_secs = 120). cpt runs it once per call with a cleared environment (PATH, HOME, LANG, TMPDIR, SystemRoot and its env settings only) and the request file as its last argument, and reads one answer as JSON on stdout (64 KiB at most); exit 0 means the answer is good. search: names what the index has; cpt trusts none of it: the claims are carried for the person to read. fetch: writes the artifact (the kit's files and their manifest.json, cpt.kit-bundle/1) into the folder the request names, and answers the artifact's sha256; cpt reads the tree back and verifies every file against the manifest, the manifest's sha256 against the answer and the request, and the kit's own name and version, before the artifact is kept. publish: takes an artifact folder in, or answers ok: false when the index does not publish. The worker only carries bytes; it decides nothing, and the index is never trusted: what is installed is what was hashed and inspected. Samples: adapters/kit-index-folder (cpt-kit-index-folder), adapters/kit-index-git (cpt-kit-index-git).",
+  "oneOf": [
+    {
+      "title": "search request",
+      "type": "object",
+      "required": ["schema", "op", "index", "query"],
+      "properties": {
+        "schema": { "const": "cpt.kit-index/1" },
+        "op": { "const": "search" },
+        "index": { "type": "string", "description": "the index's name ([index.<name>])" },
+        "query": { "type": "string", "description": "what the person is looking for, no control characters" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "title": "fetch request",
+      "type": "object",
+      "required": ["schema", "op", "index", "name", "version", "sha256", "folder"],
+      "properties": {
+        "schema": { "const": "cpt.kit-index/1" },
+        "op": { "const": "fetch" },
+        "index": { "type": "string" },
+        "name": { "type": "string", "description": "the kit's name" },
+        "version": { "type": "integer", "minimum": 1 },
+        "sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$", "description": "the artifact hash the person expects (the manifest's sha256), or null when they did not name one" },
+        "folder": { "type": "string", "description": "the absolute folder the artifact is written in (the kit's files and manifest.json); it does not exist yet" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "title": "publish request",
+      "type": "object",
+      "required": ["schema", "op", "index", "name", "version", "folder", "manifest_sha256"],
+      "properties": {
+        "schema": { "const": "cpt.kit-index/1" },
+        "op": { "const": "publish" },
+        "index": { "type": "string" },
+        "name": { "type": "string" },
+        "version": { "type": "integer", "minimum": 1 },
+        "folder": { "type": "string", "description": "the absolute folder of the artifact (the kit's files and manifest.json)" },
+        "manifest_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      },
+      "additionalProperties": false
+    },
+    {
+      "title": "answer",
+      "type": "object",
+      "required": ["schema", "ok"],
+      "properties": {
+        "schema": { "const": "cpt.kit-index/1" },
+        "ok": { "type": "boolean" },
+        "error": { "type": "string", "description": "why, when ok is false" },
+        "candidates": {
+          "type": "array",
+          "description": "search's answer: what the index claims to have",
+          "items": {
+            "type": "object",
+            "required": ["name", "version", "sha256"],
+            "properties": {
+              "name": { "type": "string" },
+              "version": { "type": "integer", "minimum": 1 },
+              "description": { "type": "string" },
+              "publisher": { "type": "string", "description": "the publisher the index claims; cpt does not verify it" },
+              "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "the artifact hash (the manifest's sha256)" },
+              "ref": { "type": "string", "description": "the reference the index gives it, if any" }
+            },
+            "additionalProperties": true
+          }
+        },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "fetch's answer, required then: the sha256 of the manifest.json the worker wrote" },
+        "ref": { "type": "string", "description": "publish's answer: the reference the index gives the artifact, if any" }
+      },
+      "additionalProperties": true
+    }
+  ]
+}
