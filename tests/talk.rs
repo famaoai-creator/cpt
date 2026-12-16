@@ -437,12 +437,28 @@ os.rename(os.path.join(here, "peer.tmp"), os.path.join(here, "peer.pid"))
 print(json.dumps({"type": "system", "subtype": "init", "session_id": "peer"}), flush=True)
 for line in sys.stdin:
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "heard", "session_id": "peer"}), flush=True)
+if os.path.exists(os.path.join(here, "leaves")):
+    sys.exit(0)
 time.sleep(60)
 "#;
 
 #[cfg(unix)]
 #[test]
 fn the_sweep_stops_a_peer_whose_starter_ended_outside_cpt_ask() {
+    the_sweep_stops_an_orphaned_peer(false);
+}
+
+/// A peer that ended by itself once its input closed with its server, leaving its helper in
+/// its group: the sweep does not record it aborted and pass its group by while its starter
+/// runs, and stops that group once its starter has ended.
+#[cfg(unix)]
+#[test]
+fn the_sweep_stops_what_an_orphaned_peer_that_ended_left_in_its_group() {
+    the_sweep_stops_an_orphaned_peer(true);
+}
+
+#[cfg(unix)]
+fn the_sweep_stops_an_orphaned_peer(leaves: bool) {
     use std::io::{BufRead, BufReader};
     use std::time::{Duration, Instant};
     let t = talk_tree(1);
@@ -454,6 +470,9 @@ fn the_sweep_stops_a_peer_whose_starter_ended_outside_cpt_ask() {
     fs::create_dir_all(bin.parent().unwrap()).unwrap();
     fs::write(bin.with_file_name("peer.py"), LINGERING_PEER).unwrap();
     tree::program(&bin, &format!("#!/bin/sh\nexec python3 '{}' \"$@\"\n", bin.with_file_name("peer.py").display()));
+    if leaves {
+        fs::write(bin.with_file_name("leaves"), "").unwrap();
+    }
 
     let mut mcp = tree::cpt()
         .arg("mcp")
@@ -489,6 +508,14 @@ fn the_sweep_stops_a_peer_whose_starter_ended_outside_cpt_ask() {
     mcp.wait().unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert!(cpt::platform::launch_group_alive(peer), "the peer outlives its server");
+    if leaves {
+        let until = Instant::now() + Duration::from_secs(10);
+        while cpt::platform::alive(peer) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!cpt::platform::alive(peer), "the peer ended by itself");
+        assert!(cpt::platform::launch_group_alive(peer), "its helper is left in its group");
+    }
     // Its starter still runs: a sweep leaves its peer alone (its agent may start another server).
     let (ok, _, err) = t.cpt(&["sessions"], None);
     assert!(ok, "{err}");
@@ -503,7 +530,7 @@ fn the_sweep_stops_a_peer_whose_starter_ended_outside_cpt_ask() {
     assert!(ok, "{err}");
     let log: Vec<String> = cpt::audit::read(&t.root, None, None).unwrap().iter().map(|e| format!("{} {} {}", e["event"], e["run"], e["reason"])).collect();
     assert!(!left, "nothing of the peer's group is left: {out} {err} {log:#?} term={}", bin.with_file_name("term").exists());
-    assert!(bin.with_file_name("term").exists(), "the peer was asked to end (SIGTERM) first");
+    assert!(leaves || bin.with_file_name("term").exists(), "the peer was asked to end (SIGTERM) first");
     assert_eq!(swept(reason), 1, "the peer's end is recorded with its reason: {out}");
     let starter = cpt::life::run_info(&t.root, "run-2-2").unwrap().unwrap();
     assert_eq!(starter.status, cpt::life::RunStatus::Aborted);

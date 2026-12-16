@@ -2,7 +2,7 @@
 only that peer.
 
 Code: src/life.rs `sweep`, `stop_orphaned_peers`, `orphaned_peers`, `stop_peers`, `wait_gone`, `record_end`,
-  `running`; src/cli/launch.rs (`cpt run` and `cpt sessions` sweep); src/life.rs `close`
+  `running`, `group_left`; src/cli/launch.rs (`cpt run` and `cpt sessions` sweep); src/life.rs `close`
   (sweeps first); src/ask.rs `close_all` (the same `stop_peers` for its own peers)
 Property: once a sweep has looked at the records after the starter's launch ended (`cpt mcp`
   killed outside `cpt ask`, and its agent gone), the peer's group is empty when the sweep is
@@ -17,14 +17,19 @@ Result: holds in every reachable state. Before, the sweep only marked a launch w
   have ended on the TERM (P2); so the sweep gives `stop_peers` a time (the interrupt's
   grace). Without the pid and start time guard, a peer that ended by itself and whose pid
   was given to another process gets the signal (P3). Keyed on `cpt mcp`'s process instead of
-  the starter's record, a live starter loses its peer (P4).
+  the starter's record, a live starter loses its peer (P4). If the sweep's first pass records
+  as aborted a peer that ended by itself (its input closed with its `cpt mcp`) and left a
+  helper in its group, as it does any launch whose process is gone, the peer is no longer
+  running by the record and its group runs on (P1); the first pass leaves such a peer to the
+  stop of the orphans (and to `cpt ask`'s close while its starter runs).
   Not modelled: `cpt ask`'s own close stopping the same peer at the same time (both ask
   first; the end is recorded once, by the first).
 
 The starter's `cpt mcp` may die at any time; the starter's launch may end at any time (its
 agent quit; the sweep's first pass marks a launch whose process is gone as aborted). The
-peer may end by itself, or once asked if it takes the TERM; once it has ended, the system
-may give its pid to another process. The sweep runs once, at a time of its choosing; the
+peer may end by itself, or leave a helper in its group when it ends (the group keeps its pid
+from another process until the helper ends), or end once asked if it takes the TERM; once it
+and its group have ended, the system may give its pid to another process. The sweep runs once, at a time of its choosing; the
 grace it gives passes at a time of the system's choosing.
 """
 import os
@@ -34,13 +39,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 from explore import check, report  # noqa: E402
 
 
-def model(stops=True, grace=True, guard=True, by_record=True):
+def model(stops=True, grace=True, guard=True, by_record=True, keeps_left=True):
     """`stops`: the sweep stops orphaned peers (before: it does not). `grace`: `stop_peers`
     asks first and waits until the time it is given (the variant: killed at once). `guard`:
-    a peer is signalled only while its pid is its process (`life::running`). `by_record`: an
+    a peer is signalled only while its pid is its process (`life::running`; a peer that
+    ended and left a helper in its group is `life::group_left`, the same `stop_peers` as cpt
+    ask's, modelled in stop_chain.py). `by_record`: an
     orphan is a peer whose starter's launch has ended by the record (the variant: whose
-    starter's `cpt mcp` is gone)."""
-    # state: mcp alive, starter ("run", "ended"), peer ("run", "gone"), the peer takes the
+    starter's `cpt mcp` is gone). `keeps_left`: the sweep's first pass does not record as
+    aborted a peer whose process is gone while its group is left (the variant: it does)."""
+    # state: mcp alive, starter ("run", "ended"), peer ("run", "left": it ended and its helper
+    #        runs on in its group, "gone"), the peer takes the
     #        TERM, its pid reused, sweep pc ("idle", "asked", "done"), the grace is over,
     #        what the sweep saw (the starter ended), killed before its grace, a signal hit
     #        another process, the peer stopped while its starter ran, the end recorded
@@ -48,8 +57,8 @@ def model(stops=True, grace=True, guard=True, by_record=True):
 
     def signal(peer, reused):
         """A signal by the recorded pid: (the peer's state after, whether another process got it)."""
-        if peer == "run":
-            return "run", False
+        if peer in ("run", "left"):
+            return peer, False
         return "gone", reused and not guard
 
     def actions(st):
@@ -61,15 +70,22 @@ def model(stops=True, grace=True, guard=True, by_record=True):
             out.append(("the starter's launch ends (record)", (False, "ended", peer, takes, reused, pc, over, saw, rude, hit, live_lost, recorded)))
         if peer == "run" and pc == "idle":
             out.append(("the peer ends by itself", (mcp, starter, "gone", takes, reused, pc, over, saw, rude, hit, live_lost, recorded)))
+            out.append(("the peer ends and leaves its helper in its group", (mcp, starter, "left", takes, reused, pc, over, saw, rude, hit, live_lost, recorded)))
+        if peer == "left":
+            out.append(("the helper ends", (mcp, starter, "gone", takes, reused, pc, over, saw, rude, hit, live_lost, recorded)))
         if peer == "gone" and not reused:
             out.append(("the system gives the peer's pid to another process", (mcp, starter, peer, takes, True, pc, over, saw, rude, hit, live_lost, recorded)))
         if pc == "idle":
             orphan = (starter == "ended") if by_record else (not mcp)
-            if not stops or not orphan:
+            if peer == "left" and not keeps_left:
+                # The first pass: its process is gone, so it is recorded as aborted; the stop
+                # of the orphans no longer sees it running by the record.
+                out.append(("S: sweep: the peer's process is gone: aborted", (mcp, starter, peer, takes, reused, "done", over, starter == "ended", rude, hit, live_lost, True)))
+            elif not stops or not orphan:
                 out.append(("S: sweep: nothing to stop", (mcp, starter, peer, takes, reused, "done", over, starter == "ended", rude, hit, live_lost, recorded)))
             else:
-                lost = starter == "run" and peer == "run"
-                live = peer == "run" or not guard
+                lost = starter == "run" and peer in ("run", "left")
+                live = peer in ("run", "left") or not guard
                 if not live:
                     # Not running by pid and start time: nothing is signalled; its end is recorded.
                     out.append(("S: sweep: the orphan is gone; record its end", (mcp, starter, peer, takes, reused, "done", over, True, rude, hit, lost, True)))
@@ -81,11 +97,11 @@ def model(stops=True, grace=True, guard=True, by_record=True):
                     out.append(
                         (
                             "S: sweep: KILL the orphan's group at once",
-                            (mcp, starter, "gone", takes, reused, "done", over, True, rude or (peer == "run" and takes), hit or x, live_lost or lost, True),
+                            (mcp, starter, "gone", takes, reused, "done", over, True, rude or (peer in ("run", "left") and takes), hit or x, live_lost or lost, True),
                         )
                     )
         if pc == "asked":
-            if peer == "run" and takes:
+            if peer in ("run", "left") and takes:
                 out.append(("the peer takes the TERM and ends", (mcp, starter, "gone", takes, reused, pc, over, saw, rude, hit, live_lost, recorded)))
             if not over:
                 out.append(("the grace is over", (mcp, starter, peer, takes, reused, pc, True, saw, rude, hit, live_lost, recorded)))
@@ -97,7 +113,7 @@ def model(stops=True, grace=True, guard=True, by_record=True):
 
     def invariant(st):
         mcp, starter, peer, takes, reused, pc, over, saw, rude, hit, live_lost, recorded = st
-        if pc == "done" and saw and (peer == "run" or not recorded):
+        if pc == "done" and saw and (peer in ("run", "left") or not recorded):
             return "P1: the sweep saw the starter ended and left its peer running or unrecorded"
         if rude:
             return "P2: a peer that would take the TERM was killed without its grace"
@@ -124,4 +140,5 @@ if __name__ == "__main__":
     good &= not run("variant: killed at once (expect P2)", True, grace=False)
     good &= not run("variant: no pid guard (expect P3)", True, guard=False)
     good &= not run("variant: keyed on cpt mcp's process (expect P4)", True, by_record=False)
+    good &= not run("variant: the first pass aborts a peer that left its helper (expect P1)", True, keeps_left=False)
     sys.exit(0 if good else 1)

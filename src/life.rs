@@ -554,11 +554,10 @@ pub(crate) fn record_end(root: &Path, state: Option<&Path>, l: &Run, reason: &st
 /// [`crate::stdio_rpc::Lines::stop`] does. The process itself is signalled with its group:
 /// a peer caught between its record and its move into a group of its own
 /// (`become_group_leader`) heads no group by its pid yet, and the group signal alone would
-/// pass it by. A peer is signalled only while its recorded pid is still its process
-/// ([`running`]): a pid given to another process since is left alone. The pids of the
-/// groups signalled.
+/// pass it by. A peer is signalled only while its group is still its own ([`group_left`]):
+/// a pid given to another process since is left alone. The pids of the groups signalled.
 pub(crate) fn stop_peers<'a>(peers: impl Iterator<Item = &'a Run>, until: Instant) -> Vec<u32> {
-    let live: Vec<&Run> = peers.filter(|r| running(r)).collect();
+    let live: Vec<&Run> = peers.filter(|r| group_left(r)).collect();
     let pids: Vec<u32> = live.iter().map(|r| r.pid).collect();
     // Windows has no polite order for a group (see `platform::end`).
     if cfg!(unix) && Instant::now() < until {
@@ -579,6 +578,16 @@ pub(crate) fn stop_peers<'a>(peers: impl Iterator<Item = &'a Run>, until: Instan
     pids
 }
 
+/// Whether the group launch `r` headed is still there and still its own: its process runs
+/// ([`running`]), or no process has its pid any more but something of its group is left (a
+/// peer that ended by itself, say when its input closed with its `cpt mcp`, leaves what it
+/// started running in its group). A pid is not given to a new process while a group has it
+/// as its id, so such a group is the launch's (unless its group had already ended and a later
+/// process given the pid ended in turn leaving one, as [`sweep`]'s look at a group allows).
+fn group_left(r: &Run) -> bool {
+    running(r) || (!alive(r.pid) && crate::platform::launch_group_alive(r.pid))
+}
+
 /// Wait until `until` at most for the groups the processes `pids` headed to be gone.
 pub(crate) fn wait_gone(pids: &[u32], until: Instant) {
     while crate::platform::launch_groups_alive(pids).iter().any(|alive| *alive) && Instant::now() < until {
@@ -586,7 +595,8 @@ pub(crate) fn wait_gone(pids: &[u32], until: Instant) {
     }
 }
 
-/// Record as aborted every running session of `id` whose process is gone, after tagging
+/// Record as aborted every running session of `id` whose process is gone (but a talk peer
+/// whose group is left, see [`group_left`]), after tagging
 /// what it wrote since its last snapshot (with `state_dir`, see [`crate::diff`]). Returns
 /// their ids. Then stop the talk peers of `id` whose starter's launch has ended by the log
 /// (see [`stop_orphaned_peers`]).
@@ -597,6 +607,12 @@ pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Resul
             let _capture = origin::disclosure_lock(root, id)?;
             let Some(entry) = crate::index::load(root)?.launch(&r.run)? else { continue };
             if entry.finished.is_some() {
+                continue;
+            }
+            // A talk peer that ended and left what it started in its group is not over: its
+            // group is stopped and its end recorded with its starter's (below, or cpt ask's
+            // close). Recorded as aborted here, it would no longer be found to stop.
+            if entry.start["peer_of"].is_string() && group_left(&r) {
                 continue;
             }
             if origin::foreign(root, id, &r.run)? && (state_dir.is_none() || crate::platform::launch_group_alive(r.pid)) {
