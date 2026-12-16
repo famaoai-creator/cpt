@@ -1,0 +1,252 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-upgrade/1",
+  "title": "cpt kit upgrade result",
+  "description": "An installed kit moved to a later version: new process versions placed as files of their own (with the shadow-pin proposals for the compartments that pin them), programs and skills replaced only where the working copy was pristine, and what drifted reported for the operator to merge. Written by cpt kit upgrade.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "kit",
+    "from",
+    "to",
+    "processes",
+    "programs",
+    "skills",
+    "sources",
+    "wrote",
+    "drifted",
+    "next"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.kit-upgrade/1"
+    },
+    "kit": {
+      "type": "string"
+    },
+    "from": {
+      "type": "integer"
+    },
+    "to": {
+      "type": "integer"
+    },
+    "processes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "process",
+          "kit_file",
+          "sha256",
+          "action"
+        ],
+        "properties": {
+          "process": {
+            "type": "string"
+          },
+          "kit_file": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "place",
+              "unchanged"
+            ]
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shadow_proposals": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "compartment",
+                "shadow"
+              ],
+              "properties": {
+                "compartment": {
+                  "type": "string"
+                },
+                "shadow": {
+                  "type": "object",
+                  "required": [
+                    "file",
+                    "sha256"
+                  ],
+                  "properties": {
+                    "file": {
+                      "type": "string"
+                    },
+                    "sha256": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "programs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "kit_file",
+          "sha256",
+          "target",
+          "action"
+        ],
+        "properties": {
+          "kit_file": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "place",
+              "replace",
+              "unchanged",
+              "drift"
+            ]
+          },
+          "why": {
+            "type": "string"
+          },
+          "merge": {
+            "type": "boolean",
+            "description": "for a drift: whether upstream moved too, so there is a real three-way merge to do"
+          }
+        }
+      }
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "skill",
+          "sha256",
+          "target",
+          "action"
+        ],
+        "properties": {
+          "skill": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "action": {
+            "enum": [
+              "place",
+              "replace",
+              "unchanged",
+              "drift"
+            ]
+          },
+          "why": {
+            "type": "string"
+          },
+          "merge": {
+            "type": "boolean",
+            "description": "for a drift: whether upstream moved too, so there is a real three-way merge to do"
+          }
+        }
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "source",
+          "updated"
+        ],
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "updated": {
+            "type": "boolean"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "removed": {
+      "type": "array",
+      "description": "What the new version no longer brings: never removed under the operator (a pin may use it, a customization may live in it), but named so nothing quietly orphans.",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "kind",
+          "kit_file",
+          "working",
+          "present"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "process",
+              "program",
+              "skill"
+            ]
+          },
+          "kit_file": {
+            "type": "string"
+          },
+          "working": {
+            "type": "string"
+          },
+          "present": {
+            "type": "boolean"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "wrote": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "drifted": {
+      "type": "integer"
+    },
+    "next": {
+      "type": "string"
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-fork/1",
+  "title": "cpt kit fork result",
+  "description": "A file of an installed kit copied for the operator's own customization (a process or program), or a skill recorded as edited in place, so upstream updates keep flowing while the copy is theirs. Written by cpt kit fork.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "kit", "version", "kind", "kit_file", "copy", "upstream_sha256", "copy_sha256", "next"],
+  "properties": {
+    "schema": { "const": "cpt.kit-fork/1" },
+    "kit": { "type": "string" },
+    "version": { "type": "integer" },
+    "kind": { "enum": ["process", "program", "skill"] },
+    "kit_file": { "type": "string" },
+    "copy": { "type": "string" },
+    "upstream_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "copy_sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "next": { "type": "string" }
+  }
+}

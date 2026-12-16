@@ -36,7 +36,9 @@ pub const SCHEMA: &str = "cpt.kit/1";
 /// `cpt.kit/1` with `[requires]`.
 pub const SCHEMA_2: &str = "cpt.kit/2";
 pub const DIR: &str = "kits";
+mod customize;
 mod lifecycle;
+pub use customize::{diff, fork, upgrade};
 pub(crate) use lifecycle::check_install;
 pub use lifecycle::relocate;
 /// The most definition types a kit may require.
@@ -146,6 +148,19 @@ fn rel_ok(p: &str) -> bool {
     !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
 }
 
+/// The file `rel` of the kit in `dir`, refusing links that escape the kit's folder: what a
+/// kit brings is copied by content, and a link to a file outside would copy that file in.
+/// Links inside the kit's folder resolve there and are taken as the file they name.
+fn inside(dir: &Path, rel: &str) -> Result<PathBuf, String> {
+    let p = dir.join(rel);
+    let real = p.canonicalize().map_err(|e| format!("{rel}: {e}"))?;
+    let home = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+    if !real.starts_with(&home) {
+        return Err(format!("{rel} is a link out of the kit's folder: a kit carries its files, not links to others"));
+    }
+    Ok(real)
+}
+
 /// The kit in `dir`, checked: its declarations pass `cpt process check`, its programs are
 /// in its folder, its requests are TOML.
 pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
@@ -156,10 +171,18 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
     }
     let mut processes = Vec::new();
     let mut declarations = Vec::new();
+    let mut basenames = std::collections::BTreeSet::new();
     for f in &k.processes {
         if !rel_ok(f) {
             return Err(format!("kit.toml: process {f:?} is a path in the kit's folder, without '..'"));
         }
+        // Two processes of one kit under one file name would overwrite each other where they
+        // are placed (processes/ is flat).
+        let base = Path::new(f).file_name().ok_or_else(|| format!("kit.toml: process {f:?} has no file name"))?;
+        if !basenames.insert(base.to_owned()) {
+            return Err(format!("kit.toml: two processes are named {}: give them different file names", base.to_string_lossy()));
+        }
+        inside(dir, f)?;
         let t = fs::read_to_string(dir.join(f)).map_err(|e| format!("{f}: {e}"))?;
         let r = crate::process::check(&t, None)?;
         if !r.ok {
@@ -185,6 +208,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
         if s.contains_key("sha256") {
             return Err(format!("source '{id}': cpt pins the program when it installs it; give no sha256"));
         }
+        inside(dir, prog)?;
         let sha = crate::runtime::sha256_file(&dir.join(prog)).map_err(|e| format!("source '{id}': {e}"))?;
         sources.push(json!({ "source": id, "program": prog, "sha256": sha }));
     }
@@ -264,6 +288,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
         if !rel_ok(f) {
             return Err(format!("kit.toml: program {f:?} is a path in the kit's folder, without '..'"));
         }
+        inside(dir, f)?;
         let sha = crate::runtime::sha256_file(&dir.join(f)).map_err(|e| format!("program {f}: {e}"))?;
         programs.push(json!({ "program": f, "sha256": sha }));
     }
@@ -271,6 +296,10 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
     for f in &k.skills {
         if !crate::skills::knowledge_path_ok(f) {
             return Err(format!("kit.toml: skill {f:?} is skills/<name> or skills-<agent>/<name>, a folder of the kit"));
+        }
+        let real = inside(dir, f)?;
+        if !real.is_dir() {
+            return Err(format!("kit.toml: skill {f:?} is not a folder of the kit"));
         }
         let (files, sha) = crate::skills::fingerprint(&dir.join(f)).map_err(|e| format!("skill {f}: {e}"))?;
         skills.push(json!({ "skill": f, "files": files.len(), "sha256": sha }));
@@ -283,12 +312,70 @@ fn installed_dir(config: &Path, name: &str) -> PathBuf {
     config.join(DIR).join(name)
 }
 
+/// The pristine copy of what a kit brought, kept inside its home so the working copies can
+/// always be compared with what was distributed (`upstream/`, and one generation back in
+/// `upstream.previous/` after an upgrade). cpt-managed: only install and upgrade write it.
+pub(crate) const UPSTREAM: &str = "upstream";
+pub(crate) const UPSTREAM_PREVIOUS: &str = "upstream.previous";
+
+pub(crate) fn upstream_dir(config: &Path, name: &str) -> PathBuf {
+    installed_dir(config, name).join(UPSTREAM)
+}
+
+/// Every program file the kit manages: its `programs`, and each source's program (install
+/// places and pins a source's `command[0]` whether or not it is also in `programs`).
+pub(crate) fn managed_programs(k: &Kit) -> Vec<String> {
+    let mut out: Vec<String> = k.programs.clone();
+    for s in k.source.values() {
+        if let Some(prog) = s["command"].as_array().and_then(|c| c.first()).and_then(|p| p.as_str()) {
+            if !out.iter().any(|p| p == prog) {
+                out.push(prog.to_owned());
+            }
+        }
+    }
+    out
+}
+
+/// Copy what the kit manages (its manifest, processes, programs and skills, each at its
+/// path in the kit) from the kit's folder `dir` into `dst`, as distributed.
+pub(crate) fn copy_upstream(dir: &Path, dst: &Path, k: &Kit) -> Result<(), String> {
+    let mut managed: Vec<String> = vec!["kit.toml".to_owned()];
+    managed.extend(k.processes.iter().cloned());
+    managed.extend(managed_programs(k));
+    for f in &managed {
+        let target = dst.join(f);
+        if let Some(p) = target.parent() {
+            fs::create_dir_all(p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        fs::copy(dir.join(f), &target).map_err(|e| format!("{}: {e}", target.display()))?;
+    }
+    for f in &k.skills {
+        crate::skills::copy_to(&dir.join(f), &dst.join(f.trim_end_matches('/')))?;
+    }
+    Ok(())
+}
+
+/// The kit installed under this name, if its manifest is there and reads.
+pub(crate) fn installed(config: &Path, name: &str) -> Option<Kit> {
+    cpt_client::files::read_text_at_most(&installed_dir(config, name).join("kit.toml"), crate::ext::MAX_CONFIG_TEXT as u64).ok().and_then(|t| parse(&t).ok())
+}
+
 /// Install the kit in `dir`: its declarations into `<config>/processes/`, its programs into
 /// `<config>/kits/<name>/`, its sources (pinned) into sources.toml. What would grant is not
 /// written. A file of the same name with other content is not overwritten.
 pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Result<Value, String> {
     let (k, info) = load(dir)?;
     check_install(config, &k.name)?;
+    // Another version of the same kit is not a reinstall: moving between versions is the
+    // upgrade's, so a copy the operator customized is never overwritten by mistake.
+    if let Some(have) = installed(config, &k.name) {
+        if have.version != k.version {
+            return Err(format!(
+                "kit {} is installed at version {}; this is version {}: moving between versions is cpt kit upgrade {} <dir>",
+                k.name, have.version, k.version, k.name
+            ));
+        }
+    }
     let home = installed_dir(config, &k.name);
     let pdir = config.join(crate::process::DIR);
     fs::create_dir_all(&pdir).map_err(|e| format!("{}: {e}", pdir.display()))?;
@@ -362,14 +449,6 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
             }
         }
     }
-    // Two processes of one kit under one file name would overwrite each other.
-    let mut names = std::collections::BTreeSet::new();
-    for f in &k.processes {
-        let base = Path::new(f).file_name().ok_or("a process file has no name")?;
-        if !names.insert(base.to_owned()) {
-            return Err(format!("two processes of the kit are named {}: give them different file names", base.to_string_lossy()));
-        }
-    }
     // Write.
     let mut wrote = Vec::new();
     for f in &k.processes {
@@ -412,6 +491,9 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
     fs::create_dir_all(&home).map_err(|e| format!("{}: {e}", home.display()))?;
     let manifest = fs::read_to_string(dir.join("kit.toml")).map_err(|e| format!("{}: {e}", dir.join("kit.toml").display()))?;
     fs::write(home.join("kit.toml"), &manifest).map_err(|e| format!("{}: {e}", home.join("kit.toml").display()))?;
+    // The pristine copy, so a customized working copy can always be compared with what was
+    // distributed. Written from the kit's folder, never from the working copies.
+    copy_upstream(dir, &upstream_dir(config, &k.name), &k)?;
     if let Some(root) = root {
         audit::append(
             root,

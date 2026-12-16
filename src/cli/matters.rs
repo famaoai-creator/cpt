@@ -388,11 +388,34 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
     }
 }
 
-/// `cpt kit check | install | status | list | detach | reattach`.
+/// `cpt kit check | install | status | list | detach | reattach | fork | diff | upgrade`.
 pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt kit", env_session)?;
     let config = config_dir().ok_or("HOME is not set")?;
     match args {
+        ["fork", name, file, rest @ ..] => {
+            let (_, flags) = flags_of(rest, &["as"], "cpt kit fork")?;
+            let _lock = cpt::ext::config_lock(&state_dir().ok_or("HOME is not set")?)?;
+            let root = root_of(None, cwd).ok();
+            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let v = cpt::kit::fork(root.as_deref(), &config, name, file, flags.get("as").map(String::as_str), &by)?;
+            print_json("cpt.kit-fork/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["diff", name] => {
+            let root = root_of(None, cwd).ok();
+            let v = cpt::kit::diff(root.as_deref(), &config, name)?;
+            print_json("cpt.kit-diff/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["upgrade", name, dir] => {
+            let _lock = cpt::ext::config_lock(&state_dir().ok_or("HOME is not set")?)?;
+            let root = root_of(None, cwd).ok();
+            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let v = cpt::kit::upgrade(root.as_deref(), &config, name, Path::new(dir), &by)?;
+            print_json("cpt.kit-upgrade/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
         ["check", dir] => {
             let (_, info) = cpt::kit::load(Path::new(dir))?;
             print_json("cpt.kit-check/1", &info);
