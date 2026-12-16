@@ -753,37 +753,21 @@ pub fn unix_of_rfc3339(s: &str) -> Option<i64> {
     if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || !matches!(b[10], b'T' | b't' | b' ') || b[13] != b':' || b[16] != b':' {
         return None;
     }
+    let days = cpt_core::clock::days_of(s.get(0..10)?)?;
     let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
-    let (y, m, d, hh, mm, ss) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
-    // The day must exist (2026-02-30 is refused), as cpt's own clock refuses it.
-    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
-    let last = match m {
-        2 => 28 + i64::from(leap),
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
-    if !(1..=12).contains(&m) || !(1..=last).contains(&d) || hh > 23 || mm > 59 || ss > 60 {
+    let (hh, mm, ss) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    if hh > 23 || mm > 59 || ss > 60 {
         return None;
     }
-    // Howard Hinnant's days_from_civil. A copy of cpt_core::clock's: this crate depends on
-    // nothing of cpt's. `src/clock.rs` tests that the two agree on every day; change both
-    // together.
-    let y2 = if m <= 2 { y - 1 } else { y };
-    let era = y2.div_euclid(400);
-    let yoe = y2 - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
     let mut rest = &s[19..];
     if let Some(r) = rest.strip_prefix('.') {
         rest = r.trim_start_matches(|c: char| c.is_ascii_digit());
     }
-    let offset = match rest {
-        "Z" | "z" | "" => 0,
-        o if o.len() == 6 && (o.starts_with('+') || o.starts_with('-')) && &o[3..4] == ":" => {
-            let v = o[1..3].parse::<i64>().ok()? * 3600 + o[4..6].parse::<i64>().ok()? * 60;
-            if o.starts_with('+') {
+    let offset = match rest.as_bytes() {
+        b"Z" | b"z" | b"" => 0,
+        [sign @ (b'+' | b'-'), h1, h2, b':', m1, m2] if h1.is_ascii_digit() && h2.is_ascii_digit() && m1.is_ascii_digit() && m2.is_ascii_digit() => {
+            let v = rest[1..3].parse::<i64>().ok()? * 3600 + rest[4..6].parse::<i64>().ok()? * 60;
+            if *sign == b'+' {
                 v
             } else {
                 -v
@@ -833,5 +817,11 @@ mod usage_glob_tests {
         assert!(!g("projects/**/*.jsonl", "other/a/b.jsonl"));
         assert!(g("data/devin/cli/sessions.db", "data/devin/cli/sessions.db"));
         assert!(!g("data/devin/cli/sessions.db", "data/devin/cli/sessions.db-wal"));
+    }
+
+    #[test]
+    fn rfc3339_rejects_multibyte_utf8_offset_without_panicking() {
+        assert_eq!(super::unix_of_rfc3339("2026-01-01T00:00:00+aéé"), None);
+        assert_eq!(super::unix_of_rfc3339("2026-12-04T15:34:56+09:00"), Some(1_796_366_096));
     }
 }

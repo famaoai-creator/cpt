@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.filter/1#answer",
+  "title": "What an operator's filter program answers on stdout",
+  "description": "JSON written by a cpt.filter/1 program (src/filter.rs).",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "verdict"
+  ],
+  "properties": {
+    "verdict": {
+      "enum": [
+        "pass",
+        "flag",
+        "hold",
+        "refuse"
+      ]
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "maxLength": 40
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

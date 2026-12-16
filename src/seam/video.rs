@@ -85,7 +85,7 @@ impl Source {
             while !stop.load(Ordering::Acquire) {
                 let frame = next(&stop).map(|bytes| Frame { received: Instant::now(), bytes: Arc::new(bytes) });
                 let failed = frame.is_err();
-                let old = slot.lock().unwrap().replace(frame);
+                let old = slot.lock().unwrap_or_else(|e| e.into_inner()).replace(frame);
                 drop(old);
                 if matches!(send.try_send(()), Err(mpsc::TrySendError::Disconnected(_))) || failed {
                     break;
@@ -96,7 +96,7 @@ impl Source {
     }
     pub fn poll(&self, wait: Duration) -> Result<Option<Frame>, String> {
         match self.ready.recv_timeout(wait) {
-            Ok(()) => self.latest.lock().unwrap().take().transpose(),
+            Ok(()) => self.latest.lock().unwrap_or_else(|e| e.into_inner()).take().transpose(),
             Err(mpsc::RecvTimeoutError::Timeout) => Ok(None),
             Err(_) => Err("video source stopped".into()),
         }
@@ -111,7 +111,7 @@ impl Source {
             job.options.insert("camera_fps".into(), fps.to_string());
         }
         let mut worker = Worker::start(devices.command(&job)?, false)?;
-        let mut pipe = BufReader::new(worker.0.stdout.take().unwrap());
+        let mut pipe = BufReader::new(worker.0.stdout.take().ok_or("camera backend stdout missing")?);
         Ok(Self::start(Some(worker), move |_| camera_frame(&mut pipe)))
     }
     pub fn window(backend: super::Backend, app: String, title: String, deadline: Instant) -> Self {
@@ -154,8 +154,8 @@ impl Encoder {
         let mut job = devices.job(ENCODE_VIDEO);
         job.options.insert("source".into(), source.into());
         let mut worker = Worker::start(devices.command(&job)?, true)?;
-        let mut stdin = worker.0.stdin.take().unwrap();
-        let stdout = worker.0.stdout.take().unwrap();
+        let mut stdin = worker.0.stdin.take().ok_or("video encoder stdin missing")?;
+        let stdout = worker.0.stdout.take().ok_or("video encoder stdout missing")?;
         let (send, frames) = mpsc::sync_channel::<Arc<Vec<u8>>>(2);
         let (done, written) = mpsc::channel();
         thread::spawn(move || {
@@ -172,9 +172,12 @@ impl Encoder {
         Ok(Self { worker, send: Some(send), written, result })
     }
     pub fn push(&self, bytes: &Arc<Vec<u8>>, check: &mut dyn FnMut() -> Result<(), String>) -> Result<(), String> {
+        let Some(tx) = self.send.as_ref() else {
+            return Err("video encoder already finished".into());
+        };
         let start = Instant::now();
         loop {
-            match self.send.as_ref().unwrap().try_send(bytes.clone()) {
+            match tx.try_send(bytes.clone()) {
                 Ok(()) => return Ok(()),
                 Err(mpsc::TrySendError::Full(_)) if start.elapsed() < PUSH_TIMEOUT => {
                     check()?;

@@ -161,10 +161,17 @@ fn inside(dir: &Path, rel: &str) -> Result<PathBuf, String> {
     Ok(real)
 }
 
+fn reserved_kit_path(rel: &str) -> bool {
+    let first = Path::new(rel).components().next().and_then(|c| c.as_os_str().to_str()).unwrap_or("");
+    matches!(first, "kit.toml" | "upstream" | "upstream.previous" | "upstream.next")
+}
+
 /// The kit in `dir`, checked: its declarations pass `cpt process check`, its programs are
 /// in its folder, its requests are TOML.
 pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
-    let text = fs::read_to_string(dir.join("kit.toml")).map_err(|e| format!("{}: {e}", dir.join("kit.toml").display()))?;
+    let manifest_path = inside(dir, "kit.toml")?;
+    let text = cpt_client::files::read_text_at_most(&manifest_path, crate::ext::MAX_CONFIG_TEXT as u64)
+        .map_err(|e| format!("{}: {e}", dir.join("kit.toml").display()))?;
     let k = parse(&text)?;
     if !crate::process::name_ok(&k.name) {
         return Err("kit.toml: name is names of lowercase letters, digits, '-' and '_' joined by '.', at most 63".into());
@@ -182,8 +189,8 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
         if !basenames.insert(base.to_owned()) {
             return Err(format!("kit.toml: two processes are named {}: give them different file names", base.to_string_lossy()));
         }
-        inside(dir, f)?;
-        let t = fs::read_to_string(dir.join(f)).map_err(|e| format!("{f}: {e}"))?;
+        let real = inside(dir, f)?;
+        let t = cpt_client::files::read_text_at_most(&real, crate::ext::MAX_CONFIG_TEXT as u64).map_err(|e| format!("{f}: {e}"))?;
         let r = crate::process::check(&t, None)?;
         if !r.ok {
             return Err(format!("{f}: {}", r.failed.join("; ")));
@@ -202,14 +209,14 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
             .and_then(|c| c.first())
             .and_then(|p| p.as_str())
             .ok_or_else(|| format!("source '{id}': command = [\"<program in the kit>\", ...]"))?;
-        if !rel_ok(prog) {
+        if !rel_ok(prog) || reserved_kit_path(prog) {
             return Err(format!("source '{id}': its program {prog:?} is a path in the kit's folder"));
         }
         if s.contains_key("sha256") {
             return Err(format!("source '{id}': cpt pins the program when it installs it; give no sha256"));
         }
-        inside(dir, prog)?;
-        let sha = crate::runtime::sha256_file(&dir.join(prog)).map_err(|e| format!("source '{id}': {e}"))?;
+        let real = inside(dir, prog)?;
+        let sha = crate::runtime::sha256_file(&real).map_err(|e| format!("source '{id}': {e}"))?;
         sources.push(json!({ "source": id, "program": prog, "sha256": sha }));
     }
     for (what, t) in [("label", &k.request.label), ("connections", &k.request.connections), ("autonomy", &k.request.autonomy)] {
@@ -285,11 +292,11 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
     }
     let mut programs = Vec::new();
     for f in &k.programs {
-        if !rel_ok(f) {
+        if !rel_ok(f) || reserved_kit_path(f) {
             return Err(format!("kit.toml: program {f:?} is a path in the kit's folder, without '..'"));
         }
-        inside(dir, f)?;
-        let sha = crate::runtime::sha256_file(&dir.join(f)).map_err(|e| format!("program {f}: {e}"))?;
+        let real = inside(dir, f)?;
+        let sha = crate::runtime::sha256_file(&real).map_err(|e| format!("program {f}: {e}"))?;
         programs.push(json!({ "program": f, "sha256": sha }));
     }
     let mut skills = Vec::new();
@@ -383,13 +390,14 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
     for f in &k.processes {
         let base = Path::new(f).file_name().ok_or("a process file has no name")?;
         let target = pdir.join(base);
-        let new = fs::read(dir.join(f)).map_err(|e| format!("{}: {e}", dir.join(f).display()))?;
-        if target.exists() && fs::read(&target).ok().as_deref() != Some(&new[..]) {
+        let new =
+            cpt_client::files::read_file_at_most(&dir.join(f), crate::ext::MAX_CONFIG_TEXT as u64).map_err(|e| format!("{}: {e}", dir.join(f).display()))?;
+        if target.exists() && cpt_client::files::read_file_at_most(&target, crate::ext::MAX_CONFIG_TEXT as u64).ok().as_deref() != Some(&new[..]) {
             return Err(format!("{} exists with other content: cpt does not overwrite the operator's declaration", target.display()));
         }
     }
     let sources_path = config.join(crate::matter::SOURCES_FILE);
-    let sources_text = match fs::read_to_string(&sources_path) {
+    let sources_text = match cpt_client::files::read_text_at_most(&sources_path, crate::ext::MAX_CONFIG_TEXT as u64) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{}: {e}", sources_path.display())),
@@ -415,10 +423,10 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
         }
         entries.insert(id.clone(), toml::Value::Table(e));
     }
-    for f in &k.programs {
+    for f in &managed_programs(&k) {
         let target = home.join(f);
-        let new = fs::read(dir.join(f)).map_err(|e| format!("{}: {e}", dir.join(f).display()))?;
-        if target.exists() && fs::read(&target).ok().as_deref() != Some(&new[..]) {
+        let new_sha = crate::runtime::sha256_file(&dir.join(f))?;
+        if target.exists() && crate::runtime::sha256_file(&target).ok().as_deref() != Some(new_sha.as_str()) {
             return Err(format!("{} exists with other content: cpt does not overwrite a program", target.display()));
         }
     }

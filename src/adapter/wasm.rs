@@ -75,7 +75,8 @@ impl WasmModule {
     }
 
     fn with_instance<R>(&self, f: impl FnOnce(&mut Store<StoreLimits>, &wasmi::Instance) -> Result<R, String>) -> Result<R, String> {
-        let mut store = Store::new(&self.engine, StoreLimitsBuilder::new().memory_size(MEMORY_BYTES).build());
+        let mut store =
+            Store::new(&self.engine, StoreLimitsBuilder::new().memory_size(MEMORY_BYTES).memories(1).tables(4).table_elements(65_536).instances(1).build());
         store.limiter(|l| l);
         store.set_fuel(FUEL).map_err(|e| e.to_string())?;
         let linker = <Linker<StoreLimits>>::new(&self.engine);
@@ -223,8 +224,14 @@ impl Adapter for WasmAdapter {
         }
     }
     fn translate_answer(&self, event: &str, out: &mut HookOut) {
-        if let Ok(translated) = self.call::<HookOut>(&Request::TranslateAnswer { event: event.to_owned(), out: out.clone() }) {
-            *out = translated;
+        match self.call::<HookOut>(&Request::TranslateAnswer { event: event.to_owned(), out: out.clone() }) {
+            Ok(translated) => *out = translated,
+            Err(e) if unknown_request(&e, "translate_answer") => {}
+            Err(e) if out.exit != 0 || out.stdout.is_some() => {
+                let reason = format!("the adapter failed to answer the hook event, refusing: {e}");
+                *out = HookOut { stdout: Some(cpt_adapter::fallback_deny(&reason)), stderr: Some(reason), exit: 2 };
+            }
+            Err(_) => {}
         }
     }
     fn install_paths(&self) -> Vec<String> {

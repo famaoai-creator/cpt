@@ -151,8 +151,46 @@ fn persons(rel: &str) -> bool {
     })
 }
 
+fn resolve_no_links(p: &Path) -> Result<PathBuf, String> {
+    let mut cur = PathBuf::new();
+    let mut tail = Vec::new();
+    let mut hit_missing = false;
+    for c in p.components() {
+        if hit_missing {
+            tail.push(c);
+            continue;
+        }
+        cur.push(c);
+        match fs::symlink_metadata(&cur) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                cur.pop();
+                tail.push(c);
+                hit_missing = true;
+            }
+            Err(e) => return Err(format!("{}: {e}", cur.display())),
+        }
+    }
+    let mut base = cur.canonicalize().unwrap_or(cur);
+    for t in tail {
+        base.push(t);
+    }
+    Ok(base)
+}
+
 pub fn parse(text: &str, config: &Path) -> Result<Vec<Update>, String> {
     let f: UpdatesFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    let config_real = resolve_no_links(config)?;
+    let case_insensitive = crate::platform::Facts::host().case_insensitive_paths;
+    let fold = |p: &Path| -> String {
+        let s = p.to_string_lossy().replace('\\', "/");
+        if case_insensitive {
+            s.to_ascii_lowercase()
+        } else {
+            s
+        }
+    };
+    let config_key = fold(&config_real);
     let mut out = Vec::new();
     for (name, r) in f.update {
         let bad = |what: &str| format!("update {name}: {what}");
@@ -163,7 +201,19 @@ pub fn parse(text: &str, config: &Path) -> Result<Vec<Update>, String> {
         if !r.target.is_absolute() || !plain || r.target.file_name().is_none() {
             return Err(bad("target is an absolute path to a file or a folder, without '..'"));
         }
-        let governed = r.target.strip_prefix(config).ok().map(|rel| rel.to_string_lossy().replace('\\', "/"));
+        if fs::symlink_metadata(&r.target).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(bad("target is a link: cpt replaces a file or a folder itself"));
+        }
+        let target_real = resolve_no_links(&r.target).map_err(|e| bad(&e))?;
+        let target_key = fold(&target_real);
+        if config_real.starts_with(&target_real) || config_key.starts_with(&format!("{target_key}/")) {
+            return Err(bad("target holds the operator's config folder: the person installs it"));
+        }
+        let governed = target_real
+            .strip_prefix(&config_real)
+            .ok()
+            .or_else(|| target_key.strip_prefix(&format!("{config_key}/")).map(Path::new))
+            .map(|rel| rel.to_string_lossy().replace('\\', "/"));
         if let Some(rel) = &governed {
             if rel.is_empty() || persons(rel) {
                 return Err(bad(&format!("target {rel:?} is or holds what declares limits or grants, or the rules: the person installs it (cpt ext accept)")));
@@ -287,8 +337,8 @@ pub fn eligible(u: &Update, c: &Candidate, now: i64) -> Result<(), String> {
     if !c.checks_passed {
         return Err(format!("not every required check of {} passed", c.commit));
     }
-    if now - c.merged_at < u.wait {
-        return Err(format!("{} was merged {}s ago; the update waits {}s", c.commit, (now - c.merged_at).max(0), u.wait));
+    if now.saturating_sub(c.merged_at) < u.wait {
+        return Err(format!("{} was merged {}s ago; the update waits {}s", c.commit, now.saturating_sub(c.merged_at).max(0), u.wait));
     }
     if let Some(why) = &c.bad {
         return Err(format!("a later commit marks {} bad: {why}", c.commit));
@@ -383,6 +433,7 @@ fn remove_any(p: &Path) -> Result<(), String> {
 /// Copy the build `src` (a file or a folder of files, modes kept) to the new `dst`.
 fn copy_any(src: &Path, dst: &Path) -> Result<(), String> {
     let mut total = 0u64;
+    let mut files = 0usize;
     let mut todo = vec![(src.to_path_buf(), dst.to_path_buf())];
     while let Some((s, d)) = todo.pop() {
         let m = fs::symlink_metadata(&s).map_err(|e| format!("{}: {e}", s.display()))?;
@@ -394,12 +445,18 @@ fn copy_any(src: &Path, dst: &Path) -> Result<(), String> {
             for e in fs::read_dir(&s).map_err(|e| format!("{}: {e}", s.display()))?.flatten() {
                 todo.push((e.path(), d.join(e.file_name())));
             }
-        } else {
+        } else if m.is_file() {
+            files += 1;
+            if files > MAX_FILES {
+                return Err(format!("{}: a build has at most {MAX_FILES} files", src.display()));
+            }
             total += m.len();
             if total > MAX_BYTES {
                 return Err(format!("{}: a build is at most {} GiB", src.display(), MAX_BYTES >> 30));
             }
             fs::copy(&s, &d).map_err(|e| format!("{} to {}: {e}", s.display(), d.display()))?;
+        } else {
+            return Err(format!("{} is not a regular file", s.display()));
         }
     }
     Ok(())

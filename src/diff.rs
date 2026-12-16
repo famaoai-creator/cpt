@@ -77,8 +77,8 @@ fn take(dir: &Path, skip: &[PathBuf], old: &Snapshot, strict: bool) -> Result<Sn
             let mtime_ns = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
             let sha256 = match old.files.get(&p) {
                 Some(o) if !strict && o.size == size && o.mtime_ns == mtime_ns => o.sha256.clone(),
-                _ => match fs::read(&p) {
-                    Ok(b) => audit::sha256_hex(&b),
+                _ => match cpt_client::sha256_file(&p) {
+                    Ok(h) => h,
                     Err(e) if strict => return Err(format!("cannot settle {}: {e}", p.display())),
                     Err(_) => continue,
                 },
@@ -103,17 +103,10 @@ fn save(path: &Path, s: &Snapshot) -> Result<(), String> {
 
 /// One look at a launch's snapshot at a time (shell commands of one launch end together:
 /// its subagents share it).
-fn hold(state_dir: &Path, run: &str) -> Result<fs::File, String> {
+fn hold(state_dir: &Path, run: &str) -> Result<crate::platform::Locked, String> {
     let dir = state_dir.join("snapshots");
-    fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let f = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(format!("{run}.lock")))
-        .map_err(|e| format!("cannot lock the snapshot: {e}"))?;
-    f.lock().map_err(|e| format!("cannot lock the snapshot: {e}"))?;
-    Ok(f)
+    crate::platform::create_private_dir(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    crate::platform::lock_file(&dir.join(format!("{run}.lock")))
 }
 
 /// Take the starting snapshot of session `run` over `dir`, unless it already has one.
@@ -200,7 +193,7 @@ pub fn settle(root: &Path, state_dir: &Path, run: &str, compartment: &Compartmen
     // life::tidy removes it with the other ended session files.
     if last && !foreign {
         let _ = fs::remove_file(&path);
-    } else {
+    } else if now.files != old.files {
         save(&path, &now)?;
     }
     Ok(tagged)

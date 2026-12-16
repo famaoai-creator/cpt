@@ -1,17 +1,17 @@
 //! Backend-independent retry, receipt and audit policy.
 use super::*;
 pub(super) type Publisher<'a> = dyn Fn(&Value, &str, bool) -> Result<(), String> + 'a;
-pub(super) type RecordedOp<'a> = dyn FnMut(&mut dyn ReceiptBatch) -> Result<Value, String> + 'a;
+pub(super) type RecordedOp<'a> = dyn FnMut(&mut dyn ReceiptBatch) -> Result<Value, crate::CptError> + 'a;
 
 /// All changes below share the same transaction as the user's statements.
 pub(super) trait ReceiptBatch: Backend {
-    fn receipt(&self, tree: &str, key: &str) -> Result<Option<(String, String)>, String>;
-    fn enqueue(&self, tree: &str, id: &str, event: &Value) -> Result<(), String>;
-    fn save(&self, tree: &str, key: &str, digest: &str, answer: &Value) -> Result<(), String>;
+    fn receipt(&self, tree: &str, key: &str) -> Result<Option<(String, String)>, crate::CptError>;
+    fn enqueue(&self, tree: &str, id: &str, event: &Value) -> Result<(), crate::CptError>;
+    fn save(&self, tree: &str, key: &str, digest: &str, answer: &Value) -> Result<(), crate::CptError>;
 }
 pub(super) trait Durable: Backend {
-    fn flush_events(&self, publish: &Publisher, tree: &str) -> Result<(), String>;
-    fn commit_recorded(&mut self, op: &mut RecordedOp<'_>) -> Result<Value, String>;
+    fn flush_events(&self, publish: &Publisher, tree: &str) -> Result<(), crate::CptError>;
+    fn commit_recorded(&mut self, op: &mut RecordedOp<'_>) -> Result<Value, crate::CptError>;
 }
 /// Run after grant, registration and scope checks. Replaying an operator request
 /// with the same ID returns its original answer, even after a lost CLI response.
@@ -54,30 +54,28 @@ fn record_with(db: &mut dyn Durable, publish: &Publisher, root: &Path, r: &Reque
         String::new()
     };
     let id = cpt_client::random_hex(16)?;
-    let mut answer = db
-        .commit_recorded(&mut |b| {
-            if let Some(key) = &r.operation_id {
-                let receipt = b.receipt(&tree, key)?;
-                if let Some((old, answer)) = receipt {
-                    if old != digest {
-                        return Err("operation_id was already used for a different request".into());
-                    }
-                    return serde_json::from_str(&answer).map_err(|e| e.to_string());
+    let mut answer = db.commit_recorded(&mut |b| {
+        if let Some(key) = &r.operation_id {
+            let receipt = b.receipt(&tree, key)?;
+            if let Some((old, answer)) = receipt {
+                if old != digest {
+                    return Err("operation_id was already used for a different request".into());
                 }
+                return Ok(serde_json::from_str(&answer).map_err(|e| e.to_string())?);
             }
-            let mut answer = call_one(b, r)?;
+        }
+        let mut answer = call_one(b, r)?;
 
-            if !(r.op == "migrate" && answer["applied"].as_array().is_some_and(Vec::is_empty)) {
-                let event = audit_event(r, &answer, &id);
-                b.enqueue(&tree, &id, &event)?;
-            }
-            if let Some(key) = &r.operation_id {
-                answer["operation_id"] = json!(key);
-                b.save(&tree, key, &digest, &answer)?;
-            }
-            Ok(answer)
-        })
-        .map_err(|e| if e.ends_with(REFUSED) { crate::CptError::refused(e) } else { e.into() })?;
+        if !(r.op == "migrate" && answer["applied"].as_array().is_some_and(Vec::is_empty)) {
+            let event = audit_event(r, &answer, &id);
+            b.enqueue(&tree, &id, &event)?;
+        }
+        if let Some(key) = &r.operation_id {
+            answer["operation_id"] = json!(key);
+            b.save(&tree, key, &digest, &answer)?;
+        }
+        Ok(answer)
+    })?;
     if let Err(e) = db.flush_events(publish, &tree) {
         answer["audit_pending"] = json!(true);
         if r.op == "migrate" {

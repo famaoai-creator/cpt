@@ -628,17 +628,10 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
 
 /// The lock every write of compartment `id`'s label through cpt takes (`set`, and a rule
 /// closing it at its end: see [`crate::expiry`]); held until the file is dropped.
-pub fn lock(root: &std::path::Path, id: &str) -> Result<std::fs::File, String> {
+pub fn lock(root: &std::path::Path, id: &str) -> Result<crate::platform::Locked, String> {
     let locks = root.join(crate::audit::AUDIT_DIR).join("label");
     crate::platform::create_private_dir(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(locks.join(format!("{id}.lock")))
-        .map_err(|e| format!("{}: {e}", locks.display()))?;
-    lock.lock().map_err(|e| format!("cannot lock {id}'s label: {e}"))?;
-    Ok(lock)
+    crate::platform::lock_file(&locks.join(format!("{id}.lock")))
 }
 
 /// The person writes compartment `id`'s label as `text`, if it holds: it parses, it is still

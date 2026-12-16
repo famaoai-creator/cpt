@@ -402,7 +402,7 @@ pub(crate) fn console_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                 ["revoke", id] => {
                     // The console ends its own grant; the person, or a program by a console
                     // rule (what = ["revoke"]), may end any: it only narrows.
-                    let own = std::env::var(cpt::console::ENV).ok().is_some_and(|v| v.split_once('.').is_some_and(|(i, _)| i == *id));
+                    let own = env_session.is_none() && !under_a_session() && cpt::console::held(&state, root.as_deref()).is_some_and(|g| g.id == *id);
                     let by = if own {
                         "console".to_owned()
                     } else {
@@ -415,6 +415,9 @@ pub(crate) fn console_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                     print_json("cpt.console-revoke/1", &json!({ "grant": id, "revoked": gone }));
                 }
                 [] | ["list"] => {
+                    if env_session.is_some() || under_a_session() {
+                        return Err(CptError::people_only("cpt console list is for the person, not an agent session"));
+                    }
                     let items: Vec<serde_json::Value> = cpt::console::list(&state)
                         .into_iter()
                         .map(|g| json!({ "grant": g.id, "pid": g.pid, "root": g.root, "by": g.by, "created": g.created, "expires": g.expires }))

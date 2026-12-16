@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! `cpt-channel-slack`: the Slack backend of cpt's channels, a program that speaks
 //! `cpt.channel/1` (schemas/cpt.channel-1.schema.json), outside the core: a label's
 //! `kind = "slack"` runs it (from beside cpt), like any operator's program.

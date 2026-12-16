@@ -207,7 +207,7 @@ fn cache_path(state: &Path, c: &CompartmentId) -> PathBuf {
 }
 
 fn cache(state: &Path, c: &CompartmentId) -> BTreeMap<String, Outcome> {
-    fs::read(cache_path(state, c)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    cpt_client::files::read_file_at_most(&cache_path(state, c), 32 << 20).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
 }
 
 fn with_cache<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<String, Outcome>) -> Result<T, crate::CptError>) -> Result<T, crate::CptError> {
@@ -241,7 +241,7 @@ pub fn check(root: &Path, config: &Path, state: &Path, c: &CompartmentId, stage:
         findings.push(Finding {
             filter: "cpt".into(),
             kind: "unchecked".into(),
-            verdict: Verdict::Flag,
+            verdict: weigh(stage, "unchecked"),
             note: format!("larger than {} MiB: not checked", MAX_CONTENT >> 20),
         });
     } else {
@@ -288,7 +288,7 @@ pub fn item(root: &Path, config: &Path, state: &Path, c: &CompartmentId, dir: &P
 
 /// The kinds of finding no rule lets through: what looks like a secret, or could not be
 /// checked against the compartment's secrets. Only the person passes those.
-pub const SECRET_KINDS: &[&str] = &["secret", "company-secret", "secret-unchecked"];
+pub const SECRET_KINDS: &[&str] = &["secret", "company-secret", "secret-unchecked", "unchecked"];
 
 /// Whether a `filter` rule may name `kind` among those it lets through.
 pub fn rule_may_pass(kind: &str) -> Result<(), String> {
@@ -471,7 +471,7 @@ fn weigh(stage: &str, kind: &str) -> Verdict {
     match (stage, kind) {
         ("act" | "send" | "promote", "secret" | "company-secret") => Verdict::Refuse,
         ("act" | "send" | "promote", "card") => Verdict::Hold,
-        ("act" | "send" | "promote" | "fact", "secret-unchecked") => Verdict::Hold,
+        ("act" | "send" | "promote" | "fact", "secret-unchecked" | "unchecked") => Verdict::Hold,
         ("fact", "secret" | "company-secret") => Verdict::Hold,
         _ => Verdict::Flag,
     }
@@ -541,16 +541,41 @@ fn builtin(config: &Path, c: &CompartmentId, stage: &str, content: &[u8]) -> Vec
 /// (U+200E, U+200F), nor the tags of a subdivision flag (after U+1F3F4).
 fn hidden_text(text: &str) -> bool {
     let mut after_flag = false;
+    let mut tag_len: u8 = 0;
     for ch in text.chars() {
         let u = ch as u32;
         match u {
-            0x1F3F4 => after_flag = true,
-            0xE0000..=0xE007F if after_flag => {}
+            0x1F3F4 => {
+                if after_flag {
+                    return true;
+                }
+                after_flag = true;
+                tag_len = 0;
+            }
+            0xE0030..=0xE0039 | 0xE0061..=0xE007A if after_flag => {
+                tag_len += 1;
+                if tag_len > 7 {
+                    return true;
+                }
+            }
+            0xE007F if after_flag => {
+                if !(2..=7).contains(&tag_len) {
+                    return true;
+                }
+                after_flag = false;
+                tag_len = 0;
+            }
             0x200B | 0x2060..=0x2064 | 0x202A..=0x202E | 0x2066..=0x2069 | 0xE0000..=0xE007F => return true,
-            _ => after_flag = false,
+            _ => {
+                if after_flag && tag_len > 0 {
+                    return true;
+                }
+                after_flag = false;
+                tag_len = 0;
+            }
         }
     }
-    false
+    after_flag && tag_len > 0
 }
 
 /// A payment card number: 13 to 19 digits, written whole or in the groups cards are
@@ -652,14 +677,16 @@ fn run_inner(
     if !f.sha256.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&actual)) {
         return Err(format!("filter '{id}': {} is not the pinned program", program.display()));
     }
-    let scratch = state.join("filter").join("scratch").join(format!("{id}-{}-{}", std::process::id(), crate::clock::now_unix()));
-    fs::create_dir_all(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
+    let scratch_base = state.join("filter").join("scratch");
+    crate::platform::create_private_dir(&scratch_base).map_err(|e| format!("{}: {e}", scratch_base.display()))?;
+    let scratch = scratch_base.join(format!("{id}-{}", cpt_client::random_hex(8)?));
+    crate::platform::create_private_dir(&scratch).map_err(|e| format!("{}: {e}", scratch.display()))?;
     let _clean = Cleanup(scratch.clone());
     let content_path = scratch.join("content");
-    fs::write(&content_path, content).map_err(|e| format!("{}: {e}", content_path.display()))?;
+    cpt_client::files::replace_private(&content_path, content).map_err(|e| format!("{}: {e}", content_path.display()))?;
     let req = json!({ "schema": SCHEMA, "stage": stage, "compartment": c, "content": content_path, "meta": meta });
     let req_path = scratch.join("request.json");
-    fs::write(&req_path, req.to_string()).map_err(|e| format!("{}: {e}", req_path.display()))?;
+    cpt_client::files::replace_private(&req_path, req.to_string().as_bytes()).map_err(|e| format!("{}: {e}", req_path.display()))?;
     let folder: Vec<&Path> = program.parent().into_iter().collect();
     let confine = crate::platform::confine_for_request(&[root, config], &folder, &scratch);
     let mut inner = f.command.clone();
@@ -752,5 +779,27 @@ mod tests {
         assert_eq!(kinds("send", "amex 3782 822463 10005"), vec![("card".to_owned(), Verdict::Hold)]);
         // A short mention first does not hide a real token later.
         assert_eq!(kinds("act", &format!("about sk-ant- keys: sk-ant-{}", "x".repeat(30))), vec![("secret".to_owned(), Verdict::Refuse)]);
+        // Leading black flag does not allow arbitrary tag smuggling.
+        assert_eq!(
+            kinds("send", "🏴\u{E0061}\u{E0062}\u{E0063}\u{E0064}\u{E0065}\u{E0066}\u{E0067}\u{E0068}\u{E007F}"),
+            vec![("hidden-text".to_owned(), Verdict::Flag)]
+        );
+        assert_eq!(kinds("send", "🏴\u{E0020}\u{E0061}\u{E007F}"), vec![("hidden-text".to_owned(), Verdict::Flag)]);
+    }
+
+    #[test]
+    fn oversized_content_holds_outbound_stages() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("tree");
+        let cfg = tmp.path().join("cfg");
+        let state = tmp.path().join("state");
+        std::fs::create_dir_all(root.join(crate::audit::AUDIT_DIR)).unwrap();
+        let c = CompartmentId::new("company-b").unwrap();
+        let big = vec![b'a'; MAX_CONTENT + 1];
+        let o = check(&root, &cfg, &state, &c, "send", &big, json!({})).unwrap();
+        assert_eq!(o.verdict, Verdict::Hold);
+        assert_eq!(o.findings[0].kind, "unchecked");
+        let intake = check(&root, &cfg, &state, &c, "intake", &big, json!({})).unwrap();
+        assert_eq!(intake.verdict, Verdict::Flag);
     }
 }

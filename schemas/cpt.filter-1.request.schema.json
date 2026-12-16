@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.filter/1#request",
+  "title": "What cpt passes to an operator's filter program",
+  "description": "Written to request.json inside the filter's scratch folder and passed as the program's last argument (src/filter.rs).",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "stage",
+    "compartment",
+    "content",
+    "meta"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.filter/1"
+    },
+    "stage": {
+      "enum": [
+        "intake",
+        "fact",
+        "act",
+        "send",
+        "promote"
+      ]
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "content": {
+      "type": "string",
+      "description": "Path to the temporary content file inside the filter's scratch folder."
+    },
+    "meta": {
+      "type": "object"
+    }
+  }
+}

@@ -68,25 +68,15 @@ pub fn grant(root: &Path, state: &Path, pid: u32, hours: u64, by: &str) -> Resul
         expires: t + hours * 3600,
     };
     let dir = state.join(DIR);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    write_private(&path(state, &id), serde_json::to_string_pretty(&g).map_err(|e| e.to_string())?.as_bytes())?;
+    crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let p = path(state, &id);
+    cpt_client::files::create_new_private(&p, serde_json::to_string_pretty(&g).map_err(|e| e.to_string())?.as_bytes())
+        .map_err(|e| format!("{}: {e}", p.display()))?;
     crate::audit::append(
         &root,
         &json!({ "tool": "cpt console", "access": "person", "event": "console-grant", "grant": id, "pid": pid, "by": by, "hours": hours, "allowed": true }),
     )?;
     Ok((g, format!("{id}.{secret}")))
-}
-
-fn write_private(p: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write;
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    o.open(p).and_then(|mut f| f.write_all(bytes)).map_err(|e| format!("{}: {e}", p.display()))
 }
 
 /// End grant `id` (the console ends, or the person ends it).
@@ -145,10 +135,9 @@ pub fn held(state: &Path, root: Option<&Path>) -> Option<Grant> {
     if crate::platform::parents(std::process::id(), 1).first() != Some(&g.pid) {
         return None;
     }
-    if let Some(r) = root {
-        if r.canonicalize().ok()? != g.root {
-            return None;
-        }
+    let r = root?;
+    if r.canonicalize().ok()? != g.root {
+        return None;
     }
     Some(g)
 }

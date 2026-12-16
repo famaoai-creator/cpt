@@ -715,12 +715,15 @@ fn verified_effect(c: &Compartment, id: &str, fate: &crate::act::Fate) -> crate:
 fn unheld_after(root: &Path, c: &Compartment, m: &Matter, at: Option<i64>) -> Result<bool, String> {
     let Some(at) = at else { return Ok(false) };
     let scope = format!("matter:{}/{}", c.id, m.id);
-    for l in crate::audit::read(root, None, None)? {
+    let mut found = false;
+    crate::audit::each(root, &mut |l| {
         if l["event"] == "unhold" && l["scope"] == scope && l["time"].as_str().and_then(crate::clock::parse).is_some_and(|t| t > at) {
-            return Ok(true);
+            found = true;
+            return Ok(false);
         }
-    }
-    Ok(false)
+        Ok(true)
+    })?;
+    Ok(found)
 }
 
 /// Whether write `act` of the matter, answered at `at`, said "not yet" (`again_after`, whole
@@ -776,9 +779,9 @@ fn unaccounted_cleared(root: &Path, c: &Compartment, m: &Matter) -> Result<bool,
     let scope = format!("matter:{}/{}", c.id, m.id);
     let mut told = None;
     let mut cleared = false;
-    for l in crate::audit::read(root, None, None)? {
+    crate::audit::each(root, &mut |l| {
         if l["scope"] != scope {
-            continue;
+            return Ok(true);
         }
         let t = l["time"].as_str().and_then(crate::clock::parse);
         if l["event"] == "hold" && l["reason"] == DO_UNACCOUNTABLE {
@@ -790,7 +793,8 @@ fn unaccounted_cleared(root: &Path, c: &Compartment, m: &Matter) -> Result<bool,
                 }
             }
         }
-    }
+        Ok(true)
+    })?;
     Ok(cleared)
 }
 

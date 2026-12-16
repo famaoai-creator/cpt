@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! cpt-console: the person's console for cpt. One model for every face:
 //!
 //! * [`config`]: the settings (`<config>/console.toml`), shared by the GUI and the text views;

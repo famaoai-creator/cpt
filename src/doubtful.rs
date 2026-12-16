@@ -493,12 +493,16 @@ impl Finder {
             }
             return;
         }
-        for p in self.patterns.clone().iter().filter(|p| p.matches(v)) {
+        let mut matched = Vec::new();
+        for p in self.patterns.iter().filter(|p| p.matches(v)) {
             let c = Some(s("compartment")).filter(|c| !c.is_empty()).map(str::to_owned).or_else(|| p.compartment.clone()).unwrap_or_default();
             let mut d = Doubt::new(&p.name, s("event"), &format!("line {seq}"), &c, 0);
             d.why = format!("line {seq} of the audit log (event {}, tool {})", s("event"), s("tool"));
             d.at = at.clone();
             d.seq = Some(seq);
+            matched.push(d);
+        }
+        for d in matched {
             self.found_once(d);
         }
         // A key of an `answer` rule replies or escalates: the next key trying is how it works,
@@ -586,14 +590,12 @@ pub fn tick(root: &Path, config: &Path, state: &Path) -> Result<Vec<String>, Str
     };
     let mut f = Finder { patterns: s.pattern.clone(), ..Default::default() };
     let mut last = from.saturating_sub(1);
-    crate::audit::scan(root, from, &mut |seq, line| {
+    crate::audit::scan_events(root, from, &mut |seq, v| {
         if seq >= end || seq >= from + MAX_TICK_LINES {
             return Ok(false);
         }
         last = seq;
-        if let Ok(v) = serde_json::from_str::<Value>(line) {
-            f.feed(seq, &v);
-        }
+        f.feed(seq, &v);
         Ok(true)
     })?;
     let mut told = Vec::new();

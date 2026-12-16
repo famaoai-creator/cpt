@@ -115,6 +115,11 @@ pub(super) fn events(root: &Path, from: u64, f: &mut dyn FnMut(Value) -> Result<
     visit(root, from, None, &mut None, &mut |_, _, v| f(v))
 }
 
+/// Verified log events starting at the zero-based sequence number.
+pub fn scan_events(root: &Path, from: u64, f: &mut dyn FnMut(u64, Value) -> Result<bool, String>) -> Result<(), String> {
+    visit(root, from, None, &mut None, &mut |seq, _, v| f(seq, v))
+}
+
 /// Verified, newline-terminated lines starting at the zero-based sequence number.
 pub fn scan(root: &Path, from: u64, f: &mut dyn FnMut(u64, &str) -> Result<bool, String>) -> Result<(), String> {
     visit(root, from, None, &mut None, &mut |seq, line, _| f(seq, line))

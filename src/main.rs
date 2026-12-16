@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 use cpt::{audit, find_root, hook, judge, locate, merge_traced, Access, CptError, Location, ROOT_FILE};
 use serde_json::json;
 use std::io::{Read, Write};
@@ -1318,7 +1319,11 @@ fn by_console() -> bool {
 /// read — the process is treated as a session's: what cannot be told apart from a
 /// session does not do a person's operations.
 fn under_a_session() -> bool {
-    !matches!(session_evidence(), SessionEvidence::Outside)
+    under_a_session_for(None)
+}
+
+fn under_a_session_for(target_root: Option<&Path>) -> bool {
+    !matches!(session_evidence_for(target_root), SessionEvidence::Outside)
 }
 
 /// The launch this process says it is (`CPT_RUN`), once it has shown that it is: it holds
@@ -1381,17 +1386,33 @@ fn evidence_of(vars: bool, scan: Option<Result<Vec<u32>, ()>>, chain: impl FnOnc
     }
 }
 
-/// The evidence for this process: its variables, the tree of its current folder, and
-/// its parent processes.
 fn session_evidence() -> SessionEvidence {
+    session_evidence_for(None)
+}
+
+/// The evidence for this process: its variables, the tree of its current folder (and any
+/// explicit target tree), active launches recorded in `state_dir`, and its parent processes.
+fn session_evidence_for(target_root: Option<&Path>) -> SessionEvidence {
     let vars = ["CPT_SESSION", "CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"].iter().any(|v| std::env::var_os(v).is_some());
     let scan = || -> Result<Option<Vec<u32>>, ()> {
+        let mut pids = Vec::new();
+        let mut in_tree = false;
         let cwd = std::env::current_dir().map_err(|_| ())?;
-        let Some(root) = cpt::locate::checked_root(&cwd).map_err(|_| ())? else { return Ok(None) };
-        // A separate alive() probe conflates "not running" with "cannot
-        // inspect". Match unfinished launches against the actual ancestry.
-        let runs = cpt::life::unfinished_runs(&root).map_err(|_| ())?;
-        Ok(Some(runs.into_iter().filter(cpt::life::matches_launch_pid).map(|r| r.pid).collect()))
+        let cwd_root = cpt::locate::checked_root(&cwd).map_err(|_| ())?;
+        for root in cwd_root.as_deref().into_iter().chain(target_root.filter(|r| cwd_root.as_deref() != Some(*r))) {
+            in_tree = true;
+            // A separate alive() probe conflates "not running" with "cannot
+            // inspect". Match unfinished launches against the actual ancestry.
+            let runs = cpt::life::unfinished_runs(root).map_err(|_| ())?;
+            pids.extend(runs.into_iter().filter(cpt::life::matches_launch_pid).map(|r| r.pid));
+        }
+        if let Some(state) = state_dir() {
+            pids.extend(cpt::life::active_launch_pids(&state).map_err(|_| ())?);
+        }
+        if !in_tree && pids.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(pids))
     };
     evidence_of(vars, if vars { None } else { scan().transpose() }, || cpt::platform::ancestry(std::process::id(), 64))
 }

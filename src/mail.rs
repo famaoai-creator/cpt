@@ -149,16 +149,16 @@ pub fn send(root: &Path, compartment: &CompartmentId, from: &str, from_name: &st
         carries: origin::of_session(root, from)?,
     };
     let d = dir(root, to).join("new");
-    fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-    let tmp = d.join(format!(".{id}.tmp"));
-    fs::write(&tmp, serde_json::to_vec(&m).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    crate::platform::create_private_dir(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    let bytes = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
     // Recorded before it can be read, so a received message always has its send.
     audit::append(
         root,
         &json!({ "tool": "cpt talk", "access": "talk", "event": "sent", "run": from, "to": to, "message": id,
                  "session": compartment, "compartment": compartment, "text_sha256": audit::sha256_hex(text.as_bytes()) }),
     )?;
-    fs::rename(&tmp, d.join(format!("{id}.json"))).map_err(|e| e.to_string())?;
+    let dst = d.join(format!("{id}.json"));
+    cpt_client::files::create_new_private(&dst, &bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
     Ok(id)
 }
 
@@ -328,16 +328,16 @@ pub fn tell(root: &Path, to: &str, text: &str, carries: &Origin, by: &str) -> Re
         carries: carries.clone(),
     };
     let d = dir(root, to).join("new");
-    fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
-    let tmp = d.join(format!(".{id}.tmp"));
-    fs::write(&tmp, serde_json::to_vec(&m).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", tmp.display()))?;
+    crate::platform::create_private_dir(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    let bytes = serde_json::to_vec(&m).map_err(|e| e.to_string())?;
     audit::append(
         root,
         &json!({ "tool": "cpt tell", "access": "talk", "event": "sent", "run": OUTSIDE, "to": to, "message": id, "by": by,
                  "session": r.compartment, "compartment": r.compartment, "carries": carries,
                  "text_sha256": audit::sha256_hex(text.as_bytes()) }),
     )?;
-    fs::rename(&tmp, d.join(format!("{id}.json"))).map_err(|e| e.to_string())?;
+    let dst = d.join(format!("{id}.json"));
+    cpt_client::files::create_new_private(&dst, &bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
     Ok(id)
 }
 

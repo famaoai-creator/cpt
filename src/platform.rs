@@ -235,6 +235,22 @@ fn unix_process_exists(pid: u32) -> bool {
     rustix::process::test_kill_process(pid) != Err(rustix::io::Errno::SRCH)
 }
 
+/// Whether the OS positively says `pid` is gone (POSIX `ESRCH`). When the OS cannot tell
+/// (e.g. non-Unix or permission error), returns `false` (conservative).
+pub(crate) fn pid_definitely_gone(pid: u32) -> bool {
+    if pid == 0 {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        !unix_process_exists(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
 /// Whether process `pid` runs on this machine (a zombie does not).
 pub fn alive(pid: u32) -> bool {
     if pid == 0 {

@@ -287,10 +287,10 @@ pub fn pptx_slide_count(input: &[u8]) -> Result<usize, String> {
     let mut zip = zip::ZipArchive::new(std::io::Cursor::new(input)).map_err(|e| format!("input is not a readable zip package: {e}"))?;
     let mut presentation = None;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
+        let entry = zip.by_index(i).map_err(|e| e.to_string())?;
         if entry.name().map_err(|e| e.to_string())? == "ppt/presentation.xml" {
-            let mut text = String::new();
-            std::io::Read::read_to_string(&mut entry, &mut text).map_err(|e| e.to_string())?;
+            let bytes = cpt_client::files::read_at_most(entry, 16 << 20).map_err(|e| e.to_string())?;
+            let text = String::from_utf8(bytes).map_err(|_| "ppt/presentation.xml is not UTF-8".to_owned())?;
             presentation = Some(text);
             break;
         }

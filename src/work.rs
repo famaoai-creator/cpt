@@ -438,20 +438,13 @@ pub fn check_result(p: &Place, id: &str, criterion: usize, ok: bool, output: &st
     append(&p.root, &p.compartment, id, "evidence", by, json!({ "criterion": criterion, "result": ev }))
 }
 
-pub(crate) fn lock_acceptance(p: &Place, id: &str) -> Result<std::fs::File, String> {
+pub(crate) fn lock_acceptance(p: &Place, id: &str) -> Result<crate::platform::Locked, String> {
     if !id.strip_prefix('w').is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())) {
         return Err("invalid Work ID".into());
     }
     let dir = p.root.join(crate::audit::AUDIT_DIR).join("acceptance");
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(format!("{}-{id}.lock", p.compartment)))
-        .map_err(|err| err.to_string())?;
-    file.lock().map_err(|err| err.to_string())?;
-    Ok(file)
+    crate::platform::lock_file(&dir.join(format!("{}-{id}.lock", p.compartment)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -493,7 +486,7 @@ pub fn verdict(p: &Place, id: &str, v: Verdict, note: &str, by: &str) -> Result<
     verdict_locked(p, id, v, note, by, &acceptance)
 }
 
-pub(crate) fn verdict_locked(p: &Place, id: &str, v: Verdict, note: &str, by: &str, _acceptance: &std::fs::File) -> Result<Vec<PathBuf>, String> {
+pub(crate) fn verdict_locked(p: &Place, id: &str, v: Verdict, note: &str, by: &str, _acceptance: &crate::platform::Locked) -> Result<Vec<PathBuf>, String> {
     let w = get(p, id)?;
     if w.status != Status::Delivered {
         return Err(format!("{id} is {:?}; only delivered work gets a verdict", w.status).to_lowercase());

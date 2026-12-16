@@ -262,11 +262,15 @@ pub fn plan(root: &Path, folders: crate::backup::Folders, generation: &str, mode
 
     let agreements = crate::agreement::load(root)?;
     // Agreements disposed of since the generation was made: their parts never come back.
-    let disposed: BTreeSet<String> = crate::audit::read(root, None, None)?
-        .iter()
-        .filter(|l| l["access"] == "dispose" && l["seq"].as_u64().is_some_and(|s| s > seq))
-        .filter_map(|l| l["agreement"].as_str().map(str::to_owned))
-        .collect();
+    let mut disposed: BTreeSet<String> = BTreeSet::new();
+    crate::audit::each(root, &mut |l| {
+        if l["access"] == "dispose" && l["seq"].as_u64().is_some_and(|s| s > seq) {
+            if let Some(a) = l["agreement"].as_str() {
+                disposed.insert(a.to_owned());
+            }
+        }
+        Ok(true)
+    })?;
 
     let mut p = Plan {
         schema: PLAN_SCHEMA,
@@ -501,45 +505,52 @@ fn running(root: &Path, c: &CompartmentId) -> Result<Option<String>, String> {
     Ok(crate::life::runs(root)?.into_iter().find(|r| &r.compartment == c && r.status == crate::life::RunStatus::Running).map(|r| r.run))
 }
 
-/// A temporary name beside `target`, for a whole copy before it is put in place.
-fn temp_beside(target: &Path, n: usize) -> PathBuf {
-    let name = target.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
-    target.with_file_name(format!(".{name}.cpt-restore-{}-{n}", std::process::id()))
-}
-
-/// Put `bytes` at `target` in the compartment's folder `dir`: whole, under a temporary name
-/// first. `overwrite`: renamed over what is there; otherwise linked in place only if nothing
-/// is there (one step), and `false` when something is. A folder on the way that leads out of
-/// `dir` (a link) is refused: nothing is written outside the compartment.
-fn put(dir: &Path, target: &Path, bytes: &[u8], overwrite: bool, n: usize) -> Result<bool, String> {
+fn ensure_no_symlink_dirs(base: &Path, target: &Path) -> Result<PathBuf, String> {
+    let rel = target.strip_prefix(base).map_err(|_| format!("{} is outside {}", target.display(), base.display()))?;
+    if let Some(rel_parent) = rel.parent() {
+        let mut cur = base.to_path_buf();
+        for c in rel_parent.components() {
+            let std::path::Component::Normal(part) = c else {
+                return Err(format!("{}: invalid path component", target.display()));
+            };
+            cur.push(part);
+            match fs::symlink_metadata(&cur) {
+                Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+                    return Err(format!("{} leads out of the compartment's folder (a link): nothing is written there", cur.display()));
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    fs::create_dir(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
+                }
+                Err(e) => return Err(format!("{}: {e}", cur.display())),
+            }
+        }
+    }
     let parent = target.parent().ok_or("no folder")?;
-    fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-    let (real, home) = (parent.canonicalize().map_err(|e| e.to_string())?, dir.canonicalize().map_err(|e| e.to_string())?);
+    let (real, home) = (parent.canonicalize().map_err(|e| e.to_string())?, base.canonicalize().map_err(|e| e.to_string())?);
     if !real.starts_with(&home) {
         return Err(format!("{} leads out of the compartment's folder (a link): nothing is written there", parent.display()));
     }
-    let tmp = temp_beside(target, n);
-    fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
-    let r = if overwrite {
-        fs::rename(&tmp, target).map(|_| true)
+    Ok(real)
+}
+
+/// Put `bytes` at `target` in the compartment's folder `dir`: whole, via atomic replace or
+/// create_new. `overwrite`: replaced atomically over what is there; otherwise created only
+/// where nothing is there (`false` when something is). A folder on the way that leads out
+/// of `dir` (a link) is refused: nothing is written outside the compartment.
+fn put(dir: &Path, target: &Path, bytes: &[u8], overwrite: bool) -> Result<bool, String> {
+    let real_parent = ensure_no_symlink_dirs(dir, target)?;
+    let name = target.file_name().ok_or("no file name")?;
+    let dest = real_parent.join(name);
+    if overwrite {
+        cpt_client::files::replace(&dest, bytes).map(|()| true).map_err(|e| format!("{}: {e}", target.display()))
     } else {
-        let linked = match fs::hard_link(&tmp, target) {
+        match cpt_client::files::create_new(&dest, bytes) {
             Ok(()) => Ok(true),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-            // A file system without links: created only where nothing is, all the same.
-            Err(_) => match fs::OpenOptions::new().write(true).create_new(true).open(target) {
-                Ok(mut f) => std::io::Write::write_all(&mut f, bytes).map(|_| true),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-                Err(e) => Err(e),
-            },
-        };
-        let _ = fs::remove_file(&tmp);
-        linked
-    };
-    if r.is_err() {
-        let _ = fs::remove_file(&tmp);
+            Err(e) => Err(format!("{}: {e}", target.display())),
+        }
     }
-    r.map_err(|e| format!("{}: {e}", target.display()))
 }
 
 /// Restore what `p` plans, decided by `by`. Under the label lock of the compartment it goes
@@ -631,7 +642,7 @@ pub fn restore(root: &Path, folders: crate::backup::Folders, p: &Plan, by: &str)
                  "mode": p.mode, "placed": p.place.iter().map(Placed::shown).collect::<Vec<_>>(), "removed": p.remove,
                  "refused": p.refused.len(), "before": out.before, "reopens": p.reopens, "by": by }),
     )?;
-    for (n, x) in p.place.iter().enumerate() {
+    for x in &p.place {
         if x.path == crate::LABEL_FILE {
             continue; // the label goes last, below
         }
@@ -645,7 +656,7 @@ pub fn restore(root: &Path, folders: crate::backup::Folders, p: &Plan, by: &str)
         }
         // An agent's memory never goes over what is there; whole replacements do.
         let overwrite = x.agent.is_none() && (x.how == How::Replace || marks);
-        let placed = put(&base, &base.join(&x.path), &bytes, overwrite, n)?;
+        let placed = put(&base, &base.join(&x.path), &bytes, overwrite)?;
         match (placed, x.how) {
             (false, _) => out.kept.push(Refused { path: x.shown(), why: "appeared meanwhile: left as it is".into() }),
             (true, How::Beside) => out.beside.push(x.shown()),
@@ -653,16 +664,27 @@ pub fn restore(root: &Path, folders: crate::backup::Folders, p: &Plan, by: &str)
         }
     }
     for rel in &p.remove {
-        let f = dir.join(rel);
-        if f.is_file() {
-            fs::remove_file(&f).map_err(|e| format!("{}: {e}", f.display()))?;
+        let mut cur = dir.to_path_buf();
+        let mut safe = true;
+        for c in Path::new(rel).components() {
+            let std::path::Component::Normal(part) = c else {
+                safe = false;
+                break;
+            };
+            cur.push(part);
+            if fs::symlink_metadata(&cur).is_ok_and(|m| m.file_type().is_symlink()) {
+                return Err(crate::CptError::refused(format!("{} is a link: not removed", cur.display())));
+            }
+        }
+        if safe && fs::symlink_metadata(&cur).is_ok_and(|m| m.is_file()) {
+            fs::remove_file(&cur).map_err(|e| format!("{}: {e}", cur.display()))?;
         }
         out.removed.push(rel.clone());
     }
     // The label last: it says active again (the generation's), or the new name's.
     if marks {
         let bytes = p.label_bytes.clone().ok_or("the generation holds no label")?;
-        put(dir, &dir.join(crate::LABEL_FILE), &bytes, true, usize::MAX)?;
+        put(dir, &dir.join(crate::LABEL_FILE), &bytes, true)?;
         crate::audit::append(
             root,
             &json!({ "tool": "cpt restore", "access": "compartment", "event": "restored", "allowed": true, "compartment": p.into,

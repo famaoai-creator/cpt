@@ -159,7 +159,11 @@ pub fn new_compartment_ending(parent: &Path, id: &CompartmentId, by: &str, ends:
             text.push_str(&format!("end = {}\n", serde_json::to_string(&ends.end).map_err(|e| e.to_string())?));
         }
         Label::parse(&text)?;
-        fs::write(&label, text).map_err(|e| format!("cannot write {}: {e}", label.display()))?;
+        match cpt_client::files::create_new(&label, text.as_bytes()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(dir),
+            Err(e) => return Err(format!("cannot write {}: {e}", label.display())),
+        }
         event(
             &root,
             json!({ "tool": "cpt new", "access": "compartment", "event": "new", "compartment": id, "by": by,
@@ -184,7 +188,7 @@ pub(crate) fn set_status(dir: &Path, status: Status) -> Result<(), String> {
     }
     let new = lines.join("\n") + "\n";
     Label::parse(&new).map_err(|e| format!("cannot set the status of {}: {e}", path.display()))?;
-    fs::write(&path, new).map_err(|e| format!("cannot write {}: {e}", path.display()))
+    cpt_client::files::replace(&path, new.as_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 
 /// What `cpt close` did.
@@ -326,6 +330,66 @@ pub struct Run {
 /// Record that session `run` starts in compartment `id` with LLM `llm`, as process `pid`.
 pub fn start(root: &Path, id: &CompartmentId, run: &str, llm: &str, pid: u32) -> Result<(), String> {
     start_with(root, id, run, llm, pid, serde_json::Map::new())
+}
+
+const ACTIVE_LAUNCHES_DIR: &str = "active-launches";
+
+fn active_launch_file(state: &Path, run: &str) -> Option<PathBuf> {
+    if !cpt_client::name::id_ok(run) {
+        return None;
+    }
+    let name = if run.bytes().all(|b| !b.is_ascii_uppercase()) {
+        format!("{run}.json")
+    } else {
+        format!("{}-{}.json", run.to_ascii_lowercase(), &crate::audit::sha256_hex(run.as_bytes())[..8])
+    };
+    Some(state.join(ACTIVE_LAUNCHES_DIR).join(name))
+}
+
+pub fn record_active_launch(state: &Path, root: &Path, run: &str, pid: u32, pid_started: Option<&str>) -> Result<(), String> {
+    let Some(file) = active_launch_file(state, run) else { return Ok(()) };
+    if let Some(dir) = file.parent() {
+        crate::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
+    let body = json!({ "run": run, "pid": pid, "pid_started": pid_started, "root": root });
+    cpt_client::files::replace_private(&file, body.to_string().as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+pub fn clear_active_launch(state: &Path, run: &str) {
+    if let Some(file) = active_launch_file(state, run) {
+        let _ = fs::remove_file(file);
+    }
+}
+
+/// PIDs of live launches recorded under `state/active-launches/` (across all managed trees),
+/// failing closed on unreadable or malformed marker files.
+pub fn active_launch_pids(state: &Path) -> Result<Vec<u32>, String> {
+    let dir = state.join(ACTIVE_LAUNCHES_DIR);
+    let rd = match fs::read_dir(&dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", dir.display())),
+    };
+    let mut pids = Vec::new();
+    for entry in rd {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let path = entry.path();
+        let text = cpt_client::files::read_text_at_most(&path, 65_536).map_err(|e| format!("{}: {e}", path.display()))?;
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let pid = v["pid"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("{}: missing pid", path.display()))?;
+        let pid_started = v["pid_started"].as_str();
+        if crate::platform::pid_definitely_gone(pid) || !same_process(pid_started, || process_started(pid)) {
+            let _ = fs::remove_file(&path);
+            continue;
+        }
+        pids.push(pid);
+    }
+    Ok(pids)
 }
 
 /// [`start`], with more about the launch (its agent, the agent's folder, model and effort:
@@ -546,7 +610,11 @@ pub(crate) fn record_end(root: &Path, state: Option<&Path>, l: &Run, reason: &st
     } else if origin::foreign(root, &l.compartment, &l.run)? {
         return Err(format!("cannot settle session {} without its state directory", l.run));
     }
-    end(root, &l.run, reason)
+    end(root, &l.run, reason)?;
+    if let Some(state) = state {
+        clear_active_launch(state, &l.run);
+    }
+    Ok(())
 }
 
 /// Stop the groups of `peers` (each heads its own, by the pid its launch recorded): asked
@@ -623,6 +691,9 @@ pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Resul
             }
             if let Some(reason) = entry.pending_end {
                 event(root, json!({ "tool": "cpt run", "access": "session", "event": "end", "compartment": id, "run": r.run, "reason": reason }))?;
+                if let Some(state) = state_dir {
+                    clear_active_launch(state, &r.run);
+                }
                 continue;
             }
             event(
@@ -630,6 +701,9 @@ pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Resul
                 json!({ "tool": "cpt run", "access": "session", "event": "aborted", "compartment": id, "run": r.run,
                         "reason": "the process ended without a SessionEnd" }),
             )?;
+            if let Some(state) = state_dir {
+                clear_active_launch(state, &r.run);
+            }
             gone.push(r.run);
         }
     }
@@ -705,17 +779,28 @@ pub fn tidy(root: &Path, state_dir: &Path, days: i64) -> Result<usize, String> {
             any |= fs::remove_file(f).is_ok();
         }
         any |= fs::remove_dir_all(root.join(audit::AUDIT_DIR).join("mail").join(&run)).is_ok();
+        clear_active_launch(state_dir, &run);
         n += usize::from(any);
     }
     let stale = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 86_400);
-    for dir in [state_dir.join("snapshots"), root.join(audit::AUDIT_DIR)] {
+    for dir in [
+        state_dir.to_path_buf(),
+        state_dir.join("snapshots"),
+        state_dir.join("autonomy"),
+        state_dir.join("intake"),
+        state_dir.join("helpers"),
+        state_dir.join("console"),
+        state_dir.join(ACTIVE_LAUNCHES_DIR),
+        root.join(audit::AUDIT_DIR),
+    ] {
         for e in fs::read_dir(&dir).into_iter().flatten().flatten() {
             let name = e.file_name().to_string_lossy().into_owned();
-            if (name.ends_with(".tmp") || name.starts_with("index.build.")) && stale(&e.path()) {
+            if ((name.starts_with(".cpt-") && name.ends_with(".tmp")) || name.ends_with(".tmp") || name.starts_with("index.build.")) && stale(&e.path()) {
                 let _ = fs::remove_file(e.path());
             }
         }
     }
+    let _ = active_launch_pids(state_dir);
     Ok(n)
 }
 
