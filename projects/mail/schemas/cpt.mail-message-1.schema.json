@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mail-message/1",
+  "title": "One mail message",
+  "x-owner": "projects/mail",
+  "type": "object",
+  "required": ["schema", "provider", "message"],
+  "properties": {
+    "schema": {"const": "cpt.mail-message/1"},
+    "provider": {"type": "string"},
+    "message": {"type": "object", "required": ["id", "thread_id", "from", "to", "subject", "date_unix", "body"]}
+  },
+  "additionalProperties": true
+}

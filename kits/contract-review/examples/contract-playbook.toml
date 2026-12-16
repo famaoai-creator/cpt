@@ -1,0 +1,10 @@
+schema = "cpt.contract-playbook/1"
+name = "default"
+description = "Example customer contract playbook"
+review_sections = ["Clause map", "Issues", "Questions", "Redline guidance", "Human judgment"]
+required_clauses = ["confidentiality", "data protection", "termination", "liability cap", "governing law"]
+prohibited_clauses = ["unlimited liability", "unilateral change without notice", "broad customer data license", "personal data sale"]
+fallback_positions = { liability_cap = "12 months fees", termination_notice = "30 days" }
+escalate_when = ["litigation threat", "regulated personal data", "government contract", "exclusive license"]
+disclosure_boundary = "Do not disclose other customers, internal incidents, security details, negotiation strategy or unrelated personal data."
+severity_names = ["critical", "high", "medium", "low"]

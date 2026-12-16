@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.calendar-snapshot/1",
+  "title": "Calendar snapshot result",
+  "description": "One cpt-mediated calendar read written atomically as a fresh snapshot.",
+  "x-owner": "projects/calendar",
+  "type": "object",
+  "required": ["schema", "status", "compartment", "connection", "calendar_id", "output", "generated_at_unix", "events"],
+  "properties": {
+    "schema": {"const": "cpt.calendar-snapshot/1"},
+    "status": {"type": "string"},
+    "compartment": {"type": "string"},
+    "connection": {"type": "string"},
+    "calendar_id": {"type": "string"},
+    "output": {"type": "string"},
+    "generated_at_unix": {"type": "integer"},
+    "events": {"type": "integer"},
+    "sha256": {"type": "string"},
+    "error": {"type": "string"}
+  },
+  "additionalProperties": true
+}

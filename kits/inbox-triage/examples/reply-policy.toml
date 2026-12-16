@@ -1,0 +1,11 @@
+schema = "cpt.reply-policy/1"
+name = "default"
+description = "Example customer reply policy"
+language = "ja"
+required_sections = ["Triage", "Proposed reply", "Facts used", "Open questions", "Human review"]
+tone = "concise, factual, no promises beyond the cited evidence"
+forbidden_phrases = [" guaranteed", "100%", "no risk"]
+escalate_when = ["legal threat", "security incident", "payment dispute", "personal data deletion"]
+allowed_facts = ["this compartment's accepted works", "this compartment's knowledge", "the incoming message itself"]
+disclosure_boundary = "Do not disclose other customers, internal incidents, credentials, unpublished prices or personal data unrelated to the requester."
+human_review = "required-before-send"

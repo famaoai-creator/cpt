@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.audit-verify/1",
+  "title": "cpt audit verify result",
+  "description": "Result of recomputing the audit log hash chain and rebuilding its index. Exit 1 with ok=false means the log does not verify.",
+  "x-owner": "core",
+  "type": "object",
+  "required": ["schema", "ok", "log"],
+  "properties": {
+    "schema": {"const": "cpt.audit-verify/1"},
+    "ok": {"type": "boolean"},
+    "log": {"type": "string"},
+    "lines": {"type": "integer"},
+    "head": {"type": ["string", "null"]},
+    "sealed_segments": {"type": "integer"},
+    "kept_segments": {"type": "integer"},
+    "error": {"type": "string"}
+  },
+  "additionalProperties": true
+}

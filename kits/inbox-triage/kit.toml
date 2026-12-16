@@ -1,0 +1,36 @@
+schema = "cpt.kit/2"
+name = "inbox-triage"
+version = 1
+description = "Inbox triage and reply drafting: a mail or inquiry dropped in inbox/mail opens one reply Work; the writer reads it with the compartment's reply policy and knowledge, drafts a bounded reply pack, the checker reviews it, reply-lint checks the deterministic rules, and only a person (or their explicit rule) sends anything through Connections."
+skills = ["skills/reply-writer", "skills/reply-check"]
+programs = ["bin/cpt_client.py", "bin/reply-lint.py"]
+
+[requires]
+"cpt.reply-policy/1" = { need = "required", why = "who may be answered, required sections, tone, forbidden claims, escalation and disclosure limits" }
+
+[request]
+label = """
+[intake.mail]
+kind = "drop"
+
+[recipe.reply]
+on = ["mail"]
+goal = "Read the mail or inquiry {path}. Triage it by the compartment's cpt.reply-policy definition, use only this compartment's knowledge and cited evidence, and write a reply pack with a proposed draft for human review. Do not send anything. {why}"
+artifact = ["work/replies/{sid}.md"]
+run = "reply-writer"
+review = "reply-check"
+rounds = 2
+daily = 20
+
+[role.reply-writer]
+write = ["work/replies"]
+shell = false
+connections = []
+skills = ["reply-writer"]
+
+[role.reply-check]
+write = []
+shell = false
+connections = []
+skills = ["reply-check"]
+"""

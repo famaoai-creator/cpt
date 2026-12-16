@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.offboarding-policy/1",
+  "title": "Customer offboarding policy",
+  "x-owner": "kits/customer-offboarding",
+  "type": "object",
+  "required": ["schema", "name", "required_sections", "inventory_categories", "required_evidence"],
+  "properties": {
+    "schema": {"const": "cpt.offboarding-policy/1"},
+    "name": {"type": "string"},
+    "description": {"type": "string"},
+    "required_sections": {"type": "array", "items": {"type": "string"}},
+    "inventory_categories": {"type": "array", "items": {"type": "string"}},
+    "required_evidence": {"type": "array", "items": {"type": "string"}},
+    "retention_boundary": {"type": "string"},
+    "close_requires": {"type": "array", "items": {"type": "string"}}
+  },
+  "additionalProperties": true
+}

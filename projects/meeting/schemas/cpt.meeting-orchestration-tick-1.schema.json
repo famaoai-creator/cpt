@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-orchestration-tick/1",
+  "title": "Meeting orchestration tick",
+  "description": "One projects/meeting tick: capture decisions, transcription progress and transcript intake publication for calendar events.",
+  "x-owner": "projects/meeting",
+  "type": "object",
+  "required": ["schema", "live", "compartment", "source", "items"],
+  "properties": {
+    "schema": {"const": "cpt.meeting-orchestration-tick/1"},
+    "live": {"type": "boolean"},
+    "compartment": {"type": "string"},
+    "source": {"type": "string"},
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["event", "status"],
+        "properties": {
+          "event": {"type": "string"},
+          "status": {"type": "string"},
+          "capture": {"type": "object"},
+          "transcript": {"type": "object"},
+          "intake": {"type": "object"},
+          "error": {"type": "string"}
+        },
+        "additionalProperties": true
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,37 @@
+schema = "cpt.kit/2"
+name = "deliverable-factory"
+version = 1
+description = "Generic deliverable production: a brief dropped in inbox/briefs opens one deliverable Work; the writer makes an outline and Markdown draft by the compartment's format and cited materials, deterministic deliverable-lint checks it, render-deliverable renders reviewed Markdown through cpt document render to PPTX/DOCX/XLSX/PDF, and release or sending stays with human review or an explicit rule."
+skills = ["skills/deliverable-writer", "skills/deliverable-check"]
+programs = ["bin/cpt_client.py", "bin/deliverable-lint.py", "bin/render-deliverable.py"]
+
+[requires]
+"cpt.deliverable-format/1" = { need = "required", why = "document type, sections, citation, rendering and release rules" }
+"cpt.design/1" = { need = "optional", why = "colors, fonts and logo rules for rendered deliverables" }
+
+[request]
+label = """
+[intake.briefs]
+kind = "drop"
+
+[recipe.deliverable]
+on = ["briefs"]
+goal = "Read the deliverable brief {path}. Make the outline, draft and evidence ledger required by this compartment's cpt.deliverable-format definition. Use only cited materials from this compartment. Write the reviewable Markdown deliverable pack; do not release or send it. {why}"
+artifact = ["work/deliverables/{sid}.md"]
+run = "deliverable-writer"
+review = "deliverable-check"
+rounds = 2
+daily = 10
+
+[role.deliverable-writer]
+write = ["work/deliverables"]
+shell = false
+connections = []
+skills = ["deliverable-writer"]
+
+[role.deliverable-check]
+write = []
+shell = false
+connections = []
+skills = ["deliverable-check"]
+"""

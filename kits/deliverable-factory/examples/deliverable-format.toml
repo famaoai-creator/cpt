@@ -1,0 +1,10 @@
+schema = "cpt.deliverable-format/1"
+name = "proposal"
+description = "Example proposal deliverable format"
+deliverable = "proposal"
+language = "ja"
+required_sections = ["Brief", "Outline", "Draft", "Evidence", "Review"]
+render_targets = ["pptx", "docx", "pdf"]
+citation_required = true
+source_rule = "Use only this compartment's brief, accepted works, knowledge and files explicitly named in the brief."
+release_rule = "A human reviews the rendered artifact before release or sending."

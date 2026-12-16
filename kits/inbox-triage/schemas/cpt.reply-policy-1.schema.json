@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.reply-policy/1",
+  "title": "Inbox reply policy",
+  "description": "Compartment-specific rules for inbox triage and reply drafting. The core stores it as a definition; kits/inbox-triage interprets it.",
+  "x-owner": "kits/inbox-triage",
+  "type": "object",
+  "required": ["schema", "name", "required_sections"],
+  "properties": {
+    "schema": {"const": "cpt.reply-policy/1"},
+    "name": {"type": "string"},
+    "description": {"type": "string"},
+    "language": {"type": "string"},
+    "required_sections": {"type": "array", "items": {"type": "string"}},
+    "tone": {"type": "string"},
+    "forbidden_phrases": {"type": "array", "items": {"type": "string"}},
+    "escalate_when": {"type": "array", "items": {"type": "string"}},
+    "allowed_facts": {"type": "array", "items": {"type": "string"}},
+    "disclosure_boundary": {"type": "string"},
+    "human_review": {"type": "string", "enum": ["required", "required-before-send"]}
+  },
+  "additionalProperties": true
+}

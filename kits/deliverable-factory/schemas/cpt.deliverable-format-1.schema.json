@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.deliverable-format/1",
+  "title": "Deliverable format definition",
+  "x-owner": "kits/deliverable-factory",
+  "type": "object",
+  "required": ["schema", "name", "deliverable", "required_sections"],
+  "properties": {
+    "schema": {"const": "cpt.deliverable-format/1"},
+    "name": {"type": "string"},
+    "description": {"type": "string"},
+    "deliverable": {"type": "string"},
+    "language": {"type": "string"},
+    "required_sections": {"type": "array", "items": {"type": "string"}},
+    "render_targets": {"type": "array", "items": {"type": "string", "enum": ["pptx", "docx", "xlsx", "pdf"]}},
+    "citation_required": {"type": "boolean"},
+    "source_rule": {"type": "string"},
+    "release_rule": {"type": "string"}
+  },
+  "additionalProperties": true
+}

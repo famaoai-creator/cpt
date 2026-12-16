@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.contract-playbook/1",
+  "title": "Contract review playbook",
+  "x-owner": "kits/contract-review",
+  "type": "object",
+  "required": ["schema", "name", "review_sections", "required_clauses", "prohibited_clauses"],
+  "properties": {
+    "schema": {"const": "cpt.contract-playbook/1"},
+    "name": {"type": "string"},
+    "description": {"type": "string"},
+    "review_sections": {"type": "array", "items": {"type": "string"}},
+    "required_clauses": {"type": "array", "items": {"type": "string"}},
+    "prohibited_clauses": {"type": "array", "items": {"type": "string"}},
+    "fallback_positions": {"type": "object"},
+    "escalate_when": {"type": "array", "items": {"type": "string"}},
+    "disclosure_boundary": {"type": "string"},
+    "severity_names": {"type": "array", "items": {"type": "string"}}
+  },
+  "additionalProperties": true
+}

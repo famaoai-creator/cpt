@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.deliverable-lint/1",
+  "title": "Deliverable lint result",
+  "x-owner": "kits/deliverable-factory",
+  "type": "object",
+  "required": ["schema", "ok", "findings"],
+  "properties": {
+    "schema": {"const": "cpt.deliverable-lint/1"},
+    "ok": {"type": "boolean"},
+    "findings": {"type": "array", "items": {"type": "object", "required": ["rule", "message"], "properties": {"rule": {"type": "string"}, "message": {"type": "string"}, "line": {"type": "integer"}}, "additionalProperties": true}}
+  },
+  "additionalProperties": true
+}

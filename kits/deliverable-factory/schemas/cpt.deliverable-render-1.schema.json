@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.deliverable-render/1",
+  "title": "Deliverable render result",
+  "x-owner": "kits/deliverable-factory",
+  "type": "object",
+  "required": ["schema", "ok", "input", "output", "target"],
+  "properties": {
+    "schema": {"const": "cpt.deliverable-render/1"},
+    "ok": {"type": "boolean"},
+    "input": {"type": "string"},
+    "output": {"type": "string"},
+    "target": {"type": "string"},
+    "document": {"type": "object"}
+  },
+  "additionalProperties": true
+}

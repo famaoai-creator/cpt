@@ -1,0 +1,36 @@
+schema = "cpt.kit/2"
+name = "customer-offboarding"
+version = 1
+description = "Customer or contract offboarding: an offboarding notice opens one inventory and handover Work; the planner inventories deliverables, knowledge, open Work, unsent items, access and evidence; the checker verifies the handover pack and close decision; offboarding-lint applies the deterministic policy checks. Irreversible closure and external notification stay with a person or an explicit rule."
+skills = ["skills/offboarding-planner", "skills/offboarding-check"]
+programs = ["bin/cpt_client.py", "bin/offboarding-lint.py"]
+
+[requires]
+"cpt.offboarding-policy/1" = { need = "required", why = "inventory categories, required handover evidence, close criteria and retention boundaries" }
+
+[request]
+label = """
+[intake.offboarding]
+kind = "drop"
+
+[recipe.offboard]
+on = ["offboarding"]
+goal = "Read the offboarding notice {path}. Inventory this compartment's deliverables, knowledge, open Work, unsent items, access and evidence by its cpt.offboarding-policy definition; write the handover plan, handover pack index, verification result and close recommendation. Do not delete data, revoke access or notify the customer. {why}"
+artifact = ["work/offboarding/{sid}.md"]
+run = "offboarding-planner"
+review = "offboarding-check"
+rounds = 2
+daily = 5
+
+[role.offboarding-planner]
+write = ["work/offboarding"]
+shell = false
+connections = []
+skills = ["offboarding-planner"]
+
+[role.offboarding-check]
+write = []
+shell = false
+connections = []
+skills = ["offboarding-check"]
+"""

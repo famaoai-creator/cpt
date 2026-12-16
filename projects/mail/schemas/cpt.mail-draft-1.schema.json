@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mail-draft/1",
+  "title": "Created mail draft receipt",
+  "description": "A draft creation receipt. projects/mail has no send tool; sending is a separate irreversible operation outside this connector.",
+  "x-owner": "projects/mail",
+  "type": "object",
+  "required": ["schema", "provider", "draft_id", "to", "subject", "created"],
+  "properties": {
+    "schema": {"const": "cpt.mail-draft/1"},
+    "provider": {"type": "string"},
+    "draft_id": {"type": "string"},
+    "to": {"type": "array", "items": {"type": "string"}},
+    "subject": {"type": "string"},
+    "thread_id": {"type": ["string", "null"]},
+    "created": {"const": true}
+  },
+  "additionalProperties": true
+}
