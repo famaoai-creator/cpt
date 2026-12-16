@@ -58,7 +58,9 @@ Tools:
               comment whose first line is `/changes <commit>` (see gh-review.py).
   ci_notes    which checks failed on the PR's newest commit, the end of their logs, and
               whether the base's newest run failed in the same job, written to
-              DEV_MCP_REVIEWS/<matter>.ci.md for the implementer's next round.
+              DEV_MCP_REVIEWS/<matter>.ci.md for the implementer's next round. A job whose log
+              cannot be read is told by what GitHub records of it: how it ended and after how
+              long, the step it was on, and its annotations.
   rerun_failed the failed jobs of the PR's commit `head` run again, once per commit (GitHub
               Actions only: it counts the attempts). A write outside the machine, asked for
               through cpt's act decision like publish.
@@ -1312,12 +1314,36 @@ def job_log(repo, job, failures):
             raw = gh([*ask, "--allow-escape-sequences"], most=LOG_READ, tail=True)
         text = plain(raw)
     except (OSError, ValueError) as e:
-        return without_token(f"(the log cannot be read: {e})")
+        return "\n".join([without_token(f"(the log cannot be read: {e})"), *job_record(repo, job)])
     at = text.rfind("##[error]")
     if at >= 0:
         end = text.find("\n", at)
         text = text if end < 0 else text[:end]
     return shown_log(text.strip(), failures)
+
+def job_record(repo, job):
+    """What GitHub records of a job whose log cannot be read (a cancelled one's, often), so that
+    the implementer need not guess why it stopped: how it ended and after how long, the step it
+    was on, and its check run's annotations (a timeout, a newer run taking its place). Lines;
+    what GitHub does not answer is left out."""
+    said = lambda text: clipped(" ".join(plain(str(text).encode("utf-8")).split()), 300)
+    lines = []
+    try:
+        j = gh_get(f"/repos/{repo}/actions/jobs/{int(job)}")
+        at = lambda s: datetime.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+        ran = ""
+        if j.get("started_at") and j.get("completed_at"):
+            s = int((at(j["completed_at"]) - at(j["started_at"])).total_seconds())
+            ran = f", after {s // 3600}h {s % 3600 // 60}m {s % 60}s"
+        lines.append(said(f"GitHub records the job as {j.get('status')}, {j.get('conclusion') or 'no conclusion'}{ran}."))
+        steps = [s for s in j.get("steps") or [] if s.get("started_at")]
+        on = next((s for s in steps if s.get("conclusion") not in ("success", "skipped")), steps[-1] if steps else None)
+        if on:
+            lines.append(said(f"The step it was on: {on.get('number')} \"{on.get('name')}\" ({on.get('conclusion') or on.get('status')})."))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    # An Actions job is a check run of the same id: its annotations say why it stopped.
+    return lines + [said(f"Annotation: {m}") for m in gh_review().annotations(gh_get, repo, {"id": job}) if m]
 
 def shown_log(text, failures):
     """What is written of a log: all of it when it fits. Else its end, and before it what the
