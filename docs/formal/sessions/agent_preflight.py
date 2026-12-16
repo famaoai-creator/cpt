@@ -1,6 +1,6 @@
 """Check both hook snapshots and the whole tool batch before any execution.
 
-Code: src/ask.rs trust_cpt_hooks, crates/cpt-adapter/src/llm_api.rs Reply::checked,
+Code: crates/cpt-adapter/src/ask_event/rpc.rs trust_cpt_hooks, crates/cpt-adapter/src/llm_api.rs Reply::checked,
     src/agent.rs Agent::run_turn
 Property: A Codex session starts only with the same nonempty multiset of hooks
     on both reads and all trusted on the second. No valid prefix executes when

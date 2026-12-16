@@ -1,13 +1,14 @@
 """Verify input handling without model assets, and optionally exercise a registered worker."""
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
+from pathlib import Path
 
 
 def run(worker, *args, code=0, message=None, timeout=20):
-    result = subprocess.run([worker, *args], capture_output=True, timeout=timeout)
+    result = subprocess.run([worker, *args], capture_output=True, check=False, timeout=timeout)
     assert result.returncode == code, (result.stdout, result.stderr)
     if message is not None:
         assert message in result.stderr, result.stderr
@@ -19,6 +20,11 @@ def main(worker, registered=None):
         folder = Path(directory)
         prompt = folder / "input prompt.txt"
         output = folder / "sample image.png"
+        # A self-contained Windows App SDK process may be slow to start on a fresh runner.
+        # Bound the first launch separately and retain the normal budget on a warm repeat.
+        started = time.monotonic()
+        run(worker, "--unknown", code=2, message=b"Usage:", timeout=90)
+        print(f"First Windows image invocation took {time.monotonic() - started:.2f}s", flush=True)
         run(worker, "--unknown", code=2, message=b"Usage:")
         run(worker, "--probe", code=1, message=b"app execution alias")
         for content, error in [

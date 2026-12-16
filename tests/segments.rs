@@ -365,3 +365,27 @@ fn a_running_follower_keeps_its_position_when_the_segment_rotates() {
     let lines: Vec<_> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str::<serde_json::Value>(l).unwrap()["line"].clone()).collect();
     assert_eq!(lines, vec![json!(1), json!(2)]);
 }
+
+#[test]
+fn contended_writers_and_sealing_keep_each_record_once() {
+    let (_t, root) = tree();
+    note(&root, 0);
+    let ready = std::sync::Barrier::new(17);
+    std::thread::scope(|scope| {
+        let write = |worker: usize| {
+            ready.wait();
+            for i in 1..=4 {
+                note(&root, worker * 4 + i);
+            }
+        };
+        for worker in 0..16 {
+            scope.spawn(move || write(worker));
+        }
+        ready.wait();
+        index::seal(&root, true).unwrap().expect("initial record to seal");
+    });
+    assert_eq!(audit::verify(&root).unwrap().lines, 65);
+    let mut ids: Vec<_> = audit::read(&root, None, None).unwrap().into_iter().map(|line| line["i"].as_u64().unwrap()).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, (0..65).collect::<Vec<_>>());
+}

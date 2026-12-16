@@ -776,6 +776,11 @@ pub fn lock_file(path: &Path) -> Result<Locked, String> {
     Locked::wait(open_lock(path)?).map_err(|e| format!("cannot lock {}: {e}", path.display()))
 }
 
+/// Use OS waiting for a heavily contended file with the same caller deadline.
+pub(crate) fn queued_lock_file(path: &Path) -> Result<Locked, String> {
+    Locked::wait_queued_for(open_lock(path)?, Locked::DEFAULT_TIMEOUT).map_err(|e| format!("cannot lock {}: {e}", path.display()))
+}
+
 /// [`lock_file`] without waiting: `None` when another holds it.
 pub fn try_lock_file(path: &Path) -> Result<Option<Locked>, String> {
     Locked::take(open_lock(path)?).map_err(|e| format!("cannot lock {}: {e}", path.display()))

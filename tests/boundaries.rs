@@ -1553,3 +1553,23 @@ fn client_sources_are_self_contained_and_driver_settings_come_from_the_host() {
         }
     }
 }
+
+#[test]
+fn rpc_and_document_commands_require_host_capabilities() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    for file in ["crates/cpt-document/src/command.rs", "crates/cpt-adapter/src/ask_event/rpc.rs"] {
+        let source = fs::read_to_string(root.join(file)).unwrap();
+        let code = blank(&source, false);
+        for dependency in crate_modules(&code) {
+            assert!(matches!(dependency.as_str(), "std::path" | "std::collections"), "{file} needs a host capability for {dependency}");
+        }
+        assert!(!code.contains("env!(") && !code.contains("option_env!("), "{file} reads build environment");
+    }
+    // Only the adapter maps concrete protocol variants to session semantics.
+    let ask = fs::read_to_string(root.join("src/ask.rs")).unwrap();
+    let production = blank(ask.split("#[cfg(test)]").next().unwrap(), false);
+    assert!(!production.contains("AskProtocol::"));
+    for call in production.split("RpcKind::").skip(1) {
+        assert!(call.starts_with("for_protocol("), "RPC variant leaked into the session host");
+    }
+}
