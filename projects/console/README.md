@@ -324,11 +324,15 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 - `cpt-voice transcribe-utterance <provider>` は会議の文字起こしと同じ `ext/voice.toml` のプロバイダーを使います（[projects/voice/README.md](../voice/README.md)）。プロバイダーは「設定 › 音声・機器」のフォームで設定できます。
 - ページがブラウザーに求めてよいのはマイクだけです（`Permissions-Policy: microphone=(self)`。カメラ・位置・画面の取り込みは求めません）。
 
-## 人の判断は端末で
+## 人の判断は、許可がある画面で
 
-- cpt の判断（`cpt queue answer`）、作業の判定（`cpt work review`）、承認（`cpt ext accept`）は**画面から答えません**。「端末で…」を押すと、そのコンパートメントのフォルダで決まったコマンドだけを入れた端末が開きます（許すコマンドは `src/actions.rs` の一覧）。
-- 画面から実行するのは、拡張の質問への答え（登録した surface として `cpt dialog`。cpt が答えてよい質問かを確かめます）と、理由を添えた `cpt stop` / `cpt hold` だけです。
-- ほかのコンパートメントの情報を含む質問は、内容を出さずに「待っている」ことだけを示します。
+端末から `cpt-console gui` を起動すると、コンソールは `cpt console grant` を呼び、動いているあいだ人の代わりに動きます。標準入力が端末でないときと `--view-only` のときは見るだけです。`cpt console grant` 自体は人が端末で行う操作のままで、画面から自分に許可は出せません。
+
+許可があるとき、画面が実行するのは `src/actions.rs` の `PERSON` だけです。`cpt queue answer`、`cpt work review`、`cpt ext accept`、`cpt agenda`（add、change、done、reopen、cancel、accept、decline）、`cpt unhold`、`cpt autonomy check`、`cpt hold`、`cpt stop`、`cpt release`、`cpt decisions`（raise、propose、decide、confirm、reopen、withdraw、correct）です。
+
+見るだけの画面はこれらを実行しません。「端末で…」は、`TERMINAL` に書いたコマンドだけを入れた端末を開きます（空の端末、`queue`、`sessions`、`work review`、`ext status`、`ext accept`、`decisions list`、`decisions show`、`send inspect`）。理由を添えた `cpt stop` と `cpt hold` は、許可が無くても画面から実行します（中核の外のプログラムに許されている操作です）。
+
+登録した surface が答えてよい拡張の質問は、許可が無くても `cpt dialog` で答えます。ほかのコンパートメントの情報を含む質問は、許可が無い画面では内容を出さずに「待っている」ことだけを示します。
 
 ## GUI の守り
 
