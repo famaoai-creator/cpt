@@ -37,7 +37,9 @@ from explore import check, report  # noqa: E402
 def model(stops=True, grace=True, guard=True, by_record=True):
     """`stops`: the sweep stops orphaned peers (before: it does not). `grace`: `stop_peers`
     asks first and waits until the time it is given (the variant: killed at once). `guard`:
-    a peer is signalled only while its pid is its process (`life::running`). `by_record`: an
+    a peer is signalled only while its pid is its process (`life::running`; a peer that
+    ended and left a helper in its group is `life::group_left`, the same `stop_peers` as cpt
+    ask's, modelled in stop_chain.py). `by_record`: an
     orphan is a peer whose starter's launch has ended by the record (the variant: whose
     starter's `cpt mcp` is gone)."""
     # state: mcp alive, starter ("run", "ended"), peer ("run", "gone"), the peer takes the

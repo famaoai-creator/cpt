@@ -249,7 +249,8 @@ fn a_signal_to_cpt_talk_stops_every_member_at_once_and_records_each_end() {
 /// A Claude stand-in in `company-b`, whose sessions may each start one talk peer. As cpt
 /// ask's agent it starts its own `cpt mcp`, has it start a peer (`talk_start`), and never
 /// answers its turn; as the peer, it heads its group with a helper in it, answers, and runs on
-/// even once its input is closed. Files in `base`: `mcp.pid`, `peer.pid`, `started`.
+/// even once its input is closed (with `leaves` in `base`: ends then, leaving its helper).
+/// Files in `base`: `mcp.pid`, `peer.pid`, `started`.
 fn talker(t: &tree::Tree, hold_peer_probe: bool) -> PathBuf {
     t.label("company-b", "company-b", "allow = [\"claude\"]\n[talk]\npeers = 1\n");
     let base = t.base.join("talker");
@@ -280,6 +281,8 @@ if os.environ.get("CPT_TALK_PEER_OF"):
     say({{"type": "system", "subtype": "init", "session_id": "peer"}})
     for line in sys.stdin:
         say({{"type": "result", "subtype": "success", "is_error": False, "result": "heard", "session_id": "peer"}})
+    if os.path.exists(BASE + "/leaves"):
+        sys.exit(0)
     time.sleep(60)
     sys.exit(0)
 say({{"type": "system", "subtype": "init", "session_id": "main"}})
@@ -305,10 +308,13 @@ time.sleep(60)
     bin
 }
 
-fn a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(kill_mcp_first: bool) {
+fn a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(kill_mcp_first: bool, peer_leaves: bool) {
     let t = tree::Tree::new();
     let bin = talker(&t, false);
     let base = bin.parent().unwrap().to_path_buf();
+    if peer_leaves {
+        fs::write(base.join("leaves"), "").unwrap();
+    }
     let mut ask =
         t.cpt("company-b").env("CPT_CLAUDE", &bin).args(["ask", "--llm", "claude", "go"]).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     wait_for(&base.join("started"));
@@ -327,6 +333,15 @@ fn a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(kill_mcp_first: bool
         }
         assert!(cpt::platform::launch_group_alive(peer), "the peer outlives its server");
     }
+    if peer_leaves {
+        // Its input closed with its server: the peer ended, its helper runs on in its group.
+        let until = Instant::now() + Duration::from_secs(10);
+        while cpt::platform::alive(peer) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!cpt::platform::alive(peer), "the peer ended by itself");
+        assert!(cpt::platform::launch_group_alive(peer), "its helper is left in its group");
+    }
     signal(ask.id());
     let status = ended(&mut ask, Duration::from_secs(15));
     let out = ask.wait_with_output().unwrap();
@@ -341,12 +356,20 @@ fn a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(kill_mcp_first: bool
 
 #[test]
 fn a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started_by_their_record() {
-    a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(false);
+    a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(false, false);
 }
 
 #[test]
 fn the_peers_are_stopped_also_when_the_agent_killed_its_cpt_mcp_first() {
-    a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(true);
+    a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(true, false);
+}
+
+/// A peer that ended by itself (its input closed with its server) leaves its helper in its
+/// group; the group is stopped all the same. Also what a peer that died writing to its gone
+/// server leaves, the race behind an intermittent failure of the test above.
+#[test]
+fn what_a_peer_that_ended_left_in_its_group_is_stopped() {
+    a_signal_to_cpt_ask_stops_the_talk_peers_its_run_started(true, true);
 }
 
 /// A close in the window between the peer's `cpt run` starting and its launch being recorded

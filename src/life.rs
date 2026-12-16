@@ -554,11 +554,10 @@ pub(crate) fn record_end(root: &Path, state: Option<&Path>, l: &Run, reason: &st
 /// [`crate::stdio_rpc::Lines::stop`] does. The process itself is signalled with its group:
 /// a peer caught between its record and its move into a group of its own
 /// (`become_group_leader`) heads no group by its pid yet, and the group signal alone would
-/// pass it by. A peer is signalled only while its recorded pid is still its process
-/// ([`running`]): a pid given to another process since is left alone. The pids of the
-/// groups signalled.
+/// pass it by. A peer is signalled only while its group is still its own ([`group_left`]):
+/// a pid given to another process since is left alone. The pids of the groups signalled.
 pub(crate) fn stop_peers<'a>(peers: impl Iterator<Item = &'a Run>, until: Instant) -> Vec<u32> {
-    let live: Vec<&Run> = peers.filter(|r| running(r)).collect();
+    let live: Vec<&Run> = peers.filter(|r| group_left(r)).collect();
     let pids: Vec<u32> = live.iter().map(|r| r.pid).collect();
     // Windows has no polite order for a group (see `platform::end`).
     if cfg!(unix) && Instant::now() < until {
@@ -577,6 +576,16 @@ pub(crate) fn stop_peers<'a>(peers: impl Iterator<Item = &'a Run>, until: Instan
         }
     }
     pids
+}
+
+/// Whether the group launch `r` headed is still there and still its own: its process runs
+/// ([`running`]), or no process has its pid any more but something of its group is left (a
+/// peer that ended by itself, say when its input closed with its `cpt mcp`, leaves what it
+/// started running in its group). A pid is not given to a new process while a group has it
+/// as its id, so such a group is the launch's (unless its group had already ended and a later
+/// process given the pid ended in turn leaving one, as [`sweep`]'s look at a group allows).
+fn group_left(r: &Run) -> bool {
+    running(r) || (!alive(r.pid) && crate::platform::launch_group_alive(r.pid))
 }
 
 /// Wait until `until` at most for the groups the processes `pids` headed to be gone.
