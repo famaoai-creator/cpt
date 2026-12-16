@@ -83,6 +83,11 @@ pub struct Target {
     pub stem: String,
     pub drop_into: PathBuf,
     pub log: PathBuf,
+    pub goal: String,
+    pub status: String,
+    pub criteria: Vec<Value>,
+    pub round: Option<u64>,
+    pub advice: Value,
 }
 
 impl Target {
@@ -123,6 +128,11 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
         .collect();
     let w = src.json(Some(&folder), &["work", "show", work], "cpt.work/1")?;
     let w = if w.get("criteria").is_some() { w } else { w["work"].clone() };
+    let goal = w["goal"].as_str().unwrap_or_default().to_owned();
+    let status_word = w["status"].as_str().unwrap_or_default().to_owned();
+    let criteria = w["criteria"].as_array().cloned().unwrap_or_default();
+    let round = w["handoffs"].as_u64().or_else(|| w["round"].as_u64());
+    let advice = w["advice"].clone();
     let artifact = w["criteria"]
         .as_array()
         .into_iter()
@@ -172,7 +182,22 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
         }
         None => return Err(format!("{}: the drop folder is not in {compartment}'s folder", drop_into.display())),
     };
-    Ok(Target { compartment: compartment.to_owned(), work: work.to_owned(), folder, others, artifact, rendered, stem, drop_into, log })
+    Ok(Target {
+        compartment: compartment.to_owned(),
+        work: work.to_owned(),
+        folder,
+        others,
+        artifact,
+        rendered,
+        stem,
+        drop_into,
+        log,
+        goal,
+        status: status_word,
+        criteria,
+        round,
+        advice,
+    })
 }
 
 /// The file `p` of `t`'s compartment, up to `max` bytes, read where it is now: not a link,
@@ -372,7 +397,7 @@ pub fn view(src: &Source, compartment: &str, work: &str, ja: bool) -> Result<Val
     let ask = crate::panels::Ask { locale: if ja { "ja" } else { "en" }.into(), person: src.person.is_some(), ..Default::default() };
     let mut actions: Vec<Action> = Vec::new();
     if src.person.is_some() {
-        actions.push(crate::panels::review_action(&ask, work, compartment, note.clone()));
+        actions.push(crate::panels::review_action_with_goal(&ask, work, compartment, note.clone(), Some(&t.goal)));
     } else {
         actions.push(Action::Terminal {
             label: if ja { "端末で判定する" } else { "Review at the terminal" }.into(),
@@ -386,6 +411,11 @@ pub fn view(src: &Source, compartment: &str, work: &str, ja: bool) -> Result<Val
     Ok(json!({
         "schema": VIEW,
         "compartment": compartment, "work": work,
+        "goal": t.goal,
+        "status": t.status,
+        "criteria": t.criteria,
+        "round": t.round,
+        "advice": t.advice,
         "artifact": t.rel(&t.artifact), "artifact_sha256": cpt_client::sha256_hex(&bytes),
         "rendered": rendered,
         "blocks": bs,
@@ -579,6 +609,11 @@ mod tests {
             drop_into: folder.join("inbox/reviews"),
             log: folder.join("m1.review-log.md"),
             folder,
+            goal: String::new(),
+            status: String::new(),
+            criteria: Vec::new(),
+            round: None,
+            advice: Value::Null,
         }
     }
 

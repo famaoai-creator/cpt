@@ -16,11 +16,18 @@
 <header class="top" role="banner">
   <div class="brand"><span class="logo" aria-hidden="true">◧</span><span>cpt</span></div>
   <nav class="tabs" id="tabs" role="tablist" aria-label="レイアウト"></nav>
+  <div class="pulse-bar" id="pulse-bar">
+    <button class="pulse-pill pulse-pill--warn" id="btn-triage" type="button" hidden></button>
+    <button class="pulse-pill pulse-pill--hold" id="btn-holds" type="button" hidden></button>
+    <button class="pulse-pill pulse-pill--info" id="btn-running" type="button" hidden><span class="pulse-dot" aria-hidden="true"></span><span class="pulse-label"></span></button>
+    <button class="kb-btn kb-btn--primary kb-btn--sm btn-request" id="btn-request" type="button"></button>
+  </div>
   <div class="tools">
     <span class="who" id="who"></span>
     <span class="status" id="status" role="status" aria-live="polite"></span>
     <button class="icon" id="btn-refresh" type="button" aria-label="読み直す" title="読み直す (r)">⟳</button>
     <button class="icon" id="btn-pause" type="button" aria-label="自動更新を止める" title="自動更新 (p)">⏸</button>
+    <button class="icon" id="btn-notify" type="button" aria-label="デスクトップ通知" title="デスクトップ通知" aria-pressed="false">🔔</button>
     <button class="icon" id="btn-palette" type="button" aria-label="コマンド" title="コマンド (Ctrl+K)">⌘</button>
     <button class="icon" id="btn-theme" type="button" aria-label="テーマ" title="テーマ (t)">◐</button>
     <button class="icon" id="btn-settings" type="button" aria-label="設定" title="設定 (,)">⚙</button>
@@ -33,6 +40,7 @@
     <div class="side-foot" id="side-foot"></div>
   </aside>
   <main id="main" class="main" tabindex="-1">
+    <div class="attention-strip" id="attention-strip" hidden></div>
     <div class="problems" id="problems" hidden></div>
     <div class="grid" id="grid"></div>
   </main>

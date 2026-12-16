@@ -111,7 +111,20 @@ const WORD_TONE = {
   delivered: "warning", decide: "warning", reopened: "warning", stated: "warning", proposed: "warning", held: "warning", waiting: "warning",
   aborted: "danger", rejected: "danger", stopped: "danger", failed: "danger", withdrawn: "neutral",
 };
-const badgeEl = (label, tone) => kb("ui:badge", { label: String(label), tone: tone || WORD_TONE[String(label)] || "neutral" });
+const BADGE_JA = {
+  running: "実行中", accepted: "受入済", decided: "決定済", confirmed: "確認済", done: "完了", active: "有効",
+  delivered: "レビュー待ち", decide: "要判断", reopened: "再開", stated: "表明済", proposed: "提案", held: "保留", waiting: "待機中",
+  aborted: "中断", rejected: "却下", stopped: "停止", failed: "失敗", withdrawn: "取下",
+  answer: "質問", inform: "通知", review: "レビュー", release: "公開", accept: "受入", open: "進行中",
+  due: "実行待ち", rework: "差し戻し",
+};
+const badgeEl = (label, tone, rawFlag = false) => {
+  const raw = String(label);
+  const shown = !rawFlag && S.desc?.config.locale !== "en" && BADGE_JA[raw] ? BADGE_JA[raw] : raw;
+  const el = kb("ui:badge", { label: shown, tone: tone || WORD_TONE[raw] || "neutral" });
+  if (shown !== raw) el.title = raw;
+  return el;
+};
 const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnProperty.call(KB_STATUS_MESSAGE_KEYS, v);
 
   // ---------------------------------------------------------------- words
@@ -149,7 +162,20 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       noAct: "選んだ行にできることはありません（↑↓で行を選び、a で最初の操作）",
       labelSaved: "ラベルを書きました（監査ログに残ります）", unset: "（なし）", month: "月", week: "週", listView: "一覧", today: "今日", prev: "前へ", next: "次へ", ahead: "これから", view: "表示",
       when: "いつ", ends: "終わり", noteWord: "メモ", timeOptional: "時刻（任意）", style: "デザイン", styleHint: "Kyberion のデザインスタイル（KDS）", accentHint: "既定（#2f6fed）ならスタイルの色のまま", behaviour: "動き",
-      allowMore: "そのほか（ホスト名など、カンマ区切り）", allowHint: "このコンパートメントの作業が使ってよい LLM・接続・ホスト", rolesHint: "役割ごとに、使えるものと書ける場所を allow より狭めます", },
+      allowMore: "そのほか（ホスト名など、カンマ区切り）", allowHint: "このコンパートメントの作業が使ってよい LLM・接続・ホスト", rolesHint: "役割ごとに、使えるものと書ける場所を allow より狭めます",
+      triageBtn: (n) => `⚡ 判断待ち ${n}`, runningBtn: (n) => `実行中 ${n}`, requestBtn: "＋ 依頼",
+      triageCmd: "判断待ちを順番に処理（トリアージ）", requestCmd: "新しい依頼・予定・課題を作る",
+      notifyOn: "デスクトップ通知: ON（判断待ちが増えたときに通知）", notifyOff: "デスクトップ通知: OFF",
+      notifyBlocked: "ブラウザ設定で通知がブロックされています", notifyNew: (n) => `判断待ちが ${n} 件あります`,
+      notifyBody: "クリックしてトリアージを開きます",
+      attentionUnaccepted: (files) => `承認待ちの設定変更があります: ${files}`,
+      attentionWaiting: (n) => `現在 ${n} 件の判断待ちがあります`,
+      attentionOpenTriage: "順番に判断する (q)", attentionAccept: "設定を確認・承認",
+      relNow: "たった今", relMin: (m) => `${m}分前`, relHour: (h) => `${h}時間前`, relDay: (d) => `${d}日前`,
+      holdsBtn: (n) => `⏸ 保留 ${n}`, laneIdle: "稼働なし",
+      viewAsTable: "表", viewAsCards: "カード", triageShort: "⚡ 順番に判断",
+      quickReplyPh: "そのまま入力して Enter で送信…", quickSend: "送信", withNote: "補足つき…",
+      whyLabel: "理由:", impactLabel: "影響:", waitingChip: (t) => `${t}待ち`, },
     en: { all: "All", compartments: "Compartments", refresh: "Refresh", pause: "Pause updates", resume: "Resume updates", paused: "paused", updated: "updated", live: "live", liveHint: "Panels read again as soon as something changes (cpt's record is followed)",
       settings: "Settings", theme: "Theme", palette: "Commands", help: "Keys", close: "Close", cancel: "Cancel", ok: "Run", save: "Save", filter: "Filter…",
       nothing: "Nothing", actions: "Actions", raw: "Raw data", copied: "Copied", opened: "A terminal opened: answer there.",
@@ -183,12 +209,29 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       noAct: "Nothing to do on the focused row (arrows pick a row, a runs its first action)",
       labelSaved: "The label is written (recorded in the audit log)", unset: "(none)", month: "Month", week: "Week", listView: "List", today: "Today", prev: "Previous", next: "Next", ahead: "Ahead", view: "View",
       when: "When", ends: "Ends", noteWord: "Note", timeOptional: "Time (optional)", style: "Design", styleHint: "Kyberion's design style (KDS)", accentHint: "The default (#2f6fed) keeps the style's color", behaviour: "Behaviour",
-      allowMore: "Others (hosts, ..., comma separated)", allowHint: "The LLMs, connections and hosts this compartment's work may use", rolesHint: "Each role narrows what it may use and write, within allow", },
+      allowMore: "Others (hosts, ..., comma separated)", allowHint: "The LLMs, connections and hosts this compartment's work may use", rolesHint: "Each role narrows what it may use and write, within allow",
+      triageBtn: (n) => `⚡ ${n} waiting`, runningBtn: (n) => `${n} running`, requestBtn: "+ Request",
+      triageCmd: "Fast-Triage waiting decisions", requestCmd: "New request / drop / agenda / issue",
+      notifyOn: "Desktop notifications: ON (alerts when waiting items arrive)", notifyOff: "Desktop notifications: OFF",
+      notifyBlocked: "Notifications are blocked by your browser", notifyNew: (n) => `${n} items waiting for your decision`,
+      notifyBody: "Click to open Fast-Triage",
+      attentionUnaccepted: (files) => `Unaccepted settings changes: ${files}`,
+      attentionWaiting: (n) => `${n} decisions are waiting for you`,
+      attentionOpenTriage: "Triage now (q)", attentionAccept: "Review & accept",
+      relNow: "just now", relMin: (m) => `${m}m ago`, relHour: (h) => `${h}h ago`, relDay: (d) => `${d}d ago`,
+      holdsBtn: (n) => `⏸ ${n} held`, laneIdle: "Idle",
+      viewAsTable: "Table", viewAsCards: "Cards", triageShort: "⚡ Triage",
+      quickReplyPh: "Type a quick reply and press Enter…", quickSend: "Send", withNote: "With note…",
+      whyLabel: "Why:", impactLabel: "Effect:", waitingChip: (t) => `waiting ${t}`, },
   };
 let T = WORDS.ja;
 
 // ---------------------------------------------------------------- state
-const S = { desc: null, layout: null, compartment: null, paused: false, frames: [], focus: -1, timers: [], themeOverride: null };
+const S = { desc: null, layout: null, compartment: null, paused: false, frames: [], focus: -1, timers: [], themeOverride: null, pulse: null, lastWaiting: null };
+let triageModP = null, reviewModP = null, requestModP = null;
+const triageMod = () => (triageModP = triageModP || import("/triage.js"));
+const reviewMod = () => (reviewModP = reviewModP || import("/review.js"));
+const requestMod = () => (requestModP = requestModP || import("/request.js"));
 
 // ---------------------------------------------------------------- registries (extension points)
 const views = new Map();
@@ -202,12 +245,24 @@ window.CptConsole = Object.freeze({
 
 // ---------------------------------------------------------------- cells
 const fmtTime = (s) => { if (!s) return "—"; const d = new Date(typeof s === "number" && s < 1e11 ? s * 1000 : s); /* unix seconds, else ms or RFC 3339 */ if (isNaN(d)) return String(s); return d.toLocaleString(S.desc?.config.locale === "en" ? "en" : "ja", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }); };
+const fmtRelative = (s) => {
+  if (!s) return "—";
+  const d = new Date(typeof s === "number" && s < 1e11 ? s * 1000 : s);
+  if (isNaN(d)) return String(s);
+  const diff = Date.now() - d.getTime();
+  if (diff < 0 || diff >= 7 * 86400 * 1000) return fmtTime(s);
+  const mins = Math.floor(diff / 60000);
+  if (mins < 1) return T.relNow;
+  if (mins < 60) return T.relMin(mins);
+  if (mins < 1440) return T.relHour(Math.floor(mins / 60));
+  return T.relDay(Math.floor(mins / 1440));
+};
 const fmtTokens = (n) => n == null ? "—" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
 const plain = (v) => v == null ? "" : typeof v === "object" ? JSON.stringify(v) : String(v);
 cells.set("text", (v) => v == null || v === "" ? "—" : plain(v));
 cells.set("code", (v) => v == null || v === "" ? "—" : h("code", { class: "mono", text: String(v) }));
-cells.set("badge", (v) => v == null || v === "" ? "—" : badgeEl(v));
-cells.set("time", (v) => h("time", { datetime: v || undefined, title: v || undefined, text: fmtTime(v) }));
+cells.set("badge", (v, _r, colKey) => v == null || v === "" ? "—" : badgeEl(v, undefined, colKey === "compartment"));
+cells.set("time", (v) => h("time", { datetime: v || undefined, title: fmtTime(v), text: fmtRelative(v) }));
 cells.set("number", (v) => v == null ? "—" : typeof v === "number" ? v.toLocaleString() : String(v));
 cells.set("tokens", (v) => fmtTokens(v));
 cells.set("ratio", (v) => {
@@ -215,7 +270,7 @@ cells.set("ratio", (v) => {
   const tone = v >= 0.9 ? "danger" : v >= 0.75 ? "warning" : "success";
   return h("span", { class: "meter" }, h("i", {}, h("b", { "data-tone": tone, style: { width: Math.min(100, v * 100).toFixed(0) + "%" } })), `${Math.round(v * 100)}%`);
 });
-const cell = (kind, v, row) => (cells.get(kind) || cells.get("text"))(v, row);
+const cell = (kind, v, row, colKey) => (cells.get(kind) || cells.get("text"))(v, row, colKey);
 
 // ---------------------------------------------------------------- views
 // What a row, an item or a card offers, for the "act" key (its first action).
@@ -230,6 +285,115 @@ const filtered = (list, q, text) => {
   return list.filter((x) => { const t = text(x).toLowerCase(); return tokens.every((tk) => t.includes(tk)); });
 };
 
+const INLINE_CHOICE_JA = { yes: "はい (yes)", no: "いいえ (no)", accept: "受け入れる", rework: "差し戻す", reject: "却下", approve: "承認", deny: "拒否", agree: "同意", disagree: "不同意" };
+const INLINE_CHOICE_EN = { yes: "Yes (yes)", no: "No (no)", accept: "Accept", rework: "Rework", reject: "Reject", approve: "Approve", deny: "Deny", agree: "Agree", disagree: "Disagree" };
+const inlineChoiceLabel = (v) => (S.desc?.config.locale === "en" ? INLINE_CHOICE_EN[v] : INLINE_CHOICE_JA[v]) || v;
+
+function waitToneOf(s) {
+  if (!s) return null;
+  const d = new Date(typeof s === "number" && s < 1e11 ? s * 1000 : s);
+  if (isNaN(d)) return null;
+  const mins = Math.max(0, Math.floor((Date.now() - d.getTime()) / 60000));
+  const label = mins < 1 ? T.relNow : mins < 60 ? `${mins}m` : mins < 1440 ? `${Math.floor(mins / 60)}h` : `${Math.floor(mins / 1440)}d`;
+  return { text: T.waitingChip(label), tone: mins >= 120 ? "danger" : mins >= 30 ? "warning" : "neutral", title: fmtTime(s) };
+}
+
+function drawDecisionCards(el, rows, columns, ctx) {
+  const sendInline = async (act, input, btnEl) => {
+    if (btnEl) btnEl.disabled = true;
+    const r = await post(act, input);
+    if (btnEl) btnEl.disabled = false;
+    if (r) { toast(`${T.done}: ${r.done || act.label}`); closeDrawer(); refreshAll(); }
+  };
+  const cards = rows.map((r) => {
+    const acts = r.actions || [];
+    const brief = acts.find((a) => a.brief)?.brief;
+    const comp = plain(r.cells.compartment);
+    const what = plain(r.cells.what);
+    const auto = plain(r.cells.automation);
+    const from = plain(r.cells.from);
+    const wait = waitToneOf(r.cells.created || brief?.since);
+    const summary = brief?.summary || plain(r.cells.title) || r.key;
+
+    const topMeta = [
+      comp ? badgeEl(comp, "info", true) : null,
+      what ? badgeEl(what) : null,
+      auto ? badgeEl(auto, "neutral", true) : null,
+      from ? h("code", { class: "mono q-card-from", text: from }) : null,
+      wait ? h("span", { class: "wait-chip", "data-tone": wait.tone, title: wait.title, style: { "margin-left": "auto" } }, `⏱ ${wait.text}`) : null,
+    ].filter(Boolean);
+
+    const reasons = [];
+    if (brief?.why) reasons.push(h("div", { class: "q-card-note" }, h("span", { class: "q-card-k", text: T.whyLabel }), h("span", { text: brief.why })));
+    if (brief?.impact) reasons.push(h("div", { class: "q-card-note" }, h("span", { class: "q-card-k", text: T.impactLabel }), h("span", { text: brief.impact })));
+
+    const usable = acts.filter((a) => a.kind !== "copy");
+    const actRow = h("div", { class: "q-card-acts" });
+    const revAct = usable.find((a) => a.kind === "review");
+    if (revAct) {
+      actRow.append(btn(revAct.label, "primary", () => doAction(revAct, { ...ctx, detail: r.detail }), { small: true }));
+      const nextAct = usable.find((a) => a !== revAct);
+      if (nextAct) actRow.append(btn(nextAct.label, "secondary", () => doAction(nextAct, { ...ctx, detail: r.detail }), { small: true }));
+    } else if (usable.length) {
+      const primary = usable[0];
+      if (primary.kind === "answer" && (primary.options || []).length && primary.options.length <= 4) {
+        primary.options.forEach((o, i) => {
+          const b = btn(inlineChoiceLabel(o), i === 0 ? "primary" : "secondary", () => sendInline(primary, { word: o, note: "" }, b), { small: true });
+          actRow.append(b);
+        });
+        actRow.append(btn(T.withNote, "ghost", () => doAction(primary, { ...ctx, detail: r.detail }), { small: true }));
+      } else if (primary.kind === "person") {
+        const reqFields = (primary.fields || []).filter((f) => f.required);
+        if (!reqFields.length) {
+          const b = btn(primary.label, "primary", () => sendInline(primary, {}, b), { small: true });
+          actRow.append(b);
+        } else if (reqFields.length === 1 && reqFields[0].kind === "choice" && (reqFields[0].options || []).length <= 4) {
+          const cf = reqFields[0];
+          cf.options.forEach((o, i) => {
+            const b = btn(inlineChoiceLabel(o), i === 0 ? "primary" : "secondary", () => sendInline(primary, { [cf.name]: o }, b), { small: true });
+            actRow.append(b);
+          });
+          actRow.append(btn(T.withNote, "ghost", () => doAction(primary, { ...ctx, detail: r.detail }), { small: true }));
+        } else if (reqFields.length === 1 && (reqFields[0].kind === "textarea" || reqFields[0].kind === "text")) {
+          const rf = reqFields[0];
+          const inp = h("input", { type: "text", class: "kb-input q-card-quick", placeholder: T.quickReplyPh, "aria-label": rf.label });
+          const sb = btn(T.quickSend, "primary", () => {
+            const val = inp.value.trim();
+            if (!val) { inp.focus(); return; }
+            sendInline(primary, { [rf.name]: val }, sb);
+          }, { small: true });
+          inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sb.click(); } });
+          actRow.append(inp, sb, btn(T.withNote, "ghost", () => doAction(primary, { ...ctx, detail: r.detail }), { small: true }));
+        } else {
+          actRow.append(btn(primary.label, "primary", () => doAction(primary, { ...ctx, detail: r.detail }), { small: true }));
+        }
+      } else if (primary.kind === "answer") {
+        const inp = h("input", { type: "text", class: "kb-input q-card-quick", placeholder: T.quickReplyPh, "aria-label": primary.label });
+        const sb = btn(T.quickSend, "primary", () => {
+          const val = inp.value.trim();
+          if (!val) { inp.focus(); return; }
+          sendInline(primary, { word: val, note: "" }, sb);
+        }, { small: true });
+        inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sb.click(); } });
+        actRow.append(inp, sb, btn(T.withNote, "ghost", () => doAction(primary, { ...ctx, detail: r.detail }), { small: true }));
+      } else {
+        usable.slice(0, 2).forEach((a, i) => actRow.append(btn(a.label, i === 0 ? "primary" : "secondary", () => doAction(a, { ...ctx, detail: r.detail }), { small: true })));
+      }
+    }
+
+    const card = h("article", { class: "q-card", tabindex: 0, "data-tone": r.tone || undefined },
+      topMeta.length ? h("div", { class: "q-card-meta" }, topMeta) : null,
+      h("div", { class: "q-card-title", text: summary }),
+      reasons.length ? h("div", { class: "q-card-reasons" }, reasons) : null,
+      actRow.childNodes.length ? actRow : null);
+    card.addEventListener("click", (e) => { if (!e.target.closest("button, a, input")) openDetail(r, columns, ctx); });
+    card.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === card) openDetail(r, columns, ctx); });
+    remember(card, r.actions, { ...ctx, detail: r.detail });
+    return card;
+  });
+  el.append(h("div", { class: "q-cards" }, cards));
+}
+
 views.set("table", (el, v, ctx) => {
   if (!v.rows.length) return el.append(emptyEl(v.empty));
   let rows = filtered(v.rows.slice(), ctx.query, (r) => Object.values(r.cells).map(plain).join(" "));
@@ -238,6 +402,9 @@ views.set("table", (el, v, ctx) => {
     rows.sort((a, b) => { const x = a.cells[key], y = b.cells[key]; const c = typeof x === "number" && typeof y === "number" ? x - y : plain(x).localeCompare(plain(y)); return dir * c; });
   }
   if (!rows.length) return el.append(emptyEl());
+  if (ctx.frame?.spec.use === "queue" && ctx.cardMode !== false) {
+    return drawDecisionCards(el, rows, v.columns, ctx);
+  }
   const hasActs = rows.some((r) => r.actions && r.actions.length);
   const right = (c) => ["number", "tokens", "ratio"].includes(c.kind);
   const cols = v.columns.map((c) => ({ key: c.key, label: c.label, align: right(c) ? "end" : "start", mono: c.kind === "code" }));
@@ -264,8 +431,12 @@ views.set("table", (el, v, ctx) => {
     remember(tr, r.actions, ctx);
     tr.querySelectorAll("td").forEach((td, j) => {
       const c = v.columns[j];
-      if (c) { const x = r.cells[c.key]; td.replaceChildren(cell(c.kind, x, r)); if (plain(x)) td.title = plain(x); }
-      else td.replaceChildren(firstAction(r.actions, ctx) || "");
+      if (c) {
+        if (["title", "goal", "prompt", "reason", "value", "subject"].includes(c.key)) td.classList.add("cell-wrap");
+        const x = r.cells[c.key];
+        td.replaceChildren(cell(c.kind, x, r, c.key));
+        if (plain(x)) td.title = plain(x);
+      } else td.replaceChildren(rowActions(r.actions, { ...ctx, detail: r.detail }) || "");
     });
   });
   el.append(table);
@@ -312,20 +483,20 @@ views.set("board", (el, v, ctx) => {
   const lanes = v.lanes.map((l) => ({ ...l, items: filtered(l.items || [], ctx.query, (i) => `${i.title} ${i.subtitle || ""} ${(i.badges || []).join(" ")}`) }));
   if (!lanes.some((l) => l.items.length)) return el.append(emptyEl(v.empty));
   el.append(h("div", { class: "board", role: "list" }, lanes.map((l) =>
-    h("section", { class: "lane", "data-tone": l.tone || undefined, role: "listitem", "aria-label": `${l.title} ${l.items.length}` },
+    h("section", { class: "lane", "data-tone": l.tone || undefined, "data-empty": String(!l.items.length), role: "listitem", "aria-label": `${l.title} ${l.items.length}` },
       h("div", { class: "lane-head" }, h("span", { class: "lane-dot", "aria-hidden": "true" }), h("span", { text: l.title }), h("span", { class: "count", text: String(l.items.length) })),
-      h("div", { class: "lane-cards" }, l.items.map((i) => {
+      h("div", { class: "lane-cards" }, l.items.length ? l.items.map((i) => {
         const a = firstOf(i.actions);
         const card = h("article", { class: "card", tabindex: 0, "data-tone": i.tone || undefined },
           h("div", { class: "card-title", text: i.title }),
-          i.badges?.length ? h("div", { class: "card-badges" }, i.badges.map((b) => badgeEl(b))) : null,
+          i.badges?.length ? h("div", { class: "card-badges" }, i.badges.map((b, bi) => badgeEl(b, undefined, bi === 0 && i.compartment === b))) : null,
           i.subtitle ? h("div", { class: "card-sub", text: i.subtitle }) : null,
           a ? h("div", { class: "card-acts" }, btn(a.label, a.tone === "bad" ? "danger" : "secondary", () => doAction(a, ctx), { small: true })) : null);
         card.addEventListener("click", (e) => { if (!e.target.closest("button, a")) openItem(i, ctx); });
         card.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === card) openItem(i, ctx); });
         remember(card, i.actions, ctx);
         return card;
-      }))))));
+      }) : [h("div", { class: "lane-idle", text: T.laneIdle })])))));
 });
 
 // Things at a time: a month, a week, or the days ahead. Whole days are "YYYY-MM-DD"
@@ -412,9 +583,19 @@ views.set("a2ui", (el, v, ctx) => {
   el.append(box);
 });
 
+function rowActions(actions, ctx) {
+  const usable = (actions || []).filter((x) => x.kind !== "copy");
+  if (!usable.length) return null;
+  const shown = usable.slice(0, 2);
+  if (shown.length === 1) {
+    const a = shown[0];
+    return btn(a.label, a.tone === "bad" ? "danger" : a.kind === "person" || a.kind === "review" ? "primary" : "secondary", () => doAction(a, ctx), { small: true });
+  }
+  return h("span", { class: "row-acts" }, shown.map((a, i) =>
+    btn(a.label, a.tone === "bad" ? "danger" : i === 0 && (a.kind === "person" || a.kind === "review") ? "primary" : "secondary", () => doAction(a, ctx), { small: true })));
+}
 function firstAction(actions, ctx) {
-  const a = firstOf(actions);
-  return a ? btn(a.label, a.kind === "person" ? "primary" : "secondary", () => doAction(a, ctx), { small: true }) : null;
+  return rowActions(actions, ctx);
 }
 
 // ---------------------------------------------------------------- detail drawer
@@ -437,13 +618,18 @@ function kvEl(pairs) {
   pairs.forEach(([, node], i) => dds[i] && dds[i].replaceChildren(node));
   return el;
 }
-function openDetail(r, columns, ctx) {
+async function openDetail(r, columns, ctx) {
+  const actBrief = (r.actions || []).find((a) => a.brief)?.brief;
+  const briefEl = actBrief ? (await triageMod()).renderDecisionBrief(E, actBrief) : null;
   openDrawer(String(r.cells[columns.find((c) => c.kind === "text")?.key] ?? r.key),
-    kvEl(columns.map((c) => [c.label, cell(c.kind, r.cells[c.key], r)])), actionsBlock(r.actions, ctx), rawBlock(r.detail));
+    briefEl,
+    kvEl(columns.map((c) => [c.label, cell(c.kind, r.cells[c.key], r)])), actionsBlock(r.actions, { ...ctx, detail: r.detail }), rawBlock(r.detail));
 }
-function openItem(i, ctx) {
-  openDrawer(i.title, i.badges?.length ? h("div", { class: "row" }, i.badges.map((b) => badgeEl(b))) : null,
-    i.subtitle ? kb("ui:text", { text: i.subtitle, variant: "muted" }) : null, actionsBlock(i.actions, ctx), rawBlock(i.detail));
+async function openItem(i, ctx) {
+  const actBrief = (i.actions || []).find((a) => a.brief)?.brief;
+  const briefEl = actBrief ? (await triageMod()).renderDecisionBrief(E, actBrief) : null;
+  openDrawer(i.title, briefEl, i.badges?.length ? h("div", { class: "row" }, i.badges.map((b) => badgeEl(b))) : null,
+    i.subtitle ? kb("ui:text", { text: i.subtitle, variant: "muted" }) : null, actionsBlock(i.actions, { ...ctx, detail: i.detail }), rawBlock(i.detail));
 }
 function openEvent(e) {
   openDrawer(e.title, kvEl([["time", h("time", { datetime: e.time, text: e.time })], ...(e.body ? [["·", e.body]] : [])]), rawBlock(e.detail));
@@ -457,6 +643,12 @@ function modal(title, body, buttons, wide) {
     const foot = h("div", { class: "m-foot" }, buttons.map((b) => btn(b.label, b.variant || "secondary", () => { const v = b.value ? b.value() : b.result; if (v !== undefined) { d.close(); resolve(v); } })));
     d.replaceChildren(h("div", { class: "m-head" }, h("h2", { text: title }), h("button", { type: "button", class: "icon", "aria-label": T.close, onclick: () => d.close() }, "✕")), h("div", { class: "m-body" }, body), foot);
     d.onclose = () => resolve(null);
+    d.onkeydown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+        const primary = d.querySelector(".m-foot .kb-btn--primary, .m-foot .kb-btn--danger");
+        if (primary) { e.preventDefault(); primary.click(); }
+      }
+    };
     d.showModal();
     const f = d.querySelector(".m-body input, .m-body textarea, .m-body select, .m-foot .kb-btn--primary"); if (f) f.focus();
   });
@@ -489,7 +681,7 @@ async function doAction(a, ctx) {
       closeDrawer();
       return openReview(a.compartment, a.work);
     case "person": {
-      const v = await personForm(a);
+      const v = await personForm(a, ctx);
       if (!v) return;
       const r = await post(a, v);
       if (r) {
@@ -501,7 +693,7 @@ async function doAction(a, ctx) {
       return;
     }
     case "program": {
-      const v = (a.fields && a.fields.length) || a.confirm ? await personForm(a) : {};
+      const v = (a.fields && a.fields.length) || a.confirm ? await personForm(a, ctx) : {};
       if (!v) return;
       const r = await post(a, v);
       if (!r) return;
@@ -519,17 +711,20 @@ async function doAction(a, ctx) {
       return;
     }
     case "cpt": {
+      const tm = await triageMod();
       const reason = field("ui:text-field", { label: a.ask || T.reason, required: true });
-      const body = [a.confirm ? callout("warning", a.confirm) : null, reason.el];
+      const body = [a.brief ? tm.renderDecisionBrief(E, a.brief) : null, a.confirm ? callout("warning", a.confirm) : null, reason.el].filter(Boolean);
       const v = await modal(a.label, body, [{ label: T.cancel, result: null, variant: "ghost" }, { label: a.label, variant: "danger", value: () => reason.get().trim() || (reason.input?.focus(), undefined) }]);
       if (v) { const r = await post(a, { reason: v }); if (r) { toast(r.done); refreshAll(); } }
       return;
     }
     case "answer": {
-      const choice = a.options && a.options.length ? field("ui:segmented", { label: T.answer, options: opts(a.options) }) : null;
+      const tm = await triageMod();
+      const loc = S.desc?.config.locale === "en" ? "en" : "ja";
+      const choice = a.options && a.options.length ? field("ui:segmented", { label: T.answer, options: opts(a.options, a.options.map((o) => tm.choiceDisplay(loc, o))) }) : null;
       const note = field("ui:text-field", { label: T.note });
       const text = field("ui:textarea", { label: T.answer, rows: 6 });
-      const body = choice ? [choice.el, note.el] : [text.el];
+      const body = [a.brief ? tm.renderDecisionBrief(E, a.brief) : null, ...(choice ? [choice.el, note.el] : [text.el])].filter(Boolean);
       const v = await modal(a.label, body, [{ label: T.cancel, result: null, variant: "ghost" }, { label: T.ok, variant: "primary",
         value: () => choice ? (choice.get() ? { word: choice.get(), note: note.get() } : undefined) : (text.get().trim() ? { word: text.get(), note: "" } : undefined) }]);
       if (v) { const r = await post(a, v); if (r) { toast(r.done); closeDrawer(); refreshAll(); } }
@@ -539,102 +734,11 @@ async function doAction(a, ctx) {
 }
 
 // ---------------------------------------------------------------- review of a Work's artifact
-// The artifact's lines: correct one in place, select text and comment on it, Save. Saving
-// writes one new review round (the console checks it again: the person's, the artifact as
-// read). The rendered page (beside the artifact) is shown in a sandboxed frame, read only.
-const RVW = {
-  ja: { title: "レビュー", comment: "選んだ文にコメント", whole: "（行全体）", note: "コメント", save: "レビューを保存（新しい回）", saved: "保存しました：第{n}回",
-    rendered: "見た目を見る（HTML）", history: "これまでのレビュー", round: "回", at: "いつ", comments: "コメント", edits: "修正", answered: "対応", yes: "済", no: "未",
-    none: "まだありません", viewOnly: "見るだけです（端末で cpt-console gui を起動すると保存できます）", pick: "直したい行の中で文を選んでから押してください", nothing: "コメントも修正もありません",
-    note2: "差し戻しの理由（最新の回から）", hint: "行をクリックして直す・文を選んでコメント。保存すると新しい回として残り、前の回は上書きしません。" },
-  en: { title: "Review", comment: "Comment on the selection", whole: "(whole line)", note: "Comment", save: "Save the review (a new round)", saved: "Saved: round {n}",
-    rendered: "See the rendered page (HTML)", history: "Rounds so far", round: "Round", at: "At", comments: "Comments", edits: "Edits", answered: "Answered", yes: "yes", no: "no",
-    none: "None yet", viewOnly: "View only (start cpt-console gui at a terminal to save)", pick: "Select text inside one line first", nothing: "No comment and no edit",
-    note2: "Rework note (from the latest round)", hint: "Click a line to correct it, select text to comment. Saving keeps a new round; earlier rounds are never overwritten." },
-};
 async function openReview(c, w) {
-  const R = RVW[S.desc?.config.locale === "en" ? "en" : "ja"];
-  const q = `compartment=${encodeURIComponent(c)}&work=${encodeURIComponent(w)}`;
-  let v;
-  try { v = await api("GET", `/api/review?${q}`); } catch (e) { toast(e.message, "bad"); return; }
-  const edits = new Map();
-  const comments = [];
-  const blocks = h("div", { class: "rv-blocks" });
-  const cmts = h("ol", { class: "rv-comments" });
-  const drawComments = () => cmts.replaceChildren(...comments.map((x, i) => h("li", {},
-    h("q", { text: x.quote || R.whole }), " — ", x.note, " ", btn(T.remove, "ghost", () => { comments.splice(i, 1); drawComments(); }, { small: true }))));
-  for (const b of v.blocks) {
-    if (b.kind === "meta") { blocks.append(h("div", { class: "rv-meta", text: b.prefix })); continue; }
-    const el = h("div", { class: `rv-b rv-${b.kind}`, "data-line": String(b.line), spellcheck: "false", text: b.text });
-    if (v.can_save) {
-      el.contentEditable = "plaintext-only";
-      if (el.contentEditable !== "plaintext-only") el.contentEditable = "true";
-      el.addEventListener("keydown", (e) => { if (e.key === "Enter") e.preventDefault(); });
-      el.addEventListener("input", () => {
-        const t = el.textContent.replace(/\s*\n\s*/g, " ");
-        if (t === b.text) edits.delete(b.line); else edits.set(b.line, t);
-        el.classList.toggle("rv-edited", edits.has(b.line));
-      });
-    }
-    blocks.append(el);
-  }
-  // The selection, taken before the button takes the focus (a click), else when the button
-  // is pressed (the keyboard); used once.
-  let picked = null;
-  const take = () => {
-    const sel = window.getSelection();
-    const of = (n) => (n && (n.nodeType === 1 ? n : n.parentElement))?.closest?.(".rv-b");
-    const a = sel && of(sel.anchorNode), f = sel && of(sel.focusNode);
-    picked = a && a === f && blocks.contains(a) ? { line: Number(a.dataset.line), quote: sel.toString().trim(), el: a } : null;
-  };
-  const commentBtn = btn(R.comment, "secondary", async () => {
-    if (!picked) take();
-    const p = picked;
-    picked = null;
-    if (!p) { toast(R.pick, "warn"); return; }
-    const note = field("ui:textarea", { label: R.note, rows: 3, required: true });
-    const text = await modalStack(R.comment, [h("blockquote", { class: "rv-quote", text: p.quote || R.whole }), note.el], () => note.get().trim() || undefined);
-    if (!text) return;
-    comments.push({ line: p.line, quote: p.quote, note: text });
-    p.el.classList.add("rv-commented");
-    drawComments();
-  }, { small: true });
-  commentBtn.addEventListener("mousedown", take);
-  const frame = h("div", { class: "rv-frame-box" });
-  const renderedBtn = v.rendered ? btn(R.rendered, "ghost", async () => {
-    try {
-      const f = await api("POST", "/api/review/frame", { compartment: c, work: w });
-      frame.replaceChildren(h("iframe", { class: "rv-frame", src: f.frame, sandbox: "", referrerpolicy: "no-referrer", title: v.rendered.path }));
-    } catch (e) { toast(e.message, "bad"); }
-  }, { small: true }) : null;
-  const saveBtn = v.can_save ? btn(R.save, "primary", async () => {
-    if (!comments.length && !edits.size) { toast(R.nothing, "warn"); return; }
-    try {
-      const r = await api("POST", "/api/review", { compartment: c, work: w, artifact_sha256: v.artifact_sha256,
-        comments: comments.map(({ line, quote, note }) => ({ line, quote, note })), edits: [...edits].map(([line, text]) => ({ line, text })) });
-      toast(R.saved.replace("{n}", r.round));
-      $("modal").close();
-      openReview(c, w);
-    } catch (e) { toast(e.message, "bad"); }
-  }) : null;
-  const rows = (v.history.rounds || []).map((r) => h("tr", {}, h("td", { text: String(r.round) }), h("td", { text: r.at || "" }),
-    h("td", { text: String(r.comments) }), h("td", { text: String(r.edits) }), h("td", {}, badgeEl(r.answered ? R.yes : R.no, r.answered ? "success" : "warning")),
-    h("td", {}, h("code", { text: String(r.artifact_sha256 || "").slice(0, 12) }))));
-  const history = kb("ui:section", { title: R.history }, rows.length
-    ? h("table", { class: "rv-history" }, h("thead", {}, h("tr", {}, [R.round, R.at, R.comments, R.edits, R.answered, "sha256"].map((x) => h("th", { text: x })))), h("tbody", {}, rows))
-    : kb("ui:text", { text: R.none, variant: "muted" }));
-  const body = [
-    h("div", { class: "row" }, h("code", { text: `${c} · ${v.artifact}` }), renderedBtn),
-    v.can_save ? kb("ui:text", { text: R.hint, variant: "muted" }) : callout("info", R.viewOnly),
-    frame,
-    blocks,
-    v.can_save ? h("div", { class: "row" }, commentBtn, saveBtn) : null,
-    cmts,
-    history,
-    v.rework_note ? kb("ui:section", { title: R.note2 }, kb("ui:text", { text: v.rework_note })) : null,
-    actionsBlock(v.actions, {}),
-  ];
-  await modal(`${R.title}: ${w}`, body, [{ label: T.close, result: true, variant: "ghost" }], true);
+  try {
+    const m = await reviewMod();
+    await m.openReview(E, c, w);
+  } catch (e) { toast(e.message, "bad"); }
 }
 // A small question over another dialog (that dialog stays open beneath).
 function modalStack(title, body, value, ok) {
@@ -674,16 +778,24 @@ function dateTimeField(f, common) {
 }
 
 // The form of a person's command: its fields, then what it does.
-async function personForm(a) {
+async function personForm(a, ctx) {
+  const tm = await triageMod();
+  const loc = S.desc?.config.locale === "en" ? "en" : "ja";
   const inputs = {};
   const body = [];
+  if (a.brief) {
+    const bEl = tm.renderDecisionBrief(E, a.brief);
+    if (bEl) body.push(bEl);
+  }
   if (a.confirm) body.push(callout(a.tone === "bad" ? "warning" : "info", a.confirm));
   for (const f of a.fields || []) {
     const common = { label: f.label, required: !!f.required, help: f.hint || undefined, value: f.value || undefined };
     let x;
-    if (f.kind === "choice" && (f.options || []).length <= 5) x = field("ui:segmented", { ...common, options: opts(f.options) });
-    else if (f.kind === "choice") x = field("ui:select", { ...common, options: opts(f.options) });
-    else if (f.kind === "textarea") x = field("ui:textarea", { ...common, rows: 4 });
+    if (f.kind === "choice" && (f.options || []).length <= 5) {
+      x = field("ui:segmented", { ...common, options: opts(f.options, f.options.map((o) => tm.choiceDisplay(loc, o))) });
+    } else if (f.kind === "choice") {
+      x = field("ui:select", { ...common, options: opts(f.options, f.options.map((o) => tm.choiceDisplay(loc, o))) });
+    } else if (f.kind === "textarea") x = field("ui:textarea", { ...common, rows: 4 });
     else if (f.kind === "datetime") x = dateTimeField(f, common);
     else {
       x = field("ui:text-field", common);
@@ -692,6 +804,12 @@ async function personForm(a) {
     }
     inputs[f.name] = x;
     body.push(x.el);
+    // For work review verdicts, render interactive Yes/No criteria checklist synced to `answer` field.
+    if (f.name === "answer" && a.argv?.[0] === "work" && a.argv?.[1] === "review" && Array.isArray(ctx?.detail?.criteria) && ctx.detail.criteria.length) {
+      const rm = await reviewMod();
+      const cl = rm.renderCriteriaChecklist(E, ctx.detail.criteria, x);
+      if (cl) body.push(cl);
+    }
   }
   const msg = h("div", { class: "fmsg", role: "alert" });
   body.push(msg);
@@ -754,7 +872,8 @@ function drawChrome() {
   $("tabs").replaceChildren(...layoutNames().map((n) => h("button", { type: "button", class: "tab", role: "tab", "aria-selected": String(n === S.layout), onclick: () => showLayout(n) },
     c.layout[n].title || n, h("span", { class: "count", "data-layout": n, hidden: true }))));
   $("side-title").textContent = T.compartments;
-  const comp = (name, label) => h("li", {}, h("button", { type: "button", "aria-current": String(S.compartment === name), onclick: () => { S.compartment = name; drawChrome(); loadLayout(); } }, h("span", { class: "dot" }), label));
+  const comp = (name, label) => h("li", {}, h("button", { type: "button", "data-comp": name || "", "aria-current": String(S.compartment === name), onclick: () => { S.compartment = name; drawChrome(); loadLayout(); } },
+    h("span", { class: "dot" }), h("span", { class: "comp-name", text: label }), h("span", { class: "comp-badges" })));
   const compItems = [comp(null, T.all), ...S.desc.compartments.map((x) => comp(x, x))];
   // No compartment yet: the sidebar itself leads to making one, rather than sitting empty.
   if (!S.desc.compartments.length) compItems.push(h("li", { class: "side-empty" },
@@ -776,8 +895,115 @@ function drawChrome() {
   } else p.hidden = true;
   $("btn-pause").setAttribute("aria-pressed", String(S.paused));
   $("btn-pause").title = S.paused ? T.resume : T.pause;
+  if ($("btn-request")) $("btn-request").textContent = T.requestBtn;
+  updateNotifyBtn();
   setStatus();
   drawVoice();
+  renderPulse();
+}
+
+function updateNotifyBtn() {
+  const b = $("btn-notify");
+  if (!b) return;
+  const on = localStorage.getItem("cpt-console-notify") === "1" && typeof Notification !== "undefined" && Notification.permission === "granted";
+  b.setAttribute("aria-pressed", String(on));
+  b.title = on ? T.notifyOn : T.notifyOff;
+}
+
+async function toggleNotify() {
+  if (typeof Notification === "undefined") { toast(T.notifyBlocked, "bad"); return; }
+  const currently = localStorage.getItem("cpt-console-notify") === "1";
+  if (currently) {
+    localStorage.setItem("cpt-console-notify", "0");
+    updateNotifyBtn();
+    toast(T.notifyOff);
+    return;
+  }
+  const perm = Notification.permission === "granted" ? "granted" : await Notification.requestPermission();
+  if (perm !== "granted") {
+    localStorage.setItem("cpt-console-notify", "0");
+    updateNotifyBtn();
+    toast(T.notifyBlocked, "bad");
+    return;
+  }
+  localStorage.setItem("cpt-console-notify", "1");
+  updateNotifyBtn();
+  toast(T.notifyOn);
+}
+
+async function loadPulse() {
+  try {
+    const q = S.compartment ? `?compartment=${encodeURIComponent(S.compartment)}` : "";
+    const p = await api("GET", `/api/pulse${q}`);
+    const prev = S.lastWaiting;
+    S.pulse = p;
+    S.lastWaiting = p.waiting;
+    renderPulse();
+    if (prev !== null && p.waiting > prev && document.hidden && localStorage.getItem("cpt-console-notify") === "1" && typeof Notification !== "undefined" && Notification.permission === "granted") {
+      const n = new Notification(T.notifyNew(p.waiting), { body: T.notifyBody });
+      n.onclick = () => { window.focus(); openTriage(); n.close(); };
+    }
+  } catch { /* pulse is best-effort */ }
+}
+
+function renderPulse() {
+  const p = S.pulse;
+  const bt = $("btn-triage"), bh = $("btn-holds"), br = $("btn-running");
+  if (!p) {
+    if (bt) bt.hidden = true;
+    if (bh) bh.hidden = true;
+    if (br) br.hidden = true;
+    return;
+  }
+  if (bt) {
+    bt.hidden = !p.waiting;
+    bt.textContent = T.triageBtn(p.waiting);
+  }
+  if (bh) {
+    bh.hidden = !p.holds;
+    bh.textContent = T.holdsBtn(p.holds);
+  }
+  if (br) {
+    br.hidden = !p.running;
+    const lbl = br.querySelector(".pulse-label");
+    if (lbl) lbl.textContent = T.runningBtn(p.running);
+  }
+  document.title = p.waiting > 0 ? `(${p.waiting}) cpt console` : "cpt console";
+  document.querySelectorAll("#tabs .count[data-layout]").forEach((el) => {
+    const n = p.by_layout?.[el.dataset.layout] || 0;
+    el.hidden = !n;
+    el.textContent = String(n);
+    el.classList.toggle("hot", n > 0 && el.dataset.layout !== "sessions");
+  });
+  document.querySelectorAll("#compartments button[data-comp]").forEach((btnEl) => {
+    const c = btnEl.dataset.comp;
+    const box = btnEl.querySelector(".comp-badges");
+    if (!box) return;
+    if (!c) {
+      box.replaceChildren(...(p.waiting ? [h("span", { class: "count hot", text: String(p.waiting) })] : []));
+      return;
+    }
+    const info = p.by_compartment?.[c];
+    const badges = [];
+    if (info?.running) badges.push(h("span", { class: "comp-dot-run", title: T.runningBtn(info.running) }));
+    if (info?.waiting) badges.push(h("span", { class: "count hot", text: String(info.waiting) }));
+    box.replaceChildren(...badges);
+  });
+  const strip = $("attention-strip");
+  if (strip) {
+    const items = [];
+    if (p.unaccepted?.pending) {
+      const c = callout("warning", T.attentionUnaccepted((p.unaccepted.files || []).join(", ")));
+      c.append(h("div", { class: "row" }, btn(T.attentionAccept, "primary", () => openSettings("home"), { small: true })));
+      items.push(c);
+    } else if (p.waiting > 0 && S.layout !== "today") {
+      const c = callout("info", T.attentionWaiting(p.waiting));
+      c.append(h("div", { class: "row" }, btn(T.attentionOpenTriage, "primary", () => openTriage(), { small: true })));
+      items.push(c);
+    }
+    strip.hidden = items.length === 0;
+    strip.replaceChildren(...items);
+  }
 }
 function setStatus() {
   $("status").textContent = (S.paused ? T.paused : S.lastUpdate ? `${T.updated} ${S.lastUpdate.toLocaleTimeString()}` : "") + (S.live && !S.paused ? ` · ${T.live}` : "");
@@ -805,7 +1031,10 @@ function loadLayout() {
   S.frames = l.panel.map((spec, i) => makeFrame(spec, i));
   grid.replaceChildren(...S.frames.map((f) => f.el));
   S.frames.forEach((f) => loadPanel(f));
+  loadPulse();
   S.frames.forEach((f) => { const sec = f.spec.refresh || S.desc.config.refresh.seconds; S.timers.push(setInterval(() => { if (!S.paused && !document.hidden) loadPanel(f); }, sec * 1000)); });
+  const baseSec = S.desc.config.refresh.seconds || 15;
+  S.timers.push(setInterval(() => { if (!S.paused && !document.hidden) loadPulse(); }, baseSec * 1000));
 }
 
 function makeFrame(spec, index) {
@@ -869,7 +1098,17 @@ function renderFrame(f) {
   f.title.textContent = p.title || f.title.textContent;
   f.hint.textContent = p.hint || ""; f.hint.title = p.hint || "";
   if (p.badge != null) { f.count.hidden = false; f.count.textContent = String(p.badge); f.count.classList.toggle("hot", p.badge > 0); } else f.count.hidden = true;
-  f.headActs.replaceChildren(...(p.actions || []).map((a) => btn(a.label, a.tone === "bad" ? "danger" : "ghost", () => doAction(a, f.ctx), { small: true })));
+  const urgentPanel = p.badge > 0 && ["queue", "works", "rules", "loops", "holds", "extensions", "artifacts"].includes(f.spec.use);
+  f.el.dataset.urgent = urgentPanel ? "true" : "false";
+  const headButtons = (p.actions || []).map((a) => btn(a.label, a.tone === "bad" ? "danger" : "ghost", () => doAction(a, f.ctx), { small: true }));
+  if (f.spec.use === "queue" && p.view.type === "table") {
+    if (p.badge > 0) headButtons.unshift(btn(T.triageShort, "primary", () => openTriage(), { small: true }));
+    if ((p.view.rows || []).length) {
+      const cardsOn = f.ctx.cardMode !== false;
+      headButtons.push(btn(cardsOn ? T.viewAsTable : T.viewAsCards, "ghost", () => { f.ctx.cardMode = !cardsOn; renderFrame(f); }, { small: true }));
+    }
+  }
+  f.headActs.replaceChildren(...headButtons);
   const t = p.view.type;
   const filterable = ["table", "list", "timeline", "calendar", "board"].includes(t);
   f.filterBtn.hidden = !filterable;
@@ -887,15 +1126,20 @@ function renderFrame(f) {
   } catch (e) { f.body.replaceChildren(callout("danger", `view ${t}: ${e.message}`)); }
   // While filtering, how many rows of the whole the filter keeps (tables and lists).
   if (f.ctx.query && !f.filterWrap.hidden) {
-    const shown = f.body.querySelectorAll("tbody tr, .kb-list__item, .card, .cal-chip").length;
+    const shown = f.body.querySelectorAll("tbody tr, .q-card, .kb-list__item, .card, .cal-chip").length;
     f.filterCount.hidden = false;
     f.filterCount.textContent = T.filterRows(shown, countOf(p.view));
   } else f.filterCount.hidden = true;
   f.body.scrollTop = scroll;
+  if ((p.actions || []).some((a) => a.kind === "program" && typeof a.name === "string" && a.name.startsWith("say:"))) {
+    requestMod().then((m) => m.attachInlineComposer(E, f)).catch(() => {});
+  } else {
+    f.el.querySelector(".inline-composer")?.remove();
+  }
 }
 const countOf = (v) => v.lanes ? v.lanes.reduce((n, l) => n + (l.items || []).length, 0) : (v.rows || v.items || v.events || v.entries || []).length;
 function rerenderAll() { for (const f of S.frames) renderFrame(f); }
-function refreshAll() { for (const f of S.frames) loadPanel(f); }
+function refreshAll() { for (const f of S.frames) loadPanel(f); loadPulse(); }
 
 // ---------------------------------------------------------------- live
 // The server says when cpt's record changed, and in which compartments (GET /api/events,
@@ -912,6 +1156,7 @@ function reloadLive(v) {
       f.reading = true;
       loadPanel(f).finally(() => { f.reading = false; if (f.again) { f.again = false; reloadLive({ all: true, compartments: [] }); } });
     }
+    loadPulse();
   }, 300);
 }
 async function live() {
@@ -952,7 +1197,7 @@ async function live() {
 function setFocus(i, scroll = true) {
   S.focus = i;
   S.frames.forEach((f, j) => f.el.classList.toggle("focused", j === i));
-  if (scroll && S.frames[i]) { S.frames[i].el.scrollIntoView({ block: "nearest", behavior: "smooth" }); S.frames[i].el.querySelector("tbody tr, .card, .kb-list__title, button.tile")?.focus(); }
+  if (scroll && S.frames[i]) { S.frames[i].el.scrollIntoView({ block: "nearest", behavior: "smooth" }); S.frames[i].el.querySelector("tbody tr, .q-card, .card, .kb-list__title, button.tile")?.focus(); }
 }
 
 // Up and down move between the rows or cards of a panel (the inbox is worked from the keys:
@@ -960,9 +1205,9 @@ function setFocus(i, scroll = true) {
 document.addEventListener("keydown", (e) => {
   if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
   const at = document.activeElement;
-  if (!at || !at.matches("tbody tr.clickable, .card")) return;
+  if (!at || !at.matches("tbody tr.clickable, .q-card, .card")) return;
   const panel = at.closest(".panel");
-  const all = [...panel.querySelectorAll("tbody tr.clickable, .card")];
+  const all = [...panel.querySelectorAll("tbody tr.clickable, .q-card, .card")];
   const next = all[all.indexOf(at) + (e.key === "ArrowDown" ? 1 : -1)];
   if (next) { e.preventDefault(); next.focus(); next.scrollIntoView({ block: "nearest" }); }
 });
@@ -1051,6 +1296,8 @@ function commands() {
   push("settings", { label: T.settings, run: () => openSettings(), cmd: "settings" });
   for (const t of SETTING_TABS) push("settings", { label: `${T.settings}: ${T[`set_${t}`] || t}`, run: () => openSettings(t), keywords: settingsKeywords(t) });
   push("kit", { label: T.kits, run: () => openKits(), cmd: "kits", keywords: "kit" });
+  push("action", { label: T.triageCmd, run: openTriage, cmd: "triage", keywords: "queue review accept triage" });
+  push("action", { label: T.requestCmd, run: openRequest, cmd: "request", keywords: "ask desk kit agenda decision request" });
   push("action", { label: T.refresh, run: refreshAll, cmd: "refresh" });
   push("action", { label: S.paused ? T.resume : T.pause, run: togglePause, cmd: "pause" });
   push("action", { label: T.theme, run: cycleTheme, cmd: "theme" });
@@ -1116,6 +1363,8 @@ function run(cmd) {
     case "help": return showHelp();
     case "settings": return openSettings();
     case "kits": return openKits(arg);
+    case "triage": return openTriage();
+    case "request": return openRequest(arg);
     case "voice": return voice ? voice.start(new Event("keydown")) : toast(T.noVoice);
     case "theme": return cycleTheme();
     case "compartment": S.compartment = arg || null; drawChrome(); return loadLayout();
@@ -1195,6 +1444,7 @@ const keysTable = (keys) => kb("ui:table", { columns: [{ key: "k", label: T.kbd,
 // the palette uses for the same command instead of the command's internal name.
 const CMD_GROUP = { layout: "helpMove", compartment: "helpMove", "focus-next": "helpMove", "focus-prev": "helpMove", "drawer-close": "helpMove",
   search: "helpPanel", act: "helpPanel", refresh: "helpPanel",
+  triage: "helpApp", request: "helpApp",
   palette: "helpApp", settings: "helpApp", kits: "helpApp", help: "helpApp", theme: "helpApp", pause: "helpApp", voice: "helpApp" };
 function showHelp() {
   const items = commands();
@@ -1241,10 +1491,24 @@ async function reload() { const loc = S.desc?.config.locale; S.desc = await api(
 // voice.js), loaded when first used; they get the page's helpers here, nothing global.
 const E = {
   get S() { return S; }, get T() { return T; }, key: () => KEY,
-  $, h, kb, field, btn, opts, callout, toast, modal, modalStack, api, doAction, reload, setValue, saveSetting, fuzz,
-  emptyEl, badgeEl, keysTable, openReview, layoutEditor: () => layoutEditor(), operatorEditor: (f) => operatorEditor(f),
+  $, h, kb, field, btn, opts, callout, toast, modal, modalStack, api, doAction, reload, refreshAll, loadPulse, setValue, saveSetting, fuzz,
+  emptyEl, badgeEl, keysTable, openReview, openSettings, layoutEditor: () => layoutEditor(), operatorEditor: (f) => operatorEditor(f),
   kitPane: (o) => kitsMod.kitPane(E, o), openKits: (k) => openKits(k),
 };
+async function openTriage() {
+  try {
+    if ($("modal").open) $("modal").close();
+    const m = await triageMod();
+    await m.openTriage(E);
+  } catch (e) { toast(e.message, "bad"); }
+}
+async function openRequest(tab) {
+  try {
+    if ($("modal").open) $("modal").close();
+    const m = await requestMod();
+    await m.openRequestModal(E, tab || "desk");
+  } catch (e) { toast(e.message, "bad"); }
+}
 let kitsMod = null;
 const group = (title, description, ...rows) => kb("ui:settings-group", { title, description: description || undefined }, ...rows);
 const SETTING_TABS = ["home", "ai", "compartments", "devices", "look", "layouts", "keys", "operator", "file", "ext"];
@@ -1381,6 +1645,19 @@ function layoutEditor() {
 async function start() {
   $("btn-refresh").onclick = refreshAll;
   $("btn-pause").onclick = togglePause;
+  if ($("btn-notify")) $("btn-notify").onclick = toggleNotify;
+  if ($("btn-triage")) $("btn-triage").onclick = openTriage;
+  if ($("btn-holds")) $("btn-holds").onclick = () => {
+    const holdIdx = S.frames.findIndex((f) => f.spec.use === "holds");
+    if (holdIdx >= 0) setFocus(holdIdx);
+    else if (S.desc?.config.layout.work) showLayout("work");
+  };
+  if ($("btn-running")) $("btn-running").onclick = () => {
+    const actIdx = S.frames.findIndex((f) => f.spec.use === "activity");
+    if (actIdx >= 0) setFocus(actIdx);
+    else if (S.desc?.config.layout.sessions) showLayout("sessions");
+  };
+  if ($("btn-request")) $("btn-request").onclick = () => openRequest("desk");
   $("btn-palette").onclick = openPalette;
   $("btn-theme").onclick = cycleTheme;
   $("btn-settings").onclick = () => openSettings();

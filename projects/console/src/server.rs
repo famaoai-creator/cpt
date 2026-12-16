@@ -30,6 +30,9 @@ const MODULES: &[(&str, &str)] = &[
     ("/settings.js", include_str!("../assets/settings.js")),
     ("/kits.js", include_str!("../assets/kits.js")),
     ("/voice.js", include_str!("../assets/voice.js")),
+    ("/triage.js", include_str!("../assets/triage.js")),
+    ("/review.js", include_str!("../assets/review.js")),
+    ("/request.js", include_str!("../assets/request.js")),
 ];
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -449,6 +452,28 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             Ok(c) => ok_json(c.describe()),
             Err(r) => r,
         },
+        ("GET", "/api/pulse") => match read() {
+            Ok(c) => {
+                let layouts: Vec<String> = c.config.layout.keys().cloned().collect();
+                ok_json(crate::panels::pulse(&c.source, &c.config.locale, req.q("compartment"), c.source.person.is_some(), &layouts))
+            }
+            Err(r) => r,
+        },
+        ("GET", "/api/triage") => match read() {
+            Ok(c) => {
+                let ask = crate::panels::Ask {
+                    kind: "triage".into(),
+                    locale: c.config.locale.clone(),
+                    compartment: req.q("compartment").map(str::to_owned),
+                    surface: c.config.surface.clone().filter(|_| c.ext.surface),
+                    layouts: c.config.layout.keys().cloned().collect(),
+                    person: c.source.person.is_some(),
+                    ..Default::default()
+                };
+                ok_json(crate::panels::triage(&c.source, &ask))
+            }
+            Err(r) => r,
+        },
         ("GET", p) if p.starts_with("/api/layout/") => {
             let name = &p["/api/layout/".len()..];
             match read() {
@@ -742,8 +767,18 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             let Some(k) = b["key"].as_str() else {
                 return err(400, "key");
             };
-            const SETTABLE: &[&str] =
-                &["start", "locale", "surface", "look.theme", "look.density", "look.accent", "look.font_scale", "refresh.seconds", "refresh.paused"];
+            const SETTABLE: &[&str] = &[
+                "start",
+                "locale",
+                "surface",
+                "look.theme",
+                "look.style",
+                "look.density",
+                "look.accent",
+                "look.font_scale",
+                "refresh.seconds",
+                "refresh.paused",
+            ];
             if !SETTABLE.contains(&k) && !k.starts_with("keys.") {
                 return err(400, format!("{k} is changed in the file (settings: {})", SETTABLE.join(", ")));
             }

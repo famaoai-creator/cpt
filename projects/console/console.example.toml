@@ -50,6 +50,8 @@ width = 0                   # 0: the terminal's width
 "k" = "focus-prev"
 "escape" = "drawer-close"
 "a" = "act"                 # the focused row's or card's first action (answer, review, ...)
+"q" = "triage"              # clear waiting decisions one by one
+"n" = "request"             # open the unified request composer
 
 # A theme of your own: [theme.<name>], base light or dark, then the colors to change.
 [theme.calm]
@@ -75,6 +77,12 @@ span = 7
 rows = 2
 title = "あなたを待つこと"
 
+[[layout.today.panel]]
+use = "activity"
+span = 5
+rows = 2
+title = "いま動いているもの"
+
 # Talking with the desk, beside what waits on you. The desk is an extension panel like any
 # other: register cpt-desk as `desk` (panel) and `desk-chat` (panel chat) in
 # <config>/ext/console.toml, as projects/desk/README.md shows. Unregistered, the panel says how.
@@ -84,6 +92,13 @@ title = "窓口との会話"
 span = 5
 rows = 2
 
+[[layout.today.panel]]
+use = "works"
+span = 7
+rows = 2
+filter = { status = "delivered" }
+title = "判定を待つ成果物"
+
 # The desk's threads by state, lanes side by side: the whole width.
 [[layout.today.panel]]
 use = "ext:desk"
@@ -92,36 +107,29 @@ span = 12
 rows = 2
 
 [[layout.today.panel]]
-use = "works"
-span = 7
-rows = 2
-filter = { status = "delivered" }
-title = "判定を待つ作業"
-
-[[layout.today.panel]]
 use = "rules"
-span = 5
+span = 6
 rows = 2
 
 [[layout.today.panel]]
 use = "loops"
-span = 7
+span = 6
 rows = 2
 
 [[layout.today.panel]]
 use = "agenda"
-span = 5
+span = 6
 rows = 2
 title = "予定"
 
 [[layout.today.panel]]
 use = "holds"
-span = 7
+span = 3
 rows = 1
 
 [[layout.today.panel]]
 use = "budget"
-span = 5
+span = 3
 rows = 1
 
 [layout.overview]
@@ -157,9 +165,14 @@ span = 5
 rows = 2
 
 [layout.work]
-title = "作業"
+title = "作業・成果物"
 icon = "work"
 columns = 12
+
+[[layout.work.panel]]
+use = "artifacts"
+span = 12
+rows = 3
 
 [[layout.work.panel]]
 use = "works"

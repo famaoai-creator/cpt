@@ -10,7 +10,7 @@ const W = {
     adoptTitle: "キットの依頼を足す", adoptHint: "いまの設定に足りないものだけを足します。あなたが決めた値は上書きしません。",
     willAdd: "足すもの", full: "依頼の全文", widen: "この変更は権限を広げます", widenSave: "広げて足す", added: "足しました",
     waitAccept: "承認を待っています：上の「承認する」か、端末で cpt ext accept", start: "始める", startHint: "ファイルを渡すと、取り込みが次に回ったとき（cpt intake poll）に作業が始まります。",
-    opens: (r) => `開くレシピ：${r}`, file: "ファイル", name: "ファイル名", pickFile: "ファイルを選ぶ", give: "渡す", given: "渡しました", tooBig: "512 KiB までのテキストです",
+    opens: (r) => `開くレシピ：${r}`, file: "ファイル", name: "ファイル名", pickFile: "ファイルを選ぶ", dropHint: "ここにファイルをドラッグ＆ドロップ、またはクリックして選択", give: "渡す", given: "渡しました", tooBig: "512 KiB までのテキストです",
     works: "このキットの作業", noWorks: "まだ作業はありません", review: "開く", notReady: "準備が終わると、ここから始められます", back: "← キット一覧", cancel: "やめる",
     by: (s) => ({ delivered: "納品待ち", accepted: "受け入れ済み", open: "作業中", held: "保留", rejected: "差し戻し" }[s] || s),
   },
@@ -20,7 +20,7 @@ const W = {
     adoptTitle: "Add what the kit requests", adoptHint: "Only what is missing is added; a value you set is never overwritten.",
     willAdd: "What is added", full: "The request in full", widen: "This change widens what is allowed", widenSave: "Widen and add", added: "Added",
     waitAccept: "Waiting for your accept: Accept above, or cpt ext accept at a terminal", start: "Start", startHint: "Give it a file: the work starts the next time the intake is polled (cpt intake poll).",
-    opens: (r) => `Opens: ${r}`, file: "File", name: "File name", pickFile: "Choose a file", give: "Give it", given: "Given", tooBig: "A text of at most 512 KiB",
+    opens: (r) => `Opens: ${r}`, file: "File", name: "File name", pickFile: "Choose a file", dropHint: "Drag & drop a text file here, or click to browse", give: "Give it", given: "Given", tooBig: "A text of at most 512 KiB",
     works: "Its works", noWorks: "No work yet", review: "Open", notReady: "Once ready, start it here", back: "← All kits", cancel: "Cancel",
     by: (s) => ({ delivered: "to review", accepted: "accepted", open: "in progress", held: "held", rejected: "sent back" }[s] || s),
   },
@@ -130,15 +130,33 @@ async function adopt(E, k, s, again) {
 function dropBox(E, k, e, person, again) {
   const name = E.field("ui:text-field", { label: L.name, placeholder: "2026-12-10-weekly.txt", disabled: !person });
   let text = null;
-  const pick = E.h("input", { type: "file", accept: ".txt,.md,.vtt,.srt,.json,.csv,.toml,text/*", disabled: !person, "aria-label": L.pickFile, onchange: async (ev) => {
-    const f = ev.target.files[0]; if (!f) return;
-    if (f.size > 512 * 1024) { E.toast(L.tooBig, "bad"); ev.target.value = ""; return; }
+  const label = E.h("div", { class: "drop-zone-label", text: L.dropHint });
+  const load = async (f) => {
+    if (!f) return;
+    if (f.size > 512 * 1024) { E.toast(L.tooBig, "bad"); return; }
     text = await f.text();
+    label.textContent = `${f.name} (${(f.size / 1024).toFixed(1)} KiB)`;
     if (!name.get()) { name.input.value = f.name; name.value = f.name; }
+  };
+  const pick = E.h("input", { type: "file", accept: ".txt,.md,.vtt,.srt,.json,.csv,.toml,text/*", class: "drop-zone-input", disabled: !person, "aria-label": L.pickFile, onchange: async (ev) => {
+    const f = ev.target.files[0];
+    if (f) await load(f);
   } });
+  const zone = E.h("label", { class: "drop-zone" }, pick, label);
+  if (person) {
+    zone.addEventListener("dragover", (ev) => { ev.preventDefault(); zone.classList.add("over"); });
+    zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+    zone.addEventListener("drop", async (ev) => {
+      ev.preventDefault();
+      zone.classList.remove("over");
+      const f = ev.dataTransfer?.files?.[0];
+      if (f) await load(f);
+    });
+  }
   return E.h("div", { class: "drop" },
     E.h("strong", { text: e.intake }), e.opens?.length ? E.h("span", { class: "muted", text: ` — ${L.opens(e.opens.join(", "))}` }) : null,
-    E.h("div", { class: "row fields" }, pick, name.el, E.btn(L.give, "primary", async () => {
+    zone,
+    E.h("div", { class: "row fields" }, name.el, E.btn(L.give, "primary", async () => {
       if (text == null) return E.toast(L.pickFile, "bad");
       try {
         const x = await E.api("POST", "/api/kits/drop", { compartment: k.compartment, intake: e.intake, name: name.input?.value || name.get(), text });

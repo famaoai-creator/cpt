@@ -1,7 +1,7 @@
 //! The built-in panels: cpt's answers made into `cpt.panel/1`. Each reads what a person may
 //! read outside a session; none decides anything.
 
-use crate::model::{Action, Column, Entry, Event, Field, Item, Panel, Row, Tile, View};
+use crate::model::{Action, Column, DecisionBrief, Entry, Event, Field, Item, Panel, Row, Tile, View};
 use crate::source::Source;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
@@ -26,6 +26,22 @@ pub const BUILTIN: &[Builtin] = &[
         hint_ja: "あなたを待つこと、判定、規則の確認、ループ、予定、保留、予算",
         hint_en: "What waits on you, reviews, rule checks, loops, agenda, holds, budgets",
         filters: &["compartment"],
+    },
+    Builtin {
+        name: "activity",
+        ja: "いま動いているもの",
+        en: "Active now",
+        hint_ja: "実行中のセッション、進行中の作業、定期ループと保留",
+        hint_en: "Running sessions, works in progress, loops and active holds",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "artifacts",
+        ja: "成果物",
+        en: "Artifacts",
+        hint_ja: "制作中からレビュー待ち・受け入れ済みまで、成果物の進み具合",
+        hint_en: "Deliverables across in-progress, ready for review, accepted, and closed",
+        filters: &["compartment", "status"],
     },
     Builtin {
         name: "rules",
@@ -189,6 +205,8 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
     let made = match b.name {
         "summary" => summary(src, ask),
         "today" => day::today(src, ask),
+        "activity" => day::activity(src, ask),
+        "artifacts" => day::artifacts(src, ask),
         "rules" => day::rules(src, ask),
         "loops" => day::loops(src, ask),
         "budget" => day::budget(src, ask),
@@ -288,7 +306,7 @@ fn terminal(label: &str, argv: &[&str], compartment: Option<&str>) -> Action {
 
 // ---- the panels ----
 
-fn person(label: &str, argv: &[&str], compartment: Option<&str>, fields: Vec<Field>, confirm: Option<String>, tone: &str) -> Action {
+pub(crate) fn person(label: &str, argv: &[&str], compartment: Option<&str>, fields: Vec<Field>, confirm: Option<String>, tone: &str) -> Action {
     Action::Person {
         label: label.into(),
         argv: argv.iter().map(|x| x.to_string()).collect(),
@@ -296,6 +314,36 @@ fn person(label: &str, argv: &[&str], compartment: Option<&str>, fields: Vec<Fie
         fields,
         confirm,
         tone: Some(tone.into()),
+        brief: None,
+    }
+}
+
+pub use day::{pulse, triage};
+
+fn automation_why(reason: Option<&str>, ja: bool) -> Option<String> {
+    let t = |j: &str, e: &str| if ja { j } else { e }.to_owned();
+    match reason {
+        Some("cross_compartment") => {
+            Some(t("他のコンパートメントの情報を含むため、自動で答えられません", "Carries information across compartments, so automation cannot answer"))
+        }
+        Some("person_only") => Some(t("本人による判断が指定されています", "Marked as person-only")),
+        Some("human_choice") => Some(t("人の選択として開かれた質問です", "Opened specifically for human choice")),
+        Some("no_matching_rule") => Some(t("autonomy.toml に一致する自動判断の規則がありません", "No matching rule in autonomy.toml")),
+        Some("shadow") => {
+            Some(t("一致する規則が影モード（shadow）のため、実行は人待ちです", "Matching rule is in shadow mode, waiting for human confirmation"))
+        }
+        Some("empty_answer") | Some("no_verdict") => {
+            Some(t("自動回答が答えを出せなかったため、確認を待っています", "Automation produced no verdict and held for review"))
+        }
+        Some("policy_changed") | Some("authority_changed") => {
+            Some(t("権限または方針が変わったため、人の確認が必要です", "Policy or authority changed; human sign-off required"))
+        }
+        Some("role_not_found") | Some("role_must_only_read") => {
+            Some(t("回答役の設定を確認してください（読み取り専用の制限など）", "Check the answering role configuration"))
+        }
+        Some("in_progress") => Some(t("自動回答を準備中です", "Automation is preparing a reply")),
+        Some(_) => Some(t("手動での確認・回答を待っています", "Waiting for manual reply")),
+        None => None,
     }
 }
 
@@ -332,9 +380,28 @@ fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
         let options: Vec<String> = q["options"].as_array().map(|o| o.iter().map(s).collect()).unwrap_or_default();
         let mut actions = Vec::new();
         let work = subject.strip_prefix("work:").and_then(|r| r.split_once(':')).map(|(_, w)| w.to_owned());
+        let created_iso = when(&q["created"]).as_str().map(str::to_owned);
+        let brief = DecisionBrief {
+            summary: title.clone(),
+            why: automation_why(q["automation"]["reason"].as_str(), a.ja()),
+            target: (!subject.is_empty()).then(|| subject.clone()),
+            compartment: (!c.is_empty()).then(|| c.clone()),
+            from: q["from"].as_str().filter(|x| !x.is_empty()).map(str::to_owned),
+            since: created_iso,
+            impact: Some(
+                if kind == "inform" {
+                    a.t("確認済みとしてキューから消します", "Marks as seen and clears from the queue")
+                } else if kind == "decide" {
+                    a.t("選んだ判断が記録され、待っていた処理が進みます", "Records your decision and unblocks waiting work")
+                } else {
+                    a.t("あなたの回答を依頼元へ返し、作業を再開します", "Sends your answer back and resumes the requester")
+                }
+                .to_owned(),
+            ),
+        };
         if a.person {
             if let Some(w) = &work {
-                actions.push(review_action(a, w, &c, None));
+                actions.push(review_action_with_goal(a, w, &c, None, Some(&title)));
             }
             if kind != "inform" {
                 let word = if options.is_empty() {
@@ -345,14 +412,20 @@ fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
                 };
                 let note = Field::new("note", a.t("補足", "Note"), "text");
                 let fields = if options.is_empty() { vec![word] } else { vec![word, note] };
-                actions.push(person(a.t("答える", "Answer"), &["queue", "answer", &id], None, fields, None, "ok"));
+                actions.push(person(a.t("答える", "Answer"), &["queue", "answer", &id], None, fields, None, "ok").with_brief(brief.clone()));
             } else {
-                actions.push(person(a.t("確認した", "Seen"), &["queue", "answer", &id], None, vec![], None, "ok"));
+                actions.push(person(a.t("確認した", "Seen"), &["queue", "answer", &id], None, vec![], None, "ok").with_brief(brief.clone()));
             }
         } else {
             let from_ext = s(&q["from"]).starts_with("ext:");
             if from_ext && !carries && q["person_only"] != true && kind == "answer" && a.surface.is_some() {
-                actions.push(Action::Answer { label: a.t("答える", "Answer").into(), id: id.clone(), text: options.is_empty(), options: options.clone() });
+                actions.push(Action::Answer {
+                    label: a.t("答える", "Answer").into(),
+                    id: id.clone(),
+                    text: options.is_empty(),
+                    options: options.clone(),
+                    brief: Some(brief.clone()),
+                });
             }
             if let Some(w) = &work {
                 actions.push(terminal(a.t("端末で判定する", "Review at the terminal"), &["work", "review", w], Some(&c)));
@@ -426,16 +499,23 @@ fn queue_explains_automation_without_exposing_hidden_choices() {
     let rows = [
         json!({"id":"q1","kind":"answer","from":"ext:notes","carries":true,"title":"private question","options":["private option"],"automation":{"reason":"cross_compartment","retryable":false}}),
     ];
-    let visible = serde_json::to_string(&queue_panel(&rows, &Ask::default())).unwrap();
+    let visible = serde_json::to_string(&queue_panel(&rows, &Ask { surface: Some("console".into()), ..Default::default() })).unwrap();
     assert!(visible.contains("区画をまたぐ情報") && visible.contains("cross_compartment"));
     assert!(!visible.contains("private"));
     let person = serde_json::to_string(&queue_panel(&rows, &Ask { person: true, ..Default::default() })).unwrap();
     assert!(person.contains("private question") && person.contains("private option"));
+    assert!(person.contains("\"brief\"") && person.contains("他のコンパートメントの情報を含むため"), "{person}");
+}
+
+#[test]
+fn activity_and_artifacts_panels_are_builtin() {
+    assert!(builtin("activity").is_some());
+    assert!(builtin("artifacts").is_some());
 }
 
 /// The review form of work `w`: its questions, the verdict, a note (filled with `note`, such
 /// as the rework note of the artifact's latest review round).
-pub(crate) fn review_action(a: &Ask, w: &str, c: &str, note: Option<String>) -> Action {
+pub(crate) fn review_action_with_goal(a: &Ask, w: &str, c: &str, note: Option<String>, goal: Option<&str>) -> Action {
     let mut fields = vec![
         Field::new("verdict", a.t("判定", "Verdict"), "choice").flag("--verdict").options(&["accept", "rework", "reject"]).required(),
         Field::new("note", a.t("メモ（差し戻すときは直してほしいこと）", "Note (what to fix, when sent back)"), "textarea").flag("--note"),
@@ -452,7 +532,25 @@ pub(crate) fn review_action(a: &Ask, w: &str, c: &str, note: Option<String>) -> 
                 "e.g. 2=yes. The questions are the criteria in the raw data. The agent's checks are not run from here",
             )),
     );
-    person(a.t("判定する", "Review"), &["work", "review", w], Some(c), fields, None, "warn")
+    let summary = match goal.map(str::trim).filter(|g| !g.is_empty()) {
+        Some(g) => format!("{w}: {g}"),
+        None => format!("{} {w}", a.t("作業の判定:", "Review work:")),
+    };
+    person(a.t("判定する", "Review"), &["work", "review", w], Some(c), fields, None, "warn").with_brief(DecisionBrief {
+        summary,
+        why: Some(a.t("成果物が納品され、受け入れ・差し戻し・却下の判定を待っています", "Artifact was delivered and awaits accept, rework, or reject").into()),
+        target: Some(format!("work:{w}")),
+        compartment: (!c.is_empty()).then(|| c.to_owned()),
+        from: None,
+        since: None,
+        impact: Some(
+            a.t(
+                "accept で完了、rework でメモ付きでやり直し、reject で却下します",
+                "accept completes it, rework sends it back with your note, reject closes it",
+            )
+            .into(),
+        ),
+    })
 }
 
 fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
@@ -476,17 +574,32 @@ fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
         let c = s(&q["scope"]);
         let answerable = q["answerable"] == true;
         let options: Vec<String> = q["options"].as_array().map(|o| o.iter().map(s).collect()).unwrap_or_default();
-        let mut actions = Vec::new();
-        if answerable {
-            actions.push(Action::Answer { label: a.t("答える", "Answer").into(), id: id.clone(), text: options.is_empty(), options });
-        } else {
-            actions.push(terminal(a.t("端末で答える", "Answer at the terminal"), &["queue"], None));
-        }
         let prompt = if q["prompt"].is_null() {
             a.t("（ほかのコンパートメントの情報を含みます）", "(holds another compartment's information)").to_owned()
         } else {
             s(&q["prompt"])
         };
+        let created_iso = when(&q["created"]).as_str().map(str::to_owned);
+        let mut actions = Vec::new();
+        if answerable {
+            actions.push(Action::Answer {
+                label: a.t("答える", "Answer").into(),
+                id: id.clone(),
+                text: options.is_empty(),
+                options,
+                brief: Some(DecisionBrief {
+                    summary: prompt.clone(),
+                    why: Some(a.t("拡張プログラムから人への確認・質問です", "Question raised by an extension for human reply").into()),
+                    target: Some(id.clone()),
+                    compartment: (!c.is_empty()).then(|| c.clone()),
+                    from: q["from"].as_str().filter(|x| !x.is_empty()).map(str::to_owned),
+                    since: created_iso,
+                    impact: Some(a.t("回答が拡張プログラムに渡り、処理が続きます", "Sends your answer to the extension so it can proceed").into()),
+                }),
+            });
+        } else {
+            actions.push(terminal(a.t("端末で答える", "Answer at the terminal"), &["queue"], None));
+        }
         rows.push(Row {
             key: id,
             cells: cells(&[
@@ -530,14 +643,17 @@ fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
             let c = s(&w["compartment"]);
             let id = s(&w["work"]);
             let st = s(&w["status"]);
+            let goal_full = s(&w["goal"]);
             let mut actions = Vec::new();
             if st == "delivered" {
                 actions.push(Action::Review { label: a.t("レビューする", "Review the artifact").into(), compartment: c.clone(), work: id.clone() });
                 actions.push(if a.person {
-                    review_action(a, &id, &c, None)
+                    review_action_with_goal(a, &id, &c, None, Some(&goal_full))
                 } else {
                     terminal(a.t("端末で判定する", "Review at the terminal"), &["work", "review", &id], Some(&c))
                 });
+            } else {
+                actions.push(Action::Review { label: a.t("成果物を見る", "View artifact").into(), compartment: c.clone(), work: id.clone() });
             }
             actions.push(copy(a.t("ID をコピー", "Copy id"), s(&w["id"])));
             let tone = if !w["last_error"].is_null() {
@@ -598,6 +714,17 @@ fn sessions(src: &Source, a: &Ask) -> Result<Panel, String> {
                         a.t("このセッションを止めます。以後のツール呼び出しはすべて拒否されます。", "This session stops: every further tool call is refused.")
                             .into(),
                     ),
+                    brief: Some(DecisionBrief {
+                        summary: format!("{} {run}", a.t("実行中のセッションを停止:", "Stop running session:")),
+                        why: Some(a.t("人が介入してエージェントの実行を止めます", "Operator intervention to stop an active session").into()),
+                        target: Some(run.clone()),
+                        compartment: r["compartment"].as_str().filter(|x| !x.is_empty()).map(str::to_owned),
+                        from: r["llm"].as_str().filter(|x| !x.is_empty()).map(str::to_owned),
+                        since: when(&r["started"]).as_str().map(str::to_owned),
+                        impact: Some(
+                            a.t("以後のツール呼び出しがすべて拒否され、中断が監査ログに記録されます", "Refuses further tool calls and logs the stop").into(),
+                        ),
+                    }),
                 });
             }
             actions.push(copy(a.t("run をコピー", "Copy run"), run.clone()));
@@ -697,6 +824,15 @@ fn context(src: &Source, a: &Ask) -> Result<Panel, String> {
                         argv: vec!["stop".into(), run.clone(), "--reason".into()],
                         ask: Some(a.t("止める理由", "Why stop it").into()),
                         confirm: Some(a.t("このセッションを止めます。", "This session stops.").into()),
+                        brief: Some(DecisionBrief {
+                            summary: format!("{} {run}", a.t("セッションを停止:", "Stop session:")),
+                            why: Some(a.t("コンテクスト消費や進行状況を確認して停止します", "Stop an active session").into()),
+                            target: Some(run.clone()),
+                            compartment: (!c.is_empty()).then(|| c.clone()),
+                            from: cv["model"].as_str().filter(|x| !x.is_empty()).map(str::to_owned),
+                            since: None,
+                            impact: Some(a.t("以後のツール呼び出しがすべて拒否されます", "Refuses all further tool calls").into()),
+                        }),
                     },
                     copy(a.t("締めくくりを促すコマンド", "Copy a wrap-up message"), format!("cpt tell {run} --carries-nothing ")),
                 ],
@@ -949,14 +1085,25 @@ fn holds(src: &Source, a: &Ask) -> Result<Panel, String> {
             let scope = s(&h["scope"]);
             let mut actions = vec![];
             if a.person {
-                actions.push(person(
-                    a.t("保留を解く", "Lift the hold"),
-                    &["unhold", &scope],
-                    None,
-                    vec![],
-                    Some(format!("{} {scope}", a.t("保留を解きます:", "Lift the hold on"))),
-                    "warn",
-                ));
+                actions.push(
+                    person(
+                        a.t("保留を解く", "Lift the hold"),
+                        &["unhold", &scope],
+                        None,
+                        vec![],
+                        Some(format!("{} {scope}", a.t("保留を解きます:", "Lift the hold on"))),
+                        "warn",
+                    )
+                    .with_brief(DecisionBrief {
+                        summary: format!("{} {scope}", a.t("保留の解除:", "Lift hold on:")),
+                        why: Some(s(&h["reason"])),
+                        target: Some(scope.clone()),
+                        compartment: None,
+                        from: h["by"].as_str().filter(|x| !x.is_empty()).map(str::to_owned),
+                        since: when(&h["at"]).as_str().map(str::to_owned),
+                        impact: Some(a.t("止められていた自動処理が再開できるようになります", "Allows held automated runs and rules to resume").into()),
+                    }),
+                );
             }
             Row {
                 key: scope.clone(),
@@ -984,6 +1131,15 @@ fn holds(src: &Source, a: &Ask) -> Result<Panel, String> {
             fields: vec![Field::new("reason", a.t("理由", "Reason"), "text").flag("--reason").required()],
             confirm: Some(a.t("任せている判断と自動の引き継ぎを、すべて止めます。", "Every delegated decision and automatic handoff stops.").into()),
             tone: Some("bad".into()),
+            brief: Some(DecisionBrief {
+                summary: a.t("すべての自動判断・自動引き継ぎを一時停止する", "Pause all delegated decisions and automatic handoffs").into(),
+                why: Some(a.t("緊急停止または全体の見直しのため", "Emergency pause or manual inspection").into()),
+                target: Some("all".into()),
+                compartment: None,
+                from: None,
+                since: None,
+                impact: Some(a.t("人が保留を解くまで、すべての自動処理が止まります", "All automation stays paused until a person lifts the hold").into()),
+            }),
         });
     }
     Ok(p)
@@ -1083,6 +1239,27 @@ fn extensions(src: &Source, a: &Ask) -> Result<Panel, String> {
             )),
             "warn",
         )
+        .with_brief(DecisionBrief {
+            summary: format!("{} {}", a.t("変更された運用者ファイルを承認:", "Accept changed operator files:"), changed.join(", ")),
+            why: Some(
+                a.t(
+                    "承認前のファイル変更があるため、この変更に依存する自動処理が停止しています",
+                    "Pending operator file changes pause automation that depends on them",
+                )
+                .into(),
+            ),
+            target: Some(changed.join(", ")),
+            compartment: None,
+            from: Some("operator".into()),
+            since: None,
+            impact: Some(
+                a.t(
+                    "新しい内容とピン留めが有効になり、停止していた拡張や設定が動きます",
+                    "Activates the updated files and pinned hashes so extensions can run",
+                )
+                .into(),
+            ),
+        })
     };
     let mut actions = vec![];
     if !accepted {
@@ -1329,15 +1506,41 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
                     None => end,
                 });
             }
-            actions.push(person(a.t("受け入れる", "Accept"), &["agenda", "accept", &id], None, fields, None, "ok"));
-            actions.push(person(
-                a.t("見送る", "Decline"),
-                &["agenda", "decline", &id],
-                None,
-                vec![Field::new("reason", a.t("理由（任意）", "Reason (optional)"), "text").flag("--reason")],
-                None,
-                "bad",
-            ));
+            let was = &x["was"];
+            let proposal_summary = match action.as_str() {
+                "change" => format!("{} ({} → {})", s(&x["title"]), s(&was["start"]), s(&x["start"])),
+                "cancel" => format!("{}: {}", a.t("取りやめ候補", "Cancel proposal"), s(&x["title"])),
+                _ => format!("{}: {} ({})", a.t("予定の候補", "Proposed event"), s(&x["title"]), s(&x["start"])),
+            };
+            let p_brief = DecisionBrief {
+                summary: proposal_summary,
+                why: Some(
+                    a.t(
+                        "取り込んだカレンダーからの候補です。人が確認するまで正式な予定にはなりません",
+                        "Proposed from an external calendar; waits for your confirmation",
+                    )
+                    .into(),
+                ),
+                target: Some(id.clone()),
+                compartment: (!c.is_empty()).then(|| c.clone()),
+                from: x["source"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                since: x["start"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                impact: Some(
+                    a.t("受け入れると予定に確定し、見送ると候補から外れます", "Accepting adds/updates the agenda; declining dismisses the proposal").into(),
+                ),
+            };
+            actions.push(person(a.t("受け入れる", "Accept"), &["agenda", "accept", &id], None, fields, None, "ok").with_brief(p_brief.clone()));
+            actions.push(
+                person(
+                    a.t("見送る", "Decline"),
+                    &["agenda", "decline", &id],
+                    None,
+                    vec![Field::new("reason", a.t("理由（任意）", "Reason (optional)"), "text").flag("--reason")],
+                    None,
+                    "bad",
+                )
+                .with_brief(p_brief),
+            );
         }
         if !a.person {
             // This face cannot act for the person: the command for the terminal.
@@ -1377,6 +1580,7 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
             fields: agenda_fields(a, Some(compartments), None),
             confirm: None,
             tone: Some("info".into()),
+            brief: None,
         });
     }
     Ok(p)

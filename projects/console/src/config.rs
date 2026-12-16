@@ -255,6 +255,8 @@ pub const COMMANDS: &[&str] = &[
     "drawer-close",
     "kits",
     "voice",
+    "triage",
+    "request",
 ];
 
 impl Config {
@@ -485,6 +487,7 @@ mod tests {
         let c = Config::defaults();
         assert!(c.problems(&builtin()).is_empty(), "{:?}", c.problems(&builtin()));
         assert!(c.layout.contains_key(&c.start));
+        assert!(COMMANDS.contains(&"triage") && COMMANDS.contains(&"request"));
     }
 
     #[test]

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.console-pulse/1",
+  "title": "The console's live pulse: how many things wait, run, or stall",
+  "description": "The answer of the console's GET /api/pulse (projects/console/src/panels/day.rs pulse), read by the console page's pulse bar. Counts only: no item's text. Owner: projects/console (writer and reader).",
+  "x-owner": "projects/console",
+  "type": "object",
+  "required": ["schema", "waiting", "queue", "delivered", "rules", "proposals", "running", "stalled", "holds", "unaccepted", "by_layout", "by_compartment"],
+  "additionalProperties": true,
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0 }
+  },
+  "properties": {
+    "schema": { "const": "cpt.console-pulse/1" },
+    "waiting": { "$ref": "#/$defs/count", "description": "queue + delivered + rules + proposals + unaccepted settings (0 or 1)" },
+    "queue": { "$ref": "#/$defs/count", "description": "decisions waiting in the queue" },
+    "delivered": { "$ref": "#/$defs/count", "description": "work delivered and waiting for review" },
+    "rules": { "$ref": "#/$defs/count", "description": "sampled autonomy decisions not yet agreed with (last 7 days)" },
+    "proposals": { "$ref": "#/$defs/count", "description": "agenda proposals waiting" },
+    "running": { "$ref": "#/$defs/count", "description": "sessions running" },
+    "stalled": { "$ref": "#/$defs/count", "description": "stalled loops, plus 1 when the watch is late" },
+    "holds": { "$ref": "#/$defs/count", "description": "holds in force" },
+    "unaccepted": {
+      "type": "object",
+      "required": ["pending", "files"],
+      "properties": {
+        "pending": { "type": "boolean", "description": "the extension settings have changes not yet accepted" },
+        "files": { "type": "array", "items": { "type": "string" }, "description": "the files added, changed or removed" }
+      }
+    },
+    "by_layout": {
+      "type": "object",
+      "description": "a badge count per layout name",
+      "additionalProperties": { "$ref": "#/$defs/count" }
+    },
+    "by_compartment": {
+      "type": "object",
+      "description": "per compartment name: counts across all compartments, whatever the request's compartment",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["waiting", "running", "delivered"],
+        "properties": {
+          "waiting": { "$ref": "#/$defs/count" },
+          "running": { "$ref": "#/$defs/count" },
+          "delivered": { "$ref": "#/$defs/count" }
+        }
+      }
+    }
+  }
+}

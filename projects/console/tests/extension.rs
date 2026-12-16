@@ -209,7 +209,8 @@ printf '{{"schema":"cpt.panel/1","title":"Desk","hint":"%s","view":{{"type":"tex
     );
     let x = ext(json!([{ "name": "desk", "command": [desk], "sha256": sha256_file(Path::new(&desk)).unwrap() }]));
     assert!(x.problems.is_empty(), "{:?}", x.problems);
-    let say = |name: &str| Action::Program { label: "Say".into(), panel: "desk".into(), name: name.into(), fields: vec![], confirm: None, tone: None };
+    let say =
+        |name: &str| Action::Program { label: "Say".into(), panel: "desk".into(), name: name.into(), fields: vec![], confirm: None, tone: None, brief: None };
     let act = |a: &Action, input: serde_json::Value| cpt_console::actions::act(&src, &x, None, a, &input, "en");
     // What the page sends is not trusted: the panel's offer now decides the name and the fields.
     let e = act(&say("close:d:t1"), json!({})).unwrap_err();
