@@ -924,7 +924,7 @@ impl ConfigFile {
             crate::bundle::check_place("audit", name, &a.path)?;
         }
         for (name, w) in &mut f.put {
-            w.check(name)?;
+            w.check("put", name, crate::put::OWN_SETTINGS)?;
         }
         Ok(f)
     }

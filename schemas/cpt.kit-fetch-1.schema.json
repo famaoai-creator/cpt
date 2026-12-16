@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-fetch/1",
+  "title": "cpt kit fetch result",
+  "description": "A kit artifact fetched from an index and verified: every file against its manifest (cpt.kit-bundle/1), the manifest's sha256 against the worker's answer and the person's expectation, the kit's own name and version against what was asked. Kept at <state>/kit-fetches/<hash>/ for the person to review, check and install. Written by cpt kit fetch.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "index", "name", "version", "sha256", "path", "next"],
+  "properties": {
+    "schema": { "const": "cpt.kit-fetch/1" },
+    "index": { "type": "string" },
+    "name": { "type": "string" },
+    "version": { "type": "integer" },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "path": { "type": "string" },
+    "next": { "type": "string" }
+  }
+}

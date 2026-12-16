@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-bundle/1",
+  "title": "cpt kit artifact manifest",
+  "x-owner": "core",
+  "description": "The manifest.json of a kit artifact as indexes carry it: every file of the kit named with its size and sha256. The artifact's name (its content address) is the sha256 of this manifest itself, so what is reviewed and installed is what was hashed. Written beside the kit's files in the artifact's folder; the kit's own kit.toml (cpt.kit/1 or cpt.kit/2) is one of the files.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "name", "version", "files"],
+  "properties": {
+    "schema": { "const": "cpt.kit-bundle/1" },
+    "name": { "type": "string", "description": "the kit's name, as its kit.toml says" },
+    "version": { "type": "integer", "minimum": 1 },
+    "publisher": { "type": "string", "description": "the publisher's claim, if any; cpt does not verify it" },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "size", "sha256"],
+        "properties": {
+          "path": { "type": "string", "description": "a plain relative path (no '..', not absolute)" },
+          "size": { "type": "integer", "minimum": 0 },
+          "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+        },
+        "additionalProperties": false
+      }
+    }
+  }
+}

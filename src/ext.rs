@@ -64,6 +64,9 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
     for (id, w) in crate::backup::workers(config)? {
         out.push(json!({ "kind": "bundle-put", "id": id, "command": w.command, "sha256": w.sha256, "pinned": true }));
     }
+    for (id, w) in crate::kit::index::workers(config)? {
+        out.push(json!({ "kind": "kit-index", "id": id, "command": w.command, "sha256": w.sha256, "pinned": true }));
+    }
     let devices = crate::seam::Config::load(Some(config))?;
     if let Some(audio) = devices.media {
         out.push(json!({ "kind": "driver", "id": "media", "file": audio.driver, "sha256": audio.sha256, "pinned": true }));
@@ -117,7 +120,7 @@ pub fn check(config: &Path) -> Result<(Vec<String>, Vec<String>), String> {
         if x["pinned"] == false && x.get("command").is_some_and(|c| !c.is_null()) {
             unpinned.push(format!("{kind} '{id}': its program is not pinned (anyone who can change it changes what cpt runs)"));
         }
-        if matches!(kind, "channel" | "engine" | "bundle-put") {
+        if matches!(kind, "channel" | "engine" | "bundle-put" | "kit-index") {
             if let (Some(sha), Some(prog)) = (x["sha256"].as_str(), x["command"][0].as_str()) {
                 if let Err(e) = pin_holds(prog, sha) {
                     wrong.push(format!("{kind} '{id}': {e}"));
@@ -201,6 +204,7 @@ pub const GOVERNED: &[&str] = &[
     "judges.toml",
     crate::doubtful::CONFIG_FILE,
     crate::backup::CONFIG_FILE,
+    crate::kit::index::CONFIG_FILE,
     crate::analyze::SOLVERS_FILE,
     "ext/",
     "generation-extensions/",
@@ -555,6 +559,7 @@ pub fn check_config_text(file: &str, text: &str) -> Result<(), String> {
         crate::gate::CEDAR_FILE => crate::cedar::Forbids::parse(crate::cedar::Kind::Gate, text, file).map(|_| ()),
         crate::analyze::SOLVERS_FILE => crate::analyze::check_solver_config(text),
         crate::backup::CONFIG_FILE => crate::backup::check_config(text),
+        crate::kit::index::CONFIG_FILE => crate::kit::index::check_config(text),
         _ => match file.strip_prefix(&format!("{}/", crate::store::EXT_DIR)).and_then(|n| n.strip_suffix(".toml")).filter(|n| !n.contains('/')) {
             Some(name) => crate::store::parse_registration(name, text.as_bytes(), file.into()).map(|_| ()),
             None if file.ends_with(".toml") => toml::from_str::<toml::Table>(text).map(|_| ()).map_err(|e| e.to_string()),

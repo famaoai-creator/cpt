@@ -79,6 +79,12 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
   cpt kit list [detached]
   cpt kit detach <name> | reattach <name>  move the private kit folder only. Shared processes, sources,
                                            skills and adopted settings stay in place. Check cpt ext status.
+  cpt kit fork <name> <file> [--as <name>]    copy a process or program for one's own customization;
+                                           a skill is recorded as edited in place. cpt kit diff <name> shows drift
+  cpt kit upgrade <name> <dir>             move between versions without breaking pins in use
+  cpt kit search <index> <query>           the candidates a kit index claims (kit-indexes.toml)
+  cpt kit fetch <index> <name>@<version> [--hash <sha256>]
+                                           fetch an artifact, verified against its manifest and hash
   cpt filter check <c> <file> [--stage intake|fact|act|send]
                                            what cpt's filters say about a content (filters.toml)
   cpt filter list [--compartment <c>]          what filters flagged, hold or refused

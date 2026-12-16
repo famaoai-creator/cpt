@@ -1029,6 +1029,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpt-kit-index-folder"
+version = "0.1.0"
+dependencies = [
+ "cpt-client",
+ "serde_json",
+]
+
+[[package]]
+name = "cpt-kit-index-git"
+version = "0.1.0"
+dependencies = [
+ "cpt-client",
+ "serde_json",
+]
+
+[[package]]
 name = "cpt-knowledge"
 version = "0.1.0"
 dependencies = [

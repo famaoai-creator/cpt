@@ -388,7 +388,7 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
     }
 }
 
-/// `cpt kit check | install | status | list | detach | reattach | fork | diff | upgrade`.
+/// `cpt kit check | install | status | list | detach | reattach | fork | diff | upgrade | search | fetch`.
 pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt kit", env_session)?;
     let config = config_dir().ok_or("HOME is not set")?;
@@ -414,6 +414,21 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
             let v = cpt::kit::upgrade(root.as_deref(), &config, name, Path::new(dir), &by)?;
             print_json("cpt.kit-upgrade/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["search", index, query] => {
+            let candidates = cpt::kit::index::search(&config, index, query)?;
+            print_json("cpt.kit-search/1", &json!({ "index": index, "query": query, "candidates": candidates }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["fetch", index, spec, rest @ ..] => {
+            let (_, flags) = flags_of(rest, &["hash"], "cpt kit fetch")?;
+            let spec = cpt::kit::index::Spec::parse(spec, flags.get("hash").map(String::as_str))?;
+            let root = root_of(None, cwd).ok();
+            let state = state_dir().ok_or("HOME is not set")?;
+            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let v = cpt::kit::index::fetch(root.as_deref(), &config, &state, index, &spec, &by)?;
+            print_json("cpt.kit-fetch/1", &v);
             Ok(ExitCode::SUCCESS)
         }
         ["check", dir] => {

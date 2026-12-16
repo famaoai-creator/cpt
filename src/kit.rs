@@ -37,6 +37,7 @@ pub const SCHEMA: &str = "cpt.kit/1";
 pub const SCHEMA_2: &str = "cpt.kit/2";
 pub const DIR: &str = "kits";
 mod customize;
+pub mod index;
 mod lifecycle;
 pub use customize::{diff, fork, upgrade};
 pub(crate) use lifecycle::check_install;
