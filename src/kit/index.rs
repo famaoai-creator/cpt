@@ -378,19 +378,20 @@ pub fn pack(state: &Path, dir: &Path, publisher: Option<&str>) -> Result<Value, 
 /// (a person, or a rule of the policy) happens in the CLI before this is called, and `by`
 /// here is who decided. A key of a rule cannot read a machine-level artifact yet (keys read
 /// inside their compartment): a rule naming keys does not delegate a publish today.
-/// `decided_of`: the artifact hash the decision was about (the CLI packs first, so the
-/// decision's context can carry it). A kit that changed while deciding packs to another
-/// hash and is not published on this decision: what goes out is what was decided on.
-pub fn publish(
-    root: &Path,
-    config: &Path,
-    state: &Path,
-    dir: &Path,
-    index: &str,
-    by: &str,
-    publisher: Option<&str>,
-    decided_of: Option<&str>,
-) -> Result<Value, String> {
+/// What a publish is carried out as: the index it goes to, who decided (`by`, person or
+/// rule), the publisher claim the manifest records, and the artifact hash the decision was
+/// about (`decided_of`, the CLI packs first so the decision's context can carry it). A kit
+/// that changed while deciding packs to another hash and is not published on this decision:
+/// what goes out is what was decided on.
+pub struct Publishing<'a> {
+    pub index: &'a str,
+    pub by: &'a str,
+    pub publisher: Option<&'a str>,
+    pub decided_of: Option<&'a str>,
+}
+
+pub fn publish(root: &Path, config: &Path, state: &Path, dir: &Path, p: Publishing<'_>) -> Result<Value, String> {
+    let (index, by, publisher, decided_of) = (p.index, p.by, p.publisher, p.decided_of);
     // What the kit carries of another compartment's information, by the tree's record. The
     // marks live on the paths in the tree; files placed outside it carry no trace here, and
     // a shell copy never leaves one — this check is the first wall, not the only one.
