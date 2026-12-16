@@ -82,6 +82,8 @@ def http_json(url, payload=None, method=None):
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json; charset=utf-8"
+    if not TOKEN.isascii() or any(ord(c) < 33 or ord(c) == 127 for c in TOKEN):
+        raise ValueError("MAIL_TOKEN contains invalid characters")
     request = urllib.request.Request(url, data=data, method=method, headers=headers)
     try:
         with OPENER.open(request, timeout=20) as response:
@@ -117,7 +119,13 @@ def header_list(value):
     if not value:
         return []
     if isinstance(value, list):
-        return [clean_text(x, "address", 300) for x in value if isinstance(x, str)][:20]
+        addresses = []
+        for item in value[:20]:
+            if isinstance(item, dict) and isinstance(item.get("emailAddress"), dict):
+                item = item["emailAddress"].get("address")
+            if isinstance(item, str) and item:
+                addresses.append(clean_text(item, "address", 300))
+        return addresses
     return [clean_text(x.strip(), "address", 300) for x in str(value).split(",") if x.strip()][:20]
 
 def gmail_body(payload, depth=0):
@@ -179,14 +187,6 @@ def normalize_message(raw):
     if isinstance(sender, dict):
         sender = sender.get("emailAddress", {}).get("address", "") if isinstance(sender.get("emailAddress"), dict) else ""
     to = raw.get("to") or raw.get("toRecipients") or headers.get("to") or []
-    if isinstance(to, list):
-        values = []
-        for item in to:
-            if isinstance(item, dict) and isinstance(item.get("emailAddress"), dict):
-                values.append(item["emailAddress"].get("address", ""))
-            elif isinstance(item, str):
-                values.append(item)
-        to = values
     out = {
         "id": clean_text(raw.get("id"), "message id", 300, True),
         "thread_id": clean_text(raw.get("thread_id") or raw.get("threadId") or raw.get("conversationId") or "", "thread id", 300) or "",
@@ -228,7 +228,10 @@ def remote_search(query, limit):
         return [gmail_get(row["id"]) for row in rows[:limit] if isinstance(row, dict) and isinstance(row.get("id"), str)]
     if TRANSPORT == "graph":
         escaped = query.replace('"', ' ')
-        q = urllib.parse.urlencode({"$search": '"{}"'.format(escaped), "$top": str(limit)})
+        params = {"$top": str(limit)}
+        if escaped.strip():
+            params["$search"] = f'"{escaped}"'
+        q = urllib.parse.urlencode(params)
         data = http_json("https://graph.microsoft.com/v1.0/me/messages?" + q)
         rows = data.get("value", []) if isinstance(data, dict) else []
         return [normalize_message(row) for row in rows[:limit]]

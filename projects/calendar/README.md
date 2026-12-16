@@ -64,11 +64,10 @@ Use one connection per compartment and token. For `CALENDAR_TRANSPORT=microsoft`
 
 ## Meeting pipeline
 
-`projects/meeting` reads a fresh snapshot file (`cpt.meeting-calendar/1` or `cpt.calendar-events/1`). `bin/cpt-calendar-snapshot.py` writes that file atomically, but it does not start or directly call the connector: it reads `<config>/ext/calendar.toml`, calls the configured connector through `cpt act read ... --ext calendar`, and stamps the result with the time of that mediated read.
+`projects/meeting` reads a fresh snapshot file (`cpt.meeting-calendar/1` or `cpt.calendar-events/1`). `bin/cpt-calendar-snapshot.py` writes that file atomically, but it does not start or directly call the connector: it reads `<config>/ext/calendar.toml`, calls the configured connector through `cpt act read ... --ext calendar`, and preserves the connector generation time. Future timestamps and data older than 300 seconds are rejected.
 
 ```toml
-[cpt]
-scopes = ["company-a"]
+cpt.scopes = ["company-a"]
 
 connection = "calendar"
 calendar_id = "primary"

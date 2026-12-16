@@ -15,6 +15,8 @@ python3 bin/evidence-collect.py /absolute/bin/cpt /absolute/tree/company-a --sin
 
 `--publish` は集めた facts を `cpt intake put` で `evidence-requests` drop source に置き、writer が読む入力にします。セッションが全コンパートメントの cost / queue / intake を読むことなく、運用者側の collector が compartment ごとの facts だけを入れます。ファイル名は時刻と内容 hash を含むため、同じ収集の再送は置き換えず `already-present` になります。
 
+`--since` は autonomy の決定と、そのうち未レビューのサンプル数に適用します。監査ログの検証結果はツリー全体の要約です。queue・intake・hold は現在の状態、cost は対象コンパートメントの全期間の集計です。
+
 終了コードは 0=即時 findings なし、1= findings あり、2=収集エラーです。findings があっても JSON は stdout に出ます。
 
 ## 周期起動

@@ -16,8 +16,7 @@ The snapshot is only the orchestrator's schedule view; it is **not** a recording
 Write `<config>/ext/meeting.toml` and accept it with `cpt ext accept`:
 
 ```toml
-[cpt]
-scopes = ["company-a"]
+cpt.scopes = ["company-a"]
 
 folder = "/absolute/tree/company-a"
 calendar_snapshot = "/absolute/operator/calendar.json"
@@ -42,7 +41,7 @@ python3 projects/meeting/bin/cpt-meeting.py /absolute/bin/cpt tick          # dr
 python3 projects/meeting/bin/cpt-meeting.py /absolute/bin/cpt tick --live   # record/transcribe/publish
 ```
 
-Use an operator timer (cron, launchd, systemd timer) for the tick and regenerate the calendar snapshot first (normally with `projects/calendar/bin/cpt-calendar-snapshot.py`, which reaches the connector through `cpt act read`). `--live` is deliberately explicit: without it the tick only validates configuration and reports what the calendar contains.
+Use an operator timer (cron, launchd, systemd timer) for the tick and regenerate the calendar snapshot first (normally with `projects/calendar/bin/cpt-calendar-snapshot.py`, which reaches the connector through `cpt act read`). `--live` is deliberately explicit: without it the tick only validates configuration and reports what the calendar contains. In a dry run, `capture-due` means the schedule window is open. CPT checks recording authorization at capture time.
 
 The output is `cpt.meeting-orchestration-tick/1`. Per event it includes capture status, transcript progress, and intake publication. Voice transcription itself is resumable and keeps per-segment state; cpt decides whether recording is authorized. This project does not widen recording permission.
 

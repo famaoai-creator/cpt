@@ -102,6 +102,7 @@ else:
             self.assertEqual(out["schema"], "cpt.meeting-orchestration-tick/1")
             self.assertEqual(out["compartment"], "company-a")
             self.assertEqual(out["items"][0]["event"], "meet-1")
+            self.assertEqual(out["items"][0]["status"], "capture-due")
             self.assertNotIn("transcript", out["items"][0])
 
 
@@ -136,8 +137,8 @@ else:
             cpt.chmod(0o755)
             voice = root / "fake-voice"
             voice.write_text("""#!/usr/bin/env python3
-import json
-print(json.dumps({'schema': 'cpt.meeting-transcript-progress/1', 'event': 'meet-1', 'status': 'added', 'complete': False, 'files': {}}))
+import json, sys
+print(json.dumps({'schema': 'cpt.meeting-transcript-progress/1', 'start_unix': int(sys.argv[-2]), 'event': 'meet-1', 'status': 'added', 'complete': False, 'files': {}}))
 """, encoding='utf-8')
             voice.chmod(0o755)
             from cpt_client import Cpt
@@ -145,6 +146,10 @@ print(json.dumps({'schema': 'cpt.meeting-transcript-progress/1', 'event': 'meet-
             out = self.mod.transcribe(client, str(cpt), {'command': voice, 'provider': 'local', 'publish': True}, {'id': 'meet-1', 'start': now, 'end': now + 600})
             self.assertEqual(out['status'], 'added')
             self.assertFalse(out['complete'])
+            from unittest.mock import patch
+            wrong = {"schema": "cpt.meeting-transcript-progress/1", "event": "meet-1", "start_unix": now - 100, "complete": True}
+            with patch.object(self.mod, "voice_json", return_value=wrong), self.assertRaisesRegex(ValueError, "another occurrence"):
+                self.mod.transcribe(client, str(cpt), {"command": voice, "provider": "local"}, {"id": "meet-1", "start": now, "end": now + 600})
 
 
     def test_manual_evidence_must_match_the_exact_window(self):

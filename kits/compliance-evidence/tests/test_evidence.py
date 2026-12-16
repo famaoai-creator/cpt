@@ -32,9 +32,12 @@ elif args == ['which', '.']:
 elif args == ['audit', 'verify']:
     out = {'schema': 'cpt.audit-verify/1', 'ok': True, 'lines': 3, 'head': 'a' * 64}
 elif args[:2] == ['autonomy', 'digest']:
-    out = {'schema': 'cpt.autonomy-digest/1', 'since': args[-1], 'decided': [], 'rules': [], 'holds': [], 'samples_waiting': 0}
+    out = {'schema': 'cpt.autonomy-digest/1', 'since': args[-1], 'decided': [
+        {'compartment': 'company-b', 'sampled': True},
+        {'compartment': 'company-a', 'sampled': True, 'agreed': False},
+    ], 'rules': {}, 'holds': [], 'samples_waiting': 1, 'dropped': [{'why': 'company-b'}]}
 elif args == ['queue', 'list']:
-    out = {'schema': 'cpt.queue/1', 'items': []}
+    out = {'schema': 'cpt.queue/1', 'items': [{'subject': 'unscoped'}]}
 elif args == ['intake', 'status']:
     out = {'schema': 'cpt.intake-status/1', 'items': [
         {'compartment': 'company-a', 'source': 'briefs', 'armed': True},
@@ -78,6 +81,9 @@ print(json.dumps(out))
             self.assertEqual(out["findings"], [])
             encoded = json.dumps(out)
             self.assertNotIn("company-b", encoded)
+            self.assertNotIn("unscoped", encoded)
+            self.assertEqual(out["autonomy"]["decided_count"], 1)
+            self.assertEqual(out["autonomy"]["samples_waiting"], 0)
             self.assertNotIn("secret-source", encoded)
             self.assertEqual(out["intake"]["sources"], 1)
             self.assertEqual(out["cost"]["row_count"], 1)

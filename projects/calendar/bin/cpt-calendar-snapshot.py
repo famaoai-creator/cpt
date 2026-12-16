@@ -5,8 +5,7 @@ Usage: cpt-calendar-snapshot.py /absolute/path/to/cpt /path/to/compartment
 
 Operator settings in <config>/ext/calendar.toml:
 
-  [cpt]
-  scopes = ["company-a"]
+  cpt.scopes = ["company-a"]
 
   connection = "calendar"
   calendar_id = "primary"
@@ -16,8 +15,8 @@ Operator settings in <config>/ext/calendar.toml:
   limit = 100
 
 The connector is reached only as cpt act read; this program never starts it and never sees
-its token. The snapshot is written atomically and its generated_at_unix is the time of this
-mediated read, so projects/meeting's freshness gate cannot be satisfied by stale cached data.
+its token. The snapshot is written atomically and preserves the connector timestamp so meeting
+can enforce its own freshness limit.
 """
 import hashlib
 import json
@@ -59,10 +58,13 @@ def absolute(value, key):
     return path
 
 
-def read_settings(cpt):
+def read_settings(cpt, compartment):
     answer = cpt.call(["settings", "calendar"], "cpt.settings/1", timeout=30)
     if not answer.held or not isinstance(answer.value.get("settings"), dict):
         fail("cpt did not return ext/calendar.toml settings")
+    scopes = answer.value.get("scopes")
+    if not isinstance(scopes, list) or ("*" not in scopes and compartment not in scopes):
+        fail("ext/calendar.toml [cpt] scopes does not include this compartment")
     settings = answer.value["settings"]
     keys = {"connection", "calendar_id", "output", "seconds_before", "seconds_after", "limit"}
     unknown = sorted(set(settings) - keys)
@@ -85,7 +87,7 @@ def validate_events(value, limit, now):
     if not isinstance(value, dict) or value.get("schema") != EVENTS_SCHEMA or not isinstance(value.get("events"), list):
         fail("calendar read did not answer cpt.calendar-events/1 structured content")
     generated = integer(value.get("generated_at_unix"), "calendar generated_at_unix", 0, 4102444800)
-    if abs(generated - now) > 300:
+    if not now - 300 <= generated <= now:
         fail("calendar read answered stale or future-dated data")
     events = value["events"]
     if len(events) > limit:
@@ -107,7 +109,7 @@ def validate_events(value, limit, now):
     provider = value.get("provider", "")
     if provider is not None and not isinstance(provider, str):
         fail("calendar provider must be text")
-    return {"schema": EVENTS_SCHEMA, "provider": provider or "", "generated_at_unix": now, "events": events}
+    return {"schema": EVENTS_SCHEMA, "provider": provider or "", "generated_at_unix": generated, "events": events}
 
 
 def write_whole(path, data):
@@ -142,7 +144,7 @@ def snapshot(exe, compartment_dir):
     compartment = location.get("compartment")
     if not compartment:
         fail("the directory is not inside a CPT compartment")
-    settings = read_settings(base)
+    settings = read_settings(base, compartment)
     now = int(time.time())
     arguments = {
         "calendar_id": settings["calendar_id"],
@@ -166,10 +168,15 @@ def snapshot(exe, compartment_dir):
         "generated_at_unix": now,
         "events": 0,
     }
+    if answer.value.get("compartment") != compartment or answer.value.get("tool") != tool:
+        fail("cpt returned a read for another compartment or tool")
     if not answer.held or answer.value.get("outcome") != "ok":
         out.update({"status": "not-read", "error": answer.value.get("error") or "calendar read did not succeed"})
         return out
-    fresh = validate_events(answer.value.get("values"), settings["limit"], now)
+    fresh = validate_events(answer.value.get("values"), settings["limit"], int(time.time()))
+    if any(event.get("calendar_id") != settings["calendar_id"] for event in fresh["events"]):
+        fail("calendar read returned an event from another calendar")
+    out["generated_at_unix"] = fresh["generated_at_unix"]
     data = (json.dumps(fresh, ensure_ascii=False, sort_keys=True) + "\n").encode("utf-8")
     if len(data) > MAX_SNAPSHOT:
         fail("fresh calendar snapshot exceeds 256 KiB")

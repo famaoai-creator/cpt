@@ -5,8 +5,7 @@ Usage: cpt-mail-intake.py /absolute/path/to/cpt /path/to/compartment
 
 Operator settings in <config>/ext/mail.toml:
 
-  [cpt]
-  scopes = ["company-a"]
+  cpt.scopes = ["company-a"]
 
   connection = "mail"
   query = "newer_than:2d"
@@ -53,10 +52,13 @@ def text(value, key, limit=MAX_TEXT, required=True, multiline=False):
     return value
 
 
-def read_settings(cpt):
+def read_settings(cpt, compartment):
     answer = cpt.call(["settings", "mail"], "cpt.settings/1", timeout=30)
     if not answer.held or not isinstance(answer.value.get("settings"), dict):
         fail("cpt did not return ext/mail.toml settings")
+    scopes = answer.value.get("scopes")
+    if not isinstance(scopes, list) or ("*" not in scopes and compartment not in scopes):
+        fail("ext/mail.toml [cpt] scopes does not include this compartment")
     settings = answer.value["settings"]
     unknown = sorted(set(settings) - {"connection", "query", "source", "limit"})
     if unknown:
@@ -157,7 +159,7 @@ def collect(exe, compartment_dir):
     compartment = location.get("compartment")
     if not compartment:
         fail("the directory is not inside a CPT compartment")
-    settings = read_settings(base)
+    settings = read_settings(base, compartment)
     tool = settings["connection"] + ":search_messages"
     arguments = {"query": settings["query"], "limit": settings["limit"]}
     answer = base.call(
@@ -178,6 +180,8 @@ def collect(exe, compartment_dir):
         "already_present": 0,
         "failed": 0,
     }
+    if answer.value.get("compartment") != compartment or answer.value.get("tool") != tool:
+        fail("cpt returned a read for another compartment or tool")
     if not answer.held or answer.value.get("outcome") != "ok":
         error = answer.value.get("error") or "mail search did not succeed"
         out.update({"status": "not-read", "error": error, "failed": 1})

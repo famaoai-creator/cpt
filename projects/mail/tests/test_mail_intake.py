@@ -20,6 +20,13 @@ class MailIntakeTest(unittest.TestCase):
     def setUp(self):
         self.mod = load()
 
+    def test_settings_refuse_other_compartments(self):
+        from unittest.mock import Mock
+        client = Mock()
+        client.call.return_value.value = {"settings": {}, "scopes": ["company-b"]}
+        with self.assertRaisesRegex(ValueError, "scopes"):
+            self.mod.read_settings(client, "company-a")
+
     def fake_cpt(self, root, compartment, messages, outcome="ok"):
         exe = root / "fake-cpt"
         messages_json = json.dumps(messages)
@@ -32,7 +39,7 @@ if args == ['caller']:
 elif args == ['which', '.']:
     print(json.dumps({'schema': 'cpt.which/1', 'compartment': 'company-a', 'label_dir': LABEL}))
 elif args == ['settings', 'mail']:
-    print(json.dumps({'schema': 'cpt.settings/1', 'settings': SETTINGS}))
+    print(json.dumps({'schema': 'cpt.settings/1', 'settings': SETTINGS, 'scopes': ['company-a']}))
 elif args[:2] == ['act', 'read']:
     assert args[2] == 'company-a'
     assert 'mail:search_messages' in args

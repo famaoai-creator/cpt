@@ -58,8 +58,7 @@ For `MAIL_TRANSPORT=graph`, make the host list `["graph.microsoft.com"]` instead
 Settings:
 
 ```toml
-[cpt]
-scopes = ["company-a"]
+cpt.scopes = ["company-a"]
 
 connection = "mail"       # the connections.toml connector name, without ':search_messages'
 query = "newer_than:2d"

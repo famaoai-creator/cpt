@@ -12,6 +12,7 @@ Configuration (usually through cpt connections.toml env):
 import datetime as dt
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.parse
@@ -74,7 +75,8 @@ def parse_time(value, zone=None):
         return value
     if not isinstance(value, str) or len(value) > 64:
         raise ValueError("time must be a Unix time or RFC3339 text")
-    text = value
+    # Graph emits seven fractional digits. Python 3.9 accepts only three or six.
+    text = re.sub(r"(\.\d{6})\d+", r"\1", value)
     if len(text) == 10 and text[4] == "-" and text[7] == "-":
         return int(dt.datetime.fromisoformat(text).replace(tzinfo=dt.timezone.utc).timestamp())
     if text.endswith("Z"):
@@ -109,13 +111,21 @@ def normalize_event(raw, default_calendar):
     if end <= start:
         raise ValueError("event end must be after its start")
     event_id = clean_text(raw.get("id"), "event id", 300, True)
-    status = str(raw.get("status") or ("cancelled" if raw.get("isCancelled") is True else "confirmed" if raw.get("confirmed", True) else "cancelled"))
+    response = raw.get("responseStatus")
+    participation = response.get("response") if isinstance(response, dict) else None
+    confirmed = (
+        raw.get("status", "confirmed") == "confirmed"
+        and raw.get("confirmed", True) is True
+        and raw.get("isCancelled", False) is False
+        and raw.get("showAs") != "tentative"
+        and participation not in ("declined", "tentativelyAccepted", "notResponded")
+    )
     out = {
         "id": event_id,
         "calendar_id": clean_text(raw.get("calendar_id") or raw.get("calendarId") or default_calendar, "calendar id", 300, True),
         "start_unix": start,
         "end_unix": end,
-        "confirmed": status not in ("cancelled", "tentative"),
+        "confirmed": confirmed,
     }
     for key, source, limit in [
         ("title", "title", 500), ("location", "location", 500), ("organizer", "organizer", 300),
@@ -134,6 +144,10 @@ def normalize_event(raw, default_calendar):
             out["organizer"] = clean_text(mail, "organizer", 300)
     attendees = raw.get("attendees")
     if isinstance(attendees, list):
+        # The local attendee can fall beyond the exported address limit.
+        if any(isinstance(a, dict) and a.get("self") is True and a.get("responseStatus") in
+               ("declined", "tentative", "needsAction") for a in attendees):
+            out["confirmed"] = False
         values = []
         for item in attendees[:100]:
             if isinstance(item, dict):
@@ -156,6 +170,8 @@ def bounded_read(stream):
 def http_json(url):
     if not TOKEN:
         raise ValueError("CALENDAR_TOKEN is not configured")
+    if not TOKEN.isascii() or any(ord(c) < 33 or ord(c) == 127 for c in TOKEN):
+        raise ValueError("CALENDAR_TOKEN contains invalid characters")
     request = urllib.request.Request(url, headers={"Accept": "application/json", "Authorization": "Bearer " + TOKEN})
     try:
         with OPENER.open(request, timeout=15) as response:

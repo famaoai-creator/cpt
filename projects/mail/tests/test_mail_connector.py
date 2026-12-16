@@ -20,6 +20,13 @@ class MailConnectorTest(unittest.TestCase):
     def setUp(self):
         self.mod = load()
 
+    def test_invalid_bearer_is_rejected_without_echoing_it(self):
+        self.mod.TOKEN = "private-value\n"
+        with self.assertRaises(ValueError) as error:
+            self.mod.http_json("https://example.invalid/")
+        self.assertNotIn("private-value", str(error.exception))
+        self.assertIn("TOKEN", str(error.exception))
+
     def fixture(self, messages):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -84,6 +91,7 @@ class MailConnectorTest(unittest.TestCase):
             "receivedDateTime": "2025-12-17T09:00:00Z",
             "from": {"emailAddress": {"address": "a@example.com"}},
             "toRecipients": [{"emailAddress": {"address": "b@example.com"}}],
+            "ccRecipients": [{"emailAddress": {"address": "c@example.com"}}],
             "subject": "Graph",
             "body": {"contentType": "text", "content": "plain body"},
         }
@@ -91,6 +99,7 @@ class MailConnectorTest(unittest.TestCase):
         self.assertEqual(message["body"], "plain body")
         self.assertEqual(message["from"], "a@example.com")
         self.assertEqual(message["to"], ["b@example.com"])
+        self.assertEqual(message["cc"], ["c@example.com"])
 
 
 

@@ -87,26 +87,27 @@ def collect(exe, compartment_dir, since, publish_facts=False):
     intake = call(base, ["intake", "status"], "cpt.intake-status/1").value
     cost = call(base, ["cost"], "cpt.cost/1").value
     queue_items = queue.get("items", []) if isinstance(queue.get("items"), list) else []
-    own_queue = [item for item in queue_items if item.get("compartment") in (None, compartment)]
+    own_queue = [item for item in queue_items if item.get("compartment") == compartment]
     all_holds = digest.get("holds", []) if isinstance(digest.get("holds"), list) else []
     holds = [hold for hold in all_holds if isinstance(hold, dict) and isinstance(hold.get("scope"), str) and hold_relevant(hold["scope"], compartment)]
     intake_items = intake.get("items", []) if isinstance(intake.get("items"), list) else []
-    own_intake = [item for item in intake_items if item.get("compartment") in (None, compartment)]
-    intake_errors = [item for item in own_intake if item.get("last_error") or item.get("error")]
+    own_intake = [item for item in intake_items if item.get("compartment") == compartment]
+    intake_errors = [item for item in own_intake if item.get("last_error") or item.get("error") or item.get("stalled") or item.get("armed") is False]
     decided = digest.get("decided", []) if isinstance(digest.get("decided"), list) else []
     own_decided = [row for row in decided if isinstance(row, dict) and row.get("compartment") == compartment]
     cost_rows = cost.get("rows", []) if isinstance(cost.get("rows"), list) else []
     own_cost_rows = [row for row in cost_rows if isinstance(row, dict) and isinstance(row.get("key"), dict) and row["key"].get("compartment") == compartment]
     cost_unpriced = sorted({model for row in own_cost_rows for model in row.get("unpriced", []) if isinstance(model, str)})
     budgets = cost.get("budgets", []) if isinstance(cost.get("budgets"), list) else []
-    own_budgets = [row for row in budgets if isinstance(row, dict) and row.get("compartment") in (None, compartment)]
+    own_budgets = [row for row in budgets if isinstance(row, dict) and row.get("compartment") == compartment]
     findings = []
     if audit.get("ok") is not True:
         findings.append({"rule": "audit-verify", "message": "audit log does not verify"})
     if holds:
         findings.append({"rule": "holds", "message": f"{len(holds)} hold(s) are active"})
-    waiting = digest.get("samples_waiting")
-    if isinstance(waiting, int) and waiting > 0:
+    # The digest's samples_waiting and dropped fields cover the entire tree.
+    waiting = sum(row.get("sampled") is True and row.get("agreed") is None for row in own_decided)
+    if waiting:
         findings.append({"rule": "autonomy-samples", "message": f"{waiting} autonomy sample(s) wait for review"})
     if own_queue:
         findings.append({"rule": "queue", "message": f"{len(own_queue)} queue item(s) are open"})
@@ -119,13 +120,12 @@ def collect(exe, compartment_dir, since, publish_facts=False):
         "compartment": compartment,
         "generated_at_unix": int(time.time()),
         "since": since,
-        "audit": {k: audit.get(k) for k in ("ok", "lines", "head", "sealed_segments", "kept_segments", "error") if k in audit},
+        "audit": {k: audit.get(k) for k in ("ok", "lines", "head", "sealed_segments", "kept_segments") if k in audit},
         "autonomy": {
             "since": digest.get("since"),
             "decided_count": len(own_decided),
             "holds_count": len(holds),
             "samples_waiting": waiting,
-            "dropped": digest.get("dropped"),
         },
         "queue": {
             "open_items": len(own_queue),
@@ -134,7 +134,7 @@ def collect(exe, compartment_dir, since, publish_facts=False):
         "intake": {
             "sources": len(own_intake),
             "errors": len(intake_errors),
-            "items": [{k: item.get(k) for k in ("compartment", "source", "kind", "armed", "last_success", "last_error") if k in item} for item in own_intake[:100]],
+            "items": [{k: item.get(k) for k in ("compartment", "source", "kind", "armed", "stalled", "last_success", "last_error") if k in item} for item in own_intake[:100]],
         },
         "cost": {
             "rows": own_cost_rows[:100],

@@ -19,6 +19,13 @@ class CalendarConnectorTest(unittest.TestCase):
     def setUp(self):
         self.mod = load()
 
+    def test_invalid_bearer_is_rejected_without_echoing_it(self):
+        self.mod.TOKEN = "private-value\n"
+        with self.assertRaises(ValueError) as error:
+            self.mod.http_json("https://example.invalid/")
+        self.assertNotIn("private-value", str(error.exception))
+        self.assertIn("TOKEN", str(error.exception))
+
     def fixture(self, events):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -74,7 +81,7 @@ class CalendarConnectorTest(unittest.TestCase):
         self.fixture([
             {
                 "id": "tz",
-                "start": {"dateTime": "2025-12-17T18:00:00", "timeZone": "Asia/Tokyo"},
+                "start": {"dateTime": "2025-12-17T18:00:00.0000000", "timeZone": "Asia/Tokyo"},
                 "end": {"dateTime": "2025-12-17T19:00:00", "timeZone": "Asia/Tokyo"},
                 "organizer": {"emailAddress": {"address": "owner@example.com"}},
                 "attendees": [{"emailAddress": {"address": "guest@example.com"}}],
@@ -86,6 +93,14 @@ class CalendarConnectorTest(unittest.TestCase):
         self.assertEqual(event["attendees"], ["guest@example.com"])
 
 
+
+    def test_unconfirmed_events_do_not_trigger_meeting_capture(self):
+        for extra in ({"showAs": "tentative"}, {"responseStatus": {"response": "declined"}},
+                      {"attendees": [{"self": True, "responseStatus": "declined"}]},
+                      {"confirmed": "false"}, {"status": "confirmed", "isCancelled": True}):
+            with self.subTest(extra=extra):
+                event = self.mod.normalize_event({"id": "x", "start_unix": 1, "end_unix": 2, **extra}, "primary")
+                self.assertFalse(event["confirmed"])
 
     def test_microsoft_cancelled_event_is_not_confirmed(self):
         event = self.mod.normalize_event({"id": "x", "start_unix": 1, "end_unix": 2, "isCancelled": True}, "primary")

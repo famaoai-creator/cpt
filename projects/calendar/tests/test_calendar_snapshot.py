@@ -21,6 +21,13 @@ class CalendarSnapshotTest(unittest.TestCase):
     def setUp(self):
         self.mod = load()
 
+    def test_settings_refuse_other_compartments(self):
+        from unittest.mock import Mock
+        client = Mock()
+        client.call.return_value.value = {"settings": {}, "scopes": ["company-b"]}
+        with self.assertRaisesRegex(ValueError, "scopes"):
+            self.mod.read_settings(client, "company-a")
+
     def fake_cpt(self, root, compartment, output, events, outcome="ok", generated=None):
         exe = root / "fake-cpt"
         generated = int(time.time()) if generated is None else generated
@@ -40,7 +47,7 @@ if args == ['caller']:
 elif args == ['which', '.']:
     print(json.dumps({'schema': 'cpt.which/1', 'compartment': 'company-a', 'label_dir': LABEL}))
 elif args == ['settings', 'calendar']:
-    print(json.dumps({'schema': 'cpt.settings/1', 'settings': SETTINGS}))
+    print(json.dumps({'schema': 'cpt.settings/1', 'settings': SETTINGS, 'scopes': ['company-a']}))
 elif args[:2] == ['act', 'read']:
     assert args[2] == 'company-a'
     assert 'calendar:list_events' in args
@@ -66,14 +73,15 @@ else:
             compartment.mkdir()
             output = root / "calendar.json"
             now = int(time.time())
-            exe = self.fake_cpt(root, compartment, output, [{"id": "a", "start_unix": now, "end_unix": now + 60, "confirmed": True}], generated=now - 10)
+            exe = self.fake_cpt(root, compartment, output, [{"id": "a", "calendar_id": "primary", "start_unix": now, "end_unix": now + 60, "confirmed": True}], generated=now - 10)
             out = self.mod.snapshot(str(exe), str(compartment))
             self.assertEqual(out["status"], "written")
             self.assertEqual(out["events"], 1)
             value = json.loads(output.read_text(encoding="utf-8"))
             self.assertEqual(value["schema"], "cpt.calendar-events/1")
             self.assertEqual(value["events"][0]["id"], "a")
-            self.assertGreaterEqual(value["generated_at_unix"], now)
+            self.assertEqual(value["generated_at_unix"], now - 10)
+            self.assertEqual(out["generated_at_unix"], now - 10)
             self.assertFalse((root / ".calendar-snapshot-tmp").exists())
 
     def test_filtered_read_does_not_write_or_replace_the_snapshot(self):
@@ -87,6 +95,10 @@ else:
             out = self.mod.snapshot(str(exe), str(compartment))
             self.assertEqual(out["status"], "not-read")
             self.assertEqual(json.loads(output.read_text(encoding="utf-8")), {"keep": True})
+
+    def test_future_generation_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "future"):
+            self.mod.validate_events({"schema": "cpt.calendar-events/1", "generated_at_unix": 101, "events": []}, 10, 100)
 
     def test_stale_connector_generated_time_is_rejected(self):
         with tempfile.TemporaryDirectory() as d:

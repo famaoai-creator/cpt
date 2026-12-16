@@ -204,6 +204,8 @@ def transcribe(client, cpt_path, voice, event, manual=False, compartment=None):
     out = voice_json(voice["command"], args, evidence_folder)
     if not isinstance(out, dict) or out.get("schema") != "cpt.meeting-transcript-progress/1" or out.get("event") != event["id"]:
         fail("voice did not confirm this meeting's transcript")
+    if out.get("start_unix") != start:
+        fail("voice returned a transcript for another occurrence")
     return {"status": out.get("status", "unknown"), "complete": out.get("complete") is True, "files": out.get("files", {}), "evidence_compartment": evidence["compartment"], "evidence_folder": str(evidence_folder)}
 
 
@@ -318,6 +320,8 @@ def tick(cpt_path, live):
                     item["status"] = "not-authorized"
             except CptError as exc:
                 item = {"event": event["id"], "status": "capture-failed", "error": exc.message}
+        elif event["confirmed"] and capture_open:
+            item["status"] = "capture-due"
         elif event["confirmed"] and now >= event["end"]:
             item["status"] = "ended"
         if event["confirmed"] and live and settings["voice"] is not None and transcribe_open:
