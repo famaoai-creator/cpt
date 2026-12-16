@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.act-list/1",
+  "title": "cpt act list result",
+  "description": "Pending, delivered, unsettled, or closed acts across compartments (cpt act list).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.act-list/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "act": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": ["string", "null"]
+          },
+          "tool": {
+            "type": ["string", "null"]
+          },
+          "effect": {
+            "type": ["string", "null"]
+          },
+          "waits": {
+            "type": ["string", "null"]
+          },
+          "next": {
+            "type": ["string", "null"]
+          }
+        }
+      }
+    }
+  }
+}

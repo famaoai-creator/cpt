@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ops-tick/1",
+  "title": "Outer loop reconcile and self-healing tick report",
+  "x-owner": "projects/ops",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "at",
+    "live",
+    "goals_checked",
+    "reconcile_outcomes",
+    "diagnoses",
+    "repair_outcomes",
+    "suggestions",
+    "warnings"
+  ],
+  "properties": {
+    "schema": { "const": "cpt.ops-tick/1" },
+    "at": { "type": "integer" },
+    "live": { "type": "boolean" },
+    "goals_checked": { "type": "integer", "minimum": 0 },
+    "reconcile_outcomes": { "type": "array" },
+    "diagnoses": { "type": "array" },
+    "repair_outcomes": { "type": "array" },
+    "suggestions": { "type": "array" },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

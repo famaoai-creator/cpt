@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ops-goal/1",
+  "title": "Single goal record and plan outcome",
+  "x-owner": "projects/ops",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "goal"],
+  "properties": {
+    "schema": { "const": "cpt.ops-goal/1" },
+    "goal": {
+      "type": "object",
+      "required": ["id", "text", "kind", "status", "desired", "created_at", "updated_at"],
+      "properties": {
+        "id": { "type": "string" },
+        "text": { "type": "string" },
+        "kind": { "type": "string" },
+        "status": { "enum": ["active", "waiting_person", "degraded", "paused", "done"] },
+        "desired": { "type": "object" },
+        "created_at": { "type": "integer" },
+        "updated_at": { "type": "integer" }
+      },
+      "additionalProperties": true
+    },
+    "plan": { "type": "object" },
+    "reconcile_outcomes": { "type": "array" },
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

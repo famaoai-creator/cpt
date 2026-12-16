@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ops-goals/1",
+  "title": "List of outer loop goals",
+  "x-owner": "projects/ops",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "items"],
+  "properties": {
+    "schema": { "const": "cpt.ops-goals/1" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "text", "kind", "status", "created_at", "updated_at"],
+        "additionalProperties": true
+      }
+    }
+  }
+}

@@ -1048,6 +1048,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpt-ops"
+version = "0.1.0"
+dependencies = [
+ "cpt-client",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "cpt-perception"
 version = "0.1.0"
 dependencies = [
