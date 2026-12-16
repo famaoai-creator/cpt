@@ -754,6 +754,47 @@ fn a_cut_ci_log_keeps_the_failures_the_definition_finds_and_its_end() {
     assert!(text.len() < 12_000, "{}", text.len());
 }
 
+/// Issue s9: a job's log could not be read, and its note said only "HTTP 404": the implementer
+/// had to guess whether it timed out, lost its runner or gave way to a newer run. The note
+/// says what GitHub records of the job instead; what GitHub does not answer is left out.
+#[test]
+fn a_ci_note_whose_log_cannot_be_read_says_where_and_why_the_job_stopped() {
+    let o = Opened::new("a.txt", "v1\n", "v2\n");
+    let head = o.git(&["rev-parse", "HEAD"]);
+    o.github("repos/o/r/pulls/8", &json!({"state": "open", "head": {"sha": head}, "base": {"ref": "main"}}).to_string());
+    let mut run = check_run("macos", "timed_out");
+    run["details_url"] = json!("https://github.com/o/r/actions/runs/70/job/702");
+    o.github(&format!("repos/o/r/commits/{head}/check-runs?per_page=100&page=1"), &json!({ "check_runs": [run] }).to_string());
+    o.github(&format!("repos/o/r/commits/{head}/status?per_page=100&page=1"), r#"{"statuses": []}"#);
+    let notes = || {
+        let v = o.call("ci_notes", json!({"repo": "o/r", "pr": "8"}));
+        assert_eq!(v["status"], "success", "{v}");
+        o.ci_file()
+    };
+
+    // GitHub answers nothing more either: the note says the log cannot be read, as before.
+    let text = notes();
+    assert!(text.contains("the log cannot be read") && text.contains("404"), "{text}");
+    assert!(!text.contains("GitHub records") && !text.contains("Annotation") && !text.contains("t0ken"), "{text}");
+
+    let job = json!({"status": "completed", "conclusion": "failure", "started_at": "2026-12-12T01:00:00Z", "completed_at": "2026-12-12T07:00:05Z",
+        "steps": [
+            {"number": 1, "name": "Set up job", "status": "completed", "conclusion": "success", "started_at": "2026-12-12T01:00:00Z"},
+            {"number": 4, "name": "cargo test", "status": "completed", "conclusion": "cancelled", "started_at": "2026-12-12T01:02:00Z"},
+            {"number": 5, "name": "Post job", "status": "queued", "conclusion": null, "started_at": null}]});
+    o.github("repos/o/r/actions/jobs/702", &job.to_string());
+    let why = "The job has exceeded the maximum execution time of 360 minutes.\u{1b}[0m t0ken-secret";
+    o.github("repos/o/r/check-runs/702/annotations?per_page=10", &json!([{"annotation_level": "failure", "message": why}]).to_string());
+    let text = notes();
+    let step = "step it was on: 4 \"cargo test\" (cancelled)";
+    for kept in ["the log cannot be read", "completed, failure, after 6h 0m 5s", step, "maximum execution time of 360 minutes"] {
+        assert!(text.contains(kept), "{kept}: {text}");
+    }
+    for gone in ["Set up job", "Post job", "t0ken-secret", "\u{1b}"] {
+        assert!(!text.contains(gone), "{gone}: {text}");
+    }
+}
+
 /// Pull request 80: another was merged while this one was verified, and both changed
 /// neighbouring rows of a table. verify brings the newest base in, the conflict goes to the
 /// implementer, and the same branch takes the merge, never with a mark left.
