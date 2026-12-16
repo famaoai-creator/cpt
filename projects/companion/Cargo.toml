@@ -1,0 +1,23 @@
+[package]
+name = "cpt-companion"
+version = "0.1.0"
+edition = "2021"
+description = "Swappable multimedia companion contracts, state reduction, voice presentation bridge, and starter character packs for cpt"
+publish = false
+
+[lib]
+name = "cpt_companion"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cpt-companion"
+path = "src/main.rs"
+
+[dependencies]
+cpt-client = { path = "../../crates/cpt-client" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+tempfile = "3"
+jsonschema = { version = "=0.61.2", default-features = false }

@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>cpt companion</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <div id="key-gate" class="key-gate" hidden>
+    <div class="key-card">
+      <h1 id="gate-title">アクセス鍵が必要です</h1>
+      <p id="gate-desc">端末に表示されたアドレス（#k=...）から開くか、鍵を貼り付けてください。</p>
+      <form id="key-form" class="key-form">
+        <input id="key-input" type="password" autocomplete="off" placeholder="URL または鍵を貼り付け">
+        <button id="key-submit" type="submit">開く</button>
+      </form>
+    </div>
+  </div>
+
+  <div id="app" class="app" hidden>
+    <header class="topbar">
+      <div class="topbar-left">
+        <span class="brand">cpt companion</span>
+        <span id="comp-pill" class="comp-pill"></span>
+        <span id="disclosure-pill" class="disclosure-pill"></span>
+        <span id="renderer-pill" class="renderer-pill">sprite-2d</span>
+        <span id="consent-pill" class="consent-pill" hidden></span>
+      </div>
+      <div class="topbar-right">
+        <span id="live-pill" class="live-pill" data-live="connecting">接続中…</span>
+        <select id="pack-select" class="select" aria-label="Character Pack"></select>
+        <button id="pack-reload-btn" class="btn-ghost" type="button" title="パック一覧を再読み込み">↻</button>
+        <select id="comp-select" class="select" aria-label="Compartment"></select>
+        <button id="mute-btn" class="btn-ghost" type="button" aria-pressed="false" title="音声ミュート">🔊</button>
+        <button id="locale-btn" class="btn-ghost" type="button">EN / JA</button>
+        <button id="theme-btn" class="btn-ghost" type="button">Theme</button>
+      </div>
+    </header>
+
+    <main class="stage-grid">
+      <section class="stage-panel" aria-label="Character Stage">
+        <div id="avatar-stage" class="avatar-stage" data-phase="idle" data-expression="neutral" data-renderer="sprite-2d">
+          <div id="avatar-frame" class="avatar-frame">
+            <img id="sprite-base" class="sprite-layer sprite-base" alt="">
+            <img id="sprite-blink" class="sprite-layer sprite-blink" alt="" hidden>
+            <img id="sprite-mouth" class="sprite-layer sprite-mouth" alt="" hidden>
+            <svg id="overlay-mouth" class="overlay-mouth" viewBox="0 0 100 60" aria-hidden="true" hidden>
+              <ellipse class="overlay-mouth-lips" cx="50" cy="30" rx="46" ry="26"></ellipse>
+              <ellipse class="overlay-mouth-cavity" cx="50" cy="30" rx="38" ry="19"></ellipse>
+              <ellipse class="overlay-mouth-tongue" cx="50" cy="42" rx="20" ry="8"></ellipse>
+            </svg>
+            <div id="custom-renderer-host" class="custom-renderer-host" hidden></div>
+            <div id="human-copy-watermark" class="human-copy-watermark" hidden>AI</div>
+            <div id="fallback-badge" class="fallback-badge" hidden>AI</div>
+          </div>
+          <div class="phase-row">
+            <span id="phase-dot" class="phase-dot"></span>
+            <span id="phase-label" class="phase-label">待機中</span>
+            <span class="meter-wrap" aria-hidden="true"><span id="mouth-meter" class="meter-fill"></span></span>
+          </div>
+        </div>
+
+        <h2 id="char-name" class="char-name">Companion</h2>
+        <div id="caption-bubble" class="caption-bubble" role="status" aria-live="polite"></div>
+
+        <div class="stage-controls">
+          <button id="demo-speak-btn" class="btn-primary" type="button">発話・口パク確認</button>
+          <label class="btn-secondary file-btn">
+            <span id="wav-upload-label">WAV 口パク再生</span>
+            <input id="wav-file" type="file" accept=".wav,audio/wav" hidden>
+          </label>
+          <button id="interrupt-btn" class="btn-danger" type="button">中断 (I)</button>
+        </div>
+      </section>
+
+      <section class="interaction-panel" aria-label="Status and Conversation">
+        <div class="counts-grid">
+          <button type="button" class="stat-card" id="stat-queue-card" data-level="idle"><span class="stat-label" id="lbl-queue">判断待ち</span><strong id="val-queue" class="stat-val">0</strong></button>
+          <button type="button" class="stat-card" id="stat-works-card" data-level="idle"><span class="stat-label" id="lbl-works">レビュー待ち</span><strong id="val-works" class="stat-val">0</strong></button>
+          <button type="button" class="stat-card" id="stat-holds-card" data-level="idle"><span class="stat-label" id="lbl-holds">保留</span><strong id="val-holds" class="stat-val">0</strong></button>
+          <button type="button" class="stat-card" id="stat-sessions-card" data-level="idle"><span class="stat-label" id="lbl-sessions">実行中</span><strong id="val-sessions" class="stat-val">0</strong></button>
+        </div>
+
+        <div id="actions-box" class="actions-box" hidden>
+          <h3 id="actions-title" class="section-title">安全な操作案内（端末で実行）</h3>
+          <div id="actions-list" class="actions-list"></div>
+        </div>
+
+        <div class="chat-box">
+          <div class="chat-header">
+            <h3 id="chat-title" class="section-title">対話</h3>
+            <div class="chat-header-tools">
+              <span id="desk-mode" class="desk-mode"></span>
+              <button id="chat-clear-btn" class="btn-ghost btn-compact" type="button">履歴クリア</button>
+            </div>
+          </div>
+          <div id="chat-log" class="chat-log" role="log" aria-live="polite"></div>
+          <div id="quick-prompts" class="quick-prompts" role="group" aria-label="Quick prompts"></div>
+          <form id="chat-form" class="chat-form">
+            <input id="chat-input" type="text" maxlength="2000" autocomplete="off" placeholder="キャラクターに話しかける…">
+            <button id="ptt-btn" class="btn-secondary btn-ptt" type="button" aria-pressed="false" title="押している間だけ録音します">🎙</button>
+            <button id="chat-send" class="btn-primary" type="submit">送信</button>
+          </form>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

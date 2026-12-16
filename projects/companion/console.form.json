@@ -1,0 +1,170 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "companion",
+  "kind": "form",
+  "form": {
+    "file": "ext/companion.toml",
+    "title": {
+      "ja": "コンパニオン（キャラクター対話）",
+      "en": "Companion"
+    },
+    "description": {
+      "ja": "コンパートメントごとの担当キャラクター、パック置き場、ローカル音声入力（STT）・音声合成（TTS）・窓口（desk）の既定設定です。保存すると承認待ちになり、cpt ext accept で有効になります。",
+      "en": "Defaults for per-compartment characters, character pack folder, local speech-to-text, local TTS, and desk routing. Saving waits for cpt ext accept."
+    },
+    "schema": {
+      "type": "object",
+      "properties": {
+        "default_pack": {
+          "type": "string",
+          "x-order": 10,
+          "default": "cpt-fox",
+          "title": {
+            "ja": "既定のキャラクターパック ID",
+            "en": "Default character pack ID"
+          },
+          "description": {
+            "ja": "組み込み（cpt-fox / cpt-owl / cpt-guide）または packs_dir 内のパック ID",
+            "en": "Built-in pack ID (cpt-fox / cpt-owl / cpt-guide) or a pack ID inside packs_dir"
+          }
+        },
+        "packs_dir": {
+          "type": "string",
+          "x-order": 20,
+          "x-path": true,
+          "title": {
+            "ja": "キャラクターパックのフォルダー",
+            "en": "Character packs folder"
+          },
+          "description": {
+            "ja": "追加のキャラクターパックを置く絶対パス（サブフォルダーごとに pack.json を配置）",
+            "en": "Absolute path containing character pack subdirectories (each with pack.json)"
+          }
+        },
+        "locale": {
+          "type": "string",
+          "x-order": 30,
+          "enum": ["ja", "en"],
+          "default": "ja",
+          "title": {
+            "ja": "表示言語",
+            "en": "Display locale"
+          }
+        },
+        "port": {
+          "type": "integer",
+          "x-order": 40,
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 0,
+          "title": {
+            "ja": "待ち受けポート（0 は自動割り当て）",
+            "en": "Listen port (0 for automatic)"
+          }
+        },
+        "compartments": {
+          "type": "object",
+          "x-order": 50,
+          "x-entry-choices-from": "compartments",
+          "title": {
+            "ja": "コンパートメント別の担当キャラクター",
+            "en": "Character per compartment"
+          },
+          "description": {
+            "ja": "コンパートメントを切り替えたときに自動で選ぶキャラクターパック ID",
+            "en": "Character pack ID automatically selected when switching to each compartment"
+          },
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "pack": {
+                "type": "string",
+                "title": {
+                  "ja": "担当パック ID",
+                  "en": "Pack ID"
+                }
+              }
+            }
+          }
+        },
+        "desk": {
+          "type": "string",
+          "x-order": 60,
+          "x-path": true,
+          "title": {
+            "ja": "窓口プログラム（cpt-desk）",
+            "en": "Desk program (cpt-desk)"
+          },
+          "description": {
+            "ja": "対話メッセージを転送する cpt-desk の絶対パス",
+            "en": "Absolute path to cpt-desk for routing conversation messages"
+          }
+        },
+        "voice_stt": {
+          "type": "string",
+          "x-order": 70,
+          "x-path": true,
+          "title": {
+            "ja": "音声文字起こしプログラム（STT）",
+            "en": "Speech-to-text program (STT)"
+          },
+          "description": {
+            "ja": "16 kHz モノラル WAV を受け取り cpt.voice-utterance/1 を返すプログラムの絶対パス",
+            "en": "Absolute path to a program reading 16 kHz mono WAV and returning cpt.voice-utterance/1"
+          }
+        },
+        "voice_stt_args": {
+          "type": "array",
+          "x-order": 71,
+          "x-collapsed": true,
+          "items": {
+            "type": "string"
+          },
+          "title": {
+            "ja": "STT 引数",
+            "en": "STT arguments"
+          }
+        },
+        "tts": {
+          "type": "string",
+          "x-order": 80,
+          "x-path": true,
+          "title": {
+            "ja": "音声合成プログラム（TTS）",
+            "en": "Speech synthesis program (TTS)"
+          },
+          "description": {
+            "ja": "標準入力に応答文を受け、16 kHz PCM16 WAV を出力するプログラムの絶対パス",
+            "en": "Absolute path to a program reading reply text on stdin and writing 16 kHz PCM16 WAV"
+          }
+        },
+        "tts_args": {
+          "type": "array",
+          "x-order": 81,
+          "x-collapsed": true,
+          "items": {
+            "type": "string"
+          },
+          "title": {
+            "ja": "TTS 引数",
+            "en": "TTS arguments"
+          }
+        },
+        "renderer_plugin": {
+          "type": "string",
+          "x-order": 90,
+          "x-path": true,
+          "x-collapsed": true,
+          "title": {
+            "ja": "カスタムレンダラー（.mjs / .js）",
+            "en": "Custom renderer script (.mjs / .js)"
+          },
+          "description": {
+            "ja": "window.CptCompanionRenderers.register(...) を呼ぶ独自 3D/VRM/動画レンダラーの絶対パス",
+            "en": "Absolute path to an ES module calling window.CptCompanionRenderers.register(...)"
+          }
+        }
+      }
+    }
+  }
+}

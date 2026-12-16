@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.companion-pack/1",
+  "title": "Companion character pack manifest",
+  "description": "Swappable character definition (animal, stylized 2D, VRM 3D, or human copy) with SHA-256 pinned assets and mandatory AI disclosure.",
+  "x-owner": "projects/companion",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "id",
+    "kind",
+    "renderer",
+    "display_name",
+    "disclosure",
+    "assets"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.companion-pack/1"
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "kind": {
+      "enum": ["animal", "stylized-2d", "vrm-3d", "human-copy"]
+    },
+    "renderer": {
+      "enum": ["sprite-2d", "vrm-3d", "video-worker"]
+    },
+    "display_name": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ja", "en"],
+      "properties": {
+        "ja": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "en": { "type": "string", "minLength": 1, "maxLength": 80 }
+      }
+    },
+    "disclosure": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["ai_proxy", "badge_text"],
+      "properties": {
+        "ai_proxy": { "const": true },
+        "badge_text": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ja", "en"],
+          "properties": {
+            "ja": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "en": { "type": "string", "minLength": 1, "maxLength": 80 }
+          }
+        },
+        "consent_ref": { "type": "string", "minLength": 1, "maxLength": 128 }
+      }
+    },
+    "mouth_mode": {
+      "enum": ["auto", "frames", "overlay"]
+    },
+    "mouth_anchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["x", "y", "width"],
+      "properties": {
+        "x": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "y": { "type": "number", "minimum": 0.0, "maximum": 1.0 },
+        "width": { "type": "number", "minimum": 0.02, "maximum": 1.0 }
+      }
+    },
+    "assets": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 32,
+      "additionalProperties": false,
+      "properties": {
+        "neutral": { "$ref": "#/$defs/asset" },
+        "joy": { "$ref": "#/$defs/asset" },
+        "thinking": { "$ref": "#/$defs/asset" },
+        "listening": { "$ref": "#/$defs/asset" },
+        "alert": { "$ref": "#/$defs/asset" },
+        "blink": { "$ref": "#/$defs/asset" },
+        "mouth_open": { "$ref": "#/$defs/asset" },
+        "model": { "$ref": "#/$defs/asset" },
+        "reference": { "$ref": "#/$defs/asset" }
+      }
+    },
+    "voice": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "provider": { "type": "string", "minLength": 1, "maxLength": 63 },
+        "voice_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "locale": { "type": "string", "minLength": 2, "maxLength": 16 }
+      }
+    },
+    "generation_recipe": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["style_prompt", "expressions"],
+      "properties": {
+        "style_prompt": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "expressions": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "minLength": 1, "maxLength": 1000 }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": { "kind": { "const": "human-copy" } },
+        "required": ["kind"]
+      },
+      "then": {
+        "properties": {
+          "disclosure": {
+            "required": ["ai_proxy", "badge_text", "consent_ref"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "renderer": { "const": "sprite-2d" } },
+        "required": ["renderer"]
+      },
+      "then": {
+        "properties": {
+          "assets": {
+            "required": ["neutral"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "renderer": { "const": "vrm-3d" } },
+        "required": ["renderer"]
+      },
+      "then": {
+        "properties": {
+          "assets": {
+            "required": ["model"]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": { "renderer": { "const": "video-worker" } },
+        "required": ["renderer"]
+      },
+      "then": {
+        "properties": {
+          "assets": {
+            "anyOf": [
+              { "required": ["reference"] },
+              { "required": ["neutral"] }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "sha256"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "mime": { "type": "string", "minLength": 3, "maxLength": 128 }
+      }
+    }
+  }
+}

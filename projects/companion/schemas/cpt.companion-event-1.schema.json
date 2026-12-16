@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.companion-event/1",
+  "title": "Companion presentation cue",
+  "description": "Fused NDJSON cue driving character phase, expression, and lip-sync mouth openness across compartments and generations.",
+  "x-owner": "projects/companion",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "seq",
+    "generation",
+    "pts_us",
+    "compartment",
+    "source",
+    "phase",
+    "expression",
+    "mouth",
+    "clock",
+    "ai_proxy"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.companion-event/1"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "pts_us": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "compartment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "source": {
+      "enum": ["snapshot", "tts-wav", "voice-live"]
+    },
+    "phase": {
+      "enum": [
+        "idle",
+        "listening",
+        "thinking",
+        "responding",
+        "speaking",
+        "checking",
+        "needs_person",
+        "alert",
+        "held",
+        "interrupted",
+        "ended"
+      ]
+    },
+    "expression": {
+      "enum": ["neutral", "joy", "thinking", "listening", "alert"]
+    },
+    "mouth": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "clock": {
+      "enum": ["snapshot", "wav", "worker", "cpal"]
+    },
+    "ai_proxy": {
+      "const": true
+    },
+    "character_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63
+    },
+    "caption": {
+      "type": "string",
+      "maxLength": 240
+    }
+  }
+}

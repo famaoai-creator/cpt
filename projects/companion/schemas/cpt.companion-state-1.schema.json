@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.companion-state/1",
+  "title": "Companion compartment state snapshot",
+  "description": "Display-agnostic snapshot of a compartment's status and companion character expression.",
+  "x-owner": "projects/companion",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "at",
+    "compartment",
+    "locale",
+    "character",
+    "phase",
+    "expression",
+    "mouth",
+    "generation",
+    "source",
+    "counts"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.companion-state/1"
+    },
+    "at": {
+      "type": "string",
+      "minLength": 1
+    },
+    "compartment": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 63,
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "locale": {
+      "enum": ["ja", "en"]
+    },
+    "character": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["id", "kind", "renderer", "display_name", "ai_proxy", "badge_text"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 63 },
+        "kind": { "enum": ["animal", "stylized-2d", "vrm-3d", "human-copy"] },
+        "renderer": { "enum": ["sprite-2d", "vrm-3d", "video-worker"] },
+        "display_name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "ai_proxy": { "const": true },
+        "badge_text": { "type": "string", "minLength": 1, "maxLength": 80 }
+      }
+    },
+    "phase": {
+      "enum": [
+        "idle",
+        "listening",
+        "thinking",
+        "responding",
+        "speaking",
+        "checking",
+        "needs_person",
+        "alert",
+        "held",
+        "interrupted",
+        "ended"
+      ]
+    },
+    "expression": {
+      "enum": ["neutral", "joy", "thinking", "listening", "alert"]
+    },
+    "mouth": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000
+    },
+    "generation": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "source": {
+      "enum": ["snapshot", "desk", "tts-wav", "voice-live"]
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["queue", "delivered_works", "holds"],
+      "properties": {
+        "queue": { "type": "integer", "minimum": 0 },
+        "delivered_works": { "type": "integer", "minimum": 0 },
+        "holds": { "type": "integer", "minimum": 0 },
+        "running_sessions": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "caption": {
+      "type": "string",
+      "maxLength": 240
+    },
+    "actions": {
+      "type": "array",
+      "maxItems": 8,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "label"],
+        "properties": {
+          "kind": { "enum": ["terminal-hint"] },
+          "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+          "hint": { "type": "string", "minLength": 1, "maxLength": 160 }
+        }
+      }
+    }
+  }
+}

@@ -939,6 +939,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpt-companion"
+version = "0.1.0"
+dependencies = [
+ "cpt-client",
+ "jsonschema",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cpt-connections"
 version = "0.1.0"
 dependencies = [

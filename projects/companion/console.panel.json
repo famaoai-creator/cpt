@@ -1,0 +1,70 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "companion",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Companion",
+    "hint": "コマンド中の $COMPARTMENT や $PACK_DIR は実際の値に置き換えて実行してください。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "ローカル対話ステージを開く（オフライン試運転）",
+          "subtitle": "cpt-companion serve --compartment $COMPARTMENT --offline",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-companion serve --compartment $COMPARTMENT --offline"
+            }
+          ]
+        },
+        {
+          "title": "管理ツリーと ext/companion.toml を使って対話ステージを開く",
+          "subtitle": "cpt-companion serve --compartment $COMPARTMENT",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-companion serve --compartment $COMPARTMENT"
+            }
+          ]
+        },
+        {
+          "title": "スターターキャラクターパックを作る・再ハッシュする",
+          "subtitle": "cpt-companion init-pack $PACK_DIR --preset guide --id my-guide",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-companion init-pack $PACK_DIR --preset guide --id my-guide"
+            }
+          ]
+        },
+        {
+          "title": "人のコピー（同意参照つき）または VRM パックを作成する",
+          "subtitle": "cpt-companion init-pack $PACK_DIR --id my-copy --kind human-copy --consent-ref consent-001 --image /abs/portrait.png",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-companion init-pack $PACK_DIR --id my-copy --kind human-copy --consent-ref consent-001 --image /abs/portrait.png"
+            }
+          ]
+        },
+        {
+          "title": "cpt-voice のライブ音声イベントと統合する",
+          "subtitle": "cpt-voice live-cascade ... --events | cpt-companion serve --compartment $COMPARTMENT --voice-stdin",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-voice live-cascade ... --events | cpt-companion serve --compartment $COMPARTMENT --voice-stdin"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}
