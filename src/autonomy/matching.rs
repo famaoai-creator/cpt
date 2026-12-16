@@ -22,7 +22,7 @@ pub fn scope_compartment(scope: &str) -> &str {
 /// Whether `a` is an operation only a rule naming it in `what` takes. `update`: the update's
 /// name (`crate::update`), so no rule written for every decision installs a build.
 pub(super) fn opt_in(a: &Ask) -> bool {
-    a.decision == "filter" || a.decision == "update" || OPT_IN.contains(&(a.decision, a.what))
+    a.decision == "filter" || a.decision == "update" || a.decision == "publish" || OPT_IN.contains(&(a.decision, a.what))
 }
 
 pub(super) fn matches(r: &Rule, a: &Ask) -> bool {

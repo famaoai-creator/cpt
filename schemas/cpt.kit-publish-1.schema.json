@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-publish/1",
+  "title": "cpt kit publish",
+  "x-owner": "core",
+  "description": "The answer of cpt kit publish: the kit's artifact was carried to the index by its worker. Publishing is a disclosure that cannot be taken back: copies of it may now live outside every wall cpt keeps.",
+  "type": "object",
+  "required": ["schema", "index", "name", "version", "sha256", "note"],
+  "properties": {
+    "schema": { "const": "cpt.kit-publish/1" },
+    "index": { "type": "string" },
+    "name": { "type": "string" },
+    "version": { "type": "integer", "minimum": 1 },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "the artifact's name: the manifest's sha256" },
+    "ref": { "type": "string", "description": "how the index names what it carries now, when it said" },
+    "note": { "type": "string" }
+  }
+}

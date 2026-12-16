@@ -100,6 +100,7 @@ pub const DELEGABLE: &[&str] = &[
     "decisions",
     "console",
     "update",
+    "publish",
 ];
 /// record: the most a rule may start before an event's scheduled start, after it, and
 /// record past its scheduled end (minutes); the most events a day it may start.
@@ -136,7 +137,8 @@ pub const OPT_IN: &[(&str, &str)] = &[
 ];
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
-pub const WITH_WHAT: &[&str] = &["unhold", "secret-set", "filter", "move", "decisions", "console", "label", "restore", "send", "act", "rework", "update"];
+pub const WITH_WHAT: &[&str] =
+    &["unhold", "secret-set", "filter", "move", "decisions", "console", "label", "restore", "send", "act", "rework", "update", "publish"];
 
 /// The decisions cpt queue the person on a channel (`[[via]]`): what the question queue holds.
 pub const ASKED: &[&str] = &["accept", "send", "dispatch", "answer"];

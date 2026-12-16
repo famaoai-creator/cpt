@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-pack/1",
+  "title": "cpt kit pack",
+  "x-owner": "core",
+  "description": "The answer of cpt kit pack: the artifact built of a kit's folder at <state>/kit-packs/<sha256>/, verified against its manifest. Read it — publishing is a disclosure that cannot be taken back — then cpt kit publish.",
+  "type": "object",
+  "required": ["schema", "name", "version", "sha256", "path", "files", "next"],
+  "properties": {
+    "schema": { "const": "cpt.kit-pack/1" },
+    "name": { "type": "string" },
+    "version": { "type": "integer", "minimum": 1 },
+    "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$", "description": "the artifact's name: the manifest's sha256" },
+    "path": { "type": "string", "description": "the artifact's folder" },
+    "files": { "type": "integer", "minimum": 0 },
+    "next": { "type": "string" }
+  }
+}

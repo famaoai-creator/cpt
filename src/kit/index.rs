@@ -31,6 +31,9 @@ pub const OWN_SETTINGS: &str = "CPT_INDEX_";
 /// Where fetched artifacts are kept, one folder each, named by the manifest's sha256.
 pub const FETCHES_DIR: &str = "kit-fetches";
 
+/// Where packed artifacts are kept, one folder each, named by the manifest's sha256.
+pub const PACKS_DIR: &str = "kit-packs";
+
 /// The schema of a kit artifact's manifest: the bundle machinery's entries (path, size,
 /// sha256) under the artifact's own kind, as backup and handover carry theirs.
 pub const BUNDLE_SCHEMA: &str = "cpt.kit-bundle/1";
@@ -174,7 +177,58 @@ impl Drop for Cleanup {
 
 /// `fetch` the kit `spec` names from index `index`: the artifact kept at
 /// `<state>/kit-fetches/<hash>/`, verified.
-pub fn fetch(root: Option<&Path>, config: &Path, state: &Path, index: &str, spec: &Spec, by: &str) -> Result<Value, String> {
+/// The compartment context kit filtering runs in. A kit is not any compartment's own, so
+/// the filters that look at it are the ones the operator declared for every compartment,
+/// plus any scoped to 'kit' on purpose (`compartments = ["kit"]` in filters.toml). A hold
+/// is let through with `cpt filter pass kit <sha256>`, as for any stage.
+pub const FILTER_AS: &str = "kit";
+
+/// What the filters say about an artifact's text files at stage `kit` (the concept's 2c:
+/// a planted instruction is the market's first danger). Only strictly-UTF-8 files are
+/// screened — the concept's "text files"; a binary program is pinned and boxed instead.
+/// A refusal stops the fetch or the publish; a hold waits for the person to let that
+/// content through; a flag lets only a person carry on, never a rule or a program.
+fn screen(root: &Path, config: &Path, state: &Path, dir: &Path, manifest: &Value, by: &str) -> Result<(), String> {
+    let c = crate::label::CompartmentId::new(FILTER_AS).expect("a valid name");
+    let mut outcomes = Vec::new();
+    for f in manifest["files"].as_array().cloned().unwrap_or_default() {
+        let Some(rel) = f["path"].as_str() else { continue };
+        // Bounded, as every read of outside bytes is: one past the filters' own ceiling.
+        // A whole file that is not UTF-8 is a binary and is not screened (the concept's
+        // "text files"); one at the ceiling goes to the filters anyway — it may be text
+        // cut mid-letter — where its size is the filters' "unchecked", held for a person.
+        // Artifact files are fixed by their hashes, so what is checked of one is always
+        // the same content.
+        let cap = crate::filter::MAX_CONTENT as u64 + 1;
+        let Ok(file) = fs::File::open(dir.join(rel)) else { continue };
+        let mut bounded = cpt_client::files::read_at_most(file, cap).unwrap_or_default();
+        if (bounded.len() as u64) < cap && std::str::from_utf8(&bounded).is_err() {
+            continue;
+        }
+        outcomes.push(crate::filter::check(root, config, state, &c, "kit", &std::mem::take(&mut bounded), json!({ "kit": rel }))?);
+    }
+    if outcomes.is_empty() {
+        return Ok(());
+    }
+    let held: Vec<&crate::filter::Outcome> = outcomes.iter().filter(|o| o.effective() != crate::filter::Verdict::Pass).collect();
+    let (strongest, flags) = crate::filter::strongest(&outcomes);
+    match strongest {
+        crate::filter::Verdict::Pass => Ok(()),
+        crate::filter::Verdict::Refuse => Err(format!("a filter refuses it ({}): it goes nowhere", flags.join(", "))),
+        crate::filter::Verdict::Hold => Err(format!(
+            "a filter holds it ({}): a person looks and lets it through with cpt filter pass {} {}, then runs the command again",
+            flags.join(", "),
+            FILTER_AS,
+            held.iter().map(|o| &o.sha256[..12]).collect::<Vec<_>>().join(" ")
+        )),
+        crate::filter::Verdict::Flag if !by.starts_with("person:") => {
+            Err(format!("a filter flagged it ({}): only a person carries it in or out, not a rule", flags.join(", ")))
+        }
+        _ => Ok(()),
+    }
+}
+
+pub fn fetch(root: &Path, config: &Path, state: &Path, index: &str, spec: &Spec, by: &str) -> Result<Value, String> {
     let (name, version, expect) = (spec.name.as_str(), spec.version, spec.expect.clone());
     let w = workers(config)?.remove(index).ok_or_else(|| format!("no [index.{index}] in {}", config.join(CONFIG_FILE).display()))?;
     let base = state.join(FETCHES_DIR);
@@ -217,6 +271,7 @@ pub fn fetch(root: Option<&Path>, config: &Path, state: &Path, index: &str, spec
     if m["name"].as_str() != Some(name) || m["version"].as_u64() != Some(version as u64) {
         return Err(format!("the artifact's manifest speaks of {}@{}, not {name}@{version}", m["name"], m["version"]));
     }
+    screen(root, config, state, &tmp, &m, by)?;
     let dest = base.join(&hash);
     if dest.is_dir() {
         // The same artifact fetched before: its name is its content.
@@ -231,14 +286,140 @@ pub fn fetch(root: Option<&Path>, config: &Path, state: &Path, index: &str, spec
     } else {
         std::mem::forget(cleanup);
     }
-    if let Some(root) = root {
-        crate::audit::append(
-            root,
-            &json!({ "tool": "cpt kit", "access": "kit", "allowed": true, "event": "fetch", "index": index, "kit": name, "version": version, "sha256": hash, "by": by }),
-        )?;
-    }
+    crate::audit::append(
+        root,
+        &json!({ "tool": "cpt kit", "access": "kit", "allowed": true, "event": "fetch", "index": index, "kit": name, "version": version, "sha256": hash, "by": by }),
+    )?;
     Ok(json!({
         "index": index, "name": name, "version": version, "sha256": hash, "path": dest,
         "next": format!("read it, then cpt kit check {} and cpt kit install {}", dest.display(), dest.display()),
+    }))
+}
+
+/// The paths of a kit folder that never travel in an artifact: cpt's own machinery of an
+/// installed kit (the pristine copies), and a manifest already there (pack writes a fresh one).
+fn travels(rel: &str) -> bool {
+    let first = rel.split('/').next().unwrap_or("");
+    !matches!(first, "upstream" | "upstream.previous" | "upstream.next") && rel != crate::bundle::MANIFEST
+}
+
+/// `pack` the kit in `dir` as an artifact at `<state>/kit-packs/<hash>/`: every plain file
+/// of the folder but cpt's machinery (dotfiles and links do not travel, as in every bundle),
+/// with its `manifest.json` written by the bundle machinery and read back. The kit must be
+/// one `cpt kit load` accepts, and the artifact must carry everything the kit declares: a
+/// process, program or skill that a dotfile's or a link's place would drop is an error, not
+/// a silent loss. The artifact's name is the manifest's sha256: what is reviewed and
+/// published is what was hashed.
+pub fn pack(state: &Path, dir: &Path, publisher: Option<&str>) -> Result<Value, String> {
+    let (k, _) = crate::kit::load(dir)?;
+    let mut rels = crate::life::plain_files(dir, usize::MAX);
+    rels.retain(|r| travels(r));
+    rels.sort();
+    // Nothing declared may be missing: a file the walk dropped (a dotfile, a link) that the
+    // kit names as a process, program or skill would publish a kit that cannot work.
+    let mut declared: Vec<String> = k.processes.clone();
+    declared.extend(crate::kit::managed_programs(&k));
+    declared.extend(k.skills.iter().map(|s| format!("{s}/SKILL.md")));
+    for d in &declared {
+        if !rels.iter().any(|r| r == d || r.starts_with(&format!("{d}/"))) {
+            return Err(format!("{d}: the kit declares it, but it does not travel (a dotfile or a link carries nothing) — put a plain file there"));
+        }
+    }
+    if rels.len() > crate::bundle::MAX_FILES {
+        return Err(format!("more than {} files in one artifact", crate::bundle::MAX_FILES));
+    }
+    let mut entries = Vec::new();
+    let mut sources = Vec::new();
+    for r in &rels {
+        let f = dir.join(r);
+        let size = fs::metadata(&f).map_err(|e| format!("{r}: {e}"))?.len();
+        entries.push(crate::bundle::Entry { path: r.clone(), size, sha256: crate::runtime::sha256_file(&f).map_err(|e| format!("{r}: {e}"))? });
+        sources.push(crate::bundle::Source::File(f));
+    }
+    let mut manifest = json!({
+        "schema": BUNDLE_SCHEMA, "name": k.name, "version": k.version,
+        "description": k.description.unwrap_or_default(), "files": entries,
+    });
+    if let Some(p) = publisher {
+        if p.chars().any(crate::name::control) {
+            return Err("the publisher's name holds no control characters".into());
+        }
+        manifest["publisher"] = json!(p);
+    }
+    let base = state.join(PACKS_DIR);
+    crate::platform::create_private_dir(&base).map_err(|e| format!("{}: {e}", base.display()))?;
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
+    let scratch = format!(".pack-{}-{nanos}", std::process::id());
+    let (fin, sha) = crate::bundle::write(&base, &scratch, &entries, &sources, &manifest)?;
+    // Read back: the artifact is what its manifest says, or it is not kept.
+    let c = crate::bundle::check(&fin, &[BUNDLE_SCHEMA])?;
+    if !c.problems.is_empty() {
+        let _ = fs::remove_dir_all(&fin);
+        return Err(format!("the artifact written is not what its manifest says: {}", c.problems.join("; ")));
+    }
+    let dest = base.join(&sha);
+    if dest.is_dir() {
+        // The same artifact packed before: its name is its content.
+        let _ = fs::remove_dir_all(&fin);
+    } else {
+        fs::rename(&fin, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    }
+    Ok(json!({
+        "name": k.name, "version": k.version, "sha256": sha, "path": dest, "files": entries.len(),
+        "next": "read it — publishing is a disclosure that cannot be taken back — then cpt kit publish <the kit's folder> --to <index>".to_owned(),
+    }))
+}
+
+/// `publish` the kit of `dir` to the index `index`: provenance first (a file marked with a
+/// compartment's information does not go out), then packed as the artifact a `cpt kit pack`
+/// of the same content makes — its hash is what the index carries — screened at the filter
+/// stage `kit`, and carried by the worker's `publish`. Publishing is a disclosure: once an
+/// index holds the artifact, copies of it are outside every wall cpt keeps, so the judgment
+/// (a person, or a rule of the policy) happens in the CLI before this is called, and `by`
+/// here is who decided. A key of a rule cannot read a machine-level artifact yet (keys read
+/// inside their compartment): a rule naming keys does not delegate a publish today.
+/// `decided_of`: the artifact hash the decision was about (the CLI packs first, so the
+/// decision's context can carry it). A kit that changed while deciding packs to another
+/// hash and is not published on this decision: what goes out is what was decided on.
+pub fn publish(root: &Path, config: &Path, state: &Path, dir: &Path, index: &str, by: &str, publisher: Option<&str>, decided_of: Option<&str>) -> Result<Value, String> {
+    // What the kit carries of another compartment's information, by the tree's record. The
+    // marks live on the paths in the tree; files placed outside it carry no trace here, and
+    // a shell copy never leaves one — this check is the first wall, not the only one.
+    let canon = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    // A record that cannot be read is not a clean record: a disclosure gate fails closed.
+    let origin = crate::origin::of_path(root, &canon).map_err(|e| format!("the origins of its files cannot be told ({e}): publishing nothing"))?;
+    if !origin.is_empty() {
+        let whom: Vec<String> = origin.iter().map(|s| format!("{} of {}", s.agreement, s.owner)).collect();
+        return Err(format!(
+            "a file in it carries information that came from {}: publishing it would disclose what is not yours to disclose — make the kit of your own work only",
+            whom.join(", ")
+        ));
+    }
+    let packed = pack(state, dir, publisher)?;
+    let sha = packed["sha256"].as_str().ok_or("pack answers no sha256")?.to_owned();
+    if decided_of.is_some_and(|d| d != sha) {
+        return Err(format!("the kit changed while the decision was made (it is {sha} now): run the command again so what is decided on is what goes out"));
+    }
+    let artifact = state.join(PACKS_DIR).join(&sha);
+    let manifest_bytes = cpt_client::files::read_file_at_most(&artifact.join(crate::bundle::MANIFEST), crate::filter::MAX_CONTENT as u64)
+        .map_err(|e| format!("{}: {e}", artifact.join(crate::bundle::MANIFEST).display()))?;
+    let m: Value = serde_json::from_slice(&manifest_bytes).map_err(|e| format!("the artifact's manifest does not parse: {e}"))?;
+    screen(root, config, state, &artifact, &m, by)?;
+    let w = workers(config)?.remove(index).ok_or_else(|| format!("no [index.{index}] in {}", config.join(CONFIG_FILE).display()))?;
+    let k = crate::kit::load(dir)?.0;
+    let a = crate::worker::call(
+        "index",
+        index,
+        &w,
+        SCHEMA,
+        &json!({ "schema": SCHEMA, "op": "publish", "index": index, "name": k.name, "version": k.version, "folder": artifact, "manifest_sha256": sha }),
+    )?;
+    crate::audit::append(
+        root,
+        &json!({ "tool": "cpt kit", "access": "kit", "allowed": true, "event": "publish", "index": index, "kit": k.name, "version": k.version, "sha256": sha, "by": by }),
+    )?;
+    Ok(json!({
+        "index": index, "name": k.name, "version": k.version, "sha256": sha, "ref": a["ref"],
+        "note": "published — a disclosure that cannot be taken back: copies of it may now live outside every wall cpt keeps",
     }))
 }

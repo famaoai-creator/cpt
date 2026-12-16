@@ -55,7 +55,7 @@ document       --out --to
 ext            --sha256
 hold           --reason
 intake         --file --name --text
-kit            --as --compartment --hash
+kit            --as --compartment --hash --publisher --to
 read           --into --json --local
 run            --print --role --llm
 send           --text --thread

@@ -86,7 +86,7 @@ packs = ["fsa"]            # 統制パック（<config>/controls/<名前>.toml�
 decision = "accept"        # accept | rework | dispatch | share | handover | release | send | dispose | prune
                            # | tools | schedule | new | close | secret-remove | capture | answer
                            # | agenda | knowledge | label | define | record | config
-                           # | unhold | secret-set | filter | move | decisions | console
+                           # | unhold | secret-set | filter | move | decisions | console | publish
 compartment = "company-b"  # または "*"
 recipe = "reply"           # accept/rework はこのレシピの作業だけ（dispatch は source = "<c>/<source>"）
 mode = "live"              # shadow（既定）| live
@@ -164,8 +164,9 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | move | `cpt matter move <c>/<id> --to <状態>` | `what`（行き先の状態）。宣言の人の辺（`cause = { person = true }`）だけ |
   | decisions | `cpt decisions decide/confirm/reopen/withdraw/correct` | `what`（記録の種類：`decided`、`confirmed`、`reopened`、`withdrawn`、`corrected`） |
   | console | `cpt console revoke <id>` | `what = ["revoke"]`。許可を与える `cpt console grant` は人だけ |
+  | publish | `cpt kit publish <dir> --to <索引>` | `what`（必須。公開してよい索引）。公開は取り返せない開示なので、索引を名指ししない規則は決めません。`compartment` は `"*"`。この版では鍵は使えません（成果物は機械の置き場にあり、鍵の読むコンパートメントの中に無いため。鍵を名指す規則は委任できず、人が決めます） |
 
-- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合、答えが来なかった書き込みが行われたか（`cpt act settle` の `made`・`not-made`）は、もとの判断（`label`、`restore`、`send`、`act`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。
+- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合、答えが来なかった書き込みが行われたか（`cpt act settle` の `made`・`not-made`）は、もとの判断（`label`、`restore`、`send`、`act`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。`publish` は判断そのものがこの扱いです：索引を `what` に名指しした規則だけが決めます（filter と update と同じく）。
 - **`what` の書き方：** 操作の名前、すべての `*`、前方一致の `<始め>*`（`matter:company-b/*`）のどれかです。照合は道具の `reads` と同じ一つの実装（`cpt_core::pattern`）です。`*<終わり>`、`**`、途中の `*`、空の名前は、読み込むときに断ります。以前、`*<終わり>` や途中の `*` は `*` の文字を含むその名前だけを指していて、どの操作にも当たりませんでした。今のまま後方一致として読むと規則が黙って広がるため、断ります。操作の名前を並べるか、`<始め>*` で書きます（フィルターの規則の `what` は検出の種類で、これまでどおり名前だけです）。
 
 - **二重の鍵：** share、handover、release、send、act、knowledge、dispatch の規則には `keys = ["checker", "second"]` のように役割を書けます。

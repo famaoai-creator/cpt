@@ -10,6 +10,7 @@
 //! | `act`    | a write's arguments                               | before the write's decision    |
 //! | `send`   | a message's text                                  | when its envelope is written   |
 //! | `promote`| a note, or each file of a skill                   | before it becomes common knowledge |
+//! | `kit`    | a kit artifact's text files                        | when one is fetched, when one is published |
 //!
 //! A filter answers `pass`, `flag`, `hold` or `refuse` with what it found; the strongest
 //! answer counts. A filter only narrows (it is an extension of the `narrow` class):
@@ -57,8 +58,8 @@ use std::path::{Path, PathBuf};
 pub const FILE: &str = "filters.toml";
 pub const ACCESS: &str = "filter";
 pub const SCHEMA: &str = "cpt.filter/1";
-pub const STAGES: &[&str] = &["intake", "fact", "act", "send", "promote"];
-const MAX_CONTENT: usize = 8 << 20;
+pub const STAGES: &[&str] = &["intake", "fact", "act", "send", "promote", "kit"];
+pub(crate) const MAX_CONTENT: usize = 8 << 20;
 const BUILTIN: &str = "builtin";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
@@ -470,9 +471,9 @@ const BUILTIN_REV: &str = "3";
 /// write going out it is refused.
 fn weigh(stage: &str, kind: &str) -> Verdict {
     match (stage, kind) {
-        ("act" | "send" | "promote", "secret" | "company-secret") => Verdict::Refuse,
-        ("act" | "send" | "promote", "card") => Verdict::Hold,
-        ("act" | "send" | "promote" | "fact", "secret-unchecked" | "unchecked") => Verdict::Hold,
+        ("act" | "send" | "promote" | "kit", "secret" | "company-secret") => Verdict::Refuse,
+        ("act" | "send" | "promote" | "kit", "card") => Verdict::Hold,
+        ("act" | "send" | "promote" | "kit" | "fact", "secret-unchecked" | "unchecked") => Verdict::Hold,
         ("fact", "secret" | "company-secret") => Verdict::Hold,
         _ => Verdict::Flag,
     }
@@ -506,7 +507,7 @@ fn builtin(config: &Path, c: &CompartmentId, stage: &str, content: &[u8]) -> Vec
     // A secret listed but not readable now (a locked keychain, a broken file) leaves the
     // content unchecked: held for a person, not let through (fail closed). The listing is
     // the same file whatever the store; each secret is read where it was stored.
-    if matches!(stage, "act" | "send" | "fact" | "promote") {
+    if matches!(stage, "act" | "send" | "fact" | "promote" | "kit") {
         match crate::secrets::Store::new(config, crate::secrets::Backend::File).list(c) {
             Err(e) => found.push(("secret-unchecked", format!("the compartment's secrets cannot be listed ({e})"))),
             Ok(items) => {

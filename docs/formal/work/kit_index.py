@@ -13,6 +13,13 @@ renaming before verifying shows a partial or faulty tree in 1.
 The worker is adversarial: it may write any tree and answer any hash. What the person then
 does with a kept artifact (review, cpt kit check, install) is not modelled; neither is the
 collision of two concurrent fetches (a rename of identical content is idempotent).
+
+The screening model covers the filter stage `kit` of fetch and publish (src/kit/index.rs
+screen): the verdicts are adversarial here (a filter may say anything), and the property is
+that a refused artifact never lands anywhere — not in kit-fetches, not in the index — a held
+one lands only after the person let that content through, and a flagged one never lands by
+a rule's hand. What the filter says is not modelled as right or wrong: the gate must honor
+whatever it says.
 """
 import os
 import sys
@@ -95,9 +102,46 @@ def atomicity(old=False):
     return check(initial, actions, invariant)
 
 
+
+
+def screening():
+    # (verdict, passed, by): the filter's strongest verdict for the artifact (pass,
+    # flag, hold, refuse — adversarial), whether the person let that content through
+    # (`cpt filter pass`), and whose hand it landed by if it landed (nowhere, person, rule)
+    # — kit-fetches and the index are the same landing for this property.
+    initial = ("hold", False, "nowhere")
+
+    def actions(s):
+        verdict, passed, landed = s
+        if landed != "nowhere":
+            return
+        for v in ("pass", "flag", "hold", "refuse"):
+            for actor in ("person", "rule"):
+                # The gate of src/kit/index.rs screen: what may land, for whom.
+                blocked = v == "refuse" or (v == "hold" and not passed) or (v == "flag" and actor == "rule")
+                if not blocked:
+                    yield f"{actor} runs it, filter says {v}: lands", (v, passed, actor)
+                else:
+                    yield f"{actor} runs it, filter says {v}: stopped", (v, passed, landed)
+        if verdict == "hold" and not passed:
+            yield "the person reads it and lets it through", (verdict, True, landed)
+
+    def invariant(s):
+        verdict, passed, landed = s
+        if landed != "nowhere" and verdict == "refuse":
+            return "a refused artifact landed"
+        if landed != "nowhere" and verdict == "hold" and not passed:
+            return "a held artifact landed without the person"
+        if landed == "rule" and verdict == "flag":
+            return "a rule carried a flagged artifact"
+
+    return check(initial, actions, invariant)
+
+
 if __name__ == "__main__":
     ok = report("verification keeps only the consistent", verification())
     ok &= not report("trusting the answer (expect a kept tampered tree)", verification(trusting=True))
     ok &= report("a crash leaves nothing partial visible", atomicity())
     ok &= not report("renaming before verifying (expect a visible faulty tree)", atomicity(old=True))
+    ok &= report("the kit stage lands nothing refused, nothing held unpassed", screening())
     sys.exit(0 if ok else 1)
