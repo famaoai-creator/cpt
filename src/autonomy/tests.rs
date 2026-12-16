@@ -1096,3 +1096,16 @@ fn the_kernel_refuses_on_a_hold_in_scope_and_gives_the_holds_error_only_where_it
     concerned.advice = Some("concerns");
     assert_eq!(at(Err("holds.json: bad".into()), &concerned), "person: no rule delegates it");
 }
+
+#[test]
+fn cedar_integer_annotations_reject_negative_fractional_and_nan() {
+    for bad in [
+        "@keep_days(\"-1\")\npermit(principal, action == Cpt::Action::\"audit\", resource);",
+        "@daily(\"NaN\")\npermit(principal, action == Cpt::Action::\"accept\", resource);",
+        "@daily(\"1.5\")\npermit(principal, action == Cpt::Action::\"accept\", resource);",
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::write(d.path().join("autonomy.cedar"), bad).unwrap();
+        assert!(crate::autonomy::load(d.path()).is_err(), "{bad}");
+    }
+}

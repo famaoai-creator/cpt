@@ -104,6 +104,28 @@ fn removing_the_variables_does_not_hide_a_running_agent() {
     assert_eq!((v["session"].clone(), v["by"].clone()), (Value::Bool(true), Value::from("parents")), "{v}");
 }
 
+#[cfg(unix)]
+#[test]
+fn removing_variables_outside_any_tree_does_not_hide_a_running_agent() {
+    let t = T::new();
+    let outside = tempfile::tempdir().unwrap();
+    let agent = t.state.join("agent.sh");
+    let seen = t.state.join("seen.json");
+    tree::program(
+        &agent,
+        &format!(
+            "#!/bin/sh\ncd '{}' && env -u CPT_SESSION -u CPT_RUN -u CPT_ROOT -u CPT_ROLE -u CPT_AGENT_HOME '{}' caller > '{}'\n",
+            outside.path().display(),
+            env!("CARGO_BIN_EXE_cpt"),
+            seen.display()
+        ),
+    );
+    let status = t.command(&["run"]).env("CPT_CLAUDE", &agent).status().unwrap();
+    assert!(status.success());
+    let v: Value = serde_json::from_str(&fs::read_to_string(&seen).unwrap()).unwrap();
+    assert_eq!((v["session"].clone(), v["by"].clone()), (Value::Bool(true), Value::from("parents")), "{v}");
+}
+
 /// The agent's program is resolved once, to an absolute path, and started by that path: a
 /// bare name on PATH, never a relative path (it would lead wherever cpt runs).
 #[cfg(unix)]

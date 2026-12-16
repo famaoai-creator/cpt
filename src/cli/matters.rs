@@ -324,10 +324,14 @@ pub(crate) fn judgment_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
         }
         ["list", rest @ ..] => {
             let (_, flags) = flags_of(rest, &["judge"], "cpt judgment list")?;
-            let rows: Vec<serde_json::Value> = audit::read(&root, None, None)?
-                .into_iter()
-                .filter(|l| l["access"] == cpt::judgment::ACCESS && flags.get("judge").is_none_or(|j| l["judge"] == j.as_str()))
-                .collect();
+            let mut rows: Vec<serde_json::Value> = Vec::new();
+            let j_filter = flags.get("judge").map(String::as_str);
+            audit::each(&root, &mut |l| {
+                if l["access"] == cpt::judgment::ACCESS && j_filter.is_none_or(|j| l["judge"] == j) {
+                    rows.push(l);
+                }
+                Ok(true)
+            })?;
             print_json("cpt.judgment-list/1", &json!(rows));
             Ok(ExitCode::SUCCESS)
         }

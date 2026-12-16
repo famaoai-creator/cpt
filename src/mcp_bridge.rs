@@ -155,9 +155,11 @@ struct Out(Mutex<std::io::Stdout>, Vec<String>);
 
 impl Out {
     fn line(&self, text: &str) {
-        let one: String = text.lines().collect::<Vec<_>>().join("");
+        let one: std::borrow::Cow<'_, str> =
+            if !text.contains(['\n', '\r']) { std::borrow::Cow::Borrowed(text) } else { std::borrow::Cow::Owned(text.lines().collect::<Vec<_>>().join("")) };
+        let safe = if self.1.is_empty() { one } else { std::borrow::Cow::Owned(redact(&one, &self.1)) };
         if let Ok(mut o) = self.0.lock() {
-            let _ = writeln!(o, "{one}");
+            let _ = writeln!(o, "{safe}");
             let _ = o.flush();
         }
     }
@@ -285,7 +287,7 @@ fn no_answer(out: &Out, policy: &Policy, own_call: bool, msg: &Value, why: &str)
 fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Policy>, own_call: bool) -> Result<(), String> {
     let agent = agent(false);
     let session: Arc<Mutex<Option<String>>> = Arc::default();
-    let mut workers = Vec::new();
+    let mut workers: Vec<std::thread::JoinHandle<()>> = Vec::new();
     let mut input = std::io::stdin().lock();
     // The agent's side ends when it closes, or with why it could not be read: either way the
     // calls on their way end as below.
@@ -396,8 +398,13 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
         if initialize {
             work();
         } else {
-            workers.push(std::thread::spawn(work));
             workers.retain(|w| !w.is_finished());
+            if workers.len() >= 64 {
+                if let Some(first) = workers.drain(..1).next() {
+                    let _ = first.join();
+                }
+            }
+            workers.push(std::thread::spawn(work));
         }
     };
     // Answers still on their way get a little time; a connector that hangs does not keep
@@ -618,8 +625,7 @@ fn string_refusal(hosts: &[String], s: &str) -> Option<String> {
     let t = lower.trim_matches(|c: char| c.is_control() || c == ' ');
     if let Some((scheme, rest)) = t.split_once(':') {
         let named = !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c));
-        let attached = rest.chars().next().is_some_and(|c| !c.is_whitespace());
-        if named && attached && LOCAL_SCHEMES.contains(&scheme) && t != "about:blank" {
+        if named && !rest.trim_start().is_empty() && LOCAL_SCHEMES.contains(&scheme) && t != "about:blank" {
             return Some(format!("a {scheme}: URL: this connector reaches only its hosts"));
         }
     }
@@ -627,17 +633,12 @@ fn string_refusal(hosts: &[String], s: &str) -> Option<String> {
     // there), with a web scheme or none (`//host`, which a browser completes).
     let after = ["https://", "http://", "wss://", "ws://", "//"].iter().find_map(|p| t.strip_prefix(p));
     if let Some(after) = after {
-        if !t.contains(char::is_whitespace) {
-            let authority = after.split(['/', '?', '#']).next().unwrap_or_default();
-            let hostport = authority.rsplit('@').next().unwrap_or_default();
-            let host = if let Some(v6) = hostport.strip_prefix('[') {
-                v6.split(']').next().unwrap_or_default()
-            } else {
-                hostport.split(':').next().unwrap_or_default()
-            };
-            if !crate::egress::allowed(hosts, host) {
-                return Some(format!("{host:?} is not among this connector's hosts ({})", hosts.join(", ")));
-            }
+        let authority = after.split(|c: char| matches!(c, '/' | '?' | '#') || c.is_whitespace()).next().unwrap_or_default();
+        let hostport = authority.rsplit('@').next().unwrap_or_default();
+        let host =
+            if let Some(v6) = hostport.strip_prefix('[') { v6.split(']').next().unwrap_or_default() } else { hostport.split(':').next().unwrap_or_default() };
+        if host.is_empty() || !crate::egress::allowed(hosts, host) {
+            return Some(format!("{host:?} is not among this connector's hosts ({})", hosts.join(", ")));
         }
     } else if let Some((scheme, _)) = t.split_once("://") {
         if ["http", "https", "ws", "wss"].contains(&scheme) {
@@ -1184,5 +1185,16 @@ mod tests {
         let call = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "search", "arguments": { "q": "initialize" } } });
         assert!(!initializes(&call));
         assert!(!initializes(&json!({ "id": 3, "result": { "method": "initialize" } })));
+    }
+
+    #[test]
+    fn url_refusal_catches_spaced_schemes_and_whitespace_in_urls() {
+        let hosts = vec!["allowed.example".to_owned()];
+        assert!(string_refusal(&hosts, "javascript: alert(1)").is_some());
+        assert!(string_refusal(&hosts, "data: text/html,<b>x</b>").is_some());
+        assert!(string_refusal(&hosts, "https://evil.example/a b").is_some());
+        assert!(string_refusal(&hosts, "http://127.0.0.1:8080/x y").is_some());
+        assert!(string_refusal(&hosts, "https://allowed.example/ok").is_none());
+        assert!(string_refusal(&hosts, "about:blank").is_none());
     }
 }

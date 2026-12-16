@@ -639,22 +639,32 @@ pub(crate) fn pack_held(root: &Path, p: &Plan, by: &str, for_restore: bool) -> R
 /// worker's `backup-put`, `backup-put-done`, `backup-put-part-removed`), of compartment `c`
 /// or all.
 pub fn list(root: &Path, c: Option<&CompartmentId>) -> Result<Vec<Value>, String> {
-    Ok(crate::audit::read(root, None, None)?
-        .into_iter()
-        .filter(|l| {
-            l["access"] == "backup"
-                && matches!(
-                    l["event"].as_str(),
-                    Some("backup" | "backup-removed" | "backup-part-removed" | "backup-put" | "backup-put-done" | "backup-put-part-removed")
-                )
-        })
-        .filter(|l| c.is_none_or(|c| l["compartment"].as_str() == Some(c.as_str())))
-        .collect())
+    let mut out = Vec::new();
+    crate::audit::each(root, &mut |l| {
+        if l["access"] == "backup"
+            && matches!(
+                l["event"].as_str(),
+                Some("backup" | "backup-removed" | "backup-part-removed" | "backup-put" | "backup-put-done" | "backup-put-part-removed")
+            )
+            && c.is_none_or(|c| l["compartment"].as_str() == Some(c.as_str()))
+        {
+            out.push(l);
+        }
+        Ok(true)
+    })?;
+    Ok(out)
 }
 
 /// The log's copies of the audit log (`backup-audit`), oldest first.
 pub fn list_audit(root: &Path) -> Result<Vec<Value>, String> {
-    Ok(crate::audit::read(root, None, None)?.into_iter().filter(|l| l["access"] == "backup" && l["event"] == "backup-audit").collect())
+    let mut out = Vec::new();
+    crate::audit::each(root, &mut |l| {
+        if l["access"] == "backup" && l["event"] == "backup-audit" {
+            out.push(l);
+        }
+        Ok(true)
+    })?;
+    Ok(out)
 }
 
 /// A generation the log says is there: made and not removed.

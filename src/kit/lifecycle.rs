@@ -4,7 +4,7 @@ use super::{audit, fs, parse, Path, Value, DIR};
 use crate::{ext, CptError};
 use serde_json::json;
 
-pub(super) const DETACHED: &str = "detached-kits";
+pub(crate) const DETACHED: &str = "detached-kits";
 
 fn directory(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
@@ -71,10 +71,13 @@ pub fn relocate(root: &Path, config: &Path, name: &str, detach: bool, by: &str) 
     }
     let files = check_files(config, &from, name, detach, by)?;
     let path = from.join("kit.toml");
-    if fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len() > ext::MAX_CONFIG_TEXT as u64 {
-        return Err(CptError::refused("kit.toml exceeds 1 MiB; reduce the manifest before moving"));
-    }
-    let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = cpt_client::files::read_text_at_most(&path, ext::MAX_CONFIG_TEXT as u64).map_err(|e| {
+        if cpt_client::files::too_large(&e).is_some() {
+            CptError::refused("kit.toml exceeds 1 MiB; reduce the manifest before moving")
+        } else {
+            CptError::from(e.to_string())
+        }
+    })?;
     let k = parse(&text)?;
     if k.name != name {
         return Err(CptError::refused(format!("{}: kit name mismatch", path.display())));

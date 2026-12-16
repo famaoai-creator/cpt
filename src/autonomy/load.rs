@@ -248,9 +248,18 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
         }
         for spec in specs {
             let id = format!("r-{}", &audit::sha256_hex(spec.text.as_bytes())[..12]);
-            let num = |k: &str| -> Result<Option<f64>, String> {
-                spec.annotations.get(k).map(|v| v.parse::<f64>().map_err(|_| format!("{origin}: rule {}: @{k} is a number, not {v:?}", spec.name))).transpose()
+            let num_u32 = |k: &str| -> Result<Option<u32>, String> {
+                spec.annotations
+                    .get(k)
+                    .map(|v| v.parse::<u32>().map_err(|_| format!("{origin}: rule {}: @{k} is a non-negative integer, not {v:?}", spec.name)))
+                    .transpose()
             };
+            let sample = spec
+                .annotations
+                .get("sample")
+                .map(|v| v.parse::<f64>().map_err(|_| format!("{origin}: rule {}: @sample is a number, not {v:?}", spec.name)))
+                .transpose()?
+                .unwrap_or(0.0);
             let mode = match spec.annotations.get("mode").map(String::as_str) {
                 None | Some("shadow") => Mode::Shadow,
                 Some("live") => Mode::Live,
@@ -268,15 +277,15 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 mode,
                 advice: None,
                 hours: None,
-                daily: num("daily")?.map(|d| d as u32),
-                sample: num("sample")?.unwrap_or(0.0),
+                daily: num_u32("daily")?,
+                sample,
                 keys,
                 to: Vec::new(),
                 from: Vec::new(),
-                keep_days: num("keep_days")?.map(|d| d as u32),
+                keep_days: num_u32("keep_days")?,
                 delete_data: false,
-                until_max_days: num("until_max_days")?.map(|d| d as u32),
-                grace_max_days: num("grace_max_days")?.map(|d| d as u32),
+                until_max_days: num_u32("until_max_days")?,
+                grace_max_days: num_u32("grace_max_days")?,
                 tools: Vec::new(),
                 key_record: None,
                 lead_minutes: None,

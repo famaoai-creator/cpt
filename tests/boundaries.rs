@@ -588,20 +588,20 @@ fn hashing_randomness_and_bounded_reading_have_one_implementation() {
         sources(&root.join(dir), &mut files);
     }
     let implementation = "crates/cpt-client/src/lib.rs";
+    let files_implementation = "crates/cpt-client/src/files.rs";
     let mut found = Vec::new();
     for file in files {
         let rel = file.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-        if rel == implementation {
-            continue;
-        }
         let code = blank(&fs::read_to_string(&file).unwrap(), true);
         for (n, line) in code.lines().enumerate() {
-            for primitive in ["sha2::", "use sha2;", "use sha2::", "use sha2 ", "extern crate sha2", "getrandom::", "use getrandom"] {
-                if line.contains(primitive) {
-                    found.push(format!("{rel}:{}: {primitive}", n + 1));
+            if rel != implementation {
+                for primitive in ["sha2::", "use sha2;", "use sha2::", "use sha2 ", "extern crate sha2", "getrandom::", "use getrandom"] {
+                    if line.contains(primitive) {
+                        found.push(format!("{rel}:{}: {primitive}", n + 1));
+                    }
                 }
             }
-            if line.contains("fn read_at_most(") {
+            if rel != files_implementation && line.contains("fn read_at_most(") {
                 found.push(format!("{rel}:{}: a second read_at_most", n + 1));
             }
         }
@@ -1391,7 +1391,7 @@ Two changes that each lower it by one merge without a text conflict and then fai
 /// text is read by `webread::body_text`, with a limit, and counted there once.
 #[test]
 fn unbounded_reads_in_the_core_do_not_grow() {
-    const COUNT: usize = 165;
+    const COUNT: usize = 141;
     let found: Vec<String> = core_code()
         .into_iter()
         .flat_map(|(file, n, line)| {
@@ -1419,7 +1419,7 @@ fn unbounded_reads_in_the_core_do_not_grow() {
 /// different lines. The copies in src/ go into a hasher or a sink, which keep nothing.
 #[test]
 fn unbounded_stream_reads_in_the_core_do_not_grow() {
-    const COUNT: [(&str, usize); 4] = [("lines() on a reader", 0), ("read_to_end(", 7), ("read_line(", 8), ("from_reader(", 0)];
+    const COUNT: [(&str, usize); 4] = [("lines() on a reader", 0), ("read_to_end(", 6), ("read_line(", 8), ("from_reader(", 0)];
     let mut found: [Vec<String>; 4] = Default::default();
     for (file, n, line) in core_code() {
         let reader_lines = line.matches(".lock().lines()").count() + usize::from(line.contains("BufReader::new(") && line.contains(".lines()"));
@@ -1534,6 +1534,19 @@ fn every_program_the_core_starts_is_resolved_first() {
 #[test]
 fn the_argument_of_command_new_is_read_to_its_closing_parenthesis() {
     assert_eq!(command_new_args(r#"let c = Command::new(f(a, b)?).arg(x); tokio::process::Command::new("z");"#), ["f(a, b)?", r#""z""#]);
+}
+
+#[test]
+fn file_locks_in_the_core_go_through_platform_locked() {
+    let mut found = Vec::new();
+    for (file, n, line) in core_code() {
+        for forbidden in ["lock.lock(", "file.lock(", "f.lock(", ".try_lock("] {
+            if line.contains(forbidden) {
+                found.push(format!("src/{file}:{n}: {forbidden}"));
+            }
+        }
+    }
+    assert!(found.is_empty(), "use crate::platform::lock_file / try_lock_file (Locked, Model M8):\n{}", found.join("\n"));
 }
 
 #[test]

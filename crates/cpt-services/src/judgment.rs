@@ -117,6 +117,74 @@ pub fn weakest(records: impl IntoIterator<Item = Stat>) -> Option<Stat> {
 /// A judgment the person has not decided yet: (compartment, decision, passed, engine).
 type Open = (String, String, bool, Option<String>);
 
+/// Streaming state for [`tally`] so callers need not hold the entire audit log in memory.
+#[derive(Default)]
+pub struct Tally {
+    open: BTreeMap<String, BTreeMap<String, Open>>,
+    judged: Vec<(String, String, Option<String>, bool)>,
+}
+
+impl Tally {
+    /// Feed one audit event into the tally.
+    pub fn feed(&mut self, l: &Value, settled: &mut BTreeMap<String, Settled>, engines: &mut BTreeMap<String, Engines>) {
+        if l["access"] == ACCESS && l["event"] == "judged" {
+            let (Some(judge), Some(subject)) = (l["judge"].as_str(), l["subject"].as_str()) else { return };
+            let (c, d) = (l["compartment"].as_str().unwrap_or_default().to_owned(), l["decision"].as_str().unwrap_or_default().to_owned());
+            let engine = l["engine"].as_str().map(str::to_owned);
+            let scope = scoped(judge, &c, &d);
+            if let Some(e) = &engine {
+                engines.entry(scope.clone()).or_default().saw(e);
+            }
+            self.judged.push((judge.to_owned(), scope, engine.clone(), l["passed"].as_bool().is_some()));
+            if let Some(p) = l["passed"].as_bool() {
+                if !settled.contains_key(&format!("{judge}|{subject}")) {
+                    self.open.entry(subject.to_owned()).or_default().insert(judge.to_owned(), (c, d, p, engine));
+                }
+            }
+        } else if let Some((subject, yes)) = person_outcome(l) {
+            for (judge, (compartment, decision, passed, engine)) in self.open.remove(&subject).unwrap_or_default() {
+                settled.insert(format!("{judge}|{subject}"), Settled { judge, compartment, decision, passed, yes, engine });
+            }
+        }
+    }
+
+    /// Finalize the per-judge and scoped statistics.
+    pub fn finish(self, settled: &BTreeMap<String, Settled>, engines: &mut BTreeMap<String, Engines>) -> BTreeMap<String, Stat> {
+        for x in settled.values() {
+            if let Some(e) = &x.engine {
+                let known = engines.entry(scoped(&x.judge, &x.compartment, &x.decision)).or_default();
+                known.seen.insert(e.clone());
+                // A scope the log no longer speaks of, kept before engines were: its last word.
+                known.current.get_or_insert_with(|| e.clone());
+            }
+        }
+        let counts = |scope: &str, engine: Option<&str>| engines.get(scope).is_none_or(|e| e.counts(engine));
+        let mut out: BTreeMap<String, Stat> = BTreeMap::new();
+        for (judge, scope, engine, answered) in &self.judged {
+            for k in [Some(judge), counts(scope, engine.as_deref()).then_some(scope)].into_iter().flatten() {
+                let s = out.entry(k.clone()).or_default();
+                s.judged += 1;
+                if !answered {
+                    s.unanswered += 1;
+                }
+            }
+        }
+        for x in settled.values() {
+            let scope = scoped(&x.judge, &x.compartment, &x.decision);
+            for k in [Some(&x.judge), counts(&scope, x.engine.as_deref()).then_some(&scope)].into_iter().flatten() {
+                let s = out.entry(k.clone()).or_default();
+                s.settled += 1;
+                match (x.passed, x.yes) {
+                    (true, true) | (false, false) => s.agreed += 1,
+                    (true, false) => s.false_ok += 1,
+                    (false, true) => s.false_no += 1,
+                }
+            }
+        }
+        out
+    }
+}
+
 /// The records from the audit log `lines` and the judgments settled before (`settled`, by
 /// `judge|subject`; new ones are added to it). A judge asked again about the same subject
 /// counts once: its latest answer before the person decided. Each record comes twice: by
@@ -127,63 +195,11 @@ type Open = (String, String, bool, Option<String>);
 /// a judge's program changes, the judgments of the one before no longer count there, and
 /// the record starts again. The record by judge alone counts every judgment.
 pub fn tally(lines: &[Value], settled: &mut BTreeMap<String, Settled>, engines: &mut BTreeMap<String, Engines>) -> BTreeMap<String, Stat> {
-    // subject -> judge -> its judgment still open
-    let mut open: BTreeMap<String, BTreeMap<String, Open>> = BTreeMap::new();
-    // (judge, scoped name, engine, answered) of each judgment in the log.
-    let mut judged: Vec<(String, String, Option<String>, bool)> = Vec::new();
+    let mut state = Tally::default();
     for l in lines {
-        if l["access"] == ACCESS && l["event"] == "judged" {
-            let (Some(judge), Some(subject)) = (l["judge"].as_str(), l["subject"].as_str()) else { continue };
-            let (c, d) = (l["compartment"].as_str().unwrap_or_default().to_owned(), l["decision"].as_str().unwrap_or_default().to_owned());
-            let engine = l["engine"].as_str().map(str::to_owned);
-            let scope = scoped(judge, &c, &d);
-            if let Some(e) = &engine {
-                engines.entry(scope.clone()).or_default().saw(e);
-            }
-            judged.push((judge.to_owned(), scope, engine.clone(), l["passed"].as_bool().is_some()));
-            if let Some(p) = l["passed"].as_bool() {
-                if !settled.contains_key(&format!("{judge}|{subject}")) {
-                    open.entry(subject.to_owned()).or_default().insert(judge.to_owned(), (c, d, p, engine));
-                }
-            }
-        } else if let Some((subject, yes)) = person_outcome(l) {
-            for (judge, (compartment, decision, passed, engine)) in open.remove(&subject).unwrap_or_default() {
-                settled.insert(format!("{judge}|{subject}"), Settled { judge, compartment, decision, passed, yes, engine });
-            }
-        }
+        state.feed(l, settled, engines);
     }
-    for x in settled.values() {
-        if let Some(e) = &x.engine {
-            let known = engines.entry(scoped(&x.judge, &x.compartment, &x.decision)).or_default();
-            known.seen.insert(e.clone());
-            // A scope the log no longer speaks of, kept before engines were: its last word.
-            known.current.get_or_insert_with(|| e.clone());
-        }
-    }
-    let counts = |scope: &str, engine: Option<&str>| engines.get(scope).is_none_or(|e| e.counts(engine));
-    let mut out: BTreeMap<String, Stat> = BTreeMap::new();
-    for (judge, scope, engine, answered) in &judged {
-        for k in [Some(judge), counts(scope, engine.as_deref()).then_some(scope)].into_iter().flatten() {
-            let s = out.entry(k.clone()).or_default();
-            s.judged += 1;
-            if !answered {
-                s.unanswered += 1;
-            }
-        }
-    }
-    for x in settled.values() {
-        let scope = scoped(&x.judge, &x.compartment, &x.decision);
-        for k in [Some(&x.judge), counts(&scope, x.engine.as_deref()).then_some(&scope)].into_iter().flatten() {
-            let s = out.entry(k.clone()).or_default();
-            s.settled += 1;
-            match (x.passed, x.yes) {
-                (true, true) | (false, false) => s.agreed += 1,
-                (true, false) => s.false_ok += 1,
-                (false, true) => s.false_no += 1,
-            }
-        }
-    }
-    out
+    state.finish(settled, engines)
 }
 
 #[cfg(test)]

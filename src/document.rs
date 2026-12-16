@@ -15,7 +15,14 @@ const MAX_INPUT_BYTES: usize = cpt_document::ops::MAX_OP_INPUT_BYTES;
 
 pub use cpt_document::command::{OpRequest, OpResult};
 
-fn check_input(input: &Path, tool: &str, cwd: &Path, who: &Who) -> Result<(crate::locate::Resolved, crate::access::Decision, Vec<u8>), crate::CptError> {
+struct CheckedInput {
+    target: crate::locate::Resolved,
+    decision: crate::access::Decision,
+    bytes: Vec<u8>,
+    id: Option<(u64, u64)>,
+}
+
+fn check_input(input: &Path, tool: &str, cwd: &Path, who: &Who) -> Result<CheckedInput, crate::CptError> {
     let (target, decision) = judge(who.session, Access::Read, input, cwd)?;
     hook::record(tool, who, Access::Read, &target, &decision, cwd)?;
     if !decision.allowed {
@@ -24,13 +31,15 @@ fn check_input(input: &Path, tool: &str, cwd: &Path, who: &Who) -> Result<(crate
     if who.session.is_some() && matches!(target.location, crate::locate::Location::Unmanaged) {
         return Err(format!("{} is outside the managed tree; a compartment's session reads only files in the tree", target.path.display()).into());
     }
-    if !target.path.is_file() {
-        return Err(format!("{} is not a file", target.path.display()).into());
-    }
     let io_error = |e: std::io::Error| format!("{}: {e}", target.path.display());
     let too_large = || format!("{} exceeds 256 MiB — too large for a document operation", target.path.display());
-    let file = std::fs::File::open(&target.path).map_err(io_error)?;
-    let size = file.metadata().map_err(io_error)?.len();
+    let file = crate::platform::open_in_place(&target.path).map_err(io_error)?;
+    let meta = file.metadata().map_err(io_error)?;
+    if !meta.is_file() {
+        return Err(format!("{} is not a file", target.path.display()).into());
+    }
+    let id = crate::platform::file_id(&meta);
+    let size = meta.len();
     if size > MAX_INPUT_BYTES as u64 {
         return Err(too_large().into());
     }
@@ -42,7 +51,16 @@ fn check_input(input: &Path, tool: &str, cwd: &Path, who: &Who) -> Result<(crate
             io_error(e)
         }
     })?;
-    Ok((target, decision, bytes))
+    Ok(CheckedInput { target, decision, bytes, id })
+}
+
+fn verify_unchanged(path: &Path, expected_id: Option<(u64, u64)>, expected_hash: &str) -> Result<(), String> {
+    let f = crate::platform::open_in_place(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let meta = f.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() || crate::platform::file_id(&meta) != expected_id || cpt_client::sha256_file(path)? != expected_hash {
+        return Err(format!("{} changed while it was read; refused", path.display()));
+    }
+    Ok(())
 }
 
 /// Run `transform` as a governed document write operation. The transformation is pure:
@@ -55,9 +73,9 @@ where
     let mut inputs = Vec::new();
     let mut input_events = Vec::new();
     for input in request.inputs {
-        let (target, decision, bytes) = check_input(input, &tool, cwd, who)?;
-        input_events.push(json!({ "path": target.path, "sha256": crate::audit::sha256_hex(&bytes), "bytes": bytes.len() }));
-        inputs.push((target, decision, bytes));
+        let checked = check_input(input, &tool, cwd, who)?;
+        input_events.push(json!({ "path": checked.target.path, "sha256": crate::audit::sha256_hex(&checked.bytes), "bytes": checked.bytes.len() }));
+        inputs.push((checked.target, checked.decision, checked.bytes));
     }
 
     let (out_target, mut out_decision) = judge(who.session, Access::Write, request.output, cwd)?;
@@ -130,14 +148,15 @@ pub fn receipt(receipt: Value) -> Value {
 /// A structured digest of one document: what it is, what it holds, whether the read
 /// was complete. The read is judged and logged like any other.
 pub fn digest(input: &Path, cwd: &Path, who: &Who) -> Result<Value, String> {
-    let (target, _, bytes) = check_input(input, "cpt document digest", cwd, who)?;
-    let sha256 = crate::audit::sha256_hex(&bytes);
-    let size = bytes.len();
-    drop(bytes);
-    let read = cpt_document::read_path(&target.path)?;
+    let checked = check_input(input, "cpt document digest", cwd, who)?;
+    let sha256 = crate::audit::sha256_hex(&checked.bytes);
+    let size = checked.bytes.len();
+    drop(checked.bytes);
+    let read = cpt_document::read_path(&checked.target.path)?;
+    verify_unchanged(&checked.target.path, checked.id, &sha256)?;
     let mut result = cpt_document::summary::digest(&read);
     result["schema"] = json!("cpt.document-digest/1");
-    result["input"] = json!({ "path": target.path, "sha256": sha256, "bytes": size, "compartment": target.location.compartment() });
+    result["input"] = json!({ "path": checked.target.path, "sha256": sha256, "bytes": size, "compartment": checked.target.location.compartment() });
     Ok(result)
 }
 
@@ -145,19 +164,21 @@ pub fn digest(input: &Path, cwd: &Path, who: &Who) -> Result<Value, String> {
 /// their canonical Markdown. Both reads are judged and logged.
 pub fn diff(before: &Path, after: &Path, cwd: &Path, who: &Who) -> Result<Value, String> {
     let tool = "cpt document diff";
-    let (before_target, _, before_bytes) = check_input(before, tool, cwd, who)?;
-    let (after_target, _, after_bytes) = check_input(after, tool, cwd, who)?;
-    let identical = before_bytes == after_bytes;
-    let before_hash = crate::audit::sha256_hex(&before_bytes);
-    let after_hash = if identical { before_hash.clone() } else { crate::audit::sha256_hex(&after_bytes) };
-    drop((before_bytes, after_bytes));
+    let before_in = check_input(before, tool, cwd, who)?;
+    let after_in = check_input(after, tool, cwd, who)?;
+    let identical = before_in.bytes == after_in.bytes;
+    let before_hash = crate::audit::sha256_hex(&before_in.bytes);
+    let after_hash = if identical { before_hash.clone() } else { crate::audit::sha256_hex(&after_in.bytes) };
+    drop((before_in.bytes, after_in.bytes));
 
-    let before_read = cpt_document::read_path(&before_target.path)?;
-    let after_read = cpt_document::read_path(&after_target.path)?;
+    let before_read = cpt_document::read_path(&before_in.target.path)?;
+    verify_unchanged(&before_in.target.path, before_in.id, &before_hash)?;
+    let after_read = cpt_document::read_path(&after_in.target.path)?;
+    verify_unchanged(&after_in.target.path, after_in.id, &after_hash)?;
     let mut result = cpt_document::compare_reads(&before_read, &after_read);
     result["schema"] = json!("cpt.document-diff/1");
-    result["before"] = json!({ "path": before_target.path, "sha256": before_hash, "compartment": before_target.location.compartment() });
-    result["after"] = json!({ "path": after_target.path, "sha256": after_hash, "compartment": after_target.location.compartment() });
+    result["before"] = json!({ "path": before_in.target.path, "sha256": before_hash, "compartment": before_in.target.location.compartment() });
+    result["after"] = json!({ "path": after_in.target.path, "sha256": after_hash, "compartment": after_in.target.location.compartment() });
     result["identical"] = json!(identical);
     Ok(result)
 }
@@ -165,12 +186,13 @@ pub fn diff(before: &Path, after: &Path, cwd: &Path, who: &Who) -> Result<Value,
 /// Preflight a document as cpt reads it: deterministic checks over the canonical
 /// form, output as `cpt.document-check/1`. Read-only; the input is a judged read.
 pub fn check(file: &Path, cwd: &Path, who: &Who) -> Result<Value, String> {
-    let (target, _, bytes) = check_input(file, "cpt document check", cwd, who)?;
-    let sha256 = crate::audit::sha256_hex(&bytes);
-    drop(bytes);
-    let read = cpt_document::read_path(&target.path)?;
+    let checked = check_input(file, "cpt document check", cwd, who)?;
+    let sha256 = crate::audit::sha256_hex(&checked.bytes);
+    drop(checked.bytes);
+    let read = cpt_document::read_path(&checked.target.path)?;
+    verify_unchanged(&checked.target.path, checked.id, &sha256)?;
     let mut result = cpt_document::summary::check(&read);
     result["schema"] = json!("cpt.document-check/1");
-    result["input"] = json!({ "path": target.path, "sha256": sha256, "format": read.document.format });
+    result["input"] = json!({ "path": checked.target.path, "sha256": sha256, "format": read.document.format });
     Ok(result)
 }

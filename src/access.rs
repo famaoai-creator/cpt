@@ -74,6 +74,66 @@ pub fn judge(session: Option<&CompartmentId>, access: Access, path: &std::path::
     Ok((target, d))
 }
 
+/// Reusable agreements/today/index state for evaluating many paths under one managed root.
+pub(crate) struct JudgeCache {
+    root: std::path::PathBuf,
+    agreements: Vec<Agreement>,
+    today: String,
+    index: std::sync::Arc<crate::index::Index>,
+    open_cache: std::collections::BTreeMap<CompartmentId, bool>,
+}
+
+impl JudgeCache {
+    pub fn load(root: &std::path::Path) -> Result<Self, String> {
+        Ok(Self {
+            root: root.to_path_buf(),
+            agreements: crate::agreement::load(root)?,
+            today: crate::clock::today(root)?,
+            index: crate::index::load(root)?,
+            open_cache: std::collections::BTreeMap::new(),
+        })
+    }
+
+    pub fn judge(
+        &mut self,
+        session: Option<&CompartmentId>,
+        access: Access,
+        path: &std::path::Path,
+        cwd: &std::path::Path,
+    ) -> Result<(Resolved, Decision), String> {
+        let target = crate::locate::locate(path, cwd)?;
+        if target.location.root() != Some(self.root.as_path()) {
+            return judge(session, access, path, cwd);
+        }
+        let origin = crate::origin::of_path_in(&self.index, &target.path)?;
+        let reader_open = match (session, &target.location) {
+            (Some(s), Location::Compartment { label, .. }) if &label.compartment != s => {
+                if let Some(&open) = self.open_cache.get(s) {
+                    open
+                } else {
+                    let open = session_open(&self.root, s, &self.today)?;
+                    self.open_cache.insert(s.clone(), open);
+                    open
+                }
+            }
+            _ => true,
+        };
+        let d = decide(session, access, &target, &Context { agreements: &self.agreements, today: &self.today, origin: &origin, reader_open });
+        if d.allowed && d.agreement.is_some() {
+            if let Location::Compartment { root, label, .. } = &target.location {
+                let _capture = crate::origin::disclosure_lock(root, &label.compartment)?;
+                let origin = crate::origin::of_path(root, &target.path)?;
+                if let Err(why) = crate::origin::check_disclosure(root, &label.compartment) {
+                    return Ok((target, Decision::deny(why)));
+                }
+                let checked = decide(session, access, &target, &Context { agreements: &self.agreements, today: &self.today, origin: &origin, reader_open });
+                return Ok((target, checked));
+            }
+        }
+        Ok((target, d))
+    }
+}
+
 /// Whether compartment `s` of the tree `root` is open on `today`. A compartment the tree
 /// does not have, or whose label does not read, is not.
 pub fn session_open(root: &std::path::Path, s: &CompartmentId, today: &str) -> Result<bool, String> {

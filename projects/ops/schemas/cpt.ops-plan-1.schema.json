@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ops-plan/1",
+  "title": "Outer loop compiled goal plan",
+  "x-owner": "projects/ops",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "goal_id", "summary", "planner", "actions", "person_needs"],
+  "properties": {
+    "schema": { "const": "cpt.ops-plan/1" },
+    "goal_id": { "type": "string" },
+    "summary": { "type": "string" },
+    "planner": { "type": "string" },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kind"],
+        "properties": {
+          "kind": {
+            "enum": [
+              "ensure_compartment",
+              "ensure_intake_schedule",
+              "ensure_loop",
+              "ensure_loop_schedule",
+              "dispatch_intake_drop",
+              "open_work",
+              "repair_and_retry",
+              "file_improvement_issue",
+              "ask_person"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "person_needs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["key", "title", "hint"],
+        "properties": {
+          "key": { "type": "string" },
+          "title": { "type": "string" },
+          "hint": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}

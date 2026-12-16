@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! `cpt-bundle-put-folder`: a sample worker of cpt's backups, a program that speaks
 //! `cpt.bundle-put/1` (schemas/cpt.bundle-put-1.schema.json), outside the core. It puts a
 //! generation into another plain folder (a second disk, a mounted share), and removes it, or

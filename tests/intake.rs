@@ -270,7 +270,11 @@ fn files_a_person_drops_open_works_and_a_changed_one_again() {
     assert!(o.ok && o.landed == 1, "plain files only, no dot files or links: {o:?}");
     assert_eq!(t.works("company-b")[0].goal, "Summarize inbox/docs/2026/contract.pdf");
     assert_eq!(t.poll(1001, false, &r)[0].landed, 0);
-    fs::write(dir.join("2026/contract.pdf"), "v2").unwrap();
+    // Copies can preserve the previous timestamp even when the contents change.
+    let path = dir.join("2026/contract.pdf");
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    fs::write(&path, "v2").unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(modified).unwrap();
     assert_eq!(t.poll(1002, false, &r)[0].landed, 1);
     assert_eq!(t.works("company-b").len(), 2);
     assert_eq!(r.reads(), 0);

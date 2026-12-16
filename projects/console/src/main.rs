@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! cpt-console: the person's console for cpt.
 //!
 //!   cpt-console gui [--port N] [--no-open]   the GUI on 127.0.0.1 (prints its address)

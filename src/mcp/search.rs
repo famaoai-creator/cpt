@@ -15,7 +15,7 @@ impl Server {
         if query.trim().is_empty() || query.len() > 256 || query.contains(['\r', '\n']) {
             return Err("give one nonblank literal of at most 256 bytes".into());
         }
-        let me = self.session.as_ref().expect("checked");
+        let me = self.me()?;
         let run = self.run.as_deref().ok_or("search requires a recorded launch")?;
         let root = self.root()?;
         let (top, decision) = access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &self.cwd)?;
@@ -55,11 +55,16 @@ impl Server {
                 skipped += 1;
                 continue;
             };
-            if meta.is_symlink() || !locate::locate(&p, &self.cwd).is_ok_and(|v| v.path == p && own(&v)) {
+            if meta.is_symlink() {
                 skipped += 1;
                 continue;
             }
             if meta.is_dir() {
+                // Verify each folder (`top.path` and subdirs, which could be nested compartments).
+                if !locate::locate(&p, &self.cwd).is_ok_and(|v| v.path == p && own(&v)) {
+                    skipped += 1;
+                    continue;
+                }
                 let Ok(entries) = std::fs::read_dir(&p) else {
                     skipped += 1;
                     continue;

@@ -182,7 +182,7 @@ fn lock(root: &Path) -> Result<crate::platform::Locked, String> {
 /// Make sure the log is in one piece after a seal cut short (the log's lock is held): a
 /// seal line written halfway is cut off, and a segment sealed but not moved is moved now,
 /// before anything is added after it.
-fn heal(root: &Path) -> Result<(), String> {
+fn heal(root: &Path) -> Result<Vec<Seal>, String> {
     let dir = segments_dir(root);
     let sp = dir.join(SEALS);
     if let Ok(text) = fs::read(&sp) {
@@ -210,7 +210,7 @@ fn heal(root: &Path) -> Result<(), String> {
             sync_dir(&root.join(AUDIT_DIR));
         }
     }
-    Ok(())
+    Ok(all)
 }
 
 /// Make a rename in `dir` last through a power loss.
@@ -228,22 +228,22 @@ fn sync_dir(dir: &Path) {
 /// back to its last whole line, and a `recovered` event records it.
 pub fn append<T: Serialize + ?Sized>(root: &Path, event: &T) -> Result<String, String> {
     let _lock = lock(root)?;
-    heal(root)?;
-    append_locked(root, event)
+    let seals = heal(root)?;
+    append_locked(root, &seals, event)
 }
 
 /// Reconcile an interrupted delivery under the same lock as rotation and append.
 /// A prior sync error may have left visible bytes, so sync again before acknowledging.
 pub(crate) fn append_unless(root: &Path, event: &Value, mut matches: impl FnMut(&Value) -> bool) -> Result<(), String> {
     let _lock = lock(root)?;
-    heal(root)?;
+    let seals = heal(root)?;
     let mut found = false;
     stream::events(root, 0, &mut |v| {
         found = matches(&v);
         Ok(!found)
     })?;
     if !found {
-        append_locked(root, event)?;
+        append_locked(root, &seals, event)?;
     } else {
         match OpenOptions::new().write(true).open(log_path(root)) {
             Ok(file) => file.sync_data().map_err(|e| e.to_string())?,
@@ -254,13 +254,13 @@ pub(crate) fn append_unless(root: &Path, event: &Value, mut matches: impl FnMut(
     Ok(())
 }
 
-fn append_locked<T: Serialize + ?Sized>(root: &Path, event: &T) -> Result<String, String> {
+fn append_locked<T: Serialize + ?Sized>(root: &Path, seals: &[Seal], event: &T) -> Result<String, String> {
     let path = log_path(root);
     let mut file = OpenOptions::new().create(true).read(true).append(true).open(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let tail = last_line(&mut file)?;
     let first = matches!(&tail, Tail::Empty);
     let (seq, prev) = match tail {
-        Tail::Empty => open_start(&seals(root)?),
+        Tail::Empty => open_start(seals),
         Tail::Line(line) => after(&line)?,
         Tail::Torn { line, whole } => {
             let len = file.metadata().map_err(|e| e.to_string())?.len();
@@ -273,7 +273,7 @@ fn append_locked<T: Serialize + ?Sized>(root: &Path, event: &T) -> Result<String
             file.set_len(whole).map_err(|e| format!("cannot cut the log back to its last whole line: {e}"))?;
             let (s, p) = match line {
                 Some(l) => after(&l)?,
-                None => open_start(&seals(root)?),
+                None => open_start(seals),
             };
             let note = serde_json::json!({ "tool": "cpt", "access": "note", "event": "recovered",
                 "torn_bytes": len - whole, "torn_sha256": torn_hash, "kept_as": aside });
@@ -521,8 +521,7 @@ fn verify_now(root: &Path) -> Result<Verified, String> {
 /// copy of it). Returns the seal.
 pub fn seal(root: &Path, min_bytes: u64, then: &mut dyn FnMut(&Seal) -> Result<(), String>) -> Result<Option<Seal>, String> {
     let _lock = lock(root)?;
-    heal(root)?;
-    let all = seals(root)?;
+    let all = heal(root)?;
     let (seq, prev) = open_start(&all);
     let open = log_path(root);
     let size = fs::metadata(&open).map(|m| m.len()).unwrap_or(0);
@@ -577,8 +576,13 @@ pub fn prune(root: &Path, before: &str, by: &str, keep_from: &mut dyn FnMut(&Sea
 }
 
 mod stream;
-pub use stream::{follow, follow_checked, follow_while, scan, FOLLOW_SCHEMA};
+pub use stream::{follow, follow_checked, follow_while, scan, scan_events, FOLLOW_SCHEMA};
 pub(crate) use stream::{record, Record};
+
+/// Stream verified log events from sequence 0 until the visitor returns `false` or ends.
+pub fn each(root: &Path, f: &mut dyn FnMut(Value) -> Result<bool, String>) -> Result<(), String> {
+    stream::events(root, 0, f)
+}
 
 /// Read the log as JSON, optionally keeping only the lines of one agreement and the last
 /// `last` lines (which are found without reading the segments before them).

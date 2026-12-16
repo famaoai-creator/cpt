@@ -52,6 +52,7 @@ console        --hours --pid
 cost           --by
 def            --type
 document       --out --to
+ext            --sha256
 hold           --reason
 intake         --file --name --text
 kit            --as --compartment --hash
@@ -60,7 +61,7 @@ run            --print --role --llm
 send           --text --thread
 sessions       --ref
 stop           --reason
-work           --auto --artifact --ask --compartment --goal --json --ref --since-line
+work           --auto --artifact --ask --compartment --goal --json --ref --since-line --source-sha256
 ```
 <!-- core-surface-flags:end -->
 

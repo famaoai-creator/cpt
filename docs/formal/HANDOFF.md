@@ -13,7 +13,7 @@
 3. 直す。
 4. モデルに直した版（a possible fix）を足し、知られた誤りの版では反例が出ることを確かめる。
 5. 範囲の README の「直していないもの」から項目を移し、直し方とテスト名を書く。この一覧からも消す。
-6. `cargo clippy --all-targets -- -D warnings` と `cargo test` を通し、`python3 docs/formal/<範囲>/*.py` がすべて 0 で終わることを確かめる。`cargo fmt` は使わない。
+6. `cargo fmt --all`、`cargo clippy --all-targets -- -D warnings` と `cargo test` を通し、`python3 docs/formal/<範囲>/*.py` がすべて 0 で終わることを確かめる。
 
 コネクタを起動するテストでは、`CPT_SECRET_BACKEND=file` が要ります。
 

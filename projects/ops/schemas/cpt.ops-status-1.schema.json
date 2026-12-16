@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ops-status/1",
+  "title": "Outer loop status snapshot",
+  "x-owner": "projects/ops",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "at", "goals", "health", "suggestions", "warnings"],
+  "properties": {
+    "schema": { "const": "cpt.ops-status/1" },
+    "at": { "type": "integer" },
+    "goals": { "type": "array" },
+    "health": {
+      "type": "object",
+      "required": ["compartments", "loops", "holds", "works", "acts", "queue_open", "diagnoses"],
+      "additionalProperties": true
+    },
+    "suggestions": { "type": "array" },
+    "last_tick": {},
+    "warnings": { "type": "array", "items": { "type": "string" } }
+  }
+}

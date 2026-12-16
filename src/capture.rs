@@ -282,13 +282,7 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
     let key = stop_key(place, event)?;
     platform::create_private_dir(&state.join("capture-audio")).map_err(|e| format!("{}: {e}", state.join("capture-audio").display()))?;
     // One stop at a time: two at once must not drop one of them.
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(state.join("capture-audio").join(".stopped.lock"))
-        .map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| format!("cannot lock the stopped recordings: {e}"))?;
+    let _lock = platform::lock_file(&state.join("capture-audio").join(".stopped.lock"))?;
     let mut all: Vec<Stopped> = stops(state)?.into_iter().filter(|s| s.until > now && s.key != key).collect();
     all.push(Stopped { key, until, at: now, by: by.into() });
     crate::channel::write_json(&stopped_path(state), &serde_json::to_value(&all).map_err(|e| e.to_string())?)?;
@@ -1823,12 +1817,10 @@ fn start_adhoc(
 
 /// The lock a recording's start holds from its checks to its start row: an ad hoc start and
 /// a calendar event's start never both see no other recording.
-fn starts_lock(state: &Path) -> Result<std::fs::File, String> {
+fn starts_lock(state: &Path) -> Result<platform::Locked, String> {
     let dir = state.join("capture-audio");
     platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".starts.lock")).map_err(|e| e.to_string())?;
-    lock.lock().map_err(|e| format!("cannot lock the recordings' starts: {e}"))?;
-    Ok(lock)
+    platform::lock_file(&dir.join(".starts.lock"))
 }
 
 /// How long after its end an ad hoc recording is still listed (`cpt capture-audio

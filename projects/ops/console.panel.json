@@ -1,0 +1,59 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "ops",
+  "kind": "static",
+  "panel": {
+    "schema": "cpt.panel/1",
+    "title": "Outer Loop (cpt-ops)",
+    "hint": "コマンド中の $CPT や $TREE は実際のパスに置き換えて実行してください。",
+    "view": {
+      "type": "list",
+      "items": [
+        {
+          "title": "初回セットアップ用の設定スニペットを表示",
+          "subtitle": "cpt-ops init-snippets --root \"$TREE\" --cpt \"$CPT\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-ops init-snippets --root \"$TREE\" --cpt \"$CPT\""
+            }
+          ]
+        },
+        {
+          "title": "ゴールを投入して配線・計画する",
+          "subtitle": "cpt-ops --settings \"$CPT\" say \"1時間おきにメールをチェックして各コンパートメントにアクションを振り分けて\"",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-ops --settings \"$CPT\" say \"1時間おきにメールをチェックして各コンパートメントにアクションを振り分けて\""
+            }
+          ]
+        },
+        {
+          "title": "Outer Loop の収束と自己修復を1回実行する",
+          "subtitle": "cpt-ops --settings \"$CPT\" tick --live",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-ops --settings \"$CPT\" tick --live"
+            }
+          ]
+        },
+        {
+          "title": "ゴールと健全性の状態を確認する",
+          "subtitle": "cpt-ops --settings \"$CPT\" status --json",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "コマンドをコピー",
+              "text": "cpt-ops --settings \"$CPT\" status --json"
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

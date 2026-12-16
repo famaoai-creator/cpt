@@ -616,10 +616,10 @@ impl Ledger {
 
     pub fn load(state: &Path, c: &CompartmentId, source: &str) -> Result<Self, String> {
         let p = Self::path(state, c, source);
-        match fs::read_to_string(&p) {
+        match cpt_client::files::read_text_at_most(&p, 16 << 20) {
             Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("{}: {e}", p.display())),
+            Err(e) => Err(format!("{e}")),
         }
     }
 
@@ -1426,6 +1426,7 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
             }
         }
         let baseline = ledger.last_success.is_none() && s.first() == First::Baseline;
+        let seen_map: std::collections::HashMap<String, String> = ledger.seen.iter().cloned().collect();
         let mut present: Vec<(String, String)> = Vec::new();
         for rel in files {
             if !drop_name_ok(&rel) {
@@ -1450,17 +1451,19 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
             if !m.is_file() || m.len() > DROP_BYTES {
                 continue;
             }
-            let bytes = match fs::read(&p) {
+            // A replacement can preserve both size and mtime. Only the content
+            // hash tells us whether this version has already landed.
+            let bytes = match cpt_client::files::read_file_at_most(&p, DROP_BYTES) {
                 Ok(b) => b,
                 Err(e) => {
                     o.failed += 1;
-                    item_error.get_or_insert(format!("{}: {e}", p.display()));
+                    item_error.get_or_insert(format!("{e}"));
                     continue;
                 }
             };
             let hash = sha256_hex(&bytes);
             o.items += 1;
-            match ledger.seen_hash(&rel) {
+            match seen_map.get(&rel).map(String::as_str) {
                 Some(h) if h == hash => {
                     present.push((rel, hash));
                     continue;
@@ -1566,24 +1569,43 @@ fn record(ctx: &Ctx, c: &Compartment, name: &str, kind: Kind, o: &Outcome, lande
 /// among them, whatever it says; the same bytes as an item cpt read are that item.
 /// From the audit log alone: a poll records its first 100 items, and a pruned log none.
 pub fn pulled_as(root: &Path, c: &CompartmentId, sha256s: &[&str]) -> Result<std::collections::BTreeSet<String>, String> {
-    let lines: Vec<Value> = audit::read(root, None, None)?.into_iter().filter(|l| l["access"] == "intake").collect();
-    let has = |l: &Value| l["landed"].as_array().is_some_and(|rows| rows.iter().any(|r| r["sha256"].as_str().is_some_and(|h| sha256s.contains(&h))));
-    let pulled = |l: &&Value| matches!(l["event"].as_str(), Some("poll" | "routed")) && l["kind"] == "pull";
-    let mut out = std::collections::BTreeSet::new();
-    for l in lines.iter().filter(pulled).filter(|l| l["compartment"] == c.as_str() && has(l)) {
-        out.extend(l["source"].as_str().map(str::to_owned));
-    }
+    use std::collections::{BTreeSet, HashMap, HashSet};
+    let mut out = BTreeSet::new();
+    let mut polls: HashMap<(String, String), HashSet<String>> = HashMap::new();
+    let mut classified: Vec<(String, String, String, String)> = Vec::new();
+    audit::each(root, &mut |l| {
+        if l["access"] != "intake" {
+            return Ok(true);
+        }
+        let ev = l["event"].as_str();
+        if matches!(ev, Some("poll" | "routed")) && l["kind"] == "pull" {
+            let matching_hashes = |rows: &[Value]| -> Vec<String> {
+                rows.iter().filter_map(|r| r["sha256"].as_str().filter(|h| sha256s.contains(h)).map(str::to_owned)).collect()
+            };
+            let matched = l["landed"].as_array().map(|rows| matching_hashes(rows)).unwrap_or_default();
+            if !matched.is_empty() {
+                if l["compartment"] == c.as_str() {
+                    out.extend(l["source"].as_str().map(str::to_owned));
+                }
+                if ev == Some("poll") {
+                    if let (Some(comp), Some(src)) = (l["compartment"].as_str(), l["source"].as_str()) {
+                        polls.entry((comp.to_owned(), src.to_owned())).or_default().extend(matched);
+                    }
+                }
+            }
+        } else if ev == Some("classified") && l["sent"] == c.as_str() {
+            if let (Some(h), Some(comp), Some(src), Some(to_src)) =
+                (l["sha256"].as_str().filter(|h| sha256s.contains(h)), l["compartment"].as_str(), l["source"].as_str(), l["to_source"].as_str())
+            {
+                classified.push((comp.to_owned(), src.to_owned(), h.to_owned(), to_src.to_owned()));
+            }
+        }
+        Ok(true)
+    })?;
     // Sent on by the dispatcher: the poll that read it is the origin's.
-    for l in lines.iter().filter(|l| l["event"] == "classified" && l["sent"] == c.as_str()) {
-        let Some(h) = l["sha256"].as_str().filter(|h| sha256s.contains(h)) else { continue };
-        let read_there = lines.iter().filter(pulled).any(|o| {
-            o["event"] == "poll"
-                && o["compartment"] == l["compartment"]
-                && o["source"] == l["source"]
-                && o["landed"].as_array().is_some_and(|rows| rows.iter().any(|r| r["sha256"] == h))
-        });
-        if read_there {
-            out.extend(l["to_source"].as_str().map(str::to_owned));
+    for (comp, src, h, to_src) in classified {
+        if polls.get(&(comp, src)).is_some_and(|set| set.contains(&h)) {
+            out.insert(to_src);
         }
     }
     Ok(out)

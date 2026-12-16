@@ -372,7 +372,7 @@ fn direct(
     agent: &dyn Agent,
     by: &str,
 ) -> Result<Orchestrated, String> {
-    let nonce = crate::audit::sha256_hex(format!("{}{}{}{:?}", c.id, w.id, crate::clock::now_unix(), std::time::SystemTime::now()).as_bytes())[..32].to_owned();
+    let nonce = cpt_client::random_hex(16)?;
     let g = Grant {
         compartment: c.id.clone(),
         work: w.id.clone(),

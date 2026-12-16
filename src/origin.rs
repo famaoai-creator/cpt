@@ -47,7 +47,7 @@ pub fn of_path_in(index: &crate::index::Index, path: &Path) -> Result<Origin, St
             continue;
         }
         let still_reviewed = match released {
-            Some(h) => fs::read(&p).is_ok_and(|bytes| audit::sha256_hex(&bytes) == h),
+            Some(h) => cpt_client::sha256_file(Path::new(&p)).is_ok_and(|got| got == h),
             None => false,
         };
         if !still_reviewed {
@@ -103,18 +103,8 @@ pub fn release(root: &Path, path: &Path, compartment: &CompartmentId, reviewer: 
     if tags.is_empty() {
         return Err(format!("{} carries no tag; nothing to release", path.display()));
     }
-    let bytes = fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let event = ReleaseEvent {
-        tool: "cpt release",
-        access: RELEASE,
-        allowed: true,
-        path,
-        compartment,
-        released: &tags,
-        content_sha256: audit::sha256_hex(&bytes),
-        reviewer,
-        reason,
-    };
+    let sha = cpt_client::sha256_file(path).map_err(|e| format!("cannot read {e}"))?;
+    let event = ReleaseEvent { tool: "cpt release", access: RELEASE, allowed: true, path, compartment, released: &tags, content_sha256: sha, reviewer, reason };
     audit::append(root, &event)?;
     Ok(tags)
 }

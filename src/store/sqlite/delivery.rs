@@ -4,20 +4,20 @@ use super::*;
 use rusqlite::{params, OptionalExtension};
 
 impl Durable for Sqlite {
-    fn flush_events(&self, publish: &Publisher, tree: &str) -> Result<(), String> {
+    fn flush_events(&self, publish: &Publisher, tree: &str) -> Result<(), crate::CptError> {
         self.set(INTERNAL);
         let result = self.deliver(publish, tree);
         self.set(READ_ONLY);
         result
     }
 
-    fn commit_recorded(&mut self, op: &mut RecordedOp<'_>) -> Result<Value, String> {
+    fn commit_recorded(&mut self, op: &mut RecordedOp<'_>) -> Result<Value, crate::CptError> {
         self.atomic(|b| op(b))
     }
 }
 
 impl Sqlite {
-    fn deliver(&self, publish: &Publisher, tree: &str) -> Result<(), String> {
+    fn deliver(&self, publish: &Publisher, tree: &str) -> Result<(), crate::CptError> {
         let _lock = crate::platform::lock_file(&self.delivery_lock)?;
         loop {
             let row = self
@@ -41,7 +41,7 @@ impl Sqlite {
 }
 
 impl ReceiptBatch for Batch<'_> {
-    fn receipt(&self, tree: &str, key: &str) -> Result<Option<(String, String)>, String> {
+    fn receipt(&self, tree: &str, key: &str) -> Result<Option<(String, String)>, crate::CptError> {
         self.set(INTERNAL);
         self.c
             .query_row("SELECT digest,answer FROM cpt_receipts WHERE tree=? AND id=?", params![tree, key], |row| {
@@ -50,12 +50,12 @@ impl ReceiptBatch for Batch<'_> {
             .optional()
             .map_err(sqlerr)
     }
-    fn enqueue(&self, tree: &str, id: &str, event: &Value) -> Result<(), String> {
+    fn enqueue(&self, tree: &str, id: &str, event: &Value) -> Result<(), crate::CptError> {
         self.set(INTERNAL);
         self.c.execute("INSERT INTO cpt_outbox(tree,id,event) VALUES(?,?,?)", params![tree, id, event.to_string()]).map_err(sqlerr)?;
         Ok(())
     }
-    fn save(&self, tree: &str, key: &str, digest: &str, answer: &Value) -> Result<(), String> {
+    fn save(&self, tree: &str, key: &str, digest: &str, answer: &Value) -> Result<(), crate::CptError> {
         self.set(INTERNAL);
         self.c.execute("INSERT INTO cpt_receipts(tree,id,digest,answer) VALUES(?,?,?,?)", params![tree, key, digest, answer.to_string()]).map_err(sqlerr)?;
         Ok(())
