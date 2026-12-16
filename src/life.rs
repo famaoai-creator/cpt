@@ -595,7 +595,8 @@ pub(crate) fn wait_gone(pids: &[u32], until: Instant) {
     }
 }
 
-/// Record as aborted every running session of `id` whose process is gone, after tagging
+/// Record as aborted every running session of `id` whose process is gone (but a talk peer
+/// whose group is left, see [`group_left`]), after tagging
 /// what it wrote since its last snapshot (with `state_dir`, see [`crate::diff`]). Returns
 /// their ids. Then stop the talk peers of `id` whose starter's launch has ended by the log
 /// (see [`stop_orphaned_peers`]).
@@ -606,6 +607,12 @@ pub fn sweep(root: &Path, id: &CompartmentId, state_dir: Option<&Path>) -> Resul
             let _capture = origin::disclosure_lock(root, id)?;
             let Some(entry) = crate::index::load(root)?.launch(&r.run)? else { continue };
             if entry.finished.is_some() {
+                continue;
+            }
+            // A talk peer that ended and left what it started in its group is not over: its
+            // group is stopped and its end recorded with its starter's (below, or cpt ask's
+            // close). Recorded as aborted here, it would no longer be found to stop.
+            if entry.start["peer_of"].is_string() && group_left(&r) {
                 continue;
             }
             if origin::foreign(root, id, &r.run)? && (state_dir.is_none() || crate::platform::launch_group_alive(r.pid)) {

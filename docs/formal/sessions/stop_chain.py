@@ -45,7 +45,9 @@ Result: holds in every reachable state. Without the handler, `cpt ask` dies of t
   only while its own process runs (`life::running` alone), that group runs on (S3); this
   was an intermittent failure of tests/interrupt.rs on macOS.
   Stated exceptions, not modelled: a second signal exits 130 at once (what is left is
-  left), and SIGKILL is never seen.
+  left), and SIGKILL is never seen. A peer whose whole group ended unrecorded (killed), whose
+  pid then went to another process that headed a group and ended leaving some of it, has
+  that group taken for its own (`life::group_left`); the model's reuse is of a pid alone.
 
 Time is in ticks (a tick is one slice of a wait); `cpt ask`'s steps are urgent. The outer
 runner sends its TERM at a time of its choosing, and kills at that time plus its grace. The
