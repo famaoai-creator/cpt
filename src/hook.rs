@@ -276,9 +276,7 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
             }
             settle(env, agent_session, &cwd, true)?;
             crate::life::end(&root, run, reason)?;
-            if let Some(state) = env.state_dir {
-                crate::life::clear_active_launch(state, run);
-            }
+            // SessionEnd can precede process exit. Keep the caller marker until exit.
         }
         return Ok(None);
     }

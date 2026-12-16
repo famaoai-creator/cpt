@@ -604,9 +604,6 @@ pub struct Ledger {
     /// one bad item does not stop the source.
     #[serde(default)]
     pub tries: Vec<(String, u32)>,
-    /// File size + mtime_ns for drop sources, so unchanged files skip re-reading/hashing.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub drop_meta: BTreeMap<String, (u64, u128)>,
 }
 
 /// How often an item may fail to land before it is set aside.
@@ -1431,7 +1428,6 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
         let baseline = ledger.last_success.is_none() && s.first() == First::Baseline;
         let seen_map: std::collections::HashMap<String, String> = ledger.seen.iter().cloned().collect();
         let mut present: Vec<(String, String)> = Vec::new();
-        let mut next_drop_meta: BTreeMap<String, (u64, u128)> = BTreeMap::new();
         for rel in files {
             if !drop_name_ok(&rel) {
                 o.refused_names += 1;
@@ -1455,16 +1451,8 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
             if !m.is_file() || m.len() > DROP_BYTES {
                 continue;
             }
-            let size = m.len();
-            let mtime_ns = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-            if ledger.drop_meta.get(&rel) == Some(&(size, mtime_ns)) {
-                if let Some(cached_hash) = seen_map.get(&rel) {
-                    o.items += 1;
-                    present.push((rel.clone(), cached_hash.clone()));
-                    next_drop_meta.insert(rel, (size, mtime_ns));
-                    continue;
-                }
-            }
+            // A replacement can preserve both size and mtime. Only the content
+            // hash tells us whether this version has already landed.
             let bytes = match cpt_client::files::read_file_at_most(&p, DROP_BYTES) {
                 Ok(b) => b,
                 Err(e) => {
@@ -1477,8 +1465,7 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
             o.items += 1;
             match seen_map.get(&rel).map(String::as_str) {
                 Some(h) if h == hash => {
-                    present.push((rel.clone(), hash));
-                    next_drop_meta.insert(rel, (size, mtime_ns));
+                    present.push((rel, hash));
                     continue;
                 }
                 Some(_) => o.changed += 1,
@@ -1486,8 +1473,7 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
             }
             if baseline {
                 o.baseline += 1;
-                present.push((rel.clone(), hash));
-                next_drop_meta.insert(rel, (size, mtime_ns));
+                present.push((rel, hash));
                 continue;
             }
             let rel_path = format!("{}/{name}/{rel}", crate::life::INBOX);
@@ -1497,15 +1483,13 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
                     o.landed += 1;
                     o.works.extend(l.works.iter().map(|w| format!("{}:{w}", c.id)));
                     landed.push((format!("{}/{name}", c.id), l));
-                    present.push((rel.clone(), hash));
-                    next_drop_meta.insert(rel, (size, mtime_ns));
+                    present.push((rel, hash));
                 }
                 Err(e) => {
                     o.failed += 1;
                     if ledger.failed(&rel, &hash) {
                         o.set_aside += 1;
-                        present.push((rel.clone(), hash));
-                        next_drop_meta.insert(rel, (size, mtime_ns));
+                        present.push((rel, hash));
                     }
                     item_error.get_or_insert(e);
                 }
@@ -1514,7 +1498,6 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
         // What is remembered is what is there: a file moved out is forgotten, and none is
         // forgotten while it is there (it would land again).
         ledger.seen = present;
-        ledger.drop_meta = next_drop_meta;
         ledger.last_poll = Some(ctx.now);
         ledger.polls += 1;
         match &item_error {

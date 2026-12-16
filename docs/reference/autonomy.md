@@ -32,7 +32,7 @@ cpt autonomy init --owner "山田太郎" --tz America/New_York   # 時刻帯：�
 - `init` は人の操作です（端末から）。同梱のひな形で既存ファイルを更新するときは、`--replace` を付けたときだけ置き換え、元のファイルは `.bak` として残します。書く前に cpt 自身が読み込んで確かめます。
 - 統制パックは運用者のファイルなので、`cpt ext accept` で受け入れてから効きます。
 - ひな形は出発点です。規則を足す・外す、パックの値を組織の決まりに合わせる、Cedar で forbid を足す、はどれも `autonomy.toml` とパックを書き換えてできます。法令や統制との対応は、使う側で確かめてください。
-- 規則のない判断は、人が決めます。権限を広げる操作（ラベルを広げる、`cpt unhold`、フィルターを通す、秘密の値の設定など）は、どのひな形にも規則を入れていません。任せるときは、人が規則を書き足します。一括の `cpt ext accept` と方針の承認は本人が行います。制限や権限を宣言しない個別ファイルは、ハッシュを指定して `config` 規則に任せられます。
+- 規則のない判断は、人が決めます。権限を広げる操作（ラベルを広げる、`cpt unhold`、フィルターを通す、秘密の値の設定など）は、どのひな形にも規則を入れていません。任せるときは、人が規則を書き足します。一括の `cpt ext accept` と方針の承認は本人が行います。制限や権限を宣言しない個別ファイルは、ハッシュを指定して `config` 規則に任せられます。`filters.toml` と `generation-extensions/` 配下の変更は本人が受け入れます。
 
 <a id="external-templates"></a>
 
@@ -159,7 +159,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | label | `cpt label set` | 既定では狭めるだけ（allow や役割の権限を減らす、読むだけの役割を足す）。広げる変更は `what = ["widen"]` と書いた規則だけが決めます（`what = ["widen"]` の規則は狭めません。両方なら `["narrow", "widen"]`）。狭める規則の書き込みは、書く直前のラベルに対して狭めるだけかをもう一度確かめます（その間に人が狭めていれば、広げ戻さずに断ります）。AI が `cpt label propose` で案を書けば、人は `cpt queue` で一語（apply）答えるだけです。書く前に `cpt label check <c>`（標準入力に `{"text"}`、読むだけ）で、その文が通るかと、何を広げるか（`widens`）を確かめられます |
 
   | unhold | `cpt unhold <範囲>` | `compartment`（範囲のコンパートメント。`decision:`、`rule:` など、コンパートメントの無い範囲は `"*"` の規則だけ）、`what`（範囲。`matter:company-b/*` のような前方一致も可）。`all`、`decision:unhold`、hold を解く規則（自分を含む）への hold は解きません。決めた後に置かれた hold も解きません（決めたときに見た hold だけを、ロックの中で確かめて解きます） |
-  | filter | `cpt filter pass <c> <sha256>` | `what`（必須。通してよい検出の種類。見つかった種類がすべて書かれているときだけ通します）。秘密に見える種類（`secret`、`company-secret`、`secret-unchecked`）は書けません。refuse は通せません。Cedar の規則では決めません |
+  | filter | `cpt filter pass <c> <sha256>` | `what`（必須。通してよい検出の種類。見つかった種類がすべて書かれているときだけ通します）。秘密や未検査を示す種類（`secret`、`company-secret`、`secret-unchecked`、`unchecked`）は書けません。refuse は通せません。Cedar の規則では決めません |
   | secret-set | `cpt secret set <c> <名前>`（値は標準入力、64 KiB まで） | `what`（秘密の名前。前方一致も可）。値はどの出力にも監査ログにも出しません |
   | move | `cpt matter move <c>/<id> --to <状態>` | `what`（行き先の状態）。宣言の人の辺（`cause = { person = true }`）だけ |
   | decisions | `cpt decisions decide/confirm/reopen/withdraw/correct` | `what`（記録の種類：`decided`、`confirmed`、`reopened`、`withdrawn`、`corrected`） |

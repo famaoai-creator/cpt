@@ -779,7 +779,6 @@ pub fn tidy(root: &Path, state_dir: &Path, days: i64) -> Result<usize, String> {
             any |= fs::remove_file(f).is_ok();
         }
         any |= fs::remove_dir_all(root.join(audit::AUDIT_DIR).join("mail").join(&run)).is_ok();
-        clear_active_launch(state_dir, &run);
         n += usize::from(any);
     }
     let stale = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 86_400);

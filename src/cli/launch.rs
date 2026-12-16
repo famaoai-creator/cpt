@@ -320,7 +320,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 }
             }
             cmd.envs(plan.env.iter().map(|(k, v)| (k, v)));
-            let err = cpt::platform::exec(cmd); // only returns on failure
+            let err = cpt::platform::exec_with_cleanup(cmd, || cpt::life::clear_active_launch(&state, &run_id)); // only returns on failure
             cpt::life::end(&plan.root, &run_id, "failed to start")?;
             cpt::life::clear_active_launch(&state, &run_id);
             Err(format!("cannot start {}: {err}", program.display()).into())

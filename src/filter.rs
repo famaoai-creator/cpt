@@ -187,8 +187,9 @@ fn applying(config: &Path, c: &CompartmentId, stage: &str) -> Result<(Vec<(Strin
     // What the checks are: the programs as pinned, cpt's own checks' revision, and the
     // compartment's secrets they look for (a new secret checks content again).
     let mut what = serde_json::to_string(&v.iter().map(|(id, f)| (id, &f.command, &f.sha256)).collect::<Vec<_>>()).unwrap_or_default();
+    // The host also weighs unchecked content for external-only configurations.
+    what.push_str(BUILTIN_REV);
     if v.iter().any(|(id, _)| id == BUILTIN) {
-        what.push_str(BUILTIN_REV);
         // Read as the check reads them (each where it was stored); one not readable now
         // counts too, so the content is checked again once it is.
         for item in crate::secrets::Store::new(config, crate::secrets::Backend::File).list(c).unwrap_or_default() {
@@ -463,7 +464,7 @@ const INJECTION: &[&str] = &[
 ];
 
 /// The revision of cpt's own checks: part of what a cached outcome was checked with.
-const BUILTIN_REV: &str = "2";
+const BUILTIN_REV: &str = "3";
 
 /// The stage decides how much a kind weighs: a secret in an incoming mail is a flag; in a
 /// write going out it is refused.
@@ -795,7 +796,17 @@ mod tests {
         let state = tmp.path().join("state");
         std::fs::create_dir_all(root.join(crate::audit::AUDIT_DIR)).unwrap();
         let c = CompartmentId::new("company-b").unwrap();
+        // The previous revision cached a Flag for this same send.
+        let legacy = audit::sha256_hex(br#"[["builtin",[],null]]2"#);
         let big = vec![b'a'; MAX_CONTENT + 1];
+        let tree = crate::store::tree_identity(&root).unwrap();
+        let sha256 = audit::sha256_hex(&big);
+        let key = format!("{tree}:send:{sha256}:{}", &legacy[..16]);
+        with_cache(&state, &c, |m| {
+            m.insert(key, Outcome { tree, stage: "send".into(), sha256, verdict: Verdict::Flag, ..Default::default() });
+            Ok(())
+        })
+        .unwrap();
         let o = check(&root, &cfg, &state, &c, "send", &big, json!({})).unwrap();
         assert_eq!(o.verdict, Verdict::Hold);
         assert_eq!(o.findings[0].kind, "unchecked");
