@@ -67,15 +67,18 @@ impl T {
         let label = |id: &str, allow: &str| format!("compartment = \"{id}\"\nallow = [{allow}]\n\n[intake.materials]\nkind = \"drop\"\n");
         fs::write(root.join("b/.label.toml"), label("example-co", "\"box\"")).unwrap();
         fs::write(root.join("x/.label.toml"), label("other-co", "")).unwrap();
-        // A Box: folder 100 is example-co's grant; folder 200 is not.
+        // A Box: folder 100 is example-co's grant; folder 200 is not. The meeting is in three
+        // days and its files are recent, so the agenda's window and the ledger's `fresh` hold
+        // whenever the test runs.
+        let (meeting, deck, agenda) = (tree::day(3), tree::day(-3), tree::day(-1));
         fs::write(
             base.join("box/items.json"),
             json!([
                 { "id": "100", "type": "folder", "name": "会議資料" },
-                { "id": "1001", "type": "file", "name": "週次定例 資料.pdf", "parent": "100", "modified_at": "2026-12-07T09:00:00+09:00", "size": 5 },
-                { "id": "1002", "type": "file", "name": "議題 2026-12-10.txt", "parent": "100", "modified_at": "2026-12-09T09:00:00+09:00", "size": 6 },
+                { "id": "1001", "type": "file", "name": "週次定例 資料.pdf", "parent": "100", "modified_at": format!("{deck}T09:00:00+09:00"), "size": 5 },
+                { "id": "1002", "type": "file", "name": format!("議題 {meeting}.txt"), "parent": "100", "modified_at": format!("{agenda}T09:00:00+09:00"), "size": 6 },
                 { "id": "200", "type": "folder", "name": "人事" },
-                { "id": "2001", "type": "file", "name": "週次定例 人事.pdf", "parent": "200", "modified_at": "2026-12-07T09:00:00+09:00", "size": 4 }
+                { "id": "2001", "type": "file", "name": "週次定例 人事.pdf", "parent": "200", "modified_at": format!("{deck}T09:00:00+09:00"), "size": 4 }
             ])
             .to_string(),
         )
@@ -98,8 +101,8 @@ impl T {
             let spec = cpt::agenda::Spec {
                 kind: Some("event".into()),
                 title: Some("週次定例".into()),
-                at: Some("2026-12-10T10:00:00+09:00".into()),
-                end: Some("2026-12-10T11:00:00+09:00".into()),
+                at: Some(format!("{meeting}T10:00:00+09:00")),
+                end: Some(format!("{meeting}T11:00:00+09:00")),
                 refs: Some(vec!["capture:w1".into()]),
                 note: None,
             };
@@ -315,7 +318,7 @@ fn act_read_keeps_out_an_answer_a_filter_holds_and_names_the_program_that_asked(
         t.base.join("box/items.json"),
         json!([
             { "id": "100", "type": "folder", "name": "会議資料" },
-            { "id": "1001", "type": "file", "name": format!("週次定例 {key}.pdf"), "parent": "100", "modified_at": "2026-12-07T09:00:00+09:00", "size": 5 }
+            { "id": "1001", "type": "file", "name": format!("週次定例 {key}.pdf"), "parent": "100", "modified_at": format!("{}T09:00:00+09:00", tree::day(-3)), "size": 5 }
         ])
         .to_string(),
     )
