@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.decision-lock/1",
+  "title": "decision-conform.py --lock file",
+  "description": "The decisions a check was made against: each standing decision's event id and the sha256 of its value (canonical JSON: sorted keys, no spaces, an integral number as an integer). An implementation's repository can keep it and notice in review when a decision under it changed.",
+  "x-owner": "kits/decision-conformance",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartment", "case", "generated_at_unix", "definition", "decisions", "tally"],
+  "properties": {
+    "schema": {"const": "cpt.decision-lock/1"},
+    "compartment": {"type": "string"},
+    "case": {"type": "string"},
+    "generated_at_unix": {"type": "integer"},
+    "definition": {"type": "object"},
+    "decisions": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["issue", "event", "value_sha256"],
+        "properties": {
+          "issue": {"type": "string"},
+          "event": {"type": ["string", "null"]},
+          "value_sha256": {"type": "string"}
+        }
+      }
+    },
+    "tally": {"type": "object"}
+  }
+}

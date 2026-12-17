@@ -148,6 +148,8 @@ fn a_spilled_answer_is_read_back_once_and_only_from_the_agents_own_folder() {
         )
     };
     assert_eq!(claude.spilled_result(&note(&saved)).as_deref(), Some(saved.to_str().unwrap()));
+    let persisted = format!("<persisted-output>\nOutput too large (62.5KB). Full output saved to: {}\nPreview:", saved.display());
+    assert_eq!(claude.spilled_result(&persisted).as_deref(), Some(saved.to_str().unwrap()));
     assert_eq!(claude.spilled_result("{\"events\":[]}"), None, "an answer is not a note");
     let body = adapter::read_spilled(claude, &note(&saved), &home).unwrap().unwrap();
     assert!(body.contains("e1"));

@@ -380,6 +380,13 @@ impl Server {
                 &["text", "why"],
             ));
             list.push(tool(
+                "propose_definition",
+                "Propose the whole new text of one of this compartment's definitions (TOML with schema = \"cpt.<type>/<n>\" and name; the definitions tool shows the current text and its sha256). It waits in the person's queue with the lines it changes and your one-line reason; the person, or a rule of theirs for definitions, applies it. Give was (the sha256 you read) so a definition changed since is not proposed over. Not from another compartment's information: a session that read some may not propose. Do not wait for it.",
+                json!({ "text": { "type": "string", "description": "the whole definition" }, "why": { "type": "string", "description": "one line" },
+                        "was": { "type": "string", "description": "the sha256 of the definition you read (leave it out for a new one)" } }),
+                &["text", "why"],
+            ));
+            list.push(tool(
                 "propose_extension_grant",
                 "Propose an extension's registration for this compartment alone (the whole new <config>/ext/<name>.toml text, with [cpt] scopes = [\"<this compartment>\"]), e.g. a capture-audio grant for an event. It is checked as cpt reads it, waits in the person's queue with the lines it changes and your one-line reason, and is active only when the person applies it at the terminal. Do not wait for it.",
                 json!({ "name": { "type": "string", "description": "the extension (e.g. capture-audio)" }, "text": { "type": "string", "description": "the whole registration" }, "why": { "type": "string", "description": "one line" } }),

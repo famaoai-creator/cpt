@@ -85,6 +85,10 @@
         "type": "string"
       }
     },
+    "decision_case": {
+      "type": "string",
+      "description": "optional: the decisions ledger case the writer proposes the minutes' decisions to (raise_issue, propose_decision); never a decision"
+    },
     "fillers": {
       "type": "array",
       "items": {

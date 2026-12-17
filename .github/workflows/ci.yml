@@ -108,9 +108,11 @@ jobs:
           python3 -B -m unittest discover -s projects/meeting/tests -v
           python3 -B -m unittest discover -s kits/inbox-triage/tests -v
           python3 -B -m unittest discover -s kits/customer-offboarding/tests -v
+          python3 -B -m unittest discover -s kits/knowledge-factory/tests -v
           python3 -B -m unittest discover -s kits/deliverable-factory/tests -v
           python3 -B -m unittest discover -s kits/contract-review/tests -v
           python3 -B -m unittest discover -s kits/compliance-evidence/tests -v
+          python3 -B -m unittest discover -s kits/decision-conformance/tests -v
 
       # Some integration fixtures require Unix shell scripts and filesystem APIs.
       - name: Clippy (Windows)

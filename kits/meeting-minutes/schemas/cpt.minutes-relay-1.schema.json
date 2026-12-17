@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.minutes-relay/1",
+  "title": "minutes-relay handoff report",
+  "description": "kits/meeting-minutes bin/minutes-relay.py handoff: what it did with each meeting of one cpt.meeting-tick/1 report (handed through cpt intake put, already handed, waiting for its transcript, or not handed and why).",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.minutes-relay/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "event",
+          "status"
+        ],
+        "properties": {
+          "event": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "handed",
+              "already-handed",
+              "waiting",
+              "empty",
+              "not-handed"
+            ]
+          },
+          "puts": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

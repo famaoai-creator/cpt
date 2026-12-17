@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.digest-state/1",
+  "title": "digest-collect state (operator file)",
+  "description": "The operator's state file of kits/periodic-digest bin/digest-collect.py, outside managed trees: per <compartment>/<plan>, the last cut and the keys (<source>/<name>/<sha256>) of the items of the last bundle. Written only after a put held.",
+  "x-owner": "kits/periodic-digest",
+  "type": "object",
+  "required": [
+    "schema",
+    "plans"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.digest-state/1"
+    },
+    "plans": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "cut_ns",
+          "included",
+          "last_name"
+        ],
+        "properties": {
+          "cut_ns": {
+            "type": "integer"
+          },
+          "cut": {
+            "type": "string"
+          },
+          "included": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "last_name": {
+            "type": "string"
+          },
+          "recorded_at": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

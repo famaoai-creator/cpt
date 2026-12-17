@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work-corrections/1",
+  "title": "The person's corrections of a compartment's Work, as pointers",
+  "description": "Rework and reject verdicts and acceptance withdrawals recorded by person:, after an audit line. No note, quote or edit: only where to read them. Read by kits/knowledge-factory/bin/correction-flags.py.",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartment", "after", "corrections", "truncated"],
+  "properties": {
+    "schema": { "const": "cpt.work-corrections/1" },
+    "compartment": { "type": "string" },
+    "after": { "type": "integer", "minimum": 0 },
+    "truncated": { "type": "boolean", "description": "more corrections follow the last one listed: ask again with --after its audit_line" },
+    "corrections": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["work", "event", "audit_line", "by", "recipe", "recipe_sha256", "review_rounds", "note_sha256"],
+        "properties": {
+          "work": { "type": "string" },
+          "event": { "enum": ["rework", "reject", "acceptance_withdrawn"] },
+          "audit_line": { "type": "integer", "minimum": 1 },
+          "by": { "type": "string", "pattern": "^person:" },
+          "recipe": { "type": ["string", "null"] },
+          "recipe_sha256": { "type": ["string", "null"] },
+          "review_rounds": { "type": "array", "maxItems": 20, "items": { "type": "string" }, "description": "file names of the console's review rounds in inbox/reviews/" },
+          "note_sha256": { "type": ["string", "null"], "description": "sha256 of the verdict's note or the withdrawal's reason" }
+        }
+      }
+    }
+  }
+}

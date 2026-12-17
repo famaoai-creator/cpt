@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.report-lint/1",
+  "title": "report-lint report",
+  "description": "Findings of kits/report-writing bin/report-lint.py on a document (report style: title, header, sections, banned and alarm words, citations, numbers, done statements, schedule dates).",
+  "x-owner": "kits/report-writing",
+  "type": "object",
+  "required": [
+    "schema",
+    "style",
+    "kind",
+    "title",
+    "sections",
+    "meeting_date",
+    "sources",
+    "unknowns",
+    "findings",
+    "ok"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.report-lint/1"
+    },
+    "style": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "kind": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "title": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "meeting_date": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "unknowns": {
+      "type": "integer"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string"
+          },
+          "line": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": true
+}

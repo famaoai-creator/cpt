@@ -75,7 +75,10 @@ macOS でなくても、`textutil` なしで Office の文書を読めます。
 表示対象のスライドやシートが抽出結果に見つからない場合は `section-unavailable` で原本の確認を促します。`uneven-table` は節内の表番号と列数を示します。行番号は見出し行を1とし、Markdown の区切り行を数えません。
 
 - `cpt document digest <file>` → `cpt.document-digest/1`：形式、タイトル、節の種類ごとの数、見出し、表、画像、OCR の数、警告、`truncated`、文字の統計、入力の hash。
-- `cpt document check <file>` → `cpt.document-check/1`：読み取りの結果に対する決まった検査です。`empty-slide`、`dense-slide`（1200字を目安）、`untitled-slide`、`uneven-table`、`missing-title`、`image-no-alt`。重さは error / warning / info で、どこのことか（スライド N など）を付けます。warning がなければ `ok: true` です。
+- `cpt document check <file>` → `cpt.document-check/1`：読み取りの結果に対する決まった検査です。`empty-slide`、`dense-slide`（1200字を目安）、`untitled-slide`、`uneven-table`、`missing-title`、`image-no-alt`。重さは error / warning / info で、どこのことか（スライド N など）を付けます。error と warning がなければ `ok: true` です。
+  - PPTX では、ホストが判定して読んだバイト列（`input.sha256` のもの）を `cpt-document` の `check_file` に渡し、ファイルそのものも検査します。構造の指摘には `part`（`ppt/slides/slide2.xml` など）を付けます。
+  - パッケージ（`check_package.rs`）：`broken-rel`、`dangling-rid`、`missing-content-type`、`duplicate-slide-id`、`empty-txbody`、`non-integer-guide`、`malformed-xml` は error、`line-spacing-suspect`、`changes-info-present` は warning、`orphan-part` は info です。名前空間で要素を見るので、`a:` 以外の接頭辞で書かれた XML も同じに扱います。part は 4,000 個、1つ 64 MiB、合計 256 MiB までで、超えたら検査せずにエラーです。
+  - スライドの文字（`check_pptx.rs`、幅の表は `text_fit.rs`、フォントは `fonts.rs`）：`ja-font-unset`（和文に東アジアのフォントが無い）、`text-overflow`、`unexpected-wrap`、`orphan-wrap` は warning、`kinsoku-explicit`、`fit-unknown`、`font-missing`、`font-app-only` は info です。幅の表は Kyberion の `protocol-text-fit`（全角 1em、和欧間 ¼em、内側の余白 0.1in / 0.05in、行の高さは大きさ × 1.2 × 行間、禁則）を移したもので、資料のフォントが端末にあればそのフォントの字幅で置き換えます（和欧間の空きの有無だけで変わる結果は info）。プレースホルダーはレイアウトとマスターから位置・大きさ・文字の大きさを受け継いで見積もり、回転、縦書き、折り返し無し、表、あふれて縮む自動調整は `fit-unknown` に数えます。
 - `cpt document diff <before> <after>` → `cpt.document-diff/1`：両方を cpt が読むとおりに比べます。hash の一致、形式とタイトル、節・表・画像の数、canonical Markdown の行の差分を返します。ホストが両方の読み取りを判定・記録し、`cpt-document` が読み取り結果を比較します。
   - `identical` はファイル全体のバイト列が同じかを示します。差分が0件でも、書式だけが違う場合や比較範囲外に変更がある場合があります。
   - `read_truncated` は文書の読み取り段階での省略を、`text.line_limit_reached` は先頭2000行を超えて比較しなかった部分の有無を、それぞれ `before` と `after` で示します。片方でも2000行を超えると `text.truncated_input` が true になります。
@@ -127,7 +130,7 @@ macOS でなくても、`textutil` なしで Office の文書を読めます。
 - PDF：ページの重ね合わせ（`merge_page` 相当、XObject form）、redaction の操作、span をまたぐ・回転した・Unicode の置換、本当の alpha の透かし、複雑な shaping。
 - PowerPoint：スライドの差し替え。
 - 生成：brief から design を作る compiler、layout の解釈、design の画像。
-- 検査：rasterize による見た目の比較、Kyberion の `layout_preflight` 相当。
+- 検査：DOCX と XLSX のパッケージ検査、描画しての確認（LibreOffice などをエンジンの契約で呼び、描いた行と見積もりを比べる）、往復で部品が落ちていないかの part 単位の比較。
 - OCR：文字のあるページの中の画像の OCR、確からしさと言語の情報。
 - URL：`--ocr` や `--images` との組み合わせ、取った内容を管理フォルダに残す判定つきの道、外の engine へ渡すかの判断。
 - 堅さ：parser の panic や資源の使い切りを分けるため、必要なら別 process にします。

@@ -191,6 +191,10 @@ fn python_outside_the_core_reaches_cpt_through_its_client() {
             "kits/software-factory/bin/dev-mcp.py",
             "runs the project's declared test and check commands, git, gh and the machine adapter for the development MCP server; never cpt",
         ),
+        (
+            "kits/meeting-minutes/bin/minutes-relay.py",
+            "runs the kit's own segment-monitor on cpt's evidence, and the machine adapter for the battery while a meeting records; never cpt",
+        ),
         ("adapters/generation/macos/mflux.py", "becomes mflux (execve) for the generation adapter; never cpt"),
         (
             "adapters/machine/cpt-machine.py",
@@ -1391,7 +1395,7 @@ Two changes that each lower it by one merge without a text conflict and then fai
 /// text is read by `webread::body_text`, with a limit, and counted there once.
 #[test]
 fn unbounded_reads_in_the_core_do_not_grow() {
-    const COUNT: usize = 141;
+    const COUNT: usize = 139;
     let found: Vec<String> = core_code()
         .into_iter()
         .flat_map(|(file, n, line)| {

@@ -1,9 +1,11 @@
-schema = "cpt.kit/1"
+schema = "cpt.kit/2"
 name = "knowledge-factory"
-version = 1
-description = "Knowledge flags open a curator's work in each compartment: it fixes the compartment's knowledge/ and reports what it changed; the person (or a rule) accepts the report."
+version = 2
+description = "Knowledge flags open a curator's work in each compartment: it fixes the compartment's knowledge/ and reports what it changed; the person (or a rule) accepts the report. correction-flags turns the person's rework, reject and withdrawn acceptances into flags (pointers only); a definition the corrections show is wrong is proposed (propose_definition) for the person or a define rule."
 # Goes to common/knowledge/skills/curator: every compartment's curator gets it.
 skills = ["skills/curator"]
+# The operator's timer runs correction-flags.py per compartment (README.md).
+programs = ["bin/cpt_client.py", "bin/correction-flags.py"]
 
 [request]
 # The compartment that takes knowledge flags. Its sessions flag with the cpt tool

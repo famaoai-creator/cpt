@@ -1,0 +1,55 @@
+schema = "cpt.kit/2"
+name = "report-writing"
+version = 1
+description = "Report writing: a brief dropped in inbox/briefs/ (what the document is for, who reads it, the facts and the sources it cites in inbox/sources/) opens one report Work; the writer drafts a structured Markdown document from the brief and sources only, citing a source for every number and claim, the checker reviews it against the compartment's report style, report-lint checks what a program can decide, and render-report turns the accepted document into self-contained HTML with the compartment's design. The person's review rounds (inbox/reviews/) rework the same report Work."
+# Go to common/knowledge/skills/<name>: every compartment's sessions get them.
+skills = ["skills/report-writer", "skills/report-check"]
+# Placed under <config>/kits/report-writing/. Programs run outside sessions (the person,
+# a scheduler); they read only cpt's JSON answers and the files they are given.
+# bin/cpt_client.py is a copy of crates/cpt-client/python/cpt_client.py (tests keep it the same).
+programs = ["bin/cpt_client.py", "bin/reportlib.py", "bin/report-lint.py", "bin/render-report.py"]
+
+# Per-compartment definitions (cpt def add). The kit brings none; types/*.md describe them.
+[requires]
+"cpt.report-style/1" = { need = "required", why = "how this compartment's documents are written: kinds and their sections, title, claims, tone, banned phrases, dates and numbers" }
+"cpt.design/1" = { need = "optional", why = "colors, fonts, footer and the optional pinned logo for the HTML (the same type as the meeting-minutes kit's)" }
+
+[request]
+# The compartment that writes documents. A brief (a person's Markdown or text) placed in
+# inbox/briefs/ opens the one Work of its document.
+label = """
+[intake.briefs]
+kind = "drop"
+
+# The materials a brief cites (figures, status notes, earlier documents). No recipe reads
+# it: sources open no Work of their own; the report Work cites them.
+[intake.sources]
+kind = "drop"
+
+# Where the person's review rounds of the document land (cpt-console's review: one new
+# cpt.artifact-review/1 file per save, <sid>--<work>--review-NNN.json). No recipe reads it: a review
+# opens no Work; the report Work is reworked with the round as its note (one Work per document).
+[intake.reviews]
+kind = "drop"
+
+[recipe.report]
+on = ["briefs"]
+goal = "Read the brief {path} and draft the document it asks for by the compartment's cpt.report-style definition, from the brief and inbox/sources/ only. Conclusion first; cite a source for every number and claim; mark what is unknown 【要確認】 instead of guessing. {why}"
+artifact = ["work/reports/{sid}.md"]
+run = "report-writer"
+review = "report-check"
+rounds = 2
+daily = 5
+
+[role.report-writer]
+write = ["work/reports"]
+shell = false
+connections = []
+skills = ["report-writer"]
+
+[role.report-check]
+write = []
+shell = false
+connections = []
+skills = ["report-check"]
+"""

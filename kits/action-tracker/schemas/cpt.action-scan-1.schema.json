@@ -1,0 +1,145 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.action-scan/1",
+  "title": "actions-ledger scan report",
+  "description": "What kits/action-tracker bin/actions-ledger.py scan read and changed: the minutes files read (and refused: a link, outside the folder), items added, closed by the policy's rule, carried over to a later meeting.",
+  "x-owner": "kits/action-tracker",
+  "type": "object",
+  "required": [
+    "schema",
+    "folder",
+    "policy",
+    "today",
+    "files",
+    "refused",
+    "added",
+    "closed",
+    "changed",
+    "counts"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.action-scan/1"
+    },
+    "folder": {
+      "type": "string"
+    },
+    "policy": {
+      "type": "string"
+    },
+    "today": {
+      "type": "string"
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "meeting": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "series": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "type": "integer"
+          },
+          "duplicates": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "refused": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "path",
+          "why"
+        ],
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "added": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "closed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "by": {
+            "type": "string"
+          },
+          "source": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "carried": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "changed": {
+      "type": "boolean"
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "open": {
+          "type": "integer"
+        },
+        "closed": {
+          "type": "integer"
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -62,6 +62,10 @@ Start here:
                                            name) in the compartment's defs/; cpt reads only that head
                                            [person, or a live define rule]
   cpt def remove <compartment> <cpt.type/N> <name>  take one away  [person, or a live define rule]
+  cpt def propose <compartment> <file> --why <one line> [--was <sha256>]
+                                           propose a definition's whole new text (a session: its own
+                                           compartment's); it waits in cpt queue as a define decision
+  cpt def apply <proposal>                 apply a proposed definition  [person, or a live define rule]
   cpt def list [<compartment>] [--type <cpt.type/N>] | show <compartment> <cpt.type/N> <name>
                                            the definitions (a session: its own compartment's and common's)
   cpt agreement list | holdings <id> | dispose <id>

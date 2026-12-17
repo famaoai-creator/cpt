@@ -59,6 +59,16 @@
 
 キュレーターは common を直しません。common についての旗には `needs-person` と書き、人に回します。全体に広げたいものは `propose_knowledge` に回します。
 
+### 人の訂正からの旗（`correction-flags.py`）
+
+人が作業を差し戻した・却下した・受理を取り消したとき、その言葉（判定のメモ、コンソールのレビュー回）は、キュレーターが直す材料になります。運用者のタイマーが `cpt-work-coverage --corrections`（projects/workflow）の一覧を、`correction-flags.py` で同じ `inbox/flags/` への旗にします（入口は1つ）。
+
+- 旗は置き場所を指すだけです（Work、監査ログの行、レビュー回のファイル名）。人の言葉はキュレーターが `work_show` と `inbox/reviews/` から自分で読むので、由来の印が付いたまま知識に届きます。
+- 本人の判定だけを拾います。規則の判定や確認役の懸念は、手順の改善（desk の `[improve]`）の材料です。
+- 報告書には、その直しが今後も当てはまるか（一般化の根拠）を書きます。1件の作業だけの好みは直しません。
+- 定義（`cpt def`）の直しは、同じ直しが2件以上の別の作業にあるときだけ、`propose_definition` で提案します。人か、そのコンパートメントの `define` 規則が適用します（Kyberion の corroboration にあたります。信頼の段階や TTL は持ち込みません）。
+- 使い方は [キットの README](../kits/knowledge-factory/README.md) です。
+
 ### 環の計測と新しさ（`cpt knowledge health`）
 
 計測は監査ログの索引を読むので、プロジェクトではなく中核の連携機能です（MCP `knowledge_health`）。メモと skill ごとに出します。

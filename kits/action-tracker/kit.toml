@@ -1,0 +1,44 @@
+schema = "cpt.kit/2"
+name = "action-tracker"
+version = 1
+description = "Action tracking: actions-ledger (outside sessions) reads the compartment's accepted minutes (宿題 table, 未決事項 list) into a ledger by the compartment's cpt.action-policy definition, never deleting an item and closing one only by the policy's rule or a person's mark; before the next meeting of a series it puts one follow-up bundle (overdue, due soon, open, 期限不明, open questions, closed since the last follow-up) in inbox/followups/, which opens one follow-up Work; the writer drafts the pre-meeting brief from the bundle alone and the checker reviews it. Pairs with meeting-minutes but does not need it installed."
+# Go to common/knowledge/skills/<name>: every compartment's sessions get them.
+skills = ["skills/followup-writer", "skills/followup-check"]
+# Placed under <config>/kits/action-tracker/. The program runs outside sessions (the person,
+# a scheduler); it reads only the files it is given and cpt's JSON answers, and places the
+# bundle only through `cpt intake put`.
+# bin/cpt_client.py is a copy of crates/cpt-client/python/cpt_client.py (tests keep it the same).
+programs = ["bin/cpt_client.py", "bin/actions-ledger.py"]
+
+# Per-compartment definitions (cpt def add). The kit brings none; types/*.md describe them.
+[requires]
+"cpt.action-policy/1" = { need = "required", why = "which minutes to read, how to read due dates and owners, meeting series, and what closes an item" }
+
+[request]
+# The compartment that keeps minutes. actions-ledger puts one follow-up bundle per series
+# and day in inbox/followups/; it opens the one Work of that pre-meeting brief.
+label = """
+[intake.followups]
+kind = "drop"
+
+[recipe.followup]
+on = ["followups"]
+goal = "Read the follow-up bundle {path} and write the pre-meeting follow-up brief from it alone: overdue, due soon, still open, 期限不明, open questions and closed since last time, grouped by owner, each line citing its source minutes and time. Never mark an item done unless the bundle lists it as closed. {why}"
+artifact = ["work/followups/{sid}.md"]
+run = "followup-writer"
+review = "followup-check"
+rounds = 2
+daily = 3
+
+[role.followup-writer]
+write = ["work/followups"]
+shell = false
+connections = []
+skills = ["followup-writer"]
+
+[role.followup-check]
+write = []
+shell = false
+connections = []
+skills = ["followup-check"]
+"""

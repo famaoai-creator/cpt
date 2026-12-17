@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.action-close/1",
+  "title": "actions-ledger close result",
+  "description": "A person's close of one item in the ledger (kits/action-tracker bin/actions-ledger.py close): closed now with the reason, or closed already.",
+  "x-owner": "kits/action-tracker",
+  "type": "object",
+  "required": [
+    "schema",
+    "status",
+    "id",
+    "text",
+    "closed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.action-close/1"
+    },
+    "status": {
+      "enum": [
+        "closed",
+        "already-closed"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "closed": {
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

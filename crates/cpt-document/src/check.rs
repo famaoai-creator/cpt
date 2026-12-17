@@ -4,8 +4,35 @@
 //! empty slides, missing titles, body text dense enough to overflow its shape,
 //! images without alt text. The input is the same canonical read every other
 //! consumer sees, so a finding always names the section the reader can open.
+//!
+//! [`check_file`] adds the checks only the file's bytes can answer (package structure,
+//! fonts, shape geometry); those findings also name the package part.
 
 use crate::model::ReadOutput;
+
+/// Checks over a file's own bytes, for the formats that have them: package health,
+/// East Asian fonts and a static text-fit estimate for PPTX. Other formats have none
+/// yet. Errors are bounds the package exceeded (parts, sizes), not findings.
+///
+/// Text fit is measured with the fonts installed here where the deck's fonts are, so
+/// the same deck may differ between machines; the findings say which fonts were missing.
+pub fn check_file(format: &str, bytes: &[u8]) -> Result<Vec<Finding>, String> {
+    check_file_with(format, bytes, &crate::fonts::Shared::system())
+}
+
+/// [`check_file`] with a given font set: `Fonts::none()` for a result that does not
+/// depend on the machine.
+pub fn check_file_with(format: &str, bytes: &[u8], fonts: &crate::fonts::Shared) -> Result<Vec<Finding>, String> {
+    match format {
+        "pptx" => {
+            let package = crate::package::Package::read(bytes)?;
+            let mut findings = crate::check_package::check_pptx_package(&package);
+            findings.extend(crate::check_pptx::check_pptx_text(&package, fonts));
+            Ok(findings)
+        }
+        _ => Ok(Vec::new()),
+    }
+}
 
 /// One preflight finding.
 #[derive(Debug, Clone, serde::Serialize)]
@@ -17,7 +44,16 @@ pub struct Finding {
     /// The section (slide/sheet/page) the finding belongs to, when any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub section: Option<String>,
+    /// The package part (`ppt/slides/slide2.xml`) a structural finding is about, when any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
     pub message: String,
+}
+
+impl Finding {
+    pub fn new(severity: &str, rule: &str, section: Option<String>, part: Option<&str>, message: String) -> Finding {
+        Finding { severity: severity.into(), rule: rule.into(), section, part: part.map(str::to_string), message }
+    }
 }
 
 /// Characters past which one slide's body text is unlikely to fit its shapes —
@@ -57,7 +93,7 @@ fn uneven(body: &str) -> Option<String> {
 pub fn check_read(read: &ReadOutput) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut push = |severity: &str, rule: &str, section: Option<String>, message: String| {
-        findings.push(Finding { severity: severity.into(), rule: rule.into(), section, message });
+        findings.push(Finding::new(severity, rule, section, None, message));
     };
 
     if read.document.title.is_none() && !matches!(read.document.format.as_str(), "csv" | "tsv" | "json" | "yaml" | "text" | "markdown" | "log" | "toml") {

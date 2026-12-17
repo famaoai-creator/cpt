@@ -1,0 +1,42 @@
+schema = "cpt.kit/2"
+name = "decision-conformance"
+version = 1
+description = "Decision conformance: decision-conform.py reads the decisions that stand in a case of the compartment's ledger (cpt decisions list) and the compartment's probes (cpt def show cpt.decision-probes/1), reads each probed file in the compartment's folder (code, a design definition, a configuration, a document) with a bounded extractor (JSON pointer, TOML key, regex with one capture, literal), and reports per issue match, conflict, stale, unprobed or open as JSON and a Markdown table; --publish places conflicts in inbox/conformance/, which opens one conformance-fix Work. It never records in the ledger: changing a decision stays with cpt decisions (a person or a decisions rule)."
+skills = ["skills/conformance-fixer", "skills/conformance-check"]
+# Placed under <config>/kits/decision-conformance/. The program runs outside sessions (the
+# operator, a timer, CI); it reads only cpt's JSON answers and the files the probes name.
+# bin/cpt_client.py is a copy of crates/cpt-client/python/cpt_client.py (tests keep it the same).
+programs = ["bin/cpt_client.py", "bin/decision-conform.py"]
+
+[requires]
+"cpt.decision-probes/1" = { need = "required", why = "which ledger case to check, and where in the compartment's files each issue's value is read" }
+
+[request]
+# Optional: only for compartments that want a Work when the files and the decisions differ.
+label = """
+# decision-conform.py --publish places the conflicts it found here (one file per distinct set
+# of conflicts, so a timer finding the same ones again opens no second Work).
+[intake.conformance]
+kind = "drop"
+
+[recipe.conformance-fix]
+on = ["conformance"]
+goal = "Read the conformance report {path} (cpt.decision-conformance/1). For each conflict or stale check, decide with evidence which side is wrong: change the file so it says what was decided, or, when the decision itself should change, propose it with propose_decision and say why. Never record a decision. {why}"
+artifact = ["work/conformance/{sid}.md"]
+run = "conformance-fixer"
+review = "conformance-check"
+rounds = 2
+daily = 5
+
+[role.conformance-fixer]
+write = ["work/conformance"]
+shell = false
+connections = []
+skills = ["conformance-fixer"]
+
+[role.conformance-check]
+write = []
+shell = false
+connections = []
+skills = ["conformance-check"]
+"""
