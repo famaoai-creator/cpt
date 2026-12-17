@@ -388,9 +388,9 @@ def main() -> int:
     if args.onboard:
         print(
             "\n[オンボーディングモード]\n"
-            "初期セットアップを順番に進めます。まずは次を教えてください:\n"
+            "現在の状態は /status で確認できます。設定済みの項目は省略できます。\n"
             "  1) 管理ツリーにするフォルダ（現在の --cwd を使う場合はその旨）\n"
-            "  2) 作りたい区画（例: company-a, company-b）と使いたい LLM（例: claude, b-local）"
+            "  2) 作りたい区画（例: company-a, company-b）と最初の仕事（AI は任意）"
         )
     print("Commands: /help, /status, /cwd <path>, /dry-run, /reset, /quit")
     while True:

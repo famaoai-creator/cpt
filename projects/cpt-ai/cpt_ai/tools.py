@@ -203,6 +203,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
 # Read-only commands allowed in `cpt_read_cmd`.
 READ_ONLY_SUBCOMMANDS: dict[str, set[str] | None] = {
     "which": None,
+    "guide": None,
     "check": None,
     "policy": None,
     "sessions": None,

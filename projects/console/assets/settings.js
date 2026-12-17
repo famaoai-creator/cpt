@@ -11,7 +11,7 @@ const W = {
     search: "設定を検索", home: "ホーム", want: "やりたいこと", items: "項目", advanced: "詳細",
     ai: "AI（LLM・モデル）", compartments: "コンパートメント", devices: "音声・機器", look: "見た目", layouts: "レイアウト", keys: "キー",
     operator: "運用者のファイル（直接）", file: "console.toml（直接）", ext: "拡張",
-    kitsTitle: "キットでできること", noKits: "入っているキットはありません", noKitsHint: "キットは端末で cpt kit install <フォルダ> で入れます。入れると、ここに準備の手順が出ます。",
+    kitsTitle: "キットでできること", noKits: "入っているキットはありません", noKitsHint: "スキル付きキットは共通区画が必要です。なければ管理ルートで cpt new common を実行し、cpt kit install <フォルダ> で入れます。入れると、ここに準備の手順が出ます。",
     left: (n) => `あと ${n} つ`, ready: "準備OK", openKits: "キットの画面を開く",
     pending: "承認を待っている変更", pendingHint: "次は責任を引き受ける操作です。内容を確かめてから承認してください。承認するまで、この変更に頼る自動の処理は止まっています。",
     nothingPending: "承認を待っている変更はありません", checks: "確かめること", allGood: "問題は見つかっていません",
@@ -28,10 +28,10 @@ const W = {
     modelNeeds: "エージェントを選ぶか、コンテクストを入れてください",
     compartment: "コンパートメント", newCompartment: "新しいコンパートメント", newCompartmentHint: "cpt new と同じ作成です。allow が空の安全な状態で作られ、監査ログに残ります。作ったあと、この画面で使ってよい AI・接続と役割を設定します。",
     compartmentName: "名前（例: company-a）", until: "終わる日（任意）", grace: "猶予（任意）", end: "終わったとき", endStop: "止める", endClose: "畳む", create: "作る", created: "コンパートメントを作りました",
-    startHere: "はじめての設定", startHereHint: "迷ったらこの順番です。1. コンパートメントを作る 2. 使える AI を確かめる 3. コンパートメントでその AI を許す 4. 画面が使う拡張を登録して承認する。権限を広げる保存だけ、もう一度確認が出ます。",
+    startHere: "はじめての設定", startHereHint: "迷ったらこの順番です。1. コンパートメントを作る 2. コンパートメントで AI を許す 3. 選んだ AI のプログラムを確認する 4. 画面が使う拡張を登録して承認する。権限を広げる保存だけ、もう一度確認が出ます。",
     stepCompartment: "作業の領域（コンパートメント）を作る", stepCompartmentHint: "会社・案件・用途ごとに分けると、権限と成果物を混ぜずに済みます。",
-    stepAI: "使える AI を確かめる", stepAIHint: "サインイン済みか、契約があるかを見ます。モデルが出ないエージェントは、モデル ID を登録して選べるようにします。",
-    stepAllow: "コンパートメントで AI を許す", stepAllowHint: "allow は広い許可、roles はその中で役割ごとに狭める設定です。まず allow に1つ入れれば動かせます。",
+    stepAI: "選んだ AI のプログラムを確認する", stepAIHint: "サインイン済みか、契約があるかを見ます。モデルが出ないエージェントは、モデル ID を登録して選べるようにします。",
+    stepAllow: "コンパートメントで AI を許す", stepAllowHint: "allow は広い許可、roles はその中で役割ごとに狭める設定です。既定の接続先は allow の先頭の LLM です。",
     stepExtension: "窓口などの拡張パネルを登録する", stepExtensionHint: "レイアウトが使う拡張を登録し、内容を確かめて承認します。登録時にプログラムは実行されません。",
     openStep: "開く",
     allow: "使ってよいもの（allow）", allowHint: "このコンパートメントの作業が使ってよい LLM・接続。最初は使う LLM を1つ許せば十分です。役割（roles）はあとで狭めるものです。", allowMore: "そのほか（ホスト名など、カンマ区切り）",
@@ -96,10 +96,10 @@ const W = {
     modelNeeds: "Choose an agent or give a context",
     compartment: "Compartment", newCompartment: "New compartment", newCompartmentHint: "The same creation as cpt new. It starts with an empty allow and is recorded in the audit log. Then use this page to allow AI/connections and narrow roles.",
     compartmentName: "Name (for example: company-a)", until: "Ends on (optional)", grace: "Grace (optional)", end: "When it ends", endStop: "Stop", endClose: "Close", create: "Create", created: "Compartment created",
-    startHere: "First setup", startHereHint: "When in doubt, use this order: 1. make a compartment 2. check a usable AI 3. allow that AI in the compartment 4. register and accept the extensions the layouts use. Only a widening save asks again.",
+    startHere: "First setup", startHereHint: "When in doubt, use this order: 1. make a compartment 2. allow an AI in the compartment 3. check its program 4. register and accept the extensions the layouts use. Only a widening save asks again.",
     stepCompartment: "Make a compartment", stepCompartmentHint: "Separate companies, projects or kinds of work so permissions and artifacts do not mix.",
-    stepAI: "Check a usable AI", stepAIHint: "See whether it is signed in or has a contract. For an agent that lists no models, register a model id to make it selectable.",
-    stepAllow: "Allow the AI in the compartment", stepAllowHint: "allow is the broad permission; roles narrow it per role. One LLM in allow is enough to start.",
+    stepAI: "Check the selected agent program", stepAIHint: "See whether it is signed in or has a contract. For an agent that lists no models, register a model id to make it selectable.",
+    stepAllow: "Allow the AI in the compartment", stepAllowHint: "allow is the broad permission; roles narrow it per role. The first LLM in allow is the default.",
     stepExtension: "Register extension panels such as the desk", stepExtensionHint: "Register the extensions the layouts use, look at the change, and accept it. Nothing is run while registering.",
     openStep: "Open",
     allow: "What it may use (allow)", allowHint: "The LLMs and connections this compartment's work may use. Allowing one LLM is enough to start; roles narrow it later.", allowMore: "Others (hosts, ..., comma separated)",
@@ -292,9 +292,9 @@ function home(E, _a, again, go) {
     E.api("GET", `/api/kits${comp ? `?compartment=${encodeURIComponent(comp)}` : ""}`).catch((e) => ({ error: e.message })),
     E.api("GET", "/api/operator").catch((e) => ({ error: e.message })),
     E.api("GET", "/api/llms").catch((e) => ({ error: e.message })),
-    E.api("GET", "/api/labels").catch((e) => ({ error: e.message })),
+    E.api("GET", `/api/guide${comp ? `?compartment=${encodeURIComponent(comp)}` : ""}`).catch((e) => ({ error: e.message })),
     E.api("GET", "/api/extensions").catch((e) => ({ error: e.message })),
-  ]).then(([kits, op, llms, labels, exts]) => {
+  ]).then(([kits, op, llms, guide, exts]) => {
     const items = kits.items || [];
     // Windows' home: a few cards, each straight to its page.
     const cards = items.slice(0, 4).map((k) => E.h("button", { type: "button", class: "home-card", onclick: () => go(`kit:${k.kit}`) },
@@ -314,15 +314,38 @@ function home(E, _a, again, go) {
     for (const p of E.S.desc.problems || []) checks.push({ title: String(p), tone: "danger" });
     // The first-run order, with what is already done checked from cpt's answers rather than
     // remembered by this page.
-    const labelItems = labels.items || [];
-    const llmNames = new Set((labels.names || []).filter((n) => n.kind === "llm").map((n) => n.name));
-    // common is the shared part of every tree, not the person's first work compartment.
-    const hasCompartment = (E.S.desc.compartments || []).some((c) => c !== "common");
-    const hasUsableAI = (llms.detected || []).some((d) => d.found?.usable_by_cpt_run) || (llms.connections || []).some((x) => x.kind === "llm" && !x.builtin);
-    const hasAllowedAI = labelItems.some((l) => l.compartment !== "common" && (l.label?.allow || []).some((n) => llmNames.has(n)));
+    // Evaluate the default connection in the selected compartment, never a union
+    // of one compartment's permission and another agent's installation.
+    const hasCompartment = Boolean(guide.compartment);
+    const chosen = guide.allowed_llms?.[0];
+    const hasAllowedAI = Boolean(chosen);
+    const hasUsableAI = chosen?.program_found === true;
+    const guideTitle = said(E, { ja: "仕事を始める・再開する", en: "Start or resume work" });
+    const hint = said(E, {
+      ja: "AI なしでも作業を登録できます。区画のフォルダで成果物を作り、cpt work list の次の操作を確認します。AI の認証と実行は別途確認してください。",
+      en: "You can start without AI. Create the artifact in the compartment folder and follow cpt work list. Check sign-in and execution separately.",
+    });
+    const nextJa = {
+      root: "空のフォルダに .cpt-root.toml を作り、そこで cpt guide を実行します。",
+      create: "管理ルートで区画を作ります。例　cpt new company-a",
+      select: "対象の区画を選択してください。",
+      allow: "AI を使う場合は cpt llms で接続名を確認し、区画の .label.toml の allow に追加します。",
+      program: "cpt agents で確認し、選択したエージェントをインストールするか、allow を変更します。",
+      extensions: "cpt ext status で変更を確認し、承認できる場合だけ cpt ext accept を実行します。",
+    };
+    const first = guide.error ? E.callout("warning", guideTitle, guide.error) :
+      group(E, guideTitle, hasCompartment ? hint : L.stepCompartmentHint,
+        guide.folder && E.h("code", { text: guide.folder }),
+        guide.manual && E.h("p", { text: said(E, {
+          ja: "再開は cpt work list、新規作成の例は次のとおりです。",
+          en: "Resume with cpt work list or open a new work item.",
+        }) }),
+        guide.manual && E.h("code", { text: guide.manual }),
+        guide.problem && E.callout("warning", L.ai, guide.problem),
+        E.h("p", { text: said(E, { ja: nextJa[guide.stage] || guide.next, en: guide.next }) }));
     const neededExt = [...new Set(Object.values(E.S.desc.config.layout || {}).flatMap((l) => l.panel || []).map((p) => p.use).filter((u) => String(u).startsWith("ext:")).map((u) => u.slice(4)))];
     const extStates = Object.fromEntries((exts.panels || []).map((p) => [p.name, p.state]));
-    const hasExtensions = neededExt.every((n) => extStates[n] === "active");
+    const hasExtensions = !exts.error && guide.extensions_accepted === true && neededExt.every((n) => extStates[n] === "active");
     const step = (done, title, hint, target) => E.h("div", { class: "start-step", "data-done": String(done) },
       E.kb("ui:badge", { label: done ? "✓" : "!", tone: done ? "success" : "warning" }),
       E.h("div", { class: "start-step-copy" }, E.h("strong", { text: title }), E.h("span", { text: hint })),
@@ -331,10 +354,11 @@ function home(E, _a, again, go) {
     const startGroup = hasCompartment && hasUsableAI && hasAllowedAI && hasExtensions ? null : group(E, `${L.startHere} (${L.progress(doneCount, 4)})`, L.startHereHint,
       E.h("div", { class: "start-steps" },
         step(hasCompartment, L.stepCompartment, L.stepCompartmentHint, "compartments"),
-        step(hasUsableAI, L.stepAI, L.stepAIHint, "ai"),
         step(hasAllowedAI, L.stepAllow, L.stepAllowHint, "compartments"),
+        step(hasUsableAI, L.stepAI, L.stepAIHint, "ai"),
         step(hasExtensions, L.stepExtension, L.stepExtensionHint, "ext")));
     wrap.replaceChildren(
+      first,
       ...[startGroup].filter(Boolean),
       kitGroup,
       group(E, L.pending, null, pending || E.kb("ui:text", { text: L.nothingPending, variant: "muted" })),

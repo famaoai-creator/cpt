@@ -26,6 +26,8 @@
         }
       }
     },
+    "extensions_accepted": {"type": ["boolean", "null"], "description": "Separate from the adoption exit code. Null if the approval state could not be read."},
+    "extension_hint": {"type": "string"},
     "all_adopted": { "type": "boolean" },
     "hint": { "type": ["string", "null"] },
     "requires": {

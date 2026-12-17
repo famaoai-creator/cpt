@@ -4,23 +4,17 @@
 
 [10 分で試す](#demo) · [運用リファレンス](docs/operations.md) · [設計と保証範囲](docs/core-model.md) · [公開 API](docs/core-surface.md) · [変更の知らせ](docs/changes/)
 
-監査ログの新しい行では、エージェントの会話 ID を `agent_session` に書きます。以前の `claude_session` の行は、そのまま検証・索引できます。`cpt audit` の出力を読むプログラムは、保存済みの古い行を見るときだけ `claude_session` も読んでください。
+## 初めて使う
 
-会社ごとの予定業務と登録済みの Work を照合し、未登録の業務と登録後の本人介入率を確認するには、[Workflow の集計コマンド](projects/workflow/README.md#予定業務の登録率と本人介入率)を使います。
+まずは [最初の仕事を登録して成果物を受け取る](docs/getting-started.md) をお試しください。架空の数字で要約を作り、提出、レビュー、受理までを体験できます。AI のログインは不要です。
 
-予定リストがなくても、対象会社のフォルダで `cpt-work-coverage --summary company-a` を実行すると、状態別の件数が分かります。`--lifecycle company-a` に切り替えると、[登録経路・本人の操作・受理状況](projects/workflow/README.md#会社ごとに業務の登録経路と受理状況を確認する)を Work ごとに確認できます。
-
-本人が差し戻した業務や、引き渡し失敗後に対応した業務を集計できます。`cpt-work-coverage --propose company-a advisor` で[本人の介入を調べて AI に改善案を依頼](projects/workflow/README.md#本人の介入を調べて-ai-に改善案を依頼する)できます。提案は自動適用しません。
-
-会社別・月別の AI 利用コストは `cpt cost --by compartment,month` で確認できます。[料金表に基づく見積もり](docs/reference/agents.md#使った分とコストcpt-cost)で、定額契約などの実際の請求額とは異なる場合があります。
-
-Codex（GPT-6.3-Astra を含む9モデル）、Claude Code（21モデル）、Grok Build（6モデル）、Antigravity CLI（Gemini 4 を含む10モデル）は、価格ファイルがなくても標準単価で米ドル換算できます。`model-prices.json` に一致する設定があればそちらを優先します。米ドル以外の通貨では標準単価を使いません。月次予算には引き続き価格ファイルが必要です。標準単価を使う場合は `{"models":{}}` と書けます。
-
-単価不明のモデルが混ざる場合も、`cpt cost` の各行の `priced_subtotal` と月次支出には判明分が入ります。`total.complete` が false の場合は `total.unpriced` を確認してください。月次予算を設定した会社では、単価不明の間は起動できません。
-
-既存の `model-prices.json` の基本料金・段階料金に負の単価があると読み込みに失敗します。エラーに示された項目を正しい 0 以上の単価に直してください。`--since` と `--until` には実在する日付を開始日から終了日の順で指定してください。
-
-工程に [`end`](docs/reference/process.md) を書くと、案件が終わったとき（終わりの状態、または `cpt matter abandon`）に cpt がその書き込みを1回頼みます。ソフトウェア工場キットの工程 version 11 はこれで案件の作業ツリーを手放し、コミットしていない変更を先に `work/removed/<案件>.patch` に保存します。固定した後の最初の tick で、それまでに終わった案件の分もまとめて頼みます。先にキットの `release` の規則（[キットの README](kits/software-factory/README.md)）を方針に足してください。足さないと、終わった案件ごとに `cpt queue` で待ちます。
+| 目的 | 入口 |
+|---|---|
+| 対話で設定する | [普段の AI に MCP を接続する](projects/cpt-ai/mcp/SETUP.md) ・ [ローカル AI のオンボーディング](projects/cpt-ai/README.md) |
+| 画面で設定や仕事を確認する | [Console の導入と起動](projects/console/README.md) → 設定のホーム |
+| 端末で次の操作を調べる | `cpt guide` → 区画を選ぶ → `cpt work list` と `cpt queue` |
+| 業務を任せる | [目的別キット一覧](docs/getting-started.md#kits) ・ [会話で依頼する Desk](projects/desk/README.md) |
+| 共有の仕組みを試す | [A 社の資料を B 社に開示する](#demo) |
 
 <a id="demo"></a>
 
@@ -70,6 +64,8 @@ cpt check --as company-b write "$file"
 
 結果は **false** です。`check` は可否を表示するだけで、ファイルの内容は変わりません。`cd -` で元のフォルダに戻れます。サンプルは `$demo` に残ります。
 
+次は [最初の仕事](docs/getting-started.md) へ進むか、[区画ごとの AI 接続](docs/reference/agents.md#run) を設定してください。
+
 ## エージェントを起動する前に
 
 - [API 接続](docs/reference/agents.md#api)の失敗時は、応答本文を表示せず、HTTP ステータスや確認項目を案内します。出力が上限で途切れた場合やツール呼び出しの形式が不正な場合は、その応答のツールを実行しません。互換 API では呼び出しごとに異なる ID、ツール名、JSON オブジェクトの引数を返してください。
@@ -90,6 +86,26 @@ cpt check --as company-b write "$file"
 設定に書く SHA-256 のピン（`tool-runtimes/*.json` の `sha256`、`filters.toml`・`judges.toml`・`sources.toml`・`loops.toml`・`backup.toml` の `[put.*]` の `sha256`、ラベルの `[process.*]` の `sha256`、`connections.toml` の `adapter_sha256`・`driver_sha256`、Console の `ext/console.toml` の `sha256`・`check_sha256`、`cpt ext accept --sha256`）は、16進64桁を大文字でも小文字でも受け付け、小文字にそろえて扱います（Windows の `Get-FileHash` の出力をそのまま貼れます）。16進64桁でないピンは、そのキーを名指しする `64 hex digits` のエラーで読み込まれません。
 
 人向けの操作が拒否されたときは `cpt caller` の `unclear` を確認します。`launches` なら管理ルートの印と監査ディレクトリの種類・読み取り権限を、`parents` なら OS が親プロセスを照会できるかを確認してください。`.cpt` が通常ファイルやリンク切れになっている場合は、元の監査ディレクトリを復旧してください。判定できない間はセッションとして扱います。
+
+## 既存の環境を更新するとき
+
+監査ログの新しい行では、エージェントの会話 ID を `agent_session` に書きます。以前の `claude_session` の行は、そのまま検証・索引できます。`cpt audit` の出力を読むプログラムは、保存済みの古い行を見るときだけ `claude_session` も読んでください。
+
+会社ごとの予定業務と登録済みの Work を照合し、未登録の業務と登録後の本人介入率を確認するには、[Workflow の集計コマンド](projects/workflow/README.md#予定業務の登録率と本人介入率)を使います。
+
+予定リストがなくても、対象会社のフォルダで `cpt-work-coverage --summary company-a` を実行すると、状態別の件数が分かります。`--lifecycle company-a` に切り替えると、[登録経路・本人の操作・受理状況](projects/workflow/README.md#会社ごとに業務の登録経路と受理状況を確認する)を Work ごとに確認できます。
+
+本人が差し戻した業務や、引き渡し失敗後に対応した業務を集計できます。`cpt-work-coverage --propose company-a advisor` で[本人の介入を調べて AI に改善案を依頼](projects/workflow/README.md#本人の介入を調べて-ai-に改善案を依頼する)できます。提案は自動適用しません。
+
+会社別・月別の AI 利用コストは `cpt cost --by compartment,month` で確認できます。[料金表に基づく見積もり](docs/reference/agents.md#使った分とコストcpt-cost)で、定額契約などの実際の請求額とは異なる場合があります。
+
+Codex（GPT-6.3-Astra を含む9モデル）、Claude Code（21モデル）、Grok Build（6モデル）、Antigravity CLI（Gemini 4 を含む10モデル）は、価格ファイルがなくても標準単価で米ドル換算できます。`model-prices.json` に一致する設定があればそちらを優先します。米ドル以外の通貨では標準単価を使いません。月次予算には引き続き価格ファイルが必要です。標準単価を使う場合は `{"models":{}}` と書けます。
+
+単価不明のモデルが混ざる場合も、`cpt cost` の各行の `priced_subtotal` と月次支出には判明分が入ります。`total.complete` が false の場合は `total.unpriced` を確認してください。月次予算を設定した会社では、単価不明の間は起動できません。
+
+既存の `model-prices.json` の基本料金・段階料金に負の単価があると読み込みに失敗します。エラーに示された項目を正しい 0 以上の単価に直してください。`--since` と `--until` には実在する日付を開始日から終了日の順で指定してください。
+
+工程に [`end`](docs/reference/process.md) を書くと、案件が終わったとき（終わりの状態、または `cpt matter abandon`）に cpt がその書き込みを1回頼みます。ソフトウェア工場キットの工程 version 11 はこれで案件の作業ツリーを手放し、コミットしていない変更を先に `work/removed/<案件>.patch` に保存します。固定した後の最初の tick で、それまでに終わった案件の分もまとめて頼みます。先にキットの `release` の規則（[キットの README](kits/software-factory/README.md)）を方針に足してください。足さないと、終わった案件ごとに `cpt queue` で待ちます。
 
 ## 名前からパスへ
 

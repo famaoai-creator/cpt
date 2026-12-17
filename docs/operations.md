@@ -4,8 +4,10 @@
 
 ## 最初の設定
 
+初回は [最初の仕事](getting-started.md) から始められます。`cpt guide` は管理ルートや作業区画がない段階でも使えます。既存環境では `cpt guide --compartment company-a`、導入済みのキットは `--kit meeting-minutes` も加えて確認します。
+
 1. [管理ツリーとラベル](reference/access.md#layout)を確認し、顧客ごとに区画を用意します。
-2. [契約](reference/access.md#agreement)に開示先と範囲を指定します。`cpt check` で共有対象と範囲外の両方を確認します。
+2. 共有する場合のみ、[契約](reference/access.md#agreement)に開示先と範囲を指定します。`cpt check` で共有対象と範囲外の両方を確認します。
 3. [接続先](reference/network.md#allow)を必要なものに絞り、[隔離の限界](reference/agents.md#limits)を確認してから [`cpt run`](reference/agents.md#run) で起動します。
 4. 判断を任せる場合は、[統制と規則](reference/autonomy.md#policy)を確認し、まず shadow で人の判断と比較します。
 
@@ -15,7 +17,7 @@
 |---|---|---|
 | どの区画に属するか | `cpt which <path>` | [所属と読み書き](reference/access.md#rules) |
 | 何が回答を待っているか | `cpt queue` | [質問への回答](reference/queue.md#ask) |
-| どの作業に対応が必要か | `cpt work list --status open` | [再試行と確認待ち](reference/work.md#run-work) |
+| どの作業に対応が必要か | `cpt work list`（提出済みは `--status delivered`） | [再試行と確認待ち](reference/work.md#run-work) |
 | 案件がどこで止まったか | `cpt matter list` | [工程と遷移](reference/process.md#matter) |
 | 書き込みが完了したか | `cpt act list` | [結果不明の扱い](reference/process.md#act) |
 | 規則が何を決めたか | `cpt autonomy digest` | [判断の委任](reference/autonomy.md) |

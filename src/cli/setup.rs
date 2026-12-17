@@ -611,3 +611,84 @@ pub(crate) fn config_cmd(rest: &[&str], env_session: Option<&str>) -> Result<Exi
         _ => Err(usage_of(&["config"])),
     }
 }
+
+/// Local observations only. Never sign in, run a probe, write a baseline or interpret
+/// a configured agent as proof of a working account.
+pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
+    operator_program("cpt guide", env_session)?;
+    let (words, flags) = flags_of(args, &["compartment", "kit"], "cpt guide")?;
+    if !words.is_empty() || args.len() != flags.len() * 2 {
+        return Err(usage_of(&["guide"]));
+    }
+    let Some(root) = find_root(cwd) else {
+        print_json("cpt.guide/1", &json!({"stage":"root", "next":"Choose an empty folder for your tree, create .cpt-root.toml there, then run cpt guide."}));
+        return Ok(ExitCode::SUCCESS);
+    };
+    let all = cpt::intake::compartments(&root)?;
+    let names: Vec<_> = all.iter().filter(|c| !c.id.is_common()).map(|c| c.id.as_str()).collect();
+    let selected = match flags.get("compartment") {
+        Some(name) => Some(
+            all.iter()
+                .find(|c| c.id.as_str() == name && !c.id.is_common())
+                .ok_or_else(|| CptError::not_found(format!("'{name}' is not an active work compartment: run cpt guide at the root")))?,
+        ),
+        None => all.iter().find(|c| !c.id.is_common() && (cwd.starts_with(&c.dir) || names.len() == 1)),
+    };
+    let mut out = json!({"managed_root":root,"compartments":names,"common":all.iter().any(|c| c.id.is_common())});
+    let Some(c) = selected else {
+        let (stage, next) = if names.is_empty() { ("create", "At the root: cpt new company-a") } else { ("select", "cpt guide --compartment <name>") };
+        out["stage"] = json!(stage);
+        out["next"] = json!(next);
+        print_json("cpt.guide/1", &out);
+        return Ok(ExitCode::SUCCESS);
+    };
+    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let accepted = cpt::ext::preview(&config, &state)?.accepted;
+    let mut stage = "allow";
+    let mut next = "cpt llms (choose a connection, then add its name to allow in this folder's .label.toml)";
+    let mut ai = Vec::new();
+    match cpt::connect::Connections::load(&config).and_then(|defs| defs.resolve(&c.label)) {
+        Err(e) => {
+            out["problem"] = json!(e);
+            stage = "connections";
+            next = "cpt connections check";
+        }
+        Ok(allowed) => {
+            for (name, kind) in allowed {
+                if let cpt::connect::Kind::Llm { agent, .. } = kind {
+                    let installed = cpt::adapter::for_agent(agent).map(|a| cpt::adapter::program_path(a).is_some());
+                    if ai.is_empty() {
+                        (stage, next) = if installed == Some(false) {
+                            ("program", "cpt agents (install the selected agent or change allow)")
+                        } else {
+                            ("plan", "cpt run --print")
+                        };
+                    }
+                    ai.push(json!({"connection":name,"agent":agent.name(),"program_found":installed}));
+                }
+            }
+        }
+    }
+    let kit_command;
+    if let Some(name) = flags.get("kit") {
+        let st = cpt::kit::status(&root, &config, name, Some(c))?;
+        out["kit"] = json!({"name":name,"all_adopted":st["all_adopted"],"missing_required":st["missing_required"]});
+        if st["all_adopted"] != true || st["requires_satisfied"] != true {
+            stage = "kit";
+            kit_command = format!("cpt kit status {name} --compartment {}", c.id);
+            next = &kit_command;
+        }
+    }
+    let (stage, next) = if accepted { (stage, next.to_owned()) } else { ("extensions", "cpt ext status (review changes before cpt ext accept)".to_owned()) };
+    out["folder"] = json!(c.dir);
+    out["compartment"] = json!(c.id);
+    out["extensions_accepted"] = json!(accepted);
+    out["allowed_llms"] = json!(ai);
+    out["stage"] = json!(stage);
+    out["next"] = json!(next);
+    out["manual"] = json!("cpt work open --goal 'First summary' --artifact work/summary.md");
+    out["scope"] = json!("Setup only. Sign-in, model access and execution are untested.");
+    print_json("cpt.guide/1", &out);
+    Ok(ExitCode::SUCCESS)
+}
