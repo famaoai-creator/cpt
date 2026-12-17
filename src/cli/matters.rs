@@ -420,6 +420,42 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             print_json("cpt.kit-upgrade/1", &v);
             Ok(ExitCode::SUCCESS)
         }
+        ["pack", dir, rest @ ..] => {
+            let (_, flags) = flags_of(rest, &["publisher"], "cpt kit pack")?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let v = cpt::kit::index::pack(&state, Path::new(dir), flags.get("publisher").map(String::as_str))?;
+            print_json("cpt.kit-pack/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
+        ["publish", dir, rest @ ..] => {
+            let (_, flags) = flags_of(rest, &["to", "publisher"], "cpt kit publish")?;
+            let index = flags.get("to").ok_or("--to <index> is required: the index in kit-indexes.toml this goes to")?;
+            // Filters, provenance and the decision's record are a tree's machinery, as in fetch.
+            let root = root_of(None, cwd)?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let k = cpt::kit::load(std::path::Path::new(dir)).map_err(CptError::from)?.0;
+            // The artifact first (packed is content-addressed, so publish reuses this one):
+            // the decision's context can then carry what a rule or the person looks at —
+            // the hash that goes out, the files it holds, the index it goes to.
+            let packed = cpt::kit::index::pack(&state, std::path::Path::new(dir), flags.get("publisher").map(String::as_str))?;
+            let sha = packed["sha256"].as_str().ok_or("pack answers no sha256")?;
+            let files = packed["files"].as_u64().unwrap_or_default() as u32;
+            let subject = format!("{index}/{}@{}/{}", k.name, k.version, &sha[..12]);
+            let a = cpt::autonomy::Ask {
+                decision: "publish",
+                compartment: "*",
+                subject: &subject,
+                what: index,
+                to: Some(index),
+                files: Some(files),
+                ..Default::default()
+            };
+            let (by, _) = person_or_rule("cpt kit publish", &a, env_session, &root, None)?;
+            let publishing = cpt::kit::index::Publishing { index, by: &by, publisher: flags.get("publisher").map(String::as_str), decided_of: Some(sha) };
+            let v = cpt::kit::index::publish(&root, &config, &state, std::path::Path::new(dir), publishing)?;
+            print_json("cpt.kit-publish/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
         ["search", index, query] => {
             let candidates = cpt::kit::index::search(&config, index, query)?;
             print_json("cpt.kit-search/1", &json!({ "index": index, "query": query, "candidates": candidates }));
@@ -428,10 +464,11 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         ["fetch", index, spec, rest @ ..] => {
             let (_, flags) = flags_of(rest, &["hash"], "cpt kit fetch")?;
             let spec = cpt::kit::index::Spec::parse(spec, flags.get("hash").map(String::as_str))?;
-            let root = root_of(None, cwd).ok();
+            // The filters that screen what comes in are a tree's machinery, as in cpt filter check.
+            let root = root_of(None, cwd)?;
             let state = state_dir().ok_or("HOME is not set")?;
             let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
-            let v = cpt::kit::index::fetch(root.as_deref(), &config, &state, index, &spec, &by)?;
+            let v = cpt::kit::index::fetch(&root, &config, &state, index, &spec, &by)?;
             print_json("cpt.kit-fetch/1", &v);
             Ok(ExitCode::SUCCESS)
         }

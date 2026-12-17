@@ -83,10 +83,14 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
   cpt kit fork <name> <file> [--as <name>]    copy a process or program for one's own customization;
                                            a skill is recorded as edited in place. cpt kit diff <name> shows drift
   cpt kit upgrade <name> <dir>             move between versions without breaking pins in use
+  cpt kit pack <dir> [--publisher <text>]   build an artifact of a kit, verified, at <state>/kit-packs/<hash>
   cpt kit search <index> <query>           the candidates a kit index claims (kit-indexes.toml)
   cpt kit fetch <index> <name>@<version> [--hash <sha256>]
                                            fetch an artifact, verified against its manifest and hash
-  cpt filter check <c> <file> [--stage intake|fact|act|send]
+  cpt kit publish <dir> --to <index> [--publisher <text>]
+                                           pack, screen and carry a kit to an index: a disclosure
+                                           that cannot be taken back  [person or publish rule]
+  cpt filter check <c> <file> [--stage intake|fact|act|send|promote|kit]
                                            what cpt's filters say about a content (filters.toml)
   cpt filter list [--compartment <c>]          what filters flagged, hold or refused
   cpt filter pass <c> <sha256> --reason <text>  let held content through  [person or filter rule]
