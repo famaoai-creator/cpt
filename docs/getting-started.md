@@ -23,6 +23,12 @@ cpt guide
 - **AI と相談しながら進める**場合は [MCP の設定](../projects/cpt-ai/mcp/SETUP.md) か [ローカルランナー](../projects/cpt-ai/README.md) を使います。`/status` はモデルを呼ばずに環境を確認できます。
 - **画面で進める**場合は [Console](../projects/console/README.md) を別途導入し、管理ルートで `cpt-console init`、`cpt-console check`、`cpt-console gui` の順に実行します。設定のホームで区画ごとの準備状況を、作業画面で成果物を確認できます。
 
+### 案内が進まないとき
+
+- `select` では `compartments` から作業先を選び、`cpt guide --compartment company-a` のように指定します。入れ子の区画では、今いる場所に最も近い有効なラベルを使います。案内の `folder` に移動してから作業してください。
+- `connections` では、手元の端末で `cpt connections list` を実行し、区画の `allow` と照合します。設定エラーの詳細に設定値が含まれ得るので、出力をそのまま AI に渡さないでください。
+- `install` は指定したキットが未導入です。[キットの手順](#kits)で配置先と必要な区画を確認します。
+
 ## 2. 成果物を作って提出する
 
 ```sh

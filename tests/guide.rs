@@ -71,3 +71,38 @@ fn kit_setup_and_approval_are_separate() {
     let works = run(&["work", "list", "--compartment", "a"]);
     assert!(works.contains("minutes@1"), "{works}");
 }
+
+#[test]
+fn nearest_label_wins_and_invalid_nesting_never_falls_back() {
+    let t = Tree::new();
+    t.label("outer", "a", "inner = ['inner']").label("outer/inner", "z", "").label("common", "common", "");
+    assert_eq!(guide(&t, "outer/inner", &[])["compartment"], "z");
+    assert_eq!(guide(&t, "common", &[])["stage"], "select");
+    t.label("outer", "a", "");
+    assert!(!t.cpt("outer/inner").arg("guide").output().unwrap().status.success());
+    assert_eq!(guide(&t, "common", &[])["stage"], "select");
+}
+
+#[test]
+fn diagnose_connections_without_returning_config_lines_or_waiting_for_stdin() {
+    let t = Tree::new();
+    t.label("a", "a", "");
+    std::fs::write(t.config.join("connections.toml"), "token = 'PRIVATE_EXAMPLE").unwrap();
+    let answer = guide(&t, "a", &[]);
+    assert!(!answer.to_string().contains("PRIVATE_EXAMPLE"));
+    assert_eq!(answer["stage"], "connections");
+    assert_eq!(answer["next"], "cpt connections list");
+    assert_eq!(answer["extensions_accepted"], false);
+}
+
+#[test]
+fn keep_requested_kit_through_selection_and_missing_install() {
+    let t = Tree::new();
+    t.labels(&[("a", ""), ("b", "")]);
+    let args = ["--kit", "meeting-minutes"];
+    assert!(guide(&t, "", &args)["next"].as_str().unwrap().ends_with("--kit meeting-minutes"));
+    let answer = guide(&t, "b", &args);
+    assert_eq!(answer["stage"], "install");
+    assert_eq!(answer["requested_kit"], "meeting-minutes");
+    assert!(!t.cpt("a").args(["guide", "--kit", "../other"]).output().unwrap().status.success());
+}

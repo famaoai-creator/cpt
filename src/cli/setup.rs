@@ -617,7 +617,7 @@ pub(crate) fn config_cmd(rest: &[&str], env_session: Option<&str>) -> Result<Exi
 pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt guide", env_session)?;
     let (words, flags) = flags_of(args, &["compartment", "kit"], "cpt guide")?;
-    if !words.is_empty() || args.len() != flags.len() * 2 {
+    if !words.is_empty() || args.len() != flags.len() * 2 || flags.get("kit").is_some_and(|name| !cpt::process::name_ok(name)) {
         return Err(usage_of(&["guide"]));
     }
     let Some(root) = find_root(cwd) else {
@@ -632,11 +632,26 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
                 .find(|c| c.id.as_str() == name && !c.id.is_common())
                 .ok_or_else(|| CptError::not_found(format!("'{name}' is not an active work compartment: run cpt guide at the root")))?,
         ),
-        None => all.iter().find(|c| !c.id.is_common() && (cwd.starts_with(&c.dir) || names.len() == 1)),
+        None => {
+            // Use the same label as work and run. Never fall back to an outer
+            // compartment when a nested label is invalid, shared or inactive.
+            match locate(cwd, cwd).map_err(|_| CptError::refused("Cannot resolve this folder. Check its labels locally with cpt which ."))?.location {
+                Location::Compartment { label_dir, .. } => all.iter().find(|c| !c.id.is_common() && c.dir == label_dir),
+                Location::Unlabeled { .. } if names.len() == 1 => all.iter().find(|c| !c.id.is_common()),
+                _ => None,
+            }
+        }
     };
     let mut out = json!({"managed_root":root,"compartments":names,"common":all.iter().any(|c| c.id.is_common())});
+    if let Some(name) = flags.get("kit") {
+        out["requested_kit"] = json!(name);
+    }
     let Some(c) = selected else {
-        let (stage, next) = if names.is_empty() { ("create", "At the root: cpt new company-a") } else { ("select", "cpt guide --compartment <name>") };
+        let (stage, mut next) =
+            if names.is_empty() { ("create", "At the root: cpt new company-a".to_owned()) } else { ("select", "cpt guide --compartment <name>".to_owned()) };
+        if let Some(name) = flags.get("kit").filter(|_| stage == "select") {
+            next.push_str(&format!(" --kit {name}"));
+        }
         out["stage"] = json!(stage);
         out["next"] = json!(next);
         print_json("cpt.guide/1", &out);
@@ -645,19 +660,21 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
     let config = config_dir().ok_or("HOME is not set")?;
     let state = state_dir().ok_or("HOME is not set")?;
     let accepted = cpt::ext::preview(&config, &state)?.accepted;
+    let exe = std::env::current_exe().ok();
     let mut stage = "allow";
     let mut next = "cpt llms (choose a connection, then add its name to allow in this folder's .label.toml)";
     let mut ai = Vec::new();
     match cpt::connect::Connections::load(&config).and_then(|defs| defs.resolve(&c.label)) {
-        Err(e) => {
-            out["problem"] = json!(e);
+        Err(_) => {
+            // Parser errors can quote whole config lines. This answer is shared with MCP.
+            out["problem"] = json!("Cannot resolve connections. Check connections.toml, generation registrations and this label's allow list locally.");
             stage = "connections";
-            next = "cpt connections check";
+            next = "cpt connections list";
         }
         Ok(allowed) => {
             for (name, kind) in allowed {
                 if let cpt::connect::Kind::Llm { agent, .. } = kind {
-                    let installed = cpt::adapter::for_agent(agent).map(|a| cpt::adapter::program_path(a).is_some());
+                    let installed = cpt::adapter::for_agent(agent).map(|a| cpt::adapter::program_to_run(a, exe.as_deref()).is_ok());
                     if ai.is_empty() {
                         (stage, next) = if installed == Some(false) {
                             ("program", "cpt agents (install the selected agent or change allow)")
@@ -672,15 +689,27 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
     }
     let kit_command;
     if let Some(name) = flags.get("kit") {
-        let st = cpt::kit::status(&root, &config, name, Some(c))?;
-        out["kit"] = json!({"name":name,"all_adopted":st["all_adopted"],"missing_required":st["missing_required"]});
-        if st["all_adopted"] != true || st["requires_satisfied"] != true {
-            stage = "kit";
-            kit_command = format!("cpt kit status {name} --compartment {}", c.id);
+        let manifest = config.join(cpt::kit::DIR).join(name).join("kit.toml");
+        if matches!(manifest.try_exists(), Ok(false)) {
+            stage = "install";
+            kit_command = format!("cpt kit check <path-to-{name}> (then review and install it with cpt kit install <path-to-{name}>)");
             next = &kit_command;
+        } else {
+            let st =
+                cpt::kit::status(&root, &config, name, Some(c)).map_err(|_| CptError::refused("Cannot inspect this kit. Check cpt kit status locally."))?;
+            out["kit"] = json!({"name":name,"all_adopted":st["all_adopted"],"missing_required":st["missing_required"]});
+            if st["all_adopted"] != true || st["requires_satisfied"] != true {
+                stage = "kit";
+                kit_command = format!("cpt kit status {name} --compartment {}", c.id);
+                next = &kit_command;
+            }
         }
     }
-    let (stage, next) = if accepted { (stage, next.to_owned()) } else { ("extensions", "cpt ext status (review changes before cpt ext accept)".to_owned()) };
+    let (stage, next) = if accepted || matches!(stage, "connections" | "install") {
+        (stage, next.to_owned())
+    } else {
+        ("extensions", "cpt ext status (review changes before cpt ext accept)".to_owned())
+    };
     out["folder"] = json!(c.dir);
     out["compartment"] = json!(c.id);
     out["extensions_accepted"] = json!(accepted);
