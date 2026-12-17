@@ -1,0 +1,133 @@
+{
+  "schema": "cpt.console-project-panel/1",
+  "project": "ops",
+  "kind": "form",
+  "form": {
+    "file": "ext/ops.toml",
+    "title": {
+      "ja": "Outer Loop (cpt-ops)",
+      "en": "Outer Loop (cpt-ops)"
+    },
+    "description": {
+      "ja": "ゴール収束・自己修復・改善起票の設定です。保存すると承認待ちになり、cpt ext accept で有効になります。",
+      "en": "Settings for goal reconciliation, 3-class self-healing, and improvement issue filing. Saving waits for cpt ext accept."
+    },
+    "schema": {
+      "type": "object",
+      "required": ["root"],
+      "properties": {
+        "root": {
+          "type": "string",
+          "x-order": 10,
+          "x-path": true,
+          "title": {
+            "ja": "管理ツリーのルート",
+            "en": "Managed tree root"
+          },
+          "description": {
+            "ja": "cpt 管理ツリーの絶対パス",
+            "en": "Absolute path of the cpt managed tree"
+          }
+        },
+        "max_repairs_per_target": {
+          "type": "integer",
+          "x-order": 20,
+          "minimum": 1,
+          "maximum": 20,
+          "default": 3,
+          "title": {
+            "ja": "対象ごとの最大自動修復回数",
+            "en": "Max auto-repairs per target"
+          }
+        },
+        "repair_cooldown_seconds": {
+          "type": "integer",
+          "x-order": 30,
+          "minimum": 0,
+          "maximum": 86400,
+          "default": 300,
+          "title": {
+            "ja": "修復クールダウン秒数",
+            "en": "Repair cooldown seconds"
+          }
+        },
+        "shadow_promote_min_agreed": {
+          "type": "integer",
+          "x-order": 40,
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 10,
+          "title": {
+            "ja": "shadow 昇格提案の最小連続一致数",
+            "en": "Min consecutive agreements for shadow promotion"
+          }
+        },
+        "auto_unhold_scopes": {
+          "type": "array",
+          "x-order": 50,
+          "default": ["loop:"],
+          "items": {
+            "type": "string"
+          },
+          "title": {
+            "ja": "自動解除を許可する breaker hold スコープ",
+            "en": "Allowed auto-unhold breaker scopes"
+          }
+        },
+        "enable_dialog": {
+          "type": "boolean",
+          "x-order": 60,
+          "default": true,
+          "title": {
+            "ja": "人への確認通知（cpt dialog）を有効にする",
+            "en": "Enable person escalation via cpt dialog"
+          }
+        },
+        "browser_compartment": {
+          "type": "string",
+          "x-order": 70,
+          "x-choices-from": "compartments",
+          "title": {
+            "ja": "ブラウザ承認用コンパートメント",
+            "en": "Browser approval compartment"
+          }
+        },
+        "improve_compartment": {
+          "type": "string",
+          "x-order": 80,
+          "x-choices-from": "compartments",
+          "title": {
+            "ja": "改善起票先のコンパートメント",
+            "en": "Improvement target compartment"
+          }
+        },
+        "improve_source": {
+          "type": "string",
+          "x-order": 81,
+          "title": {
+            "ja": "改善起票先の intake ソース名",
+            "en": "Improvement intake source name"
+          }
+        },
+        "planner_compartment": {
+          "type": "string",
+          "x-order": 90,
+          "x-choices-from": "compartments",
+          "title": {
+            "ja": "読み取り専用プランナー用コンパートメント",
+            "en": "Read-only planner compartment"
+          }
+        },
+        "planner_role": {
+          "type": "string",
+          "x-order": 91,
+          "x-choices-from": "roles",
+          "title": {
+            "ja": "読み取り専用プランナーのロール",
+            "en": "Read-only planner role"
+          }
+        }
+      }
+    }
+  }
+}

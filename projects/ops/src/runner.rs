@@ -1,13 +1,16 @@
 //! High-level outer-loop orchestration (`say`, `tick`, `goals`, `status`, `init-snippets`).
 
-use crate::model::{ActionOutcome, Goal, GoalStatus, OutcomeStatus, PlanAction, RepairClass, RepairEvent, Settings, TickReport, LEASE_TTL_SECONDS};
+use crate::model::{
+    validate_goal_text, ActionOutcome, Goal, GoalStatus, OutcomeStatus, PlanAction, RepairClass, RepairEvent, Settings, TickReport, LEASE_TTL_SECONDS,
+};
 use crate::observe::{observe_tree, Observation};
 use crate::planner::plan_goal;
 use crate::reconcile::{execute_action, OpsBackend};
-use crate::repair::diagnose;
-use crate::store::StateStore;
+use crate::repair::{diagnose, fingerprint};
+use crate::store::{update_state, StateStore};
 use cpt_client::Cpt;
 use serde_json::{json, Value};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 /// Register a new goal, compile its plan, optionally reconcile live, and persist to the operator store.
@@ -20,31 +23,43 @@ pub fn say(
     dry_run: bool,
     now: i64,
 ) -> Result<Value, String> {
-    let text = goal_text.trim();
-    if text.is_empty() {
-        return Err("goal text cannot be empty".into());
-    }
-    let obs = observe_tree(cpt);
-    let mut state = store.load_state()?;
-    let goal_id = state.allocate_goal_id();
-    let (kind, desired, plan, mut warnings) = plan_goal(cpt, &goal_id, text, &obs, settings);
+    let text = validate_goal_text(goal_text)?;
+    let mut obs = observe_tree(cpt);
+    let live = !dry_run;
+
+    let (goal_id, mut working_state, base_drops, base_issues, base_repairs) = if live {
+        let mut allocated = String::new();
+        let snap = update_state(store, |s| {
+            allocated = s.allocate_goal_id();
+            Ok(())
+        })?;
+        let bd = snap.delivered_drops.clone();
+        let bi = snap.filed_issues.clone();
+        let br = snap.repair_counts.clone();
+        (allocated, snap, bd, bi, br)
+    } else {
+        let mut s = store.load_state()?;
+        let allocated = s.allocate_goal_id();
+        (allocated, s, BTreeMap::new(), BTreeMap::new(), BTreeMap::new())
+    };
+
+    let (kind, desired, plan, mut warnings) = plan_goal(cpt, &goal_id, &text, &obs, settings);
     warnings.extend(obs.warnings.clone());
 
-    let live = !dry_run;
     let mut outcomes = Vec::new();
     for action in &plan.actions {
-        outcomes.push(execute_action(action, &obs, &mut state, settings, backend, live, now));
+        outcomes.push(execute_action(action, &mut obs, &mut working_state, settings, backend, live, now));
     }
 
     let status = derive_goal_status(&outcomes, &plan.person_needs);
     let mut goal = Goal {
         id: goal_id,
-        text: text.to_owned(),
+        text,
         kind,
         status,
         desired,
         person_needs: plan.person_needs.clone(),
-        linked_works: Default::default(),
+        linked_works: BTreeMap::new(),
         last_note: Some(plan.summary.clone()),
         created_at: now,
         updated_at: now,
@@ -59,9 +74,30 @@ pub fn say(
         "warnings": warnings,
     });
 
-    if live || !state.goals.iter().any(|g| g.id == goal.id) {
-        state.goals.push(goal);
-        store.save_state(&state)?;
+    if live {
+        let new_drops = working_state.delivered_drops;
+        let new_issues = working_state.filed_issues;
+        let new_repairs = working_state.repair_counts;
+        update_state(store, |latest| {
+            latest.goals.push(goal.clone());
+            for (k, v) in &new_drops {
+                if !base_drops.contains_key(k) {
+                    latest.delivered_drops.insert(k.clone(), *v);
+                }
+            }
+            for (k, v) in &new_issues {
+                if !base_issues.contains_key(k) {
+                    latest.filed_issues.insert(k.clone(), *v);
+                }
+            }
+            for (k, v) in &new_repairs {
+                if base_repairs.get(k) != Some(v) {
+                    latest.repair_counts.insert(k.clone(), v.clone());
+                }
+            }
+            latest.prune_maps(now);
+            Ok(())
+        })?;
     }
 
     Ok(result)
@@ -81,9 +117,14 @@ pub fn tick(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &dy
 }
 
 fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &dyn OpsBackend, live: bool, now: i64) -> Result<TickReport, String> {
-    let obs = observe_tree(cpt);
+    let mut obs = observe_tree(cpt);
     let mut state = store.load_state()?;
+    let base_drops = state.delivered_drops.clone();
+    let base_issues = state.filed_issues.clone();
+    let base_repairs = state.repair_counts.clone();
+
     let mut reconcile_outcomes = Vec::new();
+    let mut goal_updates: Vec<(String, GoalStatus, BTreeMap<String, String>)> = Vec::new();
     let mut goals_checked = 0usize;
 
     let goal_indices: Vec<usize> =
@@ -95,12 +136,12 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
         let mut goal_outcomes = Vec::new();
 
         for name in &desired.compartments {
-            goal_outcomes.push(execute_action(&PlanAction::EnsureCompartment { name: name.clone() }, &obs, &mut state, settings, backend, live, now));
+            goal_outcomes.push(execute_action(&PlanAction::EnsureCompartment { name: name.clone() }, &mut obs, &mut state, settings, backend, live, now));
         }
         if let Some(sched) = &desired.intake_schedule {
             goal_outcomes.push(execute_action(
                 &PlanAction::EnsureIntakeSchedule { every_seconds: sched.every_seconds },
-                &obs,
+                &mut obs,
                 &mut state,
                 settings,
                 backend,
@@ -109,7 +150,7 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
             ));
         }
         for lp in &desired.loops {
-            goal_outcomes.push(execute_action(&PlanAction::EnsureLoop { desired: lp.clone() }, &obs, &mut state, settings, backend, live, now));
+            goal_outcomes.push(execute_action(&PlanAction::EnsureLoop { desired: lp.clone() }, &mut obs, &mut state, settings, backend, live, now));
         }
         for drop in &desired.intake_drops {
             goal_outcomes.push(execute_action(
@@ -119,7 +160,7 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
                     name: drop.name.clone(),
                     text: drop.text.clone(),
                 },
-                &obs,
+                &mut obs,
                 &mut state,
                 settings,
                 backend,
@@ -135,7 +176,7 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
                     artifact: w.artifact.clone(),
                     reference: w.reference.clone(),
                 },
-                &obs,
+                &mut obs,
                 &mut state,
                 settings,
                 backend,
@@ -145,18 +186,16 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
         }
 
         let new_status = derive_goal_status(&goal_outcomes, &state.goals[idx].person_needs);
-        if live {
-            state.goals[idx].status = new_status;
-            state.goals[idx].updated_at = now;
-            let mut goal_copy = state.goals[idx].clone();
-            link_works_from_obs(&mut goal_copy, &obs);
-            state.goals[idx] = goal_copy;
-        }
+        let mut goal_copy = state.goals[idx].clone();
+        link_works_from_obs(&mut goal_copy, &obs);
+        goal_updates.push((goal_copy.id.clone(), new_status, goal_copy.linked_works));
         reconcile_outcomes.extend(goal_outcomes);
     }
 
     let (diagnoses, suggestions) = diagnose(&obs, &state, settings, now);
+    let active_targets: BTreeSet<String> = diagnoses.iter().map(|d| d.target.clone()).collect();
     let mut repair_outcomes = Vec::new();
+    let mut new_repair_events = Vec::new();
 
     for d in &diagnoses {
         let out = match d.class {
@@ -164,7 +203,7 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
                 if let Some(strategy) = &d.strategy {
                     execute_action(
                         &PlanAction::RepairAndRetry { target: d.target.clone(), strategy: strategy.clone(), reason: d.reason.clone() },
-                        &obs,
+                        &mut obs,
                         &mut state,
                         settings,
                         backend,
@@ -176,14 +215,14 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
                 }
             }
             RepairClass::Class2ImprovementIssue => {
-                let fp = d.fingerprint.clone().unwrap_or_else(|| crate::repair::fingerprint("issue", &d.target, &d.reason));
+                let fp = d.fingerprint.clone().unwrap_or_else(|| fingerprint("issue", &d.target, &d.reason));
                 if let (Some(comp), Some(src)) = (&settings.improve_compartment, &settings.improve_source) {
                     let name = format!("ops-{}.md", &fp[..12]);
                     let title = format!("[cpt-ops] {}", d.target);
                     let body = format!("target: {}\ncompartment: {}\nreason: {}", d.target, d.compartment.as_deref().unwrap_or("-"), d.reason);
                     execute_action(
                         &PlanAction::FileImprovementIssue { compartment: comp.clone(), source: src.clone(), name, title, body, fingerprint: fp },
-                        &obs,
+                        &mut obs,
                         &mut state,
                         settings,
                         backend,
@@ -197,7 +236,7 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
                             title: format!("改善対応が必要です ({})", d.target),
                             hint: format!("{}（improve_compartment / improve_source 未設定のため通知）", d.reason),
                         },
-                        &obs,
+                        &mut obs,
                         &mut state,
                         settings,
                         backend,
@@ -207,14 +246,14 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
                 }
             }
             RepairClass::Class3EscalatePerson => {
-                let fp = d.fingerprint.clone().unwrap_or_else(|| crate::repair::fingerprint("escalate", &d.target, &d.reason));
+                let fp = d.fingerprint.clone().unwrap_or_else(|| fingerprint("escalate", &d.target, &d.reason));
                 execute_action(
                     &PlanAction::AskPerson {
                         key: format!("escalate:{}", &fp[..12]),
                         title: format!("人の確認が必要です ({})", d.target),
                         hint: d.reason.clone(),
                     },
-                    &obs,
+                    &mut obs,
                     &mut state,
                     settings,
                     backend,
@@ -225,7 +264,7 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
         };
 
         if live && matches!(out.status, OutcomeStatus::Applied | OutcomeStatus::NeedsPerson | OutcomeStatus::Failed) {
-            state.push_repair_event(RepairEvent { at: now, target: d.target.clone(), class: d.class, status: out.status.clone(), detail: out.detail.clone() });
+            new_repair_events.push(RepairEvent { at: now, target: d.target.clone(), class: d.class, status: out.status.clone(), detail: out.detail.clone() });
         }
         repair_outcomes.push(out);
     }
@@ -243,8 +282,43 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
     };
 
     if live {
-        state.last_tick = Some(serde_json::to_value(&report).map_err(|e| e.to_string())?);
-        store.save_state(&state)?;
+        let report_val = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+        let updated_drops = state.delivered_drops;
+        let updated_issues = state.filed_issues;
+        let updated_repairs = state.repair_counts;
+        update_state(store, |latest| {
+            for (gid, new_status, linked) in &goal_updates {
+                if let Some(g) = latest.goals.iter_mut().find(|g| g.id == *gid) {
+                    if !matches!(g.status, GoalStatus::Paused | GoalStatus::Done) {
+                        g.status = *new_status;
+                        g.updated_at = now;
+                        g.linked_works.extend(linked.iter().map(|(k, v)| (k.clone(), v.clone())));
+                    }
+                }
+            }
+            latest.repair_counts.retain(|k, _| active_targets.contains(k));
+            for (k, v) in &updated_repairs {
+                if base_repairs.get(k) != Some(v) && active_targets.contains(k) {
+                    latest.repair_counts.insert(k.clone(), v.clone());
+                }
+            }
+            for (k, v) in &updated_issues {
+                if !base_issues.contains_key(k) {
+                    latest.filed_issues.insert(k.clone(), *v);
+                }
+            }
+            for (k, v) in &updated_drops {
+                if !base_drops.contains_key(k) {
+                    latest.delivered_drops.insert(k.clone(), *v);
+                }
+            }
+            for ev in &new_repair_events {
+                latest.push_repair_event(ev.clone());
+            }
+            latest.last_tick = Some(report_val.clone());
+            latest.prune_maps(now);
+            Ok(())
+        })?;
     }
 
     Ok(report)
@@ -262,13 +336,15 @@ pub fn show_goal(store: &dyn StateStore, id: &str) -> Result<Value, String> {
 }
 
 pub fn set_goal_status(store: &dyn StateStore, id: &str, status: GoalStatus, now: i64) -> Result<Value, String> {
-    let mut state = store.load_state()?;
-    let goal = state.goals.iter_mut().find(|g| g.id == id).ok_or_else(|| format!("goal {id:?} not found"))?;
-    goal.status = status;
-    goal.updated_at = now;
-    let out = json!({ "schema": "cpt.ops-goal/1", "goal": goal.clone() });
-    store.save_state(&state)?;
-    Ok(out)
+    let mut updated_goal: Option<Goal> = None;
+    update_state(store, |state| {
+        let goal = state.goals.iter_mut().find(|g| g.id == id).ok_or_else(|| format!("goal {id:?} not found"))?;
+        goal.status = status;
+        goal.updated_at = now;
+        updated_goal = Some(goal.clone());
+        Ok(())
+    })?;
+    Ok(json!({ "schema": "cpt.ops-goal/1", "goal": updated_goal }))
 }
 
 pub fn status_snapshot(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, now: i64) -> Result<Value, String> {
@@ -349,7 +425,7 @@ mode = "live"
 [loop.ops-outer]
 compartment = "self"
 program = "{ops_s}"
-args = ["--cpt", "{cpt_s}", "--root", "{root_s}", "tick", "--live", "--json"]
+args = ["--settings", "{cpt_s}", "tick", "--live", "--json"]
 every = "5m"
 "#
     )

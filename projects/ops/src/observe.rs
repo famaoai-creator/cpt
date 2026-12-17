@@ -84,6 +84,8 @@ pub struct WorkView {
     pub last_error: Option<String>,
     pub why: Option<String>,
     pub wants: Option<String>,
+    #[serde(default)]
+    pub waits: Option<Value>,
     pub next: String,
 }
 
@@ -107,6 +109,10 @@ pub struct DigestRuleView {
     pub mode: String,
     pub agreed: u32,
     pub disagreed: u32,
+    #[serde(default)]
+    pub agreed_in_a_row: u32,
+    #[serde(default)]
+    pub shadowed_by: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -324,6 +330,7 @@ fn parse_work(item: &Value) -> WorkView {
         last_error: item["last_error"].as_str().map(str::to_owned),
         why: item["why"].as_str().map(str::to_owned),
         wants: item["wants"].as_str().map(str::to_owned),
+        waits: item.get("waits").filter(|v| !v.is_null()).cloned(),
         next: item["next"].as_str().unwrap_or_default().to_owned(),
     }
 }
@@ -349,6 +356,8 @@ fn parse_digest_rules(v: &Value) -> Vec<DigestRuleView> {
 fn rule_from_value(key_id: Option<&str>, r: &Value) -> DigestRuleView {
     let agreed = r["agreed"].as_u64().or_else(|| r["shadow_agreed"].as_u64()).unwrap_or(0) as u32;
     let disagreed = r["disagreed"].as_u64().or_else(|| r["shadow_disagreed"].as_u64()).unwrap_or(0) as u32;
+    let agreed_in_a_row = r["agreed_in_a_row"].as_u64().unwrap_or(0) as u32;
+    let shadowed_by = r["shadowed_by"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     DigestRuleView {
         id: r["id"].as_str().or(key_id).unwrap_or_default().to_owned(),
         decision: r["decision"].as_str().unwrap_or_default().to_owned(),
@@ -356,6 +365,8 @@ fn rule_from_value(key_id: Option<&str>, r: &Value) -> DigestRuleView {
         mode: r["mode"].as_str().unwrap_or("shadow").to_owned(),
         agreed,
         disagreed,
+        agreed_in_a_row,
+        shadowed_by,
     }
 }
 

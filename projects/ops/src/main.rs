@@ -1,14 +1,13 @@
 #![forbid(unsafe_code)]
 
 use cpt_client::Cpt;
-use cpt_ops::model::{GoalStatus, Settings};
+use cpt_ops::model::{handle_check_settings, GoalStatus, Settings, MAX_PANEL_STDIN_BYTES, MAX_SETTINGS_CHECK_STDIN_BYTES};
 use cpt_ops::observe::observe_tree;
-use cpt_ops::panel::{build_panel, parse_panel_request};
+use cpt_ops::panel::{build_panel, parse_panel_request, request_locale};
 use cpt_ops::reconcile::RealCptBackend;
 use cpt_ops::runner::{init_snippets, list_goals, say, set_goal_status, show_goal, status_snapshot, tick};
 use cpt_ops::store::{CptOperatorStore, StateStore};
 use serde_json::Value;
-use std::io::Read;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -31,6 +30,12 @@ fn run() -> Result<ExitCode, String> {
 
     if args[0] == "init-snippets" {
         return run_init_snippets(&args[1..]);
+    }
+    if args.as_slice() == ["check-settings"] {
+        let raw = cpt_client::files::read_string_at_most(std::io::stdin(), MAX_SETTINGS_CHECK_STDIN_BYTES).map_err(|e| format!("read stdin: {e}"))?;
+        let ans = handle_check_settings(&raw)?;
+        println!("{ans}");
+        return Ok(ExitCode::SUCCESS);
     }
 
     let (cpt, settings, rest) = parse_context(&args)?;
@@ -144,12 +149,12 @@ fn run() -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         ["panel"] => {
-            let mut raw = String::new();
-            std::io::stdin().read_to_string(&mut raw).map_err(|e| format!("read stdin: {e}"))?;
-            parse_panel_request(&raw)?;
+            let raw = cpt_client::files::read_string_at_most(std::io::stdin(), MAX_PANEL_STDIN_BYTES).map_err(|e| format!("read stdin: {e}"))?;
+            let req = parse_panel_request(&raw)?;
+            let locale = request_locale(&req);
             let obs = observe_tree(&cpt);
             let state = store.load_state()?;
-            println!("{}", build_panel(&obs, &state, &settings, now));
+            println!("{}", build_panel(&obs, &state, &settings, locale, now));
             Ok(ExitCode::SUCCESS)
         }
         _ => Err("unknown command (run `cpt-ops --help`)".into()),
@@ -248,6 +253,7 @@ fn print_usage() {
   cpt-ops --settings <abs-cpt> <command>
   cpt-ops [--cpt <abs-cpt>] [--root <abs-tree>] <command>
   cpt-ops init-snippets [--root <abs-tree>] [--cpt <abs-cpt>]
+  cpt-ops check-settings
 
 Commands:
   say <goal> [--dry-run] [--json]

@@ -1,9 +1,13 @@
 //! Goal compiler (deterministic JA/EN planner + optional read-only LLM planner) and `loops.toml` merger.
 
-use crate::model::{DesiredIntakeSchedule, DesiredLoop, DesiredState, DesiredWork, GoalKind, PersonNeed, Plan, PlanAction, Settings, MAX_PLAN_ACTIONS};
+use crate::model::{
+    validate_goal_text, DesiredIntakeDrop, DesiredIntakeSchedule, DesiredLoop, DesiredState, DesiredWork, GoalKind, PersonNeed, Plan, PlanAction, Settings,
+    MAX_PLAN_ACTIONS,
+};
 use crate::observe::Observation;
 use cpt_client::Cpt;
 use serde_json::json;
+use std::path::{Component, Path};
 
 /// Parse a periodic cadence in seconds from Japanese or English natural language (clamped 60..=86400).
 pub fn parse_cadence_seconds(text: &str) -> Option<u64> {
@@ -234,7 +238,7 @@ pub fn compile_goal_deterministic(goal_id: &str, text: &str, obs: &Observation, 
 
 /// Optionally consult a read-only planner session using ONLY sanitized metadata, falling back safely.
 pub fn plan_goal(cpt: &Cpt, goal_id: &str, text: &str, obs: &Observation, settings: &Settings) -> (GoalKind, DesiredState, Plan, Vec<String>) {
-    let (kind, mut desired, det_plan) = compile_goal_deterministic(goal_id, text, obs, settings);
+    let (kind, desired, det_plan) = compile_goal_deterministic(goal_id, text, obs, settings);
     let mut warnings = Vec::new();
 
     let (Some(pc), Some(pr)) = (&settings.planner_compartment, &settings.planner_role) else {
@@ -273,8 +277,9 @@ pub fn plan_goal(cpt: &Cpt, goal_id: &str, text: &str, obs: &Observation, settin
     match cpt.call_text(&["ask", "--role", &role_arg, &prompt], 128 * 1024) {
         Ok(raw) => match parse_llm_plan(&raw, goal_id) {
             Ok(llm_plan) => {
-                sync_desired_from_plan(&llm_plan, &mut desired);
-                return (kind, desired, llm_plan, warnings);
+                let mut llm_desired = DesiredState::default();
+                sync_desired_from_plan(&llm_plan, &mut llm_desired);
+                return (kind, llm_desired, llm_plan, warnings);
             }
             Err(reason) => {
                 warnings.push(format!("read-only LLM planner output rejected ({reason}); fell back to deterministic planner"));
@@ -288,7 +293,8 @@ pub fn plan_goal(cpt: &Cpt, goal_id: &str, text: &str, obs: &Observation, settin
     (kind, desired, det_plan, warnings)
 }
 
-fn parse_llm_plan(raw: &str, goal_id: &str) -> Result<Plan, String> {
+/// Validate and normalize a read-only LLM planner response (`cpt.ops-plan/1`) at the boundary.
+pub fn parse_llm_plan(raw: &str, goal_id: &str) -> Result<Plan, String> {
     let trimmed = strip_code_fences(raw.trim());
     let mut plan: Plan = serde_json::from_str(trimmed).map_err(|e| format!("invalid JSON plan: {e}"))?;
     if plan.schema != "cpt.ops-plan/1" {
@@ -297,11 +303,108 @@ fn parse_llm_plan(raw: &str, goal_id: &str) -> Result<Plan, String> {
     if plan.actions.len() > MAX_PLAN_ACTIONS {
         return Err(format!("too many actions ({} > {MAX_PLAN_ACTIONS})", plan.actions.len()));
     }
+    for action in &plan.actions {
+        validate_llm_action(action)?;
+    }
+    for action in &plan.actions {
+        if let PlanAction::AskPerson { key, title, hint } = action {
+            if !plan.person_needs.iter().any(|n| n.key == *key) {
+                plan.person_needs.push(PersonNeed { key: key.clone(), title: title.clone(), hint: hint.clone() });
+            }
+        }
+    }
     plan.goal_id = goal_id.to_owned();
     if plan.planner.trim().is_empty() {
         plan.planner = "llm-readonly".to_owned();
     }
     Ok(plan)
+}
+
+fn validate_llm_action(action: &PlanAction) -> Result<(), String> {
+    match action {
+        PlanAction::EnsureCompartment { name } => {
+            if !cpt_client::name::ok(name) {
+                return Err(format!("invalid compartment name {name:?}"));
+            }
+        }
+        PlanAction::EnsureIntakeSchedule { every_seconds } => {
+            if !(60..=86_400).contains(every_seconds) {
+                return Err(format!("intake schedule every_seconds {every_seconds} out of range 60..=86400"));
+            }
+        }
+        PlanAction::EnsureLoop { desired } => {
+            if !cpt_client::name::ok(&desired.name) {
+                return Err(format!("invalid loop name {:?}", desired.name));
+            }
+            if !cpt_client::name::ok(&desired.compartment) {
+                return Err(format!("invalid loop compartment {:?}", desired.compartment));
+            }
+            if !Path::new(&desired.program).is_absolute() || !cpt_client::name::line_ok(&desired.program, 1024) {
+                return Err(format!("loop program must be an absolute path without control characters: {:?}", desired.program));
+            }
+            if desired.every.trim().is_empty() || !cpt_client::name::line_ok(&desired.every, 32) {
+                return Err(format!("invalid loop cadence {:?}", desired.every));
+            }
+        }
+        PlanAction::EnsureLoopSchedule { name } => {
+            if !cpt_client::name::ok(name) {
+                return Err(format!("invalid loop name {name:?}"));
+            }
+        }
+        PlanAction::DispatchIntakeDrop { compartment, source, name, text } => {
+            if !cpt_client::name::ok(compartment) {
+                return Err(format!("invalid compartment name {compartment:?}"));
+            }
+            if !cpt_client::name::ok(source) {
+                return Err(format!("invalid intake source name {source:?}"));
+            }
+            if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') || !cpt_client::name::line_ok(name, 128) {
+                return Err(format!("invalid intake drop file name {name:?}"));
+            }
+            if text.len() > 64 * 1024 {
+                return Err("intake drop text exceeds 64 KiB".into());
+            }
+        }
+        PlanAction::OpenWork { compartment, goal, artifact, reference } => {
+            if !cpt_client::name::ok(compartment) {
+                return Err(format!("invalid compartment name {compartment:?}"));
+            }
+            validate_goal_text(goal)?;
+            if !is_safe_relative_path(artifact) {
+                return Err(format!("invalid artifact path {artifact:?}"));
+            }
+            if !cpt_client::name::reference_ok(reference) {
+                return Err(format!("invalid work reference {reference:?}"));
+            }
+        }
+        PlanAction::AskPerson { key, title, hint } => {
+            if !cpt_client::name::reference_ok(key) {
+                return Err(format!("invalid person_need key {key:?}"));
+            }
+            if !cpt_client::name::line_ok(title, 256) || !cpt_client::name::line_ok(hint, 1024) {
+                return Err("ask_person title/hint contains invalid characters or exceeds limit".into());
+            }
+        }
+        PlanAction::RepairAndRetry { .. } | PlanAction::FileImprovementIssue { .. } => {
+            return Err("planner cannot emit repair_and_retry or file_improvement_issue actions".into());
+        }
+    }
+    Ok(())
+}
+
+fn is_safe_relative_path(path: &str) -> bool {
+    if path.is_empty() || path.starts_with('/') || path.contains('\\') || !cpt_client::name::line_ok(path, 256) {
+        return false;
+    }
+    let p = Path::new(path);
+    let mut has_normal = false;
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) => has_normal = true,
+            _ => return false,
+        }
+    }
+    has_normal
 }
 
 fn strip_code_fences(s: &str) -> &str {
@@ -324,6 +427,16 @@ fn sync_desired_from_plan(plan: &Plan, desired: &mut DesiredState) {
             }
             PlanAction::EnsureCompartment { name } if !desired.compartments.contains(name) => {
                 desired.compartments.push(name.clone());
+            }
+            PlanAction::DispatchIntakeDrop { compartment, source, name, text }
+                if !desired.intake_drops.iter().any(|d| d.compartment == *compartment && d.source == *source && d.name == *name) =>
+            {
+                desired.intake_drops.push(DesiredIntakeDrop {
+                    compartment: compartment.clone(),
+                    source: source.clone(),
+                    name: name.clone(),
+                    text: text.clone(),
+                });
             }
             PlanAction::OpenWork { compartment, goal, artifact, reference } if !desired.works.iter().any(|w| w.reference == *reference) => {
                 desired.works.push(DesiredWork {
