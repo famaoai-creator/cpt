@@ -1,10 +1,9 @@
 //! End-to-end integration tests running `cpt-ops` against the real `cpt` binary in isolated temp trees.
 #![cfg(unix)]
 
-use cpt_ops::model::{DesiredLoop, Settings};
-use cpt_ops::model::{OpsState, OutcomeStatus, PlanAction};
+use cpt_ops::model::{DesiredLoop, OpsState, OutcomeStatus, PlanAction, Settings};
 use cpt_ops::observe::observe_tree;
-use cpt_ops::reconcile::{execute_action, RealCptBackend};
+use cpt_ops::reconcile::{execute_action, OpsBackend, RealCptBackend};
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
@@ -58,12 +57,6 @@ impl TestEnv {
             };
             fs::write(dir.join(cpt_client::layout::LABEL_FILE), label).unwrap();
         }
-        // Write ext/ops.toml before the first `cpt` invocation so CPT accepts it on first use.
-        let ext_toml = format!(
-            "root = \"{}\"\nimprove_compartment = \"cpt-dev\"\nimprove_source = \"issues\"\nbrowser_compartment = \"ringi\"\nrepair_cooldown_seconds = 0\n\n[cpt]\nscopes = [\"operator\"]\n",
-            root.display()
-        );
-        fs::write(config.join("ext/ops.toml"), &ext_toml).unwrap();
         Self { _temp: temp, root, config, state, cpt_bin, ops_bin }
     }
 
@@ -100,8 +93,36 @@ impl TestEnv {
             .env(cpt_client::env::FILE_SECRETS, "1")
     }
 
-    fn setup_autonomy(&self, autonomy_toml: &str) {
+    fn setup_ops_ext(&self, autonomy_toml: &str) {
         fs::write(self.config.join("autonomy.toml"), autonomy_toml).unwrap();
+        let ext_toml = format!(
+            "root = \"{}\"\nimprove_compartment = \"cpt-dev\"\nimprove_source = \"issues\"\nbrowser_compartment = \"ringi\"\nrepair_cooldown_seconds = 0\n\n[cpt]\nscopes = [\"operator\"]\n",
+            self.root.display()
+        );
+        fs::write(self.config.join("ext/ops.toml"), &ext_toml).unwrap();
+    }
+
+    fn accept_ext(&self) {
+        let script = r#"
+import os, pty, subprocess, sys
+m, s = pty.openpty()
+p = subprocess.Popen(sys.argv[1:], stdin=s, stdout=s, stderr=s, close_fds=True)
+os.close(s)
+chunks = []
+while True:
+    try:
+        b = os.read(m, 4096)
+        if not b:
+            break
+        chunks.append(b)
+    except OSError:
+        break
+os.close(m)
+sys.stdout.buffer.write(b"".join(chunks))
+sys.exit(p.wait())
+"#;
+        let out = self.clean_cmd(Path::new("python3")).args(["-c", script, self.cpt_bin.to_str().unwrap(), "ext", "accept"]).output().unwrap();
+        assert!(out.status.success(), "cpt ext accept failed: stdout={} stderr={}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     }
 }
 
@@ -124,10 +145,12 @@ fn refuses_inside_cpt_session() {
 fn mail_goal_dry_run_browser_goal_live_reconcile_and_panel() {
     let Some((cpt_bin, ops_bin)) = binaries() else { return };
     let env = TestEnv::new(cpt_bin, ops_bin);
+    env.setup_ops_ext("owner = \"Ops Test\"\ntz = \"Asia/Tokyo\"\n");
+    env.accept_ext();
     let cpt_s = env.cpt_bin.to_str().unwrap();
     let root_s = env.root.to_str().unwrap();
 
-    // 1. Mail dispatch goal via `--settings <cpt>` (dry-run so launchd is never touched on host)
+    // 1. Mail dispatch goal (--dry-run must NOT persist goal to store)
     let out = env.run_ops(&["--settings", cpt_s, "say", "1時間おきにメールをチェックして各コンパートメントにアクションを振り分けて", "--dry-run", "--json"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -135,10 +158,16 @@ fn mail_goal_dry_run_browser_goal_live_reconcile_and_panel() {
     assert_eq!(v["goal"]["kind"], "mail_dispatch");
     assert_eq!(v["goal"]["desired"]["intake_schedule"]["every_seconds"], 3600);
 
+    let goals_after_dry = env.run_ops(&["--cpt", cpt_s, "--root", root_s, "goals", "--json"]);
+    assert!(goals_after_dry.status.success());
+    let dry_items: Value = serde_json::from_slice(&goals_after_dry.stdout).unwrap();
+    assert!(dry_items["items"].as_array().unwrap().is_empty(), "dry-run must not persist goals: {dry_items}");
+
     // 2. Browser approval goal (live reconcile opens real CPT Work in `ringi`)
     let out = env.run_ops(&["--cpt", cpt_s, "--root", root_s, "say", "ブラウザで稟議の確認と承認をしておいて", "--json"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["goal"]["id"], "g1");
     assert_eq!(v["goal"]["kind"], "browser_approval");
     assert!(v["reconcile_outcomes"].as_array().unwrap().iter().any(|o| o["action"] == "open_work" && o["status"] == "applied"), "{v}");
 
@@ -150,10 +179,6 @@ fn mail_goal_dry_run_browser_goal_live_reconcile_and_panel() {
     assert_eq!(ringi_works.len(), 1, "{works_v}");
 
     // 3. Running live tick again must be idempotent (no duplicate work created)
-    // Pause mail_dispatch goal g1 so tick doesn't touch launchd during test.
-    let pause_out = env.run_ops(&["--cpt", cpt_s, "--root", root_s, "pause", "g1"]);
-    assert!(pause_out.status.success(), "{}", String::from_utf8_lossy(&pause_out.stderr));
-
     let tick_out = env.run_ops(&["--cpt", cpt_s, "--root", root_s, "tick", "--live", "--json"]);
     assert!(tick_out.status.success(), "{}", String::from_utf8_lossy(&tick_out.stderr));
     let tick_v: Value = serde_json::from_slice(&tick_out.stdout).unwrap();
@@ -164,15 +189,15 @@ fn mail_goal_dry_run_browser_goal_live_reconcile_and_panel() {
     let ringi_works2: Vec<_> = works_v2["items"].as_array().unwrap().iter().filter(|w| w["compartment"] == "ringi").collect();
     assert_eq!(ringi_works2.len(), 1, "tick must not duplicate work: {works_v2}");
 
-    // 4. Goals & Status & Panel
+    // 4. Goals & Status & Panel (en locale) & init-snippets (--settings)
     let goals_out = env.run_ops(&["--cpt", cpt_s, "--root", root_s, "goals", "--json"]);
     assert!(goals_out.status.success());
     let goals_v: Value = serde_json::from_slice(&goals_out.stdout).unwrap();
     assert_eq!(goals_v["schema"], "cpt.ops-goals/1");
-    assert_eq!(goals_v["items"].as_array().unwrap().len(), 2);
+    assert_eq!(goals_v["items"].as_array().unwrap().len(), 1);
 
-    let status_out = env.run_ops(&["--cpt", cpt_s, "--root", root_s, "status", "--json"]);
-    assert!(status_out.status.success());
+    let status_out = env.run_ops(&["--settings", cpt_s, "status", "--json"]);
+    assert!(status_out.status.success(), "{}", String::from_utf8_lossy(&status_out.stderr));
     let status_v: Value = serde_json::from_slice(&status_out.stdout).unwrap();
     assert_eq!(status_v["schema"], "cpt.ops-status/1");
 
@@ -184,11 +209,60 @@ fn mail_goal_dry_run_browser_goal_live_reconcile_and_panel() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child.stdin.take().unwrap().write_all(br#"{"schema":"cpt.panel-request/1"}"#).unwrap();
+    child.stdin.take().unwrap().write_all(br#"{"schema":"cpt.panel-request/1","locale":"en"}"#).unwrap();
     let panel_out = child.wait_with_output().unwrap();
     assert!(panel_out.status.success(), "{}", String::from_utf8_lossy(&panel_out.stderr));
     let panel_v: Value = serde_json::from_slice(&panel_out.stdout).unwrap();
     assert_eq!(panel_v["schema"], "cpt.panel/1");
+    assert!(panel_v["badge"].is_u64(), "{panel_v}");
+    assert!(panel_v["view"]["items"][0]["badges"].is_array(), "{panel_v}");
+
+    let snip_out = env.run_ops(&["init-snippets", "--root", root_s, "--cpt", cpt_s]);
+    assert!(snip_out.status.success());
+    let snip_text = String::from_utf8_lossy(&snip_out.stdout);
+    assert!(snip_text.contains(r#"args = ["--settings""#), "{snip_text}");
+}
+
+#[test]
+fn check_settings_cli_validates_stdin_and_run_work_passes_compartment() {
+    let Some((cpt_bin, ops_bin)) = binaries() else { return };
+    let env = TestEnv::new(cpt_bin, ops_bin);
+
+    // 1. check-settings valid & invalid
+    let mut valid_child =
+        env.clean_cmd(&env.ops_bin).args(["check-settings"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let valid_req = format!(
+        r#"{{"schema":"cpt.settings-check-request/1","file":"ext/ops.toml","settings":{{"root":"{}","improve_compartment":"cpt-dev","improve_source":"issues"}}}}"#,
+        env.root.display()
+    );
+    valid_child.stdin.take().unwrap().write_all(valid_req.as_bytes()).unwrap();
+    let valid_out = valid_child.wait_with_output().unwrap();
+    assert!(valid_out.status.success(), "{}", String::from_utf8_lossy(&valid_out.stderr));
+    let valid_v: Value = serde_json::from_slice(&valid_out.stdout).unwrap();
+    assert_eq!(valid_v["schema"], "cpt.settings-check/1");
+    assert_eq!(valid_v["ok"], true);
+
+    let mut bad_child =
+        env.clean_cmd(&env.ops_bin).args(["check-settings"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    bad_child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(br#"{"schema":"cpt.settings-check-request/1","file":"ext/ops.toml","settings":{"root":"relative","auto_unhold_scopes":["all"]}}"#)
+        .unwrap();
+    let bad_out = bad_child.wait_with_output().unwrap();
+    assert!(bad_out.status.success(), "{}", String::from_utf8_lossy(&bad_out.stderr));
+    let bad_v: Value = serde_json::from_slice(&bad_out.stdout).unwrap();
+    assert_eq!(bad_v["ok"], false);
+    assert!(!bad_v["problems"].as_array().unwrap().is_empty());
+
+    // 2. RealCptBackend::run_work passes `--compartment <c>` to `cpt work run`
+    let cpt_client = env.cpt_client();
+    let backend = RealCptBackend::new(cpt_client.clone(), false);
+    let open = backend.open_work(&env.root.join("ringi"), "test retry", "work/out.md", "ops:test:retry").unwrap();
+    let work_id = open["work"].as_str().unwrap();
+    let err = backend.run_work(&format!("ringi:{work_id}")).unwrap_err();
+    assert!(!err.message.contains("name the works' compartment"), "run_work did not pass --compartment to cpt work run: {err}");
 }
 
 #[test]
@@ -210,7 +284,7 @@ compartment = "*"
 what = ["loop:*"]
 mode = "live"
 "#;
-    env.setup_autonomy(autonomy);
+    env.setup_ops_ext(autonomy);
 
     let cpt_client = env.cpt_client();
     let settings = Settings {
@@ -230,7 +304,7 @@ mode = "live"
     let mut state = OpsState::default();
 
     // 1. Declarative loops.toml update via `cpt config put` + auto `cpt ext accept loops.toml --sha256`
-    let obs = observe_tree(&cpt_client);
+    let mut obs = observe_tree(&cpt_client);
     let desired_loop = DesiredLoop {
         name: "mail-check".into(),
         compartment: "self".into(),
@@ -242,7 +316,7 @@ mode = "live"
         sha256: None,
         schedule: false, // do not touch host launchd in test
     };
-    let out = execute_action(&PlanAction::EnsureLoop { desired: desired_loop }, &obs, &mut state, &settings, &backend, true, 1000);
+    let out = execute_action(&PlanAction::EnsureLoop { desired: desired_loop }, &mut obs, &mut state, &settings, &backend, true, 1000);
     assert_eq!(out.status, OutcomeStatus::Applied, "{out:?}");
 
     let loops_toml = fs::read_to_string(env.config.join("loops.toml")).unwrap();
@@ -261,7 +335,7 @@ mode = "live"
     let holds_before: Value = serde_json::from_slice(&env.run_cpt(&["hold", "list"]).stdout).unwrap();
     assert_eq!(holds_before["items"].as_array().unwrap().len(), 1);
 
-    let obs_held = observe_tree(&cpt_client);
+    let mut obs_held = observe_tree(&cpt_client);
     let (diags, _) = cpt_ops::repair::diagnose(&obs_held, &state, &settings, 1005);
     assert!(diags.iter().any(|d| d.target == "hold:loop:mail-check"));
     let res = execute_action(
@@ -270,7 +344,7 @@ mode = "live"
             strategy: cpt_ops::model::RepairStrategy::UnholdScope { scope: "loop:mail-check".into() },
             reason: "breaker".into(),
         },
-        &obs_held,
+        &mut obs_held,
         &mut state,
         &settings,
         &backend,
@@ -292,12 +366,12 @@ mode = "live"
         body: "repeated failure".into(),
         fingerprint: fp.clone(),
     };
-    let issue_res1 = execute_action(&issue_action, &obs_held, &mut state, &settings, &backend, true, 1010);
+    let issue_res1 = execute_action(&issue_action, &mut obs_held, &mut state, &settings, &backend, true, 1010);
     assert_eq!(issue_res1.status, OutcomeStatus::Applied, "{issue_res1:?}");
     let issue_file = env.root.join("cpt-dev/inbox/issues").join(format!("ops-{}.md", &fp[..12]));
     assert!(issue_file.is_file(), "expected issue file at {}", issue_file.display());
 
     // Second run deduplicates
-    let issue_res2 = execute_action(&issue_action, &obs_held, &mut state, &settings, &backend, true, 1020);
+    let issue_res2 = execute_action(&issue_action, &mut obs_held, &mut state, &settings, &backend, true, 1020);
     assert_eq!(issue_res2.status, OutcomeStatus::AlreadyConverged, "{issue_res2:?}");
 }

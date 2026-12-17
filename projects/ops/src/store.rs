@@ -1,4 +1,4 @@
-//! Persistence layer for `cpt-ops`: operator-scoped store and in-memory test store.
+//! Persistence layer for `cpt-ops`: operator-scoped CAS store and in-memory test store.
 
 use crate::model::OpsState;
 use cpt_client::{Cpt, OPERATOR};
@@ -7,13 +7,30 @@ use std::cell::RefCell;
 
 const STATE_KEY: &str = "ledger/state";
 const LEASE_KEY: &str = "lease/tick";
+const MAX_CAS_RETRIES: usize = 8;
 
 /// Storage abstraction so reconciliation and self-healing can be tested deterministically.
 pub trait StateStore {
     fn acquire_lease(&self, holder: &str, now: i64, ttl: i64) -> Result<bool, String>;
     fn release_lease(&self, holder: &str) -> Result<(), String>;
-    fn load_state(&self) -> Result<OpsState, String>;
-    fn save_state(&self, state: &OpsState) -> Result<(), String>;
+    fn load_versioned(&self) -> Result<(OpsState, i64), String>;
+    fn cas_state(&self, state: &OpsState, expected_version: i64) -> Result<Option<i64>, String>;
+
+    fn load_state(&self) -> Result<OpsState, String> {
+        Ok(self.load_versioned()?.0)
+    }
+}
+
+/// Atomically read-modify-write [`OpsState`] using compare-and-swap retries to prevent lost updates.
+pub fn update_state(store: &dyn StateStore, mut f: impl FnMut(&mut OpsState) -> Result<(), String>) -> Result<OpsState, String> {
+    for _ in 0..MAX_CAS_RETRIES {
+        let (mut state, version) = store.load_versioned()?;
+        f(&mut state)?;
+        if store.cas_state(&state, version)?.is_some() {
+            return Ok(state);
+        }
+    }
+    Err("ops store state CAS conflict after retries".into())
 }
 
 /// Persists state in CPT's operator-scoped store, isolated per managed tree.
@@ -60,30 +77,34 @@ impl StateStore for CptOperatorStore {
         Ok(())
     }
 
-    fn load_state(&self) -> Result<OpsState, String> {
+    fn load_versioned(&self) -> Result<(OpsState, i64), String> {
         let kv = self.store.get(STATE_KEY).map_err(|e| format!("ops store load: {e}"))?;
         match kv.value {
-            None => Ok(OpsState::default()),
-            Some(v) => serde_json::from_value(v).map_err(|e| format!("ops store corrupt state: {e}")),
+            None => Ok((OpsState::default(), 0)),
+            Some(v) => {
+                let state: OpsState = serde_json::from_value(v).map_err(|e| format!("ops store corrupt state: {e}"))?;
+                Ok((state, kv.version))
+            }
         }
     }
 
-    fn save_state(&self, state: &OpsState) -> Result<(), String> {
+    fn cas_state(&self, state: &OpsState, expected_version: i64) -> Result<Option<i64>, String> {
         let v = serde_json::to_value(state).map_err(|e| format!("ops state serialize: {e}"))?;
-        self.store.put(STATE_KEY, &v).map_err(|e| format!("ops store save: {e}"))
+        self.store.cas(STATE_KEY, &v, expected_version).map_err(|e| format!("ops store save: {e}"))
     }
 }
 
-/// Deterministic in-memory store for unit tests.
+/// Deterministic in-memory store for unit tests with CAS version tracking.
 #[derive(Default)]
 pub struct InMemoryStore {
     state: RefCell<OpsState>,
+    version: RefCell<i64>,
     lease_holder: RefCell<Option<(String, i64)>>,
 }
 
 impl InMemoryStore {
     pub fn new(initial: OpsState) -> Self {
-        Self { state: RefCell::new(initial), lease_holder: RefCell::new(None) }
+        Self { state: RefCell::new(initial), version: RefCell::new(0), lease_holder: RefCell::new(None) }
     }
 }
 
@@ -107,12 +128,17 @@ impl StateStore for InMemoryStore {
         Ok(())
     }
 
-    fn load_state(&self) -> Result<OpsState, String> {
-        Ok(self.state.borrow().clone())
+    fn load_versioned(&self) -> Result<(OpsState, i64), String> {
+        Ok((self.state.borrow().clone(), *self.version.borrow()))
     }
 
-    fn save_state(&self, state: &OpsState) -> Result<(), String> {
+    fn cas_state(&self, state: &OpsState, expected_version: i64) -> Result<Option<i64>, String> {
+        let mut ver = self.version.borrow_mut();
+        if *ver != expected_version {
+            return Ok(None);
+        }
         *self.state.borrow_mut() = state.clone();
-        Ok(())
+        *ver += 1;
+        Ok(Some(*ver))
     }
 }

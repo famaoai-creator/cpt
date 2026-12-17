@@ -4,17 +4,24 @@ use crate::model::{Diagnosis, ImprovementSuggestion, OpsState, RepairClass, Repa
 use crate::observe::{ActView, HoldView, LoopView, Observation, WorkView};
 use std::collections::BTreeSet;
 
+/// Compartments that currently have an unsettled/unknown write (`cpt act`), which must not be auto-retried or auto-unheld.
+pub fn blocked_compartments(obs: &Observation) -> BTreeSet<String> {
+    obs.acts.iter().filter(|act| is_unsettled_act(act) && !act.compartment.is_empty()).map(|act| act.compartment.clone()).collect()
+}
+
+/// True when a breaker hold was triggered by a person disagreeing with a sampled decision.
+pub fn is_person_disagreed_breaker(reason: &str) -> bool {
+    reason.to_ascii_lowercase().contains("disagreed")
+}
+
 /// Inspect current tree metadata and ops history to produce bounded repair diagnoses and improvement suggestions.
 pub fn diagnose(obs: &Observation, state: &OpsState, settings: &Settings, now: i64) -> (Vec<Diagnosis>, Vec<ImprovementSuggestion>) {
     let mut diagnoses = Vec::new();
-    let mut blocked_compartments = BTreeSet::new();
+    let blocked = blocked_compartments(obs);
 
-    // 1. Class 3: Unknown / unsettled acts ALWAYS block automated retries in that compartment.
+    // 1. Class 3: Unknown / unsettled acts ALWAYS block automated actions in that compartment.
     for act in &obs.acts {
         if is_unsettled_act(act) {
-            if !act.compartment.is_empty() {
-                blocked_compartments.insert(act.compartment.clone());
-            }
             let fp = fingerprint("act-unknown", &act.act, act.waits.as_deref().unwrap_or("unknown"));
             diagnoses.push(Diagnosis {
                 target: format!("act:{}", act.act),
@@ -27,9 +34,9 @@ pub fn diagnose(obs: &Observation, state: &OpsState, settings: &Settings, now: i
         }
     }
 
-    // 2. Holds: person holds and global/unhold holds stay Class 3; breaker holds in allowed scopes are Class 1.
+    // 2. Holds: person holds, disagreed breaker holds, unsettled-act compartment holds, and forbidden scopes stay Class 3.
     for hold in &obs.holds {
-        diagnoses.push(diagnose_hold(hold, state, settings, now));
+        diagnoses.push(diagnose_hold(hold, obs, &blocked, state, settings, now));
     }
 
     // 3. Loops & watch schedule health.
@@ -49,30 +56,33 @@ pub fn diagnose(obs: &Observation, state: &OpsState, settings: &Settings, now: i
     }
 
     for lp in &obs.loops {
-        if let Some(diag) = diagnose_loop(lp, state, settings, now) {
+        if let Some(diag) = diagnose_loop(lp, &blocked, state, settings, now) {
             diagnoses.push(diag);
         }
     }
 
     // 4. Works: classify stuck, structural, auth, blocked, and transient errors.
     for w in &obs.works {
-        if let Some(diag) = diagnose_work(w, &blocked_compartments, state, settings, now) {
+        if let Some(diag) = diagnose_work(w, &blocked, state, settings, now) {
             diagnoses.push(diag);
         }
     }
 
-    // 5. Shadow-rule promotion suggestions from autonomy digest.
+    // 5. Shadow-rule promotion suggestions from autonomy digest (consecutive agreements, unshadowed only).
     let suggestions = obs
         .digest_rules
         .iter()
-        .filter(|r| r.mode == "shadow" && r.agreed >= settings.shadow_promote_min_agreed && r.disagreed == 0)
+        .filter(|r| r.mode == "shadow" && r.shadowed_by.is_none() && r.agreed_in_a_row >= settings.shadow_promote_min_agreed && r.disagreed == 0)
         .map(|r| ImprovementSuggestion {
             kind: "promote_shadow_rule".to_owned(),
             rule_id: r.id.clone(),
             decision: r.decision.clone(),
             compartment: r.compartment.clone(),
-            agreed: r.agreed,
-            summary: format!("shadow 規則 '{}' ({} / {}) が {} 回連続一致（不同意 0）のため live 昇格候補です。", r.id, r.decision, r.compartment, r.agreed),
+            agreed: r.agreed_in_a_row,
+            summary: format!(
+                "shadow 規則 '{}' ({} / {}) が {} 回連続一致（不同意 0）のため live 昇格候補です。",
+                r.id, r.decision, r.compartment, r.agreed_in_a_row
+            ),
         })
         .collect();
 
@@ -83,10 +93,21 @@ fn is_unsettled_act(act: &ActView) -> bool {
     act.outcome.as_deref() == Some("unknown") || act.next.as_deref().is_some_and(|n| n.starts_with("cpt act settle "))
 }
 
-fn diagnose_hold(hold: &HoldView, state: &OpsState, settings: &Settings, now: i64) -> Diagnosis {
+fn diagnose_hold(hold: &HoldView, obs: &Observation, blocked_compartments: &BTreeSet<String>, state: &OpsState, settings: &Settings, now: i64) -> Diagnosis {
     let target = format!("hold:{}", hold.scope);
-    let comp = scope_compartment(&hold.scope);
-    if hold.by == "breaker" && settings.allows_auto_unhold(&hold.scope) {
+    let comp = hold_compartment(&hold.scope, obs);
+    if hold.by == "breaker" && !is_person_disagreed_breaker(&hold.reason) && settings.allows_auto_unhold(&hold.scope) {
+        if let Some(c) = comp.as_ref().filter(|c| blocked_compartments.contains(*c)) {
+            let fp = fingerprint("hold-blocked-act", &hold.scope, c);
+            return Diagnosis {
+                target,
+                compartment: Some(c.clone()),
+                class: RepairClass::Class3EscalatePerson,
+                reason: format!("hold {} unhold blocked because compartment {} has an unsettled act", hold.scope, c),
+                strategy: None,
+                fingerprint: Some(fp),
+            };
+        }
         return plan_class1_or_class2(
             &target,
             comp,
@@ -108,7 +129,7 @@ fn diagnose_hold(hold: &HoldView, state: &OpsState, settings: &Settings, now: i6
     }
 }
 
-fn diagnose_loop(lp: &LoopView, state: &OpsState, settings: &Settings, now: i64) -> Option<Diagnosis> {
+fn diagnose_loop(lp: &LoopView, blocked_compartments: &BTreeSet<String>, state: &OpsState, settings: &Settings, now: i64) -> Option<Diagnosis> {
     let err_msg = lp.record.error.as_deref().unwrap_or_default();
     if is_auth_or_permission_error(err_msg) {
         return Some(Diagnosis {
@@ -123,6 +144,16 @@ fn diagnose_loop(lp: &LoopView, state: &OpsState, settings: &Settings, now: i64)
 
     let never_started = lp.record.installed_at.is_some() && lp.record.started_at.is_none() && lp.stalled.is_some();
     if never_started {
+        if blocked_compartments.contains(&lp.compartment) {
+            return Some(Diagnosis {
+                target: format!("loop-schedule:{}", lp.name),
+                compartment: Some(lp.compartment.clone()),
+                class: RepairClass::Class3EscalatePerson,
+                reason: format!("loop {} schedule reinstall blocked because compartment {} has an unsettled act", lp.name, lp.compartment),
+                strategy: None,
+                fingerprint: Some(fingerprint("loop-blocked-act", &lp.name, &lp.compartment)),
+            });
+        }
         let target = format!("loop-schedule:{}", lp.name);
         let reason = lp.stalled.clone().unwrap_or_else(|| "loop installed but never started by OS".to_owned());
         return Some(plan_class1_or_class2(
@@ -156,7 +187,7 @@ fn diagnose_loop(lp: &LoopView, state: &OpsState, settings: &Settings, now: i64)
 }
 
 fn diagnose_work(w: &WorkView, blocked_compartments: &BTreeSet<String>, state: &OpsState, settings: &Settings, now: i64) -> Option<Diagnosis> {
-    if matches!(w.status.as_str(), "accepted" | "done" | "closed") {
+    if w.status != "open" {
         return None;
     }
 
@@ -197,6 +228,10 @@ fn diagnose_work(w: &WorkView, blocked_compartments: &BTreeSet<String>, state: &
             strategy: None,
             fingerprint: Some(fingerprint("work-structural", &w.id, err_msg)),
         });
+    }
+
+    if w.waits.is_some() {
+        return None;
     }
 
     if blocked_compartments.contains(&w.compartment) {
@@ -264,7 +299,7 @@ pub fn in_cooldown(counter: &RepairCounter, base_cooldown: i64, now: i64) -> boo
     now < counter.last_attempt_at.saturating_add(wait)
 }
 
-fn scope_compartment(scope: &str) -> Option<String> {
+pub fn scope_compartment(scope: &str) -> Option<String> {
     let (kind, rest) = scope.split_once(':')?;
     match kind {
         "compartment" => Some(rest.to_owned()),
@@ -272,6 +307,17 @@ fn scope_compartment(scope: &str) -> Option<String> {
         "ext" => rest.split('/').nth(1).map(str::to_owned),
         _ => None,
     }
+}
+
+/// Resolve the compartment owning a hold scope, including `loop:<name>` via observed loop metadata.
+pub fn hold_compartment(scope: &str, obs: &Observation) -> Option<String> {
+    if let Some(c) = scope_compartment(scope) {
+        return Some(c);
+    }
+    if let Some(loop_name) = scope.strip_prefix("loop:") {
+        return obs.loops.iter().find(|l| l.name == loop_name).map(|l| l.compartment.clone());
+    }
+    None
 }
 
 fn is_auth_or_permission_error(msg: &str) -> bool {

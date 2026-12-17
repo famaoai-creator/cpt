@@ -27,11 +27,14 @@ cpt-ops tick --live（Reconciler + 3-Class Self-Healer）
   └─ [改善] autonomy digest から shadow 規則の live 昇格候補を抽出・提案
 ```
 
+- **Operator Store（`cpt store`, `ext = "ops"`, `scope = "operator"`, `tree_local = true`）**: Goal 台帳・修復回数・起票済みフィンガープリント・排他リースを CAS マージで保持し、`tick` と `say` / `pause` の並行更新で変更を失いません。
+- **Console 連携**: 動的パネル（`cpt-ops panel`、`ja` / `en` 対応）と設定フォーム（`projects/ops/console.form.json` + `cpt-ops check-settings`）を提供します。
+
 ## 3. 安全不変条件
 
-1. **`unknown` な書き込みがあるコンパートメントは自動再投入しない**: `cpt act list` で結果未確定（`outcome == "unknown"` または `cpt act settle` 待ち）が残る間、そのコンパートメントの失敗ワークを Class 1 で再実行せず、Class 3 として人に確認を求めます。
-2. **禁止スコープの自動 `unhold` 拒否**: `all`、`decision:unhold`、`rule:`、および人（`by = "person:..."`）が置いた hold は自動解除しません。`by = "breaker"` かつ設定で許可されたスコープ（既定 `["loop:"]`）のみ対象です。
-3. **コマンド直接生成の禁止**: プランナーが返せる行動は閉じた 9 種類の `PlanAction`（`ensure_compartment`, `ensure_intake_schedule`, `ensure_loop`, `ensure_loop_schedule`, `dispatch_intake_drop`, `open_work`, `repair_and_retry`, `file_improvement_issue`, `ask_person`）だけです。
+1. **`unknown` な書き込みがあるコンパートメントは自動操作しない**: `cpt act list` で結果未確定（`outcome == "unknown"` または `cpt act settle` 待ち）が残る間、そのコンパートメントでは Class 1 ワーク再実行・新規 `open_work`・自動 `unhold`・スケジュール再登録を行わず、Class 3 として人に確認を求めます。
+2. **禁止スコープ・抜き取り不同意の自動 `unhold` 拒否**: `all`、`decision:unhold`、`rule:`、人（`by = "person:..."`）が置いた hold、および人の抜き取り不同意（`disagreed`）による `breaker` hold は自動解除しません。`by = "breaker"` かつ設定で許可されたスコープ（既定 `["loop:"]`）で不同意由来でないもののみ対象です。
+3. **コマンド直接生成の禁止**: プランナーが返せる行動は閉じた 9 種類の `PlanAction`（`ensure_compartment`, `ensure_intake_schedule`, `ensure_loop`, `ensure_loop_schedule`, `dispatch_intake_drop`, `open_work`, `repair_and_retry`, `file_improvement_issue`, `ask_person`）だけです。LLM プランナー出力は入口で `RepairAndRetry` / `FileImprovementIssue` を拒否し、識別子とパスを検査します。
 4. **権限不足の安全な降格**: `autonomy.toml` に該当ルールがない・shadow モード・`people_only` / `refused` が返った場合はクラッシュせず `NeedsPerson` 状態として記録・通知します。
 
 関連: [projects/ops/README.md](../projects/ops/README.md) · [core-model.md](core-model.md) · [reference/autonomy.md](reference/autonomy.md) · [outer-loop-ops-improvement-plan.md](outer-loop-ops-improvement-plan.md)
