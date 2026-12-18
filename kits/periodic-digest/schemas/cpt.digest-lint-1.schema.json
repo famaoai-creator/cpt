@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.digest-lint/1",
+  "title": "digest-lint report",
+  "description": "Findings of kits/periodic-digest bin/digest-lint.py on a digest against its plan and bundle (sections, citations, counts).",
+  "x-owner": "kits/periodic-digest",
+  "type": "object",
+  "required": [
+    "schema",
+    "plan",
+    "bundle_items",
+    "cited_items",
+    "findings",
+    "ok"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.digest-lint/1"
+    },
+    "plan": {
+      "type": "string"
+    },
+    "bundle": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "bundle_items": {
+      "type": "integer"
+    },
+    "cited_items": {
+      "type": "integer"
+    },
+    "not_cited": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "rule": {
+            "type": "string"
+          },
+          "line": {},
+          "message": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ok": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": true
+}

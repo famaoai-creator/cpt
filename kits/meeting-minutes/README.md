@@ -114,6 +114,17 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
    入れるのは正しい表記（`means`）だけで、聞き違いの形（`say`）は入れません（認識が間違った語を覚えるため）。1024バイトまでで、語の途中では切りません（Voice も1024バイトで切ります）。
 2. **文字起こし**：録音しながら文字起こしした場合は、`meeting-tick` の結果が `complete`（または `already-transcribed`）になってから、整形版 `<イベント>-<開始>-transcript.ja.clean.md` を、そのコンパートメントの `inbox/transcripts/<イベント>.md` に置きます。これが議事録の **Work を1つ** 開きます。原本（`.ja.md`）と英語（`.en.md`、`.en.clean.md`）は `inbox/materials/<イベント>--transcript.<言語>.md` のように置きます（レシピが無いので Work は開きません）。置くのは人か、セッションの外のプログラムです。
 
+   タイマーに任せるときは `bin/minutes-relay.py handoff` を `meeting-tick --live` の後ろにつなぎます。最後まで文字起こしした会議だけを、`cpt intake put`（監査ログに残り、置いてあるものは置き換えず、hold 中は断られる）で、資料を先に、文字起こしを最後に置きます。一度渡した会議は `--state`（運用者のファイル、ツリーの外）に記録し、受信箱の項目が先へ進んだ後も渡し直しません。録音中・文字起こし中の会議は `waiting` として次の回を待ちます。文字起こしは終わったが区間が1つも無い会議（録音が失敗したもの）は `empty` として受信箱に置きません。
+
+   ```sh
+   cpt-playground --settings "$CPT" meeting-tick --live \
+     | python3 <config>/kits/meeting-minutes/bin/minutes-relay.py handoff "$CPT" \
+         --folder <コンパートメントのフォルダ> --compartment <c> \
+         --transcripts <Voice の folder> --state <運用者のファイル> [--language ja]
+   ```
+
+   録音中の様子は `minutes-relay.py health "$CPT" --folder <コンパートメントのフォルダ> --event <イベント> [--strict]` で見ます。最新の閉じた区間の `segment-monitor` の結果に、録音を書く場所の空き容量（`--min-free-gb`、既定 5）と、--machine に adapters/machine/cpt-machine.py の絶対パスを指定し、機械が対応していれば電池（`--min-battery`、既定 20%。電源につないでいれば警告しません）を足して返します（`cpt.minutes-relay-health/1`）。見るだけで、録音を始めたり止めたりはしません。最初の確認は最初の区間が閉じた後です（`segment_seconds` が長いほど遅くなります）。
+
    録音しながら文字起こししていない場合は、`cpt-voice --settings "$CPT" transcribe-event <イベント> <プロバイダー>` の結果（`cpt.meeting-transcript` 系の JSON。欠測区間つき）を `inbox/transcripts/<イベント>.json` に置きます。どちらも、文字起こしは記録の原本で、議事録とは別のファイルのまま残します。
 3. **画面の一覧**（撮った場合）：`cpt capture-audio evidence <イベント> > <c>/inbox/materials/<イベント>--screens.json` を、人かセッションの外のプログラムが置きます（`inbox/materials` にはレシピが無いので Work は開きません）。書き手はこれを読み、映っていたスライドを時刻つきで引けます。
 4. **minutes-writer**：`[recipe.minutes]` が Work を開き、書き手が `cpt.minutes-format/1` と `cpt.glossary/1` に沿って `work/minutes/<sid>.md` を書きます。
@@ -178,6 +189,32 @@ cpt def add <c> minutes-format.toml           # 必須：cpt.minutes-format/1
 
    履歴（回・いつ・レビューした版の sha256・コメント数・修正数・対応済みか）は、コンソールの「これまでのレビュー」と `cpt-console review <c> <work>` で見られます。
 
+## 決定事項を台帳に提案する
+
+`cpt.minutes-format/1` に `decision_case = "<案件>"` を書いたコンパートメントでは、書き手（minutes-writer）が議事録を書いた後、`決定事項` の各行を決定台帳（`cpt decisions`）のその案件へ **提案** します。書かなければ何もしません。
+
+- 台帳に対応する課題があれば MCP の `propose_decision`、無ければ `raise_issue`（`ref` は `minutes:<sid>#<行番号>`）で挙げてから `propose_decision` です。理由には議事録のパスと時刻の引用を書きます。同じ `ref` の課題は cpt が二度作らないので、差し戻しで書き直しても課題は増えません。同じ値の提案が最後の提案か立っている決定なら、もう一度は提案しません。
+- 提案は何も決めません。決定にするのは人か `decisions` の規則です。議事録が受理された後、その議事録を証拠に記録します。
+
+  ```sh
+  cd <c>
+  cpt decisions decide <案件> I-0003 --value '<値>' --by customer:example-co/tanaka --at 2026-01-15T10:12+09:00 \
+    --via meeting --evidence work/minutes/<sid>.md=minutes-approved
+  ```
+
+- 承認済みの議事録を確認の証拠にするには、`<config>/ledger.toml` の `confirm_kinds` に `minutes-approved` を足します（証拠のある決定が `confirmed` になります）。
+- この記録を規則に任せるときは、`autonomy.toml` に `decisions` の規則を足します。最初は影モードで、人の判断と照らしてから live にします。統制の厳しい組織では、Cedar で `decision == "decisions"` の規則を forbid すれば、決定は常に人が記録します。
+
+  ```toml
+  [[rule]]
+  decision = "decisions"
+  compartment = "example-co"
+  what = ["decided"]       # 決定の記録だけ（確認・再開・取り下げ・訂正は任せない）
+  mode = "shadow"
+  ```
+
+決定が実装（コード・デザイン定義・設定・文書）に入ったかは、[`kits/decision-conformance`](../decision-conformance/README.md) で照らします。
+
 ## Workflow から議事録を点検する
 
 運用者は `cpt def show` の出力を管理ツリーの外にある運用者管理のファイルへ保存します。以下の例では、コンパートメント `example-co` の定義 `default` を使います。
@@ -220,6 +257,7 @@ cpt-workflow "$CPT" "$COMPARTMENT_DIR" review-check w1 minutes
 | `bin/minutes-lint.py` | プログラム | 議事録を書式・用語集に照らす機械的な確認（時刻の引用、沈黙を決定にしない、名前、節）。`--review` / `--log` でレビューの回に全部答えたか |
 | `bin/materials-prep.py` | プログラム | 会議の資料を台帳（`cpt.source-ledger/1`）の方法だけで取り、`inbox/materials/` に記録と一緒に置く（`cpt act read`、確認は `cpt dialog`） |
 | `bin/meeting-hint.py` | プログラム | 用語集と資料の語から、Voice の `--prompt-file`（whisper のプロンプト）を作る |
+| `bin/minutes-relay.py` | プログラム | 最後まで文字起こしした会議を `meeting-tick` の結果から `inbox/transcripts/`・`inbox/materials/` へ一度だけ渡す（`cpt intake put`）。`health` で区間・空き容量・電池を見る（見るだけ） |
 | `bin/cpt_client.py` | ライブラリ | Python の `cpt_client`（`crates/cpt-client/python/cpt_client.py` の写し）：cpt の呼び方、終了コード、`cpt.error/1` |
 | `bin/kitlib.py` | ライブラリ | キットのプログラムの共通部分：渡されたファイル、記録、`cpt def show` の定義の読み方 |
 | `eval/` | 評価 | minutes-writer の評価の手順と架空の文字起こし、各プログラムの試験用の議事録（[eval/README.md](eval/README.md)） |
@@ -265,3 +303,5 @@ cpt-workflow "$CPT" "$COMPARTMENT_DIR" \
 この引き渡しは、サンドボックス付き Claude Code シェルを使える Workflow 役割が対象です。版を指定したノートは、その版の内容を担当セッションから照合して読めます。作例の参照先も読みたい場合は、各参照先を別に確認してください。実際に利用したことは受理後に確認できます。
 
 開発時の検証は `CPT_TEST_BIN="$PWD/target/debug/cpt" python3 -B -m unittest discover -s tests/kit_cli/meeting-minutes -v` で実行できます。
+
+引き渡しの状態ファイル（--state）はコンパートメントごとに分けます。1会議の言語は最大32件です。再試行で同名の資料や文字起こしが既にある場合は、内容が一致したときだけ引き渡し済みとします。

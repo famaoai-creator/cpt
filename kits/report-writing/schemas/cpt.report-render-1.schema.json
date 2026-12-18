@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.report-render/1",
+  "title": "render-report result",
+  "description": "The HTML page kits/report-writing bin/render-report.py wrote (design, citations shown or not, unknown marks left).",
+  "x-owner": "kits/report-writing",
+  "type": "object",
+  "required": [
+    "schema",
+    "out",
+    "sha256",
+    "design",
+    "ignored_tokens",
+    "sources_shown",
+    "unknowns"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.report-render/1"
+    },
+    "out": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "design": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "ignored_tokens": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "ignored_fields": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "logo_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "sources_shown": {
+      "type": "boolean"
+    },
+    "unknowns": {
+      "type": "integer"
+    }
+  },
+  "additionalProperties": true
+}

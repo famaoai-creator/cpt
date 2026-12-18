@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.minutes-relay-state/1",
+  "title": "minutes-relay state",
+  "description": "kits/meeting-minutes bin/minutes-relay.py's operator file (--state): the meetings handed already, each with its compartment, the transcript item and its sha256.",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "handed"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.minutes-relay-state/1"
+    },
+    "handed": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "compartment",
+          "transcript",
+          "sha256"
+        ],
+        "properties": {
+          "compartment": {
+            "type": "string"
+          },
+          "transcript": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.decision-probes/1",
+  "title": "Where a case's decided values are read in a compartment's files (definition)",
+  "description": "Read by decision-conform.py through cpt def show. A cpt definition (TOML, `cpt def add`): the core checks only schema, name, optional description, size and that it is TOML; the rest is this kit's business (kits/decision-conformance/types/decision-probes.md). decision-conform.py checks every probe before it reads any file and refuses the whole definition when one is wrong.",
+  "x-owner": "kits/decision-conformance",
+  "type": "object",
+  "required": ["schema", "name", "case"],
+  "properties": {
+    "schema": {"const": "cpt.decision-probes/1"},
+    "name": {"type": "string", "description": "lowercase letters, digits, '-' and '_'"},
+    "description": {"type": "string"},
+    "case": {"type": "string", "description": "the ledger's case id (cpt decisions list <case>)"},
+    "probe": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": ["issue", "file"],
+        "properties": {
+          "issue": {"type": "string", "pattern": "^I-[0-9]{1,16}$"},
+          "file": {"type": "string", "maxLength": 1024, "description": "relative to the compartment's folder; no '..', no hidden parts, no links; at most 1 MiB"},
+          "json_pointer": {"type": "string", "description": "RFC 6901 pointer into a JSON file"},
+          "toml_key": {"type": "string", "description": "dotted key into a TOML file; a numeric part indexes an array"},
+          "regex": {"type": "string", "maxLength": 512, "description": "Python regular expression with one capture group (none for exists and count)"},
+          "literal": {"type": "string", "maxLength": 4096, "description": "text that is present or not"},
+          "flags": {"type": "string", "pattern": "^[ims]{0,3}$"},
+          "capture": {"enum": ["string", "number", "boolean", "json", "list", "count", "exists"]},
+          "stale_if": {"type": "string", "maxLength": 512, "description": "when this regex matches the file, the observation is stale"},
+          "note": {"type": "string"}
+        },
+        "oneOf": [
+          {"required": ["json_pointer"]},
+          {"required": ["toml_key"]},
+          {"required": ["regex"]},
+          {"required": ["literal"]}
+        ]
+      }
+    },
+    "comparator": {
+      "type": "object",
+      "description": "per issue id: spellings that count as the same",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "ignore_case": {"type": "boolean"},
+          "same": {"type": "array", "items": {"type": "array", "minItems": 2, "items": {"type": "string"}}}
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

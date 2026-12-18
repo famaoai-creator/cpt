@@ -1,0 +1,14 @@
+schema = "cpt.digest-plan/1"
+name = "morning-ops"
+description = "例：架空のコンパートメント example-co で、毎朝、前日からの障害・脆弱性の通知とニュースをまとめる"
+title = "朝の運用ダイジェスト"
+sources = ["alerts", "news"]          # このコンパートメントの intake 源の名前（inbox/<源>/）
+period = "daily"                      # hourly・daily・weekly。束の名前と、初回に読む範囲
+timezone = "Asia/Tokyo"               # 期間の区切り（日付）を決める IANA タイムゾーン
+sections = ["前回からの変化", "要対応", "参考"]
+max_items = 40                        # 1つの束に入れる項目の上限（残りは次の期間）
+max_bytes = 160000                    # 束の大きさの上限（バイト）
+item_bytes = 3000                     # 1項目の本文を束に写す上限（バイト。超えた分は切る）
+max_bullets = 15                      # 1つの節の行の上限（digest-lint）
+skip = ["*.tmp", "news/*-ad.md"]      # 読まない名前（名前か <源>/<名前> に一致）
+action_rule = "期限・判断・作業を明示的に求めている項目、または影響が続いている障害・深刻度が高以上の脆弱性"

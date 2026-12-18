@@ -286,3 +286,139 @@ fn a_definition_from_outside_the_tree_is_filtered_and_one_a_filter_finds_anythin
 
 #[path = "support/hook.rs"]
 mod test_hook;
+
+/// A session of `who` (run `run`) as the cpt tools see it.
+fn server(t: &T, who: &str, run: &str) -> cpt::mcp::Server {
+    cpt::mcp::Server {
+        session: Some(T::id(who)),
+        run: Some(run.into()),
+        cwd: t.root.join(who),
+        config_dir: Some(t.config.clone()),
+        state_dir: t.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+        terminals: Default::default(),
+    }
+}
+
+#[test]
+fn a_proposed_definition_is_applied_by_the_person_or_a_live_define_rule_and_never_over_a_change() {
+    let t = T::new();
+    let b = T::id("company-b");
+    cpt::defs::put(&t.root, &b, STAFF, cpt::defs::Put::Add, "person:me").unwrap();
+    let was = cpt::audit::sha256_hex(STAFF.as_bytes());
+    let suzuki = STAFF.replace("Yamada", "Suzuki");
+    let file = t.file("staff.toml", &suzuki);
+    // Proposed against the version read; one read before a change is not proposed.
+    let (ok, _, err) = t.cpt(&["def", "propose", "company-b", &file, "--why", "x", "--was", &"0".repeat(64)]);
+    assert!(!ok && err.contains("read it again"), "{err}");
+    let (ok, p, err) = t.cpt(&["def", "propose", "company-b", &file, "--why", "two works corrected the reading", "--was", &was]);
+    assert!(ok, "{err}");
+    assert_eq!((p["schema"].as_str(), p["what"].as_str(), p["base_sha256"].as_str()), (Some("cpt.proposal/1"), Some("def"), Some(was.as_str())), "{p}");
+    let id = p["id"].as_str().unwrap().to_owned();
+    // It waits in the queue as a define decision, with the lines it changes.
+    let waiting = cpt::proposal::waiting(&t.state).unwrap();
+    assert_eq!(waiting[0].decision(), "define");
+    let title = cpt::proposal::title(&t.root, &t.config, &waiting[0]);
+    assert!(title.contains("change company-b's definition cpt.glossary/1 'staff'") && title.contains("say = \"Suzuki\""), "{title}");
+    // A program without a rule, or with company-c's rule, does not apply it.
+    let (ok, _, err) = t.cpt(&["def", "apply", &id]);
+    assert!(!ok && err.contains("\"kind\":\"people_only\""), "{err}");
+    t.policy("[[rule]]\ndecision = \"define\"\ncompartment = \"company-c\"\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["def", "apply", &id]);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    assert_eq!(fs::read_to_string(t.root.join("company-b/defs/cpt.glossary/1/staff.toml")).unwrap(), STAFF);
+    // A session never applies it, whatever the rules.
+    t.policy("[[rule]]\ndecision = \"define\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt_in("company-b", &["def", "apply", &id], Some("company-b"));
+    assert!(!ok && err.contains("a session never does it"), "{err}");
+    // A queue item's number is not the proposal's: the error says which to give.
+    let (ok, _, err) = t.cpt(&["def", "apply", "q1"]);
+    assert!(!ok && err.contains("q1 is a queue item") && err.contains("cpt queue answer q1 apply"), "{err}");
+    // company-b's live rule applies it, as cpt def change --was does.
+    let (ok, v, err) = t.cpt(&["def", "apply", &id]);
+    assert!(ok, "{err}");
+    assert_eq!((v["schema"].as_str(), v["proposal"].as_str(), v["before_sha256"].as_str()), (Some("cpt.def/1"), Some(id.as_str()), Some(was.as_str())), "{v}");
+    assert_eq!(fs::read_to_string(t.root.join("company-b/defs/cpt.glossary/1/staff.toml")).unwrap(), suzuki);
+    assert!(t.log().iter().any(|l| l["event"] == "def-changed" && l["by"].as_str().unwrap().starts_with("policy:")));
+    let (ok, _, err) = t.cpt(&["def", "apply", &id]);
+    assert!(!ok && err.contains("\"kind\":\"not_found\""), "applied once: {err}");
+
+    // A proposal over a definition the person changed since is not applied (by anyone).
+    let tanaka = t.file("tanaka.toml", &suzuki.replace("Suzuki", "Tanaka"));
+    let (_, p, _) = t.cpt(&["def", "propose", "company-b", &tanaka, "--why", "x"]);
+    let id = p["id"].as_str().unwrap().to_owned();
+    cpt::defs::put(&t.root, &b, &suzuki.replace("Suzuki", "Sato"), cpt::defs::Put::Change { was: None }, "person:me").unwrap();
+    let e = cpt::proposal::decide(&t.root, &t.state, &t.config, &id, "apply", "person:me", &|_| false).unwrap_err();
+    assert!(e.contains("changed since it was read"), "{e}");
+    // A rule's name applies a definition only: not a label, and it does not reject.
+    let e = cpt::proposal::decide(&t.root, &t.state, &t.config, &id, "reject", "policy:r-1 (owner P)", &|_| false).unwrap_err();
+    assert!(e.contains("the person's to reject"), "{e}");
+    let label = "compartment = \"company-b\"\nallow = [\"claude\"]\n";
+    let l = cpt::proposal::propose_label(&t.root, &t.state, "company-b", label, "x", "agent:r1", 1).unwrap();
+    let e = cpt::proposal::decide(&t.root, &t.state, &t.config, &l.id, "apply", "policy:r-1 (owner P)", &|_| true).unwrap_err();
+    assert!(e.contains("only a proposed definition"), "{e}");
+    cpt::proposal::decide(&t.root, &t.state, &t.config, &id, "reject", "person:me", &|_| false).unwrap();
+}
+
+#[test]
+fn a_session_proposes_only_its_own_compartments_definitions_and_never_from_another_compartments_information() {
+    let t = T::new();
+    t.w(&t.root.join(cpt::AGREEMENTS_FILE), "[[agreement]]\nid = \"nda-cb\"\nowner = \"company-c\"\nreader = \"company-b\"\npath = \"to-b\"\n");
+    t.w(&t.root.join("company-c/to-b/terms.md"), "C's terms");
+    // Its own compartment's, through its cpt tool: it waits; another's on the command line: refused.
+    let s = server(&t, "company-b", "r1");
+    let said = tree::mcp_call(&s, "propose_definition", json!({ "text": PRODUCTS, "why": "corrected twice" })).1;
+    assert!(said.contains("waits in the person's queue"), "{said}");
+    let file = t.root.join("company-b/work/products.toml");
+    t.w(&file, &PRODUCTS.replace("neo banking", "net banking"));
+    let (ok, _, err) = t.cpt_in("company-b", &["def", "propose", "company-c", "work/products.toml", "--why", "x"], Some("company-b"));
+    assert!(!ok && err.contains("company-b's definitions only"), "{err}");
+    let propose = |run: &str, file: &str| {
+        tree::cpt()
+            .args(["def", "propose", "company-b", file, "--why", "x"])
+            .current_dir(t.root.join("company-b"))
+            .env("CPT_STATE_DIR", &t.state)
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env("CPT_SESSION", "company-b")
+            .env("CPT_RUN", run)
+            .output()
+            .unwrap()
+    };
+    assert!(!propose("unknown", "work/products.toml").status.success());
+    // A session that read company-c's information proposes nothing from it.
+    cpt::life::start_with(&t.root, &T::id("company-b"), "r2", "claude", 0, serde_json::Map::new()).unwrap();
+    let read = json!({ "cwd": t.root.join("company-b"), "session_id": "s", "hook_event_name": "PreToolUse", "tool_name": "Read",
+                       "tool_input": { "file_path": t.root.join("company-c/to-b/terms.md") } });
+    assert_eq!(test_hook::pre_tool_use(&read.to_string(), &cpt::hook::HookEnv { session: Some("company-b"), run: Some("r2"), ..Default::default() }), None);
+    let said = tree::mcp_call(&server(&t, "company-b", "r2"), "propose_definition", json!({ "text": DESIGN, "why": "x" })).1;
+    assert!(said.contains("read information of 'company-c'"), "{said}");
+    let denied = propose("r2", "work/products.toml");
+    assert!(!denied.status.success() && String::from_utf8_lossy(&denied.stderr).contains("read information of 'company-c'"), "{denied:?}");
+    assert_eq!(cpt::proposal::waiting(&t.state).unwrap().len(), 1, "only the first proposal waits");
+    cpt::life::start_with(&t.root, &T::id("company-b"), "r3", "claude", 0, serde_json::Map::new()).unwrap();
+    assert!(!propose("r3", &t.file("outside.toml", DESIGN)).status.success());
+    let clean = propose("r3", "work/products.toml");
+    assert!(clean.status.success(), "{clean:?}");
+}
+
+#[test]
+fn only_one_concurrent_definition_change_can_use_the_same_base() {
+    let t = T::new();
+    let c = T::id("company-b");
+    let initial = cpt::defs::put(&t.root, &c, PRODUCTS, cpt::defs::Put::Add, "person:test").unwrap();
+    let was = initial["sha256"].as_str();
+    let start = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        let edit = |n| {
+            let text = format!("{PRODUCTS}\n# edit {n}\n");
+            start.wait();
+            cpt::defs::put(&t.root, &c, &text, cpt::defs::Put::Change { was }, "person:test").map_err(|e| e.to_string())
+        };
+        let jobs: Vec<_> = (0..4).map(|n| scope.spawn(move || edit(n))).collect();
+        let results: Vec<_> = jobs.into_iter().map(|j| j.join().unwrap()).collect();
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");
+        assert!(results.iter().filter_map(|r| r.as_ref().err()).all(|e| e.contains("changed since")), "{results:?}");
+    });
+}

@@ -1,0 +1,68 @@
+schema = "cpt.report-style/1"
+name = "default"
+description = "例：架空のコンパートメント example-co の資料の書き方"
+language = "ja"
+# 結論を先に：どの種類も、最初の節は summary_section。
+summary_first = true
+summary_section = "要旨"
+# 冒頭（最初の節より前）に書く項目。種類と会議日は report-lint も読む。
+header_fields = ["種類", "読み手", "会議日", "作成"]
+kind_field = "種類"
+meeting_date_field = "会議日"
+unknown_mark = "【要確認】"
+banned_phrases = ["前回報告", "前回ご報告", "前述のとおり"]
+
+[title]
+max_chars = 30
+rule = "題は短く、何の資料かが分かる名詞で終える"
+
+[[kind]]
+name = "board"
+label = "取締役会資料"
+sections = ["要旨", "背景", "提案内容", "効果と費用", "リスクと対応", "決議事項"]
+max_sections = 7
+max_pages = 5
+schedule_sections = ["決議事項"]
+
+[[kind]]
+name = "exec-update"
+label = "上位向けの進捗報告"
+# できていることを先に、課題はその後に。
+sections = ["要旨", "できていること", "課題と対応", "今後の予定"]
+max_sections = 5
+max_pages = 3
+schedule_sections = ["今後の予定"]
+
+[[kind]]
+name = "proposal"
+label = "提案書"
+sections = ["要旨", "課題", "提案", "進め方", "費用", "体制"]
+max_sections = 8
+max_pages = 10
+schedule_sections = ["進め方"]
+
+[claims]
+done_words = ["完了", "済み", "実施済", "達成", "done", "completed"]
+plan_words = ["予定", "計画", "方針", "見込み", "検討"]
+rule = "完了と書くのは、引用した資料が完了と述べているときだけ。計画・方針は実施ではない"
+
+[tone]
+alarm_words = ["緊急", "至急", "重大", "深刻", "危機", "！！"]
+rule = "上位向けの報告は、できていることを先に書き、課題はその後に事実と対応で書く。赤字や警告の言葉で強調しない"
+
+[japanese]
+rules = ["主語と目的語を省かない（誰が、何を）", "一文に一つのことを書く", "わからない理由を言い換えではなく構成で直す（結論を先、細部は後）"]
+
+[dates]
+# 予定の節の日付は、会議日（冒頭の 会議日、または --meeting-date）以降。
+not_before_meeting = true
+
+[numbers]
+# 数字は資料のとおり。計算・丸め・推測で補わない。
+as_in_sources = true
+
+[[rule]]
+text = "敬称は「さん」に統一する"
+
+[[rule]]
+text = "一つの節に一つの考え。節の最初の文がその節の結論"

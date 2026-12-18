@@ -278,6 +278,33 @@ persistent = true
 
 確認環境では、モデル準備が約3.5秒、短い応答の合成が1回3秒前後、2ターン目以降の待機中メモリが約2 GiBでした。合成時間はテキスト長とステップ数で増えます。最初の応答までの時間には推論モデルの時間も加わります。
 
+### TLS を検査するプロキシの下でモデルを入れる
+
+会社の端末などで通信の TLS をプロキシが検査している場合、`uv pip install`、`hf download`、GitHub からのダウンロードは証明書の検証エラーで止まります。macOS では、会社のルート証明書を含む CA バンドルをキーチェーンから書き出し、導入のコマンドにだけ渡します。
+
+```sh
+security find-certificate -a -p /Library/Keychains/System.keychain \
+  /System/Library/Keychains/SystemRootCertificates.keychain > /absolute/path/to/ca-bundle.pem
+SSL_CERT_FILE=/absolute/path/to/ca-bundle.pem REQUESTS_CA_BUNDLE=/absolute/path/to/ca-bundle.pem \
+  /absolute/path/to/irodori-venv/bin/hf download …
+```
+
+Python 3.13 以降は証明書を厳しく検査するので、会社のルート証明書に key usage 拡張が無いと、このバンドルを渡しても `CA cert does not include key usage extension` で止まります。その場合は、上の Irodori の手順のように Python 3.11 の仮想環境で導入します（この端末では 3.11 で通り、3.15 では止まることを確かめました）。
+
+導入した後のワーカーはモデルをローカルから読むので（Irodori のアダプターは `HF_HUB_OFFLINE` を立てます）、ラッパーにこの変数は要りません。初回の実行で追加のファイル（言語モデルや辞書）を自動で取りにいくワーカーは、導入のときに同じ変数を付けて先に入れておきます。取得に失敗しても警告だけで動き続け、別の声や既定の設定で合成するワーカーもあります。
+
+### 日本語の読みを確かめる
+
+日本語の TTS は、台本の書き方によって読みを誤ります。Kyberion の運用では、Kokoro の日本語 G2P で次の誤りを確認しました。
+
+| 台本 | 誤った読み | 直し方の例 |
+|---|---|---|
+| 18件は | じゅうわっけん（「は」を取り違える） | 「18件で」のように言い換える |
+| 月平均 | がつへいきん | 「1か月あたり」と書く |
+| 3つ | さんつ | 「みっつ」とかなで書く |
+
+人に聞かせる前に、台本を句読点で句に分け、すべての句の読みを確かめてください。エンジンに読み（G2P）だけを返す機能があれば、それを使うと速く確かめられます。
+
 ## デバイスからのライブ入力
 
 `live-cascade`、`live-duplex`、`live-translation` は、WAV の代わりに CPT のイベント ID を受け取ります。ワーカーの `[streams.<profile>]` に `live = true` を追加し、CPT 側でイベントのストリームを許可して音源を選択します。登録コンパートメントから実行してください。 [CPT のイベント別収音](../playground/README.md#連続-pcm-の取得)

@@ -40,3 +40,29 @@ pub fn shown_in_full(lines: usize) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Definitions can contain ordered arrays, repeated tables and multiline strings.
+/// Compare raw lines by position. When the length changes, omit only the common
+/// prefix and suffix around the edit.
+pub fn definition_changes(before: &str, after: &str) -> Vec<String> {
+    let old: Vec<_> = before.split_terminator('\n').collect();
+    let new: Vec<_> = after.split_terminator('\n').collect();
+    let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+    let end = old[start..].iter().rev().zip(new[start..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let mut out = Vec::new();
+    for (sign, lines, other) in [("-", &old, &new), ("+", &new, &old)] {
+        for (i, line) in lines.iter().enumerate().take(lines.len() - end).skip(start) {
+            if lines.len() != other.len() || line != &other[i] {
+                out.push(format!("{sign} {}: {line}", i + 1));
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn a_definition_shows_reordering_and_hash_lines_in_multiline_values() {
+    let changes = definition_changes("a = [\n1,\n2,\n]\n", "a = [\n2,\n1,\n]\n");
+    assert_eq!(changes, ["- 2: 1,", "- 3: 2,", "+ 2: 2,", "+ 3: 1,"]);
+    assert_eq!(definition_changes("x = \"\"\"\n# old\n\"\"\"", "x = \"\"\"\n# new\n\"\"\""), ["- 2: # old", "+ 2: # new"]);
+}

@@ -118,7 +118,21 @@ class BrandCliTest(unittest.TestCase):
                                "--title", title, "--subtitle", "プロジェクト青葉")
             details = subprocess.run([cpt, "document", "check", path], capture_output=True, text=True, check=False)
             self.assertEqual(details.returncode, 0, details.stderr)
-            self.assertEqual(json.loads(details.stdout)["counts"], {"error": 0, "warning": 0, "info": 0})
+            check = json.loads(details.stdout)
+            findings = check["findings"]
+            self.assertFalse(check["truncated"])
+            self.assertEqual(check["counts"], {"error": 0, "warning": 0, "info": len(findings)})
+            # The three single-line boxes deliberately disable wrapping. Hiragino
+            # Sans may be absent or bundled with an app on the checking host.
+            fit = [item for item in findings if item["rule"] == "fit-unknown"]
+            self.assertEqual(len(fit), 1, findings)
+            self.assertEqual(fit[0]["part"], "ppt/slides/slide1.xml")
+            self.assertIn('no wrapping (wrap="none") (3)', fit[0]["message"])
+            for item in findings:
+                self.assertEqual(item["severity"], "info", item)
+                if item["rule"] != "fit-unknown":
+                    self.assertIn(item["rule"], {"font-missing", "font-app-only"}, item)
+                    self.assertIn("Hiragino Sans", item["message"])
             self.assertEqual(report["slides"], 1)
             with ZipFile(path) as zip_file:
                 self.assertEqual(zip_file.testzip(), None)

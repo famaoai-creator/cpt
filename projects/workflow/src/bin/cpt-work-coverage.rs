@@ -64,12 +64,15 @@ fn openings(items: &[Value]) -> Result<Openings<'_>, String> {
 
 #[path = "coverage/advice.rs"]
 mod advice;
+#[path = "coverage/corrections.rs"]
+mod corrections;
 #[path = "coverage/lifecycle.rs"]
 mod lifecycle;
 
+// `line`: the audit line, for reports that name where an event was recorded.
 enum Activity<'a> {
-    Intake(&'a Value),
-    Work { id: &'a str, event: &'a str, person: bool, row: &'a Value },
+    Intake { line: u64, row: &'a Value },
+    Work { id: &'a str, event: &'a str, person: bool, row: &'a Value, line: u64 },
 }
 
 // Both reports consume the same scoped stream and canonical opening per ID.
@@ -88,7 +91,7 @@ fn scan(
             return Err("unexpected audit compartment".into());
         }
         if e["tool"] == "cpt intake" && e["allowed"] == true {
-            visit(Activity::Intake(e))?;
+            visit(Activity::Intake { line: last, row: e })?;
             continue;
         }
         if e["tool"] != "cpt work" || e["allowed"] == false {
@@ -109,7 +112,7 @@ fn scan(
         } else if opening.is_some() {
             return Err("Work activity precedes its opening, check audit retention".into());
         }
-        visit(Activity::Work { id, event, person, row: e })?;
+        visit(Activity::Work { id, event, person, row: e, line: last })?;
     }
     if inventory.values().any(Option::is_some) {
         return Err("missing Work openings, check audit retention and retry".into());
@@ -124,7 +127,7 @@ fn report(p: &Plan, inventory: Openings<'_>, lines: impl Iterator<Item = Result<
     let mut person_opened = 0;
     let mut unreferenced = 0;
     scan(&p.compartment, inventory, lines, |activity| {
-        let Activity::Work { id, event, person, row: e } = activity else { return Ok(()) };
+        let Activity::Work { id, event, person, row: e, .. } = activity else { return Ok(()) };
         if event == "open" {
             let Some(source) = e.get("source") else {
                 unreferenced += 1;
@@ -155,12 +158,13 @@ enum Mode {
     Coverage { check: bool },
     Lifecycle { compartment: String, summary: bool },
     Propose { compartment: String, role: String },
+    Corrections { compartment: String, after: u64 },
 }
 
 fn run(mode: &Mode) -> Result<Value, String> {
     let input = match mode {
         Mode::Coverage { .. } => plan(io::stdin().lock())?,
-        Mode::Lifecycle { compartment, .. } | Mode::Propose { compartment, .. } => {
+        Mode::Lifecycle { compartment, .. } | Mode::Propose { compartment, .. } | Mode::Corrections { compartment, .. } => {
             name::check("compartment", compartment)?;
             Plan { compartment: compartment.clone(), expected: BTreeSet::new() }
         }
@@ -197,6 +201,13 @@ fn run(mode: &Mode) -> Result<Value, String> {
     let lines = lines.into_iter().flatten().map(|l| l.map_err(|e| e.to_string()));
     let summary = match mode {
         Mode::Coverage { .. } => return report(&input, inventory, lines),
+        Mode::Corrections { after, .. } => {
+            let result = corrections::report(compartment, inventory, lines, *after)?;
+            if !items.is_empty() && snapshot()?["items"] != answer["items"] {
+                return Err("Work status changed during the scan, retry the report".into());
+            }
+            return Ok(result);
+        }
         Mode::Lifecycle { summary, .. } => *summary,
         Mode::Propose { .. } => true,
     };
@@ -219,7 +230,10 @@ fn main() {
        cpt-work-coverage --lifecycle <compartment>
        cpt-work-coverage --summary <compartment>
        cpt-work-coverage --propose <compartment> <read-only-role>
+       cpt-work-coverage --corrections <compartment> [--after <audit-line>]
 --propose asks the configured AI for advice using only aggregate counts.
+--corrections lists the person's rework, reject and acceptance withdrawals after the
+  audit line (oldest first, at most 200): pointers to the Work and its review rounds, no text.
 --summary returns lifecycle counts without individual Work IDs.
 --lifecycle reports all Work in this compartment without reading a plan.
 --check exits 3 for missing references or an empty plan. Errors exit 1, usage errors 2.
@@ -229,6 +243,18 @@ Run in the target compartment. Example input:
     let mode = match (args.next(), args.next()) {
         (Some(arg), Some(c)) if (arg == "--lifecycle" || arg == "--summary") && args.next().is_none() => {
             Mode::Lifecycle { compartment: c.to_string_lossy().into_owned(), summary: arg == "--summary" }
+        }
+        (Some(arg), Some(c)) if arg == "--corrections" => {
+            let after = match (args.next(), args.next(), args.next()) {
+                (None, None, None) => Some(0),
+                (Some(flag), Some(n), None) if flag == "--after" => n.to_str().and_then(|n| n.parse::<u64>().ok()),
+                _ => None,
+            };
+            let Some(after) = after else {
+                eprintln!("{HELP}");
+                std::process::exit(2);
+            };
+            Mode::Corrections { compartment: c.to_string_lossy().into_owned(), after }
         }
         (Some(arg), Some(c)) if arg == "--propose" => {
             let (Some(role), None) = (args.next(), args.next()) else {

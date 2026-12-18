@@ -89,3 +89,47 @@ changed, so they can.
 A flag stays open (`reported_problem` in `knowledge_health`) until its target changes. When
 your verdict is `already-right` or `could-not-confirm`, say in the report that the person
 closes the flag by moving its file out of `inbox/flags/`.
+
+## 6. Correction flags
+
+A flag with `source: correction` was put by the operator's program, not by a session: the
+person corrected a work (`event: rework`, `reject` or `acceptance_withdrawn`). It holds no
+text of theirs, only where to read it:
+
+```
+target: missing
+kind: wrong
+source: correction
+work: w12
+event: rework
+audit_line: 812
+rounds: [report--w12--review-001.json]
+```
+
+1. Read the work with the cpt tool `work_show` (its `notes`, `rework_note`, `reworks`), and
+   each round in `rounds` from `inbox/reviews/` (the person's `comments` and `edits`). Other
+   rounds of the same work (`inbox/reviews/*--<work>--review-*.json`) may follow.
+2. Decide what the correction teaches. Write in the report, under `## What I checked`, the
+   **reason it generalizes**: a fact or a way of writing that will hold for the next works
+   ("the fiscal year starts in April", "amounts in millions of yen"), or this one work's
+   preference. A preference of one work is not knowledge: change nothing and give
+   `could-not-confirm`.
+3. A note or skill is fixed as for any flag (sections 2 to 4): in `knowledge/`, little, one
+   truth.
+4. A **definition** (the cpt tool `definitions`: a glossary, a format, a design) you never
+   write: no session does. When the correction shows one is wrong, look for the same
+   correction in **at least two different works** (this one counts; other correction flags,
+   `work_show` of works of the same recipe). Only then propose it with the cpt tool `propose_definition`: the
+   whole new text, `was` the sha256 `definitions` shows, and a one-line `why` naming the
+   works. The person, or a rule of theirs for definitions, applies it. With one work only,
+   propose nothing: write in `## Open questions for the person` what the definition
+   might need. Never propose from another compartment's information (cpt refuses it).
+5. Add to the report:
+
+```markdown
+## Generalization
+- <work>: <what it teaches, and why it holds beyond this work>   (or "one work's preference")
+
+## Proposed definitions
+- <type>/<name>: proposal <id>, works <w12, w15>   (or "none")
+```

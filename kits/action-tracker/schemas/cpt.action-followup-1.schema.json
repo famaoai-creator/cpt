@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.action-followup/1",
+  "title": "actions-ledger followup result",
+  "description": "One follow-up bundle of kits/action-tracker bin/actions-ledger.py followup: put in the compartment's followups drop source with cpt intake put (or already there, already recorded, nothing to put, or refused by cpt), its counts per group and the item ids listed.",
+  "x-owner": "kits/action-tracker",
+  "type": "object",
+  "required": [
+    "schema",
+    "status",
+    "series",
+    "compartment",
+    "name"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.action-followup/1"
+    },
+    "status": {
+      "enum": [
+        "put",
+        "already-there",
+        "already-recorded",
+        "nothing",
+        "refused"
+      ]
+    },
+    "series": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "counts": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "overdue": {
+          "type": "integer"
+        },
+        "due_soon": {
+          "type": "integer"
+        },
+        "open": {
+          "type": "integer"
+        },
+        "unknown_due": {
+          "type": "integer"
+        },
+        "questions": {
+          "type": "integer"
+        },
+        "closed": {
+          "type": "integer"
+        }
+      }
+    },
+    "items": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

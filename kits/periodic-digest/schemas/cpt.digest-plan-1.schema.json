@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.digest-plan/1",
+  "title": "What a periodic digest reads and how it is written (definition)",
+  "description": "Read by digest-collect.py and digest-lint.py. A cpt definition (TOML, `cpt def add`): the core checks only schema, name, optional description, size and that it is TOML; the rest is this kit's business (kits/periodic-digest/types/digest-plan.md).",
+  "x-owner": "kits/periodic-digest",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "sources",
+    "period"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.digest-plan/1"
+    },
+    "name": {
+      "type": "string",
+      "description": "lowercase letters, digits, '-' and '_'"
+    },
+    "description": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "string"
+      }
+    },
+    "period": {
+      "enum": [
+        "hourly",
+        "daily",
+        "weekly"
+      ]
+    },
+    "timezone": {
+      "type": "string"
+    },
+    "sections": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "max_items": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200
+    },
+    "max_bytes": {
+      "type": "integer",
+      "minimum": 16384,
+      "maximum": 245760
+    },
+    "item_bytes": {
+      "type": "integer",
+      "minimum": 256
+    },
+    "max_bullets": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200
+    },
+    "skip": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "action_rule": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

@@ -107,3 +107,27 @@ that names the round's file. This is the same work: there is no second minutes W
    An item you did not apply says so with 「変えない」 (or "not applied") and the reason.
    `minutes-lint.py --review <round> --log <log>` checks that every item has its line and
    that an edit not marked 「変えない」 is in the minutes.
+
+## 6. Proposing the decisions to the ledger (only when the format names a case)
+
+When the `cpt.minutes-format/1` definition has `decision_case`, propose each row of the
+decision section (`決定事項`) to the decisions ledger after you wrote the minutes. Without
+`decision_case`, skip this section: do not touch the ledger.
+
+1. Read the case with the cpt tool `decisions` (`case` = `decision_case`): its issues, the
+   decision that stands on each, and each issue's history (`case` and `issue`).
+2. For each decision row, find the issue it answers (same question, by title and subject).
+   - None: raise one with `raise_issue` (`case`, `title`: the question in one line, `ref`:
+     `minutes:<sid>#<row>`, the row counted from 1 in the decision section). cpt keeps one
+     issue per `ref`: if it says the ref is there already, read that issue and use it.
+   - More than one, or unsure: do not guess; list the row under `## 記録について` as not
+     proposed, and why.
+3. Propose with `propose_decision` (`case`, `issue`, `value`: what was decided, as said;
+   `reason`: the minutes path and the cited time, e.g. `work/minutes/<sid>.md [10:12]`).
+   Skip it when the issue's latest proposal or the decision that stands already has that
+   value: a reworked minutes proposes nothing twice.
+4. A proposal decides nothing. Never write that a decision was recorded. Only a person, or
+   a `decisions` rule, records it after the minutes are accepted, with the minutes as
+   evidence.
+
+List each proposal (issue, the proposal's event id) under `## 記録について`.

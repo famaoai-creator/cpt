@@ -1,0 +1,54 @@
+schema = "cpt.decision-probes/1"
+name = "portal"
+description = "例：架空のコンパートメント example-co の案件 req-portal。決定の値を、コード・デザイン定義・設定・文書のどこで読むか"
+case = "req-portal"
+
+# コード：セッションの有効時間（分）。定数の値を正規表現の1つのグループで取り出し、数として比べる。
+[[probe]]
+issue = "I-0001"
+file = "app/session.py"
+regex = '^SESSION_TIMEOUT_MINUTES\s*=\s*(\d+)'
+flags = "m"
+capture = "number"
+# 古い要件定義書を根拠にしたままの実装は、値が同じでも stale にする。
+stale_if = '要件定義書 v1\b'
+note = "コード"
+
+# デザイン定義：主色。デザイントークンの JSON を JSON ポインターで読む。
+[[probe]]
+issue = "I-0002"
+file = "design/tokens.json"
+json_pointer = "/color/primary"
+capture = "string"
+note = "デザイン定義"
+
+# 設定：ログを残す日数。TOML のキーを読む。
+[[probe]]
+issue = "I-0003"
+file = "config/service.toml"
+toml_key = "logging.retention_days"
+capture = "number"
+note = "設定"
+
+# 設定：出力ファイルの文字コード。表記ゆれは下の comparator で同じとみなす。
+[[probe]]
+issue = "I-0004"
+file = "config/service.toml"
+toml_key = "export.encoding"
+capture = "string"
+note = "設定"
+
+# 文書：利用規約に免責の条を入れること（決定の値は true）。文言があるかだけを見る。
+[[probe]]
+issue = "I-0005"
+file = "docs/terms.md"
+literal = "第12条（免責）"
+capture = "exists"
+note = "文書"
+
+# 色の16進は大文字と小文字を区別しない。
+[comparator."I-0002"]
+ignore_case = true
+
+[comparator."I-0004"]
+same = [["UTF-8", "utf8", "utf-8"]]

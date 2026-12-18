@@ -16,6 +16,11 @@ fn the_machine_adapter_tells_what_the_machine_has_and_runs_gently() {
     let o = Command::new("python3").arg(adapter()).args(["probe", "--path", env!("CARGO_MANIFEST_DIR")]).output().unwrap();
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["schema"], "cpt.machine/1");
+    assert!(v.get("battery").is_none());
+    let power = Command::new("python3").arg(adapter()).args(["probe", "--battery"]).output().unwrap();
+    let power: Value = serde_json::from_slice(&power.stdout).unwrap();
+    let b = power.get("battery").unwrap();
+    assert!(b.is_null() || (b["on_ac"].is_boolean() && b["percent"].as_u64().unwrap() <= 100));
     assert!(v["cores"].as_u64().unwrap() >= 1 && v["disk_free_bytes"].as_u64().unwrap() > 0, "{v}");
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     assert!(v["memory_available_bytes"].as_u64().unwrap() > 0, "{v}");

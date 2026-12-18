@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.correction-flags/1",
+  "title": "What correction-flags put in a compartment's inbox/flags/",
+  "description": "Written by kits/knowledge-factory/bin/correction-flags.py: the flags it put for the person's corrections after the cursor, and the cursor it moved to.",
+  "x-owner": "kits/knowledge-factory",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartment", "after", "cursor", "put", "already_there", "truncated"],
+  "properties": {
+    "schema": { "const": "cpt.correction-flags/1" },
+    "compartment": { "type": "string" },
+    "after": { "type": "integer", "minimum": 0, "description": "the audit line flagged last before this run" },
+    "cursor": { "type": "integer", "minimum": 0, "description": "the audit line flagged last after this run (kept in cpt store)" },
+    "put": { "type": "array", "items": { "type": "string" }, "description": "flag files put in inbox/flags/" },
+    "already_there": { "type": "array", "items": { "type": "string" }, "description": "flags a run before had put" },
+    "truncated": { "type": "boolean", "description": "more corrections wait for the next run" }
+  }
+}

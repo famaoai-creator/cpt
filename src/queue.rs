@@ -167,11 +167,11 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         let question = Decision::Promote { note: &k.note, why: &k.why, by: &k.by, version_known: version.is_some() };
         out.push(question.waiting(k.compartment.clone(), digest(&(&k, version))?));
     }
-    // Changes to a label or to the policy that an agent or a program proposed.
+    // Changes to a label, the policy, a grant or a definition that an agent or a program proposed.
     let config = cpt_client::env::config_dir().unwrap_or_default();
     for p in crate::proposal::waiting(state)?.into_iter().filter(|p| p.tree == tree) {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
-        let question = Decision::Proposal { id: &p.id, decision: p.what_word(), title: crate::proposal::title(root, &config, &p) };
+        let question = Decision::Proposal { id: &p.id, decision: p.decision(), title: crate::proposal::title(root, &config, &p) };
         out.push(question.waiting(c, digest(&p)?));
     }
     let compartments: Vec<CompartmentId> = crate::intake::compartments(root)?.into_iter().map(|c| c.id).collect();

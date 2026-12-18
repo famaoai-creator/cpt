@@ -5,7 +5,7 @@ Programs outside cpt's core that care about the machine (cpt-desk's long turns, 
 software-factory kit's builds) ask this program instead of knowing the OS themselves. Each
 OS's way is here, and only here:
 
-  cpt-machine probe [--path <dir>]
+  cpt-machine probe [--path <dir>] [--battery]
       prints {"schema": "cpt.machine/1", "os", "cores", "memory_available_bytes",
       "disk_free_bytes"} (a value it cannot tell here is null).
   cpt-machine awake --pid <n>
@@ -113,6 +113,21 @@ def memory():
     return None
 
 
+def battery():
+    """The battery as the machine says (macOS pmset), or None where it does not."""
+    pmset = "/usr/bin/pmset"
+    if sys.platform != "darwin" or not os.path.isfile(pmset):
+        return None
+    try:
+        out = subprocess.run([pmset, "-g", "batt"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"(\d{1,3})%;\s*([A-Za-z ]+?);", out)
+    if not m or int(m.group(1)) > 100:
+        return None
+    return {"percent": int(m.group(1)), "state": m.group(2).strip(), "on_ac": "AC Power" in out}
+
+
 def probe(path):
     try:
         disk = shutil.disk_usage(path).free
@@ -150,11 +165,17 @@ def alive(pid):
 
 def main(argv):
     if argv[:1] == ["probe"]:
+        power = argv[-1] == "--battery"
+        if power:
+            argv = argv[:-1]
         if len(argv) != 1 and not (len(argv) == 3 and argv[1] == "--path" and argv[2]):
-            print("cpt-machine: expected probe [--path <dir>]", file=sys.stderr)
+            print("cpt-machine: expected probe [--path <dir>] [--battery]", file=sys.stderr)
             return 2
         path = argv[2] if len(argv) == 3 else os.path.abspath(os.sep)
-        print(json.dumps(probe(path)))
+        answer = probe(path)
+        if power:
+            answer["battery"] = battery()
+        print(json.dumps(answer))
         return 0
     if len(argv) == 3 and argv[0] in ("awake", "wait") and argv[1] == "--pid" and argv[2].isascii() and argv[2].isdigit():
         digits = argv[2].lstrip("0")
