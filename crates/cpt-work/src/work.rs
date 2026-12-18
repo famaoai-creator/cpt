@@ -255,6 +255,18 @@ impl<C> Work<C> {
                 format!("cpt work rounds {id} --more <n> --reason <text> (in {c}'s folder): then it is handed on again; or finish it by hand")
             }
             Standing::Stuck => format!("cpt work show {id}: then cpt work run --compartment {c} {id} (--role to change who)"),
+            Standing::Open if self.matter_ended.is_none() && self.from.is_none() => {
+                let pending = self
+                    .criteria
+                    .iter()
+                    .enumerate()
+                    .find(|(i, criterion)| matches!(criterion, Criterion::Artifact(_)) && !self.evidence.get(i).is_some_and(|e| e.ok));
+                match pending {
+                    Some((i, _)) => format!("cpt work evidence {id} {i} (in {c}'s folder after creating artifact {i}; see cpt work show {id})"),
+                    None if self.reworks > 0 => format!("cpt work show {id} (in {c}'s folder: refresh changed evidence, then cpt work deliver {id})"),
+                    None => format!("cpt work deliver {id} (in {c}'s folder)"),
+                }
+            }
             Standing::Open | Standing::Accepted | Standing::Rejected => String::new(),
         }
     }
@@ -728,6 +740,18 @@ mod tests {
                 assert_eq!((w.handoffs, w.standing()), (0, if n < most { Standing::Due } else { Standing::Stuck }), "turn {n}: {row}");
             }
         }
+    }
+
+    #[test]
+    fn manual_work_points_at_the_first_missing_artifact_then_delivery() {
+        let mut rows = vec![event("open", json!({"seq":1,"hash":"h","criteria":[{"kind":"ask","spec":"ok?"},{"kind":"artifact","spec":"a"}]}))];
+        let next = |rows: &[Value]| fold(&"b", rows.to_vec()).unwrap()["w1"].next_action();
+        assert!(next(&rows).starts_with("cpt work evidence w1 1 "));
+        rows.push(event("evidence", json!({"criterion":1,"result":{"ok":true,"detail":"verified"}})));
+        assert!(next(&rows).starts_with("cpt work deliver w1 "));
+        rows.push(event("deliver", json!({})));
+        rows.push(event("verdict", json!({"verdict":"rework"})));
+        assert!(next(&rows).contains("refresh changed evidence"));
     }
 
     #[test]

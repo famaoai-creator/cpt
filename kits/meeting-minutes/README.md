@@ -12,6 +12,8 @@
 
 ## 入れる
 
+[管理ルート](../../docs/getting-started.md#kits) で、共通区画がなければ先に `cpt new common` を実行します。以下の `kits/meeting-minutes` はリポジトリ内のキットの絶対パスに置き換えてください。導入後の `cpt guide --compartment <c> --kit meeting-minutes` で承認、ラベル、定義、AI 設定を確認できます。
+
 ```sh
 cpt kit check kits/meeting-minutes
 cpt kit install kits/meeting-minutes          # skill を common/knowledge/skills/ へ、プログラムを <config>/kits/meeting-minutes/bin/ へ

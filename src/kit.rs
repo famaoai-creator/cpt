@@ -441,7 +441,7 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
             .into_iter()
             .find(|(c, _)| c.is_common())
             .map(|(_, d)| d)
-            .ok_or("the kit brings skills, which go to common/knowledge/, and this tree has no common compartment")?;
+            .ok_or("the kit brings skills, which go to common/knowledge/, and this tree has no common compartment: run cpt new common in the managed root, then retry the install")?;
         Some(common.join(crate::knowledge::DIR))
     };
     let mut new_skills = Vec::new();

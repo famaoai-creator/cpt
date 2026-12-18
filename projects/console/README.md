@@ -2,6 +2,8 @@
 
 人が cpt とやり取りするためのコンソールです。画面（GUI、この機械のブラウザで開くページ）とテキスト表示があり、**設定ファイルは1つ（`<config>/console.toml`）を共有します**。TUI を作るときも同じ設定・同じパネルの型を使います。
 
+リポジトリのルートで `cargo install --locked --path .` と `cargo install --locked --path projects/console` を実行します。[管理ルート](../../docs/getting-started.md) に移動してから、初回は下の順に実行します。設定のホームには `cpt guide` と同じ区画の診断が出ます。プログラムの検出後に、対象区画での認証と実行も確認してください。
+
 ```sh
 cpt-console init          # <config>/console.toml を、説明つきで書く
 cpt-console check         # 設定の問題、見つけた cpt・ツリー・コンパートメント・パネル

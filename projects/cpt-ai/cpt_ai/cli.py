@@ -24,7 +24,14 @@ def check_name(binary: str, name: str) -> dict:
 
 
 def snapshot(binary: str, cwd: Path) -> dict:
-    return Cpt(binary, cwd=str(cwd)).call(["audit", "snapshot"], "cpt.audit-snapshot/1", timeout=5).value
+    client = Cpt(binary, cwd=str(cwd))
+    status = client.call(["audit", "snapshot"], "cpt.audit-snapshot/1", timeout=5).value
+    if status.get("caller", {}).get("session") is False:
+        try:
+            status["guide"] = client.call(["guide"], "cpt.guide/1", timeout=5).value
+        except CptError as exc:
+            status["guide_error"] = str(exc)
+    return status
 
 
 def run(argv: list[str], **kwargs) -> subprocess.CompletedProcess:

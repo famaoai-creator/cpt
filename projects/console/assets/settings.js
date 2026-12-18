@@ -11,7 +11,7 @@ const W = {
     search: "設定を検索", home: "ホーム", want: "やりたいこと", items: "項目", advanced: "詳細",
     ai: "AI（LLM・モデル）", compartments: "コンパートメント", devices: "音声・機器", look: "見た目", layouts: "レイアウト", keys: "キー",
     operator: "運用者のファイル（直接）", file: "console.toml（直接）", ext: "拡張",
-    kitsTitle: "キットでできること", noKits: "入っているキットはありません", noKitsHint: "キットは端末で cpt kit install <フォルダ> で入れます。入れると、ここに準備の手順が出ます。",
+    kitsTitle: "キットでできること", noKits: "入っているキットはありません", noKitsHint: "スキル付きキットは共通区画が必要です。なければ管理ルートで cpt new common を実行し、cpt kit install <フォルダ> で入れます。入れると、ここに準備の手順が出ます。",
     left: (n) => `あと ${n} つ`, ready: "準備OK", openKits: "キットの画面を開く",
     pending: "承認を待っている変更", pendingHint: "次は責任を引き受ける操作です。内容を確かめてから承認してください。承認するまで、この変更に頼る自動の処理は止まっています。",
     nothingPending: "承認を待っている変更はありません", checks: "確かめること", allGood: "問題は見つかっていません",
@@ -28,10 +28,10 @@ const W = {
     modelNeeds: "エージェントを選ぶか、コンテクストを入れてください",
     compartment: "コンパートメント", newCompartment: "新しいコンパートメント", newCompartmentHint: "cpt new と同じ作成です。allow が空の安全な状態で作られ、監査ログに残ります。作ったあと、この画面で使ってよい AI・接続と役割を設定します。",
     compartmentName: "名前（例: company-a）", until: "終わる日（任意）", grace: "猶予（任意）", end: "終わったとき", endStop: "止める", endClose: "畳む", create: "作る", created: "コンパートメントを作りました",
-    startHere: "はじめての設定", startHereHint: "迷ったらこの順番です。1. コンパートメントを作る 2. 使える AI を確かめる 3. コンパートメントでその AI を許す 4. 画面が使う拡張を登録して承認する。権限を広げる保存だけ、もう一度確認が出ます。",
+    startHere: "AI と拡張の設定", startHereHint: "手動の仕事には AI の設定は不要です。1. コンパートメントを作る 2. コンパートメントで AI を許す 3. 選んだ AI のプログラムを確認する 4. 画面が使う拡張を登録して承認する。権限を広げる保存だけ、もう一度確認が出ます。",
     stepCompartment: "作業の領域（コンパートメント）を作る", stepCompartmentHint: "会社・案件・用途ごとに分けると、権限と成果物を混ぜずに済みます。",
-    stepAI: "使える AI を確かめる", stepAIHint: "サインイン済みか、契約があるかを見ます。モデルが出ないエージェントは、モデル ID を登録して選べるようにします。",
-    stepAllow: "コンパートメントで AI を許す", stepAllowHint: "allow は広い許可、roles はその中で役割ごとに狭める設定です。まず allow に1つ入れれば動かせます。",
+    stepAI: "選んだ AI のプログラムを確認する", stepAIHint: "サインイン済みか、契約があるかを見ます。モデルが出ないエージェントは、モデル ID を登録して選べるようにします。",
+    stepAllow: "コンパートメントで AI を許す", stepAllowHint: "allow は広い許可、roles はその中で役割ごとに狭める設定です。既定の接続先は allow の先頭の LLM です。",
     stepExtension: "窓口などの拡張パネルを登録する", stepExtensionHint: "レイアウトが使う拡張を登録し、内容を確かめて承認します。登録時にプログラムは実行されません。",
     openStep: "開く",
     allow: "使ってよいもの（allow）", allowHint: "このコンパートメントの作業が使ってよい LLM・接続。最初は使う LLM を1つ許せば十分です。役割（roles）はあとで狭めるものです。", allowMore: "そのほか（ホスト名など、カンマ区切り）",
@@ -96,10 +96,10 @@ const W = {
     modelNeeds: "Choose an agent or give a context",
     compartment: "Compartment", newCompartment: "New compartment", newCompartmentHint: "The same creation as cpt new. It starts with an empty allow and is recorded in the audit log. Then use this page to allow AI/connections and narrow roles.",
     compartmentName: "Name (for example: company-a)", until: "Ends on (optional)", grace: "Grace (optional)", end: "When it ends", endStop: "Stop", endClose: "Close", create: "Create", created: "Compartment created",
-    startHere: "First setup", startHereHint: "When in doubt, use this order: 1. make a compartment 2. check a usable AI 3. allow that AI in the compartment 4. register and accept the extensions the layouts use. Only a widening save asks again.",
+    startHere: "AI and extension setup", startHereHint: "Manual work needs no AI setup. 1. make a compartment 2. allow an AI in the compartment 3. check its program 4. register and accept the extensions the layouts use. Only a widening save asks again.",
     stepCompartment: "Make a compartment", stepCompartmentHint: "Separate companies, projects or kinds of work so permissions and artifacts do not mix.",
-    stepAI: "Check a usable AI", stepAIHint: "See whether it is signed in or has a contract. For an agent that lists no models, register a model id to make it selectable.",
-    stepAllow: "Allow the AI in the compartment", stepAllowHint: "allow is the broad permission; roles narrow it per role. One LLM in allow is enough to start.",
+    stepAI: "Check the selected agent program", stepAIHint: "See whether it is signed in or has a contract. For an agent that lists no models, register a model id to make it selectable.",
+    stepAllow: "Allow the AI in the compartment", stepAllowHint: "allow is the broad permission; roles narrow it per role. The first LLM in allow is the default.",
     stepExtension: "Register extension panels such as the desk", stepExtensionHint: "Register the extensions the layouts use, look at the change, and accept it. Nothing is run while registering.",
     openStep: "Open",
     allow: "What it may use (allow)", allowHint: "The LLMs and connections this compartment's work may use. Allowing one LLM is enough to start; roles narrow it later.", allowMore: "Others (hosts, ..., comma separated)",
@@ -166,6 +166,16 @@ const TIER_ORDER = ["fast", "balanced", "deep"];
 
 export function openSettingsPage(E, want = "home", arg) {
   L = W[E.S.desc?.config.locale === "en" ? "en" : "ja"];
+  // The navigation, approval bar and home request the same data in one draw.
+  // Share only synchronous reads. Later navigation and edits always recheck.
+  const reads = new Map();
+  const read = (path) => {
+    if (!reads.has(path)) {
+      reads.set(path, E.api("GET", path));
+      queueMicrotask(() => reads.delete(path));
+    }
+    return reads.get(path);
+  };
   let section = ALIASES[want] || want || "home";
   let showAdv = ADV_IDS.has(section);
   let pendingStatus = null;
@@ -179,14 +189,17 @@ export function openSettingsPage(E, want = "home", arg) {
   const q = E.h("input", { type: "search", class: "kb-input settings-search", placeholder: L.search, "aria-label": L.search });
   const go = (s, a) => { section = s; if (ADV_IDS.has(s)) showAdv = true; drawNav(); draw(s, a); refreshSticky(); };
   const refreshSticky = () => {
-    E.api("GET", "/api/operator").then((op) => {
+    read("/api/operator").then((op) => {
       pendingStatus = op.status;
       pendingPerson = !!op.person;
       const bar = acceptCallout(E, pendingStatus, pendingPerson, () => { refreshSticky(); draw(section, arg); });
       stickyBar.hidden = !bar;
       stickyBar.replaceChildren(...(bar ? [bar] : []));
       drawNav();
-    }).catch(() => {});
+    }).catch(() => {
+      stickyBar.hidden = true;
+      stickyBar.replaceChildren();
+    });
   };
   const drawNav = () => {
     const term = q.value.trim().toLowerCase();
@@ -232,12 +245,12 @@ export function openSettingsPage(E, want = "home", arg) {
   };
   // The kits, as "what you want to do": filled in when cpt answers.
   let kitLinks = [];
-  E.api("GET", `/api/kits${E.S.compartment ? `?compartment=${encodeURIComponent(E.S.compartment)}` : ""}`).then((r) => {
+  read(`/api/kits${E.S.compartment ? `?compartment=${encodeURIComponent(E.S.compartment)}` : ""}`).then((r) => {
     kitLinks = (r.items || []).map((k) => E.h("button", { type: "button", class: "settings-nav-kit", "aria-current": section === `kit:${k.kit}` ? "page" : undefined, onclick: () => go(`kit:${k.kit}`) },
       String(k.kit), E.h("span", { class: "chip", "data-tone": k.ready ? "ok" : "warn", text: k.ready ? "✓" : String(k.left) })));
     drawNav();
   }).catch(() => {});
-  E.api("GET", "/api/extensions").then((exts) => {
+  read("/api/extensions").then((exts) => {
     missingExtCount = (exts.panels || []).filter((p) => p.used_in?.length && p.state !== "active").length;
     drawNav();
   }).catch(() => {});
@@ -248,7 +261,7 @@ export function openSettingsPage(E, want = "home", arg) {
     const again = () => { refreshSticky(); draw(s, a); };
     if (s.startsWith("kit:")) return paneBody.append(E.kitPane({ kit: s.slice(4), compartment: E.S.compartment, inSettings: true }));
     const parts = { home, ai, compartments, devices, look, layouts: () => E.layoutEditor(), keys, operator: () => E.operatorEditor(typeof a === "string" ? a : a?.file), file, ext };
-    paneBody.append((parts[s] || home)(E, a, again, go));
+    paneBody.append((parts[s] || home)(E, a, again, go, read));
   };
   body.append(nav, pane);
   drawNav(); draw(section, arg); refreshSticky();
@@ -276,7 +289,9 @@ const fileState = (st, file) => (st && st.accepted === false && pendingFiles(st)
 function acceptCallout(E, st, person, after) {
   const files = [...pendingFiles(st)];
   if (!st || st.accepted !== false) return null;
-  const c = E.callout("warning", `${L.pending}: ${files.join(", ")}`, L.pendingHint);
+  const c = E.callout("warning", `${L.pending} (${files.length})`, L.pendingHint);
+  c.append(E.h("details", {}, E.h("summary", { text: said(E, { ja: "対象ファイルを確認", en: "Review affected files" }) }),
+    E.h("ul", { class: "settings-pending-files" }, files.map((text) => E.h("li", { text })))));
   if (person) c.append(E.h("div", { class: "row" }, E.btn(L.accept, "primary", async () => {
     await E.doAction({ kind: "person", label: L.accept, argv: ["ext", "accept"], fields: [], confirm: `${L.pending}: ${files.join(", ")}` });
     if (after) after();
@@ -285,16 +300,52 @@ function acceptCallout(E, st, person, after) {
 }
 
 // ---------------------------------------------------------------- home
-function home(E, _a, again, go) {
-  const wrap = E.h("div", {}, loading(E));
+function workGuide(E, L, guide) {
+  const hasCompartment = Boolean(guide.compartment);
+  const guideTitle = said(E, { ja: "仕事を始める・再開する", en: "Start or resume work" });
+  const hint = said(E, {
+    ja: "AI なしでも作業を登録できます。区画のフォルダで成果物を作り、cpt work list の次の操作を確認します。AI の認証と実行は別途確認してください。",
+    en: "You can start without AI. Create the artifact in the compartment folder and follow cpt work list. Check sign-in and execution separately.",
+  });
+  const nextJa = {
+    root: "空のフォルダに .cpt-root.toml を作り、そこで cpt guide を実行します。",
+    create: "管理ルートで区画を作ります。例　cpt new company-a",
+    select: "設定を閉じ、サイドバーで作業する区画を選んでから設定を開いてください。",
+    allow: "AI を使う場合は cpt llms で接続名を確認し、区画の .label.toml の allow に追加します。",
+    program: "cpt agents で確認し、選択したエージェントをインストールするか、allow を変更します。",
+    extensions: "cpt ext status で変更を確認し、承認できる場合だけ cpt ext accept を実行します。",
+  };
+  return guide.error ? E.callout("warning", guideTitle, said(E, { ja: "案内を取得できません。作業する区画の端末で cpt guide を実行してください。", en: "Guidance unavailable. Run cpt guide in your work folder." })) :
+    group(E, guideTitle, hasCompartment ? hint : guide.stage === "create" ? L.stepCompartmentHint : null,
+      guide.folder && E.h("code", { text: guide.folder }),
+      guide.manual && E.h("p", { text: said(E, {
+        ja: "再開は cpt work list、新規作成の例は次のとおりです。",
+        en: "Resume with cpt work list or open a new work item.",
+      }) }),
+      guide.manual && E.h("code", { text: guide.manual }),
+      guide.problem && E.callout("warning", L.ai, said(E, {
+        ja: "接続を確認できません。端末で connections.toml、生成用の拡張設定、区画の allow を確認してください。",
+        en: guide.problem,
+      })),
+      E.h("p", { text: said(E, { ja: nextJa[guide.stage] || guide.next, en: guide.next }) }));
+}
+
+function home(E, _a, again, go, read) {
+  const first = E.h("div", { "aria-live": "polite" }, loading(E));
+  const rest = E.h("div", { class: "settings-pane-body" }, loading(E));
+  const wrap = E.h("div", { class: "settings-pane-body" }, first, rest);
   const comp = E.S.compartment;
+  // The manual path must not wait for model discovery or per-kit checks.
+  const guidance = comp === "common" ? Promise.resolve({ stage: "select", next: "Select a work compartment in the sidebar." })
+    : read(`/api/guide${comp ? `?compartment=${encodeURIComponent(comp)}` : ""}`).catch(() => ({ error: true }));
+  guidance.then((guide) => first.replaceChildren(workGuide(E, L, guide)));
   Promise.all([
-    E.api("GET", `/api/kits${comp ? `?compartment=${encodeURIComponent(comp)}` : ""}`).catch((e) => ({ error: e.message })),
-    E.api("GET", "/api/operator").catch((e) => ({ error: e.message })),
-    E.api("GET", "/api/llms").catch((e) => ({ error: e.message })),
-    E.api("GET", "/api/labels").catch((e) => ({ error: e.message })),
-    E.api("GET", "/api/extensions").catch((e) => ({ error: e.message })),
-  ]).then(([kits, op, llms, labels, exts]) => {
+    read(`/api/kits${comp ? `?compartment=${encodeURIComponent(comp)}` : ""}`).catch((e) => ({ error: e.message })),
+    read("/api/operator").catch((e) => ({ error: e.message })),
+    read("/api/llms").catch((e) => ({ error: e.message })),
+    guidance,
+    read("/api/extensions").catch((e) => ({ error: e.message })),
+  ]).then(([kits, op, llms, guide, exts]) => {
     const items = kits.items || [];
     // Windows' home: a few cards, each straight to its page.
     const cards = items.slice(0, 4).map((k) => E.h("button", { type: "button", class: "home-card", onclick: () => go(`kit:${k.kit}`) },
@@ -302,10 +353,13 @@ function home(E, _a, again, go) {
       E.h("span", { class: "home-card-desc", text: String(k.description || "").split(/[.。:]/)[0] }),
       E.kb("ui:badge", { label: k.ready ? L.ready : L.left(k.left), tone: k.ready ? "success" : "warning" })));
     const kitGroup = group(E, L.kitsTitle, comp ? `${L.compartment}: ${comp}` : null,
-      items.length ? E.h("div", { class: "home-cards" }, cards, items.length > 4 ? E.btn(L.openKits, "ghost", () => { E.$("modal").close(); E.openKits(); }) : null)
+      kits.error ? E.callout("warning", L.kitsTitle, said(E, { ja: "キット一覧を取得できません。", en: "Kit list unavailable." })) : items.length ? E.h("div", { class: "home-cards" }, cards, items.length > 4 ? E.btn(L.openKits, "ghost", () => { E.$("modal").close(); E.openKits(); }) : null)
         : E.kb("ui:empty-state", { title: L.noKits, description: L.noKitsHint }));
-    const pending = acceptCallout(E, op.status, op.person, again);
+    const pending = op.error ? E.callout("warning", L.pending, said(E, { ja: "承認状況を取得できません。", en: "Approval status unavailable." })) : acceptCallout(E, op.status, op.person, again);
     const checks = [];
+    if (llms.error || exts.error || guide.error || guide.problem || op.error || kits.error) {
+      checks.push({ title: said(E, { ja: "一部の確認が完了していません。設定を確認して再度開いてください。", en: "Some checks failed. Review your settings and reopen this page." }), tone: "warning" });
+    }
     for (const d of llms.detected || []) {
       if (d.defined_in_connections) continue;
       if (!d.found.usable_by_cpt_run) checks.push({ title: d.found.name, meta: L.needsLogin, tone: "warning" });
@@ -314,27 +368,27 @@ function home(E, _a, again, go) {
     for (const p of E.S.desc.problems || []) checks.push({ title: String(p), tone: "danger" });
     // The first-run order, with what is already done checked from cpt's answers rather than
     // remembered by this page.
-    const labelItems = labels.items || [];
-    const llmNames = new Set((labels.names || []).filter((n) => n.kind === "llm").map((n) => n.name));
-    // common is the shared part of every tree, not the person's first work compartment.
-    const hasCompartment = (E.S.desc.compartments || []).some((c) => c !== "common");
-    const hasUsableAI = (llms.detected || []).some((d) => d.found?.usable_by_cpt_run) || (llms.connections || []).some((x) => x.kind === "llm" && !x.builtin);
-    const hasAllowedAI = labelItems.some((l) => l.compartment !== "common" && (l.label?.allow || []).some((n) => llmNames.has(n)));
+    // Evaluate the default connection in the selected compartment, never a union
+    // of one compartment's permission and another agent's installation.
+    const hasCompartment = Boolean(guide.compartment);
+    const chosen = guide.allowed_llms?.[0];
+    const hasAllowedAI = Boolean(chosen);
+    const hasUsableAI = chosen?.program_found === true;
     const neededExt = [...new Set(Object.values(E.S.desc.config.layout || {}).flatMap((l) => l.panel || []).map((p) => p.use).filter((u) => String(u).startsWith("ext:")).map((u) => u.slice(4)))];
     const extStates = Object.fromEntries((exts.panels || []).map((p) => [p.name, p.state]));
-    const hasExtensions = neededExt.every((n) => extStates[n] === "active");
+    const hasExtensions = !exts.error && guide.extensions_accepted === true && neededExt.every((n) => extStates[n] === "active");
     const step = (done, title, hint, target) => E.h("div", { class: "start-step", "data-done": String(done) },
       E.kb("ui:badge", { label: done ? "✓" : "!", tone: done ? "success" : "warning" }),
       E.h("div", { class: "start-step-copy" }, E.h("strong", { text: title }), E.h("span", { text: hint })),
       E.btn(L.openStep, "ghost", () => go(target), { small: true }));
     const doneCount = [hasCompartment, hasUsableAI, hasAllowedAI, hasExtensions].filter(Boolean).length;
-    const startGroup = hasCompartment && hasUsableAI && hasAllowedAI && hasExtensions ? null : group(E, `${L.startHere} (${L.progress(doneCount, 4)})`, L.startHereHint,
+    const startGroup = guide.error || guide.stage === "select" || (hasCompartment && hasUsableAI && hasAllowedAI && hasExtensions) ? null : group(E, `${L.startHere} (${L.progress(doneCount, 4)})`, L.startHereHint,
       E.h("div", { class: "start-steps" },
         step(hasCompartment, L.stepCompartment, L.stepCompartmentHint, "compartments"),
-        step(hasUsableAI, L.stepAI, L.stepAIHint, "ai"),
         step(hasAllowedAI, L.stepAllow, L.stepAllowHint, "compartments"),
+        step(hasUsableAI, L.stepAI, L.stepAIHint, "ai"),
         step(hasExtensions, L.stepExtension, L.stepExtensionHint, "ext")));
-    wrap.replaceChildren(
+    rest.replaceChildren(
       ...[startGroup].filter(Boolean),
       kitGroup,
       group(E, L.pending, null, pending || E.kb("ui:text", { text: L.nothingPending, variant: "muted" })),
