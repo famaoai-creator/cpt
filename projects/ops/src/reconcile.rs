@@ -16,6 +16,7 @@ pub trait OpsBackend {
     fn accept_config_file(&self, file: &str, sha256: &str) -> Result<Value, Error>;
     fn loop_schedule_show(&self, name: &str) -> Result<Value, Error>;
     fn install_loop_schedule(&self, name: &str) -> Result<Value, Error>;
+    fn watch_schedule_show(&self) -> Result<Value, Error>;
     fn install_watch_schedule(&self) -> Result<Value, Error>;
     fn unhold(&self, scope: &str) -> Result<Value, Error>;
     fn run_work(&self, id: &str) -> Result<Value, Error>;
@@ -65,6 +66,10 @@ impl OpsBackend for RealCptBackend {
         Ok(json!({ "output": out.trim() }))
     }
 
+    fn watch_schedule_show(&self) -> Result<Value, Error> {
+        Ok(self.cpt.call(&["loop", "watch", "schedule", "show"], "cpt.loop-schedule/1")?.value)
+    }
+
     fn install_watch_schedule(&self) -> Result<Value, Error> {
         let out = self.cpt.call_text(&["loop", "watch", "schedule", "install"], 8192)?;
         Ok(json!({ "output": out.trim() }))
@@ -107,6 +112,64 @@ impl OpsBackend for RealCptBackend {
     }
 }
 
+/// Every mutating plan, including repairs, passes this check before touching a backend.
+fn blocked_action(action: &PlanAction, obs: &Observation, settings: &Settings) -> Option<ActionOutcome> {
+    let owner = |name: &str| obs.loops.iter().find(|l| l.name == name).map(|l| l.compartment.as_str());
+    let hold_owner;
+    let mut unresolved = false;
+    let mut forbidden_hold = false;
+    let (kind, target, scope): (&str, &str, Option<&str>) = match action {
+        PlanAction::AskPerson { .. } => return None,
+        PlanAction::EnsureCompartment { name } => ("ensure_compartment", name, Some(name)),
+        PlanAction::EnsureIntakeSchedule { .. } => ("ensure_intake_schedule", "intake", None),
+        PlanAction::EnsureLoop { desired } => ("ensure_loop", &desired.name, Some(&desired.compartment)),
+        PlanAction::EnsureLoopSchedule { name } => {
+            let c = owner(name);
+            unresolved = c.is_none();
+            ("ensure_loop_schedule", name, c)
+        }
+        PlanAction::DispatchIntakeDrop { compartment, .. } => ("dispatch_intake_drop", compartment, Some(compartment)),
+        PlanAction::FileImprovementIssue { compartment, .. } => ("file_improvement_issue", compartment, Some(compartment)),
+        PlanAction::OpenWork { compartment, .. } => ("open_work", compartment, Some(compartment)),
+        PlanAction::RepairAndRetry { target, strategy, .. } => {
+            let c = match strategy {
+                RepairStrategy::RetryWork { id } => id.split_once(':').map(|(c, _)| c),
+                RepairStrategy::ReinstallLoopSchedule { name } => owner(name),
+                RepairStrategy::ReinstallWatchSchedule => None,
+                RepairStrategy::UnholdScope { scope } => {
+                    forbidden_hold = !settings.allows_auto_unhold(scope)
+                        || !obs.holds.iter().any(|h| h.scope == *scope && h.by == "breaker" && !crate::repair::is_person_disagreed_breaker(&h.reason));
+                    hold_owner = hold_compartment(scope, obs);
+                    hold_owner.as_deref()
+                }
+            };
+            unresolved = c.is_none() && !matches!(strategy, RepairStrategy::ReinstallWatchSchedule);
+            ("repair_and_retry", target, c)
+        }
+    };
+    let blocked = blocked_compartments(obs);
+    let (code, detail) = if obs.act_list_error.is_some() {
+        ("act_list_unavailable", "Cannot verify pending writes")
+    } else if matches!(action, PlanAction::EnsureIntakeSchedule { .. })
+        && obs.intake_schedule.as_ref().is_none_or(|s| s.query_error.is_some() || !matches!(s.registration.as_str(), "installed" | "absent"))
+    {
+        ("schedule_unavailable", "Cannot verify intake schedule registration")
+    } else if forbidden_hold {
+        ("person_unhold_required", "Hold requires a person")
+    } else if unresolved || scope.is_some_and(|c| !cpt_client::name::ok(c)) {
+        ("unknown_compartment", "Cannot resolve the target compartment")
+    } else if scope.map_or(!blocked.is_empty(), |c| blocked.contains(c))
+        || matches!(action, PlanAction::EnsureLoop { desired } if owner(&desired.name).is_some_and(|c| blocked.contains(c)))
+    {
+        ("unsettled_act", "An affected compartment has an unsettled act")
+    } else {
+        return None;
+    };
+    let mut result = outcome(kind, target, OutcomeStatus::NeedsPerson, detail);
+    result.reason_code = Some(code.into());
+    Some(result)
+}
+
 /// Reconcile one typed [`PlanAction`] against observed state, converting refusal/permission boundaries into NeedsPerson.
 pub fn execute_action(
     action: &PlanAction,
@@ -117,6 +180,12 @@ pub fn execute_action(
     live: bool,
     now: i64,
 ) -> ActionOutcome {
+    if let Some(block) = blocked_action(action, obs, settings) {
+        if live {
+            let _ = backend.inform_person(&format!("ops:blocked:{}:{}", block.action, block.target), &block.detail);
+        }
+        return block;
+    }
     match action {
         PlanAction::EnsureCompartment { name } => {
             if obs.compartments.iter().any(|c| c.compartment == *name) {
@@ -162,7 +231,7 @@ pub fn execute_action(
 
         PlanAction::EnsureLoop { desired } => execute_ensure_loop(desired, obs, backend, live),
 
-        PlanAction::EnsureLoopSchedule { name } => execute_ensure_loop_schedule(name, obs, backend, live),
+        PlanAction::EnsureLoopSchedule { name } => execute_ensure_loop_schedule(name, backend, live),
 
         PlanAction::DispatchIntakeDrop { compartment, source, name, text } => {
             let drop_key = fingerprint("intake-drop", &format!("{compartment}/{source}/{name}"), text);
@@ -190,13 +259,6 @@ pub fn execute_action(
         PlanAction::OpenWork { compartment, goal, artifact, reference } => {
             if let Some(existing) = obs.works.iter().find(|w| w.compartment == *compartment && w.goal == *goal) {
                 return outcome("open_work", &existing.id, OutcomeStatus::AlreadyConverged, "matching work already present");
-            }
-            if blocked_compartments(obs).contains(compartment) {
-                let msg = format!("compartment {compartment} has an unsettled act; skipping open_work until settled");
-                if live {
-                    let _ = backend.inform_person(&format!("ops:blocked-open:{compartment}"), &msg);
-                }
-                return outcome("open_work", compartment, OutcomeStatus::NeedsPerson, msg);
             }
             if !live {
                 return outcome("open_work", compartment, OutcomeStatus::Planned, format!("would open work ({reference})"));
@@ -228,7 +290,7 @@ pub fn execute_action(
         }
 
         PlanAction::RepairAndRetry { target, strategy, reason } => {
-            let Some(res) = apply_repair_strategy(target, strategy, reason, obs, state, settings, backend, live, now) else {
+            let Some(res) = apply_repair_strategy(target, strategy, reason, state, settings, backend, live, now) else {
                 return outcome("repair_and_retry", target, OutcomeStatus::Skipped, "waiting out repair cooldown or budget");
             };
             res
@@ -264,6 +326,9 @@ pub fn execute_action(
 }
 
 fn execute_ensure_loop(desired: &DesiredLoop, obs: &mut Observation, backend: &dyn OpsBackend, live: bool) -> ActionOutcome {
+    if obs.loops_config.as_ref().is_none_or(|c| c.exists && (c.text.is_none() || c.sha256.is_none())) {
+        return outcome("ensure_loop", &desired.name, OutcomeStatus::NeedsPerson, "Cannot verify loops.toml");
+    }
     let current = obs.loops_config.as_ref().and_then(|c| c.text.as_deref()).unwrap_or("");
     let if_sha = obs.loops_config.as_ref().and_then(|c| if c.exists { c.sha256.as_deref() } else { Some("") });
     let (merged, changed) = match merge_loops_toml(current, desired) {
@@ -290,7 +355,7 @@ fn execute_ensure_loop(desired: &DesiredLoop, obs: &mut Observation, backend: &d
     }
 
     if desired.schedule {
-        let sched = execute_ensure_loop_schedule(&desired.name, obs, backend, live);
+        let sched = execute_ensure_loop_schedule(&desired.name, backend, live);
         if sched.status != OutcomeStatus::AlreadyConverged {
             return sched;
         }
@@ -303,14 +368,30 @@ fn execute_ensure_loop(desired: &DesiredLoop, obs: &mut Observation, backend: &d
     }
 }
 
-fn execute_ensure_loop_schedule(name: &str, obs: &Observation, backend: &dyn OpsBackend, live: bool) -> ActionOutcome {
-    let already_installed = obs.loops.iter().find(|l| l.name == name).is_some_and(|l| l.record.installed_at.is_some());
-    if already_installed {
-        if let Ok(v) = backend.loop_schedule_show(name) {
-            if v["installed"] == true {
-                return outcome("ensure_loop_schedule", name, OutcomeStatus::AlreadyConverged, "loop schedule installed");
-            }
-        }
+fn registration(response: Result<Value, Error>) -> Option<bool> {
+    let v = response.ok()?;
+    let installed = v["installed"].as_bool()?;
+    if !v["query_error"].is_null() {
+        return None;
+    }
+    match v.get("registration") {
+        None => Some(installed),
+        Some(r) if r == if installed { "installed" } else { "absent" } => Some(installed),
+        _ => None,
+    }
+}
+
+fn schedule_unavailable(action: &str, target: &str) -> ActionOutcome {
+    let mut result = outcome(action, target, OutcomeStatus::NeedsPerson, "Cannot verify schedule registration");
+    result.reason_code = Some("schedule_unavailable".into());
+    result
+}
+
+fn execute_ensure_loop_schedule(name: &str, backend: &dyn OpsBackend, live: bool) -> ActionOutcome {
+    match registration(backend.loop_schedule_show(name)) {
+        Some(true) => return outcome("ensure_loop_schedule", name, OutcomeStatus::AlreadyConverged, "loop schedule installed"),
+        None => return schedule_unavailable("ensure_loop_schedule", name),
+        Some(false) => {}
     }
     if !live {
         return outcome("ensure_loop_schedule", name, OutcomeStatus::Planned, "would install loop schedule");
@@ -320,53 +401,27 @@ fn execute_ensure_loop_schedule(name: &str, obs: &Observation, backend: &dyn Ops
 
 /// Apply a Class 1 repair strategy if cooldown allows and compartment has no unsettled act, updating repair counters when executed live.
 #[allow(clippy::too_many_arguments)]
-pub fn apply_repair_strategy(
+fn apply_repair_strategy(
     target: &str,
     strategy: &RepairStrategy,
     reason: &str,
-    obs: &Observation,
     state: &mut OpsState,
     settings: &Settings,
     backend: &dyn OpsBackend,
     live: bool,
     now: i64,
 ) -> Option<ActionOutcome> {
-    let blocked = blocked_compartments(obs);
-    match strategy {
-        RepairStrategy::UnholdScope { scope } => {
-            if !settings.allows_auto_unhold(scope) {
-                return Some(outcome("repair_and_retry", target, OutcomeStatus::NeedsPerson, format!("scope {scope} requires person unhold")));
-            }
-            if let Some(c) = hold_compartment(scope, obs).filter(|c| blocked.contains(c)) {
-                return Some(outcome(
-                    "repair_and_retry",
-                    target,
-                    OutcomeStatus::NeedsPerson,
-                    format!("compartment {c} has an unsettled act; refusing auto-unhold"),
-                ));
-            }
-        }
-        RepairStrategy::RetryWork { id } => {
-            if let Some(c) = id.split(':').next().filter(|c| blocked.contains(*c)) {
-                return Some(outcome("repair_and_retry", target, OutcomeStatus::NeedsPerson, format!("compartment {c} has an unsettled act; refusing retry")));
-            }
-        }
-        RepairStrategy::ReinstallLoopSchedule { name } => {
-            if let Some(lp) = obs.loops.iter().find(|l| l.name == *name && blocked.contains(&l.compartment)) {
-                return Some(outcome(
-                    "repair_and_retry",
-                    target,
-                    OutcomeStatus::NeedsPerson,
-                    format!("compartment {} has an unsettled act; refusing schedule reinstall", lp.compartment),
-                ));
-            }
-        }
-        RepairStrategy::ReinstallWatchSchedule => {}
-    }
-
     let counter = state.repair_counts.get(target).cloned().unwrap_or_default();
     if counter.attempts >= settings.max_repairs_per_target || in_cooldown(&counter, settings.repair_cooldown_seconds, now) {
         return None;
+    }
+    let unavailable = match strategy {
+        RepairStrategy::ReinstallLoopSchedule { name } => registration(backend.loop_schedule_show(name)).is_none(),
+        RepairStrategy::ReinstallWatchSchedule => registration(backend.watch_schedule_show()).is_none(),
+        _ => false,
+    };
+    if unavailable {
+        return Some(schedule_unavailable("repair_and_retry", target));
     }
     if !live {
         return Some(outcome("repair_and_retry", target, OutcomeStatus::Planned, format!("would apply repair: {reason}")));
@@ -396,9 +451,11 @@ fn map_cpt_result(action: &str, target: &str, res: Result<Value, Error>, ok_msg:
 
 fn error_to_outcome(action: &str, target: &str, err: Error) -> ActionOutcome {
     let status = if matches!(err.kind.as_str(), "people_only" | "refused") { OutcomeStatus::NeedsPerson } else { OutcomeStatus::Failed };
-    outcome(action, target, status, err.to_string())
+    let mut result = outcome(action, target, status, err.to_string());
+    result.reason_code = Some(err.kind);
+    result
 }
 
 fn outcome(action: &str, target: &str, status: OutcomeStatus, detail: impl Into<String>) -> ActionOutcome {
-    ActionOutcome { action: action.to_owned(), target: target.to_owned(), status, detail: detail.into() }
+    ActionOutcome { reason_code: None, action: action.to_owned(), target: target.to_owned(), status, detail: detail.into() }
 }

@@ -682,10 +682,12 @@ pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, 
             if f.status == Status::Closed {
                 row["closed"] = json!(f.why);
             }
+            let abandoned = !f.unsettled() && e.as_ref().is_some_and(|e| left(root, e, &f, now));
+            row["requires_settlement"] = json!(f.unsettled() || abandoned);
             if f.unsettled() {
                 row["waits"] = json!("no answer came, so whether it was made is not known: someone who looked says so");
                 row["next"] = json!(format!("cpt act settle {c}/{id} {MADE}|{NOT_MADE}"));
-            } else if e.as_ref().is_some_and(|e| left(root, e, &f, now)) {
+            } else if abandoned {
                 row["waits"] = json!("it was left as being made (what made it is gone), so whether it was made is not known: someone who looked says so");
                 row["next"] = json!(format!("cpt act settle {c}/{id} {MADE}|{NOT_MADE}"));
             }

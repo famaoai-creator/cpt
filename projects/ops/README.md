@@ -51,7 +51,7 @@ cpt-ops check-settings
 |---|---|---|
 | **Class 1（自動修復＋再投入）** | `launchd` 未起動（`installed_at` あり・`started_at` なし）、`watch.late`、`breaker` による `loop:*` hold（人の不同意に由来しないもの）、一時エラー（timeout/429/502/503）で待機中でない open work | 指数バックオフと `max_repairs_per_target` の範囲内で、`schedule install` やり直し・`unhold`・`work run --compartment` を自動実行 |
 | **Class 2（反復・構造エラー → 改善ループ）** | 修復上限到達、ループ連続失敗（`failures >= 2`）、`stuck` ワーク、セレクタ/スキーマ等の構造エラー | 自動リトライを止め、重複排除ハッシュ付きで `improve_compartment` / `improve_source`（例: `software-factory` の `issues`）へ `cpt intake put` で起票 |
-| **Class 3（人確認必須・再実行禁止）** | 結果不明の書き込み（`act` の `outcome = "unknown"` / `cpt act settle` 待ち）、認証/MFA/秘密エラー、人または `all` / `decision:unhold` / `rule:` / 抜き取り不同意の hold | **絶対に自動リトライせず**、対象コンパートメントのワーク再投入・新規 `open_work`・自動 `unhold`・スケジュール再登録も止めて `cpt dialog` で確認を通知 |
+| **Class 3（人確認必須・再実行禁止）** | 未確認の書き込み（`requires_settlement = true`）または Act 一覧の取得失敗、認証/MFA/秘密エラー、人または `all` / `decision:unhold` / `rule:` / 抜き取り不同意の hold | **絶対に自動リトライせず**、対象コンパートメントのワーク再投入・新規 `open_work`・自動 `unhold`・スケジュール再登録も止めて `cpt dialog` で確認を通知 |
 
 ## `cpt-console` パネル・フォーム登録
 
@@ -65,3 +65,24 @@ command = ["/abs/path/cpt-ops", "--settings", "/abs/path/cpt", "panel"]
 sha256 = "<shasum -a 256 /abs/path/cpt-ops の値>"
 timeout = 30
 ```
+
+## 業務ごとの作業設定
+
+`<config>/ext/ops.toml` で業務名、既存の区画、成果物、必要な接続を指定できます。設定を確認して `cpt ext accept` で登録し、`say` と `tick` の両方で `--settings` を使います。
+
+```toml
+[work_routes.forecast]
+compartment = "research"
+artifact = "work/weather.md"
+requires = "browser"
+```
+
+```sh
+cpt-ops --settings "$CPT" say "@forecast 明日の東京の天気を調べて" --dry-run --json
+```
+
+`requires` は省略できます。指定すると区画の `allow` に同名の接続があることを確認します。この設定自体は権限を追加しません。登録できる業務は64件までです。実行先が曖昧な依頼や未登録の `@業務名` は人に確認します。メールの定期取り込みには周期と取り込み・振り分けの意図が必要です。
+
+## 停止と再開
+
+`reconcile_outcomes[].reason_code` で停止理由を確認できます。`act_list_unavailable` は書き込み一覧の取得失敗、`unsettled_act` は結果の確認待ち、`schedule_unavailable` は登録状態の取得失敗、`route_unavailable` は保存済みの業務設定や必要な接続の変更です。原因を解消すると次回の `tick` で保存済みの目標を再確認します。既存ループの登録目標は `desired.loop_schedules` に保存します。旧版で名前が保存されなかった目標は対象を確認して再登録してください。

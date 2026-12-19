@@ -51,18 +51,67 @@ fn extract_number_before(text: &str, units: &[&str]) -> Option<u64> {
 pub fn compile_goal_deterministic(goal_id: &str, text: &str, obs: &Observation, settings: &Settings) -> (GoalKind, DesiredState, Plan) {
     let lower = text.to_ascii_lowercase();
     let cadence = parse_cadence_seconds(text);
-    let mentioned_compartment = find_mentioned_compartment(text, obs);
+    if let Some(request) = text.strip_prefix('@') {
+        let Some((key, body)) = request.split_once(char::is_whitespace) else {
+            return clarify(goal_id);
+        };
+        let Some(route) = settings.work_routes.get(key) else {
+            return clarify(goal_id);
+        };
+        if body.trim().is_empty()
+            || !obs
+                .compartments
+                .iter()
+                .any(|c| c.compartment == route.compartment && c.error.is_none() && route.requires.as_ref().is_none_or(|required| c.allow.contains(required)))
+        {
+            return clarify(goal_id);
+        }
+        let action = PlanAction::OpenWork {
+            compartment: route.compartment.clone(),
+            goal: body.trim().into(),
+            artifact: route.artifact.clone(),
+            reference: format!("ops:goal:{goal_id}:work"),
+        };
+        let plan = Plan {
+            schema: "cpt.ops-plan/1".into(),
+            goal_id: goal_id.into(),
+            summary: format!("{} で {} を作成します。", route.compartment, route.artifact),
+            planner: "deterministic".into(),
+            actions: vec![action],
+            person_needs: vec![],
+        };
+        let mut desired = DesiredState::default();
+        sync_desired_from_plan(&plan, &mut desired);
+        desired.work_route = Some(key.to_owned());
+        return (GoalKind::CompartmentWork, desired, plan);
+    }
+    let mut mentioned = obs.compartments.iter().filter(|c| mentions(text, &c.compartment));
+    let first = mentioned.next();
+    if first.is_some_and(|c| c.error.is_some()) {
+        return clarify(goal_id);
+    }
+    let mentioned_compartment = first.map(|c| c.compartment.clone());
+    if mentioned.next().is_some() {
+        return clarify(goal_id);
+    }
 
-    let is_mail_dispatch = contains_any(&lower, &["メール", "mail", "振り分け", "dispatch", "intake", "取り込み"]);
-    let is_browser_approval = contains_any(&lower, &["ブラウザ", "browser", "稟議", "承認", "approval"]);
+    let mail = lower.contains("メール") || ["email", "mail", "intake"].iter().any(|word| mentions(&lower, word));
+    let is_mail_dispatch = mail
+        && (contains_any(&lower, &["振り分け", "dispatch", "取り込み", "intake"]) || cadence.is_some() && contains_any(&lower, &["チェック", "check", "受信"]));
+    let is_browser_approval = contains_any(&lower, &["ブラウザ", "browser"]) && contains_any(&lower, &["稟議", "承認", "approval"]);
     let is_loop_goal = contains_any(&lower, &["ループ", "loop", "定期実行", "巡回", "schedule"]);
+    if is_mail_dispatch && is_browser_approval {
+        return clarify(goal_id);
+    }
 
     let mut desired = DesiredState::default();
     let mut actions = Vec::new();
     let mut person_needs = Vec::new();
 
-    if is_mail_dispatch {
-        let every = cadence.unwrap_or(3600);
+    if is_mail_dispatch && !(is_loop_goal && obs.loops.iter().any(|l| mentions(&lower, &l.name))) {
+        let Some(every) = cadence else {
+            return clarify(goal_id);
+        };
         desired.intake_schedule = Some(DesiredIntakeSchedule { every_seconds: every });
         actions.push(PlanAction::EnsureIntakeSchedule { every_seconds: every });
 
@@ -102,11 +151,6 @@ pub fn compile_goal_deterministic(goal_id: &str, text: &str, obs: &Observation, 
     }
 
     if is_browser_approval {
-        if let Some(every) = cadence {
-            desired.intake_schedule = Some(DesiredIntakeSchedule { every_seconds: every });
-            actions.push(PlanAction::EnsureIntakeSchedule { every_seconds: every });
-        }
-
         let target = pick_browser_compartment(mentioned_compartment.as_deref(), obs, settings);
         match target {
             Some(comp) => {
@@ -123,20 +167,6 @@ pub fn compile_goal_deterministic(goal_id: &str, text: &str, obs: &Observation, 
                 });
                 actions.push(PlanAction::OpenWork { compartment: comp.compartment.clone(), goal: work_goal, artifact, reference });
 
-                let has_browser_allow = comp.allow.iter().any(|a| {
-                    let al = a.to_ascii_lowercase();
-                    al.contains("browser") || al.contains("bridge")
-                });
-                if !has_browser_allow {
-                    let need = PersonNeed {
-                        key: format!("{goal_id}:browser-allow:{}", comp.compartment),
-                        title: format!("{} にブラウザ接続の許可が必要です", comp.compartment),
-                        hint: format!("コンパートメント '{}' の allow に browser / bridge 接続先を追加してください。", comp.compartment),
-                    };
-                    actions.push(PlanAction::AskPerson { key: need.key.clone(), title: need.title.clone(), hint: need.hint.clone() });
-                    person_needs.push(need);
-                }
-
                 let plan = Plan {
                     schema: "cpt.ops-plan/1".to_owned(),
                     goal_id: goal_id.to_owned(),
@@ -147,34 +177,15 @@ pub fn compile_goal_deterministic(goal_id: &str, text: &str, obs: &Observation, 
                 };
                 return (GoalKind::BrowserApproval, desired, plan);
             }
-            None => {
-                let target_name = settings.browser_compartment.clone().unwrap_or_else(|| "self".to_owned());
-                desired.compartments.push(target_name.clone());
-                actions.push(PlanAction::EnsureCompartment { name: target_name.clone() });
-                let need = PersonNeed {
-                    key: format!("{goal_id}:browser-setup:{target_name}"),
-                    title: format!("ブラウザ操作用コンパートメント '{}' の設定が必要です", target_name),
-                    hint: "コンパートメント作成後に allow へ LLM と browser 接続を追加してください。".to_owned(),
-                };
-                actions.push(PlanAction::AskPerson { key: need.key.clone(), title: need.title.clone(), hint: need.hint.clone() });
-                person_needs.push(need);
-                let plan = Plan {
-                    schema: "cpt.ops-plan/1".to_owned(),
-                    goal_id: goal_id.to_owned(),
-                    summary: format!("ブラウザ承認用のコンパートメント '{}' を用意し、設定完了後に承認ワークを開設します。", target_name),
-                    planner: "deterministic".to_owned(),
-                    actions,
-                    person_needs,
-                };
-                return (GoalKind::BrowserApproval, desired, plan);
-            }
+            None => return clarify(goal_id),
         }
     }
 
     if is_loop_goal {
-        let matched_loops: Vec<String> = obs.loops.iter().filter(|l| lower.contains(&l.name.to_ascii_lowercase())).map(|l| l.name.clone()).collect();
-        if !matched_loops.is_empty() {
+        let matched_loops: Vec<String> = obs.loops.iter().filter(|l| mentions(&lower, &l.name.to_ascii_lowercase())).map(|l| l.name.clone()).collect();
+        if matched_loops.len() == 1 {
             for name in &matched_loops {
+                desired.loop_schedules.push(name.clone());
                 actions.push(PlanAction::EnsureLoopSchedule { name: name.clone() });
             }
             let plan = Plan {
@@ -187,19 +198,7 @@ pub fn compile_goal_deterministic(goal_id: &str, text: &str, obs: &Observation, 
             };
             return (GoalKind::LoopSchedule, desired, plan);
         }
-        if let Some(every) = cadence {
-            desired.intake_schedule = Some(DesiredIntakeSchedule { every_seconds: every });
-            actions.push(PlanAction::EnsureIntakeSchedule { every_seconds: every });
-            let plan = Plan {
-                schema: "cpt.ops-plan/1".to_owned(),
-                goal_id: goal_id.to_owned(),
-                summary: format!("{}秒間隔の定期 intake スケジュールを維持します。", every),
-                planner: "deterministic".to_owned(),
-                actions,
-                person_needs,
-            };
-            return (GoalKind::LoopSchedule, desired, plan);
-        }
+        return clarify(goal_id);
     }
 
     if let Some(comp) = mentioned_compartment {
@@ -218,22 +217,25 @@ pub fn compile_goal_deterministic(goal_id: &str, text: &str, obs: &Observation, 
         return (GoalKind::CompartmentWork, desired, plan);
     }
 
+    clarify(goal_id)
+}
+
+fn clarify(goal_id: &str) -> (GoalKind, DesiredState, Plan) {
     let need = PersonNeed {
         key: format!("{goal_id}:clarify-compartment"),
-        title: "対象コンパートメントまたはループ名の指定が必要です".to_owned(),
-        hint: "ゴール文に対象のコンパートメント名や定期実行内容（例: メール振り分け、ブラウザ稟議）を含めてください。".to_owned(),
+        title: "実行先と目的を確認してください".into(),
+        hint: "利用可能な区画と必要な接続を確認し、区画名または設定済みの @ルート名 を指定してください。".into(),
     };
-    actions.push(PlanAction::AskPerson { key: need.key.clone(), title: need.title.clone(), hint: need.hint.clone() });
-    person_needs.push(need);
+    let action = PlanAction::AskPerson { key: need.key.clone(), title: need.title.clone(), hint: need.hint.clone() };
     let plan = Plan {
-        schema: "cpt.ops-plan/1".to_owned(),
-        goal_id: goal_id.to_owned(),
-        summary: "対象コンパートメントを特定するため人の確認を待ちます。".to_owned(),
-        planner: "deterministic".to_owned(),
-        actions,
-        person_needs,
+        schema: "cpt.ops-plan/1".into(),
+        goal_id: goal_id.into(),
+        summary: need.title.clone(),
+        planner: "deterministic".into(),
+        actions: vec![action],
+        person_needs: vec![need],
     };
-    (GoalKind::Custom, desired, plan)
+    (GoalKind::Custom, DesiredState::default(), plan)
 }
 
 /// Optionally consult a read-only planner session using ONLY sanitized metadata, falling back safely.
@@ -241,6 +243,9 @@ pub fn plan_goal(cpt: &Cpt, goal_id: &str, text: &str, obs: &Observation, settin
     let (kind, desired, det_plan) = compile_goal_deterministic(goal_id, text, obs, settings);
     let mut warnings = Vec::new();
 
+    if text.starts_with('@') || kind == GoalKind::Custom || obs.act_list_error.is_some() {
+        return (kind, desired, det_plan, warnings);
+    }
     let (Some(pc), Some(pr)) = (&settings.planner_compartment, &settings.planner_role) else {
         return (kind, desired, det_plan, warnings);
     };
@@ -392,7 +397,7 @@ fn validate_llm_action(action: &PlanAction) -> Result<(), String> {
     Ok(())
 }
 
-fn is_safe_relative_path(path: &str) -> bool {
+pub(crate) fn is_safe_relative_path(path: &str) -> bool {
     if path.is_empty() || path.starts_with('/') || path.contains('\\') || !cpt_client::name::line_ok(path, 256) {
         return false;
     }
@@ -422,6 +427,7 @@ fn sync_desired_from_plan(plan: &Plan, desired: &mut DesiredState) {
             PlanAction::EnsureIntakeSchedule { every_seconds } => {
                 desired.intake_schedule = Some(DesiredIntakeSchedule { every_seconds: *every_seconds });
             }
+            PlanAction::EnsureLoopSchedule { name } if !desired.loop_schedules.contains(name) => desired.loop_schedules.push(name.clone()),
             PlanAction::EnsureLoop { desired: l } if !desired.loops.iter().any(|x| x.name == l.name) => {
                 desired.loops.push(l.clone());
             }
@@ -492,30 +498,15 @@ fn contains_any(text: &str, needles: &[&str]) -> bool {
     needles.iter().any(|n| text.contains(n))
 }
 
-fn find_mentioned_compartment(text: &str, obs: &Observation) -> Option<String> {
-    let mut candidates: Vec<&str> = obs.compartments.iter().map(|c| c.compartment.as_str()).collect();
-    candidates.sort_by_key(|c| std::cmp::Reverse(c.len()));
-    candidates.into_iter().find(|c| text.contains(c)).map(str::to_owned)
+fn mentions(text: &str, name: &str) -> bool {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))).any(|word| word == name)
 }
 
 fn pick_browser_compartment<'a>(mentioned: Option<&str>, obs: &'a Observation, settings: &Settings) -> Option<&'a crate::observe::CompartmentView> {
-    if let Some(name) = mentioned {
-        if let Some(c) = obs.compartments.iter().find(|c| c.compartment == name) {
-            return Some(c);
-        }
+    let mut eligible = obs.compartments.iter().filter(|c| c.error.is_none() && c.allow.iter().any(|a| matches!(a.as_str(), "browser" | "bridge")));
+    if let Some(name) = mentioned.or(settings.browser_compartment.as_deref()) {
+        return eligible.find(|c| c.compartment == name);
     }
-    if let Some(name) = &settings.browser_compartment {
-        if let Some(c) = obs.compartments.iter().find(|c| c.compartment == *name) {
-            return Some(c);
-        }
-    }
-    if let Some(c) = obs.compartments.iter().find(|c| {
-        c.allow.iter().any(|a| {
-            let al = a.to_ascii_lowercase();
-            al.contains("browser") || al.contains("bridge")
-        })
-    }) {
-        return Some(c);
-    }
-    obs.compartments.iter().find(|c| c.compartment == "self").or_else(|| obs.compartments.first())
+    let first = eligible.next()?;
+    eligible.next().is_none().then_some(first)
 }
