@@ -152,6 +152,9 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
         for lp in &desired.loops {
             goal_outcomes.push(execute_action(&PlanAction::EnsureLoop { desired: lp.clone() }, &mut obs, &mut state, settings, backend, live, now));
         }
+        for name in &desired.loop_schedules {
+            goal_outcomes.push(execute_action(&PlanAction::EnsureLoopSchedule { name: name.clone() }, &mut obs, &mut state, settings, backend, live, now));
+        }
         for drop in &desired.intake_drops {
             goal_outcomes.push(execute_action(
                 &PlanAction::DispatchIntakeDrop {
@@ -169,6 +172,34 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
             ));
         }
         for w in &desired.works {
+            // A delayed retry must not silently switch routes or lose a prerequisite.
+            if let Some(key) = &desired.work_route {
+                let valid = settings.work_routes.get(key).is_some_and(|r| {
+                    r.compartment == w.compartment
+                        && r.artifact == w.artifact
+                        && obs.compartments.iter().any(|c| {
+                            c.compartment == r.compartment && c.error.is_none() && r.requires.as_ref().is_none_or(|required| c.allow.contains(required))
+                        })
+                });
+                if !valid {
+                    let mut blocked = execute_action(
+                        &PlanAction::AskPerson {
+                            key: format!("route:{}", w.reference),
+                            title: format!("Check route @{key}"),
+                            hint: "The route, compartment, artifact or required connection is unavailable or changed.".into(),
+                        },
+                        &mut obs,
+                        &mut state,
+                        settings,
+                        backend,
+                        live,
+                        now,
+                    );
+                    blocked.reason_code = Some("route_unavailable".into());
+                    goal_outcomes.push(blocked);
+                    continue;
+                }
+            }
             goal_outcomes.push(execute_action(
                 &PlanAction::OpenWork {
                     compartment: w.compartment.clone(),
@@ -211,7 +242,13 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
                         now,
                     )
                 } else {
-                    ActionOutcome { action: "repair_and_retry".to_owned(), target: d.target.clone(), status: OutcomeStatus::Skipped, detail: d.reason.clone() }
+                    ActionOutcome {
+                        reason_code: None,
+                        action: "repair_and_retry".to_owned(),
+                        target: d.target.clone(),
+                        status: OutcomeStatus::Skipped,
+                        detail: d.reason.clone(),
+                    }
                 }
             }
             RepairClass::Class2ImprovementIssue => {
@@ -296,7 +333,9 @@ fn tick_inner(cpt: &Cpt, settings: &Settings, store: &dyn StateStore, backend: &
                     }
                 }
             }
-            latest.repair_counts.retain(|k, _| active_targets.contains(k));
+            if report.warnings.is_empty() {
+                latest.repair_counts.retain(|k, _| active_targets.contains(k));
+            }
             for (k, v) in &updated_repairs {
                 if base_repairs.get(k) != Some(v) && active_targets.contains(k) {
                     latest.repair_counts.insert(k.clone(), v.clone());

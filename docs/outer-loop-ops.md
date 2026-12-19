@@ -32,7 +32,7 @@ cpt-ops tick --live（Reconciler + 3-Class Self-Healer）
 
 ## 3. 安全不変条件
 
-1. **`unknown` な書き込みがあるコンパートメントは自動操作しない**: `cpt act list` で結果未確定（`outcome == "unknown"` または `cpt act settle` 待ち）が残る間、そのコンパートメントでは Class 1 ワーク再実行・新規 `open_work`・自動 `unhold`・スケジュール再登録を行わず、Class 3 として人に確認を求めます。
+1. **書き込みの結果を確認してから操作する**。`cpt act list` が失敗した場合や応答が不完全な場合、`say` と `tick` は業務操作を止め、確認を求めます。目標の保存と通知は継続します。`requires_settlement` が真の区画では新規 Work、再実行、hold 解除、ループの設定・登録などを止めます。全区画に関わる intake と watch の登録も停止します。旧版の応答では `outcome` と `next` を使います。確認済みで `requires_settlement` が偽なら再開できます。
 2. **禁止スコープ・抜き取り不同意の自動 `unhold` 拒否**: `all`、`decision:unhold`、`rule:`、人（`by = "person:..."`）が置いた hold、および人の抜き取り不同意（`disagreed`）による `breaker` hold は自動解除しません。`by = "breaker"` かつ設定で許可されたスコープ（既定 `["loop:"]`）で不同意由来でないもののみ対象です。
 3. **コマンド直接生成の禁止**: プランナーが返せる行動は閉じた 9 種類の `PlanAction`（`ensure_compartment`, `ensure_intake_schedule`, `ensure_loop`, `ensure_loop_schedule`, `dispatch_intake_drop`, `open_work`, `repair_and_retry`, `file_improvement_issue`, `ask_person`）だけです。LLM プランナー出力は入口で `RepairAndRetry` / `FileImprovementIssue` を拒否し、識別子とパスを検査します。
 4. **権限不足の安全な降格**: `autonomy.toml` に該当ルールがない・shadow モード・`people_only` / `refused` が返った場合はクラッシュせず `NeedsPerson` 状態として記録・通知します。

@@ -73,6 +73,9 @@ impl OpsBackend for MockBackend {
 
     fn loop_schedule_show(&self, name: &str) -> Result<Value, Error> {
         self.record(format!("loop_schedule_show:{name}"));
+        if let Some(e) = &self.fail_with {
+            return Err(e.clone());
+        }
         Ok(json!({ "schema": "cpt.loop-schedule/1", "name": name, "every_seconds": 300, "installed": false, "files": [] }))
     }
 
@@ -82,6 +85,10 @@ impl OpsBackend for MockBackend {
             return Err(e.clone());
         }
         Ok(json!({ "output": "installed" }))
+    }
+
+    fn watch_schedule_show(&self) -> Result<Value, Error> {
+        self.loop_schedule_show("watch")
     }
 
     fn install_watch_schedule(&self) -> Result<Value, Error> {
@@ -240,6 +247,7 @@ fn repair_engine_enforces_three_classes_cooldown_budget_and_act_safety() {
             tool: Some("approve".into()),
             effect: Some("irreversible".into()),
             waits: Some("no answer came".into()),
+            requires_settlement: None,
             next: Some("cpt act settle ringi/a1 made|not-made".into()),
         }],
         holds: vec![
@@ -453,6 +461,7 @@ fn people_only_refusal_turns_into_needs_person_without_crashing() {
     let settings = base_settings();
     let mut obs = Observation::default();
     let mut state = OpsState::default();
+    obs.intake_schedule = Some(cpt_ops::observe::IntakeScheduleView { registration: "absent".into(), ..Default::default() });
     let backend = MockBackend::failing("people_only", "cpt intake schedule install requires a rule");
     let out = execute_action(&PlanAction::EnsureIntakeSchedule { every_seconds: 3600 }, &mut obs, &mut state, &settings, &backend, true, 1000);
     assert_eq!(out.status, OutcomeStatus::NeedsPerson);
@@ -466,6 +475,7 @@ fn ensure_intake_schedule_passes_every_seconds_and_multiple_loops_update_sha256(
     let mut state = OpsState::default();
     let backend = MockBackend::new();
 
+    obs.intake_schedule = Some(cpt_ops::observe::IntakeScheduleView { registration: "absent".into(), ..Default::default() });
     let sched = execute_action(&PlanAction::EnsureIntakeSchedule { every_seconds: 3600 }, &mut obs, &mut state, &settings, &backend, true, 1000);
     assert_eq!(sched.status, OutcomeStatus::Applied);
     assert!(backend.calls.borrow().iter().any(|c| c == "install_intake_schedule:3600"));
@@ -519,7 +529,7 @@ fn dispatch_intake_drop_is_idempotent_across_ticks() {
 }
 
 #[test]
-fn say_dry_run_does_not_persist_and_live_clears_recovered_repairs() {
+fn say_dry_run_does_not_persist_and_failed_observation_preserves_repairs() {
     let settings = base_settings();
     let store = InMemoryStore::new(OpsState::default());
     let backend = MockBackend::new();
@@ -529,14 +539,14 @@ fn say_dry_run_does_not_persist_and_live_clears_recovered_repairs() {
     validate_ops_schema("cpt.ops-goal-1.schema.json", &dry);
     assert!(store.load_state().unwrap().goals.is_empty(), "dry_run must not save goal");
 
-    // Seed a stale repair_counts entry for a target that is now healthy, then run live tick
+    // Missing observations cannot establish recovery.
     update_state(&store, |s| {
         s.repair_counts.insert("work:mail-hub:old".into(), RepairCounter { attempts: 2, last_attempt_at: 900, last_reason: "429".into() });
         Ok(())
     })
     .unwrap();
     tick(&cpt, &settings, &store, &backend, true, 1010).unwrap();
-    assert!(!store.load_state().unwrap().repair_counts.contains_key("work:mail-hub:old"));
+    assert!(store.load_state().unwrap().repair_counts.contains_key("work:mail-hub:old"));
 }
 
 #[test]
@@ -630,7 +640,7 @@ fn llm_plan_parser_validates_actions_and_paths_strictly() {
     let settings = base_settings();
     let obs = Observation::default();
     let cpt = cpt_client::Cpt::new("/nonexistent/cpt").in_dir(&settings.root);
-    let (kind, _desired, plan, warnings) = plan_goal(&cpt, "g1", "1時間おきにメール", &obs, &settings);
+    let (kind, _desired, plan, warnings) = plan_goal(&cpt, "g1", "1時間おきにメールチェック", &obs, &settings);
     assert_eq!(kind, GoalKind::MailDispatch);
     assert_eq!(plan.planner, "deterministic");
     assert!(warnings.is_empty());
@@ -729,4 +739,95 @@ fn settings_validation_and_check_settings_enforce_bounds_and_names() {
     assert!(validate_goal_text(&"a".repeat(MAX_GOAL_BYTES + 1)).is_err());
     assert!(validate_goal_text("bad\u{0007}goal").is_err());
     assert_eq!(validate_goal_text("  valid goal  ").unwrap(), "valid goal");
+}
+
+#[test]
+fn ambiguous_requests_do_not_turn_into_recurring_jobs_or_approvals() {
+    let mut obs = Observation::default();
+    for name in ["a", "b"] {
+        obs.compartments.push(CompartmentView { compartment: name.into(), allow: vec!["browser".into()], ..Default::default() });
+    }
+    for text in [
+        "ブラウザで天気を調べて",
+        "メールの下書きを作って",
+        "ブラウザで稟議を確認",
+        "check approval in browser",
+        "a と b の作業",
+        "unknown ループを毎日",
+        "メール振り分け",
+    ] {
+        let (_, desired, plan) = compile_goal_deterministic("g1", text, &obs, &base_settings());
+        assert_eq!(desired, Default::default(), "{text}");
+        assert!(matches!(&plan.actions[..], [PlanAction::AskPerson { .. }]), "{text}");
+    }
+    let settings = Settings::from_extension(
+        &json!({"root":"/tmp/ops-tree","work_routes":{"forecast":{"compartment":"b","artifact":"work/weather.md","requires":"browser"}}}),
+    )
+    .unwrap();
+    let route = || "@forecast ブラウザで天気を調べて";
+    let (_, desired, _) = compile_goal_deterministic("g1", route(), &obs, &settings);
+    assert_eq!(desired.works[0].compartment, "b");
+    assert_eq!(desired.works[0].artifact, "work/weather.md");
+    obs.compartments[1].allow.clear();
+    assert_eq!(compile_goal_deterministic("g1", route(), &obs, &settings).0, GoalKind::Custom);
+    assert!(Settings::from_extension(&json!({"root":"/tmp/ops-tree","work_routes":{"bad":{"compartment":"b","artifact":"work/../escape"}}})).is_err());
+}
+
+#[test]
+fn all_mutations_share_the_act_guard_but_settled_writes_do_not_block() {
+    let mut obs = Observation {
+        loops: vec![LoopView { name: "daily".into(), compartment: "a".into(), ..Default::default() }],
+        holds: vec![HoldView { scope: "loop:daily".into(), by: "breaker".into(), ..Default::default() }],
+        acts: vec![ActView { compartment: "a".into(), outcome: Some("unknown".into()), ..Default::default() }],
+        ..Default::default()
+    };
+    let mut state = OpsState::default();
+    let backend = MockBackend::new();
+    let mut actions = vec![
+        PlanAction::EnsureLoopSchedule { name: "daily".into() },
+        PlanAction::EnsureIntakeSchedule { every_seconds: 3600 },
+        PlanAction::DispatchIntakeDrop { compartment: "a".into(), source: "inbox".into(), name: "note".into(), text: "text".into() },
+        PlanAction::OpenWork { compartment: "a".into(), goal: "test".into(), artifact: "work/a.md".into(), reference: "test".into() },
+    ];
+    for strategy in [
+        RepairStrategy::RetryWork { id: "a:w1".into() },
+        RepairStrategy::ReinstallWatchSchedule,
+        RepairStrategy::ReinstallLoopSchedule { name: "daily".into() },
+        RepairStrategy::UnholdScope { scope: "loop:daily".into() },
+    ] {
+        actions.push(PlanAction::RepairAndRetry { target: "test".into(), strategy, reason: "test".into() });
+    }
+    for error in [None, Some("unavailable".into())] {
+        obs.act_list_error = error;
+        for action in &actions {
+            let result = execute_action(action, &mut obs, &mut state, &base_settings(), &backend, true, 10);
+            assert_eq!(result.status, OutcomeStatus::NeedsPerson, "{action:?}");
+            assert!(result.reason_code.is_some());
+        }
+    }
+    assert!(backend.calls.borrow().iter().all(|c| c.starts_with("inform_person:")));
+    assert!(state.repair_counts.is_empty());
+    obs.act_list_error = None;
+    obs.acts[0].requires_settlement = Some(false);
+    let out = execute_action(&actions[0], &mut obs, &mut state, &base_settings(), &backend, true, 11);
+    assert_eq!(out.status, OutcomeStatus::Applied);
+    let out = execute_action(actions.last().unwrap(), &mut obs, &mut state, &base_settings(), &backend, true, 11);
+    assert_eq!(out.status, OutcomeStatus::Applied);
+}
+
+#[test]
+fn unknown_registration_never_installs_or_spends_a_repair_attempt() {
+    let mut obs = Observation { loops: vec![LoopView { name: "daily".into(), compartment: "a".into(), ..Default::default() }], ..Default::default() };
+    let mut state = OpsState::default();
+    let backend = MockBackend::failing("error", "scheduler unavailable");
+    for action in [
+        PlanAction::EnsureLoopSchedule { name: "daily".into() },
+        PlanAction::RepairAndRetry { target: "daily".into(), strategy: RepairStrategy::ReinstallLoopSchedule { name: "daily".into() }, reason: "late".into() },
+        PlanAction::RepairAndRetry { target: "watch".into(), strategy: RepairStrategy::ReinstallWatchSchedule, reason: "late".into() },
+    ] {
+        let result = execute_action(&action, &mut obs, &mut state, &base_settings(), &backend, true, 10);
+        assert_eq!(result.reason_code.as_deref(), Some("schedule_unavailable"));
+    }
+    assert!(backend.calls.borrow().iter().all(|c| c.starts_with("loop_schedule_show:")));
+    assert!(state.repair_counts.is_empty());
 }

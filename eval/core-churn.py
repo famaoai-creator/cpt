@@ -31,12 +31,7 @@ OUTSIDE = (
     "crates/cpt-document/",
     "crates/cpt-perception/",
     "crates/cpt-cpal/",
-    "crates/cpt-adapter/src/builtin/",
-    "crates/cpt-adapter/src/driver/",
-    "crates/cpt-adapter/src/ask_event.rs",
-    "crates/cpt-adapter/src/detect.rs",
-    "crates/cpt-adapter/src/llm_api.rs",
-    "crates/cpt-adapter/src/mcp_configs.rs",
+    "crates/cpt-adapter/src/",  # CORE takes precedence for ABI files.
     "crates/cpt-adapter/tool-runtimes/",
 )
 # The adapter crate's public contract is core; its bundled implementations above are not.

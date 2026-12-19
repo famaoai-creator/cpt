@@ -2133,6 +2133,7 @@ fn a_states_do_of_unknown_outcome_is_asked_again_only_once_someone_says_it_was_n
     let (ok, v, all) = t.cpt(&["act", "settle", &id, "not-made", "--reason", "no merge on the remote"]);
     assert!(ok && v["made"] == false && v["by"].as_str().is_some_and(|b| b.starts_with("policy:")), "{all}");
     assert_eq!(merges(), 1, "saying so makes nothing");
+    assert_eq!(t.acts().iter().find(|a| a["act"] == id.as_str()).unwrap()["requires_settlement"], false);
     // Said once.
     let (ok, _, all) = t.cpt(&["act", "settle", &id, "made", "--reason", "after all"]);
     assert!(!ok && all.contains("nothing was said yet"), "{all}");
@@ -2223,6 +2224,7 @@ fn a_write_left_as_being_made_waits_for_the_same_word_once_its_call_cannot_still
     let waits = t.waits_for();
     assert!(waits.contains(&id) && waits.contains("cpt act settle"), "{waits}");
     let left = t.acts().into_iter().find(|a| a["act"] == id.as_str()).unwrap();
+    assert_eq!(left["requires_settlement"], true);
     assert!(left["next"].as_str().is_some_and(|n| n.contains("cpt act settle")), "{left}");
     t.cpt(&["matter", "tick"]);
     assert_eq!(merges(), 0);
