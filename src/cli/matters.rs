@@ -412,11 +412,47 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             print_json("cpt.kit-diff/1", &v);
             Ok(ExitCode::SUCCESS)
         }
-        ["upgrade", name, dir] => {
+        ["upgrade", rest @ ..] => {
             let _lock = cpt::ext::config_lock(&state_dir().ok_or("HOME is not set")?)?;
             let root = root_of(None, cwd).ok();
-            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
-            let v = cpt::kit::upgrade(root.as_deref(), &config, name, Path::new(dir), &by)?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let root_req = root.clone().ok_or("cpt kit upgrade runs inside the managed tree: the rules, the fetch and the pins are a tree's machinery")?;
+            // The decision is `update` naming the kit (OPT_IN: only a rule that names it
+            // decides), made before anything is carried. Its subject pins the version, and
+            // where an index supplies the artifact, its claimed hash — the fetch is then
+            // expected to be exactly it, so what is decided on is what is applied.
+            let (name, dir, decided) = match rest {
+                [name] => {
+                    let Some(c) = cpt::kit::newer_in_index(&config, name)? else {
+                        let have = cpt::kit::installed(&config, name).map(|k| k.version).unwrap_or_default();
+                        print_json(
+                            "cpt.kit-upgrade/1",
+                            &serde_json::json!({ "kit": name, "current": true, "version": have, "note": "the origin index claims nothing newer" }),
+                        );
+                        return Ok(ExitCode::SUCCESS);
+                    };
+                    let subject = format!("{name}@{}-{}", c["version"].as_u64().unwrap_or_default(), &c["sha256"].as_str().unwrap_or_default()[..12]);
+                    let a = cpt::autonomy::Ask { decision: "update", compartment: "*", subject: &subject, what: name, ..Default::default() };
+                    let (by, _) = person_or_rule("cpt kit upgrade", &a, env_session, &root_req, None)?;
+                    let spec = cpt::kit::index::Spec {
+                        name: name.to_string(),
+                        version: u32::try_from(c["version"].as_u64().unwrap_or_default()).map_err(|_| "a kit's version is a u32")?,
+                        expect: c["sha256"].as_str().map(str::to_owned),
+                    };
+                    let f = cpt::kit::index::fetch(&root_req, &config, &state, c["index"].as_str().unwrap_or_default(), &spec, &by)?;
+                    let dir = f["path"].as_str().ok_or("a fetch answers its path")?.to_owned();
+                    (name.to_string(), dir, by)
+                }
+                [name, dir] => {
+                    let (_, info) = cpt::kit::load(Path::new(dir))?;
+                    let subject = format!("{name}@{}", info["version"].as_u64().unwrap_or_default());
+                    let a = cpt::autonomy::Ask { decision: "update", compartment: "*", subject: &subject, what: name, ..Default::default() };
+                    let (by, _) = person_or_rule("cpt kit upgrade", &a, env_session, &root_req, None)?;
+                    (name.to_string(), dir.to_string(), by)
+                }
+                _ => return Err(usage_of(&[["kit"].as_slice(), rest].concat())),
+            };
+            let v = cpt::kit::upgrade(root.as_deref(), &config, &name, Path::new(&dir), &decided)?;
             print_json("cpt.kit-upgrade/1", &v);
             Ok(ExitCode::SUCCESS)
         }

@@ -96,6 +96,10 @@ impl T {
         c.args(args).current_dir(&self.root).stdin(Stdio::null()).env("HOME", &self.base).env("CPT_CONFIG_DIR", &self.config).env("CPT_STATE_DIR", &self.state);
         if let Some(s) = session {
             c.env("CPT_SESSION", s);
+        } else {
+            // No session is the person at a terminal, and what only a person or a rule
+            // decides (an upgrade) asks for the console's grant.
+            c.env("CPT_CONSOLE_GRANT", tree::console_grant(&self.state, &self.root));
         }
         let o = c.output().unwrap();
         let out = String::from_utf8_lossy(&o.stdout).into_owned();

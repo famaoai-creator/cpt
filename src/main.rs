@@ -82,7 +82,7 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
                                            skills and adopted settings stay in place. Check cpt ext status.
   cpt kit fork <name> <file> [--as <name>]    copy a process or program for one's own customization;
                                            a skill is recorded as edited in place. cpt kit diff <name> shows drift
-  cpt kit upgrade <name> <dir>             move between versions without breaking pins in use
+  cpt kit upgrade <name> [<dir>]           move between versions without breaking pins in use (no dir: the newest the origin index claims)  [person, or a live update rule naming the kit]
   cpt kit pack <dir> [--publisher <text>]   build an artifact of a kit, verified, at <state>/kit-packs/<hash>
   cpt kit search <index> <query>           the candidates a kit index claims (kit-indexes.toml)
   cpt kit fetch <index> <name>@<version> [--hash <sha256>]

@@ -381,6 +381,46 @@ fn halfway(config: &Path, name: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// What an upgrade without a directory moves to: the newest version past the installed one
+/// the kit's origin index claims. The search is all that has happened yet — carrying the
+/// artifact is the decider's to allow, so the candidate answers with everything a decision
+/// wants to know (index, version, the claimed hash). `None` when the installed version is
+/// the newest the index claims of this kit, or the kit names no origin (an install from a
+/// folder carries none).
+pub fn newer_in_index(config: &Path, name: &str) -> Result<Option<Value>, String> {
+    let home = config.join(super::DIR).join(name);
+    let origin_path = home.join(super::index::ORIGIN_FILE);
+    let text = match cpt_client::files::read_text_at_most(&origin_path, 4096) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "kit {name} names no index it came from (no {} in its home): upgrade it as cpt kit upgrade {name} <dir>, or install it from an index first",
+                super::index::ORIGIN_FILE
+            ));
+        }
+        Err(e) => return Err(format!("{}: {e}", origin_path.display())),
+    };
+    let origin: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", origin_path.display()))?;
+    let index = origin["index"]
+        .as_str()
+        .filter(|i| crate::name::check("index", i).is_ok())
+        .ok_or_else(|| format!("{}: an origin record names its index", origin_path.display()))?;
+    let old = installed_kit(config, name)?;
+    let found = super::index::search(config, index, name)?;
+    let mut best: Option<(u32, String)> = None;
+    for c in found.as_array().cloned().unwrap_or_default() {
+        if c["name"].as_str() != Some(name) {
+            continue;
+        }
+        let Some(version) = c["version"].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > old.version) else { continue };
+        let Some(sha256) = c["sha256"].as_str().map(str::to_owned) else { continue };
+        if best.as_ref().is_none_or(|(v, _)| version > *v) {
+            best = Some((version, sha256));
+        }
+    }
+    Ok(best.map(|(version, sha256)| json!({ "index": index, "name": name, "version": version, "sha256": sha256, "from_version": old.version })))
+}
+
 /// `cpt kit upgrade <name> <dir>`: move an installed kit to the version in `dir`, without
 /// breaking a pin in use or overwriting a copy the operator changed.
 pub fn upgrade(root: Option<&Path>, config: &Path, name: &str, dir: &Path, by: &str) -> Result<Value, String> {
@@ -647,6 +687,9 @@ pub fn upgrade(root: Option<&Path>, config: &Path, name: &str, dir: &Path, by: &
     let manifest = cpt_client::files::read_text_at_most(&dir.join("kit.toml"), crate::ext::MAX_CONFIG_TEXT as u64)
         .map_err(|e| format!("{}: {e}", dir.join("kit.toml").display()))?;
     cpt_client::files::replace(&home.join("kit.toml"), manifest.as_bytes()).map_err(|e| format!("{}: {e}", home.join("kit.toml").display()))?;
+    // The upgraded artifact's origin follows it: newer versions of this kit are looked for
+    // where this one came from.
+    super::index::copy_origin_in(dir, &home)?;
     if let Some(root) = root {
         audit::append(
             root,
