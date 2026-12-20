@@ -1,0 +1,35 @@
+schema = "cpt.action-policy/1"
+name = "default"
+description = "例：架空のコンパートメント example-co の宿題の追い方"
+
+# 読む議事メモ（コンパートメントのフォルダからの相対パス。フォルダの外やリンクは読まない）
+minutes = ["work/minutes/*.md", "out/minutes/*.md"]
+
+# 期限まで何日以内を「期限間近」とするか
+due_soon_days = 3
+
+[due]
+# 期限の読み方。読めないものは「期限不明」
+formats = ["iso", "slash", "month-day", "weekday", "relative"]
+# 会議の日から何日後か
+relative = { "明日" = 1, "来週" = 7, "再来週" = 14 }
+
+[owners]
+# 正規の名前 = 議事メモに出てくる別の書き方（敬称は外してから照らす）
+"山田" = ["山田太郎", "Yamada"]
+"星野" = ["ほしの", "Hoshino"]
+
+[[series]]
+key = "weekly"
+title_prefix = "週次定例"
+
+[[series]]
+key = "steering"
+title_prefix = "運営会議"
+
+[close]
+# 後の議事メモの、この節の行が項目を指していれば完了とする
+minutes = true
+sections = ["決定事項", "宿題"]
+# 宿題の節の行は、この語も書いてあるときだけ完了と読む
+done_words = ["完了", "済み", "対応済", "done"]

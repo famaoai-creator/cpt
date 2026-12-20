@@ -574,3 +574,149 @@ fn render_minutes_shows_the_review_history_as_text_and_still_fetches_nothing() {
         error(program_code("render-minutes.py", &[&fixture("minutes-good.md"), out.to_str().unwrap(), "--history", &fixture("review-round-001.json")], None));
     assert!(all.contains("cpt.artifact-review-history/1"), "{all}");
 }
+
+/// minutes-relay, as a timer runs it: with this tree's config and state, and none of the
+/// caller's session variables.
+fn relay(t: &T, args: &[&str], stdin: &str) -> (Option<i32>, Value, String) {
+    use std::io::Write;
+    let mut c = Command::new("python3");
+    c.arg(kit_dir().join("bin/minutes-relay.py")).args(args);
+    for v in ["CPT_SESSION", "CPT_RUN", "CPT_ROOT", "CPT_ROLE", "CPT_AGENT_HOME"] {
+        c.env_remove(v);
+    }
+    let mut c = c
+        .env("HOME", &t.base)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_STATE_DIR", &t.state)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+    let o = c.wait_with_output().unwrap();
+    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    (o.status.code(), serde_json::from_str(&out).unwrap_or(Value::Null), format!("{out}{}", String::from_utf8_lossy(&o.stderr)))
+}
+
+#[test]
+fn minutes_relay_hands_a_finished_transcript_to_the_minutes_once_and_leaves_one_still_recorded() {
+    let t = T::new();
+    let (k, _) = cpt::kit::load(&kit_dir()).unwrap();
+    fs::write(t.root.join("b/.label.toml"), format!("compartment = \"example-co\"\n{}", k.request.label.unwrap())).unwrap();
+    for d in ["inbox/transcripts", "inbox/materials"] {
+        fs::create_dir_all(t.root.join("b").join(d)).unwrap();
+    }
+    let voice = t.base.join("voice");
+    fs::create_dir_all(&voice).unwrap();
+    for (name, text) in [
+        ("weekly-1-transcript.ja.md", "[10:00:01] mic: えー、始めます\n"),
+        ("weekly-1-transcript.ja.clean.md", "[10:00:01] mic: 始めます\n"),
+        ("weekly-1-transcript.en.md", "[10:00:01] mic: Let's begin\n"),
+        ("weekly-1-transcript.en.clean.md", "[10:00:01] mic: Let's begin\n"),
+    ] {
+        fs::write(voice.join(name), text).unwrap();
+    }
+    let files = json!({
+        "ja": {"raw": "weekly-1-transcript.ja.md", "clean": "weekly-1-transcript.ja.clean.md"},
+        "en": {"raw": "weekly-1-transcript.en.md", "clean": "weekly-1-transcript.en.clean.md"},
+    });
+    let tick = json!({"schema": "cpt.meeting-tick/1", "live": true, "items": [
+        {"event": "weekly-1", "status": "transcribe-eligible", "transcript": {"schema": "cpt.meeting-transcript-progress/1", "event": "weekly-1", "complete": true, "files": files}},
+        {"event": "standup-2", "status": "recorded", "adhoc": true, "transcript": {"schema": "cpt.meeting-transcript-progress/1", "event": "standup-2", "complete": false}},
+        {"event": "later-3", "status": "outside-calendar-window"},
+        // Voice finished a recording whose capture failed: no segment, nothing to write up.
+        {"event": "failed-4", "status": "up-to-date", "adhoc": true, "transcript": {"schema": "cpt.meeting-transcript-progress/1", "event": "failed-4", "complete": true,
+            "files": {"ja": {"raw": "weekly-1-transcript.ja.md", "clean": "weekly-1-transcript.ja.clean.md", "segments": 0}}}},
+    ]})
+    .to_string();
+    let cpt_exe = env!("CARGO_BIN_EXE_cpt");
+    let (folder, transcripts, state) = (t.root.join("b"), voice.clone(), t.base.join("relay-state.json"));
+    let args = [
+        "handoff",
+        cpt_exe,
+        "--folder",
+        folder.to_str().unwrap(),
+        "--compartment",
+        "example-co",
+        "--transcripts",
+        transcripts.to_str().unwrap(),
+        "--state",
+        state.to_str().unwrap(),
+    ];
+    let (code, v, all) = relay(&t, &args, &tick);
+    assert_eq!(code, Some(0), "{all}");
+    let status = |v: &Value, e: &str| v["items"].as_array().unwrap().iter().find(|i| i["event"] == e).map(|i| i["status"].clone());
+    assert_eq!(status(&v, "weekly-1"), Some(json!("handed")), "{all}");
+    assert_eq!(status(&v, "standup-2"), Some(json!("waiting")), "{all}");
+    assert_eq!(status(&v, "later-3"), None, "a meeting with no transcript yet is not listed: {all}");
+    assert_eq!(status(&v, "failed-4"), Some(json!("empty")), "{all}");
+    assert!(!t.root.join("b/inbox/transcripts/failed-4.md").exists(), "an empty recording does not reach the minutes: {all}");
+    // The cleaned Japanese transcript opens the minutes; the rest are materials it cites.
+    let inbox = t.root.join("b/inbox");
+    assert_eq!(fs::read_to_string(inbox.join("transcripts/weekly-1.md")).unwrap(), "[10:00:01] mic: 始めます\n");
+    for name in ["weekly-1--transcript.ja.md", "weekly-1--transcript.en.md", "weekly-1--transcript.en.clean.md"] {
+        assert!(inbox.join("materials").join(name).is_file(), "{name}: {all}");
+    }
+    assert!(!inbox.join("materials/weekly-1--transcript.ja.clean.md").exists());
+    // Recovery must not mistake unrelated contents under the same name for a delivery.
+    fs::remove_file(&state).unwrap();
+    let existing = inbox.join("transcripts/weekly-1.md");
+    let original = fs::read(&existing).unwrap();
+    fs::write(&existing, "different transcript").unwrap();
+    let (code, v, all) = relay(&t, &args, &tick);
+    assert_eq!((code, status(&v, "weekly-1")), (Some(1), Some(json!("not-handed"))), "{all}");
+    assert!(!state.exists());
+    fs::write(&existing, original).unwrap();
+    let (code, v, all) = relay(&t, &args, &tick);
+    assert_eq!((code, status(&v, "weekly-1")), (Some(0), Some(json!("handed"))), "{all}");
+    // Handed once: the next tick, even with the inbox item gone, hands nothing again.
+    fs::remove_file(inbox.join("transcripts/weekly-1.md")).unwrap();
+    let (code, v, all) = relay(&t, &args, &tick);
+    assert_eq!((code, status(&v, "weekly-1")), (Some(0), Some(json!("already-handed"))), "{all}");
+    assert!(!inbox.join("transcripts/weekly-1.md").exists(), "{all}");
+
+    // A name the tick gives that is not a plain file name in Voice's folder is not read.
+    let bad = json!({"schema": "cpt.meeting-tick/1", "live": true, "items": [
+        {"event": "weekly-4", "status": "transcribe-eligible", "transcript": {"status": "already-transcribed", "files": {"ja": {"raw": "../secret.md", "clean": "x.md"}}}},
+    ]})
+    .to_string();
+    let (code, v, all) = relay(&t, &args, &bad);
+    assert_eq!((code, status(&v, "weekly-4")), (Some(1), Some(json!("not-handed"))), "{all}");
+    assert!(fs::read_dir(inbox.join("transcripts")).unwrap().next().is_none(), "{all}");
+    // What is not a meeting-tick report is an error, not a finding.
+    error(relay(&t, &args, "{\"schema\":\"cpt.capture-audio/1\"}"));
+    error(relay(&t, &["health", cpt_exe, "--folder", folder.to_str().unwrap(), "--event", "../x"], ""));
+}
+
+#[test]
+fn a_minutes_decision_goes_to_the_ledger_only_as_a_proposal_and_one_issue_per_row() {
+    let t = T::new();
+    let c = cpt::CompartmentId::new("example-co").unwrap();
+    // The format names the ledger case; cpt takes it as a definition and shows it.
+    let example = fs::read_to_string(kit_dir().join("examples/minutes-format.toml")).unwrap();
+    cpt::defs::put(&t.root, &c, &example.replace("# decision_case", "decision_case"), cpt::defs::Put::Add, "person:me").unwrap();
+    let (ok, v, all) = t.cpt(&["def", "show", "example-co", "cpt.minutes-format/1", "default"]);
+    assert!(ok && v["content"]["decision_case"] == "req-aoba", "{all}");
+    let skill = fs::read_to_string(kit_dir().join("skills/minutes-writer/SKILL.md")).unwrap();
+    assert!(skill.contains("decision_case") && skill.contains("propose_decision") && skill.contains("minutes:<sid>#<row>"));
+    // The writer (a session) raises one issue per minutes row, proposes, and cannot decide.
+    let p = cpt::work::Place { compartment: c, dir: t.root.join("b"), root: t.root.clone() };
+    let row = Some("minutes:m-0115#1");
+    let i = cpt::ledger::raise(&p, "req-aoba", "試行の対象", None, row, "agent:w1", Default::default()).unwrap();
+    assert!(cpt::ledger::raise(&p, "req-aoba", "試行の対象", None, row, "agent:w1", Default::default()).is_err(), "a reworked minutes raises no second issue");
+    cpt::ledger::propose(&p, "req-aoba", &i, json!("社内の3チーム"), Some("work/minutes/m-0115.md [10:12]"), "agent:w1", Default::default()).unwrap();
+    let d = cpt::ledger::Decide {
+        value: json!("社内の3チーム"),
+        options: None,
+        decided_by: cpt::ledger::Actor::parse("person:yamada", None).unwrap(),
+        decided_at: "2026-01-15".into(),
+        via: None,
+        evidence: vec![],
+        supersedes: None,
+        change: None,
+        reason: None,
+    };
+    let err = cpt::ledger::decide(&p, &cpt::ledger::Policy::default(), "req-aoba", &i, d, "agent:w1").unwrap_err();
+    assert!(err.contains("person"), "{err}");
+}

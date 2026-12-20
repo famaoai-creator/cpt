@@ -22,6 +22,16 @@
 //! text), and applying it (the person's alone, at the terminal or the console, never a rule)
 //! writes the file and accepts that one file as `cpt ext accept` does. Applying checks the
 //! text against the sha256 audited when it was proposed: a proposal changed since is refused.
+//!
+//! A **definition** (`defs/<type>/<name>.toml` of a compartment, see [`crate::defs`]) may be
+//! proposed too (`cpt def propose`, the session tool `propose_definition`), whole, for the
+//! proposer's own compartment, from text that carries no other compartment's information. Its
+//! base is the definition's sha256 when proposed (`--was`): applying writes it as `cpt def
+//! change --was <base>` does (or `cpt def add` when there was none), through the filters, and
+//! is refused when the definition changed since. Changing a definition is the decision
+//! `define`, which a rule may take: so this proposal, unlike the others, is applied by the
+//! person or by a live `define` rule for that compartment (`cpt def apply`; the host asks the
+//! rule and passes its `policy:` name), never by a session.
 use crate::label::{CompartmentId, Label, LABEL_FILE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -37,6 +47,8 @@ pub enum What {
     Policy,
     /// The whole new text of an extension's registration (`<config>/ext/<name>.toml`).
     Ext,
+    /// The whole new text of a compartment's definition (`defs/<type>/<name>.toml`).
+    Def,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,6 +89,16 @@ impl Proposal {
             What::Label => "label",
             What::Policy => "policy",
             What::Ext => "ext",
+            What::Def => "def",
+        }
+    }
+
+    /// The decision it waits on in the queue (`define` for a definition: the decision a
+    /// rule may take, as for `cpt def change`).
+    pub fn decision(&self) -> &'static str {
+        match self.what {
+            What::Def => crate::defs::ACCESS,
+            _ => self.what_word(),
         }
     }
 }
@@ -368,6 +390,69 @@ pub fn propose_ext(
     add(root, state, What::Ext, c.as_str(), Some(name), text, base, why, by, now).map_err(Into::into)
 }
 
+/// Propose `text` as the whole of a definition of compartment `c` (its type and name are
+/// the text's head). `was`: the definition's sha256 the proposer read, if it read one: a
+/// definition changed since is not proposed over. Nothing changes until the person, or a live
+/// `define` rule for `c`, applies it.
+#[allow(clippy::too_many_arguments)]
+pub fn propose_def(
+    root: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    text: &str,
+    was: Option<&str>,
+    why: &str,
+    by: &str,
+    now: i64,
+) -> Result<Proposal, crate::CptError> {
+    if !root.join(crate::ROOT_FILE).is_file() {
+        return Err(format!("{} is not a managed tree: a proposed definition is audited there", root.display()).into());
+    }
+    if let Some(run) = by.strip_prefix("agent:") {
+        if run.is_empty() {
+            return Err("a session needs a cpt run launch to propose a definition".into());
+        }
+        // Every session of the compartment reads a definition: never from what this
+        // session read of another compartment (that goes by share or release).
+        if let Some(o) = crate::origin::of_session(root, run)?.into_iter().find(|o| &o.owner != c) {
+            return Err(crate::CptError::refused(format!(
+                        "this session read information of '{}' (agreement {}): a definition of {c} is not proposed from it; write what you found in your report instead",
+                        o.owner, o.agreement
+                    )));
+        }
+    }
+    if why.chars().any(char::is_control) {
+        return Err("give the reason in one line without control characters".into());
+    }
+    let h = crate::defs::check(text)?;
+    let (_, before) = crate::defs::current(root, c, &h)?;
+    let before =
+        before.map(|b| String::from_utf8(b).map_err(|_| format!("{} '{}' of '{c}' is not UTF-8 text; a person fixes it", h.kind, h.name))).transpose()?;
+    let base = before.as_deref().map(sha).unwrap_or_default();
+    if let Some(w) = was.filter(|w| *w != base) {
+        return Err(format!(
+            "{} '{}' of '{c}' is {} now, not {w}: read it again (cpt def show) and propose from it",
+            h.kind,
+            h.name,
+            if base.is_empty() { "gone" } else { &base[..12] }
+        )
+        .into());
+    }
+    if before.as_deref() == Some(text) {
+        return Err("the proposed definition is the definition as it is: nothing to propose".into());
+    }
+    shown_in_full(cpt_services::proposal::definition_changes(before.as_deref().unwrap_or_default(), text).len())?;
+    add(root, state, What::Def, c.as_str(), None, text, base, why, by, now).map_err(Into::into)
+}
+
+/// Where a proposed definition is kept, relative to the managed root.
+fn def_relative(root: &Path, p: &Proposal) -> Result<(crate::defs::Head, String), String> {
+    let h = crate::defs::check(&p.text)?;
+    let c = CompartmentId::new(&p.compartment)?;
+    let (path, _) = crate::defs::current(root, &c, &h).map_err(|e| e.to_string())?;
+    Ok((h, path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/")))
+}
+
 fn proposal_event(root: &Path, p: &Proposal) -> Result<Value, String> {
     let mut event = json!({"proposal":p.id, "compartment":p.compartment, "allowed":true,
         "sha256":sha(&p.text), "before_sha256":p.base_sha256, "by":p.by});
@@ -383,11 +468,18 @@ fn proposal_event(root: &Path, p: &Proposal) -> Result<Value, String> {
         event["access"] = "proposal".into();
         event["event"] = "proposed".into();
         event["what"] = p.what_word().into();
-        event["file"] = if p.what == What::Label {
-            let file = label_file(root, &p.compartment)?;
-            file.strip_prefix(root).unwrap_or(&file).to_string_lossy().into_owned().into()
-        } else {
-            crate::autonomy::POLICY_FILE.into()
+        event["file"] = match p.what {
+            What::Label => {
+                let file = label_file(root, &p.compartment)?;
+                file.strip_prefix(root).unwrap_or(&file).to_string_lossy().into_owned().into()
+            }
+            What::Def => {
+                let (h, file) = def_relative(root, p)?;
+                event["type"] = h.kind.into();
+                event["name"] = h.name.into();
+                file.into()
+            }
+            _ => crate::autonomy::POLICY_FILE.into(),
         };
     }
     Ok(event)
@@ -425,9 +517,17 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
         What::Label => label_dir(root, &p.compartment).ok().and_then(|d| crate::label::read_text(&d).ok()),
         What::Policy => None,
         What::Ext => Some(fs::read_to_string(config.join(ext_relative(name))).unwrap_or_default()),
+        // None: the definition cannot be read now (a proposal that cannot be applied).
+        What::Def => crate::defs::check(&p.text).ok().and_then(|h| {
+            let c = CompartmentId::new(&p.compartment).ok()?;
+            let (_, before) = crate::defs::current(root, &c, &h).ok()?;
+            Some(before.map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default())
+        }),
     };
     let mut lines = match (p.what, &before) {
+        (What::Def, Some(b)) => cpt_services::proposal::definition_changes(b, &p.text),
         (What::Label | What::Ext, Some(b)) => changes(b, &p.text),
+        (What::Def, None) => vec!["(the definition cannot be read now: the proposal cannot be applied)".into()],
         (What::Label | What::Ext, None) => vec!["(the label cannot be read now: the proposal cannot be applied)".into()],
         (What::Policy, _) => p.text.trim().lines().map(|l| format!("+ {l}")).collect(),
     };
@@ -435,7 +535,7 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
         // Refused when proposed; a label changed since cannot be applied anyway.
         let more = lines.len() - MAX_SHOWN;
         lines.truncate(MAX_SHOWN);
-        lines.push(format!("… and {more} more lines (the label changed since: reject it)"));
+        lines.push(format!("… and {more} more lines (the file changed since: reject it)"));
     }
     let head = match p.what {
         What::Label => match before.as_deref().and_then(|b| crate::label::widens(b, &p.text)) {
@@ -450,6 +550,11 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
             p.compartment,
             &sha(&p.text)[..12]
         ),
+        What::Def => {
+            let (kind, name) = crate::defs::check(&p.text).map(|h| (h.kind, h.name)).unwrap_or_default();
+            let verb = if p.base_sha256.is_empty() { "add" } else { "change" };
+            format!("{verb} {}'s definition {kind} '{name}' (every session of {} reads it)", p.compartment, p.compartment)
+        }
     };
     let named = if p.what == What::Ext { paths_in(&settings_of(&p.text), host_program) } else { Named::default() };
     let programs: Vec<String> = named.absolute.iter().map(|x| x.display().to_string()).collect();
@@ -581,7 +686,10 @@ pub fn bare_programs(config: &Path) -> Result<Vec<String>, String> {
 
 /// The person's word on proposal `id`: `apply` makes the change in their name, `reject` drops it.
 pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by: &str, known: &dyn Fn(&str) -> bool) -> Result<Value, String> {
-    if !by.starts_with("person:") {
+    // A rule's name (`policy:…`) comes only from the host, which asked the rule (`cpt def
+    // apply`); it applies a definition and nothing else.
+    let rule = by.starts_with("policy:");
+    if !by.starts_with("person:") && !rule {
         return Err(format!("a proposal is the person's to apply or reject, not {by}'s"));
     }
     // One step under the proposals' lock: checked, applied and marked, so two answers at
@@ -593,6 +701,9 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
         if p.state != State::Proposed {
             return Err(format!("{id} is already {:?}", p.state).to_lowercase());
         }
+        if rule && (p.what != What::Def || word != "apply") {
+            return Err(format!("{id} is the person's to {word}: a define rule applies only a proposed definition"));
+        }
         if word == "apply" && !audited(root, &p)? {
             return Err(format!("{id} changed since it was proposed or has no matching audit record: not applied; submit a fresh proposal"));
         }
@@ -602,6 +713,8 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
             let widens = match p.what {
                 What::Policy => Some("a rule of the policy".to_owned()),
                 What::Ext => Some("an extension grant".to_owned()),
+                // Narrow: it gives no access; the filters look at it before it is written.
+                What::Def => None,
                 What::Label => {
                     let before = label_dir(root, &p.compartment).and_then(|d| Ok(crate::label::read_text(&d).map_err(|e| e.to_string())?))?;
                     crate::label::widens(&before, &p.text).map(|w| format!("a label that widens {w}"))
@@ -658,6 +771,15 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                     cpt_client::files::replace(&path, p.text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
                     let h = crate::ext::accept_file(Some(root), config, state, &ext_relative(name), &sha(&p.text), by, id)?;
                     json!({ "proposal": id, "extension": name, "file": path, "sha256": h, "accepted": true })
+                }
+                What::Def => {
+                    let c = CompartmentId::new(&p.compartment)?;
+                    let (_, file) = def_relative(root, &p)?;
+                    // What every session of the compartment will read: the filters look first.
+                    crate::defs::filtered(root, config, state, &c, Path::new(&format!("{file} (proposal {id})")), &p.text).map_err(|e| e.to_string())?;
+                    let how = if p.base_sha256.is_empty() { crate::defs::Put::Add } else { crate::defs::Put::Change { was: Some(&p.base_sha256) } };
+                    let v = crate::defs::put(root, &c, &p.text, how, by).map_err(|e| format!("{id} is not applied: {e}"))?;
+                    json!({ "proposal": id, "definition": v })
                 }
             },
             _ => return Err("apply or reject".into()),

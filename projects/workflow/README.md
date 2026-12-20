@@ -266,3 +266,20 @@ cpt-work-coverage --propose company-a advisor
 - `proposed` では 1〜3 件の提案を返します。`affected_work` は監査集計から付けます。同じ業務が複数の提案に含まれることがあります。
 
 介入があれば新しいセッションで 1 ターン依頼します。実行ごとに LLM の利用料が発生し得ます。AI の応答前後で業務一覧に差がある場合や、AI の回答が不正、実行記録が不足、書き込み・拒否・他社参照・他社由来の記録がある場合は終了コード 1 で提案を返しません。集計だけを確認するには `--summary` を使います。
+
+### 本人の訂正の一覧（`--corrections`）
+
+本人が差し戻した（`rework`）・却下した（`reject`）・受理を取り消した（`retract`）記録を、監査ログから古い順に一覧にします。規則（`policy:`）、cpt 自身の確認（`cpt`）、確認役の助言は含めません。手順の改善は desk の `[improve]` の領分で、ここは中身（知識や定義）を直す材料です。
+
+```sh
+cpt-work-coverage --corrections company-a              # すべて
+cpt-work-coverage --corrections company-a --after 812  # 監査ログの 812 行より後だけ
+```
+
+出力は [cpt.work-corrections/1](schemas/cpt.work-corrections-1.schema.json) です。1件ごとに Work、種類、監査ログの行、判定した人、開いたレシピとその sha256、コンソールのレビュー回（`inbox/reviews/<stem>--<work>--review-NNN.json` のファイル名）、メモの sha256 が入ります。メモ・引用・直した行の本文は入れません。読むのは、そのコンパートメントのセッション（キュレーター）が `work_show` と `inbox/reviews/` から読みます。
+
+- レビュー回は、その回を取り込んだ後の、同じ Work の最初の訂正に付けます。最後の訂正の後に取り込んだ回（取り込みが遅れたもの）は最後の訂正に付けます。ほかのコンパートメントから回送された回は数えません。
+- メモもレビュー回も無い訂正（案件の打ち切りなど）は、学ぶものが無いので出しません。
+- 1回に 200 件までです。それより多ければ `truncated` が true になるので、最後の `audit_line` を `--after` に渡して続きを読みます。監査ログは対象のコンパートメントの行だけを読み、ほかのコンパートメントの行が混じれば終了コード 1 で何も返しません。
+
+知識の工場のキット（`kits/knowledge-factory`）の `correction-flags.py` が、この一覧をキュレーターへの旗にします。

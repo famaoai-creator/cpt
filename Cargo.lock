@@ -888,10 +888,12 @@ version = "0.1.0"
 dependencies = [
  "cpt-client",
  "csv",
+ "fontdb",
  "image",
  "lopdf",
  "office_oxide",
  "pdf_oxide",
+ "quick-xml",
  "scraper",
  "serde",
  "serde_json",

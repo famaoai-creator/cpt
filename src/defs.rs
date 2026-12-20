@@ -187,6 +187,11 @@ pub fn show(root: &Path, c: &CompartmentId, kind: &str, name: &str) -> Result<Va
 /// compartment's file, nor one carrying another compartment's information (that goes by
 /// share or release, not by a definition), and at most [`MAX_BYTES`].
 pub fn read_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path) -> Result<String, crate::CptError> {
+    proposal_source(root, c, file, cwd, false)
+}
+
+/// A session may only supply a file in its own compartment or common.
+pub fn proposal_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path, in_session: bool) -> Result<String, crate::CptError> {
     let r = crate::locate::locate(file, cwd)?;
     if let Location::Compartment { label, root: its_root, .. } = &r.location {
         let owner = &label.compartment;
@@ -205,6 +210,8 @@ pub fn read_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path) -> R
                 s.agreement
             )));
         }
+    } else if in_session {
+        return Err(crate::CptError::refused(format!("a session proposes definitions from files of {c} or common only")));
     }
     let m = fs::metadata(&r.path).map_err(|e| format!("{}: {e}", r.path.display()))?;
     if !m.is_file() {
@@ -213,7 +220,7 @@ pub fn read_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path) -> R
     if m.len() > MAX_BYTES as u64 {
         return Err(format!("a definition is at most {MAX_BYTES} bytes; {} has {}", r.path.display(), m.len()).into());
     }
-    let bytes = fs::read(&r.path).map_err(|e| format!("{}: {e}", r.path.display()))?;
+    let bytes = cpt_client::files::read_file_at_most(&r.path, MAX_BYTES as u64).map_err(|e| e.to_string())?;
     Ok(String::from_utf8(bytes).map_err(|_| format!("{}: a definition is UTF-8 text", r.path.display()))?)
 }
 
@@ -248,18 +255,29 @@ pub enum Put<'a> {
     Change { was: Option<&'a str> },
 }
 
-/// Write definition `text` into active compartment `c`, decided by `by`. Recorded in the
-/// audit log with its type, name and sha256.
-pub fn put(root: &Path, c: &CompartmentId, text: &str, how: Put, by: &str) -> Result<Value, crate::CptError> {
-    let h = check(text)?;
+/// Where definition `h` of active compartment `c` is kept (`<compartment folder>/defs/<type>/
+/// <name>.toml`), and its text now (`None`: there is none).
+pub(crate) fn current(root: &Path, c: &CompartmentId, h: &Head) -> Result<(PathBuf, Option<Vec<u8>>), crate::CptError> {
     let dir = folder(root, c, true)?;
     no_links(&dir, &h.kind)?;
     let path = path_of(&dir, &h.kind, &h.name);
     let before = match fs::symlink_metadata(&path) {
-        Ok(m) if m.is_file() => Some(fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?),
+        Ok(m) if m.is_file() => Some(cpt_client::files::read_file_at_most(&path, MAX_BYTES as u64).map_err(|e| e.to_string())?),
         Ok(_) => return Err(format!("{} is not a file; a person fixes it", path.display()).into()),
-        Err(_) => None,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", path.display()).into()),
     };
+    Ok((path, before))
+}
+
+/// Write definition `text` into active compartment `c`, decided by `by`. Recorded in the
+/// audit log with its type, name and sha256.
+pub fn put(root: &Path, c: &CompartmentId, text: &str, how: Put, by: &str) -> Result<Value, crate::CptError> {
+    let h = check(text)?;
+    // Serialize the version check and replacement with direct edits and removals.
+    let _lock = crate::label::lock(root, c.as_str())?;
+    let (path, before) = current(root, c, &h)?;
+    let dir = folder(root, c, true)?;
     let before_sha = before.as_deref().map(crate::audit::sha256_hex);
     match (how, &before_sha) {
         (Put::Add, Some(_)) => return Err(format!("'{c}' already has {} '{}': change it with cpt def change", h.kind, h.name).into()),
@@ -298,6 +316,7 @@ pub fn remove(root: &Path, c: &CompartmentId, kind: &str, name: &str, by: &str) 
     if !type_ok(kind) || !name_ok(name) {
         return Err(format!("type {kind:?}, name {name:?}: write the type as cpt.<type>/<version> (e.g. cpt.glossary/1), and a name of lowercase letters, digits, '-' and '_', a letter or digit first, at most 63").into());
     }
+    let _lock = crate::label::lock(root, c.as_str())?;
     let dir = folder(root, c, true)?;
     no_links(&dir, kind)?;
     let path = path_of(&dir, kind, name);

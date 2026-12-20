@@ -709,6 +709,19 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Err(r) => r,
             }
         }
+        ("GET", "/api/guide") => match read() {
+            Ok(c) => {
+                let mut args = vec!["guide"];
+                if let Some(id) = req.q("compartment") {
+                    args.extend(["--compartment", id]);
+                }
+                match c.source.json(None, &args, "cpt.guide/1") {
+                    Ok(v) => ok_json(v),
+                    Err(e) => err(409, e),
+                }
+            }
+            Err(r) => r,
+        },
         ("GET", "/api/kits") => match read() {
             Ok(c) => match crate::flows::kits(&c, req.q("compartment")) {
                 Ok(v) => ok_json(v),

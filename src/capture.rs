@@ -1358,7 +1358,14 @@ pub fn run(
                 if let Some(choice) = &chosen { (&choice.microphone, &choice.loopback) } else { (&settings.microphone, &settings.loopback) };
             let mic = select(&inputs, microphone.as_ref().ok_or("select the microphone for this event first")?)?;
             let loopback = select(&inputs, monitor.as_ref().ok_or("select the speaker/loopback input for this event first")?)?;
-            let seconds = if probe { (budget - 2).min(2) as u32 } else { (budget - 2) as u32 };
+            let seconds = if probe {
+                (budget - 2).min(2) as u32
+            } else if budget >= 6 {
+                // Leave headroom for spawning and flushing both audio inputs within the slot.
+                (budget - 5) as u32
+            } else {
+                (budget - 2) as u32
+            };
             let capture_timeout = if probe { timeout.min(Duration::from_secs(6)) } else { timeout };
             let requested = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|error| error.to_string())?;
             if !(slot..end).contains(&(requested.as_secs() as i64)) {

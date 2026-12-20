@@ -1,0 +1,5 @@
+[logging]
+retention_days = 400
+
+[export]
+encoding = "utf8"

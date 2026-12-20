@@ -8,6 +8,16 @@
   "required": ["schema", "os", "cores", "memory_available_bytes", "disk_free_bytes"],
   "properties": {
     "schema": { "const": "cpt.machine/1" },
+    "battery": {
+      "description": "With --battery only. Null when unavailable.",
+      "type": ["object", "null"],
+      "required": ["percent", "state", "on_ac"],
+      "properties": {
+        "percent": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "state": { "type": "string" },
+        "on_ac": { "type": "boolean" }
+      }
+    },
     "os": { "type": "string" },
     "cores": { "type": ["integer", "null"], "minimum": 1 },
     "memory_available_bytes": { "type": ["integer", "null"], "minimum": 0 },

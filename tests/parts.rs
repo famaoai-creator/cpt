@@ -451,6 +451,22 @@ fn document_digest_reports_structure_and_is_audited() {
 }
 
 #[test]
+fn document_check_inspects_the_bytes_it_hashed_for_a_pptx() {
+    let t = Tree::new();
+    let (deck, _) = cpt_document::render_markdown("# 報告書\n\n本文です。\n", cpt_document::RenderTarget::Pptx, &[]).unwrap();
+    let input = t.p("b/deck.pptx");
+    fs::write(&input, &deck).unwrap();
+    let b = Tree::b();
+    let who = hook::Who { agent_session: None, run: Some("r1"), session: Some(&b) };
+    let check = cpt::document::check(&input, &t.p("b"), &who).unwrap();
+    assert_eq!(check["input"]["sha256"], audit::sha256_hex(&deck));
+    // The rendered theme names no East Asian font: only the file's bytes show that.
+    let finding = check["findings"].as_array().unwrap().iter().find(|f| f["rule"] == "ja-font-unset").expect("a font finding");
+    assert_eq!(finding["part"], "ppt/slides/slide1.xml");
+    assert_eq!(check["ok"], false);
+}
+
+#[test]
 fn document_diff_rejects_extra_arguments_before_reading() {
     let t = Tree::new();
     for extra in ["third.txt", "--force"] {

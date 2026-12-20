@@ -184,14 +184,15 @@ pub fn diff(before: &Path, after: &Path, cwd: &Path, who: &Who) -> Result<Value,
 }
 
 /// Preflight a document as cpt reads it: deterministic checks over the canonical
-/// form, output as `cpt.document-check/1`. Read-only; the input is a judged read.
+/// form and over the file's own bytes, output as `cpt.document-check/1`. Read-only;
+/// the input is a judged read, and the bytes checked are the bytes hashed.
 pub fn check(file: &Path, cwd: &Path, who: &Who) -> Result<Value, String> {
     let checked = check_input(file, "cpt document check", cwd, who)?;
     let sha256 = crate::audit::sha256_hex(&checked.bytes);
-    drop(checked.bytes);
     let read = cpt_document::read_path(&checked.target.path)?;
     verify_unchanged(&checked.target.path, checked.id, &sha256)?;
-    let mut result = cpt_document::summary::check(&read);
+    // The package checks read the bytes that were hashed, not the file again.
+    let mut result = cpt_document::summary::check_with_bytes(&read, &checked.bytes).map_err(|e| format!("{}: {e}", checked.target.path.display()))?;
     result["schema"] = json!("cpt.document-check/1");
     result["input"] = json!({ "path": checked.target.path, "sha256": sha256, "format": read.document.format });
     Ok(result)

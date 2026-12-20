@@ -348,12 +348,32 @@ pub fn standing(root: Option<&Path>, config: &Path, state: &Path) -> Result<Stan
 }
 
 fn standing_unlocked(root: Option<&Path>, config: &Path, state: &Path) -> Result<Standing, String> {
+    compare_files(root, config, state, true)
+}
+
+/// Inspect the same fingerprint without taking a first-use baseline or recording a notice.
+pub fn preview(config: &Path, state: &Path) -> Result<Standing, String> {
+    compare_files(None, config, state, false)
+}
+
+fn compare_files(root: Option<&Path>, config: &Path, state: &Path, record_changes: bool) -> Result<Standing, String> {
     let mut now = fingerprint(config);
     let fingerprint = digest(&now);
     let path = state.join(ACCEPTED);
     let bytes = match cpt_client::files::read_file_at_most(&path, MAX_CONFIG_TEXT as u64) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if !record_changes {
+                return Ok(Standing {
+                    fingerprint,
+                    accepted: now.is_empty(),
+                    added: now.into_keys().collect(),
+                    changed: vec![],
+                    removed: vec![],
+                    by: None,
+                    at: None,
+                });
+            }
             // A solver controls proof verdicts and must be explicitly accepted by the operator.
             let added = now.remove(crate::analyze::SOLVERS_FILE).map(|_| crate::analyze::SOLVERS_FILE.into()).into_iter().collect::<Vec<_>>();
             record(root, state, &now, "first use")?;
@@ -367,7 +387,7 @@ fn standing_unlocked(root: Option<&Path>, config: &Path, state: &Path) -> Result
     let removed: Vec<String> = was.keys().filter(|k| !now.contains_key(*k)).cloned().collect();
     let changed: Vec<String> = now.iter().filter(|(k, h)| was.get(*k).is_some_and(|w| w != *h)).map(|(k, _)| k.clone()).collect();
     let accepted = added.is_empty() && removed.is_empty() && changed.is_empty();
-    if !accepted {
+    if record_changes && !accepted {
         let d = &fingerprint;
         let noticed = state.join(NOTICED);
         if std::fs::read_to_string(&noticed).ok().as_deref() != Some(d.as_str()) {

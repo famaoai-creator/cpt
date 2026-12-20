@@ -59,7 +59,7 @@ WebAssembly driver の ABI は version 2 です。複数 round と構造化結�
 ```sh
 cpt read --ocr scan.pdf                    # 画像だけのページやスライドの画像も OCR で読む
 cpt document digest deck.pptx              # 形式・スライドや節の数・見出し・表と画像の数
-cpt document check deck.pptx               # 空のスライド・詰め込みすぎ・タイトルなしなど
+cpt document check deck.pptx               # 空のスライド・タイトルなし・壊れたパッケージ・和文フォント・文字あふれなど
 cpt document pptx filter deck.pptx --remove 2,4 -o work/short.pptx   # スライド2と4を除いた版を作る
 ```
 

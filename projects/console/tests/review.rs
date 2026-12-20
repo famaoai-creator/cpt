@@ -657,3 +657,16 @@ fn an_operator_file_changed_since_the_page_read_it_is_not_overwritten() {
     let again = put("[model.\"x\"]\ncontext = 2000\n", read["sha256"].as_str().unwrap());
     assert_eq!(again["saved"], true, "{again}");
 }
+
+#[test]
+fn the_settings_guide_uses_the_selected_compartment_even_in_view_only_mode() {
+    let _s = serial();
+    let t = T::new(false);
+    let c = t.console(false);
+    let (status, guide) = call(&c, "GET", "/api/guide?compartment=example-co", None);
+    assert_eq!(status, 200, "{guide}");
+    assert_eq!(guide["schema"], "cpt.guide/1");
+    assert_eq!(guide["stage"], "allow");
+    assert_eq!(guide["compartment"], "example-co");
+    assert_eq!(call(&c, "GET", "/api/guide?compartment=missing", None).0, 409);
+}

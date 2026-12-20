@@ -26,12 +26,14 @@ act            agenda         agents         agreement      ask            audit
 autonomy       caller         capture-audio  capture-camera capture-window channel
 check          config         connections    console        context        cost
 decisions      def            dialog         document       engines        ext
-filter         gate           help           hold           intake         kit
+filter         gate           guide          help           hold           intake         kit
 knowledge      label          llms           loop           models         new
 queue          read           release        run            send           sessions
 settings       stop           store          unhold         which          work
 ```
 <!-- core-surface:end -->
+
+`cpt guide [--compartment <c>] [--kit <name>]` はセッション外で使う読み取り専用の診断です。[cpt.guide/1](../schemas/cpt.guide-1.schema.json) の `stage` が確認箇所、`next` と `manual` は表示用の案内です。自動実行には使いません。接続先はラベルの順で、`program_found` はプログラムを確認できない方式では null です。認証、通信、実行の成功を保証しません。終了コード 0 は診断の完了を表します。
 
 `cpt check name <name>` は名前の妥当性を `cpt.name-check/1` の `valid` と `rule` で返します。無効な名前でも検査が完了すれば終了コードは 0 です。
 
@@ -53,6 +55,7 @@ cost           --by
 def            --type
 document       --out --to
 ext            --sha256
+guide          --compartment --kit
 hold           --reason
 intake         --every --file --name --text
 kit            --as --compartment --hash --publisher --to

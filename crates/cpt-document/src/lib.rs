@@ -3,15 +3,19 @@
 //! plus structured warnings, sections, tables and image metadata.
 
 mod check;
+mod check_package;
+mod check_pptx;
 pub mod command;
 mod design;
 mod diff;
 mod fallback;
+pub mod fonts;
 mod html;
 mod images;
 mod model;
 mod office;
 pub mod ops;
+mod package;
 mod pdf;
 mod pdf_edit;
 mod pdf_lowlevel;
@@ -19,9 +23,11 @@ mod pptx_filter;
 mod render;
 pub mod summary;
 mod text;
+mod text_fit;
 mod url;
+mod xml;
 
-pub use check::{check_read, Finding};
+pub use check::{check_file, check_file_with, check_read, Finding};
 pub use design::{parse_design, render_design, DesignDocument, DesignSection};
 pub use diff::compare_reads;
 pub use images::{decode_image, extract_images, image_fingerprint, inspect_image, ExtractedImage, ExtractedImages, ImageHeader, ImageLimits, Raster};

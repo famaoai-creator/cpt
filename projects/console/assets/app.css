@@ -416,6 +416,7 @@ input.color { width: 48px; height: 32px; padding: 0; border: 1px solid var(--kb-
 .drop-zone-label { color: var(--muted); font-size: .9em; }
 
 /* settings polish */
+.settings-pending-files { max-height: 20vh; overflow: auto; overflow-wrap: anywhere; }
 .settings-sticky-accept { position: sticky; top: -16px; z-index: 4; background: var(--surface); padding-bottom: 6px; }
 .settings-pane-body { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .settings-nav-adv { font-size: .86em; color: var(--muted); }

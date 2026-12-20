@@ -20,6 +20,7 @@
 | `honorific` | 文字 | 任意。人の名前に付ける敬称（既定 `"さん"`）。`minutes-lint` は `<名前><敬称>` を人の名前として確かめる |
 | `unconfirmed_mark` | 文字 | 任意。表記を確かめていない名前の印（既定 `"（表記未確認）"`）。名前の敬称の直後に付ける |
 | `silent_approval_phrases` | 文字の配列 | 任意。決定事項に書いてはいけない沈黙の言い回し（既定「反対なし」「異論なし」「no objection」など）。「」の中の発言は除く |
+| `decision_case` | 文字 | 任意。決定台帳（`cpt decisions`）の案件の ID。書くと、書き手が `決定事項` の各行をこの案件へ提案する（`raise_issue`・`propose_decision`。決定にはしない。README「決定事項を台帳に提案する」） |
 | `fillers` | 文字の配列 | 任意。文字起こしの整形版（Voice `transcribe-progress` の `.clean.md`）で消す言いよどみ。Voice の既定の一覧（えー、あのー、まあ、um など）に足す。日本語と複数語は句読点で区切られた句がまるごとのときだけ消し、原本は変えない。1語32文字まで |
 
 例：[`examples/minutes-format.toml`](../examples/minutes-format.toml)

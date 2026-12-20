@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.decision-conformance/1",
+  "title": "decision-conform.py result",
+  "description": "The decisions of one ledger case against what the compartment's files say: one check per probe, and one per issue no probe names. Printed on stdout; with --publish its conflicts and stale checks are also placed in inbox/conformance/ (the same schema, only those checks).",
+  "x-owner": "kits/decision-conformance",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartment", "case", "definition", "checked_at_unix", "tally", "checks"],
+  "properties": {
+    "schema": {"const": "cpt.decision-conformance/1"},
+    "compartment": {"type": "string"},
+    "case": {"type": "string"},
+    "definition": {
+      "type": "object",
+      "required": ["name", "sha256"],
+      "properties": {"name": {"type": "string"}, "sha256": {"type": "string"}}
+    },
+    "checked_at_unix": {"type": "integer"},
+    "tally": {
+      "type": "object",
+      "properties": {
+        "match": {"type": "integer"},
+        "conflict": {"type": "integer"},
+        "stale": {"type": "integer"},
+        "unprobed": {"type": "integer"},
+        "open": {"type": "integer"}
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["issue", "state", "verdict", "why"],
+        "properties": {
+          "issue": {"type": "string"},
+          "title": {"type": ["string", "null"]},
+          "state": {"type": ["string", "null"], "description": "the issue's state in the ledger"},
+          "verdict": {"enum": ["match", "conflict", "stale", "unprobed", "open"]},
+          "why": {"type": "string"},
+          "event": {"type": ["string", "null"], "description": "the decided event (E-…) when a decision stands"},
+          "decided": {"description": "the value that stands, as cpt decisions list gives it"},
+          "probe": {"type": "integer", "description": "which [[probe]], counting from 1"},
+          "file": {"type": "string"},
+          "extract": {"enum": ["json_pointer", "toml_key", "regex", "literal"]},
+          "capture": {"type": "string"},
+          "observed": {"description": "the value read from the file (at most 16 KiB as JSON)"},
+          "observed_sha256": {"type": "string", "description": "instead of observed, when it is larger"},
+          "observed_bytes": {"type": "integer"},
+          "line": {"type": "integer", "description": "the line of the first match (regex, literal)"},
+          "note": {"type": "string"}
+        }
+      }
+    },
+    "publication": {
+      "type": "object",
+      "properties": {
+        "status": {"enum": ["published", "already-present", "nothing-to-publish"]},
+        "name": {"type": "string"},
+        "source": {"type": "string"},
+        "sha256": {"type": ["string", "null"]}
+      }
+    }
+  }
+}

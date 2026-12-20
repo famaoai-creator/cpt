@@ -1078,6 +1078,16 @@ impl Server {
                 crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
                 Ok(format!("proposed as {}: it waits in the person's queue for apply or reject", p.id))
             }
+            "propose_definition" => {
+                let me = self.me()?;
+                let run = self.run.as_deref().ok_or("propose_definition needs a cpt run launch")?;
+                let root = self.root()?;
+                let was = a["was"].as_str().filter(|w| !w.is_empty());
+                let p = crate::proposal::propose_def(&root, &self.state_dir, me, s("text")?, was, s("why")?, &format!("agent:{run}"), crate::clock::now_unix())
+                    .map_err(|e| e.to_string())?;
+                crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
+                Ok(format!("proposed as {}: it waits in the person's queue for apply or reject (or a define rule); nothing changes until then", p.id))
+            }
             "propose_extension_grant" => {
                 let me = self.me()?;
                 let run = self.run.as_deref().ok_or("propose_extension_grant needs a cpt run launch")?;

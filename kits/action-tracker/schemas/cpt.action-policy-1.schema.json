@@ -1,0 +1,146 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.action-policy/1",
+  "title": "How a compartment tracks its action items (definition)",
+  "description": "Read by kits/action-tracker bin/actions-ledger.py. A cpt definition (TOML, `cpt def add`): the core checks only schema, name, optional description, size and that it is TOML; the rest is this kit's business (kits/action-tracker/types/action-policy.md).",
+  "x-owner": "kits/action-tracker",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "minutes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.action-policy/1"
+    },
+    "name": {
+      "type": "string",
+      "description": "lowercase letters, digits, '-' and '_'"
+    },
+    "description": {
+      "type": "string"
+    },
+    "minutes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string"
+      },
+      "description": "globs relative to the compartment folder, inside it"
+    },
+    "due_soon_days": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 365
+    },
+    "due": {
+      "type": "object",
+      "properties": {
+        "formats": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "iso",
+              "slash",
+              "month-day",
+              "weekday",
+              "relative"
+            ]
+          }
+        },
+        "relative": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 366
+          }
+        }
+      }
+    },
+    "owners": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "honorifics": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "series": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "key",
+          "title_prefix"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$"
+          },
+          "title_prefix": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "close": {
+      "type": "object",
+      "properties": {
+        "minutes": {
+          "type": "boolean"
+        },
+        "sections": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "done_words": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "sections": {
+      "type": "object",
+      "properties": {
+        "actions": {
+          "type": "string"
+        },
+        "questions": {
+          "type": "string"
+        }
+      }
+    },
+    "columns": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "due": {
+          "type": "string"
+        },
+        "time": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

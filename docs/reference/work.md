@@ -12,12 +12,16 @@
 
 ## 作業：目的・受理条件・証跡・判定
 
+[初回の例](../getting-started.md) と同様、作業区画のフォルダで実行します。以下は新規区画の例です。既存のファイルを上書きしないよう確認し、`w1` は open が返した `work` に読み替えてください。
+
 ```sh
 cpt work open --goal "削減額の要約" --artifact summary.md --check "grep -q 円 summary.md" --ask "数字の根拠は妥当か"
+printf '%s\n' '前月500円、今月400円、削減額100円。' > summary.md
 cpt work evidence w1 0        # 成果物のハッシュを cpt が取って記録
 cpt work deliver w1           # 証跡がそろい、その後に変わっていなければ提出できる
 cpt work review w1            # 人だけ：check を確認して実行、ask に答え、accept / rework / reject
-cpt work list | show w1
+cpt work list
+cpt work show w1
 ```
 
 レビュー済みのレシピ作業が提出状態で残ったときは、セッションの外から `cpt work review w1 --auto` で再判定できます。確認役を起動し直さず、記録済みの OK なら受理、CONCERNS なら差し戻しの規則を調べます。例として、既存の `autonomy.toml` に次の規則を追加できます。

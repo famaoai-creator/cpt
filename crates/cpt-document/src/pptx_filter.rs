@@ -5,39 +5,8 @@
 //! text; anything that does not look like mainstream PresentationML is an error,
 //! never a guess.
 
+use crate::package::zip_parts;
 use std::io::{Cursor, Write};
-
-const MAX_PARTS: usize = 4_000;
-const MAX_PART_BYTES: usize = 64 * 1024 * 1024;
-const MAX_TOTAL_BYTES: usize = 256 * 1024 * 1024;
-
-fn zip_parts(input: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let mut zip = zip::ZipArchive::new(Cursor::new(input)).map_err(|e| format!("input is not a readable zip package: {e}"))?;
-    if zip.len() > MAX_PARTS {
-        return Err(format!("package has more than {MAX_PARTS} parts"));
-    }
-    let mut out = Vec::new();
-    let mut total = 0usize;
-    for index in 0..zip.len() {
-        let entry = zip.by_index(index).map_err(|e| e.to_string())?;
-        if !entry.is_file() {
-            continue;
-        }
-        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-        let remaining = MAX_TOTAL_BYTES.saturating_sub(total);
-        let limit = MAX_PART_BYTES.min(remaining);
-        let bytes = cpt_client::files::read_at_most(entry, limit as u64).map_err(|e| {
-            if cpt_client::files::too_large(&e).is_some() {
-                format!("{name} exceeds package size limit")
-            } else {
-                format!("{name}: {e}")
-            }
-        })?;
-        total += bytes.len();
-        out.push((name, bytes));
-    }
-    Ok(out)
-}
 
 /// One `<p:sldId .../>` entry: its relationship id and the exact text span.
 struct SlideEntry {

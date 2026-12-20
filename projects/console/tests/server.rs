@@ -247,6 +247,7 @@ fn the_settings_kits_and_voice_modules_are_the_pages_own_and_it_asks_only_for_th
         assert!(!body.contains("\"claude\"") && !body.contains("\"xhigh\""), "{m}");
         if m == "/settings.js" {
             assert!(body.contains("/api/compartments"), "compartment creation is wired through cpt: {m}");
+            assert!(body.contains("/api/guide") && body.contains("guide.manual"));
             assert!(body.contains("start-step"), "the first-run order is on the home page: {m}");
         }
     }

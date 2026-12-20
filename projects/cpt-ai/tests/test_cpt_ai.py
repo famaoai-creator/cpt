@@ -102,7 +102,8 @@ class ToolsSafetyTests(unittest.TestCase):
     def test_read_only_allowlist(self) -> None:
         self.assertTrue(is_read_only_cpt_args(["check", "--as", "b", "read", "x"])[0])
         self.assertTrue(is_read_only_cpt_args(["which", "a/x.txt"])[0])
-        self.assertTrue(is_read_only_cpt_args(["label", "show", "company-a"])[0])
+        self.assertTrue(is_read_only_cpt_args(["label", "show"])[0])
+        self.assertTrue(is_read_only_cpt_args(["guide", "--compartment", "company-a"])[0])
         for cmd in (["audit", "verify"], ["llms"], ["caller"]):
             self.assertFalse(is_read_only_cpt_args(cmd)[0])
         self.assertTrue(is_read_only_cpt_args(["audit", "snapshot"])[0])
@@ -669,6 +670,8 @@ class ReviewHardeningTests(unittest.TestCase):
             self.assertTrue(snap["audit_ok"])
             self.assertIn("caller", snap)
             self.assertIn("llms_detected", snap)
+            self.assertEqual(snap["guide"]["compartment"], "label-id")
+            self.assertIn("work open", snap["guide"]["manual"])
 
     def test_mcp_prompts_and_protocol_limits(self) -> None:
         with tempfile.TemporaryDirectory() as tmpdir:

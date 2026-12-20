@@ -445,12 +445,17 @@ impl Adapter for Claude {
     /// <path>.txt. Format: ...".
     fn spilled_result(&self, text: &str) -> Option<String> {
         let t = text.trim_start();
-        if !t.starts_with("Error: result (") {
+        let path = if t.starts_with("Error: result (") {
+            let rest = &t[t.find("has been saved to ")? + "has been saved to ".len()..];
+            let end = [".txt", ".json"].iter().filter_map(|x| rest.find(x).map(|i| i + x.len())).min()?;
+            &rest[..end]
+        } else if t.starts_with("<persisted-output>") {
+            // Claude Code's newer note: "Output too large (62.5KB). Full output saved to: <path>".
+            let rest = &t[t.find("Full output saved to: ")? + "Full output saved to: ".len()..];
+            rest.lines().next()?.trim()
+        } else {
             return None;
-        }
-        let rest = &t[t.find("has been saved to ")? + "has been saved to ".len()..];
-        let end = [".txt", ".json"].iter().filter_map(|x| rest.find(x).map(|i| i + x.len())).min()?;
-        let path = &rest[..end];
+        };
         (path.starts_with('/') || path.get(1..3) == Some(":\\")).then(|| path.to_owned())
     }
 

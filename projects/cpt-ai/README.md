@@ -37,7 +37,7 @@
 普段使っている **Claude Code / Codex / Antigravity / Gemini CLI** に、ローカルの検索インデックスと検証ツールを MCP として繋ぐ方法です。従量課金の API キーは不要です。
 
 ```sh
-# 1) 検索インデックスを 1 度作成（cpt リポジトリルートまたは cpt-ai 配下から実行）
+# 1) 検索インデックスを 1 度作成（projects/cpt-ai から実行）
 python3 scripts/build_index.py
 
 # 2) Claude Code の場合（他クライアントは mcp/SETUP.md を参照）
@@ -63,10 +63,11 @@ ollama pull qwen3.5:4b
 # ollama run hf.co/unsloth/Qwen3.5-4B-GGUF:Q4_K_M
 
 # 3) 任意の作業ディレクトリでオンボーディング用対話ランナーを起動
-python3 cpt_ai/runner.py --model qwen3.5:4b --cwd /tmp/my-cpt-test --onboard
+mkdir -p ~/my-cpt-test
+python3 cpt_ai/runner.py --model qwen3.5:4b --cwd "$HOME/my-cpt-test" --onboard
 ```
 
-- 対話中のスラッシュコマンド: `/status`（LLM 呼び出しなしで環境スナップショット表示）、`/cwd <path>`（作業ディレクトリ変更）、`/dry-run`（dry-run 切替）、`/reset`、`/help`、`/quit`。
+- 対話中のスラッシュコマンド: `/status`（LLM 呼び出しなしで環境スナップショットと cpt guide の次の操作を表示）、`/cwd <path>`（作業ディレクトリ変更）、`/dry-run`（dry-run 切替）、`/reset`、`/help`、`/quit`。
 - `--save-trace data/traces.jsonl` を付けると、ツール呼び出しに成功した対話履歴を秘密情報マスク付きで Colab 学習用 JSONL に追記できます。単発質問や書き込みなしの試運転（`--dry-run`）も可能です：
 
 ```sh

@@ -85,8 +85,8 @@ pub(super) fn report(
     let mut inbox = Inbox::default();
     scan(company, inventory, lines, |activity| {
         match activity {
-            Activity::Intake(e) => inbox.record(e)?,
-            Activity::Work { id, event: "open", person, row } => {
+            Activity::Intake { row, .. } => inbox.record(row)?,
+            Activity::Work { id, event: "open", person, row, .. } => {
                 let by = row["by"].as_str().ok_or("missing Work actor")?;
                 let mut origin = "other";
                 let mut person_put = false;
@@ -124,7 +124,7 @@ pub(super) fn report(
                     },
                 );
             }
-            Activity::Work { id, event, person, row } => {
+            Activity::Work { id, event, person, row, .. } => {
                 let trace = traces.get_mut(id).ok_or("missing opening")?;
                 let (status, signal) = match event {
                     "deliver" => ("delivered", "manual_delivery"),

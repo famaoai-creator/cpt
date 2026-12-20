@@ -1,0 +1,142 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.digest-collect/1",
+  "title": "digest-collect report",
+  "description": "What kits/periodic-digest bin/digest-collect.py did in one run: the bundle it put in inbox/digests/ (or why not), the items in it, and the files it skipped or refused.",
+  "x-owner": "kits/periodic-digest",
+  "type": "object",
+  "required": [
+    "schema",
+    "compartment",
+    "plan",
+    "status",
+    "name",
+    "items",
+    "skipped",
+    "refused",
+    "more",
+    "waiting"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.digest-collect/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "plan": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "put",
+        "already-put",
+        "nothing-new",
+        "refused"
+      ]
+    },
+    "reason": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "period": {
+      "type": "string"
+    },
+    "previous_cut": {
+      "type": "string"
+    },
+    "cut": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean"
+          },
+          "received": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "refused": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "source": {
+            "type": "string"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "more": {
+      "type": "boolean"
+    },
+    "waiting": {
+      "type": "integer"
+    },
+    "path": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sha256": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

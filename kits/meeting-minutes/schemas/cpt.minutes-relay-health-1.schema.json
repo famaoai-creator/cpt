@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.minutes-relay-health/1",
+  "title": "minutes-relay health report",
+  "description": "kits/meeting-minutes bin/minutes-relay.py health: a recording meeting's newest closed segment (segment-monitor), the free space where it is written and the battery where the machine says.",
+  "x-owner": "kits/meeting-minutes",
+  "type": "object",
+  "required": [
+    "schema",
+    "event",
+    "segments_verified",
+    "newest",
+    "missing_slots",
+    "disk_free_gb",
+    "battery",
+    "warnings"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.minutes-relay-health/1"
+    },
+    "event": {
+      "type": "string"
+    },
+    "segments_verified": {
+      "type": "integer"
+    },
+    "newest": {},
+    "missing_slots": {
+      "type": "array"
+    },
+    "disk_free_gb": {
+      "type": "number"
+    },
+    "battery": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

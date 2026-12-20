@@ -1,5 +1,5 @@
 //! Report content from a canonical read. The host supplies the schema and input identity.
-use crate::{check_read, ReadOutput};
+use crate::{check_read, Finding, ReadOutput};
 use serde_json::{json, Value};
 
 /// Structure and text statistics for document digest.
@@ -27,7 +27,18 @@ pub fn digest(read: &ReadOutput) -> Value {
 
 /// Preflight findings and severity totals, separate from reader warnings.
 pub fn check(read: &ReadOutput) -> Value {
-    let findings = check_read(read);
+    report(check_read(read), read)
+}
+
+/// [`check`] plus the checks over the file's bytes ([`crate::check_file`]). `bytes` are
+/// the bytes the host already read and hashed, so what is checked is what was named.
+pub fn check_with_bytes(read: &ReadOutput, bytes: &[u8]) -> Result<Value, String> {
+    let mut findings = check_read(read);
+    findings.extend(crate::check_file(&read.document.format, bytes)?);
+    Ok(report(findings, read))
+}
+
+fn report(findings: Vec<Finding>, read: &ReadOutput) -> Value {
     let count = |level: &str| findings.iter().filter(|f| f.severity == level).count();
     let (errors, warnings) = (count("error"), count("warning"));
     json!({

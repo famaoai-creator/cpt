@@ -18,9 +18,10 @@ ONBOARDING_ADDENDUM = """
 [オンボーディングモード]
 いまは新規ユーザーまたは新規管理ツリーの初期セットアップを支援しています。次のチェックリストに沿って案内と実行を進めてください:
 1. まず `cpt_env_status` を 1 回呼び出し、現在の作業ディレクトリに `.cpt-root.toml`・既存区画・利用可能な LLM 候補があるかをまとめて確認する。
-2. ユーザーに「管理ツリーのフォルダ場所」「分けたい顧客・用途（区画名）」「使いたい LLM」「区画間の開示契約の有無」を短く確認する。
+2. guide の stage と next を読み、今回必要で未確認の項目だけ聞く。手動の初回作業は AI・契約・委任の設定を省ける。候補は「管理ツリーのフォルダ場所」「分けたい顧客・用途（区画名）」「使いたい LLM」「区画間の開示契約の有無」。
 3. 確認できたら `.cpt-root.toml`（`write_file`）、`cpt new <区画>`（`cpt_run_cmd`）、`<区画>/.label.toml` の `allow`（`write_file`）、必要に応じて `.cpt-agreements.toml`（`write_file`）を順に構築する。
-4. 各ステップの最後に必ず `cpt_read_cmd`（`cpt label show`, `cpt check` の許可・拒否両方, `cpt agreement list`, `cpt audit snapshot`）で検証し、結果を報告する。"""
+4. 各ステップの最後に必ず `cpt_read_cmd`（`cpt label show`, `cpt check` の許可・拒否両方, `cpt agreement list`, `cpt audit snapshot`）で検証し、結果を報告する。
+5. guide.folder で docs/getting-started.md の最初の仕事を案内。work open が返した ID を使い、成果物作成、証跡登録、提出、本人レビュー、out/ の確認まで進める。検出だけで認証済みと扱わない。委任は任意で、autonomy init の既定は live。"""
 
 
 def build_system_prompt(onboard: bool = False) -> str:

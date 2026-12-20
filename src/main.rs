@@ -12,6 +12,8 @@ use cli::*;
 const DAILY: &str = "\
 cpt: one person, several compartments, agents in compartments.
 
+First time? cpt guide                inspect setup and see the next step (no agent started)
+
 What waits on you, and answering it:
   cpt queue                          everything that waits on you, in one list
   cpt queue answer <q> <word> [note] answer one (deliver | withdraw | pass | keep | accept | send ...)
@@ -30,6 +32,7 @@ cpt — compartment model: one person runs AI agents for several compartments on
 each compartment's information in its own folder (compartment), shared only by agreement.
 
 Start here:
+  cpt guide [--compartment <c>] [--kit <name>]   inspect setup without running an agent or accepting changes
   cpt new <compartment> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]
                                            make a compartment here (label, inbox/ work/ out/ share/
                                            knowledge/); --until: its last day, then its sessions only
@@ -62,6 +65,10 @@ Start here:
                                            name) in the compartment's defs/; cpt reads only that head
                                            [person, or a live define rule]
   cpt def remove <compartment> <cpt.type/N> <name>  take one away  [person, or a live define rule]
+  cpt def propose <compartment> <file> --why <one line> [--was <sha256>]
+                                           propose a definition's whole new text (a session: its own
+                                           compartment's); it waits in cpt queue as a define decision
+  cpt def apply <proposal>                 apply a proposed definition  [person, or a live define rule]
   cpt def list [<compartment>] [--type <cpt.type/N>] | show <compartment> <cpt.type/N> <name>
                                            the definitions (a session: its own compartment's and common's)
   cpt agreement list | holdings <id> | dispose <id>
@@ -1067,6 +1074,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["context", ..] => context_cmd(&a, &cwd, env_session.as_deref()),
         ["cost", ..] => cost_cmd(&a, &cwd, env_session.as_deref()),
         ["release", file, "--reason", reason] => release(file, reason, &cwd, env_session.as_deref()),
+        ["guide", rest @ ..] => guide_cmd(rest, &cwd, env_session.as_deref()),
         ["new", name, opts @ ..] => {
             let id = cpt::CompartmentId::new(name)?;
             // A new compartment's label allows nothing: a rule may make one.
@@ -1109,10 +1117,14 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let dir = cpt::life::new_compartment_ending(&cwd, &id, &by, &ends)?;
             println!("{}", dir.display());
             eprintln!("cpt: made compartment '{id}' (inbox/ work/ out/ share/ knowledge/). Next:");
-            eprintln!("cpt:   1. add an LLM and other connections to allow in {}/.label.toml", dir.display());
-            eprintln!("cpt:   2. cd {} && cpt run  (sign in on the first run: /login for 'claude', codex login for 'codex')", dir.display());
-            if config_dir().is_some_and(|c| !c.join(cpt::autonomy::POLICY_FILE).exists()) {
-                eprintln!("cpt:   3. cpt autonomy init --owner <you>  (the starting policy: day-to-day decisions without you; cpt autonomy templates for stricter ones)");
+            if id.is_common() {
+                eprintln!("cpt: common is shared. Use a separate work compartment for private files. Run cpt guide.");
+            } else {
+                eprintln!("cpt:   1. cpt guide --compartment {id}  (setup and next steps)");
+                eprintln!("cpt:   2. In that folder: cpt work open --goal 'First summary' --artifact work/summary.md");
+                eprintln!("cpt:   3. Write work/summary.md, then follow cpt work list and cpt queue.");
+                eprintln!("cpt: Optional AI: cpt llms, allow the chosen LLM in .label.toml, then cpt run --print before cpt run.");
+                eprintln!("cpt: Delegation is optional. Review cpt autonomy templates first: the default enables live rules.");
             }
             Ok(ExitCode::SUCCESS)
         }

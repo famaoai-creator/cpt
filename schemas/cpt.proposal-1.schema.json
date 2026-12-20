@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.proposal/1",
   "title": "proposal",
-  "description": "A proposed change of a label, the policy or an extension's registration, waiting on the person's decision. Read by projects/workflow.",
+  "description": "A proposed change of a label, the policy, an extension's registration or a compartment's definition (what = def: the whole definition, base_sha256 the definition it was written against; applied by the person or a live define rule), waiting on the decision. Read by projects/workflow.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,
@@ -29,7 +29,8 @@
       "enum": [
         "label",
         "policy",
-        "ext"
+        "ext",
+        "def"
       ]
     },
     "compartment": {
