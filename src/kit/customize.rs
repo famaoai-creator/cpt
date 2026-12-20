@@ -413,6 +413,7 @@ pub fn newer_in_index(config: &Path, name: &str) -> Result<Option<Value>, String
             continue;
         }
         let Some(version) = c["version"].as_u64().and_then(|v| u32::try_from(v).ok()).filter(|v| *v > old.version) else { continue };
+        // search has already shaped every candidate (its hash is 64 lowercase hex digits, or the search itself errored).
         let Some(sha256) = c["sha256"].as_str().map(str::to_owned) else { continue };
         if best.as_ref().is_none_or(|(v, _)| version > *v) {
             best = Some((version, sha256));
