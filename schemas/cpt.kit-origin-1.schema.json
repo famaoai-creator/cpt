@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-origin/1",
+  "title": "cpt kit origin record",
+  "description": "Where a kit came from: the index a fetched artifact was carried from, with the artifact's version and hash. Written by cpt kit fetch beside the artifact (<state>/kit-fetches/<hash>.origin.json) and copied into the kit's home by install and upgrade, so an upgrade without a directory knows which index to look for newer versions in. cpt's own record: it never travels in an artifact.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "index",
+    "name",
+    "version",
+    "sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.kit-origin/1"
+    },
+    "index": {
+      "type": "string",
+      "description": "The index in kit-indexes.toml the artifact was fetched from."
+    },
+    "name": {
+      "type": "string",
+      "description": "The kit's name."
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The kit's version."
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "The artifact's hash (its manifest's sha256)."
+    }
+  }
+}

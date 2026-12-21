@@ -39,7 +39,7 @@ pub const DIR: &str = "kits";
 mod customize;
 pub mod index;
 mod lifecycle;
-pub use customize::{diff, fork, upgrade};
+pub use customize::{diff, fork, newer_in_index, upgrade};
 pub(crate) use lifecycle::check_install;
 pub use lifecycle::relocate;
 /// The most definition types a kit may require.
@@ -164,7 +164,7 @@ fn inside(dir: &Path, rel: &str) -> Result<PathBuf, String> {
 
 fn reserved_kit_path(rel: &str) -> bool {
     let first = Path::new(rel).components().next().and_then(|c| c.as_os_str().to_str()).unwrap_or("");
-    matches!(first, "kit.toml" | "upstream" | "upstream.previous" | "upstream.next")
+    matches!(first, "kit.toml" | "upstream" | "upstream.previous" | "upstream.next" | "origin.json")
 }
 
 /// The kit in `dir`, checked: its declarations pass `cpt process check`, its programs are
@@ -364,7 +364,7 @@ pub(crate) fn copy_upstream(dir: &Path, dst: &Path, k: &Kit) -> Result<(), Strin
 }
 
 /// The kit installed under this name, if its manifest is there and reads.
-pub(crate) fn installed(config: &Path, name: &str) -> Option<Kit> {
+pub fn installed(config: &Path, name: &str) -> Option<Kit> {
     cpt_client::files::read_text_at_most(&installed_dir(config, name).join("kit.toml"), crate::ext::MAX_CONFIG_TEXT as u64).ok().and_then(|t| parse(&t).ok())
 }
 
@@ -503,6 +503,11 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
     // The pristine copy, so a customized working copy can always be compared with what was
     // distributed. Written from the kit's folder, never from the working copies.
     copy_upstream(dir, &upstream_dir(config, &k.name), &k)?;
+    // Where the kit came from, when it is a fetched artifact: the fetch's origin record is
+    // copied into the kit's home, so an upgrade knows which index to look for newer versions
+    // in. An install from anywhere else leaves an older record standing: it is still the last
+    // known provenance of the same content.
+    index::copy_origin_in(dir, &home)?;
     if let Some(root) = root {
         audit::append(
             root,

@@ -8,17 +8,9 @@
   "additionalProperties": true,
   "required": [
     "schema",
-    "kit",
-    "from",
-    "to",
-    "processes",
-    "programs",
-    "skills",
-    "sources",
-    "wrote",
-    "drifted",
-    "next"
+    "kit"
   ],
+  "x-note": "An upgrade that moved carries from, to, processes, programs, skills, sources, wrote, drifted, next; one that found nothing newer carries current and version instead.",
   "properties": {
     "schema": {
       "const": "cpt.kit-upgrade/1"

@@ -38,6 +38,15 @@ pub const PACKS_DIR: &str = "kit-packs";
 /// sha256) under the artifact's own kind, as backup and handover carry theirs.
 pub const BUNDLE_SCHEMA: &str = "cpt.kit-bundle/1";
 
+/// The schema of a fetch's origin record (`<state>/kit-fetches/<hash>.origin.json`): which
+/// index the artifact came from, so an upgrade can look for newer versions there. Written
+/// when the fetch is kept, beside the artifact's folder (never inside it: the tree is the
+/// hashed content, nothing of cpt's own).
+pub const ORIGIN_SCHEMA: &str = "cpt.kit-origin/1";
+
+/// The record's file name, beside the artifact in `kit-fetches` and inside the kit's home.
+pub const ORIGIN_FILE: &str = "origin.json";
+
 /// The most of a query.
 const QUERY_MAX: usize = 200;
 
@@ -286,6 +295,7 @@ pub fn fetch(root: &Path, config: &Path, state: &Path, index: &str, spec: &Spec,
     } else {
         std::mem::forget(cleanup);
     }
+    write_origin(&base, index, name, version, &hash)?;
     crate::audit::append(
         root,
         &json!({ "tool": "cpt kit", "access": "kit", "allowed": true, "event": "fetch", "index": index, "kit": name, "version": version, "sha256": hash, "by": by }),
@@ -296,11 +306,58 @@ pub fn fetch(root: &Path, config: &Path, state: &Path, index: &str, spec: &Spec,
     }))
 }
 
+/// The origin record of a kept fetch, beside the artifact's folder (read back at install
+/// and upgrade, where it is copied into the kit's home: which index newer versions of this
+/// kit are to be looked for in).
+fn write_origin(fetches: &Path, index: &str, name: &str, version: u32, hash: &str) -> Result<(), String> {
+    let v = json!({ "schema": ORIGIN_SCHEMA, "index": index, "name": name, "version": version, "sha256": hash });
+    let path = fetches.join(format!("{hash}.{ORIGIN_FILE}"));
+    cpt_client::files::replace(&path, serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// A fetch's origin record, read back at install or upgrade: the folder's name is the
+/// artifact's hash, it sits in a `kit-fetches` folder, and the record beside it must agree
+/// with that hash. A small bounded read, as every file a worker's world may have touched.
+/// Anything else is not a fetched artifact and reads as no origin (never an error).
+pub fn read_origin(dir: &Path) -> Result<Option<Value>, String> {
+    let Some(hash) = dir.file_name().and_then(|n| n.to_str()) else { return Ok(None) };
+    let in_fetches = dir.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()) == Some(FETCHES_DIR);
+    if cpt_client::sha256_pin(hash).is_none() || !in_fetches {
+        return Ok(None);
+    }
+    let path = dir.parent().unwrap_or(dir).join(format!("{hash}.{ORIGIN_FILE}"));
+    let text = match cpt_client::files::read_text_at_most(&path, 4096) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if v["schema"] != ORIGIN_SCHEMA || v["sha256"] != hash {
+        return Err(format!("{}: an origin record answers its artifact's hash, 64 lowercase hex digits", path.display()));
+    }
+    let index = v["index"].as_str().unwrap_or_default();
+    let name = v["name"].as_str().unwrap_or_default();
+    if crate::name::check("index", index).is_err() || crate::name::check("kit", name).is_err() || !v["version"].is_u64() {
+        return Err(format!("{}: an origin record is an index, a kit's name, its version and its hash", path.display()));
+    }
+    Ok(Some(v))
+}
+
+/// Copy a fetched artifact's origin record into a kit's home (`install` and `upgrade`):
+/// which index newer versions of this kit are to be looked for in. Answers false where the
+/// kit is not a fetched artifact, leaving any older record standing.
+pub fn copy_origin_in(dir: &Path, home: &Path) -> Result<bool, String> {
+    let Some(origin) = read_origin(dir)? else { return Ok(false) };
+    let text = serde_json::to_string_pretty(&origin).map_err(|e| e.to_string())?;
+    cpt_client::files::replace(&home.join(ORIGIN_FILE), text.as_bytes()).map_err(|e| format!("{}: {e}", home.join(ORIGIN_FILE).display()))?;
+    Ok(true)
+}
+
 /// The paths of a kit folder that never travel in an artifact: cpt's own machinery of an
 /// installed kit (the pristine copies), and a manifest already there (pack writes a fresh one).
 fn travels(rel: &str) -> bool {
     let first = rel.split('/').next().unwrap_or("");
-    !matches!(first, "upstream" | "upstream.previous" | "upstream.next") && rel != crate::bundle::MANIFEST
+    !matches!(first, "upstream" | "upstream.previous" | "upstream.next" | ORIGIN_FILE) && rel != crate::bundle::MANIFEST
 }
 
 /// `pack` the kit in `dir` as an artifact at `<state>/kit-packs/<hash>/`: every plain file
