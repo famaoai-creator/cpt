@@ -266,7 +266,7 @@ fn check_settings_cli_validates_stdin_and_run_work_passes_compartment() {
 }
 
 #[test]
-fn declarative_loops_toml_config_put_auto_accept_and_class1_unhold_and_class2_issue() {
+fn declarative_loops_toml_config_put_auto_accept_preserves_person_hold_and_files_issue() {
     let Some((cpt_bin, ops_bin)) = binaries() else { return };
     let env = TestEnv::new(cpt_bin, ops_bin);
     let autonomy = r#"owner = "Ops Test"
@@ -293,6 +293,7 @@ mode = "live"
         planner_role: None,
         improve_compartment: Some("cpt-dev".into()),
         improve_source: Some("issues".into()),
+        work_routes: Default::default(),
         browser_compartment: Some("ringi".into()),
         max_repairs_per_target: 3,
         repair_cooldown_seconds: 0,
@@ -328,7 +329,7 @@ mode = "live"
     let added: Vec<&str> = ext_status["added"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(!changed.contains(&"loops.toml") && !added.contains(&"loops.toml"), "loops.toml was not auto-accepted: {ext_status}");
 
-    // 2. Class 1 breaker hold -> auto-unhold via live `unhold` rule
+    // A person-authored hold cannot be released by labelling its reason "breaker".
     let hold_out = env.run_cpt(&["hold", "loop:mail-check", "--reason", "breaker"]);
     assert!(hold_out.status.success(), "{}", String::from_utf8_lossy(&hold_out.stderr));
 
@@ -351,10 +352,10 @@ mode = "live"
         true,
         1005,
     );
-    assert_eq!(res.status, OutcomeStatus::Applied, "{res:?}");
+    assert_eq!(res.status, OutcomeStatus::NeedsPerson, "{res:?}");
 
     let holds_after: Value = serde_json::from_slice(&env.run_cpt(&["hold", "list"]).stdout).unwrap();
-    assert!(holds_after["items"].as_array().unwrap().is_empty(), "hold should be lifted: {holds_after}");
+    assert_eq!(holds_after["items"], holds_before["items"]);
 
     // 3. Class 2 improvement issue dropped into `cpt-dev/inbox/issues` via `cpt intake put` & deduplicated
     let fp = cpt_ops::repair::fingerprint("loop-fail", "mail-check", "exit 1");
@@ -374,4 +375,76 @@ mode = "live"
     // Second run deduplicates
     let issue_res2 = execute_action(&issue_action, &mut obs_held, &mut state, &settings, &backend, true, 1020);
     assert_eq!(issue_res2.status, OutcomeStatus::AlreadyConverged, "{issue_res2:?}");
+}
+
+#[test]
+fn failed_or_partial_act_list_blocks_work_and_saved_schedule_reconciles_after_recovery() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let Some((cpt_bin, ops_bin)) = binaries() else { return };
+    let env = TestEnv::new(cpt_bin, ops_bin);
+    env.setup_ops_ext("owner = \"Ops Test\"\ntz = \"Asia/Tokyo\"\n");
+    env.accept_ext();
+    let dir = env.root.parent().unwrap();
+    symlink(&env.cpt_bin, dir.join("real")).unwrap();
+    let proxy = dir.join("proxy");
+    fs::write(
+        &proxy,
+        r#"#!/bin/sh
+base=${0%/*}
+case "$*" in
+  *"act list"*) cat "$base/acts"; exit $? ;;
+  *"loop list"*) echo '{"schema":"cpt.loops/1","items":[{"name":"daily","compartment":"ringi"}]}'; exit 0 ;;
+  *"loop schedule daily show"*) echo '{"schema":"cpt.loop-schedule/1","installed":false}'; exit 0 ;;
+  *"loop schedule daily install"*) touch "$base/installed"; exit 0 ;;
+  *"schedule"*"install"*) exit 1 ;;
+esac
+exec "$base/real" "$@"
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&proxy, fs::Permissions::from_mode(0o700)).unwrap();
+    let run = |cmd: &str, arg: &str| {
+        let out = env.run_ops(&["--cpt", proxy.to_str().unwrap(), "--root", env.root.to_str().unwrap(), cmd, arg, "--json"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let work = run("say", "ringi の議事録を作成");
+    assert_eq!(work["reconcile_outcomes"][0]["reason_code"], "act_list_unavailable", "{work}");
+    fs::write(dir.join("acts"), r#"{"schema":"cpt.act-list/1","items":[{}]}"#).unwrap();
+    let report = run("tick", "--live");
+    assert_eq!(report["reconcile_outcomes"][0]["reason_code"], "act_list_unavailable");
+    assert!(serde_json::from_slice::<Value>(&env.run_cpt(&["work", "list"]).stdout).unwrap()["items"].as_array().unwrap().is_empty());
+    fs::write(dir.join("acts"), r#"{"schema":"cpt.act-list/1","items":[{"act":"ringi/a1","status":"executing","outcome":null,"requires_settlement":true}]}"#)
+        .unwrap();
+    let goal = run("say", "daily ループを登録");
+    assert_eq!(goal["goal"]["desired"]["loop_schedules"][0], "daily", "{goal}");
+    assert_eq!(goal["reconcile_outcomes"][0]["reason_code"], "unsettled_act");
+    run("tick", "--live");
+    assert!(!dir.join("installed").exists());
+    fs::write(dir.join("acts"), r#"{"schema":"cpt.act-list/1","items":[]}"#).unwrap();
+    let report = run("tick", "--live");
+    assert!(dir.join("installed").exists(), "{report}");
+    assert_eq!(report["reconcile_outcomes"][0]["status"], "applied");
+}
+
+#[test]
+fn registered_work_route_checks_the_connection_again_on_tick() {
+    let Some((cpt_bin, ops_bin)) = binaries() else { return };
+    let env = TestEnv::new(cpt_bin, ops_bin);
+    env.setup_ops_ext("owner = \"Ops Test\"\ntz = \"Asia/Tokyo\"\n");
+    let mut cfg = fs::OpenOptions::new().append(true).open(env.config.join("ext/ops.toml")).unwrap();
+    writeln!(cfg, "\n[work_routes.forecast]\ncompartment = \"ringi\"\nartifact = \"work/weather.md\"\nrequires = \"browser\"").unwrap();
+    drop(cfg);
+    env.accept_ext();
+    let cpt = env.cpt_bin.to_str().unwrap();
+    let out = env.run_ops(&["--settings", cpt, "say", "@forecast ブラウザで天気を調べて", "--json"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let goal: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(goal["goal"]["desired"]["works"][0]["artifact"], "work/weather.md", "{goal}");
+    assert_eq!(goal["reconcile_outcomes"][0]["status"], "applied", "{goal}");
+    fs::write(env.root.join("ringi").join(cpt_client::layout::LABEL_FILE), "compartment = \"ringi\"\nallow = []\n").unwrap();
+    let out = env.run_ops(&["--settings", cpt, "tick", "--live", "--json"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["reconcile_outcomes"][0]["reason_code"], "route_unavailable", "{report}");
 }

@@ -91,6 +91,8 @@ pub struct WorkView {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActView {
+    #[serde(default)]
+    pub requires_settlement: Option<bool>,
     pub act: String,
     pub compartment: String,
     pub status: String,
@@ -133,6 +135,8 @@ pub struct Observation {
     pub holds: Vec<HoldView>,
     pub works: Vec<WorkView>,
     pub acts: Vec<ActView>,
+    #[serde(default)]
+    pub act_list_error: Option<String>,
     pub queue_open: usize,
     pub digest_rules: Vec<DigestRuleView>,
     pub loops_config: Option<ConfigFileView>,
@@ -229,26 +233,12 @@ pub fn observe_tree(cpt: &Cpt) -> Observation {
         Err(e) => obs.warnings.push(format!("work list failed: {e}")),
     }
 
-    match cpt.call(&["act", "list"], "cpt.act-list/1") {
-        Ok(ans) => {
-            if let Some(items) = ans.value["items"].as_array() {
-                for item in items {
-                    let act = item["act"].as_str().unwrap_or_default().to_owned();
-                    let compartment = act.split('/').next().unwrap_or_default().to_owned();
-                    obs.acts.push(ActView {
-                        act,
-                        compartment,
-                        status: item["status"].as_str().unwrap_or_default().to_owned(),
-                        outcome: item["outcome"].as_str().map(str::to_owned),
-                        tool: item["tool"].as_str().map(str::to_owned),
-                        effect: item["effect"].as_str().map(str::to_owned),
-                        waits: item["waits"].as_str().map(str::to_owned),
-                        next: item["next"].as_str().map(str::to_owned),
-                    });
-                }
-            }
+    match cpt.call(&["act", "list"], "cpt.act-list/1").map_err(|e| e.to_string()).and_then(|ans| parse_acts(&ans.value)) {
+        Ok(acts) => obs.acts = acts,
+        Err(e) => {
+            obs.warnings.push(format!("act list failed: {e}"));
+            obs.act_list_error = Some(e);
         }
-        Err(e) => obs.warnings.push(format!("act list failed: {e}")),
     }
 
     match cpt.call(&["queue"], "cpt.queue/1") {
@@ -372,4 +362,27 @@ fn rule_from_value(key_id: Option<&str>, r: &Value) -> DigestRuleView {
 
 fn string_array(v: &Value) -> Vec<String> {
     v.as_array().map(|xs| xs.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default()
+}
+
+fn parse_acts(value: &Value) -> Result<Vec<ActView>, String> {
+    let items = value["items"].as_array().ok_or("missing act items")?;
+    items
+        .iter()
+        .map(|item| {
+            let mut row = item.clone();
+            let (owner, id) = item["act"].as_str().and_then(|s| s.split_once('/')).ok_or("invalid act reference")?;
+            if !cpt_client::name::ok(owner)
+                || id.is_empty()
+                || id.contains('/')
+                || !matches!(item["status"].as_str(), Some("pending" | "done" | "executing" | "withdrawn" | "closed" | "refused"))
+                || (item["status"] == "done" && !item["outcome"].is_string())
+                || !item["outcome"].is_string() && !item.get("outcome").is_some_and(Value::is_null)
+                || item.get("requires_settlement").is_some_and(|v| !v.is_boolean())
+            {
+                return Err("invalid act metadata".to_owned());
+            }
+            row["compartment"] = Value::from(owner);
+            serde_json::from_value(row).map_err(|e| e.to_string())
+        })
+        .collect()
 }

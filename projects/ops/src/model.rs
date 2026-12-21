@@ -30,6 +30,7 @@ const ALLOWED_SETTINGS_KEYS: &[&str] = &[
     "improve_compartment",
     "improve_source",
     "browser_compartment",
+    "work_routes",
     "max_repairs_per_target",
     "repair_cooldown_seconds",
     "shadow_promote_min_agreed",
@@ -58,6 +59,15 @@ pub fn validate_goal_text(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_owned())
 }
 
+/// A named, explicit work request; no commands or extra grants.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkRoute {
+    pub compartment: String,
+    pub artifact: String,
+    pub requires: Option<String>,
+}
+
 /// Operator settings for `cpt-ops` (from `<config>/ext/ops.toml` or CLI flags).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Settings {
@@ -66,6 +76,8 @@ pub struct Settings {
     pub planner_role: Option<String>,
     pub improve_compartment: Option<String>,
     pub improve_source: Option<String>,
+    #[serde(default)]
+    pub work_routes: BTreeMap<String, WorkRoute>,
     pub browser_compartment: Option<String>,
     pub max_repairs_per_target: u32,
     pub repair_cooldown_seconds: i64,
@@ -90,6 +102,7 @@ impl Settings {
             improve_compartment: None,
             improve_source: None,
             browser_compartment: None,
+            work_routes: BTreeMap::new(),
             max_repairs_per_target: MAX_REPAIRS_DEFAULT,
             repair_cooldown_seconds: REPAIR_COOLDOWN_DEFAULT,
             shadow_promote_min_agreed: SHADOW_PROMOTE_DEFAULT,
@@ -228,6 +241,29 @@ impl Settings {
         let improve_source = opt_name("improve_source");
         let browser_compartment = opt_name("browser_compartment");
 
+        let work_routes = match obj.get("work_routes") {
+            None => BTreeMap::new(),
+            Some(v) => match serde_json::from_value::<BTreeMap<String, WorkRoute>>(v.clone()) {
+                Ok(routes)
+                    if routes.len() <= 64
+                        && routes.iter().all(|(key, r)| {
+                            cpt_client::name::ok(key)
+                                && cpt_client::name::ok(&r.compartment)
+                                && r.requires.as_ref().is_none_or(|s| cpt_client::name::ok(s))
+                                && r.artifact.starts_with("work/")
+                                && !r.artifact.ends_with('/')
+                                && !r.artifact.ends_with("/.")
+                                && crate::planner::is_safe_relative_path(&r.artifact)
+                        }) =>
+                {
+                    routes
+                }
+                _ => {
+                    problems.push(("work_routes".into(), "expected up to 64 named routes with compartment, work/ artifact and optional requires".into()));
+                    BTreeMap::new()
+                }
+            },
+        };
         let enable_dialog = match obj.get("enable_dialog") {
             None | Some(Value::Null) => true,
             Some(b) => match b.as_bool() {
@@ -247,6 +283,7 @@ impl Settings {
                 improve_compartment,
                 improve_source,
                 browser_compartment,
+                work_routes,
                 max_repairs_per_target,
                 repair_cooldown_seconds,
                 shadow_promote_min_agreed,
@@ -372,6 +409,10 @@ pub struct DesiredIntakeDrop {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesiredState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work_route: Option<String>,
+    #[serde(default)]
+    pub loop_schedules: Vec<String>,
     #[serde(default)]
     pub intake_schedule: Option<DesiredIntakeSchedule>,
     #[serde(default)]
@@ -508,6 +549,8 @@ pub enum OutcomeStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionOutcome {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason_code: Option<String>,
     pub action: String,
     pub target: String,
     pub status: OutcomeStatus,

@@ -19,6 +19,18 @@ pub fn diagnose(obs: &Observation, state: &OpsState, settings: &Settings, now: i
     let mut diagnoses = Vec::new();
     let blocked = blocked_compartments(obs);
 
+    if let Some(error) = &obs.act_list_error {
+        diagnoses.push(Diagnosis {
+            target: "act-list".into(),
+            compartment: None,
+            class: RepairClass::Class3EscalatePerson,
+            reason: format!("Cannot verify pending writes: {error}"),
+            strategy: None,
+            fingerprint: Some(fingerprint("observation", "act-list", "failed")),
+        });
+        return (diagnoses, Vec::new());
+    }
+
     // 1. Class 3: Unknown / unsettled acts ALWAYS block automated actions in that compartment.
     for act in &obs.acts {
         if is_unsettled_act(act) {
@@ -90,7 +102,8 @@ pub fn diagnose(obs: &Observation, state: &OpsState, settings: &Settings, now: i
 }
 
 fn is_unsettled_act(act: &ActView) -> bool {
-    act.outcome.as_deref() == Some("unknown") || act.next.as_deref().is_some_and(|n| n.starts_with("cpt act settle "))
+    act.requires_settlement
+        .unwrap_or_else(|| act.outcome.as_deref() == Some("unknown") || act.next.as_deref().is_some_and(|n| n.starts_with("cpt act settle ")))
 }
 
 fn diagnose_hold(hold: &HoldView, obs: &Observation, blocked_compartments: &BTreeSet<String>, state: &OpsState, settings: &Settings, now: i64) -> Diagnosis {

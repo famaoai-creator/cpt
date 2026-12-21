@@ -26,6 +26,10 @@
           "status": {
             "type": "string"
           },
+          "requires_settlement": {
+            "type": "boolean",
+            "description": "True until an uncertain or abandoned write is settled."
+          },
           "outcome": {
             "type": ["string", "null"]
           },

@@ -81,6 +81,8 @@ work           --auto --artifact --ask --compartment --goal --json --ref --since
 
 `cpt.act/1` は中核所有の envelope です。`results[].payload` の中身は拡張が所有し、中核は `payload.schema` を確認するだけで解釈しません。payload がコンパクトな JSON で 1 MiB を超えて省略されるときは、省略したこととサイズを envelope の `results[].payload_omitted` に出します。
 
+`cpt act list` の `cpt.act-list/1` は各行に `requires_settlement` を返します。結果不明のまま確認されていない書き込みや、実行者が消え確認が必要になった書き込みでは真です。確認後も `outcome` には元の結果が残ります。旧版ではこのフィールドがありません。
+
 ## 測る
 
 ```sh
@@ -89,6 +91,7 @@ python3 eval/core-churn.py --last 60       # 直近60コミット
 python3 eval/core-churn.py --max-core-lines 0   # 中核の外を変えたコミットが中核も変えていれば終了コード 1
 ```
 
+- `cpt-adapter/src/` は ABI のファイルを先に判定し、それ以外の実装をサブディレクトリも含めて中核外に数えます。
 - コミットごとに、中核（ホストの `src/`、`crates/cpt-core`、`crates/cpt-client`、`cpt-adapter` の ABI）と中核の外（`crates/cpt-work`・`crates/cpt-services`・`projects/`・`kits/`・`adapters/`・`drivers/`・`crates/cpt-document`・`crates/cpt-perception`・`crates/cpt-cpal`・`cpt-adapter` の同梱実装）で変わった行数を数え、中核の外を変えたコミットのうち中核も変えたものに `*` を付けます。
 - `services` は `outside` のうち共通サービス2クレートの変更行数です。移動は移動元の削除と移動先の追加に分けて数えます。以前はこの2クレートと `cpt-core` が集計対象外だったため、比較するときは同じ版のスクリプトで両期間を集計してください。
 - CI は pull request ごとに結果を表示します（強制はしません）。
