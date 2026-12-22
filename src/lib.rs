@@ -76,6 +76,7 @@ pub mod matter;
 pub mod mcp;
 pub mod mcp_bridge;
 pub mod mcp_find;
+pub mod merge;
 pub mod on_record;
 pub mod orchestrate;
 pub mod origin;

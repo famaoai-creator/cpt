@@ -651,10 +651,7 @@ pub fn set(
     by: &str,
     may_widen: bool,
 ) -> Result<serde_json::Value, crate::CptError> {
-    let (cid, dir) = crate::run::compartments(root)?
-        .into_iter()
-        .find(|(c, _)| c.as_str() == id)
-        .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
+    let (cid, dir) = compartment(root, id)?;
     let _lock = lock(root, id)?;
     let file = dir.join(LABEL_FILE);
     let before = read_text(&dir).map_err(|e| e.to_string())?;
@@ -662,8 +659,35 @@ pub fn set(
     if was.is_some_and(|w| w != before_sha) {
         return Err(format!("{} changed since it was read: read it again", file.display()).into());
     }
+    let (changed, after_sha) = commit(root, id, &cid, &file, &before, text, known, by, may_widen)?;
+    Ok(match changed {
+        true => serde_json::json!({ "compartment": id, "changed": true, "sha256": after_sha, "before_sha256": before_sha }),
+        false => serde_json::json!({ "compartment": id, "changed": false, "sha256": after_sha }),
+    })
+}
+
+/// The compartment `id`'s id and directory, or there is none.
+fn compartment(root: &std::path::Path, id: &str) -> Result<(CompartmentId, std::path::PathBuf), crate::CptError> {
+    crate::run::compartments(root)?.into_iter().find(|(c, _)| c.as_str() == id).ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))
+}
+
+/// The write every change of a label through cpt shares: the widening decided outside the
+/// lock is decided again against `before` as read under it, the text must hold, and the
+/// change is recorded in the audit log. `(changed, sha256 of the text)`.
+#[allow(clippy::too_many_arguments)]
+fn commit(
+    root: &std::path::Path,
+    id: &str,
+    cid: &CompartmentId,
+    file: &std::path::Path,
+    before: &str,
+    text: &str,
+    known: &dyn Fn(&str) -> bool,
+    by: &str,
+    may_widen: bool,
+) -> Result<(bool, String), crate::CptError> {
     if !may_widen {
-        if let Some(w) = widens(&before, text) {
+        if let Some(w) = widens(before, text) {
             return Err(format!(
                 "{} changed since it was read, and this would now widen it ({w}): what was decided only narrows it; read it again",
                 file.display()
@@ -671,18 +695,72 @@ pub fn set(
             .into());
         }
     }
-    let l = holds(&cid, &before, text, known).map_err(|e| format!("{}: {e}", file.display()))?;
+    let l = holds(cid, before, text, known).map_err(|e| format!("{}: {e}", file.display()))?;
+    let before_sha = crate::audit::sha256_hex(before.as_bytes());
     let after_sha = crate::audit::sha256_hex(text.as_bytes());
     if after_sha == before_sha {
-        return Ok(serde_json::json!({ "compartment": id, "changed": false, "sha256": after_sha }));
+        return Ok((false, after_sha));
     }
-    cpt_client::files::replace(&file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
+    cpt_client::files::replace(file, text.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
     crate::audit::append(
         root,
         &serde_json::json!({ "tool": "cpt label", "access": "label", "event": "label-changed", "compartment": id, "allowed": true,
         "before_sha256": before_sha, "sha256": after_sha, "allow": l.allow, "by": by }),
     )?;
-    Ok(serde_json::json!({ "compartment": id, "changed": true, "sha256": after_sha, "before_sha256": before_sha }))
+    Ok((true, after_sha))
+}
+
+/// What merging `fragment` into compartment `id`'s label and taking `removals` from it
+/// would make of it as it reads now, and what of it the label would still not say: for the
+/// narrow/widen decision before [`edit`] (which merges and decides again under the lock),
+/// and for `cpt label check` given the edit form. Read only.
+pub fn edit_preview(
+    root: &std::path::Path,
+    id: &str,
+    fragment: Option<&str>,
+    removals: &[crate::merge::Removal],
+) -> Result<crate::merge::Outcome, crate::CptError> {
+    let (_, dir) = compartment(root, id)?;
+    let before = read_text(&dir).map_err(|e| e.to_string())?;
+    Ok(crate::merge::edit(&before, fragment, removals)?)
+}
+
+/// Merge `fragment` into compartment `id`'s label and take `removals` from it: the edit
+/// `cpt label edit` writes. Same lock, sha256, widening and audit as [`set`], but the merge
+/// is computed here, under the lock, against the label as it is read for the write — so a
+/// change made since the caller read it is merged with, never overwritten. What of the
+/// fragment the label already says differently is not overwritten either: it comes back in
+/// `conflicts` (the write still stands for the rest; the person resolves those).
+#[allow(clippy::too_many_arguments)] // as `set`, whose write path it is
+pub fn edit(
+    root: &std::path::Path,
+    id: &str,
+    fragment: Option<&str>,
+    removals: &[crate::merge::Removal],
+    was: Option<&str>,
+    known: &dyn Fn(&str) -> bool,
+    by: &str,
+    may_widen: bool,
+) -> Result<serde_json::Value, crate::CptError> {
+    let (cid, dir) = compartment(root, id)?;
+    let _lock = lock(root, id)?;
+    let file = dir.join(LABEL_FILE);
+    let before = read_text(&dir).map_err(|e| e.to_string())?;
+    let before_sha = crate::audit::sha256_hex(before.as_bytes());
+    if was.is_some_and(|w| w != before_sha) {
+        return Err(format!("{} changed since it was read: read it again", file.display()).into());
+    }
+    let outcome = crate::merge::edit(&before, fragment, removals)?;
+    let (changed, after_sha) = commit(root, id, &cid, &file, &before, &outcome.text, known, by, may_widen)?;
+    Ok(serde_json::json!({
+        "compartment": id,
+        "changed": changed,
+        "sha256": after_sha,
+        "before_sha256": before_sha,
+        "added": outcome.added,
+        "removed": outcome.removed,
+        "conflicts": outcome.conflicts,
+    }))
 }
 
 #[cfg(test)]

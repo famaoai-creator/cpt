@@ -664,6 +664,22 @@ impl Cpt {
         Ok(self.send(&["config", "put"], &request, "cpt.config-put/1")?.value)
     }
 
+    /// `cpt config put` of the edit form: `merge` (a TOML fragment) merged into the file as
+    /// it is under its lock — add-only, idempotent, what it already says differently answered
+    /// as `conflicts` and never overwritten — after the keys or array entries `remove` names
+    /// (`[{"path": [key, ...], "entry": ...}]`, remove-then-merge is a replacement) are taken
+    /// away. Same check, gate and acceptance as the whole-text write.
+    pub fn config_merge(&self, file: &str, merge: Option<&str>, remove: &Value, if_sha256: Option<&str>) -> Result<Value, Error> {
+        let mut request = json!({ "schema": "cpt.config-put/1", "file": file, "remove": remove });
+        if let Some(m) = merge {
+            request["merge"] = json!(m);
+        }
+        if let Some(h) = if_sha256 {
+            request["if_sha256"] = json!(h);
+        }
+        Ok(self.send(&["config", "put"], &request, "cpt.config-put/1")?.value)
+    }
+
     /// cpt as installed with this program (`cargo install` puts them in one folder), else
     /// the first `cpt` on `PATH`: for a program that is not given cpt's path.
     pub fn installed() -> Result<Cpt, Error> {

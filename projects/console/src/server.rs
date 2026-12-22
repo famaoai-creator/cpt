@@ -356,6 +356,24 @@ pub(crate) fn read_operator(c: &Console, file: &str) -> Result<Value, String> {
 /// it reads that file and writes it whole; it then waits for the person's `cpt ext accept`.
 /// `if_sha256`: the sha256 it was read with (`""`: none), so a change made meanwhile stays.
 /// Where it wrote and the new sha256; an answer that does not say where is an error.
+/// `cpt config put` of the edit form for one of the operator's files, as the person: the
+/// fragment merged into the file as it is under its lock (never overwritten; the answer's
+/// conflicts say what of the fragment the file already says differently).
+pub(crate) fn merge_operator(
+    c: &Console,
+    file: &str,
+    merge: Option<&str>,
+    remove: &Value,
+    if_sha256: Option<&str>,
+) -> Result<(std::path::PathBuf, String), String> {
+    for_the_person(c)?;
+    let v = c.source.client(None).config_merge(file, merge, remove, if_sha256).map_err(|e| e.message)?;
+    match v["path"].as_str().filter(|p| !p.is_empty()) {
+        Some(p) => Ok((std::path::PathBuf::from(p), v["sha256"].as_str().unwrap_or_default().to_owned())),
+        None => Err(format!("cpt config put did not say where it wrote {file}: look at it with cpt config get {file} before saving again")),
+    }
+}
+
 pub(crate) fn write_operator(c: &Console, file: &str, text: &str, if_sha256: Option<&str>) -> Result<(std::path::PathBuf, String), String> {
     for_the_person(c)?;
     let v = c.source.client(None).config_put(file, text, if_sha256).map_err(|e| e.message)?;

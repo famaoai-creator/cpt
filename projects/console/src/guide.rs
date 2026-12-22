@@ -9,7 +9,6 @@
 //! for `cpt ext accept`). A kit's request is never adopted in one go for the person.
 
 use serde_json::{json, Value};
-use toml_edit::{DocumentMut, Item, Table};
 
 /// The kinds of step a kit's page has.
 pub const STEPS: &[&str] = &["kit-installed", "ext-accepted", "kit-adopted", "requires-present"];
@@ -143,56 +142,6 @@ pub fn summary(what: &str, text: &str, ja: bool) -> Vec<String> {
     out
 }
 
-/// `current` with `request` added (a kit's request, as `cpt kit status` gives its text): a
-/// table the file lacks is added, a key it lacks is set, an entry of an array of tables is
-/// appended unless the same is there. A key the file sets to another value is not changed:
-/// that is refused, naming it, so the person decides. Comments and the rest stay.
-pub fn merge(current: &str, request: &str) -> Result<String, String> {
-    let mut d: DocumentMut = current.parse().map_err(|e| format!("the current file: {e}"))?;
-    let r: DocumentMut = request.parse().map_err(|e| format!("the kit's request: {e}"))?;
-    merge_table(d.as_table_mut(), r.as_table(), "")?;
-    Ok(d.to_string())
-}
-
-fn merge_table(into: &mut Table, from: &Table, at: &str) -> Result<(), String> {
-    for (k, v) in from.iter() {
-        let path = if at.is_empty() { k.to_owned() } else { format!("{at}.{k}") };
-        match (into.get_mut(k), v) {
-            (None, v) => {
-                into.insert(k, v.clone());
-            }
-            (Some(Item::Table(mine)), Item::Table(theirs)) => merge_table(mine, theirs, &path)?,
-            (Some(Item::ArrayOfTables(mine)), Item::ArrayOfTables(theirs)) => {
-                for t in theirs.iter() {
-                    let same = |m: &Table| m.to_string() == t.to_string() || plain(m) == plain(t);
-                    if !mine.iter().any(same) {
-                        mine.push(t.clone());
-                    }
-                }
-            }
-            (Some(Item::Value(mine)), Item::Value(theirs)) => {
-                if plain_value(mine) != plain_value(theirs) {
-                    return Err(format!(
-                        "{path}: the file says {}, the kit asks {} — change it yourself if the kit's is wanted",
-                        mine.to_string().trim(),
-                        theirs.to_string().trim()
-                    ));
-                }
-            }
-            (Some(_), _) => return Err(format!("{path}: the file and the kit give it different shapes")),
-        }
-    }
-    Ok(())
-}
-
-fn plain(t: &Table) -> Option<toml::Value> {
-    toml::from_str::<toml::Table>(&t.to_string()).ok().map(toml::Value::Table)
-}
-
-fn plain_value(v: &toml_edit::Value) -> Option<toml::Value> {
-    toml::from_str::<toml::Table>(&format!("x = {}", v.to_string().trim())).ok().and_then(|t| t.get("x").cloned())
-}
-
 /// The kit's Works: the rows of `cpt work list` whose recipe is one of the kit's, newest
 /// stand first (what waits for the person, then what runs, then what is done).
 pub fn works_of(rows: &[Value], recipes: &[String]) -> Vec<Value> {
@@ -247,24 +196,6 @@ mod tests {
         // Without a compartment, a label request is not adopted from here.
         let p = kit_page(&list, Ok(&status(false, true)), true, None, false);
         assert!(p["steps"].as_array().unwrap().iter().find(|s| s["kind"] == "kit-adopted").unwrap()["fix"].is_null());
-    }
-
-    #[test]
-    fn adopting_adds_what_is_missing_and_never_overwrites_the_persons_value() {
-        let mine = "# acme\ncompartment = \"a\"\nallow = [\"claude\"]\n\n[intake.mail]\nkind = \"folder\" # mine\n";
-        let t = merge(mine, LABEL).unwrap();
-        assert!(t.contains("# acme") && t.contains("# mine") && t.contains("[role.minutes-writer]"), "{t}");
-        // Adopting twice changes nothing more.
-        assert_eq!(merge(&t, LABEL).unwrap(), t);
-        // A value of the person's is theirs to change.
-        let other = t.replace("daily = 10", "daily = 3");
-        let e = merge(&other, LABEL).unwrap_err();
-        assert!(e.contains("recipe.minutes.daily"), "{e}");
-        // Rules (arrays of tables) are appended once.
-        let rules = "[[rule]]\ndecision = \"act\"\nmode = \"shadow\"\n";
-        let a = merge("# rules\n", rules).unwrap();
-        assert_eq!(merge(&a, rules).unwrap(), a);
-        assert_eq!(toml::from_str::<toml::Table>(&a).unwrap()["rule"].as_array().unwrap().len(), 1);
     }
 
     #[test]

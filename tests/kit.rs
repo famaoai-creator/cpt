@@ -55,6 +55,8 @@ artifact = ["work/fix/{sid}.md"]
 """
 connections = """
 [github]
+kind = "connector"
+url = "https://api.githubcopilot.com/mcp/"
 effects = { "create_pull_request" = "reversible", "merge_pull_request" = "irreversible" }
 """
 autonomy = """
@@ -157,6 +159,109 @@ fn a_kit_installs_what_narrows_and_only_requests_what_would_grant() {
     assert!(!ok && all.contains("does not overwrite"), "{all}");
     let (ok, v, _) = t.cpt(&["kit", "list"], None);
     assert!(ok && v["items"][0]["kit"] == "software-factory");
+}
+
+#[test]
+fn a_kit_is_adopted_without_editing_toml_by_hand() {
+    let t = T::new();
+    let kit = t.kit.to_str().unwrap();
+    let (ok, _, all) = t.cpt(&["kit", "install", kit], None);
+    assert!(ok, "{all}");
+    fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+    // The person adopts: connections merged in, the label merged in (they may write it),
+    // the policy's rules proposed. Nothing of TOML written by hand.
+    let (ok, v, all) = t.cpt(&["kit", "adopt", "software-factory", "--compartment", "company-b"], None);
+    assert!(ok, "{all}");
+    let reqs = v["requests"].as_array().unwrap();
+    let by_req = |w: &str| reqs.iter().find(|r| r["request"] == w).cloned().unwrap_or(Value::Null);
+    assert_eq!(by_req("connections")["status"], "applied", "{all}");
+    assert_eq!(by_req("label")["status"], "applied", "{all}");
+    assert_eq!(by_req("autonomy")["status"], "proposed", "{all}");
+    // connections.toml gained the kit's table.
+    let conn = fs::read_to_string(t.config.join("connections.toml")).unwrap();
+    assert!(conn.contains("[github]") && conn.contains("create_pull_request"), "{conn}");
+    // The label gained the intake and the recipe with its pin, and holds.
+    let label = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
+    assert!(label.contains("[intake.issues]") && label.contains("[recipe.fix]") && label.contains("[process.fix-issue]"), "{label}");
+    assert!(label.contains("compartment = \"company-b\""), "{label}");
+    let (ok, v, all) = t.cpt(&["process", "list"], None);
+    assert!(ok && v["items"][0]["ok"] == true, "{all}");
+    // The policy's rules wait in the queue; applying them is the person's one word.
+    let pid = by_req("autonomy")["proposal"].as_str().unwrap().to_owned();
+    cpt::queue::sync(&t.root, &t.state, 2).unwrap();
+    cpt::proposal::decide(&t.root, &t.state, &t.config, &pid, "apply", "person:me", &|_| true).unwrap();
+    // The change of the operator's files waits for acceptance, as every one does.
+    let (ok, _, all) = t.cpt(&["ext", "accept"], None);
+    assert!(ok, "{all}");
+    // Now status exits 0: all adopted, nothing required missing (the test kit asks none).
+    let (ok, v, all) = t.cpt(&["kit", "status", "software-factory", "--compartment", "company-b"], None);
+    assert!(ok && v["all_adopted"] == true, "{all}");
+    // Adopting again converges: everything already, nothing written or proposed twice.
+    let (ok, v, all) = t.cpt(&["kit", "adopt", "software-factory", "--compartment", "company-b"], None);
+    assert!(ok, "{all}");
+    let reqs = v["requests"].as_array().unwrap();
+    assert!(reqs.iter().all(|r| r["status"] == "already"), "{all}");
+    let rules = fs::read_to_string(t.config.join("autonomy.toml")).unwrap();
+    assert_eq!(rules.matches("decision = \"act\"").count(), 1, "not proposed twice: {rules}");
+}
+
+#[test]
+fn a_program_adopting_proposes_the_label_and_writes_only_what_is_the_operators() {
+    let t = T::new();
+    let kit = t.kit.to_str().unwrap();
+    let (ok, _, all) = t.cpt(&["kit", "install", kit], None);
+    assert!(ok, "{all}");
+    fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+    // A program outside every session (no console grant, no terminal): the label — the
+    // person's — is proposed into their queue, never written; what is the operator's is written.
+    let mut c = tree::cpt();
+    c.args(["kit", "adopt", "software-factory", "--compartment", "company-b"])
+        .current_dir(&t.root)
+        .stdin(Stdio::null())
+        .env("HOME", &t.base)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_STATE_DIR", &t.state);
+    let o = c.output().unwrap();
+    let all = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success(), "{all}");
+    let v: Value = serde_json::from_str(&String::from_utf8_lossy(&o.stdout)).unwrap_or(Value::Null);
+    let reqs = v["requests"].as_array().unwrap();
+    let by_req = |w: &str| reqs.iter().find(|r| r["request"] == w).cloned().unwrap_or(Value::Null);
+    assert_eq!(by_req("label")["status"], "proposed", "{all}");
+    assert_eq!(by_req("connections")["status"], "applied", "{all}");
+    let label = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
+    assert!(!label.contains("[intake.issues]"), "not written: {label}");
+    // The proposal holds the merged whole, not the fragment.
+    let pid = by_req("label")["proposal"].as_str().unwrap().to_owned();
+    let waiting = cpt::proposal::waiting(&t.state).unwrap();
+    let p = waiting.iter().find(|p| p.id == pid).expect("in the queue");
+    assert!(p.text.contains("compartment = \"company-b\"") && p.text.contains("[intake.issues]"), "{}", p.text);
+    // And a session is told cpt kit is not its at all.
+    let (ok, _, all) = t.cpt(&["kit", "adopt", "software-factory", "--compartment", "company-b"], Some("company-b"));
+    assert!(!ok && all.contains("not for a session"), "{all}");
+}
+
+#[test]
+fn a_conflict_is_reported_and_nothing_overwritten_when_adopting() {
+    let t = T::new();
+    let kit = t.kit.to_str().unwrap();
+    let (ok, _, all) = t.cpt(&["kit", "install", kit], None);
+    assert!(ok, "{all}");
+    // The person's recipe.fix is their own (its goal already says something else).
+    fs::write(
+        t.root.join("b/.label.toml"),
+        "compartment = \"company-b\"\n\n[recipe.fix]\ngoal = \"the person's own goal\"\nartifact = [\"work/fix/{sid}.md\"]\n",
+    )
+    .unwrap();
+    let (ok, v, all) = t.cpt(&["kit", "adopt", "software-factory", "--compartment", "company-b"], None);
+    assert!(ok, "{all}");
+    let reqs = v["requests"].as_array().unwrap();
+    let label = reqs.iter().find(|r| r["request"] == "label").unwrap();
+    assert_eq!(label["status"], "conflict", "{all}");
+    assert!(label["conflicts"].as_array().unwrap().iter().any(|c| c["path"].as_str().unwrap().contains("recipe.fix.goal")), "{all}");
+    // Their goal stands, and nothing of the label was written for it.
+    let label_text = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
+    assert!(label_text.contains("the person's own goal") && !label_text.contains("[intake.issues]"), "{label_text}");
 }
 
 #[test]

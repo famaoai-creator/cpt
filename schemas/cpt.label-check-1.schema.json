@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.label-check/1",
   "title": "cpt label check result",
-  "description": "Read only: whether a label text would hold as a compartment's label (as cpt label set checks it), and what it would widen (null: nothing). Read by projects/console before the person saves a label.",
+  "description": "Read only: whether a label text would hold as a compartment's label (as cpt label set checks it), and what it would widen (null: nothing). Given the edit form ({merge, remove} — as cpt label edit reads it) instead of text, cpt computes the merged text itself, read only, and answers with it (text) and what of the fragment it still would not say (conflicts). Read by projects/console before the person saves a label.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,
@@ -12,6 +12,18 @@
     "compartment": { "type": "string" },
     "ok": { "type": "boolean" },
     "widens": { "type": ["string", "null"] },
-    "error": { "type": "string" }
+    "error": { "type": "string" },
+    "text": { "type": "string" },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": { "type": "string" },
+          "existing": { "type": "string" },
+          "requested": { "type": "string" }
+        }
+      }
+    }
   }
 }

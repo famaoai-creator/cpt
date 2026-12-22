@@ -326,11 +326,12 @@ mode = "live"
 cpt kit check <dir>                          # 形と意味の検査、工程の sha256、プログラムの sha256
 cpt kit install <dir>                        # 工程を processes/ へ、プログラムを kits/<名前>/ へ、源を sources.toml へ（固定して）
 cpt kit status <名前> [--compartment <c>]        # 要求ごとに、人のファイルにもう書いてあるかと、採るための文
+cpt kit adopt <名前> --compartment <c>           # 要求をそれぞれの仕組みで採る（マージは追加だけ、規則は提案）
 cpt kit list
 ```
 
 - **入れるもの**：狭めるもの（工程）と計算するもの（固定した源）、キット自身のプログラム（`programs`。コネクタの助プログラムなど）だけです。どれも運用者の管理下のファイルなので、人が `cpt ext accept` するまで、ひとりでに動くものは止まります。`cpt kit check` は、要求ラベルが工程の sha256 を埋めると parse できること、役割が `allow` を広げていないこと、キット内のコネクタプログラムが `programs` にあること、工程の `actions` に対応する `effects` があることも確かめます。
-- **入れないもの**：ラベル、接続の `effects`、autonomy の規則は書きません。`cpt kit status` が、工程の固定（`[process.<名前>]` の sha256）まで埋めた文を示し、すべて採られたら終了コード0です。要求文の `<config>` はこの機械の設定フォルダに、`--compartment` を付けたときの `<compartment>` はそのコンパートメント名に置き換えます。ラベルの `allow` は必要な名前を含んでいれば採られたと見なし、ほかの許可が既にあっても消させません。
+- **入れないもの**：ラベル、接続の `effects`、autonomy の規則は書きません。`cpt kit status` が、工程の固定（`[process.<名前>]` の sha256）まで埋めた文を示し、すべて採られたら終了コード0です。要求文の `<config>` はこの機械の設定フォルダに、`--compartment` を付けたときの `<compartment>` はそのコンパートメント名に置き換えます。ラベルの `allow` は必要な名前を含んでいれば採られたと見なし、ほかの許可が既にあっても消させません。採るのは `cpt kit adopt` で、ラベルと接続は `cpt label edit`・`cpt config put` のマージ（追加だけ・冪等、衝突は上書きせず列挙）で書き、autonomy の規則は提案として `cpt queue` に出します。書けないもの（セッションからのラベルの変更など）は提案になり、人が一語で適用します。
 - **上書きしない**：同じ名前で中身の違う工程や源があれば、何も書かずに断ります。
 
 <a id="kit-placement"></a>

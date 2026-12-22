@@ -2,8 +2,8 @@
 //! needs from cpt again (never the page's copy) and writes only through cpt.
 //!
 //! * [`kits`]: every installed kit's page ([`crate::guide`]) for a compartment, with its Works.
-//! * [`adopt`]: add what a kit requests to the label (`cpt label set`, the person's) or to an
-//!   operator's file (`cpt config put`, then the person's `cpt ext accept`).
+//! * [`adopt`]: add what a kit requests to the label (`cpt label edit`, the person's) or to an
+//!   operator's file (`cpt config put` of the edit form, then the person's `cpt ext accept`).
 //! * [`drop_file`]: give a kit its input, in a drop intake's folder (as `cpt intake status`
 //!   names it), for `cpt intake poll` to take in.
 //! * [`label_check`]: what a label change would widen, as cpt says it (`cpt label check`).
@@ -58,25 +58,22 @@ pub fn kits(c: &Console, compartment: Option<&str>) -> Result<Value, String> {
                "compartments": c.source.compartments.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>() }))
 }
 
-/// The label of `compartment` as cpt shows it: its text and sha256.
-fn label_of(c: &Console, compartment: &str) -> Result<(String, String), String> {
-    let v = c.source.json(None, &["label", "show"], "cpt.labels/1")?;
-    let l = items(&v).into_iter().find(|l| l["compartment"] == compartment).ok_or(format!("no compartment {compartment}"))?;
-    Ok((l["text"].as_str().unwrap_or_default().to_owned(), l["sha256"].as_str().unwrap_or_default().to_owned()))
-}
-
 /// What cpt says of a label text for `compartment` (`cpt label check`): `{ok, widens?, error?}`.
 pub fn check_label(c: &Console, compartment: &str, text: &str) -> Result<Value, String> {
     c.source.send(&["label", "check", compartment], &json!({ "text": text }), "cpt.label-check/1")
 }
 
-/// What a change of the label editor (`{allow?, roles?}` or `{text}`) would widen.
+/// What a change of the label editor (`{allow?, roles?}` or `{text}`) would widen, and the
+/// text it would write: cpt answers it of the edit form (`cpt label check`), so what the
+/// person is shown is what cpt would write, comments and all.
 pub fn label_check(c: &Console, compartment: &str, b: &Value) -> Result<Value, String> {
-    let (current, _) = label_of(c, compartment)?;
-    let text = crate::settings::label_text(&current, b)?;
-    let mut v = check_label(c, compartment, &text)?;
-    v["text"] = json!(text);
-    Ok(v)
+    if let Some(t) = b["text"].as_str() {
+        let mut v = check_label(c, compartment, t)?;
+        v["text"] = json!(t);
+        return Ok(v);
+    }
+    let input = crate::settings::label_edit(b, "")?;
+    c.source.send(&["label", "check", compartment], &input, "cpt.label-check/1")
 }
 
 /// Adopt one request of a kit (`{kit, compartment, request, widen?}`), from the kit's own
@@ -104,28 +101,37 @@ pub fn adopt(c: &Console, b: &Value) -> Result<Value, String> {
     let text = r["text"].as_str().unwrap_or_default();
     match request {
         "label" => {
+            // cpt computes the merged text (the edit form of cpt label check): what the
+            // person is shown is what cpt would write, comments and all. Conflicts — what
+            // the label already says differently — are the person's to reconcile first.
             let comp = compartment.ok_or("a label request is adopted into one compartment: choose it")?;
-            let (current, was) = label_of(c, comp)?;
-            let new = guide::merge(&current, text)?;
-            let check = check_label(c, comp, &new)?;
+            let check = c.source.send(&["label", "check", comp], &json!({ "merge": text }), "cpt.label-check/1")?;
             if check["ok"] != true {
                 return Err(check["error"].as_str().unwrap_or("cpt does not take it").to_owned());
             }
+            if check["conflicts"].as_array().is_some_and(|x| !x.is_empty()) {
+                return Ok(json!({ "saved": false, "conflicts": check["conflicts"] }));
+            }
             if let Some(w) = check["widens"].as_str() {
                 if b["widen"] != true {
-                    return Ok(json!({ "saved": false, "widens": w, "text": new }));
+                    return Ok(json!({ "saved": false, "widens": w, "text": check["text"] }));
                 }
             }
-            let v = c.source.person_send(None, &["label", "set", comp], &json!({ "text": new, "was": was }))?;
+            let v = c.source.person_send(None, &["label", "edit", comp], &json!({ "merge": text }))?;
             Ok(json!({ "saved": true, "answer": v, "widens": check["widens"] }))
         }
-        "connections" | "autonomy" => {
-            let file = format!("{request}.toml");
-            let now = crate::server::read_operator(c, &file)?;
-            let current = now["text"].as_str().unwrap_or_default();
-            let new = guide::merge(current, text)?;
-            crate::server::write_operator(c, &file, &new, Some(now["sha256"].as_str().unwrap_or_default()))?;
+        "connections" => {
+            // Merged by cpt under the file's lock (cpt config put of the edit form): the
+            // person's comments and the rest of the file stay exactly as they are.
+            let (_, _) = crate::server::merge_operator(c, "connections.toml", Some(text), &json!([]), None)?;
             Ok(json!({ "saved": true, "accept": true }))
+        }
+        "autonomy" => {
+            // autonomy.toml is no file cpt config put writes: a rule of the policy is the
+            // person's grant, so it is proposed, and their one word in cpt queue applies it
+            // — as cpt kit adopt does. Proposing the same twice is one proposal.
+            let v = c.source.send(&["autonomy", "propose"], &json!({ "rules": text, "why": format!("the kit {kit} asks it") }), "cpt.proposal/1")?;
+            Ok(json!({ "saved": false, "proposed": true, "proposal": v["id"], "queue": true }))
         }
         other => Err(format!("{other}: label, connections or autonomy")),
     }

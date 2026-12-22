@@ -545,6 +545,41 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             print_json("cpt.kit-status/1", &v);
             Ok(if all { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
+        ["adopt", rest @ ..] => {
+            // Adopting is the person's decision, not TOML by hand: each request of the kit
+            // by the mechanism already its own. What may not be written waits in the queue.
+            let (words, flags) = flags_of(rest, &["compartment"], "cpt kit adopt")?;
+            let [name] = words[..] else { return Err(usage_of(&["kit", "adopt"])) };
+            let c = flags.get("compartment").ok_or("cpt kit adopt <name> --compartment <c>")?;
+            let root = root_of(None, cwd)?;
+            let compartment = cpt::intake::compartments(&root)?
+                .into_iter()
+                .find(|x| x.id.as_str() == c)
+                .ok_or_else(|| CptError::not_found(format!("'{c}' is not an active compartment")))?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let session = env_session.map(str::to_owned);
+            let root_in = root.clone();
+            let label_write = move |_preview: &str, widens: Option<&str>| -> Option<(String, bool)> {
+                // Decided exactly as cpt label edit decides it; when who runs this may not
+                // write the label (a session, a program without a rule), it is proposed.
+                let (what, a) = match widens {
+                    None => (
+                        "cpt kit adopt that narrows or keeps the label".to_owned(),
+                        cpt::autonomy::Ask { decision: "label", compartment: c, subject: c, what: "narrow", ..Default::default() },
+                    ),
+                    Some(wider) => (
+                        format!("cpt kit adopt that widens the label ({wider})"),
+                        cpt::autonomy::Ask { decision: "label", compartment: c, subject: c, what: "widen", ..Default::default() },
+                    ),
+                };
+                person_or_rule(&what, &a, session.as_deref(), &root_in, None).ok().map(|(by, rule)| (by, widens.is_some() || !rule))
+            };
+            let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
+            let propose_by = proposer(env_session);
+            let v = cpt::kit::adopt(&root, &config, &state, name, &compartment, label_write, &propose_by, &by, cpt::clock::now_unix())?;
+            print_json("cpt.kit-adopt/1", &v);
+            Ok(ExitCode::SUCCESS)
+        }
         [action @ ("detach" | "reattach"), name] => {
             let root = root_of(None, cwd)?;
             let _lock = cpt::ext::config_lock(&state_dir().ok_or("HOME is not set")?)?;

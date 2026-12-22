@@ -9,7 +9,7 @@ const W = {
     steps: "準備", left: (n) => `あと ${n} つ`, ready: "準備OK", optional: "任意", adopt: "内容を見て足す", accept: "承認する", copy: "コマンドを写す",
     adoptTitle: "キットの依頼を足す", adoptHint: "いまの設定に足りないものだけを足します。あなたが決めた値は上書きしません。",
     willAdd: "足すもの", full: "依頼の全文", widen: "この変更は権限を広げます", widenSave: "広げて足す", added: "足しました",
-    waitAccept: "承認を待っています：上の「承認する」か、端末で cpt ext accept", start: "始める", startHint: "ファイルを渡すと、取り込みが次に回ったとき（cpt intake poll）に作業が始まります。",
+    waitAccept: "承認を待っています：上の「承認する」か、端末で cpt ext accept", proposed: "キューに提案しました：cpt queue（またはキューの画面）で apply と答えてください", conflict: "いまの設定が違うことを言っています：", start: "始める", startHint: "ファイルを渡すと、取り込みが次に回ったとき（cpt intake poll）に作業が始まります。",
     opens: (r) => `開くレシピ：${r}`, file: "ファイル", name: "ファイル名", pickFile: "ファイルを選ぶ", dropHint: "ここにファイルをドラッグ＆ドロップ、またはクリックして選択", give: "渡す", given: "渡しました", tooBig: "512 KiB までのテキストです",
     works: "このキットの作業", noWorks: "まだ作業はありません", review: "開く", notReady: "準備が終わると、ここから始められます", back: "← キット一覧", cancel: "やめる",
     by: (s) => ({ delivered: "納品待ち", accepted: "受け入れ済み", open: "作業中", held: "保留", rejected: "差し戻し" }[s] || s),
@@ -19,7 +19,7 @@ const W = {
     steps: "Getting ready", left: (n) => `${n} to go`, ready: "Ready", optional: "optional", adopt: "Look and add", accept: "Accept", copy: "Copy the command",
     adoptTitle: "Add what the kit requests", adoptHint: "Only what is missing is added; a value you set is never overwritten.",
     willAdd: "What is added", full: "The request in full", widen: "This change widens what is allowed", widenSave: "Widen and add", added: "Added",
-    waitAccept: "Waiting for your accept: Accept above, or cpt ext accept at a terminal", start: "Start", startHint: "Give it a file: the work starts the next time the intake is polled (cpt intake poll).",
+    waitAccept: "Waiting for your accept: Accept above, or cpt ext accept at a terminal", proposed: "Proposed into your queue: answer apply in cpt queue (or the queue page)", conflict: "Your settings already say differently: ", start: "Start", startHint: "Give it a file: the work starts the next time the intake is polled (cpt intake poll).",
     opens: (r) => `Opens: ${r}`, file: "File", name: "File name", pickFile: "Choose a file", dropHint: "Drag & drop a text file here, or click to browse", give: "Give it", given: "Given", tooBig: "A text of at most 512 KiB",
     works: "Its works", noWorks: "No work yet", review: "Open", notReady: "Once ready, start it here", back: "← All kits", cancel: "Cancel",
     by: (s) => ({ delivered: "to review", accepted: "accepted", open: "in progress", held: "held", rejected: "sent back" }[s] || s),
@@ -121,6 +121,8 @@ async function adopt(E, k, s, again) {
       if (!ok) return;
       x = await send(true);
     }
+    if (x.proposed) { E.toast(L.proposed); again(); return; }
+    if (!x.saved && x.conflicts) return E.toast(L.conflict + x.conflicts.map((cf) => cf.path).join(", "), "bad");
     if (!x.saved && !x.already) return E.toast((x.problems || []).join(" / "), "bad");
     E.toast(x.accept ? L.waitAccept : L.added);
     again();

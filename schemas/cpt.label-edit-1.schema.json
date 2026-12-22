@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.label-edit/1",
+  "title": "cpt label edit result",
+  "description": "What merging a TOML fragment into a compartment's label and taking removals from it did (cpt label edit): add-only, idempotent, under the label's lock, with the same widening check and audit as cpt label set. conflicts: what of the fragment the label already says differently — reported, never overwritten; the person resolves those. changed: whether the label's text differs now.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartment", "changed", "sha256", "conflicts"],
+  "properties": {
+    "schema": { "const": "cpt.label-edit/1" },
+    "compartment": { "type": "string" },
+    "changed": { "type": "boolean" },
+    "sha256": { "type": "string" },
+    "before_sha256": { "type": "string" },
+    "added": { "type": "array", "items": { "type": "string" } },
+    "removed": { "type": "array", "items": { "type": "string" } },
+    "conflicts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "existing", "requested"],
+        "properties": {
+          "path": { "type": "string" },
+          "existing": { "type": "string" },
+          "requested": { "type": "string" }
+        }
+      }
+    }
+  }
+}

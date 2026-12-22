@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-adopt/1",
+  "title": "cpt kit adopt <kit> --compartment <c> result",
+  "description": "What adopting an installed kit's requests did, per requested file: already (the file already says it), applied (merged in by cpt label edit or cpt config put), proposed (in the person's queue for their one word), conflict (the file already says these differently; reconcile and adopt again), error. connections.toml is merged before the label because the label's check reads it. Adopting is idempotent and converges; nothing is ever overwritten silently. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "kit", "compartment", "requests", "all_adopted", "requires_satisfied", "next"],
+  "properties": {
+    "schema": { "const": "cpt.kit-adopt/1" },
+    "kit": { "type": "string" },
+    "compartment": { "type": "string" },
+    "requests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["request", "file", "status"],
+        "properties": {
+          "request": { "enum": ["label", "connections", "autonomy"] },
+          "file": { "type": "string" },
+          "status": { "enum": ["already", "applied", "proposed", "conflict", "error"] },
+          "proposal": { "type": "string" },
+          "conflicts": { "type": "array" },
+          "error": { "type": "string" },
+          "hint": { "type": "string" }
+        }
+      }
+    },
+    "all_adopted": { "type": ["boolean", "null"], "description": "as cpt kit status answers it after the adoption; false while proposals wait" },
+    "requires_satisfied": { "type": "boolean" },
+    "next": { "type": "array", "items": { "type": "string" }, "description": "what adopting still waits on, as steps" }
+  }
+}

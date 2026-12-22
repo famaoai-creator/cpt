@@ -96,10 +96,10 @@ cpt ext status
 cpt guide --compartment company-a --kit meeting-minutes
 ```
 
-1. 拡張の差分をすべて確認し、承認できる場合のみ端末で `cpt ext accept` を実行します。
-2. `cpt kit status meeting-minutes --compartment company-a` の `requests` を確認し、必要な表を `company-a/.label.toml` に追加します。未設定の間は終了コード 1 です。
+1. `cpt kit adopt meeting-minutes --compartment company-a` でキットの要求を採用します。ラベルと connections.toml にはマージされ (既存の値は上書きせず、衝突は列挙されます)、方針の規則は `cpt queue` に提案として出ます。提案があれば `cpt queue` で内容を確認し、一語 (apply) で適用します。
+2. 拡張の差分をすべて確認し、承認できる場合のみ端末で `cpt ext accept` を実行します。
 3. 本人が対話端末で登録します。練習用の定義は `cpt def add company-a "$kit/examples/minutes-format.toml"` で登録します。実務では自社に合わせます。
-4. `cpt guide --compartment company-a --kit meeting-minutes` で `extensions_accepted`、`kit.all_adopted`、`kit.missing_required` を確認します。`kit status` の終了コード 0 はラベルなどの要求と定義の充足を表します。AI の起動と拡張の承認は別に確認します。
+4. `cpt guide --compartment company-a --kit meeting-minutes` で `extensions_accepted`、`kit.all_adopted`、`kit.missing_required` を確認します。`cpt kit status` の終了コード 0 はラベルなどの要求と定義の充足を表します (未設定の間は 1 です)。AI の起動と拡張の承認は別に確認します。
 
 ```sh
 cpt intake put company-a transcripts --name weekly.md --text '[10:00] 来週は見積を確認します。'
