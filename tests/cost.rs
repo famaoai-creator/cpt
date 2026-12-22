@@ -702,6 +702,19 @@ fn adapter_prices_cover_the_catalogues_and_respect_overrides() {
     let read = Tokens { cache_read: 1_000_000, ..Tokens::default() };
     assert!(close(file.cost("claude-opus-5-6", &read, mode).unwrap().cost, 0.2));
     assert!(close(file.cost("claude-sonnet-5-6", &read, mode).unwrap().cost, 0.1));
+    // An operator's rate for one model is not the rate of a newer one whose name contains it;
+    // it still covers that model's own dated ids, and an alias still covers what it names.
+    let older =
+        r#"{"currency":"CUR","models":{"claude-opus-5":{"prompt":9,"completion":9},"mine":{"prompt":1,"completion":1}},"aliases":{"claude-sonnet":"mine"}}"#;
+    let own = cpt::prices::effective(Some(Prices::parse(&older.replace("CUR", "USD")).unwrap()));
+    assert_eq!(own.find("claude-opus-5-6"), Some("claude-opus-5-6"));
+    assert!(close(own.cost("claude-opus-5-6", &read, mode).unwrap().cost, 0.2));
+    assert_eq!(own.find("claude-opus-5-20260701"), Some("claude-opus-5"));
+    assert_eq!(own.find("claude-opus-5-high"), Some("claude-opus-5"));
+    assert_eq!(own.find("claude-sonnet-5-6"), Some("mine"));
+    // Another currency has no list price to use instead: the file's match stays.
+    let yen = cpt::prices::effective(Some(Prices::parse(&older.replace("CUR", "JPY")).unwrap()));
+    assert_eq!(yen.find("claude-opus-5-6"), Some("claude-opus-5"));
     assert_eq!(rates.find("gemini-4-neon-high"), Some("gemini-4-neon"));
     assert_eq!(rates.find("models/gemini-4-hydrogen"), Some("gemini-4-hydrogen"));
     assert_eq!(rates.find("gemini-3.1-pro-preview"), Some("gemini-3.1-pro"));

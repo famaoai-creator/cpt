@@ -264,7 +264,7 @@ cpt ask --llm b-anthropic "…"                      # プログラムから（A
 | `key_command` | キーを出力するプログラムと引数（キーチェーン、`ant auth print-credentials --access-token` など）。キーは起動時に一度聞くだけで、ファイルにも環境変数にも置かない。60 秒以内にキーを出さなければ止めて起動しない。ローカルのサーバでは不要 |
 | `auth` | `x-api-key`（Anthropic の既定）か `bearer`（OpenAI の既定） |
 | `headers`・`body` | 追加のヘッダとリクエストの項目（cpt が決める項目が優先）。キーをヘッダに書くことは断る |
-| `max_tokens` | 1回の応答の上限（既定 16000） |
+| `max_tokens` | 1回の応答の上限（既定 16000）。Claude では表に出ない思考の分も含むので、`effort` を上げて「API output was truncated」で止まるときは増やす |
 
 - **ツール：** Read・Write・Edit・List・Grep と、コンパートメントの MCP サーバ（cpt を含む）のツールだけです。ラベルが `web` を許すときは、WebFetch も使えます。シェルとサブエージェントはありません。
 - **MCP サーバとのやりとり：** 1つの答えを待つのは10分（`cpt act` がコネクタの答えを待つのと同じ）、1行は64 MiB までです。それを超えた、答える前に終わった、または書き込めなかったサーバは止め、その起動のあいだはもう使いません（そのサーバのツールはエラーを返します）。サーバからの要求には答えません（`-32601`）。以前は時間と行の長さに上限がありませんでした。
@@ -273,7 +273,7 @@ cpt ask --llm b-anthropic "…"                      # プログラムから（A
 - **起動：** `cpt agent` は、`cpt run` がその起動のために書いた設定でしか動きません。`cpt run` は、書いた設定ファイルのハッシュを監査ログの開始の記録に残します。`cpt agent` はそれと照らし合わせ、起動がまだ続いていることも確かめます。そのため、コンパートメントのセッションが自分で書いた設定（フックを外したもの）では動きません。
 - **会話と使用量：** 会話と、呼び出しごとの使用量（API が返した数）をコンパートメントごとのフォルダに残します。`--resume` と `cpt cost` は、ほかのエージェントと同じように使えます。使用量には起動の ID も付けるので、同じ会話を続けて再開しても二重には数えません。
 - **Anthropic API：** `anthropic-version: 2026-10-21` を送ります。プロンプトのキャッシュは自動で使い（`cache_control`）、エフォートは `output_config.effort` で渡します。応答のメッセージ（thinking ブロックを含む）は、そのまま会話に戻します。`stop_reason` が `schema_enforcement_failed`（`body` でスキーマを渡したときに 5.6 以降が返す）なら失敗として扱い、その応答のツール呼び出しは実行しません。
-- **Claude 5.6 の会話の再開：** Opus 5.6 と Sonnet 5.6 は、thinking ブロックを作った後にシステム文・ツール一覧・過去のメッセージが変わった要求を 400 で断ります。`--resume` はシステム文とツール一覧をその起動の設定で作り直すので、MCP サーバの追加・削除や説明文の変更、`web` の切り替えの後に再開すると断られることがあります。新しい会話で始めるか、その会話を続けるあいだだけ、接続の `headers` に `anthropic-beta = "thinking-binding-controls-2026-08-01"`、`body` に `thinking = { type = "adaptive", block_binding = { prefix_mismatch_behavior = "drop_block" } }` を書きます（合わない thinking ブロックを API が捨てて続けます。すでに `anthropic-beta` があればカンマで並べます）。
+- **Claude 5.6 の会話の再開：** Opus 5.6 と Sonnet 5.6 は、thinking ブロックを作った後にシステム文・ツール一覧・過去のメッセージが変わった要求を 400 で断ります。`--resume` はシステム文とツール一覧をその起動の設定で作り直すので、MCP サーバの追加・削除や説明文の変更、`web` の切り替えの後に再開すると断られることがあります。そのときは理由と続け方をエラーに表示します。新しい会話で始めるか、その会話を続けるあいだだけ、接続の `headers` に `anthropic-beta = "thinking-binding-controls-2026-08-01"`、`body` に `thinking = { type = "adaptive", block_binding = { prefix_mismatch_behavior = "drop_block" } }` を書きます（合わない thinking ブロックを API が捨てて続けます。すでに `anthropic-beta` があればカンマで並べます）。
 - **プロトコルの置き場所：** 要求の書き方と応答の読み方（`protocol` ごとの違い）は、中核ではなく `cpt-adapter` の `llm_api`（`Protocol` trait。入出力なし）にあります。`cpt agent` は送って受け取り、使用量を残すだけです。プロトコルを足すときは `llm_api` に1つ足します。
 - **確かめたこと：** 偽の API サーバを使った試験と、ローカルの Ollama で動かした評価シナリオです。Anthropic の API 本体では、まだ試していません。
 
@@ -476,7 +476,7 @@ cpt cost --by run,model,effort
 **金額**
 
 - **標準単価** — Codex・Claude Code・Grok Build・Antigravity CLI の adapter は組み込み版・WASM 版ともに、モデルごとの API 標準単価を持ちます。2026-12-15 時点の [OpenAI](https://developers.openai.com/api/docs/pricing)、2026-12-23 時点の [Anthropic](https://platform.claude.com/docs/en/about-claude/pricing)、2026-12-08 時点の [xAI](https://docs.grok.com/developers/pricing)、2026-12-16 時点の [Google AI](https://ai.google.dev/gemini-api/docs/pricing) の公表価格を使い、価格ファイルがなくても `cpt cost` で USD 換算できます。標準単価を使った精算は監査記録の `derived` に残ります。
-- **上書き** — `<config>/model-prices.json` のモデルや別名に一致すれば、その項目を優先します。形式は Kyberion の `model-cost-registry.json` と同じで、単価は1,000トークンあたりです。通貨が USD 以外なら標準単価は使いません。月次予算で起動を制御する場合は従来どおり価格ファイルが必要です。標準単価を使う設定は `{"models":{}}` です。
+- **上書き** — `<config>/model-prices.json` のモデルや別名に一致すれば、その項目を優先します。名前は部分一致でも探しますが、標準単価の表にある別のモデルの ID に当たっただけなら（`claude-opus-5-6` に対する `claude-opus-5` など）、そのモデル自身の標準単価を使います。形式は Kyberion の `model-cost-registry.json` と同じで、単価は1,000トークンあたりです。通貨が USD 以外なら標準単価は使いません。月次予算で起動を制御する場合は従来どおり価格ファイルが必要です。標準単価を使う設定は `{"models":{}}` です。
 - **Codex** — 例えば `gpt-6.3-astra` は100万トークンあたり入力8ドル、出力40ドル、キャッシュ読み取り0.40ドル、書き込み10ドルです。9モデルとも1回の入力合計が272,000トークンを超えると、その呼び出し全体の入力とキャッシュが2倍、出力が1.5倍になります。書き込みは30分の単価を使います。12時間の保持や高速処理などのオプション料金は区別しません。
 - **Grok** — 例えば `grok-4.7-build` は100万トークンあたり入力2ドル、出力6ドル、キャッシュ読み取り0.50ドルです（書き込みは入力と同額）。入力合計が200,000トークン以上の呼び出しは、入力・キャッシュ・出力がすべて2倍になります（API の公表しきい値。Grok Build の一部プランは製品画面で 256k 超から長文脈料金になることがありますが、定価換算は API に合わせます）。Grok Build の Fast（`grok-4.7-build-fast`）は短い呼び出しが標準の2倍、長い呼び出しはさらにその1.5倍（標準の3倍）です。役割の `model_tier = "fast"` の既定は安い `grok-4.3` です。Build Fast を使うときは接続の `tiers.fast` か `--model` で名指しします。
 - **Antigravity CLI（Gemini）** — Gemini 4（`gemini-4-carbon`・`gemini-4-neon`・`gemini-4-hydrogen`）は 1M 窓（1,048,576）全体で一律単価です。例えば `gemini-4-neon` は100万トークンあたり入力3ドル、出力15ドル、キャッシュ読み取り0.15ドル（0.05倍）、書き込み3.75ドル（1.25倍）です。`gemini-3.8-flash`・`gemini-3.6-flash` は 2026-12-31 までの導入価格（入力0.75ドル・出力3.75ドル）です。`gemini-3.1-pro` は1回の入力合計が200,000トークンを超えると入力とキャッシュが2倍、出力が1.5倍になります。`transcript_full.jsonl` に付くエフォート接尾辞（`-high` など）や `-preview`、`models/` 接頭辞は表のモデル ID にそろえて照合します。

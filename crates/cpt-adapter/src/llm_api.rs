@@ -94,16 +94,9 @@ pub trait Protocol: Send + Sync {
         }
         Ok(value)
     }
-    fn http_error(&self, status: u16) -> String {
-        let hint = match status {
-            401 | 403 => "check credentials and model access",
-            404 => "check the endpoint and model",
-            413 => "reduce the request size",
-            429 => "check quota and rate limits",
-            500..=599 => "check service availability",
-            _ => "check the model and connection settings",
-        };
-        format!("API HTTP {status}: {hint}")
+    /// `body` is the answer (empty when it could not be read): looked at, never quoted.
+    fn http_error(&self, status: u16, _body: &str) -> String {
+        http_hint(status)
     }
     /// The call's headers, the key (if any) among them as `c.auth` says.
     fn headers(&self, c: &Endpoint, key: Option<&str>) -> Vec<(String, String)>;
@@ -115,6 +108,19 @@ pub trait Protocol: Send + Sync {
     fn results(&self, done: &[(Call, String, bool)]) -> Vec<Value>;
     /// One answer, read: `conversation` and `run` (the `cpt run` launch) go into its usage.
     fn reply(&self, v: &Value, conversation: &str, now: i64, run: Option<String>) -> Result<Reply, String>;
+}
+
+/// What to check for an HTTP status.
+fn http_hint(status: u16) -> String {
+    let hint = match status {
+        401 | 403 => "check credentials and model access",
+        404 => "check the endpoint and model",
+        413 => "reduce the request size",
+        429 => "check quota and rate limits",
+        500..=599 => "check service availability",
+        _ => "check the model and connection settings",
+    };
+    format!("API HTTP {status}: {hint}")
 }
 
 /// The protocols, by the names an `api` connection gives (`settings.protocol`).
@@ -172,6 +178,16 @@ impl Protocol for Anthropic {
 
     fn headers(&self, c: &Endpoint, key: Option<&str>) -> Vec<(String, String)> {
         base_headers(c, &[("anthropic-version", "2026-10-21")], key)
+    }
+
+    fn http_error(&self, status: u16, body: &str) -> String {
+        // The one error Anthropic says to tell by its text (it has no code of its own).
+        if status == 400 && body.contains("The block is bound to a different conversation") {
+            return "API HTTP 400: the tools or instructions changed since this conversation's earlier answers, and the model does not take its thinking \
+                    back then. Start a new conversation, or let the API drop that thinking (prefix_mismatch_behavior: docs/reference/agents.md#api)"
+                .into();
+        }
+        http_hint(status)
     }
 
     fn results(&self, done: &[(Call, String, bool)]) -> Vec<Value> {
