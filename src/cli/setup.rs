@@ -321,13 +321,17 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                     );
                 }
                 EditForm::Parts(fragment, removals) => {
-                    let outcome = cpt::label::edit_preview(&root, id, fragment, &removals)?;
+                    let (outcome, before) = cpt::label::edit_preview(&root, id, fragment, &removals)?;
                     let r = cpt::label::check(&root, id, &outcome.text, &|n| c.kind(n).is_some());
                     print_json(
                         "cpt.label-check/1",
                         &match r {
-                            Ok(w) => json!({ "compartment": id, "ok": true, "widens": w, "text": outcome.text, "conflicts": outcome.conflicts }),
-                            Err(e) => json!({ "compartment": id, "ok": false, "error": e.to_string(), "text": outcome.text, "conflicts": outcome.conflicts }),
+                            Ok(w) => {
+                                json!({ "compartment": id, "ok": true, "widens": w, "text": outcome.text, "conflicts": outcome.conflicts, "before_sha256": before })
+                            }
+                            Err(e) => {
+                                json!({ "compartment": id, "ok": false, "error": e.to_string(), "text": outcome.text, "conflicts": outcome.conflicts, "before_sha256": before })
+                            }
                         },
                     );
                 }
@@ -354,7 +358,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let text = match edit_form(&v)? {
                 EditForm::Text(text) => text,
                 EditForm::Parts(fragment, removals) => {
-                    let outcome = cpt::label::edit_preview(&root, id, fragment, &removals)?;
+                    let (outcome, _) = cpt::label::edit_preview(&root, id, fragment, &removals)?;
                     if !outcome.conflicts.is_empty() {
                         let at: Vec<String> = outcome
                             .conflicts
@@ -425,7 +429,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             // Narrowing or widening is decided as for `label set`, here on the merge as it
             // would come out against the label read now; the write decides again, under the
             // lock, against the label as it is then.
-            let preview = cpt::label::edit_preview(&root, id, fragment, &removals)?.text;
+            let preview = cpt::label::edit_preview(&root, id, fragment, &removals)?.0.text;
             let (by, may_widen) = match cpt::label::narrows(&root, id, &preview)? {
                 None => {
                     let a = cpt::autonomy::Ask { decision: "label", compartment: id, subject: id, what: "narrow", ..Default::default() };
@@ -457,15 +461,22 @@ enum EditForm<'a> {
 }
 
 /// Read which form of the change `v` gives, as `cpt label edit`, `cpt label check` and
-/// `cpt config put` read it.
+/// `cpt config put` read it. A part that is there but is not what it should be is refused,
+/// never read as absent: the rest (a removal) would otherwise be done without it.
 fn edit_form(v: &serde_json::Value) -> Result<EditForm<'_>, CptError> {
-    if let Some(t) = v["text"].as_str() {
+    let string = |key: &str| match &v[key] {
+        serde_json::Value::Null => Ok(None),
+        serde_json::Value::String(s) => Ok(Some(s.as_str())),
+        _ => Err(CptError::usage(format!("{key}: a string (TOML text)"))),
+    };
+    let merge = string("merge")?;
+    if let Some(t) = string("text")? {
         if v.get("merge").is_some() || v.get("remove").is_some() {
             return Err("text or the edit form (merge, remove): not both".into());
         }
         return Ok(EditForm::Text(t.to_owned()));
     }
-    let fragment = v["merge"].as_str().filter(|f| !f.trim().is_empty());
+    let fragment = merge.filter(|f| !f.trim().is_empty());
     let removals: Vec<cpt::merge::Removal> = match v.get("remove") {
         None | Some(serde_json::Value::Null) => Vec::new(),
         Some(r) => serde_json::from_value(r.clone()).map_err(|e| format!("remove: [{{\"path\": [key, ...], \"entry\": ...}}]: {e}"))?,
@@ -698,6 +709,11 @@ pub(crate) fn config_cmd(rest: &[&str], env_session: Option<&str>) -> Result<Exi
                 serde_json::Value::String(s) => Some(s.as_str()),
                 _ => return Err(CptError::usage("not a cpt.config-put/1 request: if_sha256 is a string")),
             };
+            let if_no_conflict = match &v["if_no_conflict"] {
+                serde_json::Value::Null => false,
+                serde_json::Value::Bool(b) => *b,
+                other => return Err(CptError::usage(format!("if_no_conflict: true or false, not {other}"))),
+            };
             let state = state_dir().ok_or("HOME is not set")?;
             let root = std::env::current_dir().ok().and_then(|d| find_root(&d));
             // The whole text as given, or the edit form: a fragment merged into the file as
@@ -709,7 +725,7 @@ pub(crate) fn config_cmd(rest: &[&str], env_session: Option<&str>) -> Result<Exi
             let mut answer = match edit_form(&v)? {
                 EditForm::Text(text) => cpt::ext::config_put(root.as_deref(), &config, &state, file, &text, if_sha256, &caller())?,
                 EditForm::Parts(fragment, removals) => {
-                    cpt::ext::config_merge(root.as_deref(), &config, &state, file, fragment, &removals, if_sha256, &caller())?
+                    cpt::ext::config_merge(root.as_deref(), &config, &state, file, fragment, &removals, if_sha256, if_no_conflict, &caller())?
                 }
             };
             answer["next"] = json!(if cpt::ext::rule_may_accept(file).is_ok() {

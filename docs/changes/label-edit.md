@@ -4,10 +4,10 @@
 
 新しい動作:
 
-- `cpt label edit <compartment>` は、標準入力に `{"merge": TOML 断片, "remove": [{"path": [キー, ...], "entry": ...}], "was": sha256}` (`merge` と `remove` の少なくとも一方) を読みます。マージは追加だけで冪等です。スカラーはラベルに無いときだけ書かれ、配列は欠けた要素が足され、表はキーごとに再帰的にマージされます。すでにある値と断片の要求が違うときは、上書きせず出力 ([cpt.label-edit/1](../../schemas/cpt.label-edit-1.schema.json)) の `conflicts` に返します。人が直した分は、同じ編集をもう一度送れば収束します。
+- `cpt label edit <compartment>` は、標準入力に `{"merge": TOML 断片, "remove": [{"path": [キー, ...], "entry": ...}], "was": sha256}` (`merge` と `remove` の少なくとも一方) を読みます。マージは追加だけで冪等です。スカラーはラベルに無いときだけ書かれ、`allow` と表の配列には欠けた要素が足され (`write` などほかの配列はひとつの値として比べ、違えば衝突です)、表はキーごとに再帰的にマージされます。すでにある値と断片の要求が違うときは、上書きせず出力 ([cpt.label-edit/1](../../schemas/cpt.label-edit-1.schema.json)) の `conflicts` に返します。人が直した分は、同じ編集をもう一度送れば収束します。
 - `remove` はキーごと (`{"path": ["role", "writer"]}`)、または配列の要素ひとつ (`{"path": ["allow"], "entry": "web"}`) を取り除きます。無いものを指定してもエラーではありません。取り除いてからマージするので、ひとつの編集で「取り除いて書き直す」=置換になります。
 - 書き込みは `cpt label set` と同じロックの内側でマージを計算するため、読んでからの並行した変更を失いません。広げる変更の検査 (`what = ["widen"]` の規則か人)、`was` の sha256、監査ログも同じです。
-- `cpt label check` は同じ edit 形 (`{"merge", "remove"}`) も読み、書くはずの文章 (`text`) と衝突 (`conflicts`) を読むだけで返します。書き込む前に何が起きるかを確かめられます。
+- `cpt label check` は同じ edit 形 (`{"merge", "remove"}`) も読み、書くはずの文章 (`text`) と衝突 (`conflicts`) を読むだけで返します。書き込む前に何が起きるかを確かめられます。応答の `before_sha256` を `cpt label edit` の `was` に渡すと、確かめたラベルにだけ書きます。
 
 console は、この仕組みでラベル編集フォームを送るようになりました。console 内部にあった TOML 編集の実装は、中核のひとつの実装に統一されました。
 

@@ -668,9 +668,10 @@ impl Cpt {
     /// it is under its lock — add-only, idempotent, what it already says differently answered
     /// as `conflicts` and never overwritten — after the keys or array entries `remove` names
     /// (`[{"path": [key, ...], "entry": ...}]`, remove-then-merge is a replacement) are taken
-    /// away. Same check, gate and acceptance as the whole-text write.
-    pub fn config_merge(&self, file: &str, merge: Option<&str>, remove: &Value, if_sha256: Option<&str>) -> Result<Value, Error> {
-        let mut request = json!({ "schema": "cpt.config-put/1", "file": file, "remove": remove });
+    /// away. `if_no_conflict`: nothing at all is written while there is a conflict (`written`
+    /// false). Same check, gate and acceptance as the whole-text write.
+    pub fn config_merge(&self, file: &str, merge: Option<&str>, remove: &Value, if_sha256: Option<&str>, if_no_conflict: bool) -> Result<Value, Error> {
+        let mut request = json!({ "schema": "cpt.config-put/1", "file": file, "remove": remove, "if_no_conflict": if_no_conflict });
         if let Some(m) = merge {
             request["merge"] = json!(m);
         }

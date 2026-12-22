@@ -52,8 +52,7 @@ pub fn put_llm(c: &Console, b: &Value) -> Result<Value, String> {
     // itself cpt merges under the file's lock.
     let current = crate::server::read_operator(c, "connections.toml")?;
     let (merge, remove) = llm_edit(current["text"].as_str().unwrap_or_default(), b)?;
-    crate::server::merge_operator(c, "connections.toml", merge.as_deref(), &remove, Some(current["sha256"].as_str().unwrap_or_default()))?;
-    Ok(json!({ "saved": true, "accept": true }))
+    crate::server::merge_operator(c, "connections.toml", merge.as_deref(), &remove, Some(current["sha256"].as_str().unwrap_or_default()))
 }
 
 /// Set or remove a model's window or adapter listing in models.toml:
@@ -62,8 +61,7 @@ pub fn put_window(c: &Console, b: &Value) -> Result<Value, String> {
     need_person(c)?;
     let current = crate::server::read_operator(c, "models.toml")?;
     let (merge, remove) = window_edit(b)?;
-    crate::server::merge_operator(c, "models.toml", merge.as_deref(), &remove, Some(current["sha256"].as_str().unwrap_or_default()))?;
-    Ok(json!({ "saved": true, "accept": true }))
+    crate::server::merge_operator(c, "models.toml", merge.as_deref(), &remove, Some(current["sha256"].as_str().unwrap_or_default()))
 }
 
 /// Write a compartment's label: `{was, text}` as given (`cpt label set`), or the editor's
@@ -107,7 +105,13 @@ pub fn new_compartment(c: &Console, b: &Value) -> Result<Value, String> {
 /// taken away first and the form's own merged in — a replacement that leaves the contract's
 /// other keys, the other contracts and the person's comments exactly as they are.
 pub fn llm_edit(current: &str, b: &Value) -> Result<(Option<String>, Value), String> {
+    let cur: toml::Table = toml::from_str(current).map_err(|e| e.to_string())?;
     if let Some(add) = b["add"].as_str() {
+        // A new contract, never keys slipped into one the person already has.
+        let new: toml::Table = toml::from_str(add).map_err(|e| e.to_string())?;
+        if let Some(name) = new.keys().find(|k| cur.contains_key(*k)) {
+            return Err(format!("{name} is already in connections.toml: change it there, or add this under another name"));
+        }
         return Ok((Some(format!("{}\n", add.trim())), json!([])));
     }
     let name = b["name"].as_str().unwrap_or_default().trim();
@@ -115,7 +119,6 @@ pub fn llm_edit(current: &str, b: &Value) -> Result<(Option<String>, Value), Str
     if b["remove"] == true {
         return Ok((None, json!([{ "path": [name] }])));
     }
-    let cur: toml::Table = toml::from_str(current).map_err(|e| e.to_string())?;
     let exists = cur.contains_key(name);
     let mut t = Table::new();
     if !exists {
@@ -281,6 +284,9 @@ mod tests {
         // The add form is the fragment as given.
         let (merge, remove) = llm_edit(conn, &json!({ "add": "[b-x]\nkind = \"llm\"\n" })).unwrap();
         assert!(merge.as_deref().unwrap().contains("[b-x]") && remove.as_array().unwrap().is_empty());
+
+        let e = llm_edit(conn, &json!({ "add": "[b-sonnet]\nkind = \"llm\"\neffort = \"low\"\n" })).unwrap_err();
+        assert!(e.contains("b-sonnet is already"), "an existing contract is not added to: {e}");
 
         let (merge, remove) = window_edit(&json!({ "model": "my-model-*", "context": "200,000", "output": 8000 })).unwrap();
         let v: toml::Table = toml::from_str(merge.as_deref().unwrap()).unwrap();

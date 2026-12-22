@@ -35,6 +35,10 @@
         "additionalProperties": false
       }
     },
+    "if_no_conflict": {
+      "type": "boolean",
+      "description": "with the edit form: write nothing at all while the file says something of the fragment differently (written false, the conflicts answered). Absent or false: the rest is written"
+    },
     "if_sha256": {
       "type": "string",
       "description": "the sha256 the file must have now (\"\" for no file); otherwise nothing is written (kind refused)"

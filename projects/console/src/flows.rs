@@ -117,20 +117,25 @@ pub fn adopt(c: &Console, b: &Value) -> Result<Value, String> {
                     return Ok(json!({ "saved": false, "widens": w, "text": check["text"] }));
                 }
             }
-            let v = c.source.person_send(None, &["label", "edit", comp], &json!({ "merge": text }))?;
+            // Written only into the label that was checked: what it widens and what conflicts
+            // was said of that one, and a change made meanwhile is looked at again.
+            let was = check["before_sha256"].as_str().ok_or("cpt label check did not say which label it checked: update cpt")?;
+            let v = c.source.person_send(None, &["label", "edit", comp], &json!({ "merge": text, "was": was }))?;
             Ok(json!({ "saved": true, "answer": v, "widens": check["widens"] }))
         }
         "connections" => {
             // Merged by cpt under the file's lock (cpt config put of the edit form): the
             // person's comments and the rest of the file stay exactly as they are.
-            let (_, _) = crate::server::merge_operator(c, "connections.toml", Some(text), &json!([]), None)?;
-            Ok(json!({ "saved": true, "accept": true }))
+            crate::server::merge_operator(c, "connections.toml", Some(text), &json!([]), None)
         }
         "autonomy" => {
             // autonomy.toml is no file cpt config put writes: a rule of the policy is the
             // person's grant, so it is proposed, and their one word in cpt queue applies it
             // — as cpt kit adopt does. Proposing the same twice is one proposal.
-            let v = c.source.send(&["autonomy", "propose"], &json!({ "rules": text, "why": format!("the kit {kit} asks it") }), "cpt.proposal/1")?;
+            // Only the rules the policy does not have (cpt kit status says which): the whole
+            // request would add again, bare, one the person narrowed.
+            let missing = r["missing"].as_str().ok_or("cpt kit status did not say which rules are missing: update cpt")?;
+            let v = c.source.send(&["autonomy", "propose"], &json!({ "rules": missing, "why": format!("the kit {kit} asks it") }), "cpt.proposal/1")?;
             Ok(json!({ "saved": false, "proposed": true, "proposal": v["id"], "queue": true }))
         }
         other => Err(format!("{other}: label, connections or autonomy")),

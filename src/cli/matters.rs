@@ -578,7 +578,9 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let propose_by = proposer(env_session);
             let v = cpt::kit::adopt(&root, &config, &state, name, &compartment, label_write, &propose_by, &by, cpt::clock::now_unix())?;
             print_json("cpt.kit-adopt/1", &v);
-            Ok(ExitCode::SUCCESS)
+            // What waits for the person is adopting as it should be; a conflict or an error is not.
+            let failed = v["requests"].as_array().into_iter().flatten().any(|r| r["status"] == "conflict" || r["status"] == "error");
+            Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         [action @ ("detach" | "reattach"), name] => {
             let root = root_of(None, cwd)?;

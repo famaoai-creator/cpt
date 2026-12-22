@@ -14,6 +14,7 @@
     "widens": { "type": ["string", "null"] },
     "error": { "type": "string" },
     "text": { "type": "string" },
+    "before_sha256": { "type": "string", "description": "given the edit form: the label it was computed against; pass it as was to cpt label edit to write just what was checked" },
     "conflicts": {
       "type": "array",
       "items": {

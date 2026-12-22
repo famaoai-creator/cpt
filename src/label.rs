@@ -713,16 +713,17 @@ fn commit(
 /// What merging `fragment` into compartment `id`'s label and taking `removals` from it
 /// would make of it as it reads now, and what of it the label would still not say: for the
 /// narrow/widen decision before [`edit`] (which merges and decides again under the lock),
-/// and for `cpt label check` given the edit form. Read only.
+/// and for `cpt label check` given the edit form. With the sha256 of the label it was
+/// computed against, which [`edit`] takes as `was` to write just this. Read only.
 pub fn edit_preview(
     root: &std::path::Path,
     id: &str,
     fragment: Option<&str>,
     removals: &[crate::merge::Removal],
-) -> Result<crate::merge::Outcome, crate::CptError> {
+) -> Result<(crate::merge::Outcome, String), crate::CptError> {
     let (_, dir) = compartment(root, id)?;
     let before = read_text(&dir).map_err(|e| e.to_string())?;
-    Ok(crate::merge::edit(&before, fragment, removals)?)
+    Ok((crate::merge::edit(&before, fragment, removals)?, crate::audit::sha256_hex(before.as_bytes())))
 }
 
 /// Merge `fragment` into compartment `id`'s label and take `removals` from it: the edit

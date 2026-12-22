@@ -8,7 +8,9 @@
 //! * a scalar the document does not have is set; one it has with the same value is already
 //!   there; one it has with a different value is a **conflict**, reported and left as it is
 //!   (what a person customized is never silently narrowed back);
-//! * an array of scalars is united (missing entries appended in the fragment's order);
+//! * the `allow` array is united (missing entries appended in the fragment's order); any other
+//!   array of scalars is one value, as [`says`] compares it (`args` is ordered, and `write`
+//!   says exactly what it says): a different one is a conflict and is left as it is;
 //! * a table is merged key by key, a missing one inserted whole, keeping the fragment's
 //!   own comments;
 //! * an array of tables gains the elements it does not already have: an element that is
@@ -186,9 +188,41 @@ fn element_covers(have: &toml_edit::Table, want: &toml_edit::Table) -> bool {
 }
 
 /// A table as a semantic TOML value (for the coverage comparison; rendering loses the
-/// formatting, which does not matter here).
+/// formatting, which does not matter here). Rendered as a document of its own: a table's own
+/// `to_string` leaves its sub-tables out.
 fn toml_value_of(t: &toml_edit::Table) -> Result<toml::Value, String> {
-    toml::from_str(&t.to_string()).map_err(|e| e.to_string())
+    let mut root = t.clone();
+    root.decor_mut().clear();
+    toml::from_str(&toml_edit::DocumentMut::from(root).to_string()).map_err(|e| e.to_string())
+}
+
+/// The last place a table of `t` is printed at (toml_edit prints tables by position).
+fn last_position(t: &toml_edit::Table) -> usize {
+    let mut last = t.position().unwrap_or(0);
+    for (_, item) in t.iter() {
+        match item {
+            toml_edit::Item::Table(x) => last = last.max(last_position(x)),
+            toml_edit::Item::ArrayOfTables(a) => last = a.iter().map(last_position).fold(last, usize::max),
+            _ => {}
+        }
+    }
+    last
+}
+
+/// Move every table of `t` `by` places on, keeping their order: a fragment's tables are then
+/// printed after all of the document's, so none comes between an element of an array of
+/// tables and that element's sub-tables (which would hand them to the new element).
+fn shift_positions(t: &mut toml_edit::Table, by: usize) {
+    if let Some(p) = t.position() {
+        t.set_position(p + by);
+    }
+    for (_, item) in t.iter_mut() {
+        match item {
+            toml_edit::Item::Table(x) => shift_positions(x, by),
+            toml_edit::Item::ArrayOfTables(a) => a.iter_mut().for_each(|x| shift_positions(x, by)),
+            _ => {}
+        }
+    }
 }
 
 /// The same for a value that is an inline table.
@@ -232,10 +266,13 @@ pub fn edit(doc: &str, fragment: Option<&str>, removals: &[Removal]) -> Result<O
         if fragment.len() > MAX_MERGE_TEXT {
             return Err(format!("the fragment is larger than {} MiB, the most a merge reads", MAX_MERGE_TEXT >> 20));
         }
-        let frag: toml_edit::DocumentMut = fragment.parse().map_err(|e| format!("the fragment is not TOML: {e}"))?;
+        let mut frag: toml_edit::DocumentMut = fragment.parse().map_err(|e| format!("the fragment is not TOML: {e}"))?;
+        shift_positions(frag.as_table_mut(), last_position(document.as_table()) + 1);
         merge_tables(document.as_table_mut(), frag.as_table(), "", &mut added, 0)?;
     }
-    let text = document.to_string();
+    // Nothing added and nothing taken: the text as it was, not as toml_edit would print it
+    // (line endings, a byte order mark, the final newline).
+    let text = if added.is_empty() && removed.is_empty() { doc.to_owned() } else { document.to_string() };
     let conflicts = match fragment {
         Some(f) if !f.trim().is_empty() => {
             let want: toml::Value = toml::from_str(f).map_err(|e| format!("the fragment is not TOML: {e}"))?;
@@ -409,8 +446,8 @@ fn merge_array_of_tables(target: &mut toml_edit::Table, key: &str, frag: &toml_e
     }
 }
 
-/// The fragment's value merged at a standard table's key: scalars only when absent, arrays
-/// of scalars united, arrays of inline tables element-wise, inline tables key by key.
+/// The fragment's value merged at a standard table's key: scalars only when absent, the
+/// `allow` array united, arrays of inline tables element-wise, inline tables key by key.
 fn merge_value(target: &mut toml_edit::Table, key: &str, frag: &toml_edit::Value, here: &str, added: &mut Vec<String>, depth: usize) -> Result<(), String> {
     match target.get_mut(key) {
         None => {
@@ -418,7 +455,7 @@ fn merge_value(target: &mut toml_edit::Table, key: &str, frag: &toml_edit::Value
             added.push(here.to_owned());
             Ok(())
         }
-        Some(toml_edit::Item::Value(existing)) => merge_existing_value(existing, frag, here, added, depth),
+        Some(toml_edit::Item::Value(existing)) => merge_existing_value(key, existing, frag, here, added, depth),
         // A value where the document has a table or array of tables: conflict, reported.
         Some(_) => Ok(()),
     }
@@ -431,19 +468,33 @@ fn merge_inline_value(target: &mut toml_edit::InlineTable, key: &str, frag: &tom
             added.push(here.to_owned());
             Ok(())
         }
-        Some(existing) => merge_existing_value(existing, frag, here, added, 0),
+        Some(existing) => merge_existing_value(key, existing, frag, here, added, 0),
     }
 }
 
-/// Merge `frag` into the value already at a key: never overwrite, unite arrays, recurse
-/// into inline tables.
-fn merge_existing_value(existing: &mut toml_edit::Value, frag: &toml_edit::Value, here: &str, added: &mut Vec<String>, depth: usize) -> Result<(), String> {
+/// Merge `frag` into the value already at `key`: never overwrite, recurse into inline
+/// tables, and add to an array only where [`says`] compares it entry by entry (`allow`, and
+/// arrays of tables). Any other array is one value: adding to it would change what it says
+/// and still not make it what the fragment asks.
+fn merge_existing_value(
+    key: &str,
+    existing: &mut toml_edit::Value,
+    frag: &toml_edit::Value,
+    here: &str,
+    added: &mut Vec<String>,
+    depth: usize,
+) -> Result<(), String> {
     match (existing, frag) {
         (toml_edit::Value::Array(have), toml_edit::Value::Array(want)) => {
+            let allow = key == "allow";
+            let tables = |a: &toml_edit::Array| a.iter().all(toml_edit::Value::is_inline_table);
+            if !allow && !(tables(have) && tables(want)) {
+                return Ok(());
+            }
             let mut grew = false;
             for v in want.iter() {
                 let covered = have.iter().any(|x| match (x, v) {
-                    (toml_edit::Value::InlineTable(h), toml_edit::Value::InlineTable(w)) => inline_covers(h, w),
+                    (toml_edit::Value::InlineTable(h), toml_edit::Value::InlineTable(w)) if !allow => inline_covers(h, w),
                     _ => value_eq(x, v),
                 });
                 if !covered {
@@ -491,7 +542,7 @@ fn merge_inline_tables(
                     have.insert(key, frag_value.clone());
                     added.push(here);
                 }
-                Some(existing) => merge_existing_value(existing, frag_value, &here, added, depth)?,
+                Some(existing) => merge_existing_value(key, existing, frag_value, &here, added, depth)?,
             },
         }
     }
@@ -530,15 +581,61 @@ mod tests {
     }
 
     #[test]
-    fn an_array_with_extra_entries_unions_but_reports_a_conflict() {
-        // `write` is compared exactly (only `allow` is entry-wise): the person's extra
-        // entry is kept (never removed), and the conflict says the array is not what the
-        // fragment asks.
+    fn an_array_other_than_allow_is_left_as_it_is_when_it_differs() {
+        // `write` is compared exactly (only `allow` is entry-wise): nothing is added to the
+        // person's array, and the conflict says it is not what the fragment asks.
         let o = merged("[role.x]\nwrite = [\"a\", \"extra\"]\n", "[role.x]\nwrite = [\"a\", \"b\"]\n");
-        let v: toml::Value = toml::from_str(&o.text).unwrap();
-        assert_eq!(v["role"]["x"]["write"].as_array().unwrap().len(), 3);
+        assert!(!o.changed && o.added.is_empty(), "{}", o.text);
         assert_eq!(o.conflicts.len(), 1, "{:?}", o.conflicts);
         assert_eq!(o.conflicts[0].path, "role.x.write");
+        // An ordered one (a connector's args), also within an inline table.
+        for (doc, frag) in [
+            ("[dev]\nargs = [\"/my/dev.py\"]\n", "[dev]\nargs = [\"/my/dev.py\", \"/kit/dev.py\"]\n"),
+            ("dev = { args = [\"-y\", \"a\"] }\n", "dev = { args = [\"b.js\"] }\n"),
+            ("[dev]\nargs = []\n", "[dev]\nargs = [\"a\"]\n"),
+        ] {
+            let o = merged(doc, frag);
+            assert_eq!(o.text, doc);
+            assert_eq!(o.conflicts.iter().map(|c| c.path.as_str()).collect::<Vec<_>>(), ["dev.args"]);
+        }
+    }
+
+    #[test]
+    fn an_added_element_takes_no_sub_table_of_another() {
+        let doc = "[[rule]]\nid = \"A\"\n\n[rule.sub]\nx = 1\n\n[other]\ny = 1\n";
+        for (frag, sub) in [("[[rule]]\nid = \"B\"\n", None), ("[new]\nz = 1\n\n[[rule]]\nid = \"B\"\n\n[rule.sub]\nx = 2\n", Some(2))] {
+            let o = merged(doc, frag);
+            let v: toml::Value = toml::from_str(&o.text).unwrap_or_else(|e| panic!("{e}: {}", o.text));
+            let rules = v["rule"].as_array().unwrap();
+            assert_eq!(rules.len(), 2, "{}", o.text);
+            assert_eq!(rules[0]["sub"]["x"].as_integer(), Some(1), "A keeps its own: {}", o.text);
+            assert_eq!(rules[1].get("sub").map(|s| s["x"].as_integer().unwrap()), sub, "{}", o.text);
+            assert_eq!(v["other"]["y"].as_integer(), Some(1));
+            assert!(o.conflicts.is_empty(), "{:?}", o.conflicts);
+            assert!(!merged(&o.text, frag).changed, "and not again");
+        }
+    }
+
+    #[test]
+    fn an_element_that_differs_only_in_a_sub_table_is_another_element() {
+        let doc = "[[rule]]\nd = \"A\"\n\n[rule.sub]\nx = 1\n";
+        let frag = "[[rule]]\nd = \"A\"\n\n[rule.sub]\nx = 2\n";
+        let o = merged(doc, frag);
+        let v: toml::Value = toml::from_str(&o.text).unwrap();
+        assert_eq!(v["rule"].as_array().unwrap().len(), 2, "{}", o.text);
+        assert!(o.conflicts.is_empty(), "{:?}", o.conflicts);
+        assert!(!merged(&o.text, frag).changed);
+        assert!(!merged(doc, doc).changed, "the same one is there already");
+    }
+
+    #[test]
+    fn an_edit_that_does_nothing_leaves_the_text_byte_for_byte() {
+        for doc in ["a = 1\r\n[t]\r\nb = 2\r\n", "\u{feff}a = 1\n", "a = 1"] {
+            let o = edit(doc, Some("a = 1\n"), &[Removal { path: vec!["none".into()], entry: None }]).unwrap();
+            assert!(!o.changed && o.text == doc, "{:?}", o.text);
+            let o = merged(doc, "a = 2\n");
+            assert!(!o.changed && o.text == doc && o.conflicts.len() == 1, "only a conflict: {:?}", o.text);
+        }
     }
 
     #[test]

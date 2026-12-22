@@ -22,7 +22,8 @@
           "request": { "enum": ["connections", "autonomy"], "description": "absent for the label request" },
           "file": { "type": "string" },
           "adopted": { "type": ["boolean", "null"] },
-          "text": { "type": "string", "description": "the TOML the kit requests be in that file" }
+          "text": { "type": "string", "description": "the TOML the kit requests be in that file" },
+          "missing": { "type": ["string", "null"], "description": "for autonomy: the requested rules the policy does not say yet, as TOML to propose (null: none); proposing text instead would double the others" }
         }
       }
     },

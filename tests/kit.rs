@@ -242,6 +242,30 @@ fn a_program_adopting_proposes_the_label_and_writes_only_what_is_the_operators()
 }
 
 #[test]
+fn status_says_which_rules_are_missing_and_not_the_ones_the_person_narrowed() {
+    let t = T::new();
+    let (ok, _, all) = t.cpt(&["kit", "install", t.kit.to_str().unwrap()], None);
+    assert!(ok, "{all}");
+    let of = |v: &Value| v["requests"].as_array().unwrap().iter().find(|r| r["request"] == "autonomy").cloned().unwrap();
+    let (_, v, _) = t.cpt(&["kit", "status", "software-factory", "--compartment", "company-b"], None);
+    let mut all: toml::Table = toml::from_str(of(&v)["missing"].as_str().unwrap()).unwrap();
+    let rules = all["rule"].as_array_mut().unwrap();
+    assert!(!rules.is_empty());
+    // The person has the first one, narrowed: only what is left is missing.
+    let first = rules.remove(0);
+    let left = rules.len();
+    let mut mine = first.as_table().unwrap().clone();
+    mine.insert("note".into(), "mine".into());
+    let policy = toml::Table::from_iter([("owner".to_owned(), "P".into()), ("rule".to_owned(), toml::Value::Array(vec![mine.into()]))]);
+    fs::write(t.config.join("autonomy.toml"), toml::to_string(&policy).unwrap()).unwrap();
+    let (_, v, _) = t.cpt(&["kit", "status", "software-factory", "--compartment", "company-b"], None);
+    let missing: toml::Table = of(&v)["missing"].as_str().map(|m| toml::from_str(m).unwrap()).unwrap_or_default();
+    let missing = missing.get("rule").and_then(|r| r.as_array()).cloned().unwrap_or_default();
+    assert_eq!(missing.len(), left);
+    assert!(!missing.contains(&first), "{missing:?}");
+}
+
+#[test]
 fn a_conflict_is_reported_and_nothing_overwritten_when_adopting() {
     let t = T::new();
     let kit = t.kit.to_str().unwrap();
@@ -253,9 +277,17 @@ fn a_conflict_is_reported_and_nothing_overwritten_when_adopting() {
         "compartment = \"company-b\"\n\n[recipe.fix]\ngoal = \"the person's own goal\"\nartifact = [\"work/fix/{sid}.md\"]\n",
     )
     .unwrap();
+    // Nor is connections.toml: the person's github is another server.
+    let conn = "[github]\nkind = \"connector\"\nurl = \"https://example.com/mcp/\"\n";
+    fs::write(t.config.join("connections.toml"), conn).unwrap();
     let (ok, v, all) = t.cpt(&["kit", "adopt", "software-factory", "--compartment", "company-b"], None);
-    assert!(ok, "{all}");
+    assert!(!ok, "a conflict is no success: {all}");
     let reqs = v["requests"].as_array().unwrap();
+    let connections = reqs.iter().find(|r| r["request"] == "connections").unwrap();
+    assert_eq!((connections["status"].as_str(), connections["conflicts"][0]["path"].as_str()), (Some("conflict"), Some("github.url")), "{all}");
+    assert_eq!(fs::read_to_string(t.config.join("connections.toml")).unwrap(), conn, "nothing of it written");
+    let next = v["next"].to_string();
+    assert!(next.contains("github.url") && next.contains("recipe.fix.goal"), "{next}");
     let label = reqs.iter().find(|r| r["request"] == "label").unwrap();
     assert_eq!(label["status"], "conflict", "{all}");
     assert!(label["conflicts"].as_array().unwrap().iter().any(|c| c["path"].as_str().unwrap().contains("recipe.fix.goal")), "{all}");
