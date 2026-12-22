@@ -53,7 +53,8 @@ const INSIDE: &[&str] = &[
 
 /// Context windows of the Claude models (platform.claude.com, models overview, 2026-12):
 /// id, input tokens, output tokens, USD per billion input tokens.
-/// https://platform.claude.com/docs/en/about-claude/pricing (2026-12-15)
+/// https://platform.claude.com/docs/en/about-claude/pricing (2026-12-23)
+/// The newest of a tier comes first: a role's `model_tier` takes the first that fits.
 const CLAUDE_MODELS: &[(&str, u64, u64, u64)] = &[
     ("claude-fable-5-2", 1_000_000, 128_000, 8_000),
     ("claude-fable-5-1", 1_000_000, 128_000, 10_000),
@@ -61,8 +62,10 @@ const CLAUDE_MODELS: &[(&str, u64, u64, u64)] = &[
     ("claude-mythos-5-2", 1_000_000, 128_000, 8_000),
     ("claude-mythos-5-1", 1_000_000, 128_000, 10_000),
     ("claude-mythos-5", 1_000_000, 128_000, 10_000),
+    ("claude-opus-5-6", 1_000_000, 128_000, 4_000),
     ("claude-opus-5-5", 1_000_000, 128_000, 4_000),
     ("claude-opus-5", 1_000_000, 128_000, 5_000),
+    ("claude-sonnet-5-6", 1_000_000, 128_000, 2_000),
     ("claude-sonnet-5-5", 1_000_000, 128_000, 2_000),
     ("claude-sonnet-5", 1_000_000, 128_000, 2_000),
     ("claude-haiku-5-5", 1_000_000, 128_000, 100),

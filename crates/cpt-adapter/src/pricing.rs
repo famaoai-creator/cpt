@@ -19,9 +19,9 @@
 //!
 //! Where the file gives no rate, cpt uses the rules a provider publishes, and names each
 //! rule it used (`derived`):
-//! * Claude (Anthropic's pricing page, read 2026-12-05): a five-minute cache write costs
+//! * Claude (Anthropic's pricing page, read 2026-12-23): a five-minute cache write costs
 //!   1.25 times the input rate, a one-hour write 2 times; a cache read 0.1 times, 0.05 on
-//!   Opus 5.5 and Sonnet 5.5, 0.025 on Fable and Mythos 5.1 and 5.2; Haiku 5.5 costs 5
+//!   Opus and Sonnet 5.5 and 5.6, 0.025 on Fable and Mythos 5.1 and 5.2; Haiku 5.5 costs 5
 //!   times as much for a call of more than 100,000 input tokens. Whatever the file says,
 //!   fast mode doubles every token rate, US-only inference adds a tenth, and a web search
 //!   costs $10 per thousand.
@@ -241,7 +241,7 @@ pub(crate) fn claude_cache_divisor(key: &str) -> u64 {
     let sk = skeleton(key);
     if ["fable52", "mythos52", "fable51", "mythos51"].iter().any(|x| sk.contains(x)) {
         40
-    } else if ["opus55", "sonnet55"].iter().any(|x| sk.contains(x)) {
+    } else if ["opus56", "sonnet56", "opus55", "sonnet55"].iter().any(|x| sk.contains(x)) {
         20
     } else {
         10
