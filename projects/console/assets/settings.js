@@ -277,7 +277,7 @@ const viewOnly = (E) => E.callout("info", L.viewOnly, L.viewOnlyHint);
 const list = (v) => (Array.isArray(v) ? v : String(v || "").split(/[,\n]/)).map((x) => String(x).trim()).filter(Boolean);
 // A dynamic choice can carry a clearer label without making that label the stored value.
 const choiceOf = (o) => (o && typeof o === "object" ? { value: String(o.value), label: String(o.label || o.value) } : { value: String(o), label: String(o) });
-const fmtTokens = (n) => (n == null ? "—" : n >= 1e6 ? `${(n / 1e6).toFixed(n % 1e6 ? 1 : 0)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
+const fmtTokens = (n) => (n == null ? "—" : n >= 1e6 ? `${(n / 1e6).toFixed(1).replace(/\.0$/, "")}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
 // Where a saved change stands: the three states, always beside what was changed.
 export function stateChip(E, state) {
   const tone = { draft: "neutral", waiting: "warning", effective: "success" }[state] || "neutral";

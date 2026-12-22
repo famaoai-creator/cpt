@@ -22,11 +22,7 @@ use std::path::{Component, Path};
 #[derive(Debug)]
 pub struct Agy;
 
-struct AgyModel {
-    id: &'static str,
-    context: u64,
-    output: u64,
-    tier: &'static str,
+struct AgyPrice {
     prompt: u64,
     completion: u64,
     cache_read: u64,
@@ -34,35 +30,82 @@ struct AgyModel {
     long_context_from: Option<u64>,
 }
 
+enum AgyModel {
+    Gemini {
+        id: &'static str,
+        context: u64,
+        output: u64,
+        tier: &'static str,
+        price: Option<AgyPrice>,
+    },
+    /// Partner Claude model: metadata and pricing come directly from `super::claude`.
+    Claude(&'static str),
+}
+
 impl AgyModel {
     const fn gemini4(id: &'static str, tier: &'static str, prompt: u64) -> Self {
-        Self {
+        Self::Gemini {
             id,
             context: 1_048_576,
             output: 65_536,
             tier,
-            prompt,
-            completion: prompt * 5,
-            cache_read: prompt / 20,
-            cache_write: prompt * 5 / 4,
-            long_context_from: None,
+            price: Some(AgyPrice { prompt, completion: prompt * 5, cache_read: prompt / 20, cache_write: prompt * 5 / 4, long_context_from: None }),
         }
     }
 
+    const fn orchestrator(id: &'static str, tier: &'static str) -> Self {
+        Self::Gemini { id, context: 1_048_576, output: 65_536, tier, price: None }
+    }
+
     const fn gemini3(id: &'static str, tier: &'static str, prompt: u64, completion: u64, long_context_from: Option<u64>) -> Self {
-        Self { id, context: 1_048_576, output: 65_536, tier, prompt, completion, cache_read: prompt / 10, cache_write: prompt, long_context_from }
+        Self::Gemini {
+            id,
+            context: 1_048_576,
+            output: 65_536,
+            tier,
+            price: Some(AgyPrice { prompt, completion, cache_read: prompt / 10, cache_write: prompt, long_context_from }),
+        }
+    }
+
+    fn limit(&self) -> ModelLimit {
+        match self {
+            Self::Gemini { id, context, output, tier, price } => ModelLimit {
+                model: (*id).into(),
+                context: *context,
+                output: Some(*output),
+                tier: Some((*tier).into()),
+                price: price.as_ref().map(|p| crate::pricing::ListPrice {
+                    prompt: p.prompt,
+                    completion: p.completion,
+                    cache_read: p.cache_read,
+                    cache_write: p.cache_write,
+                    cache_write_1h: None,
+                    long_context_from: p.long_context_from,
+                    long_scale_halves: None,
+                }),
+            },
+            Self::Claude(id) => super::claude::model_limit(id).expect("known partner Claude model"),
+        }
     }
 }
 
-// Antigravity CLI / Gemini API models (ai.google.dev/gemini-api/docs/pricing, 2026-12-16).
+// Antigravity CLI / Gemini API models (ai.google.dev/gemini-api/docs/pricing, 2026-12-23).
 // id, tier, prompt / completion / cache_read / cache_write (USD per billion tokens),
 // long_context_from (None = flat across 1M; Some(200_001) = 2x input/cache, 1.5x output above 200k).
 // The first model in each tier is the default for roles requesting that tier (`model_tier`).
 const AGY_MODELS: &[AgyModel] = &[
     AgyModel::gemini4("gemini-4-carbon", "deep", 4_000),
     AgyModel::gemini4("gemini-4-neon", "balanced", 3_000),
+    // Released 2026-12-18; succeeds Gemini 4 Hydrogen at the same price ($1.50/$7.50).
+    AgyModel::gemini4("gemini-helium", "fast", 1_500),
     AgyModel::gemini4("gemini-4-hydrogen", "fast", 1_500),
-    // Deprecated; routes to Gemini 4 Carbon at Carbon rates.
+    // Composite planner+executor modes; transcripts log each turn's actual model ID.
+    AgyModel::orchestrator("gemini-pro-orchestrator-neon", "balanced"),
+    AgyModel::orchestrator("gemini-pro-orchestrator", "deep"),
+    // Partner Claude models selectable in `agy models` (sourced from claude.rs).
+    AgyModel::Claude("claude-opus-5-5"),
+    AgyModel::Claude("claude-sonnet-5-5"),
+    // Retired 2026-12-15; routes to Gemini 4 Carbon at Carbon rates.
     AgyModel::gemini4("gemini-4-argon", "deep", 4_000),
     // Gemini 3.8 / 3.6 Flash introductory pricing through 2026-12-31 ($1.50/$7.50 from 2027-01-01).
     AgyModel::gemini3("gemini-3.8-flash", "fast", 750, 3_750, None),
@@ -212,11 +255,13 @@ impl Adapter for Agy {
             program_var: "CPT_AGY".into(),
             reserved_settings: strings(RESERVED),
             refusals: Refusals {
-                subcommands: strings(&["install", "mcp", "plugin", "plugins", "remote-control", "mic-serve", "update"]),
+                subcommands: strings(&["agentview", "install", "mcp", "plugin", "plugins", "remote-control", "mic-serve", "server", "update"]),
                 flags: strings(&[
                     "--add-dir",
                     "--agent",
                     "--dangerously-skip-permissions",
+                    "--hub",
+                    "--hub-port",
                     "--mode",
                     "--model",
                     "--effort",
@@ -225,6 +270,7 @@ impl Adapter for Agy {
                     "--remote-agent",
                     "--remote-control",
                     "--sandbox",
+                    "--server",
                     "--settings",
                     "--gemini_dir",
                     "--gemini-dir",
@@ -266,24 +312,7 @@ impl Adapter for Agy {
             // What the agent was seen to load at its start, by a probe (2026-12-10: a
             // codeword in each candidate file, the agent asked for the codewords it was given).
             instructions: strings(&["GEMINI.md", "AGENTS.md"]),
-            model_limits: AGY_MODELS
-                .iter()
-                .map(|m| ModelLimit {
-                    model: m.id.into(),
-                    context: m.context,
-                    output: Some(m.output),
-                    tier: Some(m.tier.into()),
-                    price: Some(crate::pricing::ListPrice {
-                        prompt: m.prompt,
-                        completion: m.completion,
-                        cache_read: m.cache_read,
-                        cache_write: m.cache_write,
-                        cache_write_1h: None,
-                        long_context_from: m.long_context_from,
-                        long_scale_halves: None,
-                    }),
-                })
-                .collect(),
+            model_limits: AGY_MODELS.iter().map(AgyModel::limit).collect(),
             // cpt's servers are in the mcp_config.json cpt writes; nothing else is loaded.
             mcp: Some(McpLoading::default()),
             // Conversations and transcripts; excludes OAuth tokens in antigravity-cli/.

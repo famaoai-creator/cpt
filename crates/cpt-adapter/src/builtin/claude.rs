@@ -101,6 +101,29 @@ fn claude_tier(model: &str) -> &'static str {
     }
 }
 
+fn limit_of(&(m, context, output, prompt, cache_divisor): &(&str, u64, u64, u64, u64)) -> ModelLimit {
+    ModelLimit {
+        model: m.into(),
+        context,
+        output: Some(output),
+        tier: Some(claude_tier(m).into()),
+        price: Some(crate::pricing::ListPrice {
+            prompt,
+            completion: prompt * 5,
+            cache_read: prompt / cache_divisor,
+            cache_write: prompt * 5 / 4,
+            cache_write_1h: Some(prompt * 2),
+            long_context_from: None,
+            long_scale_halves: None,
+        }),
+    }
+}
+
+/// Shared lookup so other adapters exposing partner Claude models stay in lockstep.
+pub(crate) fn model_limit(id: &str) -> Option<ModelLimit> {
+    CLAUDE_MODELS.iter().find(|(m, ..)| *m == id).map(limit_of)
+}
+
 /// The usage on one transcript line of Claude Code (also Claude Code's `result` events).
 pub fn claude_usage(v: &Value) -> Option<Usage> {
     let m = &v["message"];
@@ -202,24 +225,7 @@ impl Adapter for Claude {
                 ".claude/agents",
                 ".claude/commands",
             ]),
-            model_limits: CLAUDE_MODELS
-                .iter()
-                .map(|&(m, context, output, prompt, cache_divisor)| ModelLimit {
-                    model: m.into(),
-                    context,
-                    output: Some(output),
-                    tier: Some(claude_tier(m).into()),
-                    price: Some(crate::pricing::ListPrice {
-                        prompt,
-                        completion: prompt * 5,
-                        cache_read: prompt / cache_divisor,
-                        cache_write: prompt * 5 / 4,
-                        cache_write_1h: Some(prompt * 2),
-                        long_context_from: None,
-                        long_scale_halves: None,
-                    }),
-                })
-                .collect(),
+            model_limits: CLAUDE_MODELS.iter().map(limit_of).collect(),
             // Without --strict-mcp-config (kept off while the claude.ai connectors are), it also
             // starts the servers of .mcp.json files up to / and of its folder's .claude.json.
             mcp: Some(McpLoading {

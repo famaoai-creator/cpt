@@ -63,7 +63,7 @@ pub fn normalize_model(model: &str) -> String {
         }
     }
     if m.starts_with("gemini-") || m.starts_with("claude-") {
-        for suffix in ["-none", "-low", "-medium", "-high", "-xhigh", "-max"] {
+        for suffix in ["-none", "-minimal", "-low", "-medium", "-high", "-xhigh", "-max"] {
             if let Some(s) = m.strip_suffix(suffix) {
                 m = s.to_owned();
                 break;
