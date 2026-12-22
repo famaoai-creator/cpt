@@ -45,13 +45,18 @@ impl WasmModule {
         Self::load_abi(path, sha256, what, ABI_VERSION)
     }
 
-    /// Load a module speaking `expected_abi` (the adapter and driver wires version separately).
-    fn load_abi(path: &Path, sha256: &str, what: &'static str, expected_abi: u32) -> Result<Self, String> {
+    pub(super) fn verified_bytes(path: &Path, sha256: &str, what: &str) -> Result<Vec<u8>, String> {
         let bytes = cpt_client::files::read_file_at_most(path, MEMORY_BYTES as u64).map_err(|e| format!("cannot read {what} {}: {e}", path.display()))?;
         let got = crate::audit::sha256_hex(&bytes);
         if !got.eq_ignore_ascii_case(sha256) {
             return Err(format!("{what} {} has sha256 {got}, not the {sha256} its connection pins", path.display()));
         }
+        Ok(bytes)
+    }
+
+    /// Load a module speaking `expected_abi` (the adapter and driver wires version separately).
+    fn load_abi(path: &Path, sha256: &str, what: &'static str, expected_abi: u32) -> Result<Self, String> {
+        let bytes = Self::verified_bytes(path, sha256, what)?;
         let mut config = Config::default();
         config.consume_fuel(true);
         let engine = Engine::new(&config);

@@ -49,7 +49,8 @@ fn installed_from(config: &Path, conns: &crate::connect::Connections) -> Result<
             }
             crate::connect::Kind::Engine(e) => {
                 let command_pin = e.generation_registration.as_ref().and_then(|record| record.command_sha256.as_deref());
-                out.push(json!({ "kind": "engine", "id": name, "verb": format!("{:?}", e.verb).to_lowercase(), "command": e.command, "pinned": command_pin.is_some() || e.driver_sha256.is_some(), "sha256": command_pin }));
+                let pin = command_pin.or(e.driver_sha256.as_deref());
+                out.push(json!({ "kind": "engine", "id": name, "verb": format!("{:?}", e.verb).to_lowercase(), "command": e.command, "pinned": pin.is_some(), "sha256": pin }));
                 if let Some(d) = &e.driver {
                     out.push(
                         json!({ "kind": "driver", "id": format!("{name}/driver"), "file": d, "sha256": e.driver_sha256, "pinned": e.driver_sha256.is_some() }),
@@ -127,6 +128,19 @@ fn installed_from(config: &Path, conns: &crate::connect::Connections) -> Result<
     for x in &mut out {
         let class = POINTS.iter().find(|p| p.kind == x["kind"]).map(|p| p.class);
         x["class"] = json!(class);
+        // Configuration status only. Verification belongs to ext check.
+        if let Some(pinned) = x["pinned"].as_bool() {
+            let command = x.get("command").is_some_and(|c| c.is_string() || c.as_array().is_some_and(|a| !a.is_empty()));
+            x["pin_status"] = json!(if pinned {
+                "pinned"
+            } else if !command {
+                "not_applicable"
+            } else if matches!(x["kind"].as_str(), Some("channel" | "loop")) {
+                "unpinned"
+            } else {
+                "unsupported"
+            });
+        }
     }
     Ok(out)
 }
@@ -143,32 +157,26 @@ pub fn check(config: &Path) -> Result<(Vec<String>, Vec<String>), String> {
         if kind == "adapter" {
             continue;
         }
-        if x["pinned"] == false && x.get("command").is_some_and(|c| c.is_string() || c.as_array().is_some_and(|a| !a.is_empty())) {
-            if matches!(kind, "connector" | "gate" | "device" | "engine") {
-                unpinned.push(format!("{kind} '{id}': command pinning unsupported; protect the program and its directory"));
-                continue;
+        match x["pin_status"].as_str() {
+            Some("unsupported") => unpinned.push(format!("{kind} '{id}': command pinning unsupported; protect the program and its directory")),
+            Some("unpinned") => {
+                let file = if kind == "loop" { "loops.toml" } else { "channels.toml" };
+                unpinned.push(format!("{kind} '{id}': its program is not pinned; set sha256 in {file} after verifying the program"));
             }
-            unpinned.push(format!("{kind} '{id}': its program is not pinned (anyone who can change it changes what cpt runs)"));
+            _ => (),
         }
         if let (Some(sha), Some(prog)) = (x["sha256"].as_str(), x["command"][0].as_str()) {
             if let Err(e) = pin_holds(prog, sha) {
                 wrong.push(format!("{kind} '{id}': pin check failed: {e}"));
             }
         }
-        if let (Some(f), Some(sha)) = (x["file"].as_str(), x["sha256"].as_str()) {
-            let p = config.join(f);
-            match crate::runtime::sha256_file(&p) {
-                Ok(h) if h.eq_ignore_ascii_case(sha) => {
-                    let result = match kind {
-                        "driver" => crate::adapter::wasm::WasmDriver::load(&p, sha).map(drop),
-                        _ => Ok(()),
-                    };
-                    if let Err(e) = result {
-                        wrong.push(format!("{kind} '{id}': {e}"));
-                    }
+        // The driver loader hashes its own bounded input. Do not stream the
+        // same file a second time, especially before enforcing its size limit.
+        if kind == "driver" {
+            if let (Some(f), Some(sha)) = (x["file"].as_str(), x["sha256"].as_str()) {
+                if let Err(e) = crate::adapter::wasm::WasmDriver::load(&config.join(f), sha) {
+                    wrong.push(format!("{kind} '{id}': {e}"));
                 }
-                Ok(h) => wrong.push(format!("{kind} '{id}': {} is {h}, pinned {sha}", p.display())),
-                Err(e) => wrong.push(format!("{kind} '{id}': {e}")),
             }
         }
     }

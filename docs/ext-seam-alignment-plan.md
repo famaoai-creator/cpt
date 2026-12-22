@@ -67,6 +67,20 @@ inventory、ext check、run・ask・hook が使う resolve で判定を共有す
 - PostgreSQL / Aurora は契約に残す。複数ホスト運用などの要求があれば、DB・ロール分離、SQL 制限、同時消費、監査配信と復旧の試験を追加する。SQLite authorizer と同等の制約を確認するまで、未対応の指定は拒否する。
 - 任意 MCP の native intake pull はセッション外の起動、bridge、秘密注入、再試行の設計を別途行う。当面は loop、cpt act read、cpt intake put を組み合わせる。
 
+## 実装後の総合レビュー
+
+| 観点 | 再現した現象 | 対応と検証 |
+|---|---|---|
+| 機能・運用 | command に driver_sha256 を指定すると、実行ファイルを検査せず固定済みと表示した | WASM ドライバー以外への指定を拒否。ext list の pin_status と ext check の結果を区別し、設定の直し方を示す |
+| 並行性 | 同じ区画への12並列の保存で、一覧に2件しか残らない試行があった | 区画ごとに書き込みをロック。保存と削除を直列化し、すべての名前と値を確認する |
+| 障害復旧 | 一覧の解析エラーを返した後も値が置き換わっていた | 一覧を先に保存し、値の保存が失敗したら一覧を戻す。異なる保管先への同名上書きを拒否する |
+| 性能 | 別パスで共有する同一モジュールを接続ごとに再コンパイルしていた | 一覧検査では各パスのバイト列を照合し、確認済みの pin ごとにコンパイルを1回に限定。個別起動では選択したパスと別の pin の接続を検査する |
+| UX | 衝突の理由から相手の接続を特定できなかった | name と home_suffix を区別し、相手の接続と修正する設定ファイルを表示する |
+
+`python3 eval/wasm-aliases.py target/debug/cpt` で、同じ fixture を別パスに置き、CLI の起動を含めて各1回の予備実行後に5回の中央値を測る。macOS の debug ビルド、12接続の合成試験では、変更前（4c30761）から変更後にかけて ext check が 2262.4 ms から 524.0 ms、hook が 2352.0 ms から 216.1 ms になった。異なるモジュール12種や本番の応答時間は測っていない。
+
+秘密の一覧と値の保管先は別々の永続化先である。プロセスの強制終了で一覧に名前だけ残ることがある。復旧手順は[秘密の管理](reference/connections.md)を参照。形式モデルは保管先が失敗時に元の値を保持する前提で、電源断や外部保管先の応答喪失は扱わない。
+
 ## 検証とリリース
 
 `cargo fmt --all --check`、`cargo test`、`cargo clippy --all-targets`、`python3 docs/formal/check_all.py` を実行する。WASM fixture は [公式ツールチェーンの手順](extending.md) で7種を再生成し、旧版は保存する。変更告知は [docs/changes](changes/) に置く。PR では `python3 eval/core-churn.py` で中核の変更量を確認し、実機未確認の範囲を明記する。

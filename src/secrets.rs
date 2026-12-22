@@ -71,7 +71,7 @@ pub struct Item {
     pub added: u64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Names {
     items: Vec<Item>,
 }
@@ -211,6 +211,14 @@ impl Store {
         }
     }
 
+    // Stable across removal of the compartment's folder by close. Serialize
+    // read-modify-write of both the name index and the backend values.
+    fn writer(&self, id: &CompartmentId) -> Result<crate::platform::Locked, String> {
+        let parent = self.config_dir.join(crate::connect::SECRETS_DIR);
+        crate::platform::create_private_dir(&parent).map_err(|e| e.to_string())?;
+        crate::platform::queued_lock_file(&parent.join(format!(".{id}.lock")))
+    }
+
     fn private_dir(&self, id: &CompartmentId) -> Result<PathBuf, String> {
         let d = self.dir(id);
         crate::platform::create_private_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -238,12 +246,26 @@ impl Store {
     pub fn set(&self, id: &CompartmentId, name: &str, value: &str) -> Result<(), String> {
         valid_name(name)?;
         valid_value(value)?;
-        self.storage(id, self.backend).store(name, value)?;
-        let mut n = self.names(id)?;
+        let _lock = self.writer(id)?;
+        let previous = self.names(id)?;
+        if let Some(old) = previous.items.iter().find(|item| item.name == name && item.backend != self.backend) {
+            return Err(format!(
+                "secret '{name}' of '{id}' is in {}; remove it with cpt secret remove {id} {name} before changing stores",
+                old.backend.describe()
+            ));
+        }
+        // Persist the cleanup reference first. A crash may leave a name with
+        // no value, but close can always find a value already written.
+        let mut n = previous.clone();
         n.items.retain(|i| i.name != name);
         n.items.push(Item { name: name.to_owned(), backend: self.backend, added: crate::clock::now_unix() as u64 });
         n.items.sort_by(|a, b| a.name.cmp(&b.name));
-        self.save_names(id, &n)
+        self.save_names(id, &n)?;
+        if let Err(error) = self.storage(id, self.backend).store(name, value) {
+            self.save_names(id, &previous).map_err(|rollback| format!("{error}; cannot restore the secret index: {rollback}"))?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// The value of `name` of compartment `id`.
@@ -270,6 +292,11 @@ impl Store {
     /// Remove `name` of compartment `id`. `Ok(false)`: there was none.
     pub fn remove(&self, id: &CompartmentId, name: &str) -> Result<bool, String> {
         valid_name(name)?;
+        let _lock = self.writer(id)?;
+        self.remove_locked(id, name)
+    }
+
+    fn remove_locked(&self, id: &CompartmentId, name: &str) -> Result<bool, String> {
         let mut n = self.names(id)?;
         let listed = n.items.iter().find(|i| i.name == name).map(|i| i.backend);
         let mut gone = false;
@@ -285,9 +312,13 @@ impl Store {
 
     /// Remove every secret of compartment `id` (closing it). The names removed.
     pub fn remove_all(&self, id: &CompartmentId) -> Result<Vec<String>, String> {
-        let names: Vec<String> = self.list(id)?.into_iter().map(|i| i.name).collect();
+        let _lock = self.writer(id)?;
+        let names: Vec<String> = self.names(id)?.items.into_iter().map(|i| i.name).collect();
         for n in &names {
-            self.remove(id, n)?;
+            valid_name(n)?;
+        }
+        for n in &names {
+            self.remove_locked(id, n)?;
         }
         Ok(names)
     }

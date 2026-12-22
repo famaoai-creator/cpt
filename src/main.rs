@@ -1202,8 +1202,7 @@ fn hook_adapter(words: &[&str]) -> Option<Result<cpt::adapter::Handle, CptError>
         [name] => cpt::adapter::handle_by_name(name).map(Ok),
         ["llm", name] => Some((|| -> Result<cpt::adapter::Handle, CptError> {
             let config = config_dir().ok_or("HOME is not set")?;
-            let kind = cpt::connect::Connections::load(&config)?.kind(name).ok_or_else(|| format!("no connection '{name}'"))?;
-            Ok(cpt::adapter::resolve(&kind, &config)?)
+            Ok(cpt::adapter::of_llm(&config, name)?)
         })()),
         _ => None,
     }

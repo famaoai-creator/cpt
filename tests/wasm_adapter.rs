@@ -441,10 +441,22 @@ fn aliases_share_a_pin_but_distinct_modules_cannot_claim_either_identity() {
     let inv = adapter::inventory(Some(config));
     assert!(inv.errors.is_empty(), "{:?}", inv.errors);
     assert_eq!(inv.adapters.len(), adapter::all().len() + 2);
+    // A different file with the same declared pin must still be checked.
+    let alias_file = config.join("second.wasm");
+    let original = std::fs::read(&alias_file).unwrap();
+    std::fs::write(&alias_file, b"wrong bytes").unwrap();
+    let errors = cpt::ext::check(config).unwrap().0;
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("second"));
+    assert!(adapter::of_llm(config, "first").is_ok());
+    assert!(adapter::of_llm(config, "second").is_err());
+    std::fs::write(alias_file, original).unwrap();
     for b in [guest("third", "demo", ".separate"), guest("fourth", "separate", ".demo")] {
         std::fs::write(&file, format!("{a}{alias}{b}{other}")).unwrap();
         let inv = adapter::inventory(Some(config));
         assert_eq!(inv.errors.len(), 3, "{:?}", inv.errors);
+        let (field, peer) = if b.starts_with("[third]") { ("name", "third") } else { ("home_suffix", "fourth") };
+        assert!(inv.errors.iter().any(|e| e.contains("first") && e.contains(field) && e.contains(peer) && e.contains("connections.toml")), "{:?}", inv.errors);
         assert_eq!(inv.adapters.len(), adapter::all().len() + 1);
         assert_eq!(cpt::ext::check(config).unwrap().0.len(), 3);
         cpt::ext::accept(Some(&t.root), config, &t.state, "test").unwrap();

@@ -184,6 +184,10 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 | 登録時に固定 | generation extension のコマンド | 登録記録の `command_sha256` を照合 |
 | コマンド固定未対応 | connector、device、gate、直接指定の command engine | これらの設定にはコマンドの pin 欄がないため、実行ファイルと親フォルダの書き込み権限を管理 |
 
+`cpt ext list` の `pin_status` は設定を表します。固定値がある場合は `pinned`、設定可能で未指定なら `unpinned`、コマンド固定に未対応なら `unsupported`、URL 接続など対象のコマンドがなければ `not_applicable` です。従来の `pinned` も残ります。WASM ドライバーを使う engine の `sha256` は、対応する driver と同じモジュールの固定値です。実際のファイルとの一致は `cpt ext check` で確認してください。`driver_sha256` は WASM ドライバー専用で、直接コマンドと組み込みドライバーには指定できません。
+
+同じモジュールを別パスから使う場合も、一覧の検査では各パスのバイト列を照合します。同一検査中に限り、同じ SHA-256 と確認できたもののコンパイル結果を共有します。個別起動では指定パスを必ず検証し、異なる pin の接続と名前・接尾辞を照合します。
+
 - **固定の確認**　`cpt ext check` は不一致や読み込み失敗をエラーにし、任意の未設定（`not pinned`）と未対応（`unsupported`）を区別して知らせます。コマンドの固定は先頭のプログラムが対象です。スクリプトはシバンを付けて直接実行してください。受け入れ済みの拡張の許可がプログラムを名前だけで書いているときは、`warnings` に書き直す絶対パスを出します（終了コードは変えません）。
 - **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は <!-- governed -->`connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/`、`doubtful.toml`、`kits-local/`、`loops.toml`、`kit-indexes.toml`、`proof-solvers.toml`、`generation-extensions/`、`updates.toml`<!-- /governed --> です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
   - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。
