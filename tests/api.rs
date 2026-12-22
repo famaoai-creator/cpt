@@ -273,6 +273,23 @@ fn api_diagnostics_explain_the_failure_without_echoing_the_response() {
     }
 }
 
+/// Claude 5.6 refuses earlier thinking once the tools or instructions before it changed: the
+/// person is told that, and what to do, in cpt's words.
+#[test]
+fn a_resumed_conversation_whose_tools_changed_says_how_to_go_on() {
+    let (port, _) = serve_status("400 Bad Request", |_| {
+        json!({"type":"error","error":{"type":"invalid_request_error","message":
+            "messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation. private-response-marker"}})
+    });
+    let t = T::new(&format!(
+        "[b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"claude-opus-5-6\"\nsettings = {{ protocol = \"anthropic\", url = \"http://localhost:{port}\" }}\n"
+    ));
+    let (ok, out, err) = t.cpt_raw(&["ask", "--llm", "b-api", "go on"]);
+    let said = format!("{out}{err}");
+    assert!(!ok && said.contains("new conversation") && said.contains("prefix_mismatch_behavior"), "{said}");
+    assert!(!said.contains("private-response-marker"), "{said}");
+}
+
 #[test]
 fn an_openai_style_api_works_the_same_way() {
     let (port, seen) = serve(openai);

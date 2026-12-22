@@ -445,7 +445,8 @@ impl Agent {
                         return self.protocol.decode(&out);
                     }
                     if !matches!(status, 408 | 409 | 429 | 500..=599) || attempt == 4 {
-                        return Err(self.protocol.http_error(status));
+                        let said = crate::webread::body_text(resp.body_mut(), 64 << 10).unwrap_or_default();
+                        return Err(self.protocol.http_error(status, &said));
                     }
                     let retry_after = resp.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
                     drop(resp);

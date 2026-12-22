@@ -94,16 +94,9 @@ pub trait Protocol: Send + Sync {
         }
         Ok(value)
     }
-    fn http_error(&self, status: u16) -> String {
-        let hint = match status {
-            401 | 403 => "check credentials and model access",
-            404 => "check the endpoint and model",
-            413 => "reduce the request size",
-            429 => "check quota and rate limits",
-            500..=599 => "check service availability",
-            _ => "check the model and connection settings",
-        };
-        format!("API HTTP {status}: {hint}")
+    /// `body` is the answer (empty when it could not be read): looked at, never quoted.
+    fn http_error(&self, status: u16, _body: &str) -> String {
+        http_hint(status)
     }
     /// The call's headers, the key (if any) among them as `c.auth` says.
     fn headers(&self, c: &Endpoint, key: Option<&str>) -> Vec<(String, String)>;
@@ -115,6 +108,19 @@ pub trait Protocol: Send + Sync {
     fn results(&self, done: &[(Call, String, bool)]) -> Vec<Value>;
     /// One answer, read: `conversation` and `run` (the `cpt run` launch) go into its usage.
     fn reply(&self, v: &Value, conversation: &str, now: i64, run: Option<String>) -> Result<Reply, String>;
+}
+
+/// What to check for an HTTP status.
+fn http_hint(status: u16) -> String {
+    let hint = match status {
+        401 | 403 => "check credentials and model access",
+        404 => "check the endpoint and model",
+        413 => "reduce the request size",
+        429 => "check quota and rate limits",
+        500..=599 => "check service availability",
+        _ => "check the model and connection settings",
+    };
+    format!("API HTTP {status}: {hint}")
 }
 
 /// The protocols, by the names an `api` connection gives (`settings.protocol`).
@@ -174,6 +180,16 @@ impl Protocol for Anthropic {
         base_headers(c, &[("anthropic-version", "2026-10-21")], key)
     }
 
+    fn http_error(&self, status: u16, body: &str) -> String {
+        // The one error Anthropic says to tell by its text (it has no code of its own).
+        if status == 400 && body.contains("The block is bound to a different conversation") {
+            return "API HTTP 400: the tools or instructions changed since this conversation's earlier answers, and the model does not take its thinking \
+                    back then. Start a new conversation, or let the API drop that thinking (prefix_mismatch_behavior: docs/reference/agents.md#api)"
+                .into();
+        }
+        http_hint(status)
+    }
+
     fn results(&self, done: &[(Call, String, bool)]) -> Vec<Value> {
         vec![json!({ "role": "user", "content": done.iter().map(|(c, out, err)| json!({
             "type": "tool_result", "tool_use_id": c.id, "content": out, "is_error": err,
@@ -228,6 +244,11 @@ impl Protocol for Anthropic {
         let refused = match stop {
             "refusal" => Some("the model declined the request".into()),
             "max_tokens" | "model_context_window_exceeded" => Some(TRUNCATED.into()),
+            // Claude 5.6 and later, with a schema in the connection's `body`: HTTP 200, but the
+            // text or the tool calls may be cut off.
+            "schema_enforcement_failed" => {
+                Some("the model's output did not match the requested schema: try again or simplify the schema. No calls from this reply ran.".into())
+            }
             _ => None,
         };
         // `compaction`: paused after a summary (pause_after_compaction); asked again.
@@ -325,6 +346,7 @@ mod tests {
         let tool = json!({"type":"tool_use","id":"one","name":"Write","input":{}});
         for (stop, content) in [
             ("max_tokens", json!([tool])),
+            ("schema_enforcement_failed", json!([tool])),
             ("tool_use", json!([tool, tool])),
             ("tool_use", json!([])),
             ("tool_use", json!([{"type":"tool_use","name":"Write","input":{}}])),

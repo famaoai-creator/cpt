@@ -14,14 +14,16 @@
 //!
 //! A model is found by its id, an alias, or else the longest id or alias its name contains
 //! once both are stripped to letters and digits (`claude-opus-5-5-20261101` and "Claude
-//! Opus 5.5" both find `claude-opus-5-5`). A model found nowhere, or one whose tokens need a
-//! cache rate the file does not give, has no price: cpt says so rather than guess.
+//! Opus 5.5" both find `claude-opus-5-5`). An id that is another model's in the adapters'
+//! tables does not stand for a newer one they also list ([`Prices::find`]). A model found
+//! nowhere, or one whose tokens need a cache rate the file does not give, has no price: cpt
+//! says so rather than guess.
 //!
 //! Where the file gives no rate, cpt uses the rules a provider publishes, and names each
 //! rule it used (`derived`):
-//! * Claude (Anthropic's pricing page, read 2026-12-05): a five-minute cache write costs
+//! * Claude (Anthropic's pricing page, read 2026-12-23): a five-minute cache write costs
 //!   1.25 times the input rate, a one-hour write 2 times; a cache read 0.1 times, 0.05 on
-//!   Opus 5.5 and Sonnet 5.5, 0.025 on Fable and Mythos 5.1 and 5.2; Haiku 5.5 costs 5
+//!   Opus and Sonnet 5.5 and 5.6, 0.025 on Fable and Mythos 5.1 and 5.2; Haiku 5.5 costs 5
 //!   times as much for a call of more than 100,000 input tokens. Whatever the file says,
 //!   fast mode doubles every token rate, US-only inference adds a tenth, and a web search
 //!   costs $10 per thousand.
@@ -178,7 +180,7 @@ impl Tokens {
     }
 }
 
-fn skeleton(s: &str) -> String {
+pub(crate) fn skeleton(s: &str) -> String {
     s.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect()
 }
 
@@ -210,15 +212,20 @@ impl Entry {
 
 /// Resolve a model against the supplied registry, preferring exact ids, then aliases.
 pub fn find<'a>(models: &'a BTreeMap<String, Entry>, aliases: &'a BTreeMap<String, String>, model: &str) -> Option<&'a str> {
+    lookup(models, aliases, model).map(|(_, target)| target)
+}
+
+/// [`find`], with the id or alias that matched before the entry it stands for.
+fn lookup<'a>(models: &'a BTreeMap<String, Entry>, aliases: &'a BTreeMap<String, String>, model: &str) -> Option<(&'a str, &'a str)> {
     let id = model.trim();
     if id.is_empty() {
         return None;
     }
     if let Some((k, _)) = models.get_key_value(id) {
-        return Some(k);
+        return Some((k, k));
     }
-    if let Some(t) = aliases.get(id).filter(|t| models.contains_key(*t)) {
-        return Some(t);
+    if let Some((k, t)) = aliases.get_key_value(id).filter(|(_, t)| models.contains_key(*t)) {
+        return Some((k, t));
     }
     let sk = skeleton(id);
     // Preserve the stable tie order (models before aliases, then map order).
@@ -234,18 +241,7 @@ pub fn find<'a>(models: &'a BTreeMap<String, Entry>, aliases: &'a BTreeMap<Strin
     }
     let key = best?;
     let target = if models.contains_key(key) { key } else { aliases.get(key)? };
-    models.get_key_value(target).map(|(k, _)| k.as_str())
-}
-
-pub(crate) fn claude_cache_divisor(key: &str) -> u64 {
-    let sk = skeleton(key);
-    if ["fable52", "mythos52", "fable51", "mythos51"].iter().any(|x| sk.contains(x)) {
-        40
-    } else if ["opus55", "sonnet55"].iter().any(|x| sk.contains(x)) {
-        20
-    } else {
-        10
-    }
+    models.get_key_value(target).map(|(k, _)| (key.as_str(), k.as_str()))
 }
 
 /// Price a resolved registry entry. Missing rates stay unknown.
@@ -276,7 +272,7 @@ pub fn cost(key: &str, e: &Entry, currency: &str, t: &Tokens, mode: Mode) -> Opt
             derived.push("Claude 1h cache write: 2x input");
         }
         if r.cache_read.is_none() && t.cache_read > 0 {
-            r.cache_read = Some(r.prompt / claude_cache_divisor(key) as f64);
+            r.cache_read = Some(r.prompt / crate::builtin::claude::claude_cache_divisor(key) as f64);
             derived.push("Claude cache read: the model's published multiplier");
         }
         if mode.speed == Some("fast") {
@@ -446,12 +442,19 @@ impl Prices {
         self
     }
 
-    /// The registry's id for `model`, if it has one.
+    /// The registry's id for `model`, if it has one, or else the adapters'. A registry entry
+    /// found only because `model`'s name contains another listed model's id (`claude-opus-5` in
+    /// `claude-opus-5-6`) is that other model's price: the adapters' own entry goes first.
     pub fn find(&self, model: &str) -> Option<&str> {
-        find(&self.models, &self.aliases, model).or_else(|| {
-            let id = self.aliases.get(model.trim()).map(String::as_str).unwrap_or(model);
-            self.defaults.get_key_value(&crate::builtin::normalize_model(id)).map(|(key, _)| key.as_str())
-        })
+        let id = self.aliases.get(model.trim()).map(String::as_str).unwrap_or(model);
+        let listed = self.defaults.get_key_value(&crate::builtin::normalize_model(id)).map(|(key, _)| key.as_str());
+        match lookup(&self.models, &self.aliases, model) {
+            Some((matched, target)) => match listed {
+                Some(own) if matched != model.trim() && matched != own && self.defaults.contains_key(matched) => Some(own),
+                _ => Some(target),
+            },
+            None => listed,
+        }
     }
 
     /// What `t` costs with `model`, in the registry's currency; `None`: no price.

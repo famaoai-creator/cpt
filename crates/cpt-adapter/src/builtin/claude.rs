@@ -52,31 +52,43 @@ const INSIDE: &[&str] = &[
 ];
 
 /// Context windows of the Claude models (platform.claude.com, models overview, 2026-12):
-/// id, input tokens, output tokens, USD per billion input tokens.
-/// https://platform.claude.com/docs/en/about-claude/pricing (2026-12-15)
-const CLAUDE_MODELS: &[(&str, u64, u64, u64)] = &[
-    ("claude-fable-5-2", 1_000_000, 128_000, 8_000),
-    ("claude-fable-5-1", 1_000_000, 128_000, 10_000),
-    ("claude-fable-5", 1_000_000, 128_000, 10_000),
-    ("claude-mythos-5-2", 1_000_000, 128_000, 8_000),
-    ("claude-mythos-5-1", 1_000_000, 128_000, 10_000),
-    ("claude-mythos-5", 1_000_000, 128_000, 10_000),
-    ("claude-opus-5-5", 1_000_000, 128_000, 4_000),
-    ("claude-opus-5", 1_000_000, 128_000, 5_000),
-    ("claude-sonnet-5-5", 1_000_000, 128_000, 2_000),
-    ("claude-sonnet-5", 1_000_000, 128_000, 2_000),
-    ("claude-haiku-5-5", 1_000_000, 128_000, 100),
-    ("claude-opus-4-8", 1_000_000, 128_000, 5_000),
-    ("claude-opus-4-7", 1_000_000, 128_000, 5_000),
-    ("claude-opus-4-6", 1_000_000, 128_000, 5_000),
-    ("claude-sonnet-4-6", 1_000_000, 128_000, 3_000),
-    ("claude-opus-4-5", 200_000, 64_000, 5_000),
-    ("claude-opus-4-1", 200_000, 32_000, 15_000),
-    ("claude-opus-4", 200_000, 32_000, 15_000),
-    ("claude-sonnet-4-5", 200_000, 64_000, 3_000),
-    ("claude-sonnet-4", 200_000, 64_000, 3_000),
-    ("claude-haiku-4-5", 200_000, 64_000, 1_000),
+/// id, input tokens, output tokens, USD per billion input tokens, and what a cache read's rate
+/// is the input rate divided by.
+/// https://platform.claude.com/docs/en/about-claude/pricing (2026-12-23)
+/// The newest of a tier comes first: a role's `model_tier` takes the first that fits.
+const CLAUDE_MODELS: &[(&str, u64, u64, u64, u64)] = &[
+    ("claude-fable-5-2", 1_000_000, 128_000, 8_000, 40),
+    ("claude-fable-5-1", 1_000_000, 128_000, 10_000, 40),
+    ("claude-fable-5", 1_000_000, 128_000, 10_000, 10),
+    ("claude-mythos-5-2", 1_000_000, 128_000, 8_000, 40),
+    ("claude-mythos-5-1", 1_000_000, 128_000, 10_000, 40),
+    ("claude-mythos-5", 1_000_000, 128_000, 10_000, 10),
+    ("claude-opus-5-6", 1_000_000, 128_000, 4_000, 20),
+    ("claude-opus-5-5", 1_000_000, 128_000, 4_000, 20),
+    ("claude-opus-5", 1_000_000, 128_000, 5_000, 10),
+    ("claude-sonnet-5-6", 1_000_000, 128_000, 2_000, 20),
+    ("claude-sonnet-5-5", 1_000_000, 128_000, 2_000, 20),
+    ("claude-sonnet-5", 1_000_000, 128_000, 2_000, 10),
+    ("claude-haiku-5-5", 1_000_000, 128_000, 100, 10),
+    ("claude-opus-4-8", 1_000_000, 128_000, 5_000, 10),
+    ("claude-opus-4-7", 1_000_000, 128_000, 5_000, 10),
+    ("claude-opus-4-6", 1_000_000, 128_000, 5_000, 10),
+    ("claude-sonnet-4-6", 1_000_000, 128_000, 3_000, 10),
+    ("claude-opus-4-5", 200_000, 64_000, 5_000, 10),
+    ("claude-opus-4-1", 200_000, 32_000, 15_000, 10),
+    ("claude-opus-4", 200_000, 32_000, 15_000, 10),
+    ("claude-sonnet-4-5", 200_000, 64_000, 3_000, 10),
+    ("claude-sonnet-4", 200_000, 64_000, 3_000, 10),
+    ("claude-haiku-4-5", 200_000, 64_000, 1_000, 10),
 ];
+
+/// The divisor of `key`'s cache reads: that of the longest listed id its name contains, or the
+/// usual tenth.
+pub(crate) fn claude_cache_divisor(key: &str) -> u64 {
+    let key = crate::pricing::skeleton(key);
+    let listed = CLAUDE_MODELS.iter().filter(|m| key.contains(&crate::pricing::skeleton(m.0)));
+    listed.max_by_key(|m| m.0.len()).map_or(10, |m| m.4)
+}
 
 /// Where a Claude model sits: Haiku is the fast one, Sonnet the balanced one, the rest deep.
 fn claude_tier(model: &str) -> &'static str {
@@ -192,7 +204,7 @@ impl Adapter for Claude {
             ]),
             model_limits: CLAUDE_MODELS
                 .iter()
-                .map(|&(m, context, output, prompt)| ModelLimit {
+                .map(|&(m, context, output, prompt, cache_divisor)| ModelLimit {
                     model: m.into(),
                     context,
                     output: Some(output),
@@ -200,7 +212,7 @@ impl Adapter for Claude {
                     price: Some(crate::pricing::ListPrice {
                         prompt,
                         completion: prompt * 5,
-                        cache_read: prompt / crate::pricing::claude_cache_divisor(m),
+                        cache_read: prompt / cache_divisor,
                         cache_write: prompt * 5 / 4,
                         cache_write_1h: Some(prompt * 2),
                         long_context_from: None,
