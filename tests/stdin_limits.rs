@@ -46,8 +46,9 @@ fn a_request_on_stdin_over_1_mib_is_refused_not_cut() {
     c.args(["label", "check", "a"]);
     let o = with_input(c, &request_of_len(label, MIB));
     assert!(o.status.success(), "{}", all(&o));
-    let commands: [(&[&str], &str); 5] = [
+    let commands: [(&[&str], &str); 6] = [
         (&["label", "check", "a"], "cpt label check"),
+        (&["label", "edit", "a"], "cpt label edit"),
         (&["label", "set", "a"], "cpt label set"),
         (&["label", "propose", "a"], "cpt label propose"),
         (&["connections", "check"], "cpt connections check"),

@@ -672,12 +672,65 @@ pub fn config_put(
     if_sha256: Option<&str>,
     by: &str,
 ) -> Result<Value, crate::CptError> {
+    // What is not a governed file is refused before the text is even read, as it always was.
     let _ = governed_path(config, file)?;
     if text.len() > MAX_CONFIG_TEXT {
         return Err(crate::CptError::usage(format!("{file}: larger than 1 MiB")));
     }
     check_config_text(file, text).map_err(|e| crate::CptError::usage(format!("{file}: not written, cpt would not read it: {e}")))?;
-    // One writer at a time from the check to the rename: two with the same `if_sha256`
+    let text = text.to_owned();
+    config_write(root, config, state, file, if_sha256, by, move |_| Ok((text.clone(), None)))
+}
+
+/// Change one operator's file by parts (`cpt config put` given `merge` and `remove` instead
+/// of `text`): the fragment merged into what the file says now — computed under the file's
+/// lock, so a change made since the caller read it is merged with, not lost — and the keys
+/// or array entries the removals name taken away. Add-only and idempotent; what the file
+/// already says differently is never overwritten but comes back in `conflicts` (the write
+/// stands for the rest), unless `if_no_conflict`: then nothing at all is written while there
+/// is one, so a caller never leaves a file half changed. Same check, gate, sha256 and acceptance as the whole-text write.
+#[allow(clippy::too_many_arguments)] // as config_put, whose write path it is
+pub fn config_merge(
+    root: Option<&Path>,
+    config: &Path,
+    state: &Path,
+    file: &str,
+    fragment: Option<&str>,
+    removals: &[crate::merge::Removal],
+    if_sha256: Option<&str>,
+    if_no_conflict: bool,
+    by: &str,
+) -> Result<Value, crate::CptError> {
+    let fragment = fragment.map(str::to_owned);
+    let removals = removals.to_vec();
+    config_write(root, config, state, file, if_sha256, by, move |current| {
+        let current = std::str::from_utf8(current).map_err(|_| "it is not UTF-8 text now, so nothing merges into it: write it whole".to_owned())?;
+        let mut outcome = crate::merge::edit(current, fragment.as_deref(), &removals)?;
+        if if_no_conflict && !outcome.conflicts.is_empty() {
+            outcome = crate::merge::Outcome { text: current.to_owned(), conflicts: outcome.conflicts, ..Default::default() };
+        }
+        if outcome.text.len() > MAX_CONFIG_TEXT {
+            return Err("larger than 1 MiB merged: shorten it".to_owned());
+        }
+        let text = std::mem::take(&mut outcome.text);
+        Ok((text, Some(outcome)))
+    })
+}
+
+/// The write every change of an operator's file through cpt shares: under the one lock, the
+/// file's bytes as they are read now (none: no file) are given to `make` for the new text (the whole text as given, or
+/// the merge computed here), which is checked as cpt reads the file, gated, and written.
+fn config_write(
+    root: Option<&Path>,
+    config: &Path,
+    state: &Path,
+    file: &str,
+    if_sha256: Option<&str>,
+    by: &str,
+    make: impl FnOnce(&[u8]) -> Result<(String, Option<crate::merge::Outcome>), String>,
+) -> Result<Value, crate::CptError> {
+    let _ = governed_path(config, file)?;
+    // One writer at a time from the read to the rename: two with the same `if_sha256`
     // would both pass the check otherwise, and the later rename would drop the earlier change.
     let _lock = config_lock(state)?;
     let p = governed_path(config, file)?;
@@ -691,8 +744,16 @@ pub fn config_put(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", p.display()).into()),
     };
+    let (text, outcome) = make(was.as_deref().unwrap_or_default()).map_err(|e| crate::CptError::usage(format!("{file}: not written: {e}")))?;
+    if text.len() > MAX_CONFIG_TEXT {
+        return Err(crate::CptError::usage(format!("{file}: larger than 1 MiB")));
+    }
+    check_config_text(file, &text).map_err(|e| crate::CptError::usage(format!("{file}: not written, cpt would not read it: {e}")))?;
     let was_sha = was.as_deref().map(crate::audit::sha256_hex).unwrap_or_default();
-    let sha256 = crate::audit::sha256_hex(text.as_bytes());
+    // A merge that changes nothing writes nothing (idempotent: no write, no audit line, and
+    // no file made where there is none); the whole-text write stands as given, as it always has.
+    let merged_away = outcome.as_ref().is_some_and(|o| !o.changed);
+    let sha256 = if merged_away { was_sha.clone() } else { crate::audit::sha256_hex(text.as_bytes()) };
     // What the operator declared programs may not change: the gate's `config` point, with
     // the gate.cedar there is now (a write cannot lift the forbid that stops it).
     if let Some(reason) = config_forbidden(config, file, by, was.is_some(), &was_sha, &sha256)? {
@@ -713,25 +774,33 @@ pub fn config_put(
             )));
         }
     }
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
-    }
-    // A program (kits/<k>/bin/...) keeps the mode it had: the new text is written 0600.
-    let mode = was.as_ref().and_then(|_| std::fs::symlink_metadata(&p).ok().filter(|m| !m.file_type().is_symlink())).map(|m| m.permissions());
-    crate::intake::write_whole(&p, text.as_bytes())?;
-    if let Some(m) = mode {
-        std::fs::set_permissions(&p, m).map_err(|e| format!("{}: {e}", p.display()))?;
-    }
-    // Who changed which file, from what to what: in the log as every change of cpt's is.
-    if let Some(root) = root {
-        crate::audit::append(
-            root,
-            &json!({ "tool": "cpt config", "access": "ext", "allowed": true, "event": "config-written", "file": file, "was_sha256": was_sha, "sha256": sha256, "by": by }),
-        )?;
+    if !merged_away {
+        if let Some(d) = p.parent() {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+        }
+        // A program (kits/<k>/bin/...) keeps the mode it had: the new text is written 0600.
+        let mode = was.as_ref().and_then(|_| std::fs::symlink_metadata(&p).ok().filter(|m| !m.file_type().is_symlink())).map(|m| m.permissions());
+        crate::intake::write_whole(&p, text.as_bytes())?;
+        if let Some(m) = mode {
+            std::fs::set_permissions(&p, m).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+        // Who changed which file, from what to what: in the log as every change of cpt's is.
+        if let Some(root) = root {
+            crate::audit::append(
+                root,
+                &json!({ "tool": "cpt config", "access": "ext", "allowed": true, "event": "config-written", "file": file, "was_sha256": was_sha, "sha256": sha256, "by": by }),
+            )?;
+        }
     }
     let state_word =
         files(config, state).into_iter().find(|f| f["file"] == file).and_then(|f| f["state"].as_str().map(str::to_owned)).unwrap_or_else(|| "added".into());
-    Ok(json!({ "file": file, "path": p, "sha256": sha256, "state": state_word, "written": true }))
+    let mut answer = json!({ "file": file, "path": p, "sha256": sha256, "state": state_word, "written": !merged_away });
+    if let Some(o) = outcome {
+        answer["added"] = json!(o.added);
+        answer["removed"] = json!(o.removed);
+        answer["conflicts"] = json!(o.conflicts);
+    }
+    Ok(answer)
 }
 
 #[cfg(test)]

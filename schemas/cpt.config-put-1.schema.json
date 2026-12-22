@@ -1,14 +1,10 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.config-put/1",
-  "title": "A request to write one of the operator's files: `cpt config put` reads it (stdin, or --in <file>) from an operator's program, checks the text as cpt reads that file, writes it whole and answers cpt.config-put/1 ({file, path, sha256, state, written}). The file then waits for the person's cpt ext accept.",
+  "title": "A request to write one of the operator's files: `cpt config put` reads it (stdin, or --in <file>) from an operator's program, checks the text as cpt reads that file, writes it and answers cpt.config-put/1 ({file, path, sha256, state, written}). The file then waits for the person's cpt ext accept. The change is either the whole text, or the edit form (merge, remove): a TOML fragment merged into the file as it is under its lock — add-only, idempotent, what the file already says differently answered as conflicts and never overwritten — with keys or array entries taken away; the answer then adds added, removed and conflicts, and written is false when the merge changes nothing.",
   "x-owner": "core",
   "type": "object",
-  "required": [
-    "schema",
-    "file",
-    "text"
-  ],
+  "required": ["schema", "file"],
   "properties": {
     "schema": {
       "const": "cpt.config-put/1"
@@ -19,7 +15,29 @@
     },
     "text": {
       "type": "string",
-      "maxLength": 1048576
+      "maxLength": 1048576,
+      "description": "the whole new text; or the edit form instead (exactly one of the two)"
+    },
+    "merge": {
+      "type": "string",
+      "description": "a TOML fragment merged into the file as it is: add-only, idempotent"
+    },
+    "remove": {
+      "type": "array",
+      "description": "keys (path) or array entries (path and entry) taken away before the merge: remove-then-merge is a replacement",
+      "items": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "array", "items": { "type": "string" } },
+          "entry": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "if_no_conflict": {
+      "type": "boolean",
+      "description": "with the edit form: write nothing at all while the file says something of the fragment differently (written false, the conflicts answered). Absent or false: the rest is written"
     },
     "if_sha256": {
       "type": "string",

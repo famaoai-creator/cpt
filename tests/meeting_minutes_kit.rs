@@ -125,6 +125,65 @@ fn installing_the_kit_needs_the_minutes_format_in_the_compartment_and_takes_the_
     }
 }
 
+/// The plan's end-to-end: a fresh compartment adopts meeting-minutes and reaches
+/// `cpt kit status`'s exit code 0 without a label edited by hand.
+#[test]
+fn adopting_meeting_minutes_reaches_status_zero_without_editing_toml_by_hand() {
+    let t = T::new();
+    let (ok, _, all) = t.cpt(&["kit", "install", kit_dir().to_str().unwrap()]);
+    assert!(ok, "{all}");
+    // The person adopts: the label is merged in (they may write it); nothing else is asked.
+    let o = tree::cpt()
+        .args(["kit", "adopt", "meeting-minutes", "--compartment", "example-co"])
+        .current_dir(&t.root)
+        .stdin(Stdio::null())
+        .env("HOME", &t.base)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONSOLE_GRANT", tree::console_grant(&t.state, &t.root))
+        .output()
+        .unwrap();
+    let all = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(o.status.success(), "{all}");
+    let v: Value = serde_json::from_str(&String::from_utf8_lossy(&o.stdout)).unwrap_or(Value::Null);
+    let reqs = v["requests"].as_array().unwrap();
+    assert_eq!(reqs.len(), 1, "only the label: {all}");
+    assert_eq!(reqs[0]["status"], "applied", "{all}");
+    let label = fs::read_to_string(t.root.join("b/.label.toml")).unwrap();
+    assert!(label.contains("[intake.transcripts]") && label.contains("[recipe.minutes]") && label.contains("compartment = \"example-co\""), "{label}");
+    // The required definition (the kit's example) and the acceptance of the operator's files.
+    let c = cpt::CompartmentId::new("example-co").unwrap();
+    let example = fs::read_to_string(kit_dir().join("examples/minutes-format.toml")).unwrap();
+    cpt::defs::put(&t.root, &c, &example, cpt::defs::Put::Add, "person:me").unwrap();
+    let o = tree::cpt()
+        .args(["ext", "accept"])
+        .current_dir(&t.root)
+        .stdin(Stdio::null())
+        .env("HOME", &t.base)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONSOLE_GRANT", tree::console_grant(&t.state, &t.root))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    // Status exits 0 now.
+    let (ok, v, all) = t.cpt(&["kit", "status", "meeting-minutes", "--compartment", "example-co"]);
+    assert!(ok && v["all_adopted"] == true && v["requires_satisfied"] == true, "{all}");
+    // And adopting again changes nothing.
+    let o = tree::cpt()
+        .args(["kit", "adopt", "meeting-minutes", "--compartment", "example-co"])
+        .current_dir(&t.root)
+        .stdin(Stdio::null())
+        .env("HOME", &t.base)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONSOLE_GRANT", tree::console_grant(&t.state, &t.root))
+        .output()
+        .unwrap();
+    let v: Value = serde_json::from_str(&String::from_utf8_lossy(&o.stdout)).unwrap_or(Value::Null);
+    assert!(v["requests"][0]["status"] == "already", "{}", String::from_utf8_lossy(&o.stdout));
+}
+
 fn assert_fetches_nothing(html: &str) {
     for bad in ["http://", "https://", "<link", "<script", "src=", "href=", "@import", "url("] {
         assert!(!html.contains(bad), "the page has {bad:?}:\n{html}");

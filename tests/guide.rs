@@ -51,7 +51,10 @@ fn kit_setup_and_approval_are_separate() {
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
     let v = guide(&t, "a", &["--kit", "meeting-minutes"]);
     assert_eq!(v["stage"], "kit");
-    assert_eq!(v["next"], "cpt kit status meeting-minutes --compartment a");
+    assert_eq!(
+        v["next"],
+        "cpt kit adopt meeting-minutes --compartment a (then cpt queue for what is proposed; cpt kit status meeting-minutes --compartment a shows what is missing)"
+    );
 
     let status = t.cpt("").args(["kit", "status", "meeting-minutes", "--compartment", "a"]).output().unwrap();
     assert_eq!(status.status.code(), Some(1));

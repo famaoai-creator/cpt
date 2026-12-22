@@ -525,47 +525,28 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
     Ok(json!({ "installed": info, "wrote": wrote, "next": next }))
 }
 
-/// What a person may add to a requested rule and still have adopted it: what only narrows
-/// it. Anything else (`irreversible = true`, another `tools`) is a different rule.
-const NARROWING: &[&str] = &["keys", "key_record", "windows", "daily", "sample", "hours", "note", "id", "shadow_agreed", "via"];
-
-/// Whether `have` already says everything `want` says: tables key by key, arrays of tables
-/// element by element (each wanted element in `have`, with nothing added to it but what
-/// narrows), values equal.
-fn says(have: &toml::Value, want: &toml::Value) -> bool {
-    match (have, want) {
-        (toml::Value::Table(h), toml::Value::Table(w)) => w.iter().all(|(k, v)| {
-            h.get(k).is_some_and(|x| {
-                if k == "allow" {
-                    if let (toml::Value::Array(h), toml::Value::Array(w)) = (x, v) {
-                        return w.iter().all(|n| h.contains(n));
-                    }
-                }
-                says(x, v)
-            })
-        }),
-        (toml::Value::Array(h), toml::Value::Array(w)) if w.iter().all(toml::Value::is_table) => w.iter().all(|v| {
-            h.iter().any(|x| {
-                says(x, v)
-                    && match (x, v) {
-                        (toml::Value::Table(xt), toml::Value::Table(vt)) => xt.keys().all(|k| vt.contains_key(k) || NARROWING.contains(&k.as_str())),
-                        _ => true,
-                    }
-            })
-        }),
-        _ => have == want,
-    }
-}
+use crate::merge::says;
 
 /// The requests of an installed kit, each with whether it is adopted and the text to adopt.
 /// `compartment`: whose label to compare the label request with.
-pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate::intake::Compartment>) -> Result<Value, String> {
-    if !crate::process::name_ok(name) {
-        return Err(format!("{name:?} is not a kit name (names of lowercase letters, digits, '-' and '_' joined by '.', at most 63)"));
-    }
-    let home = installed_dir(config, name);
-    let (k, info) = load_installed(&home)?;
-    let file = |p: &Path| -> toml::Value { toml::Value::Table(fs::read_to_string(p).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default()) };
+/// A TOML file the person or the operator keeps, as a value for [`says`] (`{}` when it is
+/// not there or does not parse): read bounded, as everything the core reads.
+fn file_value(p: &Path) -> toml::Value {
+    toml::Value::Table(
+        cpt_client::files::read_text_at_most(p, crate::ext::MAX_CONFIG_TEXT as u64).ok().and_then(|t| toml::from_str(&t).ok()).unwrap_or_default(),
+    )
+}
+
+/// What adopting a kit asks of the person's files: the filled fragments (pins of its
+/// declarations embedded in the label one, `<config>` and `<compartment>` replaced), as
+/// `status` shows them and `adopt` merges them.
+pub struct Fragments {
+    pub label: Option<String>,
+    pub connections: Option<String>,
+    pub autonomy: Option<String>,
+}
+
+pub fn fragments(config: &Path, compartment: Option<&crate::intake::Compartment>, k: &Kit, info: &Value) -> Result<Fragments, String> {
     let fill = |t: &str| -> String {
         let t = t.replace("<config>", &config.display().to_string());
         match compartment {
@@ -573,7 +554,6 @@ pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate
             None => t,
         }
     };
-    let mut out = Vec::new();
     // The label: the kit's own tables, and the pins of its declarations (cpt fills the hash).
     let label_text = k.request.label.as_deref().map(&fill);
     let mut label: toml::Table = label_text.as_deref().map(toml::from_str).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
@@ -587,18 +567,51 @@ pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate
             t.insert(p["process"].as_str().unwrap_or_default().to_owned(), toml::Value::Table(pin));
         }
     }
-    if !label.is_empty() {
-        let have = compartment.map(|c| file(&c.dir.join(crate::label::LABEL_FILE)));
-        out.push(json!({ "file": compartment.map(|c| c.dir.join(crate::label::LABEL_FILE).display().to_string()).unwrap_or_else(|| "<compartment>/.label.toml (give --compartment)".into()),
-                         "adopted": have.as_ref().map(|h| says(h, &toml::Value::Table(label.clone()))), "text": toml::to_string(&label).unwrap_or_default() }));
+    Ok(Fragments {
+        label: (!label.is_empty()).then(|| toml::to_string(&label).unwrap_or_default()),
+        connections: k.request.connections.as_deref().map(&fill),
+        autonomy: k.request.autonomy.as_deref().map(&fill),
+    })
+}
+
+/// The rules of a policy request `have` does not say yet, as TOML to propose (`None`: it says
+/// them all). A rule the person narrowed is one it says, so it is never asked for again bare.
+fn missing_rules(have: &toml::Value, want: &toml::Value) -> Option<String> {
+    let missing: Vec<toml::Value> = want
+        .get("rule")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|rule| !says(have, &toml::Value::Table(toml::Table::from_iter([("rule".to_owned(), toml::Value::Array(vec![(*rule).clone()]))]))))
+        .cloned()
+        .collect();
+    (!missing.is_empty()).then(|| toml::to_string(&toml::Table::from_iter([("rule".to_owned(), toml::Value::Array(missing))])).unwrap_or_default())
+}
+
+pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate::intake::Compartment>) -> Result<Value, String> {
+    if !crate::process::name_ok(name) {
+        return Err(format!("{name:?} is not a kit name (names of lowercase letters, digits, '-' and '_' joined by '.', at most 63)"));
     }
-    for (what, path, text) in
-        [("connections", config.join("connections.toml"), &k.request.connections), ("autonomy", config.join("autonomy.toml"), &k.request.autonomy)]
-    {
-        if let Some(raw) = text {
-            let t = fill(raw);
-            let want: toml::Value = toml::Value::Table(toml::from_str(&t).map_err(|e| e.to_string())?);
-            out.push(json!({ "request": what, "file": path.display().to_string(), "adopted": says(&file(&path), &want), "text": t }));
+    let home = installed_dir(config, name);
+    let (k, info) = load_installed(&home)?;
+    let fr = fragments(config, compartment, &k, &info)?;
+    let mut out = Vec::new();
+    if let Some(text) = &fr.label {
+        let want: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
+        let have = compartment.map(|c| file_value(&c.dir.join(crate::label::LABEL_FILE)));
+        out.push(json!({ "file": compartment.map(|c| c.dir.join(crate::label::LABEL_FILE).display().to_string()).unwrap_or_else(|| "<compartment>/.label.toml (give --compartment)".into()),
+                         "adopted": have.as_ref().map(|h| says(h, &want)), "text": text }));
+    }
+    for (what, path, text) in [("connections", config.join("connections.toml"), &fr.connections), ("autonomy", config.join("autonomy.toml"), &fr.autonomy)] {
+        if let Some(t) = text {
+            let want: toml::Value = toml::Value::Table(toml::from_str(t).map_err(|e| e.to_string())?);
+            let have = file_value(&path);
+            let mut r = json!({ "request": what, "file": path.display().to_string(), "adopted": says(&have, &want), "text": t });
+            if what == "autonomy" {
+                // What is left to propose: the whole text would double the rules it has.
+                r["missing"] = json!(missing_rules(&have, &want));
+            }
+            out.push(r);
         }
     }
     // The definitions it needs: which of the types the compartment has (its own, readable
@@ -631,6 +644,182 @@ pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate
         .then_some("the label request is compared with a compartment's label: give --compartment <c>");
     Ok(json!({ "kit": k.name, "version": k.version, "installed": info, "requests": out, "all_adopted": all, "hint": hint_all,
                "requires": requires, "requires_satisfied": satisfied, "missing_required": missing, "requires_hint": hint }))
+}
+
+/// Adopt the kit's requests into the person's files, each by the mechanism already its own:
+/// connections merged by `cpt config put` first (the label's check reads them), then the
+/// label merged by `cpt label edit` — written when `label_write` says who may (the person,
+/// or a live rule), the merged whole proposed into the person's queue when not — and the
+/// policy's rules proposed as `cpt autonomy propose` does. Idempotent: what a file already
+/// says is `already`, and running it again converges. Conflicts are listed, never silently
+/// resolved: they are the person's to reconcile.
+///
+/// `label_write(preview, widens)` decides the label part from the merged text as it would
+/// be written and what it widens: `Some((who acts, may widen))` to write, `None` to propose.
+#[allow(clippy::too_many_arguments)] // one per folder and actor of the operation it bundles
+pub fn adopt(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    name: &str,
+    compartment: &crate::intake::Compartment,
+    label_write: impl FnOnce(&str, Option<&str>) -> Option<(String, bool)>,
+    propose_by: &str,
+    by: &str,
+    now: i64,
+) -> Result<Value, String> {
+    if !crate::process::name_ok(name) {
+        return Err(format!("{name:?} is not a kit name"));
+    }
+    let home = installed_dir(config, name);
+    let (k, info) = load_installed(&home).map_err(|e| e.to_string())?;
+    let fr = fragments(config, Some(compartment), &k, &info)?;
+    let mut results = Vec::new();
+    let why = format!("the kit {name} asks it (cpt kit adopt {name})");
+
+    // connections.toml first: the label's check asks that the names it allows are defined.
+    if let Some(text) = &fr.connections {
+        let path = config.join("connections.toml");
+        let want: toml::Value = toml::from_str(text).map_err(|e| format!("the kit's connections fragment: {e}"))?;
+        let mut r = json!({ "request": "connections", "file": path.display().to_string() });
+        if says(&file_value(&path), &want) {
+            r["status"] = "already".into();
+        } else {
+            match crate::ext::config_merge(Some(root), config, state, "connections.toml", Some(text), &[], None, true, by) {
+                Ok(v) if v["conflicts"].as_array().is_some_and(|c| !c.is_empty()) => {
+                    // As for the label: nothing is written while the person has to reconcile.
+                    r["status"] = "conflict".into();
+                    r["conflicts"] = v["conflicts"].clone();
+                    r["hint"] = json!("connections.toml already says these differently: reconcile them and adopt again");
+                }
+                Ok(v) => {
+                    r["status"] = "applied".into();
+                    r["conflicts"] = v["conflicts"].clone();
+                    r["accept"] = json!("waits for cpt ext accept (or a config rule) as every change of the operator's files does");
+                }
+                Err(e) => {
+                    r["status"] = "error".into();
+                    r["error"] = e.to_string().into();
+                }
+            }
+        }
+        results.push(r);
+    }
+
+    // The label: merged in when who runs this may write it, proposed when they may not.
+    if let Some(text) = &fr.label {
+        let dir = compartment.dir.join(crate::label::LABEL_FILE);
+        let mut r = json!({ "request": "label", "file": dir.display().to_string() });
+        let want: toml::Value = toml::from_str(text).map_err(|e| format!("the kit's label fragment: {e}"))?;
+        let have_text = crate::label::read_text(&compartment.dir).unwrap_or_default();
+        let have: toml::Value = toml::from_str(&have_text).unwrap_or(toml::Value::Table(toml::Table::new()));
+        if says(&have, &want) {
+            r["status"] = "already".into();
+        } else {
+            match crate::label::edit_preview(root, compartment.id.as_str(), Some(text), &[]) {
+                Err(e) => {
+                    r["status"] = "error".into();
+                    r["error"] = e.to_string().into();
+                }
+                Ok((outcome, _)) if !outcome.conflicts.is_empty() => {
+                    // Proposing or writing a partial merge would hide what never merged:
+                    // the person reconciles these first, then adopts again.
+                    r["status"] = "conflict".into();
+                    r["conflicts"] = serde_json::to_value(&outcome.conflicts).unwrap_or_default();
+                    r["hint"] = json!("the label already says these differently: reconcile them (cpt label edit) and adopt again");
+                }
+                Ok((outcome, before)) => {
+                    let widens = crate::label::narrows(root, compartment.id.as_str(), &outcome.text).ok().flatten();
+                    match label_write(&outcome.text, widens.as_deref()) {
+                        Some((wby, may_widen)) => {
+                            let conn = crate::connect::Connections::load(config);
+                            let known = |n: &str| conn.as_ref().ok().is_some_and(|c| c.kind(n).is_some());
+                            match crate::label::edit(root, compartment.id.as_str(), Some(text), &[], Some(&before), &known, &wby, may_widen) {
+                                Ok(v) => {
+                                    r["status"] = "applied".into();
+                                    r["conflicts"] = v["conflicts"].clone();
+                                }
+                                Err(e) => {
+                                    r["status"] = "error".into();
+                                    r["error"] = e.to_string().into();
+                                }
+                            }
+                        }
+                        None => match crate::proposal::propose_label(root, state, compartment.id.as_str(), &outcome.text, &why, propose_by, now) {
+                            Ok(p) => {
+                                r["status"] = "proposed".into();
+                                r["proposal"] = p.id.clone().into();
+                                r["hint"] = json!("waits for the person's one word in cpt queue");
+                            }
+                            Err(e) => {
+                                r["status"] = "error".into();
+                                r["error"] = e.to_string().into();
+                            }
+                        },
+                    }
+                }
+            }
+        }
+        results.push(r);
+    }
+
+    // The policy's rules: only the ones it does not already say (narrowing keys the person
+    // added count as saying), proposed as cpt autonomy propose does.
+    if let Some(text) = &fr.autonomy {
+        let path = config.join(crate::autonomy::POLICY_FILE);
+        let mut r = json!({ "request": "autonomy", "file": path.display().to_string() });
+        let want: toml::Value = toml::from_str(text).map_err(|e| format!("the kit's autonomy fragment: {e}"))?;
+        let have = file_value(&path);
+        if let Some(rules_text) = missing_rules(&have, &want) {
+            match crate::proposal::propose_policy(root, config, state, &compartment.id, &rules_text, &why, propose_by, now) {
+                Ok(p) => {
+                    r["status"] = "proposed".into();
+                    r["proposal"] = p.id.clone().into();
+                    r["hint"] = json!("waits for the person's one word in cpt queue");
+                }
+                Err(e) => {
+                    r["status"] = "error".into();
+                    r["error"] = e.to_string().into();
+                }
+            }
+        } else {
+            r["status"] = "already".into();
+        }
+        results.push(r);
+    }
+
+    // The truth after it all, as status answers it, and what adopting still waits on.
+    let post = status(root, config, name, Some(compartment))?;
+    let mut next: Vec<String> = Vec::new();
+    for r in &results {
+        let what = r["request"].as_str().unwrap_or_default();
+        let file = r["file"].as_str().unwrap_or_default();
+        if r["status"] == "conflict" {
+            let at: Vec<&str> = r["conflicts"].as_array().into_iter().flatten().filter_map(|c| c["path"].as_str()).collect();
+            next.push(format!("{what}: {file} already says {} differently: reconcile it, then adopt again", at.join(", ")));
+        } else if r["status"] == "error" {
+            next.push(format!("{what}: {}: fix it, then adopt again", r["error"].as_str().unwrap_or_default()));
+        }
+    }
+    if results.iter().any(|r| r["status"] == "proposed") {
+        next.push("cpt queue: apply the proposals (the person's one word each)".into());
+    }
+    if results.iter().any(|r| r["request"] == "connections" && r["status"] == "applied") {
+        next.push("cpt ext status, then cpt ext accept: review and accept the operator files".into());
+    }
+    if post["requires_satisfied"] != true {
+        if let Some(h) = post["requires_hint"].as_str() {
+            next.push(h.to_owned());
+        }
+    }
+    Ok(json!({
+        "kit": k.name,
+        "compartment": compartment.id.as_str(),
+        "requests": results,
+        "all_adopted": post["all_adopted"],
+        "requires_satisfied": post["requires_satisfied"],
+        "next": next,
+    }))
 }
 
 fn load_installed(home: &Path) -> Result<(Kit, Value), crate::CptError> {

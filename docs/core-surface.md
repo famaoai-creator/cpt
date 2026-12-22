@@ -37,6 +37,10 @@ settings       stop           store          unhold         which          work
 
 `cpt check name <name>` は名前の妥当性を `cpt.name-check/1` の `valid` と `rule` で返します。無効な名前でも検査が完了すれば終了コードは 0 です。
 
+`cpt label edit <compartment>` はラベルの変更を部分で書きます。stdin に `{"merge": TOML 断片, "remove": [{"path": [key, ...], "entry": ...}], "was": sha256}`（merge と remove の少なくとも一方）。マージは add-only・冪等で、すでにある値を上書きしません。断片が求めるのにラベルが違うことを言っている箇所は [cpt.label-edit/1](../schemas/cpt.label-edit-1.schema.json) の `conflicts` に返し、その分は人が解決します。書き込みはラベルのロックの内側でマージを計算するため、読んでからの変更を失いません。拡大の検査と監査は `label set` と同じです。
+
+`cpt config put` のリクエスト ([cpt.config-put/1](../schemas/cpt.config-put-1.schema.json)) は、全文 (`text`) のほか、edit 形 (`merge`: TOML 断片、`remove`: キーや配列の要素) を受け付けます。`cpt label edit` と同じマージで、ファイルのロックの内側で計算します。
+
 プログラムが中核に渡す引数（`--` で始まるもの）も、コマンドごとにここで固定します。消すと使う側が壊れるからです。
 
 `cpt ask` と `cpt run` の `--role read-only:<compartment>:<role>` は、指定した所属と読み取り専用の役割を起動時に検査します。書き込み・接続先（LLM を除く）・機器には空のリスト、シェルとサブエージェントには false の明示が必要です。CPT から MCP サーバーは渡しません。起動記録にこの制限を残し、途中で役割の権限が広がってもフックはファイルの読み取り以外を拒否します。通常の `--role <role>` の動作は変わりません。ロール名にコロンは使えないため、未対応の版では役割が見つからず起動に失敗します。

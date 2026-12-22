@@ -59,7 +59,12 @@ Start here:
                                            the person's (<when>: YYYY-MM-DD, or YYYY-MM-DDThh:mm with its zone)
   cpt label show | set <compartment>       the compartments' labels; set: write one (JSON text, was
                                            on stdin), checked, recorded  [person or label rule]
-  cpt label check <compartment>            read only: would the label text on stdin ({\"text\"}) hold, and what it widens
+  cpt label edit <compartment>             change one by parts: merge a TOML fragment in and take keys away
+                                           (JSON merge, remove [{path, entry?}], was on stdin); add-only,
+                                           conflicts reported, never overwritten  [person or label rule]
+  cpt label check <compartment>            read only: would the label on stdin hold, and what it widens;
+                                           the text whole ({\"text\"}) or by parts ({\"merge\", \"remove\"}:
+                                           merged text and conflicts answered)
   cpt def add <compartment> <file> | change <compartment> <file> [--was <sha256>]
                                            install one typed definition (TOML: schema = \"cpt.<type>/<n>\",
                                            name) in the compartment's defs/; cpt reads only that head
@@ -84,6 +89,9 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
                                            pinned sources; what would grant it only requests
   cpt kit status <name> [--compartment <c>]    each request, whether the person's files say it, and its text;
                                            for cpt.kit/2, which required/optional definitions <c> has
+  cpt kit adopt <name> --compartment <c>   adopt a kit's requests: connections and the label merged in
+                                           (never overwritten; conflicts are listed), the policy's rules
+                                           proposed; what may not be written waits in the queue
   cpt kit list [detached]
   cpt kit detach <name> | reattach <name>  move the private kit folder only. Shared processes, sources,
                                            skills and adopted settings stay in place. Check cpt ext status.
@@ -180,9 +188,10 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
                                            it waits in cpt queue; the person applies (writes + accepts it) or rejects
   cpt config get <file> | put [--in <file>]
                                            one of the operator's files (as cpt ext files names it), read, or
-                                           written whole from a cpt.config-put/1 request ({file, text, if_sha256?})
-                                           after cpt checks it as it reads that file; it then waits for cpt ext
-                                           accept  [operator's programs, not a session]
+                                           written from a cpt.config-put/1 request: whole ({file, text, if_sha256?})
+                                           or by parts ({file, merge, remove, if_sha256?}: add-only, conflicts
+                                           answered, never overwritten) after cpt checks it as it reads that
+                                           file; it then waits for cpt ext accept  [operator's programs, not a session]
   cpt console grant --pid <pid> [--hours N] | revoke <grant> | list
                                            the person's console (cpt-console): at a terminal, the person lets
                                            the console that ran this act for them until it ends  [person]

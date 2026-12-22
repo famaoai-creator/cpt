@@ -239,3 +239,106 @@ fn a_config_rule_lets_a_program_accept_the_files_it_names_and_never_the_gate() {
     let (ok, v, _) = t.cpt(&["ext", "accept", "gate.cedar", "--sha256", &"0".repeat(64)], None, None);
     assert!(!ok && v["kind"] == "people_only", "{v}");
 }
+
+/// The edit form of `cpt config put` (`merge`, `remove` instead of `text`): the fragment is
+/// merged into the file as it is, add-only and idempotent, with conflicts answered and never
+/// overwritten — the same write, check and acceptance as the whole text.
+#[test]
+fn a_governed_file_is_changed_by_parts_merged_not_overwritten() {
+    let t = T::new();
+    let merge = |fragment: &str, remove: Value| {
+        let r = json!({ "schema": "cpt.config-put/1", "file": "connections.toml", "merge": fragment, "remove": remove });
+        t.cpt(&["config", "put"], Some(&r), None)
+    };
+    fs::write(t.config.join("connections.toml"), "# mine\n[b-sonnet]\nkind = \"llm\"\nagent = \"claude\"\nmodel = \"claude-sonnet-5-5\"\n").unwrap();
+
+    // A fragment merges in: tables key by key, the document's comments kept.
+    let (ok, v, _) = merge("[b-gpt]\nkind = \"llm\"\nagent = \"codex\"\n", json!([]));
+    assert!(ok, "{v}");
+    assert_eq!(v["schema"], "cpt.config-put/1");
+    assert_eq!(v["conflicts"].as_array().unwrap().len(), 0, "{v}");
+    let text = fs::read_to_string(t.config.join("connections.toml")).unwrap();
+    assert!(text.contains("# mine") && text.contains("[b-sonnet]") && text.contains("[b-gpt]"), "{text}");
+    // Idempotent: merging it again writes nothing (no second audit line either).
+    let (ok, v, _) = merge("[b-gpt]\nkind = \"llm\"\nagent = \"codex\"\n", json!([]));
+    assert!(ok, "{v}");
+    assert_eq!(v["written"], false, "unchanged: {v}");
+
+    // What the file already says differently is a conflict, never overwritten; the rest merges.
+    let (ok, v, _) = merge("[b-sonnet]\nmodel = \"other\"\neffort = \"low\"\n", json!([]));
+    assert!(ok, "{v}");
+    let conflicts = v["conflicts"].as_array().unwrap();
+    assert!(conflicts.iter().any(|c| c["path"] == "b-sonnet.model"), "{v}");
+    let text = fs::read_to_string(t.config.join("connections.toml")).unwrap();
+    assert!(text.contains("model = \"claude-sonnet-5-5\""), "not overwritten: {text}");
+    assert!(text.contains("effort = \"low\""), "the rest merged: {text}");
+
+    // Remove-then-merge is a replacement.
+    let (ok, v, _) = merge("[b-sonnet]\nkind = \"llm\"\nagent = \"claude\"\nmodel = \"claude-haiku-5-5\"\n", json!([{ "path": ["b-sonnet"] }]));
+    assert!(ok, "{v}");
+    assert_eq!(v["conflicts"].as_array().unwrap().len(), 0, "{v}");
+    let text = fs::read_to_string(t.config.join("connections.toml")).unwrap();
+    assert!(text.contains("claude-haiku-5-5") && !text.contains("effort"), "{text}");
+
+    // A merged text cpt would not read is not written.
+    let before = fs::read_to_string(t.config.join("connections.toml")).unwrap();
+    let (ok, v, _) = merge("[b-sonnet]\nkind = \"not-a-kind\"\n", json!([{ "path": ["b-sonnet"] }]));
+    assert!(!ok, "kind is checked: {v}");
+    assert_eq!(fs::read_to_string(t.config.join("connections.toml")).unwrap(), before);
+
+    // text and the edit form together are refused; if_sha256 still applies.
+    let r = json!({ "schema": "cpt.config-put/1", "file": "connections.toml", "text": "x = 1\n", "merge": "y = 1\n" });
+    let (ok, v, _) = t.cpt(&["config", "put"], Some(&r), None);
+    assert!(!ok, "{v}");
+    let r = json!({ "schema": "cpt.config-put/1", "file": "connections.toml", "merge": "[tmp-x]\nkind = \"llm\"\nagent = \"claude\"\n", "if_sha256": "00" });
+    let (ok, v, _) = t.cpt(&["config", "put"], Some(&r), None);
+    assert!(!ok && v.to_string().contains("changed since it was read"), "{v}");
+    assert_eq!(fs::read_to_string(t.config.join("connections.toml")).unwrap(), before);
+}
+
+/// A merge that does nothing leaves the file (and its acceptance) alone, one that may not
+/// conflict writes nothing at all when it does, and a malformed part is refused, not skipped.
+#[test]
+fn a_merge_that_does_nothing_or_may_not_conflict_writes_nothing() {
+    let t = T::new();
+    let put = |file: &str, more: Value| {
+        let mut r = json!({ "schema": "cpt.config-put/1", "file": file });
+        r.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        t.cpt(&["config", "put"], Some(&r), None)
+    };
+    let file = t.config.join("connections.toml");
+    let crlf = "[b-sonnet]\r\nkind = \"llm\"\r\nagent = \"claude\"\r\n";
+    fs::write(&file, crlf).unwrap();
+    let (ok, v, _) = put("connections.toml", json!({ "merge": "[b-sonnet]\nagent = \"claude\"\n" }));
+    assert!(ok && v["written"] == false, "{v}");
+    assert_eq!(v["sha256"], cpt::audit::sha256_hex(crlf.as_bytes()));
+    assert_eq!(fs::read_to_string(&file).unwrap(), crlf);
+    // Nothing to take from a file that is not there: none is made.
+    let (ok, v, _) = put("models.toml", json!({ "remove": [{ "path": ["model", "x"] }] }));
+    assert!(ok && v["written"] == false && v["state"] == "absent" && v["sha256"] == "", "{v}");
+    assert!(!t.config.join("models.toml").exists());
+    // if_no_conflict: all of it or nothing.
+    let (ok, v, _) = put("connections.toml", json!({ "merge": "[b-sonnet]\nagent = \"codex\"\neffort = \"low\"\n", "if_no_conflict": true }));
+    assert!(ok && v["written"] == false && v["conflicts"][0]["path"] == "b-sonnet.agent" && v["added"] == json!([]), "{v}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), crlf);
+    // A merge that is no string is refused, and the removal beside it is not done.
+    for bad in [json!({ "b-sonnet": {} }), json!(["x"]), json!(1)] {
+        let (ok, v, _) = put("connections.toml", json!({ "merge": bad, "remove": [{ "path": ["b-sonnet"] }] }));
+        assert!(!ok && v.to_string().contains("merge: a string"), "{v}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), crlf);
+    }
+}
+
+/// The whole text still replaces a file that is not text now; nothing merges into one.
+#[test]
+fn a_file_that_is_not_utf8_is_replaced_whole_but_not_merged_into() {
+    let t = T::new();
+    let file = t.config.join("models.toml");
+    fs::write(&file, b"# \x83\x82\n").unwrap();
+    let text = "[model.\"x\"]\ncontext = 1000\n";
+    let (ok, v, all) = t.cpt(&["config", "put"], Some(&json!({ "schema": "cpt.config-put/1", "file": "models.toml", "merge": text })), None);
+    assert!(!ok && format!("{v}{all}").contains("not UTF-8"), "{v}{all}");
+    let (ok, v, _) = t.cpt(&["config", "put"], Some(&json!({ "schema": "cpt.config-put/1", "file": "models.toml", "text": text })), None);
+    assert!(ok && v["written"] == true, "{v}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}
