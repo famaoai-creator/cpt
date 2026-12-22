@@ -71,7 +71,7 @@ pub struct Item {
     pub added: u64,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Names {
     items: Vec<Item>,
 }
@@ -115,6 +115,75 @@ pub fn service(config_dir: &Path, id: &CompartmentId) -> String {
     }
 }
 
+// Each backend receives a single namespace selected by Store. It cannot
+// enumerate compartments, authorize a destination, or manage the name index.
+trait SecretBackend {
+    fn store(&self, name: &str, value: &str) -> Result<(), String>;
+    fn read(&self, name: &str) -> Result<Option<String>, String>;
+    fn remove(&self, name: &str) -> Result<bool, String>;
+}
+
+struct OsSecrets(String);
+impl OsSecrets {
+    fn entry(&self, name: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(&self.0, name).map_err(|_| format!("cannot open {name} in {}", Backend::OsStore.describe()))
+    }
+}
+impl SecretBackend for OsSecrets {
+    fn store(&self, name: &str, value: &str) -> Result<(), String> {
+        self.entry(name)?.set_password(value).map_err(|_| format!("cannot store {name} in {}", Backend::OsStore.describe()))
+    }
+    fn read(&self, name: &str) -> Result<Option<String>, String> {
+        match self.entry(name)?.get_password() {
+            Ok(v) => Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(_) => Err(format!("cannot read {name} from {}", Backend::OsStore.describe())),
+        }
+    }
+    fn remove(&self, name: &str) -> Result<bool, String> {
+        match self.entry(name)?.delete_credential() {
+            Ok(()) => Ok(true),
+            Err(keyring::Error::NoEntry) => Ok(false),
+            Err(_) => Err(format!("cannot remove {name} from {}", Backend::OsStore.describe())),
+        }
+    }
+}
+
+struct FileSecrets(PathBuf);
+type Values = std::collections::BTreeMap<String, String>;
+impl FileSecrets {
+    fn values(&self) -> Result<Values, String> {
+        let p = self.0.join(VALUES_FILE);
+        match std::fs::read_to_string(&p) {
+            Ok(t) => serde_json::from_str(&t).map_err(|_| format!("{}: invalid secret store", p.display())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Values::new()),
+            Err(e) => Err(format!("{}: {e}", p.display())),
+        }
+    }
+    fn save(&self, v: &Values) -> Result<(), String> {
+        crate::platform::create_private_dir(&self.0).map_err(|e| e.to_string())?;
+        Store::write_private(&self.0.join(VALUES_FILE), &serde_json::to_string(v).map_err(|_| "cannot encode secrets")?)
+    }
+}
+impl SecretBackend for FileSecrets {
+    fn store(&self, name: &str, value: &str) -> Result<(), String> {
+        let mut v = self.values()?;
+        v.insert(name.into(), value.into());
+        self.save(&v)
+    }
+    fn read(&self, name: &str) -> Result<Option<String>, String> {
+        Ok(self.values()?.remove(name))
+    }
+    fn remove(&self, name: &str) -> Result<bool, String> {
+        let mut v = self.values()?;
+        if v.remove(name).is_none() {
+            return Ok(false);
+        }
+        self.save(&v)?;
+        Ok(true)
+    }
+}
+
 impl Store {
     pub fn new(config_dir: &Path, backend: Backend) -> Self {
         Store { config_dir: config_dir.to_path_buf(), backend }
@@ -142,6 +211,14 @@ impl Store {
         }
     }
 
+    // Stable across removal of the compartment's folder by close. Serialize
+    // read-modify-write of both the name index and the backend values.
+    fn writer(&self, id: &CompartmentId) -> Result<crate::platform::Locked, String> {
+        let parent = self.config_dir.join(crate::connect::SECRETS_DIR);
+        crate::platform::create_private_dir(&parent).map_err(|e| e.to_string())?;
+        crate::platform::queued_lock_file(&parent.join(format!(".{id}.lock")))
+    }
+
     fn private_dir(&self, id: &CompartmentId) -> Result<PathBuf, String> {
         let d = self.dir(id);
         crate::platform::create_private_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -158,41 +235,37 @@ impl Store {
         Self::write_private(&d.join(NAMES_FILE), &serde_json::to_string_pretty(n).map_err(|e| e.to_string())?)
     }
 
-    fn values(&self, id: &CompartmentId) -> Result<serde_json::Map<String, serde_json::Value>, String> {
-        let p = self.dir(id).join(VALUES_FILE);
-        match std::fs::read_to_string(&p) {
-            Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Default::default()),
-            Err(e) => Err(format!("{}: {e}", p.display())),
+    fn storage(&self, id: &CompartmentId, backend: Backend) -> Box<dyn SecretBackend> {
+        match backend {
+            Backend::OsStore => Box::new(OsSecrets(service(&self.config_dir, id))),
+            Backend::File => Box::new(FileSecrets(self.dir(id))),
         }
-    }
-
-    fn save_values(&self, id: &CompartmentId, v: &serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
-        let d = self.private_dir(id)?;
-        Self::write_private(&d.join(VALUES_FILE), &serde_json::to_string(v).map_err(|e| e.to_string())?)
-    }
-
-    fn entry(&self, id: &CompartmentId, name: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(&service(&self.config_dir, id), name).map_err(|e| format!("the OS store: {e}"))
     }
 
     /// Store `value` as `name` of compartment `id` (replacing one there is).
     pub fn set(&self, id: &CompartmentId, name: &str, value: &str) -> Result<(), String> {
         valid_name(name)?;
         valid_value(value)?;
-        match self.backend {
-            Backend::OsStore => self.entry(id, name)?.set_password(value).map_err(|e| format!("cannot store {name} in {}: {e}", self.backend.describe()))?,
-            Backend::File => {
-                let mut v = self.values(id)?;
-                v.insert(name.to_owned(), serde_json::Value::String(value.to_owned()));
-                self.save_values(id, &v)?;
-            }
+        let _lock = self.writer(id)?;
+        let previous = self.names(id)?;
+        if let Some(old) = previous.items.iter().find(|item| item.name == name && item.backend != self.backend) {
+            return Err(format!(
+                "secret '{name}' of '{id}' is in {}; remove it with cpt secret remove {id} {name} before changing stores",
+                old.backend.describe()
+            ));
         }
-        let mut n = self.names(id)?;
+        // Persist the cleanup reference first. A crash may leave a name with
+        // no value, but close can always find a value already written.
+        let mut n = previous.clone();
         n.items.retain(|i| i.name != name);
         n.items.push(Item { name: name.to_owned(), backend: self.backend, added: crate::clock::now_unix() as u64 });
         n.items.sort_by(|a, b| a.name.cmp(&b.name));
-        self.save_names(id, &n)
+        self.save_names(id, &n)?;
+        if let Err(error) = self.storage(id, self.backend).store(name, value) {
+            self.save_names(id, &previous).map_err(|rollback| format!("{error}; cannot restore the secret index: {rollback}"))?;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// The value of `name` of compartment `id`.
@@ -204,14 +277,11 @@ impl Store {
     /// the store cannot say (locked, unreadable).
     pub fn read(&self, id: &CompartmentId, name: &str) -> Result<Option<String>, String> {
         valid_name(name)?;
-        match self.backend {
-            Backend::OsStore => match self.entry(id, name)?.get_password() {
-                Ok(v) => Ok(Some(v)),
-                Err(keyring::Error::NoEntry) => Ok(None),
-                Err(e) => Err(format!("cannot read {name} of '{id}' from {}: {e}", self.backend.describe())),
-            },
-            Backend::File => Ok(self.values(id)?.get(name).and_then(|v| v.as_str()).map(str::to_owned)),
+        let value = self.storage(id, self.backend).read(name)?;
+        if let Some(v) = &value {
+            valid_value(v)?;
         }
+        Ok(value)
     }
 
     /// The names stored for compartment `id`.
@@ -222,25 +292,16 @@ impl Store {
     /// Remove `name` of compartment `id`. `Ok(false)`: there was none.
     pub fn remove(&self, id: &CompartmentId, name: &str) -> Result<bool, String> {
         valid_name(name)?;
+        let _lock = self.writer(id)?;
+        self.remove_locked(id, name)
+    }
+
+    fn remove_locked(&self, id: &CompartmentId, name: &str) -> Result<bool, String> {
         let mut n = self.names(id)?;
         let listed = n.items.iter().find(|i| i.name == name).map(|i| i.backend);
         let mut gone = false;
-        // Where it was stored, and this machine's store too (a listing can be older).
-        for b in [listed, Some(self.backend)].into_iter().flatten() {
-            match b {
-                Backend::OsStore => match self.entry(id, name)?.delete_credential() {
-                    Ok(()) => gone = true,
-                    Err(keyring::Error::NoEntry) => {}
-                    Err(e) => return Err(format!("cannot remove {name} of '{id}' from {}: {e}", b.describe())),
-                },
-                Backend::File => {
-                    let mut v = self.values(id)?;
-                    if v.remove(name).is_some() {
-                        self.save_values(id, &v)?;
-                        gone = true;
-                    }
-                }
-            }
+        for b in listed.filter(|b| *b != self.backend).into_iter().chain([self.backend]) {
+            gone |= self.storage(id, b).remove(name)?;
         }
         if listed.is_some() {
             n.items.retain(|i| i.name != name);
@@ -251,9 +312,13 @@ impl Store {
 
     /// Remove every secret of compartment `id` (closing it). The names removed.
     pub fn remove_all(&self, id: &CompartmentId) -> Result<Vec<String>, String> {
-        let names: Vec<String> = self.list(id)?.into_iter().map(|i| i.name).collect();
+        let _lock = self.writer(id)?;
+        let names: Vec<String> = self.names(id)?.items.into_iter().map(|i| i.name).collect();
         for n in &names {
-            self.remove(id, n)?;
+            valid_name(n)?;
+        }
+        for n in &names {
+            self.remove_locked(id, n)?;
         }
         Ok(names)
     }

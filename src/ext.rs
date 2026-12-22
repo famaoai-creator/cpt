@@ -15,7 +15,7 @@
 //! protocol of its own that cpt speaks (MCP, an agent CLI).
 //!
 //! **Trust.** A WebAssembly module is loaded only with its sha256. A program may be pinned
-//! (`sha256` beside its `command`); `cpt ext check` lists every one that is not, and refuses
+//! when its contract supports it. `cpt ext check` distinguishes unsupported and absent pins, and refuses
 //! a pin that does not match. Every use is in the audit log.
 //!
 //! **Adding a new kind.** A new extension point is added here first (its class, contract,
@@ -33,8 +33,11 @@ pub use catalog::{points, Class, Point, POINTS};
 
 /// What is installed: every extension the operator's files declare, with its pin.
 pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
+    installed_from(config, &crate::connect::Connections::load(config)?)
+}
+
+fn installed_from(config: &Path, conns: &crate::connect::Connections) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();
-    let conns = crate::connect::Connections::load(config)?;
     for (name, k) in &conns.defs {
         match k {
             crate::connect::Kind::Llm { wasm: Some(w), .. } => {
@@ -46,7 +49,8 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
             }
             crate::connect::Kind::Engine(e) => {
                 let command_pin = e.generation_registration.as_ref().and_then(|record| record.command_sha256.as_deref());
-                out.push(json!({ "kind": "engine", "id": name, "verb": format!("{:?}", e.verb).to_lowercase(), "command": e.command, "pinned": command_pin.is_some() || e.driver_sha256.is_some(), "sha256": command_pin }));
+                let pin = command_pin.or(e.driver_sha256.as_deref());
+                out.push(json!({ "kind": "engine", "id": name, "verb": format!("{:?}", e.verb).to_lowercase(), "command": e.command, "pinned": pin.is_some(), "sha256": pin }));
                 if let Some(d) = &e.driver {
                     out.push(
                         json!({ "kind": "driver", "id": format!("{name}/driver"), "file": d, "sha256": e.driver_sha256, "pinned": e.driver_sha256.is_some() }),
@@ -65,6 +69,18 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
         if id != "builtin" {
             out.push(json!({ "kind": "filter", "id": id, "command": f.command, "sha256": f.sha256, "stages": f.stages, "pinned": f.sha256.is_some() }));
         }
+    }
+    for (id, j) in crate::judgment::load(config)? {
+        out.push(json!({"kind":"judge","id":id,"command":j.command,"sha256":j.sha256,"pinned":true}));
+    }
+    for l in crate::loops::read(config)? {
+        out.push(json!({"kind":"loop","id":l.name,"command":[l.program],"sha256":l.sha256,"pinned":l.sha256.is_some()}));
+    }
+    for (id, s) in crate::matter::sources(config)? {
+        out.push(json!({"kind":"source","id":id,"command":s.command,"sha256":s.sha256,"pinned":true}));
+    }
+    for u in crate::update::read(config)? {
+        out.push(json!({"kind":"update","id":u.name,"command":u.provenance,"sha256":u.provenance_sha256,"pinned":true}));
     }
     for (id, w) in crate::backup::workers(config)? {
         out.push(json!({ "kind": "bundle-put", "id": id, "command": w.command, "sha256": w.sha256, "pinned": true }));
@@ -112,6 +128,19 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
     for x in &mut out {
         let class = POINTS.iter().find(|p| p.kind == x["kind"]).map(|p| p.class);
         x["class"] = json!(class);
+        // Configuration status only. Verification belongs to ext check.
+        if let Some(pinned) = x["pinned"].as_bool() {
+            let command = x.get("command").is_some_and(|c| c.is_string() || c.as_array().is_some_and(|a| !a.is_empty()));
+            x["pin_status"] = json!(if pinned {
+                "pinned"
+            } else if !command {
+                "not_applicable"
+            } else if matches!(x["kind"].as_str(), Some("channel" | "loop")) {
+                "unpinned"
+            } else {
+                "unsupported"
+            });
+        }
     }
     Ok(out)
 }
@@ -120,33 +149,34 @@ pub fn installed(config: &Path) -> Result<Vec<Value>, String> {
 /// used) and what is only worth knowing (programs without a pin).
 pub fn check(config: &Path) -> Result<(Vec<String>, Vec<String>), String> {
     let (mut wrong, mut unpinned) = (Vec::new(), Vec::new());
-    for x in installed(config)? {
+    let conns = crate::connect::Connections::load(config)?;
+    let items = installed_from(config, &conns)?;
+    wrong.extend(crate::adapter::module_errors(config, &conns).map(|e| format!("adapter {e}")));
+    for x in items {
         let (kind, id) = (x["kind"].as_str().unwrap_or_default(), x["id"].as_str().unwrap_or_default());
-        if x["pinned"] == false && x.get("command").is_some_and(|c| !c.is_null()) {
-            unpinned.push(format!("{kind} '{id}': its program is not pinned (anyone who can change it changes what cpt runs)"));
+        if kind == "adapter" {
+            continue;
         }
-        if matches!(kind, "channel" | "engine" | "bundle-put" | "filter" | "kit-index") {
-            if let (Some(sha), Some(prog)) = (x["sha256"].as_str(), x["command"][0].as_str()) {
-                if let Err(e) = pin_holds(prog, sha) {
-                    wrong.push(format!("{kind} '{id}': {e}"));
-                }
+        match x["pin_status"].as_str() {
+            Some("unsupported") => unpinned.push(format!("{kind} '{id}': command pinning unsupported; protect the program and its directory")),
+            Some("unpinned") => {
+                let file = if kind == "loop" { "loops.toml" } else { "channels.toml" };
+                unpinned.push(format!("{kind} '{id}': its program is not pinned; set sha256 in {file} after verifying the program"));
+            }
+            _ => (),
+        }
+        if let (Some(sha), Some(prog)) = (x["sha256"].as_str(), x["command"][0].as_str()) {
+            if let Err(e) = pin_holds(prog, sha) {
+                wrong.push(format!("{kind} '{id}': pin check failed: {e}"));
             }
         }
-        if let (Some(f), Some(sha)) = (x["file"].as_str(), x["sha256"].as_str()) {
-            let p = config.join(f);
-            match crate::runtime::sha256_file(&p) {
-                Ok(h) if h.eq_ignore_ascii_case(sha) => {
-                    let result = match kind {
-                        "adapter" => crate::adapter::wasm::WasmAdapter::load(&p, sha).map(drop),
-                        "driver" => crate::adapter::wasm::WasmDriver::load(&p, sha).map(drop),
-                        _ => Ok(()),
-                    };
-                    if let Err(e) = result {
-                        wrong.push(format!("{kind} '{id}': {e}"));
-                    }
+        // The driver loader hashes its own bounded input. Do not stream the
+        // same file a second time, especially before enforcing its size limit.
+        if kind == "driver" {
+            if let (Some(f), Some(sha)) = (x["file"].as_str(), x["sha256"].as_str()) {
+                if let Err(e) = crate::adapter::wasm::WasmDriver::load(&config.join(f), sha) {
+                    wrong.push(format!("{kind} '{id}': {e}"));
                 }
-                Ok(h) => wrong.push(format!("{kind} '{id}': {} is {h}, pinned {sha}", p.display())),
-                Err(e) => wrong.push(format!("{kind} '{id}': {e}")),
             }
         }
     }

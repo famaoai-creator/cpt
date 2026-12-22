@@ -4,6 +4,9 @@ use cpt::adapter::{self, wasm::WasmAdapter, Adapter, Launch, Rules};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 
+#[path = "support/tree.rs"]
+mod tree;
+
 /// The built-in Devin adapter compiled to WebAssembly (adapters/builtin-wasm --features devin), renamed.
 fn fixture() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/devin-wasm.wasm")
@@ -213,6 +216,11 @@ fn every_built_in_adapter_answers_the_same_as_webassembly() {
             (out, h.stderr, h.exit)
         };
         assert_eq!(read(w.render(Some("closed"))), read(b.render(Some("closed"))), "{name}");
+        if name == "claude" {
+            let answer = read(w.render_allow("ok").unwrap()).0.unwrap();
+            assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "allow");
+        }
+        assert_eq!(w.render_allow("ok").map(read), b.render_allow("ok").map(read), "{name}: approval");
         assert_eq!(read(w.render(None)), read(b.render(None)), "{name}");
         for i in 0..db.usage.len() {
             assert_eq!(w.usage(i, "x/s.jsonl", &records).unwrap(), b.usage(i, "x/s.jsonl", &records).unwrap(), "{name}: usage {i}");
@@ -298,16 +306,16 @@ fn a_module_before_render_event_falls_back_to_translate_answer() {
     assert_eq!(out.stdout.as_deref(), Some(r#"{"followup_message":"read them"}"#));
     assert_eq!((out.stderr.as_deref(), out.exit), (None, 0));
     // A request this module does not know is still compatibility, not a version verdict.
+    assert!(w.render_allow("test").is_none());
     assert!(w.program_version("definitely not a cursor version").is_ok());
 }
 
 #[test]
 fn a_module_that_knows_program_version_but_fails_is_not_accepted_as_legacy() {
-    // The request byte after `{"call":"` is `p` only for ProgramVersion. Every other
-    // request here is Describe (the only one loading needs), which gets a small valid answer.
+    // Only Describe (initial d) succeeds.
     for (capabilities, message, refuse) in [
         (None, "bad request inside the adapter", true),
-        (Some(json!(["program_version"])), "bad request: unknown variant `program_version`", true),
+        (Some(json!(["program_version", "render_allow"])), "bad request: unknown variant `program_version`", true),
         (Some(json!([])), "this request must not be sent", false),
     ] {
         let mut describe = json!({
@@ -335,7 +343,7 @@ fn a_module_that_knows_program_version_but_fails_is_not_accepted_as_legacy() {
              (func (export "cpt_alloc") (param i32) (result i32) i32.const 1024)
              (func (export "cpt_call") (param i32 i32) (result i64)
                (if (result i64)
-                 (i32.eq (i32.load8_u offset=9 (local.get 0)) (i32.const 112))
+                 (i32.ne (i32.load8_u offset=9 (local.get 0)) (i32.const 100))
                  (then (i64.const {error_answer}))
                  (else (i64.const {describe_answer})))))"#,
             escape(&describe),
@@ -348,6 +356,7 @@ fn a_module_that_knows_program_version_but_fails_is_not_accepted_as_legacy() {
         let t = tempfile::tempdir().unwrap();
         let (p, h) = module(t.path(), "bad-version.wasm", &wat);
         let w = WasmAdapter::load(&p, &h).unwrap();
+        assert_eq!(w.render_allow("approval").map(|out| out.exit), refuse.then_some(2));
         let result = w.program_version("any version");
         if refuse {
             assert!(result.unwrap_err().contains(message));
@@ -400,4 +409,86 @@ fn the_catalog_and_the_wire_use_the_loaders_versions() {
     let response = cpt_adapter::wire::serve(builtin, br#"{"call":"describe"}"#);
     let value = cpt_adapter::wire::answer(&response).unwrap();
     assert_eq!(value["capabilities"], json!(cpt_adapter::wire::CAPABILITIES));
+}
+
+#[test]
+fn aliases_share_a_pin_but_distinct_modules_cannot_claim_either_identity() {
+    let t = tree::Tree::new();
+    t.label("acme", "acme", "allow=['first','second']");
+    let config = t.config.as_path();
+    let guest = |id: &str, name: &str, suffix: &str| {
+        let mut d = adapter::by_name("devin").unwrap().describe();
+        d.name = name.into();
+        d.home_suffix = suffix.into();
+        let answer = json!({"ok":d}).to_string();
+        let wat = format!(
+            r#"(module (memory (export "memory") 1)
+          (data (i32.const 1024) "{}")
+          (func (export "cpt_abi_version") (result i32) i32.const 1)
+          (func (export "cpt_alloc") (param i32) (result i32) i32.const 0)
+          (func (export "cpt_call") (param i32 i32) (result i64) i64.const {}))"#,
+            answer.replace('\\', "\\\\").replace('"', "\\\""),
+            (1024u64 << 32) | answer.len() as u64
+        );
+        let (_, pin) = module(config, &format!("{id}.wasm"), &wat);
+        format!("[{id}]\nkind='llm'\nadapter='{id}.wasm'\nadapter_sha256='{pin}'\n")
+    };
+    let a = guest("first", "demo", ".demo");
+    let alias = guest("second", "demo", ".demo");
+    let other = guest("other", "independent", ".independent");
+    let file = config.join("connections.toml");
+    std::fs::write(&file, format!("{a}{alias}{other}")).unwrap();
+    let inv = adapter::inventory(Some(config));
+    assert!(inv.errors.is_empty(), "{:?}", inv.errors);
+    assert_eq!(inv.adapters.len(), adapter::all().len() + 2);
+    // A different file with the same declared pin must still be checked.
+    let alias_file = config.join("second.wasm");
+    let original = std::fs::read(&alias_file).unwrap();
+    std::fs::write(&alias_file, b"wrong bytes").unwrap();
+    let errors = cpt::ext::check(config).unwrap().0;
+    assert_eq!(errors.len(), 1);
+    assert!(errors[0].contains("second"));
+    assert!(adapter::of_llm(config, "first").is_ok());
+    assert!(adapter::of_llm(config, "second").is_err());
+    std::fs::write(alias_file, original).unwrap();
+    for b in [guest("third", "demo", ".separate"), guest("fourth", "separate", ".demo")] {
+        std::fs::write(&file, format!("{a}{alias}{b}{other}")).unwrap();
+        let inv = adapter::inventory(Some(config));
+        assert_eq!(inv.errors.len(), 3, "{:?}", inv.errors);
+        let (field, peer) = if b.starts_with("[third]") { ("name", "third") } else { ("home_suffix", "fourth") };
+        assert!(inv.errors.iter().any(|e| e.contains("first") && e.contains(field) && e.contains(peer) && e.contains("connections.toml")), "{:?}", inv.errors);
+        assert_eq!(inv.adapters.len(), adapter::all().len() + 1);
+        assert_eq!(cpt::ext::check(config).unwrap().0.len(), 3);
+        cpt::ext::accept(Some(&t.root), config, &t.state, "test").unwrap();
+        for args in [&["hook", "llm", "first"][..], &["run", "--print", "--llm", "first"], &["ask", "--llm", "first", "test"]] {
+            let result = t.cpt("acme").args(args).output().unwrap();
+            let report = format!("{}{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
+            assert!(!result.status.success() && report.contains("shared by different modules"), "{args:?}: {report}");
+        }
+        let c = cpt::connect::Connections::load(config).unwrap();
+        for name in c.names() {
+            assert_eq!(adapter::resolve(&c.kind(&name).unwrap(), config).is_ok(), name == "other");
+            assert_eq!(adapter::of_llm(config, &name).is_ok(), name == "other");
+        }
+    }
+}
+
+#[test]
+fn hook_deadline_covers_module_loading() {
+    let t = tree::Tree::new();
+    let (_, pin) = module(
+        &t.config,
+        "slow.wasm",
+        r#"(module
+      (memory (export "memory") 1)
+      (func (export "cpt_abi_version") (result i32) i32.const 1)
+      (func (export "cpt_alloc") (param i32) (result i32) i32.const 0)
+      (func (export "cpt_call") (param i32 i32) (result i64) (loop br 0) unreachable))"#,
+    );
+    std::fs::write(t.config.join("connections.toml"), format!("[slow]\nkind='llm'\nadapter='slow.wasm'\nadapter_sha256='{pin}'\n")).unwrap();
+    let out = t.cpt("").env("CPT_HOOK_DEADLINE_MS", "25").args(["hook", "llm", "slow"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("did not finish in time"), "{out:?}");
+    let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
 }

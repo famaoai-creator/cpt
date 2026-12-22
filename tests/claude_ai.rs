@@ -183,8 +183,12 @@ fn hook_says(t: &T, role: Option<&str>, tool: &str) -> (String, String) {
 /// `run`: the launch the session says it is (`CPT_RUN`, with its tree as `CPT_ROOT`), as a
 /// session `cpt run` started does; `None`: a session with the hook alone.
 fn hook_answer(t: &T, role: Option<&str>, run: Option<&str>, payload: &str) -> (String, String) {
+    hook_for(t, &["claude"], role, run, payload)
+}
+
+fn hook_for(t: &T, adapter: &[&str], role: Option<&str>, run: Option<&str>, payload: &str) -> (String, String) {
     let mut c = tree::cpt();
-    c.args(["hook", "claude"]).current_dir(t.root.join("company-b"));
+    c.arg("hook").args(adapter).current_dir(t.root.join("company-b"));
     c.env("CPT_SESSION", "company-b").env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t._t.config).env("HOME", &t.state);
     c.env_remove("CPT_ROLE").env_remove("CPT_ROOT").env_remove("CPT_RUN").env_remove("CPT_RUN_KEY");
     if let Some(r) = role {
@@ -371,4 +375,34 @@ fn hosted_call_checks_the_provider_against_the_runs_origins() {
     let (ok, out) = text(&r[0]);
     assert!(!ok && out.contains("company-a") && out.contains("'claude'"), "{out}");
     assert!(t.ran().is_none());
+}
+
+#[test]
+fn wasm_hook_keeps_the_hosted_read_confirmation_boundary() {
+    let t = tree(r#""guest", "claude", "claude-ai:Gmail""#);
+    let file = t._t.config.join("guest.wasm");
+    fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/claude-wasm.wasm"), &file).unwrap();
+    let pin = cpt::runtime::sha256_file(&file).unwrap();
+    fs::write(
+        t._t.config.join("connections.toml"),
+        format!(
+            r#"
+[guest]
+kind="llm"
+adapter="guest.wasm"
+adapter_sha256="{pin}"
+[reads]
+"claude-ai:Gmail"=["search_*","get_*"]
+[confirm]
+"claude-ai:Gmail"=["get_*"]
+"#
+        ),
+    )
+    .unwrap();
+    for (tool, expected) in [("search_threads", "allow"), ("get_thread", ""), ("send_message", "deny")] {
+        let payload = json!({"hook_event_name":"PreToolUse","session_id":"s1","cwd":t.root.join("company-b"),
+          "tool_name":format!("mcp__claude_ai_Gmail__{tool}"),"tool_input":{"query":"from:acme"}});
+        let (decision, why) = hook_for(&t, &["llm", "guest"], None, None, &payload.to_string());
+        assert_eq!(decision, expected, "{tool}: {why}");
+    }
 }

@@ -24,11 +24,12 @@ Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API 
 | `launch(&Rules) -> Launch` | ルールを、そのエージェントの設定ファイル・環境変数・引数に翻訳する |
 | `classify(tool, input, cwd) -> Reach` | ツール呼び出しが何に届くか（ファイルの読み書き、接続、MCP サーバー、内側、拒否、不明）を返す |
 | `render(deny) -> HookOut` | 拒否をそのエージェントの形式で返す（JSON か、exit code 2 か） |
+| `render_allow(reason)` | cpt がこの1回を許可した場合だけ呼ぶ。明示的に許可できないときは None を返す。未判定にも使う render(None) で許可を返さない |
 | `refusals()` | 断る引数・サブコマンド、`cpt ask` からしか起動させないもの、あれば起動しないプロジェクト設定 |
 | `ask(resume)` | `cpt ask` で動かすときの引数とプロトコル |
 | `explain_failure(error)` | `cpt ask` のターンが失敗したとき、エージェント自身の言葉に「何をすれば直るか」を足す（任意。既定は何も足さない）。たとえば Claude Code の adapter は、未サインインを `cpt run` と `/login` の案内に直す。WASM の adapter にも同じ要求が届き、この要求を知らない古いモジュールは「足すことなし」として扱う |
 | `spilled_result(text)` | エージェントが大きすぎる道具の答えを渡さずにファイルへ逃がしたとき、その置き場所を返す（任意。既定は「逃がしていない」）。cpt は、エージェント用に cpt が作ったフォルダの中の普通のファイルだけを、16 MiB まで読み戻して消す。Claude Code の adapter は「Output has been saved to …」の案内を読む。WASM の adapter にも同じ要求が届く |
-| `hosted()` / `hosted_step(op, so_far, run_dir)` | そのエージェントのサインインが届く、ベンダーのコネクタ（claude.ai のコネクタ、ChatGPT のアプリ）の扱い方（任意。既定は「無し」）。`hosted()` は `allow` の名前（`claude-ai`）、データが通る先、サインインのフォルダを示す変数、起動前に確かめるファイルを返す。`hosted_step` は、一覧・道具の一覧・道具を探す・1回呼ぶの各操作について、それまでの結果を受けて次の一手（プログラムを1回起動する、JSON-RPC の要求を1つ送る、逃がした答えを読み戻す）か答えを返す。起動と読み戻しは cpt がし（`src/hosted.rs`）、許すかどうかと「読む道具だけ呼ぶ」判断も cpt に残る。WASM の adapter にも同じ要求が届き、知らない古いモジュールは「無し」として扱う |
+| `hosted()` / `hosted_step(op, so_far, run_dir)` | そのエージェントのサインインが届く、ベンダーのコネクタ（claude.ai のコネクタ、ChatGPT のアプリ）の扱い方（任意。既定は「無し」）。`hosted()` は `allow` の名前（`claude-ai`）、データが通る先、サインインのフォルダを示す変数、起動前に確かめるファイルを返す。`hosted_step` は、一覧・道具の一覧・道具を探す・1回呼ぶの各操作について、それまでの結果を受けて次の一手（プログラムを1回起動する、JSON-RPC の要求を1つ送る、逃がした答えを読み戻す）か答えを返す。起動と読み戻しは cpt がし（`src/hosted.rs`）、許すかどうかと「読む道具だけ呼ぶ」判断も cpt に残る。コネクタ登録と操作は組み込みのみ。WASM でも起動時の検査には hosted と hosted_guard を使う |
 | `hosted_allow(wanted)` / `hosted_guard(name, path, home, text)` | 頼まれた名前をラベルの名前に直す（ChatGPT は `chatgpt:<slug>`）。サインインのフォルダのファイルが起動を妨げないか（Claude Code は自分の MCP サーバやプラグイン、Codex は `config.toml` の MCP サーバ）を判定する |
 | `render_event(event, answer)` | ツールの呼び出し以外のイベント（開始・終了・止まる前）への答えを、意味（止める・止まる前に知らせる・黙る）からそのエージェントの読む形にする（Cursor は `followup_message`、Antigravity は止まる前の `decision` を `continue` にするなど）。新しい adapter はこちらを実装する |
 | `translate_hook(payload)` / `translate_answer(event, out)` | フックの入力を cpt の読む形に直す（1回だけ当てる）。Antigravity の入力（`hookEventName`・`conversationId`・`toolCall`）を Claude Code の形に読むのも Antigravity の adapter の `translate_hook` で、中核はエージェントの形を見分けません。`translate_answer` は、`render_event` を持たない古い WASM adapter との互換だけに使う。従来の共有形式（拒否、開始で止める、止まる前に伝える）は `cpt_adapter` の `claude_deny`・`claude_stop`・`claude_block` の一か所にあり、知らない古いモジュールは答えをそのままにする |
@@ -53,6 +54,12 @@ kind = "llm"
 adapter = "adapters/gemini.wasm"     # cpt の設定フォルダからの相対パス
 adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列でなければ読み込まない（大文字も可）
 ```
+
+**WASM に届く要求**　ABI 1 の `describe`、`launch`、`classify`、`render`、`render_event`、`render_allow`、`ask`、`usage`、`usage_limit`、`explain_failure`、`spilled_result`、`translate_hook`、`translate_answer`、`install_paths`、`program_version` を各経路で使います。明示的許可に対応するには `render_allow` を実装して再ビルドし、pin を更新します。旧版や null の応答はエージェント自身の確認に委ね、対応を宣言した要求の失敗は拒否します。
+
+**適用範囲**　独自の MCP サーバーを読み込む起動では WASM の `hosted` と `hosted_guard` も使います。コネクタの一覧・名前解決と `hosted_step`、`hosted_allow` による操作は組み込みに限ります。`detect` は接続雛形の生成、`media_job` と `check_media_tool` は認証ファイルと孤立ホーム内の hook に関わるため、現在は組み込み専用です。外部の生成処理には generation extension、WASM driver、API モデルが使えます。
+
+**名前とホーム**　異なる SHA-256 のモジュールが `name` または `home_suffix` を共有すると、一覧から双方を除き、個別指定でも拒否します。同じ SHA-256 は複数接続で共有できます。更新時には共有する全接続の pin を揃えてください。
 
 - **作り方**：`crates/cpt-adapter` の `Adapter` trait を実装し、`cpt_adapter::export!(MyAdapter);` と書いて、`--target wasm32-unknown-unknown` の `cdylib` としてビルドします。Homebrew の rustc は wasm32 の標準ライブラリを持たないので、公式のツールチェーンを `RUSTC=<公式の rustc> cargo build --release --target wasm32-unknown-unknown --features claude` のように指定します。公式のツールチェーンは `rustup`（`--no-modify-path --profile minimal --target wasm32-unknown-unknown`）で `~/.rustup` に入れられ、`RUSTC=~/.rustup/toolchains/stable-<ホスト>/bin/rustc` と指定します。`Describe` の欄や trait のメソッドを足したら、`tests/fixtures/*-wasm.wasm` も作り直します（一致テストが、説明・起動・判定・拒否・使用量・インストール先・サインイン経由のコネクタの各手順を比べます）。例は `adapters/builtin-wasm` です（組み込みの adapter を名前とフォルダだけ変えて包んだもの。`--features claude` などで7つのどれかを選ぶ）。
 - **やり取り**：JSON を渡して JSON を受け取ります（`cpt_alloc` / `cpt_call`、ABI 版 1）。フックの道具呼び出し以外の答えは、cpt が `render_event` に意味（止める・止まる前に知らせる・黙る）で渡し、adapter がエージェントの形にします。`render_event` を持たない古いモジュールには、従来の共有形式と `translate_answer` に落ちるので、このために作り直す必要はありません。
@@ -142,21 +149,25 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 
 **規則：拡張は「狭める・見る・運ぶ・計算する・翻訳する」のどれかで、許可を与えることはありません。** 何をどこまで許すかは、人が書くファイル（ラベル、合意、autonomy の方針）だけが決めます。拡張を足しても、それだけで何かが広がることはありません。
 
-| クラス | できること | 拡張点 | 宣言する場所 | コントラクト | 信頼 |
-|---|---|---|---|---|---|
-| grant（拡張ではない） | 許す | ラベル、合意、autonomy、レシピ | 人のファイル | TOML / Cedar | 人が書く |
-| narrow | 断る、取り除く、道を狭める | gate、統制パック、役割、工程の宣言 | `gate.toml`/`gate.cedar`、`controls/`、`[role.*]`、`processes/` + `[process.*]` | `cpt.gate/1`、Cedar forbid、`cpt.process/1` | 断るだけ（パックは証明）。工程は記録された原因でだけ進む |
-| narrow（狭める） | 入ってくるもの・出ていくものを中身で見る | フィルタ（秘密、カード番号、仕込まれた指示、運用者のプログラム） | `<config>/filters.toml` `[filter.<id>]`（`builtin` は cpt 自身の検査） | `cpt.filter/1` | sha256 で固定、cpt の箱、ネットワークなし。印を付ける・人に回す・拒むだけで、中身は書き換えない |
-| narrow（狭める） | 規則が決める前の型付きの判断（bool・score・choice） | 判定プログラム | `<config>/judges.toml` `[judge.<id>]`、規則の `keys = ["judge:<id>"]` | `cpt.judgment/1` | sha256 で固定、cpt の箱、ネットワークなし。「まだ」と言えるだけ。判断はすべて記録し、あとの人の決定と照らす |
-| narrow（束ねる） | 仕事のやり方をまとめて入れる | キット（software factory など） | `<dir>/kit.toml`（`cpt kit install`）、`kits/<名前>/` | `cpt.kit/1`、`cpt.kit/2`（`[requires]`） | 入れるのは工程と固定した源だけ（必要な定義の型は宣言するだけで、定義は入れない）。許可にあたるもの（ラベル、`effects`、規則）は要求として示し、人が採る（`cpt kit status`） |
-| grant（人の登録） | cpt の上のプログラムを登録する | クライアント（`projects/*`） | `ext/<名前>.toml` の `[cpt]` | cpt の CLI と `cpt.*/1`（`crates/cpt-client`） | 人が登録する。動くのは cpt のコマンド経由 |
-| observe | 記録を読む | 外のプログラム（Kyberion など） | — | `cpt audit follow`、`cpt.*/1` の答え | 読むだけ。動くのは cpt のコマンド経由 |
-| carry | cpt が渡したものを運ぶ | コネクタ、チャンネル、機器、取り込み元 | `connections.toml`（`reads`、`effects`）、`[channel.*]` + `channels.toml`、`devices.toml`、`[intake.*]` | MCP、`cpt.channel/1`、コマンド雛形 | ラベルが許す。コネクタの `reads` は自由に、`effects` の書き込みは cpt の1つの判断を通り（`cpt act`）、どちらでもない道具は bridge が断る。プログラムは環境を消して実行、sha256 で固定可 |
-| carry | バックアップの世代をフォルダ以外へ運ぶ・そこで消す | ワーカー（暗号化、クラウド、バックアップ道具） | `<config>/backup.toml` の `[put.<名前>]`、ラベルの `[backup.<宛先>] put = "<名前>"` | `cpt.bundle-put/1`（put、remove） | sha256 必須、環境変数を消して実行。cpt が作った世代を運ぶだけで、何も決めない。破棄で消したことは、ワーカーが ok と答えてから記録する |
-| carry | 状態を置く、問いと答えを運ぶ | ストアの実装、表示面（surface） | `store.toml`、`ext/<名前>.toml` の `surface = true` | `cpt.store/1`、`cpt.dialog/1` | プログラムと範囲ごとに別のデータベース。表示面は人の判断や他のコンパートメントの情報を運ばない |
-| compute | ファイルから箱の中でファイルを作る、事実を観測する | エンジン、ツール実行環境、事実の源 | `connections.toml`（engine）、`tool-runtimes/`、`sources.toml` | コマンド雛形、記述子、`cpt.fact/1` | 箱の中。成果物は sha256 と署名者。源は sha256 固定、出口は egress door だけ |
-| compute | Cedar の証明に使う SMT の判定を返す | 証明ソルバー | `proof-solvers.toml` の `[solvers.<name>]` | 標準入出力の対話式 SMT-LIB 2 | 運用者が設定を明示的に受け入れる。セッション外で実行し、判定はソルバーを信頼する |
-| translate | cpt の計画を相手の言葉に直す | アダプタ、ドライバ | `connections.toml`（adapter、driver） | WebAssembly ABI（adapter は 1、driver は 2） | sha256 必須、import なし。組み込みと突き合わせ |
+<!-- points -->
+| kind | クラス | できること | 拡張点 | 宣言する場所 | コントラクト | 信頼 |
+|---|---|---|---|---|---|---|
+| `label` `agreement` `autonomy` `ledger` `recipe` | grant（拡張ではない） | 許す | ラベル、合意、autonomy、台帳、レシピ | 人のファイル | TOML / Cedar | 人が書く |
+| `gate` `pack` `role` `process` | narrow | 断る、取り除く、道を狭める | gate、統制パック、役割、工程の宣言 | `gate.toml`/`gate.cedar`、`controls/`、`[role.*]`、`processes/` + `[process.*]` | `cpt.gate/1`、Cedar forbid、`cpt.process/1` | 断るだけ（パックは証明）。工程は記録された原因でだけ進む |
+| `filter` | narrow（狭める） | 入ってくるもの・出ていくものを中身で見る | フィルタ（秘密、カード番号、仕込まれた指示、運用者のプログラム） | `<config>/filters.toml` `[filter.<id>]`（`builtin` は cpt 自身の検査） | `cpt.filter/1` | sha256 で固定、cpt の箱、ネットワークなし。印を付ける・人に回す・拒むだけで、中身は書き換えない |
+| `judge` | narrow（狭める） | 規則が決める前の型付きの判断（bool・score・choice） | 判定プログラム | `<config>/judges.toml` `[judge.<id>]`、規則の `keys = ["judge:<id>"]` | `cpt.judgment/1` | sha256 で固定、cpt の箱、ネットワークなし。「まだ」と言えるだけ。判断はすべて記録し、あとの人の決定と照らす |
+| `kit` | narrow（束ねる） | 仕事のやり方をまとめて入れる | キット（software factory など） | `<dir>/kit.toml`（`cpt kit install`）、`kits/<名前>/` | `cpt.kit/1`、`cpt.kit/2`（`[requires]`） | 入れるのは工程と固定した源だけ（必要な定義の型は宣言するだけで、定義は入れない）。許可にあたるもの（ラベル、`effects`、規則）は要求として示し、人が採る（`cpt kit status`） |
+| `client` | grant（人の登録） | cpt の上のプログラムを登録する | クライアント（`projects/*`） | `ext/<名前>.toml` の `[cpt]` | cpt の CLI と `cpt.*/1`（`crates/cpt-client`） | 人が登録する。動くのは cpt のコマンド経由 |
+| `observer` | observe | 記録を読む | 外のプログラム（Kyberion など） | — | `cpt audit follow`、`cpt.*/1` の答え | 読むだけ。動くのは cpt のコマンド経由 |
+| `models` `loop` `update` | observe | モデル情報・定期実行・更新候補を調べる | モデル、ループ、更新 | `models.toml`、`loops.toml`、`updates.toml` | モデル設定、定期起動、`cpt.update-candidate/1` | ループの固定は任意、更新候補の取得は固定必須 |
+| `connector` `channel` `device` `intake` | carry | cpt が渡したものを運ぶ | コネクタ、チャンネル、機器、取り込み元 | `connections.toml`（`reads`、`effects`）、`[channel.*]` + `channels.toml`、`devices.toml`、`[intake.*]` | MCP、`cpt.channel/1`、コマンド雛形 | ラベルが許す。コネクタの `reads` は自由に、`effects` の書き込みは cpt の1つの判断を通り（`cpt act`）、どちらでもない道具は bridge が断る。プログラムは環境を消して実行、チャンネルは sha256 で固定可 |
+| `bundle-put` | carry | バックアップの世代をフォルダ以外へ運ぶ・そこで消す | ワーカー（暗号化、クラウド、バックアップ道具） | `<config>/backup.toml` の `[put.<名前>]`、ラベルの `[backup.<宛先>] put = "<名前>"` | `cpt.bundle-put/1`（put、remove） | sha256 必須、環境変数を消して実行。cpt が作った世代を運ぶだけで、何も決めない。破棄で消したことは、ワーカーが ok と答えてから記録する |
+| `kit-index` | carry | キットを検索・取得・公開する | インデックス | `kit-indexes.toml` | `cpt.kit-index/1` | ワーカーを固定し、取得した内容を別途検証 |
+| `store` `surface` | carry | 状態を置く、問いと答えを運ぶ | ストアの実装、表示面（surface） | `store.toml`、`ext/<名前>.toml` の `surface = true` | `cpt.store/1`、`cpt.dialog/1` | プログラムと範囲ごとに別のデータベース。表示面は人の判断や他のコンパートメントの情報を運ばない |
+| `engine` `tool-runtime` `source` | compute | ファイルから箱の中でファイルを作る、事実を観測する | エンジン、ツール実行環境、事実の源 | `connections.toml`（engine）、`tool-runtimes/`、`sources.toml` | コマンド雛形、記述子、`cpt.fact/1` | 箱の中。成果物は sha256 と署名者。源は sha256 固定、出口は egress door だけ |
+| `proof-solver` | compute | Cedar の証明に使う SMT の判定を返す | 証明ソルバー | `proof-solvers.toml` の `[solvers.<name>]` | 標準入出力の対話式 SMT-LIB 2 | 運用者が設定を明示的に受け入れる。セッション外で実行し、判定はソルバーを信頼する |
+| `adapter` `driver` | translate | cpt の計画を相手の言葉に直す | アダプタ、ドライバ | `connections.toml`（adapter、driver） | WebAssembly ABI（adapter は 1、driver は 2） | sha256 必須、import なし。組み込みと突き合わせ |
+<!-- /points -->
 
 - **コントラクトの形は1つです。** プログラムやモジュールの拡張は、版のついた JSON（`cpt.<種類>/<n>`）で話します。運び方は3つです。
   - WebAssembly：adapter は ABI 1、driver は ABI 2。import なし、sha256 で固定。モジュールのファイルと実行時メモリはそれぞれ最大 64 MiB。応答は割り当て済みのメモリ内に収まる必要があります。
@@ -164,8 +175,21 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
   - adapter の `describe` 応答の `capabilities` は、追加の要求のうち受け付けるものを示す文字列の配列です。現在の対象は `render_event`、`program_version`、`usage_limit` です。空配列ならこの3つを呼びません。項目を持たない旧版に限り、未対応の要求へのエラーから互換処理を選びます。宣言しても権限は増えません。
   - プログラム：標準入力に要求を1つ、標準出力に答えを1つ。環境変数は消して渡します。
   - cpt が話す既存の約束：MCP、エージェントの CLI。
-- **固定（ピン）：** WebAssembly は sha256 が無ければ読み込みません。プログラムは `sha256 = "..."` を横に書けば、一致する間だけ実行します（`command` の最初の要素のファイルを確かめます。スクリプトなら、シバンつきで実行できる形にしてください）。`cpt ext check` は一致しない固定（終了コード 1）と、固定していないプログラムを出します。受け入れ済みの拡張の許可がプログラムを名前だけで書いているときは、`warnings` に書き直す絶対パスを出します（終了コードは変えません）。
-- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は `connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/`、`doubtful.toml` です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
+<a id="pin-matrix"></a>
+
+| SHA-256 の扱い | 対象 | 確認方法 |
+|---|---|---|
+| 必須 | WASM adapter・driver、外部 filter、judge、source、bundle-put、kit-index、update の provenance | モジュールまたは実行ファイルを固定。update は `provenance_sha256` |
+| 任意 | channel、loop | `sha256` でプログラムを固定。loop は `program` が対象 |
+| 登録時に固定 | generation extension のコマンド | 登録記録の `command_sha256` を照合 |
+| コマンド固定未対応 | connector、device、gate、直接指定の command engine | これらの設定にはコマンドの pin 欄がないため、実行ファイルと親フォルダの書き込み権限を管理 |
+
+`cpt ext list` の `pin_status` は設定を表します。固定値がある場合は `pinned`、設定可能で未指定なら `unpinned`、コマンド固定に未対応なら `unsupported`、URL 接続など対象のコマンドがなければ `not_applicable` です。従来の `pinned` も残ります。WASM ドライバーを使う engine の `sha256` は、対応する driver と同じモジュールの固定値です。実際のファイルとの一致は `cpt ext check` で確認してください。`driver_sha256` は WASM ドライバー専用で、直接コマンドと組み込みドライバーには指定できません。
+
+同じモジュールを別パスから使う場合も、一覧の検査では各パスのバイト列を照合します。同一検査中に限り、同じ SHA-256 と確認できたもののコンパイル結果を共有します。個別起動では指定パスを必ず検証し、異なる pin の接続と名前・接尾辞を照合します。
+
+- **固定の確認**　`cpt ext check` は不一致や読み込み失敗をエラーにし、任意の未設定（`not pinned`）と未対応（`unsupported`）を区別して知らせます。コマンドの固定は先頭のプログラムが対象です。スクリプトはシバンを付けて直接実行してください。受け入れ済みの拡張の許可がプログラムを名前だけで書いているときは、`warnings` に書き直す絶対パスを出します（終了コードは変えません）。
+- **運用者のファイルの変更を受け入れるのは、人か、人が書いた `config` の規則です（`cpt ext status | accept`）。** 運用者のファイルのハッシュを、人が最後に受け入れたときのまま覚えています。対象は <!-- governed -->`connections.toml`、`channels.toml`、`devices.toml`、`gate.toml`、`gate.cedar`、`box.toml`、`budgets.toml`、`ledger.toml`、`models.toml`、`store.toml`、`sources.toml`、`controls/`、`tool-runtimes/`、`processes/`、`kits/`、`filters.toml`、`judges.toml`、`backup.toml`、`ext/`、`doubtful.toml`、`kits-local/`、`loops.toml`、`kit-indexes.toml`、`proof-solvers.toml`、`generation-extensions/`、`updates.toml`<!-- /governed --> です。フォルダは中のフォルダ（入れたキットのプログラム）まで見ます。
   - ファイルが変わると、監査ログに1回だけ残します（`extensions-changed`）。人が `cpt ext accept` するまで、ひとりでに動くもの（定期実行、watch、プログラム、セッションの `cpt ask` など）は止まります。
   - 端末の人はそのまま使えます。変わったことは表示します。
   - 最初に見たときは、そのままを受け入れます（監査ログに「first use」と残します）。

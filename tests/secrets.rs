@@ -210,3 +210,69 @@ fn an_api_connection_takes_its_key_from_the_compartments_secret() {
     bad.llm_settings.insert("key_secret".into(), json!("../x"));
     assert!(Api.launch(&bad).is_err());
 }
+
+#[test]
+fn unreadable_credentials_are_not_missing_or_echoed() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path(), Backend::File);
+    let a = id("demo");
+    store.set(&a, "token", "private-test-value").unwrap();
+    let file = temp.path().join("secrets/demo/.values.json");
+    fs::write(file, r#"{"token":["private-test-value"]}"#).unwrap();
+    assert!(!store.read(&a, "token").unwrap_err().contains("private-test-value"));
+    assert!(store.remove_all(&a).is_err());
+    assert_eq!(store.list(&a).unwrap().len(), 1);
+}
+
+#[test]
+fn parallel_writers_preserve_every_secret_and_index_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path(), Backend::File);
+    let compartment = id("demo");
+    let start = std::sync::Barrier::new(12);
+    std::thread::scope(|scope| {
+        for n in 0..12 {
+            let (start, store, compartment) = (&start, &store, &compartment);
+            scope.spawn(move || {
+                start.wait();
+                store.set(compartment, &format!("key-{n}"), &format!("value-{n}")).unwrap();
+            });
+        }
+    });
+    assert_eq!(store.list(&compartment).unwrap().len(), 12);
+    for n in 0..12 {
+        assert_eq!(store.get(&compartment, &format!("key-{n}")).unwrap(), format!("value-{n}"));
+    }
+    assert_eq!(store.remove_all(&compartment).unwrap().len(), 12);
+    assert!(store.list(&compartment).unwrap().is_empty());
+}
+
+#[test]
+fn a_broken_index_prevents_an_untracked_secret_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path(), Backend::File);
+    let compartment = id("demo");
+    store.set(&compartment, "key", "original").unwrap();
+    fs::write(dir.path().join("secrets/demo/secrets.json"), "invalid").unwrap();
+    assert!(store.set(&compartment, "key", "replacement").is_err());
+    assert_eq!(store.get(&compartment, "key").unwrap(), "original");
+}
+
+#[test]
+fn failed_value_write_restores_index_and_does_not_hide_another_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path(), Backend::File);
+    let compartment = id("demo");
+    store.set(&compartment, "old", "original").unwrap();
+    let previous = store.list(&compartment).unwrap();
+    // Simulate a listing left by another backend without accessing the live keychain.
+    let index = dir.path().join("secrets/demo/secrets.json");
+    let original = fs::read_to_string(&index).unwrap();
+    fs::write(&index, original.replace("\"file\"", "\"os_store\"")).unwrap();
+    assert!(store.set(&compartment, "old", "unused").unwrap_err().contains("cpt secret remove demo old"));
+    fs::write(index, original).unwrap();
+    assert_eq!(store.get(&compartment, "old").unwrap(), "original");
+    fs::write(dir.path().join("secrets/demo/.values.json"), "broken").unwrap();
+    assert!(store.set(&compartment, "new", "test").is_err());
+    assert_eq!(store.list(&compartment).unwrap(), previous);
+}

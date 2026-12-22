@@ -35,6 +35,15 @@ impl Adapter for Wasm {
     fn classify(&self, tool: &str, input: &Value, cwd: &Path) -> Result<Reach, String> {
         Inner.classify(tool, input, cwd)
     }
+    fn render_allow(&self, reason: &str) -> Option<HookOut> {
+        Inner.render_allow(reason)
+    }
+    fn usage_limit(&self, error: &str) -> Option<cpt_adapter::UsageLimit> {
+        Inner.usage_limit(error)
+    }
+    fn spilled_result(&self, text: &str) -> Option<String> {
+        Inner.spilled_result(text)
+    }
     fn render(&self, deny: Option<&str>) -> HookOut {
         Inner.render(deny)
     }

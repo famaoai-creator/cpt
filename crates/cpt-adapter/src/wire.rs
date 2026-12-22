@@ -27,7 +27,7 @@ pub const ABI_VERSION: u32 = 1;
 
 /// Optional requests supported by this wire dispatcher. Missing on legacy guests.
 /// This advertises protocol support only, never an authorization.
-pub const CAPABILITIES: &[&str] = &["render_event", "program_version", "usage_limit"];
+pub const CAPABILITIES: &[&str] = &["render_event", "program_version", "usage_limit", "render_allow"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "call", rename_all = "snake_case")]
@@ -40,6 +40,9 @@ pub enum Request {
         tool: String,
         input: Value,
         cwd: String,
+    },
+    RenderAllow {
+        reason: String,
     },
     Render {
         deny: Option<String>,
@@ -115,6 +118,7 @@ pub fn serve(adapter: &dyn Adapter, request: &[u8]) -> Vec<u8> {
         }
         Ok(Request::Launch { rules }) => adapter.launch(&rules).map(|l| json!(l)),
         Ok(Request::Classify { tool, input, cwd }) => adapter.classify(&tool, &input, Path::new(&cwd)).map(|r| json!(r)),
+        Ok(Request::RenderAllow { reason }) => Ok(json!(adapter.render_allow(&reason))),
         Ok(Request::Render { deny }) => Ok(json!(adapter.render(deny.as_deref()))),
         Ok(Request::RenderEvent { event, answer }) => Ok(json!(adapter.render_event(&event, &answer))),
         Ok(Request::Ask { resume }) => Ok(json!(adapter.ask(resume.as_deref()))),

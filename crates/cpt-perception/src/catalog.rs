@@ -246,6 +246,9 @@ impl Engine {
             }
             return Ok(());
         }
+        if self.driver_sha256.is_some() && self.driver.as_deref().is_none_or(|d| d.starts_with("builtin:")) {
+            return Err(format!("engine '{name}': driver_sha256 only pins a WebAssembly driver; remove driver_sha256 for a command or built-in driver"));
+        }
         match (&self.driver, self.command.is_empty()) {
             (None, true) => return Err(format!("engine '{name}' needs a command or a driver")),
             (Some(_), false) => return Err(format!("engine '{name}': give a command or a driver, not both")),

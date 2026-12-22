@@ -4,7 +4,7 @@
 
 pub use cpt_adapter::*;
 
-use crate::connect::{Agent, Kind};
+use crate::connect::{Agent, Connections, Kind, WasmRef};
 use std::path::{Component, Path};
 use std::sync::Arc;
 
@@ -38,19 +38,69 @@ pub fn inventory(config: Option<&Path>) -> Inventory {
             return out;
         }
     };
-    for name in c.names() {
-        if let Some(k @ Kind::Llm { agent: Agent::Wasm, .. }) = c.kind(&name) {
-            match resolve(&k, config) {
-                Ok(a) => {
-                    if !out.adapters.iter().any(|o| o.describe().home_suffix == a.describe().home_suffix) {
-                        out.adapters.push(a)
-                    }
-                }
-                Err(e) => out.errors.push(format!("{name}: {e}")),
-            }
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, w, result) in checked_modules(config, &c, None) {
+        match result {
+            Ok(a) if seen.insert(w.sha256) => out.adapters.push(a),
+            Ok(_) => (),
+            Err(e) => out.errors.push(format!("{name}: {e}")),
         }
     }
     out
+}
+
+/// Use the same configuration snapshot as the other ext checks.
+pub(crate) fn module_errors(config: &Path, c: &Connections) -> impl Iterator<Item = String> {
+    checked_modules(config, c, None).into_iter().filter_map(|(name, _, result)| result.err().map(|e| format!("{name}: {e}")))
+}
+
+// A full audit verifies every path, including aliases. For one launch, aliases
+// with the same pin cannot conflict: verify only the chosen path for that pin.
+// Never reuse compiled code across checks or before verifying the current bytes.
+fn checked_modules(config: &Path, c: &Connections, requested: Option<&WasmRef>) -> Vec<(String, WasmRef, Result<Handle, String>)> {
+    use std::collections::BTreeMap;
+    let mut entries = Vec::new();
+    let mut paths = BTreeMap::<_, Result<Handle, String>>::new();
+    let mut modules = BTreeMap::<String, Handle>::new();
+    let mut owners = BTreeMap::<String, BTreeMap<String, String>>::new();
+    let configured = c.defs.iter().filter_map(|(name, kind)| match kind {
+        Kind::Llm { agent: Agent::Wasm, wasm: Some(w), .. } if requested.is_none_or(|r| r.sha256 != w.sha256) => Some((name.as_str(), w)),
+        _ => None,
+    });
+    for (name, w) in requested.into_iter().map(|w| (w.path.as_str(), w)).chain(configured) {
+        let result = paths.entry((&w.path, &w.sha256)).or_insert_with(|| {
+            let path = config.join(&w.path);
+            if let Some(handle) = modules.get(&w.sha256) {
+                wasm::WasmModule::verified_bytes(&path, &w.sha256, "adapter")?;
+                return Ok(handle.clone());
+            }
+            let a = wasm::WasmAdapter::load(&path, &w.sha256)?;
+            let d = a.describe();
+            check_describe(&d, false)?;
+            for key in [d.name, d.home_suffix] {
+                owners.entry(key).or_default().insert(w.sha256.clone(), name.to_owned());
+            }
+            let handle = Arc::new(a) as Handle;
+            modules.insert(w.sha256.clone(), handle.clone());
+            Ok(handle)
+        });
+        entries.push((name.to_owned(), w.clone(), result.clone()));
+    }
+    for (_, w, result) in &mut entries {
+        if let Ok(a) = result {
+            let d = a.describe();
+            for (field, key) in [("name", d.name), ("home_suffix", d.home_suffix)] {
+                if let Some((_, peer)) = owners[&key].iter().find(|(pin, _)| **pin != w.sha256) {
+                    *result = Err(format!(
+                        "adapter {field} '{key}' is shared by different modules (also '{peer}'); \
+                         align adapter_sha256 in connections.toml or rebuild with a unique name and home suffix"
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    entries
 }
 
 /// The built-in adapter of an agent; `None` for an agent cpt loads (WebAssembly).
@@ -161,9 +211,11 @@ pub fn resolve(kind: &Kind, config_dir: &Path) -> Result<Handle, String> {
         return handle_by_name(name).ok_or_else(|| format!("no built-in adapter '{name}'"));
     }
     let w = wasm.as_ref().ok_or("a WebAssembly agent needs its module")?;
-    let a = wasm::WasmAdapter::load(&config_dir.join(&w.path), &w.sha256)?;
-    check_describe(&a.describe(), false)?;
-    Ok(Arc::new(a))
+    resolve_module(config_dir, &Connections::load(config_dir)?, w)
+}
+
+fn resolve_module(config: &Path, c: &Connections, w: &WasmRef) -> Result<Handle, String> {
+    checked_modules(config, c, Some(w)).into_iter().next().ok_or("missing requested module")?.2
 }
 
 /// The adapter that runs the LLM `name` (a built-in name, or an LLM connection of
@@ -171,6 +223,7 @@ pub fn resolve(kind: &Kind, config_dir: &Path) -> Result<Handle, String> {
 pub fn of_llm(config_dir: &Path, name: &str) -> Result<Handle, String> {
     let c = crate::connect::Connections::load(config_dir)?;
     match c.kind(name) {
+        Some(Kind::Llm { agent: Agent::Wasm, wasm: Some(w), .. }) => resolve_module(config_dir, &c, &w),
         Some(k @ Kind::Llm { .. }) => resolve(&k, config_dir),
         Some(_) => Err(format!("'{name}' is not an LLM")),
         None => Err(format!("no LLM '{name}': not a built-in name, and {} defines none", config_dir.join(crate::connect::CONNECTIONS_FILE).display())),

@@ -428,32 +428,38 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
         ["hook", which @ ..] => {
+            // Loading and checking all configured module identities is part of
+            // the hook deadline. Until the agent format is known, use the same
+            // refusal as a load failure.
+            const LATE: &str = "cpt's check did not finish in time, so the call is refused; try again";
+            let response = std::sync::Arc::new(std::sync::OnceLock::<cpt::adapter::HookOut>::new());
+            let late = response.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(hook_deadline());
+                if !HOOK_ANSWERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    if let Some(answer) = late.get() {
+                        if let Some(s) = &answer.stdout {
+                            println!("{s}");
+                        }
+                        eprintln!("{}", answer.stderr.as_deref().unwrap_or("cpt: the hook's check timed out; refused"));
+                        std::process::exit(answer.exit.into());
+                    }
+                    println!("{}", cpt::adapter::fallback_deny(LATE));
+                    eprintln!("{LATE}");
+                    std::process::exit(2);
+                }
+            });
             let Some(found) = hook_adapter(which) else {
                 return Err(usage_of(&a));
             };
             let adapter = match found {
                 Ok(a) => a,
-                // No adapter, no answer the agent understands: say no the common way.
                 Err(e) => {
                     let reason = format!("cannot load the adapter, refusing: {e}");
-                    println!("{}", cpt::adapter::fallback_deny(&reason));
-                    eprintln!("{reason}");
-                    return Ok(ExitCode::from(2));
+                    return hook_response(cpt::adapter::HookOut { stdout: Some(cpt::adapter::fallback_deny(&reason)), stderr: Some(reason), exit: 2 });
                 }
             };
-            // One deadline for the whole check, below the agents' own limits on a hook (an
-            // agent that gives up on a hook runs the tool): past it, the answer is no.
-            let late = adapter.render(Some("cpt's check did not finish in time, so the call is refused; try again"));
-            std::thread::spawn(move || {
-                std::thread::sleep(hook_deadline());
-                if !HOOK_ANSWERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    if let Some(s) = late.stdout {
-                        println!("{s}");
-                    }
-                    eprintln!("{}", late.stderr.unwrap_or_else(|| "cpt: the hook's check timed out; refused".into()));
-                    std::process::exit(late.exit.into());
-                }
-            });
+            let _ = response.set(adapter.render(Some(LATE)));
             let read = cpt_client::files::read_string_at_most(std::io::stdin().lock(), hook::MAX_INPUT_BYTES as u64);
             let out = match read {
                 Ok(input) => {
@@ -483,22 +489,26 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 Err(e) if cpt_client::files::too_large(&e).is_some() => adapter.render(Some(&hook::input_too_large())),
                 Err(e) => adapter.render(Some(&format!("cannot read hook input, refusing: {e}"))),
             };
-            if HOOK_ANSWERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                // The deadline passed: its refusal is being given.
-                loop {
-                    std::thread::park();
-                }
-            }
-            if let Some(s) = out.stdout {
-                println!("{s}");
-            }
-            if let Some(s) = out.stderr {
-                eprintln!("{s}");
-            }
-            Ok(ExitCode::from(out.exit))
+            hook_response(out)
         }
         _ => Err(usage_of(&a)),
     }
+}
+
+fn hook_response(out: cpt::adapter::HookOut) -> Result<ExitCode, CptError> {
+    if HOOK_ANSWERED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        // The deadline passed: its refusal is being given.
+        loop {
+            std::thread::park();
+        }
+    }
+    if let Some(s) = out.stdout {
+        println!("{s}");
+    }
+    if let Some(s) = out.stderr {
+        eprintln!("{s}");
+    }
+    Ok(ExitCode::from(out.exit))
 }
 
 /// `cpt context ...`.

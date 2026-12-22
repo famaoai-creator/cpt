@@ -1,3 +1,4 @@
+//! Discovery uses built-ins only. Launch guards also query the selected WebAssembly adapter.
 //! Connectors an agent's own sign-in reaches, hosted by its vendor, read through that
 //! sign-in: the host side of [`cpt_adapter::hosted`]. The adapter says how the program is
 //! asked; this starts it in an empty folder of its own (without the environment's LLM
