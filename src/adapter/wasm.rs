@@ -188,6 +188,19 @@ impl Adapter for WasmAdapter {
             }
         }
     }
+    fn render_allow(&self, reason: &str) -> Option<HookOut> {
+        if !self.supports("render_allow") {
+            return None;
+        }
+        match self.call(&Request::RenderAllow { reason: reason.into() }) {
+            Ok(answer) => answer,
+            Err(e) if self.capabilities.is_none() && unknown_request(&e, "render_allow") => None,
+            Err(e) => {
+                let why = format!("the adapter failed to render approval, refusing: {e}");
+                Some(HookOut { stdout: Some(cpt_adapter::fallback_deny(&why)), stderr: Some(why), exit: 2 })
+            }
+        }
+    }
     fn render_event(&self, event: &str, answer: &cpt_adapter::HookEventAnswer) -> HookOut {
         if !self.supports("render_event") {
             return self.legacy_answer(event, answer);

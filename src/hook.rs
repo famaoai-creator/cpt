@@ -127,6 +127,10 @@ fn decide_value(adapter: &dyn Adapter, parsed: Result<Value, String>, event: Opt
         Ok(v) => verdict_of_value(adapter, v, env, hook_cwd),
         Err(e) => Verdict::Deny(format!("compartment check failed, refusing: {e}")),
     };
+    render_verdict(adapter, event, verdict, env)
+}
+
+fn render_verdict(adapter: &dyn Adapter, event: Option<&str>, verdict: Verdict, env: &HookEnv) -> HookOut {
     let (mut out, event_answer) = match (event, verdict) {
         // A start or a shell command that could not be checked and recorded: the session
         // does not go on untagged. Agents that ignore the answer here meet the mark at
@@ -140,7 +144,13 @@ fn decide_value(adapter: &dyn Adapter, parsed: Result<Value, String>, event: Opt
         }
         (_, Verdict::Deny(why)) => (adapter.render(Some(&why)), false),
         // An agent with no way to say "allow" keeps its own question.
-        (_, Verdict::Allow(why)) => (adapter.render_allow(&why).unwrap_or_else(|| adapter.render(None)), false),
+        (_, Verdict::Allow(why)) => {
+            let out = adapter.render_allow(&why).unwrap_or_else(|| adapter.render(None));
+            if out.exit != 0 {
+                return out;
+            }
+            (out, false)
+        }
         (_, Verdict::Pass) => (adapter.render(None), false),
     };
     if !event_answer {
@@ -1240,5 +1250,25 @@ pub fn record(tool: &str, who: &Who, access: Access, target: &Resolved, d: &Deci
         Ok(_) => Ok(()),
         Err(e) if d.allowed => Err(format!("audit log unavailable, so the access is refused: {e}. Retrying will not help; tell the person")),
         Err(_) => Ok(()),
+    }
+}
+
+#[test]
+fn wasm_verdict_reaches_the_final_hook_response() {
+    use crate::adapter::wasm::WasmAdapter;
+    for (file, explicit) in [("claude-wasm", true), ("cursor-wasm-legacy", false)] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/{file}.wasm"));
+        let w = WasmAdapter::load(&path, &crate::runtime::sha256_file(&path).unwrap()).unwrap();
+        let render = |v| render_verdict(&w, Some("PreToolUse"), v, &HookEnv::default());
+        let pass = render(Verdict::Pass);
+        let allow = render(Verdict::Allow("granted".into()));
+        if explicit {
+            assert!(pass.stdout.is_none());
+            let answer: Value = serde_json::from_str(&allow.stdout.unwrap()).unwrap();
+            let expected = crate::adapter::by_name("claude").unwrap().render_allow("granted").unwrap();
+            assert_eq!(answer, serde_json::from_str::<Value>(&expected.stdout.unwrap()).unwrap());
+        } else {
+            assert_eq!(json!(pass), json!(allow));
+        }
     }
 }

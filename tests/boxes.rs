@@ -128,3 +128,12 @@ fn the_container_box_of_this_machine_holds_when_there_is_one() {
     };
     assert_eq!(platform::probe_with(&open, true, None).unwrap_err(), "read-private");
 }
+
+#[cfg(unix)]
+#[test]
+fn host_observes_connections_even_when_the_client_reports_failure() {
+    let none = |_: &Confine, inner: &[String]| Ok(inner.to_vec());
+    let client = vec!["/bin/sh".into(), "-c".into(), r#""$1" __netprobe "$2"; exit 1"#.into(), "probe".into(), env!("CARGO_BIN_EXE_cpt").into()];
+    let why = platform::probe_with(&none, false, Some(&client)).unwrap_err();
+    assert!(why.split(", ").any(|s| s == "network"), "{why}");
+}

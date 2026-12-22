@@ -4,7 +4,7 @@
 
 pub use cpt_adapter::*;
 
-use crate::connect::{Agent, Kind};
+use crate::connect::{Agent, Connections, Kind, WasmRef};
 use std::path::{Component, Path};
 use std::sync::Arc;
 
@@ -38,19 +38,59 @@ pub fn inventory(config: Option<&Path>) -> Inventory {
             return out;
         }
     };
-    for name in c.names() {
-        if let Some(k @ Kind::Llm { agent: Agent::Wasm, .. }) = c.kind(&name) {
-            match resolve(&k, config) {
-                Ok(a) => {
-                    if !out.adapters.iter().any(|o| o.describe().home_suffix == a.describe().home_suffix) {
-                        out.adapters.push(a)
-                    }
-                }
-                Err(e) => out.errors.push(format!("{name}: {e}")),
-            }
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, w, result) in checked_modules(config, &c, None) {
+        match result {
+            Ok(a) if seen.insert(w.sha256) => out.adapters.push(a),
+            Ok(_) => (),
+            Err(e) => out.errors.push(format!("{name}: {e}")),
         }
     }
     out
+}
+
+/// Use the same configuration snapshot as the other ext checks.
+pub(crate) fn module_errors(config: &Path, c: &Connections) -> impl Iterator<Item = String> {
+    checked_modules(config, c, None).into_iter().filter_map(|(name, _, result)| result.err().map(|e| format!("{name}: {e}")))
+}
+
+// Check every path, including aliases of the same pin. Resolve the requested handle
+// from this very pass, so the module used is the one whose identity we checked.
+fn checked_modules(config: &Path, c: &Connections, requested: Option<&WasmRef>) -> Vec<(String, WasmRef, Result<Handle, String>)> {
+    let mut entries = Vec::new();
+    let mut loaded = std::collections::BTreeMap::<_, Result<Handle, String>>::new();
+    let mut owners = std::collections::BTreeMap::new();
+    let mut collisions = std::collections::BTreeSet::new();
+    let configured = c.names().into_iter().filter_map(|name| match c.kind(&name) {
+        Some(Kind::Llm { agent: Agent::Wasm, wasm: Some(w), .. }) if Some(&w) != requested => Some((name, w)),
+        _ => None,
+    });
+    for (name, w) in requested.into_iter().map(|w| (w.path.clone(), w.clone())).chain(configured) {
+        // Compile each distinct path and pin only once per check, even for many aliases.
+        let result = loaded.entry((w.path.clone(), w.sha256.clone())).or_insert_with(|| {
+            let a = wasm::WasmAdapter::load(&config.join(&w.path), &w.sha256)?;
+            let d = a.describe();
+            check_describe(&d, false)?;
+            // Names cannot start with '.', suffixes always do.
+            for key in [d.name, d.home_suffix] {
+                if owners.entry(key.clone()).or_insert_with(|| w.sha256.clone()) != &w.sha256 {
+                    collisions.insert(key);
+                }
+            }
+            Ok(Arc::new(a) as Handle)
+        });
+        entries.push((name, w, result.clone()));
+    }
+    for (_, _, result) in &mut entries {
+        if let Ok(a) = result {
+            let d = a.describe();
+            if let Some(key) = [d.name, d.home_suffix].into_iter().find(|k| collisions.contains(k)) {
+                *result =
+                    Err(format!("adapter identity '{key}' is shared by different modules; use one SHA-256 or rebuild with a unique name and home suffix"));
+            }
+        }
+    }
+    entries
 }
 
 /// The built-in adapter of an agent; `None` for an agent cpt loads (WebAssembly).
@@ -161,9 +201,8 @@ pub fn resolve(kind: &Kind, config_dir: &Path) -> Result<Handle, String> {
         return handle_by_name(name).ok_or_else(|| format!("no built-in adapter '{name}'"));
     }
     let w = wasm.as_ref().ok_or("a WebAssembly agent needs its module")?;
-    let a = wasm::WasmAdapter::load(&config_dir.join(&w.path), &w.sha256)?;
-    check_describe(&a.describe(), false)?;
-    Ok(Arc::new(a))
+    let c = Connections::load(config_dir)?;
+    checked_modules(config_dir, &c, Some(w)).into_iter().next().ok_or("missing requested module")?.2
 }
 
 /// The adapter that runs the LLM `name` (a built-in name, or an LLM connection of

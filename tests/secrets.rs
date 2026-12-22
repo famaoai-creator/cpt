@@ -210,3 +210,16 @@ fn an_api_connection_takes_its_key_from_the_compartments_secret() {
     bad.llm_settings.insert("key_secret".into(), json!("../x"));
     assert!(Api.launch(&bad).is_err());
 }
+
+#[test]
+fn unreadable_credentials_are_not_missing_or_echoed() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::new(temp.path(), Backend::File);
+    let a = id("demo");
+    store.set(&a, "token", "private-test-value").unwrap();
+    let file = temp.path().join("secrets/demo/.values.json");
+    fs::write(file, r#"{"token":["private-test-value"]}"#).unwrap();
+    assert!(!store.read(&a, "token").unwrap_err().contains("private-test-value"));
+    assert!(store.remove_all(&a).is_err());
+    assert_eq!(store.list(&a).unwrap().len(), 1);
+}

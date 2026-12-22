@@ -1058,7 +1058,16 @@ fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: O
             }
         }
         let o = crate::runtime::output_within(cmd, std::time::Duration::from_secs(60))?;
-        drop(listener);
+        // A failed client exit alone cannot attest network isolation. Observe
+        // the connections independently, including the allowed proxy route.
+        let connected = |socket: &std::net::TcpListener| -> Result<bool, String> {
+            socket.set_nonblocking(true).map_err(|e| e.to_string())?;
+            match socket.accept() {
+                Ok(_) => Ok(true),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+                Err(e) => Err(format!("cannot verify probe connection: {e}")),
+            }
+        };
         let out = String::from_utf8_lossy(&o.stdout);
         let line = out.lines().find_map(|l| l.strip_prefix("cpt-box:"));
         let Some(line) = line.filter(|_| o.status.success()) else {
@@ -1066,6 +1075,12 @@ fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: O
             return Err(format!("the probe did not run in it ({}): {}", o.status, err.trim().chars().take(300).collect::<String>()));
         };
         let mut faults: Vec<String> = line.split_whitespace().map(str::to_owned).collect();
+        if listener.as_ref().map(connected).transpose()? == Some(true) && !faults.iter().any(|f| f == "network") {
+            faults.push("network".into());
+        }
+        if proxy.as_ref().map(connected).transpose()? == Some(false) && !faults.iter().any(|f| f == "cannot-reach-proxy") {
+            faults.push("cannot-reach-proxy".into());
+        }
         // What the box let through, seen from outside.
         if hide.join("new").exists() && !faults.iter().any(|f| f == "write-closed") {
             faults.push("write-closed".into());

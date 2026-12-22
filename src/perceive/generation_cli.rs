@@ -13,9 +13,68 @@ pub(super) fn adapter(engine: &Engine) -> Option<&'static dyn Adapter> {
     Some(a)
 }
 
+// Validate the complete declaration before linking credentials or writing
+// configuration. Alternatives are mutually exclusive, files within one are not.
+struct MediaPlan {
+    job: crate::adapter::MediaJob,
+    args: Vec<String>,
+}
+
+impl MediaPlan {
+    fn prepare(job: crate::adapter::MediaJob, reference: bool) -> Result<Self, String> {
+        if reference && !job.accepts_reference {
+            return Err("engine cannot take a reference image".into());
+        }
+        let valid_key =
+            |key: &str| !key.is_empty() && !crate::ext::loads_code(key) && key.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+        if !valid_key(job.home_var) || (job.home_var != "HOME" && !job.home_var.ends_with("_HOME")) {
+            return Err("invalid media home variable".into());
+        }
+        if job
+            .env
+            .iter()
+            .any(|(key, value)| !valid_key(key) || *key == job.home_var || matches!(*key, "HOME" | "USERPROFILE") || value.chars().any(crate::name::control))
+        {
+            return Err("invalid media environment or override of host settings".into());
+        }
+        if job.auth_sets.is_empty() {
+            return Err("missing media credentials declaration".into());
+        }
+        for set in job.auth_sets {
+            let mut paths: Vec<&Path> = Vec::new();
+            for auth in *set {
+                safe_rel(auth.source)?;
+            }
+            for rel in set.iter().map(|a| a.target).chain(job.files.iter().map(|f| f.path.as_str())).chain(job.output_dirs.iter().copied()) {
+                safe_rel(rel)?;
+                let path = Path::new(rel);
+                if paths.iter().any(|p| path.starts_with(p) || p.starts_with(path)) {
+                    return Err(format!("overlapping media job paths at {rel}"));
+                }
+                paths.push(path);
+            }
+        }
+        let mut args = Vec::new();
+        for arg in job.args {
+            if *arg == "{reference}" {
+                if reference {
+                    args.extend(job.reference_args.iter().map(|s| s.to_string()));
+                }
+            } else {
+                args.push(arg.replace("{tool}", job.tool));
+            }
+        }
+        Ok(Self { job, args })
+    }
+}
+
 fn safe_rel(rel: &str) -> Result<(), String> {
-    let p = Path::new(rel);
-    if p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+    if rel.is_empty()
+        || rel.contains(['\\', ':'])
+        || rel.chars().any(char::is_control)
+        || rel.split('/').any(|s| s.is_empty() || s == "." || s == "..")
+        || Path::new(rel).components().any(|c| !matches!(c, Component::Normal(_)))
+    {
         return Err(format!("invalid relative media job path '{rel}'"));
     }
     Ok(())
@@ -40,8 +99,6 @@ fn resolve_auth_set(a: &dyn Adapter, state: &Path, id: &CompartmentId, sets: &[&
         let mut linked = Vec::new();
         let mut ok = true;
         for entry in *set {
-            safe_rel(entry.source)?;
-            safe_rel(entry.target)?;
             let src = agent_home.join(entry.source);
             let regular = src.is_file() && src.canonicalize().ok().as_ref() == Some(&src);
             if regular {
@@ -62,6 +119,7 @@ fn resolve_auth_set(a: &dyn Adapter, state: &Path, id: &CompartmentId, sets: &[&
 pub fn check_media_sign_in(engine: &Engine, state: &Path, id: Option<&CompartmentId>) -> Result<(), String> {
     if let Some(a) = adapter(engine) {
         let job = a.media_job(engine.verb.name()).ok_or("unsupported media type")?;
+        let MediaPlan { job, .. } = MediaPlan::prepare(job, false)?;
         resolve_auth_set(a, state, id.ok_or("CLI generation requires a compartment")?, job.auth_sets)?;
     }
     Ok(())
@@ -87,9 +145,7 @@ pub(super) fn run(
     if !out.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
         return Err(format!("expected .{ext} output"));
     }
-    if reference.is_some() && !job.accepts_reference {
-        return Err("engine cannot take a reference image".into());
-    }
+    let MediaPlan { job, args } = MediaPlan::prepare(job, reference.is_some())?;
     if !described.probe.is_empty() {
         let probe_args: Vec<&str> = described.probe.iter().map(String::as_str).collect();
         if let Some(line) = crate::detect::program_line(program, &probe_args) {
@@ -129,7 +185,6 @@ pub(super) fn run(
         None
     };
     for file in &job.files {
-        safe_rel(&file.path)?;
         let dest = home.join(&file.path);
         if let Some(parent) = dest.parent() {
             crate::platform::create_private_dir(parent).map_err(|e| e.to_string())?;
@@ -154,15 +209,7 @@ pub(super) fn run(
     }
     c.workdir = Some(work.clone());
     let mut inner = vec![program.to_string_lossy().into_owned()];
-    for arg in job.args {
-        if *arg == "{reference}" {
-            if reference.is_some() {
-                inner.extend(job.reference_args.iter().map(|s| s.to_string()));
-            }
-            continue;
-        }
-        inner.push(arg.replace("{tool}", job.tool));
-    }
+    inner.extend(args);
     let mut cmd = crate::platform::confine_native(&c, &inner, net_client().as_deref())?;
     cmd.env_clear().envs(vars).env(job.home_var, &home).current_dir(&work);
     if job.home_var == "HOME" {
@@ -183,7 +230,6 @@ pub(super) fn run(
     let mut remaining = 4096;
     collect(&work, ext, 0, &mut files, &mut remaining)?;
     for rel in job.output_dirs {
-        safe_rel(rel)?;
         let p = home.join(rel);
         if p.symlink_metadata().is_ok_and(|m| m.file_type().is_dir()) {
             collect(&p, ext, 0, &mut files, &mut remaining)?;
@@ -250,4 +296,26 @@ fn collect(dir: &Path, ext: &str, depth: usize, files: &mut Vec<PathBuf>, remain
         }
     }
     Ok(())
+}
+
+#[test]
+fn media_plans_validate_before_linking() {
+    let mut count = 0;
+    for adapter in crate::adapter::all() {
+        for verb in ["image", "video"] {
+            let Some(job) = adapter.media_job(verb) else { continue };
+            count += 1;
+            assert!(MediaPlan::prepare(job.clone(), false).is_ok());
+            assert_eq!(MediaPlan::prepare(job.clone(), true).is_ok(), job.accepts_reference);
+            let mut bad = job.clone();
+            bad.env = &[("LD_PRELOAD", "other")];
+            assert!(MediaPlan::prepare(bad, false).is_err());
+            for path in ["../outside", "/outside", "", job.auth_sets[0][0].target] {
+                let mut bad = job.clone();
+                bad.files.push(crate::adapter::MediaFile { path: path.into(), content: String::new() });
+                assert!(MediaPlan::prepare(bad, false).is_err());
+            }
+        }
+    }
+    assert!(count > 0);
 }
