@@ -148,15 +148,39 @@ fn it_publishes_context_windows_list_prices_and_recent_features() {
     for k in ["agentMode", "effort", "enableTerminalSandbox", "sandboxProxy", "disableTelemetry", "orchestrator", "customModels"] {
         assert!(d.reserved_settings.iter().any(|r| r == k), "{k}");
     }
-    for f in ["--log-file", "--cli_log_file", "--cli-dir-name", "--cloud-code-endpoint"] {
+    for s in ["agentview", "server"] {
+        assert!(d.refusals.subcommands.iter().any(|x| x == s), "{s}");
+    }
+    for f in ["--hub", "--hub-port", "--server", "--log-file", "--cli_log_file", "--cli-dir-name", "--cloud-code-endpoint"] {
         assert!(d.refusals.flags.iter().any(|x| x == f), "{f}");
     }
     let limits = d.model_limits;
-    assert_eq!(limits.len(), 10);
+    assert_eq!(limits.len(), 15);
     assert!(limits.iter().any(|m| m.model == "gemini-4-carbon" && m.context == 1_048_576 && m.output == Some(65_536) && m.tier.as_deref() == Some("deep")));
     assert!(limits.iter().any(|m| m.model == "gemini-4-neon" && m.tier.as_deref() == Some("balanced")));
     let fast = limits.iter().filter(|m| m.tier.as_deref() == Some("fast")).map(|m| m.model.as_str()).collect::<Vec<_>>();
-    assert_eq!(fast.first(), Some(&"gemini-4-hydrogen"), "model_tier=fast defaults to Gemini 4 Hydrogen");
+    assert_eq!(fast.first(), Some(&"gemini-helium"), "model_tier=fast defaults to Gemini Helium");
+    assert!(fast.contains(&"gemini-4-hydrogen"), "{fast:?}");
+    let helium = limits.iter().find(|m| m.model == "gemini-helium").unwrap();
+    assert_eq!((helium.context, helium.output), (1_048_576, Some(65_536)));
+    let hp = helium.price.as_ref().unwrap();
+    assert_eq!((hp.prompt, hp.completion, hp.cache_read, hp.cache_write), (1_500, 7_500, 75, 1_875));
+    assert_eq!((hp.cache_write_1h, hp.long_context_from, hp.long_scale_halves), (None, None, None));
+    let orch_neon = limits.iter().find(|m| m.model == "gemini-pro-orchestrator-neon").unwrap();
+    assert_eq!((orch_neon.tier.as_deref(), orch_neon.context, orch_neon.price.is_none()), (Some("balanced"), 1_048_576, true));
+    let orch_carbon = limits.iter().find(|m| m.model == "gemini-pro-orchestrator").unwrap();
+    assert_eq!((orch_carbon.tier.as_deref(), orch_carbon.context, orch_carbon.price.is_none()), (Some("deep"), 1_048_576, true));
+    let opus = limits.iter().find(|m| m.model == "claude-opus-5-5").unwrap();
+    assert_eq!((opus.tier.as_deref(), opus.context, opus.output), (Some("deep"), 1_000_000, Some(128_000)));
+    assert_eq!(opus.price.as_ref().unwrap().cache_write_1h, Some(8_000));
+    let sonnet = limits.iter().find(|m| m.model == "claude-sonnet-5-5").unwrap();
+    assert_eq!((sonnet.tier.as_deref(), sonnet.context, sonnet.output), (Some("balanced"), 1_000_000, Some(128_000)));
+    assert_eq!(sonnet.price.as_ref().unwrap().cache_write_1h, Some(4_000));
+    let claude_limits = cpt::adapter::builtin::claude::Claude.describe().model_limits;
+    for m in limits.iter().filter(|m| m.model.starts_with("claude-")) {
+        let canonical = claude_limits.iter().find(|c| c.model == m.model).expect("partner Claude model exists in Claude adapter");
+        assert_eq!(m, canonical, "{}", m.model);
+    }
     let neon = limits.iter().find(|m| m.model == "gemini-4-neon").unwrap();
     let p = neon.price.as_ref().unwrap();
     assert_eq!((p.prompt, p.completion, p.cache_read, p.cache_write), (3_000, 15_000, 150, 3_750));

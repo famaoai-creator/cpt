@@ -35,8 +35,8 @@
 //!   search costs $5 per thousand. A cache write without a rate costs what input costs.
 //!   Grok Build's product page bills long context above 256k for some plans; list prices
 //!   here follow the API threshold (200k).
-//! * Gemini / Antigravity (Google AI Studio & Vertex AI pricing, read 2026-12-16): Gemini 4
-//!   (`gemini-4-*`) carries flat rates across its unified 1M-token context window, 0.05 times
+//! * Gemini / Antigravity (Google AI Studio & Vertex AI pricing, read 2026-12-23): Gemini 4
+//!   (`gemini-4-*`, `gemini-helium`) carries flat rates across its unified 1M-token context window, 0.05 times
 //!   the input rate for cache reads, and 1.25 times for cache writes; Gemini 3 (`gemini-3*`)
 //!   reads at 0.1 times and writes at the input rate (`gemini-3.1-pro` uses the >200,000
 //!   input tier: 2× input/cache, 1.5× output). A non-global regional endpoint (`geo`) adds a
@@ -249,7 +249,7 @@ pub fn cost(key: &str, e: &Entry, currency: &str, t: &Tokens, mode: Mode) -> Opt
     let claude = key.starts_with("claude-");
     let grok = key.starts_with("grok-");
     let gemini = key.starts_with("gemini-");
-    let gemini4 = key.starts_with("gemini-4");
+    let gemini4 = key.starts_with("gemini-4") || key.starts_with("gemini-helium");
     let mut derived = Vec::new();
     let mut r = if !mode.per_call {
         e.rate.clone()
@@ -645,5 +645,11 @@ mod tests {
         let entry3 = Entry { rate: Rate { prompt: 0.0015, completion: 0.009, ..Default::default() }, tiers: Vec::new() };
         let p3 = cost("gemini-3.5-flash", &entry3, "USD", &t3, Mode::default()).unwrap();
         assert!(near(p3.cost, 1.5 + 9.0 + 0.15 + 1.5), "{p3:?}");
+
+        let entry_he = Entry { rate: Rate { prompt: 0.0015, completion: 0.0075, ..Default::default() }, tiers: Vec::new() };
+        let p_he = cost("gemini-helium", &entry_he, "USD", &t3, Mode::default()).unwrap();
+        assert!(near(p_he.cost, 1.5 + 7.5 + 0.075 + 1.875), "{p_he:?}");
+        assert!(p_he.derived.contains(&"Gemini 4 cache read: 0.05x input"));
+        assert!(p_he.derived.contains(&"Gemini 4 cache write: 1.25x input"));
     }
 }

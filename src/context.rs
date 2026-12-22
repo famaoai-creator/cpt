@@ -166,10 +166,11 @@ impl Limits {
             if id.contains('*') || (!choice.models.is_empty() && !choice.models.contains(id)) {
                 continue;
             }
-            let actual = match self.set.get(id).filter(|e| e.agent.as_deref() == Some(d.name.as_str())) {
-                Some(e) => e.tier.as_deref(),
-                None => d.model_limits.iter().find(|m| m.model == *id).and_then(|m| m.tier.as_deref()),
-            };
+            let n = normalize(id);
+            let set_tier = |key: &str| self.set.get(key).filter(|e| e.agent.as_deref() == Some(d.name.as_str())).and_then(|e| e.tier.as_deref());
+            let actual = set_tier(id)
+                .or_else(|| set_tier(&n))
+                .or_else(|| d.model_limits.iter().find(|m| m.model == *id || m.model == n).and_then(|m| m.tier.as_deref()));
             if actual == Some(tier) && minimum.is_none_or(|n| self.window_for(d, id).is_some_and(|w| w >= n)) {
                 return Ok(id.clone());
             }
@@ -182,19 +183,22 @@ impl Limits {
 
     /// A minimum is checked against the chosen id, never another agent's built-in limits.
     pub(crate) fn window_for(&self, d: &cpt_adapter::Describe, id: &str) -> Option<u64> {
+        let n = normalize(id);
         let entries = self.set.iter().filter(|(_, e)| e.agent.as_ref().is_none_or(|a| a == &d.name));
         entries
             .filter_map(|(k, e)| {
                 let context = e.context?;
                 if k == id {
                     Some((usize::MAX, context))
+                } else if k == &n {
+                    Some((usize::MAX - 1, context))
                 } else {
-                    k.strip_suffix('*').filter(|p| id.starts_with(p)).map(|p| (p.len(), context))
+                    k.strip_suffix('*').filter(|p| id.starts_with(p) || n.starts_with(p)).map(|p| (p.len(), context))
                 }
             })
             .max()
             .map(|(_, context)| context)
-            .or_else(|| d.model_limits.iter().find(|m| m.model == id).map(|m| m.context))
+            .or_else(|| d.model_limits.iter().find(|m| m.model == id || m.model == n).map(|m| m.context))
     }
 
     /// The window of `model`: the person's entry (exact, then the longest `*` prefix), then
@@ -392,6 +396,8 @@ mod tests {
         assert_eq!(normalize("claude-opus-5-5[1m]"), "claude-opus-5-5");
         assert_eq!(normalize("claude-sonnet-4-6@20260101"), "claude-sonnet-4-6");
         assert_eq!(normalize("gemini-4-neon-high"), "gemini-4-neon");
+        assert_eq!(normalize("gemini-helium-high"), "gemini-helium");
+        assert_eq!(normalize("gemini-helium-minimal"), "gemini-helium");
         assert_eq!(normalize("claude-opus-5-5-max"), "claude-opus-5-5");
         assert_eq!(normalize("models/gemini-4-hydrogen"), "gemini-4-hydrogen");
         assert_eq!(normalize("gemini-3.1-pro-preview"), "gemini-3.1-pro");
@@ -401,6 +407,9 @@ mod tests {
         assert_eq!(l.of("gpt-6.2-sol").unwrap().context, 500_000);
         assert_eq!(l.of("gpt-6.3-astra").unwrap(), Limit { context: 272_000, output: None, source: "builtin".into() });
         assert_eq!(l.of("gemini-4-neon-high").unwrap(), Limit { context: 1_048_576, output: Some(65_536), source: "builtin".into() });
+        assert_eq!(l.of("gemini-helium-xhigh").unwrap(), Limit { context: 1_048_576, output: Some(65_536), source: "builtin".into() });
+        assert_eq!(l.of("gemini-pro-orchestrator-neon").unwrap(), Limit { context: 1_048_576, output: Some(65_536), source: "builtin".into() });
+        assert_eq!(l.of("gemini-pro-orchestrator").unwrap(), Limit { context: 1_048_576, output: Some(65_536), source: "builtin".into() });
         assert!(l.of("gpt-unknown").is_none());
     }
 
