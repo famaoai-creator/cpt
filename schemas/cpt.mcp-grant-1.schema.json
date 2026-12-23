@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mcp-grant/1",
+  "title": "cpt mcp grant result",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "grant",
+    "token",
+    "compartment",
+    "destination",
+    "mode",
+    "root",
+    "expires",
+    "mcp_config"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.mcp-grant/1"
+    },
+    "grant": {
+      "type": "string"
+    },
+    "token": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "destination": {
+      "type": "string"
+    },
+    "role": {
+      "type": ["string", "null"]
+    },
+    "mode": {
+      "enum": ["tools", "delegate", "both"]
+    },
+    "root": {
+      "type": "string"
+    },
+    "expires": {
+      "type": "integer"
+    },
+    "direct_egress_allowed": {
+      "type": ["boolean", "null"]
+    },
+    "note": {
+      "type": ["string", "null"]
+    },
+    "mcp_config": {
+      "type": "object"
+    }
+  }
+}

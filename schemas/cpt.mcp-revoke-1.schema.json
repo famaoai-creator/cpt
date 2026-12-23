@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mcp-revoke/1",
+  "title": "cpt mcp revoke result",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "grant",
+    "revoked"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.mcp-revoke/1"
+    },
+    "grant": {
+      "type": "string"
+    },
+    "revoked": {
+      "type": "boolean"
+    },
+    "revoked_count": {
+      "type": "integer"
+    },
+    "revoked_ids": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mcp-grants/1",
+  "title": "cpt mcp grants list",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.mcp-grants/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "grant",
+          "compartment",
+          "destination",
+          "mode",
+          "root",
+          "by",
+          "created",
+          "expires"
+        ],
+        "properties": {
+          "grant": { "type": "string" },
+          "compartment": { "type": "string" },
+          "destination": { "type": "string" },
+          "role": { "type": ["string", "null"] },
+          "mode": { "enum": ["tools", "delegate", "both"] },
+          "root": { "type": "string" },
+          "by": { "type": "string" },
+          "created": { "type": "integer" },
+          "expires": { "type": "integer" },
+          "expires_in_seconds": { "type": "integer" },
+          "direct_egress_allowed": { "type": ["boolean", "null"] }
+        }
+      }
+    }
+  }
+}
