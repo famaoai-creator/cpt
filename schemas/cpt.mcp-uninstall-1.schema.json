@@ -27,6 +27,10 @@
     "removed_config": {
       "type": "boolean"
     },
+    "revoked_grant": {
+      "description": "The live grant the entry used, now revoked.",
+      "type": ["string", "null"]
+    },
     "skill": {
       "type": ["object", "null"]
     }

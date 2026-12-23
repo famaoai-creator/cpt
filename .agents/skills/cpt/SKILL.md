@@ -65,6 +65,8 @@ cpt mcp install-skill --all [--dry-run] [--force]
 cpt mcp uninstall <client> [--remove-skill] [--force]
 ```
 
+`uninstall` also revokes the grant the removed entry used. Running `cpt mcp grant ... --client <client>` again renews: it replaces the entry and revokes the old grant.
+
 Keep the managed tree outside any untrusted external agent workspace so confidential files cannot be read directly off disk.
 
 To revoke immediately:

@@ -60,10 +60,21 @@ fn local_write_ann() -> Value {
     })
 }
 
-fn external_action_ann() -> Value {
+/// Drafts something that leaves cpt once it is decided: adds only.
+fn external_draft_ann() -> Value {
     json!({
         "readOnlyHint": false,
         "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+    })
+}
+
+/// May change or remove what exists: an agent's run in the compartment, or a connector's write.
+fn external_action_ann() -> Value {
+    json!({
+        "readOnlyHint": false,
+        "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": true,
     })
@@ -82,24 +93,22 @@ fn bundled_skill_entry() -> (cpt_adapter::external_clients::BundledSkill, String
     let skill = cpt_adapter::external_clients::bundled_skill();
     let sha256 = format!("sha256:{}", crate::audit::sha256_hex(skill.content.as_bytes()));
     let entry = json!({
-        "name": skill.name,
-        "description": skill.description,
         "uri": skill.uri,
-        "version": env!("CARGO_PKG_VERSION"),
-        "resources": [{
-            "uri": skill.uri,
-            "mimeType": "text/markdown",
-            "sha256": sha256,
-            "size": skill.content.len(),
-        }],
+        "frontmatter": { "name": skill.name, "description": skill.description },
+        "resources": [{ "uri": skill.uri, "digest": sha256, "size": skill.content.len() }],
     });
     (skill, sha256, entry)
+}
+
+fn server_info() -> Value {
+    json!({ "name": "cpt-external", "version": env!("CARGO_PKG_VERSION") })
 }
 
 fn with_modern_meta(mut result: Value, is_modern: bool, cacheable: bool) -> Value {
     if is_modern {
         if let Some(obj) = result.as_object_mut() {
             obj.insert("resultType".into(), json!("complete"));
+            obj.insert("_meta".into(), json!({ cpt_adapter::mcp::MCP_META_SERVER_INFO: server_info() }));
             if cacheable {
                 obj.insert("ttlMs".into(), json!(0));
                 obj.insert("cacheScope".into(), json!("private"));
@@ -421,7 +430,7 @@ impl ExternalServer {
                         "thread": { "type": "string", "description": "optional thread id to reply in" }
                     }),
                     &["channel", "to"],
-                    external_action_ann(),
+                    external_draft_ann(),
                 ));
             }
         }
@@ -1110,7 +1119,7 @@ impl ExternalServer {
         let id = msg.get("id")?.clone();
         let is_modern = match cpt_adapter::mcp::validate_modern_meta(msg) {
             Ok(m) => m,
-            Err(e) => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32602, "message": e } })),
+            Err(e) => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": e.error() })),
         };
         let result = match msg["method"].as_str().unwrap_or("") {
             "initialize" => match self.live() {
@@ -1121,7 +1130,7 @@ impl ExternalServer {
                         "resources": {},
                         "experimental": { cpt_adapter::mcp::MCP_SKILLS_EXTENSION: {} },
                     },
-                    "serverInfo": { "name": "cpt-external", "version": env!("CARGO_PKG_VERSION") },
+                    "serverInfo": server_info(),
                     "instructions": self.instructions(),
                 })),
                 Err(e) => Err(json!({ "code": -32001, "message": e })),
@@ -1133,39 +1142,25 @@ impl ExternalServer {
                         "message": format!("server/discover requires _meta {} {}", cpt_adapter::mcp::MCP_META_PROTOCOL_VERSION, cpt_adapter::mcp::MCP_MODERN_PROTOCOL_VERSION),
                     }))
                 } else {
-                    match self.tool_list() {
-                        Ok(tools) => {
-                            let (skill, sha256, skill_entry) = bundled_skill_entry();
-                            Ok(with_modern_meta(
-                                json!({
-                                    "protocolVersion": cpt_adapter::mcp::MCP_MODERN_PROTOCOL_VERSION,
-                                    "serverInfo": { "name": "cpt-external", "version": env!("CARGO_PKG_VERSION") },
-                                    "instructions": self.instructions(),
-                                    "capabilities": {
-                                        "tools": {},
-                                        "resources": {},
-                                        "extensions": { cpt_adapter::mcp::MCP_SKILLS_EXTENSION: {} },
-                                    },
-                                    "tools": tools,
-                                    "resources": [{
-                                        "uri": skill.uri,
-                                        "name": skill.name,
-                                        "description": skill.description,
-                                        "mimeType": "text/markdown",
-                                        "size": skill.content.len(),
-                                        "_meta": { "sha256": sha256 },
-                                    }],
-                                    "skills": [skill_entry],
-                                }),
-                                true,
-                                true,
-                            ))
-                        }
+                    match self.live() {
+                        Ok(_) => Ok(with_modern_meta(
+                            json!({
+                                "supportedVersions": [cpt_adapter::mcp::MCP_MODERN_PROTOCOL_VERSION],
+                                "instructions": self.instructions(),
+                                "capabilities": {
+                                    "tools": {},
+                                    "resources": {},
+                                    "extensions": { cpt_adapter::mcp::MCP_SKILLS_EXTENSION: {} },
+                                },
+                            }),
+                            true,
+                            true,
+                        )),
                         Err(e) => Err(json!({ "code": -32001, "message": e })),
                     }
                 }
             }
-            "ping" => Ok(json!({})),
+            "ping" => Ok(with_modern_meta(json!({}), is_modern, false)),
             "tools/list" => match self.tool_list() {
                 Ok(tools) => Ok(with_modern_meta(json!({ "tools": tools }), is_modern, true)),
                 Err(e) => Err(json!({ "code": -32001, "message": e })),

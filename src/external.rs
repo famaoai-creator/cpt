@@ -23,6 +23,8 @@ use std::str::FromStr;
 pub const ENV: &str = "CPT_EXTERNAL_GRANT";
 /// Private (`0600`) file holding an external client grant token, keeping client configs secret-free.
 pub const FILE_ENV: &str = "CPT_EXTERNAL_GRANT_FILE";
+/// The variables cpt writes into a client's server entry, replaced as one when it is renewed.
+pub const CLIENT_ENV: [&str; 4] = [ENV, FILE_ENV, "CPT_CONFIG_DIR", "CPT_STATE_DIR"];
 const DIR: &str = "external-grants";
 /// Longest an external client grant may last (hours).
 pub const MAX_HOURS: u64 = 168;
@@ -143,6 +145,16 @@ pub fn read_token_from_env() -> Result<Option<String>, String> {
         (None, Some(b)) => Ok(Some(b)),
         (None, None) => Ok(None),
     }
+}
+
+/// The id of the grant that a client's server entry uses, from its variables. A token file
+/// counts only where this `state` keeps them.
+pub fn grant_of_client<'a>(state: &Path, var: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    let from_file = var(FILE_ENV).map(Path::new).and_then(|p| {
+        let id = p.file_name()?.to_str()?.strip_suffix(".token")?;
+        (p == token_path(state, id)).then(|| id.to_owned())
+    });
+    from_file.or_else(|| var(ENV)?.split_once('.').map(|(id, _)| id.to_owned())).filter(|id| valid_id(id))
 }
 
 fn valid_id(id: &str) -> bool {

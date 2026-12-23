@@ -33,6 +33,8 @@
           "path": { "type": "string" },
           "status": { "type": "string" },
           "covered_by": { "type": ["string", "null"] },
+          "used_by": { "type": "array", "items": { "type": "string" } },
+          "error": { "type": ["string", "null"] },
           "sha256": { "type": "string" }
         }
       }

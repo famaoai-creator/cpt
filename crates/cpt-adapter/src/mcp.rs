@@ -24,17 +24,42 @@ pub const MCP_META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVer
 /// Namespaced `_meta` key carrying per-request client capabilities in modern MCP.
 pub const MCP_META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
 
+/// Namespaced `_meta` key carrying a server's name and version in every modern result.
+pub const MCP_META_SERVER_INFO: &str = "io.modelcontextprotocol/serverInfo";
+
+/// Why a request's `_meta` protocol version cannot be served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BadVersion {
+    /// A version cpt does not serve: the client is told which it does, and may ask again.
+    Unsupported(String),
+    NotText,
+}
+
+impl BadVersion {
+    /// The JSON-RPC error (MCP's `UnsupportedProtocolVersion` for a version not served).
+    pub fn error(&self) -> Value {
+        match self {
+            BadVersion::Unsupported(requested) => json!({
+                "code": -32022,
+                "message": "Unsupported protocol version",
+                "data": { "supported": [MCP_MODERN_PROTOCOL_VERSION], "requested": requested },
+            }),
+            BadVersion::NotText => json!({ "code": -32602, "message": format!("{MCP_META_PROTOCOL_VERSION} must be a string") }),
+        }
+    }
+}
+
 /// Validate optional modern per-request `_meta` protocol version on `msg`.
 /// Returns `Ok(true)` for modern `2026-07-28`, `Ok(false)` when no modern version header is
 /// present (legacy `2025-06-18` request), or `Err(...)` for an unsupported/malformed version.
-pub fn validate_modern_meta(msg: &Value) -> Result<bool, String> {
-    let Some(v) = msg.get("params").and_then(|p| p.get("_meta")).and_then(|m| m.get(MCP_META_PROTOCOL_VERSION)) else {
-        return Ok(false);
-    };
-    match v.as_str() {
-        Some(ver) if ver == MCP_MODERN_PROTOCOL_VERSION => Ok(true),
-        Some(ver) => Err(format!("unsupported per-request MCP protocolVersion {ver:?}; expected {MCP_MODERN_PROTOCOL_VERSION}")),
-        None => Err(format!("{MCP_META_PROTOCOL_VERSION} must be a string")),
+pub fn validate_modern_meta(msg: &Value) -> Result<bool, BadVersion> {
+    match msg.get("params").and_then(|p| p.get("_meta")).and_then(|m| m.get(MCP_META_PROTOCOL_VERSION)) {
+        None => Ok(false),
+        Some(v) => match v.as_str() {
+            Some(MCP_MODERN_PROTOCOL_VERSION) => Ok(true),
+            Some(other) => Err(BadVersion::Unsupported(other.to_owned())),
+            None => Err(BadVersion::NotText),
+        },
     }
 }
 

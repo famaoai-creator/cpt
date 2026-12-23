@@ -1132,7 +1132,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             }
             cpt::name::check("server name", server_name)?;
             let host = cpt::external_setup::host_paths()?;
-            let mut clients = cpt::external_setup::inspect_clients(&host, std::env::var_os("PATH").as_deref(), server_name);
+            let mut clients =
+                cpt::external_setup::inspect_clients(&host, &state_dir().ok_or("HOME is not set")?, std::env::var_os("PATH").as_deref(), server_name);
             if installed_only {
                 clients.retain(|c| c.installed);
             }
@@ -1166,24 +1167,26 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 }
             }
             let host = cpt::external_setup::host_paths()?;
-            let results = if all && target.is_none() {
-                let statuses = cpt::external_setup::inspect_clients(&host, std::env::var_os("PATH").as_deref(), "cpt");
-                let specs: Vec<_> = statuses
+            let state = state_dir().ok_or("HOME is not set")?;
+            let specs: Vec<_> = if all && target.is_none() {
+                let statuses = cpt::external_setup::inspect_clients(&host, &state, std::env::var_os("PATH").as_deref(), "cpt");
+                statuses
                     .into_iter()
                     .filter(|s| s.installed)
                     .filter_map(|st| cpt_adapter::external_clients::find_client(st.id))
                     .filter(|spec| spec.skills.is_some())
-                    .collect();
-                cpt::external_setup::install_skills_batch(&specs, &host, force, dry_run)?
+                    .collect()
             } else if let Some(id) = target.filter(|_| !all) {
                 let spec = cpt_adapter::external_clients::find_client(id).ok_or_else(|| {
                     let ids: Vec<&str> = cpt_adapter::external_clients::clients().iter().map(|c| c.id).collect();
                     CptError::usage(format!("unknown client {id:?}; expected one of: {}", ids.join(", ")))
                 })?;
-                vec![cpt::external_setup::install_skill(spec, &host, force, dry_run)?]
+                vec![spec]
             } else {
                 return Err(CptError::usage("usage: cpt mcp install-skill <client|--all> [--force] [--dry-run]"));
             };
+            let results = cpt::external_setup::install_skills_batch(&specs, &host, &state, force, dry_run);
+            let failures: Vec<String> = results.iter().filter_map(|r| r.error.as_ref().map(|e| format!("{}: {e}", r.client))).collect();
             if !dry_run {
                 if let Some(root) = find_root(&cwd) {
                     let by = cpt::work::actor(true, None);
@@ -1202,6 +1205,9 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 }
             }
             print_json("cpt.mcp-skill/1", &json!({ "dry_run": dry_run, "results": results }));
+            if !failures.is_empty() {
+                return Err(failures.join("; ").into());
+            }
             Ok(ExitCode::SUCCESS)
         }
         ["mcp", "uninstall", client_id, rest @ ..] => {
@@ -1226,10 +1232,32 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 CptError::usage(format!("unknown client {client_id:?}; expected one of: {}", ids.join(", ")))
             })?;
             let host = cpt::external_setup::host_paths()?;
-            let (config_path, removed_config) = cpt::external_setup::uninstall_mcp(spec, &host, server_name)?;
-            let removed_skill = if remove_skill_flag { Some(cpt::external_setup::remove_skill(spec, &host, force)?) } else { None };
-            if let Some(root) = find_root(&cwd) {
-                let by = cpt::work::actor(true, None);
+            let state = state_dir().ok_or("HOME is not set")?;
+            let by = cpt::work::actor(true, None);
+            let root = find_root(&cwd);
+            if remove_skill_flag {
+                cpt::external_setup::check_skill_target(spec, &host)?;
+            }
+            let place = cpt::external_setup::Place { spec, host: &host, state: &state, server_name };
+            let gone = cpt::external_setup::uninstall_mcp(&place)?;
+            // The entry is gone: what fails from here on is reported with what was done.
+            let mut problems: Vec<String> = Vec::new();
+            let mut revoked_grant = None;
+            if let Some(g) = &gone.grant {
+                match cpt::external::revoke(None, &state, g, &by) {
+                    Ok(true) => revoked_grant = Some(g),
+                    Ok(false) => {}
+                    Err(e) => problems.push(format!("grant {g} may still be live (cpt mcp revoke {g}): {e}")),
+                }
+            }
+            let mut removed_skill = None;
+            if remove_skill_flag {
+                match cpt::external_setup::remove_skill(spec, &host, &state, std::env::var_os("PATH").as_deref(), force) {
+                    Ok(r) => removed_skill = Some(r),
+                    Err(e) => problems.push(e),
+                }
+            }
+            if let Some(root) = root {
                 cpt::audit::append(
                     &root,
                     &json!({
@@ -1238,7 +1266,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                         "event": "external-client-uninstall",
                         "client": spec.id,
                         "server_name": server_name,
-                        "removed_config": removed_config,
+                        "removed_config": gone.removed,
+                        "grant": gone.grant,
                         "skill_status": removed_skill.as_ref().map(|r| r.status),
                         "by": by,
                         "allowed": true,
@@ -1250,11 +1279,15 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 &json!({
                     "client": spec.id,
                     "server_name": server_name,
-                    "config_path": config_path,
-                    "removed_config": removed_config,
+                    "config_path": gone.path,
+                    "removed_config": gone.removed,
+                    "revoked_grant": revoked_grant,
                     "skill": removed_skill,
                 }),
             );
+            if !problems.is_empty() {
+                return Err(problems.join("; ").into());
+            }
             Ok(ExitCode::SUCCESS)
         }
         ["mcp", "grant", compartment, rest @ ..] => {
@@ -1311,17 +1344,18 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 None => None,
             };
             let host = if client_spec.is_some() { Some(cpt::external_setup::host_paths()?) } else { None };
-            let planned_config = match (client_spec, host.as_ref()) {
-                (Some(spec), Some(h)) => Some(cpt::external_setup::validate_mcp_target(spec, h, server_name)?),
-                _ => None,
-            };
-            let skill_preview = match (install_skill_flag, client_spec, host.as_ref()) {
-                (true, Some(spec), Some(h)) => Some(cpt::external_setup::install_skill(spec, h, force, true)?),
-                _ => None,
-            };
             let root = root_of(None, &cwd)?;
             let state = state_dir().ok_or("HOME is not set")?;
             let id = cpt::CompartmentId::new(compartment)?;
+            let place = match (client_spec, host.as_ref()) {
+                (Some(spec), Some(host)) => Some(cpt::external_setup::Place { spec, host, state: &state, server_name }),
+                _ => None,
+            };
+            let planned = place.as_ref().map(|at| cpt::external_setup::validate_mcp_target(at, &id)).transpose()?;
+            let skill_preview = match place.as_ref().filter(|_| install_skill_flag) {
+                Some(at) => Some(cpt::external_setup::install_skill(at.spec, at.host, &state, force, true)?),
+                None => None,
+            };
             let (canon_root, label) = cpt::external::validate_grant(&root, &id, destination, role, hours)?;
             let by = cpt::work::actor(true, None);
             let direct_egress = Some(cpt::external::check_destination(&canon_root, &label, role, destination, &cpt::Origin::new()).is_ok());
@@ -1336,17 +1370,19 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             };
             let exe = std::env::current_exe().map_err(|e| format!("cannot find the cpt binary: {e}"))?;
             let token_storage = if client_spec.is_some() && !inline_token { "grant_file" } else { "inline" };
+            // The client starts cpt from a folder of its own, so these are absolute.
+            let mut env_map = std::collections::BTreeMap::new();
+            for (key, dir) in [("CPT_CONFIG_DIR", config_dir()), ("CPT_STATE_DIR", Some(state.clone()))] {
+                if let (true, Some(dir)) = (std::env::var_os(key).is_some_and(|v| !v.is_empty()), dir) {
+                    env_map.insert(key.to_owned(), dir.display().to_string());
+                }
+            }
             if dry_run {
-                let mut env_preview = std::collections::BTreeMap::new();
+                let mut env_preview = env_map;
                 if token_storage == "grant_file" {
                     env_preview.insert(cpt::external::FILE_ENV.to_owned(), state.join("external-grants/<grant>.token").display().to_string());
                 } else {
                     env_preview.insert(cpt::external::ENV.to_owned(), "<redacted-dry-run>".to_owned());
-                }
-                for key in ["CPT_CONFIG_DIR", "CPT_STATE_DIR"] {
-                    if let Some(val) = std::env::var(key).ok().filter(|v| !v.is_empty()) {
-                        env_preview.insert(key.to_owned(), val);
-                    }
                 }
                 let now_u64 = u64::try_from(cpt::clock::now_unix()).unwrap_or(0);
                 print_json(
@@ -1367,7 +1403,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                         "note": note,
                         "client": client_spec.map(|c| c.id),
                         "server_name": client_spec.map(|_| server_name),
-                        "installed_config": planned_config,
+                        "installed_config": planned.as_ref().map(|p| &p.path),
+                        "replaced_grant": planned.as_ref().and_then(|p| p.replaces.as_ref()),
                         "installed_skill": skill_preview,
                         "mcp_config": {
                             "command": exe,
@@ -1379,67 +1416,71 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 return Ok(ExitCode::SUCCESS);
             }
             let (g, token) = cpt::external::grant(&canon_root, &state, &id, destination, role, mode, hours, &by)?;
-            let mut env_map = std::collections::BTreeMap::new();
-            let grant_file = if token_storage == "grant_file" {
-                match cpt::external::write_token_file(&state, &g.id, &token) {
-                    Ok(p) => {
-                        env_map.insert(cpt::external::FILE_ENV.to_owned(), p.display().to_string());
-                        Some(p)
-                    }
-                    Err(e) => {
-                        let _ = cpt::external::revoke(Some(&canon_root), &state, &g.id, &by);
-                        return Err(e.into());
-                    }
+            // Everything after the grant, or nothing: on a failure the client's config goes back
+            // and the grant ends, so no access is left that the person was not told of.
+            let mut installed: Option<cpt::external_setup::Installed> = None;
+            let set_up = (|| -> Result<_, CptError> {
+                let grant_file = if token_storage == "grant_file" {
+                    let p = cpt::external::write_token_file(&state, &g.id, &token)?;
+                    env_map.insert(cpt::external::FILE_ENV.to_owned(), p.display().to_string());
+                    Some(p)
+                } else {
+                    env_map.insert(cpt::external::ENV.to_owned(), token.clone());
+                    None
+                };
+                let Some(at) = &place else { return Ok((grant_file, None)) };
+                let args = ["mcp".to_owned(), "--external".to_owned()];
+                let done = installed.insert(cpt::external_setup::install_mcp(at, &id, &exe.to_string_lossy(), &args, &env_map)?);
+                let skill = if install_skill_flag { Some(cpt::external_setup::install_skill(at.spec, at.host, &state, force, false)?) } else { None };
+                cpt::audit::append(
+                    &canon_root,
+                    &json!({
+                        "tool": "cpt mcp",
+                        "access": "person",
+                        "event": "external-client-install",
+                        "grant": g.id,
+                        "replaces": done.replaces,
+                        "client": at.spec.id,
+                        "server_name": server_name,
+                        "token_storage": token_storage,
+                        "config_path": done.path,
+                        "skill_status": skill.as_ref().map(|r| r.status),
+                        "by": by,
+                        "allowed": true,
+                    }),
+                )?;
+                if let Some(old) = &done.replaces {
+                    cpt::external::revoke(None, &state, old, &by)?;
                 }
+                Ok((grant_file, skill))
+            })();
+            let (grant_file, installed_skill) = match set_up {
+                Ok(x) => x,
+                Err(e) => {
+                    let mut left: Vec<String> = Vec::new();
+                    if let Err(x) = cpt::external::revoke(Some(&canon_root), &state, &g.id, &by) {
+                        left.push(format!("grant {} may still be live (cpt mcp revoke {}): {x}", g.id, g.id));
+                    }
+                    if let (Some(at), Some(done)) = (&place, &installed) {
+                        if let Err(x) = cpt::external_setup::undo_mcp(at, done) {
+                            left.push(format!("the client's config still has the entry: {x}"));
+                        }
+                    }
+                    return Err(if left.is_empty() { e } else { format!("{e}; {}", left.join("; ")).into() });
+                }
+            };
+            // A token that is already where the client reads it is not shown.
+            let shown_token = if place.is_some() {
+                env_map.entry(cpt::external::ENV.to_owned()).and_modify(|v| *v = STORED_TOKEN.to_owned());
+                STORED_TOKEN
             } else {
-                env_map.insert(cpt::external::ENV.to_owned(), token.clone());
-                None
-            };
-            for key in ["CPT_CONFIG_DIR", "CPT_STATE_DIR"] {
-                if let Some(val) = std::env::var(key).ok().filter(|v| !v.is_empty()) {
-                    env_map.insert(key.to_owned(), val);
-                }
-            }
-            let installed_config = match (client_spec, host.as_ref()) {
-                (Some(spec), Some(h)) => {
-                    let args = vec!["mcp".to_owned(), "--external".to_owned()];
-                    let cmd = exe.to_string_lossy().into_owned();
-                    match cpt::external_setup::install_mcp(spec, h, server_name, &cmd, &args, &env_map) {
-                        Ok(p) => {
-                            cpt::audit::append(
-                                &canon_root,
-                                &json!({
-                                    "tool": "cpt mcp",
-                                    "access": "person",
-                                    "event": "external-client-install",
-                                    "grant": g.id,
-                                    "client": spec.id,
-                                    "server_name": server_name,
-                                    "token_storage": token_storage,
-                                    "config_path": p,
-                                    "by": by,
-                                    "allowed": true,
-                                }),
-                            )?;
-                            Some(p)
-                        }
-                        Err(e) => {
-                            let _ = cpt::external::revoke(Some(&canon_root), &state, &g.id, &by);
-                            return Err(e.into());
-                        }
-                    }
-                }
-                _ => None,
-            };
-            let installed_skill = match (install_skill_flag, client_spec, host.as_ref()) {
-                (true, Some(spec), Some(h)) => Some(cpt::external_setup::install_skill(spec, h, force, false)?),
-                _ => None,
+                token.as_str()
             };
             print_json(
                 "cpt.mcp-grant/1",
                 &json!({
                     "grant": g.id,
-                    "token": token,
+                    "token": shown_token,
                     "dry_run": false,
                     "token_storage": token_storage,
                     "grant_file": grant_file,
@@ -1453,7 +1494,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     "note": note,
                     "client": client_spec.map(|c| c.id),
                     "server_name": client_spec.map(|_| server_name),
-                    "installed_config": installed_config,
+                    "installed_config": installed.as_ref().map(|d| &d.path),
+                    "replaced_grant": installed.as_ref().and_then(|d| d.replaces.as_ref()),
                     "installed_skill": installed_skill,
                     "mcp_config": {
                         "command": exe,
@@ -1751,6 +1793,9 @@ fn people_only(what: &str, env_session: Option<&str>) -> Result<(), CptError> {
     }
     Err(CptError::people_only(format!("{what} is for a person at a terminal, outside cpt run")))
 }
+
+/// Shown in place of a grant's token once it is stored for the client.
+const STORED_TOKEN: &str = "<stored-for-the-client>";
 
 /// The box for agents' checks, chosen by the operator.
 fn box_kind() -> Result<cpt::platform::BoxKind, CptError> {

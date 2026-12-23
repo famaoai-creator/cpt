@@ -5,10 +5,14 @@
 //! bounded, atomic host file operations:
 //! * detecting installed clients,
 //! * validating target configs before a grant is issued,
-//! * writing/removing MCP server entries atomically with private (`0600`) permissions,
-//! * installing/removing the bundled skill with shared-directory deduplication and SHA-256
-//!   user-edit protection.
+//! * writing/removing MCP server entries with private (`0600`) permissions, under one lock and
+//!   only over the text that was read ([`edit_config`]),
+//! * installing/removing the bundled skill with shared-directory deduplication, telling what cpt
+//!   wrote (its SHA-256 is recorded) from what a person edited.
+//!
+//! No text of a client's config goes into an error: it may hold other servers' secrets.
 
+use crate::label::CompartmentId;
 use cpt_adapter::external_clients::{self, ConfigFormat, ExternalClientSpec, HostOs, HostPaths, McpTarget};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -18,6 +22,13 @@ use std::path::{Path, PathBuf};
 
 const MAX_CLIENT_CONFIG_BYTES: u64 = 4 << 20;
 const MAX_SKILL_BYTES: u64 = 1 << 20;
+const MAX_SKILL_RECORD_BYTES: u64 = 256 << 10;
+/// How often an edit starts over because the client's own program wrote its config meanwhile.
+const MAX_EDIT_TRIES: usize = 5;
+/// An entry's keys that hold its environment.
+const ENV_KEYS: [&str; 2] = ["env", "environment"];
+/// An entry's keys that are always cpt's; any other one the person set is kept.
+const OWN_KEYS: [&str; 3] = ["type", "command", "args"];
 
 /// Status of one supported external client on this host.
 #[derive(Debug, Clone, Serialize)]
@@ -51,7 +62,46 @@ pub struct SkillInstallResult {
     pub status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub covered_by: Option<PathBuf>,
+    /// Other installed clients that read the same copy (why it was not removed).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub used_by: Vec<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
     pub sha256: String,
+}
+
+/// One named MCP server entry of one client on this host.
+#[derive(Clone, Copy)]
+pub struct Place<'a> {
+    pub spec: &'a ExternalClientSpec,
+    pub host: &'a HostPaths,
+    pub state: &'a Path,
+    pub server_name: &'a str,
+}
+
+/// Where an entry goes, and the grant of the cpt entry that is there now.
+#[derive(Debug, Clone)]
+pub struct Planned {
+    pub path: PathBuf,
+    pub replaces: Option<String>,
+}
+
+/// A written entry, with what [`undo_mcp`] needs to take it back.
+#[derive(Debug, Clone)]
+pub struct Installed {
+    pub path: PathBuf,
+    /// The grant of the entry that was there, now without a client.
+    pub replaces: Option<String>,
+    before: Option<String>,
+    written: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct Uninstalled {
+    pub path: PathBuf,
+    pub removed: bool,
+    /// The grant the removed entry used.
+    pub grant: Option<String>,
 }
 
 fn current_os() -> HostOs {
@@ -116,17 +166,190 @@ fn reject_symlink(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_json_config(path: &Path, text: &str) -> Result<Value, String> {
-    serde_json::from_str(text.trim()).map_err(|e| {
-        if path.extension().and_then(OsStr::to_str) == Some("jsonc") {
-            format!(
-                "{}: invalid JSON: {e} (JSONC comments are not edited automatically to avoid losing comments; use the .json config or edit manually)",
-                path.display()
-            )
-        } else {
-            format!("{}: invalid JSON: {e}", path.display())
+/// The file to edit for `path`: a link (a config kept in another folder) is followed, so that
+/// the edit reaches its target and the link stays.
+fn real_file(path: &Path) -> Result<PathBuf, String> {
+    if is_symlink(path) {
+        return path.canonicalize().map_err(|e| format!("{}: the link leads nowhere: {e}", path.display()));
+    }
+    Ok(path.to_path_buf())
+}
+
+/// The line and column (from 1) of byte `at` of `text`.
+fn position(text: &str, at: usize) -> (usize, usize) {
+    let before = text.get(..at).unwrap_or(text);
+    let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+    (before.matches('\n').count() + 1, before[line_start..].chars().count() + 1)
+}
+
+/// A client's config, parsed. Errors name the place, never the text.
+enum Config {
+    Json(Value),
+    Toml(Box<toml_edit::DocumentMut>),
+}
+
+impl Config {
+    fn parse(format: ConfigFormat, path: &Path, text: &str) -> Result<Self, String> {
+        match format {
+            ConfigFormat::Json if text.trim().is_empty() => Ok(Config::Json(Value::Object(Map::new()))),
+            ConfigFormat::Json => match serde_json::from_str::<Value>(text) {
+                Ok(v) if v.is_object() => Ok(Config::Json(v)),
+                Ok(_) => Err(format!("{}: top-level JSON value must be an object", path.display())),
+                Err(e) => Err(format!(
+                    "{}: not plain JSON (line {}, column {}). cpt does not edit a config with comments or trailing commas, so as not to lose them: add the entry by hand (cpt mcp grant without --client prints it)",
+                    path.display(),
+                    e.line(),
+                    e.column()
+                )),
+            },
+            ConfigFormat::Toml => text.parse().map(|d| Config::Toml(Box::new(d))).map_err(|e: toml_edit::TomlError| {
+                let (line, column) = position(text, e.span().map_or(0, |s| s.start));
+                format!("{}: invalid TOML (line {line}, column {column})", path.display())
+            }),
         }
-    })
+    }
+
+    /// The entry `name` under `key_path`, as JSON.
+    fn entry(&self, key_path: &[&str], name: &str, path: &Path) -> Result<Option<Value>, String> {
+        match self {
+            Config::Json(root) => {
+                let mut cur = root;
+                for key in key_path {
+                    match cur.get(*key) {
+                        Some(next) if next.is_object() => cur = next,
+                        Some(_) => return Err(format!("{}: '{key}' must be a JSON object", path.display())),
+                        None => return Ok(None),
+                    }
+                }
+                Ok(cur.get(name).cloned())
+            }
+            Config::Toml(doc) => {
+                let mut cur = doc.as_table();
+                for key in key_path {
+                    match cur.get(key) {
+                        Some(toml_edit::Item::Table(next)) => cur = next,
+                        Some(_) => return Err(format!("{}: '{key}' must be a TOML table", path.display())),
+                        None => return Ok(None),
+                    }
+                }
+                Ok(cur.get(name).map(toml_as_json))
+            }
+        }
+    }
+
+    /// Put `new` at `name`: cpt's own keys and variables replace what is there, and every
+    /// other setting of an entry that exists is kept.
+    fn set(&mut self, key_path: &[&str], name: &str, new: &Map<String, Value>, path: &Path) -> Result<(), String> {
+        let not_entry = || format!("{}: '{name}' is not a server entry", path.display());
+        match self {
+            Config::Json(root) => {
+                let entry = json_servers_mut(root, key_path, path)?.entry(name.to_owned()).or_insert_with(|| Value::Object(Map::new()));
+                let entry = entry.as_object_mut().ok_or_else(not_entry)?;
+                for (k, v) in new {
+                    if let (true, Some(vars)) = (ENV_KEYS.contains(&k.as_str()), v.as_object()) {
+                        let env = entry.entry(k.clone()).or_insert_with(|| Value::Object(Map::new())).as_object_mut().ok_or_else(not_entry)?;
+                        env.retain(|k, _| !crate::external::CLIENT_ENV.contains(&k.as_str()));
+                        env.extend(vars.clone());
+                    } else if OWN_KEYS.contains(&k.as_str()) || !entry.contains_key(k) {
+                        entry.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+            Config::Toml(doc) => {
+                let entry = toml_servers_mut(doc, key_path, path)?.entry(name).or_insert_with(|| toml_edit::Item::Table(toml_edit::Table::new()));
+                let entry = entry.as_table_like_mut().ok_or_else(not_entry)?;
+                for (k, v) in new {
+                    if let (true, Some(vars)) = (ENV_KEYS.contains(&k.as_str()), v.as_object()) {
+                        if !entry.contains_key(k) {
+                            entry.insert(k, toml_edit::Item::Table(toml_edit::Table::new()));
+                        }
+                        let env = entry.get_mut(k).and_then(toml_edit::Item::as_table_like_mut).ok_or_else(not_entry)?;
+                        for own in crate::external::CLIENT_ENV {
+                            env.remove(own);
+                        }
+                        for (k, v) in vars {
+                            env.insert(k, json_as_toml(v));
+                        }
+                    } else if OWN_KEYS.contains(&k.as_str()) || !entry.contains_key(k) {
+                        entry.insert(k, json_as_toml(v));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn remove(&mut self, key_path: &[&str], name: &str, path: &Path) -> Result<(), String> {
+        match self {
+            Config::Json(root) => drop(json_servers_mut(root, key_path, path)?.remove(name)),
+            Config::Toml(doc) => drop(toml_servers_mut(doc, key_path, path)?.remove(name)),
+        }
+        Ok(())
+    }
+
+    fn render(&self, path: &Path) -> Result<String, String> {
+        let mut out = match self {
+            Config::Json(root) => serde_json::to_string_pretty(root).map_err(|e| format!("{}: {e}", path.display()))?,
+            Config::Toml(doc) => doc.to_string(),
+        };
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        Ok(out)
+    }
+}
+
+/// The parts of a TOML entry cpt looks at: tables, arrays and strings.
+fn toml_as_json(item: &toml_edit::Item) -> Value {
+    if let Some(t) = item.as_table_like() {
+        return Value::Object(t.iter().map(|(k, v)| (k.to_owned(), toml_as_json(v))).collect());
+    }
+    if let Some(a) = item.as_array() {
+        return Value::Array(a.iter().map(|v| v.as_str().map_or(Value::Null, Value::from)).collect());
+    }
+    item.as_str().map_or(Value::Null, Value::from)
+}
+
+/// A string, a flag or a list of strings, as the entry shapes have.
+fn json_as_toml(v: &Value) -> toml_edit::Item {
+    match v {
+        Value::Bool(b) => toml_edit::value(*b),
+        Value::Array(items) => toml_edit::value(items.iter().filter_map(Value::as_str).collect::<toml_edit::Array>()),
+        other => toml_edit::value(other.as_str().unwrap_or_default()),
+    }
+}
+
+/// Hold the one lock under which cpt edits clients' configs and its record of skills.
+fn locked(state: &Path) -> Result<crate::platform::Locked, String> {
+    crate::platform::create_private_dir(state).map_err(|e| format!("{}: {e}", state.display()))?;
+    crate::platform::lock_file(&state.join("external-clients.lock"))
+}
+
+fn read_config(path: &Path) -> Result<Option<String>, String> {
+    match cpt_client::files::read_text_at_most(path, MAX_CLIENT_CONFIG_BYTES) {
+        Ok(t) => Ok(Some(t)),
+        Err(_) if !path.exists() => Ok(None),
+        Err(e) => Err(format!("cannot read client config {e}")),
+    }
+}
+
+/// The only writer of a client's config. `edit` gets the file's text (`None`: no file) and
+/// gives the new one (`None`: leave it). It is written only if the file still has the text
+/// `edit` saw; the client's own program does not take cpt's lock, so else it starts over.
+fn edit_config<T>(state: &Path, path: &Path, edit: impl Fn(Option<&str>) -> Result<(Option<String>, T), String>) -> Result<T, String> {
+    let _lock = locked(state)?;
+    for _ in 0..MAX_EDIT_TRIES {
+        let before = read_config(path)?;
+        let (after, done) = edit(before.as_deref())?;
+        let Some(after) = after else { return Ok(done) };
+        ensure_parent(path)?;
+        if read_config(path)? != before {
+            continue;
+        }
+        cpt_client::files::replace_private(path, after.as_bytes()).map_err(|e| format!("cannot write client config {}: {e}", path.display()))?;
+        return Ok(done);
+    }
+    Err(format!("{}: another program keeps changing it; close that client and try again", path.display()))
 }
 
 fn auth_mode_from_keys<'a>(mut keys: impl Iterator<Item = &'a str>) -> &'static str {
@@ -146,72 +369,29 @@ fn auth_mode_from_keys<'a>(mut keys: impl Iterator<Item = &'a str>) -> &'static 
     }
 }
 
-fn json_auth_mode(entry: &Value) -> &'static str {
-    let env_obj = entry.get("env").or_else(|| entry.get("environment")).and_then(Value::as_object);
-    match env_obj {
-        Some(map) => auth_mode_from_keys(map.keys().map(String::as_str)),
-        None => "other",
-    }
+fn entry_env(entry: &Value) -> Option<&Map<String, Value>> {
+    ENV_KEYS.iter().find_map(|k| entry.get(*k)).and_then(Value::as_object)
 }
 
-fn toml_auth_mode(entry: &toml_edit::Item) -> &'static str {
-    match entry.as_table_like().and_then(|t| t.get("env")).and_then(toml_edit::Item::as_table_like) {
-        Some(env_table) => auth_mode_from_keys(env_table.iter().map(|(k, _)| k)),
-        None => "other",
-    }
+fn auth_mode(entry: &Value) -> &'static str {
+    entry_env(entry).map_or("other", |env| auth_mode_from_keys(env.keys().map(String::as_str)))
 }
 
-fn check_mcp_configured(target: &McpTarget, path: &Path, server_name: &str) -> (bool, Option<&'static str>, Option<String>) {
-    if !path.exists() {
-        return (false, None, None);
-    }
-    let text = match cpt_client::files::read_text_at_most(path, MAX_CLIENT_CONFIG_BYTES) {
-        Ok(s) => s,
-        Err(e) => return (false, None, Some(e.to_string())),
-    };
-    match target.format {
-        ConfigFormat::Json => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                return (false, None, None);
-            }
-            let root = match parse_json_config(path, trimmed) {
-                Ok(v) => v,
-                Err(e) => return (false, None, Some(e)),
-            };
-            let Some(mut cur) = root.as_object() else {
-                return (false, None, Some(format!("{}: top-level JSON value must be an object", path.display())));
-            };
-            for key in target.key_path {
-                match cur.get(*key) {
-                    Some(Value::Object(next)) => cur = next,
-                    Some(_) => return (false, None, Some(format!("{}: '{key}' is not a JSON object", path.display()))),
-                    None => return (false, None, None),
-                }
-            }
-            match cur.get(server_name) {
-                Some(entry) => (true, Some(json_auth_mode(entry)), None),
-                None => (false, None, None),
-            }
-        }
-        ConfigFormat::Toml => {
-            let Ok(doc) = text.parse::<toml_edit::DocumentMut>() else {
-                return (false, None, Some(format!("{}: invalid TOML", path.display())));
-            };
-            let mut cur = doc.as_table();
-            for key in target.key_path {
-                match cur.get(key) {
-                    Some(toml_edit::Item::Table(next)) => cur = next,
-                    Some(_) => return (false, None, Some(format!("{}: '{key}' is not a TOML table", path.display()))),
-                    None => return (false, None, None),
-                }
-            }
-            match cur.get(server_name) {
-                Some(entry) => (true, Some(toml_auth_mode(entry)), None),
-                None => (false, None, None),
-            }
-        }
-    }
+/// Whether cpt wrote `entry`: it has a grant, or runs `cpt mcp --external`.
+fn is_cpts(entry: &Value) -> bool {
+    let ends_so = |key: &str| entry[key].as_array().is_some_and(|a| a.ends_with(&["mcp".into(), "--external".into()]));
+    auth_mode(entry) != "other" || ends_so("args") || ends_so("command")
+}
+
+/// The grant `entry` uses.
+fn entry_grant(state: &Path, entry: &Value) -> Option<String> {
+    entry_env(entry).and_then(|env| crate::external::grant_of_client(state, |k| env.get(k).and_then(Value::as_str)))
+}
+
+fn check_mcp_configured(target: &McpTarget, path: &Path, server_name: &str) -> Result<Option<&'static str>, String> {
+    let Some(text) = read_config(path)? else { return Ok(None) };
+    let entry = Config::parse(target.format, path, &text)?.entry(target.key_path, server_name, path)?;
+    Ok(entry.as_ref().map(auth_mode))
 }
 
 fn bundled_skill_hash() -> (external_clients::BundledSkill, String) {
@@ -220,7 +400,46 @@ fn bundled_skill_hash() -> (external_clients::BundledSkill, String) {
     (skill, hash)
 }
 
-fn inspect_skill(spec: &ExternalClientSpec, host: &HostPaths) -> (Option<PathBuf>, &'static str, Option<PathBuf>) {
+/// What cpt last wrote as the skill at each path: SHA-256 by path. One that cannot be read is
+/// as if empty: a copy then counts as the person's, and is left alone.
+fn skill_record(state: &Path) -> BTreeMap<String, String> {
+    cpt_client::files::read_text_at_most(&state.join("external-skills.json"), MAX_SKILL_RECORD_BYTES)
+        .ok()
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+fn record_skill(state: &Path, dest: &Path, sha256: Option<&str>) -> Result<(), String> {
+    let _lock = locked(state)?;
+    let mut record = skill_record(state);
+    let key = dest.to_string_lossy().into_owned();
+    let was = match sha256 {
+        Some(h) => record.insert(key, h.to_owned()),
+        None => record.remove(&key),
+    };
+    if was.as_deref() == sha256 {
+        return Ok(());
+    }
+    let p = state.join("external-skills.json");
+    let body = serde_json::to_string_pretty(&record).map_err(|e| e.to_string())?;
+    cpt_client::files::replace_private(&p, body.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// How the copy at `dest` stands: `up_to_date`, `outdated` (an earlier cpt's, untouched) or
+/// `modified_by_user`.
+fn skill_copy(state: &Path, dest: &Path, expected: &str) -> Result<&'static str, String> {
+    let text = cpt_client::files::read_text_at_most(dest, MAX_SKILL_BYTES).map_err(|e| format!("cannot read skill {e}"))?;
+    let now = crate::audit::sha256_hex(text.as_bytes());
+    Ok(if now == expected {
+        "up_to_date"
+    } else if skill_record(state).get(dest.to_string_lossy().as_ref()) == Some(&now) {
+        "outdated"
+    } else {
+        "modified_by_user"
+    })
+}
+
+fn inspect_skill(spec: &ExternalClientSpec, host: &HostPaths, state: &Path) -> (Option<PathBuf>, &'static str, Option<PathBuf>) {
     let Some(loc) = spec.skills else {
         return (None, "unsupported", None);
     };
@@ -231,25 +450,27 @@ fn inspect_skill(spec: &ExternalClientSpec, host: &HostPaths) -> (Option<PathBuf
         return (Some(skill_dir), "symlink_refused", None);
     }
     if skill_file.is_file() {
-        let matched =
-            cpt_client::files::read_text_at_most(&skill_file, MAX_SKILL_BYTES).ok().is_some_and(|text| crate::audit::sha256_hex(text.as_bytes()) == expected);
-        return (Some(skill_dir), if matched { "up_to_date" } else { "modified_by_user" }, None);
+        let status = skill_copy(state, &skill_file, &expected).unwrap_or("modified_by_user");
+        return (Some(skill_dir), status, None);
     }
-    for shared in spec.also_reads {
-        let shared_file = shared.resolve(host).join(&skill.name).join("SKILL.md");
-        if shared_file.is_file()
-            && cpt_client::files::read_text_at_most(&shared_file, MAX_SKILL_BYTES)
-                .ok()
-                .is_some_and(|text| crate::audit::sha256_hex(text.as_bytes()) == expected)
-        {
-            return (Some(skill_dir), "covered_by_shared", Some(shared_file));
-        }
+    match shared_copy(spec, host, &skill.name, &expected, &BTreeSet::new()) {
+        Some(shared) => (Some(skill_dir), "covered_by_shared", Some(shared)),
+        None => (Some(skill_dir), "missing", None),
     }
-    (Some(skill_dir), "missing", None)
+}
+
+/// A current copy (or one `planned`) in another folder `spec`'s client also reads.
+fn shared_copy(spec: &ExternalClientSpec, host: &HostPaths, name: &str, expected: &str, planned: &BTreeSet<PathBuf>) -> Option<PathBuf> {
+    spec.also_reads.iter().map(|l| l.resolve(host).join(name).join("SKILL.md")).find(|f| {
+        planned.contains(f)
+            || (!is_symlink(f)
+                && f.is_file()
+                && cpt_client::files::read_text_at_most(f, MAX_SKILL_BYTES).is_ok_and(|t| crate::audit::sha256_hex(t.as_bytes()) == expected))
+    })
 }
 
 /// Inspect every supported external client on this host without printing any secret values.
-pub fn inspect_clients(host: &HostPaths, path_env: Option<&OsStr>, server_name: &str) -> Vec<ClientStatus> {
+pub fn inspect_clients(host: &HostPaths, state: &Path, path_env: Option<&OsStr>, server_name: &str) -> Vec<ClientStatus> {
     external_clients::clients()
         .iter()
         .map(|spec| {
@@ -257,12 +478,15 @@ pub fn inspect_clients(host: &HostPaths, path_env: Option<&OsStr>, server_name: 
             let (mcp_config_path, mcp_format, mcp_configured, mcp_auth_mode, mcp_error) = match spec.mcp {
                 Some(target) => {
                     let path = target.resolve_file(host, Path::exists);
-                    let (configured, auth_mode, err) = check_mcp_configured(&target, &path, server_name);
-                    (Some(path), Some(format_name(target.format)), configured, auth_mode, err)
+                    let (auth_mode, err) = match check_mcp_configured(&target, &path, server_name) {
+                        Ok(mode) => (mode, None),
+                        Err(e) => (None, Some(e)),
+                    };
+                    (Some(path), Some(format_name(target.format)), auth_mode.is_some(), auth_mode, err)
                 }
                 None => (None, None, false, None, None),
             };
-            let (skill_dir, skill_status, skill_covered_by) = inspect_skill(spec, host);
+            let (skill_dir, skill_status, skill_covered_by) = inspect_skill(spec, host, state);
             ClientStatus {
                 id: spec.id,
                 name: spec.name,
@@ -285,46 +509,45 @@ fn validate_server_name(server_name: &str) -> Result<(), String> {
     crate::name::check("server name", server_name)
 }
 
-/// Validate `server_name` and verify that an existing client config can be parsed and edited
-/// without colliding with non-object/non-table nodes. Call before issuing a grant so a broken
-/// config never leaves an orphaned grant behind.
-pub fn validate_mcp_target(spec: &ExternalClientSpec, host: &HostPaths, server_name: &str) -> Result<PathBuf, String> {
-    validate_server_name(server_name)?;
-    let target = spec.mcp.ok_or_else(|| format!("client '{}' has no supported MCP config target", spec.id))?;
-    let path = target.resolve_file(host, Path::exists);
-    if !path.exists() {
-        return Ok(path);
+impl Place<'_> {
+    fn target(&self) -> Result<(McpTarget, PathBuf), String> {
+        validate_server_name(self.server_name)?;
+        let target = self.spec.mcp.ok_or_else(|| format!("client '{}' has no supported MCP config target", self.spec.id))?;
+        Ok((target, target.resolve_file(self.host, |p| p.exists() || is_symlink(p))))
     }
-    let text = cpt_client::files::read_text_at_most(&path, MAX_CLIENT_CONFIG_BYTES).map_err(|e| format!("cannot read client config {e}"))?;
-    match target.format {
-        ConfigFormat::Json => {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                return Ok(path);
-            }
-            let root = parse_json_config(&path, trimmed)?;
-            let mut cur = root.as_object().ok_or_else(|| format!("{}: top-level JSON value must be an object", path.display()))?;
-            for key in target.key_path {
-                match cur.get(*key) {
-                    Some(Value::Object(next)) => cur = next,
-                    Some(_) => return Err(format!("{}: '{key}' must be a JSON object", path.display())),
-                    None => break,
-                }
+
+    /// The grant of the entry that a new one for `compartment` would replace. Refuses an entry
+    /// cpt did not write, and one whose grant still serves another compartment.
+    fn replaces(&self, config: &Config, target: &McpTarget, path: &Path, compartment: &CompartmentId) -> Result<Option<String>, String> {
+        let name = self.server_name;
+        let Some(entry) = config.entry(target.key_path, name, path)? else { return Ok(None) };
+        if !is_cpts(&entry) {
+            return Err(format!("{}: '{name}' is a server cpt did not write; choose another name with --server-name", path.display()));
+        }
+        let grant = entry_grant(self.state, &entry);
+        if let Some(live) = crate::external::list(self.state).into_iter().find(|g| Some(&g.id) == grant.as_ref()) {
+            if &live.compartment != compartment {
+                return Err(format!(
+                    "{}: '{name}' connects compartment '{}' (grant {}); choose another name with --server-name, or remove it first: cpt mcp uninstall {}",
+                    path.display(),
+                    live.compartment,
+                    live.id,
+                    self.spec.id
+                ));
             }
         }
-        ConfigFormat::Toml => {
-            let doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{}: invalid TOML: {e}", path.display()))?;
-            let mut cur = doc.as_table();
-            for key in target.key_path {
-                match cur.get(key) {
-                    Some(toml_edit::Item::Table(next)) => cur = next,
-                    Some(_) => return Err(format!("{}: '{key}' must be a TOML table", path.display())),
-                    None => break,
-                }
-            }
-        }
+        Ok(grant)
     }
-    Ok(path)
+}
+
+/// Check everything about the client's config that can be known before a grant is issued.
+pub fn validate_mcp_target(at: &Place, compartment: &CompartmentId) -> Result<Planned, String> {
+    let (target, path) = at.target()?;
+    let file = real_file(&path)?;
+    let text = read_config(&file)?.unwrap_or_default();
+    let config = Config::parse(target.format, &file, &text)?;
+    let replaces = at.replaces(&config, &target, &file, compartment)?;
+    Ok(Planned { path: file, replaces })
 }
 
 fn ensure_parent(path: &Path) -> Result<(), String> {
@@ -352,232 +575,195 @@ fn toml_servers_mut<'a>(doc: &'a mut toml_edit::DocumentMut, key_path: &[&str], 
     Ok(cur)
 }
 
-fn build_toml_entry(command: &str, args: &[String], env: &BTreeMap<String, String>) -> toml_edit::Table {
-    let mut entry = toml_edit::Table::new();
-    entry.insert("command", toml_edit::value(command));
-    let mut arr = toml_edit::Array::new();
-    for arg in args {
-        arr.push(arg.as_str());
+/// Write or update the server entry, keeping everything else in the config, the settings a
+/// person added to the entry included.
+pub fn install_mcp(at: &Place, compartment: &CompartmentId, command: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<Installed, String> {
+    let (target, path) = at.target()?;
+    let file = real_file(&path)?;
+    if file != path && env.contains_key(crate::external::ENV) {
+        return Err(format!(
+            "{}: the config is a link to {}; cpt does not write a token through it (leave out --inline-token)",
+            path.display(),
+            file.display()
+        ));
     }
-    entry.insert("args", toml_edit::value(arr));
-    if !env.is_empty() {
-        let mut env_table = toml_edit::Table::new();
-        for (k, v) in env {
-            env_table.insert(k, toml_edit::value(v.as_str()));
-        }
-        entry.insert("env", toml_edit::Item::Table(env_table));
-    }
-    entry
+    let new = target.shape.format_json(command, args, env);
+    let new = new.as_object().ok_or("the entry is not an object")?;
+    edit_config(at.state, &file, |before| {
+        let mut config = Config::parse(target.format, &file, before.unwrap_or_default())?;
+        let replaces = at.replaces(&config, &target, &file, compartment)?;
+        config.set(target.key_path, at.server_name, new, &file)?;
+        let written = config.render(&file)?;
+        Ok((Some(written.clone()), Installed { path: file.clone(), replaces, before: before.map(str::to_owned), written }))
+    })
 }
 
-/// Write or update the MCP server entry for `spec` atomically with private (`0600`) mode.
-/// Existing unrelated entries and TOML comments are preserved.
-pub fn install_mcp(
-    spec: &ExternalClientSpec,
-    host: &HostPaths,
-    server_name: &str,
-    command: &str,
-    args: &[String],
-    env: &BTreeMap<String, String>,
-) -> Result<PathBuf, String> {
-    let path = validate_mcp_target(spec, host, server_name)?;
-    let target = spec.mcp.ok_or_else(|| format!("client '{}' has no supported MCP config target", spec.id))?;
-    let existing = if path.exists() {
-        cpt_client::files::read_text_at_most(&path, MAX_CLIENT_CONFIG_BYTES).map_err(|e| format!("cannot read client config {e}"))?
-    } else {
-        String::new()
-    };
-    let rendered = match target.format {
-        ConfigFormat::Json => {
-            let mut root: Value = if existing.trim().is_empty() { Value::Object(Map::new()) } else { parse_json_config(&path, &existing)? };
-            let servers = json_servers_mut(&mut root, target.key_path, &path)?;
-            servers.insert(server_name.to_owned(), target.shape.format_json(command, args, env));
-            let mut out = serde_json::to_string_pretty(&root).map_err(|e| format!("{}: {e}", path.display()))?;
-            out.push('\n');
-            out
+/// Put the config back as [`install_mcp`] found it. If it has changed since, only the entry
+/// is taken out.
+pub fn undo_mcp(at: &Place, done: &Installed) -> Result<(), String> {
+    let (target, _) = at.target()?;
+    let emptied = edit_config(at.state, &done.path, |now| {
+        let Some(now) = now else { return Ok((None, false)) };
+        if now != done.written {
+            let mut config = Config::parse(target.format, &done.path, now)?;
+            config.remove(target.key_path, at.server_name, &done.path)?;
+            return Ok((Some(config.render(&done.path)?), false));
         }
-        ConfigFormat::Toml => {
-            let mut doc: toml_edit::DocumentMut = existing.parse().map_err(|e| format!("{}: invalid TOML: {e}", path.display()))?;
-            let servers = toml_servers_mut(&mut doc, target.key_path, &path)?;
-            servers.insert(server_name, toml_edit::Item::Table(build_toml_entry(command, args, env)));
-            let mut out = doc.to_string();
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-            out
-        }
-    };
-    ensure_parent(&path)?;
-    cpt_client::files::replace_private(&path, rendered.as_bytes()).map_err(|e| format!("cannot write client config {}: {e}", path.display()))?;
-    Ok(path)
+        Ok((done.before.clone(), done.before.is_none()))
+    })?;
+    if emptied {
+        std::fs::remove_file(&done.path).map_err(|e| format!("{}: {e}", done.path.display()))?;
+    }
+    Ok(())
 }
 
-/// Remove `server_name` from `spec`'s MCP configuration if present. Preserves unrelated
-/// entries and TOML comments. Returns `(path, removed)`.
-pub fn uninstall_mcp(spec: &ExternalClientSpec, host: &HostPaths, server_name: &str) -> Result<(PathBuf, bool), String> {
-    validate_server_name(server_name)?;
-    let target = spec.mcp.ok_or_else(|| format!("client '{}' has no supported MCP config target", spec.id))?;
-    let path = target.resolve_file(host, Path::exists);
-    if !path.exists() {
-        return Ok((path, false));
+/// Remove cpt's entry, keeping everything else in the config. The caller revokes its grant.
+pub fn uninstall_mcp(at: &Place) -> Result<Uninstalled, String> {
+    let (target, path) = at.target()?;
+    let file = real_file(&path)?;
+    edit_config(at.state, &file, |before| {
+        let nothing = || Uninstalled { path: file.clone(), removed: false, grant: None };
+        let Some(text) = before else { return Ok((None, nothing())) };
+        let mut config = Config::parse(target.format, &file, text)?;
+        let Some(entry) = config.entry(target.key_path, at.server_name, &file)? else { return Ok((None, nothing())) };
+        if !is_cpts(&entry) {
+            return Err(format!("{}: '{}' is a server cpt did not write; it is left as it is", file.display(), at.server_name));
+        }
+        config.remove(target.key_path, at.server_name, &file)?;
+        Ok((Some(config.render(&file)?), Uninstalled { path: file.clone(), removed: true, grant: entry_grant(at.state, &entry) }))
+    })
+}
+
+/// The bundled skill at one client's place.
+struct SkillCopy {
+    skill: external_clients::BundledSkill,
+    expected: String,
+    client: &'static str,
+    dir: PathBuf,
+    dest: PathBuf,
+}
+
+impl SkillCopy {
+    /// Refuses a client without skills, and a place that is a link.
+    fn at(spec: &ExternalClientSpec, host: &HostPaths) -> Result<Self, String> {
+        let loc = spec.skills.ok_or_else(|| format!("client '{}' does not have a configured skills directory", spec.id))?;
+        let (skill, expected) = bundled_skill_hash();
+        let dir = loc.resolve(host).join(&skill.name);
+        let dest = dir.join("SKILL.md");
+        reject_symlink(&dir)?;
+        reject_symlink(&dest)?;
+        Ok(Self { skill, expected, client: spec.id, dir, dest })
     }
-    let existing = cpt_client::files::read_text_at_most(&path, MAX_CLIENT_CONFIG_BYTES).map_err(|e| format!("cannot read client config {e}"))?;
-    let (rendered, removed) = match target.format {
-        ConfigFormat::Json => {
-            if existing.trim().is_empty() {
-                return Ok((path, false));
-            }
-            let mut root = parse_json_config(&path, &existing)?;
-            let mut cur = root.as_object_mut().ok_or_else(|| format!("{}: top-level JSON value must be an object", path.display()))?;
-            for key in target.key_path {
-                match cur.get_mut(*key) {
-                    Some(Value::Object(next)) => cur = next,
-                    Some(_) => return Err(format!("{}: '{key}' must be a JSON object", path.display())),
-                    None => return Ok((path, false)),
-                }
-            }
-            let removed = cur.remove(server_name).is_some();
-            if !removed {
-                return Ok((path, false));
-            }
-            let mut out = serde_json::to_string_pretty(&root).map_err(|e| format!("{}: {e}", path.display()))?;
-            out.push('\n');
-            (out, true)
+
+    fn result(&self, status: &'static str) -> SkillInstallResult {
+        SkillInstallResult {
+            client: self.client.into(),
+            skill: self.skill.name.clone(),
+            path: self.dest.clone(),
+            status,
+            covered_by: None,
+            used_by: Vec::new(),
+            error: None,
+            sha256: format!("sha256:{}", self.expected),
         }
-        ConfigFormat::Toml => {
-            let mut doc: toml_edit::DocumentMut = existing.parse().map_err(|e| format!("{}: invalid TOML: {e}", path.display()))?;
-            let mut cur = doc.as_table_mut();
-            for key in target.key_path {
-                match cur.get_mut(key) {
-                    Some(toml_edit::Item::Table(next)) => cur = next,
-                    Some(_) => return Err(format!("{}: '{key}' must be a TOML table", path.display())),
-                    None => return Ok((path, false)),
-                }
-            }
-            let removed = cur.remove(server_name).is_some();
-            if !removed {
-                return Ok((path, false));
-            }
-            let mut out = doc.to_string();
-            if !out.ends_with('\n') {
-                out.push('\n');
-            }
-            (out, true)
-        }
-    };
-    cpt_client::files::replace_private(&path, rendered.as_bytes()).map_err(|e| format!("cannot write client config {}: {e}", path.display()))?;
-    Ok((path, removed))
+    }
+}
+
+/// Check that the skill of `spec` can be removed, before anything else is changed.
+pub fn check_skill_target(spec: &ExternalClientSpec, host: &HostPaths) -> Result<(), String> {
+    SkillCopy::at(spec, host).map(drop)
 }
 
 /// Install the bundled `cpt` skill into `spec`'s skills directory, skipping duplicates already
 /// served from `also_reads` and refusing to overwrite user-edited copies unless `force` is set.
-pub fn install_skill(spec: &ExternalClientSpec, host: &HostPaths, force: bool, dry_run: bool) -> Result<SkillInstallResult, String> {
-    let mut planned = BTreeSet::new();
-    install_skill_with_planned(spec, host, force, dry_run, &mut planned)
+pub fn install_skill(spec: &ExternalClientSpec, host: &HostPaths, state: &Path, force: bool, dry_run: bool) -> Result<SkillInstallResult, String> {
+    install_skill_with_planned(spec, host, state, force, dry_run, &mut BTreeSet::new())
 }
 
-/// Install the bundled `cpt` skill across multiple clients in order, tracking planned/installed
-/// paths in memory so `--dry-run` accurately simulates shared-directory and `also_reads`
-/// deduplication.
-pub fn install_skills_batch(specs: &[&ExternalClientSpec], host: &HostPaths, force: bool, dry_run: bool) -> Result<Vec<SkillInstallResult>, String> {
+/// [`install_skill`] for several clients in order. Paths planned or written are remembered, so
+/// `--dry-run` sees shared folders as a real run does. One that fails has the status `failed`
+/// and its error, and the others go on.
+pub fn install_skills_batch(specs: &[&ExternalClientSpec], host: &HostPaths, state: &Path, force: bool, dry_run: bool) -> Vec<SkillInstallResult> {
     let mut planned = BTreeSet::new();
-    let mut results = Vec::with_capacity(specs.len());
-    for spec in specs {
-        results.push(install_skill_with_planned(spec, host, force, dry_run, &mut planned)?);
-    }
-    Ok(results)
+    let failed = |spec: &ExternalClientSpec, e: String| {
+        let (skill, expected) = bundled_skill_hash();
+        let path = spec.skills.map(|l| l.resolve(host).join(&skill.name).join("SKILL.md")).unwrap_or_default();
+        SkillInstallResult {
+            client: spec.id.into(),
+            skill: skill.name,
+            path,
+            status: "failed",
+            covered_by: None,
+            used_by: Vec::new(),
+            error: Some(e),
+            sha256: format!("sha256:{expected}"),
+        }
+    };
+    specs.iter().map(|spec| install_skill_with_planned(spec, host, state, force, dry_run, &mut planned).unwrap_or_else(|e| failed(spec, e))).collect()
 }
 
 fn install_skill_with_planned(
     spec: &ExternalClientSpec,
     host: &HostPaths,
+    state: &Path,
     force: bool,
     dry_run: bool,
     planned: &mut BTreeSet<PathBuf>,
 ) -> Result<SkillInstallResult, String> {
-    let Some(loc) = spec.skills else {
-        return Err(format!("client '{}' does not have a configured skills directory", spec.id));
+    let copy = SkillCopy::at(spec, host)?;
+    let (would, done) = if copy.dest.is_file() {
+        match skill_copy(state, &copy.dest, &copy.expected)? {
+            "up_to_date" => {
+                if !dry_run {
+                    record_skill(state, &copy.dest, Some(&copy.expected))?;
+                }
+                planned.insert(copy.dest.clone());
+                return Ok(copy.result("up_to_date"));
+            }
+            "modified_by_user" if !force => return Ok(copy.result("modified_by_user")),
+            _ => ("would_update", "updated"),
+        }
+    } else if planned.contains(&copy.dest) {
+        return Ok(copy.result("up_to_date"));
+    } else if let Some(shared) = shared_copy(spec, host, &copy.skill.name, &copy.expected, planned) {
+        return Ok(SkillInstallResult { covered_by: Some(shared), ..copy.result("covered_by_shared") });
+    } else {
+        ("would_install", "installed")
     };
-    let (skill, expected) = bundled_skill_hash();
-    let skill_dir = loc.resolve(host).join(&skill.name);
-    let dest = skill_dir.join("SKILL.md");
-    reject_symlink(&skill_dir)?;
-    reject_symlink(&dest)?;
-    let sha256 = format!("sha256:{expected}");
-
-    if dest.is_file() {
-        let current = cpt_client::files::read_text_at_most(&dest, MAX_SKILL_BYTES).map_err(|e| format!("cannot read skill {e}"))?;
-        if crate::audit::sha256_hex(current.as_bytes()) == expected {
-            planned.insert(dest.clone());
-            return Ok(SkillInstallResult { client: spec.id.into(), skill: skill.name, path: dest, status: "up_to_date", covered_by: None, sha256 });
-        }
-        if !force {
-            return Ok(SkillInstallResult { client: spec.id.into(), skill: skill.name, path: dest, status: "modified_by_user", covered_by: None, sha256 });
-        }
-        if dry_run {
-            planned.insert(dest.clone());
-            return Ok(SkillInstallResult { client: spec.id.into(), skill: skill.name, path: dest, status: "would_update", covered_by: None, sha256 });
-        }
-        ensure_parent(&dest)?;
-        cpt_client::files::replace(&dest, skill.content.as_bytes()).map_err(|e| format!("cannot write skill {}: {e}", dest.display()))?;
-        planned.insert(dest.clone());
-        return Ok(SkillInstallResult { client: spec.id.into(), skill: skill.name, path: dest, status: "updated", covered_by: None, sha256 });
+    if !dry_run {
+        ensure_parent(&copy.dest)?;
+        cpt_client::files::replace(&copy.dest, copy.skill.content.as_bytes()).map_err(|e| format!("cannot write skill {}: {e}", copy.dest.display()))?;
+        record_skill(state, &copy.dest, Some(&copy.expected))?;
     }
-
-    if planned.contains(&dest) {
-        return Ok(SkillInstallResult { client: spec.id.into(), skill: skill.name, path: dest, status: "up_to_date", covered_by: None, sha256 });
-    }
-
-    for shared in spec.also_reads {
-        let shared_file = shared.resolve(host).join(&skill.name).join("SKILL.md");
-        if planned.contains(&shared_file)
-            || (!is_symlink(&shared_file)
-                && shared_file.is_file()
-                && cpt_client::files::read_text_at_most(&shared_file, MAX_SKILL_BYTES)
-                    .ok()
-                    .is_some_and(|text| crate::audit::sha256_hex(text.as_bytes()) == expected))
-        {
-            return Ok(SkillInstallResult {
-                client: spec.id.into(),
-                skill: skill.name,
-                path: dest,
-                status: "covered_by_shared",
-                covered_by: Some(shared_file),
-                sha256,
-            });
-        }
-    }
-
-    if dry_run {
-        planned.insert(dest.clone());
-        return Ok(SkillInstallResult { client: spec.id.into(), skill: skill.name, path: dest, status: "would_install", covered_by: None, sha256 });
-    }
-    ensure_parent(&dest)?;
-    cpt_client::files::replace(&dest, skill.content.as_bytes()).map_err(|e| format!("cannot write skill {}: {e}", dest.display()))?;
-    planned.insert(dest.clone());
-    Ok(SkillInstallResult { client: spec.id.into(), skill: skill.name, path: dest, status: "installed", covered_by: None, sha256 })
+    planned.insert(copy.dest.clone());
+    Ok(copy.result(if dry_run { would } else { done }))
 }
 
-/// Remove the bundled `cpt` skill from `spec`'s skills directory unless it was edited by the
-/// user and `force` is false.
-pub fn remove_skill(spec: &ExternalClientSpec, host: &HostPaths, force: bool) -> Result<SkillInstallResult, String> {
-    let Some(loc) = spec.skills else {
-        return Err(format!("client '{}' does not have a configured skills directory", spec.id));
-    };
-    let (skill, expected) = bundled_skill_hash();
-    let dir = loc.resolve(host).join(&skill.name);
-    let dest = dir.join("SKILL.md");
-    reject_symlink(&dir)?;
-    reject_symlink(&dest)?;
-    let sha256 = format!("sha256:{expected}");
-    if !dest.is_file() {
-        return Ok(SkillInstallResult { client: spec.id.into(), skill: skill.name, path: dest, status: "not_installed", covered_by: None, sha256 });
+/// Remove the bundled `cpt` skill from `spec`'s skills directory. Without `force`, a copy the
+/// person edited stays, and so does one that another installed client reads.
+pub fn remove_skill(spec: &ExternalClientSpec, host: &HostPaths, state: &Path, path_env: Option<&OsStr>, force: bool) -> Result<SkillInstallResult, String> {
+    let copy = SkillCopy::at(spec, host)?;
+    if !copy.dest.is_file() {
+        return Ok(copy.result("not_installed"));
     }
-    let current = cpt_client::files::read_text_at_most(&dest, MAX_SKILL_BYTES).map_err(|e| format!("cannot read skill {e}"))?;
-    if crate::audit::sha256_hex(current.as_bytes()) != expected && !force {
-        return Ok(SkillInstallResult { client: spec.id.into(), skill: skill.name, path: dest, status: "modified_by_user", covered_by: None, sha256 });
+    if !force {
+        if skill_copy(state, &copy.dest, &copy.expected)? == "modified_by_user" {
+            return Ok(copy.result("modified_by_user"));
+        }
+        let file = |l: &external_clients::Loc| l.resolve(host).join(&copy.skill.name).join("SKILL.md");
+        let reads = |c: &ExternalClientSpec| match c.skills.as_ref().map(file) {
+            Some(own) if own == copy.dest => true,
+            Some(own) => !own.is_file() && c.also_reads.iter().any(|l| file(l) == copy.dest),
+            None => false,
+        };
+        let used_by: Vec<&'static str> =
+            external_clients::clients().iter().filter(|c| c.id != spec.id && reads(c) && is_installed(c, host, path_env)).map(|c| c.id).collect();
+        if !used_by.is_empty() {
+            return Ok(SkillInstallResult { used_by, ..copy.result("shared") });
+        }
     }
-    std::fs::remove_file(&dest).map_err(|e| format!("cannot remove skill {}: {e}", dest.display()))?;
-    let _ = std::fs::remove_dir(&dir);
-    Ok(SkillInstallResult { client: spec.id.into(), skill: skill.name, path: dest, status: "removed", covered_by: None, sha256 })
+    std::fs::remove_file(&copy.dest).map_err(|e| format!("cannot remove skill {}: {e}", copy.dest.display()))?;
+    let _ = std::fs::remove_dir(&copy.dir);
+    record_skill(state, &copy.dest, None)?;
+    Ok(copy.result("removed"))
 }
