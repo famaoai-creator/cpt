@@ -297,6 +297,9 @@ Outside sessions (sessions cannot grant themselves authority):
   A person can reserve a question. Person-only actions require a terminal.
   A forbidden action cannot be delegated. See Autonomy.
   cpt close <compartment> [--delete-data]  remove its memory and credentials (and data); keep the label
+  cpt memory [<compartment>] [--about <text>]    what its agents remember (notes, transcripts, knowledge)
+  cpt memory forget <compartment> --file <unit>... | --about <text>
+                                                forget memory units, recorded before they go [person or memory rule]
   cpt share <file in out/> <compartment>   show an accepted result to another compartment (share/<it>/)
   cpt handover plan <compartment> <place>  what a bundle to the label's [handover.<place>] would hold, and what stays
   cpt handover pack <compartment> <place>  make the bundle there (a person, or a handover rule with its keys)
@@ -1681,6 +1684,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Ok(ExitCode::SUCCESS)
         }
         ["close", ..] => close_cmd(&a, &cwd, env_session.as_deref()),
+        ["memory", ..] => memory_cmd(&a, &cwd, env_session.as_deref()),
         ["llms", ..] => llms_cmd(&a, &cwd, env_session.as_deref()),
         ["sessions", ..] => sessions_cmd(&a, &cwd, env_session.as_deref()),
         ["handover", rest @ ..] => handover_cmd(rest, &cwd, env_session.as_deref()),

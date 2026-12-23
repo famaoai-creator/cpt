@@ -689,6 +689,84 @@ pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
     }
 }
 
+/// `cpt memory`: what a compartment's agents remember, made visible; and `cpt memory
+/// forget`: forgetting memory units (see cpt::memory).
+pub(crate) fn memory_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
+    operator_program("cpt memory", env_session)?;
+    let root = root_of(None, cwd)?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_dir().ok_or("HOME is not set")?;
+    match a {
+        ["memory", "forget", name, rest @ ..] => {
+            let id = cpt::CompartmentId::new(name)?;
+            let mut files: Vec<String> = Vec::new();
+            let mut about: Option<String> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "--file" => {
+                        files.push(rest.get(i + 1).ok_or_else(|| usage_of(&["memory", "forget"]))?.to_string());
+                        i += 1;
+                    }
+                    "--about" => {
+                        if about.is_some() {
+                            return Err(CptError::usage("--about is given once"));
+                        }
+                        about = Some(rest.get(i + 1).ok_or_else(|| usage_of(&["memory", "forget"]))?.to_string());
+                        i += 1;
+                    }
+                    _ => return Err(usage_of(&["memory", "forget"])),
+                }
+                i += 1;
+            }
+            if files.is_empty() && about.is_none() {
+                return Err(CptError::usage("cpt memory forget <compartment> --file <unit>... or --about <text> (cpt memory lists the units)"));
+            }
+            if let Some(a) = &about {
+                if a.trim().is_empty() || a.chars().any(cpt::name::control) {
+                    return Err(CptError::usage("--about is the text remembered, without control characters"));
+                }
+            }
+            let a = cpt::autonomy::Ask { decision: "memory", compartment: id.as_str(), subject: id.as_str(), what: "forget", ..Default::default() };
+            let (by, rule) = person_or_rule("cpt memory forget", &a, env_session, &root, None)?;
+            let v = cpt::memory::forget(&root, &state, Some(&config), &id, &files, about.as_deref(), &by)?;
+            let n = v["forgotten"].as_array().map(|f| f.len()).unwrap_or_default();
+            print_json("cpt.memory-forget/1", &v);
+            if !rule {
+                eprintln!("cpt: forgot {n} memory unit(s) of '{id}'; the audit log keeps what they were (their hashes), the rest is gone");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ["memory", rest @ ..] => {
+            let mut compartment: Option<cpt::CompartmentId> = None;
+            let mut about: Option<String> = None;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i] {
+                    "--about" => {
+                        if about.is_some() {
+                            return Err(CptError::usage("--about is given once"));
+                        }
+                        about = Some(rest.get(i + 1).ok_or_else(|| usage_of(&["memory"]))?.to_string());
+                        i += 1;
+                    }
+                    w if !w.starts_with("--") && compartment.is_none() => compartment = Some(cpt::CompartmentId::new(w)?),
+                    _ => return Err(usage_of(&["memory"])),
+                }
+                i += 1;
+            }
+            if let Some(a) = &about {
+                if a.trim().is_empty() || a.chars().any(cpt::name::control) {
+                    return Err(CptError::usage("--about is the text looked for, without control characters"));
+                }
+            }
+            print_json("cpt.memory/1", &cpt::memory::inventory(&root, &state, Some(&config), compartment.as_ref(), about.as_deref())?);
+            Ok(ExitCode::SUCCESS)
+        }
+        _ => Err(usage_of(a)),
+    }
+}
+
 /// `cpt config get <file>` and `cpt config put [--in <file>]` (a `cpt.config-put/1` request):
 /// the operator's files, read and written through cpt by an operator's program.
 pub(crate) fn config_cmd(rest: &[&str], env_session: Option<&str>) -> Result<ExitCode, CptError> {

@@ -87,7 +87,8 @@ packs = ["fsa"]            # 統制パック（<config>/controls/<名前>.toml�
 decision = "accept"        # accept | rework | dispatch | share | handover | release | send | dispose | prune
                            # | tools | schedule | new | close | secret-remove | capture | answer
                            # | agenda | knowledge | label | define | record | config
-                           # | unhold | secret-set | filter | move | decisions | console | publish
+                           # | unhold | secret-set | filter | move | decisions | console | update
+                           # | publish | memory
 compartment = "company-b"  # または "*"
 recipe = "reply"           # accept/rework はこのレシピの作業だけ（dispatch は source = "<c>/<source>"）
 mode = "live"              # shadow（既定）| live

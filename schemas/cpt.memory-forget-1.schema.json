@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.memory-forget/1",
+  "title": "cpt memory forget result",
+  "description": "Memory units of a compartment forgotten (cpt memory forget <compartment> --file <unit>... | --about <text>). forgotten: the units removed, each recorded in the audit log with its content hash before it went. kept: units that could not be removed, with why. remaining, with --about: the transcripts that still mention the text — they are the record of what happened, counted for cost, never forgotten here. Person or memory rule.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartment", "forgotten"],
+  "properties": {
+    "schema": { "const": "cpt.memory-forget/1" },
+    "compartment": { "type": "string" },
+    "forgotten": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "unit": { "type": "string" },
+          "bytes": { "type": "integer" },
+          "content_sha256": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "kept": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "unit": { "type": "string" },
+          "why": { "type": "string" }
+        }
+      }
+    },
+    "remaining": { "type": "array", "items": { "type": "string" } }
+  }
+}

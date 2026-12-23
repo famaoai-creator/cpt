@@ -28,9 +28,9 @@ check          config         connections    console        context        cost
 decisions      def            dialog         do             document       engines
 ext            filter         gate           guide          help           hold
 intake         kit            knowledge      label          llms           loop
-matter         mcp            models         new            queue          read
-release        run            send           sessions       settings       stop
-store          tools          unhold         which          work
+matter         mcp            memory         models         new            queue
+read           release        run            send           sessions       settings
+stop           store          tools          unhold         which          work
 ```
 <!-- core-surface:end -->
 
@@ -45,6 +45,8 @@ store          tools          unhold         which          work
 `cpt autonomy allow <decision> [flags]` は規則一つを `autonomy.toml` に書きます（[cpt.autonomy-allow/1](../schemas/cpt.autonomy-allow-1.schema.json)）。`--live` がなければ shadow で書き、抜き取り (`sample`) は既定 0.05 です。人の操作で、許可のある console からも呼べます。
 
 `cpt queue answer <q> <word> --remember once|task|connection|always` は、答えた判断と同じ種類の判断をこれからは規則に任せる `[[rule]]` を派生して書き、答えの出力に `remember` として返します（[cpt.queue-answer/1](../schemas/cpt.queue-answer-1.schema.json) の任意の項目）。`task` はいちばん狭い絞り込み（work はレシピ、act は接続先と道具、dispatch は取り込み元と宛先）、`connection` はその経路なら、`always` はその種類ならいつでも、です。不可逆の書き込みなど派生できない判断では、答える前に断ります。
+
+`cpt memory [<compartment>] [--about <text>]` はコンパートメントのエージェントが覚えているもの（記憶のノート、台本、知識）を [cpt.memory/1](../schemas/cpt.memory-1.schema.json) で返します。読むだけです。`cpt memory forget <compartment> --file <unit>... | --about <text>` は記憶の単位を忘れ（[cpt.memory-forget/1](../schemas/cpt.memory-forget-1.schema.json)）、消す前に内容のハッシュを監査ログに残します。台本（transcript）は出来事の記録なので対象外で、`--about` に残ったものとして報告されます。人または `memory` の規則の操作で、そのコンパートメントのセッションが動いている間は断ります。
 
 `cpt check name <name>` は名前の妥当性を `cpt.name-check/1` の `valid` と `rule` で返します。無効な名前でも検査が完了すれば終了コードは 0 です。
 
@@ -78,6 +80,7 @@ intake         --every --file --name --text
 kit            --as --compartment --hash --publisher --to
 knowledge      --as
 matter         --reason
+memory         --about --file
 queue          --all --remember
 read           --into --json --local
 run            --print --role --llm
