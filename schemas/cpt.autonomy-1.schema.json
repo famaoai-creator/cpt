@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.autonomy/1",
+  "title": "cpt autonomy show result",
+  "description": "The policy as it applies (autonomy.toml, autonomy.cedar, the packs), the holds, and what may be delegated. never: decisions no rule takes. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "policy",
+    "holds",
+    "delegable",
+    "never"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.autonomy/1"
+    },
+    "file": {
+      "type": "string"
+    },
+    "exists": {
+      "type": "boolean",
+      "description": "whether the file is there (cpt autonomy init writes it only when it is not)"
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "rules"
+      ],
+      "properties": {
+        "owner": {
+          "type": "string"
+        },
+        "tz": {
+          "type": "string"
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": [
+              "id",
+              "decision",
+              "compartment",
+              "mode",
+              "written_in"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "decision": {
+                "type": "string"
+              },
+              "compartment": {
+                "type": "string"
+              },
+              "mode": {
+                "enum": [
+                  "live",
+                  "shadow"
+                ]
+              },
+              "written_in": {
+                "type": "string"
+              },
+              "shadowed_by": {
+                "type": "string",
+                "description": "written live, kept in the shadow by this pack"
+              },
+              "shadow_agreed_min": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "holds": {
+      "type": "array"
+    },
+    "delegable": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "planned": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "never": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

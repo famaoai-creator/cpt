@@ -282,6 +282,9 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             let uni = c.config.tui.unicode && !a.has("--ascii");
             let title = c.config.layout.get(&name).and_then(|l| l.title.clone()).unwrap_or_else(|| name.clone());
             println!("{title}  [{}]", c.config.tab_order().iter().map(|k| if *k == name { format!("*{k}") } else { k.clone() }).collect::<Vec<_>>().join(" "));
+            if let Some(about) = c.config.layout.get(&name).and_then(|l| l.about.as_ref()) {
+                println!("{about}");
+            }
             for (_, p) in c.layout(&name, a.get("--compartment"))? {
                 println!();
                 for l in text::render(&p, w, uni) {

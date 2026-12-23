@@ -15,7 +15,7 @@ fn the_templates_are_listed_and_only_a_person_writes_one() {
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
     assert_eq!(v["default"], "autonomous");
     let names: Vec<&str> = v["items"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["autonomous", "fsa", "nist"]);
+    assert_eq!(names, ["autonomous", "by-hand", "fsa", "nist"]);
     // Not at a terminal (a program, a schedule): refused, nothing written.
     let o = cpt(&["autonomy", "init", "--owner", "P"]);
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("for a person"), "{}", String::from_utf8_lossy(&o.stderr));

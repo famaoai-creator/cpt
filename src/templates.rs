@@ -1,7 +1,8 @@
 //! Policy templates (`cpt autonomy templates`, `cpt autonomy init`): the person's starting
 //! `autonomy.toml`, and the control packs a stricter template lays over it.
 //!
-//! Every template has the same rules, those of `autonomous`: day-to-day decisions go on
+//! `by-hand` has no rules: the person decides, and delegates one decision at a time. Every
+//! other template has the same rules, those of `autonomous`: day-to-day decisions go on
 //! without a person, sampled afterwards, under a breaker. A stricter template adds control
 //! packs (`<config>/controls/<name>.toml`), which only tighten: shadow before live, hours,
 //! keys, a larger sample, a longer log. The files are in `crates/cpt-services/templates/autonomy/`.
@@ -67,7 +68,7 @@ pub fn render(name: &str, owner: &str, tz: &str) -> Result<Vec<(String, String)>
         .ok_or_else(|| format!("no template {name:?}: {}", BUNDLED.iter().map(|(n, _, _)| *n).collect::<Vec<_>>().join(", ")))?;
     check_inputs(owner, tz)?;
     let names: Vec<_> = packs.iter().map(|(n, _)| *n).collect();
-    let mut files = vec![(crate::autonomy::POLICY_FILE.to_owned(), policy(owner, tz, &names))];
+    let mut files = vec![(crate::autonomy::POLICY_FILE.to_owned(), policy(name, owner, tz, &names))];
     files.extend(packs.iter().map(|(n, t)| (format!("controls/{n}.toml"), (*t).to_owned())));
     Ok(files)
 }
@@ -174,7 +175,11 @@ mod tests {
             let p = base_rules(d.path());
             let v = serde_json::to_value(&p).unwrap();
             assert_eq!(v["owner"], "Owner Name", "{}", t.name);
-            // Day-to-day decisions are delegated in every template.
+            if t.name == cpt_services::templates::BY_HAND {
+                assert!(p.rules.iter().all(|r| r.written_in != crate::autonomy::POLICY_FILE), "by hand: no rule of the file decides");
+                continue;
+            }
+            // Day-to-day decisions are delegated in every other template.
             let text = std::fs::read_to_string(d.path().join("autonomy.toml")).unwrap();
             for decision in ["accept", "rework", "dispatch", "send", "schedule", "agenda", "dispose", "prune"] {
                 assert!(text.contains(&format!("decision = \"{decision}\"")), "{} {decision}", t.name);

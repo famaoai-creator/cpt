@@ -162,8 +162,10 @@ mod tests;
 mod zone;
 
 pub use cedar_text::{as_cedar, binding};
-pub use decide::{consider, decide, gather, goes_on, ledger, live_on, person_decided, record, still_live, Ask, Considered, Decided, Outcome, Ready};
-pub use holds::{check_scope, held, hold, holds, unhold, unhold_by_rule, unhold_ended, Hold};
+pub use decide::{
+    consider, decide, gather, goes_on, ledger, live_on, person_decided, record, restart_record, still_live, Ask, Considered, Decided, Outcome, Ready,
+};
+pub use holds::{check_scope, held, hold, holds, unhold, unhold_by_rule, unhold_ended, unless_rule_held, Hold};
 pub use kernel::Facts;
 pub use load::load;
 pub const DEFAULT_TZ: &str = "+00:00";

@@ -115,6 +115,7 @@ const BADGE_JA = {
   running: "実行中", accepted: "受入済", decided: "決定済", confirmed: "確認済", done: "完了", active: "有効",
   delivered: "レビュー待ち", decide: "要判断", reopened: "再開", stated: "表明済", proposed: "提案", held: "保留", waiting: "待機中",
   aborted: "中断", rejected: "却下", stopped: "停止", failed: "失敗", withdrawn: "取下",
+  policy: "規則の追加", dispatch: "振り分け", send: "送信", act: "書き込み", shadow: "影", live: "任せている", knowledge: "知識",
   answer: "質問", inform: "通知", review: "レビュー", release: "公開", accept: "受入", open: "進行中",
   due: "実行待ち", rework: "差し戻し",
 };
@@ -134,7 +135,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       nothing: "ありません", actions: "できること", raw: "元のデータ", copied: "コピーしました", opened: "端末を開きました。端末で答えてください。",
       reason: "理由", answer: "答え", note: "補足（任意）", problems: "設定の問題", look: "表示", layouts: "レイアウト", keys: "キー", file: "ファイル", ext: "拡張",
       density: "密度", comfortable: "ゆったり", compact: "詰める", accent: "アクセント色", scale: "文字の大きさ", locale: "言語", seconds: "更新の間隔（秒）", start: "最初に開くレイアウト",
-      layout: "レイアウト", title: "見出し", columns: "列数", panel: "パネル", span: "幅", rows: "高さ", add: "パネルを足す", newLayout: "新しいレイアウト", del: "削除",
+      layout: "レイアウト", title: "見出し", about: "何をするタブか（一行）", columns: "列数", panel: "パネル", span: "幅", rows: "高さ", add: "パネルを足す", newLayout: "新しいレイアウト", standardTitle: "目的別のタブを足せます", standardHint: "任せる・育てる・見守るなどのタブを足します。前の標準のままのタブだけを置き換え、あなたが変えたもの、作ったものは残します。", standardAdd: "足す", keptInShadow: "まだ影のままです。統制パックの条件", ruleOn: "影で試し始めました", ruleQueued: "まだ始まっていません。「あなたを待つこと」に残っています", del: "削除",
       saved: "保存しました", notSaved: "保存できません", name: "名前", up: "上へ", down: "下へ", preview: "配置", surface: "質問に答える拡張",
       noSurface: "（なし：拡張の質問は端末で答えます）", extPanels: "拡張のパネル", extViews: "表示スクリプト", fileHint: "コメントは残ります。保存の前に検査します。",
       confirm: "確認", go: "移動", terminalCmd: "端末で実行するコマンド", deleteLayout: "このレイアウトを消しますか", searchCmd: "コマンドを入力…",
@@ -172,7 +173,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       attentionWaiting: (n) => `現在 ${n} 件の判断待ちがあります`,
       attentionOpenTriage: "順番に判断する (q)", attentionAccept: "設定を確認・承認",
       relNow: "たった今", relMin: (m) => `${m}分前`, relHour: (h) => `${h}時間前`, relDay: (d) => `${d}日前`,
-      holdsBtn: (n) => `⏸ 保留 ${n}`, laneIdle: "稼働なし",
+      holdsBtn: (n) => `⏸ 保留 ${n}`, laneIdle: "なし",
       viewAsTable: "表", viewAsCards: "カード", triageShort: "⚡ 順番に判断",
       quickReplyPh: "そのまま入力して Enter で送信…", quickSend: "送信", withNote: "補足つき…",
       whyLabel: "理由:", impactLabel: "影響:", waitingChip: (t) => `${t}待ち`, },
@@ -181,7 +182,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       nothing: "Nothing", actions: "Actions", raw: "Raw data", copied: "Copied", opened: "A terminal opened: answer there.",
       reason: "Reason", answer: "Answer", note: "Note (optional)", problems: "Settings problems", look: "Look", layouts: "Layouts", keys: "Keys", file: "File", ext: "Extensions",
       density: "Density", comfortable: "Comfortable", compact: "Compact", accent: "Accent", scale: "Text size", locale: "Language", seconds: "Refresh every (s)", start: "Layout shown first",
-      layout: "Layout", title: "Title", columns: "Columns", panel: "Panel", span: "Width", rows: "Height", add: "Add a panel", newLayout: "New layout", del: "Delete",
+      layout: "Layout", title: "Title", about: "What it is for (one line)", columns: "Columns", panel: "Panel", span: "Width", rows: "Height", add: "Add a panel", newLayout: "New layout", standardTitle: "Tabs by purpose are available", standardHint: "Adds Delegate, Grow, Watch and the like. Only tabs still as they were shipped are replaced; what you changed or made stays.", standardAdd: "Add them", keptInShadow: "Still in the shadow, by a control pack", ruleOn: "The rule now records in the shadow", ruleQueued: "Not started yet; it is in your queue", del: "Delete",
       saved: "Saved", notSaved: "Not saved", name: "Name", up: "Up", down: "Down", preview: "Arrangement", surface: "Extension that answers questions",
       noSurface: "(none: extensions' questions are answered at the terminal)", extPanels: "Extension panels", extViews: "View scripts", fileHint: "Comments are kept. Checked before it is saved.",
       confirm: "Confirm", go: "Go", terminalCmd: "Command run in the terminal", deleteLayout: "Delete this layout?", searchCmd: "Type a command…",
@@ -219,7 +220,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       attentionWaiting: (n) => `${n} decisions are waiting for you`,
       attentionOpenTriage: "Triage now (q)", attentionAccept: "Review & accept",
       relNow: "just now", relMin: (m) => `${m}m ago`, relHour: (h) => `${h}h ago`, relDay: (d) => `${d}d ago`,
-      holdsBtn: (n) => `⏸ ${n} held`, laneIdle: "Idle",
+      holdsBtn: (n) => `⏸ ${n} held`, laneIdle: "None",
       viewAsTable: "Table", viewAsCards: "Cards", triageShort: "⚡ Triage",
       quickReplyPh: "Type a quick reply and press Enter…", quickSend: "Send", withNote: "With note…",
       whyLabel: "Why:", impactLabel: "Effect:", waitingChip: (t) => `waiting ${t}`, },
@@ -285,8 +286,8 @@ const filtered = (list, q, text) => {
   return list.filter((x) => { const t = text(x).toLowerCase(); return tokens.every((tk) => t.includes(tk)); });
 };
 
-const INLINE_CHOICE_JA = { yes: "はい (yes)", no: "いいえ (no)", accept: "受け入れる", rework: "差し戻す", reject: "却下", approve: "承認", deny: "拒否", agree: "同意", disagree: "不同意" };
-const INLINE_CHOICE_EN = { yes: "Yes (yes)", no: "No (no)", accept: "Accept", rework: "Rework", reject: "Reject", approve: "Approve", deny: "Deny", agree: "Agree", disagree: "Disagree" };
+const INLINE_CHOICE_JA = { yes: "はい (yes)", no: "いいえ (no)", accept: "受け入れる", rework: "差し戻す", reject: "却下", approve: "承認", deny: "拒否", agree: "同意", disagree: "不同意", apply: "適用する" };
+const INLINE_CHOICE_EN = { yes: "Yes (yes)", no: "No (no)", accept: "Accept", rework: "Rework", reject: "Reject", approve: "Approve", deny: "Deny", agree: "Agree", disagree: "Disagree", apply: "Apply" };
 const inlineChoiceLabel = (v) => (S.desc?.config.locale === "en" ? INLINE_CHOICE_EN[v] : INLINE_CHOICE_JA[v]) || v;
 
 function waitToneOf(s) {
@@ -436,7 +437,7 @@ views.set("table", (el, v, ctx) => {
         const x = r.cells[c.key];
         td.replaceChildren(cell(c.kind, x, r, c.key));
         if (plain(x)) td.title = plain(x);
-      } else td.replaceChildren(rowActions(r.actions, { ...ctx, detail: r.detail }) || "");
+      } else { td.classList.add("cell-acts"); td.replaceChildren(rowActions(r.actions, { ...ctx, detail: r.detail }) || ""); }
     });
   });
   el.append(table);
@@ -446,9 +447,9 @@ views.set("tiles", (el, v) => {
   el.append(h("div", { class: "tiles" }, v.tiles.map((t) => {
     const metric = kb("ui:metric", { label: t.label, value: t.value == null ? "—" : t.value, description: t.hint || undefined, tone: TONE[t.tone] || undefined });
     const title = [t.label, t.value].filter((x) => x != null).join(": ");
-    // A tile goes where its action says, or to the panel it counts when that is on this page.
+    // A tile goes to the panel it counts when that is on this page, else where its action says.
     const here = t.panel ? S.frames.findIndex((f) => f.spec.use === t.panel) : -1;
-    const go = t.go ? () => doAction(t.go) : here >= 0 ? () => setFocus(here) : null;
+    const go = here >= 0 ? () => setFocus(here) : t.go ? () => doAction(t.go) : null;
     return go ? h("button", { type: "button", class: "tile", title, "data-tone": t.tone, onclick: go }, metric) : h("div", { class: "tile", title, "data-tone": t.tone }, metric);
   })));
 });
@@ -469,7 +470,7 @@ const firstOf = (actions) => (actions || []).find((x) => x.kind === "person") ||
 views.set("list", (el, v, ctx) => {
   const items = filtered(v.items, ctx.query, (i) => `${i.title} ${i.subtitle || ""} ${(i.badges || []).join(" ")}`);
   if (!items.length) return el.append(emptyEl(v.empty));
-  el.append(kitList(items, "plain", (i) => i.title, (i) => [...(i.badges || []), i.subtitle].filter(Boolean).join(" · "), (i) => openItem(i, ctx), (i) => firstOf(i.actions)));
+  el.append(kitList(items, "plain", (i) => i.title, (i) => [...(i.badges || []), i.subtitle].filter(Boolean).join(" · "), (i) => openItem(i, ctx), (i) => firstOf(i.actions) || (ctx.frame?.spec.use === "next" ? i.actions?.[0] : undefined)));
 });
 
 views.set("timeline", (el, v, ctx) => {
@@ -491,7 +492,7 @@ views.set("board", (el, v, ctx) => {
           h("div", { class: "card-title", text: i.title }),
           i.badges?.length ? h("div", { class: "card-badges" }, i.badges.map((b, bi) => badgeEl(b, undefined, bi === 0 && i.compartment === b))) : null,
           i.subtitle ? h("div", { class: "card-sub", text: i.subtitle }) : null,
-          a ? h("div", { class: "card-acts" }, btn(a.label, a.tone === "bad" ? "danger" : "secondary", () => doAction(a, ctx), { small: true })) : null);
+          a ? h("div", { class: "card-acts" }, btn(a.label, a.tone === "bad" ? "danger" : a.tone === "ok" ? "primary" : "secondary", () => doAction(a, ctx), { small: true })) : null);
         card.addEventListener("click", (e) => { if (!e.target.closest("button, a")) openItem(i, ctx); });
         card.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === card) openItem(i, ctx); });
         remember(card, i.actions, ctx);
@@ -677,6 +678,16 @@ async function doAction(a, ctx) {
       if (a.layout.startsWith("settings:")) return openSettings(a.layout.slice(9), a.filter || undefined);
       if (a.filter && a.filter.compartment) S.compartment = a.filter.compartment;
       showLayout(a.layout); return;
+    case "open":
+      closeDrawer();
+      return run(a.command);
+    case "rule": {
+      const ok = await modal(a.label, [callout("info", a.confirm), kb("ui:text", { text: a.why, variant: "muted" })], [{ label: T.cancel, result: null, variant: "ghost" }, { label: a.label, variant: "primary", result: true }]);
+      if (!ok) return;
+      const r = await post(a);
+      if (r) { if (r.applied) toast(T.ruleOn); else toast(`${T.ruleQueued}: ${r.why}`, "bad"); closeDrawer(); refreshAll(); }
+      return;
+    }
     case "review":
       closeDrawer();
       return openReview(a.compartment, a.work);
@@ -685,7 +696,9 @@ async function doAction(a, ctx) {
       if (!v) return;
       const r = await post(a, v);
       if (r) {
-        toast(`${T.done}: ${r.done}`); closeDrawer();
+        if (r.answer?.kept_in_shadow_by) toast(`${T.keptInShadow}: ${r.answer.kept_in_shadow_by}`, "bad");
+        else toast(`${T.done}: ${r.done}`);
+        closeDrawer();
         // ext accept changes what the server itself has loaded (extensions and the problems
         // shown in chrome), not only what panels would read.
         if (a.argv?.[0] === "ext" && a.argv?.[1] === "accept") await reload(); else refreshAll();
@@ -789,7 +802,7 @@ async function personForm(a, ctx) {
   }
   if (a.confirm) body.push(callout(a.tone === "bad" ? "warning" : "info", a.confirm));
   for (const f of a.fields || []) {
-    const common = { label: f.label, required: !!f.required, help: f.hint || undefined, value: f.value || undefined };
+    const common = { label: f.label, required: !!f.required, help: f.hint || undefined, value: f.value || (f.flag === "--tz" ? Intl.DateTimeFormat().resolvedOptions().timeZone : undefined) };
     let x;
     if (f.kind === "choice" && (f.options || []).length <= 5) {
       x = field("ui:segmented", { ...common, options: opts(f.options, f.options.map((o) => tm.choiceDisplay(loc, o))) });
@@ -871,6 +884,9 @@ function drawChrome() {
   const c = S.desc.config;
   $("tabs").replaceChildren(...layoutNames().map((n) => h("button", { type: "button", class: "tab", role: "tab", "aria-selected": String(n === S.layout), onclick: () => showLayout(n) },
     c.layout[n].title || n, h("span", { class: "count", "data-layout": n, hidden: true }))));
+  const about = $("about");
+  about.textContent = c.layout[S.layout]?.about || "";
+  about.hidden = !about.textContent;
   $("side-title").textContent = T.compartments;
   const comp = (name, label) => h("li", {}, h("button", { type: "button", "data-comp": name || "", "aria-current": String(S.compartment === name), onclick: () => { S.compartment = name; drawChrome(); loadLayout(); } },
     h("span", { class: "dot" }), h("span", { class: "comp-name", text: label }), h("span", { class: "comp-badges" })));
@@ -933,8 +949,8 @@ async function toggleNotify() {
 
 async function loadPulse() {
   try {
-    const q = S.compartment ? `?compartment=${encodeURIComponent(S.compartment)}` : "";
-    const p = await api("GET", `/api/pulse${q}`);
+    const q = S.compartment ? `&compartment=${encodeURIComponent(S.compartment)}` : "";
+    const p = await api("GET", `/api/pulse?refresh=${refreshId()}${q}`);
     const prev = S.lastWaiting;
     S.pulse = p;
     S.lastWaiting = p.waiting;
@@ -973,7 +989,7 @@ function renderPulse() {
     const n = p.by_layout?.[el.dataset.layout] || 0;
     el.hidden = !n;
     el.textContent = String(n);
-    el.classList.toggle("hot", n > 0 && el.dataset.layout !== "sessions");
+    el.classList.toggle("hot", n > 0 && (p.hot_layouts || []).includes(el.dataset.layout));
   });
   document.querySelectorAll("#compartments button[data-comp]").forEach((btnEl) => {
     const c = btnEl.dataset.comp;
@@ -1020,6 +1036,17 @@ function showLayout(name) {
   S.layout = name; S.focus = -1;
   history.replaceState(null, "", `?layout=${encodeURIComponent(name)}${S.compartment ? "&compartment=" + encodeURIComponent(S.compartment) : ""}`);
   drawChrome(); loadLayout();
+}
+
+// Go to the first of the panels `uses` there is: on this page, else on the first tab that
+// shows it (tabs are the person's to name, so they are found by what they show).
+function showPanel(...uses) {
+  for (const u of uses) {
+    const i = S.frames.findIndex((f) => f.spec.use === u);
+    if (i >= 0) return setFocus(i);
+    const n = layoutNames().find((x) => S.desc.config.layout[x].panel.some((p) => p.use === u));
+    if (n) { showLayout(n); return setFocus(S.frames.findIndex((f) => f.spec.use === u)); }
+  }
 }
 
 function loadLayout() {
@@ -1072,12 +1099,21 @@ function makeFrame(spec, index) {
   return f;
 }
 
+// The panels read at the same moment say so (one id a refresh): the server then asks cpt
+// each question once for all of them. `anew`: from here on, nothing read before counts.
+const pageId = crypto.randomUUID?.() || String(Math.random()).slice(2);
+function refreshId(anew) {
+  const now = performance.now();
+  if (anew || !S.refresh || now - S.refresh.at > 100) S.refresh = { at: now, n: (S.refresh?.n || 0) + 1 };
+  return `${pageId}-${S.refresh.n}`;
+}
+
 async function loadPanel(f) {
   f.body.classList.add("loading");
   // Reads of one panel can overlap (a first load and the read at `hello`): only the answer
   // to the last one asked is shown, so an older answer that comes later does not replace it.
   const asked = (f.asked = (f.asked || 0) + 1);
-  const q = `layout=${encodeURIComponent(S.layout)}&index=${f.index}${S.compartment ? "&compartment=" + encodeURIComponent(S.compartment) : ""}`;
+  const q = `refresh=${refreshId()}&layout=${encodeURIComponent(S.layout)}&index=${f.index}${S.compartment ? "&compartment=" + encodeURIComponent(S.compartment) : ""}`;
   try {
     const r = await api("GET", `/api/panel?${q}`);
     if (S.frames[f.index] !== f) return; // the layout changed meanwhile
@@ -1098,7 +1134,7 @@ function renderFrame(f) {
   f.title.textContent = p.title || f.title.textContent;
   f.hint.textContent = p.hint || ""; f.hint.title = p.hint || "";
   if (p.badge != null) { f.count.hidden = false; f.count.textContent = String(p.badge); f.count.classList.toggle("hot", p.badge > 0); } else f.count.hidden = true;
-  const urgentPanel = p.badge > 0 && ["queue", "works", "rules", "loops", "holds", "extensions", "artifacts"].includes(f.spec.use);
+  const urgentPanel = p.badge > 0 && ["queue", "works", "rules", "loops", "holds", "extensions", "artifacts", "matters", "outside", "knowledge"].includes(f.spec.use);
   f.el.dataset.urgent = urgentPanel ? "true" : "false";
   const headButtons = (p.actions || []).map((a) => btn(a.label, a.tone === "bad" ? "danger" : "ghost", () => doAction(a, f.ctx), { small: true }));
   if (f.spec.use === "queue" && p.view.type === "table") {
@@ -1139,7 +1175,7 @@ function renderFrame(f) {
 }
 const countOf = (v) => v.lanes ? v.lanes.reduce((n, l) => n + (l.items || []).length, 0) : (v.rows || v.items || v.events || v.entries || []).length;
 function rerenderAll() { for (const f of S.frames) renderFrame(f); }
-function refreshAll() { for (const f of S.frames) loadPanel(f); loadPulse(); }
+function refreshAll() { refreshId(true); for (const f of S.frames) loadPanel(f); loadPulse(); }
 
 // ---------------------------------------------------------------- live
 // The server says when cpt's record changed, and in which compartments (GET /api/events,
@@ -1151,6 +1187,7 @@ function reloadLive(v) {
   if (S.compartment && !v.all && v.compartments.length && !v.compartments.includes(S.compartment)) return;
   clearTimeout(S.liveTimer);
   S.liveTimer = setTimeout(() => {
+    refreshId(true);
     for (const f of S.frames) {
       if (f.reading) { f.again = true; continue; }
       f.reading = true;
@@ -1361,7 +1398,7 @@ function run(cmd) {
     case "search": { const f = S.frames[Math.max(0, S.focus)]; if (f && !f.filterBtn.hidden) { f.filterForced = true; renderFrame(f); f.filter.focus(); f.filter.select(); } return; }
     case "palette": return openPalette();
     case "help": return showHelp();
-    case "settings": return openSettings();
+    case "settings": return openSettings(arg);
     case "kits": return openKits(arg);
     case "triage": return openTriage();
     case "request": return openRequest(arg);
@@ -1621,10 +1658,16 @@ function layoutEditor() {
       preview.replaceChildren(...draft.panel.map((p) => h("div", { style: { "grid-column": `span ${Math.min(p.span || 6, draft.columns)}`, "grid-row": `span ${p.rows || 1}` }, text: p.use })));
     };
     drawPreview();
-    wrap.replaceChildren(
+    const behind = S.desc.layouts_behind || [];
+    const standard = behind.length ? callout("info", T.standardHint, T.standardTitle) : null;
+    if (standard) standard.append(h("div", { class: "row" }, btn(T.standardAdd, "primary", async () => {
+      try { const r = await api("POST", "/api/layouts/standard", {}); if (!r.saved) return toast(`${T.notSaved}: ${r.problems.join("; ")}`, "bad"); toast(T.saved); $("modal").close(); await reload(); } catch (e) { toast(e.message, "bad"); }
+    }, { small: true })));
+    wrap.replaceChildren(...[standard].filter(Boolean),
       group(T.layout, null, pick.el,
         h("div", { class: "row fields" },
           field("ui:text-field", { label: T.title, value: draft.title || "" }, (v) => { draft.title = v; }).el,
+          field("ui:text-field", { label: T.about, value: draft.about || "" }, (v) => { draft.about = v || undefined; }).el,
           field("ui:text-field", { label: T.columns, type: "number", min: 1, max: 24, value: draft.columns }, (v) => { draft.columns = Number(v); draw(); }).el)),
       group(`${T.panel} · ${T.span} · ${T.rows}`, null, ...rows, h("div", { class: "row" }, btn(`＋ ${T.add}`, "secondary", () => { draft.panel.push({ use: "works", span: 6, rows: 1 }); draw(); }))),
       group(T.preview, null, preview),
@@ -1648,14 +1691,10 @@ async function start() {
   if ($("btn-notify")) $("btn-notify").onclick = toggleNotify;
   if ($("btn-triage")) $("btn-triage").onclick = openTriage;
   if ($("btn-holds")) $("btn-holds").onclick = () => {
-    const holdIdx = S.frames.findIndex((f) => f.spec.use === "holds");
-    if (holdIdx >= 0) setFocus(holdIdx);
-    else if (S.desc?.config.layout.work) showLayout("work");
+    showPanel("holds");
   };
   if ($("btn-running")) $("btn-running").onclick = () => {
-    const actIdx = S.frames.findIndex((f) => f.spec.use === "activity");
-    if (actIdx >= 0) setFocus(actIdx);
-    else if (S.desc?.config.layout.sessions) showLayout("sessions");
+    showPanel("activity", "sessions");
   };
   if ($("btn-request")) $("btn-request").onclick = () => openRequest("do");
   $("btn-palette").onclick = openPalette;

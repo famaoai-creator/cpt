@@ -96,6 +96,17 @@ pub(super) fn hold_locked(root: &Path, state: &Path, scope: &str, reason: &str, 
     Ok(true)
 }
 
+/// Do `f` under the holds' lock; with `check`, only while rule `id` itself is not held
+/// (`rule:<id>`): what changes a rule's id must not leave its hold behind.
+pub fn unless_rule_held<T>(state: &Path, id: &str, check: bool, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    let _l = lock(state)?;
+    let own = format!("rule:{id}");
+    if let Some(h) = holds(state)?.into_iter().find(|h| check && h.scope == own) {
+        return Err(format!("rule {id} is held ({}): look at why, lift it (cpt unhold {own}), then make it live", h.reason));
+    }
+    f()
+}
+
 /// Why rule `e` may not lift the hold on `scope`, if it may not: every hold at once, a hold
 /// on the lifting itself, or on a rule that lifts holds (its own among them: a breaker that
 /// held it stays until the person lifts it, and two such rules never free each other).

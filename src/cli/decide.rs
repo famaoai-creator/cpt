@@ -2,6 +2,15 @@
 
 use crate::*;
 
+/// Close the queue's question about `subject`, which the person decided here as `word`. What
+/// was decided is done already: a queue that cannot be written is said, and is no failure
+/// (the caller would do it again).
+pub(crate) fn told_queue(root: &Path, state: &Path, subject: &str, word: &str, by: &str) {
+    if let Err(e) = cpt::queue::decided_elsewhere(root, state, subject, word, by, cpt::clock::now_unix()) {
+        eprintln!("cpt: done, but the queue still asks about {subject}: {e}");
+    }
+}
+
 /// Who does an operation that was the person's alone: the person at a terminal, or, for a
 /// program outside every session (Kyberion, a schedule, a watcher), a live rule of the
 /// person's policy (see `cpt::autonomy`). A session never does it. Returns who acts and

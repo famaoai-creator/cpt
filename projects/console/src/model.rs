@@ -295,6 +295,12 @@ pub enum Action {
         #[serde(default, skip_serializing_if = "Map::is_empty")]
         filter: Map<String, Value>,
     },
+    /// Run one of the face's own commands (`config::COMMANDS`: `kits`, `request`, `triage`,
+    /// `settings <section>`): the same a key may be bound to.
+    Open { label: String, command: String },
+    /// Propose a rule for `decision` in `compartment`, in the shadow: it only records.
+    /// Proposed (`cpt autonomy propose`) and applied as the person's answer in one step.
+    Rule { label: String, decision: String, compartment: String, why: String, confirm: String },
     /// Copy text (an id, a command) for the person.
     Copy { label: String, text: String },
     /// Open the review of a Work's artifact (the face's own page; saving a round is checked
@@ -346,7 +352,7 @@ impl Action {
     pub fn with_brief(mut self, b: DecisionBrief) -> Self {
         match &mut self {
             Action::Answer { brief, .. } | Action::Cpt { brief, .. } | Action::Program { brief, .. } | Action::Person { brief, .. } => *brief = Some(b),
-            Action::Terminal { .. } | Action::Go { .. } | Action::Copy { .. } | Action::Review { .. } => {}
+            Action::Terminal { .. } | Action::Go { .. } | Action::Open { .. } | Action::Rule { .. } | Action::Copy { .. } | Action::Review { .. } => {}
         }
         self
     }

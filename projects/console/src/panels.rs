@@ -1,12 +1,14 @@
 //! The built-in panels: cpt's answers made into `cpt.panel/1`. Each reads what a person may
 //! read outside a session; none decides anything.
 
+use crate::config::{LayoutPanels, TODAY};
 use crate::model::{Action, Column, DecisionBrief, Entry, Event, Field, Item, Panel, Row, Tile, View};
 use crate::source::Source;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 mod day;
+mod master;
 
 /// A built-in panel: its name (what a layout's `use` says), titles and the filters it takes.
 pub struct Builtin {
@@ -25,6 +27,54 @@ pub const BUILTIN: &[Builtin] = &[
         en: "Today",
         hint_ja: "あなたを待つこと、判定、規則の確認、ループ、予定、保留、予算",
         hint_en: "What waits on you, reviews, rule checks, loops, agenda, holds, budgets",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "next",
+        ja: "次の一手",
+        en: "Worth doing next",
+        hint_ja: "いまの使い方から見て、次にやると効くこと",
+        hint_en: "What would help most, from how you use cpt now",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "delegation",
+        ja: "任せ方",
+        en: "Who decides",
+        hint_ja: "手で決めていることを影で試し、一致したら任せる。いつでも止められます",
+        hint_en: "Try in the shadow what you decide by hand, let it decide once it agrees, stop it any time",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "matters",
+        ja: "案件",
+        en: "Matters",
+        hint_ja: "決まった手順で進む仕事が、いまどこにあり、何を待っているか",
+        hint_en: "Work that follows a process: where each stands and what it waits for",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "recipes",
+        ja: "仕事の型の成績",
+        en: "How recipes do",
+        hint_ja: "一回で受理された割合と、差し戻しの理由",
+        hint_en: "How often a recipe's works pass the first time, and why not",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "knowledge",
+        ja: "知識",
+        en: "Knowledge",
+        hint_ja: "取り入れを待つ提案と、エージェントに渡しているメモの状態",
+        hint_en: "Proposals to take in, and the state of the notes agents are given",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "outside",
+        ja: "外とのつながり",
+        en: "In and out",
+        hint_ja: "結果の分からない書き込み、送る前のメッセージ、外のプログラムへの許可",
+        hint_en: "Writes of unknown outcome, messages not sent yet, programs let in from outside",
         filters: &["compartment"],
     },
     Builtin {
@@ -168,7 +218,8 @@ pub struct Ask {
     pub compartment: Option<String>,
     /// The surface that answers questions, if one is registered.
     pub surface: Option<String>,
-    pub layouts: Vec<String>,
+    /// The layouts there are, in their tabs' order, with the panels each shows.
+    pub layouts: Vec<LayoutPanels>,
     /// The console acts for the person (a grant from the terminal).
     pub person: bool,
 }
@@ -187,9 +238,27 @@ impl Ask {
     fn compartment(&self) -> Option<&str> {
         self.compartment.as_deref().or(self.filter.get("compartment").map(String::as_str))
     }
-    fn go(&self, layout: &str, label: &str) -> Option<Action> {
-        self.layouts.iter().any(|l| l == layout).then(|| Action::Go { label: label.into(), layout: layout.into(), filter: Map::new() })
+    /// Go where one of the panels `kinds` is (see [`home`]); none when no layout shows one.
+    fn go(&self, kinds: &[&str], label: &str) -> Option<Action> {
+        home(&self.layouts, kinds).map(|l| Action::Go { label: label.into(), layout: l.into(), filter: Map::new() })
     }
+    /// Whether some layout shows panel `kind`.
+    fn has(&self, kind: &str) -> bool {
+        self.layouts.iter().any(|(_, panels)| panels.iter().any(|p| p == kind))
+    }
+}
+
+/// Where works are judged: the deliverables' own panel, else the works'.
+const WORKS: &[&str] = &["artifacts", "works"];
+
+/// The layout where the panels `kinds` are at home: the first tab that shows the first of
+/// them, else the next of them. The day's layout gathers from the others, so it is the home
+/// only of what no other layout shows. Found by what a layout holds, not by its name: the
+/// person names and arranges the tabs.
+fn home<'a>(layouts: &'a [LayoutPanels], kinds: &[&str]) -> Option<&'a str> {
+    let first =
+        |day: bool| kinds.iter().find_map(|k| layouts.iter().find(|(n, panels)| (n == TODAY) == day && panels.iter().any(|p| p == k))).map(|(n, _)| n.as_str());
+    first(false).or_else(|| first(true))
 }
 
 pub fn builtin(name: &str) -> Option<&'static Builtin> {
@@ -205,6 +274,12 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
     let made = match b.name {
         "summary" => summary(src, ask),
         "today" => day::today(src, ask),
+        "next" => master::next(src, ask),
+        "delegation" => master::delegation(src, ask),
+        "matters" => master::matters(src, ask),
+        "recipes" => master::recipes(src, ask),
+        "knowledge" => master::knowledge(src, ask),
+        "outside" => master::outside(src, ask),
         "activity" => day::activity(src, ask),
         "artifacts" => day::artifacts(src, ask),
         "rules" => day::rules(src, ask),
@@ -292,7 +367,7 @@ fn panel(view: View, badge: Option<u64>) -> Panel {
     Panel { schema: crate::model::SCHEMA.into(), title: String::new(), badge, hint: None, view, actions: vec![] }
 }
 
-fn items(v: &Value) -> Vec<Value> {
+pub(crate) fn items(v: &Value) -> Vec<Value> {
     v["items"].as_array().cloned().unwrap_or_default()
 }
 
@@ -1504,11 +1579,11 @@ fn agenda(src: &Source, a: &Ask) -> Result<Panel, String> {
         }
         for r in e["refs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             if r.starts_with("work:") {
-                if let Some(g) = a.go("work", a.t("作業へ", "Works")) {
+                if let Some(g) = a.go(WORKS, a.t("作業へ", "Works")) {
                     actions.push(g);
                 }
             } else if r.starts_with("case:") {
-                if let Some(g) = a.go("decisions", a.t("決定へ", "Decisions")) {
+                if let Some(g) = a.go(&["decisions"], a.t("決定へ", "Decisions")) {
                     actions.push(g);
                 }
             }
@@ -1643,14 +1718,20 @@ fn summary(src: &Source, a: &Ask) -> Result<Panel, String> {
         Tile { label: label.into(), value, tone: Some(tone.into()), hint, go, panel: None }
     };
     let tiles = vec![
-        tile(a.t("待っていること", "Waiting on you"), "queue", &[], "warn", a.go("overview", a.t("見る", "Open"))),
-        tile(a.t("判定を待つ作業", "Works to review"), "works", &[("status", "delivered")], "warn", a.go("work", a.t("作業へ", "Works"))),
-        tile(a.t("動いているセッション", "Sessions running"), "sessions", &[("status", "running")], "info", a.go("sessions", a.t("セッションへ", "Sessions"))),
-        tile(a.t("コンテクスト 75% 超", "Context over 75%"), "context", &[], "warn", a.go("sessions", a.t("セッションへ", "Sessions"))),
-        tile(a.t("決まっていない課題", "Issues not decided"), "decisions", &[], "info", a.go("decisions", a.t("決定へ", "Decisions"))),
-        tile(a.t("予定：期限と候補", "Agenda: due, proposed"), "agenda", &[], "warn", a.go("agenda", a.t("予定へ", "Agenda"))),
-        tile(a.t("保留", "Holds"), "holds", &[], "warn", a.go("work", a.t("作業へ", "Works"))),
-        tile(a.t("承認待ちの設定変更", "Settings to accept"), "extensions", &[], "bad", a.go("audit", a.t("統制へ", "Controls"))),
+        tile(a.t("待っていること", "Waiting on you"), "queue", &[], "warn", a.go(&["queue"], a.t("見る", "Open"))),
+        tile(a.t("判定を待つ作業", "Works to review"), "works", &[("status", "delivered")], "warn", a.go(WORKS, a.t("作業へ", "Works"))),
+        tile(
+            a.t("動いているセッション", "Sessions running"),
+            "sessions",
+            &[("status", "running")],
+            "info",
+            a.go(&["sessions"], a.t("セッションへ", "Sessions")),
+        ),
+        tile(a.t("コンテクスト 75% 超", "Context over 75%"), "context", &[], "warn", a.go(&["sessions"], a.t("セッションへ", "Sessions"))),
+        tile(a.t("決まっていない課題", "Issues not decided"), "decisions", &[], "info", a.go(&["decisions"], a.t("決定へ", "Decisions"))),
+        tile(a.t("予定：期限と候補", "Agenda: due, proposed"), "agenda", &[], "warn", a.go(&["agenda"], a.t("予定へ", "Agenda"))),
+        tile(a.t("保留", "Holds"), "holds", &[], "warn", a.go(&["holds"], a.t("見る", "Open"))),
+        tile(a.t("承認待ちの設定変更", "Settings to accept"), "extensions", &[], "bad", a.go(&["extensions"], a.t("統制へ", "Controls"))),
     ];
     Ok(panel(View::Tiles { tiles }, None))
 }

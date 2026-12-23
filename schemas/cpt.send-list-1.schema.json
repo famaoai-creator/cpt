@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.send-list/1",
+  "title": "cpt send list result",
+  "description": "The messages that wait to be sent. Their text is not here (cpt send inspect). Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.send-list/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "envelope",
+          "compartment",
+          "channel",
+          "to",
+          "chars"
+        ],
+        "properties": {
+          "envelope": {
+            "type": "string"
+          },
+          "compartment": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "exact_review": {
+            "type": "boolean",
+            "description": "its exact text is approved at the terminal (cpt send inspect), not from the queue"
+          },
+          "thread": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "by": {
+            "type": "string"
+          },
+          "chars": {
+            "type": "integer"
+          },
+          "carries": {
+            "type": "array"
+          }
+        }
+      }
+    }
+  }
+}

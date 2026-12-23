@@ -78,6 +78,9 @@ const CHOICE_JA = {
   disagree: "不同意 (disagree)",
   overturn: "覆す (overturn)",
   change: "変更する (change)",
+  apply: "適用する (apply)",
+  "by-hand": "ひとつずつ任せる (by-hand)",
+  autonomous: "日々の判断を任せる (autonomous)",
 };
 
 const CHOICE_EN = {

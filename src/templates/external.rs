@@ -144,7 +144,7 @@ pub(super) fn files(config: &Path, name: &str, owner: &str, tz: &str) -> Result<
     let dir = root(config)?.ok_or_else(|| format!("no template {name:?}: run cpt autonomy templates"))?.join(name);
     let m = metadata(&dir, name)?;
     let names: Vec<_> = m.packs.iter().map(String::as_str).collect();
-    let mut files = vec![(crate::autonomy::POLICY_FILE.into(), cpt_services::templates::policy(owner, tz, &names))];
+    let mut files = vec![(crate::autonomy::POLICY_FILE.into(), cpt_services::templates::policy(name, owner, tz, &names))];
     for n in names {
         let file = format!("{n}.toml");
         files.push((format!("controls/{file}"), pack(&dir, &file).map_err(|e| format!("template {name}: {e}"))?));

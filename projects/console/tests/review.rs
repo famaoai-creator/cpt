@@ -108,8 +108,10 @@ impl T {
                 root: self.root.clone(),
                 compartments: vec![("example-co".into(), self.root.join("b"))],
                 person: person.then(|| "g1.secret".into()),
+                refresh: None,
             },
             ext: Extensions::default(),
+            refreshes: Default::default(),
         })
     }
 

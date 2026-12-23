@@ -1138,7 +1138,7 @@ fn invalid_templates_are_isolated_and_pack_errors_are_actionable_without_echoing
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let result: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     let names: Vec<_> = result["items"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["autonomous", "fsa", "nist", "valid"]);
+    assert_eq!(names, ["autonomous", "by-hand", "fsa", "nist", "valid"]);
     assert!(!result.to_string().contains("PRIVATE-MARKER"));
     for (name, hint) in [
         ("typo", "forbid"),

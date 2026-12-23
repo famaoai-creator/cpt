@@ -21,8 +21,11 @@ pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> 
         }
         let dir = cpt::channel::channel_of(&root, &e.compartment, &e.channel)?.0;
         let task = key_task(&cpt::channel::envelope_path(&dir, &e.id), &format!("it is sent on the channel '{}' to {}", e.channel, e.to));
-        let (by, _) = person_or_rule(who, &a, env_session, &root, Some((&e.compartment, task)))?;
+        let (by, by_rule) = person_or_rule(who, &a, env_session, &root, Some((&e.compartment, task)))?;
         let posted = cpt::channel::deliver(&root, &state, &config, e, &by, now)?;
+        if !by_rule {
+            told_queue(&root, &state, &format!("send:{subject}"), "send", &by);
+        }
         print_json("cpt.send/1", &json!({ "envelope": e.id, "sent": true, "posted": posted, "by": by }));
         Ok(ExitCode::SUCCESS)
     };
@@ -34,6 +37,8 @@ pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             let mut rows = Vec::new();
             for (e, _) in cpt::channel::pending(&root, &state)?.into_iter().filter(|(e, _)| env_session.is_none_or(|s| s == e.compartment.as_str())) {
                 let dir = cpt::channel::channel_of(&root, &e.compartment, &e.channel).map(|x| x.0).ok();
+                // Its exact text is approved at the terminal (cpt send inspect), not from the queue.
+                let exact = e.exact_review || cpt::channel::channel_of(&root, &e.compartment, &e.channel).map(|(_, ch)| ch.exact_review).unwrap_or(true);
                 let carries = match &dir {
                     Some(d) => cpt::origin::of_path(&root, &cpt::channel::envelope_path(d, &e.id))?
                         .into_iter()
@@ -42,7 +47,7 @@ pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> 
                     None => Vec::new(),
                 };
                 rows.push(json!({ "envelope": e.id, "compartment": e.compartment, "channel": e.channel, "to": e.to, "thread": e.thread,
-                                  "by": e.by, "chars": e.text.chars().count(), "carries": carries }));
+                                  "by": e.by, "chars": e.text.chars().count(), "carries": carries, "exact_review": exact }));
             }
             print_json("cpt.send-list/1", &json!({ "items": rows }));
             Ok(ExitCode::SUCCESS)

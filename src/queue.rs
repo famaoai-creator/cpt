@@ -272,11 +272,18 @@ pub(crate) fn end_loop_informs(state: &Path, stalled: impl FnOnce() -> HashSet<S
 
 /// Close the open questions about `subject` (a note whose matter is done elsewhere).
 pub(crate) fn close_subject(root: &Path, state: &Path, subject: &str, by: &str, now: i64) -> Result<(), crate::CptError> {
+    decided_elsewhere(root, state, subject, "", by, now)
+}
+
+/// Close the open questions about `subject`, decided as `word` where it was looked at (`cpt
+/// work review`, `cpt send`, `cpt act`): the queue then says who decided and how, not only
+/// that it no longer waits.
+pub fn decided_elsewhere(root: &Path, state: &Path, subject: &str, word: &str, by: &str, now: i64) -> Result<(), crate::CptError> {
     let tree = crate::store::tree_identity(root)?;
     locked(state, |s| {
         for q in s.questions.iter_mut().filter(|q| q.in_tree(&tree) && q.state == State::Open && q.subject == subject) {
             q.state = State::Closed;
-            q.answer.get_or_insert(Answer { word: String::new(), note: Said::new("done", q.carries), by: by.into(), via: String::new(), at: now });
+            q.answer.get_or_insert(Answer { word: word.into(), note: Said::new("done", q.carries), by: by.into(), via: String::new(), at: now });
         }
         Ok(())
     })
@@ -654,7 +661,7 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
             if let Some(why) = crate::act::close_if_left(root, state, &e, now)? {
                 return Err(crate::CptError::refused(format!("action {aid} is not made: {why} (it is closed)")));
             }
-            crate::autonomy::person_decided(state, &["act"], &subject, "deliver", by)?;
+            crate::autonomy::person_decided(state, &["act"], &subject, e.effect.word(), by)?;
             let answer = crate::act::deliver(root, config, state, &q.compartment, aid, by, now);
             Ok(json!({ "act": aid, "outcome": crate::act::outcome_of(&answer), "error": answer.as_ref().err() }))
         }

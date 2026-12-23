@@ -371,10 +371,18 @@ pub(crate) fn review_given(p: &cpt::work::Place, id: &str, flags: &[&str], env_s
         Verdict::Reject => "reject",
     };
     if let Some(state) = state_dir() {
-        cpt::autonomy::person_decided(&state, &["accept", "rework"], &format!("{}:{id}", p.compartment), what, &by)?;
+        reviewed(p, &state, id, what, &by)?;
     }
     print_json("cpt.work-review/1", &json!({ "work": id, "verdict": what, "accepted_into": out }));
     Ok(ExitCode::SUCCESS)
+}
+
+/// What follows the person's verdict: shadow rules agreed with it or not, and the queue's
+/// question about the work is closed with it.
+fn reviewed(p: &cpt::work::Place, state: &Path, id: &str, word: &str, by: &str) -> Result<(), CptError> {
+    cpt::autonomy::person_decided(state, &["accept", "rework"], &format!("{}:{id}", p.compartment), word, by)?;
+    told_queue(&p.root, state, &format!("work:{}:{id}", p.compartment), word, by);
+    Ok(())
 }
 
 /// The person's review: artifacts and their origin, checks run after confirmation,
@@ -497,7 +505,7 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
             Verdict::Rework => "rework",
             Verdict::Reject => "reject",
         };
-        cpt::autonomy::person_decided(&state, &["accept", "rework"], &format!("{}:{id}", p.compartment), what, &by)?;
+        reviewed(p, &state, id, what, &by)?;
     }
     println!("{id}: {v:?}");
     for o in out {

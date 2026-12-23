@@ -56,7 +56,12 @@ pub struct Console {
     pub config: Config,
     pub source: Source,
     pub ext: Extensions,
+    /// The last page refreshes, by the page's name for them (see [`source::Refresh`]).
+    pub refreshes: std::sync::Mutex<std::collections::VecDeque<(String, std::sync::Arc<source::Refresh>)>>,
 }
+
+/// The refreshes kept: a page's last, and those of a few other pages.
+const REFRESHES: usize = 4;
 
 impl Console {
     /// Read the settings at `path`, find the tree (from `from`), read the extensions.
@@ -65,7 +70,7 @@ impl Console {
         let root = source::find_root(config.root.as_deref(), from)?;
         let source = Source::new(exe, root);
         let ext = Extensions::load(&source, config::EXT_NAME);
-        Ok(Console { path: path.to_path_buf(), config, source, ext })
+        Ok(Console { path: path.to_path_buf(), config, source, ext, refreshes: Default::default() })
     }
 
     /// Read the settings file again (after the person changed it).
@@ -115,6 +120,8 @@ impl Console {
             "surface": self.surface(),
             "person": self.source.person.is_some(),
             "problems": self.problems(),
+            // Standard layouts this file does not have (the settings page offers them).
+            "layouts_behind": self.config.layouts_behind(),
             "builtin_views": model::VIEWS,
             "colors": config::COLORS,
             "commands": config::COMMANDS,
@@ -124,13 +131,36 @@ impl Console {
         })
     }
 
+    /// The source a page's refresh `id` reads from: what its panels ask alike is asked once.
+    pub fn reading(&self, id: Option<&str>) -> Source {
+        let id = id.filter(|i| !i.is_empty() && i.len() <= 64);
+        let refresh = id.map(|id| {
+            let mut kept = self.refreshes.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((_, r)) = kept.iter().find(|(k, _)| k == id) {
+                return r.clone();
+            }
+            if kept.len() >= REFRESHES {
+                kept.pop_front();
+            }
+            let r = std::sync::Arc::<source::Refresh>::default();
+            kept.push_back((id.to_owned(), r.clone()));
+            r
+        });
+        Source { refresh, ..self.source.clone() }
+    }
+
     /// Build the panel a layout's spec names. `compartment`: the console's compartment filter.
     pub fn panel(&self, spec: &PanelSpec, compartment: Option<&str>) -> Panel {
-        let layouts: Vec<String> = self.config.layout.keys().cloned().collect();
+        self.panel_from(&self.source, spec, compartment)
+    }
+
+    /// [`Console::panel`], read from `source` (a refresh's: [`Console::reading`]).
+    pub fn panel_from(&self, source: &Source, spec: &PanelSpec, compartment: Option<&str>) -> Panel {
+        let layouts = self.config.layout_panels();
         if let Some(name) = spec.kind.strip_prefix("ext:") {
             let req = json!({ "filter": spec.filter, "options": spec.options, "locale": self.config.locale, "compartment": compartment });
             let missing = !self.ext.has_panel(name);
-            let p = self.ext.run_panel(&self.source, name, &req).unwrap_or_else(|e| {
+            let p = self.ext.run_panel(source, name, &req).unwrap_or_else(|e| {
                 let form = match extension::extension_settings_file(&e) {
                     Some(file) if self.ext.has_form_for(&file) => extension::FormState::Installed,
                     Some(file) if project_panel::discovered_form_for(&file) => extension::FormState::Installable,
@@ -149,7 +179,7 @@ impl Console {
         }
         let options: Map<String, Value> = spec.options.iter().filter_map(|(k, v)| serde_json::to_value(v).ok().map(|v| (k.clone(), v))).collect();
         panels::build(
-            &self.source,
+            source,
             &panels::Ask {
                 kind: spec.kind.clone(),
                 title: spec.title.clone(),

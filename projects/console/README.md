@@ -25,7 +25,7 @@ GUI のページは、起動のたびに変わるランダムな鍵つきのア�
 |---|---|---|
 | 設定 | 見た目・レイアウト・キー。GUI からも書き換えられる（コメントは残る） | `src/config.rs`, `console.example.toml` |
 | モデル | パネルの形 `cpt.panel/1`（table / tiles / list / timeline / calendar / board / text / error / a2ui と拡張の型）と、できること（action） | `src/model.rs` |
-| 組み込みパネル | cpt の JSON から作る：today, summary, queue, questions, works, sessions, context, decisions, agreements, holds, agenda, cost, audit, extensions。一日の分（rules, loops, budget）は `src/panels/day.rs` | `src/panels.rs` |
+| 組み込みパネル | cpt の JSON から作る：today, next, delegation, matters, recipes, knowledge, outside, summary, queue, questions, works, sessions, context, decisions, agreements, holds, agenda, cost, audit, extensions。一日の分（rules, loops, budget）は `src/panels/day.rs`、使いこなすための分（next, delegation, matters, recipes, knowledge, outside）は `src/panels/master.rs` | `src/panels.rs`, `src/panels/` |
 | 拡張 | パネルを書くプログラム、表示スクリプト、端末の開き方（`ext/console.toml`、承認制） | `src/extension.rs` |
 | 操作 | 顔から来た action をここでもう一度確かめて実行 | `src/actions.rs` |
 | レビュー | Work の成果物のレビュー：回を新しいファイルで1つずつ書く、履歴、描いたページの枠 | `src/review.rs` |
@@ -39,8 +39,8 @@ cpt はプログラムとして呼びます（リンクしません）。どの�
 運用者の承認は要りません：**何を動かすかは書けない**からです（プログラムは下の `ext/console.toml`）。GUI の「設定」から、テーマ・密度・アクセント色・文字の大きさ・言語・更新間隔・最初のレイアウト・レイアウトの編集・ファイルの直接編集ができます。保存の前に検査し、通らないものは書きません。設定の画面全体は下の「設定の画面」にあります。
 
 ```toml
-start = "overview"
-tabs = ["overview", "work", "agenda", "decisions", "sessions", "audit"]
+start = "today"
+tabs = ["today", "desk", "work", "agenda", "delegate", "grow", "watch"]
 locale = "ja"                 # ja | en
 
 [look]
@@ -53,18 +53,19 @@ font_scale = 1.0
 [refresh]
 seconds = 15
 
-[keys]                        # どの顔でも同じキー。"g o" のように続けて押すものも
-"g o" = "layout overview"
+[keys]                        # どの顔でも同じキー。"g w" のように続けて押すものも
+"g w" = "layout work"
 "ctrl+k" = "palette"
 
 [theme.calm]                  # テーマ：base と、変えたい色（bg surface raised fg muted line accent ok warn bad info）
 base = "dark"
 colors = { bg = "#14181f", accent = "#5fb3a1" }
 
-[layout.overview]             # レイアウト：列数と、パネルの並び
-title = "概要"
+[layout.work]                 # レイアウト：列数と、パネルの並び
+title = "仕事"
+about = "頼んだ仕事がどこまで進んだか"  # 何をするタブか。上に一行で出ます
 columns = 12
-[[layout.overview.panel]]
+[[layout.work.panel]]
 use = "queue"                 # 組み込みパネル、または ext:<名前>
 span = 7                      # 幅（列）
 rows = 2                      # 高さ
@@ -242,21 +243,58 @@ GUI の部品と見た目は Kyberion の UI キットの写しです（`assets/
 projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 ```
 
+## タブは目的で分かれています
+
+コマンドの種類ではなく、cpt を使って何をしたいかで分けています。
+
+| タブ | キー | 何をするか | パネル |
+|---|---|---|---|
+| 今日 `today` | `g t` | あなたを待つことを片付け、次に効く一手を選ぶ | today, queue, next, activity, agenda |
+| 会話 `desk` | `g c` | 窓口と話し、頼んだことの成り行きを見る | ext:desk, ext:desk-chat, works |
+| 仕事 `work` | `g w` | 頼んだ仕事がどこまで進み、何を待っているか | artifacts, matters, works, questions |
+| 予定 `agenda` | `g a` | 期限と予定、取り込んだ候補 | agenda |
+| 任せる `delegate` | `g d` | 手で決めていることを影で試し、一致したら規則に任せる | delegation, rules, loops, holds |
+| 育てる `grow` | `g l` | 仕事の型と知識を直し、次から一回で通るようにする | recipes, knowledge, decisions |
+| 見守る `watch` | `g s` | 動いているもの、使った分、外との出入り、記録 | sessions, context, cost, budget, outside, audit, extensions, agreements |
+
+タブの件数は、そのパネルがあるタブに出ます。タブの名前を変えても、パネルを別のタブへ移しても付いていきます。
+
+### 次の一手（`next`）
+
+いまの使い方を cpt の答えから読み、次にやると効くことを急ぐ順に6件まで出します。止まっているもの、いま片付くこと、これから楽になること、一度だけの準備、の順です。どれも理由と、押せばそこへ行くか始まるボタンが付きます。
+
+### 任せ方（`delegation`）
+
+判断を「あなたが決めている → 影で試している → 任せている」の段に並べ、止めているものを別の欄に出します。
+
+方針がまだなければ「始める」で作ります。「ひとつずつ任せる」（既定）は規則なしで始め、すべてあなたが決めます。「日々の判断を任せる」を選ぶと、受理・差し戻し・振り分け・送信などの規則がすぐに決め始めます。
+
+1. **影で試す**：この30日に手で決めた判断から選びます。書くのは、そのコンパートメントのその判断だけの影の規則です。確認すると、`cpt autonomy propose` の提案と、それへのあなたの「適用する」までを続けて行います。適用できなかった提案は「あなたを待つこと」に残ります。影の規則は記録するだけです。対象は、答えを影と比べられる受理・差し戻し・振り分け・送信・書き込みです。統制パックが規則に任せることを禁じている判断や、鍵を求めている判断には、ボタンの代わりに理由を出します。
+2. **任せる**：あなたの答えと5回続けて一致すると勧めます（`cpt autonomy mode <規則> live`）。足りないうちは「早めに任せる」と表示し、そのことを確認に出します。統制パックがすべてを影に留めているとき（`live = false`）は出しません。パックが一致の回数（`shadow_agreed_min`）を求めているときは、任せたあともその回数だけ続けて一致するまで影のままで、確認にそう出します。
+3. **止める・影に戻す**：いつでもできます。影に戻すと、「続けて一致」は 0 から数え直します。コンパートメントや判断ごとの保留で止まっている規則も「止めている」に出し、解くのは保留のパネルで行います。止めた規則は、保留を解くまで live にできません。
+
+### ほかのパネル
+
+- **案件（`matters`）**：`cpt matter list`。判断を待つ・進んでいる・止めている・終わった。止める、打ち切る（理由つき）。
+- **仕事の型の成績（`recipes`）**：`cpt work stats`。3件以上判定し、一回で受理が半分に満たない型を先頭に出します。
+- **知識（`knowledge`）**：`cpt knowledge list` と `health`。提案を共通に取り入れる、問題の報告があるメモを見つける。
+- **外とのつながり（`outside`）**：届いたか分からない書き込み（`cpt act settle`）、送る前のメッセージ（本文は出しません。全文の確認が要るチャンネルの分は、端末で使う `cpt send inspect` のコマンドを渡します）、外のプログラムへの許可（`cpt mcp revoke`。この管理ツリーの分だけ）。
+
+### 前の `console.toml` を使っているとき
+
+書いてあるレイアウトは変えません。設定 › レイアウトの「目的別のタブを足せます」で「足す」を押すと、新しい標準のタブとキーが入ります。置き換えたり外したりするのは、前の標準から一度も変えていないレイアウトだけです。レイアウトを書いていないファイルは新しいタブになり、`start` や `tabs`、キーにある `overview`・`decisions`・`sessions`・`audit` は、それぞれ今日・育てる・見守る・見守るとして読みます。
+
 ## 今日の画面（`today` レイアウト）
 
-最初に開く画面です。その日の作業をここで済ませられるように、次を1枚に並べます（設計と調べた製品は [docs/console-day-ui.md](../../docs/console-day-ui.md)）。
+最初に開く画面です（設計と調べた製品は [docs/console-day-ui.md](../../docs/console-day-ui.md)）。
 
 | 枠 | パネル | ここでできること |
 |---|---|---|
-| 今日 | `today` | ほかの枠の数をタイルで。0 でないものから片付ける。押すと、その枠がこの画面にあればそこへ移り、なければそのレイアウトへ |
-| あなたを待つこと | `queue` | 答える・受理する・送る・差し戻す（人の許可があるとき） |
-| 窓口とスレッド・窓口との会話 | `ext:desk`、`ext:desk-chat` | 組み込みではなく、ほかの拡張と同じ登録したパネルです（cpt-desk の `panel` と `panel chat`、[projects/desk/README.md](../desk/README.md)）。コンソールは desk のことを知りません。登録していなければ、パネルが登録のしかたを示します |
-| 判定を待つ作業 | `works`（`status = "delivered"`） | 成果物を開いてレビュー（行を直す・文にコメント、新しい回として保存） |
+| 今日 | `today` | ほかの枠の数をタイルで。0 でないものから片付ける。押すと、その枠がこの画面にあればそこへ移り、なければそれがあるタブへ |
+| あなたを待つこと | `queue` | 答える・受理する・送る・差し戻す・提案された規則を適用する（人の許可があるとき） |
+| 次の一手 | `next` | 上の「次の一手」 |
+| いま動いているもの | `activity` | 実行中のセッション、進行中の作業、ループ |
 | 予定 | `agenda` | 期限・予定・候補。足す・済みにする・変える |
-| 規則が決めたこと | `rules` | `cpt autonomy digest`。抜き取りの確認待ちが先頭。「同意する」「同意しない」（`cpt autonomy check`、人の許可が要る） |
-| ループ | `loops` | `cpt loop list`。最後の実行・成功・連続失敗、止まったら赤。ループの監視（`cpt loop watch`）が遅れていれば知らせる。止める（理由つき）・止めるのをやめる（人） |
-| 保留 | `holds` | 止めているもの。解く（人） |
-| 予算 | `budget` | `cpt cost` の `budgets`：今月の使った割合。80% で黄、100% で赤 |
 
 `today` レイアウトはどのコンソールにもあります。古い `console.toml` を読んでも足し（`tabs` があれば先頭に、キー `g t` と `a` は空いていれば）、自分で書いた `[layout.today]` はそのまま使います。
 
@@ -334,7 +372,7 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 
 端末から `cpt-console gui` を起動すると、コンソールは `cpt console grant` を呼び、動いているあいだ人の代わりに動きます。標準入力が端末でないときと `--view-only` のときは見るだけです。`cpt console grant` 自体は人が端末で行う操作のままで、画面から自分に許可は出せません。
 
-許可があるとき、画面が実行するのは `src/actions.rs` の `PERSON` だけです。`cpt queue answer`、`cpt work review`、`cpt ext accept`、`cpt agenda`（add、change、done、reopen、cancel、accept、decline）、`cpt unhold`、`cpt autonomy check`、`cpt hold`、`cpt stop`、`cpt release`、`cpt decisions`（raise、propose、decide、confirm、reopen、withdraw、correct）です。
+許可があるとき、画面が実行するのは `src/actions.rs` の `PERSON` だけです。`cpt queue answer`、`cpt work review`、`cpt ext accept`、`cpt agenda`（add、change、done、reopen、cancel、accept、decline）、`cpt unhold`、`cpt autonomy`（check、mode、init）、`cpt matter abandon`、`cpt act settle`、`cpt knowledge promote`、`cpt mcp revoke`、`cpt hold`、`cpt stop`、`cpt release`、`cpt decisions`（raise、propose、decide、confirm、reopen、withdraw、correct）です。
 
 見るだけの画面はこれらを実行しません。「端末で…」は、`TERMINAL` に書いたコマンドだけを入れた端末を開きます（空の端末、`queue`、`sessions`、`work review`、`ext status`、`ext accept`、`decisions list`、`decisions show`、`send inspect`）。理由を添えた `cpt stop` と `cpt hold` は、許可が無くても画面から実行します（中核の外のプログラムに許されている操作です）。
 
