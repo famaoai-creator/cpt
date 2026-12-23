@@ -261,6 +261,7 @@ pub(super) fn run_cli() -> super::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::abs;
 
     #[test]
     fn validates_media_single_multi_and_mixed() {
@@ -269,17 +270,17 @@ mod tests {
         assert!(!check_settings_value("ext/media.toml", &json!({"video_fps": 31})).is_empty());
         assert!(!check_settings_value("ext/media.toml", &json!({"adhoc_camera_video": true})).is_empty());
         assert!(check_settings_value("ext/media.toml", &json!({"adhoc_camera_minutes": 15, "adhoc_camera_video": true})).is_empty());
-        assert!(!check_settings_value("ext/media.toml", &json!({"folder": "/a", "compartments": {"a": {"folder": "/a"}}})).is_empty());
+        assert!(!check_settings_value("ext/media.toml", &json!({"folder": abs("/a"), "compartments": {"a": {"folder": abs("/a")}}})).is_empty());
         assert!(check_settings_value(
             "ext/media.toml",
-            &json!({"ffmpeg": "/usr/bin/ffmpeg", "segment_seconds": 60, "compartments": {"a": {"folder": "/tree/a", "output": "work/clips"}}})
+            &json!({"ffmpeg": abs("/usr/bin/ffmpeg"), "segment_seconds": 60, "compartments": {"a": {"folder": abs("/tree/a"), "output": "work/clips"}}})
         )
         .is_empty());
-        assert!(!check_settings_value("ext/media.toml", &json!({"compartments": {"Bad": {"folder": "/tree/a"}}})).is_empty());
+        assert!(!check_settings_value("ext/media.toml", &json!({"compartments": {"Bad": {"folder": abs("/tree/a")}}})).is_empty());
         assert!(!check_settings_value("ext/media.toml", &json!({"camera": {}})).is_empty());
         assert!(!check_settings_value("ext/media.toml", &json!({"camera": {"uid": ""}})).is_empty());
         assert!(check_settings_value("ext/media.toml", &json!({"camera": {"uid": "cam0"}})).is_empty());
-        assert!(!check_settings_value("ext/media.toml", &json!({"compartments": {"a": {"folder": "/tree/a"}}})).is_empty());
+        assert!(!check_settings_value("ext/media.toml", &json!({"compartments": {"a": {"folder": abs("/tree/a")}}})).is_empty());
         assert!(!check_settings_value("ext/other.toml", &json!({})).is_empty());
     }
 }
