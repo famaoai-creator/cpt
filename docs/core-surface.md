@@ -49,6 +49,7 @@ ask            --events --ref --role
 audit          --compartment --from --until-now
 autonomy       --since
 capture-audio  --after-window --authorization --file --invocation --to --track --watch --window
+capture-camera --device --minutes --seconds --video --window
 capture-window --window
 console        --hours --pid
 cost           --by

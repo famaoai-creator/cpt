@@ -42,7 +42,8 @@ impl Recording<'_> {
     ) -> Result<Value, crate::CptError> {
         let event = &self.grant.event;
         let folder = output_directory(self.place, &self.settings.output)?;
-        let (kind, fps) = if self.window.is_some() { ("window", 5) } else { ("camera", 15) };
+        let (kind, fps) = if self.window.is_some() { ("window", 5) } else { ("camera", self.settings.effective_video_fps()) };
+        let preset = self.settings.video_preset.as_str();
         let artifact = if self.window.is_some() { Artifact::WindowVideo } else { Artifact::CameraVideo };
         let rate = NonZeroU32::new(fps).ok_or("fps must be non-zero")?;
         let segment_frames = u64::from(self.settings.segment_seconds) * u64::from(fps);
@@ -51,7 +52,7 @@ impl Recording<'_> {
         let camera = if self.window.is_none() {
             let selector = self.camera.ok_or("select the camera for this event first")?;
             inventory = self.devices.devices(true)?;
-            Some(select(&inventory, selector)?)
+            Some(select_camera(&inventory, selector)?)
         } else {
             None
         };
@@ -69,7 +70,7 @@ impl Recording<'_> {
         let deadline = began + duration;
         let grant_limited = seconds.is_none_or(|s| Duration::from_secs(s.into()) > budget);
         let mut row = json!({"tool":self.tool,"access":"capture","event":format!("capture-{kind}-video-start"),"event_id":event,
-            "compartment":self.place.compartment,"registration_sha256":self.registration,"expires":self.grant.end_unix,"fps":fps});
+            "compartment":self.place.compartment,"registration_sha256":self.registration,"expires":self.grant.end_unix,"fps":fps,"video_preset":preset});
         audit::append(&self.place.root, &row)?;
         let awake = match &self.settings.keep_awake {
             Some(program) => {
@@ -91,14 +92,14 @@ impl Recording<'_> {
         let mut count = 0u64;
         let mut repeated_total = 0u64;
         let result = (|| -> Result<Value, crate::CptError> {
-            let mut encoder = Some(Encoder::start(self.devices, kind)?);
+            let mut encoder = Some(Encoder::start(self.devices, kind, preset, fps)?);
             check()?;
             if stop()? || Instant::now() >= deadline {
                 return Err("video stopped before opening the source".into());
             }
             let source = match (&self.window, camera) {
                 (Some((w, backend)), _) => Source::window(backend.clone(), w.app.clone(), w.title.clone(), deadline),
-                (_, Some(input)) => Source::camera(self.devices, input, self.settings.camera_fps, camera_duration_seconds(duration))?,
+                (_, Some(input)) => Source::camera(self.devices, input, self.settings.camera_fps, preset, fps, camera_duration_seconds(duration))?,
                 _ => return Err("missing video input".into()),
             };
             eprintln!(
@@ -193,7 +194,7 @@ impl Recording<'_> {
                     last = Some(frame.received);
                     let enc = match encoder.as_ref() {
                         Some(e) => e,
-                        None => encoder.insert(Encoder::start(self.devices, kind)?),
+                        None => encoder.insert(Encoder::start(self.devices, kind, preset, fps)?),
                     };
                     enc.push(&frame.bytes, &mut || during_encoding(&mut source, &mut stopped))?;
                     total += 1;

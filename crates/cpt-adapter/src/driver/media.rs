@@ -205,13 +205,52 @@ fn mono(input: Vec<String>, length: Length) -> Vec<String> {
     args
 }
 
+/// Optional video output preset (`480p`, `720p` default, `1080p`).
+fn video_preset(job: &Job) -> Result<(u32, u32), String> {
+    match job.options.get("video_preset").map(String::as_str) {
+        None | Some("720p") => Ok((1280, 720)),
+        Some("480p") => Ok((854, 480)),
+        Some("1080p") => Ok((1920, 1080)),
+        Some(other) => Err(format!("video_preset {other:?}: use 480p, 720p or 1080p")),
+    }
+}
+
+/// Optional camera video fps (`1..=30`, default `15`). Window video stays at `5`.
+fn video_fps(job: &Job, source: &str) -> Result<u32, String> {
+    if source == "window" {
+        return Ok(5);
+    }
+    match job.options.get("video_fps") {
+        None => Ok(15),
+        Some(raw) => {
+            let fps = raw.parse::<u32>().map_err(|_| "invalid video frame rate")?;
+            if !(1..=30).contains(&fps) {
+                return Err("video_fps must be between 1 and 30".into());
+            }
+            Ok(fps)
+        }
+    }
+}
+
+/// Optional max width for still camera frames (`320..=3840`).
+fn still_max_width(job: &Job) -> Result<Option<u32>, String> {
+    let width = job.options.get("still_max_width").map(|raw| raw.parse::<u32>().map_err(|_| "invalid still_max_width")).transpose()?;
+    if width.is_some_and(|w| !(320..=3840).contains(&w)) {
+        return Err("still_max_width must be between 320 and 3840".into());
+    }
+    Ok(width)
+}
+
 /// The host feeds only verified, time-sampled images. No device, pathname or audio input.
 fn encode_video(job: &Job) -> Result<Vec<String>, String> {
-    let (codec, rate) = match job.options.get("source").map(String::as_str) {
-        Some("camera") => ("mjpeg", "15"),
-        Some("window") => ("png", "5"),
+    let (source, codec) = match job.options.get("source").map(String::as_str) {
+        Some("camera") => ("camera", "mjpeg"),
+        Some("window") => ("window", "png"),
         _ => return Err("unknown video source".into()),
     };
+    let (width, height) = video_preset(job)?;
+    let rate = video_fps(job, source)?.to_string();
+    let vf = format!("scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2");
     Ok(strings(&[
         "-hide_banner",
         "-loglevel",
@@ -221,7 +260,7 @@ fn encode_video(job: &Job) -> Result<Vec<String>, String> {
         "-f",
         "image2pipe",
         "-framerate",
-        rate,
+        &rate,
         "-c:v",
         codec,
         "-i",
@@ -230,7 +269,7 @@ fn encode_video(job: &Job) -> Result<Vec<String>, String> {
         "0:v:0",
         "-an",
         "-vf",
-        "scale=1280:720:force_original_aspect_ratio=decrease:force_divisible_by=2,pad=1280:720:(ow-iw)/2:(oh-ih)/2",
+        &vf,
         "-pix_fmt",
         "yuv420p",
         "-c:v",
@@ -256,22 +295,16 @@ fn frame(job: &Job, input: Vec<String>) -> Result<Vec<String>, String> {
     let mut args = strings(&["-hide_banner", "-loglevel", "error", "-nostdin"]);
     args.extend(input);
     if job.verb == CAMERA_VIDEO {
-        args.extend(strings(&[
-            "-map",
-            "0:v:0",
-            "-an",
-            "-t",
-            &seconds(job)?.to_string(),
-            "-vf",
-            "fps=15,scale=w='min(1280,iw)':h=-2",
-            "-c:v",
-            "mjpeg",
-            "-f",
-            "mpjpeg",
-            "pipe:1",
-        ]));
+        let (width, _) = video_preset(job)?;
+        let rate = video_fps(job, "camera")?;
+        let vf = format!("fps={rate},scale=w='min({width},iw)':h=-2");
+        args.extend(strings(&["-map", "0:v:0", "-an", "-t", &seconds(job)?.to_string(), "-vf", &vf, "-c:v", "mjpeg", "-f", "mpjpeg", "pipe:1"]));
     } else {
-        args.extend(strings(&["-map", "0:v:0", "-frames:v", "1", "-an", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"]));
+        args.extend(strings(&["-map", "0:v:0", "-frames:v", "1", "-an"]));
+        if let Some(max_width) = still_max_width(job)? {
+            args.extend(strings(&["-vf", &format!("scale=w='min({max_width},iw)':h=-2")]));
+        }
+        args.extend(strings(&["-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"]));
     }
     Ok(args)
 }
@@ -845,5 +878,21 @@ mod tests {
         assert_eq!(plan.steps[0].args, ["-i", "-w", "4242"]);
         assert!(AvFoundation.plan(&job(KEEP_AWAKE, &[])).is_err());
         assert!(AvFoundation.plan(&job(KEEP_AWAKE, &[("pid", "0")])).is_err());
+    }
+
+    #[test]
+    fn video_presets_fps_and_still_width_are_bounded() {
+        let cam_480 =
+            args(&AvFoundation, &job(CAMERA_VIDEO, &[("camera", "0"), ("live", "true"), ("seconds", "10"), ("video_preset", "480p"), ("video_fps", "10")]));
+        assert!(cam_480.contains("fps=10,scale=w='min(854,iw)':h=-2"), "{cam_480}");
+        let enc_1080 = args(&AvFoundation, &job(ENCODE_VIDEO, &[("source", "camera"), ("video_preset", "1080p"), ("video_fps", "30")]));
+        assert!(enc_1080.contains("-framerate 30") && enc_1080.contains("scale=1920:1080:"), "{enc_1080}");
+        let still = args(&AvFoundation, &job(FRAME, &[("camera", "0"), ("still_max_width", "1280")]));
+        assert!(still.contains("-vf scale=w='min(1280,iw)':h=-2"), "{still}");
+        assert!(AvFoundation.plan(&job(ENCODE_VIDEO, &[("source", "camera"), ("video_preset", "4k")])).is_err());
+        assert!(AvFoundation.plan(&job(ENCODE_VIDEO, &[("source", "camera"), ("video_fps", "0")])).is_err());
+        assert!(AvFoundation.plan(&job(ENCODE_VIDEO, &[("source", "camera"), ("video_fps", "31")])).is_err());
+        assert!(AvFoundation.plan(&job(FRAME, &[("camera", "0"), ("still_max_width", "100")])).is_err());
+        assert!(AvFoundation.plan(&job(FRAME, &[("camera", "0"), ("still_max_width", "5000")])).is_err());
     }
 }

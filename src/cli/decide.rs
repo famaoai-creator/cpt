@@ -143,6 +143,48 @@ pub(crate) fn adhoc_goes_on(place: &cpt::work::Place, event: &str, minutes: u32,
     }
 }
 
+/// Camera ad-hoc / device probe authorization: only the person, or a live `capture` rule
+/// naming `<compartment>/camera` (`bystanders = true`). Audio `record` rules never apply.
+pub(crate) fn camera_capture_ask<'a>(compartment: &'a str, source: &'a str, subject: &'a str, what: &'a str) -> cpt::autonomy::Ask<'a> {
+    cpt::autonomy::Ask { decision: "capture", compartment, source: Some(source), subject, what, bystanders: true, ..Default::default() }
+}
+
+/// Who starts an ad hoc camera session (`cpt capture-camera start`).
+pub(crate) fn camera_adhoc_start(place: &cpt::work::Place, event: &str, _minutes: u32, env_session: Option<&str>) -> Result<cpt::capture::RuleStart, CptError> {
+    use cpt::capture::RuleStart;
+    let compartment = place.compartment.as_str().to_owned();
+    let source = format!("{compartment}/camera");
+    let subject = format!("{compartment}:camera:{event}@adhoc");
+    let a = camera_capture_ask(&compartment, &source, &subject, "adhoc");
+    let (by, rule) = person_or_rule("cpt capture-camera start (an ad hoc camera session)", &a, env_session, &place.root, None)?;
+    if !rule {
+        return Ok(RuleStart { by, rule: None, fresh: true, lead: 0, overrun: 0, policy_sha256: None });
+    }
+    let id = cpt::autonomy::rule_of(&by).ok_or("a rule decided, but its id is not in its name")?.to_owned();
+    let config = config_dir().ok_or("HOME is not set")?;
+    Ok(RuleStart { by, rule: Some(id), fresh: true, lead: 0, overrun: 0, policy_sha256: cpt::autonomy::load(&config)?.sha256 })
+}
+
+/// Whether the ad hoc camera session a live `capture` rule started may go on now.
+pub(crate) fn camera_adhoc_goes_on(place: &cpt::work::Place, event: &str, _minutes: u32, env_session: Option<&str>) -> Result<(), CptError> {
+    if env_session.is_some() || under_a_session() {
+        return Err("a session does not drive a rule's camera capture".into());
+    }
+    let compartment = place.compartment.as_str().to_owned();
+    let source = format!("{compartment}/camera");
+    let subject = format!("{compartment}:camera:{event}@adhoc");
+    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_dir().ok_or("HOME is not set")?;
+    let d = cpt::autonomy::live_on(&state, "capture", &subject)?.ok_or_else(|| format!("no live capture rule's decision stands for camera {event}"))?;
+    let p = cpt::autonomy::load(&config)?;
+    let mut a = camera_capture_ask(&compartment, &source, &subject, "adhoc");
+    a.actor = Some("program");
+    match cpt::autonomy::goes_on(&state, &p, &a, &d.rule)? {
+        Some(why) => Err(format!("the ad hoc camera session {event} that rule {} started stops: {why}", d.rule).into()),
+        None => Ok(()),
+    }
+}
+
 /// Whether the recording a live `record` rule started of `event` may go on now (the rule is
 /// live, not held, not forbidden). Decides nothing: no decision of the rule, refused.
 pub(crate) fn record_goes_on(place: &cpt::work::Place, event: &str, c: &cpt::agenda_in::Calendared, env_session: Option<&str>) -> Result<(), CptError> {

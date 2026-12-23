@@ -412,8 +412,10 @@ Documents and media (engines the data's label allows; checked and logged):
                                            ([screen] in media.toml)
   cpt capture-audio expire                 remove the recordings and screenshots cpt wrote longer ago
                                            than keep_days (media.toml); others' files stay
-  cpt capture-camera devices | select <event-id> [<camera>] | probe <event-id> | capture <event-id>
-                                           select and capture a camera frame (the system's approved profile)
+  cpt capture-camera devices | status [<event-id>] | select <event-id> [<camera>] | probe <event-id> | probe --device <selector> | capture <event-id> | snapshot <event-id>
+                                           select, inspect and capture a camera frame (the system's approved profile)
+  cpt capture-camera start <event-id> [--minutes <n>] [--video] | recordings | stop <event-id> | done <event-id> | evidence <event-id>
+                                           ad hoc camera session (media.toml adhoc_camera_minutes, adhoc_camera_video), stop/done, and verified evidence
   cpt capture-camera record <event-id> [--seconds <n>]
   cpt capture-window record <event-id> [--seconds <n>]
                                            silent MP4 segments until stop or grant end (explicit video permission)
@@ -576,11 +578,11 @@ Each --submit starts a new job. Use results[0].payload.id and repeat the origina
             let mut text = format!("usage: {}", ls.join("\n       "));
             if matches!(words.as_slice(), ["capture-camera" | "capture-window"] | ["capture-camera" | "capture-window", "record"]) {
                 text.push_str(if words[0] == "capture-camera" {
-                    "\nRequires camera = true and camera_video = true. Select the camera for this event first."
+                    "\nRequires camera = true and camera_video = true (or ad hoc start --video). Uses the selected or default camera."
                 } else {
                     "\nRequires window_video = true, an exact window app and title, and an app-window backend with stable IDs."
                 });
-                text.push_str("\nSilent H.264 MP4. --seconds 1..43200 includes startup and is limited by the grant.\nWithout --seconds, record until the grant ends or cpt capture-audio stop <event-id> stops all tracks.\nCtrl-C (or SIGTERM) stops it the same way, keeping what was recorded, and exits 130.\nInspect saved segments with cpt capture-audio evidence <event-id>.");
+                text.push_str("\nSilent H.264 MP4. --seconds 1..43200 includes startup and is limited by the grant.\nWithout --seconds, record until the grant ends or cpt capture-audio stop <event-id> (or cpt capture-camera stop <event-id>) stops all tracks.\nCtrl-C (or SIGTERM) stops it the same way, keeping what was recorded, and exits 130.\nInspect saved segments with cpt capture-camera evidence <event-id> (or cpt capture-audio evidence <event-id>).");
             }
             text
         }
@@ -685,7 +687,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
     ) || matches!(a.as_slice(), ["send", x, ..] if !matches!(*x, "list" | "inspect" | "status"));
     // Stopping a recording, or saying an event is over, only narrows: a timer may do it
     // while the operator's files wait for the person's accept.
-    let governed = governed && !matches!(a.as_slice(), ["capture-audio", "stop" | "done" | "end-io", ..]);
+    let governed = governed && !matches!(a.as_slice(), ["capture-audio" | "capture-camera", "stop" | "done" | "end-io", ..]);
     if governed {
         extensions_ok(&cwd, env_session.as_deref())?;
     }
@@ -761,6 +763,13 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 let a = cpt::autonomy::Ask { decision: "capture", compartment: &compartment, subject: &subject, what: "select", ..Default::default() };
                 person_or_rule(&format!("{tool} select"), &a, env_session.as_deref(), &place.root, None)?;
             }
+            if let (true, ["probe", "--device", _]) = (camera, rest) {
+                let compartment = place.compartment.as_str().to_owned();
+                let source = format!("{compartment}/camera");
+                let subject = format!("{compartment}:camera:probe");
+                let a = camera_capture_ask(&compartment, &source, &subject, "probe");
+                person_or_rule(&format!("{tool} probe --device"), &a, env_session.as_deref(), &place.root, None)?;
+            }
             if let (false, false, ["end-io", invocation]) = (camera, window, rest) {
                 // Ending one continuous-I/O invocation only narrows what may continue. It is
                 // not person-only: an operator program may end what it started, and a timer may
@@ -780,7 +789,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 );
                 return Ok(ExitCode::SUCCESS);
             }
-            if let (false, false, [verb @ ("stop" | "done"), event]) = (camera, window, rest) {
+            if let (false, [verb @ ("stop" | "done"), event]) = (window, rest) {
                 // Anyone outside a session stops a recording, or says the event is over
                 // (`done`: it only narrows, and the evidence is final sooner). The person
                 // stopping what a rule started before the event ended trips its breaker;
@@ -799,9 +808,9 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     )?;
                     report["held"] = json!(format!("rule:{rule}"));
                     report["next"] = json!(format!("cpt unhold rule:{rule} lets the rule decide again"));
-                    eprintln!("cpt: rule {rule} started this recording; stopping it before the event ended holds the rule (breaker). cpt unhold rule:{rule} lifts it; cpt capture-audio done says the event is over without holding it");
+                    eprintln!("cpt: rule {rule} started this recording; stopping it before the event ended holds the rule (breaker). cpt unhold rule:{rule} lifts it; {tool} done says the event is over without holding it");
                 }
-                print_json("cpt.capture-audio/1", &report);
+                print_json(if camera { "cpt.capture-camera/1" } else { "cpt.capture-audio/1" }, &report);
                 return Ok(ExitCode::SUCCESS);
             }
             let start = |event: &str, c: &cpt::agenda_in::Calendared| record_start(&place, event, c, env_session.as_deref());
@@ -809,11 +818,15 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let accepted = |reg: &cpt::store::Registered| cpt::ext::registration_accepted(&state, reg, person(env_session.as_deref()));
             let adhoc = |event: &str, minutes: u32| adhoc_start(&place, event, minutes, env_session.as_deref());
             let adhoc_on = |event: &str, minutes: u32| adhoc_goes_on(&place, event, minutes, env_session.as_deref());
+            let cam_adhoc = |event: &str, minutes: u32| camera_adhoc_start(&place, event, minutes, env_session.as_deref());
+            let cam_adhoc_on = |event: &str, minutes: u32| camera_adhoc_goes_on(&place, event, minutes, env_session.as_deref());
             let rule_hook = cpt::capture::RuleHook {
                 start: &start,
                 goes_on: &goes_on,
                 adhoc: &adhoc,
                 adhoc_goes_on: &adhoc_on,
+                camera_adhoc: &cam_adhoc,
+                camera_adhoc_goes_on: &cam_adhoc_on,
                 accepted: &accepted,
                 started: Default::default(),
             };

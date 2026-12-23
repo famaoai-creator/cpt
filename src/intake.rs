@@ -1287,6 +1287,8 @@ fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &
         if manual_device(device) && !asked {
             return Err(format!("a {device} records only when asked for (cpt device capture)"));
         }
+        let _camera_lock =
+            if device == "camera" { Some(crate::device::lock_with(ctx.state, "camera", &format!("{} (cpt device capture {name})", c.id))?) } else { None };
         let cap = reader.capture(s)?;
         o.items = 1;
         o.new = 1;

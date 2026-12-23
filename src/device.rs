@@ -41,8 +41,18 @@ pub fn may_use(root: &Path, me: &CompartmentId, role: Option<&str>, device: &str
     }
 }
 
-/// Hold a device for one user, until the guard is dropped.
-pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<Locked, String> {
+fn clean_owner(owner: &str) -> String {
+    let trimmed = owner.trim();
+    let cleaned: String = trimmed.chars().filter(|c| !crate::name::control(*c)).take(256).collect();
+    if cleaned.is_empty() {
+        "in use".into()
+    } else {
+        cleaned
+    }
+}
+
+/// Try to hold a device without waiting, writing `owner` to the shared lock file.
+pub fn try_lock_with(state: &Path, device: &str, owner: &str) -> Result<Option<Locked>, String> {
     if !crate::seam::name_ok(device) {
         return Err("invalid device name".into());
     }
@@ -50,14 +60,27 @@ pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<Locked, St
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let p = dir.join(format!("{device}.lock"));
     let Some(held) = crate::platform::try_lock_file(&p)? else {
-        let who = fs::read_to_string(&p).unwrap_or_default();
-        return Err(format!("the {device} is in use ({}): try again when it is free", if who.is_empty() { "by another" } else { &who }));
+        return Ok(None);
     };
     use std::io::Write;
     let mut f = held.file();
     let _ = f.set_len(0);
-    let _ = write!(f, "{me}");
-    Ok(held)
+    let _ = write!(f, "{}", clean_owner(owner));
+    Ok(Some(held))
+}
+
+/// Hold a device for one user, until the guard is dropped.
+pub fn lock_with(state: &Path, device: &str, owner: &str) -> Result<Locked, String> {
+    if let Some(held) = try_lock_with(state, device, owner)? {
+        return Ok(held);
+    }
+    let who = holder(state, device).unwrap_or_default();
+    Err(format!("the {device} is in use ({}): try again when it is free", if who.is_empty() { "by another" } else { &who }))
+}
+
+/// Hold a device for one user, until the guard is dropped.
+pub fn lock(state: &Path, device: &str, me: &CompartmentId) -> Result<Locked, String> {
+    lock_with(state, device, me.as_str())
 }
 
 /// Who has the device now, if anyone.

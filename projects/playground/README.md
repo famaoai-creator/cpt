@@ -36,7 +36,17 @@ cpt-playground --settings "$CPT" handoff sample "$DRAFT_SHA256" work/observation
 
 ## コンソールで設定する
 
-`console.form.json` は `ext/media.toml` のフォームです（録音の保存先、区間の長さ、保存の形、スリープ防止、残す日数、規則の録音、画面）。`cpt-console project-panel install projects/playground/console.form.json` で入れ、`cpt ext accept` すると、コンソールの「設定 › 音声・機器」で選んで設定できます。会議ごとの許可（`[[grants]]`）と `[cpt]` はフォームでは書かず、そのまま残します。保存は `cpt config put` を通り、承認するまで効きません。
+`console.form.json` は `ext/media.toml` のフォームです（録音の保存先、区間の長さ、保存の形、スリープ防止、残す日数、規則の録音、画面、カメラ入力・動画解像度／fps・定点スナップショット・その場カメラ上限・複数コンパートメント `compartments`）。`cpt-console project-panel install projects/playground/console.form.json` で入れ、`cpt ext accept` すると、コンソールの「設定 › 音声・機器」で選んで設定できます。会議ごとの許可（`[[grants]]`）と `[cpt]` はフォームでは書かず、そのまま残します。保存は `cpt config put` を通り、承認するまで効きません。
+
+`[[form]]` の `check` に `cpt-playground check-settings` を登録すると、保存前に `ext/media.toml` と `ext/playground.toml` の範囲・混在検査（`cpt.settings-check/1`）を行います。
+
+### 複数コンパートメントとカメラ連携
+
+- `cpt-playground --settings "$CPT" --compartment <name> <command>` で `[compartments.<name>]` 形式の `ext/playground.toml` / `ext/media.toml` を扱えます（単一 `folder` 形式もそのまま動作します）。両方のファイルに対象コンパートメントがある場合は、`folder` の一致を検査します。
+- 読み取り専用の試行操作として `camera-devices`、`camera-status`、`camera-evidence <event-id>` を追加しました。
+- `handoff <session> <draft_sha256> <artifact> [--from-event <event-id>]` は検証済みのカメラ証跡サマリー（ファイル名・種類・枠・SHA-256・フレーム数）を Work の goal に添付します。
+- `cpt-playground --settings "$CPT" panel` は Console のプログラムパネル（`cpt.panel/1`）として動作し、コンパートメントごとのカメラ状態、ロック保持者、撮影・定点スナップショット・録画開始／停止・Work 引き継ぎを `ja` / `en` で提供します。Console の `Permissions-Policy: camera=()` は維持され、カメラは常にホスト側の `cpt capture-camera` が開きます。
+- `meeting-tick` に `[meeting_tick.camera] enabled = true` を追加すると、カメラ許可済みのイベントと稼働中のその場カメラセッションに対して `cpt capture-camera snapshot` を実行し、`cpt.meeting-tick/1` の `items[].camera` に結果を返します。
 
 ## 会議音声の収集（macOS）
 

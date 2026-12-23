@@ -33,6 +33,14 @@
             "type": "boolean",
             "description": "an ad hoc recording (cpt capture-audio start), not a calendar event"
           },
+          "compartment": {
+            "type": "string",
+            "description": "compartment name when running across multiple [compartments.<name>] entries"
+          },
+          "camera": {
+            "type": "object",
+            "description": "result of cpt capture-camera snapshot when [meeting_tick.camera] is enabled"
+          },
           "transcript": {
             "type": "object"
           }
@@ -46,6 +54,14 @@
     "adhoc_error": {
       "type": "string",
       "description": "cpt capture-audio recordings did not answer: the ad hoc recordings were not handled this pass"
+    },
+    "camera_adhoc_error": {
+      "type": "string",
+      "description": "cpt capture-camera recordings did not answer: camera ad hoc sessions were not handled this pass"
+    },
+    "compartments": {
+      "type": "object",
+      "description": "per-compartment summaries (items_count, expired, adhoc_error, camera_adhoc_error, transcripts_expired) when running across multiple [compartments.<name>] entries"
     },
     "transcripts_expired": {
       "type": "object",
