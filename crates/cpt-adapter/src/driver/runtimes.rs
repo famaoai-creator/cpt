@@ -13,6 +13,7 @@ pub const BUNDLED: &[(&str, &str)] = &[
     ("faster_whisper", include_str!("../../tool-runtimes/faster_whisper.json")),
     ("whisper_cpp", include_str!("../../tool-runtimes/whisper_cpp.json")),
     ("apple_container", include_str!("../../tool-runtimes/apple_container.json")),
+    ("cua_driver", include_str!("../../tool-runtimes/cua_driver.json")),
 ];
 
 use serde::{Deserialize, Serialize};

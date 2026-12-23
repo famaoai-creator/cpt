@@ -9,9 +9,10 @@ fn write_mock_driver(dir: &std::path::Path, crash_on_action: bool) -> std::path:
     let path = dir.join("mock-cua-driver");
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, sys
+import json, os, sys
 assert sys.argv[1:4] == ["mcp", "--pid", "4242"], f"bad argv: {{sys.argv}}"
 crash = {crash}
+assert os.environ["DO_NOT_TRACK"] == "1" and os.environ["CUA_DRIVER_RS_TELEMETRY_ENABLED"] == "false"
 for line in sys.stdin:
     msg = json.loads(line)
     mid = msg.get("id")
@@ -186,4 +187,30 @@ fn proxy_rejects_zero_pid_and_batch_arrays() {
     let (status, replies, _) = run_session(&args, &[json!([{ "jsonrpc": "2.0", "id": 1, "method": "ping" }])]);
     assert!(status.success());
     assert_eq!(replies[0]["error"]["code"], -32600);
+}
+
+#[test]
+fn the_driver_that_cpt_manages_is_run_and_a_changed_one_is_not() {
+    let d = tempfile::tempdir().unwrap();
+    let driver = write_mock_driver(d.path(), false);
+    let cpt = d.path().join("cpt");
+    let answer = |item: Value| {
+        let listed = json!({ "schema": "cpt.tools/1", "items": [{ "tool_id": "ffmpeg", "stage": "trial", "path": "/bin/false" }, item] });
+        std::fs::write(&cpt, format!("#!/bin/sh\n[ \"$*\" = tools ] || exit 2\ncat <<'EOF'\n{listed}\nEOF\n")).unwrap();
+        std::fs::set_permissions(&cpt, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let args: Vec<String> = ["--pid", "4242", "--cpt", cpt.to_str().unwrap()].map(String::from).into();
+    let ask = [json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })];
+
+    answer(json!({ "tool_id": "cua_driver", "stage": "pinned", "path": driver }));
+    let (status, replies, stderr) = run_session(&args, &ask);
+    assert!(status.success() && replies.len() == 1, "{stderr}");
+
+    answer(json!({ "tool_id": "cua_driver", "stage": "changed", "path": driver, "reason": "it has changed since it was pinned" }));
+    let out = Command::new(env!("CARGO_BIN_EXE_cpt-gui")).args(&args).stdin(Stdio::null()).output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("changed since it was pinned"));
+
+    let both = Command::new(env!("CARGO_BIN_EXE_cpt-gui")).args(&args).args(["--driver", driver.to_str().unwrap()]).output().unwrap();
+    assert_eq!(both.status.code(), Some(2));
 }

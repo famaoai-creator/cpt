@@ -54,6 +54,11 @@ pub struct ManagedBinary {
     /// Trusted operator-supplied command plan for an archive in this record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_driver: Option<cpt_adapter::driver::archives::ArchiveDriver>,
+    /// cpt's: `relative_path` is the program's path in the archive, which is unpacked whole at the
+    /// top of the managed folder (a macOS app keeps its signature). Otherwise the archive is
+    /// unpacked in the program's own folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole_archive: bool,
     /// For `pkg` (cpt's): text the package's first signing certificate must contain (the
     /// signer's team ID, say); the package must also be notarized.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -197,6 +202,7 @@ fn parse(text: &str, from: &str, os: Os) -> Result<Vec<Record>, String> {
         if let Some(mb) = &mut r.managed_binary {
             inside(&mb.relative_path).map_err(|e| format!("{from}: relative_path {e}"))?;
             match mb.archive.as_deref() {
+                None | Some("pkg") if mb.whole_archive => return Err(format!("{from}: whole_archive requires an archive format other than pkg")),
                 None | Some("pkg") if mb.archive_driver.is_some() => return Err(format!("{from}: archive_driver requires an archive format other than pkg")),
                 None => {}
                 Some("pkg") if mb.signer.as_deref().is_none_or(|s| s.trim().is_empty()) => {
@@ -404,6 +410,14 @@ impl Registry {
         let (mb, a) = r.artifact_for(self.facts.os, &self.arch)?;
         let rel = a.relative_path.as_deref().unwrap_or(&mb.relative_path);
         Some(self.env_dir(r).join(rel))
+    }
+
+    /// The folder `r`'s archive is unpacked in, or its single file is put in.
+    fn unpack_dir(&self, r: &Record, mb: &ManagedBinary, target: &Path) -> Result<PathBuf, String> {
+        if mb.whole_archive {
+            return Ok(self.env_dir(r));
+        }
+        Ok(target.parent().ok_or("no target folder")?.to_path_buf())
     }
 
     /// The managed environment's python, if there is one.
@@ -661,7 +675,7 @@ impl Registry {
             if let Some(kind) = mb.archive.as_deref() {
                 let driver = mb.driver(kind, self.facts.os)?;
                 steps.push(driver.list("{download}"));
-                steps.push(driver.extract("{download}", &target.parent().ok_or("no target folder")?.to_string_lossy()));
+                steps.push(driver.extract("{download}", &self.unpack_dir(r, mb, &target)?.to_string_lossy()));
             }
             return Ok(Plan {
                 origin: "managed_binary".into(),
@@ -772,7 +786,7 @@ impl Registry {
     fn fetch_binary(&self, r: &Record) -> Result<(), String> {
         let (mb, a) = r.artifact_for(self.facts.os, &self.arch).ok_or("no artifact for this machine")?;
         let target = self.managed_binary_path(r).ok_or("no target")?;
-        let dir = target.parent().ok_or("no target folder")?.to_path_buf();
+        let dir = self.unpack_dir(r, mb, &target)?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         let mut body = ureq::get(&a.url).call().map_err(|e| format!("{}: {e}", a.url))?.into_body();
         let data = body.with_config().limit(1 << 30).read_to_vec().map_err(|e| format!("{}: {e}", a.url))?;

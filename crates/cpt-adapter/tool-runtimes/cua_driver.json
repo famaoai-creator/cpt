@@ -1,0 +1,64 @@
+{
+  "version": "1.0.0",
+  "default_tool_id": "cua_driver",
+  "tools": [
+    {
+      "tool_id": "cua_driver",
+      "toolsets": [
+        "gui"
+      ],
+      "display_name": "Cua Driver (background GUI control)",
+      "ecosystem": "system",
+      "status": "active",
+      "platforms": [
+        "darwin",
+        "linux",
+        "win32"
+      ],
+      "supported_modes": [
+        "trial",
+        "approved_install",
+        "installed",
+        "pinned"
+      ],
+      "trial_backend": {
+        "kind": "system",
+        "command": "cua-driver",
+        "args": [
+          "--version"
+        ],
+        "description": "Print the version; starts no daemon and sends nothing."
+      },
+      "managed_env_subpath": "tool-runtimes/cua-driver",
+      "managed_binary": {
+        "version": "0.85.0",
+        "relative_path": "cua-driver",
+        "whole_archive": true,
+        "archive": "tar.gz",
+        "artifacts": {
+          "darwin-arm64": {
+            "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-darwin-arm64.tar.gz",
+            "sha256": "a75c49f955ce780761a2c8e0e831ed6d69785df12e4b08199f8ddafc00144328",
+            "relative_path": "cua-driver-rs-0.85.0-darwin-arm64/CuaDriver.app/Contents/MacOS/cua-driver"
+          },
+          "darwin-x64": {
+            "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-darwin-x86_64.tar.gz",
+            "sha256": "3e4c8906ae7d36b64dc4b86786a975eb70470ad0c43fee2d1a759566cda8e916",
+            "relative_path": "cua-driver-rs-0.85.0-darwin-x86_64/CuaDriver.app/Contents/MacOS/cua-driver"
+          },
+          "linux-arm64": {
+            "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-linux-arm64-binary.tar.gz",
+            "sha256": "ce1f75dcdefedd750b2e4a6d391ae672b32dd9827d36062140ed05841019f609",
+            "relative_path": "cua-driver"
+          },
+          "linux-x64": {
+            "url": "https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-linux-x86_64-binary.tar.gz",
+            "sha256": "7fd27976b23f5986e9471a4536b68afa52cce120eb6eb179e5bfd31e5526e1ac",
+            "relative_path": "cua-driver"
+          }
+        }
+      },
+      "notes": "For projects/gui (cpt-gui), which starts it with `mcp --pid`. The release's own archive, not its install script: that one connects cua-driver straight to AI clients, past cpt. On macOS the signed app is kept whole. Windows ships a zip, which this record cannot name beside a tar.gz: install it by hand there. The optional cua-perception extension (AGPL parts) is not installed."
+    }
+  ]
+}
