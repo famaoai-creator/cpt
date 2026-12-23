@@ -19,6 +19,79 @@ pub(crate) fn label_allow(id: &cpt::CompartmentId, cwd: &Path) -> Result<Vec<Str
     }
 }
 
+/// The secrets compartment `id`'s allowed connections and channels need but it has not
+/// stored, as `cpt secret list` rows them (name, used_by, set_with): the onboarding of a
+/// compartment's credentials, shared with `cpt guide` and `cpt secret setup`.
+pub(crate) fn secrets_missing(config: &Path, id: &cpt::CompartmentId, cwd: &Path) -> Result<Vec<serde_json::Value>, CptError> {
+    let store = cpt::secrets::Store::host(config)?;
+    let stored: Vec<String> = store.list(id)?.into_iter().map(|i| i.name).collect();
+    let uses = secret_uses(config);
+    let allow = label_allow(id, cwd)?;
+    let mut needed = Vec::new();
+    for (secret, users) in &uses {
+        let wanted: Vec<&String> = users.iter().filter(|u| allow.iter().any(|a| cpt::label::covers(a, u))).collect();
+        if !wanted.is_empty() && !stored.contains(secret) {
+            needed.push(json!({ "compartment": id, "name": secret, "used_by": wanted, "set_with": format!("cpt secret set {id} {secret}") }));
+        }
+    }
+    // And the tokens of its channels.
+    if let Ok(root) = root_of(None, cwd) {
+        if let Some(c) = cpt::intake::compartments(&root).ok().and_then(|cs| cs.into_iter().find(|c| c.id == *id)) {
+            for (name, ch) in &c.label.channel {
+                if let Some(t) = ch.token.as_ref().filter(|t| !stored.contains(t)) {
+                    needed
+                        .push(json!({ "compartment": id, "name": t, "used_by": [format!("channel {name}")], "set_with": format!("cpt secret set {id} {t}") }));
+                }
+            }
+        }
+    }
+    Ok(needed)
+}
+
+/// Store one secret for the compartment once the decision stands: the secret-set decision is
+/// asked first (a person at a terminal, or a rule for a program) and `value` runs only after it
+/// stands, so a refused store never even asks for the value. The value itself is never shown nor
+/// logged — only that the secret was set, and by whom.
+pub(crate) fn set_checked(
+    store: &cpt::secrets::Store,
+    config: &Path,
+    cwd: &Path,
+    env_session: Option<&str>,
+    id: &cpt::CompartmentId,
+    name: &str,
+    value: impl FnOnce() -> Result<String, CptError>,
+) -> Result<(), CptError> {
+    cpt::secrets::valid_name(name)?;
+    let subject = format!("{id}/{name}");
+    let a = cpt::autonomy::Ask { decision: "secret-set", compartment: id.as_str(), subject: &subject, what: name, ..Default::default() };
+    let (by, _) = person_or_rule("cpt secret set", &a, env_session, &root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf()), None)?;
+    let value = value()?;
+    cpt::secrets::valid_value(&value)?;
+    store.set(id, name, value.trim_end_matches(['\r', '\n']))?;
+    if let Some(root) = find_root(cwd) {
+        audit::append(
+            &root,
+            &json!({ "tool": "cpt secret", "access": "secret", "event": "secret", "action": "set", "compartment": id,
+                     "name": name, "store": store.backend().describe(), "by": by }),
+        )?;
+    }
+    eprintln!("cpt: stored {name} for '{id}' in {}", store.backend().describe());
+    // A name nothing uses is often a typo: say so (it is stored all the same).
+    match secret_uses(config).get(name) {
+        None => eprintln!(
+            "cpt: note: no definition in {} uses '{name}' yet ({{secret:{name}}} in a connector, or key_secret = \"{name}\")",
+            config.join(cpt::connect::CONNECTIONS_FILE).display()
+        ),
+        Some(users) => {
+            let allow = label_allow(id, cwd)?;
+            if !users.iter().any(|u| allow.iter().any(|a| cpt::label::covers(a, u))) {
+                eprintln!("cpt: note: '{name}' is used by {}, which '{id}''s label does not allow", users.join(", "));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `cpt secret`: each compartment's secrets, in the OS's credential store.
 pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     let config = config_dir().ok_or("HOME is not set")?;
@@ -56,29 +129,11 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let mut needed = Vec::new();
             let uses = secret_uses(&config);
             for id in ids {
-                let stored: Vec<String> = store.list(&id)?.into_iter().map(|i| {
+                for i in store.list(&id)? {
                     items.push(json!({ "compartment": id, "name": i.name, "store": i.backend.describe(), "service": cpt::secrets::service(&config, &id), "added": i.added,
                                        "used_by": uses.get(&i.name).cloned().unwrap_or_default() }));
-                    i.name
-                }).collect();
-                // What the connections this compartment's label allows need and it has not stored.
-                let allow = label_allow(&id, cwd)?;
-                for (secret, users) in &uses {
-                    let wanted: Vec<&String> = users.iter().filter(|u| allow.iter().any(|a| cpt::label::covers(a, u))).collect();
-                    if !wanted.is_empty() && !stored.contains(secret) {
-                        needed.push(json!({ "compartment": id, "name": secret, "used_by": wanted, "set_with": format!("cpt secret set {id} {secret}") }));
-                    }
                 }
-                // And the tokens of its channels.
-                if let Ok(root) = root_of(None, cwd) {
-                    if let Some(c) = cpt::intake::compartments(&root).ok().and_then(|cs| cs.into_iter().find(|c| c.id == id)) {
-                        for (name, ch) in &c.label.channel {
-                            if let Some(t) = ch.token.as_ref().filter(|t| !stored.contains(t)) {
-                                needed.push(json!({ "compartment": id, "name": t, "used_by": [format!("channel {name}")], "set_with": format!("cpt secret set {id} {t}") }));
-                            }
-                        }
-                    }
-                }
+                needed.extend(secrets_missing(&config, &id, cwd)?);
             }
             print_json("cpt.secrets/1", &json!({ "store": store.backend().describe(), "items": items, "missing": needed }));
         }
@@ -101,28 +156,73 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 cpt::secrets::valid_value(&v)?;
                 Some(v)
             };
-            let subject = format!("{id}/{name}");
-            let a = cpt::autonomy::Ask { decision: "secret-set", compartment: id.as_str(), subject: &subject, what: name, ..Default::default() };
-            let (by, _) = person_or_rule("cpt secret set", &a, env_session, &root_of(None, cwd).unwrap_or_else(|_| cwd.to_path_buf()), None)?;
-            let value = match given {
-                Some(v) => v,
-                None => rpassword::prompt_password(format!("value of {name} for '{id}' (not shown): ")).map_err(|e| e.to_string())?,
-            };
-            store.set(&id, name, value.trim_end_matches(['\r', '\n']))?;
-            record("set", &id, name, &by)?;
-            eprintln!("cpt: stored {name} for '{id}' in {}", store.backend().describe());
-            // A name nothing uses is often a typo: say so (it is stored all the same).
-            match secret_uses(&config).get(*name) {
-                None => eprintln!(
-                    "cpt: note: no definition in {} uses '{name}' yet ({{secret:{name}}} in a connector, or key_secret = \"{name}\")",
-                    config.join(cpt::connect::CONNECTIONS_FILE).display()
-                ),
-                Some(users) => {
-                    let allow = label_allow(&id, cwd)?;
-                    if !users.iter().any(|u| allow.iter().any(|a| cpt::label::covers(a, u))) {
-                        eprintln!("cpt: note: '{name}' is used by {}, which '{id}''s label does not allow", users.join(", "));
+            set_checked(&store, &config, cwd, env_session, &id, name, || match given {
+                Some(v) => Ok(v),
+                None => rpassword::prompt_password(format!("value of {name} for '{id}' (not shown): ")).map_err(|e| e.to_string().into()),
+            })?;
+        }
+        ["setup", c] => {
+            let id = compartment(c)?;
+            // Walk through what the compartment's allowed connections and channels still need,
+            // one secret at a time. At a terminal each value is typed unseen (an empty answer
+            // skips that secret); piped, stdin carries them as `name=value` lines — never in
+            // argv, never in a file. Each store is its own secret-set decision.
+            let missing = secrets_missing(&config, &id, cwd)?;
+            if missing.is_empty() {
+                eprintln!("cpt: '{id}' already has every secret its allowed connections and channels need");
+                return Ok(ExitCode::SUCCESS);
+            }
+            use std::io::IsTerminal;
+            let interactive = std::io::stdin().is_terminal();
+            let piped: std::collections::BTreeMap<String, String> = if interactive {
+                Default::default()
+            } else {
+                // The most the answer can legitimately be: each missing secret's value, its
+                // name and the '=' and newline around it. More on stdin is too large an
+                // answer, never a shorter value quietly stored.
+                let cap = (cpt::secrets::VALUE_MAX + 8 + 64) as u64 * missing.len() as u64;
+                let text = cpt_client::files::read_string_at_most(std::io::stdin(), cap)
+                    .map_err(|e| format!("cpt secret setup reads the values on stdin, at most the missing secrets' worth: {e}"))?;
+                let mut map = std::collections::BTreeMap::new();
+                for line in text.lines() {
+                    if line.is_empty() {
+                        continue;
                     }
+                    let Some((name, value)) = line.split_once('=') else {
+                        return Err("cpt secret setup reads `name=value` lines on stdin; one line had no '='".into());
+                    };
+                    cpt::secrets::valid_name(name)?;
+                    map.insert(name.to_owned(), value.trim_end_matches(['\r', '\n']).to_owned());
                 }
+                map
+            };
+            let mut stored = Vec::new();
+            let mut skipped = Vec::new();
+            for row in &missing {
+                let name = row["name"].as_str().ok_or("a missing secret row without a name")?;
+                let used_by: Vec<&str> = row["used_by"].as_array().map(|u| u.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+                let value = if interactive {
+                    let v = rpassword::prompt_password(format!("value of {name} for '{id}' (used by {}; empty to skip): ", used_by.join(", ")))
+                        .map_err(|e| e.to_string())?;
+                    if v.trim_end_matches(['\r', '\n']).is_empty() {
+                        None
+                    } else {
+                        Some(v)
+                    }
+                } else {
+                    piped.get(name).filter(|v| !v.is_empty()).cloned()
+                };
+                let Some(value) = value else {
+                    skipped.push(name.to_owned());
+                    continue;
+                };
+                set_checked(&store, &config, cwd, env_session, &id, name, || Ok(value))?;
+                stored.push(name.to_owned());
+            }
+            if skipped.is_empty() {
+                eprintln!("cpt: '{id}' now has every secret it needs ({} stored)", stored.len());
+            } else {
+                eprintln!("cpt: stored {}; still missing: {}", stored.join(", "), skipped.join(", "));
             }
         }
         ["remove", c, name] => {

@@ -918,11 +918,19 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
             }
         }
     }
-    let (stage, next) = if accepted || matches!(stage, "connections" | "install") {
+    let (mut stage, mut next) = if accepted || matches!(stage, "connections" | "install") {
         (stage, next.to_owned())
     } else {
         ("extensions", "cpt ext status (review changes before cpt ext accept)".to_owned())
     };
+    // The secrets the compartment's allowed connections and channels still need: always named
+    // in the answer, and what the guide hands out next once everything else is in place.
+    let missing_secrets = secrets_missing(&config, &c.id, cwd).unwrap_or_default();
+    if stage == "plan" && !missing_secrets.is_empty() {
+        stage = "secrets";
+        next = format!("cpt secret setup {}", c.id);
+    }
+    out["missing_secrets"] = json!(missing_secrets);
     out["folder"] = json!(c.dir);
     out["compartment"] = json!(c.id);
     out["extensions_accepted"] = json!(accepted);

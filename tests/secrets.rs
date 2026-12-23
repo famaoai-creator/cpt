@@ -109,6 +109,42 @@ fn cpt(config: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)]) -> std::p
     c.output().unwrap()
 }
 
+/// `cpt` with `input` piped on its stdin, as a script (or a person pasting a file) drives it.
+/// `state` is the tree's state folder: a console grant the test plants there is found only
+/// when cpt looks in the same one (the harness's own empty state is the default otherwise).
+fn cpt_input(config: &Path, state: &Path, cwd: &Path, args: &[&str], env: &[(&str, &str)], input: &str) -> std::process::Output {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut c = tree::cpt();
+    c.args(args)
+        .current_dir(cwd)
+        .env("CPT_CONFIG_DIR", config)
+        .env("CPT_STATE_DIR", state)
+        .env("CPT_SECRET_BACKEND", "file")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in env {
+        c.env(k, v);
+    }
+    let mut child = c.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+/// A console grant of the test process, as `cpt console grant` keeps it (no terminal here):
+/// what makes the cpt it starts a person's command. `state`/`root` are the tree's.
+#[cfg(unix)]
+fn grant(state: &Path, root: &Path) -> String {
+    const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let now = cpt::clock::now_unix();
+    let g = serde_json::json!({ "id": "g-0a1b", "sha256": cpt::audit::sha256_hex(SECRET.as_bytes()), "pid": std::process::id(), "pid_started": cpt::life::process_started(std::process::id()),
+                    "root": root, "by": "person:t", "created": now, "expires": now + 3600 });
+    fs::create_dir_all(state.join("console-grants")).unwrap();
+    fs::write(state.join("console-grants/g-0a1b.json"), g.to_string()).unwrap();
+    format!("g-0a1b.{SECRET}")
+}
+
 fn tree() -> Tree {
     let t = Tree::new();
     t.labels(&[("company-a", ""), ("company-b", "")]);
@@ -275,4 +311,110 @@ fn failed_value_write_restores_index_and_does_not_hide_another_store() {
     fs::write(dir.path().join("secrets/demo/.values.json"), "broken").unwrap();
     assert!(store.set(&compartment, "new", "test").is_err());
     assert_eq!(store.list(&compartment).unwrap(), previous);
+}
+
+/// A compartment whose label allows the connector `linear` (its header names
+/// `{secret:linear-token}`) and the LLM `b-api` (its key is `key_secret = "anthropic-api"`).
+fn onboarding_tree() -> Tree {
+    let t = tree();
+    fs::write(
+        t.config.join("connections.toml"),
+        "[linear]\nkind = \"connector\"\nurl = \"https://mcp.linear.app/mcp\"\nheaders = { Authorization = \"Bearer {secret:linear-token}\" }\n\
+         [b-api]\nkind = \"llm\"\nagent = \"api\"\nmodel = \"m-1\"\nsettings = { protocol = \"anthropic\", url = \"http://127.0.0.1:9\", key_secret = \"anthropic-api\" }\n",
+    )
+    .unwrap();
+    fs::write(t.root.join("company-b/.label.toml"), "compartment = \"company-b\"\nallow = [\"linear\", \"b-api\"]\n").unwrap();
+    t
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_walks_the_missing_secrets_and_stores_what_is_given() {
+    let t = onboarding_tree();
+    let grant = grant(&t.state, &t.root);
+    // What is missing is named before anything is typed.
+    let o = cpt(&t.config, &t.root, &["secret", "list", "company-b"], &[]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let names: Vec<&str> = v["missing"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+    assert!(names.contains(&"linear-token") && names.contains(&"anthropic-api"), "{names:?}");
+    // The walkthrough, driven as a script pipes it: one value given, one not.
+    let o = cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-b"], &[("CPT_CONSOLE_GRANT", &grant)], "linear-token=tok-lin-1\n");
+    assert!(o.status.success(), "status: {:?} stdout: {} stderr: {}", o.status, String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("stored linear-token"), "{err}");
+    assert!(err.contains("still missing: anthropic-api"), "{err}");
+    assert!(!err.contains("tok-lin-1"), "the value is never shown: {err}");
+    let store = Store::new(&t.config, Backend::File);
+    assert_eq!(store.get(&id("company-b"), "linear-token").unwrap(), "tok-lin-1");
+    assert!(store.get(&id("company-b"), "anthropic-api").is_err());
+    // The store is audited — the act, not the value.
+    let audit = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap_or_default();
+    assert!(audit.contains("\"secret\"") && audit.contains("linear-token"), "{audit}");
+    assert!(!audit.contains("tok-lin-1"), "{audit}");
+    // Giving the rest on a second walk, nothing is left missing.
+    let o = cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-b"], &[("CPT_CONSOLE_GRANT", &grant)], "anthropic-api=sk-ant-1\n");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("now has every secret it needs"), "{}", String::from_utf8_lossy(&o.stderr));
+    let o = cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-b"], &[("CPT_CONSOLE_GRANT", &grant)], "");
+    assert!(String::from_utf8_lossy(&o.stderr).contains("already has every secret"), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_refuses_a_line_without_a_name_and_never_echoes_values() {
+    let t = onboarding_tree();
+    let grant = grant(&t.state, &t.root);
+    let o = cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-b"], &[("CPT_CONSOLE_GRANT", &grant)], "just-a-value-no-equals\n");
+    assert!(!o.status.success());
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("name=value"), "{err}");
+    assert!(!err.contains("just-a-value-no-equals"), "the malformed line is not echoed: {err}");
+    let store = Store::new(&t.config, Backend::File);
+    assert!(store.list(&id("company-b")).unwrap().is_empty(), "nothing stored before the error");
+}
+
+#[cfg(unix)]
+#[test]
+fn setup_is_for_a_person_or_a_secret_set_rule_never_a_session() {
+    let t = onboarding_tree();
+    // A session never runs it.
+    let o = cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-b"], &[("CPT_SESSION", "company-b")], "linear-token=x\n");
+    assert!(!o.status.success());
+    // Without a person or a rule, a program cannot either.
+    let o = cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-b"], &[], "linear-token=x\n");
+    assert!(!o.status.success());
+    assert!(Store::new(&t.config, Backend::File).list(&id("company-b")).unwrap().is_empty());
+    // A live secret-set rule decides it for the program.
+    fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n\n[[rule]]\ndecision = \"secret-set\"\ncompartment = \"company-b\"\nmode = \"live\"\n").unwrap();
+    let o = cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-b"], &[], "linear-token=tok-by-rule\n");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(Store::new(&t.config, Backend::File).get(&id("company-b"), "linear-token").unwrap(), "tok-by-rule");
+}
+
+#[test]
+fn guide_names_the_missing_secrets_and_hands_out_setup_next() {
+    let t = onboarding_tree();
+    // The missing secrets are named whatever stage the setup is at.
+    let o = t.cpt("").args(["guide", "--compartment", "company-b"]).output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert!(!v["missing_secrets"].as_array().unwrap().is_empty());
+    // With the connections' changes accepted, the secrets step is what remains before plan.
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let o = t.cpt("").args(["guide", "--compartment", "company-b"]).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    let names: Vec<&str> = v["missing_secrets"].as_array().unwrap().iter().filter_map(|m| m["name"].as_str()).collect();
+    assert!(names.contains(&"linear-token") && names.contains(&"anthropic-api"), "{names:?}");
+    // The api agent is cpt itself: installed everywhere, so the stage would be plan —
+    // the missing secrets take its place.
+    assert_eq!(v["stage"], "secrets", "{v}");
+    assert_eq!(v["next"], "cpt secret setup company-b");
+    // With every secret stored, the secrets step is done.
+    let store = Store::new(&t.config, Backend::File);
+    store.set(&id("company-b"), "linear-token", "x").unwrap();
+    store.set(&id("company-b"), "anthropic-api", "y").unwrap();
+    let o = t.cpt("").args(["guide", "--compartment", "company-b"]).output().unwrap();
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["missing_secrets"], serde_json::json!([]));
+    assert_ne!(v["stage"], "secrets");
 }

@@ -554,6 +554,9 @@ Connections and secrets (what a label's allow can name; connections.toml in cpt'
                                            store (typed, not shown) or remove a compartment's secret, for
                                            its API key (key_secret) or connectors ({secret:<name>})
                                            [person or secret-set or secret-remove rule]
+  cpt secret setup <compartment>           walk through the secrets its allowed connections still
+                                           need, one at a time (typed, not shown; piped as
+                                           name=value lines)
   (secret list also names the secrets the connections a compartment's label allows still need: missing)
 
 Low-level:

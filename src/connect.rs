@@ -566,7 +566,10 @@ impl Connections {
         for (name, v) in table {
             let text = serde_json::to_string(&v).unwrap_or_default();
             let mut names = crate::secrets::references(&text);
-            if let Some(k) = v.get("key_secret").and_then(|k| k.as_str()) {
+            // An LLM's key_secret is a setting (settings = { ..., key_secret = "<name>" }).
+            if let Some(k) =
+                v.get("key_secret").and_then(|k| k.as_str()).or_else(|| v.get("settings").and_then(|s| s.get("key_secret")).and_then(|k| k.as_str()))
+            {
                 names.push(k.to_owned());
             }
             for s in names {
