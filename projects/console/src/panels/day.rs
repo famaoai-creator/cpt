@@ -338,6 +338,104 @@ pub(super) fn today(src: &Source, a: &Ask) -> Result<Panel, String> {
 }
 
 /// What is running right now across sessions, active works, and scheduled loops.
+/// What the audit feed never shows: the bookkeeping a person watching the agents work
+/// does not read — extension stores, metering, audit maintenance, the loops' plain
+/// successes, decided rules (everything a live rule decides is logged; the refusals and
+/// the asks are what matter), intake polls that found nothing, and the hooks'
+/// session bookkeeping. Everything else is activity.
+fn feed_noise(e: &Value) -> bool {
+    let tool = s(&e["tool"]);
+    let event = s(&e["event"]);
+    if tool == "cpt store" || tool == "cpt audit" || tool == "SessionStart" || s(&e["access"]) == "usage" {
+        return true;
+    }
+    if tool == "cpt loop" && event == "run" && e["exit"].as_i64() == Some(0) {
+        return true;
+    }
+    // A rule deciding is how the work gets done, not what it does: the acts, writes and
+    // refusals it leads to are rows of their own.
+    if tool == "cpt autonomy" && event == "decided" {
+        return true;
+    }
+    if tool == "cpt intake" && event == "poll" && e["new"].as_u64().unwrap_or_default() == 0 {
+        return true;
+    }
+    false
+}
+
+/// A path in the feed: its last two parts are what tells it (`work/plan.md`, `src/intake.rs`).
+fn feed_path(path: &str) -> String {
+    let parts: Vec<&str> = path.rsplit('/').filter(|p| !p.is_empty()).take(2).collect();
+    parts.into_iter().rev().collect::<Vec<_>>().join("/")
+}
+
+/// One audit event as the person reads it in the feed: what happened, terse.
+/// `None`: noise (feed_noise) or nothing to say about.
+fn feed_text(e: &Value, ja: bool) -> Option<String> {
+    if feed_noise(e) {
+        return None;
+    }
+    let t = |ja_text: &str, en: &str| if ja { ja_text.to_owned() } else { en.to_owned() };
+    let tool = s(&e["tool"]);
+    let event = s(&e["event"]);
+    let path = s(&e["path"]);
+    let refused = e["allowed"].as_bool() == Some(false) || event == "tool-refused";
+    if refused {
+        let what = if path.is_empty() { tool.clone() } else { format!("{tool} {}", feed_path(&path)) };
+        return Some(format!("{} {what}", t("断った", "refused")));
+    }
+    // A connector call through the hook: mcp__<connection>__<tool>.
+    if let Some(rest) = tool.strip_prefix("mcp__") {
+        let (conn, ctool) = rest.split_once("__").unwrap_or((rest, ""));
+        return Some(format!("{} {conn} {ctool}", t("呼んだ", "called")));
+    }
+    match tool.as_str() {
+        "Read" => return Some(format!("{} {}", t("読んだ", "read"), feed_path(&path))),
+        "Write" | "Edit" => return Some(format!("{} {}", t("書いた", "wrote"), feed_path(&path))),
+        "Glob" | "Grep" => return Some(format!("{} {}", t("探した", "searched"), feed_path(&path))),
+        "cpt list" => return Some(format!("{} {}", t("読んだ", "read"), feed_path(&path))),
+        _ => {}
+    }
+    Some(match (tool.as_str(), event.as_str()) {
+        ("cpt run", "start") => format!("{} ({})", t("セッション開始", "session started"), s(&e["llm"])),
+        ("cpt run", "end") => t("セッション終了", "session ended"),
+        ("cpt work", "open") => format!("{} {}: {}", t("作業を開いた", "work opened"), s(&e["work"]), short(&e["goal"], 60)),
+        ("cpt work", "deliver") => format!("{} {}", t("届けた", "delivered"), s(&e["work"])),
+        ("cpt work", "handoff") => format!("{} {}", t("引き継いだ", "handed off"), s(&e["work"])),
+        ("cpt work", "accept") => format!("{} {}", t("受け入れた", "accepted"), s(&e["work"])),
+        ("cpt work", "rework") => format!("{} {}", t("やり直し", "rework"), s(&e["work"])),
+        ("cpt work", "evidence") => format!("{} {}", t("根拠を確かめた", "evidence checked"), s(&e["work"])),
+        ("cpt matter", "open") => format!("{} {}", t("案件を開いた", "matter opened"), s(&e["matter"])),
+        ("cpt matter", "move") => format!("{} {} → {}", t("案件が進んだ", "matter moved"), s(&e["matter"]), s(&e["to"])),
+        ("cpt matter", "work") => format!("{} {} {}", t("案件が作業を始めた", "matter started work"), s(&e["matter"]), s(&e["work"])),
+        ("cpt act", "executing") => format!("{} {} {}", t("実行中", "running"), s(&e["connection"]), s(&e["ctool"])),
+        ("cpt act", "done") => format!("{} {} {}", t("実行した", "did"), s(&e["connection"]), s(&e["ctool"])),
+        ("cpt intake", "put") => format!("{} {}", t("届いた", "arrived"), s(&e["source"])),
+        ("cpt intake", "poll") => format!("{} ({})", t("取り込んだ", "intake"), s(&e["source"])),
+        ("cpt loop", "run") => format!("{} {}", t("ループの実行が失敗", "loop run failed"), s(&e["name"])),
+        ("cpt secret", "secret") => format!("{} {}", t("秘密を入れた", "secret stored"), s(&e["name"])),
+        ("cpt memory", _) => format!("{} {}", t("記憶を忘れた", "memory forgotten"), s(&e["unit"])),
+        _ => {
+            if event.is_empty() {
+                return None;
+            }
+            format!("{} {}", tool.trim_start_matches("cpt "), event)
+        }
+    })
+}
+
+/// The audit log's tail as events, oldest first (`cpt audit show` reads it back; the
+/// console reads it here as on any panel, never through the live channel).
+fn audit_events(src: &Source, max: usize) -> Result<Vec<Value>, String> {
+    let n = max.to_string();
+    let lines = src.client(None).lines(&["audit", "show", "-n", &n], "cpt.audit-show/1", 1 << 20).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for line in lines {
+        out.push(line.map_err(|e| e.to_string())?["event"].clone());
+    }
+    Ok(out)
+}
+
 pub(super) fn activity(src: &Source, a: &Ask) -> Result<Panel, String> {
     let sessions = items(&src.json(None, &["sessions"], "cpt.sessions/1").unwrap_or_else(|_| json!({})));
     let context_snaps = items(&src.json(None, &["context"], "cpt.context/1").unwrap_or_else(|_| json!({})));
@@ -517,8 +615,33 @@ pub(super) fn activity(src: &Source, a: &Ask) -> Result<Panel, String> {
     }
 
     let badge = (running_items.len() + work_items.len()) as u64;
+    // What the agents are doing, as it happens: the audit log's tail in the person's words.
+    // The panel reads it as on any refresh; the live channel only ever says that it changed.
+    let mut feed_items = Vec::new();
+    for e in audit_events(src, 200)?.iter().rev() {
+        let c = s(&e["compartment"]);
+        if a.compartment().is_some_and(|want| want != c) {
+            continue;
+        }
+        let Some(title) = feed_text(e, a.ja()) else { continue };
+        let refused = e["allowed"].as_bool() == Some(false) || s(&e["event"]) == "tool-refused";
+        feed_items.push(Item {
+            title,
+            subtitle: elapsed_label(&e["time"], cpt_client::now_unix(), a.ja()),
+            tone: if refused { Some("bad".into()) } else { None },
+            badges: if c.is_empty() { vec![] } else { vec![c.clone()] },
+            compartment: (!c.is_empty()).then_some(c),
+            actions: vec![],
+            detail: e.clone(),
+        });
+        if feed_items.len() >= 15 {
+            break;
+        }
+    }
+
     let lanes = vec![
         Lane { key: "running".into(), title: a.t("実行中のセッション", "Running sessions").into(), tone: Some("info".into()), items: running_items },
+        Lane { key: "feed".into(), title: a.t("いまの動き", "Happening now").into(), tone: Some("info".into()), items: feed_items },
         Lane { key: "works".into(), title: a.t("進行中の作業", "Works in progress").into(), tone: Some("ok".into()), items: work_items },
         Lane {
             key: "loops".into(),
@@ -1022,6 +1145,43 @@ mod tests {
         // hold's at a string: both reach the face as RFC 3339).
         assert_eq!(when(&json!("2026-12-10T01:36:00Z")), json!("2026-12-10T01:36:00Z"));
         assert_eq!(when(&json!(1_796_866_551)), json!("2026-12-10T01:35:51Z"));
+    }
+
+    #[test]
+    fn the_feed_says_what_happened_and_skips_the_bookkeeping() {
+        // Noise: stores, metering, audit maintenance, loops that simply ran, rules that
+        // decided, polls that found nothing, session bookkeeping.
+        for (tool, event, extra) in [
+            ("cpt store", "stored", json!({})),
+            ("cpt run", "usage", json!({"access": "usage"})),
+            ("cpt audit", "pruned", json!({})),
+            ("SessionStart", "conversation", json!({})),
+            ("cpt loop", "run", json!({"exit": 0})),
+            ("cpt autonomy", "decided", json!({})),
+            ("cpt intake", "poll", json!({"new": 0})),
+        ] {
+            let mut e = json!({ "tool": tool, "event": event });
+            e.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            assert!(feed_text(&e, false).is_none(), "{tool} {event}");
+        }
+        // A loop that failed is not noise, and neither is a poll that brought something.
+        assert!(feed_text(&json!({ "tool": "cpt loop", "event": "run", "exit": 1, "name": "desk" }), false).is_some());
+        assert!(feed_text(&json!({ "tool": "cpt intake", "event": "poll", "new": 2, "source": "issues" }), false).is_some());
+        // What the agents do, in the person's words.
+        assert_eq!(feed_text(&json!({ "tool": "Read", "path": "/t/tree/company-b/work/plan.md" }), false).as_deref(), Some("read work/plan.md"));
+        assert_eq!(feed_text(&json!({ "tool": "Edit", "path": "/t/tree/company-b/src/intake.rs" }), true).as_deref(), Some("書いた src/intake.rs"));
+        assert_eq!(feed_text(&json!({ "tool": "mcp__dev__cargo_test" }), false).as_deref(), Some("called dev cargo_test"));
+        assert_eq!(feed_text(&json!({ "tool": "cpt run", "event": "start", "llm": "claude" }), false).as_deref(), Some("session started (claude)"));
+        assert_eq!(
+            feed_text(&json!({ "tool": "cpt work", "event": "open", "work": "w1", "goal": "Summarize the week" }), false).as_deref(),
+            Some("work opened w1: Summarize the week")
+        );
+        assert_eq!(
+            feed_text(&json!({ "tool": "cpt act", "event": "executing", "connection": "dev", "ctool": "workspace" }), false).as_deref(),
+            Some("running dev workspace")
+        );
+        // A refusal says so, whatever it was.
+        assert_eq!(feed_text(&json!({ "tool": "Write", "path": "/t/tree/other/x.md", "allowed": false }), false).as_deref(), Some("refused Write other/x.md"));
     }
 
     #[test]
