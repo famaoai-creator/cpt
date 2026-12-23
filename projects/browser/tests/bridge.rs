@@ -309,6 +309,10 @@ fn a_session_drives_the_persons_browser_one_checked_step_at_a_time() {
     assert!(ok, "{text}");
     let bcs = id_in(&text, "bcs-");
     let notice = host.send(json!({ "type": "poll_requests" }));
+    let active = &notice["sessions"][0];
+    assert_eq!(active["session_id"], bcs);
+    assert_eq!(active["purpose"], "reorder paper");
+    assert!(active["expires_at"].is_string() && active.get("lease_id").is_none() && active.get("last").is_none());
     assert!(notice["requests"][0]["payload"]["body"].as_str().unwrap().contains("reorder paper"), "the person is told: {notice}");
 
     assert!(!session.call("bridge_step", json!({ "session": bcs, "op": "navigate", "url": "https://evil.example/" })).0, "the session stays on its site");
@@ -318,6 +322,7 @@ fn a_session_drives_the_persons_browser_one_checked_step_at_a_time() {
     let (_, text) = session.call("bridge_look", json!({ "session": bcs, "op": "screenshot", "wait_seconds": 0 }));
     let id = id_in(&text, "bbr-");
     let polled = host.send(json!({ "type": "poll_requests" }));
+    assert_eq!(polled["sessions"][0]["last"]["status"], "delivered");
     let requests = polled["requests"].as_array().unwrap();
     assert_eq!(requests[0]["request_kind"], "control_step", "steps first: {polled}");
     assert_eq!(
@@ -349,6 +354,8 @@ fn a_session_drives_the_persons_browser_one_checked_step_at_a_time() {
     assert_eq!(copied.len(), 1, "the screenshot is in the session's work folder");
     assert!(text.contains(copied[0].path().to_str().unwrap()), "{text}");
 
+    let completed = host.send(json!({"type":"poll_requests"}));
+    assert_eq!(completed["sessions"][0]["last"], json!({"tool":"bridge_look","op":"screenshot","status":"completed","pause_kind":null}));
     // A step waiting for the person (MFA) is paused, said so.
     let (_, text) = session.call("bridge_commit", json!({ "session": bcs, "op": "submit_form", "ref": "e7", "wait_seconds": 0 }));
     let id = id_in(&text, "bbr-");
@@ -356,7 +363,10 @@ fn a_session_drives_the_persons_browser_one_checked_step_at_a_time() {
     assert_eq!(host.send(json!({ "type": "respond_request", "request_id": id, "status": "paused", "error": "mfa_in_progress: passkey", "result": { "pause_kind": "mfa_in_progress" } }))["ok"], true);
     assert!(session.call("bridge_result", json!({ "id": id })).1.contains("paused, nothing was done: the person must finish the passkey or MFA"));
 
+    let paused = host.send(json!({"type":"poll_requests"}));
+    assert_eq!(paused["sessions"][0]["last"], json!({"tool":"bridge_commit","op":"submit_form","status":"paused","pause_kind":"mfa_in_progress"}));
     assert!(session.call("bridge_close", json!({ "session": bcs })).0);
+    assert_eq!(host.send(json!({"type":"poll_requests"}))["sessions"], json!([]));
     assert!(!session.call("bridge_look", json!({ "session": bcs, "op": "list_tabs" })).0, "a closed session takes no step");
 }
 

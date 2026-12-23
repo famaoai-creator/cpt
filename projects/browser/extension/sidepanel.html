@@ -9,8 +9,8 @@
   <body>
     <header class="masthead">
       <p class="eyebrow">CPT / BROWSER BRIDGE</p>
-      <h1>この Chrome を cpt につなぐ</h1>
-      <p class="subhead">接続・受信・送信が主仕事。手順の記録と再生は「手順」タブへ。</p>
+      <h1>AI のブラウザ操作</h1>
+      <p class="subhead">self の AI が、cpt で許された範囲で操作します。事前の手順記録は不要です。</p>
     </header>
 
     <nav class="tabs" aria-label="Browser Bridge sections">
@@ -25,7 +25,7 @@
           aria-controls="panel-live"
           tabindex="0"
         >
-          接続
+          状況
         </button>
         <button
           class="tab"
@@ -61,7 +61,7 @@
           aria-controls="panel-procedures"
           tabindex="-1"
         >
-          手順
+          記録
         </button>
       </div>
     </nav>
@@ -75,13 +75,30 @@
         aria-labelledby="tab-live"
         tabindex="0"
       >
-        <p class="section-kicker">CURRENT TAB</p>
+        <div class="session-heading">
+          <h2>操作セッション</h2>
+          <button id="session-refresh" class="secondary" type="button">更新</button>
+        </div>
+        <p id="poll-time" class="notice"></p>
+        <button id="review-requests" class="primary" type="button" hidden></button>
+        <div role="status" aria-atomic="false">
+          <p id="session-summary" class="notice">cpt に確認しています…</p>
+          <ul id="session-list"></ul>
+        </div>
+        <details class="panel-details">
+          <summary>AI に任せる範囲と終了方法</summary>
+          <p>self で AI に目的と対象サイトを伝えます。AI はサイトごとにセッションを開き、ページを確認しながら操作します。</p>
+          <p>cpt の接続設定で、閲覧（bridge_look）、通常操作（bridge_step）、購入・削除など（bridge_commit）を分けて指定します。</p>
+          <p>書き込みは autonomy.toml の規則で委任できます。判断待ちは cpt queue で確認します。サイト許可だけで cpt の権限は増えません。</p>
+          <p>終了するときは AI に bridge_close を依頼します。パネルを閉じても操作は続きます。</p>
+        </details>
+        <h2 class="tab-heading">サイト許可とタブ共有</h2>
         <div class="connection-card">
           <span id="connection-status" class="status-pill">未接続</span>
-          <h2 id="connection-title">タブを接続してください</h2>
+          <h2 id="connection-title">共有タブなし</h2>
           <p id="connection-origin">http(s) の通常タブだけを接続できます。</p>
           <p id="connection-summary" class="connection-summary">
-            未接続です。タブを接続すると、cpt からの操作を受けられます。
+            サイト許可やページ共有が必要なときに接続します。
           </p>
           <div class="button-row">
             <button id="connect-button" class="primary" type="button">このタブを接続</button>
@@ -91,8 +108,7 @@
           </div>
         </div>
         <p class="notice">
-          接続は現在のタブと origin に限定されます。初回は Side Panel
-          からサイトへのアクセスを一度許可してください。許可後はページ遷移でも継続できます。
+          接続を解除しても AI の操作セッションとサイト許可は残ります。サイト許可はブラウザの拡張機能設定で変更できます。
         </p>
         <div id="live-gate-banner" class="gate-banner is-empty" role="status" aria-live="polite">
           <p id="live-gate-banner-text" class="gate-banner-text"></p>
@@ -188,7 +204,7 @@
         <p class="section-kicker">FROM CPT</p>
         <h2>cpt からの依頼と人手対応</h2>
         <p>
-          cpt のセッションからの依頼（ページを読む、ローカル推論、お知らせ）と、セッションが操作中の手順がここに出ます。ページを読む依頼は「許可して応答」を押したときだけ応答します。cpt の承認待ちはここではなく、ターミナルの cpt queue で見て cpt act で決めます。
+          ページ共有の依頼は「許可して応答」で一度だけ共有します。AI の操作は「状況」、cpt の判断待ちはターミナルの cpt queue で確認できます。
         </p>
         <p id="inbox-status" class="ai-status">受信箱を確認しています…</p>
         <p id="inbox-live" class="visually-hidden" role="status" aria-live="polite"></p>
@@ -198,7 +214,7 @@
         <label class="toggle-row">
           <input id="local-infer-auto-toggle" type="checkbox" />
           <span
-            >ローカル推論依頼を自動応答（このブラウザを閉じるまで。ページ観測には適用しません）</span
+            >ローカル推論依頼を自動応答（パネルを開いている間のみ。設定はブラウザ終了まで保持し、ページ共有には適用しません）</span
           >
         </label>
         <h3 class="subsection-title" id="inbox-requests-heading">依頼</h3>
@@ -296,9 +312,9 @@
         hidden
       >
         <p class="section-kicker">REUSABLE PROCEDURES</p>
-        <h2>再利用手順の作成と実行</h2>
+        <h2>手動操作の記録と再生</h2>
         <p>
-          登録済み手順の照合、操作の記録、レビュー、実行です。日常のブラウザ操作は「接続」「受信」を使ってください。
+          同じ手順を自分で再生したい場合に使います。「状況」でタブを接続し、記録した操作を確認してから実行します。
         </p>
 
         <div class="proc-tabs" aria-label="手順のステップ">
@@ -513,7 +529,7 @@
           <p class="section-kicker">GOVERNED EXECUTION</p>
           <h3 class="subsection-title">次に何が起きるか</h3>
           <p id="handoff-status">
-            手順 → レビュー を確定すると、承認済み操作だけを含む handoff 下書きが準備されます。
+            記録 → レビュー を確定すると、承認済み操作だけを含む handoff 下書きが準備されます。
           </p>
           <ol id="handoff-steps" class="action-list"></ol>
           <div id="execution-inputs" class="execution-inputs" hidden>

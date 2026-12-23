@@ -116,7 +116,7 @@ button:focus-visible {
   background: #ece7dc;
 }
 .proc-tab-list {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .proc-tab {
   min-height: 32px;
@@ -638,4 +638,46 @@ footer.notice-busy::after {
    AI repair): never shown, whatever the script toggles. */
 [data-cpt-unsupported] {
   display: none !important;
+}
+
+.session-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.session-heading h2,
+#session-list p {
+  margin: 0;
+}
+#session-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+#session-list li {
+  display: grid;
+  gap: 6px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--forest);
+  border-radius: 10px;
+  background: var(--panel);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+#session-list small {
+  color: var(--muted);
+}
+#session-list .attention {
+  border-left-color: var(--orange);
+}
+.attention strong {
+  color: var(--red);
+}
+.tab-heading {
+  margin-top: 24px;
+  font-size: 16px;
 }

@@ -40,7 +40,6 @@ function bindAction(button, handler, options = {}) {
   });
 }
 
-const PRIMARY_TAB_STORAGE_KEY = 'browserBridgePrimaryTab';
 let lastGateNotice = '';
 // Structured inbox gates (APPR-04): kinds counted from request_kind / notify level /
 // approval gate_kind — never from notice text. Shown when no text gate is active.
@@ -780,7 +779,7 @@ async function assessRepairTarget() {
     ? '現在ページのsnapshotが記録時と異なります。候補は参考情報として確認し、修正操作を記録してください。' +
       coverage
     : result.decision === 'match' && selected
-      ? '候補を特定しました。自動適用はせず、修正操作の記録と手順 → レビュー を行ってください。' +
+      ? '候補を特定しました。自動適用はせず、修正操作の記録と記録 → レビュー を行ってください。' +
         coverage
       : result.decision === 'match'
         ? '一致判定ですが候補 index がありません。自動操作は行いません。' + coverage
@@ -875,7 +874,7 @@ function render(nextState) {
         ? '要サイト許可'
         : mfaGate
           ? '人手対応待ち'
-          : '操作可能';
+          : '接続中';
   elements.connectionStatus.classList.toggle(
     'is-connected',
     Boolean(connected) && !paused && !hostGate
@@ -883,16 +882,12 @@ function render(nextState) {
   elements.connectionStatus.classList.toggle('is-warn', hostGate || mfaGate || paused);
   elements.connectionTitle.textContent = connected
     ? connected.title || '名称のないタブ'
-    : 'タブを接続してください';
+    : '共有タブなし';
   elements.connectionOrigin.textContent = connected
     ? connected.origin
     : 'http(s) の通常タブだけを接続できます。';
   updateConnectionSummary(connected, gateText);
-  elements.connectButton.textContent = paused
-    ? 'このタブへ再接続'
-    : connected
-      ? '接続を更新'
-      : 'このタブを接続';
+  elements.connectButton.textContent = paused ? 'このタブへ再接続' : 'このタブを接続';
   elements.disconnectButton.disabled = !connected || Boolean(recording);
   elements.startRecordingButton.disabled = !connected || Boolean(recording);
   elements.resumeRecordingButton.disabled = !paused;
@@ -953,7 +948,7 @@ function renderHandoff(draft) {
   elements.procedureRegistration.hidden = !approved;
   elements.registerProcedureButton.disabled = !approved;
   // Disabled buttons swallow clicks silently — say why via tooltip.
-  const disabledReason = approved ? '' : '手順 → レビュー で下書きを確定すると押せます';
+  const disabledReason = approved ? '' : '記録 → レビュー で下書きを確定すると押せます';
   elements.copyDraftButton.title = disabledReason;
   elements.preflightButton.title = disabledReason;
   elements.requestExecutionButton.title =
@@ -969,9 +964,9 @@ function renderHandoff(draft) {
 
   if (!draft) {
     elements.handoffStatus.textContent =
-      '手順 → レビュー を確定すると、承認済み操作だけを含む handoff 下書きが準備されます。';
+      '記録 → レビュー を確定すると、承認済み操作だけを含む handoff 下書きが準備されます。';
     appendHandoffStep('1. 操作を記録', 'pending');
-    appendHandoffStep('2. 手順 → レビュー で承認または除外', 'pending');
+    appendHandoffStep('2. 記録 → レビュー で承認または除外', 'pending');
     appendHandoffStep('3. cpt preflight', 'blocked');
     return;
   }
@@ -979,9 +974,9 @@ function renderHandoff(draft) {
     elements.handoffStatus.textContent =
       draft.review?.status === 'rejected'
         ? 'この下書きは拒否済みです。実行・preflight には進みません。'
-        : '手順 → レビュー が未確定です。承認済み操作をまだ cpt へ渡しません。';
+        : '記録 → レビュー が未確定です。承認済み操作をまだ cpt へ渡しません。';
     appendHandoffStep(
-      '1. 手順 → レビュー を確定',
+      '1. 記録 → レビュー を確定',
       draft.review?.status === 'rejected' ? 'rejected' : 'pending'
     );
     appendHandoffStep('2. cpt preflight', 'blocked');
@@ -990,7 +985,7 @@ function renderHandoff(draft) {
 
   const highRisk = approvedActions.filter((action) => action.risk === 'high').length;
   elements.handoffStatus.textContent = `${approvedActions.length} 件の操作を承認済み（高リスク ${highRisk} 件）。Native Bridge 経由で preflight → 承認 → lease → Chrome 実行へ進みます。`;
-  appendHandoffStep('1. 手順 → レビュー 確定', 'completed');
+  appendHandoffStep('1. 記録 → レビュー 確定', 'completed');
   appendHandoffStep(
     `2. cpt preflight (${approvedActions.length} 操作)`,
     execution?.preflight ? 'completed' : 'ready'
@@ -1173,7 +1168,7 @@ async function copyApprovedDraft() {
     );
   } catch {
     showNotice(
-      'クリップボードへコピーできませんでした。手順 → レビュー の JSON 表示から確認してください。'
+      'クリップボードへコピーできませんでした。記録 → レビュー の JSON 表示から確認してください。'
     );
   }
 }
@@ -1279,13 +1274,6 @@ function selectTab(tabName, options = {}) {
   document
     .querySelectorAll('main > .panel')
     .forEach((panel) => setPanelActive(panel, panel.dataset.panel === name));
-  if (options.persist !== false) {
-    try {
-      chrome.storage.session.set({ [PRIMARY_TAB_STORAGE_KEY]: name });
-    } catch (_) {
-      /* session storage may be unavailable in tests */
-    }
-  }
   if (options.focusTab) {
     const active = tabButtons.find((tab) => tab.dataset.tab === name);
     active?.focus();
@@ -1364,7 +1352,7 @@ function updateConnectionSummary(connected, noticeText = '') {
   const text = String(noticeText || lastGateNotice || '');
   if (!connected) {
     elements.connectionSummary.textContent =
-      '未接続です。タブを接続すると、cpt からの操作を受けられます。';
+      'サイト許可やページ共有が必要なときに接続します。';
     return;
   }
   if (isHostPermissionGate(text)) {
@@ -1374,10 +1362,10 @@ function updateConnectionSummary(connected, noticeText = '') {
   }
   if (isMfaOrHandoffGate(text)) {
     elements.connectionSummary.textContent =
-      '人手対応待ち: OS のパスキー／MFA を完了し、受信タブの resume 案内を確認してください。';
+      '端末でパスキーや多要素認証を完了してください。';
     return;
   }
-  elements.connectionSummary.textContent = `${connected.origin} に接続中。受信の依頼や control 操作を受けられます。`;
+  elements.connectionSummary.textContent = `${connected.origin}  に接続中。ページ共有の依頼には「受信」で応答できます。`;
 }
 
 // ---------------------------------------------------------------------------
@@ -1426,40 +1414,98 @@ function connectMailboxPort() {
     setTimeout(connectMailboxPort, 2_000);
     return;
   }
-  mailboxPort.onMessage.addListener((message) => {
+  const port = mailboxPort;
+  // On every reconnect, get a full snapshot before trusting timestamp-only updates.
+  let synced = false;
+  chrome.runtime.sendMessage({ type: 'bridge:get-inbox' })
+    .then((response) => {
+      if (port !== mailboxPort || synced) return;
+      synced = Boolean(response?.ok && response.inbox);
+      renderInbox(synced ? response.inbox : { lastError: true });
+    })
+    .catch(() => {
+      if (port === mailboxPort && !synced) renderInbox({ lastError: true });
+    });
+  port.onMessage.addListener((message) => {
+    if (message?.type === 'bridge:poll-confirmed' && synced && inboxState) {
+      renderInbox({ ...inboxState, lastPolledAt: message.lastPolledAt });
+    }
     if (message?.type === 'bridge:inbox-changed') {
+      synced = true;
       renderInbox(message.inbox, message.newIds || []);
     }
   });
   // The service worker may be restarted by Chrome; reconnect so fast polling
   // resumes while this panel stays open.
-  mailboxPort.onDisconnect.addListener(() => {
+  port.onDisconnect.addListener(() => {
     mailboxPort = null;
+    renderInbox({ lastError: true });
     setTimeout(connectMailboxPort, 1_000);
   });
 }
 
-let inboxPreferredOnce = false;
+const reviewRequests = document.querySelector('#review-requests');
+reviewRequests.addEventListener('click', () => selectTab('inbox', { focusTab: true }));
+bindAction(document.querySelector('#session-refresh'), () => invokeInbox('bridge:poll-inbox'), {
+  busyLabel: '確認中…',
+});
+
+let sessionSignature;
+let currentSnapshot = false;
+let nextSessionExpiry = Infinity;
+function renderSessions(inbox) {
+  const now = Date.now();
+  nextSessionExpiry = Math.min(...(inbox.sessions || []).map((s) => Date.parse(s?.expires_at)).filter((ms) => ms > now));
+  const view = InboxModel.sessionView(inbox, now);
+  const signature = InboxModel.stableSignature(view);
+  if (signature === sessionSignature) return;
+  sessionSignature = signature;
+  document.querySelector('#session-summary').textContent = view.summary;
+  document.querySelector('#session-list').replaceChildren(...view.cards.map((card) => {
+    const item = document.createElement('li');
+    if (card.hint) item.className = 'attention';
+    for (const [tag, text] of [['b', card.origin], ['p', '目的　' + card.purpose], ['small', card.deadline],
+      ['p', card.step], ['strong', card.hint]]) {
+      if (!text) continue;
+      const node = document.createElement(tag);
+      node.textContent = text;
+      item.append(node);
+    }
+    return item;
+  }));
+}
 
 function renderInbox(inbox, newIds = []) {
   if (!inbox) return;
   inboxState = inbox;
-  const requests = (inbox.requests || []).filter((item) => !InboxModel.isExpired(item));
-  const count = InboxModel.badgeCount(requests);
+  currentSnapshot = InboxModel.isCurrent(inbox);
+  const requests = currentSnapshot
+    ? InboxModel.panelRequests(inbox.requests).filter((item) => !InboxModel.isExpired(item))
+    : [];
+  const count = InboxModel.badgeCount(requests, inbox.localInferAuto);
   elements.inboxTabCount.textContent = count > 0 ? String(count) : '';
   if (count > 0) elements.inboxTabCount.setAttribute('aria-label', `要対応 ${count} 件`);
   else elements.inboxTabCount.removeAttribute('aria-label');
-  // Prefer 受信 on first paint when there is already something to decide.
-  if (!inboxPreferredOnce && count > 0) {
-    inboxPreferredOnce = true;
-    selectTab('inbox', { persist: true });
-  }
+  renderSessions(inbox);
+  reviewRequests.hidden = !count;
+  reviewRequests.textContent = '受信で依頼を確認（' + count + ' 件）';
   elements.localInferAutoToggle.checked = inbox.localInferAuto === true;
+  elements.localInferAutoToggle.disabled = !currentSnapshot;
+  const checked = inbox.lastPolledAt
+    ? '最終確認 ' + new Date(inbox.lastPolledAt).toLocaleTimeString('ja-JP')
+    : '';
+  document.querySelector('#poll-time').textContent = inbox.lastError ? '' : checked;
   elements.inboxStatus.textContent = inbox.lastError
-    ? `受信箱を確認できません: ${inbox.lastError}`
-    : inbox.lastPolledAt
-      ? `最終確認: ${new Date(inbox.lastPolledAt).toLocaleTimeString('ja-JP')}`
-      : '受信箱を確認しています…';
+    ? '受信できません。cpt-browser host の登録と起動を確認してください。'
+    : currentSnapshot ? checked : '最新の依頼を確認しています…';
+  elements.inboxRequests.hidden = !currentSnapshot;
+  elements.inboxEmpty.hidden = !currentSnapshot || requests.length > 0;
+  if (currentSnapshot) {
+    const live = new Set(requests.map((item) => item.request_id));
+    for (const id of localInferAutoAttempted) {
+      if (!live.has(id)) localInferAutoAttempted.delete(id);
+    }
+  }
 
   const requestsSignature = InboxModel.stableSignature(
     requests.map((item) => [item.request_id, item.status])
@@ -1467,7 +1513,6 @@ function renderInbox(inbox, newIds = []) {
   if (requestsSignature !== renderedRequestsSignature) {
     renderedRequestsSignature = requestsSignature;
     elements.inboxRequests.replaceChildren(...requests.map(inboxRequestCard));
-    elements.inboxEmpty.hidden = requests.length > 0;
   }
   // Approvals ride along on every poll; rebuild only when they changed.
   const approvalsSignature =
@@ -1817,7 +1862,8 @@ setInterval(() => {
     node.textContent = `期限: ${label}`;
     if (label === '期限切れ') expired = true;
   });
-  if (expired && inboxState) renderInbox(inboxState);
+  if (inboxState && (expired || currentSnapshot !== InboxModel.isCurrent(inboxState))) renderInbox(inboxState);
+  else if (Date.now() >= nextSessionExpiry) renderSessions(inboxState);
 }, 1_000);
 
 // ---------------------------------------------------------------------------
@@ -1875,7 +1921,7 @@ bindAction(
   elements.sendLoadPageButton,
   async () => {
     const origin = state.current?.connected?.origin;
-    if (!origin) throw new Error('先に接続タブから現在のページを接続してください。');
+    if (!origin) throw new Error('先に「状況」タブから現在のページを接続してください。');
     const source = await getRedactedAiPageSource();
     receiveSendDraft(
       {
@@ -1945,7 +1991,7 @@ function renderSendResult(result) {
       const open = document.createElement('button');
       open.type = 'button';
       open.className = 'secondary';
-      open.textContent = '手順タブで続ける';
+      open.textContent = '「記録」タブで続ける';
       open.addEventListener('click', () => openProcedures('record'));
       box.append(detail, open);
     }
@@ -2032,28 +2078,6 @@ setInterval(() => {
     // reconnect happens on disconnect
   }
 }, 20_000);
-
-async function restorePrimaryTab() {
-  try {
-    const stored = await chrome.storage.session.get(PRIMARY_TAB_STORAGE_KEY);
-    const name = stored?.[PRIMARY_TAB_STORAGE_KEY];
-    if (PRIMARY_TABS.has(name)) {
-      selectTab(name, { persist: false });
-      return;
-    }
-  } catch (_) {
-    /* ignore */
-  }
-  selectTab('live', { persist: false });
-}
-
-void restorePrimaryTab()
-  .then(() =>
-    chrome.runtime.sendMessage({ type: 'bridge:get-inbox' }).then((response) => {
-      if (response?.ok) renderInbox(response.inbox);
-    })
-  )
-  .catch(() => undefined);
 
 chrome.runtime
   .sendMessage({ type: 'bridge:get-send-draft' })

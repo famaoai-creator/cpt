@@ -264,7 +264,7 @@ async function inspectCurrentPage() {
   const state = await loadState();
   const tabId = state.connected?.tabId;
   if (tabId === undefined || tabId === null) {
-    throw new Error('先に 接続タブから現在のページを接続してください。');
+    throw new Error('先に「状況」タブから現在のページを接続してください。');
   }
   const result = await chrome.tabs.sendMessage(tabId, { type: 'bridge:inspect-page' });
   if (!result?.ok) throw new Error(result?.error || 'ページの解析に失敗しました。');
@@ -279,7 +279,7 @@ async function getAiPageSource() {
   const state = await loadState();
   const tabId = state.connected?.tabId;
   if (tabId === undefined || tabId === null) {
-    throw new Error('先に 接続タブから現在のページを接続してください。');
+    throw new Error('先に「状況」タブから現在のページを接続してください。');
   }
   const source = await chrome.tabs.sendMessage(tabId, { type: 'bridge:get-ai-page-source' });
   if (!source?.ok) throw new Error(source?.error || 'ページ内容を取得できませんでした。');
@@ -290,7 +290,7 @@ async function getAiTargetCandidates() {
   const state = await loadState();
   const tabId = state.connected?.tabId;
   if (tabId === undefined || tabId === null) {
-    throw new Error('先に 接続タブから現在のページを接続してください。');
+    throw new Error('先に「状況」タブから現在のページを接続してください。');
   }
   const candidates = await chrome.tabs.sendMessage(tabId, {
     type: 'bridge:get-ai-target-candidates',
@@ -342,7 +342,7 @@ async function ensureConnectedToOrigin(targetOrigin) {
   }
   if (!(await hasHostAccess([targetOrigin]))) {
     throw new Error(
-      'サイトへのアクセス許可がありません。もう一度ボタンを押して許可するか、接続タブの「このタブを接続」から許可してください。'
+      'サイトへのアクセス許可がありません。もう一度ボタンを押して許可するか、「状況」タブの「このタブを接続」から許可してください。'
     );
   }
   const tabs = await chrome.tabs.query({});
@@ -1251,7 +1251,7 @@ async function promoteProcedure(procedureId, intentPhrases) {
   const state = await loadState();
   const draft = state.lastDraft;
   if (draft?.review?.status !== 'approved') {
-    throw new Error('承認済みの下書きがありません。先に手順 → レビュー を確定してください。');
+    throw new Error('承認済みの下書きがありません。先に記録 → レビュー を確定してください。');
   }
   const response = await callNativeHost({
     type: 'promote_procedure',
@@ -1343,7 +1343,7 @@ async function applyRepair(procedureId) {
   if (!repair || repair.procedure_id !== procedureId)
     throw new Error('対象の修復対象が見つかりません。');
   if (draft?.review?.status !== 'approved')
-    throw new Error('承認済みの修正記録がありません。先に手順 → レビュー を確定してください。');
+    throw new Error('承認済みの修正記録がありません。先に記録 → レビュー を確定してください。');
 
   // 1. Persist the corrective recording into the allowlisted store.
   const saved = await callNativeHost({ type: 'save_recording', recording: draft });
@@ -1968,7 +1968,9 @@ function emptyInbox() {
 
 async function loadInbox() {
   const stored = await chrome.storage.session.get(INBOX_KEY);
-  return { ...emptyInbox(), ...(stored[INBOX_KEY] || {}) };
+  const inbox = { ...emptyInbox(), ...(stored[INBOX_KEY] || {}) };
+  inbox.requests = Inbox.panelRequests(inbox.requests);
+  return inbox;
 }
 
 async function saveInbox(inbox) {
@@ -1977,7 +1979,9 @@ async function saveInbox(inbox) {
 
 function publicInbox(inbox) {
   return {
-    requests: inbox.requests,
+    sessions: inbox.sessions ?? null,
+    sessionsIncomplete: inbox.sessionsIncomplete === true,
+    requests: Inbox.panelRequests(inbox.requests),
     approvals: inbox.approvals,
     approvalsSignature: inbox.approvalsSignature,
     approvalsUnavailable: Boolean(inbox.approvalsUnavailable),
@@ -1988,7 +1992,8 @@ function publicInbox(inbox) {
 }
 
 async function updateBadge(inbox) {
-  const count = Inbox.badgeCount(inbox.requests);
+  const count = Inbox.badgeCount(inbox.requests, inbox.localInferAuto && sidePanelPorts.size > 0)
+    + Inbox.pausedCount(inbox);
   try {
     await chrome.action.setBadgeText({ text: count > 0 ? String(count) : '' });
     if (count > 0) await chrome.action.setBadgeBackgroundColor({ color: '#174b3b' });
@@ -2078,7 +2083,7 @@ async function pollMailbox() {
   } catch (error) {
     response = { ok: false, error: errorText(error) };
   }
-  inbox.lastPolledAt = new Date(now).toISOString();
+  inbox.lastPolledAt = new Date().toISOString();
 
   if (!response?.ok) {
     const lastError = String(response?.error || '受信箱を確認できませんでした。').slice(0, 500);
@@ -2092,7 +2097,7 @@ async function pollMailbox() {
   }
 
   const dismissed = new Set(inbox.dismissed);
-  const requests = (Array.isArray(response.requests) ? response.requests : [])
+  const delivered = (Array.isArray(response.requests) ? response.requests : [])
     .filter(
       (item) =>
         Inbox.isValidRequestId(item?.request_id) &&
@@ -2103,6 +2108,9 @@ async function pollMailbox() {
         !dismissed.has(item.request_id)
     )
     .slice(0, 50);
+  // A control step may contain a lease and form values. Keep it only in
+  // this worker invocation, never in storage, signatures or panel messages.
+  const requests = Inbox.panelRequests(delivered);
   const approvals = (Array.isArray(response.approvals) ? response.approvals : []).slice(0, 20);
   const requestsSignature = Inbox.stableSignature(requests);
   const approvalsSignature = Inbox.stableSignature(approvals);
@@ -2121,6 +2129,12 @@ async function pollMailbox() {
     .filter((item) => !liveIds.has(item.request_id))
     .forEach((item) => clearToast(item.request_id));
 
+  const sessions = Array.isArray(response.sessions) ? response.sessions.slice(0, 20) : null;
+  const incomplete = response.sessions_incomplete === true;
+  const sessionsChanged = Inbox.stableSignature(sessions) !== Inbox.stableSignature(inbox.sessions)
+    || incomplete !== inbox.sessionsIncomplete;
+  inbox.sessions = sessions;
+  inbox.sessionsIncomplete = incomplete;
   inbox.requests = requests;
   inbox.approvals = approvals;
   inbox.requestsSignature = requestsSignature;
@@ -2131,22 +2145,29 @@ async function pollMailbox() {
   inbox.dismissed = [...dismissed].filter((id) => notified.has(id)).slice(-200);
   await saveInbox(inbox);
   await updateBadge(inbox);
-  if (requestsChanged || approvalsChanged || errorChanged) {
+  if (requestsChanged || approvalsChanged || sessionsChanged || errorChanged) {
     notifyInboxChanged(
       inbox,
       fresh.map((item) => item.request_id),
       approvalsChanged
     );
+  } else {
+    postToSidePanels({ type: 'bridge:poll-confirmed', lastPolledAt: inbox.lastPolledAt });
   }
-  // control_step requests execute under their session lease without a panel
-  // click — drain them after the inbox snapshot is saved (each response
-  // removes its own item via sendRequestResponse).
-  await drainControlSteps(requests);
+  await drainControlSteps(delivered);
   return { inbox: publicInbox(inbox) };
 }
 
+// Collapse timer and native hints while a slow poll or step holds the lock.
+let queuedPoll;
 function schedulePoll() {
-  return withInboxLock(pollMailbox).catch(() => undefined);
+  if (!queuedPoll) {
+    queuedPoll = withInboxLock(() => {
+      queuedPoll = null;
+      return pollMailbox();
+    }).catch(() => undefined);
+  }
+  return queuedPoll;
 }
 
 // ---------------------------------------------------------------------------
@@ -2227,6 +2248,7 @@ async function handleInboxMessage(message) {
       const inbox = await loadInbox();
       inbox.localInferAuto = message.enabled === true;
       await saveInbox(inbox);
+      await updateBadge(inbox);
       notifyInboxChanged(inbox);
       return { inbox: publicInbox(inbox) };
     }
@@ -2360,7 +2382,9 @@ async function registerCredentialCapture(message) {
     30_000
   );
   if (!response?.ok) {
-    if (REMOVE_ON_HOST_CODES.has(response?.code)) await removeInboxItem(item.request_id);
+    if (item.request_kind !== 'control_step' && REMOVE_ON_HOST_CODES.has(response?.code)) {
+      await removeInboxItem(item.request_id);
+    }
     throw new Error(response?.error || '認証情報を密封ストアへ保存できませんでした。');
   }
   const inbox = await removeInboxItem(item.request_id);
@@ -2391,9 +2415,12 @@ async function sendRequestResponse(item, wire) {
   }
   const response = await callNativeHost(payload, 30_000);
   if (!response?.ok) {
-    if (REMOVE_ON_HOST_CODES.has(response?.code)) await removeInboxItem(item.request_id);
+    if (item.request_kind !== 'control_step' && REMOVE_ON_HOST_CODES.has(response?.code)) {
+      await removeInboxItem(item.request_id);
+    }
     throw new Error(response?.error || '応答を cpt に送信できませんでした。');
   }
+  if (item.request_kind === 'control_step') return;
   const inbox = await removeInboxItem(item.request_id);
   return {
     inbox: publicInbox(inbox),
@@ -2509,7 +2536,7 @@ async function buildObserveResponse(item) {
   const state = await loadState();
   if (state.connected?.tabId !== tab.id || state.connected?.origin !== origin) {
     throw new Error(
-      '観測できるのは 接続タブで接続中の現在タブだけです。対象のタブを開いて接続してから許可してください。'
+      '観測できるのは「状況」タブで接続中の現在タブだけです。対象のタブを開いて接続してから許可してください。'
     );
   }
   const allowed = Array.isArray(item.payload?.allowed_origins) ? item.payload.allowed_origins : [];
@@ -2587,6 +2614,19 @@ function controlCanonicalOrigin(value) {
   }
 }
 
+function onControlSite(tab, origin) {
+  return controlCanonicalOrigin(tab?.url) === origin &&
+    (!tab.pendingUrl || controlCanonicalOrigin(tab.pendingUrl) === origin);
+}
+
+function assertControlSite(tab, origin) {
+  if (!onControlSite(tab, origin)) throw new Error('対象タブが操作セッションのサイトから移動しました。');
+}
+
+function controlTabInfo(tab) {
+  return { id: tab.id, url: scrubLine(linkTarget(tab.url), 300), title: scrubLine(tab.title, 200) };
+}
+
 async function controlBoundTab(sessionId, origin) {
   const state = await loadState();
   const entry = state.controlSessions?.[sessionId];
@@ -2597,26 +2637,21 @@ async function controlBoundTab(sessionId, origin) {
   } catch {
     return null; // tab closed — caller may bind a new one via select_tab/open_tab
   }
-  const tabOrigin = controlCanonicalOrigin(tab.pendingUrl || tab.url);
-  if (tabOrigin && tabOrigin !== origin) {
-    throw new Error(
-      `control tab navigated from ${origin} to ${tabOrigin}; the session refuses to follow`
-    );
-  }
+  if (entry.origin !== origin) throw new Error('操作セッションのサイトが一致しません。');
+  assertControlSite(tab, origin);
   return tab;
 }
 
 async function bindControlTab(sessionId, origin, tab) {
-  const tabOrigin = controlCanonicalOrigin(tab.url);
-  if (tabOrigin !== origin) {
-    throw new Error(`tab origin ${tabOrigin || '(none)'} does not match session origin ${origin}`);
-  }
-  const state = await loadState();
-  state.controlSessions = {
-    ...(state.controlSessions || {}),
-    [sessionId]: { tabId: tab.id, origin, bound_at: new Date().toISOString() },
-  };
-  await saveState(state);
+  assertControlSite(tab, origin);
+  return withStateLock(async () => {
+    const state = await loadState();
+    state.controlSessions = {
+      ...(state.controlSessions || {}),
+      [sessionId]: { tabId: tab.id, origin, bound_at: new Date().toISOString() },
+    };
+    await saveState(state);
+  });
 }
 
 async function requireControlTab(sessionId, origin) {
@@ -2629,12 +2664,8 @@ async function requireControlTab(sessionId, origin) {
   return tab;
 }
 
-/**
- * One-shot origin readiness for interactive control.
- * If optional host access was already granted (Side Panel once), inject + sync
- * Live `connected` without another panel click. Never calls permissions.request
- * from the service worker (Chrome requires a user gesture for first grant).
- */
+// Control sessions have their own binding. Never replace the person's sharing
+// or recording tab as a side effect of an autonomous step.
 async function ensureControlOriginReady(tab, origin) {
   if (!(await hasHostAccess([origin]))) {
     const err = new Error(
@@ -2643,12 +2674,9 @@ async function ensureControlOriginReady(tab, origin) {
     err.code = 'need_host_permission';
     throw err;
   }
+  assertControlSite(await chrome.tabs.get(tab.id), origin);
   await ensureContentScript(tab.id);
-  try {
-    await connectTab(tab);
-  } catch (_) {
-    // Live-state sync is best-effort; content script readiness is what page ops need.
-  }
+  assertControlSite(await chrome.tabs.get(tab.id), origin);
 }
 
 // Binary payloads (screenshots, downloads) do not fit the 64KB mailbox
@@ -2707,7 +2735,7 @@ async function executeControlStep(item) {
           result.origin_ready = false;
           result.origin_ready_error = errorText(error).slice(0, 200);
         }
-        result.tab = { id: settled.id, url: settled.url, title: settled.title };
+        result.tab = controlTabInfo(settled);
         break;
       }
       case 'navigate': {
@@ -2727,18 +2755,14 @@ async function executeControlStep(item) {
           result.origin_ready = false;
           result.origin_ready_error = errorText(error).slice(0, 200);
         }
-        result.tab = { id: settled.id, url: settled.url, title: settled.title };
+        result.tab = controlTabInfo(settled);
         break;
       }
       case 'list_tabs': {
-        const tabs = await chrome.tabs.query({});
+        const tabs = (await chrome.tabs.query({})).filter((tab) => onControlSite(tab, origin));
         const entry = (await loadState()).controlSessions?.[sessionId];
         const isSessionPopup = (tab) =>
-          entry?.origin === origin &&
-          typeof entry.tabId === 'number' &&
-          tab.openerTabId === entry.tabId &&
-          controlCanonicalOrigin(tab.url) === origin &&
-          (!tab.pendingUrl || controlCanonicalOrigin(tab.pendingUrl) === origin);
+          entry?.origin === origin && typeof entry.tabId === 'number' && tab.openerTabId === entry.tabId;
         // Surface relevant popups first. Chrome's opener ID is a hint scoped
         // to this session, not a grant or a reason to switch tabs automatically.
         const ordered = [
@@ -2746,9 +2770,7 @@ async function executeControlStep(item) {
           ...tabs.filter((tab) => !isSessionPopup(tab)),
         ];
         result.tabs = ordered.slice(0, 50).map((tab) => ({
-          id: tab.id,
-          url: scrubLine(String(tab.url || ''), 300),
-          title: scrubLine(String(tab.title || ''), 200),
+          ...controlTabInfo(tab),
           active: tab.active === true,
           ...(isSessionPopup(tab) ? { popup_from_session: true } : {}),
         }));
@@ -2759,18 +2781,10 @@ async function executeControlStep(item) {
           throw new Error('select_tab には tab_id が必要です（list_tabs で確認）。');
         }
         const tab = await chrome.tabs.get(step.tab_id);
-        const assertTabOrigin = (candidate) => {
-          if (
-            controlCanonicalOrigin(candidate?.url) !== origin ||
-            (candidate.pendingUrl && controlCanonicalOrigin(candidate.pendingUrl) !== origin)
-          ) {
-            throw new Error('Selected tab is outside the approved browser-control session origin.');
-          }
-        };
-        assertTabOrigin(tab);
+        assertControlSite(tab, origin);
         await waitForTabComplete(tab.id);
         const settled = await chrome.tabs.get(tab.id);
-        assertTabOrigin(settled);
+        assertControlSite(settled, origin);
         await chrome.tabs.update(settled.id, { active: true });
         await bindControlTab(sessionId, origin, settled);
         try {
@@ -2780,16 +2794,25 @@ async function executeControlStep(item) {
           result.origin_ready = false;
           result.origin_ready_error = errorText(error).slice(0, 200);
         }
-        result.tab = { id: settled.id, url: settled.url, title: settled.title };
+        result.tab = controlTabInfo(settled);
         break;
       }
       case 'screenshot': {
         const bound = await requireControlTab(sessionId, origin);
         await chrome.tabs.update(bound.id, { active: true });
+        const checkActive = async () => {
+          const current = await chrome.tabs.get(bound.id);
+          assertControlSite(current, origin);
+          if (!current.active || current.windowId !== bound.windowId) {
+            throw new Error('撮影対象のタブが切り替わりました。画像は保存しません。');
+          }
+        };
+        await checkActive();
         const dataUrl = await chrome.tabs.captureVisibleTab(bound.windowId, {
           format: 'jpeg',
           quality: 70,
         });
+        await checkActive();
         const dataB64 = String(dataUrl || '').split(',')[1] || '';
         if (!dataB64) throw new Error('スクリーンショットの取得に失敗しました。');
         const stored = await storeControlArtifact(
@@ -2806,10 +2829,13 @@ async function executeControlStep(item) {
         await ensureControlOriginReady(bound, origin);
         const candidates = await chrome.tabs.sendMessage(bound.id, {
           type: 'bridge:get-ai-target-candidates',
+          expectedOrigin: origin,
         });
         const source = await chrome.tabs.sendMessage(bound.id, {
           type: 'bridge:get-ai-page-source',
+          expectedOrigin: origin,
         });
+        if (candidates?.ok === false) throw new Error('操作対象を取得できません。');
         if (source?.ok === false)
           throw new Error(source.error || 'スナップショットに失敗しました。');
         result.snapshot = {
@@ -2846,6 +2872,7 @@ async function executeControlStep(item) {
         };
         const outcome = await chrome.tabs.sendMessage(bound.id, {
           type: 'bridge:execute-step',
+          expectedOrigin: origin,
           step: contentStep,
           value: step.op === 'fill_ref' ? (step.value ?? null) : null,
         });
@@ -2960,6 +2987,7 @@ async function drainControlSteps(requests) {
   );
   if (control.length > 0) noteControlActivity();
   for (const item of control) {
+    if (Inbox.isExpired(item)) continue;
     ranControlSteps.add(item.request_id);
     if (ranControlSteps.size > 500) ranControlSteps.delete(ranControlSteps.values().next().value);
     try {
@@ -3201,7 +3229,7 @@ async function probeConnectedTabWebMcp() {
   const state = await loadState();
   const tabId = state.connected?.tabId;
   if (tabId === undefined || tabId === null) {
-    throw new Error('先に 接続タブから現在のページを接続してください。');
+    throw new Error('先に「状況」タブから現在のページを接続してください。');
   }
   return { webmcp: await probeTabWebMcp(tabId) };
 }
@@ -3272,7 +3300,7 @@ async function submitInspection(pairingCode) {
   const state = await loadState();
   const connectedOrigin = state.connected?.origin;
   if (!connectedOrigin) {
-    throw new Error('先に 接続タブから現在のページを接続してください。');
+    throw new Error('先に「状況」タブから現在のページを接続してください。');
   }
   const { inspection } = await inspectCurrentPage();
   const built = Inbox.buildSubmitInspectionPayload(inspection, scrubber(), pairingCode);
@@ -3403,7 +3431,7 @@ chrome.runtime.onConnect.addListener((port) => {
   sidePanelPorts.add(port);
   port.onDisconnect.addListener(() => {
     sidePanelPorts.delete(port);
-    if (sidePanelPorts.size === 0) stopFastPoll();
+    if (sidePanelPorts.size === 0 && Date.now() >= controlFastPollUntil) stopFastPoll();
   });
   // Keep-alive pings from the panel need no reply.
   port.onMessage.addListener(() => undefined);
