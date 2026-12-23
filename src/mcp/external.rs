@@ -42,12 +42,80 @@ struct Live {
     label: Label,
 }
 
-fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
+fn read_only_ann() -> Value {
+    json!({
+        "readOnlyHint": true,
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+    })
+}
+
+fn local_write_ann() -> Value {
+    json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+    })
+}
+
+/// Drafts something that leaves cpt once it is decided: adds only.
+fn external_draft_ann() -> Value {
+    json!({
+        "readOnlyHint": false,
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+    })
+}
+
+/// May change or remove what exists: an agent's run in the compartment, or a connector's write.
+fn external_action_ann() -> Value {
+    json!({
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": true,
+    })
+}
+
+fn tool(name: &str, description: &str, props: Value, required: &[&str], annotations: Value) -> Value {
     json!({
         "name": name,
         "description": description,
         "inputSchema": { "type": "object", "properties": props, "required": required },
+        "annotations": annotations,
     })
+}
+
+fn bundled_skill_entry() -> (cpt_adapter::external_clients::BundledSkill, String, Value) {
+    let skill = cpt_adapter::external_clients::bundled_skill();
+    let sha256 = format!("sha256:{}", crate::audit::sha256_hex(skill.content.as_bytes()));
+    let entry = json!({
+        "uri": skill.uri,
+        "frontmatter": { "name": skill.name, "description": skill.description },
+        "resources": [{ "uri": skill.uri, "digest": sha256, "size": skill.content.len() }],
+    });
+    (skill, sha256, entry)
+}
+
+fn server_info() -> Value {
+    json!({ "name": "cpt-external", "version": env!("CARGO_PKG_VERSION") })
+}
+
+fn with_modern_meta(mut result: Value, is_modern: bool, cacheable: bool) -> Value {
+    if is_modern {
+        if let Some(obj) = result.as_object_mut() {
+            obj.insert("resultType".into(), json!("complete"));
+            obj.insert("_meta".into(), json!({ cpt_adapter::mcp::MCP_META_SERVER_INFO: server_info() }));
+            if cacheable {
+                obj.insert("ttlMs".into(), json!(0));
+                obj.insert("cacheScope".into(), json!("private"));
+            }
+        }
+    }
+    result
 }
 
 impl ExternalServer {
@@ -156,11 +224,13 @@ impl ExternalServer {
                      Use scope_status to inspect permissions and do_plan to plan work without changing files. \
                      When direct egress is refused and mode allows delegation, use delegate to run tasks inside cpt's confined session; \
                      answers carrying disallowed origins or held by the send filter are withheld. \
-                     This bridge never carries person authority (no shell, terminals, talk, label changes, or approvals).",
+                     This bridge never carries person authority (no shell, terminals, talk, label changes, or approvals). \
+                     The operating guide is also served via MCP resources/read and skills/get at {}.",
                     g.compartment,
                     g.id,
                     g.destination,
                     g.mode.as_str(),
+                    cpt_adapter::external_clients::SKILL_URI,
                 )
             }
             Err(e) => format!("cpt external MCP bridge is unavailable: {e}"),
@@ -179,6 +249,7 @@ impl ExternalServer {
                 "Inspect this external client grant: compartment, destination, role, mode, expiry, whether direct egress is allowed, and available delegation LLMs.",
                 json!({}),
                 &[],
+                read_only_ann(),
             ),
             tool(
                 "do_plan",
@@ -191,6 +262,7 @@ impl ExternalServer {
                     "lang": { "type": "string", "enum": ["ja", "en"] }
                 }),
                 &[],
+                read_only_ann(),
             ),
         ];
         if live.grant.mode.allows_delegate() {
@@ -207,6 +279,7 @@ impl ExternalServer {
                     "timeout_seconds": { "type": "integer", "description": "10 to 600, default 300" }
                 }),
                 &["task"],
+                external_action_ann(),
             ));
         }
         if live.grant.mode.allows_tools() {
@@ -216,30 +289,35 @@ impl ExternalServer {
                     "Text of a document or image (PDF, Word, PowerPoint, Excel, HTML, text; images by OCR). Returning the text is gated as egress to this grant's destination.",
                     json!({ "path": path }),
                     &["path"],
+                    read_only_ann(),
                 ),
                 tool(
                     "listen",
                     "Transcript of an audio or video file. Returning the transcript is gated as egress to this grant's destination.",
                     json!({ "path": path }),
                     &["path"],
+                    read_only_ann(),
                 ),
                 tool(
                     "list",
                     "List visible files and folders under a readable directory in this compartment (depth 1-8, default 3). Gated as egress to this grant's destination.",
                     json!({ "path": path, "depth": { "type": "integer" } }),
                     &[],
+                    read_only_ann(),
                 ),
                 tool(
                     "search",
                     "Bounded literal search within this compartment's visible files. Returns up to 40 snippets if egress to this grant's destination is allowed for the scope and matched files.",
                     json!({ "path": path, "query": note }),
                     &["path", "query"],
+                    read_only_ann(),
                 ),
                 tool(
                     "inspect",
                     "Metadata of a file in this compartment (bytes, sha256, BOM, UTF-8 validity, line endings) without its text. Gated as egress to this grant's destination.",
                     json!({ "path": path }),
                     &["path"],
+                    read_only_ann(),
                 ),
                 tool(
                     "definitions",
@@ -250,12 +328,14 @@ impl ExternalServer {
                         "compartment": { "type": "string", "description": "this compartment (default) or common" }
                     }),
                     &[],
+                    read_only_ann(),
                 ),
                 tool(
                     "knowledge_health",
                     "Knowledge health and hygiene summary for this compartment. Gated as egress to this grant's destination.",
                     json!({}),
                     &[],
+                    read_only_ann(),
                 ),
                 tool(
                     "decisions",
@@ -267,38 +347,44 @@ impl ExternalServer {
                         "known_at": { "type": "string" }
                     }),
                     &[],
+                    read_only_ann(),
                 ),
                 tool(
                     "raise_issue",
                     "Raise an issue in this compartment's decisions ledger (does not decide it).",
                     json!({ "case": { "type": "string" }, "title": { "type": "string" }, "subject": { "type": "string" }, "ref": { "type": "string" } }),
                     &["case", "title"],
+                    local_write_ann(),
                 ),
                 tool(
                     "propose_decision",
                     "Propose a value for an issue in this compartment's decisions ledger (only a person or rule decides).",
                     json!({ "case": { "type": "string" }, "issue": { "type": "string" }, "value": { "description": "text or JSON" }, "reason": { "type": "string" } }),
                     &["case", "issue", "value", "reason"],
+                    local_write_ann(),
                 ),
-                tool("work_list", "List work items in this compartment.", json!({}), &[]),
-                tool("work_show", "Show one work item with its criteria and evidence.", json!({ "id": id }), &["id"]),
+                tool("work_list", "List work items in this compartment.", json!({}), &[], read_only_ann()),
+                tool("work_show", "Show one work item with its criteria and evidence.", json!({ "id": id }), &["id"], read_only_ann()),
                 tool(
                     "work_open",
                     "Open a work item in this compartment with goal and acceptance criteria.",
                     json!({ "goal": { "type": "string" }, "artifacts": list, "checks": list, "asks": list }),
                     &["goal"],
+                    local_write_ann(),
                 ),
                 tool(
                     "work_evidence",
                     "Record evidence for an artifact criterion (cpt hashes the file itself).",
                     json!({ "id": id, "criterion": { "type": "integer" }, "note": note }),
                     &["id", "criterion"],
+                    local_write_ann(),
                 ),
                 tool(
                     "work_deliver",
                     "Deliver a work item for review (only a person or rule reviews it).",
                     json!({ "id": id, "note": note }),
                     &["id"],
+                    local_write_ann(),
                 ),
                 tool(
                     "act_request",
@@ -310,12 +396,14 @@ impl ExternalServer {
                         "matter": { "type": "string" }
                     }),
                     &["connection", "tool"],
+                    external_action_ann(),
                 ),
                 tool(
                     "agenda",
                     "Read this compartment's agenda (due dates, events, reminders, and expiries). Gated as egress to this grant's destination.",
                     json!({ "all": { "type": "boolean", "description": "include done and cancelled items" } }),
                     &[],
+                    read_only_ann(),
                 ),
             ]);
             if !live.label.channel.is_empty() && !self.role_read_only(&live).unwrap_or(false) {
@@ -342,6 +430,7 @@ impl ExternalServer {
                         "thread": { "type": "string", "description": "optional thread id to reply in" }
                     }),
                     &["channel", "to"],
+                    external_draft_ann(),
                 ));
             }
         }
@@ -515,6 +604,7 @@ impl ExternalServer {
         let read_only_role = self.role_read_only(live).unwrap_or(false);
         let now_u64 = u64::try_from(crate::clock::now_unix()).unwrap_or(0);
         let channels: Vec<&String> = live.label.channel.keys().collect();
+        let (skill, skill_sha256, _) = bundled_skill_entry();
         self.audit(live, "scope_status", "read", true, None, json!({}))?;
         Ok(pretty(&json!({
             "grant": live.grant.id,
@@ -533,6 +623,8 @@ impl ExternalServer {
             "delegate_allowed": live.grant.mode.allows_delegate(),
             "delegate_llms": delegate_llms,
             "expiry_notice": expiry_notice,
+            "skill_uri": skill.uri,
+            "skill_sha256": skill_sha256,
         })))
     }
 
@@ -1025,19 +1117,127 @@ impl ExternalServer {
     /// Answer one JSON-RPC message; `None` for notifications.
     pub fn handle(&self, msg: &Value) -> Option<Value> {
         let id = msg.get("id")?.clone();
+        let is_modern = match cpt_adapter::mcp::validate_modern_meta(msg) {
+            Ok(m) => m,
+            Err(e) => return Some(json!({ "jsonrpc": "2.0", "id": id, "error": e.error() })),
+        };
         let result = match msg["method"].as_str().unwrap_or("") {
             "initialize" => match self.live() {
                 Ok(_) => Ok(json!({
                     "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(cpt_adapter::mcp::MCP_PROTOCOL_VERSION),
-                    "capabilities": { "tools": {} },
-                    "serverInfo": { "name": "cpt-external", "version": env!("CARGO_PKG_VERSION") },
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {},
+                        "experimental": { cpt_adapter::mcp::MCP_SKILLS_EXTENSION: {} },
+                    },
+                    "serverInfo": server_info(),
                     "instructions": self.instructions(),
                 })),
                 Err(e) => Err(json!({ "code": -32001, "message": e })),
             },
-            "ping" => Ok(json!({})),
+            "server/discover" => {
+                if !is_modern {
+                    Err(json!({
+                        "code": -32602,
+                        "message": format!("server/discover requires _meta {} {}", cpt_adapter::mcp::MCP_META_PROTOCOL_VERSION, cpt_adapter::mcp::MCP_MODERN_PROTOCOL_VERSION),
+                    }))
+                } else {
+                    match self.live() {
+                        Ok(_) => Ok(with_modern_meta(
+                            json!({
+                                "supportedVersions": [cpt_adapter::mcp::MCP_MODERN_PROTOCOL_VERSION],
+                                "instructions": self.instructions(),
+                                "capabilities": {
+                                    "tools": {},
+                                    "resources": {},
+                                    "extensions": { cpt_adapter::mcp::MCP_SKILLS_EXTENSION: {} },
+                                },
+                            }),
+                            true,
+                            true,
+                        )),
+                        Err(e) => Err(json!({ "code": -32001, "message": e })),
+                    }
+                }
+            }
+            "ping" => Ok(with_modern_meta(json!({}), is_modern, false)),
             "tools/list" => match self.tool_list() {
-                Ok(tools) => Ok(json!({ "tools": tools })),
+                Ok(tools) => Ok(with_modern_meta(json!({ "tools": tools }), is_modern, true)),
+                Err(e) => Err(json!({ "code": -32001, "message": e })),
+            },
+            "resources/list" => match self.live() {
+                Ok(_) => {
+                    let (skill, sha256, _) = bundled_skill_entry();
+                    Ok(with_modern_meta(
+                        json!({
+                            "resources": [{
+                                "uri": skill.uri,
+                                "name": skill.name,
+                                "description": skill.description,
+                                "mimeType": "text/markdown",
+                                "size": skill.content.len(),
+                                "_meta": { "sha256": sha256 },
+                            }],
+                        }),
+                        is_modern,
+                        true,
+                    ))
+                }
+                Err(e) => Err(json!({ "code": -32001, "message": e })),
+            },
+            "resources/read" => match self.live() {
+                Ok(_) => {
+                    let uri = msg["params"]["uri"].as_str();
+                    if uri == Some(cpt_adapter::external_clients::SKILL_URI) {
+                        let (skill, sha256, _) = bundled_skill_entry();
+                        Ok(with_modern_meta(
+                            json!({
+                                "contents": [{
+                                    "uri": skill.uri,
+                                    "mimeType": "text/markdown",
+                                    "text": skill.content,
+                                    "_meta": { "sha256": sha256, "size": skill.content.len() },
+                                }],
+                            }),
+                            is_modern,
+                            true,
+                        ))
+                    } else {
+                        Err(json!({
+                            "code": -32602,
+                            "message": format!("unknown resource URI; only {} is served", cpt_adapter::external_clients::SKILL_URI),
+                        }))
+                    }
+                }
+                Err(e) => Err(json!({ "code": -32001, "message": e })),
+            },
+            "skills/list" => match self.live() {
+                Ok(_) => {
+                    let (_, _, entry) = bundled_skill_entry();
+                    Ok(with_modern_meta(json!({ "skills": [entry] }), is_modern, true))
+                }
+                Err(e) => Err(json!({ "code": -32001, "message": e })),
+            },
+            "skills/get" => match self.live() {
+                Ok(_) => {
+                    let (skill, _, entry) = bundled_skill_entry();
+                    let uri = msg["params"]["uri"].as_str();
+                    let name = msg["params"]["name"].as_str();
+                    let matched = match (uri, name) {
+                        (Some(u), Some(n)) => u == skill.uri && n == skill.name,
+                        (Some(u), None) => u == skill.uri,
+                        (None, Some(n)) => n == skill.name,
+                        (None, None) => false,
+                    };
+                    if matched {
+                        Ok(with_modern_meta(json!({ "skill": entry }), is_modern, true))
+                    } else {
+                        Err(json!({
+                            "code": -32602,
+                            "message": format!("unknown skill; expected uri {} or name '{}'", skill.uri, skill.name),
+                        }))
+                    }
+                }
                 Err(e) => Err(json!({ "code": -32001, "message": e })),
             },
             "tools/call" => {
@@ -1045,10 +1245,14 @@ impl ExternalServer {
                 let args = &msg["params"]["arguments"];
                 let r =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(name, args))).unwrap_or_else(|_| Err("cpt crashed on this call".into()));
-                Ok(match r {
-                    Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-                    Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
-                })
+                Ok(with_modern_meta(
+                    match r {
+                        Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
+                        Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+                    },
+                    is_modern,
+                    false,
+                ))
             }
             m => Err(json!({ "code": -32601, "message": format!("method not found: {m}") })),
         };
@@ -1072,9 +1276,11 @@ impl ExternalServer {
             if line.trim().is_empty() {
                 continue;
             }
-            let reply = match serde_json::from_str::<Value>(&line) {
+            let reply = match cpt_adapter::mcp::message(line.as_bytes()) {
                 Ok(msg) => self.handle(&msg),
-                Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } })),
+                Err(unclassified) => {
+                    Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": unclassified.code(), "message": unclassified.to_string() } }))
+                }
             };
             if let Some(r) = reply {
                 writeln!(out, "{r}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;

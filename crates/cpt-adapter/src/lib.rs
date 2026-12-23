@@ -35,6 +35,7 @@ pub mod builtin;
 pub mod detect;
 pub mod driver;
 pub use cpt_core::endpoint;
+pub mod external_clients;
 pub mod hosted;
 pub mod llm_api;
 pub mod mcp;

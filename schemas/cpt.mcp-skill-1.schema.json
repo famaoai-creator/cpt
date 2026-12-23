@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mcp-skill/1",
+  "title": "cpt mcp install-skill result",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "dry_run",
+    "results"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.mcp-skill/1"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "client",
+          "skill",
+          "path",
+          "status",
+          "sha256"
+        ],
+        "properties": {
+          "client": { "type": "string" },
+          "skill": { "type": "string" },
+          "path": { "type": "string" },
+          "status": { "type": "string" },
+          "covered_by": { "type": ["string", "null"] },
+          "used_by": { "type": "array", "items": { "type": "string" } },
+          "error": { "type": ["string", "null"] },
+          "sha256": { "type": "string" }
+        }
+      }
+    }
+  }
+}

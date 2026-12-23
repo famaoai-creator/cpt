@@ -47,6 +47,7 @@ pub fn known() -> Vec<McpConfig> {
         entry("cursor", ".cursor/mcp.json", Format::Json, "mcpServers", "http"),
         // Gemini CLI: `url` is the SSE transport (`httpUrl` is streamable HTTP).
         entry("gemini", ".gemini/settings.json", Format::Json, "mcpServers", "sse"),
+        entry("antigravity", ".gemini/config/mcp_config.json", Format::Json, "mcpServers", "http"),
         entry("claude-desktop", "Library/Application Support/Claude/claude_desktop_config.json", Format::Json, "mcpServers", "http"),
         entry("claude-desktop", ".config/Claude/claude_desktop_config.json", Format::Json, "mcpServers", "http"),
     ]

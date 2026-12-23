@@ -21,12 +21,17 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 pub const ENV: &str = "CPT_EXTERNAL_GRANT";
+/// Private (`0600`) file holding an external client grant token, keeping client configs secret-free.
+pub const FILE_ENV: &str = "CPT_EXTERNAL_GRANT_FILE";
+/// The variables cpt writes into a client's server entry, replaced as one when it is renewed.
+pub const CLIENT_ENV: [&str; 4] = [ENV, FILE_ENV, "CPT_CONFIG_DIR", "CPT_STATE_DIR"];
 const DIR: &str = "external-grants";
 /// Longest an external client grant may last (hours).
 pub const MAX_HOURS: u64 = 168;
 /// Default lifetime when `--hours` is omitted.
 pub const DEFAULT_HOURS: u64 = 12;
 const MAX_GRANT_BYTES: u64 = 64 << 10;
+const MAX_TOKEN_FILE_BYTES: u64 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -92,6 +97,66 @@ fn path(state: &Path, id: &str) -> PathBuf {
     state.join(DIR).join(format!("{id}.json"))
 }
 
+fn token_path(state: &Path, id: &str) -> PathBuf {
+    state.join(DIR).join(format!("{id}.token"))
+}
+
+/// Whether either external-grant environment variable is set on this process.
+pub fn has_env() -> bool {
+    std::env::var_os(ENV).is_some() || std::env::var_os(FILE_ENV).is_some()
+}
+
+/// Write the external grant token atomically to a private (`0600`) file under `state`.
+pub fn write_token_file(state: &Path, id: &str, token: &str) -> Result<PathBuf, String> {
+    if !valid_id(id) {
+        return Err(format!("{id:?} is not an external grant"));
+    }
+    let dir = state.join(DIR);
+    crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let p = token_path(state, id);
+    let body = format!("{}\n", token.trim());
+    cpt_client::files::replace_private(&p, body.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))?;
+    Ok(p)
+}
+
+/// Resolve the external grant token from `CPT_EXTERNAL_GRANT` and/or `CPT_EXTERNAL_GRANT_FILE`.
+/// Refuses symlinked token files and fails closed if both variables disagree.
+pub fn read_token_from_env() -> Result<Option<String>, String> {
+    let inline = std::env::var(ENV).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+    let file_token = match std::env::var_os(FILE_ENV).filter(|v| !v.is_empty()) {
+        None => None,
+        Some(raw) => {
+            let p = PathBuf::from(raw);
+            let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("cannot read {FILE_ENV} {}: {e}", p.display()))?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return Err(format!("{FILE_ENV} {}: must be a regular file, not a symlink or directory", p.display()));
+            }
+            let text = cpt_client::files::read_text_at_most(&p, MAX_TOKEN_FILE_BYTES).map_err(|e| format!("cannot read {FILE_ENV} {e}"))?;
+            let tok = text.trim().to_owned();
+            if tok.is_empty() {
+                return Err(format!("{FILE_ENV} {}: token file is empty", p.display()));
+            }
+            Some(tok)
+        }
+    };
+    match (inline, file_token) {
+        (Some(a), Some(b)) if a != b => Err(format!("both {ENV} and {FILE_ENV} are set with different tokens")),
+        (Some(a), _) => Ok(Some(a)),
+        (None, Some(b)) => Ok(Some(b)),
+        (None, None) => Ok(None),
+    }
+}
+
+/// The id of the grant that a client's server entry uses, from its variables. A token file
+/// counts only where this `state` keeps them.
+pub fn grant_of_client<'a>(state: &Path, var: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    let from_file = var(FILE_ENV).map(Path::new).and_then(|p| {
+        let id = p.file_name()?.to_str()?.strip_suffix(".token")?;
+        (p == token_path(state, id)).then(|| id.to_owned())
+    });
+    from_file.or_else(|| var(ENV)?.split_once('.').map(|(id, _)| id.to_owned())).filter(|id| valid_id(id))
+}
+
 fn valid_id(id: &str) -> bool {
     id.starts_with("e-") && id.len() > 2 && id[2..].bytes().all(|b| b.is_ascii_hexdigit())
 }
@@ -105,19 +170,9 @@ pub fn valid_destination(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
-/// Issue a scoped grant for an external MCP client (the caller verified a person is at the
-/// terminal). Returns the stored grant record and the one-time token (`<id>.<secret>`).
-#[allow(clippy::too_many_arguments)]
-pub fn grant(
-    root: &Path,
-    state: &Path,
-    compartment: &CompartmentId,
-    destination: &str,
-    role: Option<&str>,
-    mode: Mode,
-    hours: u64,
-    by: &str,
-) -> Result<(Grant, String), String> {
+/// Validate grant parameters without writing state or audit entries. Shared by `--dry-run`
+/// and live `grant()` so dry-run checks match execution identically.
+pub fn validate_grant(root: &Path, compartment: &CompartmentId, destination: &str, role: Option<&str>, hours: u64) -> Result<(PathBuf, Label), String> {
     if !(1..=MAX_HOURS).contains(&hours) {
         return Err(format!("a grant lasts 1 to {MAX_HOURS} hours"));
     }
@@ -140,6 +195,23 @@ pub fn grant(
         }
         label.role(r)?;
     }
+    Ok((root, label))
+}
+
+/// Issue a scoped grant for an external MCP client (the caller verified a person is at the
+/// terminal). Returns the stored grant record and the one-time token (`<id>.<secret>`).
+#[allow(clippy::too_many_arguments)]
+pub fn grant(
+    root: &Path,
+    state: &Path,
+    compartment: &CompartmentId,
+    destination: &str,
+    role: Option<&str>,
+    mode: Mode,
+    hours: u64,
+    by: &str,
+) -> Result<(Grant, String), String> {
+    let (root, _label) = validate_grant(root, compartment, destination, role, hours)?;
     let id = format!("e-{}", cpt_client::random_hex(6)?);
     let secret = cpt_client::random_hex(32)?;
     let t = now();
@@ -234,11 +306,14 @@ pub fn revoke(root: Option<&Path>, state: &Path, id: &str, by: &str) -> Result<b
         return Err(format!("{id:?} is not an external grant"));
     }
     let p = path(state, id);
+    let tp = token_path(state, id);
     if !p.is_file() {
+        let _ = std::fs::remove_file(&tp);
         return Ok(false);
     }
     let stored: Option<Grant> = cpt_client::files::read_text_at_most(&p, MAX_GRANT_BYTES).ok().and_then(|s| serde_json::from_str(&s).ok());
     std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    let _ = std::fs::remove_file(&tp);
     audit_revoke(root, stored.as_ref(), id, by)?;
     Ok(true)
 }
@@ -250,7 +325,7 @@ pub fn revoke_matching(root: Option<&Path>, state: &Path, compartment: Option<&C
     let mut revoked = Vec::new();
     for e in rd.flatten() {
         let p = e.path();
-        if !p.is_file() {
+        if !p.is_file() || p.extension().and_then(|x| x.to_str()) != Some("json") {
             continue;
         }
         let Ok(g) = cpt_client::files::read_text_at_most(&p, MAX_GRANT_BYTES).map_err(|_| ()).and_then(|s| serde_json::from_str::<Grant>(&s).map_err(|_| ()))
@@ -261,6 +336,7 @@ pub fn revoke_matching(root: Option<&Path>, state: &Path, compartment: Option<&C
             continue;
         }
         std::fs::remove_file(&p).map_err(|err| format!("{}: {err}", p.display()))?;
+        let _ = std::fs::remove_file(token_path(state, &g.id));
         audit_revoke(root, Some(&g), &g.id, by)?;
         revoked.push(g.id);
     }
@@ -274,13 +350,17 @@ pub fn list(state: &Path) -> Vec<Grant> {
     let Ok(rd) = std::fs::read_dir(state.join(DIR)) else { return out };
     let t = now();
     for e in rd.flatten() {
-        let Ok(g) =
-            cpt_client::files::read_text_at_most(&e.path(), MAX_GRANT_BYTES).map_err(|_| ()).and_then(|s| serde_json::from_str::<Grant>(&s).map_err(|_| ()))
+        let p = e.path();
+        if !p.is_file() || p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(g) = cpt_client::files::read_text_at_most(&p, MAX_GRANT_BYTES).map_err(|_| ()).and_then(|s| serde_json::from_str::<Grant>(&s).map_err(|_| ()))
         else {
             continue;
         };
         if g.expires <= t {
-            let _ = std::fs::remove_file(e.path());
+            let _ = std::fs::remove_file(&p);
+            let _ = std::fs::remove_file(token_path(state, &g.id));
             continue;
         }
         out.push(g);
@@ -457,5 +537,43 @@ mod tests {
         assert!(!valid_destination("a b"));
         assert!(!valid_destination("a/b"));
         assert!(!valid_destination(&"a".repeat(129)));
+    }
+
+    #[test]
+    fn token_file_is_private_and_cleaned_on_revoke_and_expiry() {
+        let (_d, root, state) = setup();
+        let alpha = CompartmentId::new("alpha").unwrap();
+        let (g, token) = grant(&root, &state, &alpha, "agy", None, Mode::Both, 1, "person:t").unwrap();
+        let tp = write_token_file(&state, &g.id, &token).unwrap();
+        assert!(tp.is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&tp).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert!(revoke(Some(&root), &state, &g.id, "person:t").unwrap());
+        assert!(!tp.exists());
+
+        // Expired grant cleanup also removes matching token file.
+        let (g2, token2) = grant(&root, &state, &alpha, "agy", None, Mode::Tools, 1, "person:t").unwrap();
+        let tp2 = write_token_file(&state, &g2.id, &token2).unwrap();
+        let p2 = path(&state, &g2.id);
+        let mut expired: Grant = serde_json::from_str(&std::fs::read_to_string(&p2).unwrap()).unwrap();
+        expired.expires = now().saturating_sub(1);
+        std::fs::write(&p2, serde_json::to_string(&expired).unwrap()).unwrap();
+        assert!(list(&state).is_empty());
+        assert!(!tp2.exists());
+    }
+
+    #[test]
+    fn validate_grant_checks_without_creating_state() {
+        let (_d, root, state) = setup();
+        let alpha = CompartmentId::new("alpha").unwrap();
+        let missing = CompartmentId::new("missing").unwrap();
+        assert!(validate_grant(&root, &alpha, "agy", Some("reader"), 2).is_ok());
+        assert!(validate_grant(&root, &missing, "agy", None, 2).is_err());
+        assert!(validate_grant(&root, &alpha, "agy", Some("nope"), 2).is_err());
+        assert!(validate_grant(&root, &alpha, "agy", None, 0).is_err());
+        assert!(list(&state).is_empty());
     }
 }
