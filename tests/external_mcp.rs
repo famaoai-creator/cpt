@@ -6,9 +6,17 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Write;
 use std::process::Stdio;
+#[path = "support/schema.rs"]
+mod schema;
 #[path = "support/tree.rs"]
 mod tree;
+use std::path::Path;
 use tree::Tree as T;
+
+fn validate_schema(name: &str, instance: &Value) {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas").join(name);
+    schema::validate(&p, instance);
+}
 
 fn server(t: &T, token: &str) -> cpt::mcp::ExternalServer {
     cpt::mcp::ExternalServer { token: token.to_owned(), config_dir: Some(t.config.clone()), state_dir: t.state.clone() }
@@ -360,4 +368,489 @@ for line in sys.stdin:
     assert_eq!(leaked["answer_withheld"], true, "{leaked}");
     assert!(leaked["answer"].is_null(), "{leaked}");
     assert!(matches!(leaked["filter_verdict"].as_str(), Some("hold" | "refuse")), "{leaked}");
+}
+
+#[test]
+fn external_server_serves_bundled_skill_and_tool_annotations_and_fails_closed_on_revoke() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    let init = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })).unwrap();
+    assert!(init["result"]["capabilities"]["resources"].is_object(), "{init}");
+    assert!(init["result"]["capabilities"]["experimental"]["io.modelcontextprotocol/skills"].is_object(), "{init}");
+    assert!(init["result"]["instructions"].as_str().unwrap().contains("skill://cpt/SKILL.md"), "{init}");
+
+    // Tool annotations classify read-only vs local write vs external/delegated actions.
+    let list = s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" })).unwrap();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let ann_of = |name: &str| -> &Value { &tools.iter().find(|t| t["name"] == name).unwrap()["annotations"] };
+    assert_eq!(ann_of("scope_status")["readOnlyHint"], true);
+    assert_eq!(ann_of("read")["readOnlyHint"], true);
+    assert_eq!(ann_of("work_open")["readOnlyHint"], false);
+    assert_eq!(ann_of("work_open")["idempotentHint"], false);
+    assert_eq!(ann_of("work_open")["openWorldHint"], false);
+    assert_eq!(ann_of("delegate")["openWorldHint"], true);
+    assert_eq!(ann_of("send")["openWorldHint"], true);
+    assert_eq!(ann_of("act_request")["openWorldHint"], true);
+
+    // scope_status exposes skill_uri and matching SHA-256.
+    let skill = cpt_adapter::external_clients::bundled_skill();
+    let expected_sha = format!("sha256:{}", cpt::audit::sha256_hex(skill.content.as_bytes()));
+    let (ok, status_text) = call(&s, "scope_status", json!({}));
+    assert!(ok, "{status_text}");
+    let status: Value = serde_json::from_str(&status_text).unwrap();
+    assert_eq!(status["skill_uri"], "skill://cpt/SKILL.md");
+    assert_eq!(status["skill_sha256"], expected_sha);
+
+    // resources/list and resources/read serve exact bundled bytes with digest.
+    let rlist = s.handle(&json!({ "jsonrpc": "2.0", "id": 3, "method": "resources/list" })).unwrap();
+    assert_eq!(rlist["result"]["resources"][0]["uri"], "skill://cpt/SKILL.md");
+    assert_eq!(rlist["result"]["resources"][0]["_meta"]["sha256"], expected_sha);
+
+    let rread = s.handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": { "uri": "skill://cpt/SKILL.md" } })).unwrap();
+    assert_eq!(rread["result"]["contents"][0]["text"], skill.content);
+    assert_eq!(rread["result"]["contents"][0]["_meta"]["sha256"], expected_sha);
+
+    // Unknown and traversal URIs are rejected with -32602.
+    for bad_uri in ["skill://cpt/../etc/passwd", "file:///etc/passwd", "skill://other/SKILL.md"] {
+        let err = s.handle(&json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": { "uri": bad_uri } })).unwrap();
+        assert_eq!(err["error"]["code"], -32602, "{bad_uri}: {err}");
+    }
+
+    // skills/list and skills/get work by uri and by name, rejecting mismatches.
+    let slist = s.handle(&json!({ "jsonrpc": "2.0", "id": 6, "method": "skills/list" })).unwrap();
+    assert_eq!(slist["result"]["skills"][0]["name"], "cpt");
+    let sget_uri = s.handle(&json!({ "jsonrpc": "2.0", "id": 7, "method": "skills/get", "params": { "uri": "skill://cpt/SKILL.md" } })).unwrap();
+    assert_eq!(sget_uri["result"]["skill"]["resources"][0]["sha256"], expected_sha);
+    let sget_name = s.handle(&json!({ "jsonrpc": "2.0", "id": 8, "method": "skills/get", "params": { "name": "cpt" } })).unwrap();
+    assert_eq!(sget_name["result"]["skill"]["uri"], "skill://cpt/SKILL.md");
+    let sget_bad =
+        s.handle(&json!({ "jsonrpc": "2.0", "id": 9, "method": "skills/get", "params": { "uri": "skill://cpt/SKILL.md", "name": "other" } })).unwrap();
+    assert_eq!(sget_bad["error"]["code"], -32602, "{sget_bad}");
+
+    // Revoking the grant closes resources and skills immediately.
+    assert!(cpt::external::revoke(Some(&t.root), &t.state, &g.id, "person:test").unwrap());
+    for method in ["resources/list", "resources/read", "skills/list", "skills/get"] {
+        let r = s.handle(&json!({ "jsonrpc": "2.0", "id": 10, "method": method, "params": { "uri": "skill://cpt/SKILL.md" } })).unwrap();
+        assert_eq!(r["error"]["code"], -32001, "{method}: {r}");
+    }
+}
+
+#[test]
+fn external_server_stdio_rejects_malformed_json_rpc_framing() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+
+    let mut child = t
+        .cpt("")
+        .args(["mcp", "--external"])
+        .env(cpt::external::ENV, &token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        // Duplicate key
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"ping","method":"tools/list"}}"#).unwrap();
+        // Batch array
+        writeln!(stdin, r#"[{{"jsonrpc":"2.0","id":2,"method":"ping"}}]"#).unwrap();
+        // Float ID
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1.5,"method":"ping"}}"#).unwrap();
+        // Valid ping still works after errors
+        writeln!(stdin, r#"{{"jsonrpc":"2.0","id":4,"method":"ping"}}"#).unwrap();
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 4, "{lines:?}");
+    for (i, line) in lines.iter().enumerate().take(3) {
+        assert_eq!(line["error"]["code"], -32600, "line {i}: {line}");
+    }
+    assert_eq!(lines[3]["id"], 4);
+    assert!(lines[3]["result"].is_object());
+}
+
+#[cfg(unix)]
+#[test]
+fn onboarding_cli_manages_json_toml_dedup_user_edits_and_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let t = setup_tree();
+    let home = t.base.join("mock-home");
+    let config = t.config.clone();
+    let state = t.state.clone();
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(home.join(".codex")).unwrap();
+    fs::create_dir_all(home.join(".cursor")).unwrap();
+
+    // Seed existing JSON & TOML configs with unrelated keys and comments.
+    let agy_cfg = home.join(".gemini/config/mcp_config.json");
+    fs::write(&agy_cfg, r#"{"mcpServers":{"other":{"command":"echo","args":[]}},"extra":true}"#).unwrap();
+    let codex_cfg = home.join(".codex/config.toml");
+    fs::write(&codex_cfg, "# user comment\nmodel = \"o3\"\n\n[mcp_servers.other]\ncommand = \"echo\"\nargs = []\n").unwrap();
+
+    let console = tree::console_grant(&state, &t.root);
+    let run_cpt = |args: &[&str]| -> std::process::Output {
+        t.cpt("")
+            .args(args)
+            .env("HOME", &home)
+            .env("CPT_CONFIG_DIR", &config)
+            .env("CPT_STATE_DIR", &state)
+            .env("CPT_CONSOLE_GRANT", &console)
+            .env_remove("CODEX_HOME")
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("GEMINI_CLI_HOME")
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    // 1. cpt mcp clients detects mocked clients and matches schema.
+    let out = run_cpt(&["mcp", "clients"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let clients_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-clients-1.schema.json", &clients_json);
+    let find_status = |id: &str| clients_json["clients"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap();
+    assert_eq!(find_status("antigravity")["installed"], true);
+    assert_eq!(find_status("codex")["installed"], true);
+    assert_eq!(find_status("antigravity")["mcp_configured"], false);
+    assert_eq!(find_status("antigravity")["skill_status"], "missing");
+
+    // 2. --dry-run creates no grant and writes no files.
+    let out = run_cpt(&["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--install-skill", "--dry-run"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let dry: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-grant-1.schema.json", &dry);
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["token"], "<redacted-dry-run>");
+    assert_eq!(dry["installed_skill"]["status"], "would_install");
+    assert!(cpt::external::list(&state).is_empty());
+    assert!(!home.join(".gemini/config/skills/cpt/SKILL.md").exists());
+
+    // 3. Grant + install into Antigravity JSON (secret-free CPT_EXTERNAL_GRANT_FILE by default, 0600, preserves unrelated keys, installs skill).
+    let out = run_cpt(&["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--install-skill"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let granted_agy: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-grant-1.schema.json", &granted_agy);
+    assert_eq!(granted_agy["client"], "antigravity");
+    assert_eq!(granted_agy["token_storage"], "grant_file");
+    let agy_token_file = Path::new(granted_agy["grant_file"].as_str().unwrap());
+    assert!(agy_token_file.is_file());
+    assert_eq!(fs::metadata(agy_token_file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(granted_agy["installed_skill"]["status"], "installed");
+    let agy_raw = fs::read_to_string(&agy_cfg).unwrap();
+    assert!(!agy_raw.contains(granted_agy["token"].as_str().unwrap()), "client config must not embed raw token by default");
+    let agy_after: Value = serde_json::from_str(&agy_raw).unwrap();
+    assert_eq!(agy_after["extra"], true);
+    assert!(agy_after["mcpServers"]["other"].is_object());
+    assert_eq!(agy_after["mcpServers"]["cpt"]["env"]["CPT_EXTERNAL_GRANT_FILE"], granted_agy["grant_file"]);
+    assert!(agy_after["mcpServers"]["cpt"]["env"].get("CPT_EXTERNAL_GRANT").is_none());
+    assert_eq!(fs::metadata(&agy_cfg).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(home.join(".gemini/config/skills/cpt/SKILL.md").is_file());
+
+    // cpt mcp clients --installed reports mcp_auth_mode: grant_file without printing secrets.
+    let out = run_cpt(&["mcp", "clients", "--installed"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let installed_json: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-clients-1.schema.json", &installed_json);
+    assert!(installed_json["clients"].as_array().unwrap().iter().all(|c| c["installed"] == true));
+    let agy_st = installed_json["clients"].as_array().unwrap().iter().find(|c| c["id"] == "antigravity").unwrap();
+    assert_eq!(agy_st["mcp_configured"], true);
+    assert_eq!(agy_st["mcp_auth_mode"], "grant_file");
+
+    // 4. also_reads deduplication: claude-code installs ~/.claude/skills/cpt, cursor reports covered_by_shared.
+    let out = run_cpt(&["mcp", "install-skill", "claude-code"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let skill_cc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-skill-1.schema.json", &skill_cc);
+    assert_eq!(skill_cc["results"][0]["status"], "installed");
+
+    let out = run_cpt(&["mcp", "install-skill", "cursor"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let skill_cur: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-skill-1.schema.json", &skill_cur);
+    assert_eq!(skill_cur["results"][0]["status"], "covered_by_shared");
+    assert!(skill_cur["results"][0]["covered_by"].as_str().unwrap().contains(".claude/skills/cpt/SKILL.md"));
+
+    // 5. Grant + install into Codex TOML (0600, preserves comment and other table).
+    let out = run_cpt(&["mcp", "grant", "dev", "--destination", "agy", "--client", "codex", "--install-skill"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let granted_codex: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-grant-1.schema.json", &granted_codex);
+    assert_eq!(granted_codex["installed_skill"]["status"], "installed");
+    let codex_text = fs::read_to_string(&codex_cfg).unwrap();
+    assert!(codex_text.contains("# user comment"), "{codex_text}");
+    assert!(codex_text.contains("model = \"o3\""), "{codex_text}");
+    assert!(codex_text.contains("[mcp_servers.other]"), "{codex_text}");
+    assert!(codex_text.contains("[mcp_servers.cpt]"), "{codex_text}");
+    assert_eq!(fs::metadata(&codex_cfg).unwrap().permissions().mode() & 0o777, 0o600);
+
+    // Repeating install-skill on cursor now sees its shared primary dir as up_to_date.
+    let out = run_cpt(&["mcp", "install-skill", "cursor"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let skill_cur2: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(skill_cur2["results"][0]["status"], "up_to_date");
+
+    // 6. User-edit protection refuses silent overwrite unless --force is passed.
+    let agy_skill = home.join(".gemini/config/skills/cpt/SKILL.md");
+    fs::write(&agy_skill, "custom user notes\n").unwrap();
+    let out = run_cpt(&["mcp", "install-skill", "agy"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let modified: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(modified["results"][0]["status"], "modified_by_user");
+    assert_eq!(fs::read_to_string(&agy_skill).unwrap(), "custom user notes\n");
+
+    // 7. Uninstall removes only cpt entry and respects user-edit protection on --remove-skill.
+    let out = run_cpt(&["mcp", "uninstall", "agy", "--remove-skill"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let uninst: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-uninstall-1.schema.json", &uninst);
+    assert_eq!(uninst["removed_config"], true);
+    assert_eq!(uninst["skill"]["status"], "modified_by_user");
+    assert!(agy_skill.is_file());
+    let agy_final: Value = serde_json::from_str(&fs::read_to_string(&agy_cfg).unwrap()).unwrap();
+    assert!(agy_final["mcpServers"].get("cpt").is_none());
+    assert!(agy_final["mcpServers"]["other"].is_object());
+
+    let out = run_cpt(&["mcp", "uninstall", "agy", "--remove-skill", "--force"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!agy_skill.exists());
+
+    // 8. Malformed existing config fails closed BEFORE creating a grant.
+    let grants_before = cpt::external::list(&state).len();
+    fs::write(&agy_cfg, "{ broken json").unwrap();
+    let out = run_cpt(&["mcp", "grant", "dev", "--destination", "agy", "--client", "agy"]);
+    assert!(!out.status.success());
+    assert_eq!(cpt::external::list(&state).len(), grants_before, "malformed config must not leave an orphaned grant");
+}
+
+#[cfg(unix)]
+#[test]
+fn grant_file_auth_round_trip_revoke_cleanup_and_rejects_mismatch_or_symlink() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let token_file = cpt::external::write_token_file(&t.state, &g.id, &token).unwrap();
+
+    // Starting cpt mcp --external with ONLY CPT_EXTERNAL_GRANT_FILE works.
+    let run_with_env = |envs: &[(&str, String)]| -> std::process::Output {
+        let mut cmd = t.cpt("");
+        cmd.args(["mcp", "--external"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap();
+        writeln!(
+            child.stdin.as_mut().unwrap(),
+            "{}",
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "scope_status", "arguments": {} } })
+        )
+        .unwrap();
+        drop(child.stdin.take());
+        child.wait_with_output().unwrap()
+    };
+    let ok_out = run_with_env(&[(cpt::external::FILE_ENV, token_file.display().to_string())]);
+    assert!(ok_out.status.success(), "{}", String::from_utf8_lossy(&ok_out.stderr));
+    let reply: Value = serde_json::from_str(String::from_utf8_lossy(&ok_out.stdout).trim()).unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+
+    // Mismatched inline + file env fails closed.
+    let mismatch = run_with_env(&[(cpt::external::ENV, format!("{}.wrongsecret", g.id)), (cpt::external::FILE_ENV, token_file.display().to_string())]);
+    assert!(!mismatch.status.success());
+
+    // Symlinked token file fails closed.
+    let link = t.base.join("tok-link");
+    std::os::unix::fs::symlink(&token_file, &link).unwrap();
+    let sym = run_with_env(&[(cpt::external::FILE_ENV, link.display().to_string())]);
+    assert!(!sym.status.success());
+
+    // Revoking deletes both grant JSON and token file, blocking subsequent launches.
+    assert!(cpt::external::revoke(Some(&t.root), &t.state, &g.id, "person:test").unwrap());
+    assert!(!token_file.exists());
+    let revoked = run_with_env(&[(cpt::external::FILE_ENV, token_file.display().to_string())]);
+    assert!(!revoked.status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn inline_token_opt_in_and_people_only_blocks_external_env_even_with_console_grant() {
+    let t = setup_tree();
+    let home = t.base.join("mock-home-inline");
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    let console = tree::console_grant(&t.state, &t.root);
+
+    // Inline token opt-in writes CPT_EXTERNAL_GRANT and clients reports inline_token.
+    let out = t
+        .cpt("")
+        .args(["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--inline-token"])
+        .env("HOME", &home)
+        .env("CPT_CONSOLE_GRANT", &console)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let g: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-grant-1.schema.json", &g);
+    assert_eq!(g["token_storage"], "inline");
+    assert!(g["grant_file"].is_null());
+
+    let out = t.cpt("").args(["mcp", "clients", "--installed"]).env("HOME", &home).env("PATH", "/usr/bin:/bin").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let clients: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let agy_st = clients["clients"].as_array().unwrap().iter().find(|c| c["id"] == "antigravity").unwrap();
+    assert_eq!(agy_st["mcp_auth_mode"], "inline_token");
+
+    // Even with a valid CPT_CONSOLE_GRANT, setting CPT_EXTERNAL_GRANT or CPT_EXTERNAL_GRANT_FILE blocks people_only commands.
+    for var in [cpt::external::ENV, cpt::external::FILE_ENV] {
+        let out = t
+            .cpt("")
+            .args(["mcp", "grant", "dev", "--destination", "agy"])
+            .env("CPT_CONSOLE_GRANT", &console)
+            .env(var, g["token"].as_str().unwrap())
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "{var} should block people_only");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("people_only"), "{var}: {stderr}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_validates_like_live_grant_and_rejects_misused_flags() {
+    let t = setup_tree();
+    let console = tree::console_grant(&t.state, &t.root);
+    let run = |args: &[&str]| t.cpt("").args(args).env("CPT_CONSOLE_GRANT", &console).output().unwrap();
+
+    // --dry-run fails on unknown compartment and unknown role.
+    assert!(!run(&["mcp", "grant", "missing", "--destination", "agy", "--dry-run"]).status.success());
+    assert!(!run(&["mcp", "grant", "dev", "--destination", "agy", "--role", "nope", "--dry-run"]).status.success());
+    // Invalid flag combinations rejected.
+    assert!(!run(&["mcp", "grant", "dev", "--destination", "agy", "--inline-token"]).status.success());
+    assert!(!run(&["mcp", "grant", "dev", "--destination", "agy", "--server-name", "alt"]).status.success());
+    assert!(!run(&["mcp", "grant", "dev", "--destination", "agy", "--force"]).status.success());
+    assert!(cpt::external::list(&t.state).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn batch_install_skill_dry_run_dedups_and_rejects_symlinks() {
+    let t = setup_tree();
+    let home = t.base.join("mock-home-batch");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(home.join(".cursor")).unwrap();
+    fs::create_dir_all(home.join(".gemini/config/skills")).unwrap();
+    let console = tree::console_grant(&t.state, &t.root);
+
+    // Deterministic batch --dry-run simulation: claude-code -> cursor also_reads deduplication.
+    let host = cpt::external_setup::host_paths_for(home.clone(), std::collections::BTreeMap::new());
+    let cc = cpt_adapter::external_clients::find_client("claude-code").unwrap();
+    let cur = cpt_adapter::external_clients::find_client("cursor").unwrap();
+    let simulated = cpt::external_setup::install_skills_batch(&[cc, cur], &host, false, true).unwrap();
+    assert_eq!(simulated[0].status, "would_install");
+    assert_eq!(simulated[1].status, "covered_by_shared");
+    assert!(!home.join(".claude/skills/cpt/SKILL.md").exists());
+
+    // CLI --all --dry-run succeeds, matches schema, and writes nothing to disk.
+    let out = t
+        .cpt("")
+        .args(["mcp", "install-skill", "--all", "--dry-run"])
+        .env("HOME", &home)
+        .env("CPT_CONSOLE_GRANT", &console)
+        .env("PATH", "/usr/bin:/bin")
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CODEX_HOME")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let res: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-skill-1.schema.json", &res);
+    let results = res["results"].as_array().unwrap();
+    let status_of = |id: &str| results.iter().find(|r| r["client"] == id).unwrap()["status"].as_str().unwrap();
+    assert_eq!(status_of("claude-code"), "would_install");
+    // On hosts where Codex.app is absent, cursor is covered_by_shared from claude-code;
+    // where Codex.app is present, codex plans ~/.agents/skills/cpt first so cursor is up_to_date.
+    assert!(matches!(status_of("cursor"), "covered_by_shared" | "up_to_date"), "{}", status_of("cursor"));
+    assert!(!home.join(".claude/skills/cpt/SKILL.md").exists());
+
+    // Symlinked skill folder fails closed on install-skill, remove-skill, and clients inspection.
+    let outside = t.base.join("outside-skill");
+    fs::create_dir_all(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, home.join(".gemini/config/skills/cpt")).unwrap();
+    assert!(!t.cpt("").args(["mcp", "install-skill", "agy"]).env("HOME", &home).env("CPT_CONSOLE_GRANT", &console).output().unwrap().status.success());
+    assert!(!t
+        .cpt("")
+        .args(["mcp", "uninstall", "agy", "--remove-skill", "--force"])
+        .env("HOME", &home)
+        .env("CPT_CONSOLE_GRANT", &console)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let c_out = t.cpt("").args(["mcp", "clients"]).env("HOME", &home).env("PATH", "/usr/bin:/bin").output().unwrap();
+    assert!(c_out.status.success(), "{}", String::from_utf8_lossy(&c_out.stderr));
+    let cj: Value = serde_json::from_slice(&c_out.stdout).unwrap();
+    let agy_st = cj["clients"].as_array().unwrap().iter().find(|c| c["id"] == "antigravity").unwrap();
+    assert_eq!(agy_st["skill_status"], "symlink_refused");
+}
+
+#[test]
+fn modern_mcp_2026_07_28_discover_and_meta_envelopes() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    let modern_meta = json!({
+        cpt_adapter::mcp::MCP_META_PROTOCOL_VERSION: cpt_adapter::mcp::MCP_MODERN_PROTOCOL_VERSION,
+        cpt_adapter::mcp::MCP_META_CLIENT_CAPABILITIES: {},
+    });
+
+    // server/discover with modern _meta succeeds with cache hints and full catalog.
+    let disc = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": { "_meta": modern_meta } })).unwrap();
+    assert_eq!(disc["result"]["protocolVersion"], "2026-07-28", "{disc}");
+    assert_eq!(disc["result"]["resultType"], "complete");
+    assert_eq!(disc["result"]["ttlMs"], 0);
+    assert_eq!(disc["result"]["cacheScope"], "private");
+    assert!(disc["result"]["capabilities"]["extensions"]["io.modelcontextprotocol/skills"].is_object());
+    assert!(disc["result"]["tools"].as_array().is_some_and(|a| !a.is_empty()));
+    assert_eq!(disc["result"]["resources"][0]["uri"], "skill://cpt/SKILL.md");
+    assert_eq!(disc["result"]["skills"][0]["name"], "cpt");
+
+    // server/discover without modern _meta or with legacy version in _meta fails closed (-32602).
+    let no_meta = s.handle(&json!({ "jsonrpc": "2.0", "id": 2, "method": "server/discover", "params": {} })).unwrap();
+    assert_eq!(no_meta["error"]["code"], -32602, "{no_meta}");
+    let legacy_meta = s
+        .handle(&json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "server/discover",
+            "params": { "_meta": { cpt_adapter::mcp::MCP_META_PROTOCOL_VERSION: "2025-06-18" } }
+        }))
+        .unwrap();
+    assert_eq!(legacy_meta["error"]["code"], -32602, "{legacy_meta}");
+
+    // skills/get and resources/read carry resultType/ttlMs/cacheScope only for modern requests.
+    let sget_modern =
+        s.handle(&json!({ "jsonrpc": "2.0", "id": 4, "method": "skills/get", "params": { "uri": "skill://cpt/SKILL.md", "_meta": modern_meta } })).unwrap();
+    assert_eq!(sget_modern["result"]["resultType"], "complete");
+    assert_eq!(sget_modern["result"]["ttlMs"], 0);
+    assert_eq!(sget_modern["result"]["cacheScope"], "private");
+
+    let rread_modern =
+        s.handle(&json!({ "jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": { "uri": "skill://cpt/SKILL.md", "_meta": modern_meta } })).unwrap();
+    assert_eq!(rread_modern["result"]["resultType"], "complete");
+    assert_eq!(rread_modern["result"]["ttlMs"], 0);
+    assert_eq!(rread_modern["result"]["cacheScope"], "private");
+
+    let sget_legacy = s.handle(&json!({ "jsonrpc": "2.0", "id": 6, "method": "skills/get", "params": { "uri": "skill://cpt/SKILL.md" } })).unwrap();
+    assert!(sget_legacy["result"].get("resultType").is_none());
+    assert!(sget_legacy["result"].get("ttlMs").is_none());
 }

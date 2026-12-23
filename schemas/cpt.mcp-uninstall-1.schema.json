@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mcp-uninstall/1",
+  "title": "cpt mcp uninstall result",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "client",
+    "server_name",
+    "config_path",
+    "removed_config"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.mcp-uninstall/1"
+    },
+    "client": {
+      "type": "string"
+    },
+    "server_name": {
+      "type": "string"
+    },
+    "config_path": {
+      "type": "string"
+    },
+    "removed_config": {
+      "type": "boolean"
+    },
+    "skill": {
+      "type": ["object", "null"]
+    }
+  }
+}

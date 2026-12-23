@@ -12,6 +12,32 @@ use serde_json::{json, Value};
 /// client names none.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 
+/// The modern per-request MCP protocol version supported by `cpt mcp --external`.
+pub const MCP_MODERN_PROTOCOL_VERSION: &str = "2026-07-28";
+
+/// The MCP Skills extension identifier.
+pub const MCP_SKILLS_EXTENSION: &str = "io.modelcontextprotocol/skills";
+
+/// Namespaced `_meta` key carrying the per-request protocol version in modern MCP.
+pub const MCP_META_PROTOCOL_VERSION: &str = "io.modelcontextprotocol/protocolVersion";
+
+/// Namespaced `_meta` key carrying per-request client capabilities in modern MCP.
+pub const MCP_META_CLIENT_CAPABILITIES: &str = "io.modelcontextprotocol/clientCapabilities";
+
+/// Validate optional modern per-request `_meta` protocol version on `msg`.
+/// Returns `Ok(true)` for modern `2026-07-28`, `Ok(false)` when no modern version header is
+/// present (legacy `2025-06-18` request), or `Err(...)` for an unsupported/malformed version.
+pub fn validate_modern_meta(msg: &Value) -> Result<bool, String> {
+    let Some(v) = msg.get("params").and_then(|p| p.get("_meta")).and_then(|m| m.get(MCP_META_PROTOCOL_VERSION)) else {
+        return Ok(false);
+    };
+    match v.as_str() {
+        Some(ver) if ver == MCP_MODERN_PROTOCOL_VERSION => Ok(true),
+        Some(ver) => Err(format!("unsupported per-request MCP protocolVersion {ver:?}; expected {MCP_MODERN_PROTOCOL_VERSION}")),
+        None => Err(format!("{MCP_META_PROTOCOL_VERSION} must be a string")),
+    }
+}
+
 /// JSON-RPC's "method not found": how cpt declines a request it does not serve.
 pub const METHOD_NOT_FOUND: i64 = -32601;
 
@@ -329,5 +355,18 @@ mod tests {
         assert_eq!(again, r#"{"id":1,"params":{"a":100.0,"b":0.1,"c":-0.0,"d":1.0,"e":18446744073709551615,"f":1.2345678901234568e+29,"g":0.0025,"h":-0.0}}"#);
         // Read again, it is the same value: what was decided is what is passed on.
         assert_eq!(message(again.as_bytes()).unwrap(), message(line).unwrap());
+    }
+
+    #[test]
+    fn modern_meta_accepts_only_2026_07_28_or_absent() {
+        assert_eq!(validate_modern_meta(&json!({ "method": "ping" })), Ok(false));
+        assert_eq!(validate_modern_meta(&json!({ "method": "ping", "params": { "_meta": {} } })), Ok(false));
+        assert_eq!(
+            validate_modern_meta(&json!({ "method": "server/discover", "params": { "_meta": { MCP_META_PROTOCOL_VERSION: MCP_MODERN_PROTOCOL_VERSION } } })),
+            Ok(true)
+        );
+        assert!(validate_modern_meta(&json!({ "method": "ping", "params": { "_meta": { MCP_META_PROTOCOL_VERSION: MCP_PROTOCOL_VERSION } } })).is_err());
+        assert!(validate_modern_meta(&json!({ "method": "ping", "params": { "_meta": { MCP_META_PROTOCOL_VERSION: "9999-01-01" } } })).is_err());
+        assert!(validate_modern_meta(&json!({ "method": "ping", "params": { "_meta": { MCP_META_PROTOCOL_VERSION: 123 } } })).is_err());
     }
 }

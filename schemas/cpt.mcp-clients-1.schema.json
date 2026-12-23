@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mcp-clients/1",
+  "title": "cpt mcp clients inspection result",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "server_name",
+    "skill_uri",
+    "skill_sha256",
+    "clients"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.mcp-clients/1"
+    },
+    "server_name": {
+      "type": "string"
+    },
+    "skill_uri": {
+      "type": "string"
+    },
+    "skill_sha256": {
+      "type": "string"
+    },
+    "clients": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "aliases",
+          "installed",
+          "mcp_configured",
+          "skill_status"
+        ],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "aliases": { "type": "array", "items": { "type": "string" } },
+          "installed": { "type": "boolean" },
+          "mcp_config_path": { "type": ["string", "null"] },
+          "mcp_format": { "type": ["string", "null"] },
+          "mcp_configured": { "type": "boolean" },
+          "mcp_auth_mode": { "type": ["string", "null"] },
+          "mcp_error": { "type": ["string", "null"] },
+          "skill_dir": { "type": ["string", "null"] },
+          "skill_status": { "type": "string" },
+          "skill_covered_by": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

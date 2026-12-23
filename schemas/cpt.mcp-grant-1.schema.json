@@ -49,6 +49,28 @@
     "note": {
       "type": ["string", "null"]
     },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "token_storage": {
+      "type": ["string", "null"],
+      "enum": ["grant_file", "inline", null]
+    },
+    "grant_file": {
+      "type": ["string", "null"]
+    },
+    "client": {
+      "type": ["string", "null"]
+    },
+    "server_name": {
+      "type": ["string", "null"]
+    },
+    "installed_config": {
+      "type": ["string", "null"]
+    },
+    "installed_skill": {
+      "type": ["object", "null"]
+    },
     "mcp_config": {
       "type": "object"
     }

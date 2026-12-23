@@ -51,6 +51,7 @@ pub mod error;
 pub mod expiry;
 pub mod ext;
 pub mod external;
+pub mod external_setup;
 pub mod filter;
 pub mod gate;
 mod generation_api;

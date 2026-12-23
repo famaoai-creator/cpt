@@ -36,16 +36,36 @@ Use **`cpt mcp --external`** (backed by a person-issued `CPT_EXTERNAL_GRANT`) as
 
 ## 3. First-Time Connection (Human Handoff)
 
-Issuing and revoking external grants are **`people_only`** operations. Ask the human to run the grant command in a terminal inside their managed tree (the folder containing `.cpt-root.toml`):
+Issuing and revoking external grants, installing client configs, and uninstalling them are **`people_only`** operations.
+
+First, inspect detected clients on the machine:
 
 ```sh
-cpt mcp grant <compartment> --destination agy --mode both --hours 12
+cpt mcp clients --installed
 ```
 
-Then ask them to:
-1. Copy the printed `mcp_config` block into `~/.gemini/config/mcp_config.json` under `mcpServers.cpt` (it already forwards `CPT_CONFIG_DIR` and `CPT_STATE_DIR` when explicitly set).
-2. Optionally copy this skill to `~/.gemini/config/skills/cpt/SKILL.md` so it is available in workspaces outside the `cpt` repo.
-3. Keep the managed tree outside any untrusted external agent workspace so confidential files cannot be read directly off disk.
+Then ask the human to run the one-command grant + setup in a terminal inside their managed tree (the folder containing `.cpt-root.toml`):
+
+```sh
+# Preview without creating a grant or writing files:
+cpt mcp grant <compartment> --destination agy --mode both --hours 12 --client agy --install-skill --dry-run
+
+# Issue grant, store token in a private 0600 file (CPT_EXTERNAL_GRANT_FILE), write secret-free client config, and install SKILL.md:
+cpt mcp grant <compartment> --destination agy --mode both --hours 12 --client agy --install-skill
+```
+
+Manual setup remains available: omit `--client` to print the `mcp_config` block and copy it into the client's MCP configuration yourself (or pass `--inline-token` with `--client` if a client cannot use `CPT_EXTERNAL_GRANT_FILE`).
+
+Even without a local skill file installed, `cpt mcp --external` serves this exact operating guide with its SHA-256 digest via MCP `resources/read` and `skills/get` at **`skill://cpt/SKILL.md`**, supporting both legacy `2025-06-18` and modern `2026-07-28` (`server/discover` with `_meta["io.modelcontextprotocol/protocolVersion"]`).
+
+To manage installed skills or uninstall:
+
+```sh
+cpt mcp install-skill --all [--dry-run] [--force]
+cpt mcp uninstall <client> [--remove-skill] [--force]
+```
+
+Keep the managed tree outside any untrusted external agent workspace so confidential files cannot be read directly off disk.
 
 To revoke immediately:
 
