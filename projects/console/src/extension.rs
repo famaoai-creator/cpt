@@ -741,7 +741,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&prog, std::fs::Permissions::from_mode(0o755)).unwrap();
         let pin = cpt_client::sha256_hex(std::fs::read(&prog).unwrap());
-        let src = Source { exe: PathBuf::from("/nonexistent/cpt"), root: dir.path().to_path_buf(), compartments: vec![], person: None };
+        let src = Source { exe: PathBuf::from("/nonexistent/cpt"), root: dir.path().to_path_buf(), compartments: vec![], person: None, refresh: None };
         let command = vec![prog.to_string_lossy().into_owned()];
         let e = run_pinned(&src, "panel desk-chat", &command, &pin, 5, b"{}", 1024).unwrap_err();
         assert!(e.contains("exited"), "{e}");

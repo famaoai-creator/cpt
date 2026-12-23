@@ -220,14 +220,40 @@ pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str,
 
 /// The policy with `rules` added at its end, checked as cpt loads it.
 fn policy_with(config: &Path, rules: &str) -> Result<(String, String), String> {
-    let path = config.join(crate::autonomy::POLICY_FILE);
-    let before = match fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("{}: {e}", path.display())),
-    };
+    let before = policy_text(config)?;
+    // The same rule twice decides nothing more, and hides that the first did nothing.
+    let there: Vec<String> = rules_of(&before)?.iter().map(crate::autonomy::rule_id).collect();
+    if let Some(id) = rules_of(rules)?.iter().map(crate::autonomy::rule_id).find(|id| there.contains(id)) {
+        return Err(format!("the policy has this very rule already ({id}): cpt autonomy show says how it applies"));
+    }
     let after = format!("{}\n{}\n", before.trim_end(), rules.trim());
-    // Loaded from a private copy of the config folder's policy files: the rule must be one cpt takes.
+    policy_loads(config, &after).map_err(|e| format!("the policy with these rules does not load: {e}"))?;
+    Ok((before, after))
+}
+
+/// The rules `text` (a policy, or a proposal's part of one) writes.
+fn rules_of(text: &str) -> Result<Vec<crate::autonomy::Rule>, String> {
+    #[derive(serde::Deserialize)]
+    struct Rules {
+        #[serde(default)]
+        rule: Vec<crate::autonomy::Rule>,
+    }
+    Ok(toml::from_str::<Rules>(text).map_err(|e| format!("the rules do not parse: {e}"))?.rule)
+}
+
+/// `autonomy.toml` as it is now (empty: there is none).
+fn policy_text(config: &Path) -> Result<String, String> {
+    let path = config.join(crate::autonomy::POLICY_FILE);
+    match fs::read_to_string(&path) {
+        Ok(t) => Ok(t),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// `text` as the policy, loaded from a private copy of the config folder's policy files
+/// (its packs and Cedar files beside it): it must be one cpt takes.
+fn policy_loads(config: &Path, text: &str) -> Result<crate::autonomy::Policy, String> {
     let tmp = crate::platform::fresh_private_dir("cpt-proposal").map_err(|e| e.to_string())?;
     for f in fs::read_dir(config).into_iter().flatten().flatten() {
         let n = f.file_name();
@@ -236,11 +262,83 @@ fn policy_with(config: &Path, rules: &str) -> Result<(String, String), String> {
             let _ = if f.path().is_dir() { copy_dir(&f.path(), &tmp.join(&n)) } else { fs::copy(f.path(), tmp.join(&n)).map(|_| ()) };
         }
     }
-    fs::write(tmp.join(crate::autonomy::POLICY_FILE), &after).map_err(|e| format!("{}: {e}", tmp.join(crate::autonomy::POLICY_FILE).display()))?;
-    let loaded = crate::autonomy::load(&tmp);
+    let file = tmp.join(crate::autonomy::POLICY_FILE);
+    let loaded = fs::write(&file, text).map_err(|e| format!("{}: {e}", file.display())).and_then(|()| crate::autonomy::load(&tmp));
     let _ = fs::remove_dir_all(&tmp);
-    loaded.map_err(|e| format!("the policy with these rules does not load: {e}"))?;
-    Ok((before, after))
+    loaded
+}
+
+/// Set the mode of rule `id` of `autonomy.toml` (`cpt autonomy mode`, the person's): the one
+/// key is written, the rest of the file and its comments stay. A rule's id is a hash of what
+/// it says, so the rule it becomes has another id, and its record starts anew (also when the
+/// id is one it had before: `restart_record`); a rule that is
+/// held is not made live, since the new id would leave its hold behind (checked under the
+/// lock holds are written with, docs/formal/autonomy/rule_mode.py).
+pub fn set_rule_mode(root: &Path, config: &Path, state: &Path, id: &str, mode: crate::autonomy::Mode, by: &str) -> Result<Value, crate::CptError> {
+    let word = if mode == crate::autonomy::Mode::Live { "live" } else { "shadow" };
+    // The proposals' lock: applying a proposed rule writes the same file.
+    let done: Value = locked(state, |_| {
+        let _config = crate::ext::config_lock(state)?;
+        crate::autonomy::unless_rule_held(state, id, mode == crate::autonomy::Mode::Live, || {
+            let before = policy_text(config)?;
+            let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e: toml_edit::TomlError| format!("{}: {e}", crate::autonomy::POLICY_FILE))?;
+            let rules = doc.get_mut("rule").and_then(|r| r.as_array_of_tables_mut());
+            let mut found = None;
+            for t in rules.into_iter().flat_map(|r| r.iter_mut()) {
+                let mut rule: crate::autonomy::Rule = toml::from_str(&t.to_string()).map_err(|e| format!("{}: {e}", crate::autonomy::POLICY_FILE))?;
+                if crate::autonomy::rule_id(&rule) != id {
+                    continue;
+                }
+                if rule.mode == mode {
+                    return Ok(json!({ "rule": id, "was": id, "mode": word, "changed": false }));
+                }
+                rule.mode = mode;
+                match t.get_mut("mode").and_then(|m| m.as_value_mut()) {
+                    // The comment beside it stays.
+                    Some(v) => {
+                        let decor = v.decor().clone();
+                        *v = word.into();
+                        *v.decor_mut() = decor;
+                    }
+                    None => t["mode"] = toml_edit::value(word),
+                }
+                found = Some(crate::autonomy::rule_id(&rule));
+            }
+            let Some(new) = found else {
+                return Ok(Value::Null);
+            };
+            let mut after = doc.to_string();
+            // toml_edit writes "\n"; a file of "\r\n" lines stays one.
+            if before.contains("\r\n") && !after.contains("\r\n") {
+                after = after.replace('\n', "\r\n");
+            }
+            let policy = policy_loads(config, &after).map_err(|e| format!("the policy with this change does not load: {e}"))?;
+            // Before the policy is written: a crash between leaves a shorter record, never a
+            // rule that goes on (or is recommended) by a record from before the change.
+            crate::autonomy::restart_record(state, &new)?;
+            let path = config.join(crate::autonomy::POLICY_FILE);
+            cpt_client::files::replace(&path, after.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+            crate::audit::append(
+                root,
+                &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "allowed": true, "before_sha256": sha(&before),
+                         "sha256": sha(&after), "rule": new, "was": id, "mode": word, "by": by }),
+            )?;
+            // A pack may keep it in the shadow still: say so, not that it decides now.
+            let kept = policy
+                .rules
+                .iter()
+                .find(|r| r.id == new)
+                .and_then(|r| r.shadowed_by.clone().or(r.shadow_agreed_min.map(|n| format!("{n} agreed shadow decisions in a row first"))));
+            Ok(json!({ "rule": new, "was": id, "mode": word, "changed": true, "kept_in_shadow_by": kept.filter(|_| word == "live") }))
+        })
+    })?;
+    if done.is_null() {
+        return Err(crate::CptError::not_found(format!(
+            "no rule {id} in {} (cpt autonomy show names them; one written as rule = [{{...}}], of autonomy.cedar or built in is not changed here)",
+            crate::autonomy::POLICY_FILE
+        )));
+    }
+    Ok(done)
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {

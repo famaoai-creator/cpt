@@ -25,12 +25,12 @@
 act            agenda         agents         agreement      ask            audit
 autonomy       caller         capture-audio  capture-camera capture-window channel
 check          config         connections    console        context        cost
-decisions      def            dialog         do             document       engines        ext
-filter         gate           guide          help           hold           intake         kit
-knowledge      label          llms           loop           models         new
-queue          read           release        run            send           sessions
-settings       stop           store          tools          unhold         which
-work
+decisions      def            dialog         do             document       engines
+ext            filter         gate           guide          help           hold
+intake         kit            knowledge      label          llms           loop
+matter         mcp            models         new            queue          read
+release        run            send           sessions       settings       stop
+store          tools          unhold         which          work
 ```
 <!-- core-surface:end -->
 
@@ -39,6 +39,8 @@ work
 `cpt do` はやりたいことを言葉で受け取り、必要な準備を計画として返します（[cpt.do/1](../schemas/cpt.do-1.schema.json)）。計画を作るだけでは何も書きません。プログラムは `stage` が `ready` の計画を人に見せ、その `plan_sha256` を `--apply` に渡して実行します。途中で何かが変わっていれば断ります。各手順は、それぞれのコマンドと同じ判断（人、または `autonomy.toml` の規則）を通ります。詳しくは[やりたいことから始める](reference/start.md)にあります。
 
 `cpt tools`（引数なし）は、この機械で各ツールがどの段階かを [cpt.tools/1](../schemas/cpt.tools-1.schema.json) で返します。読むだけで、何も動かしません。動かしてよいのは `stage` が `trial`・`installed`・`pinned` のときの `path` だけです。導入・固定・削除は人または `tools` 規則が決めるので、プログラムからは呼びません。
+
+`cpt autonomy mode <rule> live|shadow` は `autonomy.toml` の規則一つの `mode` だけを書き換えます（[cpt.autonomy-mode/1](../schemas/cpt.autonomy-mode-1.schema.json)）。人の操作で、許可のある console からも呼べます。規則の番号は内容から決まるので変わり、`was` に元の番号を返します。
 
 `cpt check name <name>` は名前の妥当性を `cpt.name-check/1` の `valid` と `rule` で返します。無効な名前でも検査が完了すれば終了コードは 0 です。
 
@@ -52,11 +54,11 @@ work
 
 <!-- core-surface-flags:begin -->
 ```text
-act            --args --ext --tool
+act            --args --ext --reason --tool
 agenda         --all --compartment --here
 ask            --events --ref --role
 audit          --compartment --from --until-now
-autonomy       --since
+autonomy       --owner --since --template --tz
 capture-audio  --after-window --authorization --file --invocation --to --track --watch --window
 capture-camera --device --minutes --seconds --video --window
 capture-window --window
@@ -70,6 +72,9 @@ guide          --compartment --kit
 hold           --reason
 intake         --every --file --name --text
 kit            --as --compartment --hash --publisher --to
+knowledge      --as
+matter         --reason
+queue          --all
 read           --into --json --local
 run            --print --role --llm
 send           --text --thread
@@ -82,7 +87,7 @@ work           --auto --artifact --ask --compartment --goal --json --ref --since
 - `tests/boundaries.rs` が、中核の外が `["<コマンド>", ...]` の形で渡す `--` の引数がこの一覧にあること、この一覧の引数を中核（`src/`）がいまも受け付けること（`"--<名前>"` を扱うコードがあるか、引数の名前を扱うコードがあってコマンドの使い方に `--<名前>` があること）を確かめます。別に組み立てた引数（`args.extend(["--since-line", ..])` など）は確かめられないので、一覧に手で書きます。
 
 - `unhold`、`label set`、`ext accept` のように人の操作であるものも、人が端末で使う画面（console など）からは呼ばれます。呼べることと、許されることは別です。cpt が呼び手（人、規則、セッション）を確かめて断ります。
-- 一覧にないコマンド（`new` 以外のセットアップ、`secret`、`policy`、`autonomy` の書き換えなど）は人の操作用です。プログラムから使うなら、まずこの一覧に足し、そのコマンドの出力にスキーマを書きます（同じ変更で）。
+- 一覧にないコマンド（`new` 以外のセットアップ、`secret`、`policy` など）は人の操作用です。プログラムから使うなら、まずこの一覧に足し、そのコマンドの出力にスキーマを書きます（同じ変更で）。
 
 ## 変え方
 

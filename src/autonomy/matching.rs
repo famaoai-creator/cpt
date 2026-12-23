@@ -81,10 +81,11 @@ pub fn scopes_of(a: &Ask) -> Vec<String> {
     s
 }
 
-/// Agreements in a row, newest back, of a rule's shadow and sampled decisions.
+/// Agreements in a row, newest back, of a rule's shadow and sampled decisions since its mode
+/// was last changed.
 pub(super) fn agreed_in_a_row(l: &[Decided], rule: &str) -> u32 {
     let mut n = 0;
-    for d in l.iter().rev().filter(|d| d.rule == rule && d.agreed.is_some()) {
+    for d in l.iter().rev().filter(|d| d.rule == rule && !d.before_mode_change && d.agreed.is_some()) {
         if d.agreed == Some(true) {
             n += 1;
         } else {

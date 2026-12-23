@@ -1,0 +1,15 @@
+# cpt autonomy template "by-hand": you decide, and no rule of this file does yet. Add one
+# rule at a time in the shadow (it only records what it would have decided), look at how
+# often it agreed with you (cpt autonomy digest, or the console's delegate tab), then let it
+# decide: cpt autonomy mode <rule> live. The template "autonomous" starts with live rules.
+owner = "{owner}"
+tz = "{tz}"
+
+[breaker]
+failures = 3
+disagreements = 1
+
+# [[rule]]
+# decision = "accept"
+# compartment = "company-a"
+# mode = "shadow"

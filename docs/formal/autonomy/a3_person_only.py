@@ -8,7 +8,7 @@ Part 1, who may act (every combination, exhaustively):
     or under a session, else a live rule (by_rule) for a program.
   Person-only operations and their guards (policy section 2: writing and ratifying the rules,
   and what makes a program the person; every other decision a rule may take, see A14):
-    cpt autonomy init, cpt autonomy check, cpt ext generation register, cpt ext accept (every file: the limits and grants),
+    cpt autonomy init, cpt autonomy check, cpt autonomy mode, cpt ext generation register, cpt ext accept (every file: the limits and grants),
     cpt console grant (a terminal on stdin), cpt audit restore (no log yet to record a rule's
     decision in): people_only.
     a proposal (policy rule, extension grant, label that widens) applied from the queue
@@ -53,7 +53,7 @@ def const_list(name):
 
 # ---- part 1 ----
 
-PERSON_ONLY = ["cpt autonomy init", "cpt autonomy check", "cpt ext accept", "cpt ext generation register", "cpt console grant", "cpt audit restore",
+PERSON_ONLY = ["cpt autonomy init", "cpt autonomy check", "cpt autonomy mode", "cpt ext accept", "cpt ext generation register", "cpt console grant", "cpt audit restore",
                "proposal apply (policy, ext, widening label)"]
 CALLERS = ["terminal", "console", "channel", "surface", "answer rule", "program"]
 

@@ -346,6 +346,8 @@ Outside sessions (sessions cannot grant themselves authority):
   cpt autonomy check <n> agree|disagree [--note <text>...]
                                            your check of a sampled decision (a disagreement can trip the
                                            breaker, which holds the rule)
+  cpt autonomy mode <rule> live|shadow     let a rule decide (after its shadow agreed with you), or put it
+                                           back to only recording; its id changes, its record starts anew
   cpt agreement dispose <id>               delete what an ended agreement left (files, memory, records)
   cpt audit prune --before <date> [<dir>]  remove sealed segments of the audit log older than the date
 

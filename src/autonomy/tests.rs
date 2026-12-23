@@ -579,6 +579,7 @@ fn a_capture_started_yesterday_goes_on_counted_against_all_of_todays_starts() {
     let rule = p.rules[0].id.clone();
     let local = p.local(crate::clock::now_unix());
     let started = |n: u64, day: String, subject: &str| Decided {
+        before_mode_change: false,
         n,
         at: String::new(),
         day,
@@ -798,6 +799,30 @@ fn shadow_agreement_opens_the_way_live() {
 }
 
 #[test]
+fn a_record_from_before_a_mode_change_opens_nothing() {
+    let d = tmp("restart");
+    let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
+    fs::create_dir_all(root.join(".cpt")).unwrap();
+    write(&cfg, "controls/g.toml", "shadow_agreed_min = 1\n");
+    write(&cfg, POLICY_FILE, "owner = \"P\"\npacks = [\"g\"]\n[[rule]]\ndecision = \"accept\"\nmode = \"live\"\n");
+    let p = load(&cfg).unwrap();
+    let now = 1_765_000_000;
+    let agree = |w: &str| {
+        assert!(matches!(decide(&root, &state, &p, &ask(w), now).unwrap(), Outcome::Shadow { .. }), "{w}");
+        person_decided(&state, &["accept"], w, "accept", "person").unwrap();
+    };
+    agree("company-b:w1");
+    let id = &p.rules[0].id;
+    let row = |k: &str| digest(&state, &p, "").unwrap()["rules"][id][k].clone();
+    assert_eq!(row("agreed_in_a_row"), 1);
+    unless_rule_held(&state, id, false, || restart_record(&state, id)).unwrap();
+    // Kept, and no longer a reason to go live: it is tried again first.
+    assert_eq!((row("agreed_in_a_row"), row("shadow_agreed")), (0.into(), 1.into()));
+    agree("company-b:w2");
+    assert!(matches!(decide(&root, &state, &p, &ask("company-b:w3"), now).unwrap(), Outcome::Live { .. }));
+}
+
+#[test]
 fn disagreeing_with_a_sample_holds_the_rule_and_failures_hold_the_recipe() {
     let d = tmp("breaker");
     let (cfg, state, root) = (d.join("cfg"), d.join("state"), d.join("root"));
@@ -956,6 +981,7 @@ fn facts() -> kernel::Facts {
 /// A line of the ledger: rule `rule`'s decision on `day`, and whether the person agreed.
 fn decided(rule: &str, mode: Mode, day: &str, agreed: Option<bool>) -> Decided {
     Decided {
+        before_mode_change: false,
         n: 0,
         at: format!("{day}T12:00:00Z"),
         day: day.into(),

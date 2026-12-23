@@ -59,7 +59,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
         [] | ["show"] => {
             print_json(
                 "cpt.autonomy/1",
-                &json!({ "file": config.join(cpt::autonomy::POLICY_FILE), "policy": policy,
+                &json!({ "file": config.join(cpt::autonomy::POLICY_FILE), "exists": config.join(cpt::autonomy::POLICY_FILE).is_file(), "policy": policy,
                 "holds": cpt::autonomy::holds(&state)?, "delegable": cpt::autonomy::DELEGABLE,
                 "planned": cpt::autonomy::PLANNED, "never": cpt::autonomy::NEVER }),
             );
@@ -160,6 +160,16 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             cpt::queue::sync(&root, &state, cpt::clock::now_unix())?;
             print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
             eprintln!("cpt: proposed as {}: it waits in cpt queue for the person's apply or reject", p.id);
+        }
+        ["mode", id, word] => {
+            people_only("cpt autonomy mode", env_session)?;
+            let mode = match *word {
+                "live" => cpt::autonomy::Mode::Live,
+                "shadow" => cpt::autonomy::Mode::Shadow,
+                _ => return Err(usage_of(&["autonomy", "mode"])),
+            };
+            let root = root_of(None, cwd)?;
+            print_json("cpt.autonomy-mode/1", &cpt::proposal::set_rule_mode(&root, &config, &state, id, mode, &cpt::work::actor(true, None))?);
         }
         ["check", n, verdict, rest @ ..] => {
             people_only("cpt autonomy check", env_session)?;

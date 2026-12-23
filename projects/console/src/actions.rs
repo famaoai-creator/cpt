@@ -10,7 +10,10 @@
 //! * `program`: a program panel's own action, only when the panel offers it now
 //!   ([`program_input`]).
 //!
-//! `go` and `copy` are the face's own.
+//! * `rule`: a rule for one decision in one compartment, in the shadow, proposed as anyone may
+//!   (`cpt autonomy propose`); the person applies it from their queue.
+//!
+//! `go`, `open`, `copy` and `review` are the face's own.
 
 use crate::extension::Extensions;
 use crate::model::Action;
@@ -122,6 +125,14 @@ pub const PERSON: &[PersonCmd] = &[
     pc(&["unhold"], 1, &[], &[], 0, false),
     // A sampled decision checked: `cpt autonomy check <n> agree|disagree [--note ...]`.
     pc(&["autonomy", "check"], 2, &["--note"], &[], 0, false),
+    // A rule made live from the shadow, or put back; the first policy; what the panels for
+    // making full use of cpt offer (`src/panels/master.rs`).
+    pc(&["autonomy", "mode"], 2, &[], &[], 0, false),
+    pc(&["autonomy", "init"], 0, &["--owner", "--template", "--tz"], &[], 0, false),
+    pc(&["matter", "abandon"], 1, &["--reason"], &[], 0, false),
+    pc(&["act", "settle"], 2, &["--reason"], &[], 0, false),
+    pc(&["knowledge", "promote"], 2, &["--as"], &[], 0, false),
+    pc(&["mcp", "revoke"], 1, &[], &[], 0, false),
     pc(&["stop"], 1, &["--reason"], &[], 0, false),
     pc(&["hold"], 1, &["--reason"], &[], 0, false),
     pc(&["release"], 1, &["--reason"], &[], 0, true),
@@ -236,6 +247,15 @@ pub fn program_input(fields: &[crate::model::Field], input: &Value) -> Result<Va
     Ok(Value::Object(out))
 }
 
+/// The one kind of rule the console writes: one decision, one compartment, in the shadow. The
+/// names are of plain letters, so they need no quoting; whether they exist, cpt says.
+fn shadow_rule(decision: &str, compartment: &str) -> Result<String, String> {
+    if !cpt_client::name::ok(decision) || !cpt_client::name::ok(compartment) {
+        return Err(format!("{decision:?} in {compartment:?}: not a decision and a compartment"));
+    }
+    Ok(format!("[[rule]]\ndecision = \"{decision}\"\ncompartment = \"{compartment}\"\nmode = \"shadow\"\n"))
+}
+
 /// Do `action`. `input`: the answer's word and note, or the reason. `locale`: the console's.
 pub fn act(src: &Source, ext: &Extensions, surface: Option<&str>, action: &Action, input: &Value, locale: &str) -> Result<Value, String> {
     match action {
@@ -306,8 +326,33 @@ pub fn act(src: &Source, ext: &Extensions, surface: Option<&str>, action: &Actio
             let v = src.person_run(dir, &a)?;
             Ok(json!({ "done": format!("cpt {}", argv.iter().take(2).cloned().collect::<Vec<_>>().join(" ")), "answer": v }))
         }
-        Action::Go { .. } | Action::Copy { .. } | Action::Review { .. } => Err("go, copy and review are done by the face".into()),
+        Action::Rule { decision, compartment, why, .. } => {
+            let rules = shadow_rule(decision, compartment)?;
+            let why = text_ok(why, "why")?;
+            let v = src.send(&["autonomy", "propose"], &json!({ "rules": rules, "why": why }), "cpt.proposal/1")?;
+            let id = v["id"].as_str().ok_or("cpt autonomy propose gave no id")?;
+            // The person has just agreed to this very rule: apply it now, as their answer in
+            // the queue. Left there, the next one applied would make it stale. cpt checks it
+            // as any other; what it does not take stays in the queue, with why.
+            Ok(match apply_proposal(src, id) {
+                Ok(a) => json!({ "done": id, "applied": true, "answer": a }),
+                Err(e) => json!({ "done": id, "applied": false, "why": e, "answer": v }),
+            })
+        }
+        Action::Go { .. } | Action::Open { .. } | Action::Copy { .. } | Action::Review { .. } => Err("go, open, copy and review are done by the face".into()),
     }
+}
+
+/// The person's `apply` on proposal `id`, through its question in the queue.
+fn apply_proposal(src: &Source, id: &str) -> Result<Value, String> {
+    let subject = format!("proposal:{id}");
+    let queue = src.json(None, &["queue", "list"], "cpt.queue/1")?;
+    let q = crate::panels::items(&queue)
+        .into_iter()
+        .find(|q| q["subject"] == subject.as_str() && q["state"] == "open")
+        .and_then(|q| q["id"].as_str().map(str::to_owned))
+        .ok_or_else(|| format!("{id} is not in the queue yet"))?;
+    src.person_run(None, &["queue", "answer", &q, "apply"])
 }
 
 #[cfg(test)]
@@ -397,8 +442,26 @@ mod tests {
     }
 
     #[test]
+    fn the_console_writes_only_a_shadow_rule_for_one_compartment() {
+        assert_eq!(shadow_rule("accept", "company-a").unwrap(), "[[rule]]\ndecision = \"accept\"\ncompartment = \"company-a\"\nmode = \"shadow\"\n");
+        for (d, c) in [("accept", "*"), ("accept\"\nmode = \"live", "a"), ("accept", "a\"\nmode = \"live\"\n#"), ("", "a")] {
+            assert!(shadow_rule(d, c).is_err(), "{d:?} {c:?}");
+        }
+        // Letting a rule decide is the person's command, by the rule's id and nothing more.
+        assert!(person_argv(&v(&["autonomy", "mode", "r-0a1b2c3d4e5f", "live"]), &[], &json!({})).is_ok());
+        assert!(person_argv(&v(&["autonomy", "mode", "r-0a1b2c3d4e5f"]), &[], &json!({})).is_err());
+        assert!(person_argv(&v(&["mcp", "revoke", "--all"]), &[], &json!({})).is_err(), "one at a time");
+    }
+
+    #[test]
     fn the_script_quotes_everything() {
-        let src = Source { exe: "/opt/c p t/cpt".into(), root: "/t".into(), compartments: vec![("company-a".into(), "/t/it's a".into())], person: None };
+        let src = Source {
+            exe: "/opt/c p t/cpt".into(),
+            root: "/t".into(),
+            compartments: vec![("company-a".into(), "/t/it's a".into())],
+            person: None,
+            refresh: None,
+        };
         let s = script(&src, &v(&["work", "review", "w1"]), Some("company-a")).unwrap();
         #[cfg(windows)]
         assert!(s.contains("it''s a"));

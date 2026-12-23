@@ -662,9 +662,12 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 }
                 (Some(lock), Some((&c, cpt::act::key_task(&root, &state, &e)?)))
             };
-            let (by, _) = person_or_rule("cpt act deliver", &a, env_session, &root, keys)?;
+            let (by, by_rule) = person_or_rule("cpt act deliver", &a, env_session, &root, keys)?;
             let answer = cpt::act::deliver(&root, &config, &state, &c, &id, &by, cpt::clock::now_unix());
             let outcome = cpt::act::outcome_of(&answer);
+            if !by_rule {
+                told_queue(&root, &state, &format!("act:{subject}"), "deliver", &by);
+            }
             print_json("cpt.act-deliver/1", &json!({ "act": r, "by": by, "outcome": outcome, "answer": answer.as_ref().ok(), "error": answer.as_ref().err() }));
             Ok(if outcome == "ok" { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }

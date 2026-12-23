@@ -24,7 +24,7 @@ fn ext(panels: serde_json::Value) -> Extensions {
 #[test]
 fn a_pinned_program_draws_a_panel() {
     let d = tempfile::tempdir().unwrap();
-    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None, refresh: None };
     // It reads the request and answers with what it was asked for.
     let crm = program(
         d.path(),
@@ -52,7 +52,7 @@ printf '{"schema":"cpt.panel/1","title":"","view":{"type":"table","columns":[{"k
 #[test]
 fn what_a_program_writes_is_checked() {
     let d = tempfile::tempdir().unwrap();
-    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None, refresh: None };
     let bad = program(
         d.path(),
         "bad",
@@ -81,7 +81,7 @@ fn what_a_program_writes_is_checked() {
 #[test]
 fn a_static_panel_loads_through_the_pinned_file_extension() {
     let dir = tempfile::tempdir().unwrap();
-    let src = Source { exe: "/nonexistent/cpt".into(), root: dir.path().into(), compartments: vec![], person: None };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: dir.path().into(), compartments: vec![], person: None, refresh: None };
     let file = dir.path().join("panel.json");
     std::fs::write(&file, r#"{"schema":"cpt.panel/1","title":"Documents","view":{"type":"list","items":[{"title":"Extract"}]}}"#).unwrap();
     let x = ext(json!([{
@@ -150,7 +150,7 @@ fn a_relative_static_panel_is_resolved_beside_the_registration() {
 #[test]
 fn a_static_panel_pin_is_of_the_whole_file_and_the_size_limit_still_holds() {
     let dir = tempfile::tempdir().unwrap();
-    let src = Source { exe: "/nonexistent/cpt".into(), root: dir.path().into(), compartments: vec![], person: None };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: dir.path().into(), compartments: vec![], person: None, refresh: None };
     let file = dir.path().join("too-large.json");
     std::fs::write(&file, vec![b'0'; (1 << 20) + 1]).unwrap();
     let x = ext(json!([{
@@ -177,7 +177,7 @@ fn a_malformed_pin_is_a_settings_problem_before_anything_runs() {
 #[test]
 fn a_program_panel_over_one_mib_is_refused_before_it_is_read_as_a_panel() {
     let dir = tempfile::tempdir().unwrap();
-    let src = Source { exe: "/nonexistent/cpt".into(), root: dir.path().into(), compartments: vec![], person: None };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: dir.path().into(), compartments: vec![], person: None, refresh: None };
     let large = program(dir.path(), "large-output", "yes x | head -c 1048577");
     let pin = sha256_file(Path::new(&large)).unwrap();
     let x = ext(json!([{
@@ -193,7 +193,7 @@ fn a_program_panel_over_one_mib_is_refused_before_it_is_read_as_a_panel() {
 fn a_program_panel_s_own_action_runs_only_as_the_panel_offers_it_now() {
     use cpt_console::model::Action;
     let d = tempfile::tempdir().unwrap();
-    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None, refresh: None };
     let log = d.path().join("asked.log");
     // It offers "say" (one required text field) and writes down every request it reads.
     let desk = program(
@@ -229,7 +229,7 @@ printf '{{"schema":"cpt.panel/1","title":"Desk","hint":"%s","view":{{"type":"tex
 #[test]
 fn push_to_talk_runs_only_the_pinned_voice_program_and_takes_only_its_answer() {
     let d = tempfile::tempdir().unwrap();
-    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None, refresh: None };
     // It reads the WAV on its standard input and says how many bytes it heard.
     let ok = program(d.path(), "voice", r#"n=$(wc -c | tr -d ' '); printf '{"schema":"cpt.voice-utterance/1","text":"heard %s","duration_ms":1}' "$n""#);
     let with = |command: &str, sha256: &str| {
@@ -250,7 +250,7 @@ fn push_to_talk_runs_only_the_pinned_voice_program_and_takes_only_its_answer() {
 #[test]
 fn a_forms_check_is_the_projects_and_runs_only_as_pinned() {
     let d = tempfile::tempdir().unwrap();
-    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None };
+    let src = Source { exe: "/nonexistent/cpt".into(), root: d.path().to_path_buf(), compartments: vec![], person: None, refresh: None };
     let form = d.path().join("form.json");
     std::fs::write(&form, r#"{"file":"ext/voice.toml","title":"Voice","schema":{"type":"object","properties":{"folder":{"type":"string"}}}}"#).unwrap();
     let form_pin = sha256_file(&form).unwrap();

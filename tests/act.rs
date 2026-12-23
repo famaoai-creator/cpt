@@ -1111,7 +1111,16 @@ fn the_persons_queue_shows_waiting_writes_and_what_a_filter_holds_and_answers_th
     assert_eq!(qs.iter().filter(|q| q.state == cpt::queue::State::Open && q.decision == "act").count(), 2, "once passed, the held write waits like the other");
     // Delivering from the queue goes to the call (here, in the test harness, cpt's guard
     // stops it: only the cpt binary makes connector calls), withdrawing ends it.
+    // A rule in the shadow would have made it: the person's "deliver" agrees with it.
+    let id = write.subject.rsplit(':').next().unwrap();
+    let e = cpt::act::load(&t.root, &write.compartment, id).unwrap();
+    let subject = format!("{}:{id}", write.compartment);
+    fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n[[rule]]\ndecision = \"act\"\nmode = \"shadow\"\nirreversible = true\n").unwrap();
+    let p = cpt::autonomy::load(&t.config).unwrap();
+    cpt::autonomy::decide(&t.root, &t.state, &p, &cpt::act::ask(&e, &subject, None, vec![]), 4).unwrap();
     let v = cpt::queue::answer(&t.root, &t.state, &t.config, &write.id, "deliver", "", "person:test", "terminal", 4).unwrap();
+    let l = cpt::autonomy::ledger(&t.state).unwrap();
+    assert_eq!(l.iter().find(|d| d.subject == subject).expect("recorded in the shadow").agreed, Some(true), "{l:?}");
     assert!(v["done"]["error"].as_str().is_some_and(|e| e.contains("cpt __mcp-bridge")), "{v}");
     let qs = cpt::queue::sync(&t.root, &t.state, 5).unwrap();
     let other = qs.iter().find(|q| q.state == cpt::queue::State::Open && q.decision == "act").unwrap();

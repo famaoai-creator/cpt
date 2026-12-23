@@ -17,8 +17,15 @@ fn console(dir: &std::path::Path) -> RwLock<Console> {
     RwLock::new(Console {
         config: Config::load(&path).unwrap(),
         path,
-        source: Source { exe: "/nonexistent/cpt".into(), root: dir.to_path_buf(), compartments: vec![("company-a".into(), dir.join("a"))], person: None },
+        source: Source {
+            exe: "/nonexistent/cpt".into(),
+            root: dir.to_path_buf(),
+            compartments: vec![("company-a".into(), dir.join("a"))],
+            person: None,
+            refresh: None,
+        },
         ext: Extensions::default(),
+        refreshes: Default::default(),
     })
 }
 
@@ -284,4 +291,21 @@ fn what_a_person_wants_done_is_asked_of_cpt_and_started_only_for_them() {
     let (s, v) = call(&c, "POST", "/api/do", Some(json!({ "what": "minutes", "apply": "0" })));
     assert_eq!((s, v["saved"].as_bool()), (200, Some(false)));
     assert!(v["problems"][0].as_str().unwrap().contains("acts for no one"), "{v}");
+}
+
+#[test]
+fn an_older_settings_file_is_offered_the_tabs_by_purpose_and_keeps_the_persons_own() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    let old = include_str!("../src/layouts-before.toml").replace("title = \"決定\"", "title = \"うちの決定\"");
+    let (s, v) = call(&c, "PUT", "/api/settings", Some(json!({ "text": old })));
+    assert!(s == 200 && v["saved"] == true, "{v}");
+    let (_, v) = call(&c, "GET", "/api/console", None);
+    assert_eq!(v["layouts_behind"], json!(["delegate", "grow", "watch"]));
+    let (s, v) = call(&c, "POST", "/api/layouts/standard", Some(json!({})));
+    assert!(s == 200 && v["saved"] == true, "{v}");
+    let (_, v) = call(&c, "GET", "/api/console", None);
+    assert_eq!(v["layouts_behind"], json!([]));
+    assert_eq!(v["config"]["tabs"], json!(["today", "desk", "work", "agenda", "delegate", "grow", "watch", "decisions"]));
+    assert_eq!(v["config"]["layout"]["decisions"]["title"], "うちの決定");
 }

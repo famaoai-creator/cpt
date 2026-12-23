@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.matter-list/1",
+  "title": "cpt matter list result",
+  "description": "The matters of every compartment (or one), where each stands and what it waits for. held: the scope that holds it. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.matter-list/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "matter",
+          "process",
+          "state",
+          "status",
+          "waits_for",
+          "acts_waiting"
+        ],
+        "properties": {
+          "matter": {
+            "type": "string",
+            "description": "<compartment>/<id>"
+          },
+          "process": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "done",
+              "abandoned"
+            ]
+          },
+          "held": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "waits_for": {
+            "type": "string"
+          },
+          "acts_waiting": {
+            "type": "array"
+          }
+        }
+      }
+    }
+  }
+}

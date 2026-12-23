@@ -4,13 +4,15 @@
 //! the person does goes through the console's checked actions.
 
 use super::*;
+use crate::config::{LayoutPanels, TODAY};
 use crate::model::Lane;
 
-fn held_scopes(src: &Source) -> Vec<String> {
-    src.json(None, &["hold", "list"], "cpt.holds/1").map(|v| items(&v).iter().map(|h| s(&h["scope"])).collect()).unwrap_or_default()
+/// What is held. An error is the panel's: "nothing is held" is never a guess.
+pub(super) fn held_scopes(src: &Source) -> Result<Vec<String>, String> {
+    Ok(items(&src.json(None, &["hold", "list"], "cpt.holds/1")?).iter().map(|h| s(&h["scope"])).collect())
 }
 
-fn hold_or_lift(a: &Ask, scope: &str, held: bool) -> Option<Action> {
+pub(super) fn hold_or_lift(a: &Ask, scope: &str, held: bool) -> Option<Action> {
     if held {
         return a.person.then(|| {
             person(
@@ -53,7 +55,7 @@ fn hold_or_lift(a: &Ask, scope: &str, held: bool) -> Option<Action> {
 /// tells a stall runs. Badge: the stalled loops (and a late watch).
 pub(super) fn loops(src: &Source, a: &Ask) -> Result<Panel, String> {
     let v = src.json(None, &["loop", "list"], "cpt.loops/1")?;
-    let held = held_scopes(src);
+    let held = held_scopes(src)?;
     let mut rows = Vec::new();
     let mut bad = 0u64;
     for l in items(&v) {
@@ -313,18 +315,18 @@ pub(super) fn today(src: &Source, a: &Ask) -> Result<Panel, String> {
             (_, Some(n)) => (json!(n), None, if n > 0 { tone } else { "ok" }),
             (_, None) => (json!("—"), None, "muted"),
         };
-        Tile { label: label.into(), value, tone: Some(tone.into()), hint, panel: go.is_none().then(|| kind.to_owned()), go }
+        Tile { label: label.into(), value, tone: Some(tone.into()), hint, panel: Some(kind.to_owned()), go }
     };
     let tiles = vec![
-        tile(a.t("いま動いている", "Running now"), "sessions", &[("status", "running")], "info", a.go("sessions", a.t("セッションへ", "Sessions"))),
-        tile(a.t("あなたを待つこと", "Waiting on you"), "queue", &[], "warn", None),
-        tile(a.t("判定を待つ成果物", "Artifacts to review"), "works", &[("status", "delivered")], "warn", a.go("work", a.t("作業・成果物へ", "Works"))),
-        tile(a.t("規則の判断の確認", "Rule decisions to check"), "rules", &[], "warn", None),
-        tile(a.t("止まったループ", "Loops stalled"), "loops", &[], "bad", None),
-        tile(a.t("予定：期限と候補", "Agenda: due, proposed"), "agenda", &[], "warn", a.go("agenda", a.t("予定へ", "Agenda"))),
-        tile(a.t("保留", "Holds"), "holds", &[], "warn", None),
-        tile(a.t("予算の8割超", "Budgets over 80%"), "budget", &[], "warn", None),
-        tile(a.t("承認待ちの設定変更", "Settings to accept"), "extensions", &[], "bad", a.go("audit", a.t("統制へ", "Controls"))),
+        tile(a.t("いま動いている", "Running now"), "sessions", &[("status", "running")], "info", a.go(&["sessions"], a.t("セッションへ", "Sessions"))),
+        tile(a.t("あなたを待つこと", "Waiting on you"), "queue", &[], "warn", a.go(&["queue"], a.t("見る", "Open"))),
+        tile(a.t("判定を待つ成果物", "Artifacts to review"), "works", &[("status", "delivered")], "warn", a.go(WORKS, a.t("作業・成果物へ", "Works"))),
+        tile(a.t("規則の判断の確認", "Rule decisions to check"), "rules", &[], "warn", a.go(&["rules"], a.t("確かめる", "Check"))),
+        tile(a.t("止まったループ", "Loops stalled"), "loops", &[], "bad", a.go(&["loops"], a.t("見る", "Open"))),
+        tile(a.t("予定：期限と候補", "Agenda: due, proposed"), "agenda", &[], "warn", a.go(&["agenda"], a.t("予定へ", "Agenda"))),
+        tile(a.t("保留", "Holds"), "holds", &[], "warn", a.go(&["holds"], a.t("見る", "Open"))),
+        tile(a.t("予算の8割超", "Budgets over 80%"), "budget", &[], "warn", a.go(&["budget"], a.t("見る", "Open"))),
+        tile(a.t("承認待ちの設定変更", "Settings to accept"), "extensions", &[], "bad", a.go(&["extensions"], a.t("統制へ", "Controls"))),
     ];
     let mut p = panel(View::Tiles { tiles }, None);
     p.hint = Some(format!(
@@ -341,7 +343,7 @@ pub(super) fn activity(src: &Source, a: &Ask) -> Result<Panel, String> {
     let context_snaps = items(&src.json(None, &["context"], "cpt.context/1").unwrap_or_else(|_| json!({})));
     let works = items(&src.json(None, &["work", "list"], "cpt.work-list/2").unwrap_or_else(|_| json!({})));
     let loops_v = src.json(None, &["loop", "list"], "cpt.loops/1").unwrap_or_else(|_| json!({}));
-    let held = held_scopes(src);
+    let held = held_scopes(src)?;
 
     let mut running_items = Vec::new();
     for r in sessions.iter().filter(|r| s(&r["status"]) == "running") {
@@ -705,8 +707,7 @@ impl LaneLen for Panel {
 
 /// Live header pulse: counts of waiting decisions, running sessions, stalled loops,
 /// unaccepted operator files, and per-layout / per-compartment counts.
-pub fn pulse(src: &Source, locale: &str, compartment: Option<&str>, person: bool, layouts: &[String]) -> Value {
-    let ask = Ask { locale: locale.into(), compartment: compartment.map(str::to_owned), person, layouts: layouts.to_vec(), ..Ask::default() };
+pub fn pulse(src: &Source, compartment: Option<&str>, layouts: &[LayoutPanels]) -> Value {
     let mut comp_counts: BTreeMap<String, (u64, u64, u64)> = BTreeMap::new();
     let mut bump = |c: &str, w: u64, r: u64, d: u64| {
         if c.is_empty() {
@@ -719,6 +720,7 @@ pub fn pulse(src: &Source, locale: &str, compartment: Option<&str>, person: bool
     };
 
     let qs = items(&src.json(None, &["queue", "list"], "cpt.queue/1").unwrap_or_else(|_| json!({})));
+    let asked = subjects(&qs);
     let mut queue_n = 0u64;
     for q in &qs {
         let c = s(&q["compartment"]);
@@ -730,12 +732,16 @@ pub fn pulse(src: &Source, locale: &str, compartment: Option<&str>, person: bool
 
     let ws = items(&src.json(None, &["work", "list"], "cpt.work-list/2").unwrap_or_else(|_| json!({})));
     let mut delivered_n = 0u64;
+    let mut reviews_n = 0u64;
     for w in &ws {
         if s(&w["status"]) == "delivered" {
             let c = s(&w["compartment"]);
-            bump(&c, 1, 0, 1);
+            // One question is one thing that waits, also when the queue asks it too.
+            let more = u64::from(!asked.contains(&format!("work:{c}:{}", s(&w["work"]))));
+            bump(&c, more, 0, 1);
             if compartment.is_none_or(|want| want == c) {
                 delivered_n += 1;
+                reviews_n += more;
             }
         }
     }
@@ -775,12 +781,14 @@ pub fn pulse(src: &Source, locale: &str, compartment: Option<&str>, person: bool
     let holds_n = items(&src.json(None, &["hold", "list"], "cpt.holds/1").unwrap_or_else(|_| json!({}))).len() as u64;
 
     let agenda_v = src.json(None, &["agenda"], "cpt.agenda/1").unwrap_or_else(|_| json!({}));
-    let mut proposals_n = 0u64;
+    let (mut proposals_n, mut entries_n) = (0u64, 0u64);
     for x in agenda_v["proposals"].as_array().into_iter().flatten() {
         let c = s(&x["compartment"]);
-        bump(&c, 1, 0, 0);
+        let more = u64::from(!asked.contains(&format!("agenda:{c}:{}", s(&x["id"]))));
+        bump(&c, more, 0, 0);
         if compartment.is_none_or(|want| want == c) {
             proposals_n += 1;
+            entries_n += more;
         }
     }
 
@@ -790,15 +798,26 @@ pub fn pulse(src: &Source, locale: &str, compartment: Option<&str>, person: bool
     let unaccepted = ext_st["accepted"] == false;
     let unaccepted_n = u64::from(unaccepted);
 
-    let waiting = queue_n + delivered_n + rules_n + proposals_n + unaccepted_n;
-    let _ = ask;
+    let waiting = queue_n + reviews_n + rules_n + entries_n + unaccepted_n;
 
     let mut by_layout = Map::new();
-    by_layout.insert("today".into(), json!(waiting + stalled_n));
-    by_layout.insert("work".into(), json!(delivered_n));
-    by_layout.insert("sessions".into(), json!(running_n));
-    by_layout.insert("agenda".into(), json!(proposals_n));
-    by_layout.insert("audit".into(), json!(unaccepted_n));
+    // Each count on the tab where it is dealt with, whatever the person named that tab.
+    let mut hot: Vec<String> = vec![];
+    for (kinds, n) in
+        [(WORKS, delivered_n), (&["rules"][..], rules_n), (&["loops"][..], stalled_n), (&["agenda"][..], proposals_n), (&["extensions"][..], unaccepted_n)]
+    {
+        if let Some(l) = home(layouts, kinds).filter(|l| n > 0 && *l != TODAY) {
+            let so_far = by_layout.get(l).and_then(Value::as_u64).unwrap_or_default();
+            by_layout.insert(l.into(), json!(so_far + n));
+            hot.push(l.into());
+        }
+    }
+    by_layout.insert(TODAY.into(), json!(waiting + stalled_n));
+    hot.push(TODAY.into());
+    // What runs is no call on the person: shown, not lit, where nothing else is.
+    if let Some(l) = home(layouts, &["sessions"]).filter(|l| !by_layout.contains_key(*l)) {
+        by_layout.insert(l.into(), json!(running_n));
+    }
 
     let by_compartment: Map<String, Value> = comp_counts.into_iter().map(|(c, (w, r, d))| (c, json!({ "waiting": w, "running": r, "delivered": d }))).collect();
 
@@ -814,8 +833,15 @@ pub fn pulse(src: &Source, locale: &str, compartment: Option<&str>, person: bool
         "holds": holds_n,
         "unaccepted": { "pending": unaccepted, "files": changed_files },
         "by_layout": by_layout,
+        "hot_layouts": hot,
         "by_compartment": by_compartment,
     })
+}
+
+/// What the queue asks about: the same work or agenda proposal, listed where it lives, is not
+/// a second thing to decide.
+fn subjects(queue: &[Value]) -> std::collections::BTreeSet<String> {
+    queue.iter().map(|q| s(&q["subject"])).collect()
 }
 
 /// Actionable items waiting for human judgment, prioritized for Fast-Triage Mode.
@@ -848,7 +874,11 @@ pub fn triage(src: &Source, a: &Ask) -> Value {
         }
     }
 
-    if let Ok(p) = queue(src, a) {
+    let mut asked = std::collections::BTreeSet::new();
+    if let Ok(v) = src.json(None, &["queue", "list"], "cpt.queue/1") {
+        let qs = items(&v);
+        asked = subjects(&qs);
+        let p = queue_panel(&qs, a);
         let p = match a.compartment() {
             Some(c) => p.only(c),
             None => p,
@@ -885,6 +915,9 @@ pub fn triage(src: &Source, a: &Ask) -> Value {
         };
         if let View::Table { rows, .. } = p.view {
             for r in rows {
+                if asked.contains(&format!("work:{}:{}", r.compartment.as_deref().unwrap_or_default(), s(&r.detail["work"]))) {
+                    continue;
+                }
                 let brief = r.actions.iter().find_map(|act| match act {
                     Action::Person { brief, .. } => brief.clone(),
                     _ => None,
@@ -944,7 +977,7 @@ pub fn triage(src: &Source, a: &Ask) -> Value {
         };
         if let View::Calendar { entries, .. } = p.view {
             for e in entries {
-                if !e.pending {
+                if !e.pending || asked.contains(&format!("agenda:{}:{}", e.compartment.as_deref().unwrap_or_default(), s(&e.detail["id"]))) {
                     continue;
                 }
                 let brief = e.actions.iter().find_map(|act| match act {

@@ -5,7 +5,7 @@
 //! (`cpt ext accept`). So this file may be changed from the GUI's settings page.
 //!
 //! ```toml
-//! start = "overview"            # the layout shown first
+//! start = "today"               # the layout shown first
 //! locale = "ja"                 # ja | en
 //! root = "/work/tree"           # optional: else found from the folder it starts in
 //! surface = "console"           # optional: the registered extension that answers questions
@@ -20,13 +20,14 @@
 //! seconds = 15
 //!
 //! [keys]                        # the same keys in every face
-//! "g o" = "layout overview"
+//! "g w" = "layout work"
 //! "r" = "refresh"
 //!
-//! [layout.overview]
-//! title = "概要"
+//! [layout.work]
+//! title = "仕事"
+//! about = "いま進んでいる仕事"      # one line under the tabs: what this one is for
 //! columns = 12
-//! [[layout.overview.panel]]
+//! [[layout.work.panel]]
 //! use = "queue"                 # a built-in panel, or ext:<panel> from ext/console.toml
 //! span = 8                      # columns it takes
 //! rows = 2                      # height, in rows
@@ -198,6 +199,9 @@ pub struct Layout {
     pub title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+    /// What the tab is for, in a line: shown above its panels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub about: Option<String>,
     #[serde(default = "columns_default")]
     pub columns: u8,
     #[serde(default)]
@@ -235,6 +239,13 @@ fn rows_default() -> u8 {
 
 /// The day's layout: every console has it.
 pub const TODAY: &str = "today";
+/// A layout's name and the panels it shows.
+pub type LayoutPanels = (String, Vec<String>);
+/// The standard layouts as shipped before the tabs were arranged by purpose: which of a
+/// file's layouts the person never changed is told by comparing with these.
+const BEFORE: &str = include_str!("layouts-before.toml");
+/// Where the standard layouts that are gone went.
+const MOVED: &[(&str, &str)] = &[("overview", TODAY), ("decisions", "grow"), ("sessions", "watch"), ("audit", "watch")];
 /// The keys that come with it when a file has none of its own for them.
 const DAY_KEYS: &[&str] = &["g t", "a"];
 
@@ -273,9 +284,27 @@ impl Config {
         let mut c: Config = toml::from_str(text).map_err(|e| e.to_string())?;
         if c.layout.is_empty() {
             c.layout = Config::defaults().layout;
+            // The file names standard layouts it does not write: one that is gone is where it went.
+            let to = |n: &str| MOVED.iter().find(|(old, _)| *old == n).map_or(n.to_owned(), |(_, new)| (*new).to_owned());
+            c.start = to(&c.start);
+            let tabs: Vec<String> = c.tabs.iter().map(|t| to(t)).collect();
+            c.tabs.clear();
+            for t in tabs {
+                if !c.tabs.contains(&t) {
+                    c.tabs.push(t);
+                }
+            }
+            for v in c.keys.values_mut() {
+                if let Some(l) = v.strip_prefix("layout ") {
+                    *v = format!("layout {}", to(l.trim()));
+                }
+            }
         }
         if c.keys.is_empty() {
             c.keys = Config::defaults().keys;
+            // Keys for layouts this file does not have would lead nowhere.
+            let there = |v: &String| v.strip_prefix("layout ").is_none_or(|l| l == TODAY || c.layout.contains_key(l));
+            c.keys.retain(|_, v| there(v));
         }
         // The day's layout and its keys come with every console, also one whose file was
         // written before it existed. A [layout.today] the person wrote is kept as written.
@@ -310,6 +339,16 @@ impl Config {
         let mut out: Vec<String> = self.tabs.iter().filter(|t| self.layout.contains_key(*t)).cloned().collect();
         out.extend(self.layout.keys().filter(|k| !out.contains(k)).cloned().collect::<Vec<_>>());
         out
+    }
+
+    /// The layouts in their tabs' order, with the panels each shows.
+    pub fn layout_panels(&self) -> Vec<LayoutPanels> {
+        self.tab_order().into_iter().map(|n| (n.clone(), self.layout[&n].panel.iter().map(|p| p.kind.clone()).collect())).collect()
+    }
+
+    /// The standard layouts this file does not have.
+    pub fn layouts_behind(&self) -> Vec<String> {
+        Config::defaults().tab_order().into_iter().filter(|n| !self.layout.contains_key(n)).collect()
     }
 
     /// Everything wrong with these settings, given the panels there are (built-in and
@@ -474,6 +513,73 @@ pub fn remove_layout(text: &str, name: &str) -> Result<String, String> {
     Ok(doc.to_string())
 }
 
+/// `text` with the standard layouts as they are now: the missing ones added, the ones the
+/// person never changed replaced, the old ones that are gone and unchanged removed, and the
+/// tabs and keys to match. A layout, a tab or a key of the person's own stays as it is.
+pub fn standard_layouts(text: &str) -> Result<String, String> {
+    let mine = Config::parse_raw(text)?;
+    let (new, before) = (Config::defaults(), Config::parse_raw(BEFORE)?);
+    let mut out = text.to_owned();
+    // No layouts written: the standard ones are shown already.
+    if mine.layout.is_empty() {
+        return Ok(out);
+    }
+    let untouched = |n: &str| before.layout.get(n).is_some_and(|l| mine.layout.get(n) == Some(l));
+    for (n, l) in &new.layout {
+        if !mine.layout.contains_key(n) || (untouched(n) && mine.layout[n] != *l) {
+            out = set_layout(&out, n, l)?;
+        }
+    }
+    for n in before.layout.keys().filter(|n| !new.layout.contains_key(*n) && untouched(n)) {
+        out = remove_layout(&out, n)?;
+    }
+    let now = Config::parse_raw(&out)?;
+    let mut doc: toml_edit::DocumentMut = out.parse().map_err(|e: toml_edit::TomlError| e.to_string())?;
+    // Tabs still in the old standard order take the new one, the person's own after them; an
+    // order of the person's stays, the new tabs after it.
+    let kept = |of: Vec<String>, but: &[String]| of.into_iter().filter(|n| now.layout.contains_key(n) && !but.contains(n)).collect::<Vec<_>>();
+    let standard = new.tab_order();
+    let theirs = mine.tabs.iter().filter(|t| before.layout.contains_key(*t)).ne(before.tabs.iter().filter(|t| mine.tabs.contains(t)));
+    let tabs: Vec<String> = if theirs {
+        let first = kept(mine.tab_order(), &[]);
+        let rest = kept(standard, &first);
+        first.into_iter().chain(rest).collect()
+    } else {
+        let own = kept(mine.tab_order(), &standard);
+        standard.into_iter().chain(own).collect()
+    };
+    let tabs: toml_edit::Array = tabs.into_iter().collect();
+    match doc.get_mut("tabs").and_then(|t| t.as_value_mut()) {
+        Some(v) => {
+            let decor = v.decor().clone();
+            *v = tabs.into();
+            *v.decor_mut() = decor;
+        }
+        None => {
+            doc.insert("tabs", toml_edit::value(tabs));
+        }
+    }
+    if !now.layout.contains_key(&mine.start) {
+        doc["start"] = toml_edit::value(MOVED.iter().find(|(old, _)| *old == mine.start).map_or(TODAY, |(_, to)| to));
+    }
+    if let Some(keys) = doc.get_mut("keys").and_then(|k| k.as_table_like_mut()) {
+        // A key still as shipped, or leading to a layout that is gone, follows; one the
+        // person bound to something else does not.
+        for (k, v) in &mine.keys {
+            let gone = v.strip_prefix("layout ").is_some_and(|l| !now.layout.contains_key(l.trim()));
+            if gone || (v.starts_with("layout ") && before.keys.get(k) == Some(v) && new.keys.get(k) != Some(v)) {
+                keys.remove(k);
+            }
+        }
+        for (k, v) in new.keys.iter().filter(|(_, v)| v.starts_with("layout ")) {
+            if !keys.contains_key(k) && !keys.iter().any(|(_, x)| x.as_str() == Some(v)) {
+                keys.insert(k, toml_edit::value(v.as_str()));
+            }
+        }
+    }
+    Ok(doc.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,6 +612,54 @@ mod tests {
     }
 
     #[test]
+    fn an_untouched_old_file_gets_the_tabs_by_purpose() {
+        let t = standard_layouts(BEFORE).unwrap();
+        let (c, d) = (Config::parse(&t).unwrap(), Config::defaults());
+        assert_eq!((c.tab_order(), &c.layout, &c.keys, &c.start), (d.tab_order(), &d.layout, &d.keys, &d.start));
+        assert!(c.problems(&builtin()).is_empty() && c.layouts_behind().is_empty());
+        assert_eq!(standard_layouts(&t).unwrap(), t, "again changes nothing");
+        assert_eq!(Config::parse(BEFORE).unwrap().layouts_behind(), ["delegate", "grow", "watch"]);
+    }
+
+    #[test]
+    fn what_the_person_changed_stays_when_the_standard_layouts_come() {
+        let text = BEFORE
+            .replace("title = \"記録と統制\"", "title = \"うちの監査\" # mine")
+            .replace("\"g o\" = \"layout overview\"", "\"g o\" = \"kits\"")
+            .replace("\"g d\" = \"layout decisions\"", "\"g d\" = \"refresh\"")
+            + "\n[layout.team]\ncolumns = 6\n[[layout.team.panel]]\nuse = \"works\"\n";
+        let t = standard_layouts(&text).unwrap();
+        let c = Config::parse(&t).unwrap();
+        assert!(t.contains("# mine") && c.layout["audit"].title.as_deref() == Some("うちの監査"));
+        assert!(!c.layout.contains_key("overview") && !c.layout.contains_key("sessions"));
+        assert_eq!(c.tab_order(), ["today", "desk", "work", "agenda", "delegate", "grow", "watch", "audit", "team"]);
+        assert_eq!((c.keys["g o"].as_str(), c.keys["g d"].as_str()), ("kits", "refresh"));
+        assert!(c.problems(&builtin()).is_empty(), "{:?}", c.problems(&builtin()));
+    }
+
+    #[test]
+    fn a_file_that_names_a_standard_layout_that_is_gone_is_led_where_it_went() {
+        let c = Config::parse("start = \"overview\"\ntabs = [\"overview\", \"sessions\", \"audit\"]\n[keys]\n\"x\" = \"layout decisions\"\n").unwrap();
+        assert_eq!((c.start.as_str(), c.tabs.clone(), c.keys["x"].as_str()), (TODAY, vec!["today".to_owned(), "watch".to_owned()], "layout grow"));
+        assert!(c.problems(&builtin()).is_empty(), "{:?}", c.problems(&builtin()));
+        // Its own layouts and no keys: the standard keys that lead somewhere.
+        let c = Config::parse("[layout.work]\ncolumns = 12\n").unwrap();
+        assert!(c.keys.values().any(|v| v == "layout work") && !c.keys.values().any(|v| v == "layout grow"));
+        assert!(c.problems(&builtin()).is_empty(), "{:?}", c.problems(&builtin()));
+    }
+
+    #[test]
+    fn an_order_of_tabs_of_the_persons_own_is_kept() {
+        let text = BEFORE.replace(
+            &BEFORE[BEFORE.find("tabs = ").unwrap()..][..BEFORE[BEFORE.find("tabs = ").unwrap()..].find('\n').unwrap()],
+            "tabs = [\"work\", \"today\", \"overview\"]",
+        );
+        let c = Config::parse(&standard_layouts(&text).unwrap()).unwrap();
+        assert_eq!(c.tabs[..2], ["work", "today"]);
+        assert!(!c.tabs.contains(&"overview".to_owned()) && c.tabs.contains(&"delegate".to_owned()));
+    }
+
+    #[test]
     fn problems_are_named() {
         let c = Config::parse("start = \"x\"\n[look]\ntheme = \"neon\"\naccent = \"red\"\n[keys]\n\"q\" = \"explode\"\n[layout.x]\ncolumns = 4\n[[layout.x.panel]]\nuse = \"nope\"\nspan = 9\n").unwrap();
         let p = c.problems(&builtin()).join("\n");
@@ -525,6 +679,7 @@ mod tests {
         let l = Layout {
             title: Some("T".into()),
             icon: None,
+            about: None,
             columns: 12,
             panel: vec![PanelSpec {
                 kind: "works".into(),

@@ -7,6 +7,24 @@ use cpt_client::layout::ROOT_FILE;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex, OnceLock};
+
+type Reads = std::collections::HashMap<(Option<PathBuf>, Vec<String>), Arc<OnceLock<Result<Value, String>>>>;
+
+/// What cpt answered during one refresh of a page. Its panels ask cpt many of the same
+/// questions at the same moment; each is asked once. Every answer is from after the refresh
+/// began, so sharing it shows nothing older than the refresh itself.
+#[derive(Debug, Default)]
+pub struct Refresh(Mutex<Reads>);
+
+impl Refresh {
+    fn read(&self, dir: Option<&Path>, args: &[&str], ask: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+        let key = (dir.map(Path::to_path_buf), args.iter().map(|a| a.to_string()).collect());
+        let cell = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(key).or_default().clone();
+        // Asked outside the map's lock: only those who ask the same wait for it.
+        cell.get_or_init(ask).clone()
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct Source {
@@ -17,6 +35,8 @@ pub struct Source {
     /// The grant the person gave this console at the terminal (`<id>.<secret>`): cpt takes
     /// the person's commands run with it as the person's.
     pub person: Option<String>,
+    /// The page refresh this reads for, if it reads for one: only what is read is shared.
+    pub refresh: Option<Arc<Refresh>>,
 }
 
 /// The cpt to run: the one named, else beside this program, else on PATH.
@@ -71,7 +91,7 @@ fn labeled(exe: &Path, root: &Path) -> Result<Vec<(String, PathBuf)>, cpt_client
 impl Source {
     pub fn new(exe: PathBuf, root: PathBuf) -> Source {
         let compartments = compartments(&exe, &root);
-        Source { exe, root, compartments, person: None }
+        Source { exe, root, compartments, person: None, refresh: None }
     }
 
     pub fn folder(&self, compartment: &str) -> Option<&Path> {
@@ -84,7 +104,11 @@ impl Source {
 
     /// `cpt <args>` in the tree (or `dir`), answering `schema`.
     pub fn json(&self, dir: Option<&Path>, args: &[&str], schema: &str) -> Result<Value, String> {
-        self.client(dir).call_bounded(args, schema, 8 << 20).map(|a| a.value).map_err(|e| e.to_string())
+        let ask = || self.client(dir).call_bounded(args, schema, 8 << 20).map(|a| a.value).map_err(|e| e.to_string());
+        match &self.refresh {
+            Some(r) => r.read(dir, args, ask),
+            None => ask(),
+        }
     }
 
     /// Ask cpt for a grant for this console (`cpt console grant --pid <this>`), at the
@@ -179,4 +203,27 @@ fn error_of(stderr: &[u8]) -> String {
         .find_map(|l| serde_json::from_str::<Value>(l).ok())
         .and_then(|v| v["error"].as_str().map(str::to_owned))
         .unwrap_or_else(|| err.trim().trim_start_matches("cpt: ").to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_refresh_asks_each_question_once_and_the_next_asks_again() {
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        let ask = || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            Ok(Value::from(asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst)))
+        };
+        let one = Refresh::default();
+        std::thread::scope(|t| {
+            for _ in 0..4 {
+                t.spawn(|| assert_eq!(one.read(None, &["hold", "list"], ask).unwrap(), 0));
+            }
+        });
+        // Another question, or the same in another folder, is its own.
+        assert_eq!(one.read(Some(Path::new("/a")), &["hold", "list"], ask).unwrap(), 1);
+        assert_eq!(Refresh::default().read(None, &["hold", "list"], ask).unwrap(), 2);
+    }
 }

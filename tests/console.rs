@@ -390,3 +390,116 @@ fn the_agents_and_their_choices_come_from_cpt() {
     let codex = v["items"].as_array().unwrap().iter().find(|a| a["name"] == "codex").unwrap();
     assert_eq!(codex["models"][0]["model"], "gpt-6.2");
 }
+
+/// `cpt autonomy mode`: the person's, from the console too; only the one key changes, a held
+/// rule does not escape its hold by the new id, and a program or a session cannot.
+#[test]
+fn a_shadow_rule_is_made_live_by_the_person_alone_and_not_while_held() {
+    let t = tree();
+    let policy = t.config.join("autonomy.toml");
+    fs::write(&policy, "# mine\r\nowner = \"t\"\r\n\r\n[[rule]] # dues\r\ndecision = \"agenda\"\r\nmode = \"shadow\" # until March\r\ncompartment = \"company-a\"\r\ndaily = 5 # a day\r\n\r\n[[rule]]\r\ndecision = \"schedule\"\r\n")
+        .unwrap();
+    plant(&t, "g-0a1b", std::process::id(), 3600);
+    let token = format!("g-0a1b.{SECRET}");
+    let json = |o: &std::process::Output| -> serde_json::Value {
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice(&o.stdout).unwrap()
+    };
+    let rule = |decision: &str| -> (String, String) {
+        let v = json(&cpt(&t, &["autonomy", "show"], None));
+        let r = v["policy"]["rules"].as_array().unwrap().iter().find(|r| r["decision"] == decision).unwrap().clone();
+        (r["id"].as_str().unwrap().to_owned(), r["mode"].as_str().unwrap().to_owned())
+    };
+    let (id, mode) = rule("agenda");
+    assert_eq!(mode, "shadow");
+    // No grant: a program, refused; nothing changed.
+    let before = fs::read_to_string(&policy).unwrap();
+    assert!(!cpt(&t, &["autonomy", "mode", &id, "live"], None).status.success());
+    // Held: the hold would be left behind with the old id.
+    let scope = format!("rule:{id}");
+    assert!(cpt(&t, &["hold", &scope, "--reason", "looking"], None).status.success());
+    let o = cpt(&t, &["autonomy", "mode", &id, "live"], Some(&token));
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("is held (looking)"), "{}", String::from_utf8_lossy(&o.stderr));
+    assert_eq!(fs::read_to_string(&policy).unwrap(), before);
+    assert!(cpt(&t, &["unhold", &scope], Some(&token)).status.success());
+    // The person: the one key, comments and the other rule as they were.
+    let v = json(&cpt(&t, &["autonomy", "mode", &id, "live"], Some(&token)));
+    let (now, mode) = rule("agenda");
+    assert_eq!((v["was"].as_str(), v["rule"].as_str(), mode.as_str()), (Some(id.as_str()), Some(now.as_str()), "live"));
+    assert!(v["changed"] == true && v["kept_in_shadow_by"].is_null() && now != id, "{v}");
+    let text = fs::read_to_string(&policy).unwrap();
+    assert_eq!(text, before.replace("mode = \"shadow\" # until", "mode = \"live\" # until"), "one word of the file, its line ends as they were");
+    assert_eq!((text.matches("mode = \"live\"").count(), rule("schedule").1.as_str()), (1, "shadow"));
+    // And back: the id it had. A rule that is not there is said so.
+    assert_eq!(json(&cpt(&t, &["autonomy", "mode", &now, "shadow"], Some(&token)))["rule"], id.as_str());
+    assert_eq!(json(&cpt(&t, &["autonomy", "mode", &id, "shadow"], Some(&token)))["changed"], false);
+    let o = cpt(&t, &["autonomy", "mode", "r-000000000000", "live"], Some(&token));
+    assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no rule r-000000000000"));
+    // The same rule again is not proposed: it would change nothing, twice.
+    let config = t.config.clone();
+    let again = cpt::proposal::propose_policy(
+        &t.root,
+        &config,
+        &t.state,
+        &cpt::CompartmentId::new("company-a").unwrap(),
+        "[[rule]]\ndecision = \"schedule\"\n",
+        "w",
+        "program",
+        1,
+    );
+    assert!(again.unwrap_err().contains("already"));
+    let o = cpt(&t, &["audit", "show", "-n", "50"], None);
+    let log = String::from_utf8_lossy(&o.stdout);
+    assert!(log.contains("policy-changed"), "{log}");
+}
+
+/// What the console's panels for making full use of cpt offer: with the grant each gets past
+/// "a person at a terminal" to the thing itself (which is not there), without it none does.
+#[test]
+fn the_grant_reaches_what_the_console_offers_and_nothing_does_without_it() {
+    let t = tree();
+    fs::write(t.config.join("autonomy.toml"), "owner = \"t\"\n").unwrap();
+    plant(&t, "g-0a1b", std::process::id(), 3600);
+    let token = format!("g-0a1b.{SECRET}");
+    for args in [
+        &["autonomy", "mode", "r-000000000000", "live"][..],
+        &["matter", "abandon", "company-a/m1", "--reason", "x"],
+        &["knowledge", "promote", "company-a", "n.md"],
+        &["mcp", "revoke", "x-0a1b"],
+        &["act", "settle", "company-a/a1", "made", "--reason", "looked"],
+    ] {
+        let o = cpt(&t, args, Some(&token));
+        let said = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+        assert!(!said.contains("people_only") && !said.contains("\"kind\":\"usage\""), "{args:?}: {said}");
+        let o = cpt(&t, args, None);
+        assert!(!o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stdout));
+    }
+}
+
+/// A work decided where it was looked at (`cpt work review`) leaves its question in the queue
+/// with who decided and how: what counts what the person decides reads it there.
+#[test]
+fn a_work_reviewed_outside_the_queue_closes_its_question_with_the_verdict() {
+    use cpt::work;
+    let t = tree();
+    plant(&t, "g-0a1b", std::process::id(), 3600);
+    let token = format!("g-0a1b.{SECRET}");
+    let place = work::Place { root: t.root.clone(), dir: t.root.join("company-a"), compartment: cpt::CompartmentId::new("company-a").unwrap() };
+    let id = work::open(&place, "report", vec![work::Criterion::Ask("is it right".into())], "person:t").unwrap();
+    work::deliver(&place, &id, "", "agent").unwrap();
+    let find = |state: cpt::queue::State| cpt::queue::sync(&t.root, &t.state, cpt::clock::now_unix()).unwrap().into_iter().find(|q| q.state == state);
+    assert_eq!(find(cpt::queue::State::Open).expect("it waits").subject, format!("work:company-a:{id}"));
+    let mut c = tree::cpt();
+    let o = c
+        .args(["work", "review", &id, "--verdict", "rework", "--note", "say why"])
+        .current_dir(t.root.join("company-a"))
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONSOLE_GRANT", &token)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let a = find(cpt::queue::State::Closed).expect("closed").answer.unwrap();
+    assert!(a.word == "rework" && a.by.starts_with("person"), "{a:?}");
+}

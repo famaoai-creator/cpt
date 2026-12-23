@@ -9,7 +9,8 @@
 //!
 //! API (JSON): `GET /api/events` (server-sent events: what changed, where; crate::live), `GET /api/console`, `GET /api/layout/<name>?compartment=`, `GET /api/panel?layout=&index=&compartment=`,
 //! `POST /api/act`, `POST /api/compartments` (cpt new), `GET|PUT /api/settings` (the file's text), `POST /api/settings/value`,
-//! `PUT|DELETE /api/layouts/<name>`, `GET|POST /api/review` (a Work's artifact, one new
+//! `PUT|DELETE /api/layouts/<name>`,
+//! `POST /api/layouts/standard` (the tabs by purpose added to a file from before them), `GET|POST /api/review` (a Work's artifact, one new
 //! review round), `GET /api/review/history`, `POST /api/review/frame` (a one-use address of
 //! the rendered page, `GET /frame/<ticket>`, served sandboxed: no scripts).
 
@@ -508,10 +509,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             Err(r) => r,
         },
         ("GET", "/api/pulse") => match read() {
-            Ok(c) => {
-                let layouts: Vec<String> = c.config.layout.keys().cloned().collect();
-                ok_json(crate::panels::pulse(&c.source, &c.config.locale, req.q("compartment"), c.source.person.is_some(), &layouts))
-            }
+            Ok(c) => ok_json(crate::panels::pulse(&c.reading(req.q("refresh")), req.q("compartment"), &c.config.layout_panels())),
             Err(r) => r,
         },
         ("GET", "/api/triage") => match read() {
@@ -521,7 +519,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                     locale: c.config.locale.clone(),
                     compartment: req.q("compartment").map(str::to_owned),
                     surface: c.config.surface.clone().filter(|_| c.ext.surface),
-                    layouts: c.config.layout.keys().cloned().collect(),
+                    layouts: c.config.layout_panels(),
                     person: c.source.person.is_some(),
                     ..Default::default()
                 };
@@ -545,7 +543,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             };
             match read() {
                 Ok(c) => match c.config.layout.get(layout).and_then(|l| l.panel.get(i)) {
-                    Some(spec) => ok_json(json!({ "spec": spec, "panel": c.panel(spec, req.q("compartment")) })),
+                    Some(spec) => ok_json(json!({ "spec": spec, "panel": c.panel_from(&c.reading(req.q("refresh")), spec, req.q("compartment")) })),
                     None => err(404, format!("no panel {i} in layout {layout}")),
                 },
                 Err(r) => r,
@@ -871,6 +869,16 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Err(r) => return r,
             };
             match config::set_value(&text, k, &b["value"]) {
+                Ok(t) => save_settings(console, &t),
+                Err(e) => err(400, e),
+            }
+        }
+        ("POST", "/api/layouts/standard") => {
+            let text = match read() {
+                Ok(c) => settings_text(&c),
+                Err(r) => return r,
+            };
+            match config::standard_layouts(&text) {
                 Ok(t) => save_settings(console, &t),
                 Err(e) => err(400, e),
             }

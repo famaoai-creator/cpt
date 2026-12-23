@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.knowledge-health/1",
+  "title": "cpt knowledge health result",
+  "description": "How each note and skill serves: given to runs, attested used, flagged, and its state. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items",
+    "hygiene"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.knowledge-health/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "compartment",
+          "item",
+          "delivered",
+          "used",
+          "state"
+        ],
+        "properties": {
+          "compartment": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "item": {
+            "type": "string"
+          },
+          "delivered": {
+            "type": "integer"
+          },
+          "used": {
+            "type": "integer"
+          },
+          "flags": {
+            "type": "integer"
+          },
+          "state": {
+            "enum": [
+              "reported_problem",
+              "verified",
+              "changed_since_verified",
+              "unverified"
+            ]
+          }
+        }
+      }
+    },
+    "hygiene": {
+      "type": "object"
+    }
+  }
+}

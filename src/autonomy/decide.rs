@@ -115,6 +115,25 @@ pub struct Decided {
     pub checked_by: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// From before its rule's mode was last changed: kept for the record, and no longer
+    /// counted toward "agreed in a row" (a rule's id comes back when its mode does).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub before_mode_change: bool,
+}
+
+/// Start the record of `rule` anew: what it decided until now no longer counts toward
+/// "agreed in a row". The caller holds the autonomy lock ([`super::unless_rule_held`]).
+pub fn restart_record(state: &Path, rule: &str) -> Result<(), String> {
+    let mut l = ledger(state)?;
+    let mut changed = false;
+    for d in l.iter_mut().filter(|d| d.rule == rule && !d.before_mode_change) {
+        d.before_mode_change = true;
+        changed = true;
+    }
+    if changed {
+        write_json(&ledger_path(state), &l)?;
+    }
+    Ok(())
 }
 
 pub(super) fn ledger_path(state: &Path) -> PathBuf {
@@ -232,6 +251,7 @@ pub fn record(root: &Path, state: &Path, p: &Policy, a: &Ask, r: &Ready, now: i6
     let owner = p.owner.clone().unwrap_or_default();
     let by = decided_by(&r.rule, p.owner.as_deref());
     l.push(Decided {
+        before_mode_change: false,
         n,
         at: crate::clock::rfc3339(now),
         day: today.clone(),
