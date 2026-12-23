@@ -91,6 +91,7 @@ pub mod process_evidence;
 pub mod proposal;
 pub mod put;
 pub mod queue;
+pub mod remember;
 pub mod restore;
 pub mod run;
 pub mod runtime;

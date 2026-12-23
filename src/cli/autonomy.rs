@@ -161,6 +161,80 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
             eprintln!("cpt: proposed as {}: it waits in cpt queue for the person's apply or reject", p.id);
         }
+        ["allow", decision, rest @ ..] => {
+            people_only("cpt autonomy allow", env_session)?;
+            if !cpt::autonomy::DELEGABLE.contains(decision) {
+                return Err(CptError::usage(format!(
+                    "{decision:?} is not a decision a rule takes (cpt autonomy show lists them); one of {}",
+                    cpt::autonomy::DELEGABLE.join(", ")
+                )));
+            }
+            let mut rule = cpt::remember::base_for(decision, "*");
+            rule.mode = cpt::autonomy::Mode::Shadow;
+            let mut i = 0;
+            while i < rest.len() {
+                let val = || rest.get(i + 1).copied().ok_or_else(|| usage_of(&["autonomy", "allow"]));
+                match rest[i] {
+                    "--compartment" => {
+                        rule.compartment = val()?.into();
+                        i += 1;
+                    }
+                    "--recipe" => {
+                        rule.recipe = Some(val()?.into());
+                        i += 1;
+                    }
+                    "--source" => {
+                        rule.source = Some(val()?.into());
+                        i += 1;
+                    }
+                    "--advice" => {
+                        rule.advice = Some(val()?.into());
+                        i += 1;
+                    }
+                    "--hours" => {
+                        rule.hours = Some(val()?.into());
+                        i += 1;
+                    }
+                    "--daily" => {
+                        rule.daily = Some(val()?.parse().map_err(|_| CptError::usage("--daily is a number"))?);
+                        i += 1;
+                    }
+                    "--sample" => {
+                        rule.sample = val()?.parse().map_err(|_| CptError::usage("--sample is a share, 0 to 1"))?;
+                        i += 1;
+                    }
+                    "--to" => {
+                        rule.to.push(val()?.into());
+                        i += 1;
+                    }
+                    "--tool" => {
+                        rule.tools.push(val()?.into());
+                        i += 1;
+                    }
+                    "--what" => {
+                        rule.what.push(val()?.into());
+                        i += 1;
+                    }
+                    "--key" => {
+                        rule.keys.push(val()?.into());
+                        i += 1;
+                    }
+                    "--live" => rule.mode = cpt::autonomy::Mode::Live,
+                    "--irreversible" => rule.irreversible = true,
+                    _ => return Err(usage_of(&["autonomy", "allow"])),
+                }
+                i += 1;
+            }
+            // What the fields combine into is the policy loader's to judge once, as for a
+            // rule written in the file: advice with the wrong decision, a key where none
+            // applies, a `what` no operation has. The other fields (`files`, `keep_days`,
+            // the record windows, ...) are written in autonomy.toml itself.
+            let root = root_of(None, cwd)?;
+            let by = cpt::work::actor(true, None);
+            let mut v = cpt::proposal::write_rule(&root, &config, &state, &rule, &by)?;
+            v["summary"] = json!(cpt::remember::summary(&rule));
+            print_json("cpt.autonomy-allow/1", &v);
+        }
         ["mode", id, word] => {
             people_only("cpt autonomy mode", env_session)?;
             let mode = match *word {

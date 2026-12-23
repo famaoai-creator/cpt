@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.autonomy-allow/1",
+  "title": "cpt autonomy allow result",
+  "description": "One rule written into autonomy.toml (cpt autonomy allow <decision> [flags]). rule is the rule's id (a hash of what it says); mode is shadow unless --live was given. kept_in_shadow_by: why a rule made live still only records (a control pack). summary: what the rule decides, in one line for the person. People only. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "rule", "mode"],
+  "properties": {
+    "schema": { "const": "cpt.autonomy-allow/1" },
+    "rule": { "type": "string" },
+    "mode": { "enum": ["live", "shadow"] },
+    "kept_in_shadow_by": { "type": ["string", "null"] },
+    "summary": { "type": "string" }
+  }
+}

@@ -19,7 +19,9 @@ First time? cpt guide                inspect setup and see the next step (no age
 
 What waits on you, and answering it:
   cpt queue                          everything that waits on you, in one list
-  cpt queue answer <q> <word> [note] answer one (deliver | withdraw | pass | keep | accept | send ...)
+  cpt queue answer <q> <word> [--remember once|task|connection|always] [note]
+                                     answer one (deliver | withdraw | pass | keep | accept | send ...);
+                                     --remember writes a live rule that decides like this from now on
   cpt autonomy digest                what rules decided for you, and what they would have
 What is in motion:
   cpt matter list                    matters, the state each is in, what each waits for
@@ -360,6 +362,10 @@ Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shad
   cpt autonomy digest [--since 24h|7d|<day>] what rules decided (default: the last 24 hours), shadow
                                            agreement, holds, samples waiting: for watching from the loop
   cpt autonomy samples                     sampled decisions waiting for your check
+  cpt autonomy allow <decision> [--compartment <c>] [--recipe <r>] [--source <s>] [--advice ok|any]
+                                           [--to <dest>]... [--tool <t>]... [--what <op>]... [--key <role>]...
+                                           [--hours <hh:mm-hh:mm>] [--daily <n>] [--sample <f>] [--live] [--irreversible]
+                                           write one rule into the policy (shadow unless --live)  [person]
   cpt autonomy doubtful [<dir>]            doubtful decisions from the audit log (a key did not say OK
                                            and it went ahead, keys disagreed, ...; cpt tells of new
                                            ones at once) and how doubtful.toml applies

@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.queue-answer/1",
+  "title": "cpt queue answer result",
+  "description": "A question of the person's queue answered (cpt queue answer <q> <word> [--remember <scope>] [note]). done is what the answer did, specific to the decision. remember, only when --remember was given: the rule derived from the answer and written into autonomy.toml (rule is its id, summary what it decides), or error why the answer stands but no rule was written. People only. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "question", "word", "done"],
+  "properties": {
+    "schema": { "const": "cpt.queue-answer/1" },
+    "question": { "type": "string" },
+    "word": { "type": "string" },
+    "by": { "type": "string" },
+    "via": { "type": "string" },
+    "done": { "type": "object" },
+    "remember": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "rule": { "type": "string" },
+        "mode": { "enum": ["live", "shadow"] },
+        "kept_in_shadow_by": { "type": ["string", "null"] },
+        "scope": { "enum": ["task", "connection", "always"] },
+        "summary": { "type": "string" },
+        "error": { "type": "string" }
+      }
+    }
+  }
+}

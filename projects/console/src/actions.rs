@@ -112,7 +112,7 @@ const fn pc(
 
 /// The person's commands the console runs, and nothing else.
 pub const PERSON: &[PersonCmd] = &[
-    pc(&["queue", "answer"], 1, &[], &[], 2, false),
+    pc(&["queue", "answer"], 1, &["--remember"], &[], 2, false),
     pc(&["work", "review"], 1, &["--verdict", "--note"], &["--answer"], 0, true),
     pc(&["ext", "accept"], 0, &[], &[], 0, false),
     pc(&["agenda", "add"], 0, &["--compartment", "--title", "--at", "--end", "--kind", "--note"], &["--ref"], 0, false),

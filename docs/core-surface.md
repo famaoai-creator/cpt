@@ -42,6 +42,10 @@ store          tools          unhold         which          work
 
 `cpt autonomy mode <rule> live|shadow` は `autonomy.toml` の規則一つの `mode` だけを書き換えます（[cpt.autonomy-mode/1](../schemas/cpt.autonomy-mode-1.schema.json)）。人の操作で、許可のある console からも呼べます。規則の番号は内容から決まるので変わり、`was` に元の番号を返します。
 
+`cpt autonomy allow <decision> [flags]` は規則一つを `autonomy.toml` に書きます（[cpt.autonomy-allow/1](../schemas/cpt.autonomy-allow-1.schema.json)）。`--live` がなければ shadow で書き、抜き取り (`sample`) は既定 0.05 です。人の操作で、許可のある console からも呼べます。
+
+`cpt queue answer <q> <word> --remember once|task|connection|always` は、答えた判断と同じ種類の判断をこれからは規則に任せる `[[rule]]` を派生して書き、答えの出力に `remember` として返します（[cpt.queue-answer/1](../schemas/cpt.queue-answer-1.schema.json) の任意の項目）。`task` はいちばん狭い絞り込み（work はレシピ、act は接続先と道具、dispatch は取り込み元と宛先）、`connection` はその経路なら、`always` はその種類ならいつでも、です。不可逆の書き込みなど派生できない判断では、答える前に断ります。
+
 `cpt check name <name>` は名前の妥当性を `cpt.name-check/1` の `valid` と `rule` で返します。無効な名前でも検査が完了すれば終了コードは 0 です。
 
 `cpt label edit <compartment>` はラベルの変更を部分で書きます。stdin に `{"merge": TOML 断片, "remove": [{"path": [key, ...], "entry": ...}], "was": sha256}`（merge と remove の少なくとも一方）。マージは add-only・冪等で、すでにある値を上書きしません。断片が求めるのにラベルが違うことを言っている箇所は [cpt.label-edit/1](../schemas/cpt.label-edit-1.schema.json) の `conflicts` に返し、その分は人が解決します。書き込みはラベルのロックの内側でマージを計算するため、読んでからの変更を失いません。拡大の検査と監査は `label set` と同じです。
@@ -58,7 +62,7 @@ act            --args --ext --reason --tool
 agenda         --all --compartment --here
 ask            --events --ref --role
 audit          --compartment --from --until-now
-autonomy       --owner --since --template --tz
+autonomy       --advice --compartment --daily --hours --irreversible --key --live --owner --recipe --sample --since --source --template --to --tool --tz --what
 capture-audio  --after-window --authorization --file --invocation --to --track --watch --window
 capture-camera --device --minutes --seconds --video --window
 capture-window --window
@@ -74,7 +78,7 @@ intake         --every --file --name --text
 kit            --as --compartment --hash --publisher --to
 knowledge      --as
 matter         --reason
-queue          --all
+queue          --all --remember
 read           --into --json --local
 run            --print --role --llm
 send           --text --thread

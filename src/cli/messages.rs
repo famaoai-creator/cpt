@@ -259,13 +259,60 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
         ["answer", id, word, note @ ..] => {
             people_only("cpt queue answer", env_session)?;
             cpt::queue::sync(&root, &state, now)?;
+            // `--remember <scope>` is found wherever it is given after the question (the
+            // console passes its flags before the answer's words): decisions like this one
+            // are a rule's from then on (cpt::remember). The rule is derived and checked
+            // before anything is answered, so a scope the decision has no use for is
+            // refused with the answer not yet given; it is written after the answer stands.
+            let mut words: Vec<&str> = std::iter::once(*word).chain(note.iter().copied()).collect();
+            let at: Vec<usize> = words.iter().enumerate().filter_map(|(i, w)| (*w == "--remember").then_some(i)).collect();
+            let remember = match at.len() {
+                0 => None,
+                1 => {
+                    let pos = at[0];
+                    let scope = words.get(pos + 1).copied().filter(|s| !s.starts_with("--"));
+                    let Some(scope) = scope else {
+                        return Err(CptError::usage("--remember needs a scope: once, task, connection or always"));
+                    };
+                    words.remove(pos);
+                    words.remove(pos);
+                    Some(scope)
+                }
+                _ => return Err(CptError::usage("--remember is given once")),
+            };
+            let remember = remember.map(cpt::remember::scope).transpose().map_err(CptError::usage)?.flatten();
+            let Some((&word, note)) = words.split_first() else {
+                return Err(usage_of(&["queue", "answer"]));
+            };
+            let derived = match remember {
+                Some(scope) => {
+                    let q = cpt::queue::get(&state, id)?;
+                    let rule = cpt::remember::rule_for(&root, &q, word, scope).map_err(CptError::refused)?;
+                    // The very rule there already is what remembering means: nothing to write.
+                    let id_of = cpt::autonomy::rule_id(&rule);
+                    let there = cpt::autonomy::load(&config).map(|p| p.rules.iter().any(|r| r.id == id_of)).unwrap_or(false);
+                    if !there {
+                        cpt::proposal::rules_fit(&config, &cpt::proposal::rule_text(&rule).map_err(CptError::refused)?).map_err(CptError::refused)?;
+                    }
+                    Some((scope, rule, there))
+                }
+                None => None,
+            };
             // Its answer is recorded under ledger.toml: told when that file changed since it
             // was accepted, as cpt decisions decide tells.
             if cpt::queue::get(&state, id).is_ok_and(|q| q.decides.is_some()) {
                 crate::extensions_ok(cwd, env_session)?;
             }
             let by = cpt::work::actor(true, None);
-            let v = cpt::queue::answer(&root, &state, &config, id, word, &note.join(" "), &by, "terminal", now)?;
+            let mut v = cpt::queue::answer(&root, &state, &config, id, word, &note.join(" "), &by, "terminal", now)?;
+            if let Some((scope, rule, there)) = derived {
+                let written = if there {
+                    Ok(json!({ "rule": cpt::autonomy::rule_id(&rule), "mode": "live", "already_there": true }))
+                } else {
+                    cpt::proposal::write_rule(&root, &config, &state, &rule, &by)
+                };
+                v["remember"] = cpt::remember::reported(&rule, scope, written);
+            }
             print_json("cpt.queue-answer/1", &v);
             Ok(ExitCode::SUCCESS)
         }
