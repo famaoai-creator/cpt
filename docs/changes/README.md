@@ -1,16 +1,18 @@
-# 変更の知らせ
+# Release & Change Notes
 
-このフォルダーの各ファイルに、設定や上限、終了条件など、運用に影響する変更と対応方法をまとめます。
+Each file in this directory documents a user-visible or operationally relevant change (new limits, defaults, exit codes, migration steps, or new capabilities).
 
-手元の Git で前回導入した版からの変更を調べるには、次の `OLD` をその版のタグかコミットに置き換え、リポジトリのルートで実行します。
+To see every change note added since your last deployed revision, replace `OLD` with that tag or commit and run:
 
 ```sh
 git diff --name-only OLD HEAD -- docs/changes/
 ```
 
-## 書き方
+Historical notes moved out of the root `README.md` are collected in [legacy-migration-notes.md](legacy-migration-notes.md).
 
-- 利用者に見える変更と同じ pull request で、変更ごとにファイルを1つ新規作成します。英小文字と `-` で題材と変更内容を表し、通し番号は付けません。同じ題材でも別の変更なら、たとえば `mcp-bridge-line-limit.md` と `mcp-bridge-batch-limit.md` のように名前を分けます。
-- 日本語で、先頭に何が変わったかを示す `# ` 見出しを置きます。本文には以前の動作、新しい動作、必要な対応を書きます。既存の設定が通らなくなる場合は直し方を、安全に関する通知が増える場合は止め方と必要な承認も書きます。
-- 現行の仕様や手順が変わる場合は、[運用リファレンス](../operations.md)や[該当する仕様書](../reference/)も更新し、告知からリンクします。拡張の使い方は各 `projects/*/README.md` に書きます。
-- 並行作業の競合を避けるため、[ルートの README](../../README.md) に告知の段落を追記したり、ここに一覧を作ったりしません。既存の説明が古くなった場合は、その箇所を直します。
+## Contributing a Change Note
+
+- Add one new file per user-visible change in the same pull request. Name it with lowercase ASCII letters and `-` describing the topic and change (no sequence numbers), e.g. `mcp-bridge-line-limit.md`.
+- Start with a `# ` heading summarizing what changed. Explain the previous behavior, the new behavior, and any action operators need to take (how to migrate broken configs, how to silence or approve new safety notices).
+- Keep current specifications and guides up to date in [docs/operations.md](../operations.md) and [docs/reference/](../reference/), and link to them from the change note. Document companion program usage in `projects/*/README.md`.
+- Do not append release notes to the root [README.md](../../README.md) or maintain a hand-edited index in this file.
