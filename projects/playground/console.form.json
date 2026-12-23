@@ -5,43 +5,56 @@
   "form": {
     "file": "ext/media.toml",
     "title": {
-      "ja": "会議の録音と画面（media）",
-      "en": "Meeting audio and screen (media)"
+      "ja": "会議の録音・画面・カメラ（media）",
+      "en": "Meeting audio, screen and camera (media)"
     },
     "description": {
-      "ja": "cpt capture-audio の録り方です。会議ごとの許可（[[grants]]）と [cpt] はここでは変えず、そのまま残します。保存すると承認待ちになり、cpt ext accept で有効になります。「規則が録音してよい」をオンにするのは権限を広げる変更です。",
-      "en": "How cpt capture-audio records. Per-meeting grants ([[grants]]) and [cpt] are not changed here and are kept. Saved, it waits for cpt ext accept. Turning on \"rules may record\" widens what is allowed."
+      "ja": "cpt capture-audio / capture-camera の録り方です。会議ごとの許可（[[grants]]）と [cpt] はここでは変えず、そのまま残します。単一フォルダー（folder）か複数コンパートメント（compartments）のどちらか一方を使います。保存すると承認待ちになり、cpt ext accept で有効になります。",
+      "en": "How cpt capture-audio and capture-camera record. Per-meeting grants ([[grants]]) and [cpt] are kept as they are. Use either top-level folder or compartments, not both. Saved, it waits for cpt ext accept."
     },
     "schema": {
       "type": "object",
       "properties": {
+        "ffmpeg": {
+          "type": "string",
+          "x-path": true,
+          "x-order": 5,
+          "title": {
+            "ja": "FFmpeg の絶対パス",
+            "en": "Absolute path to FFmpeg"
+          }
+        },
         "folder": {
           "type": "string",
           "x-path": true,
+          "x-order": 10,
+          "x-choices-from": "compartment-folders",
           "title": {
-            "ja": "録音の保存先（絶対パス、コンパートメントのフォルダーの中）",
-            "en": "Recordings folder (absolute, in the compartment's folder)"
+            "ja": "録音の保存先（単一コンパートメント用、compartments と併用不可）",
+            "en": "Recordings folder (single-compartment mode; do not mix with compartments)"
           }
         },
         "segment_seconds": {
           "type": "integer",
+          "x-order": 20,
           "minimum": 3,
           "maximum": 300,
           "title": {
-            "ja": "1回の録音の長さ（秒）",
+            "ja": "1回の録音・動画区間の長さ（秒）",
             "en": "Segment length (s)"
           }
         },
         "tracks": {
           "type": "string",
+          "x-order": 25,
           "enum": [
             "stereo",
             "split"
           ],
           "default": "stereo",
           "title": {
-            "ja": "保存の形",
-            "en": "Tracks"
+            "ja": "音声保存の形",
+            "en": "Audio tracks"
           },
           "description": {
             "ja": "stereo：1つの WAV（左マイク・右ループバック）。split：トラックごとのモノラル WAV",
@@ -51,6 +64,7 @@
         "keep_awake": {
           "type": "string",
           "x-path": true,
+          "x-order": 30,
           "title": {
             "ja": "録音中のスリープ防止（例：/usr/bin/caffeinate）",
             "en": "Keep awake while recording (e.g. /usr/bin/caffeinate)"
@@ -58,6 +72,7 @@
         },
         "keep_days": {
           "type": "integer",
+          "x-order": 35,
           "minimum": 1,
           "maximum": 3650,
           "title": {
@@ -65,8 +80,44 @@
             "en": "Days to keep (empty: never removed)"
           }
         },
+        "camera_fps": {
+          "type": "integer",
+          "x-order": 40,
+          "minimum": 1,
+          "maximum": 120,
+          "title": {
+            "ja": "カメラ入力フレームレート（fps）",
+            "en": "Camera input frame rate (fps)"
+          }
+        },
+        "video_preset": {
+          "type": "string",
+          "x-order": 42,
+          "enum": [
+            "480p",
+            "720p",
+            "1080p"
+          ],
+          "default": "720p",
+          "title": {
+            "ja": "カメラ動画の解像度",
+            "en": "Camera video preset"
+          }
+        },
+        "video_fps": {
+          "type": "integer",
+          "x-order": 44,
+          "minimum": 1,
+          "maximum": 30,
+          "default": 15,
+          "title": {
+            "ja": "カメラ動画の出力フレームレート（fps）",
+            "en": "Camera video output fps"
+          }
+        },
         "rule_record": {
           "type": "boolean",
+          "x-order": 50,
           "default": false,
           "title": {
             "ja": "予定された会議を規則が録音してよい（音声だけ）",
@@ -77,8 +128,43 @@
             "en": "A record rule in autonomy.toml is needed too"
           }
         },
+        "adhoc_minutes": {
+          "type": "integer",
+          "x-order": 52,
+          "minimum": 1,
+          "maximum": 720,
+          "title": {
+            "ja": "その場録音の上限時間（分、音声だけ）",
+            "en": "Ad hoc audio limit (minutes)"
+          }
+        },
+        "adhoc_camera_minutes": {
+          "type": "integer",
+          "x-order": 54,
+          "minimum": 1,
+          "maximum": 720,
+          "title": {
+            "ja": "その場カメラセッションの上限時間（分）",
+            "en": "Ad hoc camera session limit (minutes)"
+          },
+          "description": {
+            "ja": "空にすると、その場カメラ撮影（capture-camera start）は無効です",
+            "en": "Leave empty to disable ad hoc camera sessions (capture-camera start)"
+          }
+        },
+        "adhoc_camera_video": {
+          "type": "boolean",
+          "x-order": 56,
+          "default": false,
+          "title": {
+            "ja": "その場カメラで無音動画録画（--video）も許す",
+            "en": "Allow silent video recording in ad hoc camera sessions"
+          }
+        },
         "screen": {
           "type": "object",
+          "x-order": 70,
+          "x-collapsed": true,
           "title": {
             "ja": "会議の画面を撮る",
             "en": "Meeting screenshots"
@@ -127,6 +213,200 @@
               "title": {
                 "ja": "探すウィンドウのタイトルの一部",
                 "en": "Part of the window title to look for"
+              }
+            }
+          }
+        },
+        "camera_snapshot": {
+          "type": "object",
+          "x-order": 75,
+          "x-collapsed": true,
+          "title": {
+            "ja": "カメラの定点スナップショット（重複除外）",
+            "en": "Camera periodic snapshots (deduplicated)"
+          },
+          "properties": {
+            "interval_seconds": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 600,
+              "default": 60,
+              "title": {
+                "ja": "何秒に1枚",
+                "en": "One every (s)"
+              }
+            },
+            "dedupe_distance": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 16,
+              "default": 4,
+              "title": {
+                "ja": "同じとみなす差（ビット）",
+                "en": "Same-image distance (bits)"
+              }
+            },
+            "still_max_width": {
+              "type": "integer",
+              "minimum": 320,
+              "maximum": 3840,
+              "title": {
+                "ja": "静止画の最大幅（px、空なら原寸）",
+                "en": "Max still image width (px, empty for native)"
+              }
+            }
+          }
+        },
+        "compartments": {
+          "type": "object",
+          "x-order": 90,
+          "x-collapsed": true,
+          "x-entry-choices-from": "compartments",
+          "title": {
+            "ja": "コンパートメントごとの設定（複数運用時）",
+            "en": "Per-compartment settings (multi-compartment mode)"
+          },
+          "description": {
+            "ja": "使う場合は上の folder を空にします。項目名はコンパートメント名です。",
+            "en": "Leave top-level folder empty when using this. Name each entry after its compartment."
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "folder"
+            ],
+            "properties": {
+              "folder": {
+                "type": "string",
+                "x-path": true,
+                "x-choices-from": "compartment-folders",
+                "title": {
+                  "ja": "コンパートメントのフォルダー",
+                  "en": "Compartment folder"
+                }
+              },
+              "output": {
+                "type": "string",
+                "title": {
+                  "ja": "保存先（work/ 以下）",
+                  "en": "Output directory (under work/)"
+                }
+              },
+              "segment_seconds": {
+                "type": "integer",
+                "minimum": 3,
+                "maximum": 300,
+                "title": {
+                  "ja": "区間の長さ（秒）",
+                  "en": "Segment length (s)"
+                }
+              },
+              "camera_fps": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 120,
+                "title": {
+                  "ja": "カメラ入力 fps",
+                  "en": "Camera input fps"
+                }
+              },
+              "video_preset": {
+                "type": "string",
+                "enum": [
+                  "480p",
+                  "720p",
+                  "1080p"
+                ],
+                "title": {
+                  "ja": "動画解像度",
+                  "en": "Video preset"
+                }
+              },
+              "video_fps": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 30,
+                "title": {
+                  "ja": "動画出力 fps",
+                  "en": "Video fps"
+                }
+              },
+              "adhoc_minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 720,
+                "title": {
+                  "ja": "その場録音上限（分）",
+                  "en": "Ad hoc audio limit (min)"
+                }
+              },
+              "adhoc_camera_minutes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 720,
+                "title": {
+                  "ja": "その場カメラ上限（分）",
+                  "en": "Ad hoc camera limit (min)"
+                }
+              },
+              "adhoc_camera_video": {
+                "type": "boolean",
+                "title": {
+                  "ja": "その場カメラ動画録画",
+                  "en": "Ad hoc camera video"
+                }
+              },
+              "rule_record": {
+                "type": "boolean",
+                "title": {
+                  "ja": "規則の録音許可",
+                  "en": "Rules may record"
+                }
+              },
+              "keep_days": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 3650,
+                "title": {
+                  "ja": "残す日数",
+                  "en": "Days to keep"
+                }
+              },
+              "camera_snapshot": {
+                "type": "object",
+                "title": {
+                  "ja": "カメラ定点撮影",
+                  "en": "Camera snapshot"
+                },
+                "properties": {
+                  "interval_seconds": {
+                    "type": "integer",
+                    "minimum": 10,
+                    "maximum": 600,
+                    "title": {
+                      "ja": "間隔（秒）",
+                      "en": "Interval (s)"
+                    }
+                  },
+                  "dedupe_distance": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 16,
+                    "title": {
+                      "ja": "重複判定（ビット）",
+                      "en": "Dedupe distance (bits)"
+                    }
+                  },
+                  "still_max_width": {
+                    "type": "integer",
+                    "minimum": 320,
+                    "maximum": 3840,
+                    "title": {
+                      "ja": "最大幅（px）",
+                      "en": "Max width (px)"
+                    }
+                  }
+                }
               }
             }
           }

@@ -132,6 +132,15 @@ pub const PERSON: &[PersonCmd] = &[
     pc(&["decisions", "reopen"], 2, &["--at", "--reason"], &[], 0, true),
     pc(&["decisions", "withdraw"], 2, &["--at", "--reason"], &[], 0, true),
     pc(&["decisions", "correct"], 2, &["--reason", "--title", "--value", "--by", "--at", "--via"], &["--evidence"], 0, true),
+    pc(&["capture-camera", "select"], 1, &[], &[], 1, true),
+    pc(&["capture-camera", "probe"], 0, &["--device"], &[], 1, true),
+    pc(&["capture-camera", "start", "--video"], 0, &["--minutes"], &[], 1, true),
+    pc(&["capture-camera", "start"], 0, &["--minutes"], &[], 1, true),
+    pc(&["capture-camera", "start"], 1, &["--minutes"], &[], 0, true),
+    pc(&["capture-camera", "capture"], 1, &[], &[], 0, true),
+    pc(&["capture-camera", "snapshot"], 1, &[], &[], 0, true),
+    pc(&["capture-camera", "stop"], 1, &[], &[], 0, true),
+    pc(&["capture-camera", "done"], 1, &[], &[], 0, true),
 ];
 
 /// An id or a value given to cpt: text, not a flag.
@@ -356,6 +365,35 @@ mod tests {
             v(&["queue", "answer", "q-1", "yes", "ok"])
         );
         assert!(person_argv(&v(&["queue", "answer", "q-1"]), &w, &serde_json::json!({ "word": "maybe" })).is_err());
+        let sel = vec![Field::new("selector", "Camera", "choice").options(&["uid:cam0", "label:OBS"]).required()];
+        assert_eq!(
+            person_argv(&v(&["capture-camera", "select", "ev1"]), &sel, &serde_json::json!({ "selector": "uid:cam0" })).unwrap(),
+            (v(&["capture-camera", "select", "ev1", "uid:cam0"]), true)
+        );
+        let prb = vec![Field::new("device", "Device", "choice").flag("--device").options(&["uid:cam0"]).required()];
+        assert_eq!(
+            person_argv(&v(&["capture-camera", "probe"]), &prb, &serde_json::json!({ "device": "uid:cam0" })).unwrap(),
+            (v(&["capture-camera", "probe", "--device", "uid:cam0"]), true)
+        );
+        let st = vec![Field::new("minutes", "Minutes", "text").flag("--minutes")];
+        assert_eq!(
+            person_argv(&v(&["capture-camera", "start", "ev1"]), &st, &serde_json::json!({ "minutes": "15" })).unwrap(),
+            (v(&["capture-camera", "start", "ev1", "--minutes", "15"]), true)
+        );
+        let st_tail = vec![Field::new("event", "Event ID", "text").required(), Field::new("minutes", "Minutes", "text").flag("--minutes")];
+        assert_eq!(
+            person_argv(&v(&["capture-camera", "start"]), &st_tail, &serde_json::json!({ "event": "ev2", "minutes": "10" })).unwrap(),
+            (v(&["capture-camera", "start", "--minutes", "10", "ev2"]), true)
+        );
+        assert_eq!(
+            person_argv(&v(&["capture-camera", "start", "--video"]), &st_tail, &serde_json::json!({ "event": "ev3", "minutes": "5" })).unwrap(),
+            (v(&["capture-camera", "start", "--video", "--minutes", "5", "ev3"]), true)
+        );
+        let st_bad = vec![Field::new("x", "X", "text").flag("--unknown")];
+        assert!(person_argv(&v(&["capture-camera", "start"]), &st_bad, &serde_json::json!({ "x": "1" })).is_err());
+        for verb in ["capture", "snapshot", "stop", "done"] {
+            assert!(person_argv(&v(&["capture-camera", verb, "ev1"]), &[], &serde_json::json!({})).unwrap().1);
+        }
     }
 
     #[test]

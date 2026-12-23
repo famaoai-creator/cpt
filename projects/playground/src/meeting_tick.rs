@@ -359,9 +359,98 @@ fn next_starts(events: &[Event]) -> Vec<Option<i64>> {
         .collect()
 }
 
-pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
+fn check_aligned_folders(pg_slice: &Value, media: &Value, comp: &str) -> Result<()> {
+    if let (Some(pg_f), Some(med_f)) = (pg_slice.get("folder").and_then(Value::as_str), media.get("folder").and_then(Value::as_str)) {
+        let pg_canon = std::fs::canonicalize(pg_f).map_err(|e| format!("playground.toml [compartments.{comp}].folder {pg_f}: {e}"))?;
+        let med_canon = std::fs::canonicalize(med_f).map_err(|e| format!("media.toml [compartments.{comp}].folder {med_f}: {e}"))?;
+        if pg_canon != med_canon {
+            return Err(
+                format!("playground.toml [compartments.{comp}].folder ({}) does not match media.toml ({})", pg_canon.display(), med_canon.display()).into()
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn run(exe: &str, cpt: &Cpt, compartment: Option<&str>, live: bool) -> Result<Value> {
     let playground = cpt.extension_settings("playground")?;
-    let tick = &playground["meeting_tick"];
+    let media_raw = cpt.extension_settings("media")?;
+    if let Some(comps) = playground.get("compartments").and_then(Value::as_object) {
+        if let Some(comp) = compartment {
+            let slice = comps.get(comp).ok_or_else(|| format!("playground.toml has no [compartments.{comp}]"))?;
+            let tick = &slice["meeting_tick"];
+            let media = resolve_media_slice(&media_raw, comp)?;
+            check_aligned_folders(slice, &media, comp)?;
+            return run_one(exe, cpt, tick, &media, Some(comp), live);
+        }
+        let mut all_items = Vec::new();
+        let mut per_comp = serde_json::Map::new();
+        let mut names: Vec<&String> = comps.keys().collect();
+        names.sort();
+        for comp in names {
+            let slice = &comps[comp];
+            if slice.get("meeting_tick").is_none() {
+                continue;
+            }
+            let media = resolve_media_slice(&media_raw, comp)?;
+            check_aligned_folders(slice, &media, comp)?;
+            let mut report = run_one(exe, cpt, &slice["meeting_tick"], &media, Some(comp), live)?;
+            let count = report["items"].as_array().map_or(0, Vec::len);
+            if let Some(arr) = report["items"].as_array_mut() {
+                for item in arr {
+                    item["compartment"] = json!(comp);
+                    all_items.push(item.clone());
+                }
+            }
+            let mut summary = json!({ "items_count": count });
+            for key in ["expired", "adhoc_error", "camera_adhoc_error", "transcripts_expired"] {
+                if let Some(v) = report.get(key) {
+                    summary[key] = v.clone();
+                }
+            }
+            per_comp.insert(comp.clone(), summary);
+        }
+        return Ok(json!({
+            "schema": "cpt.meeting-tick/1",
+            "live": live,
+            "items": all_items,
+            "compartments": per_comp,
+        }));
+    }
+    let media = if media_raw.get("compartments").is_some() {
+        let comp = compartment.ok_or("media.toml uses [compartments.<name>]; pass --compartment <name>")?;
+        resolve_media_slice(&media_raw, comp)?
+    } else {
+        media_raw
+    };
+    run_one(exe, cpt, &playground["meeting_tick"], &media, compartment, live)
+}
+
+fn resolve_media_slice(raw: &Value, compartment: &str) -> Result<Value> {
+    if raw.get("folder").is_some() && raw.get("compartments").is_some() {
+        return Err("media.toml may use either top-level folder or [compartments.<name>], not both".into());
+    }
+    let Some(comps) = raw.get("compartments").and_then(Value::as_object) else {
+        return Ok(raw.clone());
+    };
+    let slice = comps.get(compartment).and_then(Value::as_object).ok_or_else(|| format!("media.toml has no [compartments.{compartment}]"))?;
+    let mut merged = serde_json::Map::new();
+    if let Some(obj) = raw.as_object() {
+        for (k, v) in obj {
+            if k != "compartments" && k != "grants" {
+                merged.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    for (k, v) in slice {
+        merged.insert(k.clone(), v.clone());
+    }
+    Ok(Value::Object(merged))
+}
+
+fn run_one(exe: &str, cpt: &Cpt, tick: &Value, settings: &Value, _compartment: Option<&str>, live: bool) -> Result<Value> {
+    let camera_enabled =
+        tick.get("camera").and_then(|c| c.get("enabled")).and_then(Value::as_bool).unwrap_or(false) && settings.get("camera_snapshot").is_some();
     let memo = tick
         .get("memo")
         .map(|value| {
@@ -384,8 +473,7 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
         .as_i64()
         .filter(|seconds| (1..=3600).contains(seconds))
         .ok_or("max_snapshot_age_seconds must be between 1 and 3600")?;
-    let settings = cpt.extension_settings("media")?;
-    let folder = Cpt::path_setting(&settings, "folder")?;
+    let folder = Cpt::path_setting(settings, "folder")?;
     let client = cpt.clone().in_dir(folder);
     let no_grants = Vec::new();
     let grants = match settings.get("grants") {
@@ -400,6 +488,16 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
             return Value::Null;
         }
         match client.call_bounded(&["capture-audio", "screen", id], "cpt.capture-audio/1", 1024 * 1024) {
+            Ok(answer) if answer.held => answer.value,
+            Ok(_) => json!({"status":"not-authorized"}),
+            Err(error) => json!({"status":"not-taken","error":error.to_string()}),
+        }
+    };
+    let camera_snap = |id: &str, allowed: bool| -> Value {
+        if !camera_enabled || !allowed {
+            return Value::Null;
+        }
+        match client.call_bounded(&["capture-camera", "snapshot", id], "cpt.capture-camera/1", 1024 * 1024) {
             Ok(answer) if answer.held => answer.value,
             Ok(_) => json!({"status":"not-authorized"}),
             Err(error) => json!({"status":"not-taken","error":error.to_string()}),
@@ -520,7 +618,7 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
             }
             let mut item = match client.call_bounded(&request, "cpt.capture-audio/1", 1024 * 1024) {
                 Ok(answer) if answer.held => {
-                    json!({"event":event.id,"status":answer.value["status"],"capture":answer.value,"window":window,"screen":screen(&event.id)})
+                    json!({"event":event.id,"status":answer.value["status"],"capture":answer.value,"window":window,"screen":screen(&event.id),"camera":camera_snap(&event.id, matches_grant[0]["camera"] == true)})
                 }
                 Ok(_) => json!({"event":event.id,"status":"not-authorized","window":window}),
                 Err(error) => json!({"event":event.id,"status":"capture-failed","error":error.to_string(),"window":window}),
@@ -551,6 +649,30 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
             status => items.push(json!({"event":event.id,"status":status,"adhoc":true})),
         }
     }
+    let mut camera_adhoc_error = None;
+    if camera_enabled {
+        match client.call_bounded(&["capture-camera", "recordings"], "cpt.capture-camera/1", 1024 * 1024) {
+            Ok(answer) if answer.held => {
+                if let Some(cam_items) = answer.value["items"].as_array() {
+                    for cam in cam_items {
+                        let Some(id) = cam["event"].as_str() else { continue };
+                        if cam["running"] == true && live {
+                            let snap = camera_snap(id, true);
+                            items.push(json!({"event": id, "status": snap["status"], "adhoc": true, "media": "camera", "camera": snap}));
+                        } else if cam["running"] == true {
+                            items.push(json!({"event": id, "status": "adhoc-camera-eligible", "adhoc": true, "media": "camera"}));
+                        }
+                    }
+                }
+            }
+            Ok(_) => {
+                camera_adhoc_error = Some("capture-camera recordings was not authorized".to_owned());
+            }
+            Err(error) => {
+                camera_adhoc_error = Some(error.to_string());
+            }
+        }
+    }
     for (index, event) in ended.into_iter().filter(|_| live) {
         // The transcript's last segments first, then the memo.
         let text = transcribe.as_ref().map(|t| t.run(exe, &client, &event));
@@ -574,6 +696,9 @@ pub(super) fn run(exe: &str, cpt: &Cpt, live: bool) -> Result<Value> {
     let mut tick_report = json!({"schema":"cpt.meeting-tick/1","live":live,"items":items});
     if let Some(error) = adhoc_error {
         tick_report["adhoc_error"] = json!(error);
+    }
+    if let Some(error) = camera_adhoc_error {
+        tick_report["camera_adhoc_error"] = json!(error);
     }
     if let (true, Some(days)) = (live, settings.get("keep_days").and_then(Value::as_u64)) {
         tick_report["expired"] = match client.call_bounded(&["capture-audio", "expire"], "cpt.capture-audio/1", 4 * 1024 * 1024) {

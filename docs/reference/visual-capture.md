@@ -4,13 +4,53 @@
 
 | 目的 | 操作 | 対象と条件 |
 |---|---|---|
-| カメラの静止画 | `capture-camera capture` | 選択したカメラの JPEG |
+| カメラの静止画 | `capture-camera capture` | 選択したカメラ（または既定カメラ）の JPEG |
+| カメラの定点静止画 | `capture-camera snapshot` | `[camera_snapshot]` の間隔と重複除外で JPEG を保存 |
 | 前面の確認 | `capture-window capture` | アプリとタイトルが一致し、撮影前後に同じウィンドウなら PNG |
 | 資料の変化を記録 | `capture-audio screen` | `[screen]` の許可内でアプリのウィンドウを定期撮影し、類似画像を除外 |
-| カメラの動画 | `capture-camera record` | 一度開いた機器から JPEG を連続取得。出力は 15 fps |
+| カメラの動画 | `capture-camera record` | 一度開いた機器から JPEG を連続取得。出力は既定 15 fps（1〜30 fps、`480p` / `720p` / `1080p`） |
 | ウィンドウの動画 | `capture-window record` | `app-window` の PNG を連続取得。出力は 5 fps。毎回アプリ、タイトル、最初の ID を照合 |
 
 画面全体を動画にする操作はありません。通話、配信、録音はそれぞれ別に許可します。
+
+## 複数コンパートメント・既定カメラ・その場カメラ
+
+`ext/media.toml` は従来のトップレベル `folder` 形式に加え、`[compartments.<name>]` で複数コンパートメントを定義できます（両方の混在は拒否します）。共通設定（`ffmpeg`、`camera`、`camera_fps`、`video_preset`、`video_fps` など）をトップレベルに置き、各コンパートメントに `folder`、`output`、`grants`、`adhoc_camera_minutes`、`adhoc_camera_video`、`[compartments.<name>.camera_snapshot]` を書きます。デバイス選択の有効性は共通設定と当該コンパートメントのハッシュだけで照合するため、別コンパートメントの編集で選択が失効しません。
+
+```toml
+# 複数コンパートメント例
+ffmpeg = "/opt/homebrew/bin/ffmpeg"
+video_preset = "720p"
+video_fps = 15
+
+[compartments.company-a]
+folder = "/absolute/tree/company-a"
+output = "work/clips"
+segment_seconds = 60
+adhoc_camera_minutes = 30
+adhoc_camera_video = true
+
+[compartments.company-a.camera_snapshot]
+interval_seconds = 60
+dedupe_distance = 4
+still_max_width = 1280
+```
+
+カメラ操作は `cpt capture-camera` 単体で完結します。
+
+```sh
+cpt capture-camera status [<event-id>]           # 機器を開かずに設定・ロック保持者・有効枠を確認
+cpt capture-camera probe --device uid:...        # 枠外の単発疎通テスト（保存なし・解像度を返却）
+cpt capture-camera start demo --minutes 20 --video   # adhoc_camera_minutes / adhoc_camera_video 許可時のみ
+cpt capture-camera capture demo                  # 1枚撮影（既定カメラまたは選択カメラ）
+cpt capture-camera snapshot demo                 # 重複除外付きの定点静止画
+cpt capture-camera recordings                    # その場カメラセッション一覧
+cpt capture-camera stop demo                     # 停止（音声・動画・カメラ共通）
+cpt capture-camera done demo                     # 終了・証跡確定
+cpt capture-camera evidence demo                 # 検証済み証跡（cameras.kept / skipped 付き）
+```
+
+カメラの排他ロックは `cpt device` と共通の `<state>/device/camera.lock` に統合されています。`cpt device status` と `cpt capture-camera status` の双方で保持者（`camera_holder` / `camera_lock_holder`）を確認できます。
 
 ## 設定と運用
 

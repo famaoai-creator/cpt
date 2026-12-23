@@ -42,6 +42,42 @@ struct WindowTarget {
     title: String,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub enum VideoPreset {
+    #[serde(rename = "480p")]
+    P480,
+    #[default]
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "1080p")]
+    P1080,
+}
+
+impl VideoPreset {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::P480 => "480p",
+            Self::P720 => "720p",
+            Self::P1080 => "1080p",
+        }
+    }
+}
+
+/// `[camera_snapshot]` in media.toml: periodic deduplicated still camera snapshots.
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CameraSnapshotGrant {
+    #[serde(default = "screen_interval")]
+    interval_seconds: u32,
+    #[serde(default = "screen_distance")]
+    dedupe_distance: u32,
+    still_max_width: Option<u32>,
+}
+
+/// Bounds for camera video fps and still max width.
+pub const VIDEO_FPS_MAX: u32 = 30;
+pub const STILL_MAX_WIDTH: std::ops::RangeInclusive<u32> = 320..=3840;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -49,9 +85,15 @@ struct Settings {
     _folder: PathBuf,
     microphone: Option<Selector>,
     loopback: Option<Selector>,
+    camera: Option<Selector>,
     output: PathBuf,
     segment_seconds: u32,
     camera_fps: Option<u32>,
+    #[serde(default)]
+    video_preset: VideoPreset,
+    video_fps: Option<u32>,
+    camera_snapshot: Option<CameraSnapshotGrant>,
+    #[serde(default)]
     grants: Vec<Grant>,
     /// The person's standing grant: a live `record` rule may start audio recordings of this
     /// compartment's calendar events without a grant per event (audio only, to `output`).
@@ -62,6 +104,12 @@ struct Settings {
     /// with `adhoc_minutes`), audio only, for at most this many minutes.
     #[serde(default)]
     adhoc_minutes: Option<u32>,
+    /// The person's explicit grant of ad hoc camera sessions (`cpt capture-camera start`).
+    #[serde(default)]
+    adhoc_camera_minutes: Option<u32>,
+    /// Whether an ad hoc camera session may also record silent MP4 video (`--video`).
+    #[serde(default)]
+    adhoc_camera_video: bool,
     /// The person's grant of screenshots of the event's window (`cpt capture-audio screen`).
     screen: Option<ScreenGrant>,
     /// How a segment is kept: one stereo WAV (left microphone, right loopback), or one mono
@@ -76,6 +124,56 @@ struct Settings {
     /// and camera pictures) is kept, counted from its slot; `cpt capture-audio expire`
     /// removes what is older. None: kept until someone removes it.
     keep_days: Option<u32>,
+}
+
+impl Settings {
+    pub fn effective_video_fps(&self) -> u32 {
+        self.video_fps.unwrap_or(15)
+    }
+}
+
+/// Resolve `ext/media.toml` for `compartment`. Supports both the legacy single-compartment
+/// layout (top-level `folder`) and the multi-compartment layout (`[compartments.<name>]`).
+/// Returns the merged effective JSON settings and the selection registration hash (which, for
+/// multi-compartment files, hashes only shared settings plus this compartment's slice so edits
+/// to another compartment do not invalidate this compartment's device selection).
+pub fn resolve_media_settings(raw: &Value, fallback_sha256: &str, compartment: &str) -> Result<(Value, String), crate::CptError> {
+    let Some(obj) = raw.as_object() else {
+        return Err("media.toml must be a TOML table".into());
+    };
+    let has_folder = obj.contains_key("folder");
+    let Some(comps_val) = obj.get("compartments") else {
+        return Ok((raw.clone(), fallback_sha256.to_owned()));
+    };
+    if has_folder {
+        return Err("media.toml may use either top-level folder or [compartments.<name>], not both".into());
+    }
+    let Some(comps) = comps_val.as_object() else {
+        return Err("media.toml [compartments] must be a table".into());
+    };
+    let Some(comp_val) = comps.get(compartment) else {
+        let mut names: Vec<&str> = comps.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        return Err(format!("media.toml has no [compartments.{compartment}] (configured: {})", names.join(", ")).into());
+    };
+    let Some(comp_obj) = comp_val.as_object() else {
+        return Err(format!("media.toml [compartments.{compartment}] must be a table").into());
+    };
+    let mut shared = serde_json::Map::new();
+    for (k, v) in obj {
+        if k != "compartments" {
+            shared.insert(k.clone(), v.clone());
+        }
+    }
+    let mut merged = shared.clone();
+    // Never inherit grants from the shared top-level section into a compartment slice.
+    merged.remove("grants");
+    for (k, v) in comp_obj {
+        merged.insert(k.clone(), v.clone());
+    }
+    let hash_input = json!({ "shared": Value::Object(shared), "compartment": Value::Object(comp_obj.clone()) });
+    let digest = audit::sha256_hex(&serde_json::to_vec(&hash_input).map_err(|e| e.to_string())?);
+    Ok((Value::Object(merged), digest))
 }
 
 /// The most days `keep_days` may say (ten years).
@@ -147,14 +245,21 @@ pub struct RuleHook<'a> {
     pub adhoc: &'a dyn Fn(&str, u32) -> Result<RuleStart, crate::CptError>,
     /// Whether the ad hoc recording of `minutes` a rule started may go on now.
     pub adhoc_goes_on: &'a dyn Fn(&str, u32) -> Result<(), crate::CptError>,
+    /// Who starts an ad hoc camera session (`cpt capture-camera start`): the person, or a
+    /// live `capture` rule naming `<compartment>/camera`.
+    pub camera_adhoc: &'a dyn Fn(&str, u32) -> Result<RuleStart, crate::CptError>,
+    /// Whether the ad hoc camera session a rule started may go on now.
+    pub camera_adhoc_goes_on: &'a dyn Fn(&str, u32) -> Result<(), crate::CptError>,
     /// Set when a rule's recording opened the devices: the rule, for its breaker.
     pub started: std::cell::RefCell<Option<String>>,
 }
 
-/// An ad hoc recording as its start row says (verified audit log).
+/// An ad hoc recording or camera session as its start row says (verified audit log).
 struct Adhoc {
     from: i64,
     until: i64,
+    camera: bool,
+    camera_video: bool,
     rule: Option<String>,
     by: String,
 }
@@ -169,8 +274,8 @@ impl Adhoc {
             event: event.into(),
             start_unix: self.from,
             end_unix: self.until,
-            camera: false,
-            camera_video: false,
+            camera: self.camera,
+            camera_video: self.camera && self.camera_video,
             window_video: false,
             window: None,
             stream: false,
@@ -244,14 +349,15 @@ pub fn stop(config: &Path, state: &Path, place: &work::Place, event: &str, by: &
     let calendared = crate::agenda_in::calendared(&place.root, state, &place.compartment, event).ok();
     let granted: Vec<Value> = store::registered(config, "media")
         .ok()
-        .and_then(|r| r.settings["grants"].as_array().cloned())
+        .and_then(|r| resolve_media_settings(&r.settings, &r.sha256, place.compartment.as_str()).ok())
+        .and_then(|(s, _)| s["grants"].as_array().cloned())
         .into_iter()
         .flatten()
         .filter(|g| g["event"] == event)
         .collect();
     let granted_end = granted.iter().filter_map(|g| g["end_unix"].as_i64()).max();
     let scheduled_end = calendared.as_ref().map(|c| c.end_unix);
-    let adhoc = adhoc_started(place, event)?;
+    let adhoc = adhoc_started(place, event)?.or(adhoc_camera_started(place, event)?);
     if done {
         let begun = calendared
             .as_ref()
@@ -322,6 +428,10 @@ fn selector_text(input: &Input) -> String {
     Selector::text(input.uid.as_deref(), &input.label)
 }
 
+fn selector_from_text_for(kind: &str, value: &str) -> Result<Selector, String> {
+    Selector::parse_for(kind, value)
+}
+
 fn selector_from_text(value: &str) -> Result<Selector, String> {
     Selector::parse(value)
 }
@@ -358,6 +468,10 @@ fn choose(inputs: &[Input], options: &[&str]) -> Result<(Selector, Selector), St
 
 fn select<'a>(inputs: &'a [Input], selector: &Selector) -> Result<&'a Input, String> {
     Ok(&inputs[selector.select(inputs.iter().map(|input| (input.uid.as_deref(), input.label.as_str())))?])
+}
+
+fn select_camera<'a>(inputs: &'a [Input], selector: &Selector) -> Result<&'a Input, String> {
+    Ok(&inputs[selector.select_for("camera", inputs.iter().map(|input| (input.uid.as_deref(), input.label.as_str())))?])
 }
 
 fn valid_destination(host: &str) -> bool {
@@ -420,9 +534,11 @@ pub fn run(
         return Err("capture requires a compartment".into());
     };
     crate::expiry::allows_now(&place.root, &label, crate::expiry::Use::Any).map_err(|why| format!("capture requires an active compartment: {why}"))?;
-    let mut backend: Backend = serde_json::from_value(reg.settings.clone()).map_err(|e| e.to_string())?;
-    let (default_input, _) = cpt_adapter::driver::media::audio_defaults(&reg.settings);
-    let (native_input, native_output) = cpt_adapter::driver::media::native_audio(&reg.settings, cfg!(feature = "cpal-input"), cfg!(feature = "cpal-playback"));
+    let (resolved_settings, selection_reg) = resolve_media_settings(&reg.settings, &reg.sha256, place.compartment.as_str())?;
+    let mut backend: Backend = serde_json::from_value(resolved_settings.clone()).map_err(|e| e.to_string())?;
+    let (default_input, _) = cpt_adapter::driver::media::audio_defaults(&resolved_settings);
+    let (native_input, native_output) =
+        cpt_adapter::driver::media::native_audio(&resolved_settings, cfg!(feature = "cpal-input"), cfg!(feature = "cpal-playback"));
     if native_input {
         backend.stream_input = StreamInput::Cpal;
     }
@@ -455,9 +571,10 @@ pub fn run(
         ["record", ..] => return Err("expected capture-camera|capture-window record <event> [--seconds <n>]".into()),
         _ => None,
     };
-    let needs_inventory = matches!(args.first(), Some(&("devices" | "select" | "probe" | "capture" | "stream" | "stream-mono")))
+    let needs_inventory = matches!(args.first(), Some(&("devices" | "select" | "probe" | "capture" | "snapshot" | "stream" | "stream-mono")))
         && !(native_selection || native_stream || stream_probe || window);
-    let programs = if needs_inventory { crate::seam::media::programs(&reg.settings)? } else { crate::seam::media::registered_programs(&reg.settings) };
+    let programs =
+        if needs_inventory { crate::seam::media::programs(&resolved_settings)? } else { crate::seam::media::registered_programs(&resolved_settings) };
     let seams = crate::seam::Config::load(Some(config))?;
     let devices = || crate::seam::media::CaptureDevices::here(config, seams.media.as_ref(), &programs, camera);
     if window && recording.is_none() && !matches!(args, ["capture", _] | ["capture", _, "--window", _, _]) {
@@ -476,7 +593,7 @@ pub fn run(
             .collect();
         return Ok(json!({"items":items}));
     }
-    let mut own = reg.settings;
+    let mut own = resolved_settings;
     if let Some(o) = own.as_object_mut() {
         o.remove("playback_output");
         o.remove("stream_input");
@@ -493,6 +610,26 @@ pub fn run(
     }
     if settings.camera_fps.is_some_and(|fps| !(1..=120).contains(&fps)) {
         return Err("camera_fps must be between 1 and 120".into());
+    }
+    if settings.video_fps.is_some_and(|fps| !(1..=VIDEO_FPS_MAX).contains(&fps)) {
+        return Err(format!("video_fps must be between 1 and {VIDEO_FPS_MAX}").into());
+    }
+    if let Some(snap) = &settings.camera_snapshot {
+        if !SCREEN_INTERVAL.contains(&snap.interval_seconds) {
+            return Err(format!("[camera_snapshot] interval_seconds must be {}–{} seconds", SCREEN_INTERVAL.start(), SCREEN_INTERVAL.end()).into());
+        }
+        if snap.dedupe_distance > SCREEN_DISTANCE_MAX {
+            return Err(format!("[camera_snapshot] dedupe_distance must be 0–{SCREEN_DISTANCE_MAX}").into());
+        }
+        if snap.still_max_width.is_some_and(|w| !STILL_MAX_WIDTH.contains(&w)) {
+            return Err(format!("[camera_snapshot] still_max_width must be {}–{}", STILL_MAX_WIDTH.start(), STILL_MAX_WIDTH.end()).into());
+        }
+    }
+    if settings.adhoc_camera_minutes.is_some_and(|m| !(1..=crate::autonomy::RECORD_ADHOC_MAX).contains(&m)) {
+        return Err(format!("adhoc_camera_minutes is 1 to {} minutes", crate::autonomy::RECORD_ADHOC_MAX).into());
+    }
+    if settings.adhoc_camera_video && settings.adhoc_camera_minutes.is_none() {
+        return Err("adhoc_camera_video = true requires adhoc_camera_minutes".into());
     }
     if let Some(screen) = &settings.screen {
         if !SCREEN_INTERVAL.contains(&screen.interval_seconds) {
@@ -517,11 +654,42 @@ pub fn run(
     if settings.adhoc_minutes.is_some_and(|m| !(1..=crate::autonomy::RECORD_ADHOC_MAX).contains(&m)) {
         return Err(format!("adhoc_minutes is 1 to {} minutes", crate::autonomy::RECORD_ADHOC_MAX).into());
     }
+    for (kind, sel) in [("camera", &settings.camera), ("microphone", &settings.microphone), ("loopback", &settings.loopback)] {
+        if let Some(s) = sel {
+            validate_selector(kind, s)?;
+        }
+    }
     if args == ["expire"] && !camera && !window {
         return Ok(expire(place, &settings, crate::clock::now_unix())?);
     }
     if args == ["recordings"] && !camera && !window {
         return Ok(adhoc_recordings(state, place, crate::clock::now_unix())?);
+    }
+    if args == ["recordings"] && camera && !window {
+        return Ok(adhoc_camera_recordings(state, place, crate::clock::now_unix())?);
+    }
+    if camera && !window {
+        match args {
+            ["status"] => return Ok(camera_status(state, place, &settings, &selection_reg, &programs, None)?),
+            ["status", event] => {
+                if !crate::name::id_ok(event) {
+                    return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})").into());
+                }
+                return Ok(camera_status(state, place, &settings, &selection_reg, &programs, Some(event))?);
+            }
+            ["probe", "--device", raw_selector] => {
+                let selector = selector_from_text_for("camera", raw_selector)?;
+                return probe_camera_device(config, state, place, &reg.sha256, &settings, &devices, &selector);
+            }
+            ["start", rest @ ..] => {
+                let (event, minutes, video) = parse_camera_start_args(rest)?;
+                if !crate::name::id_ok(event) {
+                    return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})").into());
+                }
+                return start_adhoc_camera(state, place, &settings, &reg.sha256, event, minutes, video, hook);
+            }
+            _ => {}
+        }
     }
     let streaming = matches!(args, ["stream" | "stream-mono", ..]);
     let mono = match args {
@@ -550,6 +718,7 @@ pub fn run(
         ["capture" | "stream" | "play" | "play-controlled" | "play-metered" | "evidence", event] => {
             (*event, None, false, None)
         }
+        ["snapshot", event] if camera && !window => (*event, None, false, None),
         ["record", event, ..] if recording.is_some() => (*event,None,false,None),
         ["screen", event, ..] if !camera && !window => (*event, None, false, None),
         ["capture", event, "--window", _, _] => (*event, None, false, None),
@@ -571,6 +740,7 @@ pub fn run(
         ["probe", event] => (*event, None, true, None),
         ["select", event, options @ ..] => (*event, Some(options), false, None),
         ["start", event] | ["start", event, "--minutes", _] if !camera && !window => (*event, None, false, None),
+        _ if camera && !window => return Err("expected devices | status [<event>] | select <event> [<camera>] | probe <event> | probe --device <selector> | start <event> [--minutes <n>] [--video] | recordings | capture <event> | snapshot <event> | record <event> [--seconds <n>] | stop <event> | done <event> | evidence <event> (cpt help capture-camera)".into()),
         _ => return Err("expected devices | inputs | outputs | recordings | start <event> [--minutes <n>] | select <event> [--stream <mic> [<loopback>]] | probe <event> [--stream] | capture <event> | check-stream <event> | stream <event> | stream-mono <event> <track> | play <event> | stop <event> | done <event> | screen <event> | evidence <event> (cpt help capture-audio)".into()),
     };
     if !crate::name::id_ok(event) {
@@ -587,9 +757,38 @@ pub fn run(
     if let ["start", _, rest @ ..] = args {
         return start_adhoc(state, place, &settings, &reg.sha256, event, rest, hook);
     }
-    let adhoc = adhoc_started(place, event)?;
+    let adhoc = if camera && !window {
+        adhoc_camera_started(place, event)?
+    } else if !window {
+        adhoc_started(place, event)?
+    } else {
+        None
+    };
     let grant = match (grants.next(), hook) {
         (Some(grant), _) => grant,
+        // Camera ad hoc session: distinct from audio ad hoc, gated by adhoc_camera_minutes / adhoc_camera_video.
+        (None, Some(hook)) if adhoc.is_some() && camera && !window => {
+            let a = adhoc.as_ref().ok_or("no ad hoc camera session")?;
+            if settings.adhoc_camera_minutes.is_none() {
+                return Err("media.toml no longer grants ad hoc camera sessions (adhoc_camera_minutes)".into());
+            }
+            if !matches!(args, ["evidence", _]) && stopped(state, place, event)? {
+                return Err(format!("camera session {event} was stopped (cpt capture-camera stop or done)").into());
+            }
+            if a.rule.is_some() && !matches!(args, ["evidence", _]) {
+                let minutes = a.minutes();
+                (hook.camera_adhoc_goes_on)(event, minutes)?;
+                rule_check = Some(Box::new(move || (hook.camera_adhoc_goes_on)(event, minutes)));
+            }
+            ruled = Some(RuleStart { by: a.by.clone(), rule: a.rule.clone(), fresh: false, lead: 0, overrun: 0, policy_sha256: None });
+            let mut g = a.grant(event);
+            g.camera_video = a.camera && a.camera_video && settings.adhoc_camera_video;
+            synthesized = g;
+            if recording.is_some() && !settings.adhoc_camera_video {
+                return Err("media.toml no longer grants ad hoc camera video (adhoc_camera_video = true)".into());
+            }
+            &synthesized
+        }
         // The next segment of an ad hoc recording: while the person's ad hoc grant stands,
         // until its end, not after a stop; one a rule started, while the rule may go on.
         (None, Some(hook)) if adhoc.is_some() && !camera && !window && matches!(args, ["capture", _] | ["select", ..]) => {
@@ -685,9 +884,14 @@ pub fn run(
             ruled = Some(start);
             &synthesized
         }
+        // The evidence of an ad hoc camera session (library callers with hook == None).
+        (None, _) if camera && !window && matches!(args, ["evidence", _]) && settings.adhoc_camera_minutes.is_some() && adhoc.is_some() => {
+            synthesized = adhoc.as_ref().ok_or("no ad hoc camera session")?.grant(event);
+            &synthesized
+        }
         // The evidence of an ad hoc recording: while the person's ad hoc grant stands, for
         // the span its start row says.
-        (None, _) if matches!(args, ["evidence", _]) && settings.adhoc_minutes.is_some() && adhoc.is_some() => {
+        (None, _) if !camera && !window && matches!(args, ["evidence", _]) && settings.adhoc_minutes.is_some() && adhoc.is_some() => {
             synthesized = adhoc.as_ref().ok_or("no ad hoc recording")?.grant(event);
             &synthesized
         }
@@ -776,6 +980,7 @@ pub fn run(
     if let ["screen", _, options @ ..] = args {
         return Ok(screen(config, state, place, &reg.sha256, grant, &settings, options, screen_rule.as_deref())?);
     }
+    let snapshotting = camera && !window && matches!(args, ["snapshot", _]);
 
     if playing && (camera || !grant.playback) {
         return Err("this event does not have an audio playback grant".into());
@@ -817,7 +1022,7 @@ pub fn run(
         Ok(match std::fs::read(&selection_path) {
             Ok(bytes) => {
                 let selection: Selection = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                if selection.registration != reg.sha256 {
+                if selection.registration != selection_reg {
                     return Err("recording registration changed; select the devices again".into());
                 }
                 Some(selection)
@@ -961,17 +1166,17 @@ pub fn run(
             return Err("the recording grant has already ended".into());
         }
         let inputs = if native_selection { devices()?.native_inputs()? } else { devices()?.devices(camera)? };
-        let mut selected = Selection { registration: reg.sha256.clone(), microphone: None, loopback: None, camera: None };
+        let mut selected = Selection { registration: selection_reg.clone(), microphone: None, loopback: None, camera: None };
         if camera {
             let lens = match options {
                 [] => {
                     list_choices(&inputs);
                     prompt_choice(&inputs, "Camera number: ")?
                 }
-                [choice] => selector_from_text(choice)?,
+                [choice] => selector_from_text_for("camera", choice)?,
                 _ => return Err("expected select <event-id> [<camera-selector>]".into()),
             };
-            select(&inputs, &lens)?;
+            select_camera(&inputs, &lens)?;
             selected.camera = Some(lens);
         } else if native_selection {
             match options {
@@ -1015,23 +1220,39 @@ pub fn run(
         crate::channel::write_json(&selection_path, &value)?;
         return Ok(response);
     }
-    let lock_name = if playing {
-        "playback.lock"
-    } else if camera {
-        "camera.lock"
-    } else if window {
-        "window.lock"
+    let _lock = if camera {
+        let owner = format!("{} ({tool} {event})", place.compartment);
+        match crate::device::try_lock_with(state, "camera", &owner)? {
+            Some(guard) => guard,
+            None => {
+                let holder = crate::device::holder(state, "camera");
+                if recording.is_some() {
+                    let who = holder.as_deref().unwrap_or("another caller");
+                    return Err(format!("camera is busy ({who}). Wait for the current capture to finish").into());
+                }
+                return Ok(json!({"event":event,"status":"busy","usable":false,"holder":holder}));
+            }
+        }
     } else {
-        "capture.lock"
-    };
-    let Some(_lock) = platform::try_lock_file(&lock_dir.join(lock_name))? else {
-        if recording.is_some() {
-            return Err(format!("{} is busy. Wait for the current capture to finish", if camera { "camera" } else { "window capture" }).into());
+        let lock_name = if playing {
+            "playback.lock"
+        } else if window {
+            "window.lock"
+        } else {
+            "capture.lock"
+        };
+        match platform::try_lock_file(&lock_dir.join(lock_name))? {
+            Some(guard) => guard,
+            None => {
+                if recording.is_some() {
+                    return Err("window capture is busy. Wait for the current capture to finish".into());
+                }
+                if streaming || playing {
+                    return Err("audio device is busy".into());
+                }
+                return Ok(json!({"event":event,"status":"busy","usable":false}));
+            }
         }
-        if streaming || playing {
-            return Err("audio device is busy".into());
-        }
-        return Ok(json!({"event":event,"status":"busy","usable":false}));
     };
     let now = crate::clock::now_unix();
     let (slot, end) =
@@ -1061,7 +1282,7 @@ pub fn run(
             id,
         )?;
     }
-    let targets = if probe || streaming || playing || recording.is_some() {
+    let targets = if probe || streaming || playing || recording.is_some() || snapshotting {
         None
     } else {
         let directory = output_directory(place, &settings.output)?;
@@ -1084,6 +1305,7 @@ pub fn run(
     let target = targets.as_ref().map(|targets| targets[0].1.clone());
 
     let chosen = if window || playing { None } else { load_selection()? };
+    let default_camera_selector = chosen.as_ref().and_then(|choice| choice.camera.as_ref()).or(settings.camera.as_ref());
     if crate::autonomy::held(state, &[format!("compartment:{}", place.compartment)])?.is_some() {
         return Err("the recording compartment is held".into());
     }
@@ -1171,9 +1393,11 @@ pub fn run(
         }
         authorize()?;
     }
+    if snapshotting {
+        return Ok(camera_snapshot(place, &reg.sha256, grant, &settings, default_camera_selector, &devices, &authorize)?);
+    }
     if let Some(seconds) = recording {
         let devices = crate::seam::media::CaptureDevices::video(config, seams.media.as_ref(), &programs, camera)?;
-        let selected = chosen.as_ref().and_then(|choice| choice.camera.as_ref());
         let context = video::Recording {
             place,
             grant,
@@ -1181,7 +1405,7 @@ pub fn run(
             registration: &reg.sha256,
             devices: &devices,
             window: window_target.map(|target| seams.here("app-window").map(|b| (target, b))).transpose()?,
-            camera: selected,
+            camera: default_camera_selector,
             tool,
         };
         // A signal is a stop: the frames taken until then are encoded and published and the
@@ -1349,10 +1573,24 @@ pub fn run(
         }
         let timeout = timeout.min(Duration::from_secs((budget - 1) as u64));
         if camera {
-            let selector = chosen.as_ref().and_then(|choice| choice.camera.as_ref()).ok_or("select the camera for this event first")?;
-            let source = select(&inputs, selector)?;
-            let jpeg = devices.frame(source, settings.camera_fps, timeout.min(Duration::from_secs(8)), authorize)?;
-            Ok((vec![(None, jpeg)], json!({"input":source.label,"format":"jpeg","frame_received":true})))
+            let selector = default_camera_selector.ok_or("select the camera for this event first (or set default camera in media.toml)")?;
+            let source = select_camera(&inputs, selector)?;
+            let frame = devices.frame(source, settings.camera_fps, None, timeout.min(Duration::from_secs(8)), authorize)?;
+            let byte_len = frame.bytes.len();
+            Ok((
+                vec![(None, frame.bytes)],
+                json!({
+                    "input": source.label,
+                    "uid": source.uid,
+                    "selector": selector_text(source),
+                    "format": "jpeg",
+                    "frame_received": true,
+                    "width": frame.width,
+                    "height": frame.height,
+                    "bytes": byte_len,
+                    "camera_fps": settings.camera_fps.unwrap_or(30)
+                }),
+            ))
         } else {
             let (microphone, monitor) =
                 if let Some(choice) = &chosen { (&choice.microphone, &choice.loopback) } else { (&settings.microphone, &settings.loopback) };
@@ -1494,6 +1732,12 @@ pub fn run(
             row["frames"] = details["frames"].clone();
             if details["closed_early"] == true {
                 row["closed_early"] = json!(true);
+            }
+        } else {
+            for key in ["width", "height"] {
+                if !details[key].is_null() {
+                    row[key] = details[key].clone();
+                }
             }
         }
         if let Some(track) = track {
@@ -1740,16 +1984,448 @@ fn record_started(place: &work::Place, event: &str) -> Result<Option<(i64, i64, 
         .find_map(|row| Some((row["from"].as_i64()?, row["until"].as_i64()?, row["rule"].as_str().map(str::to_owned)))))
 }
 
+/// `cpt capture-camera status [<event-id>]`: read-only camera readiness, lock owner,
+/// default/selected camera, active grants, and camera ad hoc sessions. Never opens a camera.
+fn camera_status(
+    state: &Path,
+    place: &work::Place,
+    settings: &Settings,
+    selection_reg: &str,
+    programs: &std::collections::BTreeMap<String, PathBuf>,
+    event: Option<&str>,
+) -> Result<Value, String> {
+    let now = crate::clock::now_unix();
+    let selected_camera = match event {
+        Some(ev) => {
+            let identity = serde_json::to_vec(&(&place.root, &place.compartment, ev)).map_err(|e| e.to_string())?;
+            let path = state.join("capture-audio").join(format!("{}-camera.json", audit::sha256_hex(&identity)));
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let selection: Selection = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                    if selection.registration == selection_reg {
+                        selection.camera.map(|s| Selector::text(s.uid.as_deref(), s.label.as_deref().unwrap_or_default()))
+                    } else {
+                        None
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+        None => None,
+    };
+    let mut active_grants = Vec::new();
+    let mut recent_grants = Vec::new();
+    for g in settings.grants.iter().filter(|g| g.camera) {
+        let is_stopped = stopped(state, place, &g.event)?;
+        if g.end_unix > now && !is_stopped {
+            active_grants.push(json!({
+                "event": g.event,
+                "start_unix": g.start_unix,
+                "end_unix": g.end_unix,
+                "active": (g.start_unix..g.end_unix).contains(&now),
+                "stopped": false,
+                "camera_video": g.camera_video,
+                "starts_in_seconds": (g.start_unix - now).max(0),
+                "remaining_seconds": (g.end_unix - now).max(0),
+            }));
+        } else if g.end_unix > now - ADHOC_LISTED_DAYS * 86_400 {
+            recent_grants.push(json!({
+                "event": g.event,
+                "start_unix": g.start_unix,
+                "end_unix": g.end_unix,
+                "camera_video": g.camera_video,
+                "stopped": is_stopped,
+            }));
+        }
+    }
+    let adhoc = adhoc_camera_recordings(state, place, now)?;
+    let default_camera = settings.camera.as_ref().map(|s| Selector::text(s.uid.as_deref(), s.label.as_deref().unwrap_or_default()));
+    let backend_os = crate::platform::Os::host().name();
+    let backend_driver = cpt_adapter::driver::media::approved(backend_os).map(|d| d.describe());
+    let tools_present: serde_json::Map<String, Value> = backend_driver
+        .as_ref()
+        .map(|d| d.tools.iter().map(|t| (t.clone(), json!(programs.get(t).is_some_and(|p| p.is_absolute() && p.is_file())))).collect())
+        .unwrap_or_default();
+    let snapshot = settings.camera_snapshot.as_ref().map(|s| {
+        json!({
+            "interval_seconds": s.interval_seconds,
+            "dedupe_distance": s.dedupe_distance,
+            "still_max_width": s.still_max_width,
+        })
+    });
+    Ok(json!({
+        "compartment": place.compartment,
+        "folder": place.dir,
+        "output": settings.output,
+        "default_camera": default_camera,
+        "selected_camera": selected_camera,
+        "camera_lock_holder": crate::device::holder(state, "camera"),
+        "camera_fps": settings.camera_fps.unwrap_or(30),
+        "video_preset": settings.video_preset.as_str(),
+        "video_fps": settings.effective_video_fps(),
+        "adhoc_camera_minutes": settings.adhoc_camera_minutes,
+        "adhoc_camera_video": settings.adhoc_camera_video,
+        "camera_snapshot": snapshot,
+        "active_grants": active_grants,
+        "recent_grants": recent_grants,
+        "adhoc_recordings": adhoc["items"],
+        "backend": {
+            "driver": backend_driver.map(|d| d.name),
+            "tools": tools_present,
+        }
+    }))
+}
+
+/// `cpt capture-camera probe --device <selector>`: one unstored test frame to verify camera
+/// access and resolution before creating an event grant.
+fn probe_camera_device(
+    config: &Path,
+    state: &Path,
+    place: &work::Place,
+    registration: &str,
+    settings: &Settings,
+    devices: &dyn Fn() -> Result<crate::seam::media::CaptureDevices, crate::CptError>,
+    selector: &Selector,
+) -> Result<Value, crate::CptError> {
+    let scope = [format!("compartment:{}", place.compartment)];
+    let authorize = || -> Result<(), String> {
+        if crate::autonomy::held(state, &scope)?.is_some() {
+            return Err("the compartment is held".into());
+        }
+        if store::registered(config, "media")?.sha256 != registration {
+            return Err("capture authorization changed during probe".into());
+        }
+        Ok(())
+    };
+    authorize()?;
+    let owner = format!("{} (cpt capture-camera probe)", place.compartment);
+    let Some(_lock) = crate::device::try_lock_with(state, "camera", &owner)? else {
+        return Ok(json!({"status": "busy", "usable": false, "holder": crate::device::holder(state, "camera")}));
+    };
+    let report = (|| -> Result<Value, String> {
+        let devs = devices().map_err(String::from)?;
+        let inputs = devs.devices(true)?;
+        let source = select_camera(&inputs, selector)?;
+        let frame = devs.frame(source, settings.camera_fps, None, Duration::from_secs(8), authorize)?;
+        Ok(json!({
+            "status": "ready",
+            "usable": true,
+            "input": source.label,
+            "uid": source.uid,
+            "selector": selector_text(source),
+            "width": frame.width,
+            "height": frame.height,
+            "bytes": frame.bytes.len(),
+            "camera_fps": settings.camera_fps.unwrap_or(30),
+        }))
+    })()
+    .unwrap_or_else(|reason| json!({"status": "unavailable", "usable": false, "reason": reason}));
+    audit::append(
+        &place.root,
+        &json!({
+            "tool": "cpt capture-camera",
+            "access": "capture",
+            "event": "capture-device-probe",
+            "event_id": Value::Null,
+            "compartment": place.compartment,
+            "status": report["status"],
+            "saved": false,
+        }),
+    )?;
+    Ok(report)
+}
+
+/// `cpt capture-camera snapshot <event-id>`: periodic deduplicated still frame inside the
+/// event's grant or ad hoc camera session.
+#[allow(clippy::too_many_arguments)]
+fn camera_snapshot(
+    place: &work::Place,
+    registration: &str,
+    grant: &Grant,
+    settings: &Settings,
+    selector: Option<&Selector>,
+    devices: &dyn Fn() -> Result<crate::seam::media::CaptureDevices, crate::CptError>,
+    authorize: &dyn Fn() -> Result<(), String>,
+) -> Result<Value, String> {
+    let snap = settings.camera_snapshot.as_ref().ok_or("media.toml takes no camera snapshots: add [camera_snapshot] (interval_seconds, dedupe_distance)")?;
+    let selector = selector.ok_or("select the camera for this event first (or set default camera in media.toml)")?;
+    let event = grant.event.as_str();
+    let now = crate::clock::now_unix();
+    let (slot, _) = limit(grant, snap.interval_seconds, now)?;
+    authorize()?;
+    let history = ScreenHistory::replay_events(
+        &capture_log(place, Some(event))?,
+        grant.start_unix..grant.end_unix,
+        slot,
+        Artifact::Camera.event(),
+        "capture-camera-skipped",
+    )?;
+    if history.already_taken {
+        return Ok(json!({"event": event, "status": "already-taken", "slot": slot}));
+    }
+    let directory = output_directory(place, &settings.output)?;
+    let target = directory.join(Artifact::Camera.file_name(event, slot, None));
+    if target.symlink_metadata().is_ok() {
+        return Ok(json!({"event": event, "status": "already-present", "slot": slot}));
+    }
+    let devs = devices().map_err(String::from)?;
+    let inputs = devs.devices(true)?;
+    let source = select_camera(&inputs, selector)?;
+    let left = grant.end_unix - crate::clock::now_unix();
+    if left < 1 {
+        return Err("capture authorization expired or was revoked".into());
+    }
+    audit::append(
+        &place.root,
+        &json!({
+            "tool": "cpt capture-camera",
+            "access": "capture",
+            "event": "capture-camera-start",
+            "event_id": event,
+            "compartment": place.compartment,
+            "slot": slot,
+            "snapshot": true,
+            "registration_sha256": registration,
+        }),
+    )?;
+    let frame = devs.frame(source, settings.camera_fps, snap.still_max_width, Duration::from_secs(left.min(8) as u64), authorize)?;
+    authorize()?;
+    let fingerprint = cpt_document::image_fingerprint(&frame.bytes)?;
+    let hash = audit::sha256_hex(&frame.bytes);
+    let mut row = json!({
+        "tool": "cpt capture-camera",
+        "event_id": event,
+        "compartment": place.compartment,
+        "slot": slot,
+        "sha256": hash,
+        "fingerprint": format!("{fingerprint:016x}"),
+        "captured_unix": now,
+        "width": frame.width,
+        "height": frame.height,
+        "registration_sha256": registration,
+    });
+    if let Some((kept_slot, distance)) = history.duplicate(fingerprint, snap.dedupe_distance) {
+        row["access"] = json!("capture");
+        row["event"] = json!("capture-camera-skipped");
+        row["distance"] = json!(distance);
+        row["same_as_slot"] = json!(kept_slot);
+        audit::append(&place.root, &row)?;
+        return Ok(json!({"event": event, "status": "unchanged", "slot": slot, "same_as_slot": kept_slot, "distance": distance}));
+    }
+    authorize()?;
+    platform::publish_new_work_file(&place.root, &target, &frame.bytes).map_err(|e| e.to_string())?;
+    row["access"] = json!("write");
+    row["event"] = json!(Artifact::Camera.event());
+    row["path"] = json!(target);
+    audit::append(&place.root, &row)?;
+    Ok(json!({
+        "event": event,
+        "status": "recorded",
+        "slot": slot,
+        "path": target,
+        "sha256": hash,
+        "width": frame.width,
+        "height": frame.height,
+        "captured_unix": now,
+    }))
+}
+
 /// The ad hoc recording of `event`, if one was started (verified audit log).
 fn adhoc_started(place: &work::Place, event: &str) -> Result<Option<Adhoc>, String> {
-    Ok(capture_log(place, Some(event))?.iter().rev().filter(|row| row["event"] == "capture-record-start" && row["adhoc"] == true).find_map(|row| {
-        Some(Adhoc {
-            from: row["from"].as_i64()?,
-            until: row["until"].as_i64()?,
-            rule: row["rule"].as_str().map(str::to_owned),
-            by: row["by"].as_str().unwrap_or_default().to_owned(),
-        })
+    Ok(capture_log(place, Some(event))?
+        .iter()
+        .rev()
+        .filter(|row| row["event"] == "capture-record-start" && row["adhoc"] == true && row["media"].is_null())
+        .find_map(|row| {
+            Some(Adhoc {
+                from: row["from"].as_i64()?,
+                until: row["until"].as_i64()?,
+                camera: false,
+                camera_video: false,
+                rule: row["rule"].as_str().map(str::to_owned),
+                by: row["by"].as_str().unwrap_or_default().to_owned(),
+            })
+        }))
+}
+
+/// The ad hoc camera session of `event`, if one was started (verified audit log).
+fn adhoc_camera_started(place: &work::Place, event: &str) -> Result<Option<Adhoc>, String> {
+    Ok(capture_log(place, Some(event))?
+        .iter()
+        .rev()
+        .filter(|row| row["event"] == "capture-record-start" && row["adhoc"] == true && row["media"] == "camera")
+        .find_map(|row| {
+            Some(Adhoc {
+                from: row["from"].as_i64()?,
+                until: row["until"].as_i64()?,
+                camera: true,
+                camera_video: row["camera_video"] == true,
+                rule: row["rule"].as_str().map(str::to_owned),
+                by: row["by"].as_str().unwrap_or_default().to_owned(),
+            })
+        }))
+}
+
+/// Validate a selector table loaded from `media.toml`.
+fn validate_selector(kind: &str, sel: &Selector) -> Result<(), String> {
+    let check = |s: &str| !s.is_empty() && s.len() <= 1024 && !s.chars().any(char::is_control);
+    match (&sel.uid, &sel.label) {
+        (None, None) => Err(format!("{kind} selector must specify uid or label")),
+        (Some(u), _) if !check(u) => Err(format!("invalid {kind} selector uid")),
+        (_, Some(l)) if !check(l) => Err(format!("invalid {kind} selector label")),
+        _ => Ok(()),
+    }
+}
+
+/// Parse `cpt capture-camera start` arguments in any order (`<event>`, `--minutes <n>`, `--video`).
+fn parse_camera_start_args<'a>(args: &'a [&'a str]) -> Result<(&'a str, Option<u32>, bool), String> {
+    let mut event: Option<&'a str> = None;
+    let mut minutes: Option<u32> = None;
+    let mut video = false;
+    let mut slice = args;
+    while !slice.is_empty() {
+        match slice {
+            ["--minutes", n, tail @ ..] => {
+                if minutes.is_some() {
+                    return Err("--minutes is given once".into());
+                }
+                minutes = Some(n.parse::<u32>().map_err(|_| "--minutes must be a positive integer")?);
+                slice = tail;
+            }
+            ["--video", tail @ ..] => {
+                if video {
+                    return Err("--video is given once".into());
+                }
+                video = true;
+                slice = tail;
+            }
+            [flag, ..] if flag.starts_with('-') => {
+                return Err("expected start <event-id> [--minutes <n>] [--video]".into());
+            }
+            [ev, tail @ ..] => {
+                if event.is_some() {
+                    return Err("expected start <event-id> [--minutes <n>] [--video]".into());
+                }
+                event = Some(*ev);
+                slice = tail;
+            }
+            [] => break,
+        }
+    }
+    let event = event.ok_or("expected start <event-id> [--minutes <n>] [--video]")?;
+    Ok((event, minutes, video))
+}
+
+/// Start an ad hoc camera session (`cpt capture-camera start <event> [--minutes <n>] [--video]`).
+#[allow(clippy::too_many_arguments)]
+fn start_adhoc_camera(
+    state: &Path,
+    place: &work::Place,
+    settings: &Settings,
+    registration: &str,
+    event: &str,
+    requested_minutes: Option<u32>,
+    video: bool,
+    hook: Option<&RuleHook>,
+) -> Result<Value, crate::CptError> {
+    let hook = hook.ok_or("only cpt capture-camera decides who starts an ad hoc camera session")?;
+    let most = settings.adhoc_camera_minutes.ok_or(format!(
+        "media.toml does not grant ad hoc camera sessions: the person adds adhoc_camera_minutes = <n> (1 to {}) and accepts it",
+        crate::autonomy::RECORD_ADHOC_MAX
+    ))?;
+    let minutes = match requested_minutes {
+        None => most,
+        Some(m) if (1..=most).contains(&m) => m,
+        Some(_) => return Err(format!("--minutes is 1 to {most} (media.toml adhoc_camera_minutes)").into()),
+    };
+    if video && !settings.adhoc_camera_video {
+        return Err("media.toml does not grant ad hoc camera video: add adhoc_camera_video = true and accept it".into());
+    }
+    if settings.grants.iter().any(|g| g.event == event) {
+        return Err(format!("{event} has a recording grant of its own: use cpt capture-camera capture {event}").into());
+    }
+    let _lock = starts_lock(state)?;
+    if capture_log(place, Some(event))?.iter().any(|row| row["event"] == "capture-record-start") {
+        return Err(format!("{event} was started already: an ad hoc camera session takes an event id of its own").into());
+    }
+    let now = crate::clock::now_unix();
+    if let Some((other, until)) = running_camera_now(state, place, &settings.grants, event, now)? {
+        return Err(format!("camera session {other} is active until {}: end it first (cpt capture-camera done {other})", crate::clock::rfc3339(until)).into());
+    }
+    let start = (hook.camera_adhoc)(event, minutes)?;
+    let until = now + i64::from(minutes) * 60;
+    audit::append(
+        &place.root,
+        &json!({
+            "tool": "cpt capture-camera",
+            "access": "capture",
+            "event": "capture-record-start",
+            "event_id": event,
+            "compartment": place.compartment,
+            "adhoc": true,
+            "media": "camera",
+            "camera": true,
+            "camera_video": video,
+            "from": now,
+            "until": until,
+            "minutes": minutes,
+            "rule": start.rule,
+            "by": start.by,
+            "policy_sha256": start.policy_sha256,
+            "registration_sha256": registration,
+        }),
+    )?;
+    Ok(json!({
+        "event": event,
+        "status": "started",
+        "adhoc": true,
+        "media": "camera",
+        "video": video,
+        "from": now,
+        "until": until,
+        "rule": start.rule,
+        "by": start.by,
+        "next": format!("capture: cpt capture-camera capture {event}; snapshot: cpt capture-camera snapshot {event}; end: cpt capture-camera done {event}"),
     }))
+}
+
+fn running_camera_now(state: &Path, place: &work::Place, _grants: &[Grant], except: &str, now: i64) -> Result<Option<(String, i64)>, String> {
+    let started = capture_log(place, None)?
+        .into_iter()
+        .filter(|row| row["event"] == "capture-record-start" && row["adhoc"] == true && row["media"] == "camera")
+        .filter_map(|row| Some((row["event_id"].as_str()?.to_owned(), row["from"].as_i64()?, row["until"].as_i64()?)));
+    for (event, from, until) in started {
+        if event != except && (from..until).contains(&now) && !stopped(state, place, &event)? {
+            return Ok(Some((event, until)));
+        }
+    }
+    Ok(None)
+}
+
+fn adhoc_camera_recordings(state: &Path, place: &work::Place, now: i64) -> Result<Value, String> {
+    let mut items = Vec::new();
+    for row in capture_log(place, None)?.iter().filter(|row| row["event"] == "capture-record-start" && row["adhoc"] == true && row["media"] == "camera") {
+        let (Some(event), Some(from), Some(until)) = (row["event_id"].as_str(), row["from"].as_i64(), row["until"].as_i64()) else {
+            continue;
+        };
+        if until <= now - ADHOC_LISTED_DAYS * 86_400 {
+            continue;
+        }
+        let is_stopped = stopped(state, place, event)?;
+        items.push(json!({
+            "event": event,
+            "media": "camera",
+            "video": row["camera_video"] == true,
+            "from": from,
+            "until": until,
+            "running": (from..until).contains(&now) && !is_stopped,
+            "stopped": is_stopped,
+            "rule": row["rule"],
+            "by": row["by"],
+        }));
+    }
+    Ok(json!({"items": items}))
 }
 
 /// Another recording of this compartment that runs now (not stopped, not over), if one
@@ -1758,7 +2434,7 @@ fn adhoc_started(place: &work::Place, event: &str) -> Result<Option<Adhoc>, Stri
 fn running_now(state: &Path, place: &work::Place, grants: &[Grant], except: &str, now: i64, all: bool) -> Result<Option<(String, i64)>, String> {
     let started = capture_log(place, None)?
         .into_iter()
-        .filter(|row| row["event"] == "capture-record-start" && (all || row["adhoc"] == true))
+        .filter(|row| row["event"] == "capture-record-start" && (all || row["adhoc"] == true) && row["media"].is_null())
         .filter_map(|row| Some((row["event_id"].as_str()?.to_owned(), row["from"].as_i64()?, row["until"].as_i64()?)));
     let granted = grants.iter().filter(|_| all).map(|g| (g.event.clone(), g.start_unix, g.end_unix));
     for (event, from, until) in started.chain(granted) {
@@ -1839,7 +2515,7 @@ pub const ADHOC_LISTED_DAYS: i64 = 7;
 /// what a tick records segment by segment, then writes up.
 fn adhoc_recordings(state: &Path, place: &work::Place, now: i64) -> Result<Value, String> {
     let mut items = Vec::new();
-    for row in capture_log(place, None)?.iter().filter(|row| row["event"] == "capture-record-start" && row["adhoc"] == true) {
+    for row in capture_log(place, None)?.iter().filter(|row| row["event"] == "capture-record-start" && row["adhoc"] == true && row["media"].is_null()) {
         let (Some(event), Some(from), Some(until)) = (row["event_id"].as_str(), row["from"].as_i64(), row["until"].as_i64()) else {
             continue;
         };
@@ -1888,8 +2564,10 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
         if window_slot.is_some_and(|(expected_slot, registration)| kind != "window" || slot != expected_slot || row["registration_sha256"] != registration) {
             continue;
         }
-        // Screenshots have their own cadence ([screen] interval_seconds).
-        if !(grant.start_unix..grant.end_unix).contains(&slot) || (kind != "screen" && !kind.ends_with("-video") && (slot - grant.start_unix) % segment != 0) {
+        // Screenshots and camera snapshots have their own cadence (interval_seconds).
+        if !(grant.start_unix..grant.end_unix).contains(&slot)
+            || (kind != "screen" && kind != "camera" && !kind.ends_with("-video") && (slot - grant.start_unix) % segment != 0)
+        {
             continue;
         }
         let filename = artifact.file_name(&grant.event, slot, track);
@@ -1937,12 +2615,19 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
         if kind == "screen" {
             artifact["captured_unix"] = row["captured_unix"].clone();
         }
+        if kind == "camera" {
+            for key in ["captured_unix", "width", "height"] {
+                if !row[key].is_null() {
+                    artifact[key] = row[key].clone();
+                }
+            }
+        }
         evidence.add(slot, kind, track.unwrap_or_default(), artifact);
     }
     let missing_audio_slots = evidence.missing_audio_slots(grant.start_unix..grant.end_unix, seconds);
     let finished = evidence.finished();
     let now = crate::clock::now_unix();
-    Ok(json!({"event":grant.event,"screens":evidence.screens(),"compartment":place.compartment,"work_folder":settings.output,
+    Ok(json!({"event":grant.event,"screens":evidence.screens(),"cameras":evidence.cameras(),"compartment":place.compartment,"work_folder":settings.output,
         "start_unix":grant.start_unix,"end_unix":grant.end_unix,"finished_unix":finished,
         "ended":now >= grant.end_unix || finished.is_some(),"folder":directory,"missing_audio_slots":missing_audio_slots,
         "artifacts":evidence.into_artifacts() }))
@@ -1990,7 +2675,71 @@ mod tests {
         };
         let adhoc_goes_on = |_: &str, _: u32| -> Result<(), crate::CptError> { Ok(()) };
         let accepted = |_: &store::Registered| -> Result<(), crate::CptError> { Ok(()) };
-        f(&RuleHook { start: &start, goes_on: &goes_on, adhoc: &adhoc, adhoc_goes_on: &adhoc_goes_on, accepted: &accepted, started: Default::default() })
+        f(&RuleHook {
+            start: &start,
+            goes_on: &goes_on,
+            adhoc: &adhoc,
+            adhoc_goes_on: &adhoc_goes_on,
+            camera_adhoc: &adhoc,
+            camera_adhoc_goes_on: &adhoc_goes_on,
+            accepted: &accepted,
+            started: Default::default(),
+        })
+    }
+
+    #[test]
+    fn resolve_media_settings_isolates_compartments_and_refuses_mixed() {
+        let multi = json!({
+            "camera_fps": 30,
+            "compartments": {
+                "a": { "folder": "/tree/a", "output": "work/a", "grants": [{"event": "ea", "start_unix": 1, "end_unix": 2}] },
+                "b": { "folder": "/tree/b", "output": "work/b", "grants": [{"event": "eb", "start_unix": 1, "end_unix": 2}] }
+            }
+        });
+        let (a_val, a_hash) = resolve_media_settings(&multi, "legacy", "a").unwrap();
+        assert_eq!(a_val["folder"], "/tree/a");
+        assert_eq!(a_val["camera_fps"], 30);
+        assert_eq!(a_val["grants"][0]["event"], "ea");
+        let mut b_changed = multi.clone();
+        b_changed["compartments"]["b"]["output"] = json!("work/b2");
+        let (_, a_hash_after_b) = resolve_media_settings(&b_changed, "legacy", "a").unwrap();
+        assert_eq!(a_hash, a_hash_after_b, "editing compartment b preserves compartment a selection hash");
+        let mut shared_changed = multi.clone();
+        shared_changed["camera_fps"] = json!(60);
+        let (_, a_hash_after_shared) = resolve_media_settings(&shared_changed, "legacy", "a").unwrap();
+        assert_ne!(a_hash, a_hash_after_shared, "editing shared setting invalidates selection hash");
+        assert!(resolve_media_settings(&multi, "legacy", "missing").is_err());
+        let mut mixed = multi;
+        mixed["folder"] = json!("/legacy");
+        assert!(resolve_media_settings(&mixed, "legacy", "a").is_err());
+    }
+
+    #[test]
+    fn adhoc_camera_requires_explicit_opt_in_and_stays_distinct_from_audio() {
+        let (_tmp, place, state, settings) = adhoc_tree(json!({"adhoc_minutes": 30}));
+        let err = by_person(|h| start_adhoc_camera(&state, &place, &settings, "r", "cam1", None, false, Some(h))).unwrap_err().to_string();
+        assert!(err.contains("adhoc_camera_minutes"), "{err}");
+        let (_tmp, place, state, settings) = adhoc_tree(json!({"adhoc_camera_minutes": 20, "adhoc_camera_video": false}));
+        let err = by_person(|h| start_adhoc_camera(&state, &place, &settings, "r", "cam1", None, true, Some(h))).unwrap_err().to_string();
+        assert!(err.contains("adhoc_camera_video"), "{err}");
+        let (_tmp, place, state, settings) = adhoc_tree(json!({"adhoc_camera_minutes": 20, "adhoc_camera_video": true}));
+        let started = by_person(|h| start_adhoc_camera(&state, &place, &settings, "r", "cam1", Some(10), true, Some(h))).unwrap();
+        assert_eq!((started["media"].as_str(), started["video"].as_bool()), (Some("camera"), Some(true)));
+        assert!(adhoc_started(&place, "cam1").unwrap().is_none(), "audio ad-hoc must not see camera ad-hoc");
+        let cam = adhoc_camera_started(&place, "cam1").unwrap().unwrap();
+        assert!(cam.camera && cam.camera_video);
+        let listed = adhoc_camera_recordings(&state, &place, crate::clock::now_unix()).unwrap();
+        assert_eq!(listed["items"][0]["event"], "cam1");
+        let done = stop(&place.root, &state, &place, "cam1", "person:t", true).unwrap();
+        assert_eq!(done["status"], "done");
+        assert_eq!(parse_camera_start_args(&["ev1", "--minutes", "5", "--video"]), Ok(("ev1", Some(5), true)));
+        assert_eq!(parse_camera_start_args(&["--video", "--minutes", "5", "ev1"]), Ok(("ev1", Some(5), true)));
+        assert_eq!(parse_camera_start_args(&["--minutes", "5", "ev1"]), Ok(("ev1", Some(5), false)));
+        assert!(parse_camera_start_args(&["--video", "ev1", "--video"]).is_err());
+        assert!(parse_camera_start_args(&["--unknown", "ev1"]).is_err());
+        assert!(validate_selector("camera", &Selector { uid: None, label: None }).is_err());
+        assert!(validate_selector("camera", &Selector { uid: Some("".into()), label: None }).is_err());
+        assert!(validate_selector("camera", &Selector { uid: Some("u".into()), label: None }).is_ok());
     }
 
     #[test]

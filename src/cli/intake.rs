@@ -90,7 +90,7 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 .collect();
             print_json(
                 "cpt.device-status/1",
-                &json!({ "personal": personal, "focus": cpt::intake::focus(&state, &root, cpt::clock::now_unix()), "sources": sources, "lent": lent, "devices": devices() }),
+                &json!({ "personal": personal, "focus": cpt::intake::focus(&state, &root, cpt::clock::now_unix()), "sources": sources, "lent": lent, "camera_holder": cpt::device::holder(&state, "camera"), "devices": devices() }),
             );
         }
         ["doctor", which @ ..] => {
@@ -124,14 +124,26 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 };
                 person_or_rule("cpt device doctor", &a, env_session, &root, None)?;
             }
+            let state = state_dir();
             let mut out = Vec::new();
             for d in which {
                 let r = match d {
                     _ if seams.outputs().any(|name| name == d) => {
                         cpt::device::deliver(&seams, d, "cpt", std::time::Duration::from_secs(30)).map(|()| json!({ "device": d, "ok": true }))
                     }
-                    _ if seams.capture_ext(d).is_some() => cpt::intake::capture_here(d, None, 1)
-                        .map(|c| json!({ "device": d, "ok": true, "bytes": c.bytes.len(), "window": c.window.map(|w| json!({ "app": w.app })) })),
+                    _ if seams.capture_ext(d).is_some() => (|| {
+                        let _camera_lock = if d == "camera" {
+                            if let Some(st) = &state {
+                                Some(cpt::device::lock_with(st, "camera", "cpt device doctor camera")?)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        cpt::intake::capture_here(d, None, 1)
+                            .map(|c| json!({ "device": d, "ok": true, "bytes": c.bytes.len(), "window": c.window.map(|w| json!({ "app": w.app })) }))
+                    })(),
                     _ => return Err(format!("devices: {}", seams.names().filter(|name| *name != "app-window").collect::<Vec<_>>().join(", ")).into()),
                 };
                 let grant = seams.here(d).ok().and_then(|b| b.grant);

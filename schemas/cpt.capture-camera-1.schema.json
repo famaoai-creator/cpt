@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.capture-camera/1",
   "title": "cpt capture-camera result",
-  "description": "Still image and silent video operations for an authorized camera. A successful record reports segments and last_path. Use capture-audio evidence for every artifact.",
+  "description": "Still image, deduplicated snapshot, status, ad hoc session, evidence, stop/done and silent video operations for an authorized camera.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,
@@ -42,6 +42,130 @@
     "fps": {
       "type": "integer",
       "minimum": 0
+    },
+    "camera_fps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 120
+    },
+    "video_preset": {
+      "enum": [
+        "480p",
+        "720p",
+        "1080p"
+      ]
+    },
+    "video_fps": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 30
+    },
+    "width": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "height": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "uid": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "selector": {
+      "type": "string"
+    },
+    "usable": {
+      "type": "boolean"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "folder": {
+      "type": "string"
+    },
+    "output": {
+      "type": "string"
+    },
+    "default_camera": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "selected_camera": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "camera_lock_holder": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "holder": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "active_grants": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "recent_grants": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "adhoc_recordings": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "adhoc": {
+      "type": "boolean"
+    },
+    "media": {
+      "const": "camera"
+    },
+    "video": {
+      "type": "boolean"
+    },
+    "from": {
+      "type": "integer"
+    },
+    "until": {
+      "type": "integer"
+    },
+    "same_as_slot": {},
+    "distance": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "captured_unix": {
+      "type": "integer"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "cameras": {
+      "type": "object"
     },
     "segments": {
       "type": "integer",

@@ -101,7 +101,7 @@ impl Source {
             Err(_) => Err("video source stopped".into()),
         }
     }
-    pub fn camera(devices: &CaptureDevices, input: &Input, fps: Option<u32>, seconds: u32) -> Result<Self, String> {
+    pub fn camera(devices: &CaptureDevices, input: &Input, fps: Option<u32>, video_preset: &str, video_fps: u32, seconds: u32) -> Result<Self, String> {
         let mut job = devices.job(CAMERA_VIDEO);
         named(&mut job, "camera", input);
         job.options.insert("camera".into(), input.index.to_string());
@@ -109,6 +109,13 @@ impl Source {
         job.options.insert("seconds".into(), seconds.to_string());
         if let Some(fps) = fps {
             job.options.insert("camera_fps".into(), fps.to_string());
+        }
+        // Omit defaults so pre-existing WASM drivers keep receiving the identical job options.
+        if video_preset != "720p" {
+            job.options.insert("video_preset".into(), video_preset.into());
+        }
+        if video_fps != 15 {
+            job.options.insert("video_fps".into(), video_fps.to_string());
         }
         let mut worker = Worker::start(devices.command(&job)?, false)?;
         let mut pipe = BufReader::new(worker.0.stdout.take().ok_or("camera backend stdout missing")?);
@@ -150,9 +157,17 @@ pub(crate) struct Encoder {
     result: mpsc::Receiver<Result<Vec<u8>, String>>,
 }
 impl Encoder {
-    pub fn start(devices: &CaptureDevices, source: &str) -> Result<Self, String> {
+    pub fn start(devices: &CaptureDevices, source: &str, video_preset: &str, video_fps: u32) -> Result<Self, String> {
         let mut job = devices.job(ENCODE_VIDEO);
         job.options.insert("source".into(), source.into());
+        if source == "camera" {
+            if video_preset != "720p" {
+                job.options.insert("video_preset".into(), video_preset.into());
+            }
+            if video_fps != 15 {
+                job.options.insert("video_fps".into(), video_fps.to_string());
+            }
+        }
         let mut worker = Worker::start(devices.command(&job)?, true)?;
         let mut stdin = worker.0.stdin.take().ok_or("video encoder stdin missing")?;
         let stdout = worker.0.stdout.take().ok_or("video encoder stdout missing")?;
