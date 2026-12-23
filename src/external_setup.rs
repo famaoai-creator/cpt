@@ -13,7 +13,7 @@
 //! No text of a client's config goes into an error: it may hold other servers' secrets.
 
 use crate::label::CompartmentId;
-use cpt_adapter::external_clients::{self, ConfigFormat, ExternalClientSpec, HostOs, HostPaths, McpTarget};
+use cpt_adapter::external_clients::{self, ConfigFormat, ExternalClientSpec, HostOs, HostPaths, McpTarget, OwnerCli};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -77,6 +77,8 @@ pub struct Place<'a> {
     pub host: &'a HostPaths,
     pub state: &'a Path,
     pub server_name: &'a str,
+    /// Where the client's own program is looked up, to have it edit its config itself.
+    pub path_env: Option<&'a OsStr>,
 }
 
 /// Where an entry goes, and the grant of the cpt entry that is there now.
@@ -92,6 +94,8 @@ pub struct Installed {
     pub path: PathBuf,
     /// The grant of the entry that was there, now without a client.
     pub replaces: Option<String>,
+    /// `"owner_cli"` when the client's own program wrote it, or `"direct_file"`.
+    pub method: &'static str,
     before: Option<String>,
     written: String,
 }
@@ -102,6 +106,8 @@ pub struct Uninstalled {
     pub removed: bool,
     /// The grant the removed entry used.
     pub grant: Option<String>,
+    /// As [`Installed::method`].
+    pub method: &'static str,
 }
 
 fn current_os() -> HostOs {
@@ -352,21 +358,12 @@ fn edit_config<T>(state: &Path, path: &Path, edit: impl Fn(Option<&str>) -> Resu
     Err(format!("{}: another program keeps changing it; close that client and try again", path.display()))
 }
 
-fn auth_mode_from_keys<'a>(mut keys: impl Iterator<Item = &'a str>) -> &'static str {
-    let mut has_inline = false;
-    for k in keys.by_ref() {
-        if k == crate::external::FILE_ENV {
-            return "grant_file";
-        }
-        if k == crate::external::ENV {
-            has_inline = true;
-        }
-    }
-    if has_inline {
-        "inline_token"
-    } else {
-        "other"
-    }
+fn auth_mode_from_keys<'a>(keys: impl Iterator<Item = &'a str>) -> &'static str {
+    let keys: BTreeSet<&str> = keys.collect();
+    [(crate::external::KEYRING_ENV, "keychain"), (crate::external::FILE_ENV, "grant_file"), (crate::external::ENV, "inline_token")]
+        .iter()
+        .find(|(k, _)| keys.contains(k))
+        .map_or("other", |(_, mode)| mode)
 }
 
 fn entry_env(entry: &Value) -> Option<&Map<String, Value>> {
@@ -516,6 +513,12 @@ impl Place<'_> {
         Ok((target, target.resolve_file(self.host, |p| p.exists() || is_symlink(p))))
     }
 
+    /// The client's own program, if it has one that edits its config and it is installed.
+    fn owner(&self, target: &McpTarget) -> Option<(OwnerCli, PathBuf)> {
+        let cli = target.owner_cli?;
+        Some((cli, cpt_client::platform::find_on(cli.bin(), self.path_env?)?))
+    }
+
     /// The grant of the entry that a new one for `compartment` would replace. Refuses an entry
     /// cpt did not write, and one whose grant still serves another compartment.
     fn replaces(&self, config: &Config, target: &McpTarget, path: &Path, compartment: &CompartmentId) -> Result<Option<String>, String> {
@@ -575,8 +578,56 @@ fn toml_servers_mut<'a>(doc: &'a mut toml_edit::DocumentMut, key_path: &[&str], 
     Ok(cur)
 }
 
+fn run_owner_cli(owner_bin: &Path, args: &[String], what: &str) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(owner_bin);
+    cmd.args(args);
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("CPT_") {
+            cmd.env_remove(k);
+        }
+    }
+    let bounds = crate::runtime::Bounds::new(Some(std::time::Duration::from_secs(30)), 64 * 1024);
+    let ran = crate::runtime::run_bounded(cmd, bounds)?;
+    if ran.timed_out {
+        return Err(format!("{what} timed out after 30s"));
+    }
+    if !ran.output.status.success() {
+        let stderr = String::from_utf8_lossy(&ran.output.stderr).trim().to_owned();
+        let stdout = String::from_utf8_lossy(&ran.output.stdout).trim().to_owned();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(format!("{what} failed (exit {:?}): {detail}", ran.output.status.code()));
+    }
+    Ok(())
+}
+
+/// Have the client's own program add the entry `new`. `None`: there is no such program, or an
+/// entry is there already, which those programs refuse to change (and which has settings to keep).
+fn install_by_owner(at: &Place, target: &McpTarget, file: &Path, new: &Value) -> Result<Option<Installed>, String> {
+    let Some((cli, bin)) = at.owner(target) else { return Ok(None) };
+    let entry = || Config::parse(target.format, file, &read_config(file)?.unwrap_or_default())?.entry(target.key_path, at.server_name, file);
+    let lock = locked(at.state)?;
+    if entry()?.is_some() {
+        return Ok(None);
+    }
+    // `written` is unknown: undoing takes the entry out.
+    let done = Installed { path: file.to_path_buf(), replaces: None, method: "owner_cli", before: None, written: String::new() };
+    let what = format!("{} mcp add", cli.bin());
+    let added = run_owner_cli(&bin, &cli.add_args(at.server_name, &new.to_string()), &what)
+        .and_then(|()| entry()?.map(drop).ok_or_else(|| format!("{what} reported success, but {} has no '{}'", file.display(), at.server_name)));
+    drop(lock);
+    match added {
+        Ok(()) => Ok(Some(done)),
+        Err(e) => {
+            // It may have written the entry before it failed.
+            let _ = undo_mcp(at, &done);
+            Err(e)
+        }
+    }
+}
+
 /// Write or update the server entry, keeping everything else in the config, the settings a
-/// person added to the entry included.
+/// person added to the entry included. A new entry is left to the client's own program where it
+/// has one, but never with a token, which others could read among its arguments.
 pub fn install_mcp(at: &Place, compartment: &CompartmentId, command: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<Installed, String> {
     let (target, path) = at.target()?;
     let file = real_file(&path)?;
@@ -588,13 +639,18 @@ pub fn install_mcp(at: &Place, compartment: &CompartmentId, command: &str, args:
         ));
     }
     let new = target.shape.format_json(command, args, env);
+    if !env.contains_key(crate::external::ENV) {
+        if let Some(done) = install_by_owner(at, &target, &file, &new)? {
+            return Ok(done);
+        }
+    }
     let new = new.as_object().ok_or("the entry is not an object")?;
     edit_config(at.state, &file, |before| {
         let mut config = Config::parse(target.format, &file, before.unwrap_or_default())?;
         let replaces = at.replaces(&config, &target, &file, compartment)?;
         config.set(target.key_path, at.server_name, new, &file)?;
         let written = config.render(&file)?;
-        Ok((Some(written.clone()), Installed { path: file.clone(), replaces, before: before.map(str::to_owned), written }))
+        Ok((Some(written.clone()), Installed { path: file.clone(), replaces, method: "direct_file", before: before.map(str::to_owned), written }))
     })
 }
 
@@ -621,16 +677,28 @@ pub fn undo_mcp(at: &Place, done: &Installed) -> Result<(), String> {
 pub fn uninstall_mcp(at: &Place) -> Result<Uninstalled, String> {
     let (target, path) = at.target()?;
     let file = real_file(&path)?;
+    let owner = at.owner(&target);
+    let method = if owner.is_some() { "owner_cli" } else { "direct_file" };
     edit_config(at.state, &file, |before| {
-        let nothing = || Uninstalled { path: file.clone(), removed: false, grant: None };
+        let nothing = || Uninstalled { path: file.clone(), removed: false, grant: None, method };
         let Some(text) = before else { return Ok((None, nothing())) };
         let mut config = Config::parse(target.format, &file, text)?;
         let Some(entry) = config.entry(target.key_path, at.server_name, &file)? else { return Ok((None, nothing())) };
         if !is_cpts(&entry) {
             return Err(format!("{}: '{}' is a server cpt did not write; it is left as it is", file.display(), at.server_name));
         }
+        let gone = Uninstalled { path: file.clone(), removed: true, grant: entry_grant(at.state, &entry), method };
+        if let Some((cli, bin)) = &owner {
+            let what = format!("{} mcp remove", cli.bin());
+            run_owner_cli(bin, &cli.remove_args(at.server_name), &what)?;
+            let now = Config::parse(target.format, &file, &read_config(&file)?.unwrap_or_default())?;
+            if now.entry(target.key_path, at.server_name, &file)?.is_some() {
+                return Err(format!("{what} reported success, but {} still has '{}'", file.display(), at.server_name));
+            }
+            return Ok((None, gone));
+        }
         config.remove(target.key_path, at.server_name, &file)?;
-        Ok((Some(config.render(&file)?), Uninstalled { path: file.clone(), removed: true, grant: entry_grant(at.state, &entry) }))
+        Ok((Some(config.render(&file)?), gone))
     })
 }
 

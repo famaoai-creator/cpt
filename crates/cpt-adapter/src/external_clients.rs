@@ -175,6 +175,37 @@ impl McpShape {
     }
 }
 
+/// Client CLI that owns its config file (holding live state) and should write/remove MCP entries
+/// on cpt's behalf when available on `PATH` and no plaintext secret is passed on argv.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnerCli {
+    /// `claude mcp add-json --scope user <name> <json>` / `claude mcp remove --scope user <name>`.
+    Claude,
+}
+
+impl OwnerCli {
+    /// Binary name looked up on `PATH`.
+    pub fn bin(self) -> &'static str {
+        match self {
+            OwnerCli::Claude => "claude",
+        }
+    }
+
+    /// Arguments to register `name` with JSON definition `entry_json`.
+    pub fn add_args(self, name: &str, entry_json: &str) -> Vec<String> {
+        match self {
+            OwnerCli::Claude => ["mcp", "add-json", "--scope", "user", name, entry_json].into_iter().map(str::to_owned).collect(),
+        }
+    }
+
+    /// Arguments to remove `name`.
+    pub fn remove_args(self, name: &str) -> Vec<String> {
+        match self {
+            OwnerCli::Claude => ["mcp", "remove", "--scope", "user", name].into_iter().map(str::to_owned).collect(),
+        }
+    }
+}
+
 /// Where an external client stores its user-scope MCP server definitions.
 #[derive(Clone, Copy, Debug)]
 pub struct McpTarget {
@@ -185,6 +216,8 @@ pub struct McpTarget {
     /// Key path to the map/table of named MCP servers.
     pub key_path: &'static [&'static str],
     pub shape: McpShape,
+    /// Preferred CLI writer when available on `PATH` (only used without inline secrets).
+    pub owner_cli: Option<OwnerCli>,
 }
 
 impl McpTarget {
@@ -237,6 +270,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["mcpServers"],
             shape: McpShape::Plain,
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -254,6 +288,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["mcpServers"],
             shape: McpShape::Typed("stdio"),
+            owner_cli: Some(OwnerCli::Claude),
         }),
     },
     ExternalClientSpec {
@@ -271,6 +306,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Toml,
             key_path: &["mcp_servers"],
             shape: McpShape::Plain,
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -288,6 +324,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["mcpServers"],
             shape: McpShape::Typed("stdio"),
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -305,6 +342,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["mcpServers"],
             shape: McpShape::Plain,
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -322,6 +360,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["mcp"],
             shape: McpShape::OpenCode,
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -339,6 +378,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["mcpServers"],
             shape: McpShape::Plain,
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -356,6 +396,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["mcpServers"],
             shape: McpShape::Copilot,
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -373,6 +414,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["mcpServers"],
             shape: McpShape::WithDisabled,
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -390,6 +432,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["mcpServers"],
             shape: McpShape::WithDisabled,
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -407,6 +450,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["amp.mcpServers"],
             shape: McpShape::Plain,
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -424,6 +468,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["context_servers"],
             shape: McpShape::Plain,
+            owner_cli: None,
         }),
     },
     ExternalClientSpec {
@@ -441,6 +486,7 @@ const CLIENTS: &[ExternalClientSpec] = &[
             format: ConfigFormat::Json,
             key_path: &["servers"],
             shape: McpShape::Typed("stdio"),
+            owner_cli: None,
         }),
     },
 ];
@@ -618,5 +664,15 @@ mod tests {
         assert_eq!(s.uri, SKILL_URI);
         assert!(!s.description.is_empty() && s.description.len() <= 1024, "{}", s.description);
         assert!(s.content.contains("cpt mcp --external"));
+    }
+
+    #[test]
+    fn owner_cli_formats_add_and_remove_args() {
+        let cc = find_client("claude-code").unwrap();
+        let cli = cc.mcp.unwrap().owner_cli.expect("claude-code uses OwnerCli");
+        assert_eq!(cli.bin(), "claude");
+        assert_eq!(cli.add_args("cpt", r#"{"command":"/bin/cpt"}"#), ["mcp", "add-json", "--scope", "user", "cpt", r#"{"command":"/bin/cpt"}"#]);
+        assert_eq!(cli.remove_args("cpt"), ["mcp", "remove", "--scope", "user", "cpt"]);
+        assert!(find_client("codex").unwrap().mcp.unwrap().owner_cli.is_none());
     }
 }

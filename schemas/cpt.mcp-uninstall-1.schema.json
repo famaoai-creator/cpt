@@ -27,6 +27,10 @@
     "removed_config": {
       "type": "boolean"
     },
+    "install_method": {
+      "type": ["string", "null"],
+      "enum": ["owner_cli", "direct_file", null]
+    },
     "revoked_grant": {
       "description": "The live grant the entry used, now revoked.",
       "type": ["string", "null"]

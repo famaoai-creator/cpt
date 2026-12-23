@@ -1,0 +1,15 @@
+[package]
+name = "cpt-gui"
+version = "0.1.0"
+edition = "2021"
+description = "Out-of-core MCP stdio proxy wrapping MIT cua-driver locked to a single PID with read-only, foreground, action-budget, and non-replaying guardrails"
+license = "MIT"
+publish = false
+
+[dependencies]
+# The one PATH lookup (cpt_client::platform::find_on) and bounded line reads (cpt_client::files).
+cpt-client = { path = "../../crates/cpt-client" }
+serde_json = "1"
+
+[dev-dependencies]
+tempfile = "3"
