@@ -11,19 +11,22 @@ cargo build --release -p cpt-gui
 ## Usage
 
 ```sh
-cpt-gui --pid <PID> [--driver <abs-path>] [--read-only] [--text-only] [--max-actions N] [--allow-foreground]
+cpt-gui --pid <PID> [--driver <abs-path>] [--read-only] [--text-only] [--max-actions N] [--count-file <abs-path>] [--allow-foreground]
 ```
 
 | Flag | Purpose |
 |---|---|
 | `--pid <PID>` | Required. Locks `cua-driver mcp --pid <PID>` to one exact target process. |
 | `--driver <abs-path>` | Optional explicit absolute path to `cua-driver` (otherwise resolved via `PATH`). |
-| `--read-only` | Allows observation calls and refuses non-empty `actions` or `steps` arrays. |
+| `--read-only` | Allows only calls known to observe (a list of `cua-driver` tools, and `computer` without actions). Everything else is refused, tools cpt-gui does not know included. |
 | `--text-only` | Forwards `--text-only` to `cua-driver` to omit screenshots. |
-| `--max-actions <N>` | Caps total mutating actions forwarded per session (default `50`). |
-| `--allow-foreground` | Permits `focus: true` / `foreground: true` requests (refused by default). |
+| `--max-actions <N>` | Caps the actions forwarded (default `50`). A call that is not known to observe counts as one, or as many as its `actions` / `steps`. `run_script` is refused: its actions cannot be counted. |
+| `--count-file <abs-path>` | Keeps the count in this file, for every `cpt-gui` that names it and the same PID. Without it each process counts from 0. |
+| `--allow-foreground` | Permits requests that bring the app forward: `focus`, `foreground`, `foreground_fallback`, `delivery_mode: "foreground"`, `bring_to_front` (refused by default). |
 
-If `cua-driver` disconnects mid-call, `cpt-gui` never restarts or replays the call: it returns JSON-RPC error `-32002` instructing the caller to re-observe state first, then exits cleanly.
+A request needs an `id`; one without is refused and does not reach the driver.
+
+If `cua-driver` is lost during a call, `cpt-gui` never restarts it or replays the call. After an observation it answers with JSON-RPC error `-32002`. After a call that may have changed the app it gives no answer and exits with an error, so that CPT records the outcome as unknown and waits for someone to look, instead of a failure that would be asked for again.
 
 ## CPT Connector Recipe
 
@@ -43,3 +46,5 @@ allow = ["gui-app"]
 ```
 
 For destructive or mutating GUI operations, declare them in CPT's normal connector / `act` approval flow so a human or live `autonomy.toml` rule approves before `cpt-gui` runs without `--read-only`.
+
+CPT starts the connector anew for each approved write. Give such a connection `--count-file` (an absolute path in a folder that agents cannot write to), or `--max-actions` limits each approval instead of all of them together. Delete the file to start the count again.

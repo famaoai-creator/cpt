@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 use serde_json::{json, Value};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -13,6 +15,7 @@ crash = {crash}
 for line in sys.stdin:
     msg = json.loads(line)
     mid = msg.get("id")
+    print(json.dumps(msg), file=sys.stderr)
     if mid is None:
         continue
     method = msg.get("method")
@@ -20,9 +23,12 @@ for line in sys.stdin:
         res = {{"protocolVersion": "2025-06-18", "capabilities": {{"tools": {{}}}}, "serverInfo": {{"name": "cua-driver"}}, "instructions": "drive app"}}
         print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": res}}), flush=True)
     elif method == "tools/call":
+        print(json.dumps({{"jsonrpc": "2.0", "method": "notifications/progress", "params": {{"for": mid}}}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": 900, "method": "roots/list"}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": 901, "result": {{}}}}), flush=True)
         if crash and msg.get("params", {{}}).get("arguments", {{}}).get("actions"):
             sys.exit(1)
-        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"content": [{{"type": "text", "text": "ok"}}], "isError": False}}}}), flush=True)
+        print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"content": [{{"type": "text", "text": f"ok {{mid}}"}}], "isError": False}}}}), flush=True)
     else:
         print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"ok": True}}}}), flush=True)
 "#,
@@ -45,11 +51,12 @@ fn run_session(args: &[String], messages: &[Value]) -> (std::process::ExitStatus
     }
     drop(child.stdin.take());
     let out = child.wait_with_output().unwrap();
-    let replies = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    // Without the driver's notifications, which one test counts by itself.
+    let replies =
+        String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).filter(|v: &Value| v.get("method").is_none()).collect();
     (out.status, replies, String::from_utf8_lossy(&out.stderr).into_owned())
 }
 
-#[cfg(unix)]
 #[test]
 fn proxy_enforces_read_only_foreground_and_action_budget() {
     let d = tempfile::tempdir().unwrap();
@@ -92,7 +99,6 @@ fn proxy_enforces_read_only_foreground_and_action_budget() {
     assert!(replies[1]["result"]["content"][0]["text"].as_str().unwrap().contains("budget exceeded"));
 }
 
-#[cfg(unix)]
 #[test]
 fn proxy_never_replays_when_driver_disconnects_mid_call() {
     let d = tempfile::tempdir().unwrap();
@@ -102,10 +108,71 @@ fn proxy_never_replays_when_driver_disconnects_mid_call() {
         &args,
         &[json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "computer", "arguments": { "actions": [{ "kind": "click" }] } } })],
     );
+    // No answer: cpt records the outcome of the click as unknown, not as an error.
+    assert!(!status.success() && replies.is_empty(), "{replies:?}");
+    assert!(stderr.contains("may have changed the app"), "{stderr}");
+}
+
+fn call(id: u64, tool: &str, args: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": tool, "arguments": args } })
+}
+
+#[test]
+fn a_call_without_an_id_never_reaches_the_driver() {
+    let d = tempfile::tempdir().unwrap();
+    let driver = write_mock_driver(d.path(), false);
+    let args = ["--pid", "4242", "--read-only", "--driver", driver.to_str().unwrap()].map(str::to_owned);
+    let click = json!({ "name": "computer", "arguments": { "actions": [{ "kind": "click" }] } });
+    let (status, replies, stderr) = run_session(
+        &args,
+        &[
+            json!({ "jsonrpc": "2.0", "method": "tools/call", "params": click }),
+            json!({ "jsonrpc": "2.0", "id": null, "method": "tools/call", "params": click }),
+            json!({ "jsonrpc": "2.0", "id": 7, "result": {} }),
+            json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+            call(1, "click", json!({ "x": 1, "y": 2 })),
+            call(2, "type_text", json!({ "text": "hi" })),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }),
+        ],
+    );
     assert!(status.success(), "{stderr}");
-    assert_eq!(replies.len(), 1, "{replies:?}");
-    assert_eq!(replies[0]["error"]["code"], -32002);
-    assert!(replies[0]["error"]["message"].as_str().unwrap().contains("do not replay blindly"));
+    assert!(!stderr.contains("tools/call") && stderr.contains("notifications/initialized"), "{stderr}");
+    let codes: Vec<&Value> = replies.iter().map(|r| &r["error"]["code"]).collect();
+    assert_eq!(codes[..2], [&json!(-32600), &json!(-32600)]);
+    assert!(replies[2..4].iter().all(|r| r["result"]["isError"] == true), "{replies:?}");
+    assert_eq!((replies.len(), &replies[4]["id"]), (5, &json!(3)));
+}
+
+#[test]
+fn each_answer_goes_to_its_own_request() {
+    let d = tempfile::tempdir().unwrap();
+    let driver = write_mock_driver(d.path(), false);
+    let args = ["--pid", "4242", "--driver", driver.to_str().unwrap()].map(str::to_owned);
+    let (status, replies, stderr) = run_session(&args, &[call(1, "computer", json!({})), call(2, "computer", json!({}))]);
+    assert!(status.success(), "{stderr}");
+    assert_eq!(replies.len(), 2, "{replies:?}");
+    for (r, id) in replies.iter().zip([1, 2]) {
+        assert_eq!((&r["id"], &r["result"]["content"][0]["text"]), (&json!(id), &json!(format!("ok {id}"))));
+    }
+    assert_eq!(stderr.matches("answers no requests").count(), 2, "the driver's own requests are declined: {stderr}");
+}
+
+#[test]
+fn a_count_file_caps_every_process_together() {
+    let d = tempfile::tempdir().unwrap();
+    let driver = write_mock_driver(d.path(), false);
+    let count = d.path().join("count.json");
+    let args = ["--pid", "4242", "--driver", driver.to_str().unwrap(), "--max-actions", "3", "--count-file", count.to_str().unwrap()].map(str::to_owned);
+    let two = call(1, "computer", json!({ "actions": [{ "kind": "click" }, { "kind": "click" }] }));
+    let refused = |msgs: &[Value]| run_session(&args, msgs).1.iter().map(|r| r["result"]["isError"] == true).collect::<Vec<_>>();
+    assert_eq!(refused(std::slice::from_ref(&two)), [false]);
+    assert_eq!(refused(&[two, call(2, "click", json!({}))]), [true, false], "a second process goes on counting");
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&count).unwrap()).unwrap(), json!({ "pid": 4242, "used": 3 }));
+    // Another process id is another app: it starts at none. What is no count refuses.
+    std::fs::write(&count, r#"{"pid":1,"used":3}"#).unwrap();
+    assert_eq!(refused(&[call(1, "click", json!({}))]), [false]);
+    std::fs::write(&count, "lost").unwrap();
+    assert_eq!(refused(&[call(1, "click", json!({}))]), [true]);
 }
 
 #[test]

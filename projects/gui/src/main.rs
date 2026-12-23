@@ -2,22 +2,52 @@
 //!
 //! It locks `cua-driver mcp --pid <PID>` to one exact process and enforces local guardrails
 //! before any JSON-RPC `tools/call` reaches the driver:
-//! * `--read-only`: allows observation calls and refuses non-empty `actions` / `steps`.
-//! * `--allow-foreground`: refuses `focus: true` / `foreground: true` unless explicitly opted in.
-//! * `--max-actions <N>`: caps total mutating actions forwarded in this session (default 50).
-//! * Non-replaying: if `cua-driver` disconnects mid-call, returns `-32002` and exits instead of
-//!   restarting or replaying a possibly executed GUI action.
+//! * Only the tools and arguments known to observe ([`changes`]) are observation. Every other
+//!   call, a tool of a later driver included, counts as changing the app.
+//! * `--read-only`: refuses every call that is not observation.
+//! * `--allow-foreground`: refuses what brings the app forward unless explicitly opted in.
+//! * `--max-actions <N>`: caps the actions forwarded (default 50), by this process or, with
+//!   `--count-file`, by every one that shares the file.
+//! * Non-replaying: the driver is never restarted. If it is lost during a call that may have
+//!   changed the app, no answer is made up: cpt-gui ends, and cpt records the outcome as unknown.
 #![forbid(unsafe_code)]
 
 use serde_json::{json, Value};
-use std::io::{BufReader, Write};
+use std::io::{BufRead, BufReader, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 const MAX_CLIENT_LINE_BYTES: u64 = 4 << 20;
 const MAX_DRIVER_LINE_BYTES: u64 = 16 << 20;
+const MAX_COUNT_BYTES: u64 = 1024;
 const DEFAULT_MAX_ACTIONS: usize = 50;
+/// `cua-driver`'s tools that only observe (its MCP tools reference: "Effect: read-only").
+/// `clipboard_read` is left out: it reads what other apps put there.
+const OBSERVING_TOOLS: &[&str] = &[
+    "check_for_update",
+    "debug_window_info",
+    "get_agent_cursor_state",
+    "get_browser_state",
+    "get_config",
+    "get_cursor_position",
+    "get_desktop_state",
+    "get_guide",
+    "get_recording_state",
+    "get_screen_size",
+    "get_session",
+    "get_window_state",
+    "health_report",
+    "list_apps",
+    "list_sessions",
+    "list_windows",
+    "parse_visual_regions",
+    "verify_state",
+    "zoom",
+];
+/// The arguments with which the packed `computer` tool still only observes.
+const OBSERVING_COMPUTER_ARGS: &[&str] = &["include_screenshot", "session", "stop", "view"];
 const ERR_INVALID_REQUEST: i64 = -32600;
+const ERR_METHOD_NOT_FOUND: i64 = -32601;
 const ERR_PARSE_ERROR: i64 = -32700;
 const ERR_DRIVER_DISCONNECTED: i64 = -32002;
 
@@ -29,10 +59,11 @@ struct Config {
     text_only: bool,
     allow_foreground: bool,
     max_actions: usize,
+    count_file: Option<PathBuf>,
 }
 
 fn usage() -> String {
-    "usage: cpt-gui --pid <PID> [--driver <abs-path>] [--read-only] [--text-only] [--max-actions N] [--allow-foreground]".to_owned()
+    "usage: cpt-gui --pid <PID> [--driver <abs-path>] [--read-only] [--text-only] [--max-actions N] [--count-file <abs-path>] [--allow-foreground]".to_owned()
 }
 
 fn parse_args(args: &[String]) -> Result<Config, String> {
@@ -42,6 +73,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut text_only = false;
     let mut allow_foreground = false;
     let mut max_actions = DEFAULT_MAX_ACTIONS;
+    let mut count_file: Option<PathBuf> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -72,13 +104,21 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
                 let v = args.get(i).ok_or_else(usage)?;
                 max_actions = v.parse().map_err(|_| format!("invalid --max-actions {v:?}: expected a non-negative integer"))?;
             }
+            "--count-file" => {
+                i += 1;
+                let p = PathBuf::from(args.get(i).ok_or_else(usage)?);
+                if !p.is_absolute() {
+                    return Err(format!("invalid --count-file {}: must be an absolute path", p.display()));
+                }
+                count_file = Some(p);
+            }
             "--help" | "-h" => return Err(usage()),
             other => return Err(format!("unknown flag {other}\n{}", usage())),
         }
         i += 1;
     }
 
-    Ok(Config { pid: pid.ok_or_else(usage)?, driver, read_only, text_only, allow_foreground, max_actions })
+    Ok(Config { pid: pid.ok_or_else(usage)?, driver, read_only, text_only, allow_foreground, max_actions, count_file })
 }
 
 fn resolve_driver(explicit: Option<&Path>) -> Result<PathBuf, String> {
@@ -90,24 +130,95 @@ fn resolve_driver(explicit: Option<&Path>) -> Result<PathBuf, String> {
         .ok_or_else(|| "cua-driver was not found on PATH (pass --driver <abs-path> or install cua-driver)".to_owned())
 }
 
-fn count_actions(args: &Value) -> usize {
-    let len_of = |key: &str| args.get(key).and_then(Value::as_array).map_or(0, Vec::len);
-    len_of("actions").saturating_add(len_of("steps"))
+/// How many actions a call may make: 0 only for what is known to observe. A list counts by
+/// its length, and one that is not a list as an action.
+fn changes(tool: &str, args: &Value) -> usize {
+    if OBSERVING_TOOLS.contains(&tool) {
+        return 0;
+    }
+    let empty = serde_json::Map::new();
+    let args = match args {
+        Value::Null => &empty,
+        Value::Object(m) => m,
+        _ => return 1,
+    };
+    let listed = ["actions", "steps", "drags"]
+        .iter()
+        .filter_map(|k| args.get(*k))
+        .fold(0usize, |n, v| n.saturating_add(if v.is_null() { 0 } else { v.as_array().map_or(1, Vec::len) }));
+    let observes = match tool {
+        "computer" => args.keys().all(|k| matches!(k.as_str(), "actions" | "steps") || OBSERVING_COMPUTER_ARGS.contains(&k.as_str())),
+        "apps" => args.is_empty(),
+        _ => false,
+    };
+    if observes {
+        listed
+    } else {
+        listed.max(1)
+    }
 }
 
-fn requests_foreground(args: &Value) -> bool {
-    let flag_true = |v: &Value| v.get("focus").and_then(Value::as_bool) == Some(true) || v.get("foreground").and_then(Value::as_bool) == Some(true);
-    if flag_true(args) {
-        return true;
-    }
-    for key in ["actions", "steps"] {
-        if let Some(items) = args.get(key).and_then(Value::as_array) {
-            if items.iter().any(flag_true) {
-                return true;
-            }
+/// Whether a call asks for the app to come forward, in its own arguments or in a step's.
+fn requests_foreground(tool: &str, args: &Value) -> bool {
+    fn asks(v: &Value) -> bool {
+        match v {
+            Value::Object(m) => m.iter().any(|(k, v)| match k.as_str() {
+                "focus" | "foreground" | "foreground_fallback" => !matches!(v, Value::Null | Value::Bool(false)),
+                "delivery_mode" => !v.is_null() && v != "background",
+                "bring_to_front" => true,
+                "tool" | "name" | "kind" if v == "bring_to_front" => true,
+                _ => asks(v),
+            }),
+            Value::Array(items) => items.iter().any(asks),
+            _ => false,
         }
     }
-    false
+    tool == "bring_to_front" || asks(args)
+}
+
+/// The actions forwarded so far.
+enum Used {
+    Here(usize),
+    /// Kept in a file for one PID: `{"pid": 4242, "used": 12}`, held locked while it changes.
+    Shared(PathBuf),
+}
+
+impl Used {
+    /// Take `n` of `max` for `pid` before they are forwarded; `Err` says why not. A count that
+    /// cannot be read or kept refuses.
+    fn take(&mut self, pid: u32, n: usize, max: usize) -> Result<(), String> {
+        let within = |used: usize| match used.checked_add(n) {
+            Some(total) if total <= max => Ok(total),
+            _ => Err(format!("cpt-gui action budget exceeded ({used}/{max}, requested {n})")),
+        };
+        match self {
+            Used::Here(used) => *used = within(*used)?,
+            Used::Shared(path) => {
+                let cannot = |e: String| format!("cpt-gui cannot keep the action count in {}: {e}", path.display());
+                let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&*path).map_err(|e| cannot(e.to_string()))?;
+                let held = cpt_client::files::Locked::wait(file).map_err(|e| cannot(e.to_string()))?;
+                let mut file = held.file();
+                let text = cpt_client::files::read_string_at_most(file, MAX_COUNT_BYTES).map_err(|e| cannot(e.to_string()))?;
+                let used = if text.trim().is_empty() {
+                    0
+                } else {
+                    let v: Value = serde_json::from_str(&text).map_err(|_| cannot("it is not a count".into()))?;
+                    match (v["pid"].as_u64(), v["used"].as_u64().and_then(|u| usize::try_from(u).ok())) {
+                        (Some(p), Some(used)) if p == u64::from(pid) => used,
+                        (Some(_), Some(_)) => 0,
+                        _ => return Err(cannot("it is not a count".into())),
+                    }
+                };
+                let body = json!({ "pid": pid, "used": within(used)? }).to_string();
+                file.rewind()
+                    .and_then(|()| file.set_len(0))
+                    .and_then(|()| file.write_all(body.as_bytes()))
+                    .and_then(|()| file.sync_all())
+                    .map_err(|e| cannot(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 fn json_error(id: Value, code: i64, message: impl Into<String>) -> Value {
@@ -142,8 +253,30 @@ fn shutdown_child(mut child: Child) {
 }
 
 fn write_line(out: &mut impl Write, v: &Value) -> Result<(), String> {
-    let text = serde_json::to_string(v).map_err(|e| format!("failed to serialize JSON-RPC response: {e}"))?;
-    writeln!(out, "{text}").and_then(|_| out.flush()).map_err(|e| format!("failed to write stdout: {e}"))
+    let text = serde_json::to_string(v).map_err(|e| format!("failed to serialize a JSON-RPC message: {e}"))?;
+    writeln!(out, "{text}").and_then(|_| out.flush()).map_err(|e| format!("failed to write a JSON-RPC message: {e}"))
+}
+
+/// The driver's answer to request `id`. Its notifications go on to the client, a request of its
+/// own is declined, and an answer to anything else is dropped. `Err`: no answer will come.
+fn answer(driver: &mut impl BufRead, driver_in: &mut impl Write, client: &mut impl Write, id: &Value) -> Result<Value, String> {
+    loop {
+        let line = match cpt_client::files::read_line_at_most(driver, MAX_DRIVER_LINE_BYTES) {
+            Ok(Some(l)) => l,
+            Ok(None) => return Err("cua-driver ended".into()),
+            Err(e) => return Err(format!("cua-driver cannot be read: {e}")),
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(&line).map_err(|e| format!("cua-driver wrote invalid JSON: {e}"))?;
+        match (v.get("method").is_some(), v.get("id").filter(|i| !i.is_null())) {
+            (true, None) => write_line(client, &v)?,
+            (true, Some(theirs)) => write_line(driver_in, &json_error(theirs.clone(), ERR_METHOD_NOT_FOUND, "cpt-gui answers no requests"))?,
+            (false, Some(theirs)) if theirs == id && (v.get("result").is_some() || v.get("error").is_some()) => return Ok(v),
+            (false, _) => {}
+        }
+    }
 }
 
 fn run(cfg: &Config) -> Result<(), String> {
@@ -165,7 +298,7 @@ fn run(cfg: &Config) -> Result<(), String> {
     let stdout = std::io::stdout();
     let mut client_out = stdout.lock();
 
-    let mut actions_used: usize = 0;
+    let mut used = cfg.count_file.clone().map_or(Used::Here(0), Used::Shared);
 
     let result = loop {
         let line = match cpt_client::files::read_line_at_most(&mut client_reader, MAX_CLIENT_LINE_BYTES) {
@@ -193,88 +326,57 @@ fn run(cfg: &Config) -> Result<(), String> {
             }
         };
 
-        let id = msg.get("id").filter(|v| !v.is_null()).cloned();
         let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
-
-        if method == "tools/call" {
-            let args = msg.get("params").and_then(|p| p.get("arguments")).unwrap_or(&Value::Null);
-            let n = count_actions(args);
-            if let Some(req_id) = id.as_ref() {
-                if cfg.read_only && n > 0 {
-                    write_line(&mut client_out, &tool_error(req_id.clone(), "cpt-gui is in --read-only mode: mutating actions/steps are refused"))?;
-                    continue;
+        let id = match msg.get("id") {
+            Some(v @ (Value::String(_) | Value::Number(_))) => v.clone(),
+            None if method.starts_with("notifications/") => {
+                if let Err(e) = write_line(&mut child_in, &msg) {
+                    break Err(e);
                 }
-                if !cfg.allow_foreground && requests_foreground(args) {
-                    write_line(
-                        &mut client_out,
-                        &tool_error(req_id.clone(), "cpt-gui refused foreground/focus request (restart with --allow-foreground to permit)"),
-                    )?;
-                    continue;
-                }
-                if n > 0 && actions_used.saturating_add(n) > cfg.max_actions {
-                    write_line(
-                        &mut client_out,
-                        &tool_error(req_id.clone(), format!("cpt-gui action budget exceeded ({actions_used}/{}, requested {n})", cfg.max_actions)),
-                    )?;
-                    continue;
-                }
-                actions_used = actions_used.saturating_add(n);
+                continue;
             }
-        }
-
-        let serialized = serde_json::to_string(&msg).map_err(|e| format!("failed to serialize message: {e}"))?;
-        if let Err(e) = writeln!(child_in, "{serialized}").and_then(|_| child_in.flush()) {
-            if let Some(req_id) = id {
-                let _ = write_line(
-                    &mut client_out,
-                    &json_error(
-                        req_id,
-                        ERR_DRIVER_DISCONNECTED,
-                        format!("cua-driver disconnected during call ({e}); do not replay blindly — re-observe state first"),
-                    ),
-                );
+            // Without an id nobody could be told what became of it: it does not reach the driver.
+            _ => {
+                write_line(&mut client_out, &json_error(Value::Null, ERR_INVALID_REQUEST, "a request needs an id (a string or a number)"))?;
+                continue;
             }
-            break Ok(());
-        }
-
-        let Some(req_id) = id else {
-            // Notification: no response expected.
+        };
+        if method.is_empty() {
+            // An answer to a request: cpt-gui passes none on, so nothing waits for it.
             continue;
-        };
+        }
 
-        let reply_line = match cpt_client::files::read_line_at_most(&mut child_reader, MAX_DRIVER_LINE_BYTES) {
-            Ok(Some(l)) => l,
-            Ok(None) => {
-                let _ = write_line(
-                    &mut client_out,
-                    &json_error(req_id, ERR_DRIVER_DISCONNECTED, "cua-driver disconnected during call; do not replay blindly — re-observe state first"),
-                );
-                break Ok(());
+        let mut may_change = false;
+        if method == "tools/call" {
+            let params = msg.get("params").unwrap_or(&Value::Null);
+            let tool = params.get("name").and_then(Value::as_str).unwrap_or("");
+            let args = params.get("arguments").unwrap_or(&Value::Null);
+            let n = changes(tool, args);
+            may_change = n > 0;
+            let refused = if !cfg.allow_foreground && requests_foreground(tool, args) {
+                Some("cpt-gui refused foreground/focus request (restart with --allow-foreground to permit)".to_owned())
+            } else if may_change && cfg.read_only {
+                Some(format!("cpt-gui is in --read-only mode: '{tool}' with these arguments is not known to only observe"))
+            } else if tool == "run_script" {
+                Some("cpt-gui refuses run_script: the actions of a script cannot be counted".to_owned())
+            } else if may_change {
+                used.take(cfg.pid, n, cfg.max_actions).err()
+            } else {
+                None
+            };
+            if let Some(why) = refused {
+                write_line(&mut client_out, &tool_error(id, why))?;
+                continue;
             }
-            Err(e) => {
-                let _ = write_line(
-                    &mut client_out,
-                    &json_error(
-                        req_id,
-                        ERR_DRIVER_DISCONNECTED,
-                        format!("cua-driver read failed during call ({e}); do not replay blindly — re-observe state first"),
-                    ),
-                );
-                break Ok(());
-            }
-        };
+        }
 
-        let mut reply: Value = match serde_json::from_str(&reply_line) {
+        let reply = write_line(&mut child_in, &msg).and_then(|()| answer(&mut child_reader, &mut child_in, &mut client_out, &id));
+        let mut reply = match reply {
             Ok(v) => v,
+            // The app may have been changed. An error would say it was not: say nothing and end.
+            Err(e) if may_change => break Err(format!("{e} during a call that may have changed the app; look at its state before asking again")),
             Err(e) => {
-                let _ = write_line(
-                    &mut client_out,
-                    &json_error(
-                        req_id,
-                        ERR_DRIVER_DISCONNECTED,
-                        format!("cua-driver returned invalid JSON ({e}); do not replay blindly — re-observe state first"),
-                    ),
-                );
+                let _ = write_line(&mut client_out, &json_error(id, ERR_DRIVER_DISCONNECTED, format!("{e}; nothing was changed by this call")));
                 break Ok(());
             }
         };
@@ -307,5 +409,50 @@ fn main() {
     if let Err(e) = run(&cfg) {
         eprintln!("cpt-gui: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_known_observation_counts_as_none() {
+        for (tool, args, n) in [
+            ("computer", json!({}), 0),
+            ("computer", Value::Null, 0),
+            ("computer", json!({ "view": 3, "actions": [] }), 0),
+            ("computer", json!({ "actions": [{ "kind": "click" }, { "kind": "wait" }] }), 2),
+            ("computer", json!({ "actions": { "kind": "click" } }), 1),
+            ("computer", json!({ "click": [1, 2] }), 1),
+            ("computer", json!("click"), 1),
+            ("get_window_state", json!({ "window_id": 1 }), 0),
+            ("click", json!({ "x": 10, "y": 20 }), 1),
+            ("type_text", json!({ "text": "hi" }), 1),
+            ("run_steps", json!({ "steps": [{ "click": {} }, { "hotkey": {} }, {}] }), 3),
+            ("apps", json!({}), 0),
+            ("apps", json!({ "launch": "Mail" }), 1),
+            ("a_tool_of_tomorrow", json!({}), 1),
+            ("", json!({}), 1),
+        ] {
+            assert_eq!(changes(tool, &args), n, "{tool} {args}");
+        }
+    }
+
+    #[test]
+    fn foreground_is_found_wherever_it_is_asked() {
+        for (tool, args) in [
+            ("bring_to_front", json!({})),
+            ("click", json!({ "delivery_mode": "foreground" })),
+            ("run_steps", json!({ "foreground_fallback": true, "steps": [] })),
+            ("run_steps", json!({ "steps": [{ "tool": "click", "args": { "delivery_mode": "foreground" } }] })),
+            ("run_steps", json!({ "steps": [{ "bring_to_front": {} }] })),
+            ("run_steps", json!({ "steps": [{ "tool": "bring_to_front" }] })),
+            ("apps", json!({ "select": 1, "focus": true })),
+        ] {
+            assert!(requests_foreground(tool, &args), "{tool} {args}");
+        }
+        assert!(!requests_foreground("click", &json!({ "delivery_mode": "background", "focus": false })));
+        assert!(!requests_foreground("type_text", &json!({ "text": "bring_to_front" })));
     }
 }
