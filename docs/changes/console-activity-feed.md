@@ -17,3 +17,5 @@ console の活動（activity）パネルは、実行中のセッションと進�
 ## 移行
 
 不要です。console を開くだけで活動パネルに車線が出ます。端末からはこれまでどおり `cpt audit show` が使えます。
+
+パネルの一覧は [projects/console/README.md](../../projects/console/README.md) にあります。

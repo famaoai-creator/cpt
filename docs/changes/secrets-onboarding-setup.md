@@ -13,3 +13,5 @@
 ## 移行
 
 不要です。`cpt guide` の答えに `missing_secrets` が増えますが、フィールドを足すだけで既存の項目は変わりません。`key_secret` を使う接続先がある運用では、`cpt secret list` の `missing` にキーが出るようになります（出るのが正しい動作です）。
+
+詳しくは [docs/reference/connections.md](../reference/connections.md) の「コンパートメントごとの秘密（`cpt secret`）」を見てください。
