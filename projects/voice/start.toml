@@ -1,0 +1,11 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "録音を文字にする", en = "Turn a recording into text" }
+gives = { ja = "会議の録音の文字起こし（議事録に使えます）", en = "The transcript of a recording, for its minutes" }
+words = ["文字起こし", "文字にする", "録音", "音声", "transcription", "transcribe", "recording", "audio"]
+setup = { ja = "音声認識のモデルを用意します。手順は次の説明にあります。できた文字起こしは「議事録を作る」に渡せます。", en = "It needs a speech model: the steps are in the guide below. Give the transcript to \"Write the minutes\"." }
+
+[program]
+name = "cpt-voice"
+args = ["--help"]
+install = "cargo install --locked --path projects/voice"

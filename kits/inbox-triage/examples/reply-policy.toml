@@ -1,6 +1,6 @@
 schema = "cpt.reply-policy/1"
 name = "default"
-description = "Example customer reply policy"
+description = "Standard reply policy (a first example: change it to your own)"
 language = "ja"
 required_sections = ["Triage", "Proposed reply", "Facts used", "Open questions", "Human review"]
 tone = "concise, factual, no promises beyond the cited evidence"

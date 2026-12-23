@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "ソフトウェアの課題を実装する", en = "Implement a software issue" }
+gives = { ja = "課題の実装、検証、pull request", en = "An implementation, its checks and a pull request" }
+words = ["実装", "開発", "バグ", "プログラム", "コード", "リポジトリ", "issue", "implement", "bug", "code", "pull request"]
+setup = { ja = "リポジトリ、テストの方法、GitHub などへの接続を先に決めます。", en = "First settle the repository, how it is tested and the connection to its host." }

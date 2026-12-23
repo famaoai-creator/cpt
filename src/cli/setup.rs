@@ -749,7 +749,10 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
         return Err(usage_of(&["guide"]));
     }
     let Some(root) = find_root(cwd) else {
-        print_json("cpt.guide/1", &json!({"stage":"root", "next":"Choose an empty folder for your tree, create .cpt-root.toml there, then run cpt guide."}));
+        print_json(
+            "cpt.guide/1",
+            &json!({"stage":"root", "next":"cpt do  (say what you want done; it sets up what that takes). To set up by hand: choose an empty folder for your tree, create .cpt-root.toml there, then run cpt guide."}),
+        );
         return Ok(ExitCode::SUCCESS);
     };
     let all = cpt::intake::compartments(&root)?;

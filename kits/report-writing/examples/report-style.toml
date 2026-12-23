@@ -1,6 +1,6 @@
 schema = "cpt.report-style/1"
 name = "default"
-description = "例：架空のコンパートメント example-co の資料の書き方"
+description = "標準の資料の書き方（最初の例。自分の資料に合わせて直す）"
 language = "ja"
 # 結論を先に：どの種類も、最初の節は summary_section。
 summary_first = true

@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "予定表を読む", en = "Read your calendar" }
+gives = { ja = "予定の取り込み（読むだけ）", en = "Your events, read only" }
+words = ["予定表", "カレンダー", "予定", "calendar"]
+setup = { ja = "つなぐ先へのサインインが要ります。手順は次の説明にあります。", en = "It needs you to sign in to the service: the steps are in the guide below." }

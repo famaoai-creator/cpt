@@ -1,0 +1,10 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "画面で操作する", en = "Work from a screen" }
+gives = { ja = "ブラウザの画面で、仕事の依頼・確認・設定をします。", en = "Ask for work, review it and change settings in your browser." }
+words = ["画面", "コンソール", "gui", "ブラウザで見る", "console", "dashboard", "screen"]
+
+[program]
+name = "cpt-console"
+args = ["gui"]
+install = "cargo install --locked --path projects/console"

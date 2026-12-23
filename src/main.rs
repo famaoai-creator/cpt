@@ -12,6 +12,9 @@ use cli::*;
 const DAILY: &str = "\
 cpt: one person, several compartments, agents in compartments.
 
+Just say what you want done:
+  cpt do                             what you can ask for
+  cpt do 'write the minutes' <file>  cpt works out the setup, asks you once, and starts it
 First time? cpt guide                inspect setup and see the next step (no agent started)
 
 What waits on you, and answering it:
@@ -32,6 +35,10 @@ cpt — compartment model: one person runs AI agents for several compartments on
 each compartment's information in its own folder (compartment), shared only by agreement.
 
 Start here:
+  cpt do ['<what you want>'] [--file <file>] [--compartment <c>] [--task <name>] [--llm <name>]
+         [--lang ja|en] [--no-run] [--json] [--apply <plan sha256>]
+                                           say what you want done: cpt finds what does it, says what
+                                           it will set up, asks once, then starts the work
   cpt guide [--compartment <c>] [--kit <name>]   inspect setup without running an agent or accepting changes
   cpt new <compartment> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]
                                            make a compartment here (label, inbox/ work/ out/ share/
@@ -1083,6 +1090,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         ["context", ..] => context_cmd(&a, &cwd, env_session.as_deref()),
         ["cost", ..] => cost_cmd(&a, &cwd, env_session.as_deref()),
         ["release", file, "--reason", reason] => release(file, reason, &cwd, env_session.as_deref()),
+        ["do", rest @ ..] => do_cmd(rest, &cwd, env_session.as_deref()),
         ["guide", rest @ ..] => guide_cmd(rest, &cwd, env_session.as_deref()),
         ["new", name, opts @ ..] => {
             let id = cpt::CompartmentId::new(name)?;

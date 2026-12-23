@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "メールボックスとつなぐ", en = "Connect your mailbox" }
+gives = { ja = "メールの検索と下書きの作成（送信はしません）", en = "Search mail and make drafts (never sends)" }
+words = ["メールボックス", "受信箱", "gmail", "mailbox"]
+setup = { ja = "つなぐ先へのサインインが要ります。手順は次の説明にあります。", en = "It needs you to sign in to the service: the steps are in the guide below." }

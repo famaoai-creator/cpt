@@ -1,0 +1,13 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "報告書や会議資料の下書きを作る", en = "Draft a report or a paper for a meeting" }
+gives = { ja = "依頼とメモから、結論が先の資料の下書き", en = "A draft, conclusion first, from what you ask and your notes" }
+words = ["報告書", "レポート", "資料", "会議資料", "取締役会", "進捗報告", "提案書の下書き", "report", "board paper", "progress report"]
+
+[input]
+source = "briefs"
+needs = { ja = "何の資料か、読み手、入れる事実を言葉で書くか、メモのファイルを渡してください。", en = "Say what the document is for, who reads it and the facts, or give a file of notes." }
+words = true
+
+[starter]
+"cpt.report-style/1" = "examples/report-style.toml"

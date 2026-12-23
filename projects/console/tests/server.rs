@@ -264,3 +264,24 @@ fn the_settings_kits_and_voice_modules_are_the_pages_own_and_it_asks_only_for_th
     assert!(cpt_console::server::PERMISSIONS.starts_with("microphone=(self)"));
     assert!(cpt_console::server::PERMISSIONS.contains("camera=()"));
 }
+
+#[test]
+fn what_a_person_wants_done_is_asked_of_cpt_and_started_only_for_them() {
+    use cpt_console::ask;
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    // The first line is the request, the rest the file's bytes as they are.
+    let (a, file) = ask::request(b"{\"what\":\"minutes\",\"file\":\"a.txt\"}\none\ntwo\xff").unwrap();
+    assert_eq!((a.what.as_str(), a.file.as_deref(), file), ("minutes", Some("a.txt"), &b"one\ntwo\xff"[..]));
+    assert_eq!(ask::request(b"{\"what\":\"minutes\"}").unwrap().1, b"");
+    assert!(ask::request(b"{\"what\":\"x\",\"shell\":true}\n").is_err());
+    assert!(ask::request(format!("{{\"what\":\"{}\"}}", "a".repeat(20_000)).as_bytes()).is_err());
+    // A name that is a path is refused before cpt is asked; without cpt, a plan is a conflict.
+    let (s, v) = call(&c, "POST", "/api/do", Some(json!({ "what": "minutes", "file": "../a.txt" })));
+    assert!(s == 409 && v["error"].as_str().unwrap().contains("plain file name"), "{v}");
+    assert_eq!(call(&c, "POST", "/api/do", Some(json!({ "what": "minutes" }))).0, 409);
+    // A console that acts for no one starts nothing.
+    let (s, v) = call(&c, "POST", "/api/do", Some(json!({ "what": "minutes", "apply": "0" })));
+    assert_eq!((s, v["saved"].as_bool()), (200, Some(false)));
+    assert!(v["problems"][0].as_str().unwrap().contains("acts for no one"), "{v}");
+}

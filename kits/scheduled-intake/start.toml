@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "決まった時刻に仕事を始める", en = "Start work at set times" }
+gives = { ja = "予定の時刻に自動で始まる仕事", en = "Work that starts by itself on time" }
+words = ["スケジュール", "自動実行", "決まった時刻", "定時", "schedule", "cron"]
+setup = { ja = "時刻と、始める仕事を先に決めます。", en = "First settle the times and the work to start." }

@@ -1,6 +1,6 @@
 schema = "cpt.minutes-format/1"
 name = "default"
-description = "例：架空のコンパートメント example-co の議事録の書き方"
+description = "標準の議事録の書き方（最初の例。自分の会議に合わせて直す）"
 language = "ja"
 title = "{meeting} 議事録（{date}）"
 header_fields = ["日時", "場所", "出席者", "記録者", "録音"]

@@ -4,7 +4,7 @@
 
 ## 最初の設定
 
-初回は [最初の仕事](getting-started.md) から始められます。`cpt guide` は管理ルートや作業区画がない段階でも使えます。既存環境では `cpt guide --compartment company-a`、導入済みのキットは `--kit meeting-minutes` も加えて確認します。
+やりたいことが決まっていれば `cpt do` から始められます（[やりたいことから始める](reference/start.md)）。仕組みを順に試すなら [最初の仕事](getting-started.md) です。`cpt guide` は管理ルートや作業区画がない段階でも使えます。既存環境では `cpt guide --compartment company-a`、導入済みのキットは `--kit meeting-minutes` も加えて確認します。
 
 1. [管理ツリーとラベル](reference/access.md#layout)を確認し、顧客ごとに区画を用意します。
 2. 共有する場合のみ、[契約](reference/access.md#agreement)に開示先と範囲を指定します。`cpt check` で共有対象と範囲外の両方を確認します。

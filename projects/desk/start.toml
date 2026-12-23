@@ -1,0 +1,11 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "会話で仕事を頼む", en = "Ask for work by talking" }
+gives = { ja = "まとめ役の AI に話すと、仕事を分けて進め、結果を伝えます。", en = "Talk to one AI that splits the work, keeps it going and tells you the result." }
+words = ["会話", "相談", "窓口", "チャット", "秘書", "desk", "chat", "assistant"]
+setup = { ja = "窓口に任せる範囲を先に決めます。手順は次の説明にあります。", en = "First settle what the desk may do: the steps are in the guide below." }
+
+[program]
+name = "cpt-desk"
+args = ["--help"]
+install = "cargo install --locked --path projects/desk"

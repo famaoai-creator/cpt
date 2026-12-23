@@ -190,21 +190,23 @@ pub fn read_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path) -> R
     proposal_source(root, c, file, cwd, false)
 }
 
-/// A session may only supply a file in its own compartment or common.
-pub fn proposal_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path, in_session: bool) -> Result<String, crate::CptError> {
+/// Where `file` (relative to `cwd`) is, when it may become `what` in `c`: not another
+/// compartment's file, nor one carrying another compartment's information; for a session,
+/// one of its own compartment or common only.
+pub(crate) fn source_path(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path, in_session: bool, what: &str) -> Result<PathBuf, crate::CptError> {
     let r = crate::locate::locate(file, cwd)?;
     if let Location::Compartment { label, root: its_root, .. } = &r.location {
         let owner = &label.compartment;
         if its_root != root || (owner != c && !owner.is_common()) {
             return Err(format!(
-                "{} is a file of compartment '{owner}': a definition of '{c}' is not taken from another compartment's folder (share it to '{c}' first)",
+                "{} is a file of compartment '{owner}': {what} is not taken from another compartment's folder (share it to '{c}' first)",
                 r.path.display()
             )
             .into());
         }
         if let Some(s) = crate::origin::of_path(root, &r.path)?.into_iter().find(|s| &s.owner != c) {
             return Err(crate::CptError::refused(format!(
-                "{} carries information from '{}' (agreement {}): it does not become a definition of '{c}'",
+                "{} carries information from '{}' (agreement {}): it does not become {what}",
                 r.path.display(),
                 s.owner,
                 s.agreement
@@ -213,15 +215,21 @@ pub fn proposal_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path, 
     } else if in_session {
         return Err(crate::CptError::refused(format!("a session proposes definitions from files of {c} or common only")));
     }
-    let m = fs::metadata(&r.path).map_err(|e| format!("{}: {e}", r.path.display()))?;
+    Ok(r.path)
+}
+
+/// A session may only supply a file in its own compartment or common.
+pub fn proposal_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path, in_session: bool) -> Result<String, crate::CptError> {
+    let path = source_path(root, c, file, cwd, in_session, &format!("a definition of '{c}'"))?;
+    let m = fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     if !m.is_file() {
-        return Err(format!("{}: not a file", r.path.display()).into());
+        return Err(format!("{}: not a file", path.display()).into());
     }
     if m.len() > MAX_BYTES as u64 {
-        return Err(format!("a definition is at most {MAX_BYTES} bytes; {} has {}", r.path.display(), m.len()).into());
+        return Err(format!("a definition is at most {MAX_BYTES} bytes; {} has {}", path.display(), m.len()).into());
     }
-    let bytes = cpt_client::files::read_file_at_most(&r.path, MAX_BYTES as u64).map_err(|e| e.to_string())?;
-    Ok(String::from_utf8(bytes).map_err(|_| format!("{}: a definition is UTF-8 text", r.path.display()))?)
+    let bytes = cpt_client::files::read_file_at_most(&path, MAX_BYTES as u64).map_err(|e| e.to_string())?;
+    Ok(String::from_utf8(bytes).map_err(|_| format!("{}: a definition is UTF-8 text", path.display()))?)
 }
 
 /// Definition `text` (read from `file`), checked by the filters as an inbox item is (stage

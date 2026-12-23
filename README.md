@@ -10,6 +10,7 @@
 
 | 目的 | 入口 |
 |---|---|
+| やりたいことをすぐ頼む（設定の知識は不要） | `cpt do`（[説明](docs/reference/start.md)） |
 | 対話で設定する | [普段の AI に MCP を接続する](projects/cpt-ai/mcp/SETUP.md) ・ [ローカル AI のオンボーディング](projects/cpt-ai/README.md) |
 | 画面で設定や仕事を確認する | [Console の導入と起動](projects/console/README.md) → 設定のホーム |
 | 端末で次の操作を調べる | `cpt guide` → 区画を選ぶ → `cpt work list` と `cpt queue` |

@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "監査の証跡をまとめる", en = "Put together evidence for an audit" }
+gives = { ja = "統制ごとの証拠と所見の一覧", en = "Evidence and findings for each control" }
+words = ["監査", "証跡", "コンプライアンス", "統制", "audit", "compliance", "evidence"]
+setup = { ja = "集める記録と周期を先に決めます。", en = "First settle which records are collected and how often." }

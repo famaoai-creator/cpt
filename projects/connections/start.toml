@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "外部サービスとつなぐ", en = "Connect an outside service" }
+gives = { ja = "受信と、確認つきの送信", en = "Receive, and send after you confirm" }
+words = ["連携", "外部サービス", "slack", "送信", "connect", "integration"]
+setup = { ja = "つなぐ先へのサインインが要ります。手順は次の説明にあります。", en = "It needs you to sign in to the service: the steps are in the guide below." }

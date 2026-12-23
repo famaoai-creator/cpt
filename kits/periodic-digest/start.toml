@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "毎日・毎週のまとめを作る", en = "Make a daily or weekly digest" }
+gives = { ja = "前回からの変化と対応が要ることのまとめ", en = "What changed since last time, and what needs action" }
+words = ["ダイジェスト", "日報", "週報", "毎日", "毎週", "定期", "digest", "daily", "weekly"]
+setup = { ja = "何を、どの周期でまとめるかを先に決めます。", en = "First settle what it covers and how often." }

@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "AI の手順書や知識を手入れする", en = "Keep the AI's notes and instructions up to date" }
+gives = { ja = "古い・間違った知識の直し案", en = "Proposed fixes to stale or wrong notes" }
+words = ["知識", "ナレッジ", "手順書", "knowledge"]
+setup = { ja = "使いながら出た指摘をもとに直すため、しばらく使ってから始めます。", en = "It works from what was flagged in use: start it once you have used cpt a while." }

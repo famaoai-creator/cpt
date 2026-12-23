@@ -3,6 +3,17 @@
 const W = {
   ja: {
     title: "新しい依頼・登録",
+    tabDo: "やりたいこと",
+    doWhat: "何をしますか？",
+    doPlaceholder: "例：議事録を作って / 契約書を確認して / 進捗報告の下書き…",
+    doFile: "使うファイル（なければそのままで構いません）。ここに置くか、クリックして選びます",
+    doNext: "次へ",
+    doGo: "この内容で始める",
+    doNewComp: "新しい区画の名前（英数字）",
+    doUse: "この区画で進める",
+    doStarted: "始めました。下書きができると、判断待ちに出ます",
+    doLater: "準備が要ります",
+    doTooBig: "30 MiB までのファイルを選んでください",
     tabDesk: "窓口に依頼",
     tabKit: "キットに渡す",
     tabAgenda: "予定・期限",
@@ -53,6 +64,17 @@ const W = {
   },
   en: {
     title: "New request",
+    tabDo: "What to do",
+    doWhat: "What do you want done?",
+    doPlaceholder: "For example: write the minutes / review a contract / draft a progress report…",
+    doFile: "The file to use, if there is one. Drop it here, or click to choose",
+    doNext: "Next",
+    doGo: "Start with this",
+    doNewComp: "A name for a new compartment (letters and digits)",
+    doUse: "Go on in this compartment",
+    doStarted: "Started. The draft shows up among what waits for you",
+    doLater: "needs setting up first",
+    doTooBig: "Choose a file of up to 30 MiB",
     tabDesk: "Ask the desk",
     tabKit: "Drop to kit",
     tabAgenda: "Agenda / due",
@@ -237,6 +259,7 @@ export async function openRequestModal(E, initialTab = "desk") {
   const pane = E.h("div", { class: "req-pane" });
 
   const tabs = [
+    { id: "do", label: L.tabDo },
     { id: "desk", label: L.tabDesk },
     { id: "kit", label: L.tabKit },
     { id: "agenda", label: L.tabAgenda },
@@ -260,11 +283,87 @@ export async function openRequestModal(E, initialTab = "desk") {
 
   const drawPane = async () => {
     pane.replaceChildren(E.kb("ui:skeleton", { lines: 4, shape: "card" }));
-    if (tab === "desk") await drawDesk(pane);
+    if (tab === "do") drawDo(pane);
+    else if (tab === "desk") await drawDesk(pane);
     else if (tab === "kit") await drawKit(pane);
     else if (tab === "agenda") drawAgenda(pane);
     else drawDecision(pane);
   };
+
+  // Say what you want done: cpt answers with a question or a plan (cpt do); one button starts it.
+  function drawDo(el) {
+    const ask = { locale: loc };
+    let file = null;
+    const send = async (extra) => {
+      const head = new TextEncoder().encode(`${JSON.stringify({ ...ask, ...extra, file: file?.name })}\n`);
+      const r = await fetch("/api/do", { method: "POST", headers: { "X-Cpt-Console": E.key(), "Content-Type": "application/octet-stream" }, body: new Blob(file ? [head, file] : [head]) });
+      const v = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+      if (!r.ok) throw new Error(v.error || `HTTP ${r.status}`);
+      return v;
+    };
+    const what = E.field("ui:textarea", { label: L.doWhat, rows: 3, placeholder: L.doPlaceholder });
+    const label = E.h("div", { class: "drop-zone-label", text: L.doFile });
+    const take = (f) => {
+      if (!f) return;
+      if (f.size > 30 * 1024 * 1024) { E.toast(L.doTooBig, "bad"); return; }
+      file = f;
+      label.textContent = `${f.name} (${(f.size / 1024).toFixed(1)} KiB)`;
+    };
+    const zone = E.h("label", { class: "drop-zone" }, E.h("input", { type: "file", class: "drop-zone-input", onchange: (ev) => take(ev.target.files?.[0]) }), label);
+    zone.addEventListener("dragover", (e) => { e.preventDefault(); zone.classList.add("over"); });
+    zone.addEventListener("dragleave", () => zone.classList.remove("over"));
+    zone.addEventListener("drop", (e) => { e.preventDefault(); zone.classList.remove("over"); take(e.dataTransfer?.files?.[0]); });
+    const out = E.h("div", { class: "fmsg", role: "status", "aria-live": "polite" });
+    let busy = false;
+    const step = async (extra) => {
+      if (busy) return;
+      busy = true;
+      ask.what = String(what.input?.value ?? what.get() ?? "").trim();
+      out.replaceChildren(E.kb("ui:skeleton", { lines: 3, shape: "card" }));
+      try {
+        Object.assign(ask, extra);
+        draw(await send());
+      } catch (e) { out.replaceChildren(E.callout("danger", e.message)); } finally { busy = false; }
+    };
+    const pickers = (list, key) => E.h("div", { class: "req-chips" }, list.map((x) => E.btn(x.label, "secondary", () => step({ [key]: x.value }), { small: true })));
+    const naming = (value) => {
+      const f = E.field("ui:text-field", { label: L.doNewComp, value });
+      return [f.el, E.h("div", { class: "row end" }, E.btn(L.doUse, "primary", () => { const n = String(f.input?.value ?? f.get() ?? "").trim(); if (n) step({ compartment: n }); }, { small: true }))];
+    };
+    const draw = (v) => {
+      const kids = [E.callout(v.stage === "ready" ? "info" : "warning", v.task?.title || L.doWhat, v.message)];
+      if (v.stage === "choose") kids.push(pickers((v.tasks || []).map((t) => ({ value: t.task, label: t.starts_here ? t.title : `${t.title}（${L.doLater}）` })), "task"));
+      if (v.stage === "llm") kids.push(pickers((v.llms || []).map((n) => ({ value: n, label: n })), "llm"));
+      if (v.stage === "where") kids.push(pickers((v.compartments || []).map((n) => ({ value: n, label: n })), "compartment"), ...naming(""));
+      if (v.stage === "conflict") kids.push(...naming(v.suggest || ""));
+      if (v.readme) kids.push(E.h("code", { text: v.readme }));
+      if (v.stage === "ready") {
+        kids.push(E.h("ol", {}, (v.will || []).map((s) => E.h("li", { text: s.text }))));
+        for (const n of v.notes || []) kids.push(E.callout("warning", n));
+        const go = E.btn(L.doGo, "primary", async () => {
+          if (busy) return;
+          busy = true;
+          go.disabled = true;
+          try {
+            const r = await send({ apply: v.plan_sha256 });
+            if (r.saved === false) throw new Error((r.problems || []).join(" / "));
+            E.toast(L.doStarted);
+            E.$("modal").close();
+            await E.reload();
+            E.refreshAll();
+          } catch (e) { out.append(E.callout("danger", e.message)); } finally { busy = false; go.disabled = false; }
+        });
+        if (E.S.desc?.person) kids.push(E.h("div", { class: "row end" }, go));
+        else kids.push(E.callout("info", L.viewOnlyTitle, L.viewOnlyHint));
+      }
+      out.replaceChildren(...kids);
+    };
+    // Asked anew: what was chosen for the last question does not stay.
+    const fresh = () => step({ task: undefined, compartment: E.S.compartment && E.S.compartment !== "common" ? E.S.compartment : undefined, llm: undefined });
+    what.input?.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); fresh(); } });
+    el.replaceChildren(what.el, zone, E.h("div", { class: "row end" }, E.btn(L.doNext, "primary", fresh)), out);
+    setTimeout(() => what.input?.focus(), 0);
+  }
 
   async function drawDesk(el) {
     const acts = await discoverSayActions(E);

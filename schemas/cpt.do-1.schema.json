@@ -1,0 +1,308 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.do/1",
+  "title": "cpt do: what a person asked for, as a question, a plan or what was started",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "stage"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.do/1"
+    },
+    "stage": {
+      "enum": [
+        "choose",
+        "where",
+        "llm",
+        "input",
+        "conflict",
+        "setup",
+        "install",
+        "open",
+        "ready",
+        "started"
+      ],
+      "description": "ready: a plan to show and apply. started: done. The others: what has to be known or settled first."
+    },
+    "message": {
+      "type": "string"
+    },
+    "asked": {
+      "type": "string"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "shelf_problems": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "task": {
+      "type": "object",
+      "required": [
+        "task",
+        "kind",
+        "title",
+        "gives",
+        "starts_here"
+      ],
+      "properties": {
+        "task": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "kit",
+            "project"
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "gives": {
+          "type": "string"
+        },
+        "needs": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "words_enough": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "starts_here": {
+          "type": "boolean"
+        }
+      }
+    },
+    "tasks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "task",
+          "kind",
+          "title",
+          "gives",
+          "starts_here"
+        ],
+        "properties": {
+          "task": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "kit",
+              "project"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "gives": {
+            "type": "string"
+          },
+          "needs": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "words_enough": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "starts_here": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "compartments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "llm": {
+      "type": "string"
+    },
+    "llms": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "conflicts": {
+      "type": "array"
+    },
+    "suggest": {
+      "type": "string"
+    },
+    "readme": {
+      "type": "string"
+    },
+    "program": {
+      "type": "object",
+      "required": [
+        "name",
+        "args",
+        "found",
+        "install"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "found": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "install": {
+          "type": "string"
+        }
+      }
+    },
+    "widens": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "will": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "step",
+          "text"
+        ],
+        "properties": {
+          "step": {
+            "enum": [
+              "root",
+              "common",
+              "compartment",
+              "kit",
+              "label",
+              "define",
+              "give",
+              "run"
+            ]
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "plan_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "folder": {
+      "type": "string"
+    },
+    "works": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "work",
+          "status",
+          "due",
+          "artifacts"
+        ],
+        "properties": {
+          "work": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "due": {
+            "type": "boolean"
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "handed": {
+      "type": "array"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "stage": {
+            "const": "ready"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "compartment",
+          "llm",
+          "will",
+          "plan_sha256"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "stage": {
+            "const": "started"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "compartment",
+          "folder",
+          "works",
+          "handed"
+        ]
+      },
+      "else": {
+        "required": [
+          "message"
+        ]
+      }
+    }
+  ]
+}

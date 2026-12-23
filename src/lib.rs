@@ -96,6 +96,7 @@ pub mod scout;
 pub mod seam;
 pub mod secrets;
 pub mod skills;
+pub mod start;
 pub mod stdio_rpc;
 pub mod store;
 pub mod talk;
