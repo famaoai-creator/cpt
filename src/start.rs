@@ -175,7 +175,7 @@ fn same_owner(p: &Path, home: &Path) -> bool {
 #[cfg(not(unix))]
 fn same_owner(p: &Path, home: &Path) -> bool {
     // Without an owner to compare, only what is in the person's own home.
-    matches!((p.canonicalize(), home.canonicalize()), (Ok(p), Ok(h)) if p.starts_with(h))
+    matches!((p.canonicalize(), home.canonicalize()), (Ok(p), Ok(h)) if p.starts_with(h.as_path()))
 }
 
 /// Everything on the shelf, by name (the first shelf wins), and what could not be read.
