@@ -47,8 +47,10 @@ const OBSERVING_TOOLS: &[&str] = &[
     "verify_state",
     "zoom",
 ];
-/// The arguments with which the packed `computer` tool still only observes.
-const OBSERVING_COMPUTER_ARGS: &[&str] = &["include_screenshot", "session", "stop", "view"];
+/// The arguments with which the packed `computer` tool still only observes (0.85.0's, as it
+/// lists them with `--pid`). `window` is left out: it switches to another window of the app.
+const OBSERVING_COMPUTER_ARGS: &[&str] =
+    &["format", "image_only", "include_screenshot", "max_width", "quality", "query", "replay", "session", "stop", "view", "wait_for", "wait_ms"];
 /// The driver's id in `cpt tools`.
 const TOOL_ID: &str = "cua_driver";
 const MAX_TOOLS_BYTES: usize = 1 << 20;
@@ -56,6 +58,11 @@ const MAX_TOOLS_BYTES: usize = 1 << 20;
 /// update check, no scripts (their actions cannot be counted).
 const DRIVER_ENV: &[(&str, &str)] =
     &[("DO_NOT_TRACK", "1"), ("CUA_DRIVER_RS_TELEMETRY_ENABLED", "false"), ("CUA_DRIVER_RS_UPDATE_CHECK", "false"), ("CUA_DRIVER_DISABLE_RUN_SCRIPT", "1")];
+/// Lets the driver capture where macOS may ask the person first. Without it the driver never
+/// captures with `--pid`, even where the capture is allowed already: it cannot tell.
+const CAPTURE_PROMPT_ENV: &str = "CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT";
+/// What the driver answers when it has no picture of the window; why is only on its stderr.
+const NO_PICTURE: &str = "missing driver data";
 const ERR_INVALID_REQUEST: i64 = -32600;
 const ERR_METHOD_NOT_FOUND: i64 = -32601;
 const ERR_PARSE_ERROR: i64 = -32700;
@@ -67,14 +74,15 @@ struct Config {
     driver: Option<PathBuf>,
     cpt: Option<PathBuf>,
     read_only: bool,
-    text_only: bool,
     allow_foreground: bool,
+    allow_capture_prompt: bool,
     max_actions: usize,
     count_file: Option<PathBuf>,
 }
 
 fn usage() -> String {
-    "usage: cpt-gui --pid <PID> [--cpt <abs-path> | --driver <abs-path>] [--read-only] [--text-only] [--max-actions N] [--count-file <abs-path>] [--allow-foreground]".to_owned()
+    "usage: cpt-gui --pid <PID> [--cpt <abs-path> | --driver <abs-path>] [--read-only] [--max-actions N] [--count-file <abs-path>] [--allow-foreground] [--allow-capture-prompt]"
+        .to_owned()
 }
 
 fn parse_args(args: &[String]) -> Result<Config, String> {
@@ -82,8 +90,8 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     let mut driver: Option<PathBuf> = None;
     let mut cpt: Option<PathBuf> = None;
     let mut read_only = false;
-    let mut text_only = false;
     let mut allow_foreground = false;
+    let mut allow_capture_prompt = false;
     let mut max_actions = DEFAULT_MAX_ACTIONS;
     let mut count_file: Option<PathBuf> = None;
 
@@ -91,8 +99,8 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     while i < args.len() {
         match args[i].as_str() {
             "--read-only" => read_only = true,
-            "--text-only" => text_only = true,
             "--allow-foreground" => allow_foreground = true,
+            "--allow-capture-prompt" => allow_capture_prompt = true,
             "--pid" => {
                 i += 1;
                 let v = args.get(i).ok_or_else(usage)?;
@@ -132,7 +140,7 @@ fn parse_args(args: &[String]) -> Result<Config, String> {
     if cpt.is_some() && driver.is_some() {
         return Err("--cpt and --driver both say which cua-driver to run: give one".to_owned());
     }
-    Ok(Config { pid: pid.ok_or_else(usage)?, driver, cpt, read_only, text_only, allow_foreground, max_actions, count_file })
+    Ok(Config { pid: pid.ok_or_else(usage)?, driver, cpt, read_only, allow_foreground, allow_capture_prompt, max_actions, count_file })
 }
 
 /// The `cua-driver` that `cpt tools` lists as ready to run on this machine.
@@ -264,6 +272,20 @@ fn tool_error(id: Value, message: impl Into<String>) -> Value {
     })
 }
 
+/// Say what to do about an answer without a picture of the window.
+fn explain_no_picture(reply: &mut Value, cfg: &Config) {
+    let Some(content) = reply["result"]["content"].as_array_mut() else { return };
+    if !content.iter().any(|c| c["text"].as_str().is_some_and(|t| t.starts_with(NO_PICTURE))) {
+        return;
+    }
+    let todo = if cfg.allow_capture_prompt {
+        "The app may have no window on screen, or the program that started cpt-gui may lack Screen Recording or Accessibility (System Settings > Privacy & Security). Ask the person to look."
+    } else {
+        "On macOS cua-driver does not capture until it may raise the system's question. Ask the person to restart cpt-gui with --allow-capture-prompt while they are at the screen."
+    };
+    content.push(json!({ "type": "text", "text": format!("cpt-gui: no picture of the window. {todo}") }));
+}
+
 fn scope_note(cfg: &Config) -> String {
     format!(" [cpt-gui scope: pid={}, read_only={}, allow_foreground={}, max_actions={}]", cfg.pid, cfg.read_only, cfg.allow_foreground, cfg.max_actions)
 }
@@ -311,8 +333,14 @@ fn run(cfg: &Config) -> Result<(), String> {
     let driver = resolve_driver(cfg)?;
     let mut cmd = Command::new(&driver);
     cmd.arg("mcp").arg("--pid").arg(cfg.pid.to_string());
-    if cfg.text_only {
-        cmd.arg("--text-only");
+    if cfg.allow_foreground {
+        // Without it the driver itself refuses what the flag here permits.
+        cmd.arg("--foreground");
+    }
+    if cfg.allow_capture_prompt {
+        cmd.env(CAPTURE_PROMPT_ENV, "1");
+    } else {
+        cmd.env_remove(CAPTURE_PROMPT_ENV);
     }
     cmd.envs(DRIVER_ENV.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit());
     let mut child = cmd.spawn().map_err(|e| format!("failed to start {}: {e}", driver.display()))?;
@@ -409,6 +437,9 @@ fn run(cfg: &Config) -> Result<(), String> {
             }
         };
 
+        if method == "tools/call" {
+            explain_no_picture(&mut reply, cfg);
+        }
         if method == "initialize" {
             if let Some(res) = reply.get_mut("result").and_then(Value::as_object_mut) {
                 res.insert("serverInfo".into(), json!({ "name": "cpt-gui", "version": env!("CARGO_PKG_VERSION") }));
@@ -452,6 +483,8 @@ mod tests {
             ("computer", json!({ "view": 3, "actions": [] }), 0),
             ("computer", json!({ "actions": [{ "kind": "click" }, { "kind": "wait" }] }), 2),
             ("computer", json!({ "actions": { "kind": "click" } }), 1),
+            ("computer", json!({ "query": "Save|Open", "max_width": 800, "wait_ms": 100 }), 0),
+            ("computer", json!({ "window": 7 }), 1),
             ("computer", json!({ "click": [1, 2] }), 1),
             ("computer", json!("click"), 1),
             ("get_window_state", json!({ "window_id": 1 }), 0),

@@ -18,12 +18,12 @@ cpt tools pin cua_driver       # from now on a changed one is not run
 
 Do not use the project's own install script with cpt: it also connects `cua-driver` straight to Claude Code, Codex and Cursor, past cpt's approvals and this proxy's limits. On Windows, download the release's zip and put `cua-driver.exe` on `PATH`, or name it with `--driver`.
 
-On macOS it needs Accessibility and Screen Recording. With `--pid`, `cua-driver` works in the process `cpt-gui` starts instead of through the running `CuaDriver.app`, so macOS may ask on behalf of the app that started it all (the terminal or AI client). Look at the name in the request: what is allowed for that app holds for everything it starts. Until Screen Recording is allowed, `computer` answers `missing driver data`, and the reason is on standard error.
+On macOS it needs Accessibility and Screen Recording. With `--pid`, `cua-driver` works in the process `cpt-gui` starts instead of through the running `CuaDriver.app`, so macOS holds the app that started it all responsible: started from Terminal, it used Terminal's permissions. What is allowed for that app holds for everything it starts.
 
 ## Usage
 
 ```sh
-cpt-gui --pid <PID> [--cpt <abs-path> | --driver <abs-path>] [--read-only] [--text-only] [--max-actions N] [--count-file <abs-path>] [--allow-foreground]
+cpt-gui --pid <PID> [--cpt <abs-path> | --driver <abs-path>] [--read-only] [--max-actions N] [--count-file <abs-path>] [--allow-foreground] [--allow-capture-prompt]
 ```
 
 | Flag | Purpose |
@@ -32,10 +32,10 @@ cpt-gui --pid <PID> [--cpt <abs-path> | --driver <abs-path>] [--read-only] [--te
 | `--cpt <abs-path>` | The `cpt` program. Runs the `cua-driver` that `cpt tools` lists, and refuses one that is missing or changed since it was pinned. |
 | `--driver <abs-path>` | Names `cua-driver` itself instead. Without either it is looked up on `PATH`. |
 | `--read-only` | Allows only calls known to observe (a list of `cua-driver` tools, and `computer` without actions). Everything else is refused, tools cpt-gui does not know included. |
-| `--text-only` | Forwards `--text-only` to `cua-driver` to omit screenshots. |
 | `--max-actions <N>` | Caps the actions forwarded (default `50`). A call that is not known to observe counts as one, or as many as its `actions` / `steps`. `run_script` is refused: its actions cannot be counted. |
 | `--count-file <abs-path>` | Keeps the count in this file, for every `cpt-gui` that names it and the same PID. Without it each process counts from 0. |
-| `--allow-foreground` | Permits requests that bring the app forward: `focus`, `foreground`, `foreground_fallback`, `delivery_mode: "foreground"`, `bring_to_front` (refused by default). |
+| `--allow-foreground` | Permits requests that bring the app forward: `focus`, `foreground`, `foreground_fallback`, `delivery_mode: "foreground"`, `bring_to_front` (refused by default). It is passed on as `--foreground`, with which `cua-driver` may also move the real pointer and show what lies over the window. |
+| `--allow-capture-prompt` | macOS: lets `cua-driver` capture even if the system may then ask the person, over what they are doing. Needed there for `computer` to work at all: without it `cua-driver` does not capture with `--pid`, even where that is allowed already. |
 
 A request needs an `id`; one without is refused and does not reach the driver.
 
@@ -49,7 +49,7 @@ Register in `<config>/connections.toml`:
 [gui-app]
 kind = "connector"
 command = "/absolute/path/to/cpt-gui"
-args = ["--cpt", "/absolute/path/to/cpt", "--pid", "12345", "--read-only", "--max-actions", "20"]
+args = ["--cpt", "/absolute/path/to/cpt", "--pid", "12345", "--allow-capture-prompt", "--read-only", "--max-actions", "20"]
 ```
 
 CPT passes a connector none of its own variables: with a `CPT_STATE_DIR` or `CPT_CONFIG_DIR` other than the default, set them in the connection's `env` too.
