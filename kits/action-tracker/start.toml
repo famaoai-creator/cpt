@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "宿題と期限を追いかける", en = "Keep track of action items" }
+gives = { ja = "次の会議の前に、期限切れと未完了の一覧", en = "What is overdue or open, before the next meeting" }
+words = ["宿題", "やること", "タスク", "期限", "アクションアイテム", "action item", "todo", "follow up"]
+setup = { ja = "どの議事録を読み、いつ確認するかを先に決めます。", en = "First settle which minutes it reads and when it looks." }

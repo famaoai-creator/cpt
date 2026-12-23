@@ -25,7 +25,7 @@
 act            agenda         agents         agreement      ask            audit
 autonomy       caller         capture-audio  capture-camera capture-window channel
 check          config         connections    console        context        cost
-decisions      def            dialog         document       engines        ext
+decisions      def            dialog         do             document       engines        ext
 filter         gate           guide          help           hold           intake         kit
 knowledge      label          llms           loop           models         new
 queue          read           release        run            send           sessions
@@ -34,6 +34,8 @@ settings       stop           store          unhold         which          work
 <!-- core-surface:end -->
 
 `cpt guide [--compartment <c>] [--kit <name>]` はセッション外で使う読み取り専用の診断です。[cpt.guide/1](../schemas/cpt.guide-1.schema.json) の `stage` が確認箇所、`next` と `manual` は表示用の案内です。自動実行には使いません。接続先はラベルの順で、`program_found` はプログラムを確認できない方式では null です。認証、通信、実行の成功を保証しません。終了コード 0 は診断の完了を表します。
+
+`cpt do` はやりたいことを言葉で受け取り、必要な準備を計画として返します（[cpt.do/1](../schemas/cpt.do-1.schema.json)）。計画を作るだけでは何も書きません。プログラムは `stage` が `ready` の計画を人に見せ、その `plan_sha256` を `--apply` に渡して実行します。途中で何かが変わっていれば断ります。各手順は、それぞれのコマンドと同じ判断（人、または `autonomy.toml` の規則）を通ります。詳しくは[やりたいことから始める](reference/start.md)にあります。
 
 `cpt check name <name>` は名前の妥当性を `cpt.name-check/1` の `valid` と `rule` で返します。無効な名前でも検査が完了すれば終了コードは 0 です。
 
@@ -57,6 +59,7 @@ capture-window --window
 console        --hours --pid
 cost           --by
 def            --type
+do             --apply --compartment --file --json --lang --llm --no-run --task --what
 document       --out --to
 ext            --sha256
 guide          --compartment --kit

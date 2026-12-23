@@ -14,6 +14,7 @@
 //! * [`server`]: the GUI, a page on 127.0.0.1.
 
 pub mod actions;
+pub mod ask;
 pub mod config;
 pub mod ext_setup;
 pub mod extension;

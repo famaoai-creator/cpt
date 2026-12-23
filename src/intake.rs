@@ -1078,6 +1078,19 @@ pub struct Outcome {
     pub error: Option<String>,
 }
 
+/// Take in what is in one drop source of `id` now, as [`poll`] does for all of them.
+pub(crate) fn poll_drop(ctx: &Ctx, id: &CompartmentId, source: &str) -> Result<Outcome, String> {
+    let today = crate::clock::today(ctx.root)?;
+    let all = compartments(ctx.root)?;
+    let c = all.iter().find(|c| &c.id == id && c.label.phase(&today).open()).ok_or_else(|| format!("no active compartment '{id}' to poll"))?;
+    let s = c.label.intake.get(source).filter(|s| s.kind == Kind::Drop).ok_or_else(|| format!("'{id}' has no drop source {source}"))?;
+    let o = drop_scan(ctx, c, source, s);
+    match &o.error {
+        Some(e) => Err(e.clone()),
+        None => Ok(o),
+    }
+}
+
 /// Read every source that is due (all with `force`), land what is new or changed, open
 /// the recipes' works. Each source's errors are its own: the others still run.
 pub fn poll(ctx: &Ctx, only: Option<&CompartmentId>, reader: &dyn Reader) -> Result<Vec<Outcome>, String> {

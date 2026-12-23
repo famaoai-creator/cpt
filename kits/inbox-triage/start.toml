@@ -1,0 +1,12 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "メールや問い合わせの返信を下書きする", en = "Draft a reply to a mail or an inquiry" }
+gives = { ja = "内容の整理と返信の下書き（送信はしません）", en = "What it asks, and a draft reply (nothing is sent)" }
+words = ["返信", "返事", "メール", "問い合わせ", "問合せ", "reply", "mail", "email", "inquiry"]
+
+[input]
+source = "mail"
+needs = { ja = "返信したいメールや問い合わせの文面をファイルで渡してください。", en = "Give the mail or inquiry as a file." }
+
+[starter]
+"cpt.reply-policy/1" = "examples/reply-policy.toml"

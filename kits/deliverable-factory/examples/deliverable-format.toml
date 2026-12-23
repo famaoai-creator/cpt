@@ -1,6 +1,6 @@
 schema = "cpt.deliverable-format/1"
 name = "proposal"
-description = "Example proposal deliverable format"
+description = "Standard proposal format (a first example: change it to your own)"
 deliverable = "proposal"
 language = "ja"
 required_sections = ["Brief", "Outline", "Draft", "Evidence", "Review"]

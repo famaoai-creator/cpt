@@ -1,0 +1,13 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "顧客との契約終了の引き継ぎをまとめる", en = "Prepare the handover when a customer leaves" }
+gives = { ja = "渡すもの・残っている仕事の一覧と引き継ぎの計画（削除や通知はしません）", en = "What to hand over and what is still open, with a plan (nothing is deleted or sent)" }
+words = ["契約終了", "解約", "引き継ぎ", "引継ぎ", "引き渡し", "offboarding", "handover"]
+
+[input]
+source = "offboarding"
+needs = { ja = "終了する契約と時期が分かる通知やメモを書くか、ファイルで渡してください。", en = "Say which contract ends and when, or give the notice as a file." }
+words = true
+
+[starter]
+"cpt.offboarding-policy/1" = "examples/offboarding-policy.toml"

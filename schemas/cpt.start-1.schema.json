@@ -1,0 +1,186 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.start/1",
+  "title": "start.toml: what a kit or a program does for a person (cpt do)",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "title",
+    "gives",
+    "words"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.start/1"
+    },
+    "title": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ja",
+        "en"
+      ],
+      "properties": {
+        "ja": {
+          "type": "string",
+          "minLength": 1
+        },
+        "en": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "gives": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ja",
+        "en"
+      ],
+      "properties": {
+        "ja": {
+          "type": "string",
+          "minLength": 1
+        },
+        "en": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "words": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ja",
+        "en"
+      ],
+      "properties": {
+        "ja": {
+          "type": "string",
+          "minLength": 1
+        },
+        "en": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "input": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "needs"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "needs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "ja",
+            "en"
+          ],
+          "properties": {
+            "ja": {
+              "type": "string",
+              "minLength": 1
+            },
+            "en": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        "words": {
+          "type": "boolean"
+        }
+      }
+    },
+    "starter": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "program": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "install"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^cpt-"
+        },
+        "args": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "string"
+          }
+        },
+        "install": {
+          "type": "string"
+        }
+      }
+    }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "input"
+      ],
+      "not": {
+        "anyOf": [
+          {
+            "required": [
+              "program"
+            ]
+          },
+          {
+            "required": [
+              "setup"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "not": {
+        "required": [
+          "input"
+        ]
+      },
+      "anyOf": [
+        {
+          "required": [
+            "program"
+          ]
+        },
+        {
+          "required": [
+            "setup"
+          ]
+        }
+      ]
+    }
+  ]
+}

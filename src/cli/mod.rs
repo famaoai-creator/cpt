@@ -33,6 +33,8 @@ mod records;
 pub(crate) use records::*;
 mod knowledge;
 pub(crate) use knowledge::*;
+mod start;
+pub(crate) use start::*;
 mod setup;
 pub(crate) use setup::*;
 mod backup;

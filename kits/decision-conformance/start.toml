@@ -1,0 +1,6 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "決めたことが守られているか確かめる", en = "Check that decisions are followed" }
+gives = { ja = "決定と、ファイルの実際の違い", en = "Where files differ from what was decided" }
+words = ["決定", "決めたこと", "決定事項", "decision", "conformance"]
+setup = { ja = "確かめる決定と、それが書かれている場所を先に決めます。", en = "First settle which decisions to check and where they show." }

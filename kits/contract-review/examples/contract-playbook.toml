@@ -1,6 +1,6 @@
 schema = "cpt.contract-playbook/1"
 name = "default"
-description = "Example customer contract playbook"
+description = "Standard contract playbook (a first example: change it to your own)"
 review_sections = ["Clause map", "Issues", "Questions", "Redline guidance", "Human judgment"]
 required_clauses = ["confidentiality", "data protection", "termination", "liability cap", "governing law"]
 prohibited_clauses = ["unlimited liability", "unilateral change without notice", "broad customer data license", "personal data sale"]

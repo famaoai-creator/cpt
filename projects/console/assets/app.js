@@ -1657,7 +1657,7 @@ async function start() {
     if (actIdx >= 0) setFocus(actIdx);
     else if (S.desc?.config.layout.sessions) showLayout("sessions");
   };
-  if ($("btn-request")) $("btn-request").onclick = () => openRequest("desk");
+  if ($("btn-request")) $("btn-request").onclick = () => openRequest("do");
   $("btn-palette").onclick = openPalette;
   $("btn-theme").onclick = cycleTheme;
   $("btn-settings").onclick = () => openSettings();

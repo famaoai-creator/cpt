@@ -144,7 +144,7 @@ pub struct Request {
     pub autonomy: Option<String>,
 }
 
-fn rel_ok(p: &str) -> bool {
+pub(crate) fn rel_ok(p: &str) -> bool {
     let p = Path::new(p);
     !p.as_os_str().is_empty() && p.components().all(|c| matches!(c, Component::Normal(_)))
 }
@@ -152,7 +152,7 @@ fn rel_ok(p: &str) -> bool {
 /// The file `rel` of the kit in `dir`, refusing links that escape the kit's folder: what a
 /// kit brings is copied by content, and a link to a file outside would copy that file in.
 /// Links inside the kit's folder resolve there and are taken as the file they name.
-fn inside(dir: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn inside(dir: &Path, rel: &str) -> Result<PathBuf, String> {
     let p = dir.join(rel);
     let real = p.canonicalize().map_err(|e| format!("{rel}: {e}"))?;
     let home = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -316,7 +316,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
     Ok((k, info))
 }
 
-fn installed_dir(config: &Path, name: &str) -> PathBuf {
+pub(crate) fn installed_dir(config: &Path, name: &str) -> PathBuf {
     config.join(DIR).join(name)
 }
 
@@ -822,7 +822,7 @@ pub fn adopt(
     }))
 }
 
-fn load_installed(home: &Path) -> Result<(Kit, Value), crate::CptError> {
+pub(crate) fn load_installed(home: &Path) -> Result<(Kit, Value), crate::CptError> {
     let text = fs::read_to_string(home.join("kit.toml")).map_err(|_| crate::CptError::not_found(format!("no kit installed at {}", home.display())))?;
     let k = parse(&text)?;
     // Programs and declarations as installed.

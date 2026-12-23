@@ -44,6 +44,8 @@ pub const FRAME_CSP: &str =
 /// button is held), nothing else.
 pub const PERMISSIONS: &str = "microphone=(self), camera=(), geolocation=(), display-capture=()";
 const MAX_BODY: usize = 1 << 20;
+/// What a person gives to `cpt do` from the page: a document, not a recording.
+const MAX_DO_BODY: usize = 32 << 20;
 /// A spoken instruction (push-to-talk): 60 s of 16 kHz mono PCM16 and its header.
 const MAX_VOICE_BODY: usize = (16_000 * 2 * 60) + 4096;
 
@@ -141,7 +143,11 @@ fn read_request(s: &mut TcpStream) -> Result<Request, String> {
         }
     }
     let len: usize = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
-    let max = if target.split('?').next() == Some("/api/voice") { MAX_VOICE_BODY } else { MAX_BODY };
+    let max = match target.split('?').next() {
+        Some("/api/voice") => MAX_VOICE_BODY,
+        Some("/api/do") => MAX_DO_BODY,
+        _ => MAX_BODY,
+    };
     if len > max {
         return Err("body too large".into());
     }
@@ -758,6 +764,22 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Err(r) => return r,
             };
             mutate_setting(console, |c| if p.ends_with("adopt") { crate::flows::adopt(c, &b) } else { crate::flows::drop_file(c, &b) })
+        }
+        ("POST", "/api/do") => {
+            let (ask, file) = match crate::ask::request(&req.body) {
+                Ok(r) => r,
+                Err(e) => return err(400, e),
+            };
+            if ask.apply.is_some() {
+                return mutate_setting(console, |c| crate::ask::start(c, &ask, file));
+            }
+            match read() {
+                Ok(c) => match crate::ask::plan(&c, &ask, file) {
+                    Ok(v) => ok_json(v),
+                    Err(e) => err(409, e),
+                },
+                Err(r) => r,
+            }
         }
         ("GET", "/api/forms/available") => match read() {
             Ok(c) => match available_forms(&c) {
