@@ -202,6 +202,11 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
   cpt console grant --pid <pid> [--hours N] | revoke <grant> | list
                                            the person's console (cpt-console): at a terminal, the person lets
                                            the console that ran this act for them until it ends  [person]
+  cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--hours N]
+  cpt mcp grants | revoke <grant> | --compartment <c> | --all
+                                           issue, list or revoke scoped grants for external MCP clients
+                                           (never grants person authority)  [person]
+  cpt mcp --external                       serve an external MCP client using CPT_EXTERNAL_GRANT
 
 Programs built on cpt (registered by the person in <config>/ext/<name>.toml; crates/cpt-client):
   cpt store [--in <file>]                  a program's state (cpt.store/1, JSON on stdin): a key-value
@@ -1089,6 +1094,155 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             server.serve()?;
             Ok(ExitCode::SUCCESS)
         }
+        ["mcp", "--external"] => {
+            if env_session.is_some() || under_a_session() {
+                return Err(CptError::people_only("cpt mcp --external is for an external client outside cpt run"));
+            }
+            let state = state_dir().ok_or("HOME is not set")?;
+            let token = std::env::var(cpt::external::ENV).ok().filter(|t| !t.is_empty()).ok_or_else(|| {
+                CptError::usage(format!(
+                    "cpt mcp --external requires {} (issue one with: cpt mcp grant <compartment> --destination <name>)",
+                    cpt::external::ENV
+                ))
+            })?;
+            cpt::external::verify(&state, &token)?;
+            let server = cpt::mcp::ExternalServer { token, config_dir: config_dir(), state_dir: state };
+            server.serve()?;
+            Ok(ExitCode::SUCCESS)
+        }
+        ["mcp", "grant", compartment, rest @ ..] => {
+            people_only("cpt mcp grant", env_session.as_deref())?;
+            let mut destination: Option<&str> = None;
+            let mut role: Option<&str> = None;
+            let mut mode = cpt::external::Mode::Both;
+            let mut hours = cpt::external::DEFAULT_HOURS;
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                let val = it.next().ok_or_else(|| {
+                    CptError::usage("usage: cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--hours N]")
+                })?;
+                match *flag {
+                    "--destination" => destination = Some(*val),
+                    "--role" => role = Some(*val),
+                    "--mode" => mode = val.parse().map_err(CptError::usage)?,
+                    "--hours" => hours = val.parse().map_err(|_| CptError::usage("--hours takes a number"))?,
+                    other => return Err(CptError::usage(format!("unknown flag {other}"))),
+                }
+            }
+            let destination = destination.ok_or_else(|| {
+                CptError::usage("usage: cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--hours N]")
+            })?;
+            let root = root_of(None, &cwd)?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let id = cpt::CompartmentId::new(compartment)?;
+            let by = cpt::work::actor(true, None);
+            let (g, token) = cpt::external::grant(&root, &state, &id, destination, role, mode, hours, &by)?;
+            let exe = std::env::current_exe().map_err(|e| format!("cannot find the cpt binary: {e}"))?;
+            let direct_egress = cpt::run::compartments(&root)
+                .ok()
+                .and_then(|all| all.into_iter().find(|(c, _)| c == &id).map(|(_, d)| d))
+                .and_then(|d| cpt::label::read(&d).ok())
+                .map(|l| cpt::external::check_destination(&root, &l, role, destination, &cpt::Origin::new()).is_ok());
+            let note = match (direct_egress, mode) {
+                (Some(false), cpt::external::Mode::Tools) => Some(format!(
+                    "compartment '{id}' does not allow direct egress to '{destination}', and --mode tools omits delegate; add '{destination}' to allow or reissue with --mode both/delegate"
+                )),
+                (Some(false), _) => Some(format!(
+                    "direct tool egress to '{destination}' is currently refused by compartment '{id}'; Bridge 1 (delegate) can still run tasks inside cpt"
+                )),
+                _ => None,
+            };
+            let mut mcp_env = json!({ cpt::external::ENV: token });
+            if let Some(obj) = mcp_env.as_object_mut() {
+                for key in ["CPT_CONFIG_DIR", "CPT_STATE_DIR"] {
+                    if let Some(val) = std::env::var(key).ok().filter(|v| !v.is_empty()) {
+                        obj.insert(key.into(), json!(val));
+                    }
+                }
+            }
+            print_json(
+                "cpt.mcp-grant/1",
+                &json!({
+                    "grant": g.id,
+                    "token": token,
+                    "compartment": g.compartment,
+                    "destination": g.destination,
+                    "role": g.role,
+                    "mode": g.mode.as_str(),
+                    "root": g.root,
+                    "expires": g.expires,
+                    "direct_egress_allowed": direct_egress,
+                    "note": note,
+                    "mcp_config": {
+                        "command": exe,
+                        "args": ["mcp", "--external"],
+                        "env": mcp_env,
+                    },
+                }),
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        ["mcp", "revoke", "--all"] => {
+            people_only("cpt mcp revoke", env_session.as_deref())?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let by = cpt::work::actor(true, None);
+            let ids = cpt::external::revoke_matching(find_root(&cwd).as_deref(), &state, None, &by)?;
+            print_json("cpt.mcp-revoke/1", &json!({ "grant": "all", "revoked": !ids.is_empty(), "revoked_count": ids.len(), "revoked_ids": ids }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["mcp", "revoke", "--compartment", c] => {
+            people_only("cpt mcp revoke", env_session.as_deref())?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let id = cpt::CompartmentId::new(c)?;
+            let by = cpt::work::actor(true, None);
+            let ids = cpt::external::revoke_matching(find_root(&cwd).as_deref(), &state, Some(&id), &by)?;
+            print_json(
+                "cpt.mcp-revoke/1",
+                &json!({ "grant": format!("compartment:{id}"), "revoked": !ids.is_empty(), "revoked_count": ids.len(), "revoked_ids": ids }),
+            );
+            Ok(ExitCode::SUCCESS)
+        }
+        ["mcp", "revoke", id] => {
+            people_only("cpt mcp revoke", env_session.as_deref())?;
+            let state = state_dir().ok_or("HOME is not set")?;
+            let by = cpt::work::actor(true, None);
+            let gone = cpt::external::revoke(find_root(&cwd).as_deref(), &state, id, &by)?;
+            print_json("cpt.mcp-revoke/1", &json!({ "grant": id, "revoked": gone }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["mcp", "grants" | "list"] => {
+            if env_session.is_some() || under_a_session() {
+                return Err(CptError::people_only("cpt mcp grants is for the person, not an agent session"));
+            }
+            let state = state_dir().ok_or("HOME is not set")?;
+            let now_u64 = u64::try_from(cpt::clock::now_unix()).unwrap_or(0);
+            let items: Vec<serde_json::Value> = cpt::external::list(&state)
+                .into_iter()
+                .map(|g| {
+                    let direct_egress_allowed = cpt::run::compartments(&g.root)
+                        .ok()
+                        .and_then(|all| all.into_iter().find(|(c, _)| c == &g.compartment).map(|(_, d)| d))
+                        .and_then(|d| cpt::label::read(&d).ok())
+                        .map(|l| cpt::external::check_destination(&g.root, &l, g.role.as_deref(), &g.destination, &cpt::Origin::new()).is_ok());
+                    json!({
+                        "grant": g.id,
+                        "compartment": g.compartment,
+                        "destination": g.destination,
+                        "role": g.role,
+                        "mode": g.mode.as_str(),
+                        "root": g.root,
+                        "by": g.by,
+                        "created": g.created,
+                        "expires": g.expires,
+                        "expires_in_seconds": g.expires.saturating_sub(now_u64),
+                        "direct_egress_allowed": direct_egress_allowed,
+                    })
+                })
+                .collect();
+            print_json("cpt.mcp-grants/1", &json!({ "items": items }));
+            Ok(ExitCode::SUCCESS)
+        }
+        ["mcp", ..] => Err(usage_of(&["mcp"])),
         ["work", rest @ ..] => work_cmd(rest, &cwd, env_session.as_deref()),
         ["decisions", rest @ ..] => decisions_cmd(rest, &cwd, env_session.as_deref()),
         ["agenda", rest @ ..] => agenda_cmd(rest, &cwd, env_session.as_deref()),
@@ -1348,7 +1502,7 @@ fn hook_deadline() -> std::time::Duration {
 }
 
 fn person(env_session: Option<&str>) -> bool {
-    env_session.is_none() && !under_a_session() && operator_present()
+    env_session.is_none() && std::env::var_os(cpt::external::ENV).is_none() && !under_a_session() && operator_present()
 }
 
 fn operator_present() -> bool {

@@ -1,0 +1,1085 @@
+//! `cpt mcp --external`: an MCP server (stdio, JSON-RPC 2.0) for an external agent using a
+//! person-issued [`crate::external::Grant`].
+//!
+//! Two bridges share one server and one grant:
+//! * **Bridge 2 (scoped tools)**: `read`, `listen`, `list`, `search`, `inspect`,
+//!   `definitions`, `knowledge_health`, `decisions`, `raise_issue`, `propose_decision`,
+//!   `work_*`, and `act_request`. Every returned payload is treated as egress to
+//!   `grant.destination` and checked against the compartment label, optional role, and all
+//!   carried origin owners before it leaves cpt.
+//! * **Bridge 1 (confined delegation)**: `delegate` starts a task inside `cpt run` (where
+//!   CPT's hooks and provenance tracking apply) and gates the returned answer with origin
+//!   checks and cpt's `send` filter before anything returns to the external client.
+//!
+//! Always exposed: `scope_status` and read-only `do_plan`. Person authority, shell,
+//! terminals, talk tools, hosted connectors, label proposals and extension proposals are
+//! never offered here.
+
+use super::{inspect_bytes, pretty};
+use crate::external::{self, Grant};
+use crate::hook::Who;
+use crate::label::{CompartmentId, Label};
+use crate::origin::{Origin, Source};
+use crate::perceive::{self, Verb};
+use crate::work::{self, Criterion};
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const MAX_DELEGATE_TASK_BYTES: usize = 64 << 10;
+const MAX_PERCEIVE_OUTPUT_BYTES: usize = 256 * 1024;
+
+pub struct ExternalServer {
+    pub token: String,
+    pub config_dir: Option<PathBuf>,
+    pub state_dir: PathBuf,
+}
+
+struct Live {
+    grant: Grant,
+    dir: PathBuf,
+    label: Label,
+}
+
+fn tool(name: &str, description: &str, props: Value, required: &[&str]) -> Value {
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": { "type": "object", "properties": props, "required": required },
+    })
+}
+
+impl ExternalServer {
+    fn live(&self) -> Result<Live, String> {
+        let grant = external::verify(&self.state_dir, &self.token)?;
+        let dir = crate::run::compartments(&grant.root)?
+            .into_iter()
+            .find(|(id, _)| id == &grant.compartment)
+            .map(|(_, d)| d)
+            .ok_or_else(|| format!("compartment '{}' is not in {}", grant.compartment, grant.root.display()))?;
+        let label = crate::label::read(&dir)?;
+        Ok(Live { grant, dir, label })
+    }
+
+    fn actor(g: &Grant) -> String {
+        format!("external:{}:{}", g.id, g.destination)
+    }
+
+    fn place(live: &Live) -> work::Place {
+        work::Place { compartment: live.grant.compartment.clone(), dir: live.dir.clone(), root: live.grant.root.clone() }
+    }
+
+    fn audit(&self, live: &Live, tool_name: &str, access: &str, allowed: bool, reason: Option<&str>, extra: Value) -> Result<(), String> {
+        let mut event = json!({
+            "tool": tool_name,
+            "access": access,
+            "grant": live.grant.id,
+            "destination": live.grant.destination,
+            "compartment": live.grant.compartment,
+            "role": live.grant.role,
+            "allowed": allowed,
+            "reason": reason,
+        });
+        if let (Some(dst), Value::Object(src)) = (event.as_object_mut(), extra) {
+            for (k, v) in src {
+                dst.entry(k).or_insert(v);
+            }
+        }
+        crate::audit::append(&live.grant.root, &event).map_err(|e| format!("audit log unavailable, so the call is refused: {e}"))?;
+        Ok(())
+    }
+
+    fn require_egress(&self, live: &Live, tool_name: &str, origins: &Origin) -> Result<(), String> {
+        match external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, origins) {
+            Ok(()) => Ok(()),
+            Err(why) => {
+                let msg = if live.grant.mode.allows_delegate() {
+                    format!("{why}. Direct tool output cannot be sent to '{}'; use delegate to run the task inside cpt instead", live.grant.destination)
+                } else {
+                    format!("{why}. Direct tool output cannot be sent to '{}'", live.grant.destination)
+                };
+                let _ = self.audit(live, tool_name, "egress", false, Some(&msg), json!({ "derived_from": origins }));
+                Err(msg)
+            }
+        }
+    }
+
+    fn role_read_only(&self, live: &Live) -> Result<bool, String> {
+        let Some(r) = &live.grant.role else { return Ok(false) };
+        let role = live.label.role(r)?;
+        Ok(role.write.as_ref().is_some_and(Vec::is_empty))
+    }
+
+    fn role_allows_write(&self, live: &Live, target: &Path) -> Result<bool, String> {
+        let Some(r) = &live.grant.role else { return Ok(true) };
+        Ok(live.label.role(r)?.writes(&live.dir, target))
+    }
+
+    fn delegate_llms(&self, live: &Live, requested_role: Option<&str>) -> Result<Vec<String>, String> {
+        let Some(config) = self.config_dir.as_deref() else { return Ok(Vec::new()) };
+        let connections = crate::connect::Connections::load(config)?;
+        let allowed = connections.resolve(&live.label)?;
+        let role = match requested_role {
+            Some(r) => Some(live.label.role(r)?),
+            None => None,
+        };
+        let mut out = Vec::new();
+        for (name, kind) in allowed {
+            if !matches!(kind, crate::connect::Kind::Llm { .. }) {
+                continue;
+            }
+            if role.is_some_and(|r| !r.allows(&name, true)) {
+                continue;
+            }
+            if crate::adapter::resolve(&kind, config).is_ok_and(|a| a.ask(None).is_some()) {
+                out.push(name);
+            }
+        }
+        Ok(out)
+    }
+
+    fn instructions(&self) -> String {
+        match self.live() {
+            Ok(live) => {
+                let g = &live.grant;
+                let egress = match external::check_destination(&g.root, &live.label, g.role.as_deref(), &g.destination, &Origin::new()) {
+                    Ok(()) => format!(
+                        "Direct tool egress to '{}' is currently allowed by compartment '{}' (origin tags are still checked per file).",
+                        g.destination, g.compartment
+                    ),
+                    Err(why) => format!("Direct tool egress to '{}' is currently refused ({why}).", g.destination),
+                };
+                format!(
+                    "External client bridge for compartment '{}' (grant '{}', destination '{}', mode '{}'). \
+                     {egress} \
+                     Use scope_status to inspect permissions and do_plan to plan work without changing files. \
+                     When direct egress is refused and mode allows delegation, use delegate to run tasks inside cpt's confined session; \
+                     answers carrying disallowed origins or held by the send filter are withheld. \
+                     This bridge never carries person authority (no shell, terminals, talk, label changes, or approvals).",
+                    g.compartment,
+                    g.id,
+                    g.destination,
+                    g.mode.as_str(),
+                )
+            }
+            Err(e) => format!("cpt external MCP bridge is unavailable: {e}"),
+        }
+    }
+
+    fn tool_list(&self) -> Result<Value, String> {
+        let live = self.live()?;
+        let path = json!({ "type": "string", "description": "file path, relative to the compartment folder or absolute" });
+        let id = json!({ "type": "string", "description": "work id, such as w1" });
+        let note = json!({ "type": "string" });
+        let list = json!({ "type": "array", "items": { "type": "string" } });
+        let mut out = vec![
+            tool(
+                "scope_status",
+                "Inspect this external client grant: compartment, destination, role, mode, expiry, whether direct egress is allowed, and available delegation LLMs.",
+                json!({}),
+                &[],
+            ),
+            tool(
+                "do_plan",
+                "Read-only cpt do planning locked to this grant's compartment. Returns cpt.do/1 JSON with stage and plan_sha256 without changing any files.",
+                json!({
+                    "what": { "type": "string", "description": "what you want done" },
+                    "file": { "type": "string", "description": "optional file inside this compartment" },
+                    "task": { "type": "string", "description": "optional task id from the shelf" },
+                    "llm": { "type": "string", "description": "optional LLM connection name" },
+                    "lang": { "type": "string", "enum": ["ja", "en"] }
+                }),
+                &[],
+            ),
+        ];
+        if live.grant.mode.allows_delegate() {
+            out.push(tool(
+                "delegate",
+                "Run a task inside cpt's confined agent session (cpt run) for this compartment and return its status and facts. The returned answer is withheld if it carries origins disallowed for this destination or is held by cpt's send filter.",
+                json!({
+                    "task": { "type": "string", "description": "task prompt for the compartment's agent (at most 64 KiB)" },
+                    "llm": { "type": "string", "description": "optional LLM connection allowed by the compartment" },
+                    "role": { "type": "string", "description": "optional role defined in the compartment label (cannot override a role pinned by the grant)" },
+                    "model": { "type": "string" },
+                    "effort": { "type": "string" },
+                    "resume": { "type": "string", "description": "conversation id from a previous delegate call" },
+                    "timeout_seconds": { "type": "integer", "description": "10 to 600, default 300" }
+                }),
+                &["task"],
+            ));
+        }
+        if live.grant.mode.allows_tools() {
+            out.extend([
+                tool(
+                    "read",
+                    "Text of a document or image (PDF, Word, PowerPoint, Excel, HTML, text; images by OCR). Returning the text is gated as egress to this grant's destination.",
+                    json!({ "path": path }),
+                    &["path"],
+                ),
+                tool(
+                    "listen",
+                    "Transcript of an audio or video file. Returning the transcript is gated as egress to this grant's destination.",
+                    json!({ "path": path }),
+                    &["path"],
+                ),
+                tool(
+                    "list",
+                    "List visible files and folders under a readable directory in this compartment (depth 1-8, default 3). Gated as egress to this grant's destination.",
+                    json!({ "path": path, "depth": { "type": "integer" } }),
+                    &[],
+                ),
+                tool(
+                    "search",
+                    "Bounded literal search within this compartment's visible files. Returns up to 40 snippets if egress to this grant's destination is allowed for the scope and matched files.",
+                    json!({ "path": path, "query": note }),
+                    &["path", "query"],
+                ),
+                tool(
+                    "inspect",
+                    "Metadata of a file in this compartment (bytes, sha256, BOM, UTF-8 validity, line endings) without its text. Gated as egress to this grant's destination.",
+                    json!({ "path": path }),
+                    &["path"],
+                ),
+                tool(
+                    "definitions",
+                    "Read typed definitions installed in this compartment or common. Gated as egress to this grant's destination.",
+                    json!({
+                        "type": { "type": "string", "description": "cpt.<type>/<version>" },
+                        "name": { "type": "string" },
+                        "compartment": { "type": "string", "description": "this compartment (default) or common" }
+                    }),
+                    &[],
+                ),
+                tool(
+                    "knowledge_health",
+                    "Knowledge health and hygiene summary for this compartment. Gated as egress to this grant's destination.",
+                    json!({}),
+                    &[],
+                ),
+                tool(
+                    "decisions",
+                    "Read this compartment's decisions ledger (folded or one issue's history). Gated as egress to this grant's destination including any carried origins.",
+                    json!({
+                        "case": { "type": "string" },
+                        "issue": { "type": "string" },
+                        "as_of": { "type": "string" },
+                        "known_at": { "type": "string" }
+                    }),
+                    &[],
+                ),
+                tool(
+                    "raise_issue",
+                    "Raise an issue in this compartment's decisions ledger (does not decide it).",
+                    json!({ "case": { "type": "string" }, "title": { "type": "string" }, "subject": { "type": "string" }, "ref": { "type": "string" } }),
+                    &["case", "title"],
+                ),
+                tool(
+                    "propose_decision",
+                    "Propose a value for an issue in this compartment's decisions ledger (only a person or rule decides).",
+                    json!({ "case": { "type": "string" }, "issue": { "type": "string" }, "value": { "description": "text or JSON" }, "reason": { "type": "string" } }),
+                    &["case", "issue", "value", "reason"],
+                ),
+                tool("work_list", "List work items in this compartment.", json!({}), &[]),
+                tool("work_show", "Show one work item with its criteria and evidence.", json!({ "id": id }), &["id"]),
+                tool(
+                    "work_open",
+                    "Open a work item in this compartment with goal and acceptance criteria.",
+                    json!({ "goal": { "type": "string" }, "artifacts": list, "checks": list, "asks": list }),
+                    &["goal"],
+                ),
+                tool(
+                    "work_evidence",
+                    "Record evidence for an artifact criterion (cpt hashes the file itself).",
+                    json!({ "id": id, "criterion": { "type": "integer" }, "note": note }),
+                    &["id", "criterion"],
+                ),
+                tool(
+                    "work_deliver",
+                    "Deliver a work item for review (only a person or rule reviews it).",
+                    json!({ "id": id, "note": note }),
+                    &["id"],
+                ),
+                tool(
+                    "act_request",
+                    "Request a declared connector write under this compartment's normal policy decision (inline only when a live rule allows; otherwise deferred for review).",
+                    json!({
+                        "connection": { "type": "string" },
+                        "tool": { "type": "string" },
+                        "args": { "type": "object" },
+                        "matter": { "type": "string" }
+                    }),
+                    &["connection", "tool"],
+                ),
+                tool(
+                    "agenda",
+                    "Read this compartment's agenda (due dates, events, reminders, and expiries). Gated as egress to this grant's destination.",
+                    json!({ "all": { "type": "boolean", "description": "include done and cancelled items" } }),
+                    &[],
+                ),
+            ]);
+            if !live.label.channel.is_empty() && !self.role_read_only(&live).unwrap_or(false) {
+                let names: Vec<String> = live
+                    .label
+                    .channel
+                    .iter()
+                    .map(|(n, c)| {
+                        let to: std::collections::BTreeSet<&String> = c.to.iter().chain(&c.listen).collect();
+                        format!("{n} (to: {})", to.into_iter().cloned().collect::<Vec<_>>().join(", "))
+                    })
+                    .collect();
+                out.push(tool(
+                    "send",
+                    &format!(
+                        "Draft an envelope to be sent on one of this compartment's channels: {}. Give text or file (one of them). Nothing is sent immediately: cpt delivers it when the person or a send rule decides.",
+                        names.join("; ")
+                    ),
+                    json!({
+                        "channel": { "type": "string", "enum": live.label.channel.keys().collect::<Vec<_>>() },
+                        "to": { "type": "string", "description": "where on the channel, as listed" },
+                        "text": { "type": "string" },
+                        "file": { "type": "string" },
+                        "thread": { "type": "string", "description": "optional thread id to reply in" }
+                    }),
+                    &["channel", "to"],
+                ));
+            }
+        }
+        Ok(Value::Array(out))
+    }
+
+    fn call(&self, name: &str, a: &Value) -> Result<String, String> {
+        let live = self.live()?;
+        let (label, phase) = crate::expiry::of(&live.grant.root, &live.grant.compartment)?;
+        if name == "scope_status" {
+            if !matches!(phase, cpt_core::expiry::Phase::Open | cpt_core::expiry::Phase::Grace) {
+                return Err(format!("compartment '{}' is {} (closed to external tools)", live.grant.compartment, phase.as_str()));
+            }
+        } else {
+            crate::expiry::allows(&label, phase, crate::expiry::Use::Tool(name))?;
+        }
+        let s = |k: &str| a[k].as_str().ok_or_else(|| format!("missing '{k}'"));
+        let strings =
+            |k: &str| -> Vec<String> { a[k].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
+        match name {
+            "scope_status" => self.scope_status(&live, phase),
+            "do_plan" => self.do_plan(&live, a),
+            "delegate" => {
+                if !live.grant.mode.allows_delegate() {
+                    let msg = format!("grant '{}' (mode '{}') does not allow delegate", live.grant.id, live.grant.mode.as_str());
+                    let _ = self.audit(&live, "delegate", "delegate", false, Some(&msg), json!({}));
+                    return Err(msg);
+                }
+                self.delegate(&live, a)
+            }
+            "read" | "listen" | "list" | "search" | "inspect" | "definitions" | "knowledge_health" | "decisions" | "raise_issue" | "propose_decision"
+            | "work_list" | "work_show" | "work_open" | "work_evidence" | "work_deliver" | "act_request" | "agenda" | "send" => {
+                if !live.grant.mode.allows_tools() {
+                    let msg = format!("grant '{}' (mode '{}') does not allow tool '{name}'", live.grant.id, live.grant.mode.as_str());
+                    let _ = self.audit(&live, name, "external-tool", false, Some(&msg), json!({}));
+                    return Err(msg);
+                }
+                match name {
+                    "read" | "listen" => self.perceive(&live, name, s("path")?),
+                    "list" => self.list(&live, a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
+                    "search" => self.search(&live, s("path")?, s("query")?),
+                    "inspect" => self.inspect(&live, s("path")?),
+                    "definitions" => self.definitions(&live, a),
+                    "knowledge_health" => {
+                        self.require_egress(&live, "knowledge_health", &Origin::new())?;
+                        let v = crate::knowledge::health_with_proposals(
+                            &live.grant.root,
+                            Some(&self.state_dir),
+                            std::slice::from_ref(&live.grant.compartment),
+                            crate::clock::now_unix(),
+                        )?;
+                        self.audit(&live, "knowledge_health", "read", true, None, json!({}))?;
+                        Ok(pretty(&v))
+                    }
+                    "decisions" => self.decisions(&live, a),
+                    "raise_issue" => {
+                        if self.role_read_only(&live)? {
+                            let msg = "this grant's role is read-only and cannot raise issues".to_owned();
+                            let _ = self.audit(&live, "raise_issue", "write", false, Some(&msg), json!({}));
+                            return Err(msg);
+                        }
+                        let by = Self::actor(&live.grant);
+                        let i =
+                            crate::ledger::raise(&Self::place(&live), s("case")?, s("title")?, a["subject"].as_str(), a["ref"].as_str(), &by, Origin::new())?;
+                        self.audit(&live, "raise_issue", "write", true, None, json!({ "case": s("case")?, "issue": i }))?;
+                        Ok(format!("raised {i}"))
+                    }
+                    "propose_decision" => {
+                        if self.role_read_only(&live)? {
+                            let msg = "this grant's role is read-only and cannot propose decisions".to_owned();
+                            let _ = self.audit(&live, "propose_decision", "write", false, Some(&msg), json!({}));
+                            return Err(msg);
+                        }
+                        let v = match &a["value"] {
+                            Value::String(t) => crate::ledger::value(t)?,
+                            Value::Null => return Err("missing 'value'".into()),
+                            other => crate::ledger::value(&other.to_string())?,
+                        };
+                        let by = Self::actor(&live.grant);
+                        let id = crate::ledger::propose(&Self::place(&live), s("case")?, s("issue")?, v, Some(s("reason")?), &by, Origin::new())?;
+                        self.audit(&live, "propose_decision", "write", true, None, json!({ "case": s("case")?, "issue": s("issue")?, "proposal": id }))?;
+                        Ok(format!("proposed as {id}: it waits for a person or rule"))
+                    }
+                    "work_list" => {
+                        self.require_egress(&live, "work_list", &Origin::new())?;
+                        let works = work::load(&live.grant.root, &live.grant.compartment)?;
+                        let rows: Vec<Value> = works.values().map(|w| json!({ "id": w.id, "status": w.status, "goal": w.goal })).collect();
+                        self.audit(&live, "work_list", "read", true, None, json!({}))?;
+                        Ok(pretty(&rows))
+                    }
+                    "work_show" => {
+                        self.require_egress(&live, "work_show", &Origin::new())?;
+                        let w = work::show(&Self::place(&live), s("id")?)?;
+                        self.audit(&live, "work_show", "read", true, None, json!({ "work": s("id")? }))?;
+                        Ok(pretty(&w))
+                    }
+                    "work_open" => {
+                        if self.role_read_only(&live)? {
+                            let msg = "this grant's role is read-only and cannot open work items".to_owned();
+                            let _ = self.audit(&live, "work_open", "write", false, Some(&msg), json!({}));
+                            return Err(msg);
+                        }
+                        let artifacts = strings("artifacts");
+                        for art in &artifacts {
+                            let target = crate::locate::locate(Path::new(art), &live.dir)?;
+                            if !self.role_allows_write(&live, &target.path)? {
+                                let msg = format!("role does not allow writing {}", target.path.display());
+                                let _ = self.audit(&live, "work_open", "write", false, Some(&msg), json!({}));
+                                return Err(msg);
+                            }
+                        }
+                        let mut c: Vec<Criterion> = artifacts.into_iter().map(|p| Criterion::Artifact(p.into())).collect();
+                        c.extend(strings("checks").into_iter().map(Criterion::Check));
+                        c.extend(strings("asks").into_iter().map(Criterion::Ask));
+                        let by = Self::actor(&live.grant);
+                        let id = work::open(&Self::place(&live), s("goal")?, c, &by)?;
+                        self.audit(&live, "work_open", "write", true, None, json!({ "work": id }))?;
+                        Ok(format!("opened {id}"))
+                    }
+                    "work_evidence" => {
+                        if self.role_read_only(&live)? {
+                            let msg = "this grant's role is read-only and cannot record work evidence".to_owned();
+                            let _ = self.audit(&live, "work_evidence", "write", false, Some(&msg), json!({}));
+                            return Err(msg);
+                        }
+                        let id = s("id")?;
+                        let i = a["criterion"].as_u64().ok_or("missing 'criterion'")? as usize;
+                        let place = Self::place(&live);
+                        let shown = work::show(&place, id)?;
+                        if let Some(Criterion::Artifact(p)) = shown.criteria.get(i) {
+                            let target = crate::locate::locate(p, &live.dir)?;
+                            if !self.role_allows_write(&live, &target.path)? {
+                                let msg = format!("role does not allow writing {}", target.path.display());
+                                let _ = self.audit(&live, "work_evidence", "write", false, Some(&msg), json!({ "work": id, "criterion": i }));
+                                return Err(msg);
+                            }
+                        }
+                        let by = Self::actor(&live.grant);
+                        let e = work::evidence(&place, id, i, a["note"].as_str().unwrap_or(""), &by)?;
+                        self.audit(&live, "work_evidence", "write", true, None, json!({ "work": id, "criterion": i }))?;
+                        Ok(pretty(&e))
+                    }
+                    "work_deliver" => {
+                        if self.role_read_only(&live)? {
+                            let msg = "this grant's role is read-only and cannot deliver work".to_owned();
+                            let _ = self.audit(&live, "work_deliver", "write", false, Some(&msg), json!({}));
+                            return Err(msg);
+                        }
+                        let id = s("id")?;
+                        let by = Self::actor(&live.grant);
+                        work::deliver(&Self::place(&live), id, a["note"].as_str().unwrap_or(""), &by)?;
+                        self.audit(&live, "work_deliver", "write", true, None, json!({ "work": id }))?;
+                        Ok(format!("{id} delivered; a person reviews it with: cpt work review {id}"))
+                    }
+                    "act_request" => self.act_request(&live, a),
+                    "agenda" => self.agenda(&live, a),
+                    "send" => self.send(&live, a),
+                    _ => unreachable!(),
+                }
+            }
+            other => Err(format!("unknown tool {other}")),
+        }
+    }
+
+    fn scope_status(&self, live: &Live, phase: cpt_core::expiry::Phase) -> Result<String, String> {
+        let egress = external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, &Origin::new());
+        let delegate_llms =
+            if live.grant.mode.allows_delegate() { self.delegate_llms(live, live.grant.role.as_deref()).unwrap_or_default() } else { Vec::new() };
+        let expiry_notice = crate::clock::today(&live.grant.root).ok().and_then(|today| crate::expiry::notice(&live.label, &today));
+        let held = crate::autonomy::held(&self.state_dir, &[format!("compartment:{}", live.grant.compartment)])?.map(|h| h.reason);
+        let read_only_role = self.role_read_only(live).unwrap_or(false);
+        let now_u64 = u64::try_from(crate::clock::now_unix()).unwrap_or(0);
+        let channels: Vec<&String> = live.label.channel.keys().collect();
+        self.audit(live, "scope_status", "read", true, None, json!({}))?;
+        Ok(pretty(&json!({
+            "grant": live.grant.id,
+            "compartment": live.grant.compartment,
+            "destination": live.grant.destination,
+            "role": live.grant.role,
+            "mode": live.grant.mode.as_str(),
+            "phase": phase.as_str(),
+            "held": held,
+            "read_only_role": read_only_role,
+            "expires": live.grant.expires,
+            "expires_in_seconds": live.grant.expires.saturating_sub(now_u64),
+            "channels": channels,
+            "direct_egress_allowed": egress.is_ok(),
+            "direct_egress_reason": egress.err(),
+            "delegate_allowed": live.grant.mode.allows_delegate(),
+            "delegate_llms": delegate_llms,
+            "expiry_notice": expiry_notice,
+        })))
+    }
+
+    fn do_plan(&self, live: &Live, a: &Value) -> Result<String, String> {
+        let config = self.config_dir.as_deref().ok_or("cpt mcp --external needs its config dir")?;
+        let home = cpt_client::env::home().ok_or("HOME is not set")?;
+        let exe = std::env::current_exe().ok();
+        let file = match a["file"].as_str().filter(|f| !f.is_empty()) {
+            None => None,
+            Some(f) => {
+                let (target, d) = crate::access::judge(Some(&live.grant.compartment), cpt_adapter::Access::Read, Path::new(f), &live.dir)?;
+                if !d.allowed || target.location.compartment() != Some(&live.grant.compartment) || target.location.root() != Some(live.grant.root.as_path()) {
+                    let msg = format!("do_plan accepts files inside compartment '{}' only", live.grant.compartment);
+                    let _ = self.audit(live, "do_plan", "read", false, Some(&msg), json!({ "path": target.path }));
+                    return Err(msg);
+                }
+                Some(target.path)
+            }
+        };
+        let what = a["what"].as_str().unwrap_or_default().to_owned();
+        let ja = match a["lang"].as_str() {
+            Some("ja") => true,
+            Some("en") => false,
+            Some(other) => return Err(format!("invalid lang {other:?}: expected ja or en")),
+            None => what.chars().any(|c| ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{4e00}'..='\u{9fff}').contains(&c)),
+        };
+        let env = crate::start::Env {
+            root: Some(live.grant.root.clone()),
+            cwd: live.dir.clone(),
+            shelves: crate::start::shelves(&home, exe.as_deref()),
+            config: config.to_path_buf(),
+            state: self.state_dir.clone(),
+            home,
+            exe,
+            ja,
+        };
+        let ask = crate::start::Ask {
+            what,
+            file,
+            task: a["task"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+            compartment: Some(live.grant.compartment.to_string()),
+            llm: a["llm"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+        };
+        let plan = crate::start::plan(&env, &ask).map_err(|e| e.to_string())?;
+        self.audit(live, "do_plan", "read", true, None, json!({ "stage": plan.stage() }))?;
+        Ok(pretty(&plan.answer))
+    }
+
+    fn delegate(&self, live: &Live, a: &Value) -> Result<String, String> {
+        let config = self.config_dir.as_deref().ok_or("cpt mcp --external needs its config dir")?;
+        let task = a["task"].as_str().ok_or("missing 'task'")?;
+        if task.trim().is_empty() || task.len() > MAX_DELEGATE_TASK_BYTES {
+            return Err(format!("task must be non-empty and at most {} KiB", MAX_DELEGATE_TASK_BYTES >> 10));
+        }
+        let me = &live.grant.compartment;
+        if let Some(h) = crate::autonomy::held(&self.state_dir, &[format!("compartment:{me}")])? {
+            let msg = format!("compartment '{me}' is held ({})", h.reason);
+            let _ = self.audit(live, "delegate", "delegate", false, Some(&msg), json!({}));
+            return Err(msg);
+        }
+        let requested_role = a["role"].as_str().filter(|r| !r.is_empty());
+        let effective_role = match (&live.grant.role, requested_role) {
+            (Some(gr), Some(req)) if gr != req => {
+                let msg = format!("grant '{}' pins role '{gr}'; cannot delegate as '{req}'", live.grant.id);
+                let _ = self.audit(live, "delegate", "delegate", false, Some(&msg), json!({}));
+                return Err(msg);
+            }
+            (Some(gr), _) => Some(gr.as_str()),
+            (None, Some(req)) => {
+                if req.contains(':') {
+                    let msg = format!("invalid role {req:?}: use a role name defined in compartment '{me}'");
+                    let _ = self.audit(live, "delegate", "delegate", false, Some(&msg), json!({}));
+                    return Err(msg);
+                }
+                live.label.role(req)?;
+                Some(req)
+            }
+            (None, None) => None,
+        };
+        let requested_llm = a["llm"].as_str().filter(|l| !l.is_empty());
+        let (chosen_llm, adapter) = crate::ask::agent_for(&live.dir, config, requested_llm, effective_role).map_err(|e| e.to_string())?;
+        let exe = crate::ask::exe()?;
+        let timeout_secs = a["timeout_seconds"].as_u64().unwrap_or(300).clamp(10, 600);
+        let ext_ref = format!("external:{}", live.grant.id);
+        let tasks = vec![task.to_owned()];
+        let req = crate::ask::Request {
+            cpt_exe: &exe,
+            cwd: &live.dir,
+            llm: Some(&chosen_llm),
+            model: a["model"].as_str().filter(|s| !s.is_empty()),
+            effort: a["effort"].as_str().filter(|s| !s.is_empty()),
+            role: effective_role,
+            ext_ref: Some(&ext_ref),
+            carries: &[],
+            adapter: &*adapter,
+            resume: a["resume"].as_str().filter(|s| !s.is_empty()),
+            tasks: &tasks,
+            turn_timeout: Duration::from_secs(timeout_secs),
+            state_dir: Some(&self.state_dir),
+            peer_of: None,
+            delegated_by: None,
+            cancel: None,
+        };
+        let asked = crate::ask::ask_streaming(&req, None, &mut |_| {})?;
+        let turn = asked.turns.first();
+        let raw_answer = turn.map(|t| t.answer.as_str()).unwrap_or("");
+        let turn_error = turn.and_then(|t| t.error.clone());
+
+        // Outbound disclosure gate: origins first, then cpt's send filter.
+        let blocked_origins = external::check_origins_for_destination(&live.grant.root, me, &live.grant.destination, &asked.facts.derived_from)?;
+        let (answer_out, answer_withheld, withheld_reason, filter_verdict, findings) = if !blocked_origins.is_empty() {
+            (
+                Value::Null,
+                true,
+                Some(format!("answer carries data from {} which does not allow egress to '{}'", blocked_origins.join(", "), live.grant.destination)),
+                Value::Null,
+                json!([]),
+            )
+        } else {
+            let outcome = crate::filter::check(
+                &live.grant.root,
+                config,
+                &self.state_dir,
+                me,
+                "send",
+                raw_answer.as_bytes(),
+                json!({ "tool": "external_delegate", "grant": live.grant.id, "destination": live.grant.destination, "run": asked.run }),
+            )?;
+            if outcome.verdict >= crate::filter::Verdict::Hold {
+                (Value::Null, true, Some(format!("answer withheld by send filter ({:?})", outcome.verdict)), json!(outcome.verdict), json!(outcome.findings))
+            } else {
+                (json!(raw_answer), false, None, json!(outcome.verdict), json!(outcome.findings))
+            }
+        };
+
+        self.audit(
+            live,
+            "delegate",
+            "delegate",
+            true,
+            withheld_reason.as_deref(),
+            json!({
+                "run": asked.run,
+                "llm": asked.llm,
+                "effective_role": effective_role,
+                "answer_withheld": answer_withheld,
+                "derived_from": asked.facts.derived_from,
+            }),
+        )?;
+
+        Ok(pretty(&json!({
+            "run": asked.run,
+            "llm": asked.llm,
+            "conversation": asked.conversation,
+            "error": turn_error,
+            "answer": answer_out,
+            "answer_withheld": answer_withheld,
+            "withheld_reason": withheld_reason,
+            "filter_verdict": filter_verdict,
+            "findings": findings,
+            "facts": asked.facts,
+        })))
+    }
+
+    fn perceive(&self, live: &Live, name: &str, path: &str) -> Result<String, String> {
+        let me = &live.grant.compartment;
+        let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &live.dir)?;
+        if !d.allowed || matches!(target.location, crate::locate::Location::Unmanaged) {
+            let reason = if d.allowed { format!("{} is outside the managed tree", target.path.display()) } else { d.reason };
+            let _ = self.audit(live, name, "read", false, Some(&reason), json!({ "path": target.path }));
+            return Err(reason);
+        }
+        let mut origins = d.origin;
+        if let (Some(agreement), Some(owner)) = (d.agreement, target.location.compartment()) {
+            origins.insert(Source { owner: owner.clone(), agreement });
+        }
+        self.require_egress(live, name, &origins)?;
+        let verb: Verb = name.parse()?;
+        let who = Who { agent_session: None, run: None, session: Some(me) };
+        let env = perceive::Env { config_dir: self.config_dir.as_deref(), state_dir: &self.state_dir };
+        let pick = perceive::Pick::default();
+        let acted = perceive::act(verb, Path::new(path), None, &live.dir, &who, &env, &pick).map_err(|e| e.to_string())?;
+        self.audit(live, name, "read", true, None, json!({ "path": target.path, "derived_from": origins }))?;
+        let mut text = String::new();
+        for p in &acted.results {
+            let runs = if p.builtin { "on this machine" } else { "a connection the label allows" };
+            text.push_str(&format!("[engine: {} ({runs})]\n{}\n", p.engine, p.text));
+        }
+        for f in &acted.failed {
+            text.push_str(&format!("[engine {} failed: {}]\n", f.engine, f.why));
+        }
+        let mut text = text.trim_end().to_owned();
+        if text.len() > MAX_PERCEIVE_OUTPUT_BYTES {
+            let mut cut = MAX_PERCEIVE_OUTPUT_BYTES;
+            while !text.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            text.truncate(cut);
+            text.push_str("\n[... truncated at 256 KiB]");
+        }
+        Ok(text)
+    }
+
+    fn list(&self, live: &Live, path: &str, depth: u64) -> Result<String, String> {
+        const MAX_ENTRIES: usize = 500;
+        let me = &live.grant.compartment;
+        let depth = depth.clamp(1, 8) as usize;
+        let mut cache = crate::access::JudgeCache::load(&live.grant.root)?;
+        let (top, d) = cache.judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &live.dir)?;
+        if !d.allowed {
+            self.audit(live, "list", "read", false, Some(&d.reason), json!({ "path": top.path }))?;
+            return Err(d.reason);
+        }
+        let mut top_origins = d.origin;
+        if let (Some(agreement), Some(owner)) = (d.agreement, top.location.compartment()) {
+            top_origins.insert(Source { owner: owner.clone(), agreement });
+        }
+        self.require_egress(live, "list", &top_origins)?;
+        if !top.path.is_dir() {
+            return Err(format!("{} is not a folder: read it with read", top.path.display()));
+        }
+        let mut out: Vec<String> = Vec::new();
+        let (mut skipped, mut hidden, mut truncated) = (0usize, 0usize, false);
+        let mut stack = vec![(top.path.clone(), 0usize)];
+        while let Some((dir, level)) = stack.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let mut entries: Vec<_> = entries.flatten().collect();
+            entries.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+            for e in entries {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with('.') {
+                    continue;
+                }
+                let p = e.path();
+                let rel = p.strip_prefix(&top.path).unwrap_or(&p).display().to_string();
+                let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                let entry_allowed = |cache: &mut crate::access::JudgeCache, target: &Path| -> bool {
+                    let Ok((resolved, d)) = cache.judge(Some(me), cpt_adapter::Access::Read, target, &live.dir) else {
+                        return false;
+                    };
+                    if !d.allowed {
+                        return false;
+                    }
+                    let mut origins = d.origin;
+                    if let (Some(agreement), Some(owner)) = (d.agreement, resolved.location.compartment()) {
+                        origins.insert(Source { owner: owner.clone(), agreement });
+                    }
+                    external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, &origins).is_ok()
+                };
+                if meta.is_dir() {
+                    if !entry_allowed(&mut cache, &p) {
+                        skipped += 1;
+                        continue;
+                    }
+                    out.push(format!("{rel}/"));
+                    if level + 1 < depth {
+                        stack.push((p, level + 1));
+                    }
+                } else if meta.is_file() {
+                    if entry_allowed(&mut cache, &p) {
+                        out.push(format!("{rel}  ({} bytes)", meta.len()));
+                    } else {
+                        hidden += 1;
+                    }
+                }
+                if out.len() >= MAX_ENTRIES {
+                    break;
+                }
+            }
+            if out.len() >= MAX_ENTRIES {
+                truncated = true;
+                break;
+            }
+        }
+        self.audit(live, "list", "read", true, None, json!({ "path": top.path, "derived_from": top_origins }))?;
+        out.sort();
+        let mut text = format!("{}:\n{}", top.path.display(), out.join("\n"));
+        if out.is_empty() {
+            text.push_str("(empty)");
+        }
+        if truncated {
+            text.push_str(&format!("\n(stopped at {MAX_ENTRIES} entries: list a folder further down)"));
+        }
+        if skipped > 0 {
+            text.push_str(&format!("\n({skipped} folder(s) you may not read are left out)"));
+        }
+        if hidden > 0 {
+            text.push_str(&format!("\n({hidden} file(s) you may not read are left out)"));
+        }
+        Ok(text)
+    }
+
+    fn search(&self, live: &Live, path: &str, query: &str) -> Result<String, String> {
+        self.require_egress(live, "search", &Origin::new())?;
+        let (text, origins) = super::search::search_in(&live.grant.root, &live.dir, &live.grant.compartment, None, Some(&live.grant.id), path, query)?;
+        self.require_egress(live, "search", &origins)?;
+        Ok(text)
+    }
+
+    fn inspect(&self, live: &Live, path: &str) -> Result<String, String> {
+        const MAX_BYTES: u64 = 64 << 20;
+        let me = &live.grant.compartment;
+        let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &live.dir)?;
+        let own = d.allowed && d.agreement.is_none();
+        if !d.allowed {
+            let _ = self.audit(live, "inspect", "read", false, Some(&d.reason), json!({ "path": target.path }));
+            return Err(d.reason);
+        }
+        if !own {
+            let msg = "inspect looks only at your compartment's own files: read this one with read".to_owned();
+            let _ = self.audit(live, "inspect", "read", false, Some(&msg), json!({ "path": target.path }));
+            return Err(msg);
+        }
+        self.require_egress(live, "inspect", &d.origin)?;
+        let meta = std::fs::symlink_metadata(&target.path).map_err(|e| format!("{}: {e}", target.path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("{} is not a file", target.path.display()));
+        }
+        let bytes = cpt_client::files::read_file_at_most(&target.path, MAX_BYTES).map_err(|e| match cpt_client::files::too_large(&e) {
+            Some(_) => format!("{} is over {} MiB", target.path.display(), MAX_BYTES >> 20),
+            None => format!("cannot read {e}"),
+        })?;
+        self.audit(live, "inspect", "read", true, None, json!({ "path": target.path, "derived_from": d.origin }))?;
+        Ok(pretty(&inspect_bytes(&bytes)))
+    }
+
+    fn definitions(&self, live: &Live, a: &Value) -> Result<String, String> {
+        let me = &live.grant.compartment;
+        let target = match a["compartment"].as_str().filter(|c| !c.is_empty()) {
+            None => me.clone(),
+            Some(c) => CompartmentId::new(c)?,
+        };
+        if &target != me && !target.is_common() {
+            let msg = format!("grant for '{me}' may not read '{target}' definitions: only '{me}' and common");
+            let _ = self.audit(live, "definitions", "read", false, Some(&msg), json!({}));
+            return Err(msg);
+        }
+        if !crate::run::compartments(&live.grant.root)?.iter().any(|(id, _)| id == &target) {
+            return Err(format!("compartment '{target}' is not in {}", live.grant.root.display()));
+        }
+        self.require_egress(live, "definitions", &Origin::new())?;
+        let text = match (a["type"].as_str(), a["name"].as_str()) {
+            (Some(t), Some(n)) => pretty(&crate::defs::show(&live.grant.root, &target, t, n)?),
+            (t, None) => pretty(&crate::defs::list(&live.grant.root, Some(std::slice::from_ref(&target)), t)?),
+            (None, Some(_)) => return Err("name needs its type".into()),
+        };
+        self.audit(live, "definitions", "read", true, None, json!({ "target": target }))?;
+        Ok(text)
+    }
+
+    fn decisions(&self, live: &Live, a: &Value) -> Result<String, String> {
+        use crate::ledger::{self, View};
+        let me = &live.grant.compartment;
+        let t = |k: &str| -> Result<Option<i64>, String> { a[k].as_str().map(|x| ledger::when(x).map(|(_, s)| s)).transpose() };
+        let view = View { as_of: t("as_of")?, known_at: t("known_at")? };
+        let issues = ledger::issues(&live.grant.root, me, a["case"].as_str(), view)?;
+        match a["issue"].as_str() {
+            Some(i) => {
+                let one = issues.into_iter().find(|x| x.issue == i).ok_or_else(|| format!("no issue {i} (at that time)"))?;
+                self.require_egress(live, "decisions", &one.carries)?;
+                self.audit(live, "decisions", "read", true, None, json!({ "issue": i, "derived_from": one.carries }))?;
+                Ok(pretty(&one))
+            }
+            None => {
+                let carries: Origin = issues.iter().flat_map(|x| x.carries.iter().cloned()).collect();
+                self.require_egress(live, "decisions", &carries)?;
+                self.audit(live, "decisions", "read", true, None, json!({ "derived_from": carries }))?;
+                Ok(pretty(&issues.iter().map(ledger::summary).collect::<Vec<_>>()))
+            }
+        }
+    }
+
+    fn act_request(&self, live: &Live, a: &Value) -> Result<String, String> {
+        if self.role_read_only(live)? {
+            let msg = "this grant's role is read-only and cannot request connector writes".to_owned();
+            let _ = self.audit(live, "act_request", "act", false, Some(&msg), json!({}));
+            return Err(msg);
+        }
+        let config = self.config_dir.as_deref().ok_or("cpt mcp --external needs its config dir")?;
+        let connection = a["connection"].as_str().ok_or("missing 'connection'")?;
+        let tool_name = a["tool"].as_str().ok_or("missing 'tool'")?;
+        let args = match &a["args"] {
+            Value::Null => json!({}),
+            Value::Object(_) => a["args"].clone(),
+            _ => return Err("'args' must be an object".into()),
+        };
+        if !live.label.allow.iter().any(|x| crate::label::covers(x, connection)) {
+            let msg = format!("compartment '{}' does not allow connection '{connection}'", live.grant.compartment);
+            let _ = self.audit(live, "act_request", "act", false, Some(&msg), json!({ "connection": connection, "target_tool": tool_name }));
+            return Err(msg);
+        }
+        if let Some(r) = &live.grant.role {
+            if !live.label.role(r)?.allows(connection, false) {
+                let msg = format!("role '{r}' does not allow connection '{connection}'");
+                let _ = self.audit(live, "act_request", "act", false, Some(&msg), json!({ "connection": connection, "target_tool": tool_name }));
+                return Err(msg);
+            }
+        }
+        let effect = crate::act::declared(config, connection, tool_name)?;
+        let by = Self::actor(&live.grant);
+        let mut res = crate::act::request_now(crate::act::Request {
+            root: &live.grant.root,
+            config,
+            state: &self.state_dir,
+            compartment: &live.grant.compartment,
+            run: None,
+            connection,
+            tool: tool_name,
+            args: &args,
+            effect,
+            matter: a["matter"].as_str().filter(|m| !m.is_empty()),
+            derived_from: Origin::new(),
+            by: &by,
+            now: crate::clock::now_unix(),
+        })?;
+        if res.get("answer").is_some_and(|v| !v.is_null())
+            && external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, &Origin::new()).is_err()
+        {
+            if let Some(obj) = res.as_object_mut() {
+                obj.remove("answer");
+                obj.insert("answer_withheld".into(), json!(true));
+            }
+        }
+        self.audit(live, "act_request", "act", true, None, json!({ "connection": connection, "target_tool": tool_name }))?;
+        Ok(pretty(&res))
+    }
+
+    fn agenda(&self, live: &Live, a: &Value) -> Result<String, String> {
+        self.require_egress(live, "agenda", &Origin::new())?;
+        let closed = a["all"].as_bool().unwrap_or(false);
+        let items = crate::agenda::list(
+            &live.grant.root,
+            Some(std::slice::from_ref(&live.grant.compartment)),
+            &crate::agenda::Window { compartments: None, from: None, to: None, closed },
+        )?;
+        self.audit(live, "agenda", "read", true, None, json!({ "count": items.len(), "all": closed }))?;
+        Ok(pretty(&items))
+    }
+
+    fn send(&self, live: &Live, a: &Value) -> Result<String, String> {
+        if self.role_read_only(live)? {
+            let msg = "this grant's role is read-only and cannot draft outbound messages".to_owned();
+            let _ = self.audit(live, "send", "send", false, Some(&msg), json!({}));
+            return Err(msg);
+        }
+        let channel = a["channel"].as_str().ok_or("missing 'channel'")?;
+        let to = a["to"].as_str().ok_or("missing 'to'")?;
+        let me = &live.grant.compartment;
+        let mut origin = Origin::new();
+        let text = match (a["text"].as_str(), a["file"].as_str()) {
+            (Some(t), None) => t.to_owned(),
+            (None, Some(f)) => {
+                let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, Path::new(f), &live.dir)?;
+                if !d.allowed {
+                    let _ = self.audit(live, "send", "send", false, Some(&d.reason), json!({ "path": target.path }));
+                    return Err(d.reason);
+                }
+                origin.extend(d.origin);
+                if let (Some(agreement), Some(owner)) = (d.agreement, target.location.compartment()) {
+                    origin.insert(Source { owner: owner.clone(), agreement });
+                }
+                origin.extend(crate::origin::of_path(&live.grant.root, &target.path)?);
+                cpt_client::files::read_text_at_most(&target.path, (crate::channel::MAX_TEXT * 4) as u64).map_err(|e| format!("cannot read {e}"))?
+            }
+            _ => return Err("give text or file, one of them".into()),
+        };
+        let by = Self::actor(&live.grant);
+        let e = crate::channel::compose_for(
+            &live.grant.root,
+            &self.state_dir,
+            me,
+            channel,
+            to,
+            a["thread"].as_str(),
+            &text,
+            origin,
+            &by,
+            crate::clock::now_unix(),
+            None,
+        )
+        .map_err(|err| err.to_string())?;
+        self.audit(live, "send", "send", true, None, json!({ "channel": channel, "to": to, "envelope": e.id }))?;
+        Ok(format!(
+            "envelope {} written: not sent yet. cpt sends it when the person or a rule decides{}",
+            e.id,
+            if e.derived_from.iter().any(|x| &x.owner != me) { " (it carries another compartment's information: a person must release it first)" } else { "" }
+        ))
+    }
+
+    /// Answer one JSON-RPC message; `None` for notifications.
+    pub fn handle(&self, msg: &Value) -> Option<Value> {
+        let id = msg.get("id")?.clone();
+        let result = match msg["method"].as_str().unwrap_or("") {
+            "initialize" => match self.live() {
+                Ok(_) => Ok(json!({
+                    "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(cpt_adapter::mcp::MCP_PROTOCOL_VERSION),
+                    "capabilities": { "tools": {} },
+                    "serverInfo": { "name": "cpt-external", "version": env!("CARGO_PKG_VERSION") },
+                    "instructions": self.instructions(),
+                })),
+                Err(e) => Err(json!({ "code": -32001, "message": e })),
+            },
+            "ping" => Ok(json!({})),
+            "tools/list" => match self.tool_list() {
+                Ok(tools) => Ok(json!({ "tools": tools })),
+                Err(e) => Err(json!({ "code": -32001, "message": e })),
+            },
+            "tools/call" => {
+                let name = msg["params"]["name"].as_str().unwrap_or("");
+                let args = &msg["params"]["arguments"];
+                let r =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(name, args))).unwrap_or_else(|_| Err("cpt crashed on this call".into()));
+                Ok(match r {
+                    Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
+                    Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+                })
+            }
+            m => Err(json!({ "code": -32601, "message": format!("method not found: {m}") })),
+        };
+        Some(match result {
+            Ok(r) => json!({ "jsonrpc": "2.0", "id": id, "result": r }),
+            Err(e) => json!({ "jsonrpc": "2.0", "id": id, "error": e }),
+        })
+    }
+
+    /// Serve an external MCP client on stdio, one JSON-RPC message per line.
+    pub fn serve(&self) -> Result<(), String> {
+        let mut input = crate::stdio_rpc::Reader::stdin();
+        let mut out = std::io::stdout().lock();
+        loop {
+            let line = match input.wait() {
+                Ok(l) => l,
+                Err(crate::stdio_rpc::Failure::Ended) => break,
+                Err(f) => return Err(f.input_text()),
+            };
+            let line = String::from_utf8(line).map_err(|_| "standard input is not UTF-8 text".to_owned())?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let reply = match serde_json::from_str::<Value>(&line) {
+                Ok(msg) => self.handle(&msg),
+                Err(e) => Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": e.to_string() } })),
+            };
+            if let Some(r) = reply {
+                writeln!(out, "{r}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+}

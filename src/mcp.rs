@@ -7,6 +7,8 @@
 //! to the launch (`CPT_RUN`) so they tag what the session writes next.
 //! Verdicts are not offered here: only a person gives them, with `cpt work review`.
 
+mod external;
+pub use external::ExternalServer;
 mod search;
 mod tools;
 use crate::hook::Who;
