@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.tools/1",
+  "title": "cpt tools: where each managed tool stands on this machine",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "platform",
+    "arch",
+    "root",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.tools/1"
+    },
+    "platform": {
+      "type": "string"
+    },
+    "arch": {
+      "type": "string"
+    },
+    "root": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "tool_id",
+          "display_name",
+          "toolsets",
+          "ecosystem",
+          "stage",
+          "managed_env"
+        ],
+        "properties": {
+          "tool_id": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "toolsets": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ecosystem": {
+            "type": "string"
+          },
+          "stage": {
+            "description": "trial, installed and pinned are ready to run. changed is not: it differs from what was pinned.",
+            "enum": [
+              "unsupported",
+              "disabled",
+              "missing",
+              "trial",
+              "installed",
+              "pinned",
+              "changed"
+            ]
+          },
+          "path": {
+            "description": "The program that would run, if found.",
+            "type": "string"
+          },
+          "managed_env": {
+            "type": "string"
+          },
+          "reason": {
+            "description": "Why it is not ready, for a person.",
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

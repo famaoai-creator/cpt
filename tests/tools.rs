@@ -466,3 +466,32 @@ command = ["local-reader","{in}"]
     assert_eq!(v["results"][0]["text"].as_str().unwrap().trim(), "approved");
     assert!(audit::read(&t.root, None, None).unwrap().iter().any(|e| e["event"] == "engine-fallback" && e["engine"] == "alternative" && e["builtin"] == false));
 }
+
+/// A macOS app is unpacked whole, at the top of the managed folder; the program is inside it.
+#[test]
+fn a_whole_archive_is_unpacked_at_the_top_of_the_managed_folder() {
+    let m = Machine::new();
+    let reg = Registry::load_for(Some(&m.config), &m.state, Facts::of(Os::Darwin), "arm64").unwrap();
+    let r = reg.get("cua_driver").unwrap();
+    let plan = reg.plan(r).unwrap();
+    assert_eq!(plan.origin, "managed_binary");
+    assert_eq!(Path::new(plan.steps[2].last().unwrap()), reg.env_dir(r));
+    assert!(plan.target.unwrap().ends_with("CuaDriver.app/Contents/MacOS/cua-driver"));
+    // It means nothing without an archive that cpt unpacks.
+    let mut rec: serde_json::Value = serde_json::from_str(&runtime_record::record("p", "system", "p", &[], &["darwin"])).unwrap();
+    rec["tools"][0]["managed_binary"] = serde_json::json!({ "version": "1", "relative_path": "p", "whole_archive": true, "artifacts": {} });
+    let e = m_add_and_load(&rec.to_string()).err().unwrap();
+    assert!(e.contains("whole_archive requires"), "{e}");
+}
+
+/// What programs outside the core read of `cpt tools` is its schema.
+#[test]
+fn the_list_of_tools_is_its_schema() {
+    let m = Machine::new();
+    let out =
+        std::process::Command::new(env!("CARGO_BIN_EXE_cpt")).arg("tools").env("CPT_CONFIG_DIR", &m.config).env("CPT_STATE_DIR", &m.state).output().unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let schema: serde_json::Value = serde_json::from_str(include_str!("../schemas/cpt.tools-1.schema.json")).unwrap();
+    assert!(jsonschema::is_valid(&schema, &doc), "{doc}");
+    assert!(doc["items"].as_array().unwrap().iter().any(|t| t["tool_id"] == "cua_driver"), "{doc}");
+}

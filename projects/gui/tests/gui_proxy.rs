@@ -9,9 +9,12 @@ fn write_mock_driver(dir: &std::path::Path, crash_on_action: bool) -> std::path:
     let path = dir.join("mock-cua-driver");
     let script = format!(
         r#"#!/usr/bin/env python3
-import json, sys
-assert sys.argv[1:4] == ["mcp", "--pid", "4242"], f"bad argv: {{sys.argv}}"
+import json, os, sys
+# As cua-driver 0.85.0 does, it takes no other option with --pid.
+assert sys.argv[1:4] == ["mcp", "--pid", "4242"] and sys.argv[4:] in ([], ["--foreground"]), f"bad argv: {{sys.argv}}"
+print("argv", sys.argv[4:], file=sys.stderr)
 crash = {crash}
+assert os.environ["DO_NOT_TRACK"] == "1" and os.environ["CUA_DRIVER_RS_TELEMETRY_ENABLED"] == "false"
 for line in sys.stdin:
     msg = json.loads(line)
     mid = msg.get("id")
@@ -26,6 +29,9 @@ for line in sys.stdin:
         print(json.dumps({{"jsonrpc": "2.0", "method": "notifications/progress", "params": {{"for": mid}}}}), flush=True)
         print(json.dumps({{"jsonrpc": "2.0", "id": 900, "method": "roots/list"}}), flush=True)
         print(json.dumps({{"jsonrpc": "2.0", "id": 901, "result": {{}}}}), flush=True)
+        if msg["params"]["arguments"].get("query") == "capture" and os.environ.get("CUA_DRIVER_ALLOW_CAPTURE_CONSENT_ALERT") != "1":
+            print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"content": [{{"type": "text", "text": "missing driver data. Observe again."}}], "isError": True}}}}), flush=True)
+            continue
         if crash and msg.get("params", {{}}).get("arguments", {{}}).get("actions"):
             sys.exit(1)
         print(json.dumps({{"jsonrpc": "2.0", "id": mid, "result": {{"content": [{{"type": "text", "text": f"ok {{mid}}"}}], "isError": False}}}}), flush=True)
@@ -186,4 +192,56 @@ fn proxy_rejects_zero_pid_and_batch_arrays() {
     let (status, replies, _) = run_session(&args, &[json!([{ "jsonrpc": "2.0", "id": 1, "method": "ping" }])]);
     assert!(status.success());
     assert_eq!(replies[0]["error"]["code"], -32600);
+}
+
+#[test]
+fn the_driver_that_cpt_manages_is_run_and_a_changed_one_is_not() {
+    let d = tempfile::tempdir().unwrap();
+    let driver = write_mock_driver(d.path(), false);
+    let cpt = d.path().join("cpt");
+    let answer = |item: Value| {
+        let listed = json!({ "schema": "cpt.tools/1", "items": [{ "tool_id": "ffmpeg", "stage": "trial", "path": "/bin/false" }, item] });
+        std::fs::write(&cpt, format!("#!/bin/sh\n[ \"$*\" = tools ] || exit 2\ncat <<'EOF'\n{listed}\nEOF\n")).unwrap();
+        std::fs::set_permissions(&cpt, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let args: Vec<String> = ["--pid", "4242", "--cpt", cpt.to_str().unwrap()].map(String::from).into();
+    let ask = [json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })];
+
+    answer(json!({ "tool_id": "cua_driver", "stage": "pinned", "path": driver }));
+    let (status, replies, stderr) = run_session(&args, &ask);
+    assert!(status.success() && replies.len() == 1, "{stderr}");
+
+    answer(json!({ "tool_id": "cua_driver", "stage": "changed", "path": driver, "reason": "it has changed since it was pinned" }));
+    let out = Command::new(env!("CARGO_BIN_EXE_cpt-gui")).args(&args).stdin(Stdio::null()).output().unwrap();
+    assert!(!out.status.success() && out.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("changed since it was pinned"));
+
+    let both = Command::new(env!("CARGO_BIN_EXE_cpt-gui")).args(&args).args(["--driver", driver.to_str().unwrap()]).output().unwrap();
+    assert_eq!(both.status.code(), Some(2));
+}
+
+#[test]
+fn foreground_is_permitted_to_the_driver_only_when_it_is_allowed() {
+    let d = tempfile::tempdir().unwrap();
+    let driver = write_mock_driver(d.path(), false);
+    let ask = [json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} })];
+    for (flag, argv) in [(None, "argv []"), (Some("--allow-foreground"), "argv ['--foreground']")] {
+        let mut args: Vec<String> = ["--pid", "4242", "--driver", driver.to_str().unwrap()].map(String::from).into();
+        args.extend(flag.map(String::from));
+        let (status, _, stderr) = run_session(&args, &ask);
+        assert!(status.success() && stderr.contains(argv), "{flag:?}: {stderr}");
+    }
+}
+
+#[test]
+fn a_missing_picture_says_what_to_do_and_the_flag_permits_the_capture() {
+    let d = tempfile::tempdir().unwrap();
+    let driver = write_mock_driver(d.path(), false);
+    let mut args: Vec<String> = ["--pid", "4242", "--driver", driver.to_str().unwrap()].map(String::from).into();
+    let ask = [json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "computer", "arguments": { "query": "capture" } } })];
+    let (_, replies, stderr) = run_session(&args, &ask);
+    assert!(replies[0]["result"]["content"][1]["text"].as_str().is_some_and(|t| t.contains("--allow-capture-prompt")), "{replies:?} {stderr}");
+    args.push("--allow-capture-prompt".into());
+    let (_, replies, _) = run_session(&args, &ask);
+    assert_eq!(replies[0]["result"]["isError"], false, "{replies:?}");
 }
