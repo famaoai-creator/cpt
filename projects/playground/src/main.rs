@@ -519,6 +519,15 @@ fn main() -> Result<()> {
 mod tests {
     use serde_json::json;
 
+    /// `path` as an absolute path of this system: on Windows, one without a drive is not.
+    pub(crate) fn abs(path: &str) -> String {
+        if cfg!(windows) {
+            format!("C:{path}")
+        } else {
+            path.to_owned()
+        }
+    }
+
     #[test]
     fn a_playground_session_uses_the_shared_name_rule() {
         assert!(super::session_key("trial-1").is_ok());
@@ -538,10 +547,10 @@ mod tests {
     #[test]
     fn multi_compartment_folder_resolution_rejects_mixed_and_missing() {
         let client = cpt_client::Cpt::new("/nonexistent/cpt");
-        let mixed = json!({ "folder": "/a", "compartments": { "a": { "folder": "/a" } } });
+        let mixed = json!({ "folder": abs("/a"), "compartments": { "a": { "folder": abs("/a") } } });
         assert!(super::resolve_compartment_folder(&client, &mixed, "media", Some("a")).is_err());
-        let multi = json!({ "compartments": { "a": { "folder": "/tree/a" }, "b": { "folder": "/tree/b" } } });
-        assert_eq!(super::resolve_compartment_folder(&client, &multi, "media", Some("b")).unwrap(), "/tree/b");
+        let multi = json!({ "compartments": { "a": { "folder": abs("/tree/a") }, "b": { "folder": abs("/tree/b") } } });
+        assert_eq!(super::resolve_compartment_folder(&client, &multi, "media", Some("b")).unwrap(), abs("/tree/b"));
         assert!(super::resolve_compartment_folder(&client, &multi, "media", Some("c")).is_err());
     }
 }
