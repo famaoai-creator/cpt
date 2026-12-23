@@ -1,76 +1,79 @@
-# やりたいことから始める（`cpt do`）
+# Start from What You Want Done (`cpt do`)
 
-区画、キット、ラベル、定義、受け取り口を知らなくても、やりたいことを言えば仕事を始められるようにする入口です。
+`cpt do` lets you describe the outcome you want without needing to know about compartments, kits, labels, definitions, or intake sources up front.
 
 ```sh
-cpt do                                      # できることの一覧から選ぶ
-cpt do 議事録を作って 会議.txt               # ファイルを渡す
-cpt do "進捗報告の下書き。読み手は部長、…"    # 言葉だけで足りる仕事もある
+cpt do                                         # choose from available tasks
+cpt do "write the minutes" meeting.txt         # pass an input file
+cpt do "weekly status draft for leadership"    # some tasks only need words
 ```
 
-## 考え方
+## How It Works
 
-- **聞くのは人にしか決められないことだけ**です。どの仕事か（言葉で決まらないとき）、誰の情報か（区画が複数あるとき）、どの AI か（複数見つかったとき）、使うファイル、そして最後の「進めますか」です。
-- **区画は推測しません。** 今いる区画、`--compartment` の指定、または1つしかない区画を使います。渡した内容を誰が読めるかを決めるためです。
-- **計画は読むだけ**です。確認の前には何も書きません。確認の後にもう一度計画を作り、見せたものと同じときだけ実行します。
-- **新しい権限はありません。** 各手順は、もとのコマンドと同じ関数、検査、判断、監査を通ります。
-- **やり直しで完成します。** すでにある準備は飛ばします。同じ内容を2度渡しても、受け取りは1件、仕事も1件です。
+- **Only asks what a person must decide**: which task (if ambiguous), whose information it is (if multiple compartments exist), which AI to use (if multiple are found), which input file to use, and a single final confirmation.
+- **Never guesses a compartment**: uses the current directory's compartment, `--compartment`, or the sole active compartment — because compartment choice determines who may read the input.
+- **Planning is read-only**: nothing is written before confirmation. When executing, CPT re-plans and proceeds only if the plan hash matches what you approved.
+- **No extra authority**: every step calls the same functions, checks, decisions, and audit logging as its standalone command.
+- **Idempotent retries**: already-completed steps are skipped; submitting identical content twice creates one intake item and one work item.
 
-## 計画の手順
+## Plan Steps
 
-| `step` | すること | もとのコマンドと、規則の `decision` |
+| `step` | What it does | Underlying command & autonomy `decision` |
 |---|---|---|
-| `root` | 管理ルートがなければ `~/cpt` を作る。cpt のものでないフォルダーは使わない | （人だけ。プログラムは既存の管理ルートで使う） |
-| `common` / `compartment` | 共用の区画、仕事の区画（なければ `my-work`）を作る | `cpt new`（`new`） |
-| `kit` | キットを入れ、**今回入れたファイルだけ**を、計画時の内容と同じときに承認する | `cpt kit install`、`cpt ext accept`（`config`） |
-| `label` | キットの受け取り口と担当、使う AI をラベルに足す。すでに違うことが書いてあれば止まる | `cpt label edit`（`label`） |
-| `define` | 必須の定義が1つもなければ、キットの標準の例を置く | `cpt def add`（`define`） |
-| `give` | 渡された内容を `inbox/` に入れる | `cpt intake put` |
-| `run` | 仕事を開き、AI に下書きを作らせる | `cpt work run` |
+| `root` | Creates `~/cpt` if no managed tree exists (never reuses a non-CPT folder) | Human only (programs must run inside an existing tree) |
+| `common` / `compartment` | Creates `common` or the target compartment (`my-work` if none exist) | `cpt new` (`new`) |
+| `kit` | Installs the kit and accepts **only the files installed by this run** if unchanged since planning | `cpt kit install`, `cpt ext accept` (`config`) |
+| `label` | Merges the kit's intake source, role, and LLM into `.label.toml` (stops on conflicts) | `cpt label edit` (`label`) |
+| `define` | Installs the kit's starter definition if no required definition exists yet | `cpt def add` (`define`) |
+| `give` | Places the input into `inbox/` | `cpt intake put` |
+| `run` | Opens the work item and runs the AI to produce a draft | `cpt work run` |
 
-ほかに未承認の設定変更があるときは `notes` で知らせます。まとめて承認することはありません。
+Other unapproved config changes are reported in `notes` and are never auto-accepted.
 
-## 渡せるもの
+## Supported Inputs
 
-UTF-8 のテキスト（`.txt`、`.md`、`.vtt`、`.srt` など）、PDF、Word、PowerPoint、Excel、HTML です。32 MiB まで、文字にして 256 KiB までです。文書は文字だけを取り出します。画像だけのページなど、読めなかった部分は `notes` に出ます。音声と動画は、先に文字起こしが必要です。
+UTF-8 text (`.txt`, `.md`, `.vtt`, `.srt`, etc.), PDF, Word, PowerPoint, Excel, and HTML. Limits: `32 MiB` raw file size and `256 KiB` extracted text. Only text is extracted; unreadable sections (such as image-only pages) are noted in `notes`. Transcribe audio and video first.
 
-仕事がファイルについてのもの（議事録、返信、契約書）のとき、AI に渡すのはファイルの中身だけです。依頼の言葉は仕事を選ぶために使います。細かい注文は、下書きのレビューで「直し」として伝えます。報告書や提案書では、依頼の言葉とファイルを合わせて渡します。
+For file-centric tasks (minutes, replies, contracts), only the file contents are passed to the AI — your prompt selects the task, and specific edits happen during review (`rework`). For reports or proposals (`words = true`), your prompt and file are combined.
 
-## プログラムから使う
+## Programmatic Usage
 
-端末以外では、[cpt.do/1](../../schemas/cpt.do-1.schema.json) を標準出力に返します。
+Outside an interactive terminal, `cpt do` prints [cpt.do/1](../../schemas/cpt.do-1.schema.json) on stdout:
 
-1. `cpt do --what "<言葉>" [--file <path>]` の `stage` を見ます。`choose`・`where`・`llm`・`input`・`conflict` なら、選んだ答えを `--task`・`--compartment`・`--llm`・`--file` に足して、もう一度呼びます。
-2. `ready` なら `will` と `notes` を人に見せます。
-3. 同じ引数に `--apply <plan_sha256>` を足して呼びます。`--no-run` を付けると、AI を動かさずに仕事を開くところで返ります（続きは `cpt work run`）。
+1. Call `cpt do --what "<text>" [--file <path>]` and inspect `stage`. For `choose`, `where`, `llm`, `input`, or `conflict`, re-call with `--task`, `--compartment`, `--llm`, or `--file`.
+2. When `stage` is `ready`, show `will` and `notes` to the person.
+3. Re-call with the same arguments plus `--apply <plan_sha256>`. Pass `--no-run` to stop after opening the work item (continue later with `cpt work run`).
 
-`setup` は先に決めることがある仕事、`install` はまだ入っていないプログラム、`open` は起動するだけのプログラムです。cpt はプログラムのインストールも起動もせず、方法を示します。
+Special stages:
+- `setup`: prerequisites must be decided before starting.
+- `install`: a companion program is missing (instructions returned).
+- `open`: a program can be launched directly (CPT prints how, without installing or executing it).
 
-人の許可（端末または Console）がないプログラムは、上の表の `decision` ごとに有効な規則が必要です。ラベルは広がるので、`label` の規則には `what = ["widen"]` が、承認の `config` の規則にはキットのファイル名（`files`）が要ります。規則が無い手順で止まり、それまでに済んだ準備は残ります。
+Programs without person authority (terminal or console grant) need live autonomy rules for each step's `decision` (`label` needs `what = ["widen"]`; `config` needs the kit's filenames in `files`). If a rule is missing, execution stops at that step while keeping earlier completed steps.
 
-## 一覧に載せる（`start.toml`）
+## Registering an Entry (`start.toml`)
 
-キットかプログラムのフォルダーに置きます。形は [cpt.start/1](../../schemas/cpt.start-1.schema.json) です。中核は個々の名前を知らないので、置けば一覧に載ります。
+Place `start.toml` inside a kit or project folder using [cpt.start/1](../../schemas/cpt.start-1.schema.json). The core discovers entries dynamically without hard-coding names:
 
 ```toml
 schema = "cpt.start/1"
 title = { ja = "議事録を作る", en = "Write the minutes of a meeting" }
 gives = { ja = "文字起こしから、時刻の根拠つきの議事録の下書き", en = "Draft minutes from a transcript, citing times" }
-words = ["議事録", "minutes"]          # 人が使う言葉。合った語の長さの合計で選ぶ
+words = ["議事録", "minutes"]          # ranked by total matched keyword length
 
-[input]                                # 人が渡すもので始まる仕事（キット）
-source = "transcripts"                 # キットの label が求める drop の受け取り口
+[input]                                # task started from user input (kit)
+source = "transcripts"                 # drop source requested by the kit label
 needs = { ja = "会議の文字起こしのファイルを渡してください。", en = "Give the meeting's transcript." }
-# words = true                         # 言葉だけでも足りる
+# words = true                         # words alone are sufficient
 
-[starter]                              # 必須の型ごとの、最初の定義
+[starter]                              # default definition per required type
 "cpt.minutes-format/1" = "examples/minutes-format.toml"
 ```
 
-渡すだけでは始められないものは、`[input]` の代わりに `setup`（先に決めること）か `[program]`（`name`・`args`・`install`）を書きます。接続や自動化の規則を求めるキットは、`[input]` があっても `cpt kit adopt` に案内します。
+Items that cannot start solely from user input specify `setup` (prerequisites) or `[program]` (`name`, `args`, `install`) instead of `[input]`. Kits requesting connections or autonomy rules guide users to `cpt kit adopt` even when `[input]` is present.
 
-一覧は `<cpt の親>/../share/cpt` と、cpt をビルドしたソースのフォルダー（本人の持ち物のときだけ）の `kits/*`・`projects/*` から読みます。`CPT_SHELF` を設定すると、そのフォルダーだけを読みます。
+The shelf is loaded from `<cpt-parent>/../share/cpt` and (when owned by the current user) `kits/*` and `projects/*` in the build source tree. Setting `CPT_SHELF` reads only that folder.
 
-## 確かめていること
+## Verification
 
-`tests/start.rs` が、何もない状態から一度の確認で下書きができること、再実行で増えないこと、見せていない計画や別の区画のファイルを断ることを確かめます。[docs/formal/boundaries/start_plan.py](../formal/boundaries/start_plan.py) は、見せた内容以外を承認しないことを、途中の変更も含めて調べます。
+`tests/start.rs` verifies end-to-end setup from an empty tree with one confirmation, idempotent re-runs, and rejection of altered plans or cross-compartment files. [docs/formal/boundaries/start_plan.py](../formal/boundaries/start_plan.py) model-checks that nothing other than the shown plan is accepted, including across concurrent changes.

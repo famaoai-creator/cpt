@@ -1,45 +1,76 @@
-# 運用リファレンス
+# Operations Guide
 
-[入門](../README.md)で読み書きの判定を試した後、実際の作業に合わせて参照してください。コマンドの引数は `cpt help <コマンド>` でも確認できます。
+Reference for setting up, operating, and troubleshooting CPT day to day. Run `cpt help <command>` for exact CLI flags.
 
-## 最初の設定
+## Initial Setup
 
-やりたいことが決まっていれば `cpt do` から始められます（[やりたいことから始める](reference/start.md)）。仕組みを順に試すなら [最初の仕事](getting-started.md) です。`cpt guide` は管理ルートや作業区画がない段階でも使えます。既存環境では `cpt guide --compartment company-a`、導入済みのキットは `--kit meeting-minutes` も加えて確認します。
+If you already know what you want done, start with `cpt do` ([Start from what you want done](reference/start.md)). To walk through every mechanism manually, see [Getting Started](getting-started.md). `cpt guide` works even before a managed tree or compartment exists; pass `--compartment <c>` (and `--kit <name>`) once set up.
 
-1. [管理ツリーとラベル](reference/access.md#layout)を確認し、顧客ごとに区画を用意します。
-2. 共有する場合のみ、[契約](reference/access.md#agreement)に開示先と範囲を指定します。`cpt check` で共有対象と範囲外の両方を確認します。
-3. [接続先](reference/network.md#allow)を必要なものに絞り、[隔離の限界](reference/agents.md#limits)を確認してから [`cpt run`](reference/agents.md#run) で起動します。
-4. 判断を任せる場合は、[統制と規則](reference/autonomy.md#policy)を確認し、まず shadow で人の判断と比較します。
+1. Review [managed tree layout and labels](reference/access.md#layout) and create one compartment per client or project.
+2. Add [one-way agreements](reference/access.md#agreement) only where sharing is required; verify both allowed and denied paths with `cpt check`.
+3. Restrict [`allow`](reference/network.md#allow) to needed connections, check [isolation limits](reference/agents.md#limits), and start work via [`cpt run`](reference/agents.md#run).
+4. Before delegating decisions, review [autonomy rules and controls](reference/autonomy.md#policy) and start in `shadow` mode.
 
-## 日々の確認
+## Daily Checks
 
-| 確認したいこと | 最初のコマンド | 詳細 |
+| Question | First command | Reference |
 |---|---|---|
-| どの区画に属するか | `cpt which <path>` | [所属と読み書き](reference/access.md#rules) |
-| 何が回答を待っているか | `cpt queue` | [質問への回答](reference/queue.md#ask) |
-| どの作業に対応が必要か | `cpt work list`（提出済みは `--status delivered`） | [再試行と確認待ち](reference/work.md#run-work) |
-| 案件がどこで止まったか | `cpt matter list` | [工程と遷移](reference/process.md#matter) |
-| 書き込みが完了したか | `cpt act list` | [結果不明の扱い](reference/process.md#act) |
-| 規則が何を決めたか | `cpt autonomy digest` | [判断の委任](reference/autonomy.md) |
-| 監査記録が保たれているか | `cpt audit verify` | [監査ログ](reference/access.md#audit) |
+| Which compartment owns a path? | `cpt which <path>` | [Ownership & access rules](reference/access.md#rules) |
+| What is waiting on me? | `cpt queue` | [Questions & answers](reference/queue.md#ask) |
+| Which work items need action? | `cpt work list` (`--status delivered` for reviews) | [Running & reviewing work](reference/work.md#run-work) |
+| Where is a matter stuck? | `cpt matter list` | [Processes & transitions](reference/process.md#matter) |
+| Did a connector write finish? | `cpt act list` | [Settling unknown writes](reference/process.md#act) |
+| What did autonomy rules decide? | `cpt autonomy digest` | [Autonomy delegation](reference/autonomy.md) |
+| Is the audit log intact? | `cpt audit verify` | [Audit log](reference/access.md#audit) |
+| Which external MCP grants are active? | `cpt mcp grants` | [External client MCP bridge](changes/external-client-mcp-bridge.md) |
 
-## 機能別の仕様
+## Exit Codes & Error Handling (`cpt.error/1`)
 
-- [区画の作成・契約・由来・監査](reference/access.md)
-- [エージェントの起動と隔離](reference/agents.md)
-- [文書・音声・画像の処理とツール](reference/media.md)
-- [接続先とツールの権限](reference/network.md)
-- [作業・取り込み・ループ](reference/work.md)
-- [判断の委任と統制](reference/autonomy.md)
-- [質問・送受信・保管期限](reference/queue.md)
-- [案件・工程・書き込み・キット](reference/process.md)
-- [フィルタ・判断・知識・決定](reference/records.md)
-- [予定・会議・定義・機器](reference/agenda.md)
-- [MCP・記憶・コネクタ・秘密](reference/connections.md)
-- [期限・引き渡し・バックアップ・復元・予算](reference/lifecycle.md)
+When stderr is not a TTY (or `CPT_OUTPUT=json`), errors emit a JSON line `{"schema":"cpt.error/1","error":"...","kind":"..."}` on stderr.
 
-## 開発・連携
+| `kind` | Exit | Meaning & next action |
+|---|---|---|
+| `people_only` | `1` | Caller is inside a session or lacks terminal/console authority. Stop retrying and hand the exact command to a person at a terminal (or check for a delegating rule). |
+| `refused` | `1` | Label, provenance, filter, hold, or autonomy policy denied the action. Check `cpt check`, `cpt hold list`, or `cpt filter list`. |
+| `gate` | `1` | Operator gate (`gate.toml`) refused the call. Inspect gate policy. |
+| `budget` | `1` | Monthly compartment budget reached or unpriced model encountered. Run `cpt cost --by compartment,month`. |
+| `usage` | `2` | Invalid flags or request payload. Run `cpt help <command>`. |
+| `not_found` | `2` | Named compartment, work item, path, or resource does not exist. |
+| `audit_log` | `2` | Audit log cannot be verified or written. Run `cpt audit verify`. |
+| `error` | `2` | Execution failure (I/O, missing binary, timeout, etc.). |
 
-[コアと共通サービスの分担](core-model.md) · [公開 API と互換性](core-surface.md) · [拡張の作り方](extending.md) · [JSON Schema](../schemas/) · [形式検証](formal/README.md)
+Signal interrupts (`SIGINT`, `SIGTERM`, `SIGHUP`) perform graceful shutdown and exit `130`.
 
-設計の背景は、[案件と工程](case-draft.md)、[窓口とスレッド](desk-concept.md)、[通信先の検査](egress-enforcement.md)、[知識の工場](knowledge-factory-plan.md)、[文書の読み取りと操作](document-media-port-plan.md)、[音声セッション](voice-concept.md)、[バックアップと復元](compartment-backup-restore-concept.md)を参照してください。
+## Quick Troubleshooting
+
+| Symptom | Check first |
+|---|---|
+| Person-only command refused | `cpt caller` (if `unclear`, check `.cpt-root.toml`, `.cpt` permissions/type, or OS parent inspection) |
+| Autonomous runs stopped after config edit | `cpt ext status`, review diffs, then `cpt ext accept` |
+| Content held or flagged before action | `cpt filter list` (and `cpt filter pass <c> <sha256> --reason "..."` at a terminal if safe) |
+| Compartment or rule paused unexpectedly | `cpt hold list` and `cpt autonomy doubtful` |
+| Unexpected model spend or blocked budget | `cpt cost --by compartment,month` (check `total.complete` and `total.unpriced`) |
+| Need to revoke external AI MCP access | `cpt mcp revoke <id>`, `cpt mcp revoke --compartment <c>`, or `cpt mcp revoke --all` |
+
+For historical changes, limits, signal exit codes (`130`), and upgrade steps, see [docs/changes/](changes/README.md) and [legacy migration notes](changes/legacy-migration-notes.md).
+
+## Feature Reference
+
+- [Guided entry (`cpt do`) & `start.toml`](reference/start.md)
+- [Compartments, agreements, provenance & audit log](reference/access.md)
+- [Starting agents & isolation limits](reference/agents.md)
+- [Documents, audio & image tools](reference/media.md)
+- [Visual / window / camera capture](reference/visual-capture.md)
+- [Connections & tool permissions](reference/network.md)
+- [Work items, intake, Scout & loops](reference/work.md)
+- [Autonomy delegation & controls](reference/autonomy.md)
+- [Questions, messaging & retention](reference/queue.md)
+- [Matters, processes, connector actions (`act`) & kits](reference/process.md)
+- [Filters, judgments, knowledge & decisions ledger](reference/records.md)
+- [Agenda, typed definitions & devices](reference/agenda.md)
+- [MCP server, memory, connectors & secrets](reference/connections.md)
+- [Expiry, handover, backup, restore & budgets](reference/lifecycle.md)
+
+## Architecture & Development
+
+[Core model](core-model.md) · [Core surface contract](core-surface.md) · [Extending CPT](extending.md) · [JSON Schemas](../schemas/) · [Formal models](formal/README.md) · [Full docs hub](README.md)
