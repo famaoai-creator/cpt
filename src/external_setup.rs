@@ -129,17 +129,40 @@ fn parse_json_config(path: &Path, text: &str) -> Result<Value, String> {
     })
 }
 
+/// Outcome of installing an MCP server entry for one external client.
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallMcpResult {
+    pub path: PathBuf,
+    /// `"owner_cli"` when delegated to the client's own CLI, or `"direct_file"`.
+    pub method: &'static str,
+}
+
+/// Outcome of removing an MCP server entry for one external client.
+#[derive(Debug, Clone, Serialize)]
+pub struct UninstallMcpResult {
+    pub path: PathBuf,
+    pub removed: bool,
+    /// `"owner_cli"` when delegated to the client's own CLI, or `"direct_file"`.
+    pub method: &'static str,
+}
+
 fn auth_mode_from_keys<'a>(mut keys: impl Iterator<Item = &'a str>) -> &'static str {
+    let mut has_file = false;
     let mut has_inline = false;
     for k in keys.by_ref() {
+        if k == crate::external::KEYRING_ENV {
+            return "keychain";
+        }
         if k == crate::external::FILE_ENV {
-            return "grant_file";
+            has_file = true;
         }
         if k == crate::external::ENV {
             has_inline = true;
         }
     }
-    if has_inline {
+    if has_file {
+        "grant_file"
+    } else if has_inline {
         "inline_token"
     } else {
         "other"
@@ -370,8 +393,32 @@ fn build_toml_entry(command: &str, args: &[String], env: &BTreeMap<String, Strin
     entry
 }
 
-/// Write or update the MCP server entry for `spec` atomically with private (`0600`) mode.
-/// Existing unrelated entries and TOML comments are preserved.
+fn run_owner_cli(owner_bin: &Path, args: &[String], what: &str) -> Result<(), String> {
+    let mut cmd = std::process::Command::new(owner_bin);
+    cmd.args(args);
+    for (k, _) in std::env::vars_os() {
+        if k.to_string_lossy().starts_with("CPT_") {
+            cmd.env_remove(k);
+        }
+    }
+    let bounds = crate::runtime::Bounds::new(Some(std::time::Duration::from_secs(30)), 64 * 1024);
+    let ran = crate::runtime::run_bounded(cmd, bounds)?;
+    if ran.timed_out {
+        return Err(format!("{what} timed out after 30s"));
+    }
+    if !ran.output.status.success() {
+        let stderr = String::from_utf8_lossy(&ran.output.stderr).trim().to_owned();
+        let stdout = String::from_utf8_lossy(&ran.output.stdout).trim().to_owned();
+        let detail = if !stderr.is_empty() { stderr } else { stdout };
+        return Err(format!("{what} failed (exit {:?}): {detail}", ran.output.status.code()));
+    }
+    Ok(())
+}
+
+/// Write or update the MCP server entry for `spec`. Delegates to the client's `OwnerCli` when
+/// `allow_owner_cli` is true (never passing inline secrets on argv) and the binary is found on
+/// `PATH`; otherwise writes the config file atomically with private (`0600`) mode.
+#[allow(clippy::too_many_arguments)]
 pub fn install_mcp(
     spec: &ExternalClientSpec,
     host: &HostPaths,
@@ -379,9 +426,20 @@ pub fn install_mcp(
     command: &str,
     args: &[String],
     env: &BTreeMap<String, String>,
-) -> Result<PathBuf, String> {
+    path_env: Option<&OsStr>,
+    allow_owner_cli: bool,
+) -> Result<InstallMcpResult, String> {
     let path = validate_mcp_target(spec, host, server_name)?;
     let target = spec.mcp.ok_or_else(|| format!("client '{}' has no supported MCP config target", spec.id))?;
+    if allow_owner_cli {
+        if let (Some(cli), Some(p)) = (target.owner_cli, path_env) {
+            if let Some(owner_bin) = cpt_client::platform::find_on(cli.bin(), p) {
+                let entry_json = serde_json::to_string(&target.shape.format_json(command, args, env)).map_err(|e| e.to_string())?;
+                run_owner_cli(&owner_bin, &cli.add_args(server_name, &entry_json), &format!("{} mcp add-json", cli.bin()))?;
+                return Ok(InstallMcpResult { path, method: "owner_cli" });
+            }
+        }
+    }
     let existing = if path.exists() {
         cpt_client::files::read_text_at_most(&path, MAX_CLIENT_CONFIG_BYTES).map_err(|e| format!("cannot read client config {e}"))?
     } else {
@@ -409,23 +467,33 @@ pub fn install_mcp(
     };
     ensure_parent(&path)?;
     cpt_client::files::replace_private(&path, rendered.as_bytes()).map_err(|e| format!("cannot write client config {}: {e}", path.display()))?;
-    Ok(path)
+    Ok(InstallMcpResult { path, method: "direct_file" })
 }
 
-/// Remove `server_name` from `spec`'s MCP configuration if present. Preserves unrelated
-/// entries and TOML comments. Returns `(path, removed)`.
-pub fn uninstall_mcp(spec: &ExternalClientSpec, host: &HostPaths, server_name: &str) -> Result<(PathBuf, bool), String> {
+/// Remove `server_name` from `spec`'s MCP configuration if present. Delegates to the client's
+/// `OwnerCli` when available on `PATH` and the entry is currently configured.
+pub fn uninstall_mcp(spec: &ExternalClientSpec, host: &HostPaths, server_name: &str, path_env: Option<&OsStr>) -> Result<UninstallMcpResult, String> {
     validate_server_name(server_name)?;
     let target = spec.mcp.ok_or_else(|| format!("client '{}' has no supported MCP config target", spec.id))?;
     let path = target.resolve_file(host, Path::exists);
     if !path.exists() {
-        return Ok((path, false));
+        return Ok(UninstallMcpResult { path, removed: false, method: "direct_file" });
+    }
+    if let (Some(cli), Some(p)) = (target.owner_cli, path_env) {
+        if let Some(owner_bin) = cpt_client::platform::find_on(cli.bin(), p) {
+            let (configured, _, _) = check_mcp_configured(&target, &path, server_name);
+            if !configured {
+                return Ok(UninstallMcpResult { path, removed: false, method: "owner_cli" });
+            }
+            run_owner_cli(&owner_bin, &cli.remove_args(server_name), &format!("{} mcp remove", cli.bin()))?;
+            return Ok(UninstallMcpResult { path, removed: true, method: "owner_cli" });
+        }
     }
     let existing = cpt_client::files::read_text_at_most(&path, MAX_CLIENT_CONFIG_BYTES).map_err(|e| format!("cannot read client config {e}"))?;
     let (rendered, removed) = match target.format {
         ConfigFormat::Json => {
             if existing.trim().is_empty() {
-                return Ok((path, false));
+                return Ok(UninstallMcpResult { path, removed: false, method: "direct_file" });
             }
             let mut root = parse_json_config(&path, &existing)?;
             let mut cur = root.as_object_mut().ok_or_else(|| format!("{}: top-level JSON value must be an object", path.display()))?;
@@ -433,12 +501,12 @@ pub fn uninstall_mcp(spec: &ExternalClientSpec, host: &HostPaths, server_name: &
                 match cur.get_mut(*key) {
                     Some(Value::Object(next)) => cur = next,
                     Some(_) => return Err(format!("{}: '{key}' must be a JSON object", path.display())),
-                    None => return Ok((path, false)),
+                    None => return Ok(UninstallMcpResult { path, removed: false, method: "direct_file" }),
                 }
             }
             let removed = cur.remove(server_name).is_some();
             if !removed {
-                return Ok((path, false));
+                return Ok(UninstallMcpResult { path, removed: false, method: "direct_file" });
             }
             let mut out = serde_json::to_string_pretty(&root).map_err(|e| format!("{}: {e}", path.display()))?;
             out.push('\n');
@@ -451,12 +519,12 @@ pub fn uninstall_mcp(spec: &ExternalClientSpec, host: &HostPaths, server_name: &
                 match cur.get_mut(key) {
                     Some(toml_edit::Item::Table(next)) => cur = next,
                     Some(_) => return Err(format!("{}: '{key}' must be a TOML table", path.display())),
-                    None => return Ok((path, false)),
+                    None => return Ok(UninstallMcpResult { path, removed: false, method: "direct_file" }),
                 }
             }
             let removed = cur.remove(server_name).is_some();
             if !removed {
-                return Ok((path, false));
+                return Ok(UninstallMcpResult { path, removed: false, method: "direct_file" });
             }
             let mut out = doc.to_string();
             if !out.ends_with('\n') {
@@ -466,7 +534,7 @@ pub fn uninstall_mcp(spec: &ExternalClientSpec, host: &HostPaths, server_name: &
         }
     };
     cpt_client::files::replace_private(&path, rendered.as_bytes()).map_err(|e| format!("cannot write client config {}: {e}", path.display()))?;
-    Ok((path, removed))
+    Ok(UninstallMcpResult { path, removed, method: "direct_file" })
 }
 
 /// Install the bundled `cpt` skill into `spec`'s skills directory, skipping duplicates already

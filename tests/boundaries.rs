@@ -1491,6 +1491,7 @@ fn every_program_the_core_starts_is_resolved_first() {
         ("detect.rs", "bin", "a candidate from Facts::find_on or adapter::installed_at"),
         ("device.rs", "program", "platform::program_on_path"),
         ("egress.rs", "exe", "cpt itself (current_exe)"),
+        ("external_setup.rs", "owner_bin", "cpt_client::platform::find_on (OwnerCli resolved from PATH)"),
         ("gate.rs", "program", "platform::program_on_path"),
         ("hosted.rs", "&self.program", "adapter::program_to_run"),
         ("loops.rs", "&l.program", "a loop's program, refused at load unless absolute"),

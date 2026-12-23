@@ -54,10 +54,14 @@
     },
     "token_storage": {
       "type": ["string", "null"],
-      "enum": ["grant_file", "inline", null]
+      "enum": ["grant_file", "keychain", "inline", null]
     },
     "grant_file": {
       "type": ["string", "null"]
+    },
+    "install_method": {
+      "type": ["string", "null"],
+      "enum": ["owner_cli", "direct_file", null]
     },
     "client": {
       "type": ["string", "null"]

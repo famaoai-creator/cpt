@@ -7,7 +7,7 @@ license = "MIT"
 publish = false
 
 [workspace]
-members = [".", "crates/cpt-core", "crates/cpt-work", "crates/cpt-services", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "crates/cpt-perception", "crates/cpt-cpal", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/ops", "projects/desk", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser", "projects/box", "projects/companion", "adapters/channel-slack", "adapters/bundle-put-folder", "adapters/kit-index-folder", "adapters/kit-index-git"]
+members = [".", "crates/cpt-core", "crates/cpt-work", "crates/cpt-services", "crates/cpt-adapter", "crates/cpt-client", "crates/cpt-document", "crates/cpt-perception", "crates/cpt-cpal", "projects/workflow", "projects/knowledge", "projects/documents", "projects/control", "projects/operator", "projects/ops", "projects/desk", "projects/connections", "projects/playground", "projects/voice", "projects/console", "projects/browser", "projects/gui", "projects/box", "projects/companion", "adapters/channel-slack", "adapters/bundle-put-folder", "adapters/kit-index-folder", "adapters/kit-index-git"]
 
 [features]
 default = ["cpal-input", "cpal-playback"]

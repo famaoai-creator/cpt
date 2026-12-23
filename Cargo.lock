@@ -912,6 +912,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpt-gui"
+version = "0.1.0"
+dependencies = [
+ "cpt-client",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "cpt-kit-index-folder"
 version = "0.1.0"
 dependencies = [

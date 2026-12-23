@@ -854,3 +854,182 @@ fn modern_mcp_2026_07_28_discover_and_meta_envelopes() {
     assert!(sget_legacy["result"].get("resultType").is_none());
     assert!(sget_legacy["result"].get("ttlMs").is_none());
 }
+
+#[cfg(unix)]
+#[test]
+fn keychain_storage_round_trip_revoke_cleanup_and_conflict_checks() {
+    let t = setup_tree();
+    let home = t.base.join("mock-home-keychain");
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    let console = tree::console_grant(&t.state, &t.root);
+
+    // Conflicting --inline-token and --token-storage flags are rejected before granting.
+    for storage in ["grant-file", "keychain"] {
+        let out = t
+            .cpt("")
+            .args(["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--inline-token", "--token-storage", storage])
+            .env("HOME", &home)
+            .env("CPT_CONSOLE_GRANT", &console)
+            .env("CPT_SECRET_BACKEND", "file")
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "--inline-token + {storage} should fail");
+    }
+    assert!(cpt::external::list(&t.state).is_empty());
+
+    // Grant with --token-storage keychain (file-backed keyring for isolated tests).
+    let out = t
+        .cpt("")
+        .args(["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--token-storage", "keychain"])
+        .env("HOME", &home)
+        .env("CPT_CONSOLE_GRANT", &console)
+        .env("CPT_SECRET_BACKEND", "file")
+        .env("PATH", "/usr/bin:/bin")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let granted: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-grant-1.schema.json", &granted);
+    let grant_id = granted["grant"].as_str().unwrap();
+    let token = granted["token"].as_str().unwrap();
+    assert_eq!(granted["token_storage"], "keychain");
+    assert!(granted["grant_file"].is_null());
+    assert_eq!(granted["install_method"], "direct_file");
+
+    // Client config stores only the grant ID reference, never the raw token.
+    let agy_raw = fs::read_to_string(home.join(".gemini/config/mcp_config.json")).unwrap();
+    assert!(!agy_raw.contains(token), "keychain config must not contain raw token");
+    let agy_json: Value = serde_json::from_str(&agy_raw).unwrap();
+    assert_eq!(agy_json["mcpServers"]["cpt"]["env"][cpt::external::KEYRING_ENV], grant_id);
+    assert!(agy_json["mcpServers"]["cpt"]["env"].get(cpt::external::ENV).is_none());
+
+    // cpt mcp clients --installed reports mcp_auth_mode: keychain without leaking secrets.
+    let out = t.cpt("").args(["mcp", "clients", "--installed"]).env("HOME", &home).env("PATH", "/usr/bin:/bin").output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let clients: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-clients-1.schema.json", &clients);
+    let agy_st = clients["clients"].as_array().unwrap().iter().find(|c| c["id"] == "antigravity").unwrap();
+    assert_eq!(agy_st["mcp_auth_mode"], "keychain");
+
+    // Helper to launch cpt mcp --external with selected env vars.
+    let run_external = |envs: &[(&str, String)]| -> std::process::Output {
+        let mut cmd = t.cpt("");
+        cmd.args(["mcp", "--external"]).env("CPT_SECRET_BACKEND", "file").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        for (k, v) in envs {
+            cmd.env(k, v);
+        }
+        let mut child = cmd.spawn().unwrap();
+        writeln!(
+            child.stdin.as_mut().unwrap(),
+            "{}",
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "scope_status", "arguments": {} } })
+        )
+        .unwrap();
+        drop(child.stdin.take());
+        child.wait_with_output().unwrap()
+    };
+
+    // Launching with ONLY CPT_EXTERNAL_GRANT_KEYRING succeeds.
+    let ok_out = run_external(&[(cpt::external::KEYRING_ENV, grant_id.to_owned())]);
+    assert!(ok_out.status.success(), "{}", String::from_utf8_lossy(&ok_out.stderr));
+    let reply: Value = serde_json::from_str(String::from_utf8_lossy(&ok_out.stdout).trim()).unwrap();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+
+    // Mismatched CPT_EXTERNAL_GRANT_KEYRING + CPT_EXTERNAL_GRANT_FILE fails closed.
+    let bad_file = t.base.join("other-grant.token");
+    fs::write(&bad_file, format!("{grant_id}.wrongsecret\n")).unwrap();
+    let mismatch = run_external(&[(cpt::external::KEYRING_ENV, grant_id.to_owned()), (cpt::external::FILE_ENV, bad_file.display().to_string())]);
+    assert!(!mismatch.status.success());
+
+    // Setting CPT_EXTERNAL_GRANT_KEYRING blocks people_only even with CPT_CONSOLE_GRANT.
+    let blocked = t
+        .cpt("")
+        .args(["mcp", "grant", "dev", "--destination", "agy"])
+        .env("CPT_CONSOLE_GRANT", &console)
+        .env("CPT_SECRET_BACKEND", "file")
+        .env(cpt::external::KEYRING_ENV, grant_id)
+        .output()
+        .unwrap();
+    assert!(!blocked.status.success());
+    assert!(String::from_utf8_lossy(&blocked.stderr).contains("people_only"));
+
+    // Revoking deletes the keyring entry so subsequent launches fail closed.
+    let rev = t.cpt("").args(["mcp", "revoke", grant_id]).env("CPT_CONSOLE_GRANT", &console).env("CPT_SECRET_BACKEND", "file").output().unwrap();
+    assert!(rev.status.success(), "{}", String::from_utf8_lossy(&rev.stderr));
+    let after_revoke = run_external(&[(cpt::external::KEYRING_ENV, grant_id.to_owned())]);
+    assert!(!after_revoke.status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn owner_cli_delegates_for_claude_code_without_inline_secret_and_fails_closed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let t = setup_tree();
+    let home = t.base.join("mock-home-ownercli");
+    let bin_dir = t.base.join("mock-bin");
+    let log_file = t.base.join("claude-argv.log");
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::create_dir_all(&bin_dir).unwrap();
+    let claude_bin = bin_dir.join("claude");
+    fs::write(
+        &claude_bin,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FAKE_CLAUDE_LOG\"\nif [ \"${FAKE_CLAUDE_FAIL:-0}\" = \"1\" ]; then\n  echo \"simulated failure\" >&2\n  exit 1\nfi\nexit 0\n",
+    )
+    .unwrap();
+    fs::set_permissions(&claude_bin, fs::Permissions::from_mode(0o755)).unwrap();
+
+    let console = tree::console_grant(&t.state, &t.root);
+    let path_env = format!("{}:/usr/bin:/bin", bin_dir.display());
+    let run_cpt = |args: &[&str], fail_cli: bool| -> std::process::Output {
+        t.cpt("")
+            .args(args)
+            .env("HOME", &home)
+            .env("CPT_CONSOLE_GRANT", &console)
+            .env("PATH", &path_env)
+            .env("FAKE_CLAUDE_LOG", &log_file)
+            .env("FAKE_CLAUDE_FAIL", if fail_cli { "1" } else { "0" })
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .output()
+            .unwrap()
+    };
+
+    // 1. Default grant-file delegates to `claude mcp add-json` without exposing raw token on argv.
+    let out = run_cpt(&["mcp", "grant", "dev", "--destination", "agy", "--client", "claude-code"], false);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let granted: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-grant-1.schema.json", &granted);
+    assert_eq!(granted["install_method"], "owner_cli");
+    assert_eq!(granted["token_storage"], "grant_file");
+    let token = granted["token"].as_str().unwrap();
+    let log_after_add = fs::read_to_string(&log_file).unwrap();
+    assert!(log_after_add.contains("mcp add-json --scope user cpt"), "{log_after_add}");
+    assert!(log_after_add.contains(cpt::external::FILE_ENV), "{log_after_add}");
+    assert!(!log_after_add.contains(token), "owner CLI argv must never contain raw token");
+
+    // 2. Uninstall delegates to `claude mcp remove` when the config entry is present.
+    fs::write(home.join(".claude.json"), r#"{"mcpServers":{"cpt":{"command":"cpt","args":["mcp","--external"]}}}"#).unwrap();
+    let out = run_cpt(&["mcp", "uninstall", "claude-code"], false);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let uninst: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-uninstall-1.schema.json", &uninst);
+    assert_eq!(uninst["install_method"], "owner_cli");
+    assert_eq!(uninst["removed_config"], true);
+    let log_after_rm = fs::read_to_string(&log_file).unwrap();
+    assert!(log_after_rm.contains("mcp remove --scope user cpt"), "{log_after_rm}");
+
+    // 3. --inline-token bypasses owner CLI and writes config directly so secrets never enter argv.
+    let log_len_before = log_after_rm.len();
+    let out = run_cpt(&["mcp", "grant", "dev", "--destination", "agy", "--client", "claude-code", "--inline-token"], false);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let inline_granted: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-grant-1.schema.json", &inline_granted);
+    assert_eq!(inline_granted["install_method"], "direct_file");
+    assert_eq!(fs::read_to_string(&log_file).unwrap().len(), log_len_before);
+
+    // 4. Failing owner CLI fails closed and revokes the orphaned grant.
+    let grants_before = cpt::external::list(&t.state).len();
+    let out = run_cpt(&["mcp", "grant", "dev", "--destination", "agy", "--client", "claude-code"], true);
+    assert!(!out.status.success());
+    assert_eq!(cpt::external::list(&t.state).len(), grants_before, "failed owner CLI must not leave an orphaned grant");
+}

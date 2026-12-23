@@ -23,13 +23,49 @@ use std::str::FromStr;
 pub const ENV: &str = "CPT_EXTERNAL_GRANT";
 /// Private (`0600`) file holding an external client grant token, keeping client configs secret-free.
 pub const FILE_ENV: &str = "CPT_EXTERNAL_GRANT_FILE";
+/// Grant ID whose secret token is kept in the OS credential store (service `cpt:external-grants...`).
+pub const KEYRING_ENV: &str = "CPT_EXTERNAL_GRANT_KEYRING";
 const DIR: &str = "external-grants";
+const KEYRING_FILE: &str = ".keyring.json";
 /// Longest an external client grant may last (hours).
 pub const MAX_HOURS: u64 = 168;
 /// Default lifetime when `--hours` is omitted.
 pub const DEFAULT_HOURS: u64 = 12;
 const MAX_GRANT_BYTES: u64 = 64 << 10;
 const MAX_TOKEN_FILE_BYTES: u64 = 4096;
+const MAX_KEYRING_FILE_BYTES: u64 = 1 << 20;
+
+/// How an external client receives its grant token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TokenStorage {
+    GrantFile,
+    Keychain,
+    Inline,
+}
+
+impl TokenStorage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TokenStorage::GrantFile => "grant_file",
+            TokenStorage::Keychain => "keychain",
+            TokenStorage::Inline => "inline",
+        }
+    }
+}
+
+impl FromStr for TokenStorage {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "grant-file" | "grant_file" => Ok(TokenStorage::GrantFile),
+            "keychain" | "keyring" => Ok(TokenStorage::Keychain),
+            "inline" => Ok(TokenStorage::Inline),
+            other => Err(format!("invalid token storage {other:?}: expected grant-file, keychain, or inline")),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -99,9 +135,108 @@ fn token_path(state: &Path, id: &str) -> PathBuf {
     state.join(DIR).join(format!("{id}.token"))
 }
 
-/// Whether either external-grant environment variable is set on this process.
+/// Whether any external-grant environment variable is set on this process.
 pub fn has_env() -> bool {
-    std::env::var_os(ENV).is_some() || std::env::var_os(FILE_ENV).is_some()
+    std::env::var_os(ENV).is_some() || std::env::var_os(FILE_ENV).is_some() || std::env::var_os(KEYRING_ENV).is_some()
+}
+
+fn use_file_keyring() -> bool {
+    std::env::var("CPT_SECRET_BACKEND").as_deref() == Ok("file")
+}
+
+fn keyring_file_path(state: &Path) -> PathBuf {
+    state.join(DIR).join(KEYRING_FILE)
+}
+
+fn keyring_lock_path(state: &Path) -> PathBuf {
+    state.join(DIR).join(".keyring.lock")
+}
+
+fn read_file_keyring(state: &Path) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let p = keyring_file_path(state);
+    if !p.exists() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let text = cpt_client::files::read_text_at_most(&p, MAX_KEYRING_FILE_BYTES).map_err(|e| format!("{}: {e}", p.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+fn write_file_keyring(state: &Path, map: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+    let p = keyring_file_path(state);
+    let body = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
+    cpt_client::files::replace_private(&p, body.as_bytes()).map_err(|e| format!("{}: {e}", p.display()))
+}
+
+/// Service namespace for external-grant tokens in the OS credential store, hashed per `state`
+/// when `state` is not the default state folder so isolated trees never collide.
+pub fn keychain_service(state: &Path) -> String {
+    let usual = cpt_client::env::home().map(|h| h.join(".local/state/cpt"));
+    let same = |a: &Path, b: &Path| a == b || a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(x, y)| x == y);
+    match usual {
+        Some(u) if same(state, &u) => "cpt:external-grants".to_owned(),
+        _ => format!("cpt:external-grants:{}", &crate::audit::sha256_hex(state.to_string_lossy().as_bytes())[..12]),
+    }
+}
+
+/// Store the grant token in the OS credential store (or private file when
+/// `CPT_SECRET_BACKEND=file`). Returns the grant ID used as `CPT_EXTERNAL_GRANT_KEYRING`.
+pub fn write_token_keyring(state: &Path, id: &str, token: &str) -> Result<String, String> {
+    if !valid_id(id) {
+        return Err(format!("{id:?} is not an external grant"));
+    }
+    let dir = state.join(DIR);
+    crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    if use_file_keyring() {
+        let _lock = crate::platform::lock_file(&keyring_lock_path(state))?;
+        let mut map = read_file_keyring(state)?;
+        map.insert(id.to_owned(), token.trim().to_owned());
+        write_file_keyring(state, &map)?;
+        return Ok(id.to_owned());
+    }
+    let service = keychain_service(state);
+    let entry = keyring::Entry::new(&service, id).map_err(|_| "cannot open OS credential store for external grant".to_owned())?;
+    entry.set_password(token.trim()).map_err(|_| "cannot store external grant in OS credential store".to_owned())?;
+    Ok(id.to_owned())
+}
+
+/// Read the grant token for `id` from the OS credential store (or private file when
+/// `CPT_SECRET_BACKEND=file`).
+pub fn read_token_keyring(state: &Path, id: &str) -> Result<Option<String>, String> {
+    if !valid_id(id) {
+        return Err(format!("{id:?} is not an external grant"));
+    }
+    if use_file_keyring() {
+        let map = read_file_keyring(state)?;
+        return Ok(map.get(id).cloned().filter(|s| !s.is_empty()));
+    }
+    let service = keychain_service(state);
+    let entry = keyring::Entry::new(&service, id).map_err(|_| "cannot open OS credential store for external grant".to_owned())?;
+    match entry.get_password() {
+        Ok(v) => Ok(Some(v.trim().to_owned()).filter(|s| !s.is_empty())),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(_) => Err("cannot read external grant from OS credential store".to_owned()),
+    }
+}
+
+/// Best-effort removal of `id` from the OS credential store (or file backend).
+pub fn remove_token_keyring(state: &Path, id: &str) {
+    if !valid_id(id) {
+        return;
+    }
+    if use_file_keyring() {
+        if let Ok(_lock) = crate::platform::lock_file(&keyring_lock_path(state)) {
+            if let Ok(mut map) = read_file_keyring(state) {
+                if map.remove(id).is_some() {
+                    let _ = write_file_keyring(state, &map);
+                }
+            }
+        }
+        return;
+    }
+    let service = keychain_service(state);
+    if let Ok(entry) = keyring::Entry::new(&service, id) {
+        let _ = entry.delete_credential();
+    }
 }
 
 /// Write the external grant token atomically to a private (`0600`) file under `state`.
@@ -117,9 +252,10 @@ pub fn write_token_file(state: &Path, id: &str, token: &str) -> Result<PathBuf, 
     Ok(p)
 }
 
-/// Resolve the external grant token from `CPT_EXTERNAL_GRANT` and/or `CPT_EXTERNAL_GRANT_FILE`.
-/// Refuses symlinked token files and fails closed if both variables disagree.
-pub fn read_token_from_env() -> Result<Option<String>, String> {
+/// Resolve the external grant token from `CPT_EXTERNAL_GRANT`, `CPT_EXTERNAL_GRANT_FILE`,
+/// and/or `CPT_EXTERNAL_GRANT_KEYRING`. Refuses symlinked token files and fails closed if
+/// multiple sources disagree.
+pub fn read_token_from_env(state: &Path) -> Result<Option<String>, String> {
     let inline = std::env::var(ENV).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
     let file_token = match std::env::var_os(FILE_ENV).filter(|v| !v.is_empty()) {
         None => None,
@@ -137,12 +273,24 @@ pub fn read_token_from_env() -> Result<Option<String>, String> {
             Some(tok)
         }
     };
-    match (inline, file_token) {
-        (Some(a), Some(b)) if a != b => Err(format!("both {ENV} and {FILE_ENV} are set with different tokens")),
-        (Some(a), _) => Ok(Some(a)),
-        (None, Some(b)) => Ok(Some(b)),
-        (None, None) => Ok(None),
+    let keyring_token = match std::env::var(KEYRING_ENV).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
+        None => None,
+        Some(id) => {
+            let tok = read_token_keyring(state, &id)?.ok_or_else(|| "external grant is invalid, expired, or revoked".to_owned())?;
+            Some(tok)
+        }
+    };
+    let mut resolved: Option<String> = None;
+    for candidate in [inline, file_token, keyring_token].into_iter().flatten() {
+        match &resolved {
+            None => resolved = Some(candidate),
+            Some(prev) if prev != &candidate => {
+                return Err(format!("multiple external grant variables ({ENV}, {FILE_ENV}, {KEYRING_ENV}) are set with different tokens"));
+            }
+            Some(_) => {}
+        }
     }
+    Ok(resolved)
 }
 
 fn valid_id(id: &str) -> bool {
@@ -297,11 +445,13 @@ pub fn revoke(root: Option<&Path>, state: &Path, id: &str, by: &str) -> Result<b
     let tp = token_path(state, id);
     if !p.is_file() {
         let _ = std::fs::remove_file(&tp);
+        remove_token_keyring(state, id);
         return Ok(false);
     }
     let stored: Option<Grant> = cpt_client::files::read_text_at_most(&p, MAX_GRANT_BYTES).ok().and_then(|s| serde_json::from_str(&s).ok());
     std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
     let _ = std::fs::remove_file(&tp);
+    remove_token_keyring(state, id);
     audit_revoke(root, stored.as_ref(), id, by)?;
     Ok(true)
 }
@@ -313,7 +463,8 @@ pub fn revoke_matching(root: Option<&Path>, state: &Path, compartment: Option<&C
     let mut revoked = Vec::new();
     for e in rd.flatten() {
         let p = e.path();
-        if !p.is_file() || p.extension().and_then(|x| x.to_str()) != Some("json") {
+        if !p.is_file() || p.extension().and_then(|x| x.to_str()) != Some("json") || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'))
+        {
             continue;
         }
         let Ok(g) = cpt_client::files::read_text_at_most(&p, MAX_GRANT_BYTES).map_err(|_| ()).and_then(|s| serde_json::from_str::<Grant>(&s).map_err(|_| ()))
@@ -325,6 +476,7 @@ pub fn revoke_matching(root: Option<&Path>, state: &Path, compartment: Option<&C
         }
         std::fs::remove_file(&p).map_err(|err| format!("{}: {err}", p.display()))?;
         let _ = std::fs::remove_file(token_path(state, &g.id));
+        remove_token_keyring(state, &g.id);
         audit_revoke(root, Some(&g), &g.id, by)?;
         revoked.push(g.id);
     }
@@ -339,7 +491,8 @@ pub fn list(state: &Path) -> Vec<Grant> {
     let t = now();
     for e in rd.flatten() {
         let p = e.path();
-        if !p.is_file() || p.extension().and_then(|x| x.to_str()) != Some("json") {
+        if !p.is_file() || p.extension().and_then(|x| x.to_str()) != Some("json") || p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('.'))
+        {
             continue;
         }
         let Ok(g) = cpt_client::files::read_text_at_most(&p, MAX_GRANT_BYTES).map_err(|_| ()).and_then(|s| serde_json::from_str::<Grant>(&s).map_err(|_| ()))
@@ -349,6 +502,7 @@ pub fn list(state: &Path) -> Vec<Grant> {
         if g.expires <= t {
             let _ = std::fs::remove_file(&p);
             let _ = std::fs::remove_file(token_path(state, &g.id));
+            remove_token_keyring(state, &g.id);
             continue;
         }
         out.push(g);
@@ -563,5 +717,31 @@ mod tests {
         assert!(validate_grant(&root, &alpha, "agy", Some("nope"), 2).is_err());
         assert!(validate_grant(&root, &alpha, "agy", None, 0).is_err());
         assert!(list(&state).is_empty());
+    }
+
+    #[test]
+    fn keyring_file_backend_round_trips_and_cleans_on_revoke_and_expiry() {
+        let (_d, root, state) = setup();
+        let prev = std::env::var_os("CPT_SECRET_BACKEND");
+        std::env::set_var("CPT_SECRET_BACKEND", "file");
+        let alpha = CompartmentId::new("alpha").unwrap();
+        let (g, token) = grant(&root, &state, &alpha, "agy", None, Mode::Both, 1, "person:t").unwrap();
+        assert_eq!(write_token_keyring(&state, &g.id, &token).unwrap(), g.id);
+        assert_eq!(read_token_keyring(&state, &g.id).unwrap().as_deref(), Some(token.as_str()));
+        assert!(revoke(Some(&root), &state, &g.id, "person:t").unwrap());
+        assert!(read_token_keyring(&state, &g.id).unwrap().is_none());
+
+        let (g2, token2) = grant(&root, &state, &alpha, "agy", None, Mode::Tools, 1, "person:t").unwrap();
+        write_token_keyring(&state, &g2.id, &token2).unwrap();
+        let p2 = path(&state, &g2.id);
+        let mut expired: Grant = serde_json::from_str(&std::fs::read_to_string(&p2).unwrap()).unwrap();
+        expired.expires = now().saturating_sub(1);
+        std::fs::write(&p2, serde_json::to_string(&expired).unwrap()).unwrap();
+        assert!(list(&state).is_empty());
+        assert!(read_token_keyring(&state, &g2.id).unwrap().is_none());
+        match prev {
+            Some(v) => std::env::set_var("CPT_SECRET_BACKEND", v),
+            None => std::env::remove_var("CPT_SECRET_BACKEND"),
+        }
     }
 }
