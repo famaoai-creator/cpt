@@ -359,18 +359,7 @@ fn next_starts(events: &[Event]) -> Vec<Option<i64>> {
         .collect()
 }
 
-fn check_aligned_folders(pg_slice: &Value, media: &Value, comp: &str) -> Result<()> {
-    if let (Some(pg_f), Some(med_f)) = (pg_slice.get("folder").and_then(Value::as_str), media.get("folder").and_then(Value::as_str)) {
-        let pg_canon = std::fs::canonicalize(pg_f).map_err(|e| format!("playground.toml [compartments.{comp}].folder {pg_f}: {e}"))?;
-        let med_canon = std::fs::canonicalize(med_f).map_err(|e| format!("media.toml [compartments.{comp}].folder {med_f}: {e}"))?;
-        if pg_canon != med_canon {
-            return Err(
-                format!("playground.toml [compartments.{comp}].folder ({}) does not match media.toml ({})", pg_canon.display(), med_canon.display()).into()
-            );
-        }
-    }
-    Ok(())
-}
+use crate::compartments::{check_aligned_folders, resolve_media_slice};
 
 pub(super) fn run(exe: &str, cpt: &Cpt, compartment: Option<&str>, live: bool) -> Result<Value> {
     let playground = cpt.extension_settings("playground")?;
@@ -424,28 +413,6 @@ pub(super) fn run(exe: &str, cpt: &Cpt, compartment: Option<&str>, live: bool) -
         media_raw
     };
     run_one(exe, cpt, &playground["meeting_tick"], &media, compartment, live)
-}
-
-fn resolve_media_slice(raw: &Value, compartment: &str) -> Result<Value> {
-    if raw.get("folder").is_some() && raw.get("compartments").is_some() {
-        return Err("media.toml may use either top-level folder or [compartments.<name>], not both".into());
-    }
-    let Some(comps) = raw.get("compartments").and_then(Value::as_object) else {
-        return Ok(raw.clone());
-    };
-    let slice = comps.get(compartment).and_then(Value::as_object).ok_or_else(|| format!("media.toml has no [compartments.{compartment}]"))?;
-    let mut merged = serde_json::Map::new();
-    if let Some(obj) = raw.as_object() {
-        for (k, v) in obj {
-            if k != "compartments" && k != "grants" {
-                merged.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    for (k, v) in slice {
-        merged.insert(k.clone(), v.clone());
-    }
-    Ok(Value::Object(merged))
 }
 
 fn run_one(exe: &str, cpt: &Cpt, tick: &Value, settings: &Value, _compartment: Option<&str>, live: bool) -> Result<Value> {

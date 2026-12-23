@@ -43,7 +43,7 @@ pub(super) fn validate_image(bytes: &[u8], ext: &str, decode: bool) -> Result<(u
         _ => return Err(format!("incomplete {ext} image")),
     };
     if decode {
-        let limits = ImageLimits { max_pixels: u64::MAX, max_side: u32::MAX, max_alloc: 256 << 20, require_end: true };
+        let limits = ImageLimits { max_pixels: 16_777_216, max_side: u32::MAX, max_alloc: 256 << 20, require_end: true };
         let (header, _) = cpt_document::decode_image(bytes, Some(format), &limits)?;
         Ok((header.width, header.height))
     } else {
@@ -80,6 +80,8 @@ mod tests {
         validate_image(&png(4096, 4096), "png", false).unwrap();
         let err = validate_image(&png(4097, 4096), "png", false).unwrap_err();
         assert!(err.contains("larger than 16777216 pixels"), "{err}");
+        let err_decode = validate_image(&png(4097, 4096), "png", true).unwrap_err();
+        assert!(err_decode.contains("larger than 16777216 pixels"), "{err_decode}");
         assert!(validate_image(&png(4, 4), "gif", false).is_err());
     }
 }

@@ -9,6 +9,7 @@
 //! * Operational actions (`capture`, `snapshot`, `stop`, `done`, `record`, `handoff`) run as
 //!   `program` actions inside the compartment's resolved `media.toml` folder.
 
+use super::compartments::{configured_compartments, resolve_media_folder};
 use super::{Cpt, Result};
 use serde_json::{json, Value};
 use std::io::Read;
@@ -18,6 +19,8 @@ use std::time::Duration;
 const MAX_REQUEST_BYTES: u64 = 256 * 1024;
 const DEFAULT_RECORD_SECONDS: u32 = 30;
 const MAX_RECORD_SECONDS: u32 = 3600;
+const MAX_EVIDENCE_CARDS: usize = 16;
+const MAX_EVIDENCE_WORKERS: usize = 4;
 
 fn ja(req: &Value) -> bool {
     req["locale"].as_str() != Some("en")
@@ -144,24 +147,116 @@ fn format_capture_outcome(req: &Value, event: &str, v: &Value) -> String {
     }
 }
 
-/// Discover configured `(compartment_label, folder)` pairs from `ext/media.toml`.
-fn configured_compartments(client: &Cpt, media: &Value) -> Vec<(String, String)> {
-    if let Some(comps) = media.get("compartments").and_then(Value::as_object) {
-        let mut out: Vec<(String, String)> = comps.iter().filter_map(|(name, v)| Some((name.clone(), v.get("folder")?.as_str()?.to_owned()))).collect();
-        out.sort_by(|a, b| a.0.cmp(&b.0));
+fn go_action(label: &str, layout: &str, file: &str) -> Value {
+    json!({ "kind": "go", "label": label, "layout": layout, "filter": { "file": file } })
+}
+
+fn missing_media_panel(req: &Value, err_msg: &str) -> Value {
+    let mut actions = vec![
+        go_action(t(req, "機器設定フォームを開く", "Open device settings form"), "settings:devices", "ext/media.toml"),
+        go_action(t(req, "ext/media.toml を開く", "Open ext/media.toml"), "settings:operator", "ext/media.toml"),
+    ];
+    if err_msg.contains("cpt ext accept") {
+        actions.push(json!({
+            "kind": "person",
+            "label": t(req, "設定を承認する", "Accept pending settings"),
+            "argv": ["ext", "accept"],
+            "tone": "warn",
+        }));
+    }
+    json!({
+        "schema": "cpt.panel/1",
+        "title": t(req, "カメラ・Playground", "Camera & Playground"),
+        "hint": format!("{}{err_msg}", t(req, "media.toml を読めません。設定 › 音声・機器 で作成し cpt ext accept してください。\n", "Cannot read media.toml. Configure it in Settings › Voice & devices and run cpt ext accept.\n")),
+        "actions": actions,
+        "view": { "type": "list", "items": [], "empty": t(req, "カメラ設定が未登録です", "No camera settings registered") },
+    })
+}
+
+#[derive(Clone)]
+struct EvidenceCandidate {
+    event: String,
+    badge: String,
+    ended_at: i64,
+}
+
+fn select_evidence_candidates(adhoc: &[Value], recent_grants: &[Value], req: &Value) -> (Vec<EvidenceCandidate>, usize) {
+    let mut all = Vec::new();
+    for r in adhoc {
+        if r["running"] == true {
+            continue;
+        }
+        let Some(ev) = r["event"].as_str() else { continue };
+        all.push(EvidenceCandidate { event: ev.to_owned(), badge: t(req, "その場", "ad hoc").to_owned(), ended_at: r["until"].as_i64().unwrap_or(0) });
+    }
+    for g in recent_grants {
+        let Some(ev) = g["event"].as_str() else { continue };
+        let badge = if g["stopped"] == true { t(req, "停止済", "stopped") } else { t(req, "終了済", "ended") };
+        all.push(EvidenceCandidate { event: ev.to_owned(), badge: badge.to_owned(), ended_at: g["end_unix"].as_i64().unwrap_or(0) });
+    }
+    all.sort_by(|a, b| b.ended_at.cmp(&a.ended_at).then_with(|| a.event.cmp(&b.event)));
+    let omitted = all.len().saturating_sub(MAX_EVIDENCE_CARDS);
+    all.truncate(MAX_EVIDENCE_CARDS);
+    (all, omitted)
+}
+
+fn fetch_evidence_counts(scoped: &Cpt, candidates: &[EvidenceCandidate]) -> Vec<(usize, usize)> {
+    let mut out = vec![(0, 0); candidates.len()];
+    if candidates.is_empty() {
         return out;
     }
-    let Some(folder) = media.get("folder").and_then(Value::as_str) else {
-        return Vec::new();
-    };
-    let name = client
-        .clone()
-        .in_dir(folder)
-        .call_bounded(&["work", "scope"], "cpt.work-scope/1", 64 * 1024)
-        .ok()
-        .and_then(|r| r.value["compartment"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| "default".into());
-    vec![(name, folder.to_owned())]
+    let chunk_size = MAX_EVIDENCE_WORKERS.max(1);
+    for (chunk, out_chunk) in candidates.chunks(chunk_size).zip(out.chunks_mut(chunk_size)) {
+        std::thread::scope(|s| {
+            let handles: Vec<_> = chunk
+                .iter()
+                .map(|c| {
+                    let ev = c.event.as_str();
+                    s.spawn(move || {
+                        scoped
+                            .call_bounded(&["capture-camera", "evidence", ev], "cpt.capture-camera/1", 1024 * 1024)
+                            .ok()
+                            .and_then(|res| {
+                                let arr = res.value["artifacts"].as_array()?;
+                                let total = arr.len();
+                                let verified = arr.iter().filter(|a| a["status"] == "verified").count();
+                                Some((total, verified))
+                            })
+                            .unwrap_or((0, 0))
+                    })
+                })
+                .collect();
+            for (slot, handle) in out_chunk.iter_mut().zip(handles) {
+                *slot = handle.join().unwrap_or((0, 0));
+            }
+        });
+    }
+    out
+}
+
+fn build_evidence_card(panel_name: &str, req: &Value, comp: &str, ev: &str, source_label: &str, total: usize, verified: usize) -> Value {
+    let default_artifact = format!("work/playground-{}.md", handoff_session_name(ev));
+    json!({
+        "key": format!("cam-ev-{comp}-{ev}"),
+        "title": ev,
+        "subtitle": format!("{}: {verified}/{total}", t(req, "検証済み証跡", "Verified artifacts")),
+        "tone": if total > 0 && verified == total { "ok" } else { "muted" },
+        "badges": [comp, source_label, format!("{verified}/{total}")],
+        "compartment": comp,
+        "actions": [program_action(
+            panel_name,
+            t(req, "Work に引き継ぐ", "Handoff to Work"),
+            format!("handoff:{comp}:{ev}"),
+            json!([{
+                "name": "artifact",
+                "label": t(req, "成果物パス (work/...)", "Artifact path (work/...)"),
+                "kind": "text",
+                "hint": default_artifact,
+            }]),
+            None,
+            "info",
+        )],
+    })
 }
 
 fn read_diagnostic_snippet(path: &Path) -> String {
@@ -288,7 +383,7 @@ fn run_action(base: &Cpt, media: &Value, req: &Value, name: &str, input: &Value)
     if !cpt_client::name::id_ok(event) {
         return Err(format!("invalid event id {event:?}").into());
     }
-    let folder = super::resolve_media_folder(base, media, Some(comp))?;
+    let folder = resolve_media_folder(base, media, Some(comp))?;
     let scoped = base.clone().in_dir(&folder);
     match verb {
         "capture" => {
@@ -346,41 +441,6 @@ fn run_action(base: &Cpt, media: &Value, req: &Value, name: &str, input: &Value)
     }
 }
 
-fn evidence_card(panel_name: &str, req: &Value, scoped: &Cpt, comp: &str, ev: &str, source_label: &str) -> Value {
-    let (total, verified) = scoped
-        .call_bounded(&["capture-camera", "evidence", ev], "cpt.capture-camera/1", 1024 * 1024)
-        .ok()
-        .and_then(|res| {
-            let arr = res.value["artifacts"].as_array()?;
-            let total = arr.len();
-            let verified = arr.iter().filter(|a| a["status"] == "verified").count();
-            Some((total, verified))
-        })
-        .unwrap_or((0, 0));
-    let default_artifact = format!("work/playground-{}.md", handoff_session_name(ev));
-    json!({
-        "key": format!("cam-ev-{comp}-{ev}"),
-        "title": ev,
-        "subtitle": format!("{}: {verified}/{total}", t(req, "検証済み証跡", "Verified artifacts")),
-        "tone": if total > 0 && verified == total { "ok" } else { "muted" },
-        "badges": [comp, source_label, format!("{verified}/{total}")],
-        "compartment": comp,
-        "actions": [program_action(
-            panel_name,
-            t(req, "Work に引き継ぐ", "Handoff to Work"),
-            format!("handoff:{comp}:{ev}"),
-            json!([{
-                "name": "artifact",
-                "label": t(req, "成果物パス (work/...)", "Artifact path (work/...)"),
-                "kind": "text",
-                "hint": default_artifact,
-            }]),
-            None,
-            "info",
-        )],
-    })
-}
-
 fn build_grant_card(panel_name: &str, req: &Value, comp: &str, g: &Value, snapshot_on: bool, selectors: &[String]) -> Option<Value> {
     let ev = g["event"].as_str()?;
     let active = g["active"] == true;
@@ -432,14 +492,7 @@ pub(crate) fn render(base: &Cpt, req: &Value) -> Value {
     let panel_name = req["panel"].as_str().unwrap_or("playground").to_owned();
     let media = match base.extension_settings("media") {
         Ok(m) => m,
-        Err(e) => {
-            return json!({
-                "schema": "cpt.panel/1",
-                "title": t(req, "カメラ・Playground", "Camera & Playground"),
-                "hint": format!("{}{e}", t(req, "media.toml を読めません。設定 › 音声・機器 で作成し cpt ext accept してください。\n", "Cannot read media.toml. Configure it in Settings › Voice & devices and run cpt ext accept.\n")),
-                "view": { "type": "list", "items": [], "empty": t(req, "カメラ設定が未登録です", "No camera settings registered") },
-            });
-        }
+        Err(e) => return missing_media_panel(req, &e.to_string()),
     };
     let mut notice = None;
     if let Some(action) = req.get("action").filter(|a| !a.is_null()) {
@@ -519,6 +572,9 @@ pub(crate) fn render(base: &Cpt, req: &Value) -> Value {
             None,
             "info",
         ));
+        if !status["default_camera"].is_string() {
+            ready_actions.push(go_action(t(req, "既定カメラを設定", "Set default camera"), "settings:devices", "ext/media.toml"));
+        }
 
         let mut badges = vec![comp.clone(), format!("{preset}/{vfps}fps")];
         if adhoc_video {
@@ -544,56 +600,63 @@ pub(crate) fn render(base: &Cpt, req: &Value) -> Value {
             }
         }
 
-        // Ad hoc camera sessions (running -> active lane, ended -> evidence lane)
+        // Ad hoc camera sessions (running -> active lane)
         for r in status["adhoc_recordings"].as_array().into_iter().flatten() {
             let Some(ev) = r["event"].as_str() else { continue };
-            let running = r["running"] == true;
-            let video = r["video"] == true;
-            if running {
-                let mut acts = vec![
-                    program_action(&panel_name, t(req, "1枚撮る", "Capture"), format!("capture:{comp}:{ev}"), json!([]), None, "ok"),
-                    person_action(
-                        t(req, "カメラを選ぶ", "Select camera"),
-                        vec!["capture-camera".into(), "select".into(), ev.into()],
-                        comp,
-                        json!([selector_field(req, "selector", None, &selectors)]),
-                        None,
-                        "info",
-                    ),
-                ];
-                if snapshot_on {
-                    acts.push(program_action(&panel_name, t(req, "定点スナップ", "Snapshot"), format!("snapshot:{comp}:{ev}"), json!([]), None, "info"));
-                }
-                if video {
-                    acts.push(program_action(
-                        &panel_name,
-                        t(req, "録画開始", "Record"),
-                        format!("record:{comp}:{ev}"),
-                        json!([{ "name": "seconds", "label": t(req, "秒数", "Seconds"), "kind": "text", "hint": "1..3600 (default 30)" }]),
-                        None,
-                        "warn",
-                    ));
-                }
-                acts.push(program_action(&panel_name, t(req, "終了", "Done"), format!("done:{comp}:{ev}"), json!([]), None, "bad"));
-                by_lane[1].push(json!({
-                    "key": format!("cam-adhoc-{comp}-{ev}"),
-                    "title": ev,
-                    "subtitle": t(req, "その場カメラセッション中", "Ad hoc camera session active"),
-                    "tone": "ok",
-                    "badges": [comp, t(req, "その場", "ad hoc")],
-                    "compartment": comp,
-                    "actions": acts,
-                }));
-            } else {
-                by_lane[2].push(evidence_card(&panel_name, req, &scoped, comp, ev, t(req, "その場", "ad hoc")));
+            if r["running"] != true {
+                continue;
             }
+            let video = r["video"] == true;
+            let mut acts = vec![
+                program_action(&panel_name, t(req, "1枚撮る", "Capture"), format!("capture:{comp}:{ev}"), json!([]), None, "ok"),
+                person_action(
+                    t(req, "カメラを選ぶ", "Select camera"),
+                    vec!["capture-camera".into(), "select".into(), ev.into()],
+                    comp,
+                    json!([selector_field(req, "selector", None, &selectors)]),
+                    None,
+                    "info",
+                ),
+            ];
+            if snapshot_on {
+                acts.push(program_action(&panel_name, t(req, "定点スナップ", "Snapshot"), format!("snapshot:{comp}:{ev}"), json!([]), None, "info"));
+            }
+            if video {
+                acts.push(program_action(
+                    &panel_name,
+                    t(req, "録画開始", "Record"),
+                    format!("record:{comp}:{ev}"),
+                    json!([{ "name": "seconds", "label": t(req, "秒数", "Seconds"), "kind": "text", "hint": "1..3600 (default 30)" }]),
+                    None,
+                    "warn",
+                ));
+            }
+            acts.push(program_action(&panel_name, t(req, "終了", "Done"), format!("done:{comp}:{ev}"), json!([]), None, "bad"));
+            by_lane[1].push(json!({
+                "key": format!("cam-adhoc-{comp}-{ev}"),
+                "title": ev,
+                "subtitle": t(req, "その場カメラセッション中", "Ad hoc camera session active"),
+                "tone": "ok",
+                "badges": [comp, t(req, "その場", "ad hoc")],
+                "compartment": comp,
+                "actions": acts,
+            }));
         }
 
-        // Recently ended or stopped grants -> evidence lane
-        for g in status["recent_grants"].as_array().into_iter().flatten() {
-            let Some(ev) = g["event"].as_str() else { continue };
-            let badge = if g["stopped"] == true { t(req, "停止済", "stopped") } else { t(req, "終了済", "ended") };
-            by_lane[2].push(evidence_card(&panel_name, req, &scoped, comp, ev, badge));
+        // Ended ad hoc sessions and recent/stopped grants -> bounded parallel evidence lane
+        let adhoc_slice = status["adhoc_recordings"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let recent_slice = status["recent_grants"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+        let (candidates, omitted) = select_evidence_candidates(adhoc_slice, recent_slice, req);
+        if omitted > 0 {
+            hints.push(if ja(req) {
+                format!("{comp}: ほか {omitted} 件の証跡は省略しました（新しい順に {MAX_EVIDENCE_CARDS} 件を表示）")
+            } else {
+                format!("{comp}: {omitted} older evidence items omitted (showing newest {MAX_EVIDENCE_CARDS})")
+            });
+        }
+        let counts = fetch_evidence_counts(&scoped, &candidates);
+        for (c, (total, verified)) in candidates.iter().zip(counts) {
+            by_lane[2].push(build_evidence_card(&panel_name, req, comp, &c.event, &c.badge, total, verified));
         }
     }
 
@@ -702,5 +765,32 @@ mod tests {
         assert!(actions.iter().any(|a| a["name"] == "snapshot:acme:ev-now"));
         assert!(actions.iter().any(|a| a["name"] == "record:acme:ev-now"));
         assert!(actions.iter().any(|a| a["name"] == "done:acme:ev-now"));
+    }
+
+    #[test]
+    fn missing_media_panel_offers_executable_next_actions() {
+        let req = json!({ "locale": "en" });
+        let p = missing_media_panel(&req, "not registered");
+        let acts = p["actions"].as_array().unwrap();
+        assert_eq!(acts.len(), 2);
+        assert!(acts.iter().any(|a| a["kind"] == "go" && a["layout"] == "settings:devices" && a["filter"]["file"] == "ext/media.toml"));
+        assert!(acts.iter().any(|a| a["kind"] == "go" && a["layout"] == "settings:operator" && a["filter"]["file"] == "ext/media.toml"));
+
+        let pending = missing_media_panel(&req, "changed since accept: run cpt ext accept");
+        let acts = pending["actions"].as_array().unwrap();
+        assert!(acts.iter().any(|a| a["kind"] == "person" && a["argv"] == json!(["ext", "accept"]) && a.get("compartment").is_none()));
+    }
+
+    #[test]
+    fn evidence_candidates_sort_newest_first_and_cap_explicitly() {
+        let req = json!({ "locale": "en" });
+        let adhoc: Vec<Value> = (0..12).map(|i| json!({ "event": format!("a{i}"), "running": i == 11, "until": 100 + i })).collect();
+        let grants: Vec<Value> = (0..10).map(|i| json!({ "event": format!("g{i}"), "stopped": i == 9, "end_unix": 200 + i })).collect();
+        let (picked, omitted) = select_evidence_candidates(&adhoc, &grants, &req);
+        assert_eq!(picked.len(), MAX_EVIDENCE_CARDS);
+        assert_eq!(omitted, 11 + 10 - MAX_EVIDENCE_CARDS);
+        assert_eq!(picked[0].event, "g9");
+        assert_eq!(picked[0].badge, "stopped");
+        assert!(!picked.iter().any(|c| c.event == "a11"), "running session stays in active lane");
     }
 }

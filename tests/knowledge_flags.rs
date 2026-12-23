@@ -186,5 +186,50 @@ fn a_flag_on_a_skill_closes_when_a_file_inside_it_changes() {
     assert_ne!(item(&knowledge::health(&t.root, &[b()]).unwrap())["state"], "reported_problem");
 }
 
+#[test]
+fn health_reports_unused_knowledge_and_proposal_hygiene_within_scope() {
+    let t = tree("");
+    let state = t.root.parent().unwrap().join("state");
+    fs::create_dir_all(t.root.join("common/knowledge")).unwrap();
+    fs::write(t.root.join("common/.label.toml"), "compartment = \"common\"\n").unwrap();
+    fs::write(t.root.join("common/knowledge/unused.md"), "unused common").unwrap();
+    fs::write(t.root.join("common/knowledge/dup.md"), "already common").unwrap();
+    fs::write(t.root.join("b/knowledge/dup.md"), "local dup").unwrap();
+    fs::create_dir_all(t.root.join("a/knowledge")).unwrap();
+    fs::write(t.root.join("a/knowledge/other.md"), "other compartment").unwrap();
+    let tree_id = cpt::store::tree_identity(&t.root).unwrap();
+    let now = 1_800_000_000i64;
+    let stale_at = now - (knowledge::PROPOSAL_STALE_DAYS + 2) * 86_400;
+    let proposals = vec![
+        knowledge::Proposal { tree: tree_id.clone(), compartment: b(), note: "dup.md".into(), why: "1".into(), by: "run:1".into(), at: stale_at },
+        knowledge::Proposal { tree: tree_id.clone(), compartment: b(), note: "dup.md".into(), why: "2".into(), by: "run:2".into(), at: now - 60 },
+        knowledge::Proposal { tree: tree_id.clone(), compartment: b(), note: "gone.md".into(), why: "3".into(), by: "run:3".into(), at: now - 60 },
+        knowledge::Proposal {
+            tree: tree_id,
+            compartment: cpt::CompartmentId::new("company-a").unwrap(),
+            note: "other.md".into(),
+            why: "secret".into(),
+            by: "run:4".into(),
+            at: stale_at,
+        },
+    ];
+    fs::create_dir_all(state.join("knowledge")).unwrap();
+    fs::write(state.join("knowledge/proposed.json"), serde_json::to_vec(&proposals).unwrap()).unwrap();
+
+    let h = knowledge::health_with_proposals(&t.root, Some(&state), &[b()], now).unwrap();
+    let hy = &h["hygiene"];
+    let unused_common = hy["unused_common"].as_array().unwrap();
+    assert!(unused_common.iter().any(|x| x == "unused.md"), "{hy}");
+    assert_eq!(hy["duplicate_proposals"].as_array().unwrap().len(), 1, "{hy}");
+    assert_eq!(hy["duplicate_proposals"][0]["note"], "dup.md");
+    assert_eq!(hy["duplicate_proposals"][0]["count"], 2);
+    let sup = hy["superseded_proposals"].as_array().unwrap();
+    assert!(sup.iter().any(|x| x["note"] == "dup.md" && x["reason"] == "already_common"), "{hy}");
+    assert!(sup.iter().any(|x| x["note"] == "gone.md" && x["reason"] == "missing_source"), "{hy}");
+    let stale = hy["stale_proposals"].as_array().unwrap();
+    assert_eq!(stale.len(), 1, "only company-b stale proposal is visible: {hy}");
+    assert_eq!(stale[0]["note"], "dup.md");
+}
+
 #[path = "support/hook.rs"]
 mod test_hook;

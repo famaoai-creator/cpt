@@ -289,21 +289,69 @@ pub fn extract_images(path: &Path) -> Result<ExtractedImages, String> {
     }
 }
 
+/// A picture's perceptual fingerprint: a 64-bit grayscale difference hash (9×8) paired
+/// with a 4×4 RGB average color grid (48 bytes, `[r, g, b]` per cell). Combining both
+/// catches isoluminant color shifts and small regional changes that grayscale dHash misses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VisualFingerprint {
+    pub dhash: u64,
+    pub grid: [u8; 48],
+}
+
+impl VisualFingerprint {
+    /// The 48-byte RGB grid formatted as 96 lowercase hexadecimal digits.
+    pub fn grid_hex(&self) -> String {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut out = String::with_capacity(self.grid.len() * 2);
+        for b in self.grid {
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0f) as usize] as char);
+        }
+        out
+    }
+}
+
+/// Compute both the grayscale dHash (9×8) and the 4×4 RGB average color grid (from a 32×32
+/// RGB resize, 8×8 pixels per cell) in a single bounded decode. PNG and JPEG only, at most
+/// 16 megapixels.
+pub fn visual_fingerprint(bytes: &[u8]) -> Result<VisualFingerprint, String> {
+    const LIMITS: ImageLimits = ImageLimits { max_pixels: MAX_PIXELS, max_side: u32::MAX, max_alloc: MAX_PIXELS * 4 + (1 << 20), require_end: false };
+    let (_, picture) = decode_image(bytes, None, &LIMITS).map_err(|e| format!("picture: {e}"))?;
+    let small = image::imageops::resize(&picture.to_luma8(), 9, 8, image::imageops::FilterType::Triangle);
+    let mut dhash = 0u64;
+    for y in 0..8 {
+        for x in 0..8 {
+            dhash = (dhash << 1) | u64::from(small.get_pixel(x, y)[0] > small.get_pixel(x + 1, y)[0]);
+        }
+    }
+    let rgb = image::imageops::resize(&picture.to_rgb8(), 32, 32, image::imageops::FilterType::Triangle);
+    let mut grid = [0u8; 48];
+    for row in 0..4usize {
+        for col in 0..4usize {
+            let (mut sr, mut sg, mut sb) = (0u32, 0u32, 0u32);
+            for y in (row * 8)..((row + 1) * 8) {
+                for x in (col * 8)..((col + 1) * 8) {
+                    let p = rgb.get_pixel(x as u32, y as u32);
+                    sr += u32::from(p[0]);
+                    sg += u32::from(p[1]);
+                    sb += u32::from(p[2]);
+                }
+            }
+            let base = (row * 4 + col) * 3;
+            grid[base] = (sr / 64) as u8;
+            grid[base + 1] = (sg / 64) as u8;
+            grid[base + 2] = (sb / 64) as u8;
+        }
+    }
+    Ok(VisualFingerprint { dhash, grid })
+}
+
 /// A picture's difference hash: the picture in grey, shrunk to 9×8, one bit per pair of
 /// neighbours (is the left one brighter). Near-identical pictures (the same slide shown
 /// again, a cursor moved) differ in few bits; another slide in many. PNG and JPEG only,
 /// at most 16 megapixels.
 pub fn image_fingerprint(bytes: &[u8]) -> Result<u64, String> {
-    const LIMITS: ImageLimits = ImageLimits { max_pixels: MAX_PIXELS, max_side: u32::MAX, max_alloc: MAX_PIXELS * 4 + (1 << 20), require_end: false };
-    let (_, picture) = decode_image(bytes, None, &LIMITS).map_err(|e| format!("picture: {e}"))?;
-    let small = image::imageops::resize(&picture.to_luma8(), 9, 8, image::imageops::FilterType::Triangle);
-    let mut hash = 0u64;
-    for y in 0..8 {
-        for x in 0..8 {
-            hash = (hash << 1) | u64::from(small.get_pixel(x, y)[0] > small.get_pixel(x + 1, y)[0]);
-        }
-    }
-    Ok(hash)
+    visual_fingerprint(bytes).map(|v| v.dhash)
 }
 
 #[cfg(test)]
@@ -326,6 +374,19 @@ mod fingerprint_tests {
         assert!((fa ^ fn_).count_ones() <= 2);
         assert!((fa ^ fb).count_ones() > 32);
         assert!(image_fingerprint(b"not a picture").is_err());
+
+        // Isoluminant color change: grayscale dHash is identical (0 distance), RGB grid differs sharply.
+        let encode_rgb = |rgb: [u8; 3]| {
+            let img = image::RgbImage::from_fn(64, 48, |_, _| image::Rgb(rgb));
+            let mut out = std::io::Cursor::new(Vec::new());
+            img.write_to(&mut out, image::ImageFormat::Png).unwrap();
+            out.into_inner()
+        };
+        let va = super::visual_fingerprint(&encode_rgb([180, 50, 50])).unwrap();
+        let vb = super::visual_fingerprint(&encode_rgb([50, 180, 50])).unwrap();
+        assert_eq!((va.dhash ^ vb.dhash).count_ones(), 0);
+        assert_ne!(va.grid, vb.grid);
+        assert_eq!(va.grid_hex().len(), 96);
     }
 }
 

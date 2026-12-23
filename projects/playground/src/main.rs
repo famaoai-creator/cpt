@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod compartments;
 mod meeting_tick;
 mod panel;
 mod settings_check;
@@ -195,19 +196,11 @@ fn append(store: &cpt_client::Store, key: &str, record: Recorded, prior: cpt_cli
     Ok(records.len())
 }
 
-fn handoff_evidence(cpt: &Cpt, scope: &Scope, event: &str) -> Result<Value> {
-    if !cpt_client::name::id_ok(event) {
-        return Err(format!("invalid event id {event:?}").into());
-    }
-    let answer = cpt.call_bounded(&["capture-camera", "evidence", event], "cpt.capture-camera/1", 4 * 1024 * 1024)?;
-    if !answer.held || answer.value["compartment"] != scope.compartment || answer.value["event"] != event {
-        return Err("camera evidence is outside the trial compartment".into());
-    }
-    let filtered: Vec<&Value> =
-        answer.value["artifacts"].as_array().into_iter().flatten().filter(|a| matches!(a["kind"].as_str(), Some("camera" | "camera-video"))).collect();
+fn summarize_camera_artifacts(raw: &[Value]) -> (usize, bool, Vec<Value>) {
+    let filtered: Vec<&Value> = raw.iter().filter(|a| matches!(a["kind"].as_str(), Some("camera" | "camera-video"))).collect();
     let total_artifacts = filtered.len();
     let truncated = total_artifacts > 32;
-    let artifacts: Vec<Value> = filtered
+    let artifacts = filtered
         .into_iter()
         .take(32)
         .map(|a| {
@@ -221,6 +214,19 @@ fn handoff_evidence(cpt: &Cpt, scope: &Scope, event: &str) -> Result<Value> {
             })
         })
         .collect();
+    (total_artifacts, truncated, artifacts)
+}
+
+fn handoff_evidence(cpt: &Cpt, scope: &Scope, event: &str) -> Result<Value> {
+    if !cpt_client::name::id_ok(event) {
+        return Err(format!("invalid event id {event:?}").into());
+    }
+    let answer = cpt.call_bounded(&["capture-camera", "evidence", event], "cpt.capture-camera/1", 4 * 1024 * 1024)?;
+    if !answer.held || answer.value["compartment"] != scope.compartment || answer.value["event"] != event {
+        return Err("camera evidence is outside the trial compartment".into());
+    }
+    let raw = answer.value["artifacts"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+    let (total_artifacts, truncated, artifacts) = summarize_camera_artifacts(raw);
     Ok(json!({
         "event": event,
         "work_folder": answer.value["work_folder"],
@@ -296,6 +302,14 @@ fn handoff(cpt: &Cpt, scope: &Scope, draft: &Value, expected: &str, artifact: &s
     Ok(out)
 }
 
+fn parse_handoff_args(rest: &[String]) -> Result<(&str, &str, Option<&str>)> {
+    match rest {
+        [_, expected, artifact] => Ok((expected.as_str(), artifact.as_str(), None)),
+        [_, expected, artifact, flag, event] if flag == "--from-event" => Ok((expected.as_str(), artifact.as_str(), Some(event.as_str()))),
+        _ => Err("expected handoff <session> <sha256> <work/...> [--from-event <event>]".into()),
+    }
+}
+
 fn dispatch(cpt: &Cpt, args: &[String]) -> Result<Value> {
     let [verb, rest @ ..] = args else {
         return Err("expected a Playground command".into());
@@ -361,94 +375,15 @@ fn dispatch(cpt: &Cpt, args: &[String]) -> Result<Value> {
                     }
                     Ok(json!({"schema":"cpt.playground-replay/1","draft_sha256":expected,"results":outcomes}))
                 }
-                ("handoff", [_, expected, artifact]) => handoff(cpt, &scope, draft, expected, artifact, None),
-                ("handoff", [_, expected, artifact, flag, event]) if flag == "--from-event" => handoff(cpt, &scope, draft, expected, artifact, Some(event)),
-                ("handoff", _) => Err("expected handoff <session> <sha256> <work/...> [--from-event <event>]".into()),
+                ("handoff", _) => {
+                    let (expected, artifact, from_event) = parse_handoff_args(rest)?;
+                    handoff(cpt, &scope, draft, expected, artifact, from_event)
+                }
                 _ => Err("Playground draft changed; review a fresh emit result".into()),
             }
         }
         _ => Err("use list, describe, check, dry-run, record, stage, sessions, emit, replay or handoff".into()),
     }
-}
-
-/// Resolve `(compartment_name, folder)` from either legacy single-compartment settings
-/// (`folder`) or multi-compartment settings (`[compartments.<name>]`).
-fn resolve_compartment_folder_named(client: &Cpt, settings: &Value, ext_name: &str, requested: Option<&str>) -> Result<(Option<String>, String)> {
-    let has_folder = settings.get("folder").is_some();
-    if let Some(comps_val) = settings.get("compartments") {
-        if has_folder {
-            return Err(format!("{ext_name}.toml may use either top-level folder or [compartments.<name>], not both").into());
-        }
-        let comps = comps_val.as_object().ok_or_else(|| format!("{ext_name}.toml [compartments] must be a table"))?;
-        let chosen = match requested {
-            Some(c) => {
-                cpt_client::name::check("a compartment", c)?;
-                c.to_owned()
-            }
-            None if comps.len() == 1 => comps.keys().next().cloned().ok_or("no compartment configured")?,
-            None => {
-                let cwd = std::env::current_dir()?;
-                let scope = client.clone().in_dir(cwd.to_string_lossy().as_ref()).call_bounded(&["work", "scope"], "cpt.work-scope/1", 64 * 1024)?;
-                let name = scope.value["compartment"].as_str().ok_or("pass --compartment <name> or run inside a compartment folder")?;
-                name.to_owned()
-            }
-        };
-        let slice = comps.get(&chosen).ok_or_else(|| {
-            let mut names: Vec<&str> = comps.keys().map(String::as_str).collect();
-            names.sort_unstable();
-            format!("{ext_name}.toml has no [compartments.{chosen}] (configured: {})", names.join(", "))
-        })?;
-        return Ok((Some(chosen), Cpt::path_setting(slice, "folder")?.to_owned()));
-    }
-    let folder = Cpt::path_setting(settings, "folder")?.to_owned();
-    if let Some(c) = requested {
-        cpt_client::name::check("a compartment", c)?;
-        let scope = client.clone().in_dir(&folder).call_bounded(&["work", "scope"], "cpt.work-scope/1", 64 * 1024)?;
-        if !scope.held || scope.value["compartment"] != c {
-            return Err(format!("{ext_name}.toml folder belongs to '{}', not '{c}'", scope.value["compartment"].as_str().unwrap_or("unknown")).into());
-        }
-    }
-    Ok((requested.map(str::to_owned), folder))
-}
-
-#[cfg(test)]
-fn resolve_compartment_folder(client: &Cpt, settings: &Value, ext_name: &str, requested: Option<&str>) -> Result<String> {
-    resolve_compartment_folder_named(client, settings, ext_name, requested).map(|(_, f)| f)
-}
-
-fn resolve_media_folder(client: &Cpt, media: &Value, requested: Option<&str>) -> Result<String> {
-    resolve_compartment_folder_named(client, media, "media", requested).map(|(_, f)| f)
-}
-
-/// Fail closed if both `playground.toml` and `media.toml` define the compartment with different folders.
-fn check_media_playground_alignment(client: &Cpt, resolved_compartment: Option<&str>, media_folder: &str) -> Result<()> {
-    let Ok(pg) = client.extension_settings(EXT) else {
-        return Ok(());
-    };
-    let pg_folder = if pg.get("compartments").is_some() {
-        let comp = match resolved_compartment {
-            Some(c) => c.to_owned(),
-            None => {
-                let scope = Scope::read(&client.clone().in_dir(media_folder))?;
-                scope.compartment
-            }
-        };
-        if pg["compartments"].get(&comp).is_some() {
-            resolve_compartment_folder_named(client, &pg, EXT, Some(&comp))?.1
-        } else {
-            return Ok(());
-        }
-    } else if pg.get("folder").is_some() {
-        Cpt::path_setting(&pg, "folder")?.to_owned()
-    } else {
-        return Ok(());
-    };
-    let media_canon = std::fs::canonicalize(media_folder).map_err(|e| format!("{media_folder}: {e}"))?;
-    let pg_canon = std::fs::canonicalize(&pg_folder).map_err(|e| format!("{pg_folder}: {e}"))?;
-    if media_canon != pg_canon {
-        return Err(format!("playground.toml folder ({}) does not match media.toml folder ({})", pg_canon.display(), media_canon.display()).into());
-    }
-    Ok(())
 }
 
 fn main() -> Result<()> {
@@ -484,8 +419,8 @@ fn main() -> Result<()> {
     }
     if let [device @ ("capture-audio" | "capture-camera" | "capture-window"), rest @ ..] = command.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
         let settings = client.extension_settings("media")?;
-        let (resolved_comp, folder) = resolve_compartment_folder_named(&client, &settings, "media", compartment)?;
-        check_media_playground_alignment(&client, resolved_comp.as_deref(), &folder)?;
+        let (resolved_comp, folder) = compartments::resolve_folder_named(&client, &settings, "media", compartment)?;
+        compartments::check_media_playground_alignment(&client, resolved_comp.as_deref(), &folder)?;
         let mut args = vec![*device];
         let schema = if *device == "capture-camera" {
             "cpt.capture-camera/1"
@@ -508,7 +443,7 @@ fn main() -> Result<()> {
         dispatch(&client, command)?
     } else {
         let settings = client.extension_settings(EXT)?;
-        let (_, folder) = resolve_compartment_folder_named(&client, &settings, EXT, compartment)?;
+        let (_, folder) = compartments::resolve_folder_named(&client, &settings, EXT, compartment)?;
         dispatch(&client.in_dir(&folder), command)?
     };
     println!("{result}");
@@ -545,12 +480,18 @@ mod tests {
     }
 
     #[test]
-    fn multi_compartment_folder_resolution_rejects_mixed_and_missing() {
-        let client = cpt_client::Cpt::new("/nonexistent/cpt");
-        let mixed = json!({ "folder": abs("/a"), "compartments": { "a": { "folder": abs("/a") } } });
-        assert!(super::resolve_compartment_folder(&client, &mixed, "media", Some("a")).is_err());
-        let multi = json!({ "compartments": { "a": { "folder": abs("/tree/a") }, "b": { "folder": abs("/tree/b") } } });
-        assert_eq!(super::resolve_compartment_folder(&client, &multi, "media", Some("b")).unwrap(), abs("/tree/b"));
-        assert!(super::resolve_compartment_folder(&client, &multi, "media", Some("c")).is_err());
+    fn handoff_args_and_artifact_truncation_are_explicit() {
+        let ok = vec!["s".into(), "sha".into(), "work/a.md".into()];
+        assert_eq!(super::parse_handoff_args(&ok).unwrap(), ("sha", "work/a.md", None));
+        let with_ev = vec!["s".into(), "sha".into(), "work/a.md".into(), "--from-event".into(), "ev-1".into()];
+        assert_eq!(super::parse_handoff_args(&with_ev).unwrap(), ("sha", "work/a.md", Some("ev-1")));
+        let bad = vec!["s".into(), "sha".into(), "work/a.md".into(), "--bad".into(), "ev-1".into()];
+        assert!(super::parse_handoff_args(&bad).unwrap_err().to_string().contains("expected handoff"));
+
+        let many: Vec<_> = (0..33).map(|i| json!({"kind": "camera", "file": format!("f{i}.jpg"), "slot": i, "status": "verified", "sha256": "x"})).collect();
+        let (total, truncated, kept) = super::summarize_camera_artifacts(&many);
+        assert_eq!((total, truncated, kept.len()), (33, true, 32));
+        let (total_small, truncated_small, kept_small) = super::summarize_camera_artifacts(&many[..2]);
+        assert_eq!((total_small, truncated_small, kept_small.len()), (2, false, 2));
     }
 }

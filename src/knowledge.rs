@@ -181,7 +181,18 @@ pub fn flag(
 ///
 /// The totals say whether the loop closes: what is common, what reached a session, what
 /// was used.
+/// Days a pending knowledge promotion proposal may wait before hygiene reports it stale.
+pub const PROPOSAL_STALE_DAYS: i64 = 14;
+
+/// How the knowledge loop runs, item by item, without reading promotion proposals.
 pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
+    health_with_proposals(root, None, scope, 0)
+}
+
+/// How the knowledge loop runs, item by item, plus a `hygiene` summary covering unused
+/// knowledge (retirement candidates) and, when `state` is given, duplicate, superseded, and
+/// stale promotion proposals scoped strictly to `scope` and this managed tree.
+pub fn health_with_proposals(root: &Path, state: Option<&Path>, scope: &[CompartmentId], now: i64) -> Result<Value, String> {
     use std::collections::{BTreeMap, BTreeSet};
     /// A launch and the skills it was given: name → (from, sha256).
     type Given = (String, BTreeMap<String, (String, String)>);
@@ -335,8 +346,62 @@ pub fn health(root: &Path, scope: &[CompartmentId]) -> Result<Value, String> {
                                "delivered_now": delivered_now, "used": used.len(), "flags": open.len(), "state": state }));
         }
     }
-    Ok(json!({ "items": items, "common": { "items": common_items, "delivered": common_delivered, "used": common_used },
-               "scope": scope }))
+    let unused_common: Vec<String> = items
+        .iter()
+        .filter(|i| i["compartment"] == "common" && i["delivered"] == 0 && i["used"] == 0 && i["flags"] == 0 && i["state"] == "unverified")
+        .filter_map(|i| i["item"].as_str().map(str::to_owned))
+        .collect();
+    let unused_compartment: Vec<String> = items
+        .iter()
+        .filter(|i| i["compartment"] != "common" && i["delivered"] == 0 && i["used"] == 0 && i["flags"] == 0 && i["state"] == "unverified")
+        .filter_map(|i| Some(format!("{}/{}", i["compartment"].as_str()?, i["item"].as_str()?)))
+        .collect();
+    let mut duplicate_proposals = Vec::new();
+    let mut superseded_proposals = Vec::new();
+    let mut stale_proposals = Vec::new();
+    if let Some(state_dir) = state {
+        let tree = crate::store::tree_identity(root)?;
+        let common_knowledge = all.iter().find(|(id, _)| id.is_common()).map(|(_, d)| d.join(DIR));
+        let mut counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for p in proposals(state_dir)? {
+            if p.tree != tree || !scope.contains(&p.compartment) {
+                continue;
+            }
+            *counts.entry((p.compartment.to_string(), p.note.clone())).or_default() += 1;
+            let comp_dir = all.iter().find(|(id, _)| *id == p.compartment).map(|(_, d)| d.join(DIR));
+            let source_exists = comp_dir.as_ref().is_some_and(|d| d.join(&p.note).exists());
+            let already_common = common_knowledge.as_ref().is_some_and(|d| d.join(&p.note).exists());
+            if !source_exists {
+                superseded_proposals.push(json!({ "compartment": p.compartment, "note": p.note, "reason": "missing_source" }));
+            } else if already_common {
+                superseded_proposals.push(json!({ "compartment": p.compartment, "note": p.note, "reason": "already_common" }));
+            }
+            if now > 0 && now.saturating_sub(p.at) >= PROPOSAL_STALE_DAYS * 86_400 {
+                stale_proposals.push(json!({
+                    "compartment": p.compartment,
+                    "note": p.note,
+                    "age_days": now.saturating_sub(p.at) / 86_400,
+                }));
+            }
+        }
+        for ((comp, note), count) in counts {
+            if count > 1 {
+                duplicate_proposals.push(json!({ "compartment": comp, "note": note, "count": count }));
+            }
+        }
+    }
+    Ok(json!({
+        "items": items,
+        "common": { "items": common_items, "delivered": common_delivered, "used": common_used },
+        "hygiene": {
+            "unused_common": unused_common,
+            "unused_compartment": unused_compartment,
+            "duplicate_proposals": duplicate_proposals,
+            "superseded_proposals": superseded_proposals,
+            "stale_proposals": stale_proposals,
+        },
+        "scope": scope
+    }))
 }
 
 /// A session proposes that a note of its compartment become common; it waits for the person.
