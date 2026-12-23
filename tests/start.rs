@@ -122,6 +122,8 @@ fn words_choose_a_task_and_what_is_unclear_is_asked() {
     assert_eq!(ids("Please review this contract"), ["contract-review"]);
     assert_eq!(ids("お客様への返信を書いて"), ["inbox-triage"]);
     assert_eq!(ids("提案書を作りたい"), ["deliverable-factory"]);
+    assert_eq!(ids("カメラで撮影したい"), ["playground"]);
+    assert_eq!(ids("camera snapshot"), ["playground"]);
     // A word inside another word is not it.
     assert!(ids("inboxes and subcontractors").is_empty());
     assert!(ids("").is_empty());
@@ -364,4 +366,39 @@ sys.exit(os.waitpid(pid, 0)[1] >> 8)
     let (ok, out) = run("talk.txt|y", &["write the minutes"]);
     assert!(ok && out.contains("The draft is ready"), "{out}");
     assert!(base.join("cpt/my-work/.label.toml").is_file());
+}
+
+#[test]
+fn setup_remediation_for_uninstalled_kit_is_executable_end_to_end() {
+    let t = Tree::new();
+    let kit_dir = t.base.join("shelf/kits/conn-kit");
+    fs::create_dir_all(&kit_dir).unwrap();
+    fs::write(
+        kit_dir.join("kit.toml"),
+        "schema = \"cpt.kit/2\"\nname = \"conn-kit\"\nversion = 1\ndescription = \"Needs connections\"\n\n\
+         [request]\n\
+         label = \"\"\"\n[intake.notes]\nkind = \"drop\"\n\n[recipe.r]\non = [\"notes\"]\ngoal = \"Read {path}\"\nartifact = [\"work/{sid}.md\"]\n\"\"\"\n\
+         connections = \"\"\"\n[svc]\nkind = \"connector\"\n\"\"\"\n",
+    )
+    .unwrap();
+    fs::write(
+        kit_dir.join("start.toml"),
+        "schema = \"cpt.start/1\"\n\
+         title = { ja = \"接続付き\", en = \"With connection\" }\n\
+         gives = { ja = \"接続付き仕事\", en = \"Connected work\" }\n\
+         words = [\"connkit\"]\n\n\
+         [input]\n\
+         source = \"notes\"\n\
+         needs = { ja = \"メモ\", en = \"Notes\" }\n",
+    )
+    .unwrap();
+    let mut e = env(&t, Some(&t.root));
+    e.shelves = vec![t.base.join("shelf")];
+    let p = start::plan(&e, &Ask { task: Some("conn-kit".into()), compartment: Some("acme".into()), ..Default::default() }).unwrap();
+    assert_eq!(p.stage(), "setup");
+    let msg = p.answer["message"].as_str().unwrap();
+    assert!(msg.contains("cpt new acme"), "{msg}");
+    assert!(msg.contains("cpt kit install "), "{msg}");
+    assert!(msg.contains("cpt ext accept"), "{msg}");
+    assert!(msg.contains("cpt kit adopt conn-kit --compartment acme"), "{msg}");
 }

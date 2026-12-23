@@ -102,7 +102,7 @@ pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
                         (None, Some(n)) => vec![n],
                         (None, None) => cpt::run::compartments(&root)?.into_iter().map(|(c, _)| c).filter(|c| !c.is_common()).collect(),
                     };
-                    print_json("cpt.knowledge-health/1", &cpt::knowledge::health(&root, &scope)?);
+                    print_json("cpt.knowledge-health/1", &cpt::knowledge::health_with_proposals(&root, Some(&state), &scope, cpt::clock::now_unix())?);
                 }
                 ["promote", c, note, more @ ..] => {
                     let name = match more {

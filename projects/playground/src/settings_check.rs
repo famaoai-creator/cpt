@@ -63,6 +63,13 @@ fn check_selector(problems: &mut Vec<String>, label: &str, value: &Value) {
     }
 }
 
+fn check_region_delta(problems: &mut Vec<String>, label: &str, value: &Value) {
+    match value.as_f64() {
+        Some(n) if n.is_finite() && (0.01..=1.0).contains(&n) => {}
+        _ => problems.push(format!("{label}: must be a number between 0.01 and 1.0")),
+    }
+}
+
 fn check_camera_snapshot(problems: &mut Vec<String>, prefix: &str, snap: &Value) {
     let Some(obj) = snap.as_object() else {
         problems.push(format!("{prefix}: must be a table"));
@@ -73,6 +80,9 @@ fn check_camera_snapshot(problems: &mut Vec<String>, prefix: &str, snap: &Value)
     }
     if let Some(v) = obj.get("dedupe_distance") {
         check_range(problems, &format!("{prefix}.dedupe_distance"), v, 0, 16);
+    }
+    if let Some(v) = obj.get("region_delta") {
+        check_region_delta(problems, &format!("{prefix}.region_delta"), v);
     }
     if let Some(v) = obj.get("still_max_width") {
         check_range(problems, &format!("{prefix}.still_max_width"), v, 320, 3840);
@@ -95,6 +105,9 @@ fn check_screen(problems: &mut Vec<String>, prefix: &str, screen: &Value) {
     }
     if let Some(v) = obj.get("dedupe_distance") {
         check_range(problems, &format!("{prefix}.dedupe_distance"), v, 0, 16);
+    }
+    if let Some(v) = obj.get("region_delta") {
+        check_region_delta(problems, &format!("{prefix}.region_delta"), v);
     }
     if let Some(v) = obj.get("title") {
         if !v.as_str().is_some_and(|s| !s.trim().is_empty() && s.len() <= 256 && !s.chars().any(char::is_control)) {
@@ -282,5 +295,8 @@ mod tests {
         assert!(check_settings_value("ext/media.toml", &json!({"camera": {"uid": "cam0"}})).is_empty());
         assert!(!check_settings_value("ext/media.toml", &json!({"compartments": {"a": {"folder": abs("/tree/a")}}})).is_empty());
         assert!(!check_settings_value("ext/other.toml", &json!({})).is_empty());
+        assert!(check_settings_value("ext/media.toml", &json!({"camera_snapshot": {"interval_seconds": 30, "region_delta": 0.12}})).is_empty());
+        assert!(!check_settings_value("ext/media.toml", &json!({"camera_snapshot": {"region_delta": 0.0}})).is_empty());
+        assert!(!check_settings_value("ext/media.toml", &json!({"screen": {"apps": ["a"], "region_delta": 1.5}})).is_empty());
     }
 }

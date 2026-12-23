@@ -615,8 +615,18 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
         }
     };
     if kit.request.connections.is_some() || kit.request.autonomy.is_some() {
-        // Those have steps of the person's own (a sign-in, a rule to apply): cpt kit adopt.
-        return stop(answer, "setup", format!("cpt kit adopt {} --compartment {id}", task.id), json!({ "readme": readme }));
+        // Those have steps of the person's own (a sign-in, a rule to apply): give the
+        // exact executable sequence so the user can run it straight away.
+        let mut cmds = Vec::new();
+        if there.is_none() {
+            cmds.push(format!("cpt new {id}"));
+        }
+        if have.is_none() {
+            cmds.push(format!("cpt kit install {}", task.dir.display()));
+            cmds.push("cpt ext accept".to_owned());
+        }
+        cmds.push(format!("cpt kit adopt {} --compartment {id}", task.id));
+        return stop(answer, "setup", cmds.join(" && "), json!({ "readme": readme }));
     }
 
     // The label: an AI to work with, and the kit's tables.
@@ -989,10 +999,11 @@ fn unlike(env: &Env, i: &Install) -> Option<String> {
 
 /// Accept the files the install placed, each only as it was in the plan the person saw.
 fn accept_kit(env: &Env, root: &Path, i: &Install, decide: Decide) -> Result<(), CptError> {
-    if let Some(file) = unlike(env, i) {
+    let pending = unaccepted(env, i);
+    if let Some((file, _, _)) = pending.iter().find(|(_, _, same)| !same) {
         return Err(CptError::refused(format!("{file} is not what the plan showed: nothing of the kit is accepted; look at it, then cpt ext accept")));
     }
-    for (file, sha, _) in unaccepted(env, i) {
+    for (file, sha, _) in pending {
         crate::ext::rule_may_accept(&file).map_err(CptError::people_only)?;
         let a = crate::autonomy::Ask { decision: "config", compartment: "*", subject: &file, what: "accept", ..Default::default() };
         let by = decide("cpt do that accepts what a kit installed", &a, root)?;

@@ -1053,7 +1053,7 @@ impl Server {
             }
             "knowledge_health" => {
                 let me = self.me()?;
-                let v = crate::knowledge::health(&self.root()?, std::slice::from_ref(me))?;
+                let v = crate::knowledge::health_with_proposals(&self.root()?, Some(&self.state_dir), std::slice::from_ref(me), crate::clock::now_unix())?;
                 serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
             }
             "flag_knowledge" => {

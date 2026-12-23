@@ -341,3 +341,49 @@ fn camera_review_hardening_invariants() {
     assert_ne!(code, 0);
     assert!(err.contains("selector"), "{err}");
 }
+
+#[test]
+fn snapshot_region_delta_detects_isoluminant_color_change() {
+    let e = Env::new();
+    let backend = e.bin.join("fake-media");
+    let dir_a = e.root.join("company-a");
+    let def_cam = default_cam_selector();
+    let media = format!(
+        "ffmpeg = \"{backend}\"\n\
+         camera = {{ uid = \"{uid}\" }}\n\
+         [compartments.company-a]\n\
+         folder = \"{dir_a}\"\n\
+         output = \"work/clips\"\n\
+         segment_seconds = 60\n\
+         adhoc_camera_minutes = 15\n\
+         grants = []\n\
+         [compartments.company-a.camera_snapshot]\n\
+         interval_seconds = 10\n\
+         dedupe_distance = 4\n\
+         region_delta = 0.12\n\
+         [cpt]\n\
+         scopes = [\"company-a\"]\n",
+        backend = backend.display(),
+        uid = def_cam.strip_prefix("uid:").unwrap(),
+        dir_a = dir_a.display(),
+    );
+    let encode_rgb = |rgb: [u8; 3]| {
+        let img = image::RgbImage::from_fn(64, 48, |_, _| image::Rgb(rgb));
+        let mut out = std::io::Cursor::new(Vec::new());
+        img.write_to(&mut out, image::ImageFormat::Jpeg).unwrap();
+        out.into_inner()
+    };
+    e.write_media(&media);
+    e.ok("company-a", &["capture-camera", "start", "ev-color", "--minutes", "5"]);
+
+    e.write_bytes(&e.bin.join("frame.jpg"), &encode_rgb([180, 50, 50]));
+    let s1 = e.ok("company-a", &["capture-camera", "snapshot", "ev-color"]);
+    assert_eq!(s1["status"], "recorded", "{s1}");
+
+    // Advance past the 10s snapshot slot (slots are aligned to the session start), then emit green.
+    std::thread::sleep(std::time::Duration::from_secs(11));
+    e.write_bytes(&e.bin.join("frame.jpg"), &encode_rgb([50, 180, 50]));
+    let s2 = e.ok("company-a", &["capture-camera", "snapshot", "ev-color"]);
+    assert_eq!(s2["status"], "recorded", "color shift must not be skipped as unchanged: {s2}");
+    e.ok("company-a", &["capture-camera", "done", "ev-color"]);
+}

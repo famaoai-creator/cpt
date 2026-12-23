@@ -71,7 +71,17 @@ struct CameraSnapshotGrant {
     interval_seconds: u32,
     #[serde(default = "screen_distance")]
     dedupe_distance: u32,
+    #[serde(default = "default_region_delta")]
+    region_delta: f64,
     still_max_width: Option<u32>,
+}
+
+fn default_region_delta() -> f64 {
+    cpt_services::capture::DEFAULT_REGION_DELTA
+}
+
+fn region_delta_ok(delta: f64) -> bool {
+    delta.is_finite() && (0.01..=1.0).contains(&delta)
 }
 
 /// Bounds for camera video fps and still max width.
@@ -203,6 +213,9 @@ struct ScreenGrant {
     /// A picture this close (bits of 64 of its fingerprint) to the last kept one is not kept.
     #[serde(default = "screen_distance")]
     dedupe_distance: u32,
+    /// Maximum mean RGB difference across 4×4 cells (`0.01..=1.0`) allowed for unchanged frames.
+    #[serde(default = "default_region_delta")]
+    region_delta: f64,
     /// Screenshots of events a `record` rule started. Off unless the person says so: the
     /// rule's grant (`rule_record`) is audio only.
     #[serde(default)]
@@ -621,6 +634,9 @@ pub fn run(
         if snap.dedupe_distance > SCREEN_DISTANCE_MAX {
             return Err(format!("[camera_snapshot] dedupe_distance must be 0–{SCREEN_DISTANCE_MAX}").into());
         }
+        if !region_delta_ok(snap.region_delta) {
+            return Err("[camera_snapshot] region_delta must be between 0.01 and 1.0".into());
+        }
         if snap.still_max_width.is_some_and(|w| !STILL_MAX_WIDTH.contains(&w)) {
             return Err(format!("[camera_snapshot] still_max_width must be {}–{}", STILL_MAX_WIDTH.start(), STILL_MAX_WIDTH.end()).into());
         }
@@ -640,6 +656,9 @@ pub fn run(
         }
         if screen.dedupe_distance > SCREEN_DISTANCE_MAX {
             return Err(format!("[screen] dedupe_distance must be 0–{SCREEN_DISTANCE_MAX}").into());
+        }
+        if !region_delta_ok(screen.region_delta) {
+            return Err("[screen] region_delta must be between 0.01 and 1.0".into());
         }
         if screen.apps.is_empty() || screen.apps.iter().any(|a| a.trim().is_empty() || !window_text_ok(a)) {
             return Err(
@@ -1841,18 +1860,23 @@ fn screen(
         return Ok(json!({"event":event,"status":"window-mismatch","slot":slot}));
     };
     authorize()?;
-    let fingerprint = cpt_document::image_fingerprint(&shot.bytes)?;
+    let fp = cpt_document::visual_fingerprint(&shot.bytes)?;
     let hash = audit::sha256_hex(&shot.bytes);
     let mut row = json!({"tool":"cpt capture-audio","event_id":event,"compartment":place.compartment,"slot":slot,
-        "sha256":hash,"fingerprint":format!("{fingerprint:016x}"),"captured_unix":now,"app":app,
+        "sha256":hash,"fingerprint":format!("{:016x}", fp.dhash),"color_grid":fp.grid_hex(),"captured_unix":now,"app":app,
         "title_sha256":shot.window.as_ref().map(|w| audit::sha256_hex(w.title.as_bytes())),"rule":rule,"registration_sha256":registration});
-    if let Some((kept_slot, distance)) = history.duplicate(fingerprint, shots.dedupe_distance) {
+    if let Some((kept_slot, distance, region_delta)) = history.duplicate_visual(fp.dhash, &fp.grid, shots.dedupe_distance, Some(shots.region_delta)) {
         row["access"] = json!("capture");
         row["event"] = json!("capture-screen-skipped");
         row["distance"] = json!(distance);
         row["same_as_slot"] = json!(kept_slot);
+        let mut resp = json!({"event":event,"status":"unchanged","slot":slot,"same_as_slot":kept_slot,"distance":distance});
+        if let Some(d) = region_delta {
+            row["region_delta"] = json!(d);
+            resp["region_delta"] = json!(d);
+        }
         audit::append(&place.root, &row)?;
-        return Ok(json!({"event":event,"status":"unchanged","slot":slot,"same_as_slot":kept_slot,"distance":distance}));
+        return Ok(resp);
     }
     authorize()?;
     platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(|e| e.to_string())?;
@@ -2051,6 +2075,7 @@ fn camera_status(
         json!({
             "interval_seconds": s.interval_seconds,
             "dedupe_distance": s.dedupe_distance,
+            "region_delta": s.region_delta,
             "still_max_width": s.still_max_width,
         })
     });
@@ -2191,7 +2216,7 @@ fn camera_snapshot(
     )?;
     let frame = devs.frame(source, settings.camera_fps, snap.still_max_width, Duration::from_secs(left.min(8) as u64), authorize)?;
     authorize()?;
-    let fingerprint = cpt_document::image_fingerprint(&frame.bytes)?;
+    let fp = cpt_document::visual_fingerprint(&frame.bytes)?;
     let hash = audit::sha256_hex(&frame.bytes);
     let mut row = json!({
         "tool": "cpt capture-camera",
@@ -2199,19 +2224,25 @@ fn camera_snapshot(
         "compartment": place.compartment,
         "slot": slot,
         "sha256": hash,
-        "fingerprint": format!("{fingerprint:016x}"),
+        "fingerprint": format!("{:016x}", fp.dhash),
+        "color_grid": fp.grid_hex(),
         "captured_unix": now,
         "width": frame.width,
         "height": frame.height,
         "registration_sha256": registration,
     });
-    if let Some((kept_slot, distance)) = history.duplicate(fingerprint, snap.dedupe_distance) {
+    if let Some((kept_slot, distance, region_delta)) = history.duplicate_visual(fp.dhash, &fp.grid, snap.dedupe_distance, Some(snap.region_delta)) {
         row["access"] = json!("capture");
         row["event"] = json!("capture-camera-skipped");
         row["distance"] = json!(distance);
         row["same_as_slot"] = json!(kept_slot);
+        let mut resp = json!({"event": event, "status": "unchanged", "slot": slot, "same_as_slot": kept_slot, "distance": distance});
+        if let Some(d) = region_delta {
+            row["region_delta"] = json!(d);
+            resp["region_delta"] = json!(d);
+        }
         audit::append(&place.root, &row)?;
-        return Ok(json!({"event": event, "status": "unchanged", "slot": slot, "same_as_slot": kept_slot, "distance": distance}));
+        return Ok(resp);
     }
     authorize()?;
     platform::publish_new_work_file(&place.root, &target, &frame.bytes).map_err(|e| e.to_string())?;

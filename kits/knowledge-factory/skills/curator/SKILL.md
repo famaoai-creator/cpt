@@ -133,3 +133,12 @@ rounds: [report--w12--review-001.json]
 ## Proposed definitions
 - <type>/<name>: proposal <id>, works <w12, w15>   (or "none")
 ```
+
+## 7. Periodic hygiene check
+
+When reviewing `knowledge_health`, inspect the `hygiene` object to prioritize maintenance:
+
+- `unused_common` and `unused_compartment`: items that are still `unverified` with 0 deliveries, 0 uses, and 0 open flags. List them as retirement or clarification candidates in your report; do not delete `common/knowledge/` items.
+- `duplicate_proposals`: multiple pending proposals for the same `(compartment, note)`. Consolidate before asking the person to promote.
+- `superseded_proposals`: proposals whose source is missing (`missing_source`) or already exists in `common/knowledge/` (`already_common`). Flag them for cleanup.
+- `stale_proposals`: proposals waiting 14 days or longer. Remind the person to promote or dismiss them.

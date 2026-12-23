@@ -1,0 +1,11 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "カメラで撮影・録画する", en = "Capture or record with a camera" }
+gives = { ja = "コンパートメントごとのカメラ確認・静止画・定点撮影・動画録画と Work 引き継ぎ", en = "Per-compartment camera probe, stills, deduplicated snapshots, video and Work handoff" }
+words = ["カメラ", "撮影", "録画", "スナップショット", "プレイグラウンド", "camera", "snapshot", "playground"]
+setup = { ja = "ext/media.toml にカメラ設定を書いて cpt ext accept してください。手順は次の説明にあります。", en = "Configure your camera in ext/media.toml and run cpt ext accept: the steps are in the guide below." }
+
+[program]
+name = "cpt-playground"
+args = ["--help"]
+install = "cargo install --locked --path projects/playground"
