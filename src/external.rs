@@ -25,6 +25,8 @@ pub const ENV: &str = "CPT_EXTERNAL_GRANT";
 pub const FILE_ENV: &str = "CPT_EXTERNAL_GRANT_FILE";
 /// Grant ID whose secret token is kept in the OS credential store (service `cpt:external-grants...`).
 pub const KEYRING_ENV: &str = "CPT_EXTERNAL_GRANT_KEYRING";
+/// The variables cpt writes into a client's server entry, replaced as one when it is renewed.
+pub const CLIENT_ENV: [&str; 7] = [ENV, FILE_ENV, KEYRING_ENV, "CPT_CONFIG_DIR", "CPT_STATE_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"];
 const DIR: &str = "external-grants";
 const KEYRING_FILE: &str = ".keyring.json";
 /// Longest an external client grant may last (hours).
@@ -140,8 +142,17 @@ pub fn has_env() -> bool {
     std::env::var_os(ENV).is_some() || std::env::var_os(FILE_ENV).is_some() || std::env::var_os(KEYRING_ENV).is_some()
 }
 
-fn use_file_keyring() -> bool {
-    std::env::var("CPT_SECRET_BACKEND").as_deref() == Ok("file")
+/// Where a keychain token goes on this machine, by the one rule for secrets
+/// ([`crate::secrets::Backend::host`]). Refused where there is no store: call it before a
+/// grant is issued.
+pub fn keyring_backend() -> Result<crate::secrets::Backend, String> {
+    crate::secrets::Backend::host().map_err(|_| {
+        "cpt uses no credential store on this system: use --token-storage grant-file (a file only you can read), or set CPT_FILE_SECRETS=1 to keep it in cpt's own file".to_owned()
+    })
+}
+
+fn use_file_keyring() -> Result<bool, String> {
+    Ok(keyring_backend()? == crate::secrets::Backend::File)
 }
 
 fn keyring_file_path(state: &Path) -> PathBuf {
@@ -186,7 +197,7 @@ pub fn write_token_keyring(state: &Path, id: &str, token: &str) -> Result<String
     }
     let dir = state.join(DIR);
     crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    if use_file_keyring() {
+    if use_file_keyring()? {
         let _lock = crate::platform::lock_file(&keyring_lock_path(state))?;
         let mut map = read_file_keyring(state)?;
         map.insert(id.to_owned(), token.trim().to_owned());
@@ -205,7 +216,7 @@ pub fn read_token_keyring(state: &Path, id: &str) -> Result<Option<String>, Stri
     if !valid_id(id) {
         return Err(format!("{id:?} is not an external grant"));
     }
-    if use_file_keyring() {
+    if use_file_keyring()? {
         let map = read_file_keyring(state)?;
         return Ok(map.get(id).cloned().filter(|s| !s.is_empty()));
     }
@@ -218,12 +229,13 @@ pub fn read_token_keyring(state: &Path, id: &str) -> Result<Option<String>, Stri
     }
 }
 
-/// Best-effort removal of `id` from the OS credential store (or file backend).
+/// Best-effort removal of `id` from cpt's file, and from the OS credential store where that is
+/// used: the grant may have been issued with the other one.
 pub fn remove_token_keyring(state: &Path, id: &str) {
     if !valid_id(id) {
         return;
     }
-    if use_file_keyring() {
+    if keyring_file_path(state).exists() {
         if let Ok(_lock) = crate::platform::lock_file(&keyring_lock_path(state)) {
             if let Ok(mut map) = read_file_keyring(state) {
                 if map.remove(id).is_some() {
@@ -231,10 +243,11 @@ pub fn remove_token_keyring(state: &Path, id: &str) {
                 }
             }
         }
+    }
+    if use_file_keyring() != Ok(false) {
         return;
     }
-    let service = keychain_service(state);
-    if let Ok(entry) = keyring::Entry::new(&service, id) {
+    if let Ok(entry) = keyring::Entry::new(&keychain_service(state), id) {
         let _ = entry.delete_credential();
     }
 }
@@ -291,6 +304,16 @@ pub fn read_token_from_env(state: &Path) -> Result<Option<String>, String> {
         }
     }
     Ok(resolved)
+}
+
+/// The id of the grant that a client's server entry uses, from its variables. A token file
+/// counts only where this `state` keeps them.
+pub fn grant_of_client<'a>(state: &Path, var: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    let from_file = var(FILE_ENV).map(Path::new).and_then(|p| {
+        let id = p.file_name()?.to_str()?.strip_suffix(".token")?;
+        (p == token_path(state, id)).then(|| id.to_owned())
+    });
+    from_file.or_else(|| var(KEYRING_ENV).map(str::to_owned)).or_else(|| var(ENV)?.split_once('.').map(|(id, _)| id.to_owned())).filter(|id| valid_id(id))
 }
 
 fn valid_id(id: &str) -> bool {

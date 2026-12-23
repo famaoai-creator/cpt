@@ -23,6 +23,7 @@
       "type": "string"
     },
     "token": {
+      "description": "The token, or a placeholder when dry_run is true or it was stored for the client.",
       "type": "string"
     },
     "compartment": {
@@ -70,6 +71,10 @@
       "type": ["string", "null"]
     },
     "installed_config": {
+      "type": ["string", "null"]
+    },
+    "replaced_grant": {
+      "description": "The grant of the entry this one replaced, now revoked (with dry_run: that would be).",
       "type": ["string", "null"]
     },
     "installed_skill": {
