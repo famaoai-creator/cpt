@@ -1625,3 +1625,32 @@ fn the_core_decides_the_os_in_platform() {
         "the core's code was not read"
     );
 }
+
+/// A file of more than 1,000 lines is hard to review as a whole, most of all where it decides
+/// a permission. Their number in src/ only falls: a new part goes into a module of its own
+/// (`src/<module>/<part>.rs`), and a file that grows past the limit is split first, as a pure
+/// move in a change of its own.
+#[test]
+fn long_files_in_the_core_do_not_grow_in_number() {
+    const LINES: usize = 1000;
+    const COUNT: usize = 21;
+    let mut files = Vec::new();
+    sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let mut found: Vec<String> = files
+        .iter()
+        .filter_map(|file| {
+            let lines = fs::read_to_string(file).unwrap().lines().count();
+            (lines > LINES).then(|| format!("{}: {lines} lines", file.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().display()))
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found.len(),
+        COUNT,
+        "files of more than {LINES} lines in src/: {} found, COUNT says {COUNT}. Move a part of the file that grew into a module of its own \
+         (a pure move, in its own change) instead of raising the count. The count is exact: when a split takes a file under {LINES} lines, \
+         lower the constant in the same change, so the room is not taken by another file.\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
