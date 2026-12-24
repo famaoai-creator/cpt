@@ -11,7 +11,7 @@
 | 種類 | どこにあるか | 守られ方 |
 |---|---|---|
 | コマンドと JSON 出力 | 下の「安定したコマンド」。中核の envelope のスキーマは `schemas/`。`results[].payload` のような拡張所有の payload スキーマは、その拡張の `schemas/`（例：`crates/cpt-document/schemas/`） | `tests/schemas.rs`（中核の外が読む名前にはスキーマのファイルがある）、`tests/boundaries.rs`（中核の外が呼ぶコマンドは下の一覧にある） |
-| クライアントライブラリ | `crates/cpt-client`（`Cpt`、`Store`・`Dialog`、`layout`、`env`） | `tests/boundaries.rs`（中核の外は cpt-client だけに依存する） |
+| クライアントライブラリ | `crates/cpt-client`（`Cpt`、`Store`・`Dialog`、`layout`、`env`、`http`、`run_bounded`、`files`） | `tests/boundaries.rs`（中核の外は cpt-client だけに依存する） |
 | 拡張の状態・人との対話・設定 | `cpt store`（`cpt.store/1`）、`cpt dialog`、`cpt settings`・`cpt ext accept` | 同上。どれもコンパートメントごとに分かれ、監査ログに残る |
 | セッションの MCP ツール | `src/mcp.rs` の `tools/list` | 名前を消さない。引数は足すだけ |
 | アダプター・WASM・seam・ドライバー・ワーカー・チャンネルの契約 | `crates/cpt-adapter`、`cpt.channel/1` など | 新しい要求は古いモジュールに `None` で応じる（[development-policy.md](development-policy.md)） |

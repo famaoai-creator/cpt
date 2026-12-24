@@ -371,3 +371,43 @@ fn the_git_worker_searches_and_fetches() {
     assert!(kept.join("processes/work.toml").is_file());
     assert_eq!(fs::read_to_string(kept.join("bin/tool")).unwrap(), "#!/bin/sh\ntrue\n");
 }
+
+/// A link in what a folder worker is asked to carry fails the copy, and names the link: a
+/// backup or a kit that left something out is not reported as carried. Both workers copy
+/// with the one function (cpt_client::files::copy_tree).
+#[cfg(unix)]
+#[test]
+fn the_folder_workers_refuse_to_carry_a_link() {
+    let t = tree::Tree::new();
+    let from = t.base.join("generation");
+    fs::create_dir_all(from.join("own")).unwrap();
+    fs::write(from.join("manifest.json"), "{}").unwrap();
+    fs::write(from.join("own/a.txt"), "a").unwrap();
+    let put = |name: &str| {
+        let req = t.base.join("put.json");
+        let request = json!({ "schema": "cpt.bundle-put/1", "op": "put", "place": "p", "compartment": "c", "generation": name,
+                              "folder": from, "manifest_sha256": "0".repeat(64), "parts": [] });
+        fs::write(&req, request.to_string()).unwrap();
+        let o = Command::new(tree::package_exe("cpt-bundle-put-folder")).arg(&req).env("CPT_PUT_DIR", t.base.join("dest")).output().unwrap();
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()
+    };
+    let a = put("gen-1");
+    assert_eq!(a["ok"], true, "{a}");
+    assert_eq!(fs::read(t.base.join("dest/gen-1/own/a.txt")).unwrap(), b"a");
+    fs::write(t.base.join("outside.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(t.base.join("outside.txt"), from.join("own/link.txt")).unwrap();
+    let a = put("gen-2");
+    assert_eq!(a["ok"], false, "{a}");
+    assert!(a["error"].as_str().unwrap().contains("link.txt") && a["error"].as_str().unwrap().contains("a link"), "{a}");
+    assert!(!t.base.join("dest/gen-2").exists(), "nothing is left under the generation's name");
+    assert_eq!(fs::read_dir(t.base.join("dest")).unwrap().count(), 1, "nor a half copy beside it");
+
+    // A request larger than a request can be is refused before it is parsed.
+    let req = t.base.join("big.json");
+    fs::write(&req, format!("{{\"schema\":\"cpt.bundle-put/1\",\"pad\":\"{}\"}}", "x".repeat(2 << 20))).unwrap();
+    for (exe, var) in [("cpt-bundle-put-folder", "CPT_PUT_DIR"), ("cpt-kit-index-folder", "CPT_INDEX_DIR")] {
+        let o = Command::new(tree::package_exe(exe)).arg(&req).env(var, t.base.join("dest")).output().unwrap();
+        let a: Value = serde_json::from_slice(&o.stdout).unwrap();
+        assert!(a["ok"] == false && a["error"].as_str().unwrap().contains("longer than the limit"), "{exe}: {a}");
+    }
+}

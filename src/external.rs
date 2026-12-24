@@ -427,8 +427,7 @@ pub fn verify(state: &Path, token: &str) -> Result<Grant, String> {
         return Err(BAD.into());
     }
     let given = crate::audit::sha256_hex(secret.as_bytes());
-    let diff = given.bytes().zip(g.sha256.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y));
-    if given.len() != g.sha256.len() || diff != 0 {
+    if !cpt_client::same_bytes(&given, &g.sha256) {
         return Err(BAD.into());
     }
     if g.expires <= now() {

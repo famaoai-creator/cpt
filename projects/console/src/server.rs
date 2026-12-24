@@ -129,56 +129,23 @@ impl Drop for ConnGuard {
 /// the request once its headers are read, before a byte of its body is: who is not let in
 /// (see [`allowed`]) makes the console hold no body in memory.
 fn read_request(s: &mut impl Read, permitted: &dyn Fn(&Request) -> Result<(), String>) -> Result<Request, (u16, String)> {
-    let bad = |e: String| (400, e);
     let mut r = BufReader::new(s);
-    let line = cpt_client::files::read_line_at_most(&mut r, 8192).map_err(|e| bad(e.to_string()))?.unwrap_or_default();
-    let mut parts = line.split_whitespace();
-    let method = parts.next().ok_or_else(|| bad("no method".into()))?.to_owned();
-    let target = parts.next().ok_or_else(|| bad("no target".into()))?.to_owned();
-    let mut headers = Vec::new();
-    let mut len: Option<usize> = None;
-    while let Some(h) = cpt_client::files::read_line_at_most(&mut r, 8192).map_err(|e| bad(e.to_string()))? {
-        if h.is_empty() {
-            break;
-        }
-        if headers.len() > 100 {
-            return Err(bad("headers too large".into()));
-        }
-        if let Some((k, v)) = h.split_once(':') {
-            let (k, v) = (k.trim(), v.trim());
-            // One length, said once and as a number: a body whose end two readers could
-            // place differently is not read.
-            if k.eq_ignore_ascii_case("transfer-encoding") {
-                return Err(bad("transfer-encoding is not supported".into()));
-            }
-            if k.eq_ignore_ascii_case("content-length") {
-                if len.is_some() {
-                    return Err(bad("content-length is given twice".into()));
-                }
-                len = Some(v.parse().map_err(|_| bad("content-length is not a number".into()))?);
-            }
-            headers.push((k.to_owned(), v.to_owned()));
-        }
-    }
-    let len = len.unwrap_or(0);
-    let max = match target.split('?').next() {
-        Some("/api/voice") => MAX_VOICE_BODY,
-        Some("/api/do") => MAX_DO_BODY,
+    let head = cpt_client::http::read_head(&mut r)?;
+    let max = match head.path() {
+        "/api/voice" => MAX_VOICE_BODY,
+        "/api/do" => MAX_DO_BODY,
         _ => MAX_BODY,
     };
-    if len > max {
-        return Err(bad("body too large".into()));
-    }
-    let (path, qs) = target.split_once('?').unwrap_or((&target, ""));
-    let query = qs
+    let query = head
+        .query()
         .split('&')
         .filter(|x| !x.is_empty())
         .map(|kv| kv.split_once('=').map(|(k, v)| (decode(k), decode(v))).unwrap_or_else(|| (decode(kv), String::new())))
         .collect();
-    let mut req = Request { method, path: decode(path), query, headers, body: Vec::new() };
+    let path = decode(head.path());
+    let mut req = Request { method: head.method.clone(), path, query, headers: head.headers.clone(), body: Vec::new() };
     permitted(&req).map_err(|e| (403, e))?;
-    req.body = vec![0; len];
-    r.read_exact(&mut req.body).map_err(|e| bad(e.to_string()))?;
+    req.body = cpt_client::http::read_body(&mut r, &head, max)?;
     Ok(req)
 }
 
@@ -190,6 +157,8 @@ fn write_response(s: &mut TcpStream, r: &Response) {
         404 => "Not Found",
         405 => "Method Not Allowed",
         409 => "Conflict",
+        413 => "Payload Too Large",
+        429 => "Too Many Requests",
         _ => "Error",
     };
     let head = format!(
@@ -205,7 +174,7 @@ fn write_response(s: &mut TcpStream, r: &Response) {
 
 impl Server {
     pub fn bind(console: Console, port: u16) -> Result<Server, String> {
-        let listener = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
+        let listener = cpt_client::http::listen(port).map_err(|e| format!("127.0.0.1:{port}: {e}"))?;
         Ok(Server { listener, key: key()?, console: Arc::new(RwLock::new(console)), live: Arc::new(crate::live::Live::default()) })
     }
 
@@ -308,26 +277,15 @@ fn events(s: &mut impl Write, live: &crate::live::Live, quiet: Duration) {
 
 /// Whether a request may be answered: this host, no other site, and (for the API) the key.
 pub fn allowed(req: &Request, key: &str, port: u16) -> Result<(), String> {
-    let host = req.header("host").unwrap_or_default();
-    if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
-        return Err(format!("host {host:?} is not this console"));
-    }
-    if let Some(o) = req.header("origin") {
-        if o != format!("http://127.0.0.1:{port}") && o != format!("http://localhost:{port}") {
-            return Err(format!("requests from {o} are refused"));
-        }
-    }
-    // The console's own pages (`same-origin`) and an address a person opens (`none`), as
-    // cpt-companion has it: a page of another port or name of this machine is another site.
-    if req.header("sec-fetch-site").is_some_and(|s| s != "same-origin" && s != "none") {
-        return Err("requests from another site are refused".into());
-    }
-    if req.path.starts_with("/api/") {
-        let given = req.header("x-cpt-console").unwrap_or_default();
-        // Same length, compared in full.
-        if given.len() != key.len() || given.bytes().zip(key.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) != 0 {
-            return Err("the console's key is missing or wrong: open the address cpt-console printed".into());
-        }
+    use cpt_client::http::NotLocal;
+    // The one decision cpt's local pages share (cpt_client::http::local_page).
+    cpt_client::http::local_page(&req.headers, port).map_err(|why| match why {
+        NotLocal::Host => format!("host {:?} is not this console", req.header("host").unwrap_or_default()),
+        NotLocal::Origin => format!("requests from {} are refused", req.header("origin").unwrap_or_default()),
+        NotLocal::Site => "requests from another site are refused".to_owned(),
+    })?;
+    if req.path.starts_with("/api/") && !cpt_client::same_bytes(req.header("x-cpt-console").unwrap_or_default(), key) {
+        return Err("the console's key is missing or wrong: open the address cpt-console printed".into());
     }
     Ok(())
 }

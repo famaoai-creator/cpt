@@ -150,3 +150,48 @@ fn the_folders_follow_the_environment_then_the_home() {
     std::env::remove_var("USERPROFILE");
     assert_eq!((env::home(), env::state_dir()), (None, None));
 }
+
+#[test]
+fn a_folder_is_copied_whole_or_the_copy_fails() {
+    let d = scratch("tree");
+    let from = d.join("from");
+    std::fs::create_dir_all(from.join("a/b")).unwrap();
+    std::fs::write(from.join("top.txt"), b"1").unwrap();
+    std::fs::write(from.join("a/b/deep.txt"), b"2").unwrap();
+    files::copy_tree(&from, &d.join("to")).unwrap();
+    assert_eq!(std::fs::read(d.join("to/top.txt")).unwrap(), b"1");
+    assert_eq!(std::fs::read(d.join("to/a/b/deep.txt")).unwrap(), b"2");
+    assert!(files::copy_tree(&d.join("missing"), &d.join("to2")).is_err());
+    // A link is not followed and not dropped: the copy fails and names it.
+    #[cfg(unix)]
+    {
+        std::fs::write(d.join("outside.txt"), b"secret").unwrap();
+        std::os::unix::fs::symlink(d.join("outside.txt"), from.join("a/link.txt")).unwrap();
+        let e = files::copy_tree(&from, &d.join("to3")).unwrap_err();
+        assert!(e.to_string().contains("link.txt") && e.to_string().contains("a link"), "{e}");
+        assert!(!d.join("to3/a/link.txt").exists());
+        std::fs::remove_file(from.join("a/link.txt")).unwrap();
+        std::os::unix::fs::symlink(d.join("missing"), from.join("dangling")).unwrap();
+        assert!(files::copy_tree(&from, &d.join("to4")).is_err());
+        std::fs::remove_file(from.join("dangling")).unwrap();
+    }
+    // Deeper than the bound.
+    let mut deep = from.clone();
+    for _ in 0..=files::MAX_TREE_DEPTH {
+        deep.push("d");
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    let e = files::copy_tree(&from, &d.join("to5")).unwrap_err();
+    assert!(e.to_string().contains("nested deeper"), "{e}");
+    std::fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn only_plain_relative_paths_are_joined() {
+    for good in ["company-a-20261211-b1", "agreements/nda-ab", "3", "a.b/c_d"] {
+        assert!(files::plain_relative(good).is_ok(), "{good}");
+    }
+    for bad in ["", ".", "..", "../x", "a/../b", "/etc", "./a", "a/./b", "a//b", "a/", "a\\b", "a\nb", "a\u{1b}b"] {
+        assert!(files::plain_relative(bad).is_err(), "{bad:?}");
+    }
+}

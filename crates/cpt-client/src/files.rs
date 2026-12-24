@@ -1,4 +1,5 @@
-//! Reading at most so much, writing a file whole, and holding a lock file.
+//! Reading at most so much, writing a file whole, copying a folder whole, and holding a
+//! lock file.
 use std::fs::{File, TryLockError};
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
@@ -85,6 +86,63 @@ pub fn read_line_at_most(r: &mut impl BufRead, limit: u64) -> io::Result<Option<
         line.pop();
     }
     String::from_utf8(line).map(Some).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a line is not UTF-8 text"))
+}
+
+/// `text` as a plain relative path (`agreements/nda-ab`, a generation's id): one or more
+/// names, with no `..`, `.`, root, drive, backslash or control character. What a worker
+/// joins to its own folder from a request is checked with this, so a request names nothing
+/// outside that folder.
+pub fn plain_relative(text: &str) -> Result<&Path, String> {
+    let p = Path::new(text);
+    let plain = !text.is_empty()
+        && !text.contains('\\')
+        && !text.chars().any(crate::name::control)
+        && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+        // `a/./b` and `a//b` have the same components as `a/b`: one spelling per path.
+        && p.components().count() == text.split('/').count();
+    if plain {
+        Ok(p)
+    } else {
+        Err(format!("{text:?} is not a plain relative path"))
+    }
+}
+
+/// The deepest folder [`copy_tree`] follows.
+pub const MAX_TREE_DEPTH: usize = 64;
+
+/// Copy the folder `from` to `to` whole: its regular files and folders. A link or a special
+/// file is an error that names it (nothing is read through a link, and a copy that left
+/// something out is not a copy), as is an entry that cannot be read or a folder deeper
+/// than [`MAX_TREE_DEPTH`]. On an error `to` is left as far as it got: copy to a name
+/// beside the destination and rename it.
+pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    copy_level(from, to, 0)
+}
+
+fn copy_level(from: &Path, to: &Path, depth: usize) -> io::Result<()> {
+    let at = |p: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", p.display()));
+    if depth > MAX_TREE_DEPTH {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: folders nested deeper than {MAX_TREE_DEPTH} are not copied", from.display())));
+    }
+    std::fs::create_dir_all(to).map_err(|e| at(to, e))?;
+    for entry in std::fs::read_dir(from).map_err(|e| at(from, e))? {
+        let entry = entry.map_err(|e| at(from, e))?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        // The entry's own kind: a link is a link, whatever it points to.
+        let kind = entry.file_type().map_err(|e| at(&src, e))?;
+        if kind.is_dir() {
+            copy_level(&src, &dst, depth + 1)?;
+        } else if kind.is_file() {
+            std::fs::copy(&src, &dst).map_err(|e| at(&src, e))?;
+        } else {
+            let what = if kind.is_symlink() { "a link" } else { "a special file" };
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{}: {what} is not copied; remove it or put a regular file in its place", src.display()),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Put `bytes` in place of the file `path` at once: written whole (and synced) to a new
