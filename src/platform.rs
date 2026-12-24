@@ -1107,6 +1107,208 @@ fn probe_profile(wrap: &Wrap<'_>, vm: bool, profile: ProbeProfile, net_client: O
     result
 }
 
+pub use cpt_adapter::driver::schedulers::{Job, Schedule};
+
+/// What may keep the OS from starting a scheduled job whose log is (or was, when it was
+/// installed) under one of `paths` (cpt's state folder), for the person told it never
+/// started (the scheduler's knowledge).
+pub fn unstarted_hint(os: Os, paths: &[&Path]) -> Option<String> {
+    cpt_adapter::driver::schedulers::unstarted_hint(os.name(), paths)
+}
+
+/// Where the OS job of `job` appends its output: `job.log`, except where the OS's scheduler
+/// cannot reach that (macOS, an external disk: then under `home`).
+pub fn schedule_log(os: Os, job: &Job, home: &Path) -> PathBuf {
+    cpt_adapter::driver::schedulers::log_path(os.name(), job, home)
+}
+
+/// The schedule of `job` on `os`. `home`: the user's home; `uid`: their user id (macOS);
+/// `state`: cpt's state folder (Windows keeps its script there).
+pub fn schedule(os: Os, job: &Job, home: &Path, uid: u32, state: &Path) -> Result<Schedule, String> {
+    cpt_adapter::driver::schedulers::schedule(os.name(), job, home, uid, state)
+}
+
+// ---- Devices: what is asked of a capture, and what a window probe says --------------
+//
+// The commands themselves are the drivers' (`cpt_adapter::driver::devices`): they build
+// what is run; the caller runs it. So every OS's commands are tested on any machine.
+
+/// What to capture.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shot {
+    /// The whole screen: every window, so every compartment. Never routed.
+    Screen,
+    /// The front window, by its place on the screen (macOS) or its id (X11).
+    Window(FrontWindow),
+}
+
+/// The front window, as the OS reports it: facts a person's rules route on, never a
+/// model's guess.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FrontWindow {
+    pub app: String,
+    pub title: String,
+    /// x, y, width, height (macOS).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<(i64, i64, i64, i64)>,
+    /// The window id (X11).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+}
+
+/// Read what a window probe printed: `app<TAB>title<TAB>place`, the place being
+/// `x,y,w,h` (a region of the screen) or a window id.
+pub fn parse_front_window(_os: Os, out: &str) -> Result<FrontWindow, String> {
+    let line = out.trim_end_matches(['\n', '\r']);
+    let mut parts = line.rsplitn(2, '\t');
+    let place = parts.next().unwrap_or_default().trim();
+    let head = parts.next().ok_or("the system did not say which window is in front")?;
+    let (app, title) = head.split_once('\t').unwrap_or((head, ""));
+    if app.trim().is_empty() {
+        return Err("the system did not say which app is in front".into());
+    }
+    let mut w = FrontWindow { app: app.trim().into(), title: title.trim().into(), bounds: None, id: None };
+    match place.contains(',') {
+        true => {
+            let n: Vec<i64> =
+                place.split(',').map(|v| v.trim().parse::<i64>()).collect::<Result<_, _>>().map_err(|_| format!("not a window's place: {place:?}"))?;
+            match n[..] {
+                [x, y, ww, hh] if ww > 0 && hh > 0 => w.bounds = Some((x, y, ww, hh)),
+                _ => return Err(format!("not a window's place: {place:?}")),
+            }
+        }
+        _ => {
+            if place.is_empty() || !place.chars().all(|c| c.is_ascii_digit()) {
+                return Err(format!("not a window id: {place:?}"));
+            }
+            w.id = Some(place.into());
+        }
+    }
+    Ok(w)
+}
+
+/// The devices cpt captures from (into the personal compartment).
+pub const DEVICES: [&str; 4] = ["screen", "window", "microphone", "camera"];
+
+/// The devices the personal compartment lends to compartments' sessions.
+pub const LENT: [&str; 1] = ["speaker"];
+
+/// The command that records `seconds` of a microphone or one photo of a camera to `out`:
+/// the built-in recorders' ([`cpt_adapter::driver::devices`]). `input`: which one, as the
+/// system names it.
+pub fn record_argv(os: Os, device: &str, input: Option<&str>, seconds: u32, out: &Path) -> Result<Vec<String>, String> {
+    if let Some(i) = input {
+        if i.is_empty() || i.starts_with('-') || i.chars().any(char::is_control) {
+            return Err(format!("not a device name: {i:?}"));
+        }
+    }
+    cpt_adapter::driver::devices::record_argv(os.name(), device, input, seconds, &out.to_string_lossy())
+}
+
+/// The command that reads the text in `file` aloud: the built-in speakers'
+/// ([`cpt_adapter::driver::devices`]).
+pub fn speak_argv(os: Os, file: &Path) -> Result<Vec<String>, String> {
+    cpt_adapter::driver::devices::speak_argv(os.name(), &file.to_string_lossy())
+}
+
+/// Open `path`, an absolute path without links, for reading, where it is: each folder on
+/// the way is opened by its handle with `O_NOFOLLOW`, so a link anywhere on the path (put
+/// there at any moment, even between checks of the path) fails the open instead of leading
+/// elsewhere. Not a FIFO's open that waits (`O_NONBLOCK`); the caller checks it is a file.
+#[cfg(unix)]
+pub(crate) fn open_in_place(path: &Path) -> std::io::Result<std::fs::File> {
+    use rustix::fs::{open, openat, Mode, OFlags};
+    use std::io::{Error, ErrorKind};
+    use std::path::Component;
+    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut names = Vec::new();
+    for c in path.components() {
+        match c {
+            Component::RootDir => {}
+            Component::Normal(n) => names.push(n),
+            _ => return Err(Error::new(ErrorKind::InvalidInput, "not an absolute path without '.' or '..'")),
+        }
+    }
+    let Some((last, folders)) = names.split_last().filter(|_| path.is_absolute()) else {
+        return Err(Error::new(ErrorKind::InvalidInput, "not an absolute path to a file"));
+    };
+    let mut dir = open("/", dir_flags, Mode::empty())?;
+    for name in folders {
+        dir = openat(&dir, *name, dir_flags, Mode::empty())?;
+    }
+    Ok(openat(&dir, *last, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?.into())
+}
+
+/// Elsewhere (Windows), links need a privilege a session does not have: the path's checks
+/// around the open stand alone.
+#[cfg(not(unix))]
+pub(crate) fn open_in_place(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
+/// Whether this platform can publish a new file using checked directory handles.
+pub(crate) fn supports_work_file_publish() -> bool {
+    cfg!(unix)
+}
+
+/// Stage in the operator's audit directory, then create the destination without overwriting it.
+/// Directory-relative syscalls keep symlink swaps from redirecting the publication.
+#[cfg(unix)]
+pub(crate) fn publish_new_work_file(root: &Path, target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use rustix::fs::{linkat, open, openat, unlinkat, AtFlags, Mode, OFlags};
+    use std::io::{Error, ErrorKind, Write};
+    use std::path::Component;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP: AtomicU64 = AtomicU64::new(0);
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let root_fd = open(root, flags, Mode::empty())?;
+    let staging = openat(&root_fd, crate::audit::AUDIT_DIR, flags, Mode::empty())?;
+    let relative = target.strip_prefix(root).map_err(|_| Error::new(ErrorKind::InvalidInput, "artifact outside managed root"))?;
+    let filename = relative.file_name().ok_or(Error::new(ErrorKind::InvalidInput, "missing artifact filename"))?;
+    let parent = relative.parent().ok_or(Error::new(ErrorKind::InvalidInput, "missing artifact directory"))?;
+    let descend = || -> std::io::Result<std::fs::File> {
+        let mut dir = openat(&root_fd, ".", flags, Mode::empty())?;
+        for component in parent.components() {
+            let Component::Normal(name) = component else {
+                return Err(Error::new(ErrorKind::InvalidInput, "invalid artifact directory component"));
+            };
+            dir = openat(&dir, name, flags, Mode::empty())?;
+        }
+        Ok(dir.into())
+    };
+    let directory = descend()?;
+    let temp = format!(".document-{}-{}", std::process::id(), TEMP.fetch_add(1, Ordering::Relaxed));
+    let fd = openat(&staging, temp.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR)?;
+    let mut file = std::fs::File::from(fd);
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        if file_id(&directory.metadata()?) != file_id(&descend()?.metadata()?) {
+            return Err(Error::new(ErrorKind::InvalidInput, "artifact directory changed"));
+        }
+        linkat(&staging, temp.as_str(), &directory, filename, AtFlags::empty())?;
+        Ok(())
+    })();
+    let _ = unlinkat(&staging, temp.as_str(), AtFlags::empty());
+    result
+}
+
+#[cfg(not(unix))]
+pub(crate) fn publish_new_work_file(_root: &Path, _target: &Path, _bytes: &[u8]) -> std::io::Result<()> {
+    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "artifact publication requires directory handles"))
+}
+
+// Reopen a single read-only agent credential in an isolated media job.
+#[cfg(unix)]
+pub(crate) fn link_media_auth(auth: &Path, dest: &Path) -> Result<(), String> {
+    std::os::unix::fs::symlink(auth, dest).map_err(|e| e.to_string())
+}
+#[cfg(not(unix))]
+pub(crate) fn link_media_auth(_: &Path, _: &Path) -> Result<(), String> {
+    Err("CLI generation requires Unix credential isolation".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1448,206 +1650,4 @@ mod tests {
         assert!(confine_argv(Os::Linux, &c, &inner, None).is_none(), "no bwrap, no box");
         assert!(confine_argv(Os::Win32, &c, &inner, None).is_none());
     }
-}
-
-pub use cpt_adapter::driver::schedulers::{Job, Schedule};
-
-/// What may keep the OS from starting a scheduled job whose log is (or was, when it was
-/// installed) under one of `paths` (cpt's state folder), for the person told it never
-/// started (the scheduler's knowledge).
-pub fn unstarted_hint(os: Os, paths: &[&Path]) -> Option<String> {
-    cpt_adapter::driver::schedulers::unstarted_hint(os.name(), paths)
-}
-
-/// Where the OS job of `job` appends its output: `job.log`, except where the OS's scheduler
-/// cannot reach that (macOS, an external disk: then under `home`).
-pub fn schedule_log(os: Os, job: &Job, home: &Path) -> PathBuf {
-    cpt_adapter::driver::schedulers::log_path(os.name(), job, home)
-}
-
-/// The schedule of `job` on `os`. `home`: the user's home; `uid`: their user id (macOS);
-/// `state`: cpt's state folder (Windows keeps its script there).
-pub fn schedule(os: Os, job: &Job, home: &Path, uid: u32, state: &Path) -> Result<Schedule, String> {
-    cpt_adapter::driver::schedulers::schedule(os.name(), job, home, uid, state)
-}
-
-// ---- Devices: what is asked of a capture, and what a window probe says --------------
-//
-// The commands themselves are the drivers' (`cpt_adapter::driver::devices`): they build
-// what is run; the caller runs it. So every OS's commands are tested on any machine.
-
-/// What to capture.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Shot {
-    /// The whole screen: every window, so every compartment. Never routed.
-    Screen,
-    /// The front window, by its place on the screen (macOS) or its id (X11).
-    Window(FrontWindow),
-}
-
-/// The front window, as the OS reports it: facts a person's rules route on, never a
-/// model's guess.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct FrontWindow {
-    pub app: String,
-    pub title: String,
-    /// x, y, width, height (macOS).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bounds: Option<(i64, i64, i64, i64)>,
-    /// The window id (X11).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-}
-
-/// Read what a window probe printed: `app<TAB>title<TAB>place`, the place being
-/// `x,y,w,h` (a region of the screen) or a window id.
-pub fn parse_front_window(_os: Os, out: &str) -> Result<FrontWindow, String> {
-    let line = out.trim_end_matches(['\n', '\r']);
-    let mut parts = line.rsplitn(2, '\t');
-    let place = parts.next().unwrap_or_default().trim();
-    let head = parts.next().ok_or("the system did not say which window is in front")?;
-    let (app, title) = head.split_once('\t').unwrap_or((head, ""));
-    if app.trim().is_empty() {
-        return Err("the system did not say which app is in front".into());
-    }
-    let mut w = FrontWindow { app: app.trim().into(), title: title.trim().into(), bounds: None, id: None };
-    match place.contains(',') {
-        true => {
-            let n: Vec<i64> =
-                place.split(',').map(|v| v.trim().parse::<i64>()).collect::<Result<_, _>>().map_err(|_| format!("not a window's place: {place:?}"))?;
-            match n[..] {
-                [x, y, ww, hh] if ww > 0 && hh > 0 => w.bounds = Some((x, y, ww, hh)),
-                _ => return Err(format!("not a window's place: {place:?}")),
-            }
-        }
-        _ => {
-            if place.is_empty() || !place.chars().all(|c| c.is_ascii_digit()) {
-                return Err(format!("not a window id: {place:?}"));
-            }
-            w.id = Some(place.into());
-        }
-    }
-    Ok(w)
-}
-
-/// The devices cpt captures from (into the personal compartment).
-pub const DEVICES: [&str; 4] = ["screen", "window", "microphone", "camera"];
-
-/// The devices the personal compartment lends to compartments' sessions.
-pub const LENT: [&str; 1] = ["speaker"];
-
-/// The command that records `seconds` of a microphone or one photo of a camera to `out`:
-/// the built-in recorders' ([`cpt_adapter::driver::devices`]). `input`: which one, as the
-/// system names it.
-pub fn record_argv(os: Os, device: &str, input: Option<&str>, seconds: u32, out: &Path) -> Result<Vec<String>, String> {
-    if let Some(i) = input {
-        if i.is_empty() || i.starts_with('-') || i.chars().any(char::is_control) {
-            return Err(format!("not a device name: {i:?}"));
-        }
-    }
-    cpt_adapter::driver::devices::record_argv(os.name(), device, input, seconds, &out.to_string_lossy())
-}
-
-/// The command that reads the text in `file` aloud: the built-in speakers'
-/// ([`cpt_adapter::driver::devices`]).
-pub fn speak_argv(os: Os, file: &Path) -> Result<Vec<String>, String> {
-    cpt_adapter::driver::devices::speak_argv(os.name(), &file.to_string_lossy())
-}
-
-/// Open `path`, an absolute path without links, for reading, where it is: each folder on
-/// the way is opened by its handle with `O_NOFOLLOW`, so a link anywhere on the path (put
-/// there at any moment, even between checks of the path) fails the open instead of leading
-/// elsewhere. Not a FIFO's open that waits (`O_NONBLOCK`); the caller checks it is a file.
-#[cfg(unix)]
-pub(crate) fn open_in_place(path: &Path) -> std::io::Result<std::fs::File> {
-    use rustix::fs::{open, openat, Mode, OFlags};
-    use std::io::{Error, ErrorKind};
-    use std::path::Component;
-    let dir_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut names = Vec::new();
-    for c in path.components() {
-        match c {
-            Component::RootDir => {}
-            Component::Normal(n) => names.push(n),
-            _ => return Err(Error::new(ErrorKind::InvalidInput, "not an absolute path without '.' or '..'")),
-        }
-    }
-    let Some((last, folders)) = names.split_last().filter(|_| path.is_absolute()) else {
-        return Err(Error::new(ErrorKind::InvalidInput, "not an absolute path to a file"));
-    };
-    let mut dir = open("/", dir_flags, Mode::empty())?;
-    for name in folders {
-        dir = openat(&dir, *name, dir_flags, Mode::empty())?;
-    }
-    Ok(openat(&dir, *last, OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())?.into())
-}
-
-/// Elsewhere (Windows), links need a privilege a session does not have: the path's checks
-/// around the open stand alone.
-#[cfg(not(unix))]
-pub(crate) fn open_in_place(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::File::open(path)
-}
-
-/// Whether this platform can publish a new file using checked directory handles.
-pub(crate) fn supports_work_file_publish() -> bool {
-    cfg!(unix)
-}
-
-/// Stage in the operator's audit directory, then create the destination without overwriting it.
-/// Directory-relative syscalls keep symlink swaps from redirecting the publication.
-#[cfg(unix)]
-pub(crate) fn publish_new_work_file(root: &Path, target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use rustix::fs::{linkat, open, openat, unlinkat, AtFlags, Mode, OFlags};
-    use std::io::{Error, ErrorKind, Write};
-    use std::path::Component;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static TEMP: AtomicU64 = AtomicU64::new(0);
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let root_fd = open(root, flags, Mode::empty())?;
-    let staging = openat(&root_fd, crate::audit::AUDIT_DIR, flags, Mode::empty())?;
-    let relative = target.strip_prefix(root).map_err(|_| Error::new(ErrorKind::InvalidInput, "artifact outside managed root"))?;
-    let filename = relative.file_name().ok_or(Error::new(ErrorKind::InvalidInput, "missing artifact filename"))?;
-    let parent = relative.parent().ok_or(Error::new(ErrorKind::InvalidInput, "missing artifact directory"))?;
-    let descend = || -> std::io::Result<std::fs::File> {
-        let mut dir = openat(&root_fd, ".", flags, Mode::empty())?;
-        for component in parent.components() {
-            let Component::Normal(name) = component else {
-                return Err(Error::new(ErrorKind::InvalidInput, "invalid artifact directory component"));
-            };
-            dir = openat(&dir, name, flags, Mode::empty())?;
-        }
-        Ok(dir.into())
-    };
-    let directory = descend()?;
-    let temp = format!(".document-{}-{}", std::process::id(), TEMP.fetch_add(1, Ordering::Relaxed));
-    let fd = openat(&staging, temp.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR)?;
-    let mut file = std::fs::File::from(fd);
-    let result = (|| -> std::io::Result<()> {
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        if file_id(&directory.metadata()?) != file_id(&descend()?.metadata()?) {
-            return Err(Error::new(ErrorKind::InvalidInput, "artifact directory changed"));
-        }
-        linkat(&staging, temp.as_str(), &directory, filename, AtFlags::empty())?;
-        Ok(())
-    })();
-    let _ = unlinkat(&staging, temp.as_str(), AtFlags::empty());
-    result
-}
-
-#[cfg(not(unix))]
-pub(crate) fn publish_new_work_file(_root: &Path, _target: &Path, _bytes: &[u8]) -> std::io::Result<()> {
-    Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "artifact publication requires directory handles"))
-}
-
-// Reopen a single read-only agent credential in an isolated media job.
-#[cfg(unix)]
-pub(crate) fn link_media_auth(auth: &Path, dest: &Path) -> Result<(), String> {
-    std::os::unix::fs::symlink(auth, dest).map_err(|e| e.to_string())
-}
-#[cfg(not(unix))]
-pub(crate) fn link_media_auth(_: &Path, _: &Path) -> Result<(), String> {
-    Err("CLI generation requires Unix credential isolation".into())
 }

@@ -555,7 +555,7 @@ pub fn fragments(config: &Path, compartment: Option<&crate::intake::Compartment>
         }
     };
     // The label: the kit's own tables, and the pins of its declarations (cpt fills the hash).
-    let label_text = k.request.label.as_deref().map(&fill);
+    let label_text = k.request.label.as_deref().map(fill);
     let mut label: toml::Table = label_text.as_deref().map(toml::from_str).transpose().map_err(|e| e.to_string())?.unwrap_or_default();
     for p in info["processes"].as_array().into_iter().flatten() {
         let mut pin = toml::Table::new();
@@ -569,8 +569,8 @@ pub fn fragments(config: &Path, compartment: Option<&crate::intake::Compartment>
     }
     Ok(Fragments {
         label: (!label.is_empty()).then(|| toml::to_string(&label).unwrap_or_default()),
-        connections: k.request.connections.as_deref().map(&fill),
-        autonomy: k.request.autonomy.as_deref().map(&fill),
+        connections: k.request.connections.as_deref().map(fill),
+        autonomy: k.request.autonomy.as_deref().map(fill),
     })
 }
 
