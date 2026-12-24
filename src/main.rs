@@ -692,37 +692,25 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         println!("{}", usage_text(&words).trim_start_matches("usage: "));
         return Ok(ExitCode::SUCCESS);
     }
-    // What says it is a launch (CPT_RUN) is held to that launch's record. The hook answers
-    // in its agent's own form (cpt::hook); the egress door is cpt's own child and only
-    // records under the name.
-    let launch = match a.as_slice() {
-        ["hook", ..] | ["__media-hook", ..] | ["__egress-proxy"] => None,
+    // What `run` decides from the words alone is said once per command (cli::commands).
+    let (row, rest) = match a.split_first() {
+        Some((word, rest)) => (command(word), rest),
+        None => (None, &[][..]),
+    };
+    // What says it is a launch (CPT_RUN) is held to that launch's record.
+    let launch = match row {
+        Some(c) if !c.held_to_launch(rest) => None,
         _ => claimed_launch(&cwd, env_session.as_deref())?,
     };
     // What starts agents or runs extensions uses the operator's files only as the person
     // accepted them (see cpt::ext).
-    let governed = matches!(
-        a.as_slice(),
-        ["run", ..]
-            | ["ask", ..]
-            | ["talk", ..]
-            | ["intake", "poll" | "watch", ..]
-            | ["loop", "run", ..]
-            | ["act", "read", ..]
-            | ["autonomy", "tick", ..]
-            | ["channel", "poll"]
-            | ["work", "run", ..]
-            | ["work", "review", _, "--auto"]
-            | ["store", ..]
-            | ["dialog", ..]
-            | ["settings", ..]
-            | ["capture-audio" | "capture-camera" | "capture-window", ..]
-    ) || matches!(a.as_slice(), ["send", x, ..] if !matches!(*x, "list" | "inspect" | "status"));
-    // Stopping a recording, or saying an event is over, only narrows: a timer may do it
-    // while the operator's files wait for the person's accept.
-    let governed = governed && !matches!(a.as_slice(), ["capture-audio" | "capture-camera", "stop" | "done" | "end-io", ..]);
-    if governed {
+    if row.is_some_and(|c| c.governed(rest)) {
         extensions_ok(&cwd, env_session.as_deref())?;
+    }
+    // A word without a row is no command, whatever arm below names it: an arm added
+    // without saying whether it is governed does not run.
+    if row.is_none() && !a.is_empty() {
+        return Err(usage_of(&a));
     }
     match a.as_slice() {
         // Who calls: an agent session or not, as cpt decides it for its own commands. For

@@ -1,6 +1,8 @@
 //! The subcommands of `cpt`, one file per area. `main.rs` parses the command line and
 //! hands each subcommand here; what they share stays in `main.rs`.
 
+mod commands;
+pub(crate) use commands::command;
 mod talk;
 pub(crate) use talk::*;
 mod connectors;
