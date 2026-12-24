@@ -82,22 +82,47 @@ fn a_rebuild_finds_a_line_edited_in_what_was_indexed() {
     assert_eq!(json!(origin::of_session(&root2, "run-1").unwrap()), json!([{ "agreement": "nda", "owner": "company-a" }]));
 }
 
-/// An index file that is no database any more stops what reads it, and says that the log is
-/// not what is damaged and what writes the index again.
-#[test]
-fn an_index_that_is_no_database_says_how_it_is_written_again() {
-    let (_t, root) = tree();
-    read_event(&root, "run-1", "company-a");
-    origin::of_session(&root, "run-1").unwrap();
+fn break_the_index(root: &std::path::Path) {
     for f in ["index.db-wal", "index.db-shm"] {
         let _ = fs::remove_file(root.join(".cpt").join(f));
     }
     fs::write(root.join(".cpt/index.db"), "not a database, though as long as a page of one".repeat(40)).unwrap();
-    let e = origin::of_session(&root, "run-1").unwrap_err();
-    assert!(e.contains("index is damaged") && e.contains("cpt audit verify"), "{e}");
-    assert!(index::rebuild(&root).unwrap(), "the damaged index disagreed with the log");
+}
+
+/// An index file that is no database any more is only a broken copy: it is written again
+/// from the log, which verifies, and what reads it goes on. The damaged file is kept aside.
+#[test]
+fn an_index_that_is_no_database_is_written_again_from_a_log_that_verifies() {
+    let (_t, root) = tree();
+    read_event(&root, "run-1", "company-a");
+    origin::of_session(&root, "run-1").unwrap();
+    break_the_index(&root);
     assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 1);
+    assert!(fs::read_to_string(root.join(".cpt/index.damaged.db")).unwrap().starts_with("not a database"));
+    assert!(!index::rebuild(&root).unwrap(), "the index written again agrees with the log");
     assert!(audit::verify(&root).is_ok());
+    // Damaged a second time: mended again, and one file is kept aside, not one per time.
+    break_the_index(&root);
+    assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 1);
+    let kept = fs::read_dir(root.join(".cpt")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("damaged")).count();
+    assert_eq!(kept, 1);
+}
+
+/// With a log that does not verify, a damaged index is not replaced: the error stays, says
+/// both, and the files are as they were.
+#[test]
+fn a_damaged_index_is_not_written_again_from_a_log_that_does_not_verify() {
+    let (_t, root) = tree();
+    read_event(&root, "run-1", "company-a");
+    read_event(&root, "run-1", "company-c");
+    origin::of_session(&root, "run-1").unwrap();
+    let log = audit::log_path(&root);
+    fs::write(&log, fs::read_to_string(&log).unwrap().replacen("company-a", "company-b", 1)).unwrap();
+    break_the_index(&root);
+    let e = origin::of_session(&root, "run-1").unwrap_err();
+    assert!(e.contains("index is damaged") && e.contains("the log itself does not verify") && e.contains("cpt audit verify"), "{e}");
+    assert!(fs::read_to_string(root.join(".cpt/index.db")).unwrap().starts_with("not a database"), "the damaged index is left where it was");
+    assert!(!root.join(".cpt/index.damaged.db").exists());
 }
 
 /// An origin the index kept that no longer reads is refused, not read as none (which would

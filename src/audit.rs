@@ -228,12 +228,23 @@ fn sync_dir(dir: &Path) {
 /// mended first: the broken end is kept aside in `.cpt/audit.torn.<time>`, the log is cut
 /// back to its last whole line, and a `recovered` event records it.
 pub fn append<T: Serialize + ?Sized>(root: &Path, event: &T) -> Result<String, CptError> {
-    let now = || -> Result<String, String> {
+    let now = || -> Result<(u64, String), String> {
         let _lock = lock(root)?;
         let seals = heal(root)?;
         append_locked(root, &seals, event)
     };
-    now().map_err(|e| unwritten(root, e))
+    now().map(|(_, hash)| hash).map_err(|e| unwritten(root, e))
+}
+
+/// [`append`], answering the new line's `seq` instead: for a caller that tells someone
+/// where in the log to look.
+pub fn append_seq<T: Serialize + ?Sized>(root: &Path, event: &T) -> Result<u64, CptError> {
+    let now = || -> Result<(u64, String), String> {
+        let _lock = lock(root)?;
+        let seals = heal(root)?;
+        append_locked(root, &seals, event)
+    };
+    now().map(|(seq, _)| seq).map_err(|e| unwritten(root, e))
 }
 
 /// A line that could not be added: the error every caller passes on. Its kind is decided
@@ -268,7 +279,8 @@ pub(crate) fn append_unless(root: &Path, event: &Value, mut matches: impl FnMut(
     Ok(())
 }
 
-fn append_locked<T: Serialize + ?Sized>(root: &Path, seals: &[Seal], event: &T) -> Result<String, String> {
+/// Returns the new line's `seq` and hash.
+fn append_locked<T: Serialize + ?Sized>(root: &Path, seals: &[Seal], event: &T) -> Result<(u64, String), String> {
     let path = log_path(root);
     let mut file = OpenOptions::new().create(true).read(true).append(true).open(&path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
     let tail = last_line(&mut file)?;
@@ -299,7 +311,7 @@ fn append_locked<T: Serialize + ?Sized>(root: &Path, seals: &[Seal], event: &T) 
     if first {
         sync_dir(&root.join(AUDIT_DIR));
     }
-    Ok(hash)
+    Ok((seq, hash))
 }
 
 fn after(line: &str) -> Result<(u64, String), String> {
@@ -470,6 +482,12 @@ fn settled(root: &Path, check: fn(&Path) -> Result<Verified, String>) -> Result<
     }
 }
 
+/// [`verify_open`] as the log is found, changing nothing: no lock is taken and a seal cut
+/// short is not finished, so a seal going on at that moment can show as an error.
+pub fn verify_open_snapshot(root: &Path) -> Result<Verified, String> {
+    verify_open_now(root)
+}
+
 fn verify_open_now(root: &Path) -> Result<Verified, String> {
     let seals = seals(root)?;
     let mut kept = 0;
@@ -598,33 +616,171 @@ pub fn each(root: &Path, f: &mut dyn FnMut(Value) -> Result<bool, String>) -> Re
     stream::events(root, 0, f)
 }
 
-/// Read the log as JSON, optionally keeping only the lines of one agreement and the last
-/// `last` lines (which are found without reading the segments before them).
-pub fn read(root: &Path, agreement: Option<&str>, last: Option<usize>) -> Result<Vec<Value>, String> {
-    let from = match (last, agreement) {
-        (Some(n), None) => crate::index::load(root)?.lines().saturating_sub(n as u64),
+/// The most lines `cpt audit show -n` keeps to print (they are held in memory until the end
+/// of the log is read).
+pub const MAX_SHOWN: usize = 100_000;
+
+/// Which lines of the log `cpt audit show` gives: every part given must hold. Each part is
+/// checked once, here, as it is taken from the command line.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Only {
+    agreement: Option<String>,
+    run: Option<String>,
+    tool: Option<String>,
+    denied: bool,
+    since: Option<String>,
+}
+
+impl Only {
+    /// The lines of one agreement (its disclosure ledger).
+    pub fn agreement(mut self, id: &str) -> Only {
+        self.agreement = Some(id.to_owned());
+        self
+    }
+
+    /// The lines of one launch (`CPT_RUN`, the `run` of `cpt sessions`).
+    pub fn run(mut self, id: &str) -> Result<Only, CptError> {
+        crate::name::id_check("--run", id).map_err(CptError::usage)?;
+        self.run = Some(id.to_owned());
+        Ok(self)
+    }
+
+    /// The lines whose `tool` is exactly this (`Bash`, `cpt gate`, `cpt intake`, ...).
+    pub fn tool(mut self, name: &str) -> Result<Only, CptError> {
+        if name.is_empty() || !crate::name::line_ok(name, 128) {
+            return Err(CptError::usage("--tool takes a tool's name as the log has it (one line, 128 characters at most)"));
+        }
+        self.tool = Some(name.to_owned());
+        Ok(self)
+    }
+
+    /// The lines that record a refusal (`"allowed": false`).
+    pub fn denied(mut self) -> Only {
+        self.denied = true;
+        self
+    }
+
+    /// The lines of this day (UTC, as the log's `time`) and later.
+    pub fn since(mut self, date: &str) -> Result<Only, CptError> {
+        if !clock::is_date(date) {
+            return Err(CptError::usage(format!("--since takes a date YYYY-MM-DD (UTC, as the log's time), not {date:?}")));
+        }
+        self.since = Some(date.to_owned());
+        Ok(self)
+    }
+
+    fn takes(&self, v: &Value) -> bool {
+        self.agreement.as_deref().is_none_or(|a| v["agreement"] == a)
+            && self.run.as_deref().is_none_or(|r| v["run"] == r)
+            && self.tool.as_deref().is_none_or(|t| v["tool"] == t)
+            && (!self.denied || v["allowed"] == false)
+            // RFC 3339 in UTC sorts as text, and a date is the start of its day.
+            && self.since.as_deref().is_none_or(|d| v["time"].as_str().is_some_and(|t| t >= d))
+    }
+
+    fn all(&self) -> bool {
+        *self == Only::default()
+    }
+}
+
+/// Give `f` the lines of the log that `only` takes, oldest first: all of them as they are
+/// read (nothing is kept), or with `last` the last that many (at most [`MAX_SHOWN`], kept
+/// until the end is read; with no other condition they are found without reading the
+/// segments before them).
+pub fn show(root: &Path, only: &Only, last: Option<usize>, f: &mut dyn FnMut(Value) -> Result<(), String>) -> Result<(), CptError> {
+    if last.is_some_and(|n| n > MAX_SHOWN) {
+        return Err(CptError::usage(format!("-n takes at most {MAX_SHOWN} lines; without -n every line that matches is given as it is read")));
+    }
+    let from = match last {
+        Some(n) if only.all() => crate::index::load(root)?.lines().saturating_sub(n as u64),
         _ => 0,
     };
-    let mut out: Vec<Value> = Vec::new();
+    let mut kept: std::collections::VecDeque<Value> = std::collections::VecDeque::new();
     stream::events(root, from, &mut |v| {
-        if agreement.is_none_or(|a| v["agreement"] == a) {
-            out.push(v);
+        if only.takes(&v) {
+            match last {
+                None => f(v)?,
+                Some(n) => {
+                    kept.push_back(v);
+                    if kept.len() > n {
+                        kept.pop_front();
+                    }
+                }
+            }
         }
         Ok(true)
     })?;
-    if let Some(n) = last {
-        out.drain(..out.len().saturating_sub(n));
-    }
+    kept.into_iter().try_for_each(f)?;
+    Ok(())
+}
+
+/// Read the log as JSON, optionally keeping only the lines of one agreement and the last
+/// `last` lines (which are found without reading the segments before them).
+pub fn read(root: &Path, agreement: Option<&str>, last: Option<usize>) -> Result<Vec<Value>, String> {
+    let only = agreement.map(|a| Only::default().agreement(a)).unwrap_or_default();
+    let mut out = Vec::new();
+    show(root, &only, last, &mut |v| {
+        out.push(v);
+        Ok(())
+    })?;
     Ok(out)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn shown(root: &Path, only: &Only, last: Option<usize>) -> Vec<u64> {
+        let mut seqs = Vec::new();
+        show(root, only, last, &mut |v| {
+            seqs.push(v["seq"].as_u64().unwrap());
+            Ok(())
+        })
+        .unwrap();
+        seqs
+    }
+
+    #[test]
+    fn show_gives_the_lines_every_condition_holds_for_and_with_n_the_last_of_them() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path();
+        for (tool, run, allowed) in [("Bash", "r1", true), ("Read", "r1", false), ("Bash", "r2", false), ("cpt gate", "r2", false), ("Read", "r1", false)] {
+            append(root, &serde_json::json!({ "tool": tool, "access": "x", "run": run, "allowed": allowed, "agreement": "nda" })).unwrap();
+        }
+        let all = Only::default();
+        assert_eq!(shown(root, &all, None), [0, 1, 2, 3, 4]);
+        assert_eq!(shown(root, &all, Some(2)), [3, 4]);
+        assert_eq!(shown(root, &all.clone().run("r1").unwrap(), None), [0, 1, 4]);
+        assert_eq!(shown(root, &all.clone().tool("cpt gate").unwrap(), None), [3]);
+        assert_eq!(shown(root, &all.clone().denied(), None), [1, 2, 3, 4]);
+        assert_eq!(shown(root, &all.clone().run("r1").unwrap().denied(), None), [1, 4]);
+        assert_eq!(shown(root, &all.clone().run("r1").unwrap().denied(), Some(1)), [4], "the last of those that match, not of the log");
+        assert_eq!(shown(root, &all.clone().agreement("nda").tool("Read").unwrap(), Some(5)), [1, 4]);
+        // Days compare as the log writes its time (UTC).
+        let today = clock::date(clock::now_unix());
+        assert_eq!(shown(root, &all.clone().since(&today).unwrap(), None).len(), 5);
+        assert_eq!(shown(root, &all.clone().since("2999-01-01").unwrap(), None), [0u64; 0]);
+        assert_eq!(read(root, Some("nda"), Some(1)).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_show_is_asked_is_checked_where_it_is_taken() {
+        let kind = |r: Result<Only, CptError>| r.unwrap_err().kind;
+        assert_eq!(kind(Only::default().run("../x")), crate::error::Kind::Usage);
+        assert_eq!(kind(Only::default().tool("")), crate::error::Kind::Usage);
+        assert_eq!(kind(Only::default().tool("a\u{1b}[2J")), crate::error::Kind::Usage);
+        assert_eq!(kind(Only::default().since("yesterday")), crate::error::Kind::Usage);
+        let d = tempfile::tempdir().unwrap();
+        let e = show(d.path(), &Only::default(), Some(MAX_SHOWN + 1), &mut |_| Ok(())).unwrap_err();
+        assert_eq!(e.kind, crate::error::Kind::Usage);
+        assert!(e.message.contains("at most 100000"), "{e}");
+    }
+
     #[test]
     fn an_agent_session_reads_the_current_and_legacy_field_names() {
-        assert_eq!(super::agent_session(&serde_json::json!({"agent_session":"new"})), Some("new"));
-        assert_eq!(super::agent_session(&serde_json::json!({"claude_session":"old"})), Some("old"));
-        assert_eq!(super::agent_session(&serde_json::json!({"agent_session":"new","claude_session":"old"})), Some("new"));
-        assert_eq!(super::agent_session(&serde_json::json!({})), None);
+        assert_eq!(agent_session(&serde_json::json!({"agent_session":"new"})), Some("new"));
+        assert_eq!(agent_session(&serde_json::json!({"claude_session":"old"})), Some("old"));
+        assert_eq!(agent_session(&serde_json::json!({"agent_session":"new","claude_session":"old"})), Some("new"));
+        assert_eq!(agent_session(&serde_json::json!({})), None);
     }
 }

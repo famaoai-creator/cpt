@@ -134,8 +134,7 @@ pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64
         let lines = cpt::backup::list(root, Some(&c))?;
         for (to, place) in &label.backup {
             let Some(every) = place.every.as_deref().and_then(|e| cpt::backup::every_secs(e).ok()) else { continue };
-            let last =
-                lines.iter().rev().find(|l| l["event"] == "backup" && l["to"] == to.as_str()).and_then(|l| l["time"].as_str().and_then(cpt::clock::parse));
+            let last = cpt::backup::last_at(&lines, to);
             if last.is_some_and(|t| now - t < every) {
                 continue;
             }

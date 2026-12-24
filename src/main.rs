@@ -40,6 +40,10 @@ Start here:
                                            say what you want done: cpt finds what does it, says what
                                            it will set up, asks once, then starts the work
   cpt guide [--compartment <c>] [--kit <name>]   inspect setup without running an agent or accepting changes
+  cpt status [--json] [<dir>]              how cpt stands here, in one answer: its folders, the operator's files,
+                                           loops and their watch, labels, the audit log and its index, intake,
+                                           backups; each with what to run next (cpt.status/1; exit 1 if one is
+                                           not well; it changes nothing)
   cpt new <compartment> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]
                                            make a compartment here (label, inbox/ work/ out/ share/
                                            knowledge/); --until: its last day, then its sessions only
@@ -378,8 +382,11 @@ Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shad
 The audit log:
   cpt audit snapshot                       inspect the tree and audit chain without repair or probes
   cpt audit verify [<dir>]                 recompute the whole chain, rebuild the index (exit 1 = broken)
-  cpt audit show [--agreement <id>] [-n N] [<dir>]
-                                           print lines; --agreement gives the disclosure ledger
+  cpt audit show [--agreement <id>] [--run <id>] [--tool <name>] [--denied] [--since YYYY-MM-DD] [-n N] [<dir>]
+                                           print lines, those every condition given holds for; --agreement gives
+                                           the disclosure ledger, --run one launch, --tool lines of that tool,
+                                           --denied refusals, --since that day (UTC) and later; -n: the last N
+                                           of them (100000 at most)
   cpt audit stats [<dir>]                  sizes: lines, segments, the index, launches
   cpt audit seal [<dir>]                   seal the open segment now (cpt run seals it past 64 MiB)
   cpt gate replay [--cedar <file>] [--since <days>]
@@ -765,6 +772,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             print_json("cpt.check/1", &json!({ "session": session, "access": access, "decision": d }));
             Ok(if d.allowed { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
+        ["status", rest @ ..] => status_cmd(rest, &cwd, env_session.as_deref()),
         ["audit", ..] => audit_cmd(&a, &cwd, env_session.as_deref()),
         ["policy", paths @ ..] if !paths.is_empty() => {
             let inputs = paths.iter().map(|p| locate(&PathBuf::from(p), &cwd)).collect::<Result<Vec<_>, _>>()?;

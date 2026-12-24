@@ -132,25 +132,33 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             Ok(ExitCode::SUCCESS)
         }
         ["audit", "show", rest @ ..] => {
-            let (mut agreement, mut last, mut dir) = (None, None, None);
+            let (mut only, mut last, mut dir) = (audit::Only::default(), None, None);
             let mut it = rest.iter();
+            let value = |flag: &str, what: &str, it: &mut std::slice::Iter<&str>| -> Result<String, CptError> {
+                it.next().map(|v| (*v).to_owned()).ok_or_else(|| CptError::usage(format!("{flag} needs {what}")))
+            };
             while let Some(arg) = it.next() {
                 match *arg {
-                    "--agreement" => agreement = Some(*it.next().ok_or("--agreement needs an id")?),
+                    "--agreement" => only = only.agreement(&value("--agreement", "an id", &mut it)?),
+                    "--run" => only = only.run(&value("--run", "a launch's id", &mut it)?)?,
+                    "--tool" => only = only.tool(&value("--tool", "a tool's name", &mut it)?)?,
+                    "--since" => only = only.since(&value("--since", "a date YYYY-MM-DD", &mut it)?)?,
+                    "--denied" => only = only.denied(),
                     "-n" => {
-                        let v = it.next().ok_or("-n needs a number")?;
-                        last = Some(v.parse::<usize>().map_err(|_| format!("-n needs a number of lines, not '{v}'"))?)
+                        let v = value("-n", "a number", &mut it)?;
+                        last = Some(v.parse::<usize>().map_err(|_| CptError::usage(format!("-n needs a number of lines, not '{v}'")))?)
                     }
-                    d if dir.is_none() => dir = Some(d),
+                    d if dir.is_none() && !d.starts_with('-') => dir = Some(d),
                     other => return Err(CptError::usage(format!("unexpected argument {other:?}"))),
                 }
             }
             let root = root_of(dir, &cwd)?;
             // As `cpt audit follow` gives them: the line's number (from 1) and the event.
-            for line in audit::read(&root, agreement, last)? {
+            audit::show(&root, &only, last, &mut |line| {
                 let n = line["seq"].as_u64().map(|s| s + 1);
                 println!("{}", json!({ "schema": "cpt.audit-show/1", "line": n, "event": line }));
-            }
+                Ok(())
+            })?;
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(usage_of(&a)),

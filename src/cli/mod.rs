@@ -37,6 +37,8 @@ mod start;
 pub(crate) use start::*;
 mod setup;
 pub(crate) use setup::*;
+mod status;
+pub(crate) use status::*;
 mod backup;
 pub(crate) use backup::*;
 mod restore;
