@@ -7,8 +7,8 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
     if env_session.is_some() || under_a_session() {
         return Err(CptError::people_only("cpt autonomy is the operator's, outside cpt run"));
     }
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     // The templates come before the policy is read: init is how a first one is made.
     match args {
         ["templates"] => {
@@ -137,7 +137,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             let input = stdin_request("cpt autonomy propose")?;
             let v: serde_json::Value =
                 serde_json::from_str(&input).map_err(|e| format!("cpt autonomy propose reads {{\"rules\": \"[[rule]] ...\", \"why\": ...}}: {e}"))?;
-            let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir().ok_or("HOME is not set")?);
+            let (config, state) = (config_folder()?, state_folder()?);
             // Shown under the person's own compartment, else the session's, else the first.
             let all = cpt::intake::compartments(&root)?;
             let under = all
@@ -198,10 +198,15 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
 /// compartments past their until. Only rules decide
 /// here, even when a person runs it.
 pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> {
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let policy = cpt::autonomy::load(&config)?;
     let today = cpt::clock::today(root)?;
+    // A full segment is sealed here too, as at a launch: a tree that only the tick and
+    // outside clients work in (no `cpt run`) would otherwise keep one segment that only grows.
+    if let Some(s) = cpt::index::seal(root, false)? {
+        eprintln!("cpt: the audit log's segment {} was sealed ({} lines)", s.file_name(), s.last - s.first + 1);
+    }
     let mut done = Vec::new();
     if policy.rules.iter().any(|r| r.covers("dispose")) {
         for ag in cpt::agreement::load(root)?.into_iter().filter(|a| !a.in_force(&today)) {
@@ -235,7 +240,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
         let a = cpt::autonomy::Ask { decision: "prune", compartment: "*", subject: &before, what: "prune", age_days: Some(keep), ..Default::default() };
         match by_rule("prune", &a, root, None) {
             Ok(by) => {
-                audit::verify(root).map_err(|e| format!("the log does not verify, so nothing is removed: {e}"))?;
+                audit::verify(root).map_err(|e| CptError::audit_log(format!("the log does not verify, so nothing is removed: {e}")))?;
                 let gone = cpt::judgment::prune_log(root, &state, &before, &by)?;
                 done.push(json!({ "decision": "prune", "before": before, "by": by, "removed": gone }));
             }

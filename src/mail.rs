@@ -234,6 +234,7 @@ fn take_where(root: &Path, compartment: &CompartmentId, run: &str, outside_only:
                          "session": compartment, "compartment": compartment }),
             )
             .map(|_| ())
+            .map_err(String::from)
         });
         if let Err(e) = took {
             // Not given: back where it was, for the next look.
@@ -260,6 +261,7 @@ pub fn carry(root: &Path, compartment: &CompartmentId, run: &str, carried: &Orig
                  "reason": "what another agent of the compartment said carries what it read" }),
     )
     .map(|_| ())
+    .map_err(String::from)
 }
 
 /// Who a message from outside the compartments comes from (`cpt tell`).
@@ -297,6 +299,7 @@ pub fn take_in(root: &Path, compartment: &CompartmentId, run: &str, carried: &Or
                  "compartment": compartment, "derived_from": carried, "heard_from": [OUTSIDE], "reason": why }),
     )
     .map(|_| ())
+    .map_err(String::from)
 }
 
 /// Leave `text` for the running launch `to` from outside the compartments, carrying

@@ -252,3 +252,19 @@ fn concurrent_hooks_keep_one_unbroken_chain() {
 
 #[path = "support/hook.rs"]
 mod test_hook;
+
+/// A line that cannot be added is an `audit_log` error whoever asked for it, and says what to
+/// look at: programs act on the kind, and a person on the words.
+#[test]
+fn a_line_that_cannot_be_written_is_an_audit_log_error_that_says_what_to_do() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    // The log's folder cannot be made: a file has its name.
+    fs::write(root.join(audit::AUDIT_DIR), "").unwrap();
+    let e = audit::append(&root, &json!({ "tool": "test" })).unwrap_err();
+    assert_eq!(e.kind, cpt::error::Kind::AuditLog, "{e}");
+    assert!(e.message.contains("cpt audit verify") && e.message.contains(&root.join(audit::AUDIT_DIR).display().to_string()), "{e}");
+    // A caller that only reports the words still passes them on.
+    let said: String = e.into();
+    assert!(said.contains("was not written"), "{said}");
+}

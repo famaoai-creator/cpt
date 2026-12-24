@@ -215,6 +215,7 @@ impl Talk {
                      "reason": "what another agent of the compartment said carries what it read" }),
         )
         .map(|_| ())
+        .map_err(String::from)
     }
 
     /// `name` takes a turn: it hears what is new for it (and `note`, from whoever runs the

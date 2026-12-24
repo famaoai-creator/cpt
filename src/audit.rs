@@ -20,6 +20,7 @@
 
 use crate::access::{Access, Decision};
 use crate::clock;
+use crate::error::CptError;
 use crate::label::CompartmentId;
 use serde::Deserialize;
 use serde::Serialize;
@@ -226,10 +227,23 @@ fn sync_dir(dir: &Path) {
 /// A log that ends in the middle of a line (a crash or a full disk while writing) is
 /// mended first: the broken end is kept aside in `.cpt/audit.torn.<time>`, the log is cut
 /// back to its last whole line, and a `recovered` event records it.
-pub fn append<T: Serialize + ?Sized>(root: &Path, event: &T) -> Result<String, String> {
-    let _lock = lock(root)?;
-    let seals = heal(root)?;
-    append_locked(root, &seals, event)
+pub fn append<T: Serialize + ?Sized>(root: &Path, event: &T) -> Result<String, CptError> {
+    let now = || -> Result<String, String> {
+        let _lock = lock(root)?;
+        let seals = heal(root)?;
+        append_locked(root, &seals, event)
+    };
+    now().map_err(|e| unwritten(root, e))
+}
+
+/// A line that could not be added: the error every caller passes on. Its kind is decided
+/// here, the one place, so a program is told `audit_log` whichever command met it, and the
+/// person is told what to look at.
+fn unwritten(root: &Path, why: String) -> CptError {
+    CptError::audit_log(format!(
+        "{why} (the audit log in {} was not written: see that the disk has room and the folder is yours to write, then run cpt audit verify)",
+        root.join(AUDIT_DIR).display()
+    ))
 }
 
 /// Reconcile an interrupted delivery under the same lock as rotation and append.

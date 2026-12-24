@@ -5,7 +5,7 @@ use crate::*;
 /// `cpt connectors`: the MCP servers the LLMs on this machine are connected to.
 pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     let home = cpt_client::env::home().ok_or("HOME is not set")?;
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     let defined = cpt::connect::Connections::load(&config)?;
     let labels: Vec<(cpt::CompartmentId, cpt::label::Label)> = match find_root(cwd) {
         Some(root) => {
@@ -74,7 +74,7 @@ pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Pat
             if let Some(own) = env_session.filter(|s| *s != id.as_str()) {
                 return Err(format!("a session of '{own}' sees only its own compartment's connectors").into());
             }
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let cpt::hosted::Answer::Connectors { connectors } = cpt::hosted::Use::open(adapter, &state, &id)?.run(&cpt::hosted::Op::List)? else {
                 return Err("the sign-in did not list its connectors".into());
             };

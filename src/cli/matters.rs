@@ -84,7 +84,7 @@ pub(crate) fn process_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) 
         }
         ["list"] | [] => {
             let root = root_of(None, cwd)?;
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let mut out = Vec::new();
             for (dir, e) in cpt::intake::broken_labels(&root) {
                 out.push(json!({ "compartment": dir, "label_error": e, "ok": false, "error": "a label that parses" }));
@@ -107,8 +107,8 @@ pub(crate) fn process_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) 
 pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt matter", env_session)?;
     let root = root_of(None, cwd)?;
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     match args {
         ["list", rest @ ..] | rest @ [] => {
             let (_, flags) = flags_of(rest, &["compartment"], "cpt matter list")?;
@@ -309,7 +309,7 @@ pub(crate) fn acts_tick(root: &Path, config: &Path, state: &Path) -> Result<serd
 pub(crate) fn judgment_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt judgment", env_session)?;
     let root = root_of(None, cwd)?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
     match args {
         ["stats"] | [] => {
             let s = cpt::judgment::refresh(&root, &state)?;
@@ -343,8 +343,8 @@ pub(crate) fn judgment_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
 pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt filter", env_session)?;
     let root = root_of(None, cwd)?;
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     match args {
         ["check", c, file, rest @ ..] => {
             let (_, flags) = flags_of(rest, &["stage"], "cpt filter check")?;
@@ -395,11 +395,11 @@ pub(crate) fn filter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
 /// `cpt kit check | install | status | list | detach | reattach | fork | diff | upgrade | search | fetch`.
 pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt kit", env_session)?;
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     match args {
         ["fork", name, file, rest @ ..] => {
             let (_, flags) = flags_of(rest, &["as"], "cpt kit fork")?;
-            let _lock = cpt::ext::config_lock(&state_dir().ok_or("HOME is not set")?)?;
+            let _lock = cpt::ext::config_lock(&state_folder()?)?;
             let root = root_of(None, cwd).ok();
             let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
             let v = cpt::kit::fork(root.as_deref(), &config, name, file, flags.get("as").map(String::as_str), &by)?;
@@ -413,9 +413,9 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             Ok(ExitCode::SUCCESS)
         }
         ["upgrade", rest @ ..] => {
-            let _lock = cpt::ext::config_lock(&state_dir().ok_or("HOME is not set")?)?;
+            let _lock = cpt::ext::config_lock(&state_folder()?)?;
             let root = root_of(None, cwd).ok();
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let root_req = root.clone().ok_or("cpt kit upgrade runs inside the managed tree: the rules, the fetch and the pins are a tree's machinery")?;
             // The decision is `update` naming the kit (OPT_IN: only a rule that names it
             // decides), made before anything is carried. Its subject pins the version, and
@@ -458,7 +458,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         }
         ["pack", dir, rest @ ..] => {
             let (_, flags) = flags_of(rest, &["publisher"], "cpt kit pack")?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let v = cpt::kit::index::pack(&state, Path::new(dir), flags.get("publisher").map(String::as_str))?;
             print_json("cpt.kit-pack/1", &v);
             Ok(ExitCode::SUCCESS)
@@ -468,7 +468,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let index = flags.get("to").ok_or("--to <index> is required: the index in kit-indexes.toml this goes to")?;
             // Filters, provenance and the decision's record are a tree's machinery, as in fetch.
             let root = root_of(None, cwd)?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let k = cpt::kit::load(std::path::Path::new(dir)).map_err(CptError::from)?.0;
             // The artifact first (packed is content-addressed, so publish reuses this one):
             // the decision's context can then carry what a rule or the person looks at —
@@ -502,7 +502,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let spec = cpt::kit::index::Spec::parse(spec, flags.get("hash").map(String::as_str))?;
             // The filters that screen what comes in are a tree's machinery, as in cpt filter check.
             let root = root_of(None, cwd)?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
             let v = cpt::kit::index::fetch(&root, &config, &state, index, &spec, &by)?;
             print_json("cpt.kit-fetch/1", &v);
@@ -514,7 +514,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             Ok(ExitCode::SUCCESS)
         }
         ["install", dir] => {
-            let _lock = cpt::ext::config_lock(&state_dir().ok_or("HOME is not set")?)?;
+            let _lock = cpt::ext::config_lock(&state_folder()?)?;
             let root = root_of(None, cwd).ok();
             let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
             let v = cpt::kit::install(root.as_deref(), &config, Path::new(dir), &by)?;
@@ -556,7 +556,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 .into_iter()
                 .find(|x| x.id.as_str() == c)
                 .ok_or_else(|| CptError::not_found(format!("'{c}' is not an active compartment")))?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let session = env_session.map(str::to_owned);
             let root_in = root.clone();
             let label_write = move |_preview: &str, widens: Option<&str>| -> Option<(String, bool)> {
@@ -584,7 +584,7 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
         }
         [action @ ("detach" | "reattach"), name] => {
             let root = root_of(None, cwd)?;
-            let _lock = cpt::ext::config_lock(&state_dir().ok_or("HOME is not set")?)?;
+            let _lock = cpt::ext::config_lock(&state_folder()?)?;
             let by = if person(env_session) { cpt::work::actor(true, None) } else { "program".to_owned() };
             let v = cpt::kit::relocate(&root, &config, name, *action == "detach", &by)?;
             print_json("cpt.kit-placement/1", &v);
@@ -606,8 +606,8 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
 pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt act", env_session)?;
     let root = root_of(None, cwd)?;
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let split = |r: &str| -> Result<(cpt::CompartmentId, String), String> {
         let (c, id) = r.split_once('/').ok_or_else(|| format!("{r:?}: write <compartment>/<action id>"))?;
         Ok((cpt::CompartmentId::new(c)?, id.to_owned()))
@@ -715,7 +715,7 @@ pub(crate) fn act_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 (true, _) => cpt::work::actor(true, None),
                 (false, Some(ext)) => {
                     let reg = cpt::store::registered(&config, ext)?;
-                    cpt::ext::registration_accepted(&state_dir().ok_or("HOME is not set")?, &reg, false)?;
+                    cpt::ext::registration_accepted(&state_folder()?, &reg, false)?;
                     cpt::store::scope_ok(&reg, c.as_str(), &root)?;
                     format!("program:{ext}")
                 }
@@ -801,8 +801,8 @@ pub(crate) fn fact_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     let value: serde_json::Value =
         serde_json::from_str(flags.get("value").ok_or("give its value: --value <json object>")?).map_err(|e| format!("--value is JSON: {e}"))?;
     let root = root_of(None, cwd)?;
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let (c, id) = matter_ref(r, &root)?;
     let (who, by) = if person(env_session) {
         (cpt::matter::Recorder::Person, cpt::work::actor(true, None))

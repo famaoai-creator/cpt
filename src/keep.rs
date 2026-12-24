@@ -65,6 +65,7 @@ fn removed(root: &Path, c: &CompartmentId, what: &str, path: &Path, bytes: &[u8]
                  "path": path, "content_sha256": crate::audit::sha256_hex(bytes), "by": format!("label:{c} [keep]") }),
     )
     .map(|_| ())
+    .map_err(String::from)
 }
 
 /// Remove what each compartment's label no longer keeps. Returns what was removed.

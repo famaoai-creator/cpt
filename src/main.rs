@@ -776,8 +776,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let camera = *device == "capture-camera";
             let window = *device == "capture-window";
             operator_program(&tool, env_session.as_deref())?;
-            let config = config_dir().ok_or("HOME is not set")?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
+            let state = state_folder()?;
             let scope = hook::session_for(None, &cwd)?;
             let place = cpt::work::place(scope.as_ref(), &cwd)?;
             if let ["select", event, ..] = rest {
@@ -928,7 +928,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             }
             let root = root_of(None, &cwd)?;
             cpt::autonomy::check_scope(scope)?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             // The hold as it is now: a rule lifts this one only. Nothing held there: nothing
             // for a rule to decide (its day is not spent on it).
             let seen = cpt::autonomy::holds(&state)?.into_iter().find(|h| h.scope == *scope);
@@ -960,7 +960,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         [verb @ ("read" | "listen" | "watch" | "speak"), rest @ ..] if !rest.is_empty() => perceive_cmd(verb, rest, &cwd, env_session.as_deref()),
         ["generate", "jobs"] | ["generate", "cancel", _] => {
             operator_program("cpt generate jobs/cancel", env_session.as_deref())?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let root = root_of(None, &cwd)?;
             if let Some(id) = a.get(2) {
                 print_json("cpt.generation-job/1", &cpt::generation_jobs::cancel(&state, &root, id)?);
@@ -1085,7 +1085,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 run: std::env::var("CPT_RUN").ok(),
                 cwd: cwd.clone(),
                 config_dir: config_dir(),
-                state_dir: state_dir().ok_or("HOME is not set")?,
+                state_dir: state_folder()?,
                 peer_of: std::env::var(cpt::mail::PEER_OF_ENV).ok(),
                 // The role is the launch's, as recorded: a session that drops the variable
                 // is still held to it.
@@ -1103,7 +1103,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             if env_session.is_some() || under_a_session() {
                 return Err(CptError::people_only("cpt mcp --external is for an external client outside cpt run"));
             }
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let token = cpt::external::read_token_from_env(&state)?.ok_or_else(|| {
                 CptError::usage(format!(
                     "cpt mcp --external requires {} or {} (issue one with: cpt mcp grant <compartment> --destination <name>)",
@@ -1134,8 +1134,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             }
             cpt::name::check("server name", server_name)?;
             let host = cpt::external_setup::host_paths()?;
-            let mut clients =
-                cpt::external_setup::inspect_clients(&host, &state_dir().ok_or("HOME is not set")?, std::env::var_os("PATH").as_deref(), server_name);
+            let mut clients = cpt::external_setup::inspect_clients(&host, &state_folder()?, std::env::var_os("PATH").as_deref(), server_name);
             if installed_only {
                 clients.retain(|c| c.installed);
             }
@@ -1169,7 +1168,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 }
             }
             let host = cpt::external_setup::host_paths()?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let specs: Vec<_> = if all && target.is_none() {
                 let statuses = cpt::external_setup::inspect_clients(&host, &state, std::env::var_os("PATH").as_deref(), "cpt");
                 statuses
@@ -1234,7 +1233,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 CptError::usage(format!("unknown client {client_id:?}; expected one of: {}", ids.join(", ")))
             })?;
             let host = cpt::external_setup::host_paths()?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let by = cpt::work::actor(true, None);
             let root = find_root(&cwd);
             if remove_skill_flag {
@@ -1357,7 +1356,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             };
             let host = if client_spec.is_some() { Some(cpt::external_setup::host_paths()?) } else { None };
             let root = root_of(None, &cwd)?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let id = cpt::CompartmentId::new(compartment)?;
             let path_env = std::env::var_os("PATH");
             let place = match (client_spec, host.as_ref()) {
@@ -1546,7 +1545,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         }
         ["mcp", "revoke", "--all"] => {
             people_only("cpt mcp revoke", env_session.as_deref())?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let by = cpt::work::actor(true, None);
             let ids = cpt::external::revoke_matching(find_root(&cwd).as_deref(), &state, None, &by)?;
             print_json("cpt.mcp-revoke/1", &json!({ "grant": "all", "revoked": !ids.is_empty(), "revoked_count": ids.len(), "revoked_ids": ids }));
@@ -1554,7 +1553,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         }
         ["mcp", "revoke", "--compartment", c] => {
             people_only("cpt mcp revoke", env_session.as_deref())?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let id = cpt::CompartmentId::new(c)?;
             let by = cpt::work::actor(true, None);
             let ids = cpt::external::revoke_matching(find_root(&cwd).as_deref(), &state, Some(&id), &by)?;
@@ -1566,7 +1565,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         }
         ["mcp", "revoke", id] => {
             people_only("cpt mcp revoke", env_session.as_deref())?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let by = cpt::work::actor(true, None);
             let gone = cpt::external::revoke(find_root(&cwd).as_deref(), &state, id, &by)?;
             print_json("cpt.mcp-revoke/1", &json!({ "grant": id, "revoked": gone }));
@@ -1576,7 +1575,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             if env_session.is_some() || under_a_session() {
                 return Err(CptError::people_only("cpt mcp grants is for the person, not an agent session"));
             }
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let now_u64 = u64::try_from(cpt::clock::now_unix()).unwrap_or(0);
             let items: Vec<serde_json::Value> = cpt::external::list(&state)
                 .into_iter()
@@ -1689,7 +1688,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let subject = format!("{}->{to}", r.path.display());
             // The sender's filters first, whoever decides: what they refuse or hold is not
             // shown to another compartment, and a rule (and its keys) is not asked about it.
-            let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir().ok_or("HOME is not set")?);
+            let (config, state) = (config_folder()?, state_folder()?);
             let bytes = cpt::origin::read_for_share(root, &from, &r.path)?;
             let rel = r.path.strip_prefix(root).unwrap_or(&r.path).display().to_string();
             let found = cpt::filter::check(root, &config, &state, &from, "send", &bytes, json!({ "share": to, "file": rel }))?;
@@ -1747,7 +1746,7 @@ fn hook_adapter(words: &[&str]) -> Option<Result<cpt::adapter::Handle, CptError>
     match words {
         [name] => cpt::adapter::handle_by_name(name).map(Ok),
         ["llm", name] => Some((|| -> Result<cpt::adapter::Handle, CptError> {
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             Ok(cpt::adapter::of_llm(&config, name)?)
         })()),
         _ => None,
@@ -1770,7 +1769,7 @@ fn refused_arg<'a>(r: &cpt::adapter::Refusals, extra: &[&'a str], from_ask: bool
 
 /// The LLM a launch in `cwd` runs, and its adapter (see [`cpt::ask::agent_for`]).
 fn agent_for(cwd: &Path, llm: Option<&str>, role: Option<&str>) -> Result<(String, std::sync::Arc<dyn cpt::adapter::Adapter>), CptError> {
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     cpt::ask::agent_for(cwd, &config, llm, role)
 }
 
@@ -1853,8 +1852,8 @@ fn net_client() -> Option<Vec<String>> {
 /// network — when the compartment allows hosts — is one audited door (see cpt::boxed).
 /// The box is tried on a probe first; `Err` says why there is none.
 fn check_command(root: &Path, dir: &Path, cmd: &str) -> Result<cpt::boxed::Prepared, CptError> {
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     Ok(cpt::boxed::prepare(root, dir, cmd, &config, &state, "")?)
 }
 
@@ -2019,6 +2018,17 @@ fn config_dir() -> Option<PathBuf> {
 /// Where sessions are pinned: `$CPT_STATE_DIR`, else `~/.local/state/cpt`.
 fn state_dir() -> Option<PathBuf> {
     cpt_client::env::state_dir().map(|p| settled(&p))
+}
+
+/// [`config_dir`], or what to set when there is none. Said in one place: a job the OS starts
+/// often has no `HOME`, and the person is told which of the two folders was not found.
+pub(crate) fn config_folder() -> Result<PathBuf, CptError> {
+    config_dir().ok_or_else(|| CptError::from("cpt's configuration folder is not known: set CPT_CONFIG_DIR, or HOME (it is then ~/.config/cpt)"))
+}
+
+/// [`state_dir`], or what to set when there is none (see [`config_folder`]).
+pub(crate) fn state_folder() -> Result<PathBuf, CptError> {
+    state_dir().ok_or_else(|| CptError::from("cpt's state folder is not known: set CPT_STATE_DIR, or HOME (it is then ~/.local/state/cpt)"))
 }
 
 /// A folder as the rules compare it: absolute, links resolved, no `.` or `..` (the part

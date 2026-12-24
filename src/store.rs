@@ -590,5 +590,5 @@ pub fn redeem(state: &Path, token: &str) -> Result<Grant, crate::CptError> {
 /// Record a write made by a separate backend. SQLite CLI writes use [`recorded`]
 /// to commit their delivery intent with their data.
 pub fn audited(root: &Path, r: &Request, answer: &Value) -> Result<(), String> {
-    crate::audit::append(root, &audit_event(r, answer, &cpt_client::random_hex(16)?)).map(drop)
+    crate::audit::append(root, &audit_event(r, answer, &cpt_client::random_hex(16)?)).map(drop).map_err(String::from)
 }

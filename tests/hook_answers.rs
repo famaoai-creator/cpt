@@ -40,6 +40,25 @@ fn a_session_that_cannot_start_is_stopped_in_each_agents_terms() {
     }
 }
 
+/// `cpt hook` answers one call in one process, and lists the tree's compartments once for it
+/// (`HookEnv::scan`): the answer is the one a listing at every step gives.
+#[test]
+fn one_listing_of_the_tree_answers_a_whole_call() {
+    let t = tree::Tree::new();
+    t.write("b/.label.toml", "compartment = \"b\"\n");
+    let cwd = t.root.join("b");
+    let shell = json!({ "hook_event_name": "PreToolUse", "cwd": cwd, "session_id": "c", "tool_name": "Bash", "tool_input": { "command": "ls" } }).to_string();
+    let plain = HookEnv { session: Some("b"), root: Some(&t.root), ..HookEnv::default() };
+    let scan = hook::Scan::default();
+    let once = HookEnv { scan: Some(&scan), ..plain };
+    let first = hook::run(by_name("claude").unwrap(), &shell, &plain, &cwd);
+    assert_eq!(hook::run(by_name("claude").unwrap(), &shell, &once, &cwd), first);
+    // The listing is the call's: a caller that lives across a change to the tree passes none.
+    t.write("other/.label.toml", "compartment = \"b\"\n");
+    assert_eq!(hook::run(by_name("claude").unwrap(), &shell, &once, &cwd), first, "the call's one listing is used");
+    assert_ne!(hook::run(by_name("claude").unwrap(), &shell, &plain, &cwd), first, "without one, the tree is listed again");
+}
+
 /// A refused tool call, byte for byte: Claude Code's `hookSpecificOutput` (Codex's, Devin's
 /// and Grok's too, as their adapters say it) and Antigravity's `decision: deny`, for a
 /// payload in its own terms; the reason reads back from Claude Code's form.

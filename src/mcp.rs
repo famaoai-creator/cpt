@@ -356,7 +356,7 @@ impl Server {
             "via": via, "run": self.run, "session": me, "compartment": me,
             "input_sha256": crate::audit::sha256_hex(args.to_string().as_bytes()), "reason": reason, "outcome": outcome, "cost_usd": cost,
         });
-        crate::audit::append(&self.root()?, &event).map(|_| ())
+        crate::audit::append(&self.root()?, &event).map(|_| ()).map_err(String::from)
     }
 
     /// Refuse (recorded) or record the go-ahead; an error to return if refused.

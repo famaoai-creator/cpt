@@ -162,7 +162,7 @@ pub fn record(root: &Path, compartment: &CompartmentId, decision: &str, subject:
     if let (Value::Object(r), Ok(Value::Object(x))) = (&mut row, serde_json::to_value(j)) {
         r.extend(x);
     }
-    audit::append(root, &row).map(|_| ())
+    audit::append(root, &row).map(|_| ()).map_err(String::from)
 }
 
 /// What a role's word means as a judgment.

@@ -127,7 +127,8 @@ impl Use {
     fn command(&self, argv: &[String]) -> Command {
         let mut c = Command::new(&self.program);
         c.args(argv).current_dir(&self.run_dir);
-        let inherited = crate::run::inherited_prefixes();
+        // A sign-in is a built-in adapter's: the prefixes are the built-in ones.
+        let inherited = crate::run::inherited_prefixes(None);
         for (k, _) in std::env::vars() {
             if inherited.iter().any(|p| k.starts_with(p.as_str())) {
                 c.env_remove(&k);

@@ -52,9 +52,26 @@ fn refuse_old_databases(keys: &[&str]) -> Result<()> {
 fn call(command: &mut Command) -> Result<Value> {
     let output = command.stdin(Stdio::null()).output()?;
     if !output.status.success() {
-        return Err(format!("{} failed", command.get_program().to_string_lossy()).into());
+        return Err(failure(&command.get_program().to_string_lossy(), output.status.code(), &output.stderr).into());
     }
     Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+/// Why a program this one ran did not succeed, in one line: its exit code (a refusal is 1,
+/// what did not run is 2) and the end of what it wrote to its error output, which is where
+/// it says what to do.
+fn failure(program: &str, code: Option<i32>, stderr: &[u8]) -> String {
+    const KEEP: usize = 2000;
+    let said = String::from_utf8_lossy(stderr);
+    let said = said.trim();
+    let from = said.char_indices().rev().nth(KEEP - 1).map_or(0, |(i, _)| i);
+    let said: String = said[from..].chars().map(|c| if cpt_client::name::control(c) { ' ' } else { c }).collect();
+    let code = code.map_or("was stopped by a signal".to_owned(), |c| format!("ended with exit code {c}"));
+    if said.is_empty() {
+        format!("{program} {code} and said nothing")
+    } else {
+        format!("{program} {code}: {said}")
+    }
 }
 
 /// `cpt-control --settings <cpt> <verb> <args>`: Control keeps its tables in the store of
@@ -565,5 +582,22 @@ mod old_profile_tests {
             let err = refuse_old_databases(&["folder", key]).err().unwrap().to_string();
             assert!(err.starts_with(key) && err.contains("no longer used"), "{err}");
         }
+    }
+}
+
+#[cfg(test)]
+mod failure_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_program_is_said_with_its_code_and_its_own_words() {
+        let said = failure("/x/cpt-workflow", Some(1), b"cpt-workflow: the gate refused it: ask the operator\n");
+        assert_eq!(said, "/x/cpt-workflow ended with exit code 1: cpt-workflow: the gate refused it: ask the operator");
+        assert_eq!(failure("/x/cpt-control", Some(2), b""), "/x/cpt-control ended with exit code 2 and said nothing");
+        assert!(failure("p", None, b"x").starts_with("p was stopped by a signal"));
+        // The end of a long output, and nothing that steers a terminal.
+        let long = format!("{}\u{1b}[2Kend", "a".repeat(5000));
+        let said = failure("p", Some(2), long.as_bytes());
+        assert!(said.ends_with(" [2Kend") && said.len() < 2100 && !said.contains('\u{1b}'), "{}", said.len());
     }
 }

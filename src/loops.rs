@@ -153,8 +153,17 @@ fn record_path(state: &Path, name: &str) -> PathBuf {
     dir(state).join(format!("{name}.json"))
 }
 
+/// A loop's record for showing: none yet, or one that cannot be read, is empty. What decides
+/// or writes reads it with [`record_kept`].
 pub fn record(state: &Path, name: &str) -> Record {
-    fs::read(record_path(state, name)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    record_kept(state, name).unwrap_or_default()
+}
+
+/// A loop's record as it is kept: none yet is empty; one that cannot be read is an error,
+/// never an empty record (which says the loop was never installed and never failed, so its
+/// stall is not seen, and which the next run would write over what was kept).
+pub fn record_kept(state: &Path, name: &str) -> Result<Record, String> {
+    crate::channel::read_json(&record_path(state, name)).map_err(|e| format!("{e}; repair the file, or remove it and install the loop's schedule again"))
 }
 
 fn save(state: &Path, name: &str, r: &Record) -> Result<(), String> {
@@ -168,7 +177,7 @@ fn update(state: &Path, name: &str, f: impl FnOnce(&mut Record)) -> Result<Recor
     let d = dir(state);
     crate::platform::create_private_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
     let _lock = crate::platform::lock_file(&d.join(".records.lock"))?;
-    let mut r = record(state, name);
+    let mut r = record_kept(state, name)?;
     f(&mut r);
     save(state, name, &r)?;
     Ok(r)
@@ -209,9 +218,14 @@ pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
 
 /// One loop's standing, for `cpt loop status`.
 pub fn status(state: &Path, l: &Loop, now: i64) -> Value {
-    let r = record(state, &l.name);
+    // A record that cannot be read is no healthy loop: whether it runs is not known.
+    let (r, unread) = match record_kept(state, &l.name) {
+        Ok(r) => (r, None),
+        Err(e) => (Record::default(), Some(format!("its record cannot be read, so whether it runs is not known: {e}"))),
+    };
+    let stalled = unread.or_else(|| stalled(l, &r, now));
     json!({ "name": l.name, "compartment": l.compartment, "program": l.program, "every_seconds": l.every,
-            "stall_after_seconds": l.stall_after, "record": r, "log": log_of(state, &l.name, &r), "stalled": stalled(l, &r, now) })
+            "stall_after_seconds": l.stall_after, "record": r, "log": log_of(state, &l.name, &r), "stalled": stalled })
 }
 
 /// The run's lock: `None` when another run of the loop holds it.
@@ -309,7 +323,12 @@ pub fn inform_stalled(state: &Path, config: &Path, now: i64) -> Result<Vec<Strin
 fn check_loops(state: &Path, loops: &[Loop], now: i64) -> Result<(Vec<String>, Vec<String>), String> {
     let (mut stalled, mut informed) = (Vec::new(), Vec::new());
     for l in loops {
-        let r = record(state, &l.name);
+        // One whose record cannot be read is said with the stalled ones (cpt loop status
+        // says why); the others are still looked at.
+        let Ok(r) = record_kept(state, &l.name) else {
+            stalled.push(l.name.clone());
+            continue;
+        };
         if l.stall(&r, now).is_none() {
             continue;
         }
@@ -342,7 +361,12 @@ fn watch_path(state: &Path) -> PathBuf {
 }
 
 pub fn watch_record(state: &Path) -> Watch {
-    fs::read(watch_path(state)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    watch_kept(state).unwrap_or_default()
+}
+
+/// The watch's record as it is kept (see [`record_kept`]).
+fn watch_kept(state: &Path) -> Result<Watch, String> {
+    crate::channel::read_json(&watch_path(state)).map_err(|e| format!("{e}; repair the file, or remove it and install the watch again"))
 }
 
 /// Change the watch's record under the records' lock.
@@ -350,7 +374,7 @@ fn update_watch(state: &Path, f: impl FnOnce(&mut Watch)) -> Result<Watch, Strin
     let d = dir(state);
     crate::platform::create_private_dir(&d).map_err(|e| format!("{}: {e}", d.display()))?;
     let _lock = crate::platform::lock_file(&d.join(".records.lock"))?;
-    let mut w = watch_record(state);
+    let mut w = watch_kept(state)?;
     f(&mut w);
     crate::channel::write_json(&watch_path(state), &serde_json::to_value(&w).map_err(|e| e.to_string())?)?;
     Ok(w)
@@ -417,6 +441,26 @@ mod tests {
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// A record that cannot be read is neither a healthy loop nor written over: the status
+    /// says so (and is not `ok`), and what would change the record stops.
+    #[test]
+    fn a_record_that_cannot_be_read_is_said_and_kept() {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path();
+        let l = &parse(&one()).unwrap()[0];
+        mark_installed(state, &l.name, Some(1000)).unwrap();
+        assert_eq!(status(state, l, 1001)["stalled"], Value::Null);
+
+        let kept = "{ \"installed_at\": 1000, \"failures\": 7";
+        fs::write(record_path(state, &l.name), kept).unwrap();
+        let said = status(state, l, 1001)["stalled"].as_str().unwrap_or_default().to_owned();
+        assert!(said.contains("its record cannot be read") && said.contains("desk-acme.json"), "{said}");
+        let e = mark_installed(state, &l.name, None).unwrap_err();
+        assert!(e.contains("repair the file"), "{e}");
+        assert_eq!(fs::read_to_string(record_path(state, &l.name)).unwrap(), kept, "what was kept is not written over");
+        assert_eq!(check_loops(state, std::slice::from_ref(l), 1001).unwrap().0, ["desk-acme"]);
     }
 
     #[test]

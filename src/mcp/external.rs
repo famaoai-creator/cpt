@@ -733,6 +733,19 @@ impl ExternalServer {
         let raw_answer = turn.map(|t| t.answer.as_str()).unwrap_or("");
         let turn_error = turn.and_then(|t| t.error.clone());
 
+        // Everything of the turn that the session chose the words of leaves through one gate: the
+        // answer, the turn's error, and the paths and reasons in the facts (a file name or a
+        // refused path is text the session wrote). An answer alone is checked as it is.
+        let facts = &asked.facts;
+        let mut disclosed = raw_answer.to_owned();
+        if let Some(e) = &turn_error {
+            disclosed.push('\n');
+            disclosed.push_str(e);
+        }
+        if !(facts.written.is_empty() && facts.denied.is_empty() && facts.read_from_others.is_empty()) {
+            disclosed.push('\n');
+            disclosed.push_str(&json!({ "written": facts.written, "denied": facts.denied, "read_from_others": facts.read_from_others }).to_string());
+        }
         // Outbound disclosure gate: origins first, then cpt's send filter.
         let blocked_origins = external::check_origins_for_destination(&live.grant.root, me, &live.grant.destination, &asked.facts.derived_from)?;
         let (answer_out, answer_withheld, withheld_reason, filter_verdict, findings) = if !blocked_origins.is_empty() {
@@ -750,7 +763,7 @@ impl ExternalServer {
                 &self.state_dir,
                 me,
                 "send",
-                raw_answer.as_bytes(),
+                disclosed.as_bytes(),
                 json!({ "tool": "external_delegate", "grant": live.grant.id, "destination": live.grant.destination, "run": asked.run }),
             )?;
             if outcome.verdict >= crate::filter::Verdict::Hold {
@@ -758,6 +771,20 @@ impl ExternalServer {
             } else {
                 (json!(raw_answer), false, None, json!(outcome.verdict), json!(outcome.findings))
             }
+        };
+
+        // What is withheld is withheld whole: the error and the facts' paths go with the answer,
+        // and only how many there were, and whose information the turn took in, are said.
+        let (error_out, facts_out) = if answer_withheld {
+            (
+                Value::Null,
+                json!({
+                    "written": [], "denied": [], "read_from_others": [], "derived_from": facts.derived_from,
+                    "withheld": { "error": turn_error.is_some(), "written": facts.written.len(), "denied": facts.denied.len(), "read_from_others": facts.read_from_others.len() },
+                }),
+            )
+        } else {
+            (json!(turn_error), json!(facts))
         };
 
         self.audit(
@@ -779,13 +806,13 @@ impl ExternalServer {
             "run": asked.run,
             "llm": asked.llm,
             "conversation": asked.conversation,
-            "error": turn_error,
+            "error": error_out,
             "answer": answer_out,
             "answer_withheld": answer_withheld,
             "withheld_reason": withheld_reason,
             "filter_verdict": filter_verdict,
             "findings": findings,
-            "facts": asked.facts,
+            "facts": facts_out,
         })))
     }
 

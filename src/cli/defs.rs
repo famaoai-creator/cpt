@@ -51,8 +51,8 @@ pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             }
             let text = defs::read_source(&root, &c, Path::new(file), cwd)?;
             let h = defs::check(&text)?;
-            let config = config_dir().ok_or("HOME is not set")?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
+            let state = state_folder()?;
             defs::filtered(&root, &config, &state, &c, Path::new(file), &text)?;
             let by = decide(&c, &format!("{}/{}", h.kind, h.name), &format!("def {verb}"))?;
             let how = if verb == "add" { defs::Put::Add } else { defs::Put::Change { was: one("was") } };
@@ -79,7 +79,7 @@ pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let text = defs::proposal_source(&root, &c, Path::new(file), cwd, in_session)?;
             let why =
                 one("why").filter(|w| !w.trim().is_empty()).ok_or("cpt def propose needs --why \"<one line>\": the person (or the rule's owner) reads it")?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let now = cpt::clock::now_unix();
             let p = cpt::proposal::propose_def(&root, &state, &c, &text, one("was"), why, &by, now)?;
             cpt::queue::sync(&root, &state, now)?;
@@ -93,8 +93,8 @@ pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                     "cpt def apply is for a person at a terminal, or a program under a define rule, outside cpt run: a session never does it",
                 ));
             }
-            let state = state_dir().ok_or("HOME is not set")?;
-            let config = config_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
+            let config = config_folder()?;
             let tree = cpt::store::tree_identity(&root)?;
             let p = cpt::proposal::waiting(&state)?.into_iter().find(|p| p.tree == tree && p.id == *pid && p.what == cpt::proposal::What::Def).ok_or_else(
                 || {

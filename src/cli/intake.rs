@@ -10,7 +10,7 @@ pub(crate) fn focus_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) ->
         return Err("cpt focus is the person's: it says where the person's screen goes; run it outside cpt run".into());
     }
     let root = root_of(None, cwd)?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
     let now = cpt::clock::now_unix();
     let set = |c: &str, secs: i64| -> Result<(), String> {
         let id = cpt::CompartmentId::new(c)?;
@@ -69,7 +69,7 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         ["list"] | [] => print_json("cpt.devices/1", &json!(devices())),
         ["status", dir @ ..] if dir.len() <= 1 => {
             let root = root_of(dir.first().copied(), cwd)?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let all = cpt::intake::compartments(&root)?;
             let personal: Vec<String> = all.iter().filter(|c| c.label.personal).map(|c| c.id.to_string()).collect();
             let sources: Vec<serde_json::Value> = cpt::intake::status(&root, &state, cpt::clock::now_unix())?
@@ -179,7 +179,7 @@ pub(crate) fn device_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 ..Default::default()
             };
             person_or_rule("cpt device capture", &a, env_session, &root, None)?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let Some(_lock) = cpt::intake::lock(&state)? else {
                 return Err("a cpt intake poll is running: try again when it ends".into());
             };
@@ -210,7 +210,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
     }
     if let ["triage", args @ ..] = rest {
         let root = root_of(None, cwd)?;
-        let state = state_dir().ok_or("HOME is not set")?;
+        let state = state_folder()?;
         match args {
             ["done", item] => print_json("cpt.intake-triage/1", &cpt::triage::done(&root, &state, item, &caller(), cpt::clock::now_unix())?),
             _ => {
@@ -253,7 +253,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         }
         let (Some(name), Some(text)) = (name, text) else { return Err(usage_of(&["intake", "put"])) };
         let root = root_of(None, cwd)?;
-        let state = state_dir().ok_or("HOME is not set")?;
+        let state = state_folder()?;
         let c = cpt::CompartmentId::new(c)?;
         print_json("cpt.intake-put/1", &cpt::intake::put(&root, &state, &c, source, &name, &text, &caller())?);
         return Ok(ExitCode::SUCCESS);
@@ -278,7 +278,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         i += 1;
     }
     let root = root_of(dir, cwd)?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
     let now = cpt::clock::now_unix();
     // A poll, then the works that wait for their agents (recipes with run), unless --no-run.
     type Round = (Vec<cpt::intake::Outcome>, Vec<cpt::classify::Classified>, Vec<cpt::handoff::Ran>, Vec<cpt::handoff::Waiting>, serde_json::Value);
@@ -464,7 +464,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
 /// (see `cpt::scout`); the person, or a live dispatch rule, takes or drops one.
 fn scout_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     let root = root_of(None, cwd)?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
     match args {
         [] | ["list"] => print_json("cpt.intake-scout/1", &json!(cpt::scout::list(&root, &state)?)),
         ["records", c] => {

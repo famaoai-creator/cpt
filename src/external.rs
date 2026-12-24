@@ -408,7 +408,7 @@ pub fn grant(
         }),
     ) {
         let _ = std::fs::remove_file(&p);
-        return Err(e);
+        return Err(e.into());
     }
     Ok((g, format!("{id}.{secret}")))
 }

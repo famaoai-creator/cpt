@@ -52,7 +52,7 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
         let (mut a_capture, mut calendared) = (false, false);
         let compartment = match (verb, words.as_slice()) {
             ("add", []) => one("compartment").ok_or("--compartment is needed")?,
-            ("accept" | "decline", [pid]) => cpt::agenda_in::find(&state_dir().ok_or("HOME is not set")?, &root, pid)?.compartment,
+            ("accept" | "decline", [pid]) => cpt::agenda_in::find(&state_folder()?, &root, pid)?.compartment,
             (_, [id]) => {
                 let i = agenda::find(&root, id)?;
                 a_capture = i.refs.iter().any(|r| r.starts_with("capture:"));
@@ -125,7 +125,7 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
             let w = Window { compartments, from: Some(day("from", now - 7 * 86_400)?), to: Some(day("to", now + 90 * 86_400)?), closed: one("all").is_some() };
             let items = agenda::list(&root, None, &w)?;
             // What calendars proposed, waiting on the person.
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let all: Vec<cpt::label::CompartmentId> = cpt::run::compartments(&root)?.into_iter().map(|(c, _)| c).collect();
             let tree = cpt::store::tree_identity(&root)?;
             let mut proposals = cpt::agenda_in::waiting(&state, w.compartments.as_deref().unwrap_or(&all))?;
@@ -137,11 +137,11 @@ pub(crate) fn agenda_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
             Ok(ExitCode::SUCCESS)
         }
         ("accept", [pid]) => {
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             item(cpt::agenda_in::accept(&root, &state, pid, &spec(), &by)?)
         }
         ("decline", [pid]) => {
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let p = cpt::agenda_in::decline(&root, &state, pid, one("reason").as_deref(), &by)?;
             print_json("cpt.agenda-proposal/1", &serde_json::to_value(p).map_err(|e| e.to_string())?);
             Ok(ExitCode::SUCCESS)

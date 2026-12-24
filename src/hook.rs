@@ -80,6 +80,31 @@ pub struct HookEnv<'a> {
     pub reads: Option<&'a Value>,
     /// `CPT_RUN_KEY`: the key of the launch `run` names (see [`crate::life::KEY_ENV`]).
     pub key: Option<&'a str>,
+    /// The compartments of the tree, listed once for one hook call (`cpt hook`, one process
+    /// for one call, sets it). Without it they are listed again wherever they are needed, as
+    /// a caller that lives across changes to the tree must.
+    pub scan: Option<&'a Scan>,
+    /// The instruction files the session's own adapter declares (`Describe::instructions`),
+    /// which the hook fills in itself: an adapter added as WebAssembly is not among the
+    /// built-in ones [`instruction_names`] lists, and its sessions load its files all the same.
+    pub instructions: &'a [String],
+}
+
+/// The compartments of one managed tree, listed at most once (see [`HookEnv::scan`]).
+#[derive(Debug, Default)]
+pub struct Scan(std::sync::OnceLock<(PathBuf, Result<Compartments, String>)>);
+type Compartments = Vec<(CompartmentId, PathBuf)>;
+
+/// Every compartment under `root` ([`crate::run::compartments`]), from the call's one listing
+/// when it has one.
+fn compartments(env: &HookEnv, root: &Path) -> Result<Compartments, String> {
+    let Some(scan) = env.scan else { return crate::run::compartments(root) };
+    let (of, listed) = scan.0.get_or_init(|| (root.to_path_buf(), crate::run::compartments(root)));
+    if of == root {
+        listed.clone()
+    } else {
+        crate::run::compartments(root)
+    }
 }
 
 /// The variable that names the launch's managed tree.
@@ -315,6 +340,10 @@ fn evaluate(adapter: &dyn Adapter, v: &Value, env: &HookEnv, allow: &mut Option<
         if let Some(root) = tree(env, &cwd) {
             // A file that points (as a link, or by an `@` import) where the session may not
             // read would be loaded unchecked: the session does not start.
+            // With the names its own adapter declares: one added as WebAssembly is not among
+            // the built-in ones, and its sessions load its files all the same.
+            let own = adapter.describe().instructions;
+            let env = &HookEnv { instructions: &own, ..*env };
             let mut files = match loaded_files_with(&root, &cwd, session.as_ref(), Some(env)) {
                 Ok(f) => f,
                 Err(why) => return Ok(Some(why)),
@@ -526,7 +555,7 @@ fn tool_call(
             // session takes the tags of everything tagged in its folder now, so what it
             // writes next carries them.
             if let Some(root) = tree(env, &cwd) {
-                let all = crate::run::compartments(&root)?;
+                let all = compartments(env, &root)?;
                 let dir = all.iter().find(|(id, _)| id == &s).map(|(_, d)| d.clone());
                 if let (Some(dir), Some(key)) = (dir, env.run.or(agent_session)) {
                     // Everything the shell may read: its folder, common, and its memory.
@@ -679,6 +708,7 @@ fn continue_conversation(root: &Path, run: &str, conv: &str, session: Option<&Co
         }),
     )
     .map(|_| ())
+    .map_err(String::from)
 }
 
 /// Whether `path` is `pattern` or below it; a part of `pattern` may hold `*` (any run of
@@ -755,7 +785,7 @@ fn memory_event(
         "agent_session": agent_session, "run": env.run, "session": session, "compartment": session,
         "derived_from": tags, "reason": "this compartment's memory",
     });
-    audit::append(root, &event).map(|_| ())
+    audit::append(root, &event).map(|_| ()).map_err(String::from)
 }
 
 /// Files agents load into a session by themselves, without a tool call: by name in any
@@ -781,11 +811,22 @@ pub fn instruction_names() -> &'static [String] {
     })
 }
 
+/// [`instruction_names`] and, after them, those of the session's own adapter (`own`) that are
+/// a place under a folder: not a path that climbs (`..`) or starts at the root, which no
+/// adapter's instruction file is.
+fn names_with(own: &[String]) -> impl Iterator<Item = &str> {
+    let built_in = instruction_names();
+    let under = |n: &&String| {
+        !n.is_empty() && !n.chars().any(crate::name::control) && Path::new(n.as_str()).components().all(|c| matches!(c, std::path::Component::Normal(_)))
+    };
+    built_in.iter().chain(own.iter().filter(under).filter(move |n| !built_in.contains(n))).map(String::as_str)
+}
+
 /// Hidden folders the walk of a compartment enters (agents keep instructions there): the
 /// first folder of every instruction path that starts with a dot.
-fn instruction_dirs() -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = Vec::new();
-    for n in instruction_names() {
+fn instruction_dirs(own: &[String]) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for n in names_with(own) {
         if let Some((first, _)) = n.split_once('/') {
             if first.starts_with('.') && !out.contains(&first) {
                 out.push(first);
@@ -800,8 +841,13 @@ fn instruction_dirs() -> Vec<&'static str> {
 /// file when they work there), not inside nested compartments. Hidden folders but
 /// [`instruction_dirs`] are skipped; the walk stops at 20000 entries.
 pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
-    fn add_from(dir: &Path, out: &mut Vec<PathBuf>) {
-        for name in instruction_names() {
+    instruction_files_with(root, cwd, &[])
+}
+
+/// [`instruction_files`], with the names the session's own adapter declares as well.
+fn instruction_files_with(root: &Path, cwd: &Path, own: &[String]) -> Vec<PathBuf> {
+    fn add_from(dir: &Path, out: &mut Vec<PathBuf>, own: &[String]) {
+        for name in names_with(own) {
             let p = dir.join(name);
             if p.is_file() {
                 out.push(p);
@@ -810,11 +856,11 @@ pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
             }
         }
     }
-    fn walk(dir: &Path, top: bool, out: &mut Vec<PathBuf>, budget: &mut usize, depth: usize, hidden: &[&str]) {
+    fn walk(dir: &Path, top: bool, out: &mut Vec<PathBuf>, budget: &mut usize, depth: usize, hidden: &[&str], own: &[String]) {
         if depth > 16 || *budget == 0 || (!top && dir.join(LABEL_FILE).exists()) {
             return;
         }
-        add_from(dir, out);
+        add_from(dir, out, own);
         let Ok(rd) = std::fs::read_dir(dir) else { return };
         for e in rd.flatten() {
             *budget = budget.saturating_sub(1);
@@ -824,7 +870,7 @@ pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
             let name = e.file_name();
             let name = name.to_string_lossy();
             if e.file_type().is_ok_and(|t| t.is_dir()) && (!name.starts_with('.') || hidden.contains(&name.as_ref())) {
-                walk(&e.path(), false, out, budget, depth + 1, hidden);
+                walk(&e.path(), false, out, budget, depth + 1, hidden, own);
             }
         }
     }
@@ -834,12 +880,12 @@ pub fn instruction_files(root: &Path, cwd: &Path) -> Vec<PathBuf> {
         if !dir.starts_with(root) {
             break;
         }
-        add_from(dir, &mut out);
+        add_from(dir, &mut out, own);
         d = dir.parent();
     }
     if let Ok(l) = locate(cwd, cwd) {
         if let Location::Compartment { label_dir, .. } = l.location {
-            walk(&label_dir, true, &mut out, &mut 20_000, 0, &instruction_dirs());
+            walk(&label_dir, true, &mut out, &mut 20_000, 0, &instruction_dirs(own), own);
             // The compartment's skills, which cpt copies into the agent's folder at launch
             // (see crate::skills): the copies have no history, their sources do.
             let knowledge = label_dir.join(crate::knowledge::DIR);
@@ -908,7 +954,8 @@ pub fn loaded_files(root: &Path, cwd: &Path, session: Option<&CompartmentId>) ->
 
 fn loaded_files_with(root: &Path, cwd: &Path, session: Option<&CompartmentId>, env: Option<&HookEnv>) -> Result<Vec<PathBuf>, String> {
     let mut out: Vec<PathBuf> = Vec::new();
-    let mut todo: Vec<(PathBuf, usize)> = instruction_files(root, cwd).into_iter().map(|f| (f, 0)).collect();
+    let own = env.map_or(&[][..], |e| e.instructions);
+    let mut todo: Vec<(PathBuf, usize)> = instruction_files_with(root, cwd, own).into_iter().map(|f| (f, 0)).collect();
     while let Some((f, depth)) = todo.pop() {
         if out.contains(&f) {
             continue;
@@ -941,7 +988,7 @@ fn loaded_files_with(root: &Path, cwd: &Path, session: Option<&CompartmentId>, e
                 Ok(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
                 // A file in an instruction folder that is not markdown (a skill's picture or
                 // script): the agent imports nothing from it.
-                Err(_) if depth == 0 && !imports_from(&f) => String::new(),
+                Err(_) if depth == 0 && !imports_from(&f, own) => String::new(),
                 // Its imports would be loaded unchecked.
                 Err(e) => {
                     return Err(format!(
@@ -972,8 +1019,8 @@ fn loaded_files_with(root: &Path, cwd: &Path, session: Option<&CompartmentId>, e
 
 /// Whether the agent reads `@` imports from an instruction file it loads: a markdown file, or
 /// one an adapter names itself (`.cursorrules`), not any file of an instruction folder.
-fn imports_from(f: &Path) -> bool {
-    f.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) || instruction_names().iter().any(|n| f.ends_with(n))
+fn imports_from(f: &Path, own: &[String]) -> bool {
+    f.extension().is_some_and(|e| e.eq_ignore_ascii_case("md")) || names_with(own).any(|n| f.ends_with(n))
 }
 
 /// `@path` imports of an instruction file: a word that starts with `@` and names a path.
@@ -1015,7 +1062,7 @@ pub fn patch_files(patch: &str) -> Vec<PathBuf> {
 /// The `allow` list of the session's compartment, read from its label.
 fn label_of(env: &HookEnv, session: &CompartmentId, cwd: &Path) -> Result<crate::label::Label, String> {
     let root = tree(env, cwd).ok_or("the session is outside every managed tree")?;
-    let (_, dir) = crate::run::compartments(&root)?
+    let (_, dir) = compartments(env, &root)?
         .into_iter()
         .find(|(id, _)| id == session)
         .ok_or_else(|| format!("compartment '{session}' has no folder under {}", root.display()))?;
@@ -1270,5 +1317,31 @@ fn wasm_verdict_reaches_the_final_hook_response() {
         } else {
             assert_eq!(json!(pass), json!(allow));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An adapter added as WebAssembly declares its own instruction files: its sessions'
+    /// hook looks for them as it does for the built-in ones, and takes no name that leaves
+    /// the folder it is looked for in.
+    #[test]
+    fn the_sessions_own_adapters_instruction_names_are_looked_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let dir = root.join("b");
+        std::fs::create_dir_all(dir.join(".newagent/rules")).unwrap();
+        std::fs::write(dir.join("NEWAGENT.md"), "be brief").unwrap();
+        std::fs::write(dir.join(".newagent/rules/one.txt"), "x").unwrap();
+        std::fs::write(root.join("outside.md"), "x").unwrap();
+        let own = ["NEWAGENT.md".to_owned(), ".newagent/rules".to_owned(), "../outside.md".to_owned(), root.join("outside.md").to_string_lossy().into_owned()];
+
+        assert!(instruction_files(&root, &dir).is_empty(), "no built-in adapter names these");
+        let found = instruction_files_with(&root, &dir, &own);
+        assert_eq!(found, [dir.join(".newagent/rules/one.txt"), dir.join("NEWAGENT.md")]);
+        assert_eq!(names_with(&own).filter(|n| !instruction_names().iter().any(|b| b == n)).collect::<Vec<_>>(), ["NEWAGENT.md", ".newagent/rules"]);
+        assert!(imports_from(Path::new("x/NEWAGENT.md"), &own) && !imports_from(Path::new("x/NEWAGENT.txt"), &own));
     }
 }
