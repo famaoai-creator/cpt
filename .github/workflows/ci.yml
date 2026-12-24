@@ -25,20 +25,20 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install stable Rust and rustfmt
-        run: rustup toolchain install stable --profile minimal --component rustfmt
+      # The version, components and targets in rust-toolchain.toml.
+      - name: Install the pinned Rust
+        run: rustup toolchain install
 
       - name: cargo fmt --check
-        run: cargo +stable fmt --all -- --check
+        run: cargo fmt --all -- --check
 
       - name: Test pure policy in isolation
-        run: cargo +stable test --locked -p cpt-core
+        run: cargo test --locked -p cpt-core
 
       - name: Build standalone adapter and perception driver without host dependencies
         run: |
-          rustup target add --toolchain stable wasm32-unknown-unknown
-          cargo +stable build --locked --target wasm32-unknown-unknown --manifest-path adapters/builtin-wasm/Cargo.toml --features grok
-          cargo +stable build --locked --target wasm32-unknown-unknown --manifest-path drivers/builtin-wasm/Cargo.toml --features whisper
+          cargo build --locked --target wasm32-unknown-unknown --manifest-path adapters/builtin-wasm/Cargo.toml --features grok
+          cargo build --locked --target wasm32-unknown-unknown --manifest-path drivers/builtin-wasm/Cargo.toml --features whisper
 
       - name: Required checks in .github/rulesets name CI jobs
         run: python3 -B eval/test_rulesets.py
@@ -57,8 +57,9 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install stable Rust and Clippy
-        run: rustup toolchain install stable --profile minimal --component clippy
+      # The version, components and targets in rust-toolchain.toml.
+      - name: Install the pinned Rust
+        run: rustup toolchain install
 
       - name: Install ALSA development headers for CPAL
         if: runner.os == 'Linux'
@@ -66,24 +67,24 @@ jobs:
 
       - name: Clippy (Linux and macOS)
         if: runner.os != 'Windows'
-        run: cargo +stable clippy --locked --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test workspace (Linux and macOS)
         if: runner.os != 'Windows'
-        run: cargo +stable test --locked --workspace
+        run: cargo test --locked --workspace
 
       - name: Test CPAL input and playback without opening an audio device
         run: |
-          cargo +stable test --locked -p cpt-cpal
-          cargo +stable test --locked -p cpt --features cpal-input,cpal-playback --lib seam::audio
+          cargo test --locked -p cpt-cpal
+          cargo test --locked -p cpt --features cpal-input,cpal-playback --lib seam::audio
 
       - name: Check external audio backends without CPAL
-        run: cargo +stable check --locked -p cpt --no-default-features
+        run: cargo check --locked -p cpt --no-default-features
 
       - name: Test cpt-ai against the workspace CLI
         if: runner.os == 'Linux'
         run: |
-          cargo +stable build --locked -p cpt --bin cpt
+          cargo build --locked -p cpt --bin cpt
           CPT_BIN="$PWD/target/debug/cpt" XDG_STATE_HOME="$RUNNER_TEMP/cpt-ai" python3 -B -m unittest discover -s projects/cpt-ai/tests
 
       - name: Check shared queue and audit concurrency
@@ -117,19 +118,19 @@ jobs:
       # Some integration fixtures require Unix shell scripts and filesystem APIs.
       - name: Clippy (Windows)
         if: runner.os == 'Windows'
-        run: cargo +stable clippy --locked --workspace --lib --bins --test tools -- -D warnings
+        run: cargo clippy --locked --workspace --lib --bins --test tools -- -D warnings
 
       - name: Build workspace (Windows)
         if: runner.os == 'Windows'
-        run: cargo +stable build --locked --workspace
+        run: cargo build --locked --workspace
 
       - name: Test libraries and binaries (Windows)
         if: runner.os == 'Windows'
-        run: cargo +stable test --locked --workspace --lib --bins --no-fail-fast
+        run: cargo test --locked --workspace --lib --bins --no-fail-fast
 
       - name: Test managed tool runtimes (Windows)
         if: runner.os == 'Windows'
-        run: cargo +stable test --locked -p cpt --test tools
+        run: cargo test --locked -p cpt --test tools
 
   windows-adapters:
     name: Windows adapters
