@@ -734,6 +734,23 @@ fn mcp_runs_the_work_loop_up_to_delivery() {
 }
 
 #[test]
+fn a_work_takes_no_text_that_steers_a_terminal() {
+    let t = Tree::new();
+    let p = t.place();
+    // A person reads these at a terminal and runs the checks: no escape, no lone carriage return.
+    let hidden = "true\u{1b}[2K\rrm -rf .";
+    for criteria in [vec![Criterion::Check(hidden.into())], vec![Criterion::Ask(hidden.into())]] {
+        let e = work::open(&p, "x", criteria, "agent:r1").unwrap_err();
+        assert!(e.contains("control character (U+001B)"), "{e}");
+    }
+    assert!(work::open(&p, hidden, vec![Criterion::Ask("ok?".into())], "agent:r1").unwrap_err().contains("the work's goal"));
+    let long = "x".repeat(work::MAX_CRITERION_BYTES + 1);
+    assert!(work::open(&p, "x", vec![Criterion::Check(long)], "agent:r1").unwrap_err().contains("at most"));
+    // Several lines and tabs are text.
+    work::open(&p, "one\ntwo", vec![Criterion::Check("make\n\tmake test".into())], "agent:r1").unwrap();
+}
+
+#[test]
 fn a_rework_clears_the_reviewers_answers() {
     let t = Tree::new();
     let p = t.place();

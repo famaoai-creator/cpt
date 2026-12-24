@@ -310,6 +310,9 @@ sid = "fake-%d" % os.getpid()
 print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
 for line in sys.stdin:
     msg = json.loads(line)["message"]["content"]
+    if "LEAK-ERROR" in msg:
+        print(json.dumps({"type": "result", "subtype": "error_during_execution", "is_error": True, "result": "failed on key AKIAIOSFODNN7EXAMPLE", "session_id": sid}), flush=True)
+        continue
     if "LEAK-SECRET" in msg:
         answer = "found key AKIAIOSFODNN7EXAMPLE in config"
     else:
@@ -368,6 +371,14 @@ for line in sys.stdin:
     assert_eq!(leaked["answer_withheld"], true, "{leaked}");
     assert!(leaked["answer"].is_null(), "{leaked}");
     assert!(matches!(leaked["filter_verdict"].as_str(), Some("hold" | "refuse")), "{leaked}");
+
+    // The turn's error leaves through the same gate as its answer: what the filter holds is in
+    // no field of the result.
+    let failed = run_delegate("LEAK-ERROR");
+    assert_eq!(failed["answer_withheld"], true, "{failed}");
+    assert!(failed["error"].is_null(), "{failed}");
+    assert_eq!(failed["facts"]["withheld"]["error"], true, "{failed}");
+    assert!(!failed.to_string().contains("AKIAIOSFODNN7EXAMPLE"), "{failed}");
 }
 
 #[test]

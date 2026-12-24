@@ -170,8 +170,8 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             if env_session.is_some() || under_a_session() {
                 return Err(CptError::people_only("a session cannot decide its own work"));
             }
-            let state = state_dir().ok_or("HOME is not set")?;
-            let policy = cpt::autonomy::load(&config_dir().ok_or("HOME is not set")?)?;
+            let state = state_folder()?;
+            let policy = cpt::autonomy::load(&config_folder()?)?;
             let decision = cpt::handoff::review_delivered(&p, &state, &policy, id)?;
             let mut result = serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?;
             result["decision"] = decision.clone();
@@ -319,7 +319,7 @@ pub(crate) fn work_run(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     if role.is_some() && ids.is_empty() {
         return Err("--role is for the works named".into());
     }
-    let state = state_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
     let pick = if ids.is_empty() { cpt::handoff::Pick::Due(limit) } else { cpt::handoff::Pick::These(&ids, role) };
     let ran = cpt::handoff::run(&root, &state, compartment.as_ref(), pick, &ask_agent(), &caller())?;
     let failed = ran.iter().filter(|r| !["delivered", "reviewed"].contains(&r.outcome)).count();
@@ -436,7 +436,7 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
         eprintln!("  note: {n}");
     }
     if let Some(a) = &w.advice {
-        let state = state_dir().ok_or("HOME is not set")?;
+        let state = state_folder()?;
         eprintln!("advice of the reviewer (role {}): {}", a["role"].as_str().unwrap_or("?"), a["verdict"].as_str().unwrap_or("no verdict"));
         match cpt::work::advice_text(&state, &p.compartment, a) {
             Ok(t) => {
@@ -457,7 +457,8 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
                 }
             }
             Criterion::Check(cmd) => {
-                eprintln!("[{i}] check: {cmd}");
+                // Shown so that nothing in it moves the cursor or hides a line of it.
+                eprintln!("[{i}] check: {}", cpt::name::shown(cmd).replace('\n', "\n      | "));
                 let boxed = check_command(&p.root, &p.dir, cmd);
                 if let Err(why) = &boxed {
                     eprintln!("      (the agent wrote this command; no box here ({why}), so it runs with your rights)");
@@ -478,7 +479,7 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
                 }
             }
             Criterion::Ask(q) => {
-                eprintln!("[{i}] question: {q}");
+                eprintln!("[{i}] question: {}", cpt::name::shown(q).replace('\n', "\n      | "));
                 let a = ask("      satisfied? [y/N] ")?;
                 work::check_result(p, id, i, a == "y", &format!("answer: {a}"), &by)?;
             }

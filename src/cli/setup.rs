@@ -10,10 +10,10 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
     match a.as_slice() {
         ["ext", "generation", rest @ ..] => {
             operator_program("cpt ext generation", env_session.as_deref())?;
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let result = match rest {
                 ["list"] => {
-                    let state = state_dir().ok_or("HOME is not set")?;
+                    let state = state_folder()?;
                     let items: Vec<_> = cpt::generation_registry::load(&config)?
                         .into_iter()
                         .map(|entry| {
@@ -29,7 +29,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 ["check", path] => cpt::generation_registry::check(&config, Path::new(path))?,
                 ["register", path, expected] => {
                     people_only("cpt ext generation register", env_session.as_deref())?;
-                    let state = state_dir().ok_or("HOME is not set")?;
+                    let state = state_folder()?;
                     cpt::generation_registry::register(find_root(&cwd).as_deref(), &config, &state, Path::new(path), expected)?
                 }
                 _ => return Err(CptError::usage("usage: cpt ext generation list | check <manifest.json> | register <manifest.json> <sha256>")),
@@ -38,7 +38,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             Ok(ExitCode::SUCCESS)
         }
         ["ext", rest @ ..] => {
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             match rest {
                 ["points"] => print_json(
                     "cpt.ext-points/1",
@@ -48,7 +48,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 ),
                 [] | ["list"] => print_json("cpt.ext/1", &json!({ "items": cpt::ext::installed(&config)? })),
                 ["status"] => {
-                    let state = state_dir().ok_or("HOME is not set")?;
+                    let state = state_folder()?;
                     print_json("cpt.ext-status/1", &json!(cpt::ext::standing(find_root(&cwd).as_deref(), &config, &state)?));
                 }
                 ["accept", file, "--sha256", sha] => {
@@ -60,7 +60,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     };
                     let sha = sha.as_str();
                     cpt::ext::governed_path(&config, file)?;
-                    let state = state_dir().ok_or("HOME is not set")?;
+                    let state = state_folder()?;
                     let root = find_root(&cwd);
                     if !person(env_session.as_deref()) {
                         cpt::ext::rule_may_accept(file).map_err(CptError::people_only)?;
@@ -72,7 +72,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 }
                 ["accept"] => {
                     people_only("cpt ext accept", env_session.as_deref())?;
-                    let state = state_dir().ok_or("HOME is not set")?;
+                    let state = state_folder()?;
                     let before = cpt::ext::accept(find_root(&cwd).as_deref(), &config, &state, &caller())?;
                     let (wrong, unpinned) = cpt::ext::check(&config)?;
                     print_json("cpt.ext-accept/1", &json!({ "accepted": true, "was": before, "wrong": wrong, "unpinned": unpinned }));
@@ -109,7 +109,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                         None => Path::new(file).file_stem().and_then(|s| s.to_str()).ok_or("--name <extension> is needed")?.to_owned(),
                     };
                     let text = cpt::defs::read_source(&root, &c, Path::new(file), &cwd)?;
-                    let state = state_dir().ok_or("HOME is not set")?;
+                    let state = state_folder()?;
                     let p = cpt::proposal::propose_ext(
                         &root,
                         &config,
@@ -131,7 +131,7 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     );
                 }
                 ["files"] => {
-                    let state = state_dir().ok_or("HOME is not set")?;
+                    let state = state_folder()?;
                     print_json("cpt.ext-files/1", &json!({ "config": config, "items": cpt::ext::files(&config, &state) }));
                 }
                 ["check"] => {
@@ -160,7 +160,7 @@ pub(crate) fn engines_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     match a.as_slice() {
         ["engines", rest @ ..] => {
             let all = cpt::perceive::engines(config_dir().as_deref())?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let reg = cpt::runtime::Registry::load(config_dir().as_deref(), &state)?;
             let mut rows = Vec::new();
             let target = rest.first().map(|dir| locate(Path::new(dir), &cwd)).transpose()?;
@@ -203,7 +203,7 @@ pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>)
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
         ["connections"] | ["connections", "list"] => {
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let c = cpt::connect::Connections::load(&config)?;
             let mut items = Vec::new();
             let mut builtin: Vec<String> = cpt::connect::built_in_names().into_iter().filter(|n| *n != "cpt").map(str::to_owned).collect();
@@ -248,7 +248,7 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
     match a.as_slice() {
         ["llms"] => {
             let home = cpt_client::env::home().ok_or("HOME is not set")?;
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let defined = cpt::connect::Connections::load(&config)?;
             for error in cpt::adapter::inventory(Some(&config)).errors {
                 eprintln!("cpt llms: {error}");
@@ -304,7 +304,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let input = stdin_request("cpt label check")?;
             let v: serde_json::Value = serde_json::from_str(&input)
                 .map_err(|e| format!("cpt label check reads {{\"text\": ...}} or the edit form ({{\"merge\": ..., \"remove\": [...]}}): {e}"))?;
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let c = cpt::connect::Connections::load(&config)?;
             // Either the whole text as given, or the edit form computed against the label as
             // it is (what `cpt label edit` would write, read only): the answer adds the text
@@ -351,7 +351,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| {
                 format!("cpt label propose reads {{\"text\": ..., \"why\": ...}} or the edit form ({{\"merge\": ..., \"remove\": [...], \"why\": ...}}): {e}")
             })?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             // The whole text as given, or the edit form: cpt computes the merged text (the
             // proposer need not regenerate the label whole). A conflict is refused, not
             // proposed: the person reviewing the diff could not tell what was never merged.
@@ -404,7 +404,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                     (person_or_rule(&what, &a, env_session.as_deref(), &root, None)?.0, true)
                 }
             };
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let c = cpt::connect::Connections::load(&config)?;
             let r = cpt::label::set(&root, id, text, v["was"].as_str(), &|n| c.kind(n).is_some(), &by, may_widen)?;
             print_json("cpt.label-set/1", &r);
@@ -443,7 +443,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                     (person_or_rule(&what, &a, env_session.as_deref(), &root, None)?.0, true)
                 }
             };
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let c = cpt::connect::Connections::load(&config)?;
             let r = cpt::label::edit(&root, id, fragment, &removals, v["was"].as_str(), &|n| c.kind(n).is_some(), &by, may_widen)?;
             print_json("cpt.label-edit/1", &r);
@@ -494,7 +494,7 @@ pub(crate) fn console_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
         ["console", rest @ ..] => {
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let root = find_root(&cwd);
             match rest {
                 ["grant", "--pid", pid, more @ ..] => {
@@ -582,8 +582,8 @@ pub(crate) fn cost_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             }
             let start = dir.map_or_else(|| cwd.clone(), |d| cwd.join(d));
             let root = cpt::find_root(&start).ok_or_else(|| not_managed(&start))?;
-            let config = config_dir().ok_or("HOME is not set")?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
+            let state = state_folder()?;
             let settled = cpt::usage::settle(&root, &config, &state, None)?;
             let configured = cpt::prices::load(&config)?;
             let price_file = configured.as_ref().map(|_| config.join(cpt::prices::PRICES_FILE));
@@ -673,8 +673,8 @@ pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                 eprintln!("cpt: not closed");
                 return Ok(ExitCode::from(1));
             }
-            let state = state_dir().ok_or("HOME is not set")?;
-            let config = config_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
+            let config = config_folder()?;
             let r = cpt::life::close(&root, &id, &state.join("agents"), &config, delete_data, &by)?;
             print_json("cpt.close/1", &serde_json::to_value(&r).map_err(|e| e.to_string())?);
             if !r.tagged_elsewhere.is_empty() {
@@ -694,8 +694,8 @@ pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
 pub(crate) fn memory_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt memory", env_session)?;
     let root = root_of(None, cwd)?;
-    let state = state_dir().ok_or("HOME is not set")?;
-    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
+    let config = config_folder()?;
     match a {
         ["memory", "forget", name, rest @ ..] => {
             let id = cpt::CompartmentId::new(name)?;
@@ -773,7 +773,7 @@ pub(crate) fn memory_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> R
 /// the operator's files, read and written through cpt by an operator's program.
 pub(crate) fn config_cmd(rest: &[&str], env_session: Option<&str>) -> Result<ExitCode, CptError> {
     operator_program("cpt config", env_session)?;
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     match rest {
         ["get", file] => {
             print_json("cpt.config-get/1", &cpt::ext::config_get(&config, file)?);
@@ -794,7 +794,7 @@ pub(crate) fn config_cmd(rest: &[&str], env_session: Option<&str>) -> Result<Exi
                 serde_json::Value::Bool(b) => *b,
                 other => return Err(CptError::usage(format!("if_no_conflict: true or false, not {other}"))),
             };
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let root = std::env::current_dir().ok().and_then(|d| find_root(&d));
             // The whole text as given, or the edit form: a fragment merged into the file as
             // it is under its lock, keys or array entries taken away — never overwritten,
@@ -868,8 +868,8 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
         print_json("cpt.guide/1", &out);
         return Ok(ExitCode::SUCCESS);
     };
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let accepted = cpt::ext::preview(&config, &state)?.accepted;
     let exe = std::env::current_exe().ok();
     let mut stage = "allow";

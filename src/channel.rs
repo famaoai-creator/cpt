@@ -629,6 +629,9 @@ pub const MAX_JSON: u64 = 16 << 20;
 /// cannot be read, is larger than [`MAX_JSON`] or does not parse as `T` is an error, never
 /// read as the default (what cpt keeps there would be lost, or a decision that reads it
 /// would read nothing kept).
+///
+/// Every file of cpt's state that is read, changed and written again is read with this: one
+/// read as the default there would be written over with what cpt has forgotten.
 pub fn read_json<T: serde::de::DeserializeOwned + Default>(p: &Path) -> Result<T, String> {
     let bytes = match cpt_client::files::read_file_at_most(p, MAX_JSON) {
         Ok(bytes) => bytes,
@@ -1155,7 +1158,6 @@ pub fn withdraw(root: &Path, state: &Path, c: &CompartmentId, id: &str, by: &str
     })?;
     audit::append(root, &json!({ "tool": "cpt send", "access": "send", "allowed": true, "event": "withdrawn", "compartment": c, "envelope": id, "by": by }))
         .map(|_| ())
-        .map_err(Into::into)
 }
 
 pub fn mark_shadowed(state: &Path, c: &CompartmentId, id: &str) -> Result<(), crate::CptError> {

@@ -265,9 +265,12 @@ pub const PRIVATE_ENV: &str = "CPT_PRIVATE";
 /// ([`crate::adapter::Describe::own_env`]), and the LLM credentials and settings each names
 /// ([`crate::adapter::Describe::credentials`]). An LLM contract sets what its sessions need
 /// in `env`.
-pub fn inherited_prefixes() -> Vec<String> {
+///
+/// With `config`, the adapters the LLM connections add as WebAssembly name theirs too: a
+/// session of any agent then inherits none of them, as with the built-in ones.
+pub fn inherited_prefixes(config: Option<&Path>) -> Vec<String> {
     let mut out: Vec<String> = vec!["CPT_".to_owned()];
-    for d in crate::adapter::all().iter().map(|a| a.describe()) {
+    for d in crate::adapter::every(config).iter().map(|a| a.describe()) {
         for p in d.own_env.into_iter().chain(d.credentials) {
             if !out.contains(&p) {
                 out.push(p);

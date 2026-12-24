@@ -788,7 +788,14 @@ impl Registry {
         let target = self.managed_binary_path(r).ok_or("no target")?;
         let dir = self.unpack_dir(r, mb, &target)?;
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let mut body = ureq::get(&a.url).call().map_err(|e| format!("{}: {e}", a.url))?.into_body();
+        // Within a time: a server that answers and then says nothing does not hold the install.
+        let agent: ureq::Agent =
+            ureq::Agent::config_builder().timeout_connect(Some(std::time::Duration::from_secs(30))).timeout_global(Some(DOWNLOAD_WITHIN)).build().into();
+        let mut body = agent
+            .get(&a.url)
+            .call()
+            .map_err(|e| format!("{}: {e} (the download is given {} minutes; run the install again)", a.url, DOWNLOAD_WITHIN.as_secs() / 60))?
+            .into_body();
         let data = body.with_config().limit(1 << 30).read_to_vec().map_err(|e| format!("{}: {e}", a.url))?;
         let digest = crate::audit::sha256_hex(&data);
         if !digest.eq_ignore_ascii_case(&a.sha256) {
@@ -903,6 +910,9 @@ fn extract_for(registry: &Registry, driver: &cpt_adapter::driver::archives::Arch
 /// The most of a program's output [`output_within`] keeps (per stream); the rest is read
 /// and dropped.
 pub const OUTPUT_LIMIT: usize = 64 << 20;
+
+/// How long the download of one managed tool may take, from its first byte to its last.
+const DOWNLOAD_WITHIN: Duration = Duration::from_secs(30 * 60);
 
 /// How long cpt waits for a program it asks for one answer (a channel backend's
 /// `cpt.channel/1` request, `cpt agent`'s `key_command`): at the deadline it is stopped with

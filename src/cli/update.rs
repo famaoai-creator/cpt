@@ -7,8 +7,8 @@ pub(crate) fn update_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
         return Err(CptError::people_only("cpt update installs outside the sessions: a session never does it"));
     }
     let root = root_of(None, cwd)?;
-    let state = state_dir().ok_or("HOME is not set")?;
-    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
+    let config = config_folder()?;
     // What it installs and how it checks it are used only as the person accepted them.
     cpt::ext::require(Some(&root), &config, &state, person(env_session))?;
     let updates = cpt::update::read(&config)?;

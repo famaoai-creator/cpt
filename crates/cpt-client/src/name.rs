@@ -101,6 +101,40 @@ pub fn line_ok(s: &str, max: usize) -> bool {
     !s.trim().is_empty() && s.chars().count() <= max && !s.chars().any(control)
 }
 
+/// Whether `s` is text of several lines a person or a program wrote (a goal, a command to
+/// run): not empty once trimmed, at most `max` bytes, and no [`control`] character but a
+/// tab and the end of a line (a line feed, or a carriage return right before one).
+pub fn text_check(what: &str, s: &str, max: usize) -> Result<(), String> {
+    if s.trim().is_empty() {
+        return Err(format!("{what} is empty"));
+    }
+    if s.len() > max {
+        return Err(format!("{what} is {} bytes; at most {max}", s.len()));
+    }
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        let line_end = c == '\n' || (c == '\r' && it.peek() == Some(&'\n'));
+        if control(c) && c != '\t' && !line_end {
+            return Err(format!("{what} has a control character (U+{:04X}); write it without", c as u32));
+        }
+    }
+    Ok(())
+}
+
+/// `s` for a terminal: every [`control`] character but a line feed is written as its escape
+/// (`\u{1b}`), so the terminal shows the text and obeys none of it.
+pub fn shown(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if control(c) && c != '\n' {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 /// A word naming something defined elsewhere (a host, a connection of another system):
 /// not empty, at most `max` bytes, no whitespace and no [`control`] character.
 pub fn word_ok(s: &str, max: usize) -> bool {
@@ -110,6 +144,22 @@ pub fn word_ok(s: &str, max: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_takes_lines_and_tabs_and_no_other_control_character() {
+        assert!(text_check("the goal", "one\n\ttwo\r\nthree", 100).is_ok());
+        for bad in ["", "  \n", "a\u{1b}[2Kb", "a\rb", "a\u{2028}b", "a\u{7}"] {
+            assert!(text_check("the goal", bad, 100).is_err(), "{bad:?}");
+        }
+        assert!(text_check("the goal", "abcd", 3).unwrap_err().contains("at most 3"));
+        assert!(text_check("the goal", "a\u{1b}b", 9).unwrap_err().contains("U+001B"));
+    }
+
+    #[test]
+    fn shown_text_obeys_no_escape() {
+        assert_eq!(shown("ls\u{1b}[2K\rrm -rf x\nnext"), "ls\\u{1b}[2K\\u{d}rm -rf x\nnext");
+        assert_eq!(shown("grep \"x\" 'y' 日本"), "grep \"x\" 'y' 日本");
+    }
 
     #[test]
     fn a_name_is_lowercase_starts_with_a_letter_or_digit_and_fits_every_system() {

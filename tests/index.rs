@@ -82,6 +82,24 @@ fn a_rebuild_finds_a_line_edited_in_what_was_indexed() {
     assert_eq!(json!(origin::of_session(&root2, "run-1").unwrap()), json!([{ "agreement": "nda", "owner": "company-a" }]));
 }
 
+/// An index file that is no database any more stops what reads it, and says that the log is
+/// not what is damaged and what writes the index again.
+#[test]
+fn an_index_that_is_no_database_says_how_it_is_written_again() {
+    let (_t, root) = tree();
+    read_event(&root, "run-1", "company-a");
+    origin::of_session(&root, "run-1").unwrap();
+    for f in ["index.db-wal", "index.db-shm"] {
+        let _ = fs::remove_file(root.join(".cpt").join(f));
+    }
+    fs::write(root.join(".cpt/index.db"), "not a database, though as long as a page of one".repeat(40)).unwrap();
+    let e = origin::of_session(&root, "run-1").unwrap_err();
+    assert!(e.contains("index is damaged") && e.contains("cpt audit verify"), "{e}");
+    assert!(index::rebuild(&root).unwrap(), "the damaged index disagreed with the log");
+    assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 1);
+    assert!(audit::verify(&root).is_ok());
+}
+
 /// An origin the index kept that no longer reads is refused, not read as none (which would
 /// drop another compartment's mark); `cpt audit verify`'s rebuild replaces it from the log.
 #[test]

@@ -629,6 +629,7 @@ fn run_one(
                         "round": round, "steps": steps, "box": "native", "network": engine.network, "hosts": engine.hosts }),
                 )
                 .map(|_| ())
+                .map_err(String::from)
             };
             let (output, driver_tools) = execute(p, registry, engine, root.as_deref(), env, audit_round)?;
             used = driver_tools;

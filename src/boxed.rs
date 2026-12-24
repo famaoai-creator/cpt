@@ -295,6 +295,7 @@ pub fn audit(root: &Path, run: &str, compartment: &str, command: &str, ended: Op
         }),
     )
     .map(|_| ())
+    .map_err(String::from)
 }
 
 /// Where boxed commands write: the compartment's work/ (created for them), as its real

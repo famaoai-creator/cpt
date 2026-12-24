@@ -102,8 +102,11 @@ fn book_path(state: &Path, c: &CompartmentId, work: &str) -> PathBuf {
     state.join("orchestrate").join(c.as_str()).join(format!("{work}.json"))
 }
 
-fn load(state: &Path, c: &CompartmentId, work: &str) -> Book {
-    fs::read(book_path(state, c, work)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+/// The book of `work`: none yet is empty. One that cannot be read is an error, not an empty
+/// book: with one, the steps already done would be planned and run again.
+fn load(state: &Path, c: &CompartmentId, work: &str) -> Result<Book, String> {
+    crate::channel::read_json(&book_path(state, c, work))
+        .map_err(|e| format!("{e}; the steps done are kept there: repair the file, or remove it to plan the work again from its start"))
 }
 
 fn save(state: &Path, c: &CompartmentId, work: &str, b: &Book) -> Result<(), String> {
@@ -159,7 +162,7 @@ pub fn run(
     by: &str,
 ) -> Result<Orchestrated, String> {
     let round = w.handoffs + 1;
-    let mut book = load(state, &c.id, &w.id);
+    let mut book = load(state, &c.id, &w.id)?;
     if book.round != round {
         // A new round (the first, or after a rework): planned afresh, in the orchestrator's
         // conversation when the person sent it back.

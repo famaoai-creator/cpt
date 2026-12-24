@@ -6,8 +6,8 @@ use crate::*;
 /// for a rule or the person; a session writes one with the cpt tool `send`.
 pub(crate) fn send_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     let root = root_of(None, cwd)?;
-    let state = state_dir().ok_or("HOME is not set")?;
-    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
+    let config = config_folder()?;
     let now = cpt::clock::now_unix();
     let deliver_as = |e: &cpt::channel::Envelope, who: &str| -> Result<ExitCode, CptError> {
         let subject = format!("{}:{}", e.compartment, e.id);
@@ -227,8 +227,8 @@ pub(crate) fn since_arg(d: &str) -> Result<String, CptError> {
 /// `cpt queue`: what waits on the person, in one queue.
 pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     let root = root_of(None, cwd)?;
-    let state = state_dir().ok_or("HOME is not set")?;
-    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
+    let config = config_folder()?;
     let now = cpt::clock::now_unix();
     if env_session.is_some() || under_a_session() {
         return Err(CptError::people_only("cpt queue is the person's queue; a session asks with the cpt tool ask_person"));
@@ -381,8 +381,8 @@ pub(crate) fn store_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
     if r.schema != "cpt.store/1" {
         return Err(CptError::usage(format!("not a cpt.store/1 request (schema {:?})", r.schema)));
     }
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let grant = r.grant.as_deref().map(|t| cpt::store::redeem(&state, t)).transpose()?;
     if let Some(g) = &grant {
         g.covers(&r)?;
@@ -410,8 +410,8 @@ pub(crate) fn dialog_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -
         return Err(CptError::usage(format!("not a cpt.dialog/1 request (schema {:?})", r.schema)));
     }
     let root = root_of(None, cwd)?;
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let reg = cpt::store::registered(&config, &r.ext)?;
     cpt::ext::registration_accepted(&state, &reg, person(env_session))?;
     let now = cpt::clock::now_unix();
@@ -447,7 +447,7 @@ pub(crate) fn dialog_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -
 /// `cpt settings <ext>`: an extension's settings, as the person wrote them (read only).
 pub(crate) fn settings_cmd(args: &[&str], env_session: Option<&str>, _cwd: &Path) -> Result<ExitCode, CptError> {
     operator_program("cpt settings", env_session)?;
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     match args {
         [] | ["list"] => {
             let items: Vec<serde_json::Value> = cpt::store::all_registered(&config)?
@@ -458,7 +458,7 @@ pub(crate) fn settings_cmd(args: &[&str], env_session: Option<&str>, _cwd: &Path
         }
         [name] => {
             let r = cpt::store::registered(&config, name)?;
-            cpt::ext::registration_accepted(&state_dir().ok_or("HOME is not set")?, &r, person(env_session))?;
+            cpt::ext::registration_accepted(&state_folder()?, &r, person(env_session))?;
             print_json(
                 "cpt.settings/1",
                 &json!({ "ext": r.name, "settings": r.settings, "scopes": r.scopes, "surface": r.surface, "file": r.file, "sha256": r.sha256,
@@ -495,7 +495,7 @@ pub(crate) fn channel_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) 
         }
         ["check"] => {
             // What a person sets up for a channel, step by step: is each step there?
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let policy = cpt::autonomy::load(&config)?;
             let compartments = cpt::intake::compartments(&root)?;
             let shared = cpt::channel::contested(&compartments);
@@ -544,8 +544,8 @@ pub(crate) fn channel_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) 
             Ok(if ok { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
         ["poll"] => {
-            let config = config_dir().ok_or("HOME is not set")?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
+            let state = state_folder()?;
             let policy = cpt::autonomy::load(&config)?;
             print_json("cpt.channel-poll/1", &flows_tick(&root, &config, &state, &policy)?);
             Ok(ExitCode::SUCCESS)
@@ -557,7 +557,7 @@ pub(crate) fn channel_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) 
 /// `cpt intake dispatch`: the classifiers' proposals; a person sends an item on or keeps it.
 pub(crate) fn dispatch_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
     let root = root_of(None, cwd)?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
     match args {
         [] | ["list"] => {
             print_json("cpt.intake-dispatch/1", &json!(cpt::classify::proposals(&root, &state)?));

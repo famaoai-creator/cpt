@@ -515,6 +515,7 @@ pub(crate) fn note_read_for(root: &Path, c: &CompartmentId, run: Option<&str>, t
         }),
     )
     .map(|_| ())
+    .map_err(String::from)
 }
 
 /// What a session's own words carry: what its run took in from other compartments.

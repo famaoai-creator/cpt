@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "cpt Browser Bridge",
   "version": "0.1.0",
-  "description": "Connect this browser to cpt's personal compartment (self): send pages to it, answer its requests.",
+  "description": "Connect this browser to cpt's personal compartment (self): monitor AI browser sessions, respond to requests and share pages.",
   "permissions": [
     "activeTab",
     "tabs",

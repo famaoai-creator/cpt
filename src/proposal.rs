@@ -401,7 +401,13 @@ pub fn write_rule(root: &Path, config: &Path, state: &Path, rule: &crate::autono
 // Never install a rule without a durable intent. Undo an unconfirmed write
 // only if the file still contains our version. A failed sync may have left
 // a visible audit line, so record the recovery as well when possible.
-fn commit_rule(path: &Path, before: &str, after: &str, mut event: Value, mut log: impl FnMut(&Value) -> Result<(), String>) -> Result<(), String> {
+fn commit_rule(
+    path: &Path,
+    before: &str,
+    after: &str,
+    mut event: Value,
+    mut log: impl FnMut(&Value) -> Result<(), crate::CptError>,
+) -> Result<(), crate::CptError> {
     event["event"] = json!("policy-change-requested");
     log(&event)?;
     cpt_client::files::replace(path, after.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -412,9 +418,12 @@ fn commit_rule(path: &Path, before: &str, after: &str, mut event: Value, mut log
             event["event"] = json!("policy-change-rolled-back");
             event["allowed"] = json!(false);
             let _ = log(&event);
-            return Err(format!("policy restored after audit failure: {error}"));
+            return Err(crate::CptError::audit_log(format!("policy restored after audit failure: {error}")));
         }
-        return Err(format!("rule {} may be active after audit failure: {error}; check cpt autonomy show before retrying", event["rule"]));
+        return Err(crate::CptError::audit_log(format!(
+            "rule {} may be active after audit failure: {error}; check cpt autonomy show before retrying",
+            event["rule"]
+        )));
     }
     Ok(())
 }
@@ -987,14 +996,14 @@ mod tests {
                     if concurrent {
                         std::fs::write(&path, "newer").unwrap();
                     }
-                    return Err("audit unavailable".into());
+                    return Err(crate::CptError::audit_log("audit unavailable"));
                 }
                 Ok(())
             });
             assert_eq!(result.is_ok(), fail.is_empty());
             assert_eq!(cpt_client::files::read_text_at_most(&path, 64).unwrap(), expected);
             if concurrent {
-                assert!(result.unwrap_err().contains("may be active"));
+                assert!(result.unwrap_err().message.contains("may be active"));
             }
         }
     }

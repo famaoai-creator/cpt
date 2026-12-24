@@ -163,6 +163,7 @@ fn held_row(root: &Path, c: &CompartmentId, source: &str, path: &str, hash: &str
                  "path": path, "sha256": hash, "for": to, "by": by }),
     )
     .map(|_| ())
+    .map_err(String::from)
 }
 
 /// The item's bytes, as they came in.
@@ -525,6 +526,7 @@ fn keep(root: &Path, state: &Path, c: &Compartment, source: &str, p: &Pending, b
                  "path": p.path, "sha256": p.hash, "kept": why, "works": l.works, "run": run, "by": by, "triage": crate::triage::logged(p.triage.as_ref()) }),
     )
     .map(|_| ())
+    .map_err(String::from)
 }
 
 /// What became of an item sent on.
@@ -571,12 +573,12 @@ fn send(
         let item = format!("{}/{}/{}", x.compartment, x.source, intake::sid(&p.id));
         crate::triage::record(ctx.root, state, &x.compartment, &item, &rel, &format!("{}/{source}", c.id), t, ctx.now)?;
     }
-    Ok(audit::append(
+    audit::append(
         root,
         &json!({ "tool": "cpt intake", "access": "intake", "event": "classified", "compartment": c.id, "source": source,
                  "path": p.path, "sha256": p.hash, "sent": x.compartment, "to_source": x.source, "how": how, "works": l.works, "run": run, "by": by, "triage": crate::triage::logged(p.triage.as_ref()) }),
     )
-    .map(|_| Went::Sent)?)
+    .map(|_| Went::Sent)
 }
 
 /// The proposals waiting for a person, and the items still waiting for the classifier.

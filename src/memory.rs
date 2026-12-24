@@ -263,8 +263,9 @@ pub fn forget(
                 kept.push(json!({"unit":u.unit,"why":e.to_string()}));
             }
         }
-        crate::audit::append(root, &event)
-            .map_err(|e| format!("{} for {} but could not record the outcome: {e}; check cpt memory before retrying", event["event"], u.unit))?;
+        crate::audit::append(root, &event).map_err(|e| {
+            crate::CptError::audit_log(format!("{} for {} but could not record the outcome: {e}; check cpt memory before retrying", event["event"], u.unit))
+        })?;
     }
     Ok(json!({ "compartment": c.as_str(), "forgotten": forgotten, "kept": kept, "remaining": remaining, "unscanned":unscanned }))
 }

@@ -125,42 +125,61 @@ impl Drop for ConnGuard {
     }
 }
 
-fn read_request(s: &mut TcpStream) -> Result<Request, String> {
-    let mut r = BufReader::new(s.try_clone().map_err(|e| e.to_string())?);
-    let line = cpt_client::files::read_line_at_most(&mut r, 8192).map_err(|e| e.to_string())?.unwrap_or_default();
+/// One request read from `s`: its status and the words when it is refused. `permitted` sees
+/// the request once its headers are read, before a byte of its body is: who is not let in
+/// (see [`allowed`]) makes the console hold no body in memory.
+fn read_request(s: &mut impl Read, permitted: &dyn Fn(&Request) -> Result<(), String>) -> Result<Request, (u16, String)> {
+    let bad = |e: String| (400, e);
+    let mut r = BufReader::new(s);
+    let line = cpt_client::files::read_line_at_most(&mut r, 8192).map_err(|e| bad(e.to_string()))?.unwrap_or_default();
     let mut parts = line.split_whitespace();
-    let method = parts.next().ok_or("no method")?.to_owned();
-    let target = parts.next().ok_or("no target")?.to_owned();
+    let method = parts.next().ok_or_else(|| bad("no method".into()))?.to_owned();
+    let target = parts.next().ok_or_else(|| bad("no target".into()))?.to_owned();
     let mut headers = Vec::new();
-    while let Some(h) = cpt_client::files::read_line_at_most(&mut r, 8192).map_err(|e| e.to_string())? {
+    let mut len: Option<usize> = None;
+    while let Some(h) = cpt_client::files::read_line_at_most(&mut r, 8192).map_err(|e| bad(e.to_string()))? {
         if h.is_empty() {
             break;
         }
         if headers.len() > 100 {
-            return Err("headers too large".into());
+            return Err(bad("headers too large".into()));
         }
         if let Some((k, v)) = h.split_once(':') {
-            headers.push((k.trim().to_owned(), v.trim().to_owned()));
+            let (k, v) = (k.trim(), v.trim());
+            // One length, said once and as a number: a body whose end two readers could
+            // place differently is not read.
+            if k.eq_ignore_ascii_case("transfer-encoding") {
+                return Err(bad("transfer-encoding is not supported".into()));
+            }
+            if k.eq_ignore_ascii_case("content-length") {
+                if len.is_some() {
+                    return Err(bad("content-length is given twice".into()));
+                }
+                len = Some(v.parse().map_err(|_| bad("content-length is not a number".into()))?);
+            }
+            headers.push((k.to_owned(), v.to_owned()));
         }
     }
-    let len: usize = headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse().ok()).unwrap_or(0);
+    let len = len.unwrap_or(0);
     let max = match target.split('?').next() {
         Some("/api/voice") => MAX_VOICE_BODY,
         Some("/api/do") => MAX_DO_BODY,
         _ => MAX_BODY,
     };
     if len > max {
-        return Err("body too large".into());
+        return Err(bad("body too large".into()));
     }
-    let mut body = vec![0; len];
-    r.read_exact(&mut body).map_err(|e| e.to_string())?;
     let (path, qs) = target.split_once('?').unwrap_or((&target, ""));
     let query = qs
         .split('&')
         .filter(|x| !x.is_empty())
         .map(|kv| kv.split_once('=').map(|(k, v)| (decode(k), decode(v))).unwrap_or_else(|| (decode(kv), String::new())))
         .collect();
-    Ok(Request { method, path: decode(path), query, headers, body })
+    let mut req = Request { method, path: decode(path), query, headers, body: Vec::new() };
+    permitted(&req).map_err(|e| (403, e))?;
+    req.body = vec![0; len];
+    r.read_exact(&mut req.body).map_err(|e| bad(e.to_string()))?;
+    Ok(req)
 }
 
 fn write_response(s: &mut TcpStream, r: &Response) {
@@ -222,7 +241,9 @@ impl Server {
             std::thread::spawn(move || {
                 let _guard = guard;
                 let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
-                let r = match read_request(&mut s) {
+                let permitted = |req: &Request| allowed(req, &key, port);
+                let read = s.try_clone().map_err(|e| (400, e.to_string())).and_then(|mut from| read_request(&mut from, &permitted));
+                let r = match read {
                     Ok(req) if req.method == "GET" && req.path == "/api/events" => match allowed(&req, &key, port) {
                         Ok(()) => {
                             if sse.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_SSE_CLIENTS {
@@ -236,7 +257,7 @@ impl Server {
                         Err(e) => err(403, e),
                     },
                     Ok(req) => handle(&console, &key, port, &req),
-                    Err(e) => err(400, e),
+                    Err((status, e)) => err(status, e),
                 };
                 write_response(&mut s, &r);
             });
@@ -296,8 +317,10 @@ pub fn allowed(req: &Request, key: &str, port: u16) -> Result<(), String> {
             return Err(format!("requests from {o} are refused"));
         }
     }
-    if req.header("sec-fetch-site").is_some_and(|s| s == "cross-site") {
-        return Err("cross-site requests are refused".into());
+    // The console's own pages (`same-origin`) and an address a person opens (`none`), as
+    // cpt-companion has it: a page of another port or name of this machine is another site.
+    if req.header("sec-fetch-site").is_some_and(|s| s != "same-origin" && s != "none") {
+        return Err("requests from another site are refused".into());
     }
     if req.path.starts_with("/api/") {
         let given = req.header("x-cpt-console").unwrap_or_default();
@@ -946,6 +969,66 @@ mod tests {
         assert!(page.got[0].ends_with("event: hello\ndata: {\"following\":false}\n\n"), "{:?}", page.got);
         let second = page.got.get(1).map(String::as_str).unwrap_or_default();
         assert!(second.starts_with("event: changed\n") && second.contains("\"compartments\":[\"acme\"]"), "{:?}", page.got);
+    }
+}
+
+#[cfg(test)]
+mod request_tests {
+    use super::*;
+
+    /// Bytes to read, counting how many were taken.
+    struct Wire<'a>(&'a [u8], usize);
+    impl Read for Wire<'_> {
+        fn read(&mut self, b: &mut [u8]) -> std::io::Result<usize> {
+            let n = b.len().min(self.0.len() - self.1);
+            b[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+            self.1 += n;
+            Ok(n)
+        }
+    }
+
+    const KEY: &str = "0123456789abcdef";
+
+    /// The body of the request read, or why it was not.
+    fn read(text: &str) -> Result<Vec<u8>, (u16, String)> {
+        read_request(&mut Wire(text.as_bytes(), 0), &|r| allowed(r, KEY, 4000)).map(|r| r.body)
+    }
+
+    fn post(headers: &str, body: &str) -> String {
+        format!("POST /api/do HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
+    }
+
+    #[test]
+    fn who_is_not_let_in_sends_no_body() {
+        let ok = read(&post(&format!("X-Cpt-Console: {KEY}\r\n"), "{}")).unwrap();
+        assert_eq!(ok, b"{}");
+        // No key: refused on the headers. The body it announces (far more than was sent) is
+        // neither waited for nor given room.
+        let unkeyed = "POST /api/do HTTP/1.1\r\nHost: 127.0.0.1:4000\r\nContent-Length: 33554432\r\n\r\n";
+        let (status, why) = read(unkeyed).unwrap_err();
+        assert_eq!(status, 403, "{why}");
+        assert!(why.contains("key"), "{why}");
+        // Another name for this machine, and a page of another site.
+        assert_eq!(read(&post("X-Cpt-Console: 0123456789abcdef\r\n", "{}").replace("127.0.0.1:4000", "evil.example:4000")).unwrap_err().0, 403);
+        for site in ["cross-site", "same-site"] {
+            let e = read(&post(&format!("X-Cpt-Console: {KEY}\r\nSec-Fetch-Site: {site}\r\n"), "{}")).unwrap_err();
+            assert_eq!(e.0, 403, "{site}: {e:?}");
+        }
+        for site in ["same-origin", "none"] {
+            assert!(read(&post(&format!("X-Cpt-Console: {KEY}\r\nSec-Fetch-Site: {site}\r\n"), "{}")).is_ok(), "{site}");
+        }
+    }
+
+    #[test]
+    fn a_body_whose_end_is_not_plain_is_not_read() {
+        let key = format!("X-Cpt-Console: {KEY}\r\n");
+        for extra in ["Transfer-Encoding: chunked\r\n", "Content-Length: 2\r\n"] {
+            let (status, why) = read(&post(&format!("{key}{extra}"), "{}")).unwrap_err();
+            assert_eq!(status, 400, "{why}");
+        }
+        let (status, why) = read(&format!("POST /api/do HTTP/1.1\r\nHost: 127.0.0.1:4000\r\n{key}Content-Length: two\r\n\r\n")).unwrap_err();
+        assert_eq!(status, 400);
+        assert!(why.contains("not a number"), "{why}");
     }
 }
 

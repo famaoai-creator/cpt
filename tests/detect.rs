@@ -61,7 +61,7 @@ fn the_programs_looked_for_and_the_variables_left_out_are_the_adapters() {
     assert_eq!(found.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["agy"], "agy answers --help; cpt is not an agent to look for");
     let _ = std::fs::remove_dir_all(&dir);
 
-    let inherited = cpt::run::inherited_prefixes();
+    let inherited = cpt::run::inherited_prefixes(None);
     for a in cpt::adapter::all() {
         for p in a.describe().own_env {
             assert!(inherited.contains(&p), "{p}");

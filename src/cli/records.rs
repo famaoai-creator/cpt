@@ -33,7 +33,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
         }
         ["audit", "verify", "--against", place, rest @ ..] => {
             let root = root_of(rest.first().copied(), &cwd)?;
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let copy = cpt::backup::audit_folder(&config, place)?;
             let a = cpt::backup::audit_against(&root, &copy)?;
             print_json("cpt.audit-against/1", &serde_json::to_value(&a).map_err(|e| e.to_string())?);
@@ -88,7 +88,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let age = cpt::clock::days_of(&cpt::clock::today(&root)?).zip(cpt::clock::days_of(before)).map(|(t, b)| (t - b).max(0) as u32);
             let a = cpt::autonomy::Ask { decision: "prune", compartment: "*", subject: before, what: "prune", age_days: age, ..Default::default() };
             let (by, rule) = person_or_rule("cpt audit prune", &a, env_session.as_deref(), &root, None)?;
-            audit::verify(&root).map_err(|e| format!("the log does not verify, so nothing is removed: {e}"))?;
+            audit::verify(&root).map_err(|e| CptError::audit_log(format!("the log does not verify, so nothing is removed: {e}")))?;
             let seals = audit::seals(&root)?;
             let would: Vec<&audit::Seal> = seals.iter().filter(|s| s.to.as_str() < *before && audit::segment_path(&root, s).exists()).collect();
             if would.is_empty() {
@@ -104,7 +104,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                 eprintln!("cpt: nothing removed");
                 return Ok(ExitCode::from(1));
             }
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let gone = cpt::judgment::prune_log(&root, &state, before, &by)?;
             print_json("cpt.audit-prune/1", &json!({ "schema": "cpt.audit-prune/1", "removed": gone }));
             Ok(ExitCode::SUCCESS)
@@ -166,7 +166,7 @@ pub(crate) fn gate_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
     match a.as_slice() {
         ["gate", "check-command", expected] if cpt_client::is_sha256(expected) => {
             operator_program("cpt gate check-command", env_session.as_deref())?;
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let gate = cpt::gate::load(&config)?;
             cpt::gate::Gate::require_command(gate.as_ref(), expected)?;
             print_json("cpt.gate-command/1", &json!({"sha256":expected,"points":["launch","tool"]}));
@@ -175,7 +175,7 @@ pub(crate) fn gate_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
         ["gate", "replay", rest @ ..] => {
             // Reading the log and judging it is a person's work, not a session's.
             operator_program("cpt gate replay", env_session.as_deref())?;
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let mut cedar_file: Option<String> = None;
             let mut since: Option<i64> = None;
             let mut rest = rest;
@@ -293,7 +293,7 @@ pub(crate) fn hold_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
     let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
     match a.as_slice() {
         ["hold"] | ["hold", "list"] => {
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             print_json("cpt.holds/1", &json!(cpt::autonomy::holds(&state)?));
             Ok(ExitCode::SUCCESS)
         }
@@ -310,7 +310,7 @@ pub(crate) fn hold_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 _ => return Err(usage_of(&["hold"])),
             };
             let root = root_of(None, &cwd)?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             let set = cpt::autonomy::hold(&root, &state, scope, &reason, &caller())?;
             // --stop: the sessions running in its scope stop too.
             let mut stopped = Vec::new();

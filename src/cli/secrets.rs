@@ -106,7 +106,7 @@ fn warn_unused(config: &Path, cwd: &Path, id: &cpt::CompartmentId, name: &str) -
 
 /// `cpt secret`: each compartment's secrets, in the OS's credential store.
 pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     let store = cpt::secrets::Store::host(&config)?;
     let compartment = |name: &str| -> Result<cpt::CompartmentId, CptError> {
         let id = cpt::CompartmentId::new(name)?;
@@ -276,7 +276,7 @@ pub(crate) fn mcp_bridge(compartment: &str, own_call: bool) -> Result<ExitCode, 
     if std::env::var("CPT_SESSION").as_deref() != Ok(id.as_str()) {
         return Err(format!("the secrets of '{id}' are for a connector of its own session").into());
     }
-    let store = cpt::secrets::Store::host(&config_dir().ok_or("HOME is not set")?)?;
+    let store = cpt::secrets::Store::host(&config_folder()?)?;
     let env = |k: &str| std::env::var(k).ok();
     let name = std::env::var("CPT_MCP_NAME").unwrap_or_else(|_| id.as_str().to_owned());
     cpt::name::check("connector name", &name)?;
@@ -383,7 +383,7 @@ pub(crate) fn with_secrets(compartment: &str, program: &str, args: &[&str]) -> R
     if std::env::var("CPT_SESSION").as_deref() != Ok(id.as_str()) {
         return Err(format!("the secrets of '{id}' are for a connector of its own session").into());
     }
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     let store = cpt::secrets::Store::host(&config)?;
     // Resolved before the secrets are filled in: the program that is named is the one that runs.
     let resolved = cpt_client::platform::program_on_path(program)?;
@@ -400,7 +400,7 @@ pub(crate) fn with_secrets(compartment: &str, program: &str, args: &[&str]) -> R
 
 /// `cpt tools`: the managed tool runtimes of this machine.
 pub(crate) fn tools_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
-    let state = state_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
     let reg = cpt::runtime::Registry::load(config_dir().as_deref(), &state)?;
     let ids = |names: &[&str]| -> Result<Vec<&cpt::runtime::Record>, String> {
         if names.is_empty() {

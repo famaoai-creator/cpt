@@ -49,7 +49,7 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             return Err(format!("--{k} {n}=...: no member '{n}'").into());
         }
     }
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     let state = state_dir();
     let connections = cpt::connect::Connections::load(&config)?;
     let here = locate(cwd, cwd)?;

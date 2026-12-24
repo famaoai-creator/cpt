@@ -151,6 +151,7 @@ fn note(o: &Owner, event: &str, id: &str, sha: &str, exit: Option<Option<i32>>) 
         }),
     )
     .map(|_| ())
+    .map_err(String::from)
 }
 
 /// The terminals of one session.

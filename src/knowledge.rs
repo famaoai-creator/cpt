@@ -162,7 +162,8 @@ pub fn flag(
                  "session": c, "compartment": c, "derived_from": carried, "target": target, "kind": kind,
                  "content_sha256": crate::audit::sha256_hex(text.as_bytes()) }),
     )?;
-    fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
+    // Whole or not at all: the log's line above names these bytes.
+    cpt_client::files::replace(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(format!("flagged ({kind}, {target}): it waits for this compartment's curator in inbox/{FLAGS}/"))
 }
 
@@ -505,7 +506,8 @@ pub fn promote(root: &Path, state: &Path, config: &Path, c: &CompartmentId, note
         &json!({ "tool": "cpt knowledge", "access": "write", "allowed": true, "event": "promoted", "path": dst, "from": src,
                  "compartment": "common", "from_compartment": c, "content_sha256": sha, "derived_from": [], "by": by }),
     )?;
-    fs::write(&dst, &bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
+    // Whole or not at all: the log's line names these bytes.
+    cpt_client::files::replace(&dst, &bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
     keep(root, state, c, &note)?;
     Ok(json!({ "promoted": format!("{c}/knowledge/{note}"), "to": dst, "content_sha256": sha, "by": by }))
 }
@@ -605,7 +607,7 @@ fn promote_skill(
         if let Some(d) = to.parent() {
             fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
         }
-        fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
+        cpt_client::files::replace(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
     }
     keep(root, state, c, note)?;
     Ok(json!({ "promoted": format!("{c}/knowledge/{note}"), "to": dst, "content_sha256": sha, "files": files.len(), "by": by }))

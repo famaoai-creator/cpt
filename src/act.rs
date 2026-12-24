@@ -185,7 +185,7 @@ fn log(root: &Path, e: &Envelope, event: &str, extra: Value) -> Result<(), Strin
     if let (Value::Object(r), Value::Object(x)) = (&mut row, extra) {
         r.extend(x);
     }
-    audit::append(root, &row).map(|_| ())
+    audit::append(root, &row).map(|_| ()).map_err(String::from)
 }
 
 /// The state of a matter a write is asked in, for the decision (and Cedar).

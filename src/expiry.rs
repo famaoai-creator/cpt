@@ -258,7 +258,7 @@ pub fn tick(
                         "compartment": id, "until": until, "grace_end": grace_end(&l), "label_sha256": label_sha });
                     if let Err(e) = crate::audit::append(root, &ev) {
                         unmark(state, &id, &until, "grace");
-                        return Err(e);
+                        return Err(e.into());
                     }
                     out.push(serde_json::json!({ "compartment": id, "until": until, "phase": "grace" }));
                 }
@@ -269,7 +269,7 @@ pub fn tick(
                         "compartment": id, "until": until, "grace": l.grace, "label_sha256": label_sha });
                     if let Err(e) = crate::audit::append(root, &ev) {
                         unmark(state, &id, &until, "expired");
-                        return Err(e);
+                        return Err(e.into());
                     }
                     out.push(serde_json::json!({ "compartment": id, "until": until, "phase": "ended" }));
                 }

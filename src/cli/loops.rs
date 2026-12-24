@@ -7,8 +7,8 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
     }
     let usage = || usage_of(&[["loop"].as_slice(), rest].concat());
     let root = root_of(None, cwd)?;
-    let state = state_dir().ok_or("HOME is not set")?;
-    let config = config_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
+    let config = config_folder()?;
     let loops = cpt::loops::read(&config)?;
     let find = |name: &str| {
         loops.iter().find(|l| l.name == name).cloned().ok_or_else(|| CptError::from(format!("no loop {name:?} in {}", config.join(cpt::loops::FILE).display())))
@@ -59,11 +59,23 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             // recorded (exit 130).
             cpt::interrupt::listen();
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            // When this run began: the OS job only appends what is printed to the loop's log,
+            // which says no time of its own.
+            let at = cpt::clock::rfc3339(cpt::clock::now_unix());
             let v = cpt::loops::run(&root, &state, &l, &exe)?;
             // Each run also looks after the others: one that stopped is told to the person.
-            let informed = cpt::loops::inform_stalled(&state, &config, cpt::clock::now_unix()).unwrap_or_default();
+            // Telling can fail (the queue cannot be written): said here, not taken for no stall.
+            let (informed, inform_error) = match cpt::loops::inform_stalled(&state, &config, cpt::clock::now_unix()) {
+                Ok(told) => (told, None),
+                Err(e) => (Vec::new(), Some(e)),
+            };
             let failed = v.get("error").is_some_and(|e| !e.is_null());
-            print_json("cpt.loop-run/1", &json!({ "run": v, "informed": informed }));
+            let mut out = json!({ "at": at, "run": v, "informed": informed });
+            if let Some(e) = inform_error {
+                eprintln!("cpt: the stalled loops could not be told to the person: {e}");
+                out["inform_error"] = json!(e);
+            }
+            print_json("cpt.loop-run/1", &out);
             Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         ["schedule", name, action @ ..] => {

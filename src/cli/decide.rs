@@ -63,8 +63,8 @@ pub(crate) fn record_start(
         rule_accepted: !c.accepted_by.starts_with("person:"),
         ..Default::default()
     };
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let rule_of = |p: &cpt::autonomy::Policy, id: &str, by: String, fresh: bool| -> Result<RuleStart, CptError> {
         let e = p.rules.iter().find(|e| e.id == id).ok_or_else(|| format!("rule {id} is not in the policy"))?;
         let (lead, _, overrun) = e.rule.record_window();
@@ -128,7 +128,7 @@ pub(crate) fn adhoc_start(place: &cpt::work::Place, event: &str, minutes: u32, e
         return Ok(RuleStart { by, rule: None, fresh: true, lead: 0, overrun: 0, policy_sha256: None });
     }
     let id = cpt::autonomy::rule_of(&by).ok_or("a rule decided, but its id is not in its name")?.to_owned();
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     Ok(RuleStart { by, rule: Some(id), fresh: true, lead: 0, overrun: 0, policy_sha256: cpt::autonomy::load(&config)?.sha256 })
 }
 
@@ -140,8 +140,8 @@ pub(crate) fn adhoc_goes_on(place: &cpt::work::Place, event: &str, minutes: u32,
     }
     let compartment = place.compartment.as_str().to_owned();
     let subject = format!("{compartment}:capture:{event}@adhoc");
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let d = cpt::autonomy::live_on(&state, "record", &subject)?.ok_or_else(|| format!("no live record rule's decision stands for {event}"))?;
     let p = cpt::autonomy::load(&config)?;
     let mut a = adhoc_ask(&compartment, &subject, minutes);
@@ -170,7 +170,7 @@ pub(crate) fn camera_adhoc_start(place: &cpt::work::Place, event: &str, _minutes
         return Ok(RuleStart { by, rule: None, fresh: true, lead: 0, overrun: 0, policy_sha256: None });
     }
     let id = cpt::autonomy::rule_of(&by).ok_or("a rule decided, but its id is not in its name")?.to_owned();
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     Ok(RuleStart { by, rule: Some(id), fresh: true, lead: 0, overrun: 0, policy_sha256: cpt::autonomy::load(&config)?.sha256 })
 }
 
@@ -182,8 +182,8 @@ pub(crate) fn camera_adhoc_goes_on(place: &cpt::work::Place, event: &str, _minut
     let compartment = place.compartment.as_str().to_owned();
     let source = format!("{compartment}/camera");
     let subject = format!("{compartment}:camera:{event}@adhoc");
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let d = cpt::autonomy::live_on(&state, "capture", &subject)?.ok_or_else(|| format!("no live capture rule's decision stands for camera {event}"))?;
     let p = cpt::autonomy::load(&config)?;
     let mut a = camera_capture_ask(&compartment, &source, &subject, "adhoc");
@@ -203,8 +203,8 @@ pub(crate) fn record_goes_on(place: &cpt::work::Place, event: &str, c: &cpt::age
     let compartment = place.compartment.as_str().to_owned();
     let source = format!("{compartment}/{}", c.source);
     let subject = format!("{compartment}:capture:{event}@{}", c.start_unix);
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let d = cpt::autonomy::live_on(&state, "record", &subject)?.ok_or_else(|| format!("no live record rule's decision stands for {event}"))?;
     let p = cpt::autonomy::load(&config)?;
     let a = cpt::autonomy::Ask {
@@ -256,7 +256,7 @@ pub(crate) fn dispatch_by(item: &str, to: &str, root: &Path, env_session: Option
     let a = cpt::autonomy::Ask { decision: "dispatch", compartment: c, source: Some(&src), subject: item, what: to, ..Default::default() };
     // A rule's keys read the item where it waits (roles of the compartment it came into).
     let id = cpt::CompartmentId::new(c)?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
     let keys =
         cpt::classify::proposals(root, &state)?.into_iter().find(|p| p["item"] == item).and_then(|p| p["path"].as_str().map(PathBuf::from)).map(|path| {
             let doing = if to == "keep" {
@@ -299,8 +299,8 @@ pub(crate) fn by_rule_keyed(what: &str, a: &cpt::autonomy::Ask, root: &Path, key
     if !root.join(ROOT_FILE).is_file() {
         return Err(CptError::people_only(format!("{what} is for a person at a terminal (outside a managed tree no rule decides)")));
     }
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     let policy = cpt::autonomy::load(&config)?;
     let now = cpt::clock::now_unix();
     let ready = match cpt::autonomy::consider(&state, &policy, a, now)? {
@@ -358,7 +358,7 @@ pub(crate) fn turn_keys(
     }
     // A key that did not say OK is not asked again about the same thing: asking until one
     // says OK would make the key a matter of chance. The person decides it.
-    let state = state_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
     let said_path = state.join("autonomy").join("keys-refused.json");
     let mut said_before: std::collections::BTreeMap<String, String> = keys_kept(&said_path)?;
     let about = audit::sha256_hex(format!("{}\n{}\n{}\n{task}", r.rule, a.decision, a.subject).as_bytes());
@@ -372,7 +372,7 @@ pub(crate) fn turn_keys(
     } else if let Some(w) = said_before.get(&about) {
         return Err(format!("a key of rule {} said {w} about this before: not asked again; a person decides", r.rule).into());
     }
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     // The keys that said OK so far: one that does not then disagrees with them (cpt::doubtful).
     let mut oks = Vec::new();
     for role in &r.keys {
@@ -485,8 +485,8 @@ fn keys_kept<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T,
 pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>, explain: bool) -> Result<Vec<serde_json::Value>, CptError> {
     use cpt::autonomy::{Mode, Outcome};
     use cpt::queue::{attempt, AnswerBatch, Plan};
-    let config = config_dir().ok_or("HOME is not set")?;
-    let state = state_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
+    let state = state_folder()?;
     if !root.join(ROOT_FILE).is_file() {
         return Ok(Vec::new());
     }
