@@ -1321,7 +1321,7 @@ impl Session<'_> {
                 || !relative.starts_with("work")
                 || !relative.components().all(|part| matches!(part, std::path::Component::Normal(_)))
                 || !grant.replay_files.iter().any(|allowed| allowed == relative)
-                || file.canonicalize().map_err(|error| error.to_string())? != file
+                || file.canonicalize().map_err(cpt_client::files::failed("resolve", &file))? != file
                 || !file.is_file()
             {
                 return Err("replay file must be explicitly authorized under the compartment work directory".into());
@@ -1944,7 +1944,7 @@ impl Segment<'_, '_> {
         }
         let target = target.ok_or("missing capture destination")?;
         let hash = audit::sha256_hex(&shot.bytes);
-        platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(|e| e.to_string())?;
+        platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(cpt_client::files::failed("write", &target))?;
         audit::append(
             &place.root,
             &json!({"tool":"cpt capture-window","access":"write","event":Artifact::Window.event(),
@@ -2128,7 +2128,7 @@ impl Segment<'_, '_> {
         let mut kept = Vec::new();
         for ((track, bytes), (_, target)) in files.iter().zip(&targets) {
             let hash = audit::sha256_hex(bytes);
-            platform::publish_new_work_file(&place.root, target, bytes).map_err(|e| e.to_string())?;
+            platform::publish_new_work_file(&place.root, target, bytes).map_err(cpt_client::files::failed("write", target))?;
             let mut row = json!({"tool":tool,"access":"write","event":if camera {Artifact::Camera} else {Artifact::Audio}.event(),
                 "event_id":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash});
             if !camera {
@@ -2265,7 +2265,7 @@ fn screen(
         return Ok(resp);
     }
     authorize()?;
-    platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(|e| e.to_string())?;
+    platform::publish_new_work_file(&place.root, &target, &shot.bytes).map_err(cpt_client::files::failed("write", &target))?;
     row["access"] = json!("write");
     row["event"] = json!(Artifact::Screen.event());
     row["path"] = json!(target);
@@ -2631,7 +2631,7 @@ fn camera_snapshot(
         return Ok(resp);
     }
     authorize()?;
-    platform::publish_new_work_file(&place.root, &target, &frame.bytes).map_err(|e| e.to_string())?;
+    platform::publish_new_work_file(&place.root, &target, &frame.bytes).map_err(cpt_client::files::failed("write", &target))?;
     row["access"] = json!("write");
     row["event"] = json!(Artifact::Camera.event());
     row["path"] = json!(target);
@@ -2997,7 +2997,8 @@ fn capture_evidence(place: &work::Place, grant: &Grant, settings: &Settings, win
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => "missing",
             Ok(meta) if meta.is_file() && meta.len() <= 64 * 1024 * 1024 => {
                 let mut hasher = cpt_client::Sha256::new();
-                let count = io::copy(&mut work::open_artifact(&path)?.take(64 * 1024 * 1024 + 1), &mut hasher).map_err(|e| e.to_string())?;
+                let count =
+                    io::copy(&mut work::open_artifact(&path)?.take(64 * 1024 * 1024 + 1), &mut hasher).map_err(cpt_client::files::failed("read", &path))?;
                 if count <= 64 * 1024 * 1024 && hasher.finish_hex() == expected {
                     "verified"
                 } else {

@@ -1429,7 +1429,7 @@ fn unbounded_reads_in_the_core_do_not_grow() {
 /// (`main.rs`, `mcp_bridge.rs`), and the evaluation program's progress (`bin/cpt-eval.rs`).
 #[test]
 fn bare_diagnostics_in_the_core_do_not_grow() {
-    const COUNT: usize = 64;
+    const COUNT: usize = 55;
     let found: Vec<String> =
         core_code().into_iter().flat_map(|(file, n, line)| std::iter::repeat_n(format!("{file}:{n}"), line.matches("eprintln!(").count())).collect();
     assert_eq!(
@@ -1469,7 +1469,7 @@ fn a_bare_error_text_is_seen_whatever_its_argument_is_called() {
 /// (a file handle, a pipe, a temporary folder not yet named, this program's own path).
 #[test]
 fn bare_error_texts_in_the_core_do_not_grow() {
-    const COUNT: usize = 281;
+    const COUNT: usize = 271;
     let found: Vec<String> = core_code().into_iter().flat_map(|(file, n, line)| std::iter::repeat_n(format!("{file}:{n}"), bare_error_texts(&line))).collect();
     assert_eq!(
         found.len(),

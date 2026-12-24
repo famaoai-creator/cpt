@@ -671,15 +671,17 @@ fn write_error_file(path: &std::path::Path, line: &str) -> Result<(), String> {
     #[cfg(unix)]
     let mut f: std::fs::File = {
         use rustix::fs::{Mode, OFlags};
-        rustix::fs::open(path, OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map_err(|e| e.to_string())?.into()
+        rustix::fs::open(path, OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))?
+            .into()
     };
     #[cfg(not(unix))]
-    let mut f = std::fs::OpenOptions::new().write(true).open(path).map_err(|e| e.to_string())?;
-    let opened = f.metadata().map_err(|e| e.to_string())?;
+    let mut f = std::fs::OpenOptions::new().write(true).open(path).map_err(cpt_client::files::failed("open", path))?;
+    let opened = f.metadata().map_err(cpt_client::files::failed("read", path))?;
     if !opened.is_file() || opened.len() != 0 {
         return Err("not an empty regular file".into());
     }
-    f.write_all(line.as_bytes()).map_err(|e| e.to_string())
+    f.write_all(line.as_bytes()).map_err(cpt_client::files::failed("write", path))
 }
 
 fn run(args: &[String]) -> Result<ExitCode, CptError> {
@@ -830,7 +832,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     )?;
                     report["held"] = json!(format!("rule:{rule}"));
                     report["next"] = json!(format!("cpt unhold rule:{rule} lets the rule decide again"));
-                    eprintln!("cpt: rule {rule} started this recording; stopping it before the event ended holds the rule (breaker). cpt unhold rule:{rule} lifts it; {tool} done says the event is over without holding it");
+                    cpt::diag::warn("capture.rule", format!("rule {rule} started this recording; stopping it before the event ended holds the rule (breaker). cpt unhold rule:{rule} lifts it; {tool} done says the event is over without holding it"));
                 }
                 print_json(if camera { "cpt.capture-camera/1" } else { "cpt.capture-audio/1" }, &report);
                 return Ok(ExitCode::SUCCESS);
@@ -1657,16 +1659,16 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let (by, _) = person_or_rule("cpt new", &a, env_session.as_deref(), &root, None)?;
             let dir = cpt::life::new_compartment_ending(&cwd, &id, &by, &ends)?;
             println!("{}", dir.display());
-            eprintln!("cpt: made compartment '{id}' (inbox/ work/ out/ share/ knowledge/). Next:");
-            if id.is_common() {
-                eprintln!("cpt: common is shared. Use a separate work compartment for private files. Run cpt guide.");
+            let next = if id.is_common() {
+                "common is shared. Use a separate work compartment for private files. Run cpt guide.".to_owned()
             } else {
-                eprintln!("cpt:   1. cpt guide --compartment {id}  (setup and next steps)");
-                eprintln!("cpt:   2. In that folder: cpt work open --goal 'First summary' --artifact work/summary.md");
-                eprintln!("cpt:   3. Write work/summary.md, then follow cpt work list and cpt queue.");
-                eprintln!("cpt: Optional AI: cpt llms, allow the chosen LLM in .label.toml, then cpt run --print before cpt run.");
-                eprintln!("cpt: Delegation is optional. Review cpt autonomy templates first: the default enables live rules.");
-            }
+                format!(
+                    "  1. cpt guide --compartment {id}  (setup and next steps)\n  2. In that folder: cpt work open --goal 'First summary' --artifact work/summary.md\n  3. Write work/summary.md, then follow cpt work list and cpt queue.\nOptional AI: cpt llms, allow the chosen LLM in .label.toml, then cpt run --print before cpt run.\nDelegation is optional. Review cpt autonomy templates first: the default enables live rules."
+                )
+            };
+            cpt::diag::CPT
+                .compartment(id.as_str())
+                .note("compartment.made", format!("made compartment '{id}' (inbox/ work/ out/ share/ knowledge/). Next:\n{next}"));
             Ok(ExitCode::SUCCESS)
         }
         ["close", ..] => close_cmd(&a, &cwd, env_session.as_deref()),
@@ -1800,9 +1802,12 @@ fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), CptError> 
     let root = find_root(cwd);
     if let Some(s) = cpt::ext::require(root.as_deref(), &config, &state, person(env_session))? {
         let what: Vec<&String> = s.added.iter().chain(&s.changed).chain(&s.removed).collect();
-        eprintln!(
-            "cpt: the operator's files changed since you accepted them ({}): nothing runs on its own until you run cpt ext accept",
-            what.iter().map(|x| x.as_str()).collect::<Vec<_>>().join(", ")
+        cpt::diag::warn(
+            "ext.changed",
+            format!(
+                "the operator's files changed since you accepted them ({}): nothing runs on its own until you run cpt ext accept",
+                what.iter().map(|x| x.as_str()).collect::<Vec<_>>().join(", ")
+            ),
         );
     }
     Ok(())
