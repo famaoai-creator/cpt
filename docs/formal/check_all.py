@@ -1,6 +1,6 @@
 """Run every model in docs/formal: each exits 0 when its invariants hold (and its known-bad
 variants give counterexamples). Models that need z3 (`*_z3.py`) are skipped, and said so,
-when z3 is not installed. Exit 0 only when every model that ran passed and every model is
+when z3 is not installed. Use --require-all to reject skips. Exit 0 only when every model that ran passed and every model is
 described.
 
     python3 docs/formal/check_all.py
@@ -105,8 +105,9 @@ def table(rows):
 
 def main():
     listing = sys.argv[1:] == ["--list"]
-    if sys.argv[1:] and not listing:
-        sys.exit("usage: check_all.py [--list]")
+    strict = sys.argv[1:] == ["--require-all"]
+    if sys.argv[1:] and not (listing or strict):
+        sys.exit("usage: check_all.py [--list | --require-all]")
     z3 = importlib.util.find_spec("z3") is not None
     failed, ran, skipped, rows, old = [], 0, [], [], 0
     for p, text in models():
@@ -141,8 +142,8 @@ def main():
         sys.exit(1 if failed else 0)
     if skipped:
         print(f"skipped (no z3): {', '.join(skipped)}")
-    print(f"{ran} models, {len(failed)} failed")
-    sys.exit(1 if failed else 0)
+    print(f"{ran} models, {len(failed)} failed, {len(skipped)} skipped")
+    sys.exit(1 if failed or (strict and skipped) else 0)
 
 
 if __name__ == "__main__":

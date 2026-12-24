@@ -186,7 +186,7 @@ pub(super) fn report(
     let mut out = json!({"schema":"cpt.work-lifecycle/1","compartment":company,"total":traces.len(),
         "origins":origins,"statuses":statuses,"with_recorded_person":with_person,"handoff_attempted":handed,"person_after_open":intervened,
         "accepted":accepted,"accepted_without_recorded_person":without_person,
-        "share_of_accepted":(accepted>0).then(||without_person as f64/accepted as f64),
+        "share_of_accepted":(accepted>0).then_some(without_person as f64/accepted as f64),
         "summary":summary,"interventions":signals});
     if !summary {
         out["works"] = json!(traces);

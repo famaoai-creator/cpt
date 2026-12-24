@@ -147,7 +147,7 @@ fn report(p: &Plan, inventory: Openings<'_>, lines: impl Iterator<Item = Result<
         }
         Ok(())
     })?;
-    let ratio = |n: usize, d: usize| (d > 0).then(|| n as f64 / d as f64);
+    let ratio = |n: usize, d: usize| (d > 0).then_some(n as f64 / d as f64);
     Ok(json!({"schema":"cpt.work-coverage/1", "compartment":p.compartment,
         "expected":p.expected.len(), "registered":matched.len(), "missing":missing,
         "coverage":ratio(matched.len(),p.expected.len()), "person_opened":person_opened,

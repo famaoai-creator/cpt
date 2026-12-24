@@ -126,4 +126,4 @@ M5 の I1〜I5 は次のとおりです。
 
 ## すべてを確かめる
 
-`python3 docs/formal/check_all.py` が、このフォルダのモデルを全部動かします（z3 が要るものは、z3 がなければ飛ばしてそう言います）。CI の「Formal models」は z3 を入れて全部を動かします。software-factory キットで cpt 自身を直すときも、検証の1つとして使います（[docs/self-improvement.md](../self-improvement.md)）。
+`python3 docs/formal/check_all.py` が、このフォルダのモデルを全部動かします（z3 が要るものは、z3 がなければ飛ばしてそう言います）。CI の「Formal models」は z3 を入れて `python3 docs/formal/check_all.py --require-all` を実行し、1件でも省略があれば失敗します。末尾の集計は実行件数、失敗件数、省略件数の順です。software-factory キットで cpt 自身を直すときも、検証の1つとして使います（[docs/self-improvement.md](../self-improvement.md)）。
