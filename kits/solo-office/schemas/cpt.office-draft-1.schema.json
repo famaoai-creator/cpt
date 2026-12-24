@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-draft/1",
+  "title": "office.py draft",
+  "description": "A mail draft asked of cpt; made only when cpt let it through.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "late",
+    "act",
+    "made",
+    "next"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-draft/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "late": {
+      "type": "boolean"
+    },
+    "act": {
+      "type": "string"
+    },
+    "made": {
+      "type": "boolean"
+    },
+    "next": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

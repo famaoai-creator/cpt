@@ -5,6 +5,7 @@ import tempfile
 import subprocess
 import sys
 import unittest
+import unittest.mock
 
 
 def load():
@@ -76,6 +77,86 @@ class CalendarConnectorTest(unittest.TestCase):
             self.mod.get_event({"calendar_id": "primary", "event_id": "missing"})
         self.assertEqual(self.mod.get_event({"calendar_id": "primary", "event_id": "kept"})["events"][0]["id"], "kept")
 
+    # 2026-10-13 is a Tuesday. Times below are in Tokyo.
+    def tokyo(self, text):
+        import datetime as dt
+        return int(dt.datetime.fromisoformat(text + ":00+09:00").timestamp())
+
+    def free(self, **more):
+        args = {"time_min": self.tokyo("2026-10-13T09:00"), "time_max": self.tokyo("2026-10-20T00:00"), "time_zone": "Asia/Tokyo", **more}
+        return [s["start"][:16] for s in self.mod.find_free(args)["slots"]]
+
+    def test_find_free_keeps_out_of_what_is_taken(self):
+        self.fixture([
+            {"id": "a", "calendar_id": "primary", "start_unix": self.tokyo("2026-10-13T10:00"), "end_unix": self.tokyo("2026-10-13T11:00")},
+            {"id": "maybe", "calendar_id": "primary", "start_unix": self.tokyo("2026-10-14T10:00"), "end_unix": self.tokyo("2026-10-14T12:00"), "status": "tentative"},
+            {"id": "day", "start": {"date": "2026-10-15"}, "end": {"date": "2026-10-16"}},
+            {"id": "birthday", "start": {"date": "2026-10-16"}, "end": {"date": "2026-10-17"}, "transparency": "transparent"},
+        ])
+        # 15 minutes are kept after the first; a tentative one takes its time; an all-day one takes
+        # the Tokyo day; a free one takes nothing; the weekend is not offered.
+        self.assertEqual(self.free(), ["2026-10-13T11:30", "2026-10-14T12:30", "2026-10-16T10:00", "2026-10-19T10:00"])
+        self.assertEqual(self.free(skip_dates=["2026-10-19"], limit=2), ["2026-10-13T11:30", "2026-10-14T12:30"])
+        self.assertEqual(self.free(per_day=2, limit=2, buffer_minutes=0), ["2026-10-13T11:00", "2026-10-13T12:00"])
+        self.assertEqual(self.free(minutes=600), [])
+        for bad in ({"time_zone": "Nowhere/Land"}, {"minutes": 1}, {"skip_dates": ["soon"]}, {"from_hour": 18, "to_hour": 10}):
+            with self.assertRaises(ValueError):
+                self.free(**bad)
+
+    def test_find_free_refuses_an_answer_that_is_not_whole(self):
+        old = self.mod.TRANSPORT
+        self.addCleanup(setattr, self.mod, "TRANSPORT", old)
+        self.mod.TRANSPORT = "google"
+        self.mod.http_json = lambda url, body=None: {"items": [], "nextPageToken": "more"}
+        with self.assertRaisesRegex(ValueError, "fewer days"):
+            self.free()
+
+    def new(self, **more):
+        return {"title": "Kickoff", "start_unix": self.tokyo("2026-10-13T14:00"), "end_unix": self.tokyo("2026-10-13T15:00"), "time_zone": "Asia/Tokyo", "online": True, **more}
+
+    def test_create_event_is_off_until_the_operator_turns_it_on(self):
+        self.fixture([])
+        with self.assertRaisesRegex(ValueError, "read only"):
+            self.mod.create_event(self.new())
+        with unittest.mock.patch.dict("os.environ", {"CALENDAR_WRITE": "create"}):
+            self.assertEqual([t["name"] for t in load().TOOLS][-1], "create_event")
+
+    def test_create_event_makes_one_and_never_on_a_taken_time(self):
+        self.fixture([])
+        self.mod.WRITE = "create"
+        made = self.mod.create_event(self.new())["events"][0]
+        self.assertTrue(made["join_url"].startswith("https://meet.google.com/"))
+        self.assertEqual(self.mod.create_event(self.new())["events"][0]["id"], made["id"])
+        self.assertEqual(len(self.mod.fixture_events()), 1)
+        with self.assertRaisesRegex(ValueError, "taken"):
+            self.mod.create_event(self.new(title="Another"))
+        with self.assertRaisesRegex(ValueError, "nobody is invited"):
+            self.mod.create_event(self.new(attendees=["a@example.com"]))
+
+    def test_google_and_microsoft_are_asked_without_guests(self):
+        self.mod.WRITE = "create"
+        self.addCleanup(setattr, self.mod, "TRANSPORT", self.mod.TRANSPORT)
+        for transport in ("google", "microsoft"):
+            asked = []
+            def answer(url, body=None):
+                if body is None:
+                    if transport == "google" and "?" not in url:
+                        raise self.mod.Refused(404)
+                    return {}
+                asked.append((url, body))
+                return {"id": "x", "start_unix": 1, "end_unix": 2, "hangoutLink": "https://meet.google.com/abc"}
+            self.mod.TRANSPORT, self.mod.http_json = transport, answer
+            self.assertEqual(self.mod.create_event(self.new())["events"][0]["join_url"], "https://meet.google.com/abc")
+            (url, body), = asked
+            self.assertNotIn("attendees", body)
+            self.assertIn("sendUpdates=none" if transport == "google" else "graph.microsoft.com/v1.0/me/events", url)
+
+    def test_join_link_comes_from_the_provider_or_a_known_host(self):
+        link = self.mod.join_link
+        self.assertEqual(link({"onlineMeeting": {"joinUrl": "https://teams.microsoft.com/l/1"}}), "https://teams.microsoft.com/l/1")
+        self.assertEqual(link({"description": "Join: https://us02web.zoom.us/j/1?pwd=a b"}), "https://us02web.zoom.us/j/1?pwd=a")
+        for raw in ({"description": "https://evil.example/zoom.us/"}, {"hangoutLink": "https://meet.google.com@evil.example/"}, {"hangoutLink": "http://meet.google.com/a"}, {"join_url": "https://a.example/\nx"}):
+            self.assertIsNone(link(raw), raw)
 
     def test_microsoft_nested_people_and_timezone_are_normalized(self):
         self.fixture([
@@ -125,14 +206,14 @@ class CalendarConnectorTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, err.decode())
         rows = [json.loads(line) for line in out.decode().splitlines()]
         self.assertEqual(rows[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual(len(rows[1]["result"]["tools"]), 2)
+        self.assertEqual(len(rows[1]["result"]["tools"]), 3)
         events = rows[2]["result"]["structuredContent"]["events"]
         self.assertEqual([event["id"] for event in events], ["a"])
 
 
     def test_advertised_tools_have_no_write_verbs(self):
         names = [tool["name"] for tool in self.mod.TOOLS]
-        self.assertEqual(names, ["list_events", "get_event"])
+        self.assertEqual(names, ["list_events", "get_event", "find_free"])
         forbidden = ("create", "update", "delete", "send", "rsvp", "respond", "move")
         self.assertFalse([name for name in names for verb in forbidden if verb in name])
 

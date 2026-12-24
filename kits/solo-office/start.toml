@@ -1,0 +1,14 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "見積・請求・支払い・経費を片付ける", en = "Do the paperwork: quotes, invoices, bills, expenses" }
+gives = { ja = "見積・受注・請求・支払い・経費の伝票（受理すると office.py が書類と帳簿にします。送信と振り込みはしません）", en = "Slips for quotes, orders, invoices, bills and expenses; once accepted, office.py makes the documents and the books (nothing is sent or paid)" }
+words = ["見積", "見積書", "受注", "注文書", "発注書", "納品", "請求書", "請求", "入金", "支払", "支払い", "振込", "領収書", "レシート", "経費", "帳簿", "経理", "引き合い", "確定申告", "quote", "invoice", "bill", "receipt", "expense", "bookkeeping"]
+
+[input]
+source = "office"
+needs = { ja = "やり取りのメモ、受け取った請求書、領収書などを渡すか、内容（相手・品目・金額・日付）を言葉で書いてください。", en = "Give the note, bill or receipt, or say who, what, how much and when." }
+words = true
+
+[starter]
+"cpt.solo-profile/1" = "examples/solo-profile.toml"
+"cpt.jp-tax/1" = "examples/jp-tax.toml"

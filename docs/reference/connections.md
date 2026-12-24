@@ -56,7 +56,7 @@ skill は**知識の一つの形**として扱います（[知識](records.md#kn
 | 1つのコンパートメント・1つのエージェント | `<コンパートメント>/knowledge/skills-<エージェント>/<名前>/` | 同上 |
 
 - skill は `SKILL.md` のあるフォルダです。`<エージェント>` は adapter の名前（`claude`、`codex` など）です。同じ名前の skill は、下の行（近い方）が上の行を置き換え、起動時の注記にそう出ます。
-- **起動時：** `cpt run` は、そのセッションの skills を、エージェントのフォルダの、エージェントが本人の skills を読む場所に写します。場所は adapter が `Describe` の `skills` で示します（Claude Code は `CLAUDE_CONFIG_DIR/skills/`、Codex は `CODEX_HOME/skills/`）。示さないエージェント（いまは Devin、Grok、Antigravity、API）には写さず、注記で知らせます。スクリプトの実行権は保たれます。`--print` と監査ログの開始の行に、名前・出どころ・sha256 が残ります。
+- **起動時：** `cpt run` は、そのセッションの skills を、エージェントのフォルダの、エージェントが本人の skills を読む場所に写します。場所は adapter が `Describe` の `skills` で示します（Claude Code は `CLAUDE_CONFIG_DIR/skills/`、Codex は `CODEX_HOME/skills/`）。API（`cpt agent`）は写しを起動時に読み、合わせて 48 KiB までは本文を指示に入れ、それを超える skill は名前・説明・読むファイルを入れます。示さないエージェント（いまは Devin、Grok、Antigravity）には写さず、注記で知らせます。スクリプトの実行権は保たれます。`--print` と監査ログの開始の行に、名前・出どころ・sha256 が残ります。
 - **写しは cpt のものです。** セッションはエージェントのフォルダの skills に書けません（新しい名前でも）。skill を直すのは元の場所（`knowledge/skills/`）で、次の起動から効きます。cpt が置いた覚えのないものがそこにあれば、消さずに起動を止め、どこへ移すかを示します。
 - **アカウントの skills は写しません。** Claude Code はサインインしたアカウントの claude.ai の skills と plugins を、エージェントのフォルダに同期します。中身は全コンパートメントで同じで、cpt の配置を通りません。そのため cpt は、`syncClaudeAiSkills` と `syncClaudeAiPlugins` を `false` にして起動します（LLM の契約からは変えられません）。コンパートメントで使う skill は `knowledge/skills/` に置きます。
 - **由来：** コンパートメントの skill は、起動時に元の場所の印をセッションに引き継ぎます（写しには履歴がないため）。common の skill に他のコンパートメントの印が付いていれば、起動を断ります（common は他のコンパートメントの情報を渡さない）。skill の中のリンクと、リンクの skill は断ります。1つの skill は 32 MiB までです。

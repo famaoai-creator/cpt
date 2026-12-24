@@ -1,0 +1,10 @@
+# What a person can ask for with `cpt do` (docs/reference/start.md).
+schema = "cpt.start/1"
+title = { ja = "事業計画・資金計画・集客の計画を立てる", en = "Plan the business: start, funding, marketing" }
+gives = { ja = "計画の文章と、根拠つきの数字の前提（資金繰りはプログラムが計算します。申し込みや発信はしません）", en = "A plan and its reasoned assumptions; a program works out the cash (nothing is applied for or published)" }
+words = ["事業計画", "開業", "開業届", "独立", "起業", "創業", "創業融資", "融資", "資金調達", "資金繰り", "補助金", "マーケティング", "集客", "営業計画", "business plan", "startup", "funding", "loan", "marketing"]
+
+[input]
+source = "plans"
+needs = { ja = "何を誰に売るか、手元のお金、決まっていること、困っていることを、分かる範囲で書いてください。", en = "Say what you sell and to whom, the money you have, what is settled and what is not." }
+words = true

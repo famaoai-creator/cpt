@@ -1,0 +1,33 @@
+schema = "cpt.kit/2"
+name = "business-plan"
+version = 1
+description = "Business planning for a business of one: notes dropped in inbox/plans open one planning Work; the writer drafts the plan (who buys, what, how they hear of it, this month's actions, how it is paid for) and its assumptions, each with a reason and whether it is known or guessed; forecast.py, outside sessions, does every sum: monthly cash, the month it is lowest, what is short with and without a loan, break-even. Applying for a loan or publishing anything stays with the person."
+skills = ["skills/plan-writer", "skills/plan-check"]
+programs = ["bin/cpt_client.py", "bin/forecast.py"]
+
+[request]
+label = """
+[intake.plans]
+kind = "drop"
+
+[recipe.plan]
+on = ["plans"]
+goal = "Read the notes {path} and write the plan they ask for (starting out, funding, or marketing and sales) with its assumptions as cpt.plan-assumptions/1. Use only what the notes and this compartment's files say; mark every guess. Compute no totals: forecast.py does."
+artifact = ["work/plans/{sid}.md", "work/plans/{sid}.json"]
+run = "plan-writer"
+review = "plan-check"
+rounds = 2
+daily = 5
+
+[role.plan-writer]
+write = ["work/plans"]
+shell = false
+connections = []
+skills = ["plan-writer"]
+
+[role.plan-check]
+write = []
+shell = false
+connections = []
+skills = ["plan-check"]
+"""

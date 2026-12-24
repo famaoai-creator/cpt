@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.calendar-events/1",
   "title": "Normalized calendar events",
-  "description": "Read-only normalized events returned by projects/calendar. Providers may add provider-specific fields; consumers must ignore fields they do not know.",
+  "description": "Normalized events returned by projects/calendar. Providers may add provider-specific fields; consumers must ignore fields they do not know.",
   "x-owner": "projects/calendar",
   "type": "object",
   "required": ["schema", "provider", "generated_at_unix", "events"],
@@ -26,6 +26,7 @@
           "organizer": {"type": "string"},
           "attendees": {"type": "array", "items": {"type": "string"}},
           "html_link": {"type": "string"},
+          "join_url": {"type": "string", "description": "https link of the event's online meeting"},
           "body_preview": {"type": "string"}
         },
         "additionalProperties": true

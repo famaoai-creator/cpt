@@ -34,6 +34,19 @@ publish = true
 
 `folder` is only where the orchestrator asks cpt which compartment it is serving; it must be inside the compartment. Voice files are read from the folder in cpt's capture evidence, so `media.toml` / `voice.toml` remain the authority for where recordings and transcripts live. The calendar snapshot must be fresh and either `cpt.meeting-calendar/1` (the existing Playground shape) or `cpt.calendar-events/1` (`projects/calendar`). Event ids that will be published must also be safe intake file names (`A–Z`, `a–z`, `0–9`, `.`, `_`, `-`); otherwise transcription still happens but publication reports why it did not.
 
+## Joining
+
+With `[join]`, a live tick opens the meeting's link for you from two minutes before the start until the end:
+
+```toml
+[join]
+command = ["/usr/bin/open"]                # an absolute program; the link becomes its last argument
+hosts = ["meet.google.com", "*.zoom.us"]   # links to anything else are refused
+opened = "/absolute/operator/joined"       # an existing folder: one mark per meeting
+```
+
+It only opens the page: you join, as yourself. No bot enters the meeting, and nothing is recorded because of it. The link comes from the snapshot's `join_url`, so only from an event you accepted. Each meeting is opened once, also when two ticks run together (`docs/formal/projects/meeting_join_once.py`); if a tick dies in between, open the link from your calendar. The item's `join.status` is `due` (dry run), `opened`, `already-opened`, `no-link`, `refused` or `failed`.
+
 ## Run
 
 ```sh

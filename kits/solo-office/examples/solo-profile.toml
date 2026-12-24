@@ -1,0 +1,76 @@
+# 自分の事業のこと。写して、自分のものに直してから cpt def add <c> で入れます。
+schema = "cpt.solo-profile/1"
+name = "default"
+trade_name = "みなとデザイン（見本）"
+owner = "見本 太郎"
+address = "東京都○○区○○ 1-2-3"
+contact = "hello@minato-design.example / 03-0000-0000"
+opening_date = "2026-10-01"
+# left_company_on = "2026-09-30"          # 会社を辞めた日（健康保険と年金の切り替えの期限を出す）
+blue_return = true                        # 青色申告をする
+etax = true                               # e-Tax で出す
+# registration_number = "T1234567890123"  # 適格請求書発行事業者の登録番号と登録日（両方）
+# registered_from = "2026-10-01"
+# wants_registration_from = "2027-01-01"  # これから登録するなら、受けたい日
+business_tax_percent = 5                  # 個人事業税の率。かからない業種なら 0
+quote_valid_days = 30
+accounts = ["諸会費"]                     # 足したい経費の科目
+
+[terms]                                   # 月末締め、翌月末払い
+pay_months = 1
+pay_day = 31
+
+[consumption_tax]                         # その年の計算方法：exempt・special-2・special-3・simplified・general
+2026 = "exempt"
+2027 = "exempt"
+
+[business_share]                          # 家事按分：事業で使う割合（%）。根拠（面積、時間）を残しておく
+"地代家賃" = 30
+"水道光熱費" = 30
+"通信費" = 80
+
+[[price]]                                 # 値段表：見積の単価はここか、もらった書類にある額だけ
+name = "デザイン制作（1日）"
+unit_price = 60000
+
+[bank]                                    # 事業用の口座。請求書の振込先と、総合振込のデータに使う
+bank_name = "みほん銀行"
+bank_code = "9999"
+branch_name = "本店"
+branch_code = "001"
+type = "普通"
+number = "1234567"
+holder_kana = "ミホン タロウ"
+client_code = "0000000000"                # 総合振込の委託者コード（銀行からもらう10桁）
+
+[bank.csv]                                # 銀行の明細 CSV の列の名前
+encoding = "cp932"
+date = "日付"
+in = "お預入れ"
+out = "お引出し"
+text = "摘要"
+balance = "残高"
+
+[[bank_rule]]                             # いつも同じ扱いにする行（contains は摘要の言葉）
+contains = "手数料"
+direction = "out"
+account = "支払手数料"
+rate = 10
+[[bank_rule]]
+contains = "カード"
+direction = "out"
+account = "未払金"
+[[bank_rule]]
+contains = "ATM"
+direction = "out"
+account = "事業主貸"
+[[bank_rule]]
+contains = "利息"
+direction = "in"
+account = "事業主借"
+
+[personal.2026]                           # 確定申告の見込みに使う自分の数字
+other_income = 0                          # 給与などほかの所得（控除のあとの額）
+withheld_elsewhere = 0
+[personal.2026.deductions]
+"社会保険料" = 0

@@ -1,0 +1,154 @@
+# 国の数字（2026-12-24 に国税庁・財務省・内閣府の資料で確かめたもの）。年ごとに人が足し、直します。
+# 改正があったら、sources を見直してから cpt def change で入れ替えてください。
+schema = "cpt.jp-tax/1"
+name = "default"
+sources = [
+  "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/1199.htm (基礎控除)",
+  "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/2072.htm (青色申告特別控除)",
+  "https://www.nta.go.jp/taxes/shiraberu/shinkoku/kojin_jigyo/0026007-003_02.pdf (令和9年分からの青色申告特別控除)",
+  "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/2260.htm (所得税の速算表と付加される税)",
+  "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/2100.htm (少額減価償却資産)",
+  "https://www.nta.go.jp/taxes/shiraberu/zeimokubetsu/shohi/keigenzeiritsu/invoice-review/index.htm (2割・3割特例、経過措置)",
+  "https://www.nta.go.jp/taxes/shiraberu/zeimokubetsu/shohi/keigenzeiritsu/zeiritsuhikisage.htm (飲食料品 1%)",
+  "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6505.htm (簡易課税)",
+  "https://www.tax.metro.tokyo.lg.jp/kazei/kojin_ji.html (個人事業税)",
+  "https://www8.cao.go.jp/chosei/shukujitsu/syukujitsu.csv (祝日)",
+]
+holidays = [
+  "2026-01-01", "2026-01-12", "2026-02-11", "2026-02-23", "2026-03-20", "2026-04-29", "2026-05-04", "2026-05-05", "2026-05-06",
+  "2026-07-20", "2026-08-11", "2026-09-21", "2026-09-22", "2026-09-23", "2026-10-12", "2026-11-03", "2026-11-23",
+  "2027-01-01", "2027-01-11", "2027-02-11", "2027-02-23", "2027-03-22", "2027-04-29", "2027-05-03", "2027-05-04", "2027-05-05",
+  "2027-07-19", "2027-08-11", "2027-09-20", "2027-09-23", "2027-10-11", "2027-11-03", "2027-11-23",
+]
+business_tax_exempt = 2900000
+small_purchase_until = "2029-09-30"
+
+# 消費税の税率（消費税と地方消費税の合計）。国の分はどの税率でもその 78%。
+[[consumption]]
+rate = 10
+from = "2019-10-01"
+[[consumption]]
+rate = 8            # 2027-04-01 からは定期購読の新聞と、経過措置の対象だけ
+from = "2019-10-01"
+[[consumption]]
+rate = 1            # 飲食料品（外食と酒は 10%）
+from = "2027-04-01"
+until = "2029-03-31"
+
+# 適格請求書の無い仕入れでも、税額のこの割合は控除できる。
+[[without_invoice]]
+from = "2023-10-01"
+until = "2026-09-30"
+percent = 80
+[[without_invoice]]
+from = "2026-10-01"
+until = "2028-09-30"
+percent = 70
+[[without_invoice]]
+from = "2028-10-01"
+until = "2030-09-30"
+percent = 50
+[[without_invoice]]
+from = "2030-10-01"
+until = "2031-09-30"
+percent = 30
+
+[simplified_percent]
+1 = 90
+2 = 80
+3 = 70
+4 = 60
+5 = 50
+6 = 40
+
+[small_asset]
+yearly = 3000000
+[[small_asset.limits]]
+from = "2006-04-01"
+until = "2026-03-31"
+below = 300000
+[[small_asset.limits]]
+from = "2026-04-01"
+until = "2029-03-31"
+below = 400000
+
+[[income_brackets]]
+up_to = 1949000
+percent = 5
+less = 0
+[[income_brackets]]
+up_to = 3299000
+percent = 10
+less = 97500
+[[income_brackets]]
+up_to = 6949000
+percent = 20
+less = 427500
+[[income_brackets]]
+up_to = 8999000
+percent = 23
+less = 636000
+[[income_brackets]]
+up_to = 17999000
+percent = 33
+less = 1536000
+[[income_brackets]]
+up_to = 39999000
+percent = 40
+less = 2796000
+[[income_brackets]]
+up_to = 999999999999
+percent = 45
+less = 4796000
+
+[year.2026]
+surtax_per_mille = 21                      # 復興特別所得税
+blue_deduction = { etax = 650000, paper = 550000 }
+consumption_methods = { special-2 = 20 }   # 納めるのは売上の税額のこの割合
+[[year.2026.basic_deduction]]
+income_up_to = 4890000
+deduction = 1040000
+[[year.2026.basic_deduction]]
+income_up_to = 6550000
+deduction = 670000
+[[year.2026.basic_deduction]]
+income_up_to = 23500000
+deduction = 620000
+[[year.2026.basic_deduction]]
+income_up_to = 24000000
+deduction = 480000
+[[year.2026.basic_deduction]]
+income_up_to = 24500000
+deduction = 320000
+[[year.2026.basic_deduction]]
+income_up_to = 25000000
+deduction = 160000
+[[year.2026.basic_deduction]]
+income_up_to = 999999999999
+deduction = 0
+
+[year.2027]
+surtax_per_mille = 21                      # 復興特別所得税と防衛特別所得税の合計（合計は変わらない）
+blue_deduction = { etax = 650000, paper = 100000 }   # 優良な電子帳簿などなら 750000。要件を満たすときだけ書き換える
+consumption_methods = { special-3 = 30 }
+[[year.2027.basic_deduction]]
+income_up_to = 4890000
+deduction = 1040000
+[[year.2027.basic_deduction]]
+income_up_to = 6550000
+deduction = 670000
+[[year.2027.basic_deduction]]
+income_up_to = 23500000
+deduction = 620000
+[[year.2027.basic_deduction]]
+income_up_to = 24000000
+deduction = 480000
+[[year.2027.basic_deduction]]
+income_up_to = 24500000
+deduction = 320000
+[[year.2027.basic_deduction]]
+income_up_to = 25000000
+deduction = 160000
+[[year.2027.basic_deduction]]
+income_up_to = 999999999999
+deduction = 0
