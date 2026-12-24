@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.judgment/1#request",
+  "title": "What cpt asks a judge program (cpt.judgment/1)",
+  "description": "Written to request.json in the judge's scratch folder and passed as the program's last argument (src/judgment.rs). The operator declares the judge in <config>/judges.toml ([judge.<id>] command = [\"/abs/program\", ...], sha256 = \"...\", kind = bool | score | choice; pass_at for a score, options and pass for a choice); a rule names it as keys = [\"judge:<id>\"]. cpt runs it in its box with a cleared environment, in the scratch folder, for at most 120 seconds, only while the program's sha256 matches. A judge only answers: a rule's limits and the control packs still apply.",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "decision",
+    "subject",
+    "compartment",
+    "kind",
+    "options",
+    "question"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.judgment/1"
+    },
+    "decision": {
+      "type": "string",
+      "description": "the kind of decision the rule delegates"
+    },
+    "subject": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "kind": {
+      "enum": [
+        "bool",
+        "score",
+        "choice"
+      ]
+    },
+    "options": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "a choice judge's options (empty otherwise)"
+    },
+    "question": {
+      "type": "string",
+      "description": "the absolute path of question.txt in the scratch folder: what is to be judged"
+    }
+  }
+}

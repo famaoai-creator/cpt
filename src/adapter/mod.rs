@@ -54,6 +54,41 @@ pub(crate) fn module_errors(config: &Path, c: &Connections) -> impl Iterator<Ite
     checked_modules(config, c, None).into_iter().filter_map(|(name, _, result)| result.err().map(|e| format!("{name}: {e}")))
 }
 
+/// What `cpt ext check` says of each module that loads, beyond that it loads: the optional
+/// requests it has that fail (wrong), and what it publishes that cpt asks of built-in
+/// adapters only (worth knowing). One entry per module, under its first connection's name.
+pub(crate) fn module_notes(config: &Path, c: &Connections) -> (Vec<String>, Vec<String>) {
+    let (mut wrong, mut notes) = (Vec::new(), Vec::new());
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, w, result) in checked_modules(config, c, None) {
+        if result.is_err() || !seen.insert(w.sha256.clone()) {
+            continue;
+        }
+        // The module as itself (not as `dyn Adapter`), loaded again from its pinned bytes.
+        let Ok(module) = wasm::WasmAdapter::load(&config.join(&w.path), &w.sha256) else { continue };
+        wrong.extend(module.failing_optional_requests().into_iter().map(|e| format!("{name}: its request {e}")));
+        notes.extend(only_of_builtins(&module).into_iter().map(|n| format!("adapter '{name}': {n}")));
+    }
+    (wrong, notes)
+}
+
+/// What a loaded adapter publishes that cpt reads from built-in adapters only, each with
+/// what to do instead (the table in docs/extending.md).
+pub fn only_of_builtins(a: &dyn Adapter) -> Vec<String> {
+    let d = a.describe();
+    let mut out = Vec::new();
+    if d.model_limits.iter().any(|m| m.price.is_some()) {
+        out.push("its list prices are not used as defaults (a budget is counted with built-in adapters' prices and prices.json): write its models' rates in prices.json".to_owned());
+    }
+    if !d.probe.is_empty() {
+        out.push("cpt start and cpt llms do not look for its program on this machine (detection asks built-in adapters only): its connection is the one written in connections.toml".to_owned());
+    }
+    if let Some(h) = a.hosted() {
+        out.push(format!("its sign-in connectors ({}) are not offered: only a built-in adapter's sign-in reaches hosted connectors; declare them as connectors in connections.toml", h.kind));
+    }
+    out
+}
+
 // A full audit verifies every path, including aliases. For one launch, aliases
 // with the same pin cannot conflict: verify only the chosen path for that pin.
 // Never reuse compiled code across checks or before verifying the current bytes.

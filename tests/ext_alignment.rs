@@ -103,3 +103,35 @@ fn driver_check_requires_the_pinned_bytes_and_a_valid_module() {
     std::fs::write(&file, b"changed").unwrap();
     assert!(ext::check(config.path()).unwrap().0[0].contains("sha256"));
 }
+
+/// `cpt ext list` shows the kinds the operator's files declare: processes, kits and proof
+/// solvers too.
+#[test]
+fn processes_kits_and_proof_solvers_are_listed() {
+    let d = tempfile::tempdir().unwrap();
+    let config = d.path();
+    std::fs::create_dir_all(config.join("processes")).unwrap();
+    std::fs::write(config.join("processes/review.toml"), "schema = \"cpt.process/1\"\n").unwrap();
+    std::fs::create_dir_all(config.join("kits/minutes")).unwrap();
+    std::fs::write(config.join("kits/minutes/kit.toml"), "schema = \"cpt.kit/1\"\nname = \"minutes\"\nversion = 3\n").unwrap();
+    #[cfg(unix)]
+    let solver = "/bin/sh";
+    #[cfg(not(unix))]
+    let solver = "C:/solver.exe";
+    std::fs::write(config.join("proof-solvers.toml"), format!("[solvers.mine]\ncommand = ['{solver}']\nprotocol = 'smtlib2-stdio'\n")).unwrap();
+    let items = ext::installed(config).unwrap();
+    let of = |kind: &str| items.iter().find(|i| i["kind"] == kind).unwrap_or_else(|| panic!("no {kind} in {items:?}")).clone();
+    assert_eq!((of("process")["id"].as_str(), of("process")["class"].as_str()), (Some("review.toml"), Some("narrow")));
+    assert_eq!(
+        (of("kit")["id"].as_str(), of("kit")["version"].as_u64(), of("kit")["file"].as_str()),
+        (Some("minutes"), Some(3), Some("kits/minutes/kit.toml"))
+    );
+    assert_eq!((of("proof-solver")["id"].as_str(), of("proof-solver")["pin_status"].as_str()), (Some("mine"), Some("unsupported")));
+    let (wrong, unpinned) = ext::check(config).unwrap();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    assert!(unpinned.iter().any(|u| u.contains("proof-solver 'mine'")), "{unpinned:?}");
+    // Every kind of the catalogue that is listed is one of the catalogue.
+    for i in &items {
+        assert!(ext::POINTS.iter().any(|p| p.kind == i["kind"]), "{i}");
+    }
+}

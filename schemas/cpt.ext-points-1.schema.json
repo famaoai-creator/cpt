@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ext-points/1",
+  "title": "cpt ext points result",
+  "description": "The catalogue of extension points: what each extends, where it is declared, what it speaks and how it is trusted.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "rule",
+    "points"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.ext-points/1"
+    },
+    "rule": {
+      "type": "string"
+    },
+    "points": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "kind",
+          "class",
+          "extends",
+          "declared_in",
+          "contract",
+          "trust"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "class": {
+            "enum": [
+              "grant",
+              "narrow",
+              "observe",
+              "carry",
+              "compute",
+              "translate"
+            ]
+          },
+          "extends": {
+            "type": "string"
+          },
+          "declared_in": {
+            "type": "string"
+          },
+          "contract": {
+            "type": "string"
+          },
+          "trust": {
+            "type": "string"
+          },
+          "abi_version": {
+            "type": "integer",
+            "description": "adapter, driver: the WebAssembly ABI cpt speaks"
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "adapter: the requests beyond the required ones (describe, launch, classify, render, ask, usage); a module lists those it answers in its describe answer"
+          },
+          "memory_bytes": {
+            "type": "integer"
+          },
+          "fuel": {
+            "type": "integer"
+          },
+          "payload_bytes_max": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

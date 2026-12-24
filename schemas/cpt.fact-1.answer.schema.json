@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.fact/1#answer",
+  "title": "What a source of facts answers (cpt.fact/1)",
+  "description": "One JSON object on stdout, 64 KiB at most, exit 0. cpt records at most the first 16 facts; a fact that was not asked for, or a value out of shape, fails the whole answer and nothing is recorded. A filter (stage fact) may keep the answer out.",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "facts"
+  ],
+  "properties": {
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "value"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "one of the request's facts"
+          },
+          "value": {
+            "type": "object",
+            "maxProperties": 32,
+            "description": "At most 32 values. A name is lowercase letters, digits, '-' and '_' joined by '.', at most 63 characters.",
+            "additionalProperties": {
+              "oneOf": [
+                {
+                  "type": "string",
+                  "maxLength": 256,
+                  "description": "one line: no control characters"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

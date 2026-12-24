@@ -80,7 +80,7 @@ pub struct Limit {
     pub context: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<u64>,
-    /// `models.toml` or `builtin`.
+    /// `models.toml`, `builtin`, or `adapter` (an adapter loaded as a module).
     pub source: String,
 }
 
@@ -88,6 +88,25 @@ pub struct Limit {
 #[derive(Debug, Clone, Default)]
 pub struct Limits {
     set: BTreeMap<String, LimitEntry>,
+    /// What the adapters loaded as modules publish for models no built-in adapter lists
+    /// (`Describe::model_limits`): looked up last, so a module names its own models and
+    /// changes no window the person or a built-in adapter gave.
+    loaded: Vec<cpt_adapter::ModelLimit>,
+}
+
+/// The windows the loaded adapters of `config` publish, the first module's entry for a
+/// model winning; a model a built-in adapter lists is the built-in's.
+fn loaded(config: &Path) -> Vec<cpt_adapter::ModelLimit> {
+    let builtin_names = crate::adapter::builtin_names();
+    let mut out: Vec<cpt_adapter::ModelLimit> = Vec::new();
+    for d in crate::adapter::every(Some(config)).iter().map(|a| a.describe()).filter(|d| !builtin_names.contains(&d.name.as_str())) {
+        for m in d.model_limits {
+            if m.context > 0 && !builtin().iter().chain(&out).any(|o| o.model == m.model) {
+                out.push(m);
+            }
+        }
+    }
+    out
 }
 
 /// The windows there are: the person's (`models.toml`) and the adapters' tables, for a person to see
@@ -96,9 +115,10 @@ pub fn windows(config: Option<&Path>) -> Result<serde_json::Value, String> {
     let l = Limits::load(config)?;
     let set: Vec<serde_json::Value> =
         l.set.iter().map(|(k, e)| serde_json::json!({ "model": k, "context": e.context, "output": e.output, "agent": e.agent, "tier": e.tier })).collect();
-    let builtin: Vec<serde_json::Value> =
-        builtin().iter().map(|m| serde_json::json!({ "model": m.model, "context": m.context, "output": m.output, "tier": m.tier })).collect();
-    Ok(serde_json::json!({ "file": config.map(|c| c.join(LIMITS_FILE)), "set": set, "builtin": builtin }))
+    let table = |all: &[cpt_adapter::ModelLimit]| -> Vec<serde_json::Value> {
+        all.iter().map(|m| serde_json::json!({ "model": m.model, "context": m.context, "output": m.output, "tier": m.tier })).collect()
+    };
+    Ok(serde_json::json!({ "file": config.map(|c| c.join(LIMITS_FILE)), "set": set, "builtin": table(builtin()), "loaded": table(&l.loaded) }))
 }
 
 /// The agents cpt can start, each with the efforts it takes and the models to choose from
@@ -129,12 +149,15 @@ pub fn agents(config: Option<&Path>) -> Result<serde_json::Value, String> {
 
 impl Limits {
     pub fn load(config: Option<&Path>) -> Result<Limits, String> {
-        let Some(path) = config.map(|c| c.join(LIMITS_FILE)) else { return Ok(Limits::default()) };
-        match std::fs::read_to_string(&path) {
-            Ok(t) => Limits::parse(&t).map_err(|e| format!("{}: {e}", path.display())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Limits::default()),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        }
+        let Some(config) = config else { return Ok(Limits::default()) };
+        let path = config.join(LIMITS_FILE);
+        let mut limits = match std::fs::read_to_string(&path) {
+            Ok(t) => Limits::parse(&t).map_err(|e| format!("{}: {e}", path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Limits::default(),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        };
+        limits.loaded = loaded(config);
+        Ok(limits)
     }
 
     /// A `models.toml` text, checked as cpt reads it.
@@ -152,7 +175,7 @@ impl Limits {
         if let Some((k, v)) = f.model.iter().find(|(_, v)| v.agent.as_deref().is_some_and(|a| !crate::adapter::builtin_names().contains(&a))) {
             return Err(format!("model {k:?}: no agent {:?} (one of {})", v.agent.as_deref().unwrap_or_default(), crate::adapter::builtin_names().join(", ")));
         }
-        Ok(Limits { set: f.model })
+        Ok(Limits { set: f.model, loaded: Vec::new() })
     }
 
     /// A role's tier uses only this agent's catalogue. A connection mapping pins an id.
@@ -222,7 +245,10 @@ impl Limits {
         if let Some(l) = star.and_then(|(_, e)| from(e)) {
             return Some(l);
         }
-        builtin().iter().find(|m| m.model == n).map(|m| Limit { context: m.context, output: m.output, source: "builtin".into() })
+        let adapters = |all: &[cpt_adapter::ModelLimit], source: &str| {
+            all.iter().find(|m| m.model == n).map(|m| Limit { context: m.context, output: m.output, source: source.into() })
+        };
+        adapters(builtin(), "builtin").or_else(|| adapters(&self.loaded, "adapter"))
     }
 }
 
@@ -439,10 +465,25 @@ mod tests {
     #[test]
     fn the_persons_table_wins() {
         let set: LimitsFile = toml::from_str("[model.\"gpt-6*\"]\ncontext = 400000\n[model.\"claude-opus-5-5\"]\ncontext = 200000\n").unwrap();
-        let l = Limits { set: set.model };
+        let l = Limits { set: set.model, loaded: Vec::new() };
         assert_eq!(l.of("gpt-6.2-sol").unwrap().context, 400_000);
         assert_eq!(l.of("claude-opus-5-5").unwrap(), Limit { context: 200_000, output: None, source: LIMITS_FILE.into() });
         assert_eq!(l.of("claude-opus-5-5[1m]").unwrap().context, 200_000);
+    }
+
+    /// An adapter loaded as a module names the windows of its own models; the person's
+    /// table and the built-in adapters' come first for a model they list.
+    #[test]
+    fn a_loaded_adapters_windows_come_last() {
+        let known = builtin().first().unwrap().clone();
+        let own = cpt_adapter::ModelLimit { model: "newagent-1".into(), context: 123_000, ..Default::default() };
+        let taken = cpt_adapter::ModelLimit { model: known.model.clone(), context: 1, ..Default::default() };
+        let mut l = Limits { set: BTreeMap::new(), loaded: vec![own, taken] };
+        assert_eq!(l.of("newagent-1").unwrap(), Limit { context: 123_000, output: None, source: "adapter".into() });
+        assert_eq!(l.of(&known.model).unwrap(), Limit { context: known.context, output: known.output, source: "builtin".into() });
+        l.set = toml::from_str::<LimitsFile>("[model.newagent-1]\ncontext = 50000\n").unwrap().model;
+        assert_eq!(l.of("newagent-1").unwrap().source, LIMITS_FILE);
+        assert!(Limits::default().of("newagent-1").is_none());
     }
 
     #[test]

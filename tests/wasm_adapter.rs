@@ -310,52 +310,59 @@ fn a_module_before_render_event_falls_back_to_translate_answer() {
     assert!(w.program_version("definitely not a cursor version").is_ok());
 }
 
+/// A module whose `describe` succeeds (with `capabilities`, when given) and whose every
+/// other request gets the answer `other`.
+fn answering(capabilities: Option<serde_json::Value>, other: serde_json::Value) -> (tempfile::TempDir, WasmAdapter) {
+    let mut describe = json!({
+        "ok": {
+            "name": "bad-version", "display": "Bad Version", "home_suffix": ".bad-version",
+            "program": "bad-version", "program_var": "CPT_BAD_VERSION", "reserved_settings": ["hooks"],
+            "refusals": { "subcommands": [], "flags": [], "ask_only": [], "project_files": [], "why": "" },
+            "cwd_env": null,
+        }
+    });
+    if let Some(calls) = capabilities {
+        describe["ok"]["capabilities"] = calls;
+    }
+    let describe = describe.to_string();
+    let other = other.to_string();
+    let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
+    let (describe_at, other_at) = (2048u64, 4096u64);
+    let pack = |at: u64, text: &str| (at << 32) | text.len() as u64;
+    // Only Describe (initial d) gets the description.
+    let wat = format!(
+        r#"(module
+         (memory (export "memory") 1)
+         (data (i32.const {describe_at}) "{}")
+         (data (i32.const {other_at}) "{}")
+         (func (export "cpt_abi_version") (result i32) i32.const 1)
+         (func (export "cpt_alloc") (param i32) (result i32) i32.const 1024)
+         (func (export "cpt_call") (param i32 i32) (result i64)
+           (if (result i64)
+             (i32.ne (i32.load8_u offset=9 (local.get 0)) (i32.const 100))
+             (then (i64.const {other_answer}))
+             (else (i64.const {describe_answer})))))"#,
+        escape(&describe),
+        escape(&other),
+        describe_at = describe_at,
+        other_at = other_at,
+        describe_answer = pack(describe_at, &describe),
+        other_answer = pack(other_at, &other),
+    );
+    let t = tempfile::tempdir().unwrap();
+    let (p, h) = module(t.path(), "bad-version.wasm", &wat);
+    let w = WasmAdapter::load(&p, &h).unwrap();
+    (t, w)
+}
+
 #[test]
 fn a_module_that_knows_program_version_but_fails_is_not_accepted_as_legacy() {
-    // Only Describe (initial d) succeeds.
     for (capabilities, message, refuse) in [
         (None, "bad request inside the adapter", true),
         (Some(json!(["program_version", "render_allow"])), "bad request: unknown variant `program_version`", true),
         (Some(json!([])), "this request must not be sent", false),
     ] {
-        let mut describe = json!({
-            "ok": {
-                "name": "bad-version", "display": "Bad Version", "home_suffix": ".bad-version",
-                "program": "bad-version", "program_var": "CPT_BAD_VERSION", "reserved_settings": [],
-                "refusals": { "subcommands": [], "flags": [], "ask_only": [], "project_files": [], "why": "" },
-                "cwd_env": null,
-            }
-        });
-        if let Some(calls) = capabilities {
-            describe["ok"]["capabilities"] = calls;
-        }
-        let describe = describe.to_string();
-        let error = json!({ "err": message }).to_string();
-        let escape = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
-        let (describe_at, error_at) = (2048u64, 4096u64);
-        let pack = |at: u64, text: &str| (at << 32) | text.len() as u64;
-        let wat = format!(
-            r#"(module
-             (memory (export "memory") 1)
-             (data (i32.const {describe_at}) "{}")
-             (data (i32.const {error_at}) "{}")
-             (func (export "cpt_abi_version") (result i32) i32.const 1)
-             (func (export "cpt_alloc") (param i32) (result i32) i32.const 1024)
-             (func (export "cpt_call") (param i32 i32) (result i64)
-               (if (result i64)
-                 (i32.ne (i32.load8_u offset=9 (local.get 0)) (i32.const 100))
-                 (then (i64.const {error_answer}))
-                 (else (i64.const {describe_answer})))))"#,
-            escape(&describe),
-            escape(&error),
-            describe_at = describe_at,
-            error_at = error_at,
-            describe_answer = pack(describe_at, &describe),
-            error_answer = pack(error_at, &error),
-        );
-        let t = tempfile::tempdir().unwrap();
-        let (p, h) = module(t.path(), "bad-version.wasm", &wat);
-        let w = WasmAdapter::load(&p, &h).unwrap();
+        let (_t, w) = answering(capabilities, json!({ "err": message }));
         assert_eq!(w.render_allow("approval").map(|out| out.exit), refuse.then_some(2));
         let result = w.program_version("any version");
         if refuse {
@@ -364,6 +371,47 @@ fn a_module_that_knows_program_version_but_fails_is_not_accepted_as_legacy() {
             result.unwrap();
         }
     }
+}
+
+/// What a module reports in `capabilities` is the one decision on what it is asked. The
+/// words of an error decide nothing for it: a request it has and fails is a failure, said
+/// to `cpt ext check`, never "the module does not have it".
+#[test]
+fn the_capability_list_decides_and_a_failure_is_not_nothing_to_say() {
+    let denied = || cpt::adapter::HookOut { stdout: Some("{}".into()), stderr: None, exit: 2 };
+    // It lists explain_failure and fails it (as a module out of fuel does).
+    let (_t, w) = answering(Some(json!(["explain_failure"])), json!({ "err": "out of fuel" }));
+    assert_eq!(w.explain_failure("x"), None, "cpt goes on without an explanation");
+    let failing = w.failing_optional_requests();
+    assert!(failing.iter().any(|f| f.starts_with("explain_failure: ") && f.contains("out of fuel")), "{failing:?}");
+    // Not listed, and not on the wire before the list: never asked, so nothing to report of them.
+    assert!(!failing.iter().any(|f| f.starts_with("usage_limit") || f.starts_with("render_allow")), "{failing:?}");
+    assert_eq!(w.usage_limit("x"), None);
+    assert!(w.optional_requests().contains(&"explain_failure") && !w.optional_requests().contains(&"usage_limit"));
+
+    // A module that reports capabilities has translate_answer (it was on the wire before
+    // the list): the words "unknown variant" do not make its failure a compatibility case.
+    let (_t, w) = answering(Some(json!([])), json!({ "err": "bad request: unknown variant `translate_answer`" }));
+    let mut out = denied();
+    w.translate_answer("PreToolUse", &mut out);
+    assert!(out.exit == 2 && out.stderr.as_deref().is_some_and(|e| e.contains("refusing")), "{out:?}");
+
+    // A module without capabilities (built before 2026-12-16) is asked, and answers for
+    // itself: by kind, or in the words its own JSON reader had then.
+    for unknown in [
+        json!({ "err": "this adapter has no such request", "kind": "unknown_request" }),
+        json!({ "err": "bad request: unknown variant `translate_answer`, expected one of `describe`" }),
+    ] {
+        let (_t, w) = answering(None, unknown);
+        let mut out = denied();
+        w.translate_answer("PreToolUse", &mut out);
+        assert_eq!(out, denied(), "the answer stays as cpt wrote it");
+        assert!(w.failing_optional_requests().iter().all(|f| !f.starts_with("translate_answer")));
+    }
+    let (_t, w) = answering(None, json!({ "err": "trapped" }));
+    let mut out = denied();
+    w.translate_answer("PreToolUse", &mut out);
+    assert!(out.stderr.as_deref().is_some_and(|e| e.contains("refusing")), "{out:?}");
 }
 
 /// A launch run by a WebAssembly build of the Claude adapter checks the agent's folder with
@@ -409,6 +457,22 @@ fn the_catalog_and_the_wire_use_the_loaders_versions() {
     let response = cpt_adapter::wire::serve(builtin, br#"{"call":"describe"}"#);
     let value = cpt_adapter::wire::answer(&response).unwrap();
     assert_eq!(value["capabilities"], json!(cpt_adapter::wire::CAPABILITIES));
+    assert_eq!(points.iter().find(|p| p["kind"] == "adapter").unwrap()["capabilities"], json!(cpt_adapter::wire::CAPABILITIES));
+}
+
+/// The handbook says what the code has: the capability names, how many adapters are built
+/// in, and where the trait is.
+#[test]
+fn the_handbook_names_the_capabilities_and_the_built_in_adapters_as_the_code_has_them() {
+    let doc = include_str!("../docs/extending.md");
+    let section = |key: &str| doc.split_once(&format!("<!-- {key} -->")).unwrap().1.split_once(&format!("<!-- /{key} -->")).unwrap().0;
+    let named: Vec<&str> = section("capabilities").split('`').skip(1).step_by(2).collect();
+    assert_eq!(named, cpt_adapter::wire::CAPABILITIES, "docs/extending.md lists the capabilities in the wire's order");
+    assert!(doc.contains(&format!("組み込みの{}つ（", adapter::all().len())), "docs/extending.md says how many adapters are built in");
+    for a in adapter::all() {
+        assert!(doc.contains(&a.describe().display), "docs/extending.md does not name {}", a.describe().display);
+    }
+    assert!(doc.contains("`crates/cpt-adapter` の `Adapter` trait") && !doc.contains("`src/adapter/` の `Adapter` trait"));
 }
 
 #[test]
@@ -491,4 +555,38 @@ fn hook_deadline_covers_module_loading() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("did not finish in time"), "{out:?}");
     let answer: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(answer["hookSpecificOutput"]["permissionDecision"], "deny");
+}
+
+/// `cpt ext check` says what a loaded adapter publishes that cpt asks of built-in adapters
+/// only (worth knowing), and which of its optional requests fail (wrong).
+#[test]
+fn ext_check_says_what_a_loaded_adapter_is_not_asked_and_what_it_fails() {
+    let t = tree::Tree::new();
+    let bytes = std::fs::read(fixture()).unwrap();
+    std::fs::create_dir_all(t.config.join("adapters")).unwrap();
+    std::fs::write(t.config.join("adapters/devin.wasm"), &bytes).unwrap();
+    let pin = cpt::audit::sha256_hex(&bytes);
+    tree::write(&t.config, "connections.toml", &format!("[devin-w]\nkind = \"llm\"\nadapter = \"adapters/devin.wasm\"\nadapter_sha256 = \"{pin}\"\n"));
+    let (wrong, _) = cpt::ext::check(&t.config).unwrap();
+    assert!(wrong.is_empty(), "{wrong:?}");
+    let notes = cpt::ext::adapter_notes(&t.config).unwrap();
+    assert!(notes.iter().any(|n| n.starts_with("adapter 'devin-w': ") && n.contains("built-in adapter")), "{notes:?}");
+    // What the notes are made from, for an adapter with prices and a sign-in's connectors.
+    let claude = adapter::by_name("claude").unwrap();
+    let said = adapter::only_of_builtins(claude);
+    assert!(said.iter().any(|n| n.contains("prices.json")) && said.iter().any(|n| n.contains("claude-ai")), "{said:?}");
+
+    // A module that lists a request and fails it: wrong, with the request's name.
+    let (_dir, failing) = answering(Some(json!(["explain_failure"])), json!({ "err": "out of fuel" }));
+    drop(failing);
+    let module = std::fs::read(_dir.path().join("bad-version.wasm")).unwrap();
+    std::fs::write(t.config.join("adapters/bad.wasm"), &module).unwrap();
+    let pin = cpt::audit::sha256_hex(&module);
+    tree::write(&t.config, "connections.toml", &format!("[bad]\nkind = \"llm\"\nadapter = \"adapters/bad.wasm\"\nadapter_sha256 = \"{pin}\"\n"));
+    let (wrong, _) = cpt::ext::check(&t.config).unwrap();
+    assert!(wrong.iter().any(|w| w.contains("bad: its request explain_failure: ") && w.contains("out of fuel")), "{wrong:?}");
+    let out = t.cpt("").args(["ext", "check"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(report["wrong"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().contains("explain_failure")), "{report}");
 }

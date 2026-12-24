@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ext/1",
+  "title": "cpt ext list result",
+  "description": "Every extension the operator's files declare, with its pin. Verification is cpt ext check.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.ext/1"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "kind",
+          "id",
+          "class"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "an extension point's kind (cpt ext points)"
+          },
+          "id": {
+            "type": "string"
+          },
+          "class": {
+            "enum": [
+              "grant",
+              "narrow",
+              "observe",
+              "carry",
+              "compute",
+              "translate",
+              null
+            ]
+          },
+          "command": {
+            "description": "the program and its arguments, when it is a program"
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "the file that is or declares it, relative to cpt's config folder"
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "pin_status": {
+            "enum": [
+              "pinned",
+              "unpinned",
+              "unsupported",
+              "not_applicable"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

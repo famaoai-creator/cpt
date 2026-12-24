@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.fact/1",
+  "title": "cpt fact record result",
+  "description": "A fact a person or an operator's program recorded for a matter (cpt fact record <compartment>/<matter> --name <fact> --value <json object>), and what the tick after it did. A source of facts speaks the request and answer forms (cpt.fact-1.request.schema.json, cpt.fact-1.answer.schema.json).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "matter",
+    "fact",
+    "by",
+    "tick"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.fact/1"
+    },
+    "matter": {
+      "type": "string",
+      "description": "<compartment>/<matter id>"
+    },
+    "fact": {
+      "description": "the recorded fact's id"
+    },
+    "by": {
+      "type": "string"
+    },
+    "tick": {
+      "description": "what cpt matter tick did right after"
+    }
+  }
+}
