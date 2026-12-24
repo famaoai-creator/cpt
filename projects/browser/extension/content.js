@@ -34,6 +34,11 @@ let executionSentinelActive = false;
 let sentinelObserver = null;
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  // A navigation can replace the document between checking a tab and messaging it.
+  if (message?.expectedOrigin !== undefined && message.expectedOrigin !== location.origin) {
+    sendResponse({ ok: false, status: 'error', error: '操作対象のサイトが変わりました。' });
+    return;
+  }
   if (message?.type === 'bridge:ping') {
     sendResponse({
       ok: true,

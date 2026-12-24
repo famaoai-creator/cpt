@@ -173,8 +173,23 @@
     return `受信で対応待ち: ${gates.map((gate) => `${gate.label} ${gate.count} 件`).join(' / ')}`;
   }
 
-  function badgeCount(requests) {
-    return (requests || []).filter(isActionable).length;
+  function panelRequests(requests) {
+    return (requests || []).filter((item) => item && item.request_kind !== 'control_step');
+  }
+
+  function badgeCount(requests, autoLocalInfer = false) {
+    return (requests || []).filter((item) => isActionable(item) && !shouldAutoRespond(item, autoLocalInfer)).length;
+  }
+
+  // Four missed 5s polls plus one interval for the native reply.
+  function isCurrent(inbox, now = Date.now()) {
+    const age = now - timeOf(inbox?.lastPolledAt);
+    return !inbox?.lastError && age >= 0 && age < 25000;
+  }
+
+  function pausedCount(inbox, now = Date.now()) {
+    if (!isCurrent(inbox, now) || !Array.isArray(inbox.sessions)) return 0;
+    return inbox.sessions.filter((s) => !isExpired(s, now) && s.last?.status === 'paused').length;
   }
 
   /** Only local_infer may be answered without a click, and only when opted in. */
@@ -306,6 +321,66 @@
       command: approveCommand(),
       controls: [],
     };
+  }
+
+  const operationNames = new Map(Object.entries({
+    snapshot: 'ページ構造の確認', screenshot: '画面の撮影', list_tabs: 'タブ一覧の確認',
+    open_tab: '新しいタブを開く', navigate: 'ページ移動', select_tab: 'タブの選択',
+    click_ref: 'クリック', click_if_present: '対象があればクリック', fill_ref: '入力',
+    select_ref: '項目の選択', press_ref: 'キー操作', wait_for_ref: '表示待ち',
+    extract_text_ref: 'テキストの取得', submit_form: 'フォーム送信', delete: '削除',
+    purchase: '購入', settings_change: '設定変更', download_file: 'ダウンロード',
+  }));
+  const stepLabels = new Map([
+    ['delivered', '結果待ち'], ['completed', '完了'], ['paused', '対応待ち'],
+    ['failed', '失敗'], ['expired', '期限切れ'], ['declined', '拒否'],
+  ]);
+
+  // Display only. The host reports the most recent delivered step, never a grant.
+  function sessionView(inbox, now = Date.now()) {
+    if (inbox.lastError) return { summary: 'cpt に接続できません。受信で接続エラーを確認してください。', cards: [] };
+    if (!inbox.lastPolledAt) return { summary: 'cpt に確認しています…', cards: [] };
+    if (!isCurrent(inbox, now)) {
+      return { summary: '最新の状況を確認できません。「更新」で再確認してください。', cards: [] };
+    }
+    if (!Array.isArray(inbox.sessions)) {
+      return { summary: '操作状況の表示には cpt-browser host の更新が必要です。', cards: [] };
+    }
+    const clean = (text) => String(text ?? '').slice(0, 512)
+      .replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g, ' ');
+    const cards = [];
+    for (const session of inbox.sessions.slice(0, 20)) {
+      if (isExpired(session, now)) continue;
+      const last = session.last;
+      const status = last?.status;
+      let hint = '';
+      if (status === 'paused') {
+        hint = last.pause_kind === 'need_host_permission'
+          ? '上記サイトとタブのアドレスが一致することを確認し、下の「このタブを接続」でアクセスを許可してから、AI に再試行を依頼してください。'
+          : last.pause_kind === 'mfa_in_progress'
+            ? '端末でパスキーや多要素認証を完了し、操作が反映されたか AI と確認してください。'
+            : 'AI に停止理由を確認してください。';
+      } else if (['failed', 'expired', 'declined'].includes(status)) {
+        hint = '再試行の前に、操作が反映されたか AI と確認してください。';
+      }
+      const label = stepLabels.get(status);
+      const until = new Date(session.expires_at).toLocaleTimeString('ja-JP');
+      cards.push({
+        origin: clean(session.origin),
+        purpose: clean(session.purpose),
+        paused: status === 'paused',
+        deadline: '期限 ' + until + ' ／ ID ' + clean(session.session_id).slice(4, 12),
+        step: last ? '直近の操作　' + (operationNames.get(last.op) || '操作') + ' ・ ' + (label || '不明') + '（' + clean(last.tool) + '）'
+          : '最初の操作を待っています',
+        hint,
+      });
+    }
+    cards.sort((a, b) => Number(b.paused) - Number(a.paused) || Number(!!b.hint) - Number(!!a.hint));
+    const paused = pausedCount(inbox, now);
+    const summary = inbox.sessionsIncomplete ? '一部のセッションを表示できません。'
+      : cards.length ? '有効なセッション ' + cards.length + ' 件'
+        : '操作セッションはありません。self の AI に目的とサイトを伝えてください。';
+    return { summary: paused ? '対応待ち ' + paused + ' 件 ／ ' + summary : summary, cards };
   }
 
   function stableSignature(value) {
@@ -514,11 +589,15 @@
     openGates,
     gateBannerText,
     badgeCount,
+    panelRequests,
+    isCurrent,
+    pausedCount,
     shouldAutoRespond,
     approveCommand,
     remainingLabel,
     describeRequest,
     describeApproval,
+    sessionView,
     stableSignature,
     canonicalOrigin,
     sanitizeWebMcpTools,

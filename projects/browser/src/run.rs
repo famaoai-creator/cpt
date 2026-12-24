@@ -174,7 +174,10 @@ impl Mailbox {
 
     /// Clear what has had its time: files of control steps after a week, leases after a
     /// week, receipts after 90 days, ended control sessions, unused pairing tickets.
-    pub fn prune(&self, at: i64) {
+    /// Reuse the control directory scan for the panel, keeping leases inside the host.
+    pub fn prune_and_list(&self, at: i64) -> (Vec<Value>, bool) {
+        let mut sessions = Vec::new();
+        let mut incomplete = false;
         let old =
             |p: &Path, days: u64| p.metadata().and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_some_and(|e| e.as_secs() > days * 86_400);
         for (d, days) in [("artifacts", 7), ("runs", 7), ("receipts", 90)] {
@@ -186,12 +189,33 @@ impl Mailbox {
         }
         for d in ["control", "inspections"] {
             for e in std::fs::read_dir(self.dir.join(d)).into_iter().flatten().flatten() {
-                let v: Option<Value> = std::fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str(&t).ok());
-                if v.is_none_or(|v| v["expires_unix"].as_i64().unwrap_or(0) + 600 < at) {
+                let Ok(text) = cpt_client::files::read_text_at_most(&e.path(), 4 * 1024 * 1024) else {
+                    incomplete |= d == "control";
+                    continue;
+                };
+                let v = serde_json::from_str::<Value>(&text).unwrap_or_default();
+                let end = v["expires_unix"].as_i64().unwrap_or(0);
+                if end.saturating_add(600) < at {
                     let _ = std::fs::remove_file(e.path());
+                } else if d == "control" && end > at {
+                    let id = v["session_id"].as_str().unwrap_or_default();
+                    let origin = v["origin"].as_str().unwrap_or_default();
+                    if sessions.len() >= 20
+                        || self.control_path(id).ok().as_ref() != Some(&e.path())
+                        || origin.len() > 512
+                        || origin_of(origin).as_deref() != Some(origin)
+                        || end > at + 3600
+                    {
+                        incomplete = true;
+                        continue;
+                    }
+                    sessions.push(json!({"session_id": id, "origin": origin, "expires_at": iso(end),
+                        "purpose": prefix(v["purpose"].as_str().unwrap_or_default(), 500)}));
                 }
             }
         }
+        sessions.sort_by(|a, b| a["session_id"].as_str().cmp(&b["session_id"].as_str()));
+        (sessions, incomplete)
     }
 
     /// The person runs their reviewed recording: a lease for ten minutes.

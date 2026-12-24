@@ -26,6 +26,9 @@ const HOST_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Largest answer the extension may give (and a frame the host reads).
 const MAX_RESULT: usize = 64 * 1024;
 const MAX_FRAME: usize = 4 * 1024 * 1024;
+// Leave space for the session summary and envelope in a 1 MiB native reply.
+const POLL_BYTES: usize = 768 * 1024;
+const POLL_ITEMS: usize = 50;
 const SEND_MAX_TEXT: usize = 30_000;
 const SEND_MAX_NOTE: usize = 1_000;
 const PAIRING_ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -108,7 +111,7 @@ impl Mailbox {
         if !valid_id(id) {
             return Err(format!("{id:?} is no request id"));
         }
-        match std::fs::read_to_string(self.path(id)) {
+        match cpt_client::files::read_text_at_most(&self.path(id), MAX_FRAME as u64) {
             Ok(t) => serde_json::from_str(&t).map(Some).map_err(|e| format!("request {id}: {e}")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e.to_string()),
@@ -121,44 +124,75 @@ impl Mailbox {
             return Err(format!("no request kind {kind}"));
         }
         let ttl = ttl.clamp(30, 3600);
+        let expires = if kind == "control_step" { payload["session_expires_unix"].as_i64().unwrap_or(at + ttl).min(at + ttl) } else { at + ttl };
         let id = uuid("bbr-")?;
         let rec = json!({
             "kind": "browser-bridge-request", "request_id": id, "request_kind": kind,
-            "created_at": iso(at), "expires_at": iso(at + ttl), "created_unix": at, "expires_unix": at + ttl, "created_ns": now_ns(),
+            "created_at": iso(at), "expires_at": iso(expires), "created_unix": at, "expires_unix": expires, "created_ns": now_ns(),
             "requested_by": { "actor_id": by }, "scope": { "tier": "personal" }, "payload": payload, "status": "pending",
         });
+        if rec.to_string().len() > POLL_BYTES {
+            return Err("request exceeds 768 KiB: reduce its input".into());
+        }
         Self::write(&self.path(&id), &rec)?;
         Ok(rec)
     }
 
-    fn all(&self) -> Vec<Value> {
-        let mut v: Vec<Value> = std::fs::read_dir(self.dir.join("requests"))
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
-            .filter_map(|e| std::fs::read_to_string(e.path()).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()))
-            .collect();
-        // In the order they were made (to the nanosecond: several come in one second).
-        v.sort_by_key(|r| (r["created_unix"].as_i64().unwrap_or(0), r["created_ns"].as_u64().unwrap_or(0)));
-        v
+    // Each browser profile launches a separate host. Serialize claims and answers
+    // across processes, without holding a lock while the browser runs a step.
+    fn delivery_lock(&self) -> Result<cpt_client::files::Locked, String> {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .read(true)
+            .open(self.dir.join("delivery.lock"))
+            .and_then(|file| cpt_client::files::Locked::wait_for(file, Duration::from_secs(5)))
+            .map_err(|e| format!("cannot lock browser delivery: {e}"))
+    }
+
+    fn all(&self) -> Result<Vec<Value>, String> {
+        let mut records = Vec::new();
+        for entry in std::fs::read_dir(self.dir.join("requests")).map_err(|e| e.to_string())? {
+            let path = entry.map_err(|e| e.to_string())?.path();
+            let Some(id) = path.file_stem().and_then(|s| s.to_str()).filter(|s| valid_id(s)) else { continue };
+            if path != self.path(id) {
+                continue;
+            }
+            let Ok(Some(mut r)) = self.load(id) else { continue };
+            if r["request_id"] != id {
+                continue;
+            }
+            // Historical results may include large page snapshots. Only retain the
+            // operation metadata needed for the latest-step display during this poll.
+            if !matches!(r["status"].as_str(), Some("pending" | "delivered")) {
+                let payload = &r["payload"];
+                r["payload"] = json!({"session_id": payload["session_id"], "origin": payload["origin"], "step": {"op": payload["step"]["op"]}});
+                r["response"] = json!({"result": {"pause_kind": r["response"]["result"]["pause_kind"]}});
+            }
+            records.push(r);
+        }
+        records.sort_by_key(|r| (r["request_kind"] != "control_step", r["created_unix"].as_i64().unwrap_or(0), r["created_ns"].as_u64().unwrap_or(0)));
+        Ok(records)
     }
 
     /// What the extension gets: open requests (pending ones become delivered). Expired
     /// ones are marked so; answered ones older than a day are removed.
-    pub fn poll(&self, at: i64) -> Result<Vec<Value>, String> {
-        self.prune(at);
+    fn poll(&self, at: i64) -> Result<Value, String> {
+        let _lock = self.delivery_lock()?;
+        let mut remaining = POLL_BYTES;
+        let (mut sessions, incomplete) = self.prune_and_list(at);
         let mut out = Vec::new();
-        for mut r in self.all() {
+        let mut records = self.all()?;
+        for r in &mut records {
             let id = r["request_id"].as_str().unwrap_or_default().to_owned();
             let open = matches!(r["status"].as_str(), Some("pending" | "delivered"));
             if open && r["expires_unix"].as_i64().unwrap_or(0) <= at {
                 r["status"] = json!("expired");
-                Self::write(&self.path(&id), &r)?;
+                Self::write(&self.path(&id), r)?;
                 continue;
             }
             if !open {
-                if r["expires_unix"].as_i64().unwrap_or(0) + 86_400 < at {
+                if r["expires_unix"].as_i64().unwrap_or(0).saturating_add(86_400) < at {
                     let _ = std::fs::remove_file(self.path(&id));
                 }
                 continue;
@@ -173,28 +207,71 @@ impl Mailbox {
                 if let Err(why) = self.admissible(&r["payload"], at) {
                     r["status"] = json!("failed");
                     r["response"] = json!({ "status": "failed", "error": format!("the host refused this step: {why}"), "responded_at": iso(at) });
-                    Self::write(&self.path(&id), &r)?;
+                    Self::write(&self.path(&id), r)?;
                     continue;
                 }
             }
+            // The extension takes at most 50 requests. Do not mark the overflow
+            // delivered: a control step can only be handed out once.
+            if out.len() >= POLL_ITEMS {
+                continue;
+            }
+            let item = json!({
+                "request_id": id, "request_kind": r["request_kind"], "created_at": r["created_at"], "expires_at": r["expires_at"],
+                "requested_by": r["requested_by"], "scope": r["scope"], "payload": r["payload"], "status": "delivered",
+            });
+            let bytes = item.to_string().len();
+            if bytes > POLL_BYTES {
+                r["status"] = json!("failed");
+                r["response"] = json!({"status":"failed", "error":"request exceeds 768 KiB: reduce its input", "responded_at": iso(at)});
+                Self::write(&self.path(&id), r)?;
+                continue;
+            }
+            if bytes > remaining {
+                remaining = 0;
+                continue;
+            }
+            remaining -= bytes;
             if r["status"] == "pending" {
                 r["status"] = json!("delivered");
                 r["delivered_at"] = json!(iso(at));
-                Self::write(&self.path(&id), &r)?;
+                Self::write(&self.path(&id), r)?;
             }
-            out.push(json!({
-                "request_id": id, "request_kind": r["request_kind"], "created_at": r["created_at"], "expires_at": r["expires_at"],
-                "requested_by": r["requested_by"], "scope": r["scope"], "payload": r["payload"], "status": r["status"],
-            }));
+            out.push(item);
         }
-        // Steps first: notices piling up never push a step past what the extension takes.
-        out.sort_by_key(|r| r["request_kind"] != "control_step");
-        Ok(out)
+        // Newest delivered step per open session. Never forward arguments, results or raw errors.
+        for session in &mut sessions {
+            if let Some(r) = records.iter().rev().find(|r| {
+                r["request_kind"] == "control_step"
+                    && r["delivered_at"].is_string()
+                    && r["payload"]["session_id"] == session["session_id"]
+                    && r["payload"]["origin"] == session["origin"]
+            }) {
+                let op = r["payload"]["step"]["op"].as_str().unwrap_or_default();
+                let tool = if crate::run::LOOK_OPS.contains(&op) {
+                    "bridge_look"
+                } else if crate::run::STEP_OPS.contains(&op) {
+                    "bridge_step"
+                } else if crate::run::COMMIT_OPS.contains(&op) {
+                    "bridge_commit"
+                } else {
+                    continue;
+                };
+                let status = r["status"].as_str().unwrap_or_default();
+                if !matches!(status, "delivered" | "paused" | "completed" | "failed" | "expired" | "declined") {
+                    continue;
+                }
+                let pause = r["response"]["result"]["pause_kind"].as_str().filter(|k| matches!(*k, "need_host_permission" | "mfa_in_progress"));
+                session["last"] = json!({"tool": tool, "op": op, "status": status, "pause_kind": pause});
+            }
+        }
+        Ok(json!({"ok": true, "requests": out, "approvals": [], "sessions": sessions, "sessions_incomplete": incomplete}))
     }
 
     /// The extension's answer to a request.
     pub fn respond(&self, m: &Value, at: i64) -> Result<Value, (&'static str, String)> {
         let id = m["request_id"].as_str().unwrap_or_default().trim();
+        let _lock = self.delivery_lock().map_err(|e| ("internal", e))?;
         let bad = |c: &'static str, e: String| (c, e);
         let mut r = self.load(id).map_err(|e| bad("invalid_input", e))?.ok_or_else(|| bad("not_found", format!("no request {id}")))?;
         let status = m["status"].as_str().unwrap_or_default();
@@ -419,7 +496,7 @@ pub fn handle(mb: &Mailbox, inbox: &Path, m: &Value, at: i64) -> Value {
     match m["type"].as_str().unwrap_or_default() {
         "ping" => json!({ "ok": true, "pong": true, "host_version": HOST_VERSION, "host": "cpt" }),
         "poll_requests" => match mb.poll(at) {
-            Ok(r) => json!({ "ok": true, "requests": r, "approvals": [] }),
+            Ok(r) => r,
             Err(e) => fail(("internal", e)),
         },
         "respond_request" => mb.respond(m, at).unwrap_or_else(fail),
@@ -794,7 +871,7 @@ pub fn call(mb: &Mailbox, out: Option<&Path>, name: &str, a: &Value) -> Result<S
             };
             let origin = s["origin"].as_str().unwrap_or_default();
             let step = crate::run::step(ops, origin, a)?;
-            let p = json!({ "session_id": s["session_id"], "lease_id": s["lease_id"], "origin": origin, "purpose": s["purpose"], "step": step });
+            let p = json!({ "session_id": s["session_id"], "lease_id": s["lease_id"], "origin": origin, "purpose": s["purpose"], "session_expires_unix": s["expires_unix"], "step": step });
             let r = mb.enqueue("control_step", p, 120, by, now())?;
             wait_for(mb, out, r["request_id"].as_str().unwrap_or_default(), secs)
         }
@@ -818,6 +895,72 @@ mod tests {
         let id = uuid("bbr-").unwrap();
         assert!(valid_id(&id), "{id}");
         assert!(!valid_id("bbr-x") && !valid_id("../etc"));
+    }
+
+    #[test]
+    fn concurrent_polls_claim_each_step_once_and_defer_overflow() {
+        let dir = tempfile::tempdir().unwrap();
+        let mb = Mailbox::new(dir.path()).unwrap();
+        let mut session = mb.control_open("https://example.org", "check stock", 5, 1000).unwrap();
+        session["step"] = json!({"op":"snapshot"});
+        for _ in 0..51 {
+            mb.enqueue("control_step", session.clone(), 120, "test", 1000).unwrap();
+        }
+        let barrier = std::sync::Barrier::new(2);
+        let poll = || {
+            barrier.wait();
+            mb.poll(1001).unwrap()["requests"].as_array().unwrap().clone()
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let other = scope.spawn(poll);
+            (poll(), other.join().unwrap())
+        });
+        assert_eq!(a.len().max(b.len()), POLL_ITEMS);
+        assert_eq!(a.len() + b.len(), 51);
+        assert_eq!(a.iter().chain(&b).map(|r| r["request_id"].as_str().unwrap()).collect::<std::collections::HashSet<_>>().len(), 51);
+        assert_eq!(mb.poll(1002).unwrap()["requests"], json!([]));
+    }
+
+    #[test]
+    fn a_step_never_outlives_its_session_in_the_delivery_queue() {
+        let dir = tempfile::tempdir().unwrap();
+        let mb = Mailbox::new(dir.path()).unwrap();
+        let item = mb.enqueue("control_step", json!({"session_expires_unix":1005}), 120, "test", 1000).unwrap();
+        assert_eq!(item["expires_at"], iso(1005));
+        assert_eq!(mb.poll(1005).unwrap()["requests"], json!([]));
+        assert_eq!(mb.load(item["request_id"].as_str().unwrap()).unwrap().unwrap()["status"], "expired");
+    }
+
+    #[test]
+    fn poll_keeps_large_steps_in_order_across_frames() {
+        let dir = tempfile::tempdir().unwrap();
+        let mb = Mailbox::new(dir.path()).unwrap();
+        let mut session = mb.control_open("https://example.org", "check stock", 5, 1000).unwrap();
+        session["step"] = json!({"op":"snapshot","name":"x".repeat(POLL_BYTES/2)});
+        for _ in 0..2 {
+            mb.enqueue("control_step", session.clone(), 120, "test", 1000).unwrap();
+        }
+        for _ in 0..2 {
+            let reply = mb.poll(1001).unwrap();
+            assert_eq!(reply["requests"].as_array().unwrap().len(), 1);
+            assert!(reply.to_string().len() < 1024 * 1024);
+        }
+        assert!(mb.enqueue("notify", json!({"body":"x".repeat(POLL_BYTES)}), 60, "test", 1000).is_err());
+    }
+
+    #[test]
+    fn panel_limits_sessions_and_drops_them_at_expiry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mb = Mailbox::new(dir.path()).unwrap();
+        for _ in 0..21 {
+            mb.control_open("https://example.org", "check stock", 1, 1000).unwrap();
+        }
+        let poll = mb.poll(1059).unwrap();
+        assert_eq!(poll["sessions"].as_array().unwrap().len(), 20);
+        assert_eq!(poll["sessions_incomplete"], true);
+        let expired = mb.poll(1060).unwrap();
+        assert_eq!(expired["sessions"], json!([]));
+        assert_eq!(expired["sessions_incomplete"], false);
     }
 
     #[test]
