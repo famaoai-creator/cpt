@@ -970,7 +970,7 @@ impl ExternalServer {
         if !meta.is_file() {
             return Err(format!("{} is not a file", target.path.display()));
         }
-        let bytes = cpt_client::files::read_file_at_most(&target.path, MAX_BYTES).map_err(|e| match cpt_client::files::too_large(&e) {
+        let bytes = crate::access::read_judged(&target.path, MAX_BYTES).map_err(|e| match cpt_client::files::too_large(&e) {
             Some(_) => format!("{} is over {} MiB", target.path.display(), MAX_BYTES >> 20),
             None => format!("cannot read {e}"),
         })?;
@@ -1114,7 +1114,7 @@ impl ExternalServer {
                     origin.insert(Source { owner: owner.clone(), agreement });
                 }
                 origin.extend(crate::origin::of_path(&live.grant.root, &target.path)?);
-                cpt_client::files::read_text_at_most(&target.path, (crate::channel::MAX_TEXT * 4) as u64).map_err(|e| format!("cannot read {e}"))?
+                crate::access::read_judged_text(&target.path, (crate::channel::MAX_TEXT * 4) as u64).map_err(|e| format!("cannot read {e}"))?
             }
             _ => return Err("give text or file, one of them".into()),
         };
