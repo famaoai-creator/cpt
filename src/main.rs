@@ -387,7 +387,7 @@ Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shad
 The audit log:
   cpt audit snapshot                       inspect the tree and audit chain without repair or probes
   cpt audit verify [<dir>]                 recompute the whole chain, rebuild the index (exit 1 = broken)
-  cpt audit show [--agreement <id>] [-n N] [<dir>]
+  cpt audit show [--agreement <id>] [--compartment <c>] [-n N] [<dir>]
                                            print lines; --agreement gives the disclosure ledger
   cpt audit stats [<dir>]                  sizes: lines, segments, the index, launches
   cpt audit seal [<dir>]                   seal the open segment now (cpt run seals it past 64 MiB)

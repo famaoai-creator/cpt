@@ -13,6 +13,7 @@ fn fake_cpt(dir: &Path) -> std::path::PathBuf {
     let script = r#"#!/bin/sh
 case "$1" in
   audit)
+    if [ "$5" = "--compartment" ] && [ "$6" = "company-b" ]; then exit 1; fi
     # audit show -n <n>: JSON lines, oldest first. Line 2 is noise the feed must drop,
     # line 3 the newest event.
     printf '%s\n' '{"schema":"cpt.audit-show/1","line":1,"event":{"tool":"cpt run","event":"start","llm":"claude","compartment":"company-b","run":"run-1-1","time":"2026-12-24T07:59:00Z"}}'
@@ -60,4 +61,14 @@ fn the_feed_lane_shows_what_the_agents_do_newest_first() {
     let feed = v["view"]["lanes"].as_array().unwrap().iter().find(|l| l["key"] == "feed").unwrap().clone();
     let titles: Vec<&str> = feed["items"].as_array().unwrap().iter().filter_map(|i| i["title"].as_str()).collect();
     assert_eq!(titles[1], "書いた src/intake.rs", "{titles:?}");
+}
+
+#[test]
+fn scoped_feed_failure_preserves_the_other_lanes() {
+    let d = tempfile::tempdir().unwrap();
+    let src = Source { exe: fake_cpt(d.path()), root: d.path().to_owned(), compartments: vec![], person: None, refresh: None };
+    let ask = panels::Ask { kind: "activity".into(), locale: "en".into(), compartment: Some("company-b".into()), ..Default::default() };
+    let v = serde_json::to_value(panels::build(&src, &ask)).unwrap();
+    assert!(v.to_string().contains("Audit log unavailable"), "{v}");
+    assert!(v["view"]["lanes"].as_array().unwrap().len() > 1);
 }

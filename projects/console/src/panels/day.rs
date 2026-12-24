@@ -337,7 +337,6 @@ pub(super) fn today(src: &Source, a: &Ask) -> Result<Panel, String> {
     Ok(p)
 }
 
-/// What is running right now across sessions, active works, and scheduled loops.
 /// What the audit feed never shows: the bookkeeping a person watching the agents work
 /// does not read — extension stores, metering, audit maintenance, the loops' plain
 /// successes, decided rules (everything a live rule decides is logged; the refusals and
@@ -372,17 +371,20 @@ fn feed_path(path: &str) -> String {
 /// One audit event as the person reads it in the feed: what happened, terse.
 /// `None`: noise (feed_noise) or nothing to say about.
 fn feed_text(e: &Value, ja: bool) -> Option<String> {
-    if feed_noise(e) {
-        return None;
-    }
     let t = |ja_text: &str, en: &str| if ja { ja_text.to_owned() } else { en.to_owned() };
     let tool = s(&e["tool"]);
     let event = s(&e["event"]);
     let path = s(&e["path"]);
     let refused = e["allowed"].as_bool() == Some(false) || event == "tool-refused";
+    if tool == "cpt memory" && event == "memory-forget-failed" {
+        return Some(format!("{} {}", t("記憶を削除できませんでした", "memory deletion failed"), s(&e["unit"])));
+    }
     if refused {
         let what = if path.is_empty() { tool.clone() } else { format!("{tool} {}", feed_path(&path)) };
         return Some(format!("{} {what}", t("断った", "refused")));
+    }
+    if feed_noise(e) {
+        return None;
     }
     // A connector call through the hook: mcp__<connection>__<tool>.
     if let Some(rest) = tool.strip_prefix("mcp__") {
@@ -413,8 +415,10 @@ fn feed_text(e: &Value, ja: bool) -> Option<String> {
         ("cpt intake", "put") => format!("{} {}", t("届いた", "arrived"), s(&e["source"])),
         ("cpt intake", "poll") => format!("{} ({})", t("取り込んだ", "intake"), s(&e["source"])),
         ("cpt loop", "run") => format!("{} {}", t("ループの実行が失敗", "loop run failed"), s(&e["name"])),
-        ("cpt secret", "secret") => format!("{} {}", t("秘密を入れた", "secret stored"), s(&e["name"])),
-        ("cpt memory", _) => format!("{} {}", t("記憶を忘れた", "memory forgotten"), s(&e["unit"])),
+        ("cpt secret", "secret") if e["action"] == "remove" => format!("{} {}", t("秘密を削除した", "secret removed"), s(&e["name"])),
+        ("cpt secret", "secret") if e["action"] == "set" => format!("{} {}", t("秘密を入れた", "secret stored"), s(&e["name"])),
+        ("cpt memory", "memory-forget-requested") => return None,
+        ("cpt memory", "memory-forgotten") => format!("{} {}", t("記憶を忘れた", "memory forgotten"), s(&e["unit"])),
         _ => {
             if event.is_empty() {
                 return None;
@@ -426,9 +430,13 @@ fn feed_text(e: &Value, ja: bool) -> Option<String> {
 
 /// The audit log's tail as events, oldest first (`cpt audit show` reads it back; the
 /// console reads it here as on any panel, never through the live channel).
-fn audit_events(src: &Source, max: usize) -> Result<Vec<Value>, String> {
+fn audit_events(src: &Source, max: usize, compartment: Option<&str>) -> Result<Vec<Value>, String> {
     let n = max.to_string();
-    let lines = src.client(None).lines(&["audit", "show", "-n", &n], "cpt.audit-show/1", 1 << 20).map_err(|e| e.to_string())?;
+    let mut args = vec!["audit", "show", "-n", n.as_str()];
+    if let Some(c) = compartment {
+        args.extend(["--compartment", c]);
+    }
+    let lines = src.client(None).lines(&args, "cpt.audit-show/1", 1 << 20).map_err(|e| e.to_string())?;
     let mut out = Vec::new();
     for line in lines {
         out.push(line.map_err(|e| e.to_string())?["event"].clone());
@@ -618,7 +626,9 @@ pub(super) fn activity(src: &Source, a: &Ask) -> Result<Panel, String> {
     // What the agents are doing, as it happens: the audit log's tail in the person's words.
     // The panel reads it as on any refresh; the live channel only ever says that it changed.
     let mut feed_items = Vec::new();
-    for e in audit_events(src, 200)?.iter().rev() {
+    let events = audit_events(src, 200, a.compartment());
+    let feed_error = events.is_err();
+    for e in events.unwrap_or_default().iter().rev() {
         let c = s(&e["compartment"]);
         if a.compartment().is_some_and(|want| want != c) {
             continue;
@@ -661,6 +671,13 @@ pub(super) fn activity(src: &Source, a: &Ask) -> Result<Panel, String> {
         a.t("ループ異常", "Stalled"),
         stalled_count,
     ));
+    if feed_error {
+        p.hint = Some(format!(
+            "{} · {}",
+            p.hint.unwrap_or_default(),
+            a.t("監査ログを取得できません。いまの動きは表示できません", "Audit log unavailable. Activity feed unavailable.")
+        ));
+    }
     Ok(p)
 }
 
@@ -1179,6 +1196,13 @@ mod tests {
         assert_eq!(
             feed_text(&json!({ "tool": "cpt act", "event": "executing", "connection": "dev", "ctool": "workspace" }), false).as_deref(),
             Some("running dev workspace")
+        );
+        assert_eq!(feed_text(&json!({"tool":"cpt secret","event":"secret","action":"remove","name":"key"}), false).as_deref(), Some("secret removed key"));
+        assert_eq!(feed_text(&json!({"tool":"cpt store","allowed":false}), false).as_deref(), Some("refused cpt store"));
+        assert!(feed_text(&json!({"tool":"cpt memory","event":"memory-forget-requested"}), false).is_none());
+        assert_eq!(
+            feed_text(&json!({"tool":"cpt memory","event":"memory-forget-failed","allowed":false,"unit":"a"}), false).as_deref(),
+            Some("memory deletion failed a")
         );
         // A refusal says so, whatever it was.
         assert_eq!(feed_text(&json!({ "tool": "Write", "path": "/t/tree/other/x.md", "allowed": false }), false).as_deref(), Some("refused Write other/x.md"));

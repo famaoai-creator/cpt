@@ -95,16 +95,19 @@ fn units(root: &Path, state: &Path, config: Option<&Path>, c: &CompartmentId, di
         let matches = about.and_then(|a| count_matches(&path, a));
         out.push(Unit { unit, path: path.clone(), kind, bytes, carries: carries_of(&path), matches });
     };
-    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for adapter in crate::adapter::every(config) {
         let d = adapter.describe();
         let home = crate::hosted::home(&*adapter, state, c);
-        if !home.is_dir() {
+        if home.is_symlink() || !home.is_dir() {
             continue;
         }
         let name = if d.name.is_empty() { "agent".to_owned() } else { d.name.clone() };
         for m in &d.memory {
             let base = home.join(m.trim_end_matches('/'));
+            if base.is_symlink() {
+                continue;
+            }
             let mut files: Vec<(String, PathBuf)> = if m.ends_with('/') {
                 crate::life::plain_files(&base, usize::MAX).into_iter().map(|f| (format!("{}/{f}", m.trim_end_matches('/')), base.join(&f))).collect()
             } else if base.is_file() {
@@ -114,10 +117,9 @@ fn units(root: &Path, state: &Path, config: Option<&Path>, c: &CompartmentId, di
             };
             files.sort();
             for (rel, abs) in files {
-                if seen.contains(&abs) {
+                if !seen.insert(abs.clone()) {
                     continue;
                 }
-                seen.push(abs.clone());
                 let kind = if transcript(&rel) { "transcript" } else { "note" };
                 finish(format!("{name}/{rel}"), abs, kind, &mut out);
             }
@@ -125,12 +127,19 @@ fn units(root: &Path, state: &Path, config: Option<&Path>, c: &CompartmentId, di
     }
     // The knowledge notes: in the compartment's folder, in sight of its sessions.
     let knowledge = dir.join(crate::knowledge::DIR);
+    if knowledge.is_symlink() {
+        return Err("knowledge must be a directory, not a link".into());
+    }
     for f in crate::life::plain_files(&knowledge, usize::MAX) {
         let abs = knowledge.join(&f);
         let kind = if f.starts_with("skills/") { "skill" } else { "knowledge" };
         finish(format!("knowledge/{f}"), abs, kind, &mut out);
     }
     Ok(out)
+}
+
+fn unscanned(units: &[Unit], about: Option<&str>) -> Vec<String> {
+    units.iter().filter(|u| about.is_some() && u.matches.is_none()).map(|u| u.unit.clone()).collect()
 }
 
 /// What the compartment remembers, as `cpt memory` shows it. `about`: only the units that
@@ -142,6 +151,7 @@ pub fn inventory(root: &Path, state: &Path, config: Option<&Path>, only: Option<
             continue;
         }
         let mut all = units(root, state, config, &c.id, &c.dir, about)?;
+        let unscanned = unscanned(&all, about);
         if about.is_some() {
             all.retain(|u| u.matches.unwrap_or(0) > 0);
         }
@@ -152,6 +162,7 @@ pub fn inventory(root: &Path, state: &Path, config: Option<&Path>, only: Option<
             "units": all.iter().map(Unit::row).collect::<Vec<_>>(),
             "notes": notes,
             "transcripts": transcripts,
+            "unscanned": unscanned,
         }));
     }
     if let Some(o) = only {
@@ -181,7 +192,8 @@ pub fn forget(
         return Err(refuse(format!("{c}: not an active compartment")));
     };
     crate::life::sweep(root, c, Some(state))?;
-    if let Some(r) = crate::life::runs(root)?.into_iter().find(|r| r.compartment == *c && r.status == crate::life::RunStatus::Running) {
+    let _admission = crate::life::admission_lock(root, c)?;
+    if let Some(r) = crate::life::unfinished_runs(root)?.into_iter().find(|r| r.compartment == *c) {
         return Err(refuse(format!("session {} is running in '{c}'; end it first — its memory is in use, and it would write what it holds again", r.run)));
     }
     let all = units(root, state, config, c, &co.dir, about)?;
@@ -214,31 +226,45 @@ pub fn forget(
             }
         }
     }
-    if chosen.is_empty() {
-        return Err(refuse(match about {
-            Some(a) => format!("no memory note of '{c}' mentions {a:?}"),
-            None => "nothing to forget: name memory units with --file, as cpt memory lists them".into(),
-        }));
+    let remaining: Vec<_> = all.iter().filter(|u| matches!(u.kind, "transcript" | "skill") && u.matches.unwrap_or(0) > 0).map(|u| &u.unit).collect();
+    let unscanned = unscanned(&all, about);
+    if chosen.is_empty() && remaining.is_empty() && unscanned.is_empty() {
+        return Err(refuse("no matching memory notes; cpt memory lists the units".to_owned()));
     }
-    // What stays: the transcripts that mention it (the record of what happened), reported.
-    let remaining: Vec<String> = match about {
-        Some(_) => all.iter().filter(|u| u.kind == "transcript" && u.matches.unwrap_or(0) > 0).map(|u| u.unit.clone()).collect(),
-        None => Vec::new(),
-    };
     let mut forgotten = Vec::new();
     let mut kept = Vec::new();
     for u in chosen {
-        let sha = cpt_client::sha256_file(&u.path).ok();
-        // Recorded before it goes: no deletion without its record.
-        crate::audit::append(
-            root,
-            &json!({ "tool": "cpt memory", "access": "compartment", "event": "memory-forgotten", "allowed": true, "compartment": c.as_str(),
-                     "unit": u.unit, "path": u.path, "content_sha256": sha, "bytes": u.bytes, "by": by }),
-        )?;
+        let mut event = json!({ "tool":"cpt memory", "access":"compartment", "compartment":c.as_str(),
+            "unit":u.unit, "path":u.path, "bytes":u.bytes, "by":by });
+        let sha = match cpt_client::sha256_file(&u.path) {
+            Ok(sha) => sha,
+            Err(_) => {
+                event["event"] = json!("memory-forget-failed");
+                event["allowed"] = json!(false);
+                event["reason"] = json!("hash");
+                crate::audit::append(root, &event)?;
+                kept.push(json!({"unit":u.unit,"why":"could not hash file"}));
+                continue;
+            }
+        };
+        event["content_sha256"] = json!(sha);
+        event["event"] = json!("memory-forget-requested");
+        event["allowed"] = json!(true);
+        crate::audit::append(root, &event)?;
         match fs::remove_file(&u.path) {
-            Ok(()) => forgotten.push(json!({ "unit": u.unit, "bytes": u.bytes, "content_sha256": sha })),
-            Err(e) => kept.push(json!({ "unit": u.unit, "why": e.to_string() })),
+            Ok(()) => {
+                event["event"] = json!("memory-forgotten");
+                forgotten.push(json!({"unit":u.unit,"bytes":u.bytes,"content_sha256":sha}));
+            }
+            Err(e) => {
+                event["event"] = json!("memory-forget-failed");
+                event["allowed"] = json!(false);
+                event["reason"] = json!("remove");
+                kept.push(json!({"unit":u.unit,"why":e.to_string()}));
+            }
         }
+        crate::audit::append(root, &event)
+            .map_err(|e| format!("{} for {} but could not record the outcome: {e}; check cpt memory before retrying", event["event"], u.unit))?;
     }
-    Ok(json!({ "compartment": c.as_str(), "forgotten": forgotten, "kept": kept, "remaining": remaining }))
+    Ok(json!({ "compartment": c.as_str(), "forgotten": forgotten, "kept": kept, "remaining": remaining, "unscanned":unscanned }))
 }

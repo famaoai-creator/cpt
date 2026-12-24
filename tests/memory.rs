@@ -143,6 +143,8 @@ fn forgetting_notes_removes_them_recorded_first_and_reports_the_transcripts_rema
     assert!(remaining[0].ends_with(".jsonl"));
     // Recorded before they went, with their hashes.
     let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let events: Vec<_> = log.iter().filter(|e| e["tool"] == "cpt memory").map(|e| e["event"].as_str().unwrap()).collect();
+    assert_eq!(events, ["memory-forget-requested", "memory-forgotten", "memory-forget-requested", "memory-forgotten"]);
     let rows: Vec<&Value> = log.iter().filter(|l| l["event"] == "memory-forgotten").collect();
     assert_eq!(rows.len(), 2, "{log:?}");
     assert!(rows.iter().all(|r| r["content_sha256"].as_str().is_some_and(|s| s.len() == 64)), "{rows:?}");
@@ -197,4 +199,75 @@ fn a_session_never_forgets_and_a_memory_rule_may() {
     assert!(ok, "{all}");
     assert_eq!(v["forgotten"].as_array().unwrap().len(), 1, "{v}");
     assert!(!t.agents().join("company-b/projects/-work/memory/people.md").exists());
+}
+
+#[test]
+fn topic_reports_protected_matches_and_incomplete_searches() {
+    let t = T::new();
+    let skill = t.root.join("b/knowledge/skills/demo");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(skill.join("SKILL.md"), "Tanaka").unwrap();
+    fs::write(t.root.join("b/knowledge/binary.md"), [0xff]).unwrap();
+    fs::write(t.agents().join("company-b/projects/-work/big.jsonl"), vec![b'x'; (1 << 20) + 1]).unwrap();
+    let (ok, v, all) = t.cpt(&["memory", "company-b", "--about", "tanaka"], None);
+    assert!(ok, "{all}");
+    let skipped = &v["compartments"][0]["unscanned"];
+    assert_eq!(skipped.as_array().unwrap().len(), 2, "{all}");
+    let (ok, v, all) = t.cpt(&["memory", "forget", "company-b", "--about", "tanaka"], Some(&t.grant()));
+    assert!(ok, "{all}");
+    assert_eq!(&v["unscanned"], skipped);
+    assert_eq!(v["remaining"].as_array().unwrap().len(), 2, "{all}");
+    assert!(v["remaining"].to_string().contains("SKILL.md"));
+    assert!(skill.join("SKILL.md").exists());
+}
+
+#[test]
+fn unsuccessful_removal_is_never_audited_as_forgotten() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = T::new();
+    let d = t.root.join("b/knowledge");
+    let old = fs::metadata(&d).unwrap().permissions();
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
+    if fs::File::create(d.join("probe")).is_ok() {
+        fs::set_permissions(&d, old).unwrap();
+        return;
+    }
+    let (ok, v, all) = t.cpt(&["memory", "forget", "company-b", "--file", "knowledge/vendors.md"], Some(&t.grant()));
+    fs::set_permissions(&d, old).unwrap();
+    assert!(!ok, "{all}");
+    assert_eq!(v["kept"].as_array().unwrap().len(), 1, "{all}");
+    assert!(d.join("vendors.md").exists());
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let events: Vec<_> = log.iter().filter(|e| e["tool"] == "cpt memory").map(|e| e["event"].as_str().unwrap()).collect();
+    assert_eq!(events, ["memory-forget-requested", "memory-forget-failed"]);
+}
+
+#[test]
+fn a_note_without_an_auditable_hash_stays_in_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = T::new();
+    let path = t.root.join("b/knowledge/vendors.md");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::File::open(&path).is_ok() {
+        return;
+    }
+    let (ok, v, all) = t.cpt(&["memory", "forget", "company-b", "--file", "knowledge/vendors.md"], Some(&t.grant()));
+    assert!(!ok && path.exists(), "{all}");
+    assert_eq!(v["kept"][0]["why"], "could not hash file");
+    let (ok, v, all) = t.cpt(&["audit", "show", "-n", "1", "--compartment", "company-b"], None);
+    assert!(ok, "{all}");
+    assert_eq!(v["event"]["event"], "memory-forget-failed", "{all}");
+    assert_eq!(v["event"]["reason"], "hash");
+}
+
+#[test]
+fn forgetting_refuses_a_linked_knowledge_directory() {
+    let t = T::new();
+    let path = t.root.join("b/knowledge");
+    let other = t.base.join("other");
+    fs::rename(&path, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &path).unwrap();
+    let (ok, _, all) = t.cpt(&["memory", "forget", "company-b", "--about", "tanaka"], Some(&t.grant()));
+    assert!(!ok && other.join("vendors.md").exists(), "{all}");
+    assert!(t.agents().join("company-b/projects/-work/memory/people.md").exists());
 }

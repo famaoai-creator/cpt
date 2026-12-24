@@ -587,21 +587,36 @@ pub fn each(root: &Path, f: &mut dyn FnMut(Value) -> Result<bool, String>) -> Re
 /// Read the log as JSON, optionally keeping only the lines of one agreement and the last
 /// `last` lines (which are found without reading the segments before them).
 pub fn read(root: &Path, agreement: Option<&str>, last: Option<usize>) -> Result<Vec<Value>, String> {
-    let from = match (last, agreement) {
-        (Some(n), None) => crate::index::load(root)?.lines().saturating_sub(n as u64),
+    read_filtered(root, agreement, None, last)
+}
+
+/// Apply both filters before taking the tail. A busy neighbor must not
+/// evict the selected compartment's events from a bounded feed.
+pub fn read_filtered(root: &Path, agreement: Option<&str>, compartment: Option<&crate::CompartmentId>, last: Option<usize>) -> Result<Vec<Value>, String> {
+    let mut from = match (last, agreement, compartment) {
+        (Some(0), _, _) => return Ok(Vec::new()),
+        (Some(n), None, None) => crate::index::load(root)?.lines().saturating_sub(n as u64),
+        (Some(_), _, _) => open_start(&seals(root)?).0,
         _ => 0,
     };
-    let mut out: Vec<Value> = Vec::new();
-    stream::events(root, from, &mut |v| {
-        if agreement.is_none_or(|a| v["agreement"] == a) {
-            out.push(v);
+    // Most refreshes need only the open segment. If it has too few matches,
+    // include the sealed history, retaining at most the requested row count.
+    loop {
+        let mut out = std::collections::VecDeque::new();
+        stream::events(root, from, &mut |v| {
+            if agreement.is_none_or(|a| v["agreement"] == a) && compartment.is_none_or(|c| v["compartment"] == c.as_str()) {
+                out.push_back(v);
+                if last.is_some_and(|n| out.len() > n) {
+                    out.pop_front();
+                }
+            }
+            Ok(true)
+        })?;
+        if from == 0 || (agreement.is_none() && compartment.is_none()) || last == Some(out.len()) {
+            return Ok(out.into());
         }
-        Ok(true)
-    })?;
-    if let Some(n) = last {
-        out.drain(..out.len().saturating_sub(n));
+        from = 0;
     }
-    Ok(out)
 }
 
 #[cfg(test)]

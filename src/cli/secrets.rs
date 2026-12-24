@@ -27,34 +27,39 @@ pub(crate) fn secrets_missing(config: &Path, id: &cpt::CompartmentId, cwd: &Path
     let stored: Vec<String> = store.list(id)?.into_iter().map(|i| i.name).collect();
     let uses = secret_uses(config);
     let allow = label_allow(id, cwd)?;
-    let mut needed = Vec::new();
+    let mut needed = std::collections::BTreeMap::<String, Vec<String>>::new();
     for (secret, users) in &uses {
-        let wanted: Vec<&String> = users.iter().filter(|u| allow.iter().any(|a| cpt::label::covers(a, u))).collect();
+        let wanted: Vec<String> = users.iter().filter(|u| allow.iter().any(|a| cpt::label::covers(a, u))).cloned().collect();
         if !wanted.is_empty() && !stored.contains(secret) {
-            needed.push(json!({ "compartment": id, "name": secret, "used_by": wanted, "set_with": format!("cpt secret set {id} {secret}") }));
+            needed.insert(secret.clone(), wanted);
         }
     }
-    // And the tokens of its channels.
-    if let Ok(root) = root_of(None, cwd) {
-        if let Some(c) = cpt::intake::compartments(&root).ok().and_then(|cs| cs.into_iter().find(|c| c.id == *id)) {
-            for (name, ch) in &c.label.channel {
-                if let Some(t) = ch.token.as_ref().filter(|t| !stored.contains(t)) {
-                    needed
-                        .push(json!({ "compartment": id, "name": t, "used_by": [format!("channel {name}")], "set_with": format!("cpt secret set {id} {t}") }));
-                }
+    for (token, channels) in channel_uses(id, cwd) {
+        if !stored.contains(&token) {
+            needed.entry(token).or_default().extend(channels);
+        }
+    }
+    Ok(needed.into_iter().map(|(name, users)| json!({"compartment":id,"name":name,"used_by":users,"set_with":format!("cpt secret set {id} {name}")})).collect())
+}
+
+fn channel_uses(id: &cpt::CompartmentId, cwd: &Path) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut uses = std::collections::BTreeMap::<String, Vec<String>>::new();
+    if let Some(c) = find_root(cwd).and_then(|root| cpt::intake::compartments(&root).ok()).and_then(|cs| cs.into_iter().find(|c| c.id == *id)) {
+        for (name, ch) in &c.label.channel {
+            if let Some(token) = &ch.token {
+                uses.entry(token.clone()).or_default().push(format!("channel {name}"));
             }
         }
     }
-    Ok(needed)
+    uses
 }
 
 /// Store one secret for the compartment once the decision stands: the secret-set decision is
 /// asked first (a person at a terminal, or a rule for a program) and `value` runs only after it
 /// stands, so a refused store never even asks for the value. The value itself is never shown nor
 /// logged — only that the secret was set, and by whom.
-pub(crate) fn set_checked(
+fn set_checked(
     store: &cpt::secrets::Store,
-    config: &Path,
     cwd: &Path,
     env_session: Option<&str>,
     id: &cpt::CompartmentId,
@@ -76,6 +81,14 @@ pub(crate) fn set_checked(
         )?;
     }
     eprintln!("cpt: stored {name} for '{id}' in {}", store.backend().describe());
+    Ok(())
+}
+
+// Only direct set takes an arbitrary name. Setup already knows its users.
+fn warn_unused(config: &Path, cwd: &Path, id: &cpt::CompartmentId, name: &str) -> Result<(), CptError> {
+    if channel_uses(id, cwd).contains_key(name) {
+        return Ok(());
+    }
     // A name nothing uses is often a typo: say so (it is stored all the same).
     match secret_uses(config).get(name) {
         None => eprintln!(
@@ -129,9 +142,12 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let mut needed = Vec::new();
             let uses = secret_uses(&config);
             for id in ids {
+                let channels = channel_uses(&id, cwd);
                 for i in store.list(&id)? {
+                    let mut users = uses.get(&i.name).cloned().unwrap_or_default();
+                    users.extend(channels.get(&i.name).into_iter().flatten().cloned());
                     items.push(json!({ "compartment": id, "name": i.name, "store": i.backend.describe(), "service": cpt::secrets::service(&config, &id), "added": i.added,
-                                       "used_by": uses.get(&i.name).cloned().unwrap_or_default() }));
+                                       "used_by": users }));
                 }
                 needed.extend(secrets_missing(&config, &id, cwd)?);
             }
@@ -156,10 +172,11 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 cpt::secrets::valid_value(&v)?;
                 Some(v)
             };
-            set_checked(&store, &config, cwd, env_session, &id, name, || match given {
+            set_checked(&store, cwd, env_session, &id, name, || match given {
                 Some(v) => Ok(v),
                 None => rpassword::prompt_password(format!("value of {name} for '{id}' (not shown): ")).map_err(|e| e.to_string().into()),
             })?;
+            warn_unused(&config, cwd, &id, name)?;
         }
         ["setup", c] => {
             let id = compartment(c)?;
@@ -184,15 +201,17 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 let text = cpt_client::files::read_string_at_most(std::io::stdin(), cap)
                     .map_err(|e| format!("cpt secret setup reads the values on stdin, at most the missing secrets' worth: {e}"))?;
                 let mut map = std::collections::BTreeMap::new();
-                for line in text.lines() {
+                for (index, line) in text.lines().enumerate() {
                     if line.is_empty() {
                         continue;
                     }
-                    let Some((name, value)) = line.split_once('=') else {
-                        return Err("cpt secret setup reads `name=value` lines on stdin; one line had no '='".into());
-                    };
-                    cpt::secrets::valid_name(name)?;
-                    map.insert(name.to_owned(), value.trim_end_matches(['\r', '\n']).to_owned());
+                    let invalid = || CptError::usage(format!("cpt secret setup: line {} needs name=value with a valid secret name", index + 1));
+                    let (name, value) = line.split_once('=').ok_or_else(invalid)?;
+                    // The entire line may be a misplaced credential, including the prefix.
+                    cpt::secrets::valid_name(name).map_err(|_| invalid())?;
+                    if map.insert(name.to_owned(), value.to_owned()).is_some() {
+                        return Err(CptError::usage(format!("cpt secret setup: duplicate name on line {}", index + 1)));
+                    }
                 }
                 map
             };
@@ -216,7 +235,7 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                     skipped.push(name.to_owned());
                     continue;
                 };
-                set_checked(&store, &config, cwd, env_session, &id, name, || Ok(value))?;
+                set_checked(&store, cwd, env_session, &id, name, || Ok(value))?;
                 stored.push(name.to_owned());
             }
             if skipped.is_empty() {

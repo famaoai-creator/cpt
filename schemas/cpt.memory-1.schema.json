@@ -19,6 +19,7 @@
           "compartment": { "type": "string" },
           "notes": { "type": "integer" },
           "transcripts": { "type": "integer" },
+          "unscanned": { "description": "Units that could not be searched with --about", "type": "array", "items": { "type": "string" } },
           "units": {
             "type": "array",
             "items": {

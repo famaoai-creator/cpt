@@ -418,3 +418,44 @@ fn guide_names_the_missing_secrets_and_hands_out_setup_next() {
     assert_eq!(v["missing_secrets"], serde_json::json!([]));
     assert_ne!(v["stage"], "secrets");
 }
+
+#[cfg(unix)]
+#[test]
+fn setup_redacts_bad_lines_and_groups_shared_tokens() {
+    let t = onboarding_tree();
+    fs::write(
+        t.root.join("company-b/.label.toml"),
+        r#"compartment = "company-b"
+allow = ["linear"]
+[channel.one]
+kind = "slack"
+token = "linear-token"
+to = ["A"]
+[channel.two]
+kind = "slack"
+token = "linear-token"
+to = ["B"]
+"#,
+    )
+    .unwrap();
+    let g = grant(&t.state, &t.root);
+    let setup = |input: &str| cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-b"], &[("CPT_CONSOLE_GRANT", &g)], input);
+    for input in ["DUMMY_PLACEHOLDER==\n", "linear-token=DUMMY_PLACEHOLDER\nlinear-token=second\n"] {
+        let o = setup(input);
+        assert!(!o.status.success());
+        assert!(!String::from_utf8_lossy(&o.stderr).contains("DUMMY_PLACEHOLDER"));
+        assert!(!String::from_utf8_lossy(&o.stdout).contains("DUMMY_PLACEHOLDER"));
+    }
+    let o = cpt(&t.config, &t.root, &["secret", "list", "company-b"], &[]);
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["missing"].as_array().unwrap().len(), 1);
+    assert_eq!(v["missing"][0]["used_by"].as_array().unwrap().len(), 3, "{v}");
+    let o = setup("linear-token=example\n");
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(o.status.success(), "{err}");
+    assert_eq!(err.matches("stored linear-token").count(), 1);
+    let listed = cpt(&t.config, &t.root, &["secret", "list", "company-b"], &[]);
+    let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
+    assert_eq!(listed["items"][0]["used_by"], v["missing"][0]["used_by"]);
+    assert!(!err.contains("no definition"));
+}

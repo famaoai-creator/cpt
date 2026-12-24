@@ -732,10 +732,12 @@ pub(crate) fn memory_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let v = cpt::memory::forget(&root, &state, Some(&config), &id, &files, about.as_deref(), &by)?;
             let n = v["forgotten"].as_array().map(|f| f.len()).unwrap_or_default();
             print_json("cpt.memory-forget/1", &v);
-            if !rule {
-                eprintln!("cpt: forgot {n} memory unit(s) of '{id}'; the audit log keeps what they were (their hashes), the rest is gone");
+            let count = |field: &str| v[field].as_array().map_or(0, Vec::len);
+            let failed = count("kept");
+            if !rule || failed > 0 {
+                eprintln!("cpt: '{id}': {n} forgotten, {failed} failed, {} protected matches, {} unscanned", count("remaining"), count("unscanned"));
             }
-            Ok(ExitCode::SUCCESS)
+            Ok(if failed > 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS })
         }
         ["memory", rest @ ..] => {
             let mut compartment: Option<cpt::CompartmentId> = None;

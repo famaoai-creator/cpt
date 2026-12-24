@@ -121,21 +121,7 @@ pub fn rule_for(root: &Path, q: &crate::queue::Question, word: &str, scope: Scop
                 .and_then(|f| f.recipe.split('@').next())
                 .ok_or("only work of a recipe is delegated: this one was opened by hand, so there is nothing to derive from")?;
             let verdict = w.advice.as_ref().and_then(|a| a["verdict"].as_str());
-            if verdict == Some("concerns") {
-                return Err("the reviewer had concerns about this one: accepting despite them is a judgment, not a rule".into());
-            }
-            let mut r = base_for("accept", c);
-            // The reviewer said ok: the rule needs that too (the default). Nobody reviewed
-            // this one: the rule takes work without a reviewer's word, as accepted here.
-            if verdict != Some("ok") {
-                r.advice = Some("any".into());
-            }
-            match scope {
-                Scope::Task => r.recipe = Some(recipe.to_owned()),
-                Scope::Connection => return Err("work is not of a connection: remember it as task (this recipe) or always".into()),
-                Scope::Always => {}
-            }
-            Ok(r)
+            acceptance_rule(c, recipe, verdict, scope)
         }
         "send" => {
             if word != "send" {
@@ -204,10 +190,28 @@ pub fn rule_for(root: &Path, q: &crate::queue::Question, word: &str, scope: Scop
     }
 }
 
+fn acceptance_rule(c: &str, recipe: &str, verdict: Option<&str>, scope: Scope) -> Result<Rule, String> {
+    if verdict == Some("concerns") {
+        return Err("the reviewer had concerns about this one: accepting despite them is a judgment, not a rule".into());
+    }
+    let mut r = base_for("accept", c);
+    // Remembering a one-off exception never waives future reviews.
+    // The default accept matcher requires an explicit OK.
+    match scope {
+        Scope::Task => r.recipe = Some(recipe.to_owned()),
+        Scope::Connection => return Err("work is not of a connection: remember it as task (this recipe) or always".into()),
+        Scope::Always => {}
+    }
+    Ok(r)
+}
+
 /// What the derived rule decides, in one line for the person: which decisions of which
 /// compartment it takes from now on.
 pub fn summary(rule: &Rule) -> String {
     let mut narrow = Vec::new();
+    if rule.decision == "accept" && rule.advice.as_deref() != Some("any") {
+        narrow.push("reviewed ok".to_owned());
+    }
     if let Some(r) = &rule.recipe {
         narrow.push(format!("of recipe {r}"));
     }
@@ -235,7 +239,7 @@ pub fn reported(rule: &Rule, scope: Scope, written: Result<serde_json::Value, cr
             w["summary"] = json!(summary(rule));
             w
         }
-        Err(e) => json!({ "error": format!("the answer stands, but no rule was written: {e}"), "scope": scope.word(), "summary": summary(rule) }),
+        Err(e) => json!({ "error": format!("the answer stands, but remembering failed: {e}"), "scope": scope.word(), "summary": summary(rule) }),
     }
 }
 
@@ -245,6 +249,18 @@ mod tests {
     use crate::label::CompartmentId;
     use crate::queue::{Kind, Said, State};
     use std::path::PathBuf;
+
+    #[test]
+    fn remembering_an_exception_still_requires_future_review() {
+        for verdict in [None, Some("none"), Some("ok")] {
+            for scope in [Scope::Task, Scope::Always] {
+                let rule = acceptance_rule("company-b", "draft", verdict, scope).unwrap();
+                assert!(rule.advice.is_none());
+                assert!(summary(&rule).contains("reviewed ok"));
+            }
+        }
+        assert!(acceptance_rule("company-b", "draft", Some("concerns"), Scope::Always).is_err());
+    }
 
     fn decide(subject: &str, decision: &str, options: &[&str]) -> crate::queue::Question {
         crate::queue::Question {
