@@ -1,7 +1,7 @@
 """A recording stopped by a signal keeps what it recorded: an interrupt is a stop.
 
-Code: src/capture.rs `run` (the video branch and the audio segment listen, and their one
-  `stop_now` is true once `interrupt::by` is set); src/capture/video.rs `Recording::record` (the stop is looked at
+Code: src/capture.rs `Segment::video` and `Segment::sample` (they listen, and their one
+  `Segment::stop_now` is true once `interrupt::by` is set); src/capture/video.rs `Recording::record` (the stop is looked at
   every 100 ms and while a push or the encoder's end waits; the camera source is dropped
   at once; a source that fails once the stop came, as a window's snapshot does at a signal,
   ends the recording as the stop does), the const assert against `runtime::STOP_GRACE`; src/seam/video.rs `Worker`'s

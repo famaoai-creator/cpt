@@ -506,15 +506,24 @@ fn limit(grant: &Grant, seconds: u32, now: i64) -> Result<(i64, i64), String> {
     cpt_services::capture::slot_window(grant.start_unix, grant.end_unix, seconds, now)
 }
 
-pub fn run(
-    config: &Path,
-    state: &Path,
-    place: &work::Place,
-    args: &[&str],
+/// What `run` was called with, without the `--authorization` tail.
+#[derive(Clone, Copy)]
+struct Call<'a> {
+    config: &'a Path,
+    state: &'a Path,
+    place: &'a work::Place,
+    args: &'a [&'a str],
     camera: bool,
     window: bool,
-    hook: Option<&RuleHook>,
-) -> Result<Value, crate::CptError> {
+    hook: Option<&'a RuleHook<'a>>,
+}
+
+/// What a continuous command was authorized for (`--authorization`): its slot, its end, the
+/// registration, and the invocation if it has one.
+type Authorization<'a> = (i64, i64, &'a str, Option<&'a str>);
+
+/// The command without its `--authorization` tail, and the tail.
+fn split_authorization<'a>(args: &'a [&'a str], camera: bool, window: bool) -> Result<(&'a [&'a str], Option<Authorization<'a>>), crate::CptError> {
     let continuous_command =
         |command: &[&str]| matches!(command, ["stream", _, "--to", _] | ["stream-mono", _, _, "--to", _] | ["play-controlled" | "play-metered", _]);
     let (args, expected_authorization) = match args {
@@ -538,6 +547,21 @@ pub fn run(
         ),
         _ => (args, None),
     };
+    Ok((args, expected_authorization))
+}
+
+/// The media registration as the person accepted it, for the current compartment.
+struct Media {
+    reg: store::Registered,
+    label: crate::label::Label,
+    resolved_settings: Value,
+    selection_reg: String,
+    backend: Backend,
+    default_input: bool,
+}
+
+/// Reads the registration and refuses a caller, a compartment or a folder it does not cover.
+fn registered_media(config: &Path, place: &work::Place, hook: Option<&RuleHook>) -> Result<Media, crate::CptError> {
     let reg = store::registered(config, "media")?;
     if let Some(hook) = hook {
         (hook.accepted)(&reg)?;
@@ -561,16 +585,29 @@ pub fn run(
     if !backend.folder.is_absolute() || backend.folder.canonicalize().map_err(|e| format!("{}: {e}", backend.folder.display()))? != place.dir {
         return Err("capture settings need the current compartment folder".into());
     }
-    if !camera && !window && args == ["outputs"] {
-        return Ok(crate::seam::media::CaptureDevices::playback_outputs()?);
-    }
+    Ok(Media { reg, label, resolved_settings, selection_reg, backend, default_input })
+}
+
+/// What the command's words ask of the devices, before its event is read.
+#[derive(Clone, Copy)]
+struct Mode {
+    controlled_playback: bool,
+    playing: bool,
+    native: bool,
+    native_selection: bool,
+    native_stream: bool,
+    stream_probe: bool,
+    /// `record`: the seconds it asks for, if it says.
+    recording: Option<Option<u32>>,
+}
+
+fn mode(args: &[&str], camera: bool, window: bool, backend: &Backend, default_input: bool) -> Result<Mode, crate::CptError> {
     // The programs the device driver's plans run, each under its tool's name.
     let controlled_playback = matches!(args, ["play-controlled" | "play-metered", _]);
     let playing = controlled_playback || matches!(args, ["play", _]);
     let native = !camera && !window && backend.stream_input == StreamInput::Cpal;
     let native_selection = native && matches!(args, ["select", _, "--stream", ..]);
     let native_stream = native && matches!(args, ["stream" | "stream-mono", ..]);
-    let inputs_only = !camera && !window && args == ["inputs"];
     let stream_probe = native && (matches!(args, ["probe", _, "--stream"]) || (default_input && matches!(args, ["probe", _])));
     let recording = match args {
         ["record", _] if window || camera => Some(None),
@@ -584,28 +621,30 @@ pub fn run(
         ["record", ..] => return Err("expected capture-camera|capture-window record <event> [--seconds <n>]".into()),
         _ => None,
     };
-    let needs_inventory = matches!(args.first(), Some(&("devices" | "select" | "probe" | "capture" | "snapshot" | "stream" | "stream-mono")))
-        && !(native_selection || native_stream || stream_probe || window);
-    let programs =
-        if needs_inventory { crate::seam::media::programs(&resolved_settings)? } else { crate::seam::media::registered_programs(&resolved_settings) };
-    let seams = crate::seam::Config::load(Some(config))?;
-    let devices = || crate::seam::media::CaptureDevices::here(config, seams.media.as_ref(), &programs, camera);
-    if window && recording.is_none() && !matches!(args, ["capture", _] | ["capture", _, "--window", _, _]) {
-        return Err("expected capture-window capture <event-id> or record <event-id> [--seconds <n>]".into());
-    }
-    if args == ["devices"] || inputs_only {
-        let inputs = if inputs_only { devices()?.native_inputs()? } else { devices()?.devices(camera)? };
-        let items: Vec<Value> = inputs
-            .iter()
-            .map(|input| {
-                let selector = selector_text(input);
-                let selectable = selector_from_text(&selector).is_ok_and(|choice| select(&inputs, &choice).is_ok());
-                json!({"index":input.index,"label":input.label,"uid":input.uid,
-                "selector":selector,"selectable":selectable})
-            })
-            .collect();
-        return Ok(json!({"items":items}));
-    }
+    Ok(Mode { controlled_playback, playing, native, native_selection, native_stream, stream_probe, recording })
+}
+
+/// `devices` and `inputs`: what can be selected.
+fn list_devices(
+    inputs_only: bool,
+    camera: bool,
+    devices: &dyn Fn() -> Result<crate::seam::media::CaptureDevices, crate::CptError>,
+) -> Result<Value, crate::CptError> {
+    let inputs = if inputs_only { devices()?.native_inputs()? } else { devices()?.devices(camera)? };
+    let items: Vec<Value> = inputs
+        .iter()
+        .map(|input| {
+            let selector = selector_text(input);
+            let selectable = selector_from_text(&selector).is_ok_and(|choice| select(&inputs, &choice).is_ok());
+            json!({"index":input.index,"label":input.label,"uid":input.uid,
+            "selector":selector,"selectable":selectable})
+        })
+        .collect();
+    Ok(json!({"items":items}))
+}
+
+/// The compartment's own settings (without the backend's), each within its bounds.
+fn own_settings(resolved_settings: Value) -> Result<Settings, crate::CptError> {
     let mut own = resolved_settings;
     if let Some(o) = own.as_object_mut() {
         o.remove("playback_output");
@@ -678,38 +717,59 @@ pub fn run(
             validate_selector(kind, s)?;
         }
     }
-    if args == ["expire"] && !camera && !window {
-        return Ok(expire(place, &settings, crate::clock::now_unix())?);
-    }
-    if args == ["recordings"] && !camera && !window {
-        return Ok(adhoc_recordings(state, place, crate::clock::now_unix())?);
-    }
-    if args == ["recordings"] && camera && !window {
-        return Ok(adhoc_camera_recordings(state, place, crate::clock::now_unix())?);
-    }
-    if camera && !window {
-        match args {
-            ["status"] => return Ok(camera_status(state, place, &settings, &selection_reg, &programs, None)?),
-            ["status", event] => {
-                if !crate::name::id_ok(event) {
-                    return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})").into());
-                }
-                return Ok(camera_status(state, place, &settings, &selection_reg, &programs, Some(event))?);
+    Ok(settings)
+}
+
+/// The camera's commands that need no grant of an event: None for any other command.
+fn camera_command(
+    call: Call,
+    reg: &store::Registered,
+    settings: &Settings,
+    selection_reg: &str,
+    programs: &std::collections::BTreeMap<String, PathBuf>,
+    devices: &dyn Fn() -> Result<crate::seam::media::CaptureDevices, crate::CptError>,
+) -> Result<Option<Value>, crate::CptError> {
+    let Call { config, state, place, args, hook, .. } = call;
+    match args {
+        ["status"] => return Ok(Some(camera_status(state, place, settings, selection_reg, programs, None)?)),
+        ["status", event] => {
+            if !crate::name::id_ok(event) {
+                return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})").into());
             }
-            ["probe", "--device", raw_selector] => {
-                let selector = selector_from_text_for("camera", raw_selector)?;
-                return probe_camera_device(config, state, place, &reg.sha256, &settings, &devices, &selector);
-            }
-            ["start", rest @ ..] => {
-                let (event, minutes, video) = parse_camera_start_args(rest)?;
-                if !crate::name::id_ok(event) {
-                    return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})").into());
-                }
-                return start_adhoc_camera(state, place, &settings, &reg.sha256, event, minutes, video, hook);
-            }
-            _ => {}
+            return Ok(Some(camera_status(state, place, settings, selection_reg, programs, Some(event))?));
         }
+        ["probe", "--device", raw_selector] => {
+            let selector = selector_from_text_for("camera", raw_selector)?;
+            return probe_camera_device(config, state, place, &reg.sha256, settings, devices, &selector).map(Some);
+        }
+        ["start", rest @ ..] => {
+            let (event, minutes, video) = parse_camera_start_args(rest)?;
+            if !crate::name::id_ok(event) {
+                return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})").into());
+            }
+            return start_adhoc_camera(state, place, settings, &reg.sha256, event, minutes, video, hook).map(Some);
+        }
+        _ => {}
     }
+    Ok(None)
+}
+
+/// The event a command names and what it asks of it.
+#[derive(Clone, Copy)]
+struct Request<'a> {
+    streaming: bool,
+    mono: Option<&'a str>,
+    checking: bool,
+    requested_invocation: Option<&'a str>,
+    replay: Option<&'a Path>,
+    after_window: Option<i64>,
+    event: &'a str,
+    selection_options: Option<&'a [&'a str]>,
+    probe: bool,
+    destination: Option<&'a str>,
+}
+
+fn request<'a>(args: &'a [&'a str], camera: bool, window: bool, recording: Option<Option<u32>>, stream_probe: bool) -> Result<Request<'a>, crate::CptError> {
     let streaming = matches!(args, ["stream" | "stream-mono", ..]);
     let mono = match args {
         ["stream-mono", _, track] | ["stream-mono", _, track, "--to", _] => match *track {
@@ -765,26 +825,53 @@ pub fn run(
     if !crate::name::id_ok(event) {
         return Err(format!("event id: 1 to 128 ASCII letters, digits, - or _ (got {event:?})").into());
     }
-    let mut grants = settings.grants.iter().filter(|grant| grant.event == event);
-    // An event without a grant of its own: a calendar event the person or a `record`
-    // rule starts, under the person's standing grant (`rule_record`), audio only.
-    let synthesized;
+    Ok(Request { streaming, mono, checking, requested_invocation, replay, after_window, event, selection_options, probe, destination })
+}
+
+/// The grant an event is recorded under: its own in media.toml, or the one this call made
+/// for it from the person's standing or ad hoc grant.
+enum EventGrant<'a> {
+    Own(&'a Grant),
+    Made(Box<Grant>),
+}
+
+impl EventGrant<'_> {
+    fn get(&self) -> &Grant {
+        match self {
+            Self::Own(grant) => grant,
+            Self::Made(grant) => grant,
+        }
+    }
+}
+
+struct Granted<'a> {
+    grant: EventGrant<'a>,
+    /// Who started it, when it has no grant of its own.
+    ruled: Option<RuleStart>,
+    /// The rule whose recording `screen` takes pictures of.
+    screen_rule: Option<String>,
+    /// What keeps a rule's recording going while a segment runs (see `Segment::running`).
+    rule_check: Option<Box<dyn Fn() -> Result<(), crate::CptError> + 'a>>,
+}
+
+/// The event's grant: the next of `grants`, or, for an event without a grant of its own, a
+/// calendar event the person or a `record` rule starts, under the person's standing grant
+/// (`rule_record`), audio only; or an ad hoc recording or camera session, as its start row says.
+fn find_grant<'a>(
+    call: Call<'a>,
+    grants: &mut impl Iterator<Item = &'a Grant>,
+    settings: &Settings,
+    reg: &store::Registered,
+    event: &'a str,
+    adhoc: &Option<Adhoc>,
+    recording: Option<Option<u32>>,
+) -> Result<Granted<'a>, crate::CptError> {
+    let Call { state, place, args, camera, window, hook, .. } = call;
     let mut ruled: Option<RuleStart> = None;
     let mut screen_rule: Option<String> = None;
-    // What keeps a rule's recording going while a segment runs (see `running`).
-    let mut rule_check: Option<Box<dyn Fn() -> Result<(), crate::CptError> + '_>> = None;
-    if let ["start", _, rest @ ..] = args {
-        return start_adhoc(state, place, &settings, &reg.sha256, event, rest, hook);
-    }
-    let adhoc = if camera && !window {
-        adhoc_camera_started(place, event)?
-    } else if !window {
-        adhoc_started(place, event)?
-    } else {
-        None
-    };
+    let mut rule_check: Option<Box<dyn Fn() -> Result<(), crate::CptError> + 'a>> = None;
     let grant = match (grants.next(), hook) {
-        (Some(grant), _) => grant,
+        (Some(grant), _) => EventGrant::Own(grant),
         // Camera ad hoc session: distinct from audio ad hoc, gated by adhoc_camera_minutes / adhoc_camera_video.
         (None, Some(hook)) if adhoc.is_some() && camera && !window => {
             let a = adhoc.as_ref().ok_or("no ad hoc camera session")?;
@@ -802,11 +889,11 @@ pub fn run(
             ruled = Some(RuleStart { by: a.by.clone(), rule: a.rule.clone(), fresh: false, lead: 0, overrun: 0, policy_sha256: None });
             let mut g = a.grant(event);
             g.camera_video = a.camera && a.camera_video && settings.adhoc_camera_video;
-            synthesized = g;
+            let synthesized = g;
             if recording.is_some() && !settings.adhoc_camera_video {
                 return Err("media.toml no longer grants ad hoc camera video (adhoc_camera_video = true)".into());
             }
-            &synthesized
+            EventGrant::Made(Box::new(synthesized))
         }
         // The next segment of an ad hoc recording: while the person's ad hoc grant stands,
         // until its end, not after a stop; one a rule started, while the rule may go on.
@@ -824,8 +911,8 @@ pub fn run(
                 rule_check = Some(Box::new(move || (hook.adhoc_goes_on)(event, minutes)));
             }
             ruled = Some(RuleStart { by: a.by.clone(), rule: a.rule.clone(), fresh: false, lead: 0, overrun: 0, policy_sha256: None });
-            synthesized = a.grant(event);
-            &synthesized
+            let synthesized = a.grant(event);
+            EventGrant::Made(Box::new(synthesized))
         }
         (None, Some(hook)) if !camera && !window && matches!(args, ["capture", _]) => {
             if !settings.rule_record {
@@ -872,7 +959,7 @@ pub fn run(
             }
             let start = (hook.start)(event, &calendared)?;
             let ceiling = calendared.after_start.map_or(i64::MAX, |next| next.max(calendared.end_unix));
-            synthesized = Grant {
+            let synthesized = Grant {
                 event: event.into(),
                 start_unix: (calendared.start_unix - start.lead).max(floor),
                 end_unix: (calendared.end_unix + start.overrun).min(ceiling),
@@ -901,18 +988,18 @@ pub fn run(
                 rule_check = Some(Box::new(move || (hook.goes_on)(event, &calendared)));
             }
             ruled = Some(start);
-            &synthesized
+            EventGrant::Made(Box::new(synthesized))
         }
         // The evidence of an ad hoc camera session (library callers with hook == None).
         (None, _) if camera && !window && matches!(args, ["evidence", _]) && settings.adhoc_camera_minutes.is_some() && adhoc.is_some() => {
-            synthesized = adhoc.as_ref().ok_or("no ad hoc camera session")?.grant(event);
-            &synthesized
+            let synthesized = adhoc.as_ref().ok_or("no ad hoc camera session")?.grant(event);
+            EventGrant::Made(Box::new(synthesized))
         }
         // The evidence of an ad hoc recording: while the person's ad hoc grant stands, for
         // the span its start row says.
         (None, _) if !camera && !window && matches!(args, ["evidence", _]) && settings.adhoc_minutes.is_some() && adhoc.is_some() => {
-            synthesized = adhoc.as_ref().ok_or("no ad hoc recording")?.grant(event);
-            &synthesized
+            let synthesized = adhoc.as_ref().ok_or("no ad hoc recording")?.grant(event);
+            EventGrant::Made(Box::new(synthesized))
         }
         // The evidence of an event started without a grant of its own: only while the
         // person's standing grant stands, and only for the span the verified audit log says
@@ -920,7 +1007,7 @@ pub fn run(
         (None, _) if matches!(args, ["evidence", _]) && settings.rule_record => {
             let (start_unix, end_unix, _) =
                 record_started(place, event)?.ok_or("no recording grant for this event, and no recording of it was started under the standing grant")?;
-            synthesized = Grant {
+            let synthesized = Grant {
                 event: event.into(),
                 start_unix,
                 end_unix,
@@ -934,7 +1021,7 @@ pub fn run(
                 destinations: Vec::new(),
                 replay_files: Vec::new(),
             };
-            &synthesized
+            EventGrant::Made(Box::new(synthesized))
         }
         // Screenshots of an event without a grant of its own: only while the recording
         // started under the standing grant runs, and of one a rule started only when the
@@ -954,7 +1041,7 @@ pub fn run(
                 (hook.goes_on)(event, &calendared)?;
                 screen_rule = Some(rule.clone());
             }
-            synthesized = Grant {
+            let synthesized = Grant {
                 event: event.into(),
                 start_unix,
                 end_unix,
@@ -968,10 +1055,21 @@ pub fn run(
                 destinations: Vec::new(),
                 replay_files: Vec::new(),
             };
-            &synthesized
+            EventGrant::Made(Box::new(synthesized))
         }
         (None, _) => return Err("no recording grant for this event".into()),
     };
+    Ok(Granted { grant, ruled, screen_rule, rule_check })
+}
+
+/// The window the grant names, for `capture-window`; refuses a calendar window that is not
+/// the grant's, a second grant of the event and a span no event has.
+fn granted_window<'g, 'x>(
+    args: &[&str],
+    window: bool,
+    grant: &'g Grant,
+    grants: &mut impl Iterator<Item = &'x Grant>,
+) -> Result<Option<&'g WindowTarget>, crate::CptError> {
     let window_target = if window {
         let target = grant.window.as_ref().ok_or("this event does not have a window grant")?;
         if [&target.app, &target.title].iter().any(|text| text.trim().is_empty() || text.len() > 1024 || text.chars().any(char::is_control)) {
@@ -993,6 +1091,120 @@ pub fn run(
     {
         return Err("an event requires a unique recording grant of at most 12 hours".into());
     }
+    Ok(window_target)
+}
+
+/// Whether `destination`, when the command names one, is an exact host that both the event's
+/// grant and the compartment's label allow.
+fn destination_allowed(destination: Option<&str>, grant: &Grant, label: &crate::label::Label) -> bool {
+    destination.is_none_or(|host| {
+        valid_destination(host) && grant.destinations.iter().any(|allowed| allowed == host) && label.allow.iter().any(|allowed| allowed == host)
+    })
+}
+
+/// The devices selected for an event, if the registration is still the one they were selected under.
+fn read_selection(path: &Path, selection_reg: &str) -> Result<Option<Selection>, crate::CptError> {
+    Ok(match std::fs::read(path) {
+        Ok(bytes) => {
+            let selection: Selection = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            if selection.registration != selection_reg {
+                return Err("recording registration changed; select the devices again".into());
+            }
+            Some(selection)
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string().into()),
+    })
+}
+
+/// What a segment keeps: its files (the track each holds, if one) and what it reports.
+type Files = Vec<(Option<&'static str>, Vec<u8>)>;
+/// Where a segment's files go (the track each holds, if one).
+type Targets = Vec<(Option<&'static str>, PathBuf)>;
+
+/// One command on one event, once its grant is found: what every step after that reads.
+struct Session<'a> {
+    call: Call<'a>,
+    mode: Mode,
+    request: Request<'a>,
+    reg: &'a store::Registered,
+    label: &'a crate::label::Label,
+    selection_reg: &'a str,
+    backend: &'a Backend,
+    settings: &'a Settings,
+    programs: &'a std::collections::BTreeMap<String, PathBuf>,
+    seams: &'a crate::seam::Config,
+    devices: &'a dyn Fn() -> Result<crate::seam::media::CaptureDevices, crate::CptError>,
+    grant: &'a Grant,
+    window_target: Option<&'a WindowTarget>,
+    stream_tail: u32,
+    snapshotting: bool,
+    tool: &'static str,
+    ruled: Option<RuleStart>,
+    rule_check: Option<Box<dyn Fn() -> Result<(), crate::CptError> + 'a>>,
+}
+
+pub fn run(
+    config: &Path,
+    state: &Path,
+    place: &work::Place,
+    args: &[&str],
+    camera: bool,
+    window: bool,
+    hook: Option<&RuleHook>,
+) -> Result<Value, crate::CptError> {
+    let (args, expected_authorization) = split_authorization(args, camera, window)?;
+    let Media { reg, label, resolved_settings, selection_reg, backend, default_input } = registered_media(config, place, hook)?;
+    if !camera && !window && args == ["outputs"] {
+        return Ok(crate::seam::media::CaptureDevices::playback_outputs()?);
+    }
+    let mode = mode(args, camera, window, &backend, default_input)?;
+    let Mode { native_selection, native_stream, stream_probe, recording, .. } = mode;
+    let inputs_only = !camera && !window && args == ["inputs"];
+    let needs_inventory = matches!(args.first(), Some(&("devices" | "select" | "probe" | "capture" | "snapshot" | "stream" | "stream-mono")))
+        && !(native_selection || native_stream || stream_probe || window);
+    let programs =
+        if needs_inventory { crate::seam::media::programs(&resolved_settings)? } else { crate::seam::media::registered_programs(&resolved_settings) };
+    let seams = crate::seam::Config::load(Some(config))?;
+    let devices = || crate::seam::media::CaptureDevices::here(config, seams.media.as_ref(), &programs, camera);
+    if window && recording.is_none() && !matches!(args, ["capture", _] | ["capture", _, "--window", _, _]) {
+        return Err("expected capture-window capture <event-id> or record <event-id> [--seconds <n>]".into());
+    }
+    if args == ["devices"] || inputs_only {
+        return list_devices(inputs_only, camera, &devices);
+    }
+    let settings = own_settings(resolved_settings)?;
+    if args == ["expire"] && !camera && !window {
+        return Ok(expire(place, &settings, crate::clock::now_unix())?);
+    }
+    if args == ["recordings"] && !camera && !window {
+        return Ok(adhoc_recordings(state, place, crate::clock::now_unix())?);
+    }
+    if args == ["recordings"] && camera && !window {
+        return Ok(adhoc_camera_recordings(state, place, crate::clock::now_unix())?);
+    }
+    let call = Call { config, state, place, args, camera, window, hook };
+    if camera && !window {
+        if let Some(answer) = camera_command(call, &reg, &settings, &selection_reg, &programs, &devices)? {
+            return Ok(answer);
+        }
+    }
+    let request = request(args, camera, window, recording, stream_probe)?;
+    let Request { event, checking, selection_options, .. } = request;
+    let mut grants = settings.grants.iter().filter(|grant| grant.event == event);
+    if let ["start", _, rest @ ..] = args {
+        return start_adhoc(state, place, &settings, &reg.sha256, event, rest, hook);
+    }
+    let adhoc = if camera && !window {
+        adhoc_camera_started(place, event)?
+    } else if !window {
+        adhoc_started(place, event)?
+    } else {
+        None
+    };
+    let Granted { grant, ruled, screen_rule, rule_check } = find_grant(call, &mut grants, &settings, &reg, event, &adhoc, recording)?;
+    let grant = grant.get();
+    let window_target = granted_window(args, window, grant, &mut grants)?;
     if matches!(args, ["evidence", _]) {
         return capture_evidence(place, grant, &settings, None);
     }
@@ -1000,57 +1212,106 @@ pub fn run(
         return Ok(screen(config, state, place, &reg.sha256, grant, &settings, options, screen_rule.as_deref())?);
     }
     let snapshotting = camera && !window && matches!(args, ["snapshot", _]);
-
-    if playing && (camera || !grant.playback) {
-        return Err("this event does not have an audio playback grant".into());
-    }
-    if (streaming || stream_probe || (checking && replay.is_none())) && (camera || !grant.stream) {
-        return Err("this event does not have an audio stream grant (set stream = true on its grant)".into());
-    }
     let stream_tail = grant.stream_tail_seconds.unwrap_or(2);
-    if (streaming || (checking && replay.is_none()))
-        && grant.stream_tail_seconds.is_some()
-        && !(2..(grant.end_unix - grant.start_unix) as u32).contains(&stream_tail)
-    {
-        return Err("stream_tail_seconds must be at least 2 and shorter than the event grant".into());
-    }
-    if camera && !grant.camera {
-        return Err("this event does not have a camera grant (set camera = true on its grant)".into());
-    }
-    if recording.is_some() && !(if camera { grant.camera_video } else { grant.window_video }) {
-        return Err(format!("continuous recording requires {}_video = true on this event grant", if camera { "camera" } else { "window" }).into());
-    }
-    let destination_allowed = |label: &crate::label::Label| {
-        destination.is_none_or(|host| {
-            valid_destination(host) && grant.destinations.iter().any(|allowed| allowed == host) && label.allow.iter().any(|allowed| allowed == host)
-        })
-    };
-    if !destination_allowed(&label) {
-        return Err("audio destination must be an exact host allowed by both the event and compartment".into());
-    }
-    let identity = serde_json::to_vec(&(&place.root, &place.compartment, event)).map_err(|e| e.to_string())?;
-    let tag = if camera {
-        "-camera"
-    } else if native_selection || native_stream || stream_probe || (native && checking) {
-        "-cpal"
+    let tool = if window {
+        "cpt capture-window"
+    } else if camera {
+        "cpt capture-camera"
     } else {
-        ""
+        "cpt capture-audio"
     };
-    let selection_path = state.join("capture-audio").join(format!("{}{tag}.json", audit::sha256_hex(&identity)));
-    let load_selection = || -> Result<Option<Selection>, crate::CptError> {
-        Ok(match std::fs::read(&selection_path) {
-            Ok(bytes) => {
-                let selection: Selection = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                if selection.registration != selection_reg {
-                    return Err("recording registration changed; select the devices again".into());
-                }
-                Some(selection)
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(error.to_string().into()),
-        })
+    let session = Session {
+        call,
+        mode,
+        request,
+        reg: &reg,
+        label: &label,
+        selection_reg: &selection_reg,
+        backend: &backend,
+        settings: &settings,
+        programs: &programs,
+        seams: &seams,
+        devices: &devices,
+        grant,
+        window_target,
+        stream_tail,
+        snapshotting,
+        tool,
+        ruled,
+        rule_check,
     };
+    session.granted()?;
+    let selection_path = session.selection_path()?;
     if checking {
+        return session.check(&selection_path);
+    }
+    let lock_dir = state.join("capture-audio");
+    platform::create_private_dir(&lock_dir).map_err(|e| format!("{}: {e}", lock_dir.display()))?;
+    if let Some(options) = selection_options {
+        return session.select(options, &selection_path);
+    }
+    let _lock = match session.device_lock(&lock_dir)? {
+        Ok(guard) => guard,
+        Err(busy) => return Ok(busy),
+    };
+    session.segment(expected_authorization, &selection_path)
+}
+
+impl Session<'_> {
+    /// Refuses what the event's grant does not give this command.
+    fn granted(&self) -> Result<(), crate::CptError> {
+        let Call { camera, .. } = self.call;
+        let Mode { playing, stream_probe, recording, .. } = self.mode;
+        let Session { grant, label, stream_tail, .. } = *self;
+        let Request { streaming, checking, replay, destination, .. } = self.request;
+        if playing && (camera || !grant.playback) {
+            return Err("this event does not have an audio playback grant".into());
+        }
+        if (streaming || stream_probe || (checking && replay.is_none())) && (camera || !grant.stream) {
+            return Err("this event does not have an audio stream grant (set stream = true on its grant)".into());
+        }
+        if (streaming || (checking && replay.is_none()))
+            && grant.stream_tail_seconds.is_some()
+            && !(2..(grant.end_unix - grant.start_unix) as u32).contains(&stream_tail)
+        {
+            return Err("stream_tail_seconds must be at least 2 and shorter than the event grant".into());
+        }
+        if camera && !grant.camera {
+            return Err("this event does not have a camera grant (set camera = true on its grant)".into());
+        }
+        if recording.is_some() && !(if camera { grant.camera_video } else { grant.window_video }) {
+            return Err(format!("continuous recording requires {}_video = true on this event grant", if camera { "camera" } else { "window" }).into());
+        }
+        if !destination_allowed(destination, grant, label) {
+            return Err("audio destination must be an exact host allowed by both the event and compartment".into());
+        }
+        Ok(())
+    }
+
+    /// Where the event's selected devices are kept.
+    fn selection_path(&self) -> Result<PathBuf, crate::CptError> {
+        let Call { state, place, camera, .. } = self.call;
+        let Mode { native, native_selection, native_stream, stream_probe, .. } = self.mode;
+        let Request { event, checking, .. } = self.request;
+        let identity = serde_json::to_vec(&(&place.root, &place.compartment, event)).map_err(|e| e.to_string())?;
+        let tag = if camera {
+            "-camera"
+        } else if native_selection || native_stream || stream_probe || (native && checking) {
+            "-cpal"
+        } else {
+            ""
+        };
+        let selection_path = state.join("capture-audio").join(format!("{}{tag}.json", audit::sha256_hex(&identity)));
+        Ok(selection_path)
+    }
+
+    /// `check-stream`, `begin-stream`, `check-replay`, `begin-replay`: whether a continuous
+    /// stream or replay is authorized now, and the invocation it runs under.
+    fn check(&self, selection_path: &Path) -> Result<Value, crate::CptError> {
+        let Call { state, place, args, camera, .. } = self.call;
+        let Mode { native, .. } = self.mode;
+        let Session { reg, selection_reg, backend, devices, grant, stream_tail, .. } = *self;
+        let Request { requested_invocation, replay, event, destination, .. } = self.request;
         let now = crate::clock::now_unix();
         let operation = if replay.is_some() { crate::capture_io::REPLAY } else { crate::capture_io::LIVE };
         let mut replay_file = None;
@@ -1152,7 +1413,7 @@ pub fn run(
             response["playback_granted"] = json!(grant.playback);
             response["playback_backend"] = json!(backend.playback_output.backend_name());
             if let ["check-stream", _, "--track", track] = args {
-                let selection = load_selection()?.ok_or(if native {
+                let selection = read_selection(selection_path, selection_reg)?.ok_or(if native {
                     "select CPAL inputs with capture-audio select <event> --stream <mic> [<loopback>]"
                 } else {
                     "select both audio devices with capture-audio select <event> <mic> <loopback>"
@@ -1169,23 +1430,20 @@ pub fn run(
         if let Some(opened) = invocation.take() {
             response["invocation"] = json!(opened.id);
         }
-        return Ok(response);
+        Ok(response)
     }
-    let tool = if window {
-        "cpt capture-window"
-    } else if camera {
-        "cpt capture-camera"
-    } else {
-        "cpt capture-audio"
-    };
-    let lock_dir = state.join("capture-audio");
-    platform::create_private_dir(&lock_dir).map_err(|e| format!("{}: {e}", lock_dir.display()))?;
-    if let Some(options) = selection_options {
+
+    /// `select`: binds the event to the devices the person names.
+    fn select(&self, options: &[&str], selection_path: &Path) -> Result<Value, crate::CptError> {
+        let Call { place, camera, .. } = self.call;
+        let Mode { native_selection, .. } = self.mode;
+        let Request { event, .. } = self.request;
+        let Session { selection_reg, devices, grant, tool, .. } = *self;
         if crate::clock::now_unix() >= grant.end_unix {
             return Err("the recording grant has already ended".into());
         }
         let inputs = if native_selection { devices()?.native_inputs()? } else { devices()?.devices(camera)? };
-        let mut selected = Selection { registration: selection_reg.clone(), microphone: None, loopback: None, camera: None };
+        let mut selected = Selection { registration: selection_reg.to_owned(), microphone: None, loopback: None, camera: None };
         if camera {
             let lens = match options {
                 [] => {
@@ -1236,114 +1494,151 @@ pub fn run(
             &json!({"tool":tool,"event":"capture-device-selected",
             "event_id":event,"compartment":place.compartment,"selection_sha256":audit::sha256_hex(&serde_json::to_vec(&value).map_err(|e| e.to_string())?)}),
         )?;
-        crate::channel::write_json(&selection_path, &value)?;
-        return Ok(response);
+        crate::channel::write_json(selection_path, &value)?;
+        Ok(response)
     }
-    let _lock = if camera {
-        let owner = format!("{} ({tool} {event})", place.compartment);
-        match crate::device::try_lock_with(state, "camera", &owner)? {
-            Some(guard) => guard,
-            None => {
-                let holder = crate::device::holder(state, "camera");
-                if recording.is_some() {
-                    let who = holder.as_deref().unwrap_or("another caller");
-                    return Err(format!("camera is busy ({who}). Wait for the current capture to finish").into());
+
+    /// The lock of the device the command uses. Err: the answer when another caller holds it
+    /// and the command only reports that (`busy`).
+    fn device_lock(&self, lock_dir: &Path) -> Result<Result<platform::Locked, Value>, crate::CptError> {
+        let Call { state, place, camera, window, .. } = self.call;
+        let Mode { playing, recording, .. } = self.mode;
+        let Request { event, streaming, .. } = self.request;
+        let Session { tool, .. } = *self;
+        let lock = if camera {
+            let owner = format!("{} ({tool} {event})", place.compartment);
+            match crate::device::try_lock_with(state, "camera", &owner)? {
+                Some(guard) => guard,
+                None => {
+                    let holder = crate::device::holder(state, "camera");
+                    if recording.is_some() {
+                        let who = holder.as_deref().unwrap_or("another caller");
+                        return Err(format!("camera is busy ({who}). Wait for the current capture to finish").into());
+                    }
+                    return Ok(Err(json!({"event":event,"status":"busy","usable":false,"holder":holder})));
                 }
-                return Ok(json!({"event":event,"status":"busy","usable":false,"holder":holder}));
+            }
+        } else {
+            let lock_name = if playing {
+                "playback.lock"
+            } else if window {
+                "window.lock"
+            } else {
+                "capture.lock"
+            };
+            match platform::try_lock_file(&lock_dir.join(lock_name))? {
+                Some(guard) => guard,
+                None => {
+                    if recording.is_some() {
+                        return Err("window capture is busy. Wait for the current capture to finish".into());
+                    }
+                    if streaming || playing {
+                        return Err("audio device is busy".into());
+                    }
+                    return Ok(Err(json!({"event":event,"status":"busy","usable":false})));
+                }
+            }
+        };
+        Ok(Ok(lock))
+    }
+
+    /// Everything that opens a device, under the device's lock: the slot the grant gives now,
+    /// where its files go, then the segment (see [`Segment::record`]).
+    fn segment(&self, expected_authorization: Option<Authorization>, selection_path: &Path) -> Result<Value, crate::CptError> {
+        let Call { state, place, camera, window, .. } = self.call;
+        let Mode { playing, stream_probe, recording, .. } = self.mode;
+        let Session { reg, selection_reg, settings, grant, snapshotting, .. } = *self;
+        let Request { streaming, after_window, event, probe, destination, .. } = self.request;
+        let now = crate::clock::now_unix();
+        let (slot, end) =
+            if streaming || playing || stream_probe || recording.is_some() { event_window(grant, now)? } else { limit(grant, settings.segment_seconds, now)? };
+        if after_window.is_some_and(|confirmed| confirmed != slot) {
+            return Ok(json!({"event":event,"status":"window-not-confirmed","slot":slot}));
+        }
+        if let Some((expected_slot, expected_end, expected_registration, _)) = expected_authorization {
+            if (expected_slot, expected_end, expected_registration) != (slot, end, reg.sha256.as_str()) {
+                return Err("capture authorization changed before the device opened".into());
             }
         }
-    } else {
-        let lock_name = if playing {
-            "playback.lock"
-        } else if window {
-            "window.lock"
+        let continuous_invocation = expected_authorization.and_then(|(_, _, _, invocation)| invocation).map(str::to_owned);
+        if let Some(id) = &continuous_invocation {
+            crate::capture_io::validate(
+                state,
+                &place.root,
+                place.compartment.as_str(),
+                event,
+                crate::capture_io::LIVE,
+                destination,
+                None,
+                streaming,
+                slot,
+                end,
+                &reg.sha256,
+                id,
+            )?;
+        }
+        let targets = if probe || streaming || playing || recording.is_some() || snapshotting {
+            None
         } else {
-            "capture.lock"
-        };
-        match platform::try_lock_file(&lock_dir.join(lock_name))? {
-            Some(guard) => guard,
-            None => {
-                if recording.is_some() {
-                    return Err("window capture is busy. Wait for the current capture to finish".into());
-                }
-                if streaming || playing {
-                    return Err("audio device is busy".into());
-                }
-                return Ok(json!({"event":event,"status":"busy","usable":false}));
+            let directory = output_directory(place, &settings.output)?;
+            let names: Vec<(Option<&str>, String)> = if camera {
+                vec![(None, Artifact::Camera.file_name(event, slot, None))]
+            } else if window {
+                vec![(None, Artifact::Window.file_name(event, slot, None))]
+            } else if settings.tracks == Tracks::Split {
+                TRACKS.map(|track| (Some(track), Artifact::Audio.file_name(event, slot, Some(track)))).into()
+            } else {
+                vec![(None, Artifact::Audio.file_name(event, slot, None))]
+            };
+            let targets: Vec<_> = names.into_iter().map(|(track, name)| (track, directory.join(name))).collect();
+            if targets.iter().any(|(_, target)| target.symlink_metadata().is_ok()) {
+                return Ok(json!({"event":event,"status":"already-present","slot":slot}));
             }
-        }
-    };
-    let now = crate::clock::now_unix();
-    let (slot, end) =
-        if streaming || playing || stream_probe || recording.is_some() { event_window(grant, now)? } else { limit(grant, settings.segment_seconds, now)? };
-    if after_window.is_some_and(|confirmed| confirmed != slot) {
-        return Ok(json!({"event":event,"status":"window-not-confirmed","slot":slot}));
-    }
-    if let Some((expected_slot, expected_end, expected_registration, _)) = expected_authorization {
-        if (expected_slot, expected_end, expected_registration) != (slot, end, reg.sha256.as_str()) {
-            return Err("capture authorization changed before the device opened".into());
-        }
-    }
-    let continuous_invocation = expected_authorization.and_then(|(_, _, _, invocation)| invocation).map(str::to_owned);
-    if let Some(id) = &continuous_invocation {
-        crate::capture_io::validate(
-            state,
-            &place.root,
-            place.compartment.as_str(),
-            event,
-            crate::capture_io::LIVE,
-            destination,
-            None,
-            streaming,
-            slot,
-            end,
-            &reg.sha256,
-            id,
-        )?;
-    }
-    let targets = if probe || streaming || playing || recording.is_some() || snapshotting {
-        None
-    } else {
-        let directory = output_directory(place, &settings.output)?;
-        let names: Vec<(Option<&str>, String)> = if camera {
-            vec![(None, Artifact::Camera.file_name(event, slot, None))]
-        } else if window {
-            vec![(None, Artifact::Window.file_name(event, slot, None))]
-        } else if settings.tracks == Tracks::Split {
-            TRACKS.map(|track| (Some(track), Artifact::Audio.file_name(event, slot, Some(track)))).into()
-        } else {
-            vec![(None, Artifact::Audio.file_name(event, slot, None))]
+
+            Some(targets)
         };
-        let targets: Vec<_> = names.into_iter().map(|(track, name)| (track, directory.join(name))).collect();
-        if targets.iter().any(|(_, target)| target.symlink_metadata().is_ok()) {
-            return Ok(json!({"event":event,"status":"already-present","slot":slot}));
+        let target = targets.as_ref().map(|targets| targets[0].1.clone());
+
+        let chosen = if window || playing { None } else { read_selection(selection_path, selection_reg)? };
+        let default_camera_selector = chosen.as_ref().and_then(|choice| choice.camera.as_ref()).or(settings.camera.as_ref());
+        if crate::autonomy::held(state, &[format!("compartment:{}", place.compartment)])?.is_some() {
+            return Err("the recording compartment is held".into());
         }
+        if stopped(state, place, event)? {
+            return Err(format!("recording of {event} was stopped (cpt capture-audio stop or done); it stays stopped until the event is over").into());
+        }
+        let now = crate::clock::now_unix();
+        let remaining = end - now;
+        if remaining < if playing { 1 } else { 3 } || now < slot {
+            return Err("not enough time remains in this authorized recording segment".into());
+        }
+        let scope = [format!("compartment:{}", place.compartment)];
+        let rule_checked = std::cell::Cell::new(None::<std::time::Instant>);
+        Segment { session: self, slot, end, continuous_invocation, scope, rule_checked }.record(targets, target, &chosen, default_camera_selector)
+    }
+}
 
-        Some(targets)
-    };
-    let target = targets.as_ref().map(|targets| targets[0].1.clone());
+/// A slot of an event's grant, authorized at its start, with the device's lock held.
+struct Segment<'s, 'a> {
+    session: &'s Session<'a>,
+    slot: i64,
+    end: i64,
+    continuous_invocation: Option<String>,
+    scope: [String; 1],
+    /// A rule's recording goes on only while the rule may (live, no hold on it, its decision
+    /// or its source, no Cedar forbid): checked as at a segment's start, at most once a second
+    /// (it reads the policy), so a hold or a forbid stops the segment, not only the next one.
+    rule_checked: std::cell::Cell<Option<std::time::Instant>>,
+}
 
-    let chosen = if window || playing { None } else { load_selection()? };
-    let default_camera_selector = chosen.as_ref().and_then(|choice| choice.camera.as_ref()).or(settings.camera.as_ref());
-    if crate::autonomy::held(state, &[format!("compartment:{}", place.compartment)])?.is_some() {
-        return Err("the recording compartment is held".into());
-    }
-    if stopped(state, place, event)? {
-        return Err(format!("recording of {event} was stopped (cpt capture-audio stop or done); it stays stopped until the event is over").into());
-    }
-    let now = crate::clock::now_unix();
-    let remaining = end - now;
-    if remaining < if playing { 1 } else { 3 } || now < slot {
-        return Err("not enough time remains in this authorized recording segment".into());
-    }
-    let scope = [format!("compartment:{}", place.compartment)];
-    // A rule's recording goes on only while the rule may (live, no hold on it, its decision
-    // or its source, no Cedar forbid): checked as at a segment's start, at most once a second
-    // (it reads the policy), so a hold or a forbid stops the segment, not only the next one.
-    let rule_checked = std::cell::Cell::new(None::<std::time::Instant>);
-    // What keeps a segment authorized while it runs. A stop (`cpt capture-audio stop` or
-    // `done`) is not among them: it closes the segment, keeping what it recorded until then.
-    let running = || -> Result<(), String> {
+impl Segment<'_, '_> {
+    /// What keeps a segment authorized while it runs. A stop (`cpt capture-audio stop` or
+    /// `done`) is not among them: it closes the segment, keeping what it recorded until then.
+    fn running(&self) -> Result<(), String> {
+        let Call { config, state, place, .. } = self.session.call;
+        let Request { streaming, event, destination, .. } = self.session.request;
+        let Session { reg, grant, ref rule_check, .. } = *self.session;
+        let Segment { slot, end, ref continuous_invocation, ref scope, ref rule_checked, .. } = *self;
         let current = crate::locate::locate(&place.dir, &place.dir)?;
         if current.location.root() != Some(place.root.as_path()) {
             return Err("capture tree changed".into());
@@ -1353,9 +1648,9 @@ pub fn run(
         };
         if !crate::expiry::open_now(&place.root, &label)?
             || label.compartment != place.compartment
-            || !destination_allowed(&label)
+            || !destination_allowed(destination, grant, &label)
             || !(slot..end).contains(&crate::clock::now_unix())
-            || crate::autonomy::held(state, &scope)?.is_some()
+            || crate::autonomy::held(state, scope)?.is_some()
             || store::registered(config, "media")?.sha256 != reg.sha256
         {
             return Err("capture authorization expired or was revoked".into());
@@ -1384,43 +1679,101 @@ pub fn run(
             }
         }
         Ok(())
-    };
-    let authorize = || -> Result<(), String> {
-        running()?;
+    }
+
+    fn authorize(&self) -> Result<(), String> {
+        let Call { state, place, .. } = self.session.call;
+        let Request { event, .. } = self.session.request;
+        self.running()?;
         if stopped(state, place, event)? {
             return Err("capture authorization expired or was revoked".into());
         }
         Ok(())
-    };
-    // A stop: `cpt capture-audio stop` or `done`, or a signal once the branch listens
-    // (`interrupt::listen`). It closes what is being recorded and keeps it.
-    let stop_now = || -> Result<bool, String> { Ok(crate::interrupt::by().is_some() || stopped(state, place, event)?) };
-    authorize()?;
-    if after_window.is_some() {
-        let expected = grant.window.as_ref().ok_or("this event does not have a window grant")?;
-        let evidence = capture_evidence(place, grant, &settings, Some((slot, &reg.sha256)))?;
-        let verified = evidence["artifacts"].as_array().is_some_and(|artifacts| artifacts.iter().any(|artifact| artifact["status"] == "verified"));
-        if !verified
-            || !crate::seam::snapshot::confirm_front_window(
-                &expected.app,
-                &expected.title,
-                Duration::from_secs(((end - crate::clock::now_unix()).max(1) as u64).min(3)),
-                &authorize,
-            )?
-        {
-            return Ok(json!({"event":event,"status":"window-not-confirmed","slot":slot}));
-        }
+    }
+
+    /// A stop: `cpt capture-audio stop` or `done`, or a signal once the branch listens
+    /// (`interrupt::listen`). It closes what is being recorded and keeps it.
+    fn stop_now(&self) -> Result<bool, String> {
+        let Call { state, place, .. } = self.session.call;
+        let Request { event, .. } = self.session.request;
+        Ok(crate::interrupt::by().is_some() || stopped(state, place, event)?)
+    }
+
+    /// Authorizes the segment, then does what the command asks of it.
+    fn record(
+        &self,
+        targets: Option<Targets>,
+        target: Option<PathBuf>,
+        chosen: &Option<Selection>,
+        default_camera_selector: Option<&Selector>,
+    ) -> Result<Value, crate::CptError> {
+        let Call { place, .. } = self.session.call;
+        let Mode { playing, stream_probe, recording, .. } = self.session.mode;
+        let Session { reg, settings, devices, grant, window_target, snapshotting, .. } = *self.session;
+        let Request { streaming, after_window, event, probe, .. } = self.session.request;
+        let Segment { slot, end, .. } = *self;
+        let authorize = || self.authorize();
         authorize()?;
+        if after_window.is_some() {
+            let expected = grant.window.as_ref().ok_or("this event does not have a window grant")?;
+            let evidence = capture_evidence(place, grant, settings, Some((slot, &reg.sha256)))?;
+            let verified = evidence["artifacts"].as_array().is_some_and(|artifacts| artifacts.iter().any(|artifact| artifact["status"] == "verified"));
+            if !verified
+                || !crate::seam::snapshot::confirm_front_window(
+                    &expected.app,
+                    &expected.title,
+                    Duration::from_secs(((end - crate::clock::now_unix()).max(1) as u64).min(3)),
+                    &authorize,
+                )?
+            {
+                return Ok(json!({"event":event,"status":"window-not-confirmed","slot":slot}));
+            }
+            authorize()?;
+        }
+        if snapshotting {
+            return Ok(camera_snapshot(place, &reg.sha256, grant, settings, default_camera_selector, &devices, &authorize)?);
+        }
+        if let Some(seconds) = recording {
+            return self.video(seconds, default_camera_selector);
+        }
+        self.start()?;
+
+        let budget = end - crate::clock::now_unix();
+        if budget < if playing { 1 } else { 3 } {
+            return Err("the authorized recording segment is ending".into());
+        }
+        if streaming || playing || stream_probe {
+            return self.stream_or_play(chosen);
+        }
+        let timeout = Duration::from_secs((budget - 1) as u64);
+        if let Some(expected) = window_target {
+            return self.window_still(expected, timeout, target);
+        }
+        let sample = self.sample(timeout, chosen, default_camera_selector);
+        // A segment closed early by a stop is kept: only a revocation discards it.
+        if sample.as_ref().is_ok_and(|(_, details)| details["closed_early"] == true) {
+            self.running()?;
+        } else {
+            authorize()?;
+        }
+        if probe {
+            return self.probe_report(sample);
+        }
+        let (files, details) = sample?;
+        self.keep(files, details, targets)
     }
-    if snapshotting {
-        return Ok(camera_snapshot(place, &reg.sha256, grant, &settings, default_camera_selector, &devices, &authorize)?);
-    }
-    if let Some(seconds) = recording {
-        let devices = crate::seam::media::CaptureDevices::video(config, seams.media.as_ref(), &programs, camera)?;
+
+    /// `record`: continuous video of the camera or the granted window.
+    fn video(&self, seconds: Option<u32>, default_camera_selector: Option<&Selector>) -> Result<Value, crate::CptError> {
+        let Call { config, place, camera, .. } = self.session.call;
+        let Session { reg, settings, programs, seams, grant, window_target, tool, .. } = *self.session;
+        let running = || self.running();
+        let stop_now = || self.stop_now();
+        let devices = crate::seam::media::CaptureDevices::video(config, seams.media.as_ref(), programs, camera)?;
         let context = video::Recording {
             place,
             grant,
-            settings: &settings,
+            settings,
             registration: &reg.sha256,
             devices: &devices,
             window: window_target.map(|target| seams.here("app-window").map(|b| (target, b))).transpose()?,
@@ -1433,27 +1786,40 @@ pub fn run(
         // long), and a push or the encoder's end looks while it waits (seam::video). Of the
         // audio paths only a segment looks (below); streams, playback and probes do not.
         crate::interrupt::listen();
-        return context.record(seconds, &running, &stop_now);
-    }
-    let mut start_row = json!({"tool":tool,"access":if playing {"play"} else {"capture"},"event":if playing {"capture-audio-play-start"} else if streaming {"capture-audio-stream-start"} else if probe {"capture-device-probe-start"} else if camera {"capture-camera-start"} else if window {"capture-window-start"} else {"capture-audio-start"},
-        "event_id":event,"compartment":place.compartment,"slot":slot,"expires":end,"registration_sha256":reg.sha256,"destination":destination});
-    if let Some(start) = &ruled {
-        start_row["by"] = json!(start.by);
-        start_row["rule"] = json!(start.rule);
-    }
-    if let Some(id) = &continuous_invocation {
-        start_row["invocation"] = json!(id);
-    }
-    audit::append(&place.root, &start_row)?;
-    if let (Some(hook), Some(RuleStart { rule: Some(rule), .. })) = (hook, &ruled) {
-        *hook.started.borrow_mut() = Some(rule.clone());
+        context.record(seconds, &running, &stop_now)
     }
 
-    let budget = end - crate::clock::now_unix();
-    if budget < if playing { 1 } else { 3 } {
-        return Err("the authorized recording segment is ending".into());
+    /// The start row of what opens a device, and the rule's breaker told that it did.
+    fn start(&self) -> Result<(), crate::CptError> {
+        let Call { place, camera, window, hook, .. } = self.session.call;
+        let Mode { playing, .. } = self.session.mode;
+        let Session { reg, tool, ref ruled, .. } = *self.session;
+        let Request { streaming, event, probe, destination, .. } = self.session.request;
+        let Segment { slot, end, ref continuous_invocation, .. } = *self;
+        let mut start_row = json!({"tool":tool,"access":if playing {"play"} else {"capture"},"event":if playing {"capture-audio-play-start"} else if streaming {"capture-audio-stream-start"} else if probe {"capture-device-probe-start"} else if camera {"capture-camera-start"} else if window {"capture-window-start"} else {"capture-audio-start"},
+            "event_id":event,"compartment":place.compartment,"slot":slot,"expires":end,"registration_sha256":reg.sha256,"destination":destination});
+        if let Some(start) = &ruled {
+            start_row["by"] = json!(start.by);
+            start_row["rule"] = json!(start.rule);
+        }
+        if let Some(id) = &continuous_invocation {
+            start_row["invocation"] = json!(id);
+        }
+        audit::append(&place.root, &start_row)?;
+        if let (Some(hook), Some(RuleStart { rule: Some(rule), .. })) = (hook, &ruled) {
+            *hook.started.borrow_mut() = Some(rule.clone());
+        }
+        Ok(())
     }
-    if streaming || playing || stream_probe {
+
+    /// `stream`, `stream-mono`, `play*` and the stream probe: nothing is kept.
+    fn stream_or_play(&self, chosen: &Option<Selection>) -> Result<Value, crate::CptError> {
+        let Call { place, args, .. } = self.session.call;
+        let Mode { controlled_playback, playing, native, stream_probe, .. } = self.session.mode;
+        let Session { backend, devices, stream_tail, tool, .. } = *self.session;
+        let Request { streaming, mono, event, .. } = self.session.request;
+        let Segment { slot, end, ref continuous_invocation, .. } = *self;
+        let authorize = || self.authorize();
         let mut capture = None;
         let devices = devices()?;
         authorize()?;
@@ -1558,10 +1924,16 @@ pub fn run(
         if let Some(stats) = playback {
             report["playback"] = stats;
         }
-        return Ok(report);
+        Ok(report)
     }
-    let timeout = Duration::from_secs((budget - 1) as u64);
-    if let Some(expected) = window_target {
+
+    /// `capture-window capture`: one picture of the granted window, when it is in front.
+    fn window_still(&self, expected: &WindowTarget, timeout: Duration, target: Option<PathBuf>) -> Result<Value, crate::CptError> {
+        let Call { place, .. } = self.session.call;
+        let Request { event, .. } = self.session.request;
+        let Session { reg, .. } = *self.session;
+        let slot = self.slot;
+        let authorize = || self.authorize();
         let shot = crate::seam::snapshot::capture_front_window(&expected.app, &expected.title, timeout.min(Duration::from_secs(6)), &authorize)?;
         let Some(shot) = shot else {
             return Ok(json!({"event":event,"status":"window-mismatch","slot":slot}));
@@ -1579,11 +1951,18 @@ pub fn run(
             "event_id":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash,
             "registration_sha256":reg.sha256}),
         )?;
-        return Ok(json!({"event":event,"status":"recorded","slot":slot,"path":target,"sha256":hash}));
+        Ok(json!({"event":event,"status":"recorded","slot":slot,"path":target,"sha256":hash}))
     }
-    // What a segment keeps: its files (the track each holds, if one) and what it reports.
-    type Files = Vec<(Option<&'static str>, Vec<u8>)>;
-    let sample = (|| -> Result<(Files, Value), String> {
+
+    /// What the devices give for this segment: a camera frame, or the two audio inputs.
+    fn sample(&self, timeout: Duration, chosen: &Option<Selection>, default_camera_selector: Option<&Selector>) -> Result<(Files, Value), String> {
+        let Call { place, camera, .. } = self.session.call;
+        let Request { event, probe, .. } = self.session.request;
+        let Session { settings, devices, tool, .. } = *self.session;
+        let Segment { slot, end, .. } = *self;
+        let authorize = || self.authorize();
+        let running = || self.running();
+        let stop_now = || self.stop_now();
         let devices = devices()?;
         let inputs = devices.devices(camera)?;
         let budget = end - crate::clock::now_unix();
@@ -1697,14 +2076,14 @@ pub fn run(
             }
             Ok((files, details))
         }
-    })();
-    // A segment closed early by a stop is kept: only a revocation discards it.
-    if sample.as_ref().is_ok_and(|(_, details)| details["closed_early"] == true) {
-        running()?;
-    } else {
-        authorize()?;
     }
-    if probe {
+
+    /// `probe`: whether the devices gave a signal; nothing is kept.
+    fn probe_report(&self, sample: Result<(Files, Value), String>) -> Result<Value, crate::CptError> {
+        let Call { place, camera, .. } = self.session.call;
+        let Request { event, .. } = self.session.request;
+        let Session { tool, .. } = *self.session;
+        let slot = self.slot;
         let mut report = match sample {
             Ok((_, mut details)) => {
                 let microphone_signal = details["peak_pcm"]["microphone"].as_u64().is_some_and(|peak| peak > 0);
@@ -1726,53 +2105,60 @@ pub fn run(
             &json!({"tool":tool,"access":"capture","event":"capture-device-probe",
             "event_id":event,"compartment":place.compartment,"slot":slot,"status":report["status"],"saved":false}),
         )?;
-        return Ok(report);
+        Ok(report)
     }
-    let (files, mut details) = sample?;
-    details["event"] = json!(event);
-    details["slot"] = json!(slot);
-    if files.is_empty() {
-        // Stopped before a whole frame was recorded: nothing to keep.
-        details["status"] = json!("stopped");
-        return Ok(details);
-    }
-    let targets = targets.ok_or("missing capture destination")?;
-    if targets.len() != files.len() {
-        return Err("the capture's files do not match its destinations".into());
-    }
-    let mut kept = Vec::new();
-    for ((track, bytes), (_, target)) in files.iter().zip(&targets) {
-        let hash = audit::sha256_hex(bytes);
-        platform::publish_new_work_file(&place.root, target, bytes).map_err(|e| e.to_string())?;
-        let mut row = json!({"tool":tool,"access":"write","event":if camera {Artifact::Camera} else {Artifact::Audio}.event(),
-            "event_id":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash});
-        if !camera {
-            row["capture_requested_unix_ms"] = details["capture_requested_unix_ms"].clone();
-            row["frames"] = details["frames"].clone();
-            if details["closed_early"] == true {
-                row["closed_early"] = json!(true);
-            }
-        } else {
-            for key in ["width", "height"] {
-                if !details[key].is_null() {
-                    row[key] = details[key].clone();
+
+    /// Publishes the segment's files, each with its audit row.
+    fn keep(&self, files: Files, mut details: Value, targets: Option<Targets>) -> Result<Value, crate::CptError> {
+        let Call { place, camera, .. } = self.session.call;
+        let Request { event, .. } = self.session.request;
+        let Session { tool, .. } = *self.session;
+        let slot = self.slot;
+        details["event"] = json!(event);
+        details["slot"] = json!(slot);
+        if files.is_empty() {
+            // Stopped before a whole frame was recorded: nothing to keep.
+            details["status"] = json!("stopped");
+            return Ok(details);
+        }
+        let targets = targets.ok_or("missing capture destination")?;
+        if targets.len() != files.len() {
+            return Err("the capture's files do not match its destinations".into());
+        }
+        let mut kept = Vec::new();
+        for ((track, bytes), (_, target)) in files.iter().zip(&targets) {
+            let hash = audit::sha256_hex(bytes);
+            platform::publish_new_work_file(&place.root, target, bytes).map_err(|e| e.to_string())?;
+            let mut row = json!({"tool":tool,"access":"write","event":if camera {Artifact::Camera} else {Artifact::Audio}.event(),
+                "event_id":event,"compartment":place.compartment,"slot":slot,"path":target,"sha256":hash});
+            if !camera {
+                row["capture_requested_unix_ms"] = details["capture_requested_unix_ms"].clone();
+                row["frames"] = details["frames"].clone();
+                if details["closed_early"] == true {
+                    row["closed_early"] = json!(true);
+                }
+            } else {
+                for key in ["width", "height"] {
+                    if !details[key].is_null() {
+                        row[key] = details[key].clone();
+                    }
                 }
             }
+            if let Some(track) = track {
+                row["track"] = json!(track);
+            }
+            audit::append(&place.root, &row)?;
+            kept.push(json!({"track":track,"path":target,"sha256":hash}));
         }
-        if let Some(track) = track {
-            row["track"] = json!(track);
+        details["status"] = json!("recorded");
+        if let [only] = kept.as_slice() {
+            details["path"] = only["path"].clone();
+            details["sha256"] = only["sha256"].clone();
+        } else {
+            details["files"] = json!(kept);
         }
-        audit::append(&place.root, &row)?;
-        kept.push(json!({"track":track,"path":target,"sha256":hash}));
+        Ok(details)
     }
-    details["status"] = json!("recorded");
-    if let [only] = kept.as_slice() {
-        details["path"] = only["path"].clone();
-        details["sha256"] = only["sha256"].clone();
-    } else {
-        details["files"] = json!(kept);
-    }
-    Ok(details)
 }
 
 /// `cpt capture-audio screen <event> [--app <id>] [--title <text>]`: one picture of the

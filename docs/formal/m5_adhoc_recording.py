@@ -1,4 +1,4 @@
-"""M5: ad hoc recordings (src/capture.rs start_adhoc / run / stop, src/cli/decide.rs adhoc_start).
+"""M5: ad hoc recordings (src/capture.rs start_adhoc / run, find_grant, Session::segment / stop, src/cli/decide.rs adhoc_start).
 
 A meeting no calendar scheduled and no grant names is started now, `cpt capture-audio start
 <event> [--minutes M]`, and each segment is `cpt capture-audio capture <event>` (a tick).
