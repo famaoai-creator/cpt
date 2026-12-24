@@ -2,5 +2,5 @@
 schema = "cpt.start/1"
 title = { ja = "予定された会議を自動で議事録にする", en = "Turn scheduled meetings into minutes" }
 gives = { ja = "予定表から録音、文字起こし、議事録まで", en = "From the calendar to the recording, transcript and minutes" }
-words = ["会議を録音", "自動で議事録", "会議の自動", "record meetings"]
+words = ["オンライン会議に参加", "会議に参加", "会議を録音", "自動で議事録", "会議の自動", "record meetings"]
 setup = { ja = "予定表の接続と録音の許可が要ります。手順は次の説明にあります。", en = "It needs your calendar and leave to record: the steps are in the guide below." }

@@ -392,9 +392,18 @@ pub fn active_launch_pids(state: &Path) -> Result<Vec<u32>, String> {
     Ok(pids)
 }
 
+/// Serialize session admission with the last running-session check and
+/// deletion of memory. The lock is per tree and compartment.
+pub(crate) fn admission_lock(root: &Path, id: &CompartmentId) -> Result<crate::platform::Locked, String> {
+    let dir = root.join(audit::AUDIT_DIR);
+    fs::create_dir_all(&dir).map_err(cpt_client::files::failed("create", &dir))?;
+    crate::platform::queued_lock_file(&dir.join(format!("admit-{}.lock", audit::sha256_hex(id.as_str().as_bytes()))))
+}
+
 /// [`start`], with more about the launch (its agent, the agent's folder, model and effort:
 /// what [`crate::usage`] reads later).
 pub fn start_with(root: &Path, id: &CompartmentId, run: &str, llm: &str, pid: u32, more: serde_json::Map<String, serde_json::Value>) -> Result<(), String> {
+    let _admission = admission_lock(root, id)?;
     let mut e = json!({ "tool": "cpt run", "access": "session", "event": "start", "compartment": id, "run": run, "llm": llm, "pid": pid,
                         "pid_started": process_started(pid) });
     if let serde_json::Value::Object(m) = &mut e {
@@ -1025,6 +1034,28 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn memory_guard_delays_session_start() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+        let root = tempfile::tempdir().unwrap();
+        let id = CompartmentId::new("company-b").unwrap();
+        let guard = admission_lock(root.path(), &id).unwrap();
+        std::thread::scope(|scope| {
+            let (tx, rx) = mpsc::channel();
+            let path = root.path();
+            scope.spawn(move || {
+                tx.send(()).unwrap();
+                start(path, &id, "run-1", "claude", std::process::id()).unwrap();
+                tx.send(()).unwrap();
+            });
+            rx.recv().unwrap();
+            assert_eq!(rx.recv_timeout(Duration::from_millis(100)), Err(mpsc::RecvTimeoutError::Timeout));
+            drop(guard);
+            rx.recv_timeout(Duration::from_secs(10)).unwrap();
+        });
+    }
 
     /// A peer caught between its launch record and its move into a group of its own heads
     /// no group by its pid yet: the group signal alone cannot reach it, so the process

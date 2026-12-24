@@ -1,0 +1,28 @@
+# 任せる判断の見本です。<config>/autonomy.toml に写して、owner を自分にします（docs/reference/autonomy.md）。
+# 任せるのは「確認役が ok と言った伝票の受理」と「懸念の差し戻し」だけです。最初は影モード（shadow）で
+# 自分の判断と合うかを見て、cpt autonomy digest で確かめてから live にします。
+# 規則で受理しても、金額と日付が元の書類にない伝票は office take が断ります。
+# 見積・請求の送付、予定の作成、支払いはここに入れていません（支払いは規則では答えられません）。
+owner = "自分の名前"
+tz = "Asia/Tokyo"
+
+[[rule]]
+decision = "accept"
+compartment = "studio"
+recipe = "office"
+mode = "shadow"
+advice = "ok"
+daily = 30
+sample = 0.1
+
+[[rule]]
+decision = "rework"
+compartment = "studio"
+recipe = "office"
+mode = "shadow"
+daily = 30
+sample = 0
+
+[breaker]
+failures = 3
+disagreements = 1

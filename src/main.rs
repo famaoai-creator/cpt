@@ -19,7 +19,9 @@ First time? cpt guide                inspect setup and see the next step (no age
 
 What waits on you, and answering it:
   cpt queue                          everything that waits on you, in one list
-  cpt queue answer <q> <word> [note] answer one (deliver | withdraw | pass | keep | accept | send ...)
+  cpt queue answer <q> <word> [--remember once|task|connection|always] [note]
+                                     answer one (deliver | withdraw | pass | keep | accept | send ...);
+                                     --remember writes a live rule that decides like this from now on
   cpt autonomy digest                what rules decided for you, and what they would have
 What is in motion:
   cpt matter list                    matters, the state each is in, what each waits for
@@ -299,6 +301,9 @@ Outside sessions (sessions cannot grant themselves authority):
   A person can reserve a question. Person-only actions require a terminal.
   A forbidden action cannot be delegated. See Autonomy.
   cpt close <compartment> [--delete-data]  remove its memory and credentials (and data); keep the label
+  cpt memory [<compartment>] [--about <text>]    what its agents remember (notes, transcripts, knowledge)
+  cpt memory forget <compartment> --file <unit>... | --about <text>
+                                                forget memory units, recorded before they go [person or memory rule]
   cpt share <file in out/> <compartment>   show an accepted result to another compartment (share/<it>/)
   cpt handover plan <compartment> <place>  what a bundle to the label's [handover.<place>] would hold, and what stays
   cpt handover pack <compartment> <place>  make the bundle there (a person, or a handover rule with its keys)
@@ -364,6 +369,10 @@ Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shad
   cpt autonomy digest [--since 24h|7d|<day>] what rules decided (default: the last 24 hours), shadow
                                            agreement, holds, samples waiting: for watching from the loop
   cpt autonomy samples                     sampled decisions waiting for your check
+  cpt autonomy allow <decision> [--compartment <c>] [--recipe <r>] [--source <s>] [--advice ok|any]
+                                           [--to <dest>]... [--tool <t>]... [--what <op>]... [--key <role>]...
+                                           [--hours <hh:mm-hh:mm>] [--daily <n>] [--sample <f>] [--live] [--irreversible]
+                                           write one rule into the policy (shadow unless --live)  [person]
   cpt autonomy doubtful [<dir>]            doubtful decisions from the audit log (a key did not say OK
                                            and it went ahead, keys disagreed, ...; cpt tells of new
                                            ones at once) and how doubtful.toml applies
@@ -382,9 +391,9 @@ Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shad
 The audit log:
   cpt audit snapshot                       inspect the tree and audit chain without repair or probes
   cpt audit verify [<dir>]                 recompute the whole chain, rebuild the index (exit 1 = broken)
-  cpt audit show [--agreement <id>] [--run <id>] [--tool <name>] [--denied] [--since YYYY-MM-DD] [-n N] [<dir>]
+  cpt audit show [--agreement <id>] [--compartment <c>] [--run <id>] [--tool <name>] [--denied] [--since YYYY-MM-DD] [-n N] [<dir>]
                                            print lines, those every condition given holds for; --agreement gives
-                                           the disclosure ledger, --run one launch, --tool lines of that tool,
+                                           the disclosure ledger, --compartment one compartment's lines, --run one launch, --tool lines of that tool,
                                            --denied refusals, --since that day (UTC) and later; -n: the last N
                                            of them (100000 at most)
   cpt audit stats [<dir>]                  sizes: lines, segments, the index, launches
@@ -552,6 +561,9 @@ Connections and secrets (what a label's allow can name; connections.toml in cpt'
                                            store (typed, not shown) or remove a compartment's secret, for
                                            its API key (key_secret) or connectors ({secret:<name>})
                                            [person or secret-set or secret-remove rule]
+  cpt secret setup <compartment>           walk through the secrets its allowed connections still
+                                           need, one at a time (typed, not shown; piped as
+                                           name=value lines)
   (secret list also names the secrets the connections a compartment's label allows still need: missing)
 
 Low-level:
@@ -1672,6 +1684,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Ok(ExitCode::SUCCESS)
         }
         ["close", ..] => close_cmd(&a, &cwd, env_session.as_deref()),
+        ["memory", ..] => memory_cmd(&a, &cwd, env_session.as_deref()),
         ["llms", ..] => llms_cmd(&a, &cwd, env_session.as_deref()),
         ["sessions", ..] => sessions_cmd(&a, &cwd, env_session.as_deref()),
         ["handover", rest @ ..] => handover_cmd(rest, &cwd, env_session.as_deref()),

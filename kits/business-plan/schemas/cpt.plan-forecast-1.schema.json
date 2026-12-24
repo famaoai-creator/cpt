@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.plan-forecast/1",
+  "title": "Cash forecast of a business plan",
+  "description": "The months the assumptions lead to, how low the cash goes in each case, and which numbers are guesses. Read by kits/solo-office (books.py plan-check).",
+  "x-owner": "kits/business-plan",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "opening_cash",
+    "months",
+    "cases",
+    "break_even_sales",
+    "sales_to_live_on",
+    "money_needed",
+    "guesses",
+    "notes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.plan-forecast/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "opening_cash": {
+      "type": "integer"
+    },
+    "months": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "month",
+          "sales",
+          "collected",
+          "cash"
+        ],
+        "properties": {
+          "month": {
+            "type": "string"
+          },
+          "sales": {
+            "type": "integer"
+          },
+          "collected": {
+            "type": "integer"
+          },
+          "cash": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "cases": {
+      "type": "object"
+    },
+    "break_even_sales": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "sales_to_live_on": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "money_needed": {
+      "type": "integer"
+    },
+    "guesses": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

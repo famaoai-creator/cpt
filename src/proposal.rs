@@ -32,6 +32,8 @@
 //! `define`, which a rule may take: so this proposal, unlike the others, is applied by the
 //! person or by a live `define` rule for that compartment (`cpt def apply`; the host asks the
 //! rule and passes its `policy:` name), never by a session.
+mod rules;
+
 use crate::label::{CompartmentId, Label, LABEL_FILE};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -111,9 +113,13 @@ struct Store {
     items: Vec<Proposal>,
 }
 
-fn locked<T>(state: &Path, f: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
+fn proposal_lock(state: &Path) -> Result<crate::platform::Locked, String> {
     crate::platform::create_private_dir(state).map_err(|e| format!("{}: {e}", state.display()))?;
-    let _lock = crate::platform::lock_file(&state.join(".proposals.lock"))?;
+    crate::platform::lock_file(&state.join(".proposals.lock"))
+}
+
+fn locked<T>(state: &Path, f: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
+    let _lock = proposal_lock(state)?;
     let p = state.join("proposals.json");
     let mut s: Store = match fs::read_to_string(&p) {
         Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?,
@@ -143,6 +149,7 @@ fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptErr
 
 use cpt_services::proposal::shown_in_full;
 pub use cpt_services::proposal::{changes, MAX_SHOWN};
+pub use rules::{rule_text, rules_fit, write_rule};
 
 /// Add a proposal; reuse only a waiting proposal for the same audited version.
 #[allow(clippy::too_many_arguments)]
@@ -897,6 +904,31 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rule_needs_both_audit_records_and_never_overwrites_a_later_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy");
+        for (fail, concurrent, expected) in
+            [("policy-change-requested", false, "old"), ("policy-changed", false, "old"), ("policy-changed", true, "newer"), ("", false, "new")]
+        {
+            std::fs::write(&path, "old").unwrap();
+            let result = super::rules::commit_rule(&path, "old", "new", serde_json::json!({"rule":"test"}), |e| {
+                if e["event"] == fail {
+                    if concurrent {
+                        std::fs::write(&path, "newer").unwrap();
+                    }
+                    return Err(crate::CptError::audit_log("audit unavailable"));
+                }
+                Ok(())
+            });
+            assert_eq!(result.is_ok(), fail.is_empty());
+            assert_eq!(cpt_client::files::read_text_at_most(&path, 64).unwrap(), expected);
+            if concurrent {
+                assert!(result.unwrap_err().message.contains("may be active"));
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

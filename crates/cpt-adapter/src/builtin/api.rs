@@ -44,6 +44,8 @@ pub const CONFIG_FILE: &str = "agent.json";
 /// Where the agent keeps conversations, and what each used (one [`Usage`] per line).
 pub const CONVERSATIONS: &str = "conversations";
 
+/// Where cpt places the session's skills, in the agent's folder; `cpt agent` reads them there.
+pub const SKILLS: &str = "skills/";
 /// Settings cpt writes.
 const RESERVED: &[&str] = &["hooks", "hook", "servers", "dir", "home", "model", "effort", "tools", "system", "messages"];
 use crate::llm_api::PROTOCOLS;
@@ -70,7 +72,7 @@ impl Adapter for Api {
             cwd_env: None,
             efforts: strings(&["none", "minimal", "low", "medium", "high", "xhigh", "max"]),
             protected: crate::strings(&["agent.json"]),
-            skills: Vec::new(),
+            skills: vec![SKILLS.into()],
             shell_mediated: false,
             probe: Vec::new(),
             own_env: Vec::new(),

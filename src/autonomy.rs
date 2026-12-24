@@ -20,7 +20,8 @@
 //!                            # | tools | schedule | new | close | secret-remove | capture
 //!                            # | send | act | answer | agenda | knowledge | label | define
 //!                            # | record | config | unhold | secret-set | filter | move
-//!                            # | decisions | console | update (every decision but NEVER's)
+//!                            # | decisions | console | update | publish | memory
+//!                            # (every decision but NEVER's)
 //! compartment = "company-b"  # or "*"
 //! recipe = "digest"          # accept/rework: only works of this recipe
 //! mode = "live"              # shadow (the default) | live
@@ -101,6 +102,7 @@ pub const DELEGABLE: &[&str] = &[
     "console",
     "update",
     "publish",
+    "memory",
 ];
 /// record: the most a rule may start before an event's scheduled start, after it, and
 /// record past its scheduled end (minutes); the most events a day it may start.

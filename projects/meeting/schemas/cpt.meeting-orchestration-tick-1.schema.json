@@ -20,6 +20,7 @@
           "event": {"type": "string"},
           "status": {"type": "string"},
           "capture": {"type": "object"},
+          "join": {"type": "object", "description": "the meeting's link: due, opened, already-opened, no-link, refused or failed"},
           "transcript": {"type": "object"},
           "intake": {"type": "object"},
           "error": {"type": "string"}

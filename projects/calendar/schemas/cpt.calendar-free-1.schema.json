@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.calendar-free/1",
+  "title": "Free times in a calendar",
+  "description": "Times free to offer for a meeting, found by projects/calendar's find_free. Read by kits/solo-office.",
+  "x-owner": "projects/calendar",
+  "type": "object",
+  "required": [
+    "schema",
+    "provider",
+    "generated_at_unix",
+    "calendar_id",
+    "time_zone",
+    "slots"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.calendar-free/1"
+    },
+    "provider": {
+      "type": "string"
+    },
+    "generated_at_unix": {
+      "type": "integer"
+    },
+    "calendar_id": {
+      "type": "string"
+    },
+    "time_zone": {
+      "type": "string"
+    },
+    "slots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "start_unix",
+          "end_unix",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "start_unix": {
+            "type": "integer"
+          },
+          "end_unix": {
+            "type": "integer"
+          },
+          "start": {
+            "type": "string"
+          },
+          "end": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

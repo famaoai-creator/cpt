@@ -663,6 +663,7 @@ pub const MAX_SHOWN: usize = 100_000;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Only {
     agreement: Option<String>,
+    compartment: Option<crate::CompartmentId>,
     run: Option<String>,
     tool: Option<String>,
     denied: bool,
@@ -673,6 +674,12 @@ impl Only {
     /// The lines of one agreement (its disclosure ledger).
     pub fn agreement(mut self, id: &str) -> Only {
         self.agreement = Some(id.to_owned());
+        self
+    }
+
+    /// The lines of one compartment.
+    pub fn compartment(mut self, id: crate::CompartmentId) -> Only {
+        self.compartment = Some(id);
         self
     }
 
@@ -709,6 +716,7 @@ impl Only {
 
     fn takes(&self, v: &Value) -> bool {
         self.agreement.as_deref().is_none_or(|a| v["agreement"] == a)
+            && self.compartment.as_ref().is_none_or(|c| v["compartment"] == c.as_str())
             && self.run.as_deref().is_none_or(|r| v["run"] == r)
             && self.tool.as_deref().is_none_or(|t| v["tool"] == t)
             && (!self.denied || v["allowed"] == false)
@@ -724,32 +732,43 @@ impl Only {
 /// Give `f` the lines of the log that `only` takes, oldest first: all of them as they are
 /// read (nothing is kept), or with `last` the last that many (at most [`MAX_SHOWN`], kept
 /// until the end is read; with no other condition they are found without reading the
-/// segments before them).
+/// segments before them, and with one the sealed segments are read only when the open one
+/// has too few). The conditions are applied before the last are taken, so a busy neighbour
+/// does not push the lines asked for out.
 pub fn show(root: &Path, only: &Only, last: Option<usize>, f: &mut dyn FnMut(Value) -> Result<(), String>) -> Result<(), CptError> {
     if last.is_some_and(|n| n > MAX_SHOWN) {
         return Err(CptError::usage(format!("-n takes at most {MAX_SHOWN} lines; without -n every line that matches is given as it is read")));
     }
-    let from = match last {
-        Some(n) if only.all() => crate::index::load(root)?.lines().saturating_sub(n as u64),
-        _ => 0,
+    let Some(n) = last else {
+        stream::events(root, 0, &mut |v| {
+            if only.takes(&v) {
+                f(v)?;
+            }
+            Ok(true)
+        })?;
+        return Ok(());
     };
-    let mut kept: std::collections::VecDeque<Value> = std::collections::VecDeque::new();
-    stream::events(root, from, &mut |v| {
-        if only.takes(&v) {
-            match last {
-                None => f(v)?,
-                Some(n) => {
-                    kept.push_back(v);
-                    if kept.len() > n {
-                        kept.pop_front();
-                    }
+    if n == 0 {
+        return Ok(());
+    }
+    let mut from = if only.all() { crate::index::load(root)?.lines().saturating_sub(n as u64) } else { open_start(&seals(root)?).0 };
+    loop {
+        let mut kept: std::collections::VecDeque<Value> = std::collections::VecDeque::new();
+        stream::events(root, from, &mut |v| {
+            if only.takes(&v) {
+                kept.push_back(v);
+                if kept.len() > n {
+                    kept.pop_front();
                 }
             }
+            Ok(true)
+        })?;
+        if from == 0 || only.all() || kept.len() == n {
+            kept.into_iter().try_for_each(f)?;
+            return Ok(());
         }
-        Ok(true)
-    })?;
-    kept.into_iter().try_for_each(f)?;
-    Ok(())
+        from = 0;
+    }
 }
 
 /// Read the log as JSON, optionally keeping only the lines of one agreement and the last

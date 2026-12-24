@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-slip/1",
+  "title": "Office slips",
+  "description": "What an AI writes from one item of inbox/office; office.py take checks each value against the item and books it after acceptance (skills/office-clerk).",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "source",
+    "slips"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-slip/1"
+    },
+    "source": {
+      "type": "string",
+      "description": "the item, inbox/office/<file>"
+    },
+    "slips": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "party",
+              "lead",
+              "quote",
+              "order",
+              "invoice",
+              "bill",
+              "expense"
+            ]
+          },
+          "derived": {
+            "type": "object",
+            "description": "a date worked out: field = how"
+          }
+        }
+      }
+    },
+    "questions": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": false
+}

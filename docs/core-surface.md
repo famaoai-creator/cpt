@@ -28,9 +28,10 @@ check          config         connections    console        context        cost
 decisions      def            dialog         do             document       engines
 ext            filter         gate           guide          help           hold
 intake         kit            knowledge      label          llms           loop
-matter         mcp            models         new            queue          read
-release        run            send           sessions       settings       status
-stop           store          tools          unhold         which          work
+matter         mcp            memory         models         new            queue
+read           release        run            send           sessions       settings
+status         stop           store          tools          unhold         which
+work
 ```
 <!-- core-surface:end -->
 
@@ -43,6 +44,14 @@ stop           store          tools          unhold         which          work
 `cpt tools`（引数なし）は、この機械で各ツールがどの段階かを [cpt.tools/1](../schemas/cpt.tools-1.schema.json) で返します。読むだけで、何も動かしません。動かしてよいのは `stage` が `trial`・`installed`・`pinned` のときの `path` だけです。導入・固定・削除は人または `tools` 規則が決めるので、プログラムからは呼びません。
 
 `cpt autonomy mode <rule> live|shadow` は `autonomy.toml` の規則一つの `mode` だけを書き換えます（[cpt.autonomy-mode/1](../schemas/cpt.autonomy-mode-1.schema.json)）。人の操作で、許可のある console からも呼べます。規則の番号は内容から決まるので変わり、`was` に元の番号を返します。
+
+`cpt autonomy allow <decision> [flags]` は規則一つを `autonomy.toml` に書きます（[cpt.autonomy-allow/1](../schemas/cpt.autonomy-allow-1.schema.json)）。`--live` がなければ shadow で書き、抜き取り (`sample`) は既定 0.05 です。人の操作で、許可のある console からも呼べます。
+
+`cpt queue answer <q> <word> --remember once|task|connection|always` は、答えた判断と同じ種類の判断をこれからは規則に任せる `[[rule]]` を派生して書き、答えの出力に `remember` として返します（[cpt.queue-answer/1](../schemas/cpt.queue-answer-1.schema.json) の任意の項目）。`task` はいちばん狭い絞り込み（work はレシピ、act は接続先と道具、dispatch は取り込み元と宛先）、`connection` はその経路なら、`always` はその種類ならいつでも、です。不可逆の書き込みなど派生できない判断では、答える前に断ります。
+
+`cpt audit show --compartment <compartment> -n N` は対象のコンパートメントに絞ってから直近 N 件を `cpt.audit-show/1` の JSON Lines で返します。
+
+`cpt memory [<compartment>] [--about <text>]` はコンパートメントのエージェントが覚えているもの（記憶のノート、台本、知識）を [cpt.memory/1](../schemas/cpt.memory-1.schema.json) で返します。読むだけです。`cpt memory forget <compartment> --file <unit>... | --about <text>` は記憶の単位を忘れ（[cpt.memory-forget/1](../schemas/cpt.memory-forget-1.schema.json)）、消す前に内容のハッシュを監査ログに残します。台本とスキルは削除対象外です。`--about` で一致した保護対象は `remaining`、検索できなかった単位は `unscanned`、削除に失敗した単位は `kept` で報告します。人または `memory` の規則の操作で、そのコンパートメントのセッションが動いている間は断ります。
 
 `cpt check name <name>` は名前の妥当性を `cpt.name-check/1` の `valid` と `rule` で返します。無効な名前でも検査が完了すれば終了コードは 0 です。
 
@@ -57,10 +66,10 @@ stop           store          tools          unhold         which          work
 <!-- core-surface-flags:begin -->
 ```text
 act            --args --ext --reason --tool
-agenda         --all --compartment --here
+agenda         --all --at --compartment --from --here --kind --ref --title --to
 ask            --events --ref --role
 audit          --compartment --from --until-now
-autonomy       --owner --since --template --tz
+autonomy       --advice --compartment --daily --hours --irreversible --key --live --owner --recipe --sample --since --source --template --to --tool --tz --what
 capture-audio  --after-window --authorization --file --invocation --to --track --watch --window
 capture-camera --device --minutes --seconds --video --window
 capture-window --window
@@ -76,7 +85,8 @@ intake         --every --file --name --text
 kit            --as --compartment --hash --publisher --to
 knowledge      --as
 matter         --reason
-queue          --all
+memory         --about --file
+queue          --all --remember
 read           --into --json --local
 run            --print --role --llm
 send           --text --thread

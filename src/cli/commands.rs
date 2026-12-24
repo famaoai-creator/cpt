@@ -139,6 +139,7 @@ pub(crate) const COMMANDS: &[Command] = &[
     row("__egress-proxy", Never, Own(|rest| rest.is_empty()), Hidden),
     row("engines", Never, Held, Listed),
     row("mcp", Never, Held, Listed),
+    row("memory", Never, Held, Listed),
     row("work", When(|rest| matches!(rest, ["run", ..] | ["review", _, "--auto"])), Held, Listed),
     row("decisions", Handler("src/cli/agenda.rs"), Held, Listed),
     row("agenda", Never, Held, Listed),

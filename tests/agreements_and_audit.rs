@@ -253,6 +253,33 @@ fn concurrent_hooks_keep_one_unbroken_chain() {
 #[path = "support/hook.rs"]
 mod test_hook;
 
+#[test]
+fn compartment_filter_applies_before_the_audit_tail() {
+    let t = tempfile::tempdir().unwrap();
+    for c in ["a", "a", "b"] {
+        if c == "b" {
+            audit::seal(t.path(), 1, &mut |_| Ok(())).unwrap().unwrap();
+        }
+        audit::append(t.path(), &json!({"compartment":c,"event":"test"})).unwrap();
+    }
+    let id = CompartmentId::new("a").unwrap();
+    let last = |n: usize| {
+        let mut out = Vec::new();
+        audit::show(t.path(), &audit::Only::default().compartment(id.clone()), Some(n), &mut |v| {
+            out.push(v);
+            Ok(())
+        })
+        .unwrap();
+        out
+    };
+    let events = last(1);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["compartment"], "a");
+    // Two are not in the open segment: the sealed one is read as well.
+    assert_eq!(last(2).len(), 2);
+    assert!(last(0).is_empty());
+}
+
 /// A line that cannot be added is an `audit_log` error whoever asked for it, and says what to
 /// look at: programs act on the kind, and a person on the words.
 #[test]

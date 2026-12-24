@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-pay/1",
+  "title": "office.py pay plan / pay cancel",
+  "description": "The bills gathered for one payment run and the question put to the person.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "batch"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-pay/1"
+    },
+    "batch": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "total": {
+      "type": "integer"
+    },
+    "on": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "bills": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {}
+    },
+    "question": {
+      "type": "string"
+    },
+    "cancelled": {
+      "type": "boolean"
+    },
+    "nothing": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

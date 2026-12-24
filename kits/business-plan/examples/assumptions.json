@@ -1,0 +1,20 @@
+{
+  "schema": "cpt.plan-assumptions/1",
+  "name": "みなとデザイン 開業計画",
+  "start": "2026-10",
+  "months": 18,
+  "opening_cash": {"amount": 1500000, "why": "事業用口座に入れる自己資金", "sure": true},
+  "keep_cash": 500000,
+  "living": {"amount": 200000, "why": "家賃の個人分と生活費（家計簿の平均）", "sure": true},
+  "tax_percent_of_profit": 20,
+  "sales": [
+    {"name": "サイト改修（顧問先）", "unit_price": 300000, "per_month": [0, 1, 1], "collect_after": 1, "cost_percent": 0, "why": "前職からの紹介で口頭の約束がある", "sure": false},
+    {"name": "小さな制作", "unit_price": 80000, "per_month": [1, 1, 2, 2, 3], "collect_after": 1, "cost_percent": 20, "why": "月10件に声をかけて2割が頼む見込み", "sure": false}
+  ],
+  "costs": [
+    {"name": "通信費とソフト", "monthly": 25000, "why": "いま契約している額", "sure": true},
+    {"name": "仕事場", "monthly": 30000, "from": "2027-01", "why": "近くの共同事務所の料金表", "sure": true}
+  ],
+  "once": [{"name": "パソコン", "amount": 280000, "month": "2026-10", "why": "見積書", "sure": true}],
+  "loans": [{"name": "創業融資", "amount": 2000000, "month": "2026-12", "years": 5, "grace_months": 6, "rate_per_mille": 27, "why": "申し込む額と、窓口で聞いた利率", "sure": false}]
+}

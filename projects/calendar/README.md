@@ -1,11 +1,15 @@
-# cpt-calendar — read-only calendar connector
+# cpt-calendar — calendar connector
 
-`projects/calendar` is a narrow MCP stdio connector for calendar reads. It normalizes events as `cpt.calendar-events/1` and has **no create, update, delete, RSVP or send tool**.
+`projects/calendar` is a narrow MCP stdio connector: it reads events (`cpt.calendar-events/1`), finds free times (`cpt.calendar-free/1`) and, only when the operator turns it on, puts an event in your own calendar. It has **no update, delete, RSVP or send tool and never invites anyone**.
 
 ## Tools
 
 - `list_events`: events overlapping a Unix-time window (`calendar_id`, `time_min`, `time_max`, `limit`)
 - `get_event`: one event by id
+- `find_free`: free times to offer (`time_min`, `time_max`, `time_zone`; optional `minutes` 60, `buffer_minutes` 15, `from_hour` 10, `to_hour` 18, `per_day` 1, `limit` 5, `weekends`, `skip_dates`). Tentative events count as taken; cancelled, declined and "free" ones do not. A window with more events than one answer holds is refused rather than half read.
+- `create_event`: only with `CALENDAR_WRITE=create`. One event (`title`, `start_unix`, `end_unix`, `time_zone`; `online = true` asks Google Meet or Teams for a link). It refuses a time that is taken, and the same request twice makes one event. Between that look and the write another program may still take the time.
+
+An event's online meeting is given as `join_url`: what the provider names, or a Meet, Teams, Zoom or Webex link in its location or description.
 
 Every response is JSON-RPC content plus `structuredContent`. Errors are MCP tool errors; authentication tokens are never printed.
 
@@ -23,6 +27,7 @@ Environment:
 CALENDAR_TRANSPORT=fixture|google|microsoft
 CALENDAR_FIXTURE=/absolute/path/events.json       # fixture only
 CALENDAR_TOKEN=<bearer token>                     # google/microsoft, normally injected from cpt secrets
+CALENDAR_WRITE=create                             # optional: offer create_event
 ```
 
 The connector does not implement OAuth renewal and does not execute a token command. Put a short-lived token in the compartment secret and let cpt inject it as the connector environment. HTTP redirects are refused, responses are capped at 1 MiB, and each call reads at most 100 events.
@@ -56,11 +61,13 @@ kind = "connector"
 command = "python3"
 args = ["/absolute/path/to/projects/calendar/bin/cpt-calendar-mcp.py"]
 hosts = ["www.googleapis.com"]
-reads = ["list_events", "get_event"]
+reads = ["list_events", "get_event", "find_free"]
 env = { CALENDAR_TRANSPORT = "google", CALENDAR_TOKEN = "{secret:google-calendar}" }
 ```
 
-Use one connection per compartment and token. For `CALENDAR_TRANSPORT=microsoft`, make the host list `["graph.microsoft.com"]` instead. For the fixture transport no network host is needed. Do not give a token that can write calendar data to this connector; defense in depth depends on the token also being read-only.
+Use one connection per compartment and token. For `CALENDAR_TRANSPORT=microsoft`, make the host list `["graph.microsoft.com"]` instead. For the fixture transport no network host is needed. While `CALENDAR_WRITE` is not set, give it a read-only token: defense in depth depends on it.
+
+To let it make events, set `CALENDAR_WRITE = "create"` in `env`, give a token that may write events, and add `effects = { "create_event" = "reversible" }`. cpt then asks you for each event (`cpt act deliver`) unless a rule of yours allows it.
 
 ## Meeting pipeline
 

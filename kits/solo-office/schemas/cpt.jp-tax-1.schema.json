@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.jp-tax/1",
+  "title": "Japan's tax figures (definition)",
+  "description": "Rates, brackets, deductions, deadlines' holidays, with sources (types/jp-tax.md). Consumed by office.py and books.py.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "sources",
+    "consumption"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.jp-tax/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "consumption": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "holidays": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

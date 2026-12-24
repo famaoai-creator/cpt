@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-match/1",
+  "title": "office.py match",
+  "description": "A bank row the person explained.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "row",
+    "settles"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-match/1"
+    },
+    "row": {
+      "type": "string"
+    },
+    "settles": {
+      "type": "array",
+      "items": {}
+    },
+    "learned": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The bank's spelling of the customer, kept for the next row."
+    }
+  },
+  "additionalProperties": true
+}

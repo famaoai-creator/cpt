@@ -202,8 +202,8 @@ impl Store {
         crate::connect::secrets_dir(&self.config_dir, id)
     }
 
-    fn names(&self, id: &CompartmentId) -> Result<Names, String> {
-        let p = self.dir(id).join(NAMES_FILE);
+    fn names(config_dir: &Path, id: &CompartmentId) -> Result<Names, String> {
+        let p = crate::connect::secrets_dir(config_dir, id).join(NAMES_FILE);
         match std::fs::read_to_string(&p) {
             Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Names::default()),
@@ -247,7 +247,7 @@ impl Store {
         valid_name(name)?;
         valid_value(value)?;
         let _lock = self.writer(id)?;
-        let previous = self.names(id)?;
+        let previous = Self::names(&self.config_dir, id)?;
         if let Some(old) = previous.items.iter().find(|item| item.name == name && item.backend != self.backend) {
             return Err(format!(
                 "secret '{name}' of '{id}' is in {}; remove it with cpt secret remove {id} {name} before changing stores",
@@ -286,7 +286,13 @@ impl Store {
 
     /// The names stored for compartment `id`.
     pub fn list(&self, id: &CompartmentId) -> Result<Vec<Item>, String> {
-        Ok(self.names(id)?.items)
+        Self::indexed_items(&self.config_dir, id)
+    }
+
+    /// Setup can inspect the shared name index before a storage backend is
+    /// configured. This reads no values and grants no access to a backend.
+    pub fn indexed_items(config_dir: &Path, id: &CompartmentId) -> Result<Vec<Item>, String> {
+        Ok(Self::names(config_dir, id)?.items)
     }
 
     /// Remove `name` of compartment `id`. `Ok(false)`: there was none.
@@ -297,7 +303,7 @@ impl Store {
     }
 
     fn remove_locked(&self, id: &CompartmentId, name: &str) -> Result<bool, String> {
-        let mut n = self.names(id)?;
+        let mut n = Self::names(&self.config_dir, id)?;
         let listed = n.items.iter().find(|i| i.name == name).map(|i| i.backend);
         let mut gone = false;
         for b in listed.filter(|b| *b != self.backend).into_iter().chain([self.backend]) {
@@ -313,7 +319,7 @@ impl Store {
     /// Remove every secret of compartment `id` (closing it). The names removed.
     pub fn remove_all(&self, id: &CompartmentId) -> Result<Vec<String>, String> {
         let _lock = self.writer(id)?;
-        let names: Vec<String> = self.names(id)?.items.into_iter().map(|i| i.name).collect();
+        let names: Vec<String> = Self::names(&self.config_dir, id)?.items.into_iter().map(|i| i.name).collect();
         for n in &names {
             valid_name(n)?;
         }

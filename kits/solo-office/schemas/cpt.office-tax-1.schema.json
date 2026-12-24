@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-tax/1",
+  "title": "books.py tax",
+  "description": "Estimates of the year's taxes; not a return.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "year",
+    "profit",
+    "income_tax",
+    "consumption_tax",
+    "business_tax",
+    "set_aside",
+    "not_counted",
+    "notes",
+    "sources"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-tax/1"
+    },
+    "year": {
+      "type": "integer"
+    },
+    "profit": {
+      "type": "integer"
+    },
+    "income_tax": {
+      "type": "object"
+    },
+    "consumption_tax": {
+      "type": "object"
+    },
+    "business_tax": {
+      "type": "object"
+    },
+    "set_aside": {
+      "type": "integer"
+    },
+    "not_counted": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

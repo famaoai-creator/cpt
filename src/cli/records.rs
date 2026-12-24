@@ -140,6 +140,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             while let Some(arg) = it.next() {
                 match *arg {
                     "--agreement" => only = only.agreement(&value("--agreement", "an id", &mut it)?),
+                    "--compartment" => only = only.compartment(cpt::CompartmentId::new(&value("--compartment", "a name", &mut it)?)?),
                     "--run" => only = only.run(&value("--run", "a launch's id", &mut it)?)?,
                     "--tool" => only = only.tool(&value("--tool", "a tool's name", &mut it)?)?,
                     "--since" => only = only.since(&value("--since", "a date YYYY-MM-DD", &mut it)?)?,

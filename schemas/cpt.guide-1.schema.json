@@ -4,41 +4,143 @@
   "title": "Operator setup guidance",
   "x-owner": "core",
   "type": "object",
-  "required": ["schema", "stage", "next"],
+  "required": [
+    "schema",
+    "stage",
+    "next"
+  ],
   "properties": {
-    "schema": {"const": "cpt.guide/1"},
-    "stage": {"enum": ["root", "create", "select", "extensions", "connections", "install", "kit", "allow", "program", "plan"]},
-    "next": {"type": "string", "description": "Advice for the operator. Never execute automatically."},
-    "manual": {"type": "string"},
-    "managed_root": {"type": "string"},
-    "compartments": {"type": "array", "items": {"type": "string"}},
-    "common": {"type": "boolean"},
-    "compartment": {"type": "string"},
-    "folder": {"type": "string"},
-    "extensions_accepted": {"type": "boolean"},
-    "problem": {"type": "string"},
-    "scope": {"type": "string"},
+    "schema": {
+      "const": "cpt.guide/1"
+    },
+    "stage": {
+      "enum": [
+        "root",
+        "create",
+        "select",
+        "extensions",
+        "secrets",
+        "connections",
+        "install",
+        "kit",
+        "allow",
+        "program",
+        "plan"
+      ]
+    },
+    "next": {
+      "type": "string",
+      "description": "Advice for the operator. Never execute automatically."
+    },
+    "manual": {
+      "type": "string"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "compartments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "common": {
+      "type": "boolean"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "folder": {
+      "type": "string"
+    },
+    "extensions_accepted": {
+      "type": "boolean"
+    },
+    "problem": {
+      "type": "string"
+    },
+    "scope": {
+      "type": "string"
+    },
     "allowed_llms": {
       "type": "array",
       "description": "In label order. Finding a program does not establish sign-in or model availability.",
       "items": {
         "type": "object",
-        "required": ["connection", "agent", "program_found"],
+        "required": [
+          "connection",
+          "agent",
+          "program_found"
+        ],
         "properties": {
-          "connection": {"type": "string"},
-          "agent": {"type": "string"},
-          "program_found": {"type": ["boolean", "null"]}
+          "connection": {
+            "type": "string"
+          },
+          "agent": {
+            "type": "string"
+          },
+          "program_found": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
         }
       }
     },
-    "requested_kit": {"type": "string"},
+    "requested_kit": {
+      "type": "string"
+    },
     "kit": {
       "type": "object",
-      "required": ["name", "all_adopted", "missing_required"],
+      "required": [
+        "name",
+        "all_adopted",
+        "missing_required"
+      ],
       "properties": {
-        "name": {"type": "string"},
-        "all_adopted": {"type": "boolean"},
-        "missing_required": {"type": "array", "items": {"type": "string"}}
+        "name": {
+          "type": "string"
+        },
+        "all_adopted": {
+          "type": "boolean"
+        },
+        "missing_required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "missing_secrets": {
+      "type": "array",
+      "description": "Secrets the compartment's allowed connections and channels need but it has not stored. When this is non-empty once everything else is in place, stage is secrets and next hands out cpt secret setup.",
+      "items": {
+        "type": "object",
+        "required": [
+          "compartment",
+          "name",
+          "used_by",
+          "set_with"
+        ],
+        "properties": {
+          "compartment": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "used_by": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "set_with": {
+            "type": "string"
+          }
+        }
       }
     }
   }

@@ -16,6 +16,8 @@
 //! It runs as a one-off (`-p <task>`), as a line-by-line conversation on the terminal, or
 //! as an ACP server for `cpt ask` (`acp`).
 
+mod skills;
+
 use crate::adapter::builtin::api::{CONFIG_FILE, CONVERSATIONS};
 use crate::adapter::Usage;
 use cpt_adapter::ask_event::{acp_server as acp, AskEvent};
@@ -365,8 +367,9 @@ impl Agent {
         agent.system = format!(
             "You work in the folder {dir}, for one compartment. Use the tools to read and write files; there is no shell. \
              What you may read and write is checked before each tool call: a refused call says why, and is not to be worked around. \
-             Answer in the language the person writes in.{more}",
+             Answer in the language the person writes in.{skills}{more}",
             dir = agent.config.dir,
+            skills = skills::skills_of(Path::new(&agent.config.home)),
             more = if instructions.is_empty() { String::new() } else { format!("\n\n# Tools of the MCP servers\n{}", instructions.join("\n\n")) },
         );
         Ok(agent)
