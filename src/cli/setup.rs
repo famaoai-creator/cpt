@@ -927,7 +927,7 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
     };
     // The secrets the compartment's allowed connections and channels still need: always named
     // in the answer, and what the guide hands out next once everything else is in place.
-    let missing_secrets = secrets_missing(&config, &c.id, cwd).unwrap_or_default();
+    let missing_secrets = secrets_missing(&config, &c.id, cwd)?;
     if stage == "plan" && !missing_secrets.is_empty() {
         stage = "secrets";
         next = format!("cpt secret setup {}", c.id);

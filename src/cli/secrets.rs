@@ -23,8 +23,7 @@ pub(crate) fn label_allow(id: &cpt::CompartmentId, cwd: &Path) -> Result<Vec<Str
 /// stored, as `cpt secret list` rows them (name, used_by, set_with): the onboarding of a
 /// compartment's credentials, shared with `cpt guide` and `cpt secret setup`.
 pub(crate) fn secrets_missing(config: &Path, id: &cpt::CompartmentId, cwd: &Path) -> Result<Vec<serde_json::Value>, CptError> {
-    let store = cpt::secrets::Store::host(config)?;
-    let stored: Vec<String> = store.list(id)?.into_iter().map(|i| i.name).collect();
+    let stored: Vec<String> = cpt::secrets::Store::indexed_items(config, id)?.into_iter().map(|i| i.name).collect();
     let uses = secret_uses(config);
     let allow = label_allow(id, cwd)?;
     let mut needed = std::collections::BTreeMap::<String, Vec<String>>::new();

@@ -394,6 +394,8 @@ fn setup_is_for_a_person_or_a_secret_set_rule_never_a_session() {
 #[test]
 fn guide_names_the_missing_secrets_and_hands_out_setup_next() {
     let t = onboarding_tree();
+    // Leave backend selection unset. On Linux the guide must work even
+    // before the person has opted into file storage.
     // The missing secrets are named whatever stage the setup is at.
     let o = t.cpt("").args(["guide", "--compartment", "company-b"]).output().unwrap();
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
@@ -412,6 +414,11 @@ fn guide_names_the_missing_secrets_and_hands_out_setup_next() {
     // With every secret stored, the secrets step is done.
     let store = Store::new(&t.config, Backend::File);
     store.set(&id("company-b"), "linear-token", "x").unwrap();
+    let o = t.cpt("").args(["guide", "--compartment", "company-b"]).output().unwrap();
+    assert!(o.status.success(), "{o:?}");
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["missing_secrets"].as_array().unwrap().len(), 1);
+    assert_eq!(v["missing_secrets"][0]["name"], "anthropic-api");
     store.set(&id("company-b"), "anthropic-api", "y").unwrap();
     let o = t.cpt("").args(["guide", "--compartment", "company-b"]).output().unwrap();
     let v: Value = serde_json::from_slice(&o.stdout).unwrap();
@@ -458,4 +465,15 @@ to = ["B"]
     let listed: Value = serde_json::from_slice(&listed.stdout).unwrap();
     assert_eq!(listed["items"][0]["used_by"], v["missing"][0]["used_by"]);
     assert!(!err.contains("no definition"));
+}
+
+#[test]
+fn guide_does_not_treat_an_unreadable_secret_index_as_complete() {
+    let t = onboarding_tree();
+    let dir = t.config.join("secrets/company-b");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("secrets.json"), "invalid").unwrap();
+    let o = t.cpt("").args(["guide", "--compartment", "company-b"]).output().unwrap();
+    assert!(!o.status.success());
+    assert!(String::from_utf8_lossy(&o.stderr).contains("secrets.json"));
 }
