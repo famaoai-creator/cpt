@@ -223,7 +223,9 @@ pub fn plan(root: &Path, folders: crate::backup::Folders, generation: &str, mode
         let why = if v.problems.is_empty() { "this tree's log does not record it".to_owned() } else { v.problems.join("; ") };
         return Err(crate::CptError::refused(format!("generation '{generation}' at {} does not check out: {why}. Nothing is restored", gdir.display())));
     }
-    let m: Value = serde_json::from_slice(&fs::read(gdir.join(crate::bundle::MANIFEST)).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let m: Value =
+        serde_json::from_slice(&fs::read(gdir.join(crate::bundle::MANIFEST)).map_err(cpt_client::files::failed("read", gdir.join(crate::bundle::MANIFEST)))?)
+            .map_err(|e| e.to_string())?;
     let entries: Vec<Entry> = serde_json::from_value(m["files"].clone()).map_err(|e| e.to_string())?;
     let parts: Vec<Part> = serde_json::from_value(m["parts"].clone()).unwrap_or_default();
     let include: Vec<Area> = serde_json::from_value(m["include"].clone()).unwrap_or_default();
@@ -527,7 +529,10 @@ fn ensure_no_symlink_dirs(base: &Path, target: &Path) -> Result<PathBuf, String>
         }
     }
     let parent = target.parent().ok_or("no folder")?;
-    let (real, home) = (parent.canonicalize().map_err(|e| e.to_string())?, base.canonicalize().map_err(|e| e.to_string())?);
+    let (real, home) = (
+        parent.canonicalize().map_err(cpt_client::files::failed("resolve", parent))?,
+        base.canonicalize().map_err(cpt_client::files::failed("resolve", base))?,
+    );
     if !real.starts_with(&home) {
         return Err(format!("{} leads out of the compartment's folder (a link): nothing is written there", parent.display()));
     }

@@ -71,12 +71,12 @@ pub fn load(config: &Path) -> Result<Vec<Entry>, String> {
     };
     let mut entries = BTreeMap::new();
     for file in files {
-        let file = file.map_err(|e| e.to_string())?;
+        let file = file.map_err(cpt_client::files::failed("read", &dir))?;
         let path = file.path();
         if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
             continue;
         }
-        if !file.file_type().map_err(|e| e.to_string())?.is_file() {
+        if !file.file_type().map_err(cpt_client::files::failed("read", &path))?.is_file() {
             return Err(format!("{}: registration must be a regular file", path.display()));
         }
         let entry = Entry::read(&path)?;

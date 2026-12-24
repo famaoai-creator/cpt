@@ -191,7 +191,7 @@ pub fn shelf(shelves: &[PathBuf]) -> (Vec<Task>, Vec<String>) {
                 if !crate::process::name_ok(&id) || !file.is_file() || found.contains_key(&id) {
                     continue;
                 }
-                let read = cpt_client::files::read_text_at_most(&file, MAX_ENTRY).map_err(|e| e.to_string()).and_then(|t| parse(&t));
+                let read = cpt_client::files::read_text_at_most(&file, MAX_ENTRY).map_err(cpt_client::files::failed("read", &file)).and_then(|t| parse(&t));
                 match read {
                     Ok(entry) => {
                         found.insert(id.clone(), Task { id, kit, dir, entry });
@@ -552,7 +552,7 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
     }
     let made;
     let (comp, label_text) = match there {
-        Some(c) => (c, crate::label::read_text(&c.dir).map_err(|e| e.to_string())?),
+        Some(c) => (c, crate::label::read_text(&c.dir).map_err(crate::label::unread(&c.dir))?),
         None => {
             let text = format!("compartment = \"{id}\"\nallow = []\n");
             made = Compartment { id: id.clone(), dir: root.join(id.as_str()), label: crate::label::Label::parse(&text)? };

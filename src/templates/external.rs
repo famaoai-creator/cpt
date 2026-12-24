@@ -95,9 +95,11 @@ fn metadata(dir: &Path, name: &str) -> Result<Template, String> {
     }
     let mut expected = m.packs.iter().map(|n| format!("{n}.toml")).collect::<std::collections::BTreeSet<_>>();
     expected.insert("template.toml".into());
-    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-        let entry = entry.map_err(|e| e.to_string())?;
-        if !entry.file_type().map_err(|e| e.to_string())?.is_file() || !expected.remove(entry.file_name().to_string_lossy().as_ref()) {
+    for entry in fs::read_dir(dir).map_err(cpt_client::files::failed("read", dir))? {
+        let entry = entry.map_err(cpt_client::files::failed("read", dir))?;
+        if !entry.file_type().map_err(cpt_client::files::failed("read", entry.path()))?.is_file()
+            || !expected.remove(entry.file_name().to_string_lossy().as_ref())
+        {
             return Err(format!("{name}: keep only template.toml and the listed TOML packs in the template folder; links are not allowed"));
         }
     }
@@ -110,12 +112,12 @@ fn metadata(dir: &Path, name: &str) -> Result<Template, String> {
 pub(super) fn list(config: &Path, catalog: &mut Catalog) -> Result<(), String> {
     let Some(root) = root(config)? else { return Ok(()) };
     let mut names = Vec::new();
-    for (i, entry) in fs::read_dir(&root).map_err(|e| e.to_string())?.enumerate() {
+    for (i, entry) in fs::read_dir(&root).map_err(cpt_client::files::failed("read", &root))?.enumerate() {
         if i >= 128 {
             return Err(format!("{}: at most 128 entries", root.display()));
         }
-        let entry = entry.map_err(|e| e.to_string())?;
-        if !entry.file_type().map_err(|e| e.to_string())?.is_file() {
+        let entry = entry.map_err(cpt_client::files::failed("read", &root))?;
+        if !entry.file_type().map_err(cpt_client::files::failed("read", entry.path()))?.is_file() {
             names.push(entry.file_name().to_string_lossy().into_owned());
         }
     }

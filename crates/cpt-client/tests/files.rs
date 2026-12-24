@@ -195,3 +195,18 @@ fn only_plain_relative_paths_are_joined() {
         assert!(files::plain_relative(bad).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn an_io_error_becomes_a_sentence_with_the_verb_and_the_path() {
+    let d = scratch("failed");
+    let missing = d.join("none.toml");
+    let e = std::fs::read(&missing).map_err(files::failed("read", &missing)).unwrap_err();
+    assert!(e.starts_with(&format!("cannot read {}: ", missing.display())), "{e}");
+    assert!(e.len() > format!("cannot read {}: ", missing.display()).len(), "the system's reason follows: {e}");
+    // An error that names the file itself is not given the path twice.
+    let big = d.join("big");
+    std::fs::write(&big, b"12345").unwrap();
+    let e = files::read_file_at_most(&big, 2).map_err(files::failed("read", big.clone())).unwrap_err();
+    assert_eq!(e, format!("cannot read {}: longer than the limit of 2 bytes", big.display()));
+    std::fs::remove_dir_all(&d).unwrap();
+}

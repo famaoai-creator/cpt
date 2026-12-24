@@ -309,7 +309,7 @@ pub(crate) fn append_unless(root: &Path, event: &Value, mut matches: impl FnMut(
         append_locked(root, &seals, event)?;
     } else {
         match OpenOptions::new().write(true).open(log_path(root)) {
-            Ok(file) => file.sync_data().map_err(|e| e.to_string())?,
+            Ok(file) => file.sync_data().map_err(cpt_client::files::failed("sync", log_path(root)))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.to_string()),
         }
@@ -327,8 +327,8 @@ fn append_locked<T: Serialize + ?Sized>(root: &Path, seals: &[Seal], event: &T) 
         Tail::Empty => open_start(seals),
         Tail::Line(line) => after(&line)?,
         Tail::Torn { line, whole } => {
-            let len = file.metadata().map_err(|e| e.to_string())?.len();
-            file.seek(SeekFrom::Start(whole)).map_err(|e| e.to_string())?;
+            let len = file.metadata().map_err(cpt_client::files::failed("read", &path))?.len();
+            file.seek(SeekFrom::Start(whole)).map_err(cpt_client::files::failed("read", &path))?;
             let aside = root.join(AUDIT_DIR).join(format!("audit.torn.{}.{}", clock::now_unix(), cpt_client::random_hex(8)?));
             File::create_new(&aside)
                 .and_then(|mut f| std::io::copy(&mut file, &mut f).and_then(|_| f.sync_all()))
@@ -568,7 +568,7 @@ fn verify_now(root: &Path) -> Result<Verified, String> {
         if gap {
             return Err(format!("a sealed segment before {} is missing", s.file_name()));
         }
-        if fs::metadata(&p).map_err(|e| e.to_string())?.len() != s.bytes || cpt_client::sha256_file(&p)? != s.sha256 {
+        if fs::metadata(&p).map_err(cpt_client::files::failed("read", &p))?.len() != s.bytes || cpt_client::sha256_file(&p)? != s.sha256 {
             return Err(format!("sealed segment {} does not match its seal (length or SHA-256)", s.file_name()));
         }
         let (next, head, ..) = verify_file(&p, s.first, s.prev.clone())?;

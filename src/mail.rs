@@ -241,7 +241,7 @@ fn take_where(root: &Path, compartment: &CompartmentId, run: &str, outside_only:
             let _ = fs::rename(taking.join(&name), &f);
             return Err(e);
         }
-        fs::rename(taking.join(&name), read.join(&name)).map_err(|e| e.to_string())?;
+        fs::rename(taking.join(&name), read.join(&name)).map_err(cpt_client::files::failed("move", taking.join(&name)))?;
         out.push(m);
     }
     Ok(out)

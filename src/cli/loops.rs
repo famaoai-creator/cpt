@@ -20,7 +20,7 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             let stalled = items.iter().any(|i| !i["stalled"].is_null());
             let late = cpt::loops::watch_late(&state, &loops, now);
             if let Some(why) = &late {
-                eprintln!("cpt: {why}");
+                cpt::diag::warn("loop.watch", why);
             }
             print_json("cpt.loops/1", &json!({ "items": items, "watch": watch_view(&state, late.as_deref()) }));
             Ok(if (stalled || late.is_some()) && rest == ["status"] { ExitCode::from(1) } else { ExitCode::SUCCESS })
@@ -49,7 +49,7 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             // The watch is what tells this loop's stall too: its lateness counts here as well.
             let late = cpt::loops::watch_late(&state, &loops, now);
             if let Some(why) = &late {
-                eprintln!("cpt: {why}");
+                cpt::diag::warn("loop.watch", why);
             }
             print_json("cpt.loops/1", &json!({ "items": [v], "watch": watch_view(&state, late.as_deref()) }));
             Ok(if stalled || late.is_some() { ExitCode::from(1) } else { ExitCode::SUCCESS })
@@ -76,7 +76,7 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             let failed = v.get("error").is_some_and(|e| !e.is_null());
             let mut out = json!({ "at": at, "run": v, "informed": informed });
             if let Some(e) = inform_error {
-                eprintln!("cpt: the stalled loops could not be told to the person: {e}");
+                cpt::diag::warn("loop.watch", format!("the stalled loops could not be told to the person: {e}"));
                 out["inform_error"] = json!(e);
             }
             print_run("cpt.loop-run/1", &out);
@@ -108,7 +108,10 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
                     if cpt::loops::watch_record(&state).installed_at.is_none() {
                         match watch_schedule("install", &program, &root, &state, env_session) {
                             Ok(_) => cpt::loops::mark_watch_installed(&state, Some(now))?,
-                            Err(e) => eprintln!("cpt: the loop is scheduled, but its watch is not ({e}); cpt loop watch schedule install puts it in place"),
+                            Err(e) => cpt::diag::warn(
+                                "loop.watch",
+                                format!("the loop is scheduled, but its watch is not ({e}); cpt loop watch schedule install puts it in place"),
+                            ),
                         }
                     }
                 }
@@ -120,7 +123,10 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
                     if !others && cpt::loops::watch_record(&state).installed_at.is_some() {
                         match watch_schedule("remove", &program, &root, &state, env_session) {
                             Ok(_) => cpt::loops::mark_watch_installed(&state, None)?,
-                            Err(e) => eprintln!("cpt: no loop is scheduled now, but its watch could not be removed ({e}); cpt loop watch schedule remove"),
+                            Err(e) => cpt::diag::warn(
+                                "loop.watch",
+                                format!("no loop is scheduled now, but its watch could not be removed ({e}); cpt loop watch schedule remove"),
+                            ),
                         }
                     }
                 }

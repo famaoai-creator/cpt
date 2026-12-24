@@ -43,7 +43,7 @@ fn visit(root: &Path, from: u64, anchor: Option<&str>, cursor: &mut Option<Curso
         let path = match seal {
             Some(s) => {
                 let p = segment_path(root, s);
-                if p.try_exists().map_err(|e| e.to_string())? {
+                if p.try_exists().map_err(cpt_client::files::failed("read", &p))? {
                     p
                 } else if first_seq(&log_path(root)) == Some(first) {
                     log_path(root)
@@ -73,10 +73,10 @@ fn visit(root: &Path, from: u64, anchor: Option<&str>, cursor: &mut Option<Curso
             next: first,
             prev: prev.clone(),
         });
-        if file.metadata().map_err(|e| e.to_string())?.len() < pos.offset {
+        if file.metadata().map_err(cpt_client::files::failed("read", &path))?.len() < pos.offset {
             return Err("audit log shortened while following".into());
         }
-        file.seek(SeekFrom::Start(pos.offset)).map_err(|e| e.to_string())?;
+        file.seek(SeekFrom::Start(pos.offset)).map_err(cpt_client::files::failed("read", &path))?;
         let mut reader = BufReader::new(file);
         loop {
             if pos.next == from && anchor == Some(pos.prev.as_str()) {

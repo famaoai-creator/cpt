@@ -76,7 +76,7 @@ fn read(path: &Path) -> Result<Job, String> {
     Ok(job)
 }
 fn save(path: &Path, job: &Job) -> Result<(), String> {
-    cpt_client::files::replace_private(path, &serde_json::to_vec(job).map_err(|e| e.to_string())?).map_err(|e| e.to_string())
+    cpt_client::files::replace_private(path, &serde_json::to_vec(job).map_err(|e| e.to_string())?).map_err(cpt_client::files::failed("write", path))
 }
 impl Job {
     fn receipt(&self) -> Value {
@@ -96,13 +96,13 @@ impl Job {
 
 pub fn list(state: &Path, root: &Path) -> Result<Value, String> {
     let dir = directory(state, root);
-    if !dir.try_exists().map_err(|e| e.to_string())? {
+    if !dir.try_exists().map_err(cpt_client::files::failed("read", &dir))? {
         return Ok(json!({"items":[],"unreadable":0}));
     }
     let mut items = Vec::new();
     let mut unreadable = 0usize;
-    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
-        let path = entry.map_err(|e| e.to_string())?.path();
+    for entry in fs::read_dir(&dir).map_err(cpt_client::files::failed("read", &dir))? {
+        let path = entry.map_err(cpt_client::files::failed("read", &dir))?.path();
         if path.extension().is_some_and(|e| e == "json") {
             match read(&path) {
                 Ok(job) => items.push(job.receipt()),
@@ -138,7 +138,7 @@ pub(crate) struct Handle {
 impl Handle {
     pub fn open(state: &Path, root: &Path, action: &Action, engine: &str, binding: String) -> Result<Self, String> {
         let dir = directory(state, root);
-        platform::create_private_dir(&dir).map_err(|e| e.to_string())?;
+        platform::create_private_dir(&dir).map_err(cpt_client::files::failed("create", &dir))?;
         let id = match action {
             Action::Submit => cpt_client::random_hex(16)?,
             Action::Poll(id) | Action::Resume(id) => id.clone(),

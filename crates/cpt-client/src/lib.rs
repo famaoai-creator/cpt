@@ -119,7 +119,7 @@ pub fn finish<E: Into<Box<dyn std::error::Error>>>(program: &str, result: Result
         Err(other) => err("error", other.to_string()),
     };
     eprintln!("{program}: {}", e.message);
-    if std::env::var("CPT_OUTPUT").is_ok_and(|v| v == "json") || !io::stderr().is_terminal() {
+    if diag::json_wanted() {
         eprintln!("{}", e.to_json());
     }
     std::process::ExitCode::from(e.exit_code())
@@ -129,6 +129,7 @@ pub use cpt_core::endpoint;
 
 /// The variables cpt reads that programs built on it name. A program (or its tests) names
 /// them by these, never by cpt's internals or a copy of the string.
+pub mod diag;
 pub mod dialog;
 pub mod files;
 pub mod http;
@@ -323,6 +324,9 @@ pub mod env {
     /// A file where cpt also writes its `cpt.error/1` line, for a caller whose standard error
     /// is the person's terminal ([`super::Cpt::call_terminal`] sets it).
     pub const ERROR_FILE: &str = "CPT_ERROR_FILE";
+    /// How much cpt and the programs built on it say on standard error ([`super::diag`]):
+    /// `debug` adds lines for finding a fault. A session does not inherit it.
+    pub const LOG: &str = "CPT_LOG";
 
     use std::path::PathBuf;
 

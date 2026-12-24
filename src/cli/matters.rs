@@ -181,10 +181,10 @@ pub(crate) fn matter_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -
             match acts_tick(&root, &config, &state) {
                 Ok(acts) => {
                     for a in acts.as_array().into_iter().flatten().filter(|a| a["by"].is_string()) {
-                        eprintln!("cpt: write {} made by {}: {}", a["act"], a["by"], a["outcome"]);
+                        cpt::diag::note("matter.write", format!("write {} made by {}: {}", a["act"], a["by"], a["outcome"]));
                     }
                 }
-                Err(e) => eprintln!("cpt: the waiting writes were not decided: {e}"),
+                Err(e) => cpt::diag::warn("matter.write", format!("the waiting writes were not decided: {e}")),
             }
             let v = cpt::matter::tick(&root, &config, &state, cpt::clock::now_unix())?;
             let failed = v.as_array().is_some_and(|a| a.iter().any(|x| x.get("error").is_some() || x["errors"].as_array().is_some_and(|e| !e.is_empty())));

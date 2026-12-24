@@ -150,11 +150,13 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     .into_iter()
                     .collect();
                 if !changed.is_empty() {
-                    eprintln!(
-                        "cpt: the agent's settings changed since launch {last_run}: {}",
-                        changed.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")
+                    cpt::diag::CPT.compartment(plan.compartment.as_str()).warn(
+                        "run.settings",
+                        format!("the agent's settings changed since launch {last_run}: {}", changed.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")),
                     );
-                    eprintln!("cpt:   cpt writes its own again; check the others (the agent itself may have changed them)");
+                    cpt::diag::CPT
+                        .compartment(plan.compartment.as_str())
+                        .warn("run.settings", "  cpt writes its own again; check the others (the agent itself may have changed them)");
                     audit::append(
                         &plan.root,
                         &json!({ "tool": "cpt run", "access": "note", "compartment": plan.compartment,
@@ -175,17 +177,17 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             audit::verify_open(&plan.root).map_err(|e| CptError::audit_log(format!("the audit log cannot be trusted, so nothing starts: {e}")))?;
             cpt::index::load(&plan.root).map_err(|e| CptError::audit_log(format!("the audit log cannot be trusted, so nothing starts: {e}")))?;
             if let Some(s) = cpt::index::seal(&plan.root, false)? {
-                eprintln!("cpt: the audit log's segment {} was sealed ({} lines)", s.file_name(), s.last - s.first + 1);
+                cpt::diag::note("audit.sealed", format!("the audit log's segment {} was sealed ({} lines)", s.file_name(), s.last - s.first + 1));
             }
             // What ended launches left in the state folder and the mailboxes, after 30 days.
             let _ = cpt::life::tidy(&plan.root, &state, 30);
             for gone in cpt::life::sweep(&plan.root, &plan.compartment, Some(&state))? {
-                eprintln!("cpt: session {gone} ended without a record; marked aborted");
+                cpt::diag::warn("run.aborted", format!("session {gone} ended without a record; marked aborted"));
             }
             // exec keeps this process id, so the recorded pid is the agent's.
             // What earlier sessions of this compartment used, before their agent prunes it.
             if let Err(e) = cpt::usage::settle(&plan.root, &config, &state, Some(&plan.compartment)) {
-                eprintln!("cpt: what earlier sessions used is not recorded yet: {e}");
+                cpt::diag::warn("usage.unrecorded", format!("what earlier sessions used is not recorded yet: {e}"));
             }
             cpt::budget::check_work(&plan.root, &config, plan.compartment.as_str(), ext_ref, &described)?;
             // The operator's budget for the compartment, this month.
@@ -211,7 +213,9 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                         b.currency.as_deref().unwrap_or("")
                     )));
                 }
-                eprintln!("cpt: budget {}: {:.2} of {:.2} {} spent", b.month, b.spent, b.monthly, b.currency.as_deref().unwrap_or(""));
+                cpt::diag::CPT
+                    .compartment(plan.compartment.as_str())
+                    .note("run.budget", format!("budget {}: {:.2} of {:.2} {} spent", b.month, b.spent, b.monthly, b.currency.as_deref().unwrap_or("")));
             }
             let mut more = serde_json::Map::new();
             more.insert("agent".into(), json!(described.name));
@@ -305,9 +309,11 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             cpt::life::confirm_start(&plan.root, &plan.compartment, &run_id)?;
             cpt::life::record_active_launch(&state, &plan.root, &run_id, std::process::id(), cpt::life::process_started(std::process::id()).as_deref())?;
             cpt::mail::take_in(&plan.root, &plan.compartment, &run_id, &carried, "what the words it was started with carry, as declared (--carries)")?;
-            eprintln!("cpt: starting {} as compartment '{}' ({run_id})", plan.agent, plan.compartment);
+            cpt::diag::CPT
+                .compartment(plan.compartment.as_str())
+                .note("run.start", format!("starting {} as compartment '{}' ({run_id})", plan.agent, plan.compartment));
             for n in &plan.notes {
-                eprintln!("cpt:   {n}");
+                cpt::diag::CPT.compartment(plan.compartment.as_str()).note("run.start", format!("  {n}"));
             }
             // `cpt`: cpt's own agent, this very binary.
             let mut cmd = std::process::Command::new(&program);

@@ -317,7 +317,7 @@ fn refuse_unasked(root: &Path, request: &Value, reason: String) -> Option<String
     match crate::audit::append(root, &event) {
         Ok(_) => Some(reason),
         Err(e) => {
-            eprintln!("cpt: gate: a refusal is not in the audit log: {e}");
+            crate::diag::CPT.compartment(request["compartment"].as_str()).warn("gate.audit", format!("gate: a refusal is not in the audit log: {e}"));
             Some(format!("{reason} (this refusal is not in the audit log: {e})"))
         }
     }

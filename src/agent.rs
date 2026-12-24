@@ -27,6 +27,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+/// What the agent says beside its answers, as `cpt agent: ...`.
+const SAYS: crate::diag::Diag<'static> = crate::diag::Diag::new("cpt agent");
 /// Model calls in one turn before the agent gives up on it.
 const MAX_STEPS: usize = 60;
 /// A file the Read tool returns whole; longer ones are cut, and say so.
@@ -425,8 +427,8 @@ impl Agent {
 
     fn record(&self, u: &Usage) -> Result<(), String> {
         let p = self.conv_path("usage.jsonl");
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(|e| e.to_string())?;
-        writeln!(f, "{}", serde_json::to_string(u).unwrap_or_default()).map_err(|e| e.to_string())
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(cpt_client::files::failed("open", &p))?;
+        writeln!(f, "{}", serde_json::to_string(u).unwrap_or_default()).map_err(cpt_client::files::failed("write", &p))
     }
 
     fn post(&self) -> Result<Value, String> {
@@ -479,7 +481,7 @@ impl Agent {
             let v = self.post()?;
             let reply = self.protocol.reply(&v, &self.conversation, crate::clock::now_unix(), std::env::var("CPT_RUN").ok())?;
             if let Err(e) = reply.compactions.iter().chain([&reply.usage]).try_for_each(|u| self.record(u)) {
-                eprintln!("cpt agent: what this call used is not kept: {e}");
+                SAYS.warn("agent.usage", format!("what this call used is not kept: {e}"));
             }
             if let Some(r) = reply.refused {
                 return Err(r);
@@ -640,7 +642,7 @@ fn open_same(p: &Path, write: bool) -> Result<std::fs::File, crate::CptError> {
     } else {
         crate::platform::open_in_place(&real).map_err(|e| format!("{}: {e}", p.display()))?
     };
-    let after = f.metadata().map_err(|e| e.to_string())?;
+    let after = f.metadata().map_err(cpt_client::files::failed("read", p))?;
     let again = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
     if crate::platform::file_id(&after) != crate::platform::file_id(&before) || again != real {
         return Err(crate::CptError::refused(format!("{} changed while it was opened; refused", p.display())));
@@ -794,13 +796,13 @@ pub fn main(args: &[&str]) -> Result<(), crate::CptError> {
     launched_by_cpt_run(path, &config)?;
     let mut agent = Agent::start(config)?;
     for n in &agent.notes {
-        eprintln!("cpt agent: {n}");
+        SAYS.note("agent.note", n);
     }
     if acp {
         return Ok(serve_acp(&mut agent)?);
     }
     agent.open(resume)?;
-    eprintln!("cpt agent: conversation {}", agent.conversation);
+    SAYS.note("agent.conversation", format!("conversation {}", agent.conversation));
     let result = match task {
         Some(t) => agent.turn(t).map(|a| println!("{a}")),
         None => {
@@ -826,7 +828,7 @@ pub fn main(args: &[&str]) -> Result<(), crate::CptError> {
                 match agent.turn(line) {
                     Ok(a) => println!("{a}\n"),
                     Err(e) => {
-                        eprintln!("cpt agent: {e}");
+                        SAYS.warn("agent.turn", &e);
                         out = Err(e);
                     }
                 }

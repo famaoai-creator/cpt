@@ -216,7 +216,10 @@ impl WasmAdapter {
                 let mut said = self.said.lock().unwrap_or_else(|p| p.into_inner());
                 if !said.contains(&name) {
                     said.push(name);
-                    eprintln!("cpt: the adapter's {name} failed and is read as nothing to say: {e}. Check the module with `cpt ext check`");
+                    crate::diag::warn(
+                        "adapter.failed",
+                        format!("the adapter's {name} failed and is read as nothing to say: {e}. Check the module with `cpt ext check`"),
+                    );
                 }
                 None
             }

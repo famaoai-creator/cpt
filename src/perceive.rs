@@ -329,7 +329,7 @@ pub fn read_local_into(input: &Path, output: &Path, cwd: &Path, who: &Who, env: 
             "derived_from": read.derived_from, "input": read.input, "engine": result.engine, "by": by,
         }),
     )?;
-    crate::platform::publish_new_work_file(&root, &target, bytes).map_err(|err| err.to_string())?;
+    crate::platform::publish_new_work_file(&root, &target, bytes).map_err(cpt_client::files::failed("write", &target))?;
     Ok(json!({
         "artifact": { "path": target, "sha256": hash, "bytes": bytes.len(), "compartment": label.compartment },
         "source": { "path": read.input, "compartment": read.compartment, "derived_from": read.derived_from },

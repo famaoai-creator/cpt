@@ -177,7 +177,7 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
             result["decision"] = decision.clone();
             print_json("cpt.work/1", &result);
             if decision["as"] != "live" {
-                eprintln!("cpt: {decision}");
+                cpt::diag::note("work.decision", &decision);
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -493,7 +493,7 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
         "rework" => Verdict::Rework,
         "reject" => Verdict::Reject,
         _ => {
-            eprintln!("cpt: no verdict recorded");
+            cpt::diag::note("work.review", "no verdict recorded");
             return Ok(ExitCode::from(1));
         }
     };
@@ -561,7 +561,7 @@ pub(crate) fn release(file: &str, reason: &str, cwd: &Path, env_session: Option<
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer).map_err(|e| e.to_string())?;
     if answer.trim() != "release" {
-        eprintln!("cpt: not released");
+        cpt::diag::note("work.release", "not released");
         return Ok(ExitCode::from(1));
     }
     let reviewer = cpt_client::env::operator_name();

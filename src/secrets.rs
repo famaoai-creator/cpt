@@ -161,7 +161,7 @@ impl FileSecrets {
         }
     }
     fn save(&self, v: &Values) -> Result<(), String> {
-        crate::platform::create_private_dir(&self.0).map_err(|e| e.to_string())?;
+        crate::platform::create_private_dir(&self.0).map_err(cpt_client::files::failed("create", &self.0))?;
         Store::write_private(&self.0.join(VALUES_FILE), &serde_json::to_string(v).map_err(|_| "cannot encode secrets")?)
     }
 }
@@ -215,7 +215,7 @@ impl Store {
     // read-modify-write of both the name index and the backend values.
     fn writer(&self, id: &CompartmentId) -> Result<crate::platform::Locked, String> {
         let parent = self.config_dir.join(crate::connect::SECRETS_DIR);
-        crate::platform::create_private_dir(&parent).map_err(|e| e.to_string())?;
+        crate::platform::create_private_dir(&parent).map_err(cpt_client::files::failed("create", &parent))?;
         crate::platform::queued_lock_file(&parent.join(format!(".{id}.lock")))
     }
 

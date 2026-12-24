@@ -84,7 +84,10 @@ pub(crate) fn def_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> R
             let p = cpt::proposal::propose_def(&root, &state, &c, &text, one("was"), why, &by, now)?;
             cpt::queue::sync(&root, &state, now)?;
             print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
-            eprintln!("cpt: proposed as {}: it waits in cpt queue for the person's apply or reject (or cpt def apply by a define rule)", p.id);
+            cpt::diag::note(
+                "proposal",
+                format!("proposed as {}: it waits in cpt queue for the person's apply or reject (or cpt def apply by a define rule)", p.id),
+            );
             Ok(ExitCode::SUCCESS)
         }
         ("apply", [pid]) => {

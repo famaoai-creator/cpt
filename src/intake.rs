@@ -1588,7 +1588,7 @@ fn record(ctx: &Ctx, c: &Compartment, name: &str, kind: Kind, o: &mut Outcome, l
     }
     // One reason is enough: they fail for the same cause.
     if let Some(e) = unrecorded.into_iter().next() {
-        eprintln!("cpt: intake {own}: the poll is not in the audit log: {e}");
+        crate::diag::CPT.compartment(c.id.as_str()).warn("intake.audit", format!("intake {own}: the poll is not in the audit log: {e}"));
         o.unrecorded = Some(e.message);
     }
 }

@@ -1420,6 +1420,66 @@ fn unbounded_reads_in_the_core_do_not_grow() {
     );
 }
 
+/// What cpt says to whoever operates it goes through `cpt::diag` (`cpt_client::diag`): the
+/// sentence at a terminal, one `cpt.diagnostic/1` line with the time, the run and the
+/// compartment anywhere else, and `CPT_LOG` deciding how much. A bare `eprintln!` has none
+/// of that. Those left are not diagnostics: the screens a person reads and answers at a
+/// terminal (`cli/start.rs`, the review and release of `cli/work.rs`), a hook's answer to
+/// its agent (`cli/launch.rs`), the last words of a command that then exits with an error
+/// (`main.rs`, `mcp_bridge.rs`), and the evaluation program's progress (`bin/cpt-eval.rs`).
+#[test]
+fn bare_diagnostics_in_the_core_do_not_grow() {
+    const COUNT: usize = 64;
+    let found: Vec<String> =
+        core_code().into_iter().flat_map(|(file, n, line)| std::iter::repeat_n(format!("{file}:{n}"), line.matches("eprintln!(").count())).collect();
+    assert_eq!(
+        found.len(),
+        COUNT,
+        "eprintln! in src/: {} found, COUNT says {COUNT}. A warning or a notice is said with cpt::diag::warn or note (debug for what only helps find a fault). {EXACT}\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+/// How many times `line` turns an error into its bare text: `map_err(|e| e.to_string())`,
+/// whatever the closure's argument is called.
+fn bare_error_texts(line: &str) -> usize {
+    line.split("map_err(|")
+        .skip(1)
+        .filter(|rest| {
+            rest.split_once("| ").is_some_and(|(arg, body)| !arg.is_empty() && body.strip_prefix(arg).is_some_and(|b| b.starts_with(".to_string())")))
+        })
+        .count()
+}
+
+#[test]
+fn a_bare_error_text_is_seen_whatever_its_argument_is_called() {
+    assert_eq!(bare_error_texts("fs::read(p).map_err(|e| e.to_string())?"), 1);
+    assert_eq!(bare_error_texts("a.map_err(|err| err.to_string()).and(b.map_err(|error| error.to_string()))"), 2);
+    assert_eq!(bare_error_texts(r#"fs::read(p).map_err(|e| format!("cannot read: {e}"))"#), 0);
+    assert_eq!(bare_error_texts(r#"fs::read(p).map_err(cpt_client::files::failed("read", p))"#), 0);
+    assert_eq!(bare_error_texts("x.map_err(|e| other.to_string())"), 0);
+}
+
+/// An io error's own text (`Permission denied (os error 13)`) names neither the file nor
+/// what was tried, and `map_err(|e| e.to_string())` passes on only that. Their number may
+/// only fall. For an io error about a path, say it with `cpt_client::files::failed`
+/// (`cannot read <path>: <why>`); for a label, `cpt::label::unread`. Those left turn other
+/// errors into text (serde, TOML, SQLite, Cedar), or are io errors where no path is at hand
+/// (a file handle, a pipe, a temporary folder not yet named, this program's own path).
+#[test]
+fn bare_error_texts_in_the_core_do_not_grow() {
+    const COUNT: usize = 281;
+    let found: Vec<String> = core_code().into_iter().flat_map(|(file, n, line)| std::iter::repeat_n(format!("{file}:{n}"), bare_error_texts(&line))).collect();
+    assert_eq!(
+        found.len(),
+        COUNT,
+        "map_err(|e| e.to_string()) in src/: {} found, COUNT says {COUNT}. An io error about a path is said with cpt_client::files::failed(verb, path). {EXACT}\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
 /// Reading a stream to its end, or a line of it, holds what it sends however long it is:
 /// `.lines()` on a reader (`BufReader::new(..)`, a locked stdin), `read_to_end(`,
 /// `read_line(` and `from_reader(` (serde reading a stream whole) in src/ outside tests.

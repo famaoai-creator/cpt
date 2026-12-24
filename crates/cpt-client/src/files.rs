@@ -35,6 +35,21 @@ pub fn too_large(e: &io::Error) -> Option<&TooLarge> {
     e.get_ref().and_then(|e| e.downcast_ref::<TooLarge>())
 }
 
+/// `cannot <verb> <path>: <why>` for an io error, to pass to `map_err`:
+/// `fs::read(p).map_err(files::failed("read", p))`. The system's own text
+/// (`Permission denied (os error 13)`) names neither the file nor what was tried. An error
+/// that already starts with the path (a [`TooLarge`] of a file) is not given it twice.
+pub fn failed<P: AsRef<Path>>(verb: &'static str, path: P) -> impl FnOnce(io::Error) -> String {
+    move |e| {
+        let (path, why) = (path.as_ref().display().to_string(), e.to_string());
+        if why.starts_with(&path) {
+            format!("cannot {verb} {why}")
+        } else {
+            format!("cannot {verb} {path}: {why}")
+        }
+    }
+}
+
 /// All of `r`, when it is at most `limit` bytes; else a [`TooLarge`] error, after reading
 /// no more than `limit + 1` bytes.
 pub fn read_at_most(r: impl Read, limit: u64) -> io::Result<Vec<u8>> {

@@ -269,8 +269,14 @@ pub fn run(root: &Path, state: &Path, l: &Loop, cpt: &Path) -> Result<Value, Str
     }
     let started = crate::clock::now_unix();
     update(state, &l.name, |r| r.start(started))?;
+    let says = crate::diag::CPT.compartment(l.compartment.as_str());
+    says.debug("loop.run", format!("loop {} run {id}: starting {}", l.name, l.program.display()));
     let outcome = launch(l, cpt);
     let finished = crate::clock::now_unix();
+    says.debug(
+        "loop.run",
+        format!("loop {} run {id}: {} after {} s", l.name, outcome.as_ref().map_or_else(|e| e.clone(), |c| format!("exit {c}")), finished - started),
+    );
     let r = update(state, &l.name, |r| r.finish(finished, outcome))?;
     crate::audit::append(
         root,

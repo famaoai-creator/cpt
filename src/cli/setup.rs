@@ -125,9 +125,9 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     let q =
                         cpt::queue::sync(&root, &state, cpt::clock::now_unix())?.into_iter().find(|q| q.subject == subject).map(|q| q.id).unwrap_or(subject);
                     print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
-                    eprintln!(
-                        "cpt: proposed as {}. The person answers at the terminal: cpt queue answer {q} apply | reject; nothing is active until then",
-                        p.id
+                    cpt::diag::note(
+                        "proposal",
+                        format!("proposed as {}. The person answers at the terminal: cpt queue answer {q} apply | reject; nothing is active until then", p.id),
                     );
                 }
                 ["files"] => {
@@ -253,7 +253,7 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
             let config = config_folder()?;
             let defined = cpt::connect::Connections::load(&config)?;
             for error in cpt::adapter::inventory(Some(&config)).errors {
-                eprintln!("cpt llms: {error}");
+                cpt::diag::Diag::new("cpt llms").warn("llms.adapter", &error);
             }
             let found = cpt::detect::detect(&home);
             let mut missing = String::new();
@@ -279,8 +279,7 @@ pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 .collect();
             print_json("cpt.llms/1", &json!(rows));
             if !missing.is_empty() {
-                eprintln!("cpt: to use these, add to {} and name them in a label's allow:\n", config.join(cpt::connect::CONNECTIONS_FILE).display());
-                eprint!("{missing}");
+                super::connectors::missing_note(&config, &missing);
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -383,7 +382,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             )?;
             cpt::queue::sync(&root, &state, cpt::clock::now_unix())?;
             print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
-            eprintln!("cpt: proposed as {}: it waits in cpt queue for the person's apply or reject", p.id);
+            cpt::diag::note("proposal", format!("proposed as {}: it waits in cpt queue for the person's apply or reject", p.id));
             Ok(ExitCode::SUCCESS)
         }
         ["label", "set", id] => {
@@ -666,13 +665,17 @@ pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let (by, rule) = person_or_rule("cpt close", &a, env_session.as_deref(), &root, None)?;
             // The person may delete what was never handed over: told so before confirming.
             if !rule && delete_data && !handed_over {
-                eprintln!("cpt: no bundle holds '{id}''s out/ as it is now (cpt handover plan/pack): its data goes without a handover");
+                cpt::diag::CPT
+                    .compartment(id.as_str())
+                    .warn("close.unsaved", format!("no bundle holds '{id}''s out/ as it is now (cpt handover plan/pack): its data goes without a handover"));
             }
             if !rule && delete_data && !backed_up {
-                eprintln!("cpt: no backup holds '{id}' as it is now (cpt backup plan/pack): its data goes without a backup");
+                cpt::diag::CPT
+                    .compartment(id.as_str())
+                    .warn("close.unsaved", format!("no backup holds '{id}' as it is now (cpt backup plan/pack): its data goes without a backup"));
             }
             if !rule && ask(&format!("close '{id}'{}? type the name to confirm: ", if delete_data { " and delete its data" } else { "" }))? != id.as_str() {
-                eprintln!("cpt: not closed");
+                cpt::diag::CPT.compartment(id.as_str()).note("close", "not closed");
                 return Ok(ExitCode::from(1));
             }
             let state = state_folder()?;
@@ -680,9 +683,9 @@ pub(crate) fn close_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let r = cpt::life::close(&root, &id, &state.join("agents"), &config, delete_data, &by)?;
             print_json("cpt.close/1", &serde_json::to_value(&r).map_err(|e| e.to_string())?);
             if !r.tagged_elsewhere.is_empty() {
-                eprintln!(
-                    "cpt: {} file(s) elsewhere still carry '{id}' information; delete them or keep them as your agreements allow",
-                    r.tagged_elsewhere.len()
+                cpt::diag::CPT.compartment(id.as_str()).warn(
+                    "close.tagged",
+                    format!("{} file(s) elsewhere still carry '{id}' information; delete them or keep them as your agreements allow", r.tagged_elsewhere.len()),
                 );
             }
             Ok(ExitCode::SUCCESS)
