@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.memory/1",
+  "title": "cpt memory inventory",
+  "description": "What a compartment's agents remember (cpt memory [<compartment>] [--about <text>]). Per compartment: units — the agents' memory files (kind note or transcript) and the knowledge notes (kind knowledge, or skill inside knowledge/skills/) — each with its size, the other compartments whose information it carries (origin tags), and, with --about, the occurrences of the text (only units mentioning it are listed then). A transcript is the record of a session, counted for cost: never forgotten. Read by operator programs.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "compartments"],
+  "properties": {
+    "schema": { "const": "cpt.memory/1" },
+    "compartments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["compartment", "units"],
+        "properties": {
+          "compartment": { "type": "string" },
+          "notes": { "type": "integer" },
+          "transcripts": { "type": "integer" },
+          "unscanned": { "description": "Units that could not be searched with --about", "type": "array", "items": { "type": "string" } },
+          "units": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": ["unit", "kind", "bytes"],
+              "properties": {
+                "unit": { "type": "string" },
+                "path": { "type": "string" },
+                "kind": { "enum": ["note", "transcript", "knowledge", "skill"] },
+                "bytes": { "type": "integer" },
+                "carries": { "type": "array", "items": { "type": "string" } },
+                "matches": { "type": "integer" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

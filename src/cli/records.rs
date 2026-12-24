@@ -132,11 +132,12 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             Ok(ExitCode::SUCCESS)
         }
         ["audit", "show", rest @ ..] => {
-            let (mut agreement, mut last, mut dir) = (None, None, None);
+            let (mut agreement, mut last, mut dir, mut only) = (None, None, None, None);
             let mut it = rest.iter();
             while let Some(arg) = it.next() {
                 match *arg {
                     "--agreement" => agreement = Some(*it.next().ok_or("--agreement needs an id")?),
+                    "--compartment" => only = Some(cpt::CompartmentId::new(it.next().ok_or("--compartment needs a name")?)?),
                     "-n" => {
                         let v = it.next().ok_or("-n needs a number")?;
                         last = Some(v.parse::<usize>().map_err(|_| format!("-n needs a number of lines, not '{v}'"))?)
@@ -147,7 +148,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             }
             let root = root_of(dir, &cwd)?;
             // As `cpt audit follow` gives them: the line's number (from 1) and the event.
-            for line in audit::read(&root, agreement, last)? {
+            for line in audit::read_filtered(&root, agreement, only.as_ref(), last)? {
                 let n = line["seq"].as_u64().map(|s| s + 1);
                 println!("{}", json!({ "schema": "cpt.audit-show/1", "line": n, "event": line }));
             }

@@ -486,7 +486,52 @@ fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
                     Field::new("word", a.t("答え", "Answer"), "choice").options(&o).required()
                 };
                 let note = Field::new("note", a.t("補足", "Note"), "text");
-                let fields = if options.is_empty() { vec![word] } else { vec![word, note] };
+                // A decision the queue waits on can be remembered: answering writes a live
+                // rule that decides like this from then on (cpt queue answer --remember;
+                // a sample of its decisions still comes to you). What the scopes narrow to
+                // depends on the decision, as cpt derives them.
+                let remember = match (kind.as_str(), subject.split(':').next().unwrap_or_default()) {
+                    ("decide", "work") => Some(
+                        Field::new("remember", a.t("この判断を覚える", "Remember"), "choice")
+                            .options(&["once", "task", "always"])
+                            .hint(a.t(
+                                "受け入れるとき: task ならこのレシピの作業を、always ならこの区画の作業を、規則が受け入れるようになります（レビューが ok のもの。抜き取りはあなたに届きます）",
+                                "when accepting: task lets a rule accept this recipe's work, always this compartment's (reviewed ok; samples still come to you)",
+                            )),
+                    ),
+                    ("decide", "send") => Some(
+                        Field::new("remember", a.t("この判断を覚える", "Remember"), "choice")
+                            .options(&["once", "connection", "always"])
+                            .hint(a.t(
+                                "送るとき: connection ならこのチャネル宛てを、always ならこの区画の送信を、規則が進めるようになります（抜き取りはあなたに届きます）",
+                                "when sending: connection lets a rule send on this channel, always this compartment's (samples still come to you)",
+                            )),
+                    ),
+                    ("decide", "act") => Some(
+                        Field::new("remember", a.t("この判断を覚える", "Remember"), "choice")
+                            .options(&["once", "task", "connection", "always"])
+                            .hint(a.t(
+                                "届けるとき: task ならこの接続先のこの道具を、connection ならこの接続先を、always ならこの区画の書き込みを、規則が届けるようになります（不可逆は対象外。抜き取りはあなたに届きます）",
+                                "when delivering: task lets a rule deliver this tool of this connection, connection this connection's, always this compartment's writes (never irreversible; samples still come to you)",
+                            )),
+                    ),
+                    ("decide", "dispatch") => Some(
+                        Field::new("remember", a.t("この判断を覚える", "Remember"), "choice")
+                            .options(&["once", "task", "connection", "always"])
+                            .hint(a.t(
+                                "振り分けるとき: task ならこの取り込み元のこの行き先を、connection ならこの取り込み元を、always ならこの区画の振り分けを、規則が決めるようになります（抜き取りはあなたに届きます）",
+                                "when dispatching: task lets a rule send this source's items here, connection this source's anywhere, always this compartment's dispatches (samples still come to you)",
+                            )),
+                    ),
+                    _ => None,
+                };
+                let mut fields = if options.is_empty() { vec![word] } else { vec![word, note] };
+                if let Some(r) = remember {
+                    // After the answer word, before the note.
+                    let note = if options.is_empty() { None } else { fields.pop() };
+                    fields.push(r.flag("--remember").value("once"));
+                    fields.extend(note);
+                }
                 actions.push(person(a.t("答える", "Answer"), &["queue", "answer", &id], None, fields, None, "ok").with_brief(brief.clone()));
             } else {
                 actions.push(person(a.t("確認した", "Seen"), &["queue", "answer", &id], None, vec![], None, "ok").with_brief(brief.clone()));
