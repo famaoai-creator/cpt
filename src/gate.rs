@@ -317,121 +317,6 @@ fn refuse_unasked(root: &Path, request: &Value, reason: String) -> Option<String
     Some(reason)
 }
 
-#[cfg(test)]
-mod cedar_tests {
-    use super::*;
-
-    fn gate(policies: &str) -> Gate {
-        Gate { command: Vec::new(), timeout_ms: 5000, points: all_points(), cedar: Some(policies.into()), store: None }
-    }
-
-    #[test]
-    fn the_gate_in_cedar_forbids_where_a_call_reaches() {
-        let g = gate(
-            r#"@reason("no writes under drafts/final")
-               forbid (principal, action == Cpt::Action::"tool", resource) when { context.writes.contains("/t/company-b/work/final.md") };
-               @reason("company-b runs no opus")
-               forbid (principal, action == Cpt::Action::"launch", resource == Cpt::Compartment::"company-b")
-               when { context has model && context.model like "*opus*" };"#,
-        );
-        let tool = |access: &str| {
-            json!({ "point": "tool", "run": "r1", "compartment": "company-b", "llm": "claude", "tool": "Write",
-                                          "reach": { "files": [{ "access": access, "path": "/t/company-b/work/final.md" }] } })
-        };
-        assert!(g.ask(&tool("write")).unwrap().contains("no writes under drafts/final"));
-        assert_eq!(g.ask(&tool("read")), None);
-        let launch =
-            |model: Option<&str>| json!({ "point": "launch", "run": "r1", "compartment": "company-b", "llm": "claude", "agent": "claude", "model": model });
-        assert!(g.ask(&launch(Some("claude-opus-5-5"))).unwrap().contains("no opus"));
-        assert_eq!(g.ask(&launch(None)), None);
-        // A broken request refuses rather than passes.
-        assert!(g.ask(&json!({ "point": "tool" })).unwrap().contains("could not decide"));
-    }
-
-    #[test]
-    fn a_cut_answer_is_never_read_as_the_gates_decision() {
-        let allow = br#"{"decision":"allow"}"#;
-        assert_eq!(decision(allow, false), Ok(None));
-        // The first part of a longer answer can be a whole allow: cut, it is no answer.
-        assert!(decision(allow, true).unwrap_err().contains("longer than"));
-        assert_eq!(decision(br#"{"decision":"deny","reason":"no"}"#, false), Ok(Some("no".into())));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_gate_that_answers_more_than_it_may_refuses() {
-        let d = tempfile::tempdir().unwrap();
-        let program = d.path().join("gate");
-        // Its answer is not JSON (an allow, then more), but its first MAX_ANSWER bytes are a
-        // whole allow: read cut, as before, it allowed.
-        let allow = r#"{"decision":"allow"}"#;
-        let pad = MAX_ANSWER - allow.len();
-        std::fs::write(&program, format!("#!/bin/sh\ncat >/dev/null\nhead -c {pad} /dev/zero | tr '\\0' ' '\nprintf '%s' '{allow}'\nprintf 'and more'\n"))
-            .unwrap();
-        crate::platform::make_executable(&program).unwrap();
-        let g = Gate { command: vec![program.display().to_string()], timeout_ms: 5000, points: all_points(), cedar: None, store: None };
-        let r = g.ask(&json!({ "point": "tool" })).expect("a cut answer refuses");
-        assert!(r.contains("longer than"), "{r}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_gate_runs_only_as_a_program_resolved_to_an_absolute_path() {
-        let d = tempfile::tempdir().unwrap();
-        let program = d.path().join("gate");
-        std::fs::write(&program, "#!/bin/sh\ncat >/dev/null\necho '{\"decision\":\"allow\"}'\n").unwrap();
-        let g = |command: &str| Gate { command: vec![command.to_owned()], timeout_ms: 5000, points: all_points(), cedar: None, store: None };
-        let abs = program.display().to_string();
-        // Not runnable (no execute bit): refused, not started through a shell's fallback.
-        assert!(g(&abs).ask(&json!({ "point": "tool" })).unwrap().contains("execute bit"));
-        crate::platform::make_executable(&program).unwrap();
-        assert_eq!(g(&abs).ask(&json!({ "point": "tool" })), None);
-        // The same file by a relative path, which leads to it from here: refused.
-        let up: std::path::PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
-        let relative = up.join(program.strip_prefix("/").unwrap());
-        assert!(relative.is_file());
-        let r = g(relative.to_str().unwrap()).ask(&json!({ "point": "tool" })).unwrap();
-        assert!(r.contains("did not answer") && r.contains("relative path"), "{r}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_gate_reads_the_request_and_answers_within_its_time() {
-        let d = tempfile::tempdir().unwrap();
-        let program = d.path().join("gate");
-        // Allows what it was asked about tools, and leaves a helper behind in its group.
-        std::fs::write(
-            &program,
-            "#!/bin/sh\nread -r req\n(sleep 30) &\ncase $req in *'\"tool\"'*) echo '{\"decision\":\"allow\"}';; *) echo '{\"decision\":\"deny\",\"reason\":\"no\"}';; esac\n",
-        )
-        .unwrap();
-        crate::platform::make_executable(&program).unwrap();
-        let g = |timeout_ms| Gate { command: vec![program.display().to_string()], timeout_ms, points: all_points(), cedar: None, store: None };
-        let started = std::time::Instant::now();
-        assert_eq!(g(5000).ask(&json!({ "point": "tool" })), None);
-        assert!(g(5000).ask(&json!({ "point": "launch" })).unwrap().contains("refused: no"));
-        assert!(started.elapsed() < Duration::from_secs(4), "the helper it left did not hold the answer");
-        std::fs::write(&program, "#!/bin/sh\nsleep 30\n").unwrap();
-        let started = std::time::Instant::now();
-        assert!(g(300).ask(&json!({ "point": "tool" })).unwrap().contains("no answer in 300 ms"));
-        assert!(started.elapsed() < Duration::from_secs(4));
-    }
-
-    #[test]
-    fn a_cedar_gate_alone_needs_no_program_and_permits_are_refused() {
-        let d = std::env::temp_dir().join(format!("cpt-gate-cedar-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        std::fs::create_dir_all(&d).unwrap();
-        std::fs::write(d.join(CEDAR_FILE), "forbid (principal, action, resource) when { context.llm == \"x\" };").unwrap();
-        let g = load(&d).unwrap().unwrap();
-        assert!(g.command.is_empty() && g.cedar.is_some());
-        std::fs::write(d.join(CEDAR_FILE), "permit (principal, action, resource);").unwrap();
-        assert!(load(&d).unwrap_err().contains("only forbid"));
-        std::fs::write(d.join(CEDAR_FILE), "forbid (principal, action, resource) when { context.minute == 1 };").unwrap();
-        assert!(load(&d).unwrap_err().contains("schema"));
-    }
-}
-
 // ---------------------------------------------------------------------------
 // `cpt gate replay`: what the gate's policies would have decided about the
 // connector calls that happened, before they are turned on.
@@ -617,4 +502,119 @@ pub fn replay(root: &Path, cedar: &str, since_days: Option<i64>) -> Result<Value
         },
         "rows": rows,
     }))
+}
+
+#[cfg(test)]
+mod cedar_tests {
+    use super::*;
+
+    fn gate(policies: &str) -> Gate {
+        Gate { command: Vec::new(), timeout_ms: 5000, points: all_points(), cedar: Some(policies.into()), store: None }
+    }
+
+    #[test]
+    fn the_gate_in_cedar_forbids_where_a_call_reaches() {
+        let g = gate(
+            r#"@reason("no writes under drafts/final")
+               forbid (principal, action == Cpt::Action::"tool", resource) when { context.writes.contains("/t/company-b/work/final.md") };
+               @reason("company-b runs no opus")
+               forbid (principal, action == Cpt::Action::"launch", resource == Cpt::Compartment::"company-b")
+               when { context has model && context.model like "*opus*" };"#,
+        );
+        let tool = |access: &str| {
+            json!({ "point": "tool", "run": "r1", "compartment": "company-b", "llm": "claude", "tool": "Write",
+                                          "reach": { "files": [{ "access": access, "path": "/t/company-b/work/final.md" }] } })
+        };
+        assert!(g.ask(&tool("write")).unwrap().contains("no writes under drafts/final"));
+        assert_eq!(g.ask(&tool("read")), None);
+        let launch =
+            |model: Option<&str>| json!({ "point": "launch", "run": "r1", "compartment": "company-b", "llm": "claude", "agent": "claude", "model": model });
+        assert!(g.ask(&launch(Some("claude-opus-5-5"))).unwrap().contains("no opus"));
+        assert_eq!(g.ask(&launch(None)), None);
+        // A broken request refuses rather than passes.
+        assert!(g.ask(&json!({ "point": "tool" })).unwrap().contains("could not decide"));
+    }
+
+    #[test]
+    fn a_cut_answer_is_never_read_as_the_gates_decision() {
+        let allow = br#"{"decision":"allow"}"#;
+        assert_eq!(decision(allow, false), Ok(None));
+        // The first part of a longer answer can be a whole allow: cut, it is no answer.
+        assert!(decision(allow, true).unwrap_err().contains("longer than"));
+        assert_eq!(decision(br#"{"decision":"deny","reason":"no"}"#, false), Ok(Some("no".into())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_that_answers_more_than_it_may_refuses() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("gate");
+        // Its answer is not JSON (an allow, then more), but its first MAX_ANSWER bytes are a
+        // whole allow: read cut, as before, it allowed.
+        let allow = r#"{"decision":"allow"}"#;
+        let pad = MAX_ANSWER - allow.len();
+        std::fs::write(&program, format!("#!/bin/sh\ncat >/dev/null\nhead -c {pad} /dev/zero | tr '\\0' ' '\nprintf '%s' '{allow}'\nprintf 'and more'\n"))
+            .unwrap();
+        crate::platform::make_executable(&program).unwrap();
+        let g = Gate { command: vec![program.display().to_string()], timeout_ms: 5000, points: all_points(), cedar: None, store: None };
+        let r = g.ask(&json!({ "point": "tool" })).expect("a cut answer refuses");
+        assert!(r.contains("longer than"), "{r}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_runs_only_as_a_program_resolved_to_an_absolute_path() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("gate");
+        std::fs::write(&program, "#!/bin/sh\ncat >/dev/null\necho '{\"decision\":\"allow\"}'\n").unwrap();
+        let g = |command: &str| Gate { command: vec![command.to_owned()], timeout_ms: 5000, points: all_points(), cedar: None, store: None };
+        let abs = program.display().to_string();
+        // Not runnable (no execute bit): refused, not started through a shell's fallback.
+        assert!(g(&abs).ask(&json!({ "point": "tool" })).unwrap().contains("execute bit"));
+        crate::platform::make_executable(&program).unwrap();
+        assert_eq!(g(&abs).ask(&json!({ "point": "tool" })), None);
+        // The same file by a relative path, which leads to it from here: refused.
+        let up: std::path::PathBuf = std::env::current_dir().unwrap().components().skip(1).map(|_| "..").collect();
+        let relative = up.join(program.strip_prefix("/").unwrap());
+        assert!(relative.is_file());
+        let r = g(relative.to_str().unwrap()).ask(&json!({ "point": "tool" })).unwrap();
+        assert!(r.contains("did not answer") && r.contains("relative path"), "{r}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_gate_reads_the_request_and_answers_within_its_time() {
+        let d = tempfile::tempdir().unwrap();
+        let program = d.path().join("gate");
+        // Allows what it was asked about tools, and leaves a helper behind in its group.
+        std::fs::write(
+            &program,
+            "#!/bin/sh\nread -r req\n(sleep 30) &\ncase $req in *'\"tool\"'*) echo '{\"decision\":\"allow\"}';; *) echo '{\"decision\":\"deny\",\"reason\":\"no\"}';; esac\n",
+        )
+        .unwrap();
+        crate::platform::make_executable(&program).unwrap();
+        let g = |timeout_ms| Gate { command: vec![program.display().to_string()], timeout_ms, points: all_points(), cedar: None, store: None };
+        let started = std::time::Instant::now();
+        assert_eq!(g(5000).ask(&json!({ "point": "tool" })), None);
+        assert!(g(5000).ask(&json!({ "point": "launch" })).unwrap().contains("refused: no"));
+        assert!(started.elapsed() < Duration::from_secs(4), "the helper it left did not hold the answer");
+        std::fs::write(&program, "#!/bin/sh\nsleep 30\n").unwrap();
+        let started = std::time::Instant::now();
+        assert!(g(300).ask(&json!({ "point": "tool" })).unwrap().contains("no answer in 300 ms"));
+        assert!(started.elapsed() < Duration::from_secs(4));
+    }
+
+    #[test]
+    fn a_cedar_gate_alone_needs_no_program_and_permits_are_refused() {
+        let d = std::env::temp_dir().join(format!("cpt-gate-cedar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join(CEDAR_FILE), "forbid (principal, action, resource) when { context.llm == \"x\" };").unwrap();
+        let g = load(&d).unwrap().unwrap();
+        assert!(g.command.is_empty() && g.cedar.is_some());
+        std::fs::write(d.join(CEDAR_FILE), "permit (principal, action, resource);").unwrap();
+        assert!(load(&d).unwrap_err().contains("only forbid"));
+        std::fs::write(d.join(CEDAR_FILE), "forbid (principal, action, resource) when { context.minute == 1 };").unwrap();
+        assert!(load(&d).unwrap_err().contains("schema"));
+    }
 }

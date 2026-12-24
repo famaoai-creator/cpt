@@ -521,36 +521,6 @@ fn playback_report(bytes: &[u8]) -> Result<Option<PlaybackStats>> {
     Ok(report.playback)
 }
 
-#[cfg(test)]
-mod playback_tests {
-    use super::*;
-    #[test]
-    fn clock_covers_twelve_hours_with_bounded_storage() {
-        let mut clock = OutputClock::default();
-        for bucket in 0..432000 {
-            clock.mark(bucket * 100, 1600);
-            assert!(clock.points.len() <= 8192);
-        }
-        assert_eq!(clock.points[0], [0, 0]);
-        assert!(clock.points.windows(2).all(|p| p[0][0] < p[1][0] && p[0][1] < p[1][1]));
-        assert!(43200000 - clock.points.last().unwrap()[0] <= clock.resolution_ms);
-        assert!(!clock.truncated);
-    }
-
-    #[test]
-    fn report_keeps_counters_only_and_accepts_legacy_output() {
-        assert!(playback_report(br#"{"frames":20}"#).unwrap().is_none());
-        assert!(playback_report(&[32; 16385]).is_err());
-        let mut report = json!({"playback":{"backend":"cpal","sample_rate":48000,"rendered_frames":60,
-            "discarded_frames":0,"queue_empty_transitions":1,"resets":0,"volume_percent":0,"nonzero_frames":0,"device_id":"private"}});
-        let stats = playback_report(report.to_string().as_bytes()).unwrap().unwrap();
-        assert_eq!(stats.nonzero_frames, Some(0));
-        assert!(json!(stats).get("device_id").is_none());
-        report["playback"]["nonzero_frames"] = json!(61);
-        assert!(playback_report(report.to_string().as_bytes()).is_err());
-    }
-}
-
 #[derive(Deserialize)]
 struct AudioAuthorization {
     slot: i64,
@@ -1217,4 +1187,34 @@ async fn write_playback(speaker: &mut Option<tokio::process::ChildStdin>, pcm: &
         tokio::time::timeout(Duration::from_millis(500), speaker.write_all(&frame[..2 + pcm.len()])).await.map_err(|_| "CPT playback stalled")??;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod playback_tests {
+    use super::*;
+    #[test]
+    fn clock_covers_twelve_hours_with_bounded_storage() {
+        let mut clock = OutputClock::default();
+        for bucket in 0..432000 {
+            clock.mark(bucket * 100, 1600);
+            assert!(clock.points.len() <= 8192);
+        }
+        assert_eq!(clock.points[0], [0, 0]);
+        assert!(clock.points.windows(2).all(|p| p[0][0] < p[1][0] && p[0][1] < p[1][1]));
+        assert!(43200000 - clock.points.last().unwrap()[0] <= clock.resolution_ms);
+        assert!(!clock.truncated);
+    }
+
+    #[test]
+    fn report_keeps_counters_only_and_accepts_legacy_output() {
+        assert!(playback_report(br#"{"frames":20}"#).unwrap().is_none());
+        assert!(playback_report(&[32; 16385]).is_err());
+        let mut report = json!({"playback":{"backend":"cpal","sample_rate":48000,"rendered_frames":60,
+            "discarded_frames":0,"queue_empty_transitions":1,"resets":0,"volume_percent":0,"nonzero_frames":0,"device_id":"private"}});
+        let stats = playback_report(report.to_string().as_bytes()).unwrap().unwrap();
+        assert_eq!(stats.nonzero_frames, Some(0));
+        assert!(json!(stats).get("device_id").is_none());
+        report["playback"]["nonzero_frames"] = json!(61);
+        assert!(playback_report(report.to_string().as_bytes()).is_err());
+    }
 }
