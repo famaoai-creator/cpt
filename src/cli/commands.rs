@@ -180,7 +180,8 @@ mod tests {
 
     /// The first words the arms of the `match` in `run` accept, read from its source.
     fn arm_words() -> BTreeSet<String> {
-        let main = include_str!("../main.rs");
+        // A Windows checkout may end its lines with CR LF.
+        let main = include_str!("../main.rs").replace("\r\n", "\n");
         let (_, run) = main.split_once("\nfn run(").expect("src/main.rs: fn run");
         let (_, arms) = run.split_once("\n    match a.as_slice() {\n").expect("src/main.rs: the match of run");
         let (arms, _) = arms.split_once("\n    }\n").expect("src/main.rs: the end of the match of run");

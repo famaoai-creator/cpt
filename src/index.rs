@@ -1058,7 +1058,8 @@ fn copy_to(c: &Connection, to: &Path) -> Result<(), String> {
     let tmp = to.with_extension(format!("{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
     c.execute("VACUUM INTO ?1", [tmp.to_string_lossy()]).map_err(sql)?;
-    fs::File::open(&tmp).and_then(|f| f.sync_all()).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    // Opened for writing: Windows refuses to flush a file opened for reading.
+    fs::OpenOptions::new().write(true).open(&tmp).and_then(|f| f.sync_all()).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, to).map_err(|e| format!("cannot write {}: {e}", to.display()))
 }
 

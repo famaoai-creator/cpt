@@ -114,7 +114,7 @@ fn records(path: &Path, source: &UsageSource) -> Result<Vec<String>, String> {
             let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
                 .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
             // The adapter's query reads this database alone.
-            db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0);
+            db.set_limit(Limit::SQLITE_LIMIT_ATTACHED, 0).map_err(|e| e.to_string())?;
             db.execute_batch("PRAGMA query_only = 1").map_err(|e| e.to_string())?;
             let mut st = db.prepare(query).map_err(|e| format!("{}: {e}", path.display()))?;
             if !st.readonly() || st.column_count() != 1 {
