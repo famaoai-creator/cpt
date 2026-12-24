@@ -71,6 +71,7 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 | [Core Model](core-model.md) | Responsibilities of core, shared services, and extensions |
 | [Core Surface Contract](core-surface.md) | Stable commands, flags, schemas, and churn metrics enforced by tests |
 | [Development Policy](development-policy.md) | Design rules, safety invariants, and contribution standards |
+| [Development checks](development-checks.md) | Select local tests and check downstream consumers |
 | [Extending CPT](extending.md) | Extension points, ABIs, WASM/seam/driver contracts, and governed files |
 | [Egress Enforcement](egress-enforcement.md) | Proxy-based network confinement design and OS limits |
 | [Outer-Loop Operations](outer-loop-ops.md) | Running scheduled outer-loop operations around CPT |

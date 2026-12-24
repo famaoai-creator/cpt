@@ -31,6 +31,12 @@ jobs:
       - name: cargo fmt --check
         run: cargo +stable fmt --all -- --check
 
+      - name: Test Browser Bridge panel and worker
+        run: node --test projects/browser/tests/*.test.mjs
+
+      - name: Test development check selection
+        run: python3 -B eval/test_development_checks.py
+
       - name: Test pure policy in isolation
         run: cargo +stable test --locked -p cpt-core
 
@@ -188,6 +194,18 @@ jobs:
       - name: Check core and shared service accounting
         run: python3 eval/test_core_churn.py
 
+      - name: Show checks selected by the PR diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          python3 -B eval/development_checks.py --base "$BASE" > "$RUNNER_TEMP/checks.txt"
+          {
+            echo '## Suggested local checks (selection only)'
+            echo '```'
+            cat "$RUNNER_TEMP/checks.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Core lines changed for outside work
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -226,4 +244,4 @@ jobs:
         run: python3 -m venv "$RUNNER_TEMP/formal" && "$RUNNER_TEMP/formal/bin/pip" install -q z3-solver==4.15.4.0
 
       - name: Check every model
-        run: '"$RUNNER_TEMP/formal/bin/python" docs/formal/check_all.py'
+        run: '"$RUNNER_TEMP/formal/bin/python" docs/formal/check_all.py --require-all'

@@ -24,10 +24,13 @@ Single shared rule file for AI coding agents working on the `cpt` repository (An
 
 ## Workflow & Verification
 
+- Check the worktree, branch, existing changes and target PR head first. Use a separate worktree for parallel work and preserve other changes.
 - State assumptions before editing; confirm ambiguities; keep changes strictly scoped to the request.
-- Add or update tests for every behavior change.
+- Add or update tests for every behavior change. Cover relevant failure and concurrency cases. A one-off exception must preserve future delegation constraints.
+- Use [development checks](docs/development-checks.md) and `python3 -B eval/development_checks.py` to identify additional consumer tests. Review functionality, non-functional requirements and UX for the affected paths.
 - Run and report exact results before finishing (also note anything that could not be run):
   - `cargo fmt --all -- --check`
   - `cargo clippy --all-targets -- -D warnings` (or affected workspace crates)
   - Relevant `cargo test` targets (always include `tests/boundaries.rs` and `tests/schemas.rs` when touching core surface, file I/O, or schemas)
-  - `python3 docs/formal/check_all.py` for changes affecting concurrency, time, state transitions, boundaries, or permissions.
+  - `python3 docs/formal/check_all.py --require-all` for changes affecting concurrency, time, state transitions, boundaries, or permissions. Name the model and invariant. Report skips separately when running without Z3.
+- Recheck the remote head before pushing. Retest after resolving conflicts, verify CI against the latest PR head and separate runner failures from implementation or test failures.

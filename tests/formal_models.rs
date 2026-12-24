@@ -99,3 +99,17 @@ fn a_new_model_without_its_description_or_with_a_number_is_refused() {
     let (ok, said) = check_all(dir, &[]);
     assert!(ok && said.contains("ok   work/e14_rounds.py"), "{said}");
 }
+
+#[test]
+fn ci_rejects_skipped_models_even_when_local_checks_allow_them() {
+    let t = tempfile::tempdir().unwrap();
+    let dir = t.path();
+    repository(dir);
+    tree::write(dir, "docs/formal/work/example_z3.py", MODEL);
+    // -S leaves site packages out even on machines with z3 installed.
+    for (args, success) in [(vec![], true), (vec!["--require-all"], false)] {
+        let o = Command::new("python3").args(["-I", "-S", "docs/formal/check_all.py"]).args(args).current_dir(dir).output().unwrap();
+        assert_eq!(o.status.success(), success);
+        assert!(String::from_utf8_lossy(&o.stdout).contains("0 models, 0 failed, 1 skipped"));
+    }
+}
