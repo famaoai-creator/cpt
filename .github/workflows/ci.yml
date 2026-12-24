@@ -224,3 +224,32 @@ jobs:
 
       - name: Check every model
         run: '"$RUNNER_TEMP/formal/bin/python" docs/formal/check_all.py'
+
+  advisories:
+    # Known vulnerabilities of the dependencies Cargo.lock pins (the RustSec advisory
+    # database, read when the job runs). One that an update fixes fails the job; one
+    # with no fixed version yet is shown only (eval/dependency-advisories.py). The
+    # database changes without the repository changing, so this job is not among the
+    # required checks of .github/rulesets.
+    name: Dependency advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Check the decision on a report
+        run: python3 -B eval/test_dependency_advisories.py
+
+      - name: Install stable Rust and cargo-audit
+        run: |
+          rustup toolchain install stable --profile minimal
+          cargo +stable install --locked cargo-audit --version 0.23.0
+
+      - name: Vulnerabilities of the locked dependencies
+        shell: bash
+        run: |
+          set -o pipefail
+          # cargo audit exits 1 on any vulnerability; the script decides which ones fail.
+          (cargo +stable audit --json || true) | python3 -B eval/dependency-advisories.py
