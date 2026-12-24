@@ -53,40 +53,6 @@ impl Conversation {
     }
 }
 
-#[cfg(test)]
-mod conversation_tests {
-    use super::*;
-
-    #[test]
-    fn processing_timeouts_are_optional_and_bounded() {
-        assert_eq!(timeout_seconds(&json!({}), "response_timeout_seconds", 30, 300).unwrap(), Duration::from_secs(30));
-        assert_eq!(timeout_seconds(&json!({"response_timeout_seconds": 45}), "response_timeout_seconds", 30, 300).unwrap(), Duration::from_secs(45));
-        assert!(timeout_seconds(&json!({"response_timeout_seconds": 0}), "response_timeout_seconds", 30, 300).is_err());
-        assert!(timeout_seconds(&json!({"response_timeout_seconds": 301}), "response_timeout_seconds", 30, 300).is_err());
-        let mut worker = json!({"command": std::env::current_exe().unwrap(), "model": "model"});
-        assert_eq!(Worker::new(&worker).unwrap().startup_budget(), Duration::ZERO);
-        worker["persistent"] = json!(true);
-        assert_eq!(Worker::new(&worker).unwrap().startup_budget(), Duration::from_secs(30));
-        worker["startup_timeout_seconds"] = json!(300);
-        assert_eq!(Worker::new(&worker).unwrap().startup_budget(), Duration::from_secs(300));
-        worker["startup_timeout_seconds"] = json!(0);
-        assert!(Worker::new(&worker).is_err());
-    }
-
-    #[test]
-    fn history_is_opt_in_bounded_and_ordered() {
-        let mut conversation = Conversation { limit: 0, utterances: VecDeque::new() };
-        assert_eq!(conversation.request("unrecorded"), json!({"text": "unrecorded"}));
-        conversation.limit = 2;
-        assert_eq!(conversation.request("nine")["history"], json!([]));
-        assert_eq!(conversation.request("ten")["history"], json!(["nine"]));
-        assert_eq!(conversation.request("again")["history"], json!(["nine", "ten"]));
-        assert_eq!(conversation.request("next")["history"], json!(["ten", "again"]));
-        conversation.request(&"x".repeat(MAX_TEXT));
-        assert_eq!(conversation.utterances.len(), 1);
-    }
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Reply {
@@ -189,4 +155,38 @@ pub(super) fn replay(settings: &Value, input: &Path, profile: &str, output: Opti
         "schema": "cpt.voice-cascade-report/1", "profile": profile, "language": stt.language,
         "models": {"stt": stt.model, "reasoning": reasoning.model, "tts": tts.model}, "turns": turns,
     }))
+}
+
+#[cfg(test)]
+mod conversation_tests {
+    use super::*;
+
+    #[test]
+    fn processing_timeouts_are_optional_and_bounded() {
+        assert_eq!(timeout_seconds(&json!({}), "response_timeout_seconds", 30, 300).unwrap(), Duration::from_secs(30));
+        assert_eq!(timeout_seconds(&json!({"response_timeout_seconds": 45}), "response_timeout_seconds", 30, 300).unwrap(), Duration::from_secs(45));
+        assert!(timeout_seconds(&json!({"response_timeout_seconds": 0}), "response_timeout_seconds", 30, 300).is_err());
+        assert!(timeout_seconds(&json!({"response_timeout_seconds": 301}), "response_timeout_seconds", 30, 300).is_err());
+        let mut worker = json!({"command": std::env::current_exe().unwrap(), "model": "model"});
+        assert_eq!(Worker::new(&worker).unwrap().startup_budget(), Duration::ZERO);
+        worker["persistent"] = json!(true);
+        assert_eq!(Worker::new(&worker).unwrap().startup_budget(), Duration::from_secs(30));
+        worker["startup_timeout_seconds"] = json!(300);
+        assert_eq!(Worker::new(&worker).unwrap().startup_budget(), Duration::from_secs(300));
+        worker["startup_timeout_seconds"] = json!(0);
+        assert!(Worker::new(&worker).is_err());
+    }
+
+    #[test]
+    fn history_is_opt_in_bounded_and_ordered() {
+        let mut conversation = Conversation { limit: 0, utterances: VecDeque::new() };
+        assert_eq!(conversation.request("unrecorded"), json!({"text": "unrecorded"}));
+        conversation.limit = 2;
+        assert_eq!(conversation.request("nine")["history"], json!([]));
+        assert_eq!(conversation.request("ten")["history"], json!(["nine"]));
+        assert_eq!(conversation.request("again")["history"], json!(["nine", "ten"]));
+        assert_eq!(conversation.request("next")["history"], json!(["ten", "again"]));
+        conversation.request(&"x".repeat(MAX_TEXT));
+        assert_eq!(conversation.utterances.len(), 1);
+    }
 }
