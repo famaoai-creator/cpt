@@ -110,17 +110,22 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             };
             store.set(&id, name, value.trim_end_matches(['\r', '\n']))?;
             record("set", &id, name, &by)?;
-            eprintln!("cpt: stored {name} for '{id}' in {}", store.backend().describe());
+            cpt::diag::CPT.compartment(id.as_str()).note("secret.set", format!("stored {name} for '{id}' in {}", store.backend().describe()));
             // A name nothing uses is often a typo: say so (it is stored all the same).
             match secret_uses(&config).get(*name) {
-                None => eprintln!(
-                    "cpt: note: no definition in {} uses '{name}' yet ({{secret:{name}}} in a connector, or key_secret = \"{name}\")",
-                    config.join(cpt::connect::CONNECTIONS_FILE).display()
+                None => cpt::diag::CPT.compartment(id.as_str()).note(
+                    "secret.unused",
+                    format!(
+                        "note: no definition in {} uses '{name}' yet ({{secret:{name}}} in a connector, or key_secret = \"{name}\")",
+                        config.join(cpt::connect::CONNECTIONS_FILE).display()
+                    ),
                 ),
                 Some(users) => {
                     let allow = label_allow(&id, cwd)?;
                     if !users.iter().any(|u| allow.iter().any(|a| cpt::label::covers(a, u))) {
-                        eprintln!("cpt: note: '{name}' is used by {}, which '{id}''s label does not allow", users.join(", "));
+                        cpt::diag::CPT
+                            .compartment(id.as_str())
+                            .note("secret.unused", format!("note: '{name}' is used by {}, which '{id}''s label does not allow", users.join(", ")));
                     }
                 }
             }
@@ -134,7 +139,7 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 return Err(format!("compartment '{id}' has no secret '{name}'").into());
             }
             record("remove", &id, name, &by)?;
-            eprintln!("cpt: removed {name} of '{id}'");
+            cpt::diag::CPT.compartment(id.as_str()).note("secret.remove", format!("removed {name} of '{id}'"));
         }
         _ => return Err(usage_of(&[["secret"].as_slice(), rest].concat())),
     }
@@ -347,7 +352,7 @@ pub(crate) fn tools_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) ->
                 }
                 let row = match *verb {
                     "install" => {
-                        eprintln!("cpt: installing {} ({})", r.tool_id, r.display_name);
+                        cpt::diag::note("tools.install", format!("installing {} ({})", r.tool_id, r.display_name));
                         let st = reg.install(r)?;
                         record("install", r, json!(st))?;
                         json!(st)

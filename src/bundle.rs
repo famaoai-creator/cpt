@@ -118,11 +118,11 @@ pub fn write(place: &Path, id: &str, files: &[Entry], sources: &[Source], manife
                 return Err(format!("{} changed since the plan: plan again", e.path));
             }
             let to = tmp.join(&e.path);
-            fs::create_dir_all(to.parent().expect("in the bundle")).map_err(|err| err.to_string())?;
+            fs::create_dir_all(to.parent().expect("in the bundle")).map_err(cpt_client::files::failed("create the folder of", &to))?;
             fs::write(&to, &bytes).map_err(|err| format!("{}: {err}", to.display()))?;
         }
         let bytes = serde_json::to_vec_pretty(manifest).map_err(|e| e.to_string())?;
-        fs::write(tmp.join(MANIFEST), &bytes).map_err(|e| e.to_string())?;
+        fs::write(tmp.join(MANIFEST), &bytes).map_err(cpt_client::files::failed("write", tmp.join(MANIFEST)))?;
         fs::rename(&tmp, &fin).map_err(|e| format!("{}: {e}", fin.display()))?;
         Ok(crate::audit::sha256_hex(&bytes))
     })();
@@ -223,8 +223,8 @@ pub fn plain_rel(p: &str) -> bool {
 /// Every entry under `dir` but folders, dot files included (a bundle holds only what it names).
 fn walk_all(base: &Path, dir: &Path, out: &mut Vec<String>) -> Result<(), String> {
     for e in fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
-        let e = e.map_err(|e| e.to_string())?;
-        let t = e.file_type().map_err(|e| e.to_string())?;
+        let e = e.map_err(cpt_client::files::failed("read", dir))?;
+        let t = e.file_type().map_err(cpt_client::files::failed("read", e.path()))?;
         if t.is_dir() {
             walk_all(base, &e.path(), out)?;
         } else {

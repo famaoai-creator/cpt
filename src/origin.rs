@@ -121,7 +121,7 @@ pub fn of_session(root: &Path, key: &str) -> Result<Origin, String> {
 /// capture. No lock is held while filters or external tools run.
 pub(crate) fn disclosure_lock(root: &Path, owner: &CompartmentId) -> Result<crate::platform::Locked, String> {
     let dir = root.join(audit::AUDIT_DIR);
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::create_dir_all(&dir).map_err(cpt_client::files::failed("create", &dir))?;
     crate::platform::lock_file(&dir.join(format!("disclose-{}.lock", audit::sha256_hex(owner.as_str().as_bytes()))))
 }
 

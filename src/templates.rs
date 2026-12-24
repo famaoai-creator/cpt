@@ -87,7 +87,7 @@ pub fn install(config: &Path, name: &str, owner: &str, tz: &str, replace: bool, 
     let tmp = tempfile::tempdir().map_err(|e| e.to_string())?;
     for (rel, text) in &files {
         let p = tmp.path().join(rel);
-        std::fs::create_dir_all(p.parent().expect("has a folder")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(p.parent().expect("has a folder")).map_err(cpt_client::files::failed("create the folder of", &p))?;
         std::fs::write(&p, text).map_err(|e| format!("{}: {e}", p.display()))?;
     }
     let loaded = crate::autonomy::load(tmp.path()).map_err(|e| {

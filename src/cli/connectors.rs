@@ -50,17 +50,17 @@ pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Pat
                 .collect();
             print_json("cpt.connectors/1", &json!(rows));
             if !missing.is_empty() {
-                eprintln!("cpt: to use these, add to {} and name them in a label's allow:\n", config.join(cpt::connect::CONNECTIONS_FILE).display());
-                eprint!("{missing}");
+                missing_note(&config, &missing);
                 if !secrets.is_empty() {
                     let compartments: Vec<String> = labels.iter().filter(|(id, _)| !id.is_common()).map(|(id, _)| id.to_string()).collect();
                     let compartment = if compartments.len() == 1 { compartments[0].clone() } else { "<compartment>".to_owned() };
-                    eprintln!("cpt: and store their secrets for each compartment that uses them (a person, at a terminal):");
-                    for s in &secrets {
-                        eprintln!("  cpt secret set {compartment} {s}");
-                    }
+                    let sets: String = secrets.iter().map(|s| format!("\n  cpt secret set {compartment} {s}")).collect();
+                    cpt::diag::note(
+                        "connectors.missing",
+                        format!("and store their secrets for each compartment that uses them (a person, at a terminal):{sets}"),
+                    );
                     if compartments.len() > 1 {
-                        eprintln!("cpt:   (compartments here: {})", compartments.join(", "));
+                        cpt::diag::note("connectors.missing", format!("  (compartments here: {})", compartments.join(", ")));
                     }
                 }
             }
@@ -96,4 +96,12 @@ pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Pat
         _ => return Err(usage_of(&[["connectors"].as_slice(), rest].concat())),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Says what to add to the connections file for what was found and is not defined there:
+/// `missing` is the text to add, each definition ending in a blank line.
+pub(crate) fn missing_note(config: &Path, missing: &str) {
+    let file = config.join(cpt::connect::CONNECTIONS_FILE);
+    let add = missing.strip_suffix('\n').unwrap_or(missing);
+    cpt::diag::note("connectors.missing", format!("to use these, add to {} and name them in a label's allow:\n\n{add}", file.display()));
 }

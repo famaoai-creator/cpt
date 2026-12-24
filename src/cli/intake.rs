@@ -290,6 +290,15 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let ctx = cpt::intake::Ctx { root: &root, state: &state, now: cpt::clock::now_unix(), force };
             cpt::intake::poll(&ctx, compartment.as_ref(), &cpt::intake::SignIns)?
         };
+        cpt::diag::debug(
+            "intake.poll",
+            format!(
+                "polled {} source(s): {} landed, {} failed",
+                out.len(),
+                out.iter().map(|o| o.landed).sum::<usize>(),
+                out.iter().filter(|o| o.error.is_some()).count()
+            ),
+        );
         // The poll's lock is let go first: agents take long, and the next poll (or a
         // capture) need not wait for them. Handoffs have their own lock per compartment.
         // The classifiers first: what they send on opens works that are handed on next.
@@ -368,14 +377,14 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             );
             if failures.iter().any(|(_, n)| *n > 0) {
                 for (stage, n) in failures.into_iter().filter(|(_, n)| *n > 0) {
-                    eprintln!("cpt: {stage}: {n} failed. See the {stage} field in the poll result.");
+                    cpt::diag::warn("intake.stage", format!("{stage}: {n} failed. See the {stage} field in the poll result."));
                 }
                 return Ok(ExitCode::from(1));
             }
         }
         ["watch"] => {
             let tick = tick.unwrap_or_else(|| cpt::intake::tick(&root)).max(10);
-            eprintln!("cpt: watching {} every {tick}s (Ctrl-C ends); each round is one JSON line", root.display());
+            cpt::diag::note("intake.watch", format!("watching {} every {tick}s (Ctrl-C ends); each round is one JSON line", root.display()));
             // The operator's files are looked at again every round, not only at the start:
             // a watch runs on after them. Outside a terminal a round does not poll while
             // they wait for the person's accept (cpt ext accept; a `config` rule may accept
@@ -402,7 +411,10 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                             .chain(s.changed.iter().map(|x| format!("{x} (changed)")))
                             .chain(s.removed.iter().map(|x| format!("{x} (removed)")))
                             .collect();
-                        eprintln!("cpt: the operator's files changed since you accepted them ({}): cpt ext accept when you have looked", what.join(", "));
+                        cpt::diag::warn(
+                            "ext.changed",
+                            format!("the operator's files changed since you accepted them ({}): cpt ext accept when you have looked", what.join(", ")),
+                        );
                     }
                 }
                 let line = match gate {
@@ -410,29 +422,38 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                     Ok(_) => match poll_once(false) {
                         Ok((out, classified, ran, waiting, scouted)) => {
                             for s in scouted.as_array().into_iter().flatten().filter(|s| s["outcome"] == "error") {
-                                eprintln!("cpt: {} / scout: {}", s["compartment"].as_str().unwrap_or("intake"), s["error"]);
+                                cpt::diag::warn("intake.scout", format!("{} / scout: {}", s["compartment"].as_str().unwrap_or("intake"), s["error"]));
                             }
                             for c in &classified {
-                                eprintln!(
-                                    "cpt: {}/{} item {}: {}{}",
-                                    c.compartment,
-                                    c.source,
-                                    c.id,
-                                    c.outcome,
-                                    c.to.as_deref().map(|t| format!(" → {t}")).unwrap_or_default()
+                                cpt::diag::CPT.compartment(c.compartment.as_str()).note(
+                                    "intake.classified",
+                                    format!(
+                                        "{}/{} item {}: {}{}",
+                                        c.compartment,
+                                        c.source,
+                                        c.id,
+                                        c.outcome,
+                                        c.to.as_deref().map(|t| format!(" → {t}")).unwrap_or_default()
+                                    ),
                                 );
                             }
                             for r in &ran {
-                                eprintln!("cpt: {}/{} handed to {} ({}): {}", r.compartment, r.work, r.handed.role, r.handed.llm, r.outcome);
+                                cpt::diag::CPT.compartment(r.compartment.as_str()).note(
+                                    "intake.handed",
+                                    format!("{}/{} handed to {} ({}): {}", r.compartment, r.work, r.handed.role, r.handed.llm, r.outcome),
+                                );
                             }
                             for o in out.iter().filter(|o| o.landed > 0 || o.error.is_some()) {
-                                eprintln!(
-                                    "cpt: {}/{}: {} landed, works {}{}",
-                                    o.compartment,
-                                    o.source,
-                                    o.landed,
-                                    if o.works.is_empty() { "none".into() } else { o.works.join(", ") },
-                                    o.error.as_deref().map(|e| format!(" — failed: {e}")).unwrap_or_default()
+                                cpt::diag::CPT.compartment(o.compartment.as_str()).note(
+                                    "intake.landed",
+                                    format!(
+                                        "{}/{}: {} landed, works {}{}",
+                                        o.compartment,
+                                        o.source,
+                                        o.landed,
+                                        if o.works.is_empty() { "none".into() } else { o.works.join(", ") },
+                                        o.error.as_deref().map(|e| format!(" — failed: {e}")).unwrap_or_default()
+                                    ),
                                 );
                             }
                             json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "sources": out.into_iter().filter(|o| o.ran).collect::<Vec<_>>(), "classified": classified, "handed": ran, "waiting": waiting, "scouted": scouted, "autonomy": autonomy_round(no_run) })
@@ -530,7 +551,7 @@ pub(crate) fn rotate_job_log(key: &str, log: &Path) {
 /// [`rotate_job_log`] for a log whose place is known (a loop's record keeps it).
 pub(crate) fn rotate_log_at(log: &Path) {
     if let Err(e) = cpt_client::files::rotate(log, JOB_LOG_BYTES, JOB_LOGS_KEPT) {
-        eprintln!("cpt: the log {} is over {} MiB and could not be moved aside: {e}", log.display(), JOB_LOG_BYTES >> 20);
+        cpt::diag::warn("intake.log", format!("the log {} is over {} MiB and could not be moved aside: {e}", log.display(), JOB_LOG_BYTES >> 20));
     }
 }
 
@@ -694,9 +715,9 @@ pub(crate) fn os_schedule(
     audit::append(root, &event)?;
     outcome?;
     if action == "install" {
-        eprintln!("cpt: {} runs {runs} every {every}s; its output goes to {}", sched.name, log.display());
+        cpt::diag::note("intake.schedule", format!("{} runs {runs} every {every}s; its output goes to {}", sched.name, log.display()));
     } else {
-        eprintln!("cpt: removed {}", sched.name);
+        cpt::diag::note("intake.schedule", format!("removed {}", sched.name));
     }
     Ok(None)
 }

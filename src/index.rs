@@ -397,11 +397,11 @@ fn catch_up(c: &Connection, root: &Path, pos: &mut Pos, stop_at: Option<u64>) ->
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(pos.offset == 0),
             Err(e) => return Err(format!("cannot open the audit log {}: {e}", file.display())),
         };
-        let len = f.metadata().map_err(|e| e.to_string())?.len();
+        let len = f.metadata().map_err(cpt_client::files::failed("read", &file))?.len();
         if len < pos.offset {
             return Ok(false);
         }
-        f.seek(SeekFrom::Start(pos.offset)).map_err(|e| e.to_string())?;
+        f.seek(SeekFrom::Start(pos.offset)).map_err(cpt_client::files::failed("read", &file))?;
         let mut reader = BufReader::new(f);
         let mut buf = Vec::new();
         let mut first = true;
@@ -619,9 +619,12 @@ pub fn load(root: &Path) -> Result<Arc<Index>, String> {
     match repair(root) {
         Ok(mended) => {
             if mended {
-                eprintln!(
-                    "cpt: the audit log's index was damaged and is written again from the log, which verifies; the damaged file is kept as {}",
-                    root.join(audit::AUDIT_DIR).join(DAMAGED).display()
+                crate::diag::warn(
+                    "index.rebuilt",
+                    format!(
+                        "the audit log's index was damaged and is written again from the log, which verifies; the damaged file is kept as {}",
+                        root.join(audit::AUDIT_DIR).join(DAMAGED).display()
+                    ),
                 );
             }
             load_now(root)

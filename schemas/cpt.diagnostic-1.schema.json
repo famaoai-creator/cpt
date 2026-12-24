@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.diagnostic/1",
+  "title": "A warning or a notice of cpt or a program built on it, as one line on stderr when stderr is not a terminal (or CPT_OUTPUT=json); at a terminal it is the sentence `<program>: <message>`",
+  "x-owner": "core",
+  "type": "object",
+  "required": ["schema", "at", "program", "pid", "level", "event", "message"],
+  "properties": {
+    "schema": { "const": "cpt.diagnostic/1" },
+    "at": { "type": "string", "description": "when it was written (RFC 3339, UTC)" },
+    "program": { "type": "string", "description": "who says it: `cpt`, `cpt agent`, `cpt store`, or a program built on cpt" },
+    "pid": { "type": "integer", "minimum": 0, "description": "the process that wrote it: lines of several programs on one stream are told apart by it" },
+    "level": { "enum": ["warn", "note", "debug"], "description": "warn: something did not happen as it should and the command goes on; note: what cpt did or is about to do; debug: written only with CPT_LOG=debug" },
+    "event": { "type": "string", "description": "a stable name to search for (`mcp.audit`, `loop.run`); names are added, the message's words may change" },
+    "message": { "type": "string", "description": "the sentence, as a terminal shows it after `<program>: `; it may have several lines" },
+    "run": { "type": "string", "description": "CPT_RUN, when the process runs in a launch" },
+    "compartment": { "type": "string", "description": "the compartment the line is about, when the caller knows it" }
+  },
+  "additionalProperties": false
+}

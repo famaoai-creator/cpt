@@ -364,7 +364,7 @@ impl Server {
     fn hosted_gate(&self, h: &SignIn, via: &str, tool: &str, conn: &str, args: &Value, writes: Option<String>) -> Result<(), String> {
         if let Some(w) = self.hosted_refusal(h, conn, writes)? {
             if let Err(e) = self.hosted_record(via, tool, conn, args, false, Some(&w), None, None) {
-                eprintln!("cpt: mcp: a refusal is not in the audit log: {e}");
+                crate::diag::warn("mcp.audit", format!("mcp: a refusal is not in the audit log: {e}"));
             }
             return Err(w);
         }
@@ -416,7 +416,7 @@ impl Server {
         let shown = a["tool"].as_str().unwrap_or(name).to_owned();
         if let Some(w) = self.hosted_refusal(si, &asked, None)? {
             if let Err(e) = self.hosted_record(&call, &shown, &asked, &args, false, Some(&w), None, None) {
-                eprintln!("cpt: mcp: a refusal is not in the audit log: {e}");
+                crate::diag::warn("mcp.audit", format!("mcp: a refusal is not in the audit log: {e}"));
             }
             return Err(w);
         }
@@ -464,7 +464,7 @@ impl Server {
         // The call is made: a record of its outcome and cost that cannot be written is said
         // (the cost is then missing from the budget's sum), and the answer still goes back.
         if let Err(e) = self.hosted_record(&call, &tool.shown, &conn, &args, true, None, Some(&outcome), cost) {
-            eprintln!("cpt: mcp: the outcome and cost of {} ({conn}) are not in the audit log: {e}", tool.shown);
+            crate::diag::warn("mcp.audit", format!("mcp: the outcome and cost of {} ({conn}) are not in the audit log: {e}", tool.shown));
         }
         let Answer::Called { called } = r? else { return Err("the sign-in did not answer the call".into()) };
         let text = called.text();
@@ -759,7 +759,7 @@ impl Server {
         // It ran: an exit that cannot be recorded is said, here and to the caller.
         let unrecorded = crate::boxed::audit(&root, run, me.as_str(), command, Some(o.status.code())).err();
         if let Some(e) = &unrecorded {
-            eprintln!("cpt: mcp: the exit of a shell command is not in the audit log: {e}");
+            crate::diag::warn("mcp.audit", format!("mcp: the exit of a shell command is not in the audit log: {e}"));
         }
         let mut text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         if text.len() > 100 * 1024 {
@@ -1396,11 +1396,14 @@ pub(crate) fn guarded(tool: &str, tree: impl FnOnce() -> Option<(PathBuf, Value)
             });
             Err(match recorded {
                 Ok(seq) => {
-                    eprintln!("cpt: mcp: the tool {} crashed; recorded in the audit log (seq {seq})", named.unwrap_or("(unnamed)"));
+                    crate::diag::warn("mcp.crash", format!("mcp: the tool {} crashed; recorded in the audit log (seq {seq})", named.unwrap_or("(unnamed)")));
                     cpt_adapter::mcp::tool_error(&format!("cpt crashed on this call (audit log seq {seq})"), crate::error::Kind::Error.word(), Some(seq))
                 }
                 Err(e) => {
-                    eprintln!("cpt: mcp: the tool {} crashed, and the audit log could not record it: {e}", named.unwrap_or("(unnamed)"));
+                    crate::diag::warn(
+                        "mcp.crash",
+                        format!("mcp: the tool {} crashed, and the audit log could not record it: {e}", named.unwrap_or("(unnamed)")),
+                    );
                     cpt_adapter::mcp::tool_error("cpt crashed on this call", crate::error::Kind::Error.word(), None)
                 }
             })

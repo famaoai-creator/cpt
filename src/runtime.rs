@@ -767,15 +767,15 @@ impl Registry {
         crate::platform::package_signed_by(&text, mb.signer.as_deref().unwrap_or_default())
             .map_err(|e| format!("{}: {e}; nothing was installed", pkg.display()))?;
         let argv = crate::platform::package_install_argv(self.facts.os, &pkg).ok_or("this OS installs no pkg")?;
-        eprintln!("cpt: {} (the system asks for the administrator password)", argv.join(" "));
+        crate::diag::note("tools.install", format!("{} (the system asks for the administrator password)", argv.join(" ")));
         let st = Command::new(&argv[0]).args(&argv[1..]).status().map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
         if !st.success() {
             return Err(format!("{} failed ({st})", argv.join(" ")));
         }
         for b in &r.after_install {
             let p = self.facts.find_on(&b.command, self.environment.path.as_deref()).ok_or_else(|| format!("'{}' is not found after installing", b.command))?;
-            eprintln!("cpt: {} {}", b.command, b.args.join(" "));
-            let st = Command::new(p).args(&b.args).status().map_err(|e| e.to_string())?;
+            crate::diag::note("tools.install", format!("{} {}", b.command, b.args.join(" ")));
+            let st = Command::new(p).args(&b.args).status().map_err(|e| format!("cannot run {}: {e}", b.command))?;
             if !st.success() {
                 return Err(format!("{} {} failed ({st})", b.command, b.args.join(" ")));
             }
@@ -802,13 +802,13 @@ impl Registry {
         // `install` probes the program right after: it must not be open for writing anywhere.
         stage_download(&mut body.with_config().limit(DOWNLOAD_BYTES).reader(), &staging, &a.sha256, &a.url)?;
         let result = match mb.archive.as_deref() {
-            None | Some("pkg") => std::fs::rename(&staging, &target).map_err(|e| e.to_string()),
+            None | Some("pkg") => std::fs::rename(&staging, &target).map_err(cpt_client::files::failed("write", &target)),
             Some(kind) => mb.driver(kind, self.facts.os).and_then(|driver| extract_for(self, &driver, &staging, &dir)),
         };
         let _ = std::fs::remove_file(&staging);
         result?;
         if mb.archive.as_deref() != Some("pkg") {
-            crate::platform::make_executable(&target).map_err(|e| e.to_string())?;
+            crate::platform::make_executable(&target).map_err(cpt_client::files::failed("make executable", &target))?;
         }
         Ok(())
     }

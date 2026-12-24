@@ -144,7 +144,7 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
     }
     // Always the JSON answer (the text is in results[].text): one shape for every caller.
     for f in &a.failed {
-        eprintln!("cpt: engine {} failed: {}", f.engine, f.why);
+        cpt::diag::warn("document.engine", format!("engine {} failed: {}", f.engine, f.why));
     }
     print_json("cpt.act/1", &serde_json::to_value(&a).map_err(|e| e.to_string())?);
     Ok(ExitCode::SUCCESS)

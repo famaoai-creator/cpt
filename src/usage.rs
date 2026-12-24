@@ -224,7 +224,7 @@ pub fn settle(root: &Path, config_dir: &Path, state_dir: &Path, only: Option<&Co
                         u
                     }
                     Err(e) => {
-                        eprintln!("cpt: what {} used is not read yet: {e}", l.run);
+                        crate::diag::warn("usage.unread", format!("what {} used is not read yet: {e}", l.run));
                         continue;
                     }
                 };

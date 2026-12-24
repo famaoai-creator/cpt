@@ -37,13 +37,16 @@ pub(crate) fn restore_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) 
     let r = cpt::restore::restore(&root, folders, &p, &by)?;
     print_json(cpt::restore::SCHEMA, &serde_json::to_value(&r).map_err(|e| e.to_string())?);
     if !r.refused.is_empty() {
-        eprintln!("cpt: {} part(s) stayed out: see refused", r.refused.len());
+        cpt::diag::warn("restore.refused", format!("{} part(s) stayed out: see refused", r.refused.len()));
     }
     if !r.secrets.is_empty() {
-        eprintln!("cpt: secrets are never backed up; set them again: {} (cpt secret set {} <name>)", r.secrets.join(", "), r.into);
+        cpt::diag::note("restore.secrets", format!("secrets are never backed up; set them again: {} (cpt secret set {} <name>)", r.secrets.join(", "), r.into));
     }
     if r.phase != cpt::expiry::Phase::Open {
-        eprintln!("cpt: '{}' is past its until ({}): the clock does not go back. Only a person extends it", r.into, r.until.as_deref().unwrap_or("?"));
+        cpt::diag::warn(
+            "restore.expired",
+            format!("'{}' is past its until ({}): the clock does not go back. Only a person extends it", r.into, r.until.as_deref().unwrap_or("?")),
+        );
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -107,6 +110,9 @@ pub(crate) fn audit_restore_cmd(place: &str, cwd: &Path, env_session: Option<&st
     let from = cpt::backup::audit_folder(&config, place)?;
     let r = cpt::restore::audit_restore(&root, &from, &by)?;
     print_json("cpt.audit-restored/1", &serde_json::to_value(&r).map_err(|e| e.to_string())?);
-    eprintln!("cpt: the log goes on from the copy's last line ({} lines): what was recorded after it was copied is not here", r.lines);
+    cpt::diag::note(
+        "audit.restore",
+        format!("the log goes on from the copy's last line ({} lines): what was recorded after it was copied is not here", r.lines),
+    );
     Ok(ExitCode::SUCCESS)
 }

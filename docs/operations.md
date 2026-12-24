@@ -67,6 +67,25 @@ The programs built on cpt that end through `cpt_client::finish` (`cpt-ops`, `cpt
 
 A failed MCP tool call carries the same `kind` beside its text: `result._meta["cpt/kind"]` (both `cpt mcp` and `cpt mcp --external`). A call cpt crashed on leaves one `crashed` line in the audit log (the tool's name, never its arguments) and answers its `seq` in `result._meta["cpt/audit_seq"]`; find it with `cpt audit show --tool "cpt mcp"`.
 
+## Warnings and Notices on stderr (`cpt.diagnostic/1`, `CPT_LOG`)
+
+What cpt says beside a command's answer and its error (a warning, a notice of what it did) goes to stderr in one of two forms:
+
+- **At a terminal:** the sentence, `cpt: <message>`.
+- **Anywhere else** (a log file, a scheduler, an MCP host; or `CPT_OUTPUT=json`): one JSON line per message, [`cpt.diagnostic/1`](../schemas/cpt.diagnostic-1.schema.json):
+
+  ```json
+  {"schema":"cpt.diagnostic/1","at":"2026-12-24T03:10:00Z","program":"cpt","pid":4711,"level":"warn","event":"mcp.audit","message":"mcp: a refusal is not in the audit log: ...","run":"run-1798081800-4711","compartment":"company-a"}
+  ```
+
+  `at` is UTC. `pid` tells the lines of several processes on one stream apart (several connectors of one agent share its stderr). `run` is there when the process runs in a launch (`CPT_RUN`), `compartment` when the line is about one. `event` is a stable name to search for; the words of `message` may change. `level` is `warn` (something did not happen as it should; the command goes on), `note`, or `debug`.
+
+`CPT_LOG=debug` adds `debug` lines (for example the start and end of each `cpt loop run`, and what an `intake poll` round found). Any other value, or none, is the default. A session started by `cpt run` does not inherit it (no `CPT_*` of the shell is inherited), and neither does a scheduled job unless its definition sets it: it is for the command the operator runs.
+
+Not in this form, as before: a command's error (`cpt: <message>`, then `cpt.error/1`), the screens a person answers at a terminal (`cpt start`, `cpt work review`), and a hook's answer to its agent. Nothing is written here that the message's author did not put in it: no arguments, payloads or environment.
+
+An io error names what was tried and the file: `cannot read /work/company-a/.cpt-label.toml: Permission denied (os error 13)`.
+
 ## Quick Troubleshooting
 
 | Symptom | Check first |

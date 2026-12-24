@@ -103,7 +103,7 @@ pub(crate) fn talk_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     // their ends; what was said so far is reported, and cpt exits 130.
     cpt::interrupt::listen();
     let mut talk = cpt::talk::Talk::open(&topic, list, cwd)?;
-    eprintln!("cpt: {} with {}", talk.id, talk.members().join(", "));
+    cpt::diag::note("talk.open", format!("{} with {}", talk.id, talk.members().join(", ")));
     if !stdin {
         let order = order.unwrap_or_else(|| members.iter().map(|(n, _)| n.clone()).collect());
         let (report, stopped) = cpt::talk::run(talk, &order, turns, until)?;

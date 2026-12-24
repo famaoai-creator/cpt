@@ -44,7 +44,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             match audit::verify(&root).and_then(|v| cpt::index::rebuild(&root).map(|d| (v, d))) {
                 Ok((v, index_disagreed)) => {
                     if index_disagreed {
-                        eprintln!("cpt: the log's index disagreed with the log; rebuilt from the log");
+                        cpt::diag::warn("index.rebuilt", "the log's index disagreed with the log; rebuilt from the log");
                         audit::append(
                             &root,
                             &json!({ "tool": "cpt audit verify", "access": "note", "note": "the index of the audit log disagreed with the log and was rebuilt" }),
@@ -92,16 +92,16 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             let seals = audit::seals(&root)?;
             let would: Vec<&audit::Seal> = seals.iter().filter(|s| s.to.as_str() < *before && audit::segment_path(&root, s).exists()).collect();
             if would.is_empty() {
-                eprintln!("cpt: no sealed segment ends before {before}");
+                cpt::diag::note("audit.prune", format!("no sealed segment ends before {before}"));
                 return Ok(ExitCode::SUCCESS);
             }
-            eprintln!("cpt: {} sealed segment(s) of the audit log end before {before}:", would.len());
+            cpt::diag::note("audit.prune", format!("{} sealed segment(s) of the audit log end before {before}:", would.len()));
             for s in &would {
-                eprintln!("cpt:   {} ({} to {}, {} bytes)", s.file_name(), s.from, s.to, s.bytes);
+                cpt::diag::note("audit.prune", format!("  {} ({} to {}, {} bytes)", s.file_name(), s.from, s.to, s.bytes));
             }
-            eprintln!("cpt: their seals stay, and what the index holds (tags, launches, usage) is kept; their lines are gone");
+            cpt::diag::note("audit.prune", "their seals stay, and what the index holds (tags, launches, usage) is kept; their lines are gone");
             if !rule && ask("remove them? type the date to confirm: ")? != *before {
-                eprintln!("cpt: nothing removed");
+                cpt::diag::note("audit.prune", "nothing removed");
                 return Ok(ExitCode::from(1));
             }
             let state = state_folder()?;
@@ -240,28 +240,34 @@ pub(crate) fn agreement_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
             let h = cpt::dispose::holdings(&root, id, &today)?;
             let a = cpt::autonomy::Ask { decision: "dispose", compartment: h.reader.as_str(), subject: id, what: "dispose", ..Default::default() };
             let (by, rule) = person_or_rule("cpt agreement dispose", &a, env_session.as_deref(), &root, None)?;
-            eprintln!(
-                "cpt: agreement '{id}' ({} → {}): {} file(s) and {} conversation record(s) to delete",
-                h.owner,
-                h.reader,
-                h.held.len(),
-                h.conversations.iter().map(|c| c.records.len()).sum::<usize>()
+            cpt::diag::note(
+                "agreement.dispose",
+                format!(
+                    "agreement '{id}' ({} → {}): {} file(s) and {} conversation record(s) to delete",
+                    h.owner,
+                    h.reader,
+                    h.held.len(),
+                    h.conversations.iter().map(|c| c.records.len()).sum::<usize>()
+                ),
             );
             for x in &h.held {
-                eprintln!(
-                    "cpt:   {} {}{}",
-                    x.kind,
-                    x.path.display(),
-                    if x.also.is_empty() { String::new() } else { format!(" (also carries {} other tag(s))", x.also.len()) }
+                cpt::diag::note(
+                    "agreement.dispose",
+                    format!(
+                        "  {} {}{}",
+                        x.kind,
+                        x.path.display(),
+                        if x.also.is_empty() { String::new() } else { format!(" (also carries {} other tag(s))", x.also.len()) }
+                    ),
                 );
             }
             for c in &h.conversations {
                 for r in &c.records {
-                    eprintln!("cpt:   conversation {} ({})", r.display(), c.run);
+                    cpt::diag::note("agreement.dispose", format!("  conversation {} ({})", r.display(), c.run));
                 }
             }
             if !rule && ask("delete them? type the agreement id to confirm: ")? != *id {
-                eprintln!("cpt: nothing deleted");
+                cpt::diag::note("agreement.dispose", "nothing deleted");
                 return Ok(ExitCode::from(1));
             }
             // What the sessions used goes into the log first: some records deleted hold it.

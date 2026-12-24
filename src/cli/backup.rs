@@ -23,7 +23,7 @@ pub(crate) fn backup_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
             let p = backup_pack(&root, &c, to, Some(env_session))?;
             print_json("cpt.backup-pack/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
             if !p.refused.is_empty() {
-                eprintln!("cpt: {} file(s) stayed out: see refused", p.refused.len());
+                cpt::diag::warn("backup.refused", format!("{} file(s) stayed out: see refused", p.refused.len()));
             }
             Ok(ExitCode::SUCCESS)
         }

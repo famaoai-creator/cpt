@@ -91,7 +91,7 @@ fn capture_checked(
 
     let mut window = None;
     let r = (|| -> Result<Option<Vec<u8>>, String> {
-        let out = dir.canonicalize().map_err(|e| e.to_string())?.join(format!("c.{ext}"));
+        let out = dir.canonicalize().map_err(cpt_client::files::failed("resolve", &dir))?.join(format!("c.{ext}"));
         let argv = match device {
             "app-window" => {
                 let (app, title, _) = expected.ok_or("app-window capture requires an app")?;
@@ -131,8 +131,8 @@ fn capture_checked(
         if !m.is_file() || m.len() > CAPTURE_BYTES {
             return Err("the capture is not a plain file of at most 64 MiB".into());
         }
-        let file = crate::platform::open_in_place(&out).map_err(|e| e.to_string())?;
-        let meta = file.metadata().map_err(|e| e.to_string())?;
+        let file = crate::platform::open_in_place(&out).map_err(cpt_client::files::failed("open", &out))?;
+        let meta = file.metadata().map_err(cpt_client::files::failed("read", &out))?;
         if !meta.is_file() || crate::platform::file_id(&m) != crate::platform::file_id(&meta) {
             return Err("the capture file changed before it could be read".into());
         }

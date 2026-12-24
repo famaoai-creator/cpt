@@ -223,7 +223,7 @@ fn from_connector(data: &str) -> Option<(Value, String)> {
             Some((v, text))
         }
         Err(why) => {
-            eprintln!("cpt: the connector wrote what is not one JSON-RPC message ({why}); it is not passed on");
+            crate::diag::warn("bridge.message", format!("the connector wrote what is not one JSON-RPC message ({why}); it is not passed on"));
             None
         }
     }
@@ -532,7 +532,7 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
                         if late {
                             // Whoever waited was told it failed, and its write is recorded
                             // as unanswered: a second answer is not passed on.
-                            eprintln!("cpt: the connector answered a request after it was given up; the answer is not passed on");
+                            crate::diag::warn("bridge.late-answer", "the connector answered a request after it was given up; the answer is not passed on");
                             return true;
                         }
                         if let Some((Some(tool), _)) = sent {
@@ -882,10 +882,10 @@ impl Policy {
         // From the file opened, not the name: a seal may put a new file there meanwhile.
         let first = {
             use std::io::{BufRead, Seek, SeekFrom};
-            let mut head = f.try_clone().map_err(|err| err.to_string())?;
-            head.seek(SeekFrom::Start(0)).map_err(|err| err.to_string())?;
+            let mut head = f.try_clone().map_err(cpt_client::files::failed("read", &path))?;
+            head.seek(SeekFrom::Start(0)).map_err(cpt_client::files::failed("read", &path))?;
             let mut line = String::new();
-            std::io::BufReader::new(head).read_line(&mut line).map_err(|err| err.to_string())?;
+            std::io::BufReader::new(head).read_line(&mut line).map_err(cpt_client::files::failed("read", &path))?;
             serde_json::from_str::<Value>(line.trim_end()).ok().and_then(|v| v["seq"].as_u64())
         };
         // The segment being counted was sealed: what it got since the last scan is read from

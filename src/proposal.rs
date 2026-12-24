@@ -205,7 +205,8 @@ fn add(
 
 /// Propose `text` as compartment `id`'s whole new label.
 pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str, by: &str, now: i64) -> Result<Proposal, String> {
-    let before = crate::label::read_text(&label_dir(root, id)?).map_err(|e| e.to_string())?;
+    let dir = label_dir(root, id)?;
+    let before = crate::label::read_text(&dir).map_err(crate::label::unread(&dir))?;
     let l = Label::parse(text).map_err(|e| format!("the proposed label: {e}"))?;
     if l.compartment.as_str() != id {
         return Err(format!("the proposed label says compartment {:?}, not {id:?}", l.compartment.as_str()));
@@ -814,7 +815,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                 // Narrow: it gives no access; the filters look at it before it is written.
                 What::Def => None,
                 What::Label => {
-                    let before = label_dir(root, &p.compartment).and_then(|d| Ok(crate::label::read_text(&d).map_err(|e| e.to_string())?))?;
+                    let before = label_dir(root, &p.compartment).and_then(|d| Ok(crate::label::read_text(&d).map_err(crate::label::unread(&d))?))?;
                     crate::label::widens(&before, &p.text).map(|w| format!("a label that widens {w}"))
                 }
             };
