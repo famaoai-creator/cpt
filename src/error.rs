@@ -163,6 +163,14 @@ mod tests {
     }
 
     #[test]
+    fn programs_built_on_cpt_exit_with_the_same_code_for_each_kind() {
+        for k in Kind::ALL {
+            let theirs = cpt_client::Error { kind: k.word().into(), message: String::new() };
+            assert_eq!(theirs.exit_code(), k.exit_code(), "{}", k.word());
+        }
+    }
+
+    #[test]
     fn context_keeps_the_kind() {
         let e = CptError::gate("no").context(|m| format!("tool x: {m}"));
         assert_eq!((e.kind, e.message.as_str()), (Kind::Gate, "tool x: no"));

@@ -856,8 +856,8 @@ fn orphaned_peers(root: &Path, id: &CompartmentId) -> Result<Vec<Run>, String> {
 
 /// Remove what ended launches leave behind once `days` have passed since they ended: the
 /// mark of a stopped launch, its snapshot and lock, its mailbox (the log keeps what was
-/// sent and taken in). Copies a crash left half-written go after a day. Returns the
-/// launches tidied.
+/// sent and taken in). Copies a crash left half-written go after a day, and so do the
+/// downloads of managed tools that a stopped install left. Returns the launches tidied.
 pub fn tidy(root: &Path, state_dir: &Path, days: i64) -> Result<usize, String> {
     let now = crate::clock::now_unix();
     let old = |t: Option<&str>| t.and_then(cpt_adapter::unix_of_rfc3339).is_some_and(|t| now - t >= days * 86_400);
@@ -899,6 +899,8 @@ pub fn tidy(root: &Path, state_dir: &Path, days: i64) -> Result<usize, String> {
             }
         }
     }
+    // Downloads of managed tools that a stopped install left.
+    crate::runtime::tidy_downloads(state_dir);
     let _ = active_launch_pids(state_dir);
     Ok(n)
 }

@@ -143,6 +143,31 @@ pub fn tool_call(msg: &Value) -> Option<(&str, Value)> {
     })
 }
 
+/// Under `_meta` of a failed tool result from cpt's servers: the kind of the error, the
+/// `kind` of `cpt.error/1` (`refused`, `gate`, `budget`, `people_only`, `usage`, `not_found`,
+/// `audit_log`, `error`), for a client to act on without reading the words.
+pub const MCP_META_ERROR_KIND: &str = "cpt/kind";
+
+/// Under `_meta` of a failed tool result: the `seq` of the audit line cpt left about the
+/// failure (a call it crashed on).
+pub const MCP_META_AUDIT_SEQ: &str = "cpt/audit_seq";
+
+/// A tool's answer: its text.
+pub fn tool_text(text: &str) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }], "isError": false })
+}
+
+/// A tool's failure: the text as before, and under `_meta` its kind and (if one was left)
+/// the audit line about it.
+pub fn tool_error(text: &str, kind: &str, audit_seq: Option<u64>) -> Value {
+    let mut meta = serde_json::Map::new();
+    meta.insert(MCP_META_ERROR_KIND.into(), kind.into());
+    if let Some(seq) = audit_seq {
+        meta.insert(MCP_META_AUDIT_SEQ.into(), seq.into());
+    }
+    json!({ "content": [{ "type": "text", "text": text }], "isError": true, "_meta": meta })
+}
+
 /// Why a line is not one JSON-RPC message cpt can decide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unclassified {
@@ -272,6 +297,16 @@ impl<'de> serde::de::Visitor<'de> for StrictVisitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_tool_result_keeps_its_text_and_says_its_kind_under_meta() {
+        assert_eq!(tool_text("ok"), json!({ "content": [{ "type": "text", "text": "ok" }], "isError": false }));
+        assert_eq!(
+            tool_error("the gate refuses it", "gate", None),
+            json!({ "content": [{ "type": "text", "text": "the gate refuses it" }], "isError": true, "_meta": { "cpt/kind": "gate" } })
+        );
+        assert_eq!(tool_error("x", "error", Some(41))["_meta"], json!({ "cpt/kind": "error", "cpt/audit_seq": 41 }));
+    }
 
     #[test]
     fn messages_are_jsonrpc_two_and_initialize_names_the_one_version() {

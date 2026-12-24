@@ -113,7 +113,10 @@ cpt help                                  # コマンドの一覧（cpt --versio
 ```sh
 cpt audit snapshot                                # 監査ログの検査と区画一覧。索引更新・修復・外部コマンド実行なし
 cpt audit verify [<dir>]                           # 監査ログのハッシュチェーンを検証（壊れていれば exit 1）
-cpt audit show [--agreement <id>] [-n N] [<dir>]   # ログを表示。--agreement でその契約の開示台帳
+cpt audit show [--agreement <id>] [--run <id>] [--tool <name>] [--denied] [--since YYYY-MM-DD] [-n N] [<dir>]
+                                                   # ログを表示。条件は重ねて絞る。--agreement はその契約の開示台帳、--run は1つの起動、
+                                                   # --tool はそのツールの行、--denied は拒否（allowed が false）、--since はその日（UTC）以降。
+                                                   # -n は条件に合う行の最後の N 行（10 万行まで）
 ```
 
 <a id="agreement"></a>

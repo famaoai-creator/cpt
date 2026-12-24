@@ -983,6 +983,14 @@ fn projects_pass_only_the_stable_flags() {
         flags_passed(&base.join(dir), &commands, &mut passed);
     }
     assert!(passed.contains_key(&("work".to_owned(), "--compartment".to_owned())), "{passed:?}");
+    // Lists that begin with a word cpt also has but are arguments of another program:
+    // (word, flag, file, whose they are).
+    const NOT_CPT: [(&str, &str, &str, &str); 1] =
+        [("status", "--porcelain", "kits/software-factory/bin/dev-mcp.py", "git status, appended to the git command")];
+    for (c, f, file, _) in NOT_CPT {
+        let found = passed.remove(&(c.to_owned(), f.to_owned()));
+        assert_eq!(found.as_deref(), Some(file), "{c} {f} is no longer passed in {file}: take it out of NOT_CPT");
+    }
     let unlisted: Vec<_> =
         passed.iter().filter(|((c, f), _)| !flags.get(c).is_some_and(|l| l.contains(f))).map(|((c, f), p)| format!("{c} {f} (in {p})")).collect();
     assert!(unlisted.is_empty(), "programs outside the core pass flags not in docs/core-surface.md:\n{}", unlisted.join("\n"));

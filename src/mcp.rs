@@ -11,6 +11,7 @@ mod external;
 pub use external::ExternalServer;
 mod search;
 mod tools;
+use crate::error::CptError;
 use crate::hook::Who;
 use crate::label::CompartmentId;
 use crate::perceive::{self, Verb};
@@ -362,7 +363,9 @@ impl Server {
     /// Refuse (recorded) or record the go-ahead; an error to return if refused.
     fn hosted_gate(&self, h: &SignIn, via: &str, tool: &str, conn: &str, args: &Value, writes: Option<String>) -> Result<(), String> {
         if let Some(w) = self.hosted_refusal(h, conn, writes)? {
-            let _ = self.hosted_record(via, tool, conn, args, false, Some(&w), None, None);
+            if let Err(e) = self.hosted_record(via, tool, conn, args, false, Some(&w), None, None) {
+                eprintln!("cpt: mcp: a refusal is not in the audit log: {e}");
+            }
             return Err(w);
         }
         self.hosted_record(via, tool, conn, args, true, None, None, None).map_err(|e| format!("audit log unavailable, so the call is refused: {e}"))
@@ -412,7 +415,9 @@ impl Server {
         let asked = si.adapter.hosted_allow(wanted).unwrap_or_else(|| format!("{kind}:{wanted}"));
         let shown = a["tool"].as_str().unwrap_or(name).to_owned();
         if let Some(w) = self.hosted_refusal(si, &asked, None)? {
-            let _ = self.hosted_record(&call, &shown, &asked, &args, false, Some(&w), None, None);
+            if let Err(e) = self.hosted_record(&call, &shown, &asked, &args, false, Some(&w), None, None) {
+                eprintln!("cpt: mcp: a refusal is not in the audit log: {e}");
+            }
             return Err(w);
         }
         let mut u = Use::open(si.adapter, &self.state_dir, me)?;
@@ -456,7 +461,11 @@ impl Server {
             Ok(Answer::Called { called }) => called.cost_usd,
             _ => None,
         };
-        let _ = self.hosted_record(&call, &tool.shown, &conn, &args, true, None, Some(&outcome), cost);
+        // The call is made: a record of its outcome and cost that cannot be written is said
+        // (the cost is then missing from the budget's sum), and the answer still goes back.
+        if let Err(e) = self.hosted_record(&call, &tool.shown, &conn, &args, true, None, Some(&outcome), cost) {
+            eprintln!("cpt: mcp: the outcome and cost of {} ({conn}) are not in the audit log: {e}", tool.shown);
+        }
         let Answer::Called { called } = r? else { return Err("the sign-in did not answer the call".into()) };
         let text = called.text();
         if called.is_error {
@@ -747,7 +756,11 @@ impl Server {
         // Recorded before it runs (a command that never ends is still in the log), and after.
         crate::boxed::audit(&root, run, me.as_str(), command, None).map_err(|e| format!("audit log unavailable, so the command is refused: {e}"))?;
         let o = prepared.output_within(Some(secs))?;
-        let _ = crate::boxed::audit(&root, run, me.as_str(), command, Some(o.status.code()));
+        // It ran: an exit that cannot be recorded is said, here and to the caller.
+        let unrecorded = crate::boxed::audit(&root, run, me.as_str(), command, Some(o.status.code())).err();
+        if let Some(e) = &unrecorded {
+            eprintln!("cpt: mcp: the exit of a shell command is not in the audit log: {e}");
+        }
         let mut text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
         if text.len() > 100 * 1024 {
             let mut cut = 100 * 1024;
@@ -762,7 +775,8 @@ impl Server {
         }
         let exit = o.status.code().map(|c| c.to_string()).unwrap_or_else(|| "killed".into());
         let net = if door { "network: the compartment's hosts, recorded" } else { "network: closed" };
-        Ok(format!("[exit {exit}; {net}]\n{text}"))
+        let audit = if unrecorded.is_some() { "; the exit is not in the audit log" } else { "" };
+        Ok(format!("[exit {exit}; {net}{audit}]\n{text}"))
     }
 
     /// The operator's gate, asked of a command (or of what is typed into a terminal) as the
@@ -905,33 +919,36 @@ impl Server {
         }
     }
 
-    fn call(&self, name: &str, a: &Value) -> Result<String, String> {
+    fn call(&self, name: &str, a: &Value) -> Result<String, CptError> {
         if self.session.is_none() {
             return Err("cpt mcp needs CPT_SESSION; start Claude Code with cpt run".into());
         }
         // Past its until, a compartment's sessions only read (its grace), then do nothing.
         if let (Some(me), Ok(root)) = (&self.session, self.root()) {
             let (label, phase) = crate::expiry::of(&root, me)?;
-            crate::expiry::allows(&label, phase, crate::expiry::Use::Tool(name))?;
+            crate::expiry::allows(&label, phase, crate::expiry::Use::Tool(name)).map_err(CptError::refused)?;
         }
         if name.starts_with("talk_") {
-            return self.talk(name, a);
+            return Ok(self.talk(name, a)?);
         }
         if let Some(si) = SignIn::of_tool(name) {
-            return self.hosted(&si, name, a);
+            return Ok(self.hosted(&si, name, a)?);
         }
         if name == "shell" {
-            return self.shell(a);
+            return Ok(self.shell(a)?);
         }
         if name.starts_with("terminal_") {
-            return self.terminal(name, a);
+            return Ok(self.terminal(name, a)?);
         }
-        let s = |k: &str| a[k].as_str().ok_or(format!("missing '{k}'"));
+        let s = |k: &str| a[k].as_str().ok_or_else(|| CptError::usage(format!("missing '{k}'")));
         let strings =
             |k: &str| -> Vec<String> { a[k].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
         let by = work::actor(false, self.run.as_deref());
         let env = perceive::Env { config_dir: self.config_dir.as_deref(), state_dir: &self.state_dir };
-        match name {
+        // The kind is said where this function decides (a refusal by the label or the role, a
+        // missing argument, a tool that is not there); what the tools themselves answer is
+        // an `error`.
+        let answered: Result<String, String> = match name {
             "read" | "listen" | "speak" | "generate" => {
                 let verb: Verb = if name == "generate" { s("kind")?.parse()? } else { name.parse()? };
                 if name == "generate" && !verb.generates() {
@@ -955,7 +972,7 @@ impl Server {
                     let (dir, role) = crate::run::role_in(&self.root()?, s, name)?;
                     let target = crate::locate::locate(o, &self.cwd)?;
                     if !role.writes(&dir, &target.path) {
-                        return Err(format!("the role '{name}' does not write {}", target.path.display()));
+                        return Err(CptError::refused(format!("the role '{name}' does not write {}", target.path.display())));
                     }
                 }
                 let path = Path::new(s("path")?);
@@ -1008,7 +1025,7 @@ impl Server {
                         let target = crate::locate::locate(Path::new(f), &self.cwd)?;
                         let (_, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, &target.path, &self.cwd)?;
                         if !d.allowed {
-                            return Err(d.reason);
+                            return Err(CptError::refused(d.reason));
                         }
                         origin.extend(crate::origin::of_path(&root, &target.path)?);
                         crate::access::read_judged_text(&target.path, (crate::channel::MAX_TEXT * 4) as u64).map_err(|e| format!("cannot read {e}"))?
@@ -1192,7 +1209,7 @@ impl Server {
                     Some(c) => crate::label::CompartmentId::new(c)?,
                 };
                 if &c != me && !c.is_common() {
-                    return Err(format!("a session of {me} may not read {c}'s definitions: it reads its own and common's"));
+                    return Err(CptError::refused(format!("a session of {me} may not read {c}'s definitions: it reads its own and common's")));
                 }
                 match (a["type"].as_str(), a["name"].as_str()) {
                     (Some(t), Some(n)) => Ok(pretty(&crate::defs::show(&root, &c, t, n)?)),
@@ -1254,8 +1271,9 @@ impl Server {
                 work::deliver(&self.place()?, id, a["note"].as_str().unwrap_or(""), &by)?;
                 Ok(format!("{id} delivered; a person reviews it with: cpt work review {id}"))
             }
-            _ => Err(format!("unknown tool {name}")),
-        }
+            _ => return Err(CptError::not_found(format!("unknown tool {name}"))),
+        };
+        Ok(answered?)
     }
 
     /// The answers to this session's questions that came since it last saw them, each once:
@@ -1301,17 +1319,13 @@ impl Server {
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
                 let args = &msg["params"]["arguments"];
-                let r =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(name, args))).unwrap_or_else(|_| Err("cpt crashed on this call".into()));
-                Ok(match r {
-                    Ok(text) => {
-                        let text = match self.untold_answers() {
-                            Some(more) => format!("{text}\n\n{more}"),
-                            None => text,
-                        };
-                        json!({ "content": [{ "type": "text", "text": text }], "isError": false })
-                    }
-                    Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+                let who = || Some((self.root().ok()?, json!({ "session": self.session, "run": self.run })));
+                Ok(match guarded(name, who, || self.call(name, args)) {
+                    Ok(text) => cpt_adapter::mcp::tool_text(&match self.untold_answers() {
+                        Some(more) => format!("{text}\n\n{more}"),
+                        None => text,
+                    }),
+                    Err(failed) => failed,
                 })
             }
             m => Err(json!({ "code": -32601, "message": format!("method not found: {m}") })),
@@ -1325,6 +1339,15 @@ impl Server {
     /// Serve the agent on stdio, one JSON-RPC message a line, until its input ends. A line
     /// over [`crate::stdio_rpc::LINE_LIMIT`] ends the server with an error.
     pub fn serve(&self) -> Result<(), String> {
+        // However this returns (the input ended, a line too long, a reply that cannot be
+        // written), the sessions it started are ended and their ends recorded.
+        struct EndTalks<'a>(&'a Server);
+        impl Drop for EndTalks<'_> {
+            fn drop(&mut self) {
+                self.0.end_talks();
+            }
+        }
+        let _ended = EndTalks(self);
         let mut input = crate::stdio_rpc::Reader::stdin();
         let mut out = std::io::stdout().lock();
         loop {
@@ -1345,8 +1368,43 @@ impl Server {
                 writeln!(out, "{r}").and_then(|_| out.flush()).map_err(|e| e.to_string())?;
             }
         }
-        self.end_talks();
         Ok(())
+    }
+}
+
+/// One `tools/call` of either server (the session's and the external client's), run to its
+/// answer: the tool's text, or the failed result to send (`isError`), which carries the
+/// error's kind for the client (`cpt_adapter::mcp::MCP_META_ERROR_KIND`).
+///
+/// A call cpt crashes on (a panic) leaves one line in the audit log of `tree()`'s tree, with
+/// the tool's name and who called (`tree()`'s second part), never the arguments or the
+/// panic's words (either may hold what the call was given); the answer carries the line's
+/// `seq`. The server goes on to the next call, as before.
+pub(crate) fn guarded(tool: &str, tree: impl FnOnce() -> Option<(PathBuf, Value)>, call: impl FnOnce() -> Result<String, CptError>) -> Result<String, Value> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
+        Ok(Ok(text)) => Ok(text),
+        Ok(Err(e)) => Err(cpt_adapter::mcp::tool_error(&e.message, e.kind.word(), None)),
+        Err(_) => {
+            // The name is the client's: only one that reads as a name goes into the log.
+            let named = crate::name::id_ok(tool).then_some(tool);
+            let recorded = tree().ok_or_else(|| "no managed tree".to_owned()).and_then(|(root, who)| {
+                let mut event = json!({ "tool": "cpt mcp", "access": "note", "event": "crashed", "target_tool": named });
+                if let (Some(e), Value::Object(who)) = (event.as_object_mut(), who) {
+                    e.extend(who);
+                }
+                crate::audit::append_seq(&root, &event).map_err(String::from)
+            });
+            Err(match recorded {
+                Ok(seq) => {
+                    eprintln!("cpt: mcp: the tool {} crashed; recorded in the audit log (seq {seq})", named.unwrap_or("(unnamed)"));
+                    cpt_adapter::mcp::tool_error(&format!("cpt crashed on this call (audit log seq {seq})"), crate::error::Kind::Error.word(), Some(seq))
+                }
+                Err(e) => {
+                    eprintln!("cpt: mcp: the tool {} crashed, and the audit log could not record it: {e}", named.unwrap_or("(unnamed)"));
+                    cpt_adapter::mcp::tool_error("cpt crashed on this call", crate::error::Kind::Error.word(), None)
+                }
+            })
+        }
     }
 }
 
@@ -1468,5 +1526,44 @@ impl PeerJob {
             self.set("waiting");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod guarded_tests {
+    use super::*;
+
+    #[test]
+    fn a_tool_that_crashes_leaves_one_audit_line_with_its_name_and_the_answer_says_which() {
+        let d = tempfile::tempdir().unwrap();
+        let root = d.path().to_path_buf();
+        let who = || Some((root.clone(), json!({ "session": "company-a", "run": "r1" })));
+        let failed = guarded("read", who, || panic!("the secret argument was hunter2")).unwrap_err();
+        assert_eq!(failed["isError"], true);
+        assert_eq!(failed["content"][0]["text"], "cpt crashed on this call (audit log seq 0)");
+        assert_eq!(failed["_meta"], json!({ "cpt/kind": "error", "cpt/audit_seq": 0 }));
+        let log = crate::audit::read(&root, None, None).unwrap();
+        assert_eq!(log.len(), 1);
+        let line = &log[0];
+        assert_eq!((&line["event"], &line["target_tool"], &line["run"], &line["seq"]), (&json!("crashed"), &json!("read"), &json!("r1"), &json!(0)));
+        assert!(!line.to_string().contains("hunter2"), "the panic's words are not recorded: {line}");
+        // A name that does not read as one is the client's text: it is not written down.
+        let failed = guarded("x\u{1b}[2J y", who, || panic!()).unwrap_err();
+        assert_eq!(failed["_meta"]["cpt/audit_seq"], 1);
+        assert_eq!(crate::audit::read(&root, None, None).unwrap()[1]["target_tool"], Value::Null);
+        // With no tree to record in, the answer is as it was.
+        let failed = guarded("read", || None, || panic!()).unwrap_err();
+        assert_eq!(failed["content"][0]["text"], "cpt crashed on this call");
+        assert_eq!(failed["_meta"], json!({ "cpt/kind": "error" }));
+    }
+
+    #[test]
+    fn a_tools_error_keeps_its_text_and_carries_its_kind() {
+        let none = || None;
+        assert_eq!(guarded("read", none, || Ok("fine".into())), Ok("fine".to_owned()));
+        let failed = guarded("read", none, || Err(CptError::gate("the gate refuses it"))).unwrap_err();
+        assert_eq!(failed, json!({ "content": [{ "type": "text", "text": "the gate refuses it" }], "isError": true, "_meta": { "cpt/kind": "gate" } }));
+        let failed = guarded("read", none, || Err("plain".into())).unwrap_err();
+        assert_eq!(failed["_meta"]["cpt/kind"], "error");
     }
 }

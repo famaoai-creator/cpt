@@ -1339,3 +1339,29 @@ if os.environ["FAKE_CLAUDE_FAIL"] == "1":
     fs::write(&config, "{ broken").unwrap();
     assert!(!run_cpt(&["mcp", "uninstall", "claude-code"], false).status.success());
 }
+
+#[test]
+fn a_failed_tool_call_says_its_kind_beside_the_unchanged_text() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Delegate, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    let kind_of = |name: &str, args: Value, modern: bool| {
+        let mut msg = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": name, "arguments": args } });
+        if modern {
+            msg["params"]["_meta"] = json!({ cpt_adapter::mcp::MCP_META_PROTOCOL_VERSION: cpt_adapter::mcp::MCP_MODERN_PROTOCOL_VERSION });
+        }
+        let r = s.handle(&msg).unwrap()["result"].clone();
+        assert_eq!(r["isError"], true, "{r}");
+        (r["_meta"]["cpt/kind"].as_str().unwrap_or_default().to_owned(), r["content"][0]["text"].as_str().unwrap_or_default().to_owned(), r)
+    };
+    // A grant for delegate only: a tool is refused, and recorded as refused.
+    let (kind, text, _) = kind_of("read", json!({ "path": "work/notes.md" }), false);
+    assert_eq!(kind, "refused");
+    assert!(text.contains("does not allow tool 'read'"), "{text}");
+    assert_eq!(kind_of("no_such_tool", json!({}), false).0, "not_found");
+    // With the newer protocol's own `_meta`, the kind stays beside the server's info.
+    let (kind, _, r) = kind_of("no_such_tool", json!({}), true);
+    assert_eq!(kind, "not_found");
+    assert!(r["_meta"][cpt_adapter::mcp::MCP_META_SERVER_INFO].is_object(), "{r}");
+}

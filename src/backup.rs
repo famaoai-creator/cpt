@@ -655,6 +655,12 @@ pub fn list(root: &Path, c: Option<&CompartmentId>) -> Result<Vec<Value>, String
     Ok(out)
 }
 
+/// When the last generation at place `to` was made, among the backup lines of one
+/// compartment ([`list`]).
+pub fn last_at(lines: &[Value], to: &str) -> Option<i64> {
+    lines.iter().rev().find(|l| l["event"] == "backup" && l["to"] == to).and_then(|l| l["time"].as_str().and_then(crate::clock::parse))
+}
+
 /// The log's copies of the audit log (`backup-audit`), oldest first.
 pub fn list_audit(root: &Path) -> Result<Vec<Value>, String> {
     let mut out = Vec::new();

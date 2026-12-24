@@ -140,13 +140,71 @@ fn legacy_checkpoint_path(root: &Path, s: &Seal) -> PathBuf {
 /// so apart from the log: the index is only a copy of what the log holds, and
 /// `cpt audit verify` writes it again from the log.
 fn sql(e: rusqlite::Error) -> String {
-    let damaged = matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase));
-    if damaged {
+    if is_damage(&e) {
         format!("the audit log's index is damaged ({e}); the log itself is not judged by this: run cpt audit verify, which checks the log and writes the index again from it")
     } else {
         format!("the audit log's index: {e}")
     }
 }
+
+/// Whether SQLite says the file itself is broken (not a lock, a full disk or a bad query).
+fn is_damage(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase))
+}
+
+/// Whether the index's database is there and broken as a database: SQLite cannot read it,
+/// or its own check of the pages finds something. Asked only after the index failed to
+/// load, to tell a broken copy (mended from the log) from a log that does not verify.
+fn damaged(root: &Path) -> bool {
+    let p = path(root);
+    if !p.is_file() {
+        return false;
+    }
+    let check = || -> rusqlite::Result<bool> {
+        let c = Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        c.busy_timeout(std::time::Duration::from_secs(20))?;
+        let found: String = c.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+        Ok(found != "ok")
+    };
+    check().unwrap_or_else(|e| is_damage(&e))
+}
+
+/// How the index is found, without changing it (`cpt status`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// No index yet: the next command that needs it builds it from the log.
+    Absent,
+    /// It holds every line of the log (this many).
+    Current(u64),
+    /// The log has lines past it (it holds this many), or it is of another version: the
+    /// next command that needs it brings it up.
+    Behind(u64),
+    /// It does not read as the index: why.
+    Damaged(String),
+}
+
+/// Look at the index as it is on disk: nothing is taken in, built or mended.
+pub fn standing(root: &Path) -> Standing {
+    let p = path(root);
+    if !p.is_file() {
+        return Standing::Absent;
+    }
+    if damaged(root) {
+        return Standing::Damaged("its database is damaged".into());
+    }
+    let read = || -> Result<Standing, String> {
+        let c = Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sql)?;
+        Ok(match read_pos(&c)? {
+            Some(pos) if current(root, &pos)? => Standing::Current(pos.lines),
+            Some(pos) => Standing::Behind(pos.lines),
+            None => Standing::Behind(0),
+        })
+    };
+    read().unwrap_or_else(Standing::Damaged)
+}
+
+/// Where a damaged index is kept aside when it is replaced: one file, the last one.
+const DAMAGED: &str = "index.damaged.db";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -545,7 +603,73 @@ fn bring_up(c: &mut Connection, root: &Path) -> Result<(), String> {
 }
 
 /// The index, brought up to date with the log.
+///
+/// An index whose database is damaged is only a broken copy of what the log holds: it is
+/// written again from the log, once, and loaded. The log itself must verify first (every
+/// kept segment against its seal); if it does not, or the rebuild fails, the first error
+/// stays and nothing is replaced.
 pub fn load(root: &Path) -> Result<Arc<Index>, String> {
+    let first = match load_now(root) {
+        Ok(idx) => return Ok(idx),
+        Err(e) => e,
+    };
+    if !damaged(root) {
+        return Err(first);
+    }
+    match repair(root) {
+        Ok(mended) => {
+            if mended {
+                eprintln!(
+                    "cpt: the audit log's index was damaged and is written again from the log, which verifies; the damaged file is kept as {}",
+                    root.join(audit::AUDIT_DIR).join(DAMAGED).display()
+                );
+            }
+            load_now(root)
+        }
+        Err(why) => Err(format!("{first}; writing it again from the log did not work: {why}")),
+    }
+}
+
+/// Replace a damaged index by one built from the log. `false`: another process had mended
+/// it by the time this one held the index.
+///
+/// The log is verified without its lock and before the index is held: a seal holds the
+/// log's lock while it waits for the index (`checkpoint`), so taking them the other way
+/// round here would leave the two waiting for each other. For the same reason no line is
+/// added to the log here (a load can run inside a seal); the damaged file kept aside and
+/// the line on standard error are the trace.
+fn repair(root: &Path) -> Result<bool, String> {
+    audit::verify_snapshot(root).map_err(|e| format!("the log itself does not verify ({e}): run cpt audit verify"))?;
+    let _held = hold(root)?;
+    if !damaged(root) {
+        return Ok(false);
+    }
+    let (built, fresh) = build(root, None)?;
+    drop(fresh);
+    let db = path(root);
+    let aside = root.join(audit::AUDIT_DIR).join(DAMAGED);
+    let moved = fs::rename(&db, &aside).map_err(|e| format!("cannot move {} aside: {e}", db.display()));
+    // What SQLite kept beside the damaged file belongs to it, not to the new one.
+    remove_db(&db);
+    let done = moved.and_then(|()| put_in_place(root, &built));
+    remove_db(&built);
+    done.map(|()| true)
+}
+
+/// Make the index hold what the database built at `built` holds (the index is held).
+fn put_in_place(root: &Path, built: &Path) -> Result<(), String> {
+    let db = path(root);
+    let mut c = match open(&db) {
+        Ok(c) => c,
+        Err(_) => {
+            remove_db(&db);
+            open(&db)?
+        }
+    };
+    replace_with(&mut c, Some(built))
+}
+
+fn load_now(root: &Path) -> Result<Arc<Index>, String> {
     let dir = root.join(audit::AUDIT_DIR);
     // Only a missing directory means a new tree. A broken link, a file or
     // a failed lookup must not erase evidence of unfinished launches.
@@ -1025,15 +1149,7 @@ pub fn rebuild(root: &Path) -> Result<bool, String> {
         Ok(pos != fresh_pos || old.digest()? != fresh_digest)
     })()
     .unwrap_or(true);
-    let mut c = match open(&db) {
-        Ok(c) => c,
-        Err(_) => {
-            remove_db(&db);
-            open(&db)?
-        }
-    };
-    let done = replace_with(&mut c, Some(&p));
-    drop(c);
+    let done = put_in_place(root, &p);
     remove_db(&p);
     done?;
     let _ = fs::remove_file(root.join(audit::AUDIT_DIR).join(LEGACY));

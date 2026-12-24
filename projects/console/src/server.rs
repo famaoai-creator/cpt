@@ -7,7 +7,7 @@
 //! * Only the page's own scripts: CSP `script-src 'self'`, no inline scripts; view scripts
 //!   of extensions are served only as pinned (`[[view]]`, SHA-256).
 //!
-//! API (JSON): `GET /api/events` (server-sent events: what changed, where; crate::live), `GET /api/console`, `GET /api/layout/<name>?compartment=`, `GET /api/panel?layout=&index=&compartment=`,
+//! API (JSON): `GET /api/health` (`{"ok":true}`, 503 when the console must be restarted; with the key, as the rest), `GET /api/events` (server-sent events: what changed, where; crate::live), `GET /api/console`, `GET /api/layout/<name>?compartment=`, `GET /api/panel?layout=&index=&compartment=`,
 //! `POST /api/act`, `POST /api/compartments` (cpt new), `GET|PUT /api/settings` (the file's text), `POST /api/settings/value`,
 //! `PUT|DELETE /api/layouts/<name>`,
 //! `POST /api/layouts/standard` (the tabs by purpose added to a file from before them), `GET|POST /api/review` (a Work's artifact, one new
@@ -90,6 +90,44 @@ fn err(status: u16, msg: impl Into<String>) -> Response {
     Response { status, kind: "application/json; charset=utf-8", body: json!({ "error": msg.into() }).to_string().into_bytes(), csp: CSP }
 }
 
+/// A request that failed while it held the console (a panic) leaves it closed for good: no
+/// later request can tell what it left half done, so the answer says what mends it.
+const UNUSABLE: &str = "the console is not usable (a request failed while it changed the settings): restart cpt-console";
+
+/// How long one write to a page may wait: a page that stopped reading does not keep its
+/// thread (and its place among the connections) for good.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A word of a request for the log: no control characters (it goes to a terminal), and short.
+fn shown(s: &str) -> String {
+    cpt_client::clip(&s.chars().map(|c| if c.is_control() { '?' } else { c }).collect::<String>(), 200)
+}
+
+/// One line on standard error for a request that was refused or failed: the status, the
+/// method and the path. Never the query, the headers or the body (a key or what the person
+/// typed may be there). `why` is given for what the server itself says: a request it could
+/// not read or would not take, and its own failures (5xx).
+fn log_failed(status: u16, method: &str, path: &str, why: Option<&str>) {
+    match why {
+        Some(why) => eprintln!("cpt-console: {status} {} {}: {}", shown(method), shown(path), shown(why)),
+        None => eprintln!("cpt-console: {status} {} {}", shown(method), shown(path)),
+    }
+}
+
+/// The `error` an answer of this server carries.
+fn error_of(r: &Response) -> Option<String> {
+    serde_json::from_slice::<Value>(&r.body).ok()?["error"].as_str().map(str::to_owned)
+}
+
+/// Refuse a connection the server cannot serve now (too many, or no thread for it), with an
+/// answer instead of a closed socket, and say so on standard error.
+fn unavailable(mut s: TcpStream, why: &str) {
+    eprintln!("cpt-console: 503 {why}");
+    // Short: this runs on the accepting thread.
+    let _ = s.set_write_timeout(Some(Duration::from_secs(1)));
+    write_response(&mut s, &err(503, why));
+}
+
 fn key() -> Result<String, String> {
     cpt_client::random_hex(24)
 }
@@ -159,6 +197,7 @@ fn write_response(s: &mut TcpStream, r: &Response) {
         409 => "Conflict",
         413 => "Payload Too Large",
         429 => "Too Many Requests",
+        503 => "Service Unavailable",
         _ => "Error",
     };
     let head = format!(
@@ -196,10 +235,18 @@ impl Server {
         let active_conns = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let active_sse = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         for s in self.listener.incoming() {
-            let Ok(mut s) = s else { continue };
+            let mut s = match s {
+                Ok(s) => s,
+                Err(e) => {
+                    // Out of descriptors, mostly: it lasts, so wait instead of spinning.
+                    eprintln!("cpt-console: a connection was not accepted: {e}");
+                    std::thread::sleep(Duration::from_millis(200));
+                    continue;
+                }
+            };
             if active_conns.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_ACTIVE_CONNS {
                 active_conns.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
-                drop(s);
+                unavailable(s, "too many connections at once: try again");
                 continue;
             }
             let guard = ConnGuard(active_conns.clone());
@@ -207,9 +254,13 @@ impl Server {
             let console = self.console.clone();
             let key = key.clone();
             let live = self.live.clone();
-            std::thread::spawn(move || {
+            // Kept to answer on if no thread can be made (the thread's closure, and the
+            // stream in it, is gone by then).
+            let spare = s.try_clone();
+            let started = std::thread::Builder::new().spawn(move || {
                 let _guard = guard;
                 let _ = s.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
                 let permitted = |req: &Request| allowed(req, &key, port);
                 let read = s.try_clone().map_err(|e| (400, e.to_string())).and_then(|mut from| read_request(&mut from, &permitted));
                 let r = match read {
@@ -217,19 +268,42 @@ impl Server {
                         Ok(()) => {
                             if sse.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= MAX_SSE_CLIENTS {
                                 sse.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                                log_failed(429, &req.method, &req.path, Some("too many event streams"));
                                 err(429, "too many event streams")
                             } else {
                                 let _sse_guard = ConnGuard(sse);
                                 return events(&mut s, &live, EVENTS_QUIET);
                             }
                         }
-                        Err(e) => err(403, e),
+                        Err(e) => {
+                            log_failed(403, &req.method, &req.path, Some(&e));
+                            err(403, e)
+                        }
                     },
-                    Ok(req) => handle(&console, &key, port, &req),
-                    Err((status, e)) => err(status, e),
+                    Ok(req) => {
+                        let r = handle(&console, &key, port, &req);
+                        if r.status >= 400 {
+                            // What a handler refuses (4xx) may quote the request; its own
+                            // failures and the refusal of the request itself (403) do not.
+                            let why = if r.status >= 500 || r.status == 403 { error_of(&r) } else { None };
+                            log_failed(r.status, &req.method, &req.path, why.as_deref());
+                        }
+                        r
+                    }
+                    Err((status, e)) => {
+                        eprintln!("cpt-console: {status} a request was not read: {}", shown(&e));
+                        err(status, e)
+                    }
                 };
                 write_response(&mut s, &r);
             });
+            if let Err(e) = started {
+                let why = format!("no thread for this connection ({e}): try again");
+                match spare {
+                    Ok(s) => unavailable(s, &why),
+                    Err(_) => eprintln!("cpt-console: 503 {why}"),
+                }
+            }
         }
         Ok(())
     }
@@ -303,7 +377,7 @@ fn settings_text(c: &Console) -> String {
 fn save_settings(console: &RwLock<Console>, text: &str) -> Response {
     let mut c = match console.write() {
         Ok(c) => c,
-        Err(_) => return err(500, "the console is not usable"),
+        Err(_) => return err(500, UNUSABLE),
     };
     let parsed = match Config::parse(text) {
         Ok(p) => p,
@@ -448,7 +522,7 @@ fn mutate_setting(console: &RwLock<Console>, change: impl FnOnce(&Console) -> Re
             Ok(v) => (ok_json(v), true),
             Err(e) => (ok_json(json!({ "saved": false, "problems": [e] })), false),
         },
-        Err(_) => (err(500, "the console is not usable"), false),
+        Err(_) => (err(500, UNUSABLE), false),
     };
     if changed {
         reload_after_change(console);
@@ -460,7 +534,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
     if let Err(e) = allowed(req, key, port) {
         return err(403, e);
     }
-    let read = || console.read().map_err(|_| err(500, "the console is not usable"));
+    let read = || console.read().map_err(|_| err(500, UNUSABLE));
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") => Response { status: 200, kind: "text/html; charset=utf-8", body: INDEX.as_bytes().to_vec(), csp: CSP },
         ("GET", "/app.css") => Response { status: 200, kind: "text/css; charset=utf-8", body: CSS.as_bytes().to_vec(), csp: CSP },
@@ -485,6 +559,13 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Err(r) => r,
             }
         }
+        // Whether the console answers at all, for the page and for a program that holds its
+        // key: nothing else is said. (Without the key it is refused above like every
+        // `/api/` path; that refusal already shows the listener is alive.)
+        ("GET", "/api/health") => match read() {
+            Ok(_) => ok_json(json!({ "ok": true })),
+            Err(_) => err(503, UNUSABLE),
+        },
         ("GET", "/api/console") => match read() {
             Ok(c) => ok_json(c.describe()),
             Err(r) => r,
@@ -915,6 +996,13 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn what_is_logged_of_a_request_has_no_control_characters_and_is_short() {
+        assert_eq!(shown("/api/x\u{1b}[2J\r\nfake line"), "/api/x?[2J??fake line");
+        assert_eq!(shown(&"a".repeat(500)).chars().count(), 201);
+        assert_eq!(error_of(&err(500, UNUSABLE)).as_deref(), Some(UNUSABLE));
     }
 
     #[test]

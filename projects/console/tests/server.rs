@@ -309,3 +309,56 @@ fn an_older_settings_file_is_offered_the_tabs_by_purpose_and_keeps_the_persons_o
     assert_eq!(v["config"]["tabs"], json!(["today", "desk", "work", "agenda", "delegate", "grow", "watch", "decisions"]));
     assert_eq!(v["config"]["layout"]["decisions"]["title"], "うちの決定");
 }
+
+#[test]
+fn health_says_only_whether_the_console_answers_and_needs_the_key() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    let h = host();
+    assert_eq!(call(&c, "GET", "/api/health", None), (200, json!({ "ok": true })));
+    assert_eq!(handle(&c, KEY, PORT, &req("GET", "/api/health", &[(h.0, &h.1)], None)).status, 403, "as every /api/ path, not without the key");
+}
+
+#[test]
+fn a_console_left_closed_by_a_failed_request_says_to_restart_it() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    let _ = std::thread::scope(|s| {
+        s.spawn(|| {
+            let _held = c.write().unwrap();
+            panic!("a request fails while it holds the console");
+        })
+        .join()
+    });
+    let (status, v) = call(&c, "GET", "/api/health", None);
+    assert_eq!(status, 503);
+    assert!(v["error"].as_str().unwrap().contains("restart cpt-console"), "{v}");
+    let (status, v) = call(&c, "GET", "/api/console", None);
+    assert_eq!(status, 500);
+    assert!(v["error"].as_str().unwrap().contains("restart cpt-console"), "{v}");
+}
+
+#[test]
+fn a_connection_over_the_limit_is_answered_503_instead_of_dropped() {
+    use std::io::Read;
+    let d = tempfile::tempdir().unwrap();
+    let server = cpt_console::server::Server::bind(console(d.path()).into_inner().unwrap(), 0).unwrap();
+    let port = server.port();
+    std::thread::spawn(move || server.serve());
+    // Connections that say nothing hold their places (until the read timeout).
+    let held: Vec<std::net::TcpStream> = (0..64).map(|_| std::net::TcpStream::connect(("127.0.0.1", port)).unwrap()).collect();
+    // Each is counted once it is accepted: wait until the next one is over the limit.
+    let mut answer = String::new();
+    for _ in 0..50 {
+        let mut over = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        over.set_read_timeout(Some(std::time::Duration::from_millis(200))).unwrap();
+        answer.clear();
+        let _ = over.read_to_string(&mut answer);
+        if !answer.is_empty() {
+            break;
+        }
+    }
+    assert!(answer.starts_with("HTTP/1.1 503 Service Unavailable\r\n"), "{answer:?}");
+    assert!(answer.ends_with("{\"error\":\"too many connections at once: try again\"}"), "{answer:?}");
+    drop(held);
+}

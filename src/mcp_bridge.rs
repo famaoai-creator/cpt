@@ -428,6 +428,55 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
     stopped
 }
 
+/// How long the legacy event stream may say nothing at all (no event, no keep-alive) while
+/// a request waits for its answer on it, before the request is given up: as long as one
+/// exchange over HTTP may take. The stream itself has no time limit: it is idle rightly
+/// while nothing is asked.
+const SSE_IDLE: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The requests sent over the legacy transport whose answers are to come on the stream.
+#[derive(Default)]
+struct Waiting {
+    /// By id: the tool of a `tools/call` (`None` for any other request), and when it was sent.
+    sent: std::collections::HashMap<Value, (Option<String>, std::time::Instant)>,
+    /// Ids given up ([`SSE_IDLE`]), so an answer that comes after all is not passed on as a
+    /// second answer. At most [`Waiting::LATE`] are kept.
+    late: std::collections::HashSet<Value>,
+}
+
+impl Waiting {
+    const LATE: usize = 1024;
+
+    /// Take out the requests for which the stream has said nothing for `limit`: neither
+    /// since they were sent nor since it was last `heard`.
+    fn overdue(&mut self, heard: std::time::Instant, now: std::time::Instant, limit: std::time::Duration) -> Vec<(Value, Option<String>)> {
+        let ids: Vec<Value> =
+            self.sent.iter().filter(|(_, (_, sent))| now.saturating_duration_since(heard.max(*sent)) >= limit).map(|(id, _)| id.clone()).collect();
+        ids.into_iter()
+            .filter_map(|id| {
+                let (tool, _) = self.sent.remove(&id)?;
+                if self.late.len() < Self::LATE {
+                    self.late.insert(id.clone());
+                }
+                Some((id, tool))
+            })
+            .collect()
+    }
+}
+
+/// A reader that notes when it last read anything (an event, or a keep-alive comment).
+struct Heard<R>(R, Arc<Mutex<std::time::Instant>>);
+
+impl<R: Read> Read for Heard<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if let (true, Ok(mut at)) = (n > 0, self.1.lock()) {
+            *at = std::time::Instant::now();
+        }
+        Ok(n)
+    }
+}
+
 fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Policy>, own_call: bool) -> Result<(), String> {
     let stream_agent = agent(true);
     let agent = agent(false);
@@ -440,11 +489,30 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
         return Err(format!("the connector answered {}", resp.status()));
     }
     let endpoint: Arc<(Mutex<Option<String>>, std::sync::Condvar)> = Arc::default();
-    // The calls sent, by id: their answers come on the stream, not with the POST.
-    let pending: Arc<Mutex<std::collections::HashMap<Value, String>>> = Arc::default();
+    // The requests sent, by id: their answers come on the stream, not with the POST.
+    let pending: Arc<Mutex<Waiting>> = Arc::default();
+    let heard = Arc::new(Mutex::new(std::time::Instant::now()));
+    {
+        // A connector that went away without closing the stream: a request is not left
+        // waiting for as long as the agent would wait. Its write, if it is one, is recorded
+        // as unanswered (it may have happened), and whoever waits is told.
+        let (out, pending, policy, heard) = (out.clone(), pending.clone(), policy.clone(), heard.clone());
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            let Ok(heard) = heard.lock().map(|at| *at) else { return };
+            let Ok(overdue) = pending.lock().map(|mut p| p.overdue(heard, std::time::Instant::now(), SSE_IDLE)) else { return };
+            for (id, tool) in overdue {
+                let why = format!("the connector sent nothing for {} minutes", SSE_IDLE.as_secs() / 60);
+                if let Some(tool) = &tool {
+                    policy.unanswered(Some(&id), tool, &why);
+                }
+                no_answer(&out, &policy, own_call, &serde_json::json!({ "id": id, "method": "" }), &why);
+            }
+        });
+    }
     {
         let (endpoint, out, base, pending, policy) = (endpoint.clone(), out.clone(), url.to_owned(), pending.clone(), policy.clone());
-        let reader = resp.into_body().into_reader();
+        let reader = Heard(resp.into_body().into_reader(), heard);
         std::thread::spawn(move || {
             let read = sse_events(reader, |event, data| {
                 if event == Some("endpoint") {
@@ -460,7 +528,14 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
                 } else if let Some((v, data)) = from_connector(data) {
                     // The connector's own requests have ids too: only an answer takes the call.
                     if let Some(id) = v.get("id").filter(|_| answers(&v)) {
-                        if let Some(tool) = pending.lock().ok().and_then(|mut p| p.remove(id)) {
+                        let (sent, late) = pending.lock().map(|mut p| (p.sent.remove(id), p.late.remove(id))).unwrap_or_default();
+                        if late {
+                            // Whoever waited was told it failed, and its write is recorded
+                            // as unanswered: a second answer is not passed on.
+                            eprintln!("cpt: the connector answered a request after it was given up; the answer is not passed on");
+                            return true;
+                        }
+                        if let Some((Some(tool), _)) = sent {
                             policy.outcome(Some(id), &tool, data.as_bytes());
                         }
                     }
@@ -510,13 +585,21 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
                     continue;
                 }
             }
-            if let (Some(id), Ok(mut p)) = (msg.get("id"), pending.lock()) {
-                p.insert(id.clone(), tool.clone());
-            }
+        }
+        // What waits for an answer on the stream (a request: see `no_answer`).
+        if let (Some(id), true, Ok(mut p)) = (msg.get("id"), msg.get("method").is_some(), pending.lock()) {
+            p.sent.insert(id.clone(), (is_call.then(|| tool.clone()), std::time::Instant::now()));
         }
         // Whoever waits is told a call failed, so its write ends here too. If its answer came
         // on the stream first, that is how it ended.
         let unanswered = |why: &str, told: &str| {
+            // Told now, and not once more when the stream stays silent; not at all when
+            // it was given up meanwhile (whoever takes it from the waiting tells).
+            if let (Some(id), true) = (msg.get("id"), msg.get("method").is_some()) {
+                if !pending.lock().is_ok_and(|mut p| p.sent.remove(id).is_some()) {
+                    return;
+                }
+            }
             if is_call {
                 policy.unanswered(msg.get("id"), &tool, why);
             }
@@ -1224,6 +1307,31 @@ fn call_key(call: Option<&Value>, tool: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    /// On the legacy transport a request is given up once the stream said nothing for the
+    /// limit since it was sent, and anything heard on the stream (a keep-alive too) gives
+    /// every waiting request the whole limit again.
+    #[test]
+    fn a_request_is_given_up_once_the_event_stream_said_nothing_for_the_limit() {
+        use std::time::{Duration, Instant};
+        let (start, limit) = (Instant::now(), Duration::from_secs(600));
+        let at = |secs: u64| start + Duration::from_secs(secs);
+        let mut w = super::Waiting::default();
+        w.sent.insert(serde_json::json!(1), (Some("write".into()), at(0)));
+        w.sent.insert(serde_json::json!("b"), (None, at(300)));
+        assert!(w.overdue(at(0), at(599), limit).is_empty());
+        // Heard at 200: the first request waits until 800, the second (sent at 300) until 900.
+        assert!(w.overdue(at(200), at(799), limit).is_empty());
+        assert_eq!(w.overdue(at(200), at(800), limit), [(serde_json::json!(1), Some("write".to_owned()))]);
+        assert!(w.late.contains(&serde_json::json!(1)) && w.sent.len() == 1);
+        assert_eq!(w.overdue(at(200), at(900), limit), [(serde_json::json!("b"), None)]);
+        assert!(w.overdue(at(200), at(5000), limit).is_empty(), "each is given up once");
+        // The reader notes when it read anything.
+        let heard = std::sync::Arc::new(std::sync::Mutex::new(start - Duration::from_secs(1)));
+        let mut r = super::Heard(&b"x"[..], heard.clone());
+        std::io::Read::read(&mut r, &mut [0u8; 4]).unwrap();
+        assert!(*heard.lock().unwrap() >= start);
+    }
+
     use super::*;
 
     #[test]
