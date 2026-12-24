@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-undo/1",
+  "title": "office.py undo",
+  "description": "A bank row whose answer was taken back; it is a question again.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "row",
+    "was"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-undo/1"
+    },
+    "row": {
+      "type": "string"
+    },
+    "was": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The invoices, bills and expenses it had settled."
+    },
+    "next": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

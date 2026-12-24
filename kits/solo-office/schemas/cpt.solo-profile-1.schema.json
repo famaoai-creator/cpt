@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.solo-profile/1",
+  "title": "The business (definition)",
+  "description": "Name, terms, accounts, prices and bank of a business of one (types/solo-profile.md). Consumed by office.py and books.py.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "trade_name",
+    "owner",
+    "address",
+    "contact",
+    "opening_date"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.solo-profile/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "trade_name": {
+      "type": "string"
+    },
+    "owner": {
+      "type": "string"
+    },
+    "address": {
+      "type": "string"
+    },
+    "contact": {
+      "type": "string"
+    },
+    "opening_date": {
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    }
+  },
+  "additionalProperties": true
+}

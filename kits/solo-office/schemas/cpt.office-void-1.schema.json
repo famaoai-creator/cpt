@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-void/1",
+  "title": "office.py void",
+  "description": "A booking taken back by an opposite one.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "reason"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-void/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

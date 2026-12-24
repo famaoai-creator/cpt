@@ -19,6 +19,11 @@ Operator settings in <config>/ext/meeting.toml:
   command = "/absolute/path/to/cpt-voice"
   provider = "local"
   publish = true
+
+  [join]                                        # optional: open the meeting's link when it starts
+  command = ["/usr/bin/open"]                   # an absolute program; the link is its last argument
+  hosts = ["meet.google.com", "*.zoom.us"]      # only links to these are opened
+  opened = "/absolute/operator/joined"          # an existing folder: one mark per meeting opened
 """
 import hashlib
 import json
@@ -29,6 +34,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import urlsplit
 
 from cpt_client import Cpt, CptError, run
 
@@ -40,6 +46,8 @@ MAX_VOICE_OUTPUT = 1024 * 1024
 MAX_WORKER_ERRORS = 512
 RULE_LEAD_SECONDS = 10 * 60
 RULE_OVERRUN_SECONDS = 30 * 60
+JOIN_LEAD_SECONDS = 2 * 60
+HOST = re.compile(r"(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+\Z")
 EVENT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}\Z")
 
 
@@ -73,7 +81,7 @@ def read_settings(cpt):
     if not answer.held or not isinstance(answer.value.get("settings"), dict):
         fail("cpt did not return ext/meeting.toml settings")
     settings = answer.value["settings"]
-    unknown = sorted(set(settings) - {"folder", "calendar_snapshot", "max_snapshot_age_seconds", "source", "events", "voice"})
+    unknown = sorted(set(settings) - {"folder", "calendar_snapshot", "max_snapshot_age_seconds", "source", "events", "voice", "join"})
     if unknown:
         fail(f"ext/meeting.toml has unknown key {unknown[0]!r}")
     folder = absolute(settings.get("folder"), "folder").resolve(strict=True)
@@ -102,10 +110,23 @@ def read_settings(cpt):
             if "/" in prompt or prompt.startswith(".") or not prompt.endswith(".txt"):
                 fail("voice.prompt_file must be a plain .txt file name in the Voice folder")
             voice["prompt_file"] = prompt
+    join = settings.get("join")
+    if join is not None:
+        if not isinstance(join, dict) or set(join) != {"command", "hosts", "opened"}:
+            fail("join has command, hosts and opened")
+        command, hosts = join["command"], join["hosts"]
+        if not isinstance(command, list) or not 1 <= len(command) <= 20:
+            fail("join.command is a list: an absolute program and its arguments")
+        if not isinstance(hosts, list) or not 1 <= len(hosts) <= 50 or any(not isinstance(h, str) or not HOST.match(h) for h in hosts):
+            fail("join.hosts is a list of host names in lower case (*.zoom.us for the names under zoom.us)")
+        join = {"command": [str(absolute(command[0], "join.command"))] + [text(a, "join.command", 1000) for a in command[1:]],
+                "hosts": hosts, "opened": absolute(join["opened"], "join.opened")}
+        if not join["opened"].is_dir():
+            fail("join.opened must be an existing folder")
     scopes = answer.value.get("scopes")
     if not isinstance(scopes, list) or len(scopes) > 256 or any(not isinstance(x, str) or not x or len(x) > 100 or any(ord(c) < 32 for c in x) for x in scopes):
         fail("cpt did not return ext/meeting.toml's accepted [cpt] scopes")
-    return {"folder": folder, "snapshot": snapshot, "max_age": max_age, "source": source, "events": set(events), "voice": voice, "scopes": set(scopes)}
+    return {"folder": folder, "snapshot": snapshot, "max_age": max_age, "source": source, "events": set(events), "voice": voice, "join": join, "scopes": set(scopes)}
 
 
 def read_calendar(path, now, max_age):
@@ -140,7 +161,7 @@ def read_calendar(path, now, max_age):
         confirmed = raw.get("confirmed")
         if not isinstance(confirmed, bool):
             fail("event confirmed must be true or false")
-        events.append({"id": event_id, "start": start, "end": end, "confirmed": confirmed})
+        events.append({"id": event_id, "start": start, "end": end, "confirmed": confirmed, "join_url": raw.get("join_url")})
     events.sort(key=lambda e: (e["start"], e["id"]))
     return events
 
@@ -167,6 +188,45 @@ def voice_json(command, args, cwd):
         return json.loads(done.stdout.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         fail("voice transcription did not answer JSON")
+
+
+def allowed_link(url, hosts):
+    """Whether the link is plain https, on its usual port, to a host the operator names."""
+    if not isinstance(url, str) or len(url) > 1000 or not re.fullmatch(r"https://[!-~]+", url) or "\\" in url:
+        return False
+    try:
+        parts = urlsplit(url)
+        host, port = parts.hostname, parts.port
+    except ValueError:
+        return False
+    if not host or "@" in parts.netloc or port not in (None, 443):
+        return False
+    return any(host == h or (h.startswith("*.") and host.endswith(h[1:])) for h in hosts)
+
+
+def join_meeting(join, event):
+    """Open the meeting's link for the person, once: the mark is made before the link is opened,
+    so two ticks at a time open it once, and a tick that dies does not open it again."""
+    if event["join_url"] is None:
+        return {"status": "no-link"}
+    if not allowed_link(event["join_url"], join["hosts"]):
+        return {"status": "refused", "reason": "the link is not https to one of join.hosts"}
+    mark = join["opened"] / hashlib.sha256(f"{event['id']}\n{event['start']}".encode("utf-8")).hexdigest()
+    try:
+        os.close(os.open(mark, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        return {"status": "already-opened"}
+    try:
+        # In its own session, and never stopped: it may be the browser the meeting runs in.
+        started = subprocess.Popen(join["command"] + [event["join_url"]], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        mark.unlink()  # nothing was started: the next tick may try again
+        return {"status": "failed", "reason": type(exc).__name__}
+    try:
+        code = started.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        return {"status": "opened"}
+    return {"status": "opened"} if code == 0 else {"status": "failed", "reason": f"the program ended with {code}; it is not tried again"}
 
 
 def covers(event, start, end, manual=False):
@@ -308,6 +368,10 @@ def tick(cpt_path, live):
                 overrun_end = min(overrun_end, max(next_start, event["end"]))
             capture_open = event["start"] - RULE_LEAD_SECONDS <= now < overrun_end
             transcribe_open = now >= event["start"] - RULE_LEAD_SECONDS
+        # Before the recording, which may take minutes to answer. Opening a link records nothing.
+        joined = None
+        if settings["join"] is not None and event["confirmed"] and event["start"] - JOIN_LEAD_SECONDS <= now < event["end"]:
+            joined = join_meeting(settings["join"], event) if live else {"status": "due"}
         if event["confirmed"] and capture_open and live:
             request = ["capture-audio", "capture", event["id"]]
             if manual:
@@ -336,6 +400,8 @@ def tick(cpt_path, live):
                 item["transcript"] = {"status": "not-transcribed", "error": exc.message}
             except ValueError as exc:
                 item["transcript"] = {"status": "not-transcribed", "error": str(exc)}
+        if joined is not None:
+            item["join"] = joined
         items.append(item)
     return {"schema": SCHEMA, "live": live, "compartment": location.get("compartment"), "source": settings["source"], "items": items}
 

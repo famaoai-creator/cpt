@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.plan-assumptions/1",
+  "title": "Assumptions of a business plan",
+  "description": "What an AI writes: every number with its reason and whether it is known (skills/plan-writer). forecast.py refuses fields it does not know.",
+  "x-owner": "kits/business-plan",
+  "type": "object",
+  "required": [
+    "schema",
+    "name",
+    "start",
+    "months",
+    "opening_cash",
+    "living",
+    "sales"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.plan-assumptions/1"
+    },
+    "name": {
+      "type": "string"
+    },
+    "start": {
+      "type": "string",
+      "pattern": "^20\\d\\d-(0[1-9]|1[0-2])$"
+    },
+    "months": {
+      "type": "integer",
+      "minimum": 6,
+      "maximum": 60
+    },
+    "opening_cash": {
+      "type": "object"
+    },
+    "keep_cash": {
+      "type": "integer"
+    },
+    "living": {
+      "type": "object"
+    },
+    "tax_percent_of_profit": {
+      "type": "integer"
+    },
+    "sales": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "costs": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "once": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "loans": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  },
+  "additionalProperties": false
+}

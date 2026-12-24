@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-pay-file/1",
+  "title": "office.py pay file",
+  "description": "The transfer file (全銀協 総合振込, 120-byte records), made only after the person's yes.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "batch",
+    "file"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-pay-file/1"
+    },
+    "batch": {
+      "type": "string"
+    },
+    "file": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "why": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "total": {
+      "type": "integer"
+    },
+    "count": {
+      "type": "integer"
+    }
+  },
+  "additionalProperties": true
+}

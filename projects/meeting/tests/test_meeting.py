@@ -118,6 +118,49 @@ else:
             with self.assertRaisesRegex(ValueError, "scopes"):
                 self.mod.tick(str(exe), live=False)
 
+    def test_join_opens_a_named_host_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            log, marks = root / "log", root / "marks"
+            marks.mkdir()
+            opener = [sys.executable, "-c", "import sys; open(sys.argv[1], 'a').write(sys.argv[2] + chr(10))", str(log)]
+            join = {"command": opener, "hosts": ["meet.google.com", "*.zoom.us"], "opened": marks}
+            event = {"id": "m1", "start": 100, "join_url": "https://meet.google.com/abc"}
+            self.assertEqual(self.mod.join_meeting(join, event), {"status": "opened"})
+            self.assertEqual(self.mod.join_meeting(join, event), {"status": "already-opened"})
+            self.assertEqual(self.mod.join_meeting(join, dict(event, start=200)), {"status": "opened"})
+            self.assertEqual(log.read_text(), "https://meet.google.com/abc\n" * 2)
+            self.assertEqual(self.mod.join_meeting(join, dict(event, join_url=None))["status"], "no-link")
+            # A program that cannot start leaves no mark, so the next tick tries again.
+            missing = dict(join, command=[str(root / "none")])
+            self.assertEqual(self.mod.join_meeting(missing, dict(event, id="m2"))["status"], "failed")
+            self.assertEqual(self.mod.join_meeting(join, dict(event, id="m2"))["status"], "opened")
+
+    def test_join_refuses_other_links(self):
+        hosts = ["meet.google.com", "*.zoom.us"]
+        self.assertTrue(self.mod.allowed_link("https://us02web.zoom.us/j/1?pwd=x", hosts))
+        for url in ("http://meet.google.com/a", "https://evil.example/", "https://meet.google.com.evil.example/", "https://meet.google.com@evil.example/", "https://evilzoom.us/j/1",
+                    "https://meet.google.com:8443/a", "file:///etc/passwd", "-a", "https://meet.google.com/a b", "https://evil.example\\.zoom.us/", 3):
+            self.assertFalse(self.mod.allowed_link(url, hosts), url)
+
+    def test_the_link_is_opened_only_at_the_time_and_on_a_live_tick(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "marks").mkdir()
+            now = int(time.time())
+            opened = []
+            self.mod.join_meeting = lambda join, event: opened.append(event["id"]) or {"status": "opened"}
+            rows = [("soon", now + 60, True), ("later", now + 600, True), ("over", now - 7200, True), ("maybe", now + 61, False)]
+            settings = {"folder": root, "snapshot": self.write_snapshot(root, [{"id": i, "start_unix": s, "end_unix": s + 3600, "confirmed": c, "join_url": "https://meet.google.com/a"} for i, s, c in rows]),
+                        "max_age": 300, "source": "transcripts", "events": set(), "voice": None, "scopes": {"*"}, "join": {"command": ["/x"], "hosts": ["meet.google.com"], "opened": root / "marks"}}
+            self.mod.read_settings = lambda cpt: settings
+            exe = self.fake_cpt(root, root, root / "calendar.json")
+            dry = {i["event"]: i.get("join") for i in self.mod.tick(str(exe), live=False)["items"]}
+            self.assertEqual(dry, {"soon": {"status": "due"}, "later": None, "over": None, "maybe": None})
+            self.assertEqual(opened, [])
+            self.mod.tick(str(exe), live=True)
+            self.assertEqual(opened, ["soon"])
+
     def test_transcribe_progress_does_not_wait_for_meeting_end(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

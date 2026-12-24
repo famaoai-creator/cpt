@@ -313,3 +313,13 @@ python3 eval/desk-soak.py --ticks 24 --keep /tmp/day-demo   # ツリー・設定
 結果は `cpt.desk-soak/1` の JSON（ループの実行・見送り・失敗、モデルの呼び出しとターン、スレッドの状態、人を待つもの、ループの監視の状態、各合格の線）で、すべての線を満たせば終了コード 0 です。
 
 **実運用の1週間**は、同じ数字を次で読みます：`cpt loop status`（実行・失敗・止まったか、ループの監視）、`cpt queue`（人を待つもの）、`cpt-desk threads`（スレッドの状態）、`cpt cost`（費用）、`python3 eval/core-churn.py`（そのあいだのコアの変更）。合格の線は上の表と同じで、事前に決めておきます（例：人の介入が1日1回以下、コアの変更 0 行）。
+
+## 一人事業の一年の通し試験
+
+```sh
+cargo build --locked --workspace --bins
+python3 eval/solo-business-pilot.py target/debug                              # モデルは台本（ループバック）
+python3 eval/solo-business-pilot.py target/debug --claude claude-sonnet-5-6   # 伝票・計画・契約の確認を実モデルで
+```
+
+開業の期限、事業計画と資金繰り、見積、日程調整とオンライン会議の参加リンク、契約書の確認、受注、請求、支払いの承認と振込データ、経費、銀行の明細、入金の遅れ、年の締めと税の見込みまでを、`business-plan`・`solo-office`・`contract-review` と `projects/calendar`・`meeting`・`mail` を使って実バイナリで通します。口座を差し替える詐欺、承認前の振込、同じ明細の二重取り込みが止まることも確かめます。外部サービスには接続しません。録音・文字起こし・議事録は含みません（`meeting-pilot.py`）。`--claude` はこの機械でサインイン済みの `claude` を使い、費用がかかります。

@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-plan-check/1",
+  "title": "books.py plan-check",
+  "description": "The year's months beside a cpt.plan-forecast/1.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "year",
+    "months",
+    "behind",
+    "cash_below_plan"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-plan-check/1"
+    },
+    "year": {
+      "type": "integer"
+    },
+    "months": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "month",
+          "sales_plan",
+          "sales"
+        ],
+        "properties": {
+          "month": {
+            "type": "string"
+          },
+          "sales_plan": {
+            "type": "integer"
+          },
+          "sales": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "behind": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "cash_below_plan": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

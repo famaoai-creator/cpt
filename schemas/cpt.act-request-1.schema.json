@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.act-request/1",
+  "title": "cpt act request result",
+  "description": "A connector write a program asks for (cpt act request): made now when a rule allows it (done: true, with its outcome; exit 1 unless ok), or waiting for the person (done: false, cpt act deliver <act>). Read by kits/solo-office.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "act", "done"],
+  "properties": {
+    "schema": {"const": "cpt.act-request/1"},
+    "act": {"type": "string", "description": "<compartment>/<id>"},
+    "done": {"type": "boolean"},
+    "by": {"type": "string", "description": "who decided, when done"},
+    "outcome": {"type": "string", "description": "ok, error or filtered, when done"},
+    "answer": {"description": "the connector's answer, when done"},
+    "error": {"type": ["string", "null"]},
+    "waits": {"type": "string", "description": "why it waits, when not done"}
+  }
+}

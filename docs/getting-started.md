@@ -88,6 +88,7 @@ Open a new work item targeting `work/next.md` and ask the running agent to write
 | Poll sources on a schedule | [scheduled-intake](../kits/scheduled-intake/README.md) |
 | Review contracts, decisions, and compliance controls | [contract-review](../kits/contract-review/README.md) · [decision-conformance](../kits/decision-conformance/README.md) · [compliance-evidence](../kits/compliance-evidence/README.md) |
 | Produce deliverables, knowledge, or software | [deliverable-factory](../kits/deliverable-factory/README.md) · [knowledge-factory](../kits/knowledge-factory/README.md) · [software-factory](../kits/software-factory/README.md) |
+| Run a business of one in Japan: plan, quotes, invoices, bills, books, tax estimates | [business-plan](../kits/business-plan/README.md) → [solo-office](../kits/solo-office/README.md) |
 | Hand off and close a client compartment | [customer-offboarding](../kits/customer-offboarding/README.md) |
 
 Example using `meeting-minutes` (shared skills live in `common`, readable by every compartment; skip `cpt new common` if it already exists):

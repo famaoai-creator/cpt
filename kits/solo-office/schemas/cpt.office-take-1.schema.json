@@ -1,0 +1,121 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-take/1",
+  "title": "office.py take",
+  "description": "Accepted slips booked now, those refused with why, and the documents made. Exit 1 when one was refused.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "taken",
+    "refused",
+    "documents"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-take/1"
+    },
+    "taken": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "work",
+          "booked",
+          "notes",
+          "questions"
+        ],
+        "properties": {
+          "work": {
+            "type": "string"
+          },
+          "booked": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "kind",
+                "date"
+              ],
+              "properties": {
+                "kind": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "date": {
+                  "type": "string"
+                },
+                "total": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              }
+            }
+          },
+          "notes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "questions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "refused": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "work",
+          "why",
+          "next"
+        ],
+        "properties": {
+          "work": {
+            "type": "string"
+          },
+          "why": {
+            "type": "string"
+          },
+          "next": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "documents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "page": {
+            "type": "string"
+          },
+          "refused": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "additionalProperties": true
+}

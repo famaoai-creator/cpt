@@ -47,6 +47,7 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 | **Triage & reporting** | [inbox-triage](../kits/inbox-triage/README.md) · [periodic-digest](../kits/periodic-digest/README.md) · [report-writing](../kits/report-writing/README.md) · [scheduled-intake](../kits/scheduled-intake/README.md) |
 | **Review & compliance** | [contract-review](../kits/contract-review/README.md) · [decision-conformance](../kits/decision-conformance/README.md) · [compliance-evidence](../kits/compliance-evidence/README.md) |
 | **Creation & knowledge** | [deliverable-factory](../kits/deliverable-factory/README.md) · [knowledge-factory](../kits/knowledge-factory/README.md) · [software-factory](../kits/software-factory/README.md) |
+| **Business of one** | [business-plan](../kits/business-plan/README.md) · [solo-office](../kits/solo-office/README.md) |
 | **Lifecycle** | [customer-offboarding](../kits/customer-offboarding/README.md) |
 
 ## Companion Programs (`projects/`)

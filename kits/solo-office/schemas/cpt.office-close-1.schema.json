@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-close/1",
+  "title": "office.py close, answered, close-year, reopen-year",
+  "description": "What was brought to an end (or opened again): a lead, a quote, a question of the office, a year.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "state"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-close/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "lost",
+        "done",
+        "answered",
+        "closed",
+        "open"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

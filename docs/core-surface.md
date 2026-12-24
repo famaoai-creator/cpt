@@ -63,7 +63,7 @@ stop           store          tools          unhold         which          work
 <!-- core-surface-flags:begin -->
 ```text
 act            --args --ext --reason --tool
-agenda         --all --compartment --here
+agenda         --all --at --compartment --from --here --kind --ref --title --to
 ask            --events --ref --role
 audit          --compartment --from --until-now
 autonomy       --advice --compartment --daily --hours --irreversible --key --live --owner --recipe --sample --since --source --template --to --tool --tz --what

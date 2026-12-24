@@ -1,0 +1,42 @@
+schema = "cpt.kit/2"
+name = "solo-office"
+version = 1
+description = "The back office of a business of one (Japan): anything dropped in inbox/office (a request for a quote, an order, a delivery, a bill, a receipt) opens one Work; the clerk writes only slips (cpt.office-slip/1), and office.py, outside sessions, books the accepted ones: quotes and invoices with their numbers and tax, payables, an append-only ledger, bank rows matched to invoices, one question for each payment run and its transfer file, deadlines, a daily brief; books.py closes the year and estimates its taxes. No AI computes a total, moves money or files a return."
+skills = ["skills/office-clerk", "skills/office-check"]
+# Placed under <config>/kits/solo-office/. office.py and books.py run outside sessions, as the
+# person or a scheduler. bin/cpt_client.py is a copy of crates/cpt-client/python/cpt_client.py.
+programs = ["bin/cpt_client.py", "bin/officelib.py", "bin/view.py", "bin/office.py", "bin/books.py"]
+
+[requires]
+"cpt.solo-profile/1" = { need = "required", why = "who the business is, its terms, price list, bank account, tax methods and private share of costs" }
+"cpt.jp-tax/1" = { need = "required", why = "the tax years' rates, deductions and holidays, with their sources" }
+
+[request]
+label = """
+[intake.office]
+kind = "drop"
+
+[intake.documents]
+kind = "drop"
+
+[recipe.office]
+on = ["office"]
+goal = "Read the item {path} and write its slips (cpt.office-slip/1) for the office: what it is (a lead, a quote to make, an order, a delivery to invoice, a bill, an expense) and only what it says. inbox/documents/ holds the quotes and invoices already out. Put what it does not say in questions. Compute no total and give no number."
+artifact = ["work/office/{sid}.json"]
+run = "office-clerk"
+review = "office-check"
+rounds = 3
+daily = 50
+
+[role.office-clerk]
+write = ["work/office"]
+shell = false
+connections = []
+skills = ["office-clerk"]
+
+[role.office-check]
+write = []
+shell = false
+connections = []
+skills = ["office-check"]
+"""

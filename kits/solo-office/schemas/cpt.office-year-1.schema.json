@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-year/1",
+  "title": "books.py year",
+  "description": "A year's profit and loss and balance sheet, from the ledger.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "year",
+    "income",
+    "costs",
+    "profit_before_blue_deduction",
+    "sales_by_month",
+    "balance_sheet",
+    "todo"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-year/1"
+    },
+    "year": {
+      "type": "integer"
+    },
+    "income": {
+      "type": "object"
+    },
+    "costs": {
+      "type": "object"
+    },
+    "profit_before_blue_deduction": {
+      "type": "integer"
+    },
+    "sales_by_month": {
+      "type": "object"
+    },
+    "balance_sheet": {
+      "type": "object"
+    },
+    "todo": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "additionalProperties": true
+}

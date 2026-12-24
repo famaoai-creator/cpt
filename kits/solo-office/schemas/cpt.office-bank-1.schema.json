@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-bank/1",
+  "title": "office.py bank",
+  "description": "A bank statement taken in: new rows, what each settled, and whether the books equal the statement. Exit 1 when a row waits for the person.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "new",
+    "already",
+    "before_opening",
+    "rows",
+    "balanced"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-bank/1"
+    },
+    "new": {
+      "type": "integer"
+    },
+    "already": {
+      "type": "integer"
+    },
+    "before_opening": {
+      "type": "integer"
+    },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "row",
+          "text",
+          "settles",
+          "suspense"
+        ],
+        "properties": {
+          "row": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "settles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "suspense": {
+            "type": "boolean"
+          },
+          "hint": {}
+        }
+      }
+    },
+    "balanced": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": true
+}

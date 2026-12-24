@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.office-meeting/1",
+  "title": "office.py slots / book / invite",
+  "description": "Times to meet, or one event, and the write asked of cpt.",
+  "x-owner": "kits/solo-office",
+  "type": "object",
+  "required": [
+    "schema",
+    "with",
+    "slots",
+    "act",
+    "made",
+    "next"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.office-meeting/1"
+    },
+    "with": {
+      "type": "string"
+    },
+    "slots": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "at",
+          "said"
+        ],
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "said": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "act": {
+      "type": "string"
+    },
+    "made": {
+      "type": "boolean"
+    },
+    "next": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}
