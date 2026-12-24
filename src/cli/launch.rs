@@ -475,6 +475,7 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                     let scan = hook::Scan::default();
                     let env = hook::HookEnv {
                         scan: Some(&scan),
+                        limit: Some(hook_deadline()),
                         // Filled in by the hook from its adapter, where they are needed.
                         instructions: &[],
                         session: env_session.as_deref(),
@@ -489,6 +490,8 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                         reads: None,
                         key: key.as_deref(),
                     };
+                    // And the index is opened once for as long as the log has nothing new.
+                    let _index = cpt::index::keep();
                     hook::run(&*adapter, &input, &env, &std::env::current_dir().unwrap_or_default())
                 }
                 Err(e) if cpt_client::files::too_large(&e).is_some() => adapter.render(Some(&hook::input_too_large())),
@@ -629,10 +632,7 @@ pub(crate) fn tell_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 ));
             }
             let root = root_of(None, &cwd)?;
-            let r = cpt::life::runs(&root)?
-                .into_iter()
-                .find(|r| r.run == *run)
-                .ok_or_else(|| CptError::not_found(format!("no run '{run}'; cpt sessions lists them")))?;
+            let r = cpt::life::run_info(&root, run)?.ok_or_else(|| CptError::not_found(format!("no run '{run}'; cpt sessions lists them")))?;
             let today = cpt::clock::today(&root)?;
             let carried = cpt::mail::declared(&root, &r.compartment, &carries, &today)?;
             let id = cpt::mail::tell(&root, run, &rest.join(" "), &carried, &caller())?;

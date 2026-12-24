@@ -84,6 +84,9 @@ pub struct HookEnv<'a> {
     /// for one call, sets it). Without it they are listed again wherever they are needed, as
     /// a caller that lives across changes to the tree must.
     pub scan: Option<&'a Scan>,
+    /// How long this call may take before the agent goes on without its answer (`cpt hook`
+    /// sets it). A call that takes more than [`SLOW_PART`] of it says so in the log.
+    pub limit: Option<std::time::Duration>,
     /// The instruction files the session's own adapter declares (`Describe::instructions`),
     /// which the hook fills in itself: an adapter added as WebAssembly is not among the
     /// built-in ones [`instruction_names`] lists, and its sessions load its files all the same.
@@ -134,16 +137,43 @@ pub fn run(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -
 }
 
 fn run_translated(adapter: &dyn Adapter, input: &str, env: &HookEnv, hook_cwd: &Path) -> HookOut {
+    let began = std::time::Instant::now();
     match translated_value(adapter, input) {
         Ok(v) => {
             let event = v["hook_event_name"].as_str().map(str::to_owned);
             if let Some(answer) = stop_value(&v, env, hook_cwd) {
                 return adapter.render_event("Stop", &answer);
             }
-            decide_value(adapter, Ok(v), event.as_deref(), env, hook_cwd)
+            let (tool, cwd) = (v["tool_name"].as_str().map(str::to_owned), v["cwd"].as_str().map(PathBuf::from));
+            let out = decide_value(adapter, Ok(v), event.as_deref(), env, hook_cwd);
+            note_slow(env, cwd.as_deref().unwrap_or(hook_cwd), event.as_deref(), tool.as_deref(), began.elapsed());
+            out
         }
         Err(why) => decide_value(adapter, Err(why), None, env, hook_cwd),
     }
+}
+
+/// The part of its time limit a hook call may take before the log says how long it took: a
+/// fifth. Past the whole limit the call is refused, and from then on so is every call that
+/// takes as long: the line is what tells the operator before that, and which call it was.
+pub const SLOW_PART: u32 = 5;
+
+/// Leave in the tree's log that this call took `took`, when that is more than [`SLOW_PART`]
+/// of its limit. Written before the answer is given, so it is within the limit like the
+/// rest; a line that cannot be written changes no answer.
+fn note_slow(env: &HookEnv, cwd: &Path, event: Option<&str>, tool: Option<&str>, took: std::time::Duration) {
+    let Some(limit) = env.limit else { return };
+    if took <= limit / SLOW_PART {
+        return;
+    }
+    let Some(root) = tree(env, cwd) else { return };
+    let line = json!({
+        "tool": "cpt hook", "access": "note", "event": "slow-hook", "hook_event": event, "hook_tool": tool,
+        "run": env.run, "compartment": env.session.filter(|s| CompartmentId::new(s).is_ok()),
+        "took_ms": took.as_millis() as u64, "limit_ms": limit.as_millis() as u64,
+        "reason": "the hook's check took more than a fifth of its time limit; past the limit the call is refused",
+    });
+    let _ = audit::append(&root, &line);
 }
 
 /// The answer to an event other than `Stop`, from a payload already parsed & translated.
@@ -1051,7 +1081,8 @@ fn imports(text: &str) -> Vec<String> {
 fn settle(env: &HookEnv, agent_session: Option<&str>, cwd: &Path, last: bool) -> Result<(), String> {
     let (Some(run), Some(state), Some(root)) = (env.run, env.state_dir, tree(env, cwd)) else { return Ok(()) };
     let Some(session) = session_pinned(env, agent_session, cwd)? else { return Ok(()) };
-    crate::diff::settle_run(&root, state, run, &session, "Bash", last).map(|_| ())
+    // With the call's one listing: the look after a shell command listed the tree twice more.
+    crate::diff::settle_run_among(&root, &compartments(env, &root)?, state, run, &session, "Bash", last).map(|_| ())
 }
 
 /// The files a Codex patch touches (see [`crate::adapter`]).

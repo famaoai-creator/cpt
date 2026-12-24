@@ -78,7 +78,7 @@ pub fn sessions(root: &Path, compartment: &CompartmentId, me: Option<&str>) -> R
         let l = &e.start;
         extra.insert(r.clone(), (l["model"].as_str().map(str::to_owned), l["peer_of"].as_str().map(str::to_owned)));
     }
-    Ok(crate::life::runs(root)?
+    Ok(crate::life::unfinished_runs(root)?
         .into_iter()
         .filter(|r| &r.compartment == compartment && r.status == crate::life::RunStatus::Running && Some(r.run.as_str()) != me)
         .filter(crate::life::running)
@@ -311,10 +311,7 @@ pub fn tell(root: &Path, to: &str, text: &str, carries: &Origin, by: &str) -> Re
     if text.trim().is_empty() {
         return Err("say something".into());
     }
-    let r = crate::life::runs(root)?
-        .into_iter()
-        .find(|r| r.run == to)
-        .ok_or_else(|| crate::CptError::not_found(format!("no run '{to}'; cpt sessions lists them")))?;
+    let r = crate::life::run_info(root, to)?.ok_or_else(|| crate::CptError::not_found(format!("no run '{to}'; cpt sessions lists them")))?;
     if r.status != crate::life::RunStatus::Running {
         return Err(format!("the run '{to}' is not running").into());
     }

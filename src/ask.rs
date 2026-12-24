@@ -475,10 +475,16 @@ impl Session {
         if self.run.is_none() {
             let pid = self.lines.id();
             let until = Instant::now() + Duration::from_secs(15);
+            // Asked ten times a second: among the launches still running, which are few. One
+            // that ended already is looked for among them all once a second, and at the end.
+            let of = |running: bool| crate::life::run_of_process(&self.root, pid, self.child_started.as_deref(), running).ok().flatten().map(|x| x.run);
+            let mut looks = 0u32;
             while self.run.is_none() && Instant::now() < until && crate::interrupt::by().is_none() && !self.cancel.is_set() {
-                self.run = crate::life::runs(&self.root).ok().and_then(|rs| launch_of(rs, pid, self.child_started.as_deref())).map(|x| x.run);
+                let ended = self.lines.ended();
+                self.run = of(!ended && !looks.is_multiple_of(10));
+                looks += 1;
                 if self.run.is_none() {
-                    if self.lines.ended() {
+                    if ended {
                         break;
                     }
                     std::thread::sleep(Duration::from_millis(100));
@@ -614,7 +620,7 @@ struct Ended {
 impl Ended {
     /// The launch the agent ran in: the one with its pid and start time.
     fn launch(&self) -> Result<Option<crate::life::Run>, String> {
-        Ok(launch_of(crate::life::runs(&self.root)?, self.pid, self.child_started.as_deref()))
+        crate::life::run_of_process(&self.root, self.pid, self.child_started.as_deref(), false)
     }
 
     /// Record the end of `launch` (the agent's, once it was stopped) and report.
@@ -701,14 +707,6 @@ fn peers_of(root: &Path, run: &str) -> Result<Vec<crate::life::Run>, String> {
         }
     }
     Ok(peers)
-}
-
-/// The launch of the process `pid` that started at `started`: the latest run with both. A run
-/// with the pid but another (or no) start time is an older process's that had the same pid;
-/// with no start time to compare, none is taken (its end is then left to the sweep).
-fn launch_of(runs: Vec<crate::life::Run>, pid: u32, started: Option<&str>) -> Option<crate::life::Run> {
-    let started = started?;
-    runs.into_iter().rev().find(|x| x.pid == pid && x.pid_started.as_deref() == Some(started))
 }
 
 /// Run the tasks, one turn each, in one launch.
@@ -860,32 +858,36 @@ impl Launcher {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::life::{Run, RunStatus};
-
-    fn run(id: &str, pid: u32, started: Option<&str>) -> Run {
-        Run {
-            run: id.into(),
-            compartment: crate::label::CompartmentId::new("company-a").unwrap(),
-            llm: "claude".into(),
-            pid,
-            pid_started: started.map(str::to_owned),
-            started: String::new(),
-            status: RunStatus::Running,
-            reason: None,
-        }
-    }
+    use serde_json::json;
 
     #[test]
     fn an_asks_launch_is_the_one_with_its_pid_and_start_time_not_an_older_one_given_the_pid() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let start = |run: &str, pid: u32, started: Option<&str>| {
+            let e = json!({ "tool": "cpt run", "access": "session", "event": "start", "compartment": "company-a", "run": run, "llm": "claude",
+                            "pid": pid, "pid_started": started });
+            crate::audit::append(&root, &e).unwrap();
+        };
+        let of = |pid, started, running| crate::life::run_of_process(&root, pid, started, running).unwrap().map(|r| r.run);
         // An older session crashed as pid 42; the ask's child got pid 42 again.
-        let old = run("r-old", 42, Some("t1"));
-        assert_eq!(launch_of(vec![old.clone(), run("r-new", 42, Some("t2"))], 42, Some("t2")).map(|r| r.run).as_deref(), Some("r-new"));
+        start("r-old", 42, Some("t1"));
         // The child failed before recording its launch: the older run is not taken for it.
-        assert!(launch_of(vec![old.clone()], 42, Some("t2")).is_none());
+        assert_eq!(of(42, Some("t2"), false), None);
+        start("r-x", 42, None);
+        start("r-new", 42, Some("t2"));
+        start("r-other", 43, Some("t2"));
+        assert_eq!(of(42, Some("t2"), false).as_deref(), Some("r-new"));
+        assert_eq!(of(42, Some("t2"), true).as_deref(), Some("r-new"));
         // With no start time to compare (on either side), none is taken.
-        assert!(launch_of(vec![old.clone()], 42, None).is_none());
-        assert!(launch_of(vec![run("r-x", 42, None)], 42, Some("t2")).is_none());
+        assert_eq!(of(42, None, false), None);
+        // The same process named twice (a launch recorded again): the latest.
+        start("r-newer", 42, Some("t2"));
+        assert_eq!(of(42, Some("t2"), true).as_deref(), Some("r-newer"));
+        // Ended: no longer among the running, still the process's launch.
+        crate::life::end(&root, "r-newer", "done").unwrap();
+        assert_eq!(of(42, Some("t2"), true).as_deref(), Some("r-new"));
+        assert_eq!(of(42, Some("t2"), false).as_deref(), Some("r-newer"));
     }
 }
 

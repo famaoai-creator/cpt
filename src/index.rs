@@ -113,6 +113,14 @@ impl Pos {
 pub struct Index {
     conn: Mutex<Connection>,
     pos: Pos,
+    /// What made the database's file itself when it was opened ([`file_of`]); `None`: not
+    /// known, and the index is not kept for a later load.
+    file: Option<(u64, u64)>,
+}
+
+/// What makes the file at `p` itself, where the platform can say.
+fn file_of(p: &Path) -> Option<(u64, u64)> {
+    crate::platform::file_id(&fs::metadata(p).ok()?)
 }
 
 fn path(root: &Path) -> PathBuf {
@@ -550,10 +558,16 @@ pub fn load(root: &Path) -> Result<Arc<Index>, String> {
             let c = Connection::open_in_memory().map_err(sql)?;
             c.execute_batch(SCHEMA).map_err(sql)?;
             write_pos(&c, &Pos::start())?;
-            return Ok(Arc::new(Index { conn: Mutex::new(c), pos: Pos::start() }));
+            return Ok(Arc::new(Index { conn: Mutex::new(c), pos: Pos::start(), file: None }));
         }
     }
+    if let Some(kept) = kept(root)? {
+        return Ok(kept);
+    }
+    // Known only when the same file is there before and after it is opened.
+    let file = file_of(&path(root));
     let mut c = open(&path(root))?;
+    let file = file.filter(|f| file_of(&path(root)) == Some(*f));
     let pos = match read_pos(&c)? {
         Some(pos) if current(root, &pos)? => pos,
         _ => {
@@ -562,7 +576,57 @@ pub fn load(root: &Path) -> Result<Arc<Index>, String> {
             read_pos(&c)?.ok_or("the audit log's index has no position")?
         }
     };
-    Ok(Arc::new(Index { conn: Mutex::new(c), pos }))
+    let index = Arc::new(Index { conn: Mutex::new(c), pos, file });
+    KEPT.with(|k| {
+        let mut slot = k.borrow_mut();
+        if slot.keeping {
+            slot.last = Some((root.to_path_buf(), index.clone()));
+        }
+    });
+    Ok(index)
+}
+
+/// Whether a [`Kept`] is alive on a thread, and the index it loaded last with its tree.
+#[derive(Default)]
+struct Slot {
+    keeping: bool,
+    last: Option<(PathBuf, Arc<Index>)>,
+}
+
+thread_local! {
+    static KEPT: std::cell::RefCell<Slot> = const { std::cell::RefCell::new(Slot { keeping: false, last: None }) };
+}
+
+/// While this lives, [`load`] on this thread hands out the index it opened last for as long
+/// as the log has nothing past it, in place of opening the database again. `cpt hook` holds
+/// one for its one call, which asks for the index several times before it appends a line.
+#[must_use]
+pub struct Kept(());
+
+/// Start keeping the loaded index on this thread (see [`Kept`]).
+pub fn keep() -> Kept {
+    KEPT.with(|k| *k.borrow_mut() = Slot { keeping: true, last: None });
+    Kept(())
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        KEPT.with(|k| *k.borrow_mut() = Slot::default());
+    }
+}
+
+/// The kept index of `root`, when a load now would read no line either: the database is
+/// still the file it was opened from, it still says the position this index has, and the
+/// log has nothing past that. These are the tests a new load passes before it takes the
+/// database as it is, so a kept index is never behind one opened now: after a line is
+/// appended (by this process or another), or the index is written again, the next load
+/// opens and catches up as always.
+fn kept(root: &Path) -> Result<Option<Arc<Index>>, String> {
+    let Some(index) = KEPT.with(|k| k.borrow().last.as_ref().filter(|(of, _)| of == root).map(|(_, i)| i.clone())) else {
+        return Ok(None);
+    };
+    let same = index.file.is_some() && index.file == file_of(&path(root)) && index.with(read_pos)?.as_ref() == Some(&index.pos);
+    Ok((same && current(root, &index.pos)?).then_some(index))
 }
 
 impl Index {
@@ -676,6 +740,25 @@ impl Index {
         self.query_launches("SELECT run, entry FROM launches WHERE finished = 0 ORDER BY ord")
     }
 
+    /// The latest launch whose process was `pid`, started at `started` (among those still
+    /// running only, with `running`): looked up newest first, so the launch just started is
+    /// found without reading the ones before it.
+    pub fn launch_of_process(&self, pid: u32, started: &str, running: bool) -> Result<Option<(String, LaunchEntry)>, String> {
+        const OF: &str = "json_extract(entry, '$.start.pid') = ?1 AND json_extract(entry, '$.start.pid_started') = ?2 ORDER BY ord DESC LIMIT 1";
+        let q = if running {
+            format!("SELECT run, entry FROM launches WHERE finished = 0 AND {OF}")
+        } else {
+            format!("SELECT run, entry FROM launches WHERE {OF}")
+        };
+        self.with(|c| {
+            let found: Option<(String, String)> =
+                c.prepare_cached(&q).and_then(|mut s| s.query_row(params![pid, started], |r| Ok((r.get(0)?, r.get(1)?))).optional()).map_err(sql)?;
+            found
+                .map(|(run, e)| serde_json::from_str(&e).map(|e| (run.clone(), e)).map_err(|x| format!("the audit log's index: launch {run}: {x}")))
+                .transpose()
+        })
+    }
+
     fn query_launches(&self, q: &str) -> Result<Vec<(String, LaunchEntry)>, String> {
         self.with(|c| {
             let mut s = c.prepare_cached(q).map_err(sql)?;
@@ -718,6 +801,16 @@ impl Index {
             let mut s = c.prepare_cached("SELECT line FROM ledger WHERE compartment = ?1 AND (?2 IS NULL OR kase = ?2) ORDER BY seq").map_err(sql)?;
             let rows = s.query_map(params![compartment, case], |r| r.get::<_, String>(0)).map_err(sql)?;
             rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
+        })
+    }
+
+    /// The matter lines of `compartment` from line `from` of the log on, in order, each with
+    /// its `seq`: what a reader that folded the lines before needs to go on.
+    pub fn matters_from(&self, compartment: &str, from: u64) -> Result<Vec<(u64, Value)>, String> {
+        self.with(|c| {
+            let mut s = c.prepare_cached("SELECT seq, line FROM matter WHERE compartment = ?1 AND seq >= ?2 ORDER BY seq").map_err(sql)?;
+            let rows = s.query_map(params![compartment, from], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?))).map_err(sql)?;
+            rows.map(|r| r.map_err(sql).and_then(|(seq, t)| Ok((seq, serde_json::from_str(&t).map_err(|e| e.to_string())?)))).collect()
         })
     }
 
@@ -908,7 +1001,7 @@ pub fn ensure_checkpoint(root: &Path, s: &Seal) -> Result<(), String> {
 pub fn rebuild(root: &Path) -> Result<bool, String> {
     let (p, fresh) = build(root, None)?;
     let fresh_pos = read_pos(&fresh)?;
-    let fresh = Index { conn: Mutex::new(fresh), pos: fresh_pos.clone().unwrap_or_else(Pos::start) };
+    let fresh = Index { conn: Mutex::new(fresh), pos: fresh_pos.clone().unwrap_or_else(Pos::start), file: None };
     let fresh_digest = fresh.digest();
     drop(fresh);
     let fresh_digest = match fresh_digest {
@@ -928,7 +1021,7 @@ pub fn rebuild(root: &Path) -> Result<bool, String> {
             return Ok(true);
         }
         let pos = read_pos(&c)?;
-        let old = Index { conn: Mutex::new(c), pos: pos.clone().unwrap_or_else(Pos::start) };
+        let old = Index { conn: Mutex::new(c), pos: pos.clone().unwrap_or_else(Pos::start), file: None };
         Ok(pos != fresh_pos || old.digest()? != fresh_digest)
     })()
     .unwrap_or(true);

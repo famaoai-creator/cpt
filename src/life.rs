@@ -423,11 +423,11 @@ pub fn confirm_start(root: &Path, id: &CompartmentId, run: &str) -> Result<(), S
 
 /// Record that session `run` ended (Claude Code's `SessionEnd`), once.
 pub fn end(root: &Path, run: &str, reason: &str) -> Result<(), String> {
-    let Some(r) = runs(root)?.into_iter().find(|r| r.run == run) else { return Ok(()) };
+    let Some(r) = run_info(root, run)? else { return Ok(()) };
     let _capture = origin::disclosure_lock(root, &r.compartment)?;
     // Looked at under the lock: two that end the same launch at once (a sweep and the
     // starter's close, both stopping a talk peer) record its end once.
-    if runs(root)?.iter().any(|r| r.run == run && r.status != RunStatus::Running) {
+    if run_info(root, run)?.is_some_and(|r| r.status != RunStatus::Running) {
         return Ok(());
     }
     event(root, json!({ "tool": "cpt run", "access": "session", "event": "end", "compartment": r.compartment, "run": run, "reason": reason }))
@@ -542,6 +542,15 @@ fn run_from_entry(run: String, e: crate::index::LaunchEntry) -> Result<Run, Stri
 /// One session's recorded lifecycle.
 pub fn run_info(root: &Path, run: &str) -> Result<Option<Run>, String> {
     crate::index::load(root)?.launch(run)?.map(|entry| run_from_entry(run.into(), entry)).transpose()
+}
+
+/// The launch of the process `pid` that started at `started`: the latest run with both
+/// (among the runs not ended only, with `running`). A run with the pid but another (or no)
+/// start time is an older process's that had the same pid; with no start time to compare,
+/// none is taken.
+pub fn run_of_process(root: &Path, pid: u32, started: Option<&str>, running: bool) -> Result<Option<Run>, String> {
+    let Some(started) = started else { return Ok(None) };
+    crate::index::load(root)?.launch_of_process(pid, started, running)?.map(|(run, entry)| run_from_entry(run, entry)).transpose()
 }
 
 /// Every session recorded under `root`, oldest first.

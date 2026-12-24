@@ -502,7 +502,7 @@ pub struct Restored {
 }
 
 fn running(root: &Path, c: &CompartmentId) -> Result<Option<String>, String> {
-    Ok(crate::life::runs(root)?.into_iter().find(|r| &r.compartment == c && r.status == crate::life::RunStatus::Running).map(|r| r.run))
+    Ok(crate::life::unfinished_runs(root)?.into_iter().find(|r| &r.compartment == c && r.status == crate::life::RunStatus::Running).map(|r| r.run))
 }
 
 fn ensure_no_symlink_dirs(base: &Path, target: &Path) -> Result<PathBuf, String> {

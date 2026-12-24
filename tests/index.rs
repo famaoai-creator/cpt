@@ -142,3 +142,52 @@ fn a_tool_call_does_not_read_the_whole_log() {
     eprintln!("3000 lines: per call {per_call:?}, full verify {verify:?}");
     assert!(per_call < verify * 3, "per call {per_call:?}, full verify {verify:?}");
 }
+
+/// `cpt hook` keeps the index it opened for its one call (`index::keep`). A kept index is
+/// handed out only while a load now would read no line either: not past a line appended
+/// since, not past an index written again, and not once the call is over.
+#[test]
+fn a_kept_index_is_never_behind_one_opened_now() {
+    use std::sync::Arc;
+    let (_t, root) = tree();
+    read_event(&root, "run-1", "company-a");
+    assert!(!Arc::ptr_eq(&index::load(&root).unwrap(), &index::load(&root).unwrap()), "nothing is kept unless asked");
+    {
+        let _kept = index::keep();
+        let first = index::load(&root).unwrap();
+        assert!(Arc::ptr_eq(&first, &index::load(&root).unwrap()), "opened once while the log stays as it is");
+        assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 1);
+
+        read_event(&root, "run-1", "company-c");
+        let second = index::load(&root).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second), "a line was appended: the index is opened again");
+        assert_eq!(second.lines(), first.lines() + 1);
+        assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 2, "what the line says is seen");
+        assert!(Arc::ptr_eq(&second, &index::load(&root).unwrap()));
+
+        // The log cut back behind what the kept index read (as a restored log would be).
+        let log = root.join(".cpt/audit.jsonl");
+        let before = fs::read(&log).unwrap();
+        read_event(&root, "run-2", "company-a");
+        let third = index::load(&root).unwrap();
+        fs::write(&log, &before).unwrap();
+        assert!(!Arc::ptr_eq(&third, &index::load(&root).unwrap()), "an index that read on is not the log's");
+        assert!(origin::of_session(&root, "run-2").unwrap().is_empty(), "the log has no such line");
+
+        // The index written again as a new file: the kept one is of a file that is gone.
+        let kept = index::load(&root).unwrap();
+        for x in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(root.join(format!(".cpt/index.db{x}")));
+        }
+        let again = index::load(&root).unwrap();
+        assert!(!Arc::ptr_eq(&kept, &again));
+        assert_eq!(again.lines(), kept.lines());
+
+        // One tree's index does not answer for another.
+        let (_u, other) = tree();
+        read_event(&other, "run-9", "company-a");
+        assert_eq!(index::load(&other).unwrap().lines(), 1);
+        assert_eq!(index::load(&root).unwrap().lines(), 2);
+    }
+    assert!(!Arc::ptr_eq(&index::load(&root).unwrap(), &index::load(&root).unwrap()), "the call is over: nothing is kept");
+}
