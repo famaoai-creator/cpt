@@ -402,9 +402,47 @@ pub fn redact<S: AsRef<str>>(text: &str, secrets: &[S]) -> String {
     out
 }
 
+/// A JSON message with every secret taken out of its texts and its keys ([`redact`] on each
+/// string as it is, before it is written as JSON). Redacting the written text instead would
+/// miss a secret holding a quote, a backslash or a control character: JSON writes those
+/// escaped, so the value no longer stands in the text.
+pub fn redact_json<S: AsRef<str>>(v: &mut serde_json::Value, secrets: &[S]) {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => *s = redact(s, secrets),
+        Value::Array(a) => a.iter_mut().for_each(|x| redact_json(x, secrets)),
+        Value::Object(m) => {
+            // Two keys that become the same text keep one value: each is redacted already.
+            for (k, mut x) in std::mem::take(m) {
+                redact_json(&mut x, secrets);
+                m.insert(redact(&k, secrets), x);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
 #[cfg(test)]
 mod redact_tests {
-    use super::redact;
+    use super::{redact, redact_json};
+
+    #[test]
+    fn a_secret_json_would_escape_is_taken_out_of_a_message() {
+        // Written as JSON these read a\"b\\c and line\nbreak: not the values themselves.
+        let secrets = ["a\"b\\c", "line\nbreak", "plain"];
+        let mut v = serde_json::json!({
+            "result": { "content": [{ "type": "text", "text": "got a\"b\\c and line\nbreak" }], "n": 3, "ok": true },
+            "plain": ["x plain y", null],
+        });
+        redact_json(&mut v, &secrets);
+        assert_eq!(
+            v,
+            serde_json::json!({ "result": { "content": [{ "type": "text", "text": "got *** and ***" }], "n": 3, "ok": true }, "***": ["x *** y", null] })
+        );
+        // What redacting the written text left: escaped, the value is not in it.
+        let written = serde_json::json!({ "text": "a\"b\\c" }).to_string();
+        assert_eq!(redact(&written, &secrets), written);
+    }
 
     #[test]
     fn every_secret_is_taken_out_whatever_its_length_or_overlap() {

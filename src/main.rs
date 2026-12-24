@@ -1060,7 +1060,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         // A connector started with its compartment's secrets in its environment.
         ["__mcp-bridge", compartment] => mcp_bridge(compartment, false),
         ["__mcp-bridge", compartment, "--own-call"] => mcp_bridge(compartment, true),
-        ["__with-secrets", compartment, "--", program, args @ ..] => with_secrets(compartment, program, args),
+        ["__with-secrets", compartment, ..] => with_secrets(compartment),
         ["__egress-proxy"] => {
             // The one door out of a confined network: hidden, spawn it through `cpt run` only.
             let list = std::env::var("CPT_EGRESS_ALLOW")

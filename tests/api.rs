@@ -216,6 +216,9 @@ fn an_api_agent_works_through_the_hook() {
         .map(|l| l["key_sha256"].as_str().expect("a launch has a key").to_owned())
         .collect();
     assert_eq!(keys.len(), 2, "one key for each launch");
+    // And what each connector's bridge is told to run (none here): the bridge compares.
+    let starts = audit.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).filter(|l| l["access"] == "session" && l["event"] == "start");
+    assert!(starts.clone().count() == 2 && starts.into_iter().all(|l| l["connectors_sha256"].is_object()), "{audit}");
     assert!(!audit.contains(cpt::life::KEY_ENV), "the key itself is not in the log");
 }
 

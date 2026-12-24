@@ -8,6 +8,14 @@ use std::path::{Path, PathBuf};
 mod tree;
 use tree::Tree;
 
+/// The key of the launches these tests record: the bridge is started by what shows it.
+const KEY: &str = "the-launch-key";
+
+/// What a launch's record keeps of [`KEY`].
+fn keyed() -> (String, Value) {
+    ("key_sha256".to_owned(), json!(cpt::life::key_sha256(KEY)))
+}
+
 /// A managed tree with company-b, a launch r1 whose gate is `cedar` (the fake connector's
 /// tools among its reads: the gate is what these tests look at), and a fake connector
 /// script that answers every request with an echo of its method.
@@ -18,10 +26,10 @@ fn tree(cedar: &str) -> Tree {
         let gate =
             cpt::gate::Gate { command: Vec::new(), timeout_ms: 5000, points: vec!["launch".into(), "tool".into()], cedar: Some(cedar.into()), store: None };
         let more: serde_json::Map<String, Value> =
-            [("gate".to_owned(), json!(gate)), ("reads".to_owned(), json!({ "fake": ["search", "send"] }))].into_iter().collect();
+            [("gate".to_owned(), json!(gate)), ("reads".to_owned(), json!({ "fake": ["search", "send"] })), keyed()].into_iter().collect();
         cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "claude", 99999990, more).unwrap();
     } else {
-        let more: serde_json::Map<String, Value> = [("reads".to_owned(), json!({ "fake": ["search", "send"] }))].into_iter().collect();
+        let more: serde_json::Map<String, Value> = [("reads".to_owned(), json!({ "fake": ["search", "send"] })), keyed()].into_iter().collect();
         cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r1", "claude", 99999990, more).unwrap();
     }
     t
@@ -94,6 +102,7 @@ fn spawn_bridge(t: &Tree, connector_env: &[(&str, &str)]) -> (std::process::Chil
         .env("CPT_SECRET_BACKEND", "file")
         .env("CPT_MCP_NAME", "fake")
         .env("CPT_RUN", "r1")
+        .env("CPT_RUN_KEY", KEY)
         .env("CPT_ROOT", &t.root)
         .env("CPT_MCP_COMMAND", "python3")
         .env(
@@ -456,7 +465,7 @@ fn call_open(id: u32, url: &str) -> String {
 fn a_connector_with_hosts_reaches_them_through_cpts_door_and_never_this_machines_files() {
     let t = tree("");
     // The launch's reads include `open`, so the calls are not writes waiting on cpt's decision.
-    let more: serde_json::Map<String, Value> = [("reads".to_owned(), json!({ "browser": ["open"] }))].into_iter().collect();
+    let more: serde_json::Map<String, Value> = [("reads".to_owned(), json!({ "browser": ["open"] })), keyed()].into_iter().collect();
     cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r2", "claude", 99999991, more).unwrap();
     let script = fake_browser(&t.config);
     let seen = t.config.join("browser-seen.jsonl");
@@ -478,6 +487,7 @@ fn a_connector_with_hosts_reaches_them_through_cpts_door_and_never_this_machines
         .env("CPT_SECRET_BACKEND", "file")
         .env("CPT_MCP_NAME", "browser")
         .env("CPT_RUN", "r2")
+        .env("CPT_RUN_KEY", KEY)
         .env("CPT_ROOT", &t.root)
         .env("CPT_MCP_HOSTS", r#"["allowed.invalid"]"#)
         .env("CPT_MCP_COMMAND", "python3")
@@ -575,4 +585,148 @@ fn bridge_refuses_a_read_after_a_foreign_origin_enters_the_run() {
     assert!(out.contains("company-a"), "{out}");
     assert!(!fs::read_to_string(t.config.join("seen.jsonl")).unwrap_or_default().contains("search"));
     assert!(audit_lines(&t).iter().any(|e| e["access"] == "bridge" && e["allowed"] == false));
+}
+
+/// The bridge of `fake` for company-b with `env` over the usual variables (`None` unsets
+/// one), given initialize: whether it ran, what it wrote to standard error, and whether
+/// the connector was started.
+fn started_with(t: &Tree, env: &[(&str, Option<&str>)]) -> (bool, String, bool) {
+    let (script, seen) = fake_connector(&t.config);
+    let _ = fs::remove_file(&seen);
+    let mut c = tree::cpt();
+    c.args(["__mcp-bridge", "company-b"]);
+    c.env_clear()
+        .env("HOME", &t.config)
+        .env("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into()))
+        .env("CPT_SESSION", "company-b")
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_SECRET_BACKEND", "file")
+        .env("CPT_MCP_NAME", "fake")
+        .env("CPT_RUN", "r1")
+        .env("CPT_RUN_KEY", KEY)
+        .env("CPT_ROOT", &t.root)
+        .env("CPT_MCP_COMMAND", "python3")
+        .env("CPT_MCP_ARGS", serde_json::to_string(&vec![script.to_string_lossy().into_owned(), seen.to_string_lossy().into_owned()]).unwrap())
+        .env("CPT_MCP_ENV", r#"{"TOKEN":"{secret:mail}"}"#);
+    for (k, v) in env {
+        match v {
+            Some(v) => c.env(k, v),
+            None => c.env_remove(k),
+        };
+    }
+    c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let _ = writeln!(stdin, "{INIT}");
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    drop(stdin);
+    let o = child.wait_with_output().unwrap();
+    let all = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
+    assert!(!all.contains("tok-B"), "no secret in what the bridge says: {all}");
+    (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned(), seen.exists())
+}
+
+#[test]
+fn only_what_shows_it_is_a_launch_of_the_compartment_gets_a_bridge() {
+    let t = tree("");
+    t.label("a", "company-a", "allow = [\"claude\"]\n");
+    cpt::secrets::Store::new(&t.config, cpt::secrets::Backend::File).set(&cpt::CompartmentId::new("company-b").unwrap(), "mail", "tok-B").unwrap();
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let start = |c: &str, run: &str, more: Vec<(String, Value)>| {
+        cpt::life::start_with(&t.root, &cpt::CompartmentId::new(c).unwrap(), run, "claude", 99999990, more.into_iter().collect()).unwrap()
+    };
+    // The launch, with its key: the bridge starts its connector.
+    let (ok, err, ran) = started_with(&t, &[]);
+    assert!(ok && ran, "{err}");
+    // The compartment's name alone (what any program can set), with no launch named: refused,
+    // and told how a bridge is started. The connector is not started: no secret is filled in.
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN", None), ("CPT_RUN_KEY", None), ("CPT_ROOT", None)]);
+    assert!(!ok && !ran && err.contains("started by cpt only") && err.contains("cpt run"), "{err}");
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN", None)]);
+    assert!(!ok && !ran && err.contains("started by cpt only"), "a key with no launch: {err}");
+    let (ok, err, ran) = started_with(&t, &[("CPT_ROOT", None)]);
+    assert!(!ok && !ran && err.contains("started by cpt only"), "a launch with no tree: {err}");
+    // A launch's name is no secret: without its key, or with another's, refused.
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN_KEY", None)]);
+    assert!(!ok && !ran && err.contains("does not show its key"), "{err}");
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN_KEY", Some("another"))]);
+    assert!(!ok && !ran && err.contains("its key is another's"), "{err}");
+    // A launch nobody recorded; one recorded without a key (nothing can show it is that launch).
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN", Some("r-none"))]);
+    assert!(!ok && !ran && err.contains("is not in the audit log"), "{err}");
+    start("company-b", "r-old", vec![]);
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN", Some("r-old")), ("CPT_RUN_KEY", None)]);
+    assert!(!ok && !ran && err.contains("recorded without a key"), "{err}");
+    // Another compartment's launch, with its own key: company-b's secrets are not its.
+    start("company-a", "r-a", vec![keyed()]);
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN", Some("r-a"))]);
+    assert!(!ok && !ran && err.contains("was started for 'company-a'"), "{err}");
+    // A launch that ended acts no more.
+    start("company-b", "r-ended", vec![keyed()]);
+    cpt::life::end(&t.root, "r-ended", "done").unwrap();
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN", Some("r-ended"))]);
+    assert!(!ok && !ran && err.contains("has ended"), "{err}");
+    let _ = b;
+}
+
+#[test]
+fn a_launch_starts_only_the_connectors_it_was_started_with() {
+    let t = tree("");
+    cpt::secrets::Store::new(&t.config, cpt::secrets::Backend::File).set(&cpt::CompartmentId::new("company-b").unwrap(), "mail", "tok-B").unwrap();
+    let (script, seen) = fake_connector(&t.config);
+    let args = serde_json::to_string(&vec![script.to_string_lossy().into_owned(), seen.to_string_lossy().into_owned()]).unwrap();
+    // What cpt run records for the launch: each connector's bridge, as it wrote it.
+    let written = |k: &str| match k {
+        "CPT_MCP_NAME" => Some("fake".to_owned()),
+        "CPT_MCP_COMMAND" => Some("python3".to_owned()),
+        "CPT_MCP_ARGS" => Some(args.clone()),
+        "CPT_MCP_ENV" => Some(r#"{"TOKEN":"{secret:mail}"}"#.to_owned()),
+        _ => None,
+    };
+    let more: Vec<(String, Value)> = vec![keyed(), ("connectors_sha256".to_owned(), json!({ "fake": cpt::connect::bridged_sha256(&written) }))];
+    cpt::life::start_with(&t.root, &cpt::CompartmentId::new("company-b").unwrap(), "r9", "claude", 99999990, more.into_iter().collect()).unwrap();
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN", Some("r9"))]);
+    assert!(ok && ran, "{err}");
+    // The launch holds its own key. With it, its agent asks for a bridge around a program
+    // of its choosing, to read the secret from that program's environment: refused.
+    let sh = r#"["-c","echo $TOKEN >&2"]"#;
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN", Some("r9")), ("CPT_MCP_COMMAND", Some("/bin/sh")), ("CPT_MCP_ARGS", Some(sh))]);
+    assert!(!ok && !ran && err.contains("is not as the launch r9 was started with it"), "{err}");
+    let (ok, err, _) = started_with(&t, &[("CPT_RUN", Some("r9")), ("CPT_MCP_ENV", Some(r#"{"TOKEN":"{secret:mail}","X":"1"}"#))]);
+    assert!(!ok && err.contains("is not as the launch r9 was started with it"), "{err}");
+    // A connector the launch does not have, under another name.
+    let (ok, err, ran) = started_with(&t, &[("CPT_RUN", Some("r9")), ("CPT_MCP_NAME", Some("other"))]);
+    assert!(!ok && !ran && err.contains("was not started with a connector 'other'"), "{err}");
+}
+
+#[test]
+fn a_bridge_without_a_launch_is_cpts_own_call_shown_by_the_key_of_its_record() {
+    let t = tree("");
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    cpt::secrets::Store::new(&t.config, cpt::secrets::Backend::File).set(&b, "mail", "tok-B").unwrap();
+    // What `cpt act` does before it starts the bridge: the call is in the log, its key goes
+    // to the bridge alone.
+    let (from, key) = cpt::life::own_call(&t.root, &b, "fake").unwrap();
+    let own = |from: &str, key: Option<&str>, name: &str| {
+        let key = key.map(str::to_owned);
+        started_with(&t, &[("CPT_RUN", None), ("CPT_OWN_CALL", Some(from)), ("CPT_RUN_KEY", key.as_deref()), ("CPT_MCP_NAME", Some(name))])
+    };
+    let (ok, err, ran) = own(&from, Some(&key), "fake");
+    assert!(ok && ran, "{err}");
+    let rows = audit_lines(&t);
+    let row = rows.iter().find(|e| e["access"] == "own-call").expect("recorded");
+    assert_eq!((row["compartment"].as_str(), row["connection"].as_str()), (Some("company-b"), Some("fake")));
+    assert!(!fs::read_to_string(cpt::audit::log_path(&t.root)).unwrap().contains(&key), "the log keeps the key's hash, not the key");
+    // Naming cpt's own call shows nothing: without the key, with a launch's key, with the
+    // key for another connector, or looked for after the record, it is refused.
+    let (ok, err, ran) = own(&from, None, "fake");
+    assert!(!ok && !ran && err.contains("does not show its key"), "{err}");
+    let (ok, err, ran) = own(&from, Some(KEY), "fake");
+    assert!(!ok && !ran && err.contains("no record of it"), "{err}");
+    let (ok, err, ran) = own(&from, Some(&key), "other");
+    assert!(!ok && !ran && err.contains("another compartment or connector"), "{err}");
+    let (ok, err, ran) = own("999999", Some(&key), "fake");
+    assert!(!ok && !ran && err.contains("no record of it"), "{err}");
+    let (ok, err, ran) = own("not-a-number", Some(&key), "fake");
+    assert!(!ok && !ran && err.contains("does not say where its record is"), "{err}");
 }

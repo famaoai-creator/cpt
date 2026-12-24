@@ -1088,7 +1088,10 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
             }
         }
     }
-    // The bridge carries for the compartment (CPT_SESSION names it), with no launch: permissive.
+    // The bridge carries with no launch's gate only for cpt's own call: this call is
+    // recorded, and the bridge alone is given the key of the record.
+    let (from, key) = crate::life::own_call(root, c, connection)?;
+    cmd.env(crate::life::OWN_CALL_ENV, from).env(crate::life::KEY_ENV, key);
     cmd.stderr(std::process::Stdio::null());
     let mut session = crate::stdio_rpc::Session::start(cmd).map_err(|e| format!("cannot start the bridge of '{connection}': {e}"))?;
     // Each answer within ANSWER_WAIT. The bridge ends when its connector does: its closed

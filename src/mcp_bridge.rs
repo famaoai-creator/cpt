@@ -20,12 +20,16 @@
 //! action of cpt's gate schema), with the call's arguments and what the session did before
 //! it (see [`Policy`]); the decision is in the audit log either way.
 //!
+//! Only cpt starts a bridge, and the bridge has that shown before it fills a secret
+//! ([`Caller`]): a launch by its key, cpt's own call by the key of its record. Without a
+//! launch's gate it carries only for cpt's own call.
+//!
 //! Both remote transports: streamable HTTP (`type = "http"`, the default: one POST per
 //! message, answered with JSON or an event stream; `Mcp-Session-Id` kept) and the older SSE
 //! one (`type = "sse"`: a GET stream that names the endpoint to POST to and carries the
 //! replies).
 
-use crate::secrets::redact;
+use crate::secrets::{redact, redact_json};
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -154,12 +158,15 @@ pub fn resolve(base: &str, endpoint: &str) -> String {
 struct Out(Mutex<std::io::Stdout>, Vec<String>);
 
 impl Out {
-    fn line(&self, text: &str) {
-        let one: std::borrow::Cow<'_, str> =
-            if !text.contains(['\n', '\r']) { std::borrow::Cow::Borrowed(text) } else { std::borrow::Cow::Owned(text.lines().collect::<Vec<_>>().join("")) };
-        let safe = if self.1.is_empty() { one } else { std::borrow::Cow::Owned(redact(&one, &self.1)) };
+    /// Write one message as a line, the secrets taken out of every text and key of it first
+    /// ([`redact_json`]): what the agent reads holds none, however JSON writes it.
+    fn message(&self, mut v: Value) {
+        if !self.1.is_empty() {
+            redact_json(&mut v, &self.1);
+        }
+        // serde_json writes no line break inside a message: one message, one line.
         if let Ok(mut o) = self.0.lock() {
-            let _ = writeln!(o, "{safe}");
+            let _ = writeln!(o, "{v}");
             let _ = o.flush();
         }
     }
@@ -167,10 +174,7 @@ impl Out {
     /// A tool result of one text for `msg`'s id.
     fn answer(&self, msg: &serde_json::Value, text: &str) {
         if let Some(id) = msg.get("id") {
-            let text = redact(text, &self.1);
-            self.line(
-                &serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": text }], "isError": false } }).to_string(),
-            );
+            self.message(serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": { "content": [{ "type": "text", "text": text }], "isError": false } }));
         }
     }
 
@@ -182,8 +186,7 @@ impl Out {
     /// A JSON-RPC error of `code` for `msg`'s id.
     fn fail_with(&self, msg: &serde_json::Value, code: i64, why: &str) {
         if let Some(id) = msg.get("id") {
-            let why = redact(why, &self.1);
-            self.line(&serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why } }).to_string());
+            self.message(serde_json::json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why } }));
         }
     }
 }
@@ -365,7 +368,7 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
                     if answered && is_call {
                         policy.outcome(id.as_ref(), &tool, data.as_bytes());
                     }
-                    out.line(&data);
+                    out.message(v);
                     // The stream may stay open: stop at the answer to this message.
                     !answered
                 });
@@ -378,11 +381,11 @@ fn http(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Poli
                     Ok(b) if !b.trim().is_empty() => {
                         let read = from_connector(&b);
                         let answer = read.as_ref().is_some_and(|(v, _)| answers(v));
-                        if let Some((_, b)) = &read {
+                        if let Some((v, b)) = read {
                             if answer && is_call {
                                 policy.outcome(id.as_ref(), &tool, b.as_bytes());
                             }
-                            out.line(b);
+                            out.message(v);
                         }
                         if !answer {
                             let why = "the connector's answer cannot be read";
@@ -461,7 +464,7 @@ fn sse(url: &str, headers: &[(String, String)], out: Arc<Out>, policy: Arc<Polic
                             policy.outcome(Some(id), &tool, data.as_bytes());
                         }
                     }
-                    out.line(&data);
+                    out.message(v);
                 }
                 true
             });
@@ -659,10 +662,55 @@ pub enum Verdict {
     Answer(String),
 }
 
+/// Who started the bridge, once it has shown it: only cpt starts one, and a compartment's
+/// secrets are filled in for nobody else. Naming the compartment (`CPT_SESSION`) shows
+/// nothing: any program can set a variable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Caller {
+    /// A launch of the compartment (`cpt run` wrote the bridge into the agent's MCP
+    /// configuration, with the launch's key): every call is decided by the launch's gate.
+    Launch { root: PathBuf, run: String },
+    /// cpt itself, for a call it decided already (`cpt act`), outside any launch.
+    Cpt,
+}
+
+impl Caller {
+    /// The caller the bridge's environment shows, for `connection` of `compartment`.
+    /// A launch is named by `CPT_RUN` and `CPT_ROOT` and shown by its key
+    /// ([`crate::life::Launch::shown_for`]), and the connector is one its record holds, as
+    /// cpt wrote it ([`crate::life::Launch::runs_connector`]); cpt's own call by [`crate::life::OWN_CALL_ENV`]
+    /// and the key of its record ([`crate::life::own_call_shown`]). Anything else is
+    /// refused, and told how a bridge is started.
+    pub fn shown(compartment: &str, connection: &str, env: &dyn Fn(&str) -> Option<String>) -> Result<Caller, String> {
+        let set = |k: &str| env(k).filter(|v| !v.is_empty());
+        if set("CPT_SESSION").as_deref() != Some(compartment) {
+            return Err(format!("the secrets of '{compartment}' are for a connector of its own session"));
+        }
+        let key = set(crate::life::KEY_ENV);
+        let root = set(crate::hook::ROOT_ENV).map(PathBuf::from);
+        match (set("CPT_RUN"), set(crate::life::OWN_CALL_ENV), root) {
+            (Some(run), _, Some(root)) => {
+                let launch = crate::life::launch(&root, &run)?.ok_or_else(|| format!("the launch {run} is not in the audit log of {}; refused", root.display()))?;
+                launch.shown_for(key.as_deref(), compartment)?;
+                launch.runs_connector(connection, &crate::connect::bridged_sha256(env))?;
+                Ok(Caller::Launch { root, run })
+            }
+            (None, Some(from), Some(root)) => {
+                crate::life::own_call_shown(&root, &from, key.as_deref(), compartment, connection)?;
+                Ok(Caller::Cpt)
+            }
+            _ => Err(format!(
+                "a connector's bridge is started by cpt only: by the session cpt run starts (its MCP configuration names the launch: CPT_RUN, CPT_ROOT and {}), or by cpt act.                  This one names neither, so no secret of '{compartment}' is given to it. An MCP configuration written by hand or kept from an earlier session does not work: start the session with cpt run",
+                crate::life::KEY_ENV
+            )),
+        }
+    }
+}
+
 enum Mode {
     Enforce(Box<Enforce>),
-    /// No launch to read (no CPT_RUN/CPT_ROOT): the bridge passes calls through, as
-    /// before. The hook still decides what the compartment rules say.
+    /// cpt's own call, shown to be one ([`Caller::Cpt`]): the decision was made before the
+    /// bridge was started, so it passes calls through.
     Permissive,
     /// A launch was named but cannot be enforced: every call is refused with this reason.
     Broken(String),
@@ -697,18 +745,17 @@ struct Scan {
 }
 
 impl Policy {
-    /// The policy of the bridge of `connection`, from its environment: `CPT_RUN` and
-    /// `CPT_ROOT` name the launch whose record holds the gate. Without them the bridge is
-    /// permissive; with them, anything it cannot enforce refuses every call.
-    pub fn load(connection: &str, env: &dyn Fn(&str) -> Option<String>) -> Policy {
+    /// The policy of the bridge of `connection` for the caller it was shown to have: a
+    /// launch's gate (anything of it that cannot be enforced refuses every call), or none
+    /// for cpt's own call. `env`: the bridge's environment, for the connector's hosts.
+    pub fn load(connection: &str, caller: &Caller, env: &dyn Fn(&str) -> Option<String>) -> Policy {
         let reach = env("CPT_MCP_HOSTS").map(|h| serde_json::from_str::<Vec<String>>(&h).unwrap_or_default());
-        let (run, root) = match (env("CPT_RUN"), env("CPT_ROOT")) {
-            (Some(r), Some(p)) if !r.is_empty() => (r, PathBuf::from(p)),
-            _ => return Policy { mode: Mode::Permissive, connection: connection.into(), state: Default::default(), inline: Default::default(), reach },
-        };
-        let mode = match Self::enforce(&root, &run, connection) {
-            Ok(e) => Mode::Enforce(Box::new(e)),
-            Err(e) => Mode::Broken(e),
+        let mode = match caller {
+            Caller::Cpt => Mode::Permissive,
+            Caller::Launch { root, run } => match Self::enforce(root, run, connection) {
+                Ok(e) => Mode::Enforce(Box::new(e)),
+                Err(e) => Mode::Broken(e),
+            },
         };
         Policy { mode, connection: connection.into(), state: Default::default(), inline: Default::default(), reach }
     }
@@ -1099,7 +1146,7 @@ pub fn run_stdio(command: &str, args: &[String], env: &[(String, String)], secre
                         policy.outcome(Some(&id), &tool, line.as_bytes());
                     }
                 }
-                out.line(&line);
+                out.message(v);
             }
             // The connector ended (or closed its output): no answer can come any more,
             // whoever closed first. How its writes ended is recorded here, after the last

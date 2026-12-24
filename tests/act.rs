@@ -12,6 +12,9 @@ use std::process::{Command, Stdio};
 #[path = "support/tree.rs"]
 mod tree;
 
+/// The key of the launches these tests record.
+const RUN_KEY: &str = "the-launch-key";
+
 const FAKE: &str = r#"import sys, json
 seen = open(sys.argv[1], "a")
 for line in sys.stdin:
@@ -105,6 +108,8 @@ impl T {
     fn launch(&self, run: &str, work: Option<&str>) {
         let mut more = serde_json::Map::new();
         more.insert("reads".into(), json!({ "fake": ["search"] }));
+        // The bridge is started by what shows the launch's key.
+        more.insert("key_sha256".into(), json!(cpt::life::key_sha256(RUN_KEY)));
         if let Some(w) = work {
             more.insert("ref".into(), json!(format!("work:company-b/{w}")));
         }
@@ -157,6 +162,7 @@ impl T {
         c.env("CPT_SESSION", "company-b")
             .env("CPT_MCP_NAME", name)
             .env("CPT_RUN", run)
+            .env("CPT_RUN_KEY", RUN_KEY)
             .env("CPT_ROOT", &self.root)
             .envs(connector.iter().copied())
             .stdin(Stdio::piped())
@@ -1820,12 +1826,8 @@ fn a_bridge_whose_connector_ended_decides_no_more_writes() {
     let t = T::new();
     t.policy(LIVE);
     t.launch("r1", None);
-    let env = |k: &str| match k {
-        "CPT_RUN" => Some("r1".to_owned()),
-        "CPT_ROOT" => Some(t.root.display().to_string()),
-        _ => None,
-    };
-    let bridge = cpt::mcp_bridge::Policy::load("fake", &env);
+    let caller = cpt::mcp_bridge::Caller::Launch { root: t.root.clone(), run: "r1".into() };
+    let bridge = cpt::mcp_bridge::Policy::load("fake", &caller, &|_| None);
     bridge.ended();
     let v = bridge.decide(Some(&json!(9)), "create_issue", &json!({ "title": "x" }));
     assert!(matches!(&v, cpt::mcp_bridge::Verdict::Refuse(why) if why.contains("the connector ended")), "{v:?}");

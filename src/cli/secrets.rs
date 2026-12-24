@@ -141,28 +141,27 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
     Ok(ExitCode::SUCCESS)
 }
 
-/// Start a connector with `{secret:<name>}` in its environment replaced by its compartment's
-/// values. Only for the compartment its session runs (`CPT_SESSION`, which cpt puts in the
-/// connector's definition); the values never touch a file. A session's own shell cannot
-/// get here usefully: its sandbox closes the keychain and cpt's config folder.
 /// `cpt __mcp-bridge <compartment>`: a connector of the compartment's session, behind cpt's bridge.
 /// A remote one's URL and headers (`CPT_MCP_URL`, `CPT_MCP_HEADERS`) are filled with its
 /// secrets here, in memory; a command one (`CPT_MCP_COMMAND`, `CPT_MCP_ARGS`, `CPT_MCP_ENV`)
 /// is started as the bridge's child, its `{secret:}` values filled in its environment.
 /// Either way the bridge checks every `tools/call` against the launch's gate policies
 /// (`CPT_RUN`, `CPT_ROOT` name the launch) before it reaches the connector.
+/// Only for a caller cpt started, which it shows before any secret is read
+/// ([`cpt::mcp_bridge::Caller::shown`]): the launch's key, or the key of cpt's own call.
+/// The variables alone show nothing; where the session's box does not close the OS's
+/// store to cpt, they would let the agent's shell have any compartment's secrets filled in.
 /// `own_call` (`--own-call`): cpt itself calls, for a write it makes; a remote connector's
 /// bridge then ends as soon as no answer can come (see `mcp_bridge::run`).
 pub(crate) fn mcp_bridge(compartment: &str, own_call: bool) -> Result<ExitCode, CptError> {
     let id = cpt::CompartmentId::new(compartment)?;
-    if std::env::var("CPT_SESSION").as_deref() != Ok(id.as_str()) {
-        return Err(format!("the secrets of '{id}' are for a connector of its own session").into());
-    }
-    let store = cpt::secrets::Store::host(&config_folder()?)?;
     let env = |k: &str| std::env::var(k).ok();
     let name = std::env::var("CPT_MCP_NAME").unwrap_or_else(|_| id.as_str().to_owned());
     cpt::name::check("connector name", &name)?;
-    let policy = std::sync::Arc::new(cpt::mcp_bridge::Policy::load(&name, &env));
+    // Before the store is opened: who started this bridge.
+    let caller = cpt::mcp_bridge::Caller::shown(id.as_str(), &name, &env).map_err(CptError::refused)?;
+    let store = cpt::secrets::Store::host(&config_folder()?)?;
+    let policy = std::sync::Arc::new(cpt::mcp_bridge::Policy::load(&name, &caller, &env));
     if let Ok(command) = std::env::var("CPT_MCP_COMMAND") {
         let mut args: Vec<String> =
             serde_json::from_str(&std::env::var("CPT_MCP_ARGS").unwrap_or_else(|_| "[]".into())).map_err(|e| format!("CPT_MCP_ARGS: {e}"))?;
@@ -174,7 +173,10 @@ pub(crate) fn mcp_bridge(compartment: &str, own_call: bool) -> Result<ExitCode, 
             let hosts: Vec<String> = serde_json::from_str(&h).map_err(|e| format!("CPT_MCP_HOSTS: {e}"))?;
             let root = root.as_deref().ok_or("a connector with hosts runs in a managed tree, where its passages are recorded")?;
             let exe = std::env::current_exe().map_err(|e| format!("cannot find cpt itself: {e}"))?;
-            let run = env("CPT_RUN").filter(|r| !r.is_empty()).unwrap_or_else(|| format!("connector:{name}"));
+            let run = match &caller {
+                cpt::mcp_bridge::Caller::Launch { run, .. } => run.clone(),
+                cpt::mcp_bridge::Caller::Cpt => format!("connector:{name}"),
+            };
             door = Some(cpt::egress::Door::open_with(&exe, &hosts, root, &run, id.as_str())?);
         }
         let proxy = door.as_ref().map(|d| format!("http://127.0.0.1:{}", d.port));
@@ -260,24 +262,17 @@ pub(crate) fn mcp_bridge(compartment: &str, own_call: bool) -> Result<ExitCode, 
     Ok(ExitCode::SUCCESS)
 }
 
-pub(crate) fn with_secrets(compartment: &str, program: &str, args: &[&str]) -> Result<ExitCode, CptError> {
+/// `cpt __with-secrets <compartment> -- <program>`: how cpt once started a command
+/// connector with its secrets. Refused now. cpt starts every connector behind its bridge,
+/// which shows who started it; this entry took the caller's word (`CPT_SESSION`) and
+/// filled secrets into any program, and what could still show a launch's key here is the
+/// launch's own agent, which gets no secret.
+pub(crate) fn with_secrets(compartment: &str) -> Result<ExitCode, CptError> {
     let id = cpt::CompartmentId::new(compartment)?;
-    if std::env::var("CPT_SESSION").as_deref() != Ok(id.as_str()) {
-        return Err(format!("the secrets of '{id}' are for a connector of its own session").into());
-    }
-    let config = config_folder()?;
-    let store = cpt::secrets::Store::host(&config)?;
-    // Resolved before the secrets are filled in: the program that is named is the one that runs.
-    let resolved = cpt_client::platform::program_on_path(program)?;
-    let mut cmd = std::process::Command::new(resolved);
-    cmd.args(args);
-    for (k, v) in std::env::vars() {
-        if v.contains("{secret:") {
-            cmd.env(&k, cpt::secrets::fill(&store, &id, &v).map_err(|e| format!("{k}: {e}"))?);
-        }
-    }
-    let e = cpt::platform::exec(cmd);
-    Err(format!("cannot start {program}: {e}").into())
+    Err(CptError::refused(format!(
+        "cpt __with-secrets no longer starts anything: cpt starts each connector of a session behind its bridge and fills its secrets there. \
+         Put the connector in connections.toml (env = {{ NAME = \"{{secret:<name>}}\" }}), allow it in the label of '{id}', and start the session with cpt run"
+    )))
 }
 
 /// `cpt tools`: the managed tool runtimes of this machine.

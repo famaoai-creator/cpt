@@ -273,6 +273,8 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 plan.files.iter().map(|(f, text)| (f.display().to_string(), json!(cpt::audit::sha256_hex(text.as_bytes())))).collect();
             more.insert("files_sha256".into(), json!(written));
             more.insert("key_sha256".into(), json!(cpt::life::key_sha256(&run_key)));
+            // What each connector's bridge runs: the bridge fills secrets for these only.
+            more.insert("connectors_sha256".into(), json!(plan.bridged));
             more.insert("protected".into(), json!(plan.protected));
             if !plan.skills.is_empty() {
                 let skills: serde_json::Map<String, serde_json::Value> =

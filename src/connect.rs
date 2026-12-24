@@ -709,6 +709,28 @@ pub fn secret_names(def: &Map<String, Value>) -> Vec<String> {
     out
 }
 
+/// The variables that say what a bridge runs: its connector's name, program or URL, and
+/// everything a secret may be filled into.
+const BRIDGED: [&str; 8] =
+    ["CPT_MCP_NAME", "CPT_MCP_COMMAND", "CPT_MCP_ARGS", "CPT_MCP_ENV", "CPT_MCP_HOSTS", "CPT_MCP_URL", "CPT_MCP_TYPE", "CPT_MCP_HEADERS"];
+
+/// What a bridge is told to run, as one hash of the [`BRIDGED`] variables in `env`. A
+/// launch's record keeps it for each connector of the session ([`for_session`]), and the
+/// bridge compares its own environment with the record before it fills a secret: a launch
+/// starts only the connectors cpt gave it, as cpt wrote them. (Each value goes in with its
+/// length, so no two environments read as the same text.)
+pub fn bridged_sha256(env: &dyn Fn(&str) -> Option<String>) -> String {
+    let mut text = String::new();
+    for k in BRIDGED {
+        // An empty value is one that is not set, however the agent's configuration carries it.
+        match env(k).filter(|v| !v.is_empty()) {
+            Some(v) => text.push_str(&format!("{k}={}:{v}\n", v.len())),
+            None => text.push_str(&format!("{k}\n")),
+        }
+    }
+    crate::audit::sha256_hex(text.as_bytes())
+}
+
 /// The environment cpt passes on so that it finds the store where the session's cpt does.
 const STORE_ENV: [&str; 4] = ["CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS", "CPT_STATE_DIR"];
 

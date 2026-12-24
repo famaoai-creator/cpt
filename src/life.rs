@@ -496,6 +496,97 @@ impl Launch {
     }
 }
 
+impl Launch {
+    /// Whether what shows `key` may have what cpt gives only to a launch it started for
+    /// `compartment` (the compartment's secrets, through `cpt __mcp-bridge` and
+    /// `cpt __with-secrets`): as [`Launch::claimed`], and stricter in two ways. The record
+    /// must hold a key (a launch recorded without one proves nothing here), and its
+    /// compartment must be `compartment` itself.
+    pub fn shown_for(&self, key: Option<&str>, compartment: &str) -> Result<(), String> {
+        let run = self.start["run"].as_str().unwrap_or_default();
+        if self.start["key_sha256"].as_str().is_none() {
+            return Err(format!(
+                "the launch {run} was recorded without a key, so nothing can show it is that launch: start a new session with cpt run; refused"
+            ));
+        }
+        self.claimed(key, Some(compartment), None)?;
+        match self.start["compartment"].as_str() {
+            Some(was) if was == compartment => Ok(()),
+            _ => Err(format!("the launch {run} was not started for '{compartment}'; refused")),
+        }
+    }
+
+    /// Whether the bridge of `connection` told to run what hashes to `bridged`
+    /// ([`crate::connect::bridged_sha256`]) is one this launch was started with: the
+    /// record names the connector with that hash. A launch holds its own key, so the key
+    /// alone would let its agent start a bridge around any program and read the secrets
+    /// filled into it. A launch recorded before cpt kept the hashes has none to compare.
+    pub fn runs_connector(&self, connection: &str, bridged: &str) -> Result<(), String> {
+        let run = self.start["run"].as_str().unwrap_or_default();
+        match self.start.get("connectors_sha256").and_then(Value::as_object) {
+            None => Ok(()),
+            Some(known) if known.get(connection).and_then(Value::as_str) == Some(bridged) => Ok(()),
+            Some(known) if known.contains_key(connection) => Err(format!(
+                "the connector '{connection}' is not as the launch {run} was started with it (its program, arguments, environment or URL differ); refused"
+            )),
+            Some(_) => Err(format!("the launch {run} was not started with a connector '{connection}'; refused")),
+        }
+    }
+}
+
+/// The variable that names cpt's own call to the bridge it starts ([`own_call`]): where in
+/// the log its record is looked for from.
+pub const OWN_CALL_ENV: &str = "CPT_OWN_CALL";
+
+/// How long after cpt recorded its own call the bridge it started may still show it
+/// (seconds): the bridge is started at once, so a record older than this is not its own.
+const OWN_CALL_SECS: i64 = 120;
+
+const OWN_CALL_ACCESS: &str = "own-call";
+
+/// Record that cpt itself is about to start the bridge of `connection` for `compartment`,
+/// outside any launch (a write a person or a rule decided, `cpt act read`). The bridge
+/// carries without a launch's gate only for what holds the key of such a record
+/// ([`own_call_shown`]): the log keeps the key's SHA-256, as a launch's does. What is
+/// returned goes to the bridge alone: where to look ([`OWN_CALL_ENV`]) and the key
+/// ([`KEY_ENV`]).
+pub fn own_call(root: &Path, compartment: &CompartmentId, connection: &str) -> Result<(String, String), String> {
+    let key = new_key()?;
+    // The record is the next line or a later one: the log only grows.
+    let from = crate::index::load(root)?.lines();
+    event(
+        root,
+        json!({ "tool": "cpt act", "access": OWN_CALL_ACCESS, "event": "bridge", "compartment": compartment, "connection": connection, "key_sha256": key_sha256(&key) }),
+    )?;
+    Ok((from.to_string(), key))
+}
+
+/// Whether what shows `key` is the bridge cpt just started for its own call of
+/// `connection` for `compartment`: the log of `root` holds that call's record at or after
+/// `from` (what [`own_call`] returned), with this key's SHA-256, made within
+/// [`OWN_CALL_SECS`].
+pub fn own_call_shown(root: &Path, from: &str, key: Option<&str>, compartment: &str, connection: &str) -> Result<(), String> {
+    let no = |why: &str| format!("this says it is cpt's own connector call but {why}; refused");
+    let from: u64 = from.parse().map_err(|_| no("does not say where its record is"))?;
+    let want = key.filter(|k| !k.is_empty()).map(key_sha256).ok_or_else(|| no(&format!("does not show its key ({KEY_ENV})")))?;
+    let mut found = None;
+    audit::scan_events(root, from, &mut |_, v| {
+        if v["access"] == OWN_CALL_ACCESS && v["key_sha256"].as_str() == Some(want.as_str()) {
+            found = Some(v);
+        }
+        Ok(found.is_none())
+    })?;
+    let v = found.ok_or_else(|| no("the audit log has no record of it"))?;
+    if v["compartment"].as_str() != Some(compartment) || v["connection"].as_str() != Some(connection) {
+        return Err(no("its record is of another compartment or connector"));
+    }
+    let made = v["time"].as_str().and_then(crate::clock::parse);
+    if !made.is_some_and(|t| (0..=OWN_CALL_SECS).contains(&(crate::clock::now_unix() - t))) {
+        return Err(no("its record is not of now"));
+    }
+    Ok(())
+}
+
 /// The launch `run`, if the log has its start.
 pub fn launch(root: &Path, run: &str) -> Result<Option<Launch>, String> {
     let index = crate::index::load(root)?;

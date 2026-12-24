@@ -1487,7 +1487,6 @@ fn every_program_the_core_starts_is_resolved_first() {
         ("channel.rs", "cpt_client::platform::program(prog, path.as_deref())?", "an unpinned backend, on the PATH it gets"),
         ("cli/intake.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the host scheduler's program"),
         ("cli/launch.rs", "&program", "adapter::program_to_run"),
-        ("cli/secrets.rs", "resolved", "platform::program_on_path, before the secrets are filled in"),
         ("detect.rs", "bin", "a candidate from Facts::find_on or adapter::installed_at"),
         ("device.rs", "program", "platform::program_on_path"),
         ("egress.rs", "exe", "cpt itself (current_exe)"),

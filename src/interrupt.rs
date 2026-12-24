@@ -4,8 +4,8 @@
 //! it runs), the video recording of `cpt capture-camera` and `cpt capture-window`, and a
 //! segment of `cpt capture-audio capture` (src/capture.rs, where a signal is an ordinary
 //! stop: what was recorded is kept; audio streams do not listen yet). Only they [`listen`];
-//! a command that execs (`cpt run`, `cpt __with-secrets`) never does, so the program it
-//! becomes gets the signal as it is.
+//! a command that execs (`cpt run`) never does, so the program it becomes gets the signal
+//! as it is.
 //!
 //! The first SIGINT, SIGTERM or SIGHUP (Ctrl-C, or the console closing, on Windows) sets the
 //! time by which the children must be stopped: [`by`]. The handler does nothing else and
