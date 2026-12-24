@@ -646,7 +646,9 @@ mod failure_tests {
 
     #[test]
     fn a_profile_has_limits_and_may_set_them() {
-        let text = "cpt='/c'\nworkflow='/w'\ncontrol='/k'\nfolder='/f'\nmanaged_root='/r'\ncompartment='a'\nproject='p'\n";
+        // Paths that are absolute on this system: Windows wants a drive.
+        let r = if cfg!(windows) { "C:/" } else { "/" };
+        let text = &format!("cpt='{r}c'\nworkflow='{r}w'\ncontrol='{r}k'\nfolder='{r}f'\nmanaged_root='{r}r'\ncompartment='a'\nproject='p'\n");
         let p: Profile = toml::from_str(text).unwrap();
         assert_eq!((p.call_timeout_secs, p.run_timeout_secs), (300, 4 * 60 * 60));
         let p: Profile = toml::from_str(&format!("{text}call_timeout_secs=0\n")).unwrap();
