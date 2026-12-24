@@ -45,13 +45,7 @@ const USAGE: &str = "cpt-console: the person's console for cpt
 ";
 
 fn main() -> ExitCode {
-    match run(std::env::args().skip(1).collect()) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("cpt-console: {e}");
-            ExitCode::from(1)
-        }
-    }
+    cpt_client::finish("cpt-console", run(std::env::args().skip(1).collect()))
 }
 
 struct Args {
@@ -101,7 +95,8 @@ fn term_width(a: &Args, c: &Console) -> usize {
         .unwrap_or(100)
 }
 
-fn run(args: Vec<String>) -> Result<ExitCode, String> {
+/// What cpt itself refused keeps its kind (and so its exit code); the rest is an `error`.
+fn run(args: Vec<String>) -> Result<ExitCode, cpt_client::Error> {
     let a = Args::parse(args)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let words: Vec<&str> = a.words.iter().map(String::as_str).collect();
@@ -118,7 +113,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
         }
         ["init"] => {
             if path.exists() && !a.has("--force") {
-                return Err(format!("{} is there already (--force writes over it)", path.display()));
+                return Err(format!("{} is there already (--force writes over it)", path.display()).into());
             }
             if let Some(d) = path.parent() {
                 std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
@@ -128,7 +123,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             Ok(ExitCode::SUCCESS)
         }
         ["project-panel", "check", file] => {
-            let files_answer = cpt_client::Cpt::new(&exe).call(&["ext", "files"], "cpt.ext-files/1").map_err(|e| e.to_string())?;
+            let files_answer = cpt_client::Cpt::new(&exe).call(&["ext", "files"], "cpt.ext-files/1")?;
             let config = files_answer.value["config"].as_str().map(std::path::PathBuf::from).ok_or("cpt did not say where its configuration is")?;
             let registration = config.join("ext").join("console.toml");
             let text = cpt_console::project_panel::read_registration(&registration)?;
@@ -198,7 +193,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             // Establish cpt's extension baseline only after the batch is known to be valid,
             // but before writing governed files. Otherwise, on a first-ever cpt use, the
             // newly installed files themselves would become that baseline.
-            cpt_client::Cpt::new(&exe).call(&["ext", "status"], "cpt.ext-status/1").map_err(|e| e.to_string())?;
+            cpt_client::Cpt::new(&exe).call(&["ext", "status"], "cpt.ext-status/1")?;
             let mut installed = Vec::new();
             for (file, c) in &contributions {
                 installed.push(
@@ -298,7 +293,7 @@ fn run(args: Vec<String>) -> Result<ExitCode, String> {
             let spec =
                 PanelSpec { kind: (*name).to_owned(), title: None, span: 12, rows: 1, refresh: None, filter: Default::default(), options: Default::default() };
             if !c.panel_names().contains(&spec.kind) {
-                return Err(format!("no panel {name} (there are {})", c.panel_names().join(", ")));
+                return Err(format!("no panel {name} (there are {})", c.panel_names().join(", ")).into());
             }
             let p = c.panel(&spec, a.get("--compartment"));
             if a.has("--json") {

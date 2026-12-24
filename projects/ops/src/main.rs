@@ -12,16 +12,11 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(code) => code,
-        Err(e) => {
-            eprintln!("cpt-ops: {e}");
-            ExitCode::from(1)
-        }
-    }
+    cpt_client::finish("cpt-ops", run())
 }
 
-fn run() -> Result<ExitCode, String> {
+/// What cpt itself refused keeps its kind (and so its exit code); the rest is an `error`.
+fn run() -> Result<ExitCode, cpt_client::Error> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() || matches!(args.first().map(String::as_str), Some("-h" | "--help" | "help")) {
         print_usage();
@@ -29,7 +24,7 @@ fn run() -> Result<ExitCode, String> {
     }
 
     if args[0] == "init-snippets" {
-        return run_init_snippets(&args[1..]);
+        return Ok(run_init_snippets(&args[1..])?);
     }
     if args.as_slice() == ["check-settings"] {
         let raw = cpt_client::files::read_string_at_most(std::io::stdin(), MAX_SETTINGS_CHECK_STDIN_BYTES).map_err(|e| format!("read stdin: {e}"))?;
@@ -39,7 +34,7 @@ fn run() -> Result<ExitCode, String> {
     }
 
     let (cpt, settings, rest) = parse_context(&args)?;
-    cpt.require_operator("cpt-ops").map_err(|e| e.to_string())?;
+    cpt.require_operator("cpt-ops")?;
 
     let store = CptOperatorStore::new(&cpt);
     let backend = RealCptBackend::new(cpt.clone(), settings.enable_dialog);
@@ -77,7 +72,7 @@ fn run() -> Result<ExitCode, String> {
                 match *f {
                     "--live" => live = true,
                     "--json" => as_json = true,
-                    other => return Err(format!("unknown tick flag {other:?}")),
+                    other => return Err(format!("unknown tick flag {other:?}").into()),
                 }
             }
             let report = tick(&cpt, &settings, &store, &backend, live, now)?;
@@ -161,11 +156,11 @@ fn run() -> Result<ExitCode, String> {
     }
 }
 
-fn parse_context(args: &[String]) -> Result<(Cpt, Settings, Vec<String>), String> {
+fn parse_context(args: &[String]) -> Result<(Cpt, Settings, Vec<String>), cpt_client::Error> {
     if let [flag, cpt_path, rest @ ..] = args {
         if flag == "--settings" {
             let client = Cpt::new(cpt_path);
-            let raw = client.extension_settings("ops").map_err(|e| e.to_string())?;
+            let raw = client.extension_settings("ops")?;
             let settings = Settings::from_extension(&raw)?;
             let client = client.in_dir(&settings.root);
             return Ok((client, settings, rest.to_vec()));
@@ -193,7 +188,7 @@ fn parse_context(args: &[String]) -> Result<(Cpt, Settings, Vec<String>), String
     let rest = args[i..].to_vec();
     let cpt = match cpt_path {
         Some(p) => Cpt::new(p),
-        None => Cpt::installed().map_err(|e| e.to_string())?,
+        None => Cpt::installed()?,
     };
     let root = match root_path {
         Some(r) => r,

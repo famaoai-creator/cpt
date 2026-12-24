@@ -72,6 +72,58 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
     Error { kind: kind.into(), message: message.into() }
 }
 
+/// A plain message is an `error`, as it is in cpt (`CptError`): the kind is decided where the
+/// error is raised, never read back from the words.
+impl From<String> for Error {
+    fn from(message: String) -> Error {
+        err("error", message)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(message: &str) -> Error {
+        err("error", message)
+    }
+}
+
+impl Error {
+    /// The exit code cpt gives this kind: a refusal is an answer (1), the rest did not run
+    /// (2). This side's kinds (`spawn`, `protocol`) and any kind this version does not know
+    /// did not run.
+    pub fn exit_code(&self) -> u8 {
+        match self.kind.as_str() {
+            "refused" | "gate" | "budget" | "people_only" => 1,
+            _ => 2,
+        }
+    }
+
+    /// The `cpt.error/1` line.
+    pub fn to_json(&self) -> Value {
+        json!({ "schema": "cpt.error/1", "error": self.message, "kind": self.kind })
+    }
+}
+
+/// How a program built on cpt ends: its `main` returns `finish("cpt-ops", run())`. A failure
+/// is said as cpt says its own: the message on standard error, the `cpt.error/1` line after
+/// it when standard error is not a terminal (or `CPT_OUTPUT=json`), and cpt's exit code for
+/// the kind ([`Error::exit_code`]). An error that is an [`Error`] (also boxed) keeps the kind
+/// cpt gave it; any other is an `error`.
+pub fn finish<E: Into<Box<dyn std::error::Error>>>(program: &str, result: Result<std::process::ExitCode, E>) -> std::process::ExitCode {
+    let e = match result {
+        Ok(code) => return code,
+        Err(e) => e.into(),
+    };
+    let e = match e.downcast::<Error>() {
+        Ok(known) => *known,
+        Err(other) => err("error", other.to_string()),
+    };
+    eprintln!("{program}: {}", e.message);
+    if std::env::var("CPT_OUTPUT").is_ok_and(|v| v == "json") || !io::stderr().is_terminal() {
+        eprintln!("{}", e.to_json());
+    }
+    std::process::ExitCode::from(e.exit_code())
+}
+
 pub use cpt_core::endpoint;
 
 /// The variables cpt reads that programs built on it name. A program (or its tests) names
@@ -860,6 +912,15 @@ mod error_line_tests {
     fn two_names_asked_for_at_once_are_never_the_same() {
         let names: std::collections::HashSet<u128> = (0..10_000).map(|_| nonce()).collect();
         assert_eq!(names.len(), 10_000);
+    }
+
+    #[test]
+    fn a_refusal_exits_1_and_what_did_not_run_exits_2() {
+        let code = |kind: &str| err(kind, "x").exit_code();
+        assert_eq!(["refused", "gate", "budget", "people_only"].map(code), [1; 4]);
+        assert_eq!(["usage", "not_found", "audit_log", "error", "spawn", "protocol", "a-later-kind"].map(code), [2; 7]);
+        assert_eq!(Error::from("plain").kind, "error");
+        assert_eq!(err("gate", "no").to_json(), json!({ "schema": "cpt.error/1", "error": "no", "kind": "gate" }));
     }
 
     #[test]
