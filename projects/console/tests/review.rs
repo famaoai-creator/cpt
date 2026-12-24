@@ -261,7 +261,8 @@ fn a_review_round_is_new_numbered_the_person_s_and_reworks_the_one_work() {
 
     // Intake takes the rounds in, and opens no Work for them: the one Work is reworked.
     let (ok, out) = t.cpt(None, &["intake", "poll", "--now"]);
-    assert!(ok && out.contains("\"landed\": 2"), "{out}");
+    // One line of JSON outside a terminal (the poll's log has a line a run).
+    assert!(ok && serde_json::from_str::<Value>(&out).is_ok_and(|v| v["sources"][0]["landed"] == 2), "{out}");
     let (_, list) = t.cpt(None, &["work", "list"]);
     assert_eq!(serde_json::from_str::<Value>(&list).unwrap()["items"].as_array().unwrap().len(), 1, "{list}");
 

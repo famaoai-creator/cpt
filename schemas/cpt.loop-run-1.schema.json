@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.loop-run/1",
   "title": "cpt loop run result",
-  "description": "One run of a loop as the OS starts it, and the stalled loops it told (cpt loop run <name>).",
+  "description": "One run of a loop as the OS starts it, and the stalled loops it told (cpt loop run <name>). Outside a terminal it is printed as one line, so the loop's log has one JSON line a run.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,
@@ -32,6 +32,10 @@
       "properties": {
         "name": {
           "type": "string"
+        },
+        "id": {
+          "type": "string",
+          "description": "This run's id: also `loop_run` in the audit log's line of the run, so the loop's log and the audit log can be put side by side."
         },
         "skipped": {
           "type": "string"

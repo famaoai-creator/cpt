@@ -280,6 +280,30 @@ fn files_a_person_drops_open_works_and_a_changed_one_again() {
     assert_eq!(r.reads(), 0);
 }
 
+/// The poll goes on when its line cannot be added to the audit log (the items are in the
+/// folders already), and says so in its outcome instead of looking like any other poll.
+#[test]
+fn a_poll_the_audit_log_cannot_record_says_so_in_its_outcome() {
+    let t = tree(&[("company-b", "[intake.docs]\nkind = \"drop\"\n")]);
+    let r = Fake::new(json!({}));
+    let dir = t.root.join("company-b/inbox/docs");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("a.txt"), "v1").unwrap();
+    let o = &t.poll(1000, false, &r)[0];
+    assert!(o.ok && o.landed == 1 && o.unrecorded.is_none(), "{o:?}");
+    assert!(!json!(o).as_object().unwrap().contains_key("unrecorded"));
+    // The log cannot be written: a folder is where its file belongs.
+    let log = cpt::audit::log_path(&t.root);
+    fs::rename(&log, log.with_extension("kept")).unwrap();
+    fs::create_dir(&log).unwrap();
+    fs::write(dir.join("b.txt"), "v1").unwrap();
+    let o = &t.poll(1001, false, &r)[0];
+    assert!(o.ok && o.landed == 1, "the poll itself went on: {o:?}");
+    let why = o.unrecorded.as_deref().expect("said in the outcome");
+    assert!(why.contains("the audit log in") && why.contains("was not written"), "{why}");
+    assert_eq!(json!(o)["unrecorded"], why);
+}
+
 #[test]
 fn labels_with_unsafe_intake_are_errors() {
     let parse = |rest: &str| Label::parse(&format!("compartment = \"company-b\"\n{rest}"));
@@ -722,4 +746,24 @@ fn a_watch_outside_a_terminal_stops_polling_when_the_operators_files_change_unti
     assert!(third.get("sources").is_some(), "{third}");
     let _ = child.kill();
     let _ = child.wait();
+}
+
+/// A watch that is told to end (SIGTERM, as launchd and systemd send) ends by itself with
+/// exit 130, within its wait between rounds, instead of being killed where it stands: what
+/// a round started is then stopped by cpt (see cpt::interrupt).
+#[cfg(unix)]
+#[test]
+fn a_watch_told_to_end_ends_within_its_wait_with_exit_130() {
+    let t = tree(&[("company-b", "[intake.asks]\nkind = \"drop\"\n")]);
+    let mut c = t.cpt("");
+    c.args(["intake", "watch", "--tick", "3600s"]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = c.spawn().unwrap();
+    let mut first = String::new();
+    BufReader::new(child.stdout.take().unwrap()).read_line(&mut first).unwrap();
+    assert!(first.contains("cpt.intake-round/1"), "{first}");
+    let began = std::time::Instant::now();
+    assert!(std::process::Command::new("kill").args(["-TERM", &child.id().to_string()]).status().unwrap().success());
+    let status = child.wait().unwrap();
+    assert_eq!(status.code(), Some(130), "ended by itself, not by the signal: {status:?}");
+    assert!(began.elapsed() < std::time::Duration::from_secs(10), "{:?}", began.elapsed());
 }

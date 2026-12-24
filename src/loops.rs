@@ -250,17 +250,22 @@ pub fn lock_all(state: &Path, loops: &[Loop], except: &[String]) -> Result<Optio
 
 /// One run of `l`, as the OS starts it: held → skipped; already running → skipped; else
 /// the program runs (its output goes where cpt's does), stopped past its timeout.
+///
+/// Each run has an `id` of its own: it is in what is answered (so in the loop's log, one
+/// line a run) and, for a run that started the program, in the audit log's line of the run
+/// (`loop_run`), so the two can be put side by side.
 pub fn run(root: &Path, state: &Path, l: &Loop, cpt: &Path) -> Result<Value, String> {
+    let id = cpt_client::random_hex(8)?;
     let Some(_lock) = lock(state, &l.name)? else {
         update(state, &l.name, |r| r.skipped = Some("another run of it is still going".into()))?;
-        return Ok(json!({ "name": l.name, "skipped": "another run of it is still going" }));
+        return Ok(json!({ "name": l.name, "id": id, "skipped": "another run of it is still going" }));
     };
     // The hold is read under the run's lock: after a hold, only the run already past this
     // point starts (checked before the lock, two waiting runs could both start; model A6).
     if let Some(h) = crate::autonomy::held(state, &l.scopes())? {
         let why = format!("held: {} ({})", h.scope, h.reason);
         update(state, &l.name, |r| r.skipped = Some(why.clone()))?;
-        return Ok(json!({ "name": l.name, "skipped": why }));
+        return Ok(json!({ "name": l.name, "id": id, "skipped": why }));
     }
     let started = crate::clock::now_unix();
     update(state, &l.name, |r| r.start(started))?;
@@ -269,10 +274,10 @@ pub fn run(root: &Path, state: &Path, l: &Loop, cpt: &Path) -> Result<Value, Str
     let r = update(state, &l.name, |r| r.finish(finished, outcome))?;
     crate::audit::append(
         root,
-        &json!({ "tool": "cpt loop", "access": "loop", "event": "run", "name": l.name, "compartment": l.compartment,
+        &json!({ "tool": "cpt loop", "access": "loop", "event": "run", "name": l.name, "compartment": l.compartment, "loop_run": id,
         "exit": r.exit, "error": r.error, "seconds": finished - started }),
     )?;
-    Ok(json!({ "name": l.name, "exit": r.exit, "error": r.error, "seconds": finished - started, "failures": r.failures }))
+    Ok(json!({ "name": l.name, "id": id, "exit": r.exit, "error": r.error, "seconds": finished - started, "failures": r.failures }))
 }
 
 fn launch(l: &Loop, cpt: &Path) -> Result<i32, String> {

@@ -113,6 +113,73 @@ pub fn create_new_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write(path, bytes, true, false)
 }
 
+/// Keep a log that a program only ever appends to from growing for good: once `path` is
+/// larger than `max_bytes` it is moved to `<path>.1`, the earlier `<path>.1` to `<path>.2`
+/// and so on, and the one past `keep` is removed, so at most `keep` old files stay (about
+/// `(keep + 1) * max_bytes` in all). Returns whether it was moved.
+///
+/// The file is moved, never emptied: a writer that has it open goes on writing into the
+/// moved file and loses nothing, and the next one to open `path` starts a new file. Call it
+/// before the output of one run begins. Two calls at once move the log once (the second
+/// finds none to move); the old files may then move one place further than one call moves
+/// them, so the oldest can go a round early.
+pub fn rotate(path: &Path, max_bytes: u64, keep: usize) -> io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() && m.len() > max_bytes => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let old = |n: usize| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{n}"));
+        std::path::PathBuf::from(name)
+    };
+    if keep == 0 {
+        return std::fs::remove_file(path).map(|()| true);
+    }
+    for n in (1..keep).rev() {
+        match std::fs::rename(old(n), old(n + 1)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    match std::fs::rename(path, old(1)) {
+        Ok(()) => Ok(true),
+        // Another call moved it between the look and here.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[test]
+fn a_log_over_its_size_is_moved_aside_and_only_so_many_old_ones_stay() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("x.log");
+    assert!(!rotate(&log, 10, 2).unwrap(), "no log yet");
+    fs::write(&log, "short").unwrap();
+    assert!(!rotate(&log, 10, 2).unwrap(), "not over its size");
+    for round in ["first", "second", "third"] {
+        fs::write(&log, format!("{round}: more than ten bytes")).unwrap();
+        assert!(rotate(&log, 10, 2).unwrap());
+        assert!(!log.exists());
+    }
+    let read = |n: &str| fs::read_to_string(dir.path().join(n)).unwrap();
+    assert!(read("x.log.1").starts_with("third") && read("x.log.2").starts_with("second"));
+    let mut names: Vec<String> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["x.log.1", "x.log.2"], "the oldest is gone");
+    // A writer that had it open keeps writing into the moved file.
+    use std::io::Write;
+    fs::write(&log, "an open log of more than ten bytes").unwrap();
+    let mut open = File::options().append(true).open(&log).unwrap();
+    assert!(rotate(&log, 10, 2).unwrap());
+    open.write_all(b" and its end").unwrap();
+    assert!(read("x.log.1").ends_with("bytes and its end"));
+}
+
 fn write(path: &Path, bytes: &[u8], private: bool, overwrite: bool) -> io::Result<()> {
     if path.file_name().is_none() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "no file name"));
