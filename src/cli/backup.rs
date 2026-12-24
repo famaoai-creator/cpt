@@ -11,7 +11,7 @@ pub(crate) fn backup_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
         ["plan", c, to] => {
             let c = cpt::CompartmentId::new(c)?;
             let root = root_of(None, cwd)?;
-            let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir());
+            let (config, state) = (config_folder()?, state_dir());
             let folders = cpt::backup::Folders { config: Some(&config), state: state.as_deref() };
             let p = cpt::backup::plan(&root, folders, &c, to, &cpt::clock::today(&root)?, true)?;
             print_json(cpt::backup::PLAN_SCHEMA, &serde_json::to_value(&p).map_err(|e| e.to_string())?);
@@ -51,7 +51,7 @@ pub(crate) fn backup_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -
 
 /// Whether a pack keeps claims out of what a rule backs up.
 fn rules_want_owner_consent() -> Result<bool, CptError> {
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     Ok(cpt::autonomy::load(&config)?.rules.iter().any(|r| r.covers("backup") && r.requires_owner_consent.is_some()))
 }
 
@@ -59,7 +59,7 @@ fn rules_want_owner_consent() -> Result<bool, CptError> {
 /// `env_session`: `None` for cpt itself (the tick), where only a rule decides, and a claim
 /// counts only if no pack wants the owner's consent.
 pub(crate) fn backup_pack(root: &Path, c: &cpt::CompartmentId, to: &str, env_session: Option<Option<&str>>) -> Result<cpt::backup::Packed, CptError> {
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     let today = cpt::clock::today(root)?;
     let claims = env_session.is_some() || !rules_want_owner_consent()?;
     let state = state_dir();
@@ -91,7 +91,7 @@ pub(crate) fn backup_pack(root: &Path, c: &cpt::CompartmentId, to: &str, env_ses
 /// Copy the audit log to the operator's place `to` (`<config>/backup.toml`): decided by the
 /// person or a `backup` rule for the whole tree (`compartment = "*"`).
 pub(crate) fn backup_audit(root: &Path, to: &str, env_session: Option<Option<&str>>) -> Result<cpt::backup::AuditCopied, CptError> {
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     let places = cpt::backup::audit_places(&config)?;
     let place = places.get(to).ok_or_else(|| {
         CptError::not_found(format!(
@@ -145,7 +145,14 @@ pub(crate) fn backups_tick(root: &Path, policy: &cpt::autonomy::Policy, now: i64
             }
         }
     }
-    let config = config_dir().ok_or("HOME is not set")?;
+    // A folder whose label does not parse is no compartment above, so nothing of it was
+    // backed up: said here, where a rule backs anything up, not passed over.
+    if policy.rules.iter().any(|r| r.covers("backup")) {
+        for (folder, why) in cpt::intake::broken_labels(root) {
+            done.push(json!({ "decision": "backup", "folder": folder, "not_done": format!("its label does not read, so nothing of it is backed up: {why}") }));
+        }
+    }
+    let config = config_folder()?;
     let whole_tree = policy.rules.iter().any(|r| r.covers("backup") && r.rule.compartment == "*");
     let lines = cpt::backup::list_audit(root)?;
     for to in cpt::backup::audit_places(&config)?.keys().filter(|_| whole_tree) {

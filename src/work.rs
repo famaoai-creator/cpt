@@ -65,7 +65,7 @@ fn append(root: &Path, compartment: &CompartmentId, work: &str, event: &str, by:
     if let (Value::Object(e), Value::Object(b)) = (&mut extra, base) {
         e.extend(b);
     }
-    audit::append(root, &extra).map(|_| ())
+    audit::append(root, &extra).map(|_| ()).map_err(String::from)
 }
 
 /// Say which decisions of the compartment's ledger a work rests on. Each must stand now.
@@ -128,6 +128,12 @@ pub fn open_referenced(p: &Place, goal: &str, criteria: Vec<Criterion>, by: &str
     open_record(p, goal, criteria, by, None, Some(source))
 }
 
+/// The longest goal of a work, and the longest check or question, in bytes; and how many
+/// criteria one work has.
+pub const MAX_GOAL_BYTES: usize = 64 << 10;
+pub const MAX_CRITERION_BYTES: usize = 16 << 10;
+pub const MAX_CRITERIA: usize = 256;
+
 fn open_record(
     p: &Place,
     goal: &str,
@@ -139,8 +145,19 @@ fn open_record(
     if goal.trim().is_empty() || criteria.is_empty() {
         return Err("a work needs a goal and at least one criterion".into());
     }
+    // Checked here, the one way a work is opened: a person reads the goal and its criteria
+    // at a terminal and runs the checks, so none of it may steer the terminal.
+    crate::name::text_check("the work's goal", goal, MAX_GOAL_BYTES)?;
+    if criteria.len() > MAX_CRITERIA {
+        return Err(format!("a work has at most {MAX_CRITERIA} criteria; this one has {}", criteria.len()));
+    }
     let mut checked = Vec::new();
     for c in criteria {
+        match &c {
+            Criterion::Check(text) => crate::name::text_check("a check of the work", text, MAX_CRITERION_BYTES)?,
+            Criterion::Ask(text) => crate::name::text_check("a question of the work", text, MAX_CRITERION_BYTES)?,
+            Criterion::Artifact(_) => {}
+        }
         checked.push(match c {
             // Artifacts must land in this compartment.
             Criterion::Artifact(path) => {

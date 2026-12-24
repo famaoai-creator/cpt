@@ -55,7 +55,7 @@ pub fn fixed_area(label_dir: &Path, path: &Path) -> Option<(&'static str, &'stat
 
 fn event(root: &Path, mut v: Value) -> Result<(), String> {
     v["allowed"] = json!(true);
-    audit::append(root, &v).map(|_| ())
+    audit::append(root, &v).map(|_| ()).map_err(String::from)
 }
 
 /// The folder of compartment `id` under the tree at `root`.

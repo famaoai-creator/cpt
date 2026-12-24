@@ -50,7 +50,7 @@ fn record(root: &Path, c: &CompartmentId, matter: &str, event: &str, mut row: Va
     row["compartment"] = json!(c.as_str());
     row["matter"] = json!(matter);
     row["event"] = json!(event);
-    audit::append(root, &row).map(|_| ())
+    audit::append(root, &row).map(|_| ()).map_err(String::from)
 }
 
 /// Note that a write the matter asked for was done (by [`crate::act`]). `value`: the plain
@@ -594,7 +594,7 @@ fn shadow(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &str)
         return Err(format!("the shadow of '{name}' does not pass its check: {}", r.failed.join("; ")));
     }
     let file = shadow_path(state, &c.id);
-    let mut seen: BTreeSet<String> = fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut seen: BTreeSet<String> = crate::channel::read_json(&file)?;
     let mut new = Vec::new();
     let replayed = replay(root, &c.id, &cand)?;
     for m in &replayed {
@@ -1100,7 +1100,7 @@ fn tick_one(
     }
     // Advance.
     let pulled_file = pulled_path(state, &c.id);
-    let mut pulled: BTreeMap<String, i64> = fs::read(&pulled_file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut pulled: BTreeMap<String, i64> = crate::channel::read_json(&pulled_file)?;
     let actives: Vec<String> = load(root, &c.id)?.into_values().filter(|m| m.process == name && m.status == Status::Active).map(|m| m.id).collect();
     for id in actives {
         if let Some(h) = crate::autonomy::held(state, &scopes(&c.id, name, &id))? {

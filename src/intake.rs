@@ -828,12 +828,12 @@ pub fn set_focus(root: &Path, state: &Path, to: Option<&CompartmentId>, now: i64
             let _ = fs::remove_file(&p);
         }
     }
-    Ok(audit::append(
+    audit::append(
         root,
         &json!({ "tool": "cpt focus", "access": "intake", "event": "focus", "allowed": true, "compartment": to, "by": by,
                                  "until": to.map(|_| now + for_secs) }),
     )
-    .map(|_| ())?)
+    .map(|_| ())
 }
 
 /// Reads through the compartment's own sign-ins: the connectors their vendors host, as each
@@ -1882,7 +1882,7 @@ pub fn put(root: &Path, state: &Path, c: &CompartmentId, source: &str, name: &st
                  "source": source, "path": path, "by": by, "content_sha256": sha }),
     ) {
         let _ = fs::remove_file(&path);
-        return Err(e);
+        return Err(e.into());
     }
     Ok(json!({ "compartment": c, "source": source, "path": path, "sha256": sha }))
 }

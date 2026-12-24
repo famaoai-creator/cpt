@@ -69,7 +69,7 @@ pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
         }
         ["knowledge", rest @ ..] => {
             let root = root_of(None, &cwd)?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             match rest {
                 [] | ["list"] => {
                     // A session sees its own compartment's notes (and common's).
@@ -125,7 +125,7 @@ pub(crate) fn knowledge_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -
                     };
                     let task = format!("Read the note knowledge/{note} of this compartment. It is about to be made common: every other compartment's sessions will read it. Your verdict is OK only if it holds nothing that is this compartment's alone (names, figures, systems, customers, incidents, contracts); otherwise it is CONCERNS: say why.");
                     let (by, _) = person_or_rule("cpt knowledge promote", &a, env_session.as_deref(), &root, Some((&c, task)))?;
-                    let config = config_dir().ok_or("HOME is not set")?;
+                    let config = config_folder()?;
                     print_json("cpt.knowledge-promote/1", &cpt::knowledge::promote(&root, &state, &config, &c, note, name, &by)?);
                 }
                 _ => return Err(usage_of(&["knowledge"])),

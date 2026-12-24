@@ -103,7 +103,7 @@ pub(crate) fn audit_restore_cmd(place: &str, cwd: &Path, env_session: Option<&st
     }
     let root = root_of(None, cwd)?;
     let by = cpt::work::actor(true, None);
-    let config = config_dir().ok_or("HOME is not set")?;
+    let config = config_folder()?;
     let from = cpt::backup::audit_folder(&config, place)?;
     let r = cpt::restore::audit_restore(&root, &from, &by)?;
     print_json("cpt.audit-restored/1", &serde_json::to_value(&r).map_err(|e| e.to_string())?);

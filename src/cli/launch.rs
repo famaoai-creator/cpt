@@ -54,9 +54,9 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 Some(r) => cpt::clock::today(&r)?,
                 None => cpt::clock::date(cpt::clock::now_unix()),
             };
-            let config = config_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
             let connections = cpt::connect::Connections::load(&config)?;
-            let agents = state_dir().ok_or("HOME is not set")?.join("agents");
+            let agents = state_folder()?.join("agents");
             let run_id = format!("run-{}-{}", cpt::clock::now_unix(), std::process::id());
             // cpt's own settings, and the variables the built-in engine drivers read.
             let mut pass_env: Vec<(String, String)> = ["CPT_STATE_DIR", "CPT_CONFIG_DIR", "CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"]
@@ -74,7 +74,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 // Only a running directing session with a live grant, in this compartment,
                 // for a role of its team.
                 let root = find_root(&cwd).ok_or("not inside a managed tree")?;
-                let state = state_dir().ok_or("HOME is not set")?;
+                let state = state_folder()?;
                 let Some((_, g)) = cpt::orchestrate::grant_of_run(&root, &state, d, cpt::clock::now_unix()) else {
                     return Err(format!("--delegated-by {d}: no directing session with a live grant").into());
                 };
@@ -169,7 +169,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 std::fs::write(f, text).map_err(|e| format!("cannot write {}: {e}", f.display()))?;
             }
             cpt::skills::place(&plan.skills, &plan.agent_home, &plan.skill_dirs, &plan.dir)?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let state = state_folder()?;
             // The log checked before a launch: the seals, and the open segment line by line
             // (the hook then reads only what is appended). A full segment is sealed.
             audit::verify_open(&plan.root).map_err(|e| CptError::audit_log(format!("the audit log cannot be trusted, so nothing starts: {e}")))?;
@@ -313,7 +313,7 @@ pub(crate) fn run_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             // The agent gets the contract's environment, not the shell's: no other LLM
             // credentials, and nothing of an agent session this was started from (its
             // messaging socket would be a way out of the compartment).
-            let inherited = cpt::run::inherited_prefixes();
+            let inherited = cpt::run::inherited_prefixes(Some(&config));
             for (k, _) in std::env::vars() {
                 if inherited.iter().any(|p| k.starts_with(p.as_str())) {
                     cmd.env_remove(&k);
@@ -471,7 +471,12 @@ pub(crate) fn hook_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                     let tree_root = std::env::var_os(hook::ROOT_ENV).filter(|r| !r.is_empty()).map(PathBuf::from);
                     let private: Vec<PathBuf> =
                         std::env::var(cpt::run::PRIVATE_ENV).unwrap_or_default().lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect();
+                    // This process answers one call: the tree is listed once for it.
+                    let scan = hook::Scan::default();
                     let env = hook::HookEnv {
+                        scan: Some(&scan),
+                        // Filled in by the hook from its adapter, where they are needed.
+                        instructions: &[],
                         session: env_session.as_deref(),
                         state_dir: state_dir.as_deref(),
                         run: run.as_deref(),
@@ -540,8 +545,8 @@ pub(crate) fn context_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                 run = Some(own);
             }
             let root = cpt::find_root(&cwd).ok_or_else(|| not_managed(&cwd))?;
-            let config = config_dir().ok_or("HOME is not set")?;
-            let state = state_dir().ok_or("HOME is not set")?;
+            let config = config_folder()?;
+            let state = state_folder()?;
             let items = cpt::context::snapshots(&root, &config, &state, run.as_deref(), compartment.as_ref())?;
             let mut v = json!({ "items": items });
             if let Some(r) = over {

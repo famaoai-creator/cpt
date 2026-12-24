@@ -128,8 +128,16 @@ fn legacy_checkpoint_path(root: &Path, s: &Seal) -> PathBuf {
     audit::segment_path(root, s).with_extension("index.json")
 }
 
+/// An error of the index's database, in words. A database that no longer reads as one says
+/// so apart from the log: the index is only a copy of what the log holds, and
+/// `cpt audit verify` writes it again from the log.
 fn sql(e: rusqlite::Error) -> String {
-    format!("the audit log's index: {e}")
+    let damaged = matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase));
+    if damaged {
+        format!("the audit log's index is damaged ({e}); the log itself is not judged by this: run cpt audit verify, which checks the log and writes the index again from it")
+    } else {
+        format!("the audit log's index: {e}")
+    }
 }
 
 const SCHEMA: &str = "

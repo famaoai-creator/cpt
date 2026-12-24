@@ -216,7 +216,10 @@ fn with_cache<T>(state: &Path, c: &CompartmentId, f: impl FnOnce(&mut BTreeMap<S
     let d = state.join("filter");
     fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
     let _lock = crate::platform::lock_file(&d.join(format!("{c}.lock")))?;
-    let mut all = cache(state, c);
+    // Read as it is kept: an outcome a person decided is not written over with none.
+    let mut all: BTreeMap<String, Outcome> = crate::channel::read_json(&cache_path(state, c)).map_err(|e| {
+        format!("{e}; what the filters found and a person decided is kept there: repair the file, or remove it to have everything checked again")
+    })?;
     let r = f(&mut all)?;
     crate::channel::write_json(&cache_path(state, c), &serde_json::to_value(&all).map_err(|e| e.to_string())?)?;
     Ok(r)

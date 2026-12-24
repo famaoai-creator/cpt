@@ -10,7 +10,7 @@ pub(crate) fn handover_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
         ["plan", c, to] => {
             let c = cpt::CompartmentId::new(c)?;
             let root = root_of(None, cwd)?;
-            let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir().ok_or("HOME is not set")?);
+            let (config, state) = (config_folder()?, state_folder()?);
             let p = cpt::handover::plan(&root, Some((&config, &state)), &c, to)?;
             print_json(cpt::handover::PLAN_SCHEMA, &serde_json::to_value(&p).map_err(|e| e.to_string())?);
             Ok(ExitCode::SUCCESS)
@@ -55,7 +55,7 @@ pub(crate) fn handover_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>)
 /// its keys reading what goes). `env_session`: `None` for cpt itself (the tick), where only
 /// a rule decides.
 pub(crate) fn handover_pack(root: &Path, c: &cpt::CompartmentId, to: &str, env_session: Option<Option<&str>>) -> Result<cpt::handover::Packed, CptError> {
-    let (config, state) = (config_dir().ok_or("HOME is not set")?, state_dir().ok_or("HOME is not set")?);
+    let (config, state) = (config_folder()?, state_folder()?);
     let plan = cpt::handover::plan(root, Some((&config, &state)), c, to)?;
     let include: Vec<String> = plan.include.iter().filter_map(|p| serde_json::to_value(p).ok()?.as_str().map(str::to_owned)).collect();
     let subject = format!("{c}->{to}");

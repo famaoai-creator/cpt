@@ -102,7 +102,7 @@ pub(crate) fn perceive_cmd(verb: &str, rest: &[&str], cwd: &Path, env_session: O
     }
     let session = hook::session_for(env_session, cwd)?;
     let run = std::env::var("CPT_RUN").ok();
-    let state = state_dir().ok_or("HOME is not set")?;
+    let state = state_folder()?;
     let config = config_dir();
     let env = cpt::perceive::Env { config_dir: config.as_deref(), state_dir: &state };
     let who = who_for(session.as_ref(), run.as_deref());
