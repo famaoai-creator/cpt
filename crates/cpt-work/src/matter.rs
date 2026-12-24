@@ -144,6 +144,13 @@ pub fn event_sequence(l: &Value) -> u64 {
 /// Fold the matter lines of a compartment.
 pub fn fold(lines: &[Value]) -> BTreeMap<String, Matter> {
     let mut out: BTreeMap<String, Matter> = BTreeMap::new();
+    fold_into(&mut out, lines);
+    out
+}
+
+/// Take the matter lines that follow those already folded into `out`: the same as folding
+/// them all from the first again.
+pub fn fold_into(out: &mut BTreeMap<String, Matter>, lines: &[Value]) {
     for l in lines.iter().filter(|l| l["access"] == ACCESS && l["allowed"] == true) {
         let id = l["matter"].as_str().unwrap_or_default().to_owned();
         let s = |k: &str| l[k].as_str().unwrap_or_default().to_owned();
@@ -234,7 +241,6 @@ pub fn fold(lines: &[Value]) -> BTreeMap<String, Matter> {
             _ => {}
         }
     }
-    out
 }
 
 /// Why a work opened by `opened_by` (`matter:<id>`) waits for nobody: its matter ended, by

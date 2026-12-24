@@ -43,6 +43,33 @@ pub fn load(root: &Path, c: &CompartmentId) -> Result<BTreeMap<String, Matter>, 
     Ok(fold(&crate::index::load(root)?.matters(c.as_str())?))
 }
 
+/// The matters of one compartment for one tick: folded once, then brought on by the lines
+/// the log has gained since each time they are asked for (the tick's own, and anyone
+/// else's), in place of folding the whole history again for every matter and every move.
+#[derive(Default)]
+struct Folded {
+    /// The log's line after the last one folded.
+    next: u64,
+    all: BTreeMap<String, Matter>,
+}
+
+impl Folded {
+    /// What [`load`] gives now.
+    fn now(&mut self, root: &Path, c: &CompartmentId) -> Result<&BTreeMap<String, Matter>, String> {
+        let lines = crate::index::load(root)?.matters_from(c.as_str(), self.next)?;
+        if let Some((seq, _)) = lines.last() {
+            self.next = seq + 1;
+        }
+        cpt_work::matter::fold_into(&mut self.all, &lines.into_iter().map(|(_, l)| l).collect::<Vec<_>>());
+        Ok(&self.all)
+    }
+
+    /// Matter `id` as it is now.
+    fn one(&mut self, root: &Path, c: &CompartmentId, id: &str) -> Result<Option<Matter>, String> {
+        Ok(self.now(root, c)?.get(id).cloned())
+    }
+}
+
 fn record(root: &Path, c: &CompartmentId, matter: &str, event: &str, mut row: Value) -> Result<(), String> {
     row["tool"] = json!("cpt matter");
     row["access"] = json!(ACCESS);
@@ -1001,8 +1028,9 @@ fn lift_ended(
     srcs: Result<&BTreeMap<String, Source>, String>,
     pulled: &mut BTreeMap<String, i64>,
     now: i64,
+    seen: &mut Folded,
 ) -> Result<(), String> {
-    let m = load(root, &c.id)?.remove(id).ok_or("a matter left the log")?;
+    let m = seen.one(root, &c.id, id)?.ok_or("a matter left the log")?;
     let Some(l) = p.state.get(&m.state).and_then(|s| s.lift.as_ref()) else { return Ok(()) };
     let ours = h.scope == format!("matter:{}/{id}", c.id) && h.by == "matter" && h.reason.starts_with(DO_ERROR) && h.reason.contains(l.said.as_str());
     // A fact of the same second as the hold may be older than what it was put for.
@@ -1016,7 +1044,7 @@ fn lift_ended(
     }
     let before = m.facts.iter().map(|f| f.seq).max().unwrap_or(0);
     pull_logged(root, config, state, c, &m, &sid, &src, std::slice::from_ref(&l.fact))??;
-    let m = load(root, &c.id)?.remove(id).ok_or("a matter left the log")?;
+    let m = seen.one(root, &c.id, id)?.ok_or("a matter left the log")?;
     if m.facts.iter().any(|f| f.seq > before && f.name == l.fact && cpt_work::matter::matches(&m, &l.is, &f.value)) {
         let is = serde_json::to_string(&l.is).unwrap_or_default();
         crate::autonomy::unhold_ended(root, state, h, "cpt", &format!("source '{sid}' says {} {is}: what the hold was for has ended", l.fact))?;
@@ -1063,15 +1091,16 @@ fn tick_one(
     let mut moved = Vec::new();
     let mut errors = Vec::new();
     // Open: one matter per item path of the source, ever.
-    let ms = load(root, &c.id)?;
+    let mut seen = Folded::default();
+    let ms = seen.now(root, &c.id)?;
     let taken: BTreeSet<String> = ms.values().filter(|m| m.process == name).map(|m| m.item.clone()).collect();
     let mut count = ms.len();
     for item in items(c, &p.open_on.inbox).into_iter().filter(|i| !taken.contains(i)) {
         // A start state whose key is full, or whose free places matters under way wait to
         // enter: the item waits (opened at a later tick).
-        let all = load(root, &c.id)?;
-        let waiting = waiters(root, state, &p, name, &c.id, &all, &crate::work::load(root, &c.id)?)?;
-        if full(&p, name, &all, "", &p.start, &waiting) {
+        let all = seen.now(root, &c.id)?;
+        let waiting = waiters(root, state, &p, name, &c.id, all, &crate::work::load(root, &c.id)?)?;
+        if full(&p, name, all, "", &p.start, &waiting) {
             break;
         }
         count += 1;
@@ -1084,7 +1113,7 @@ fn tick_one(
             json!({ "process": name, "version": p.version, "process_sha256": sha, "state": p.start,
                                                  "source": p.open_on.inbox, "item": item, "cause": format!("item:{item}"), "by": "cpt" }),
         )?;
-        let m = load(root, &c.id)?.remove(&id).ok_or("the matter just opened is not in the log")?;
+        let m = seen.one(root, &c.id, &id)?.ok_or("the matter just opened is not in the log")?;
         if let Err(e) = enter(root, c, &p, &m, None) {
             errors.push(json!({ "matter": id, "error": e }));
         }
@@ -1101,12 +1130,12 @@ fn tick_one(
     // Advance.
     let pulled_file = pulled_path(state, &c.id);
     let mut pulled: BTreeMap<String, i64> = crate::channel::read_json(&pulled_file)?;
-    let actives: Vec<String> = load(root, &c.id)?.into_values().filter(|m| m.process == name && m.status == Status::Active).map(|m| m.id).collect();
+    let actives: Vec<String> = seen.now(root, &c.id)?.values().filter(|m| m.process == name && m.status == Status::Active).map(|m| m.id.clone()).collect();
     for id in actives {
         if let Some(h) = crate::autonomy::held(state, &scopes(&c.id, name, &id))? {
             // A hold cpt put for an error that has ended since is lifted (the state's `lift`);
             // the matter goes on at the next tick.
-            if let Err(e) = lift_ended(root, config, state, c, &p, &id, &h, srcs.clone(), &mut pulled, now) {
+            if let Err(e) = lift_ended(root, config, state, c, &p, &id, &h, srcs.clone(), &mut pulled, now, &mut seen) {
                 errors.push(json!({ "matter": id, "error": e }));
             }
             continue;
@@ -1114,7 +1143,7 @@ fn tick_one(
         // A state-entry write whose first request failed before an envelope existed is
         // asked for again here; one already recorded (waiting, executing, done or
         // withdrawn) is not duplicated.
-        let m = load(root, &c.id)?.remove(&id).ok_or("a matter left the log")?;
+        let m = seen.one(root, &c.id, &id)?.ok_or("a matter left the log")?;
         let blocked = match p.state.get(&m.state).and_then(|st| st.on_enter.as_deref()) {
             Some(tool) => do_blocked(root, state, c, &m, tool, "its state's write (do)")?,
             None => None,
@@ -1161,7 +1190,7 @@ fn tick_one(
             }
         }
         for _ in 0..MOVES_PER_TICK {
-            let all = load(root, &c.id)?;
+            let all = seen.now(root, &c.id)?;
             let m = all.get(&id).cloned().ok_or("a matter left the log")?;
             if m.status != Status::Active {
                 break;
@@ -1185,7 +1214,7 @@ fn tick_one(
                     break;
                 }
             }
-            if full(&p, name, &all, &id, &e.to, &waiters(root, state, &p, name, &c.id, &all, &works)?) {
+            if full(&p, name, all, &id, &e.to, &waiters(root, state, &p, name, &c.id, all, &works)?) {
                 break;
             }
             let mut vars = Map::new();
@@ -1212,7 +1241,7 @@ fn tick_one(
                                                      "final": p.is_final(&e.to), "by": "cpt", "process_sha256": sha }),
             )?;
             moved.push(json!({ "matter": id, "from": m.state, "to": e.to, "cause": cause }));
-            let m = load(root, &c.id)?.remove(&id).ok_or("a matter left the log")?;
+            let m = seen.one(root, &c.id, &id)?.ok_or("a matter left the log")?;
             if let Err(err) = enter(root, c, &p, &m, e.note.as_deref()) {
                 errors.push(json!({ "matter": id, "error": err }));
                 break;
@@ -1231,7 +1260,7 @@ fn tick_one(
     // Ended (a final state, or abandoned): the process's end write, once a matter. Matters
     // that ended before the declaration had one are asked for too. A held one waits.
     if let Some(end) = &p.end {
-        let ended: Vec<Matter> = load(root, &c.id)?.into_values().filter(|m| m.process == name && m.status != Status::Active).collect();
+        let ended: Vec<Matter> = seen.now(root, &c.id)?.values().filter(|m| m.process == name && m.status != Status::Active).cloned().collect();
         for m in ended {
             if crate::autonomy::held(state, &scopes(&c.id, name, &m.id))?.is_some() {
                 continue;
@@ -1303,4 +1332,45 @@ pub fn abandon(root: &Path, state: &Path, c: &CompartmentId, matter: &str, reaso
         return Err(format!("matter {matter} is not active").into());
     }
     Ok(record(root, c, matter, "abandon", json!({ "from": m.state, "reason": reason.chars().take(500).collect::<String>(), "by": by }))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tick folds a compartment's matters once and takes only the lines the log has gained
+    /// since: its own, and those another process wrote meanwhile. What it holds is what
+    /// folding the whole history again gives, each time.
+    #[test]
+    fn a_fold_brought_on_is_the_whole_history_folded_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let (b, other) = (CompartmentId::new("b").unwrap(), CompartmentId::new("other").unwrap());
+        let same = |seen: &mut Folded| {
+            let whole = json!(load(&root, &b).unwrap());
+            assert_eq!(json!(seen.now(&root, &b).unwrap()), whole);
+            whole
+        };
+        let open = |c: &CompartmentId, id: &str| {
+            record(&root, c, id, "open", json!({ "process": "p", "state": "s1", "item": id, "cause": format!("item:{id}") })).unwrap()
+        };
+        let mut seen = Folded::default();
+        assert_eq!(same(&mut seen), json!({}));
+        open(&b, "m1");
+        assert_eq!(same(&mut seen)["m1"]["state"], "s1");
+        let first = seen.next;
+        // The tick's own move, then lines of others: a note, another compartment's matter,
+        // and a matter a person opened here meanwhile.
+        record(&root, &b, "m1", "move", json!({ "from": "s1", "to": "s2", "edge": 1, "cause": "fact:f1", "vars": { "k": "v" } })).unwrap();
+        audit::append(&root, &json!({ "tool": "test", "access": "note" })).unwrap();
+        open(&other, "m1");
+        open(&b, "m2");
+        let whole = same(&mut seen);
+        assert_eq!((whole["m1"]["state"].as_str(), whole["m1"]["vars"]["k"].as_str(), whole["m2"]["state"].as_str()), (Some("s2"), Some("v"), Some("s1")));
+        assert!(seen.next > first + 3, "read on from where it stopped: {} after {first}", seen.next);
+        // Nothing new: nothing is taken twice (a line folded again would count a visit again).
+        assert_eq!(same(&mut seen)["m1"]["visits"]["s2"], 1);
+        assert_eq!(seen.one(&root, &b, "m2").unwrap().map(|m| m.item), Some("m2".to_owned()));
+        assert!(seen.one(&root, &b, "m9").unwrap().is_none());
+    }
 }
