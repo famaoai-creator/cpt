@@ -318,7 +318,7 @@ pub(crate) fn hold_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Res
                 if *scope != "all" && compartment.is_none() {
                     return Err("--stop is for all or compartment:<c>: other scopes name no sessions".into());
                 }
-                for r in cpt::life::runs(&root)?.into_iter().filter(|r| r.status == cpt::life::RunStatus::Running) {
+                for r in cpt::life::unfinished_runs(&root)?.into_iter().filter(|r| r.status == cpt::life::RunStatus::Running) {
                     if compartment.is_none_or(|c| r.compartment.as_str() == c) {
                         cpt::life::stop(&root, &r.run, &format!("hold {scope}: {reason}"), &caller())?;
                         stopped.push(r.run);

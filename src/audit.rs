@@ -135,6 +135,13 @@ pub fn seals(root: &Path) -> Result<Vec<Seal>, String> {
     Ok(out)
 }
 
+/// The `seq` of the first line the log still holds: past the sealed segments a person
+/// removed (`cpt audit prune`).
+pub fn first_kept(root: &Path) -> Result<u64, String> {
+    let seals = seals(root)?;
+    Ok(seals.iter().find(|s| segment_path(root, s).exists()).map_or_else(|| open_start(&seals).0, |s| s.first))
+}
+
 /// Where the open segment starts: the `seq` and `prev` of its first line.
 pub fn open_start(seals: &[Seal]) -> (u64, String) {
     seals.last().map_or((0, GENESIS.to_owned()), |s| (s.last + 1, s.head.clone()))
@@ -248,14 +255,45 @@ fn unwritten(root: &Path, why: String) -> CptError {
 
 /// Reconcile an interrupted delivery under the same lock as rotation and append.
 /// A prior sync error may have left visible bytes, so sync again before acknowledging.
+///
+/// The log is read for a line that `matches` before the lock is taken, as far as it goes
+/// then; under the lock only the lines appended since are read (every hook's append waits
+/// for that lock, and the log grows for years). A line once whole never changes, so the two
+/// readings together are the whole log as it is under the lock; when the second cannot go on
+/// from where the first stopped (the line before is not the one it read), the whole log is
+/// read again under the lock, as it always was.
 pub(crate) fn append_unless(root: &Path, event: &Value, mut matches: impl FnMut(&Value) -> bool) -> Result<(), String> {
+    let mut found = false;
+    // The line after the last one read, and that one's hash.
+    let mut read: Option<(u64, String)> = None;
+    let early = stream::scan_events(root, 0, &mut |seq, v| {
+        found = matches(&v);
+        read = v["hash"].as_str().map(|h| (seq + 1, h.to_owned()));
+        Ok(!found && read.is_some())
+    });
+    if early.is_err() {
+        // Read without the lock it may have met a seal halfway: read again under it.
+        (found, read) = (false, None);
+    }
     let _lock = lock(root)?;
     let seals = heal(root)?;
-    let mut found = false;
-    stream::events(root, 0, &mut |v| {
-        found = matches(&v);
-        Ok(!found)
-    })?;
+    if !found {
+        let mut rest = |v: Value| {
+            found = matches(&v);
+            Ok(!found)
+        };
+        let on = match &read {
+            Some((next, head)) => stream::scan_events_after(root, *next, head, &mut |_, v| rest(v)).is_ok(),
+            None => false,
+        };
+        if !on {
+            found = false;
+            stream::events(root, 0, &mut |v| {
+                found = matches(&v);
+                Ok(!found)
+            })?;
+        }
+    }
     if !found {
         append_locked(root, &seals, event)?;
     } else {
@@ -590,7 +628,7 @@ pub fn prune(root: &Path, before: &str, by: &str, keep_from: &mut dyn FnMut(&Sea
 }
 
 mod stream;
-pub use stream::{follow, follow_checked, follow_while, scan, scan_events, FOLLOW_SCHEMA};
+pub use stream::{follow, follow_checked, follow_while, scan, scan_events, scan_events_after, FOLLOW_SCHEMA};
 pub(crate) use stream::{record, Record};
 
 /// Stream verified log events from sequence 0 until the visitor returns `false` or ends.
@@ -620,6 +658,46 @@ pub fn read(root: &Path, agreement: Option<&str>, last: Option<usize>) -> Result
 
 #[cfg(test)]
 mod tests {
+    /// A delivery is in the log once, however many try it at once and wherever its line is:
+    /// read before the lock, appended since by another, or in a sealed segment.
+    #[test]
+    fn a_delivery_tried_by_many_at_once_is_appended_once() {
+        use serde_json::json;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let line = |id: &str| json!({ "tool": "cpt store", "access": "note", "delivery_id": id });
+        let deliver = |id: &str| super::append_unless(&root, &line(id), |v| v["tool"] == "cpt store" && v["delivery_id"] == id).unwrap();
+        let count = |id: &str| super::read(&root, None, None).unwrap().iter().filter(|v| v["delivery_id"] == id).count();
+        deliver("first");
+        deliver("first");
+        assert_eq!(count("first"), 1);
+        for i in 0..40 {
+            super::append(&root, &json!({ "tool": "test", "access": "note", "i": i })).unwrap();
+        }
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| {
+                    for id in ["a", "b", "c", "first"] {
+                        deliver(id);
+                    }
+                });
+            }
+            // Others append meanwhile: the lines between the two readings.
+            s.spawn(|| {
+                for i in 0..40 {
+                    super::append(&root, &json!({ "tool": "test", "access": "note", "i": i })).unwrap();
+                }
+            });
+        });
+        assert_eq!([count("a"), count("b"), count("c"), count("first")], [1, 1, 1, 1]);
+        // Sealed: the line is in a segment, the open one is empty.
+        crate::index::seal(&root, true).unwrap().unwrap();
+        deliver("a");
+        deliver("new");
+        assert_eq!([count("a"), count("new")], [1, 1]);
+        super::verify(&root).unwrap();
+    }
+
     #[test]
     fn an_agent_session_reads_the_current_and_legacy_field_names() {
         assert_eq!(super::agent_session(&serde_json::json!({"agent_session":"new"})), Some("new"));

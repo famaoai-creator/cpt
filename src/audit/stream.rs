@@ -120,6 +120,12 @@ pub fn scan_events(root: &Path, from: u64, f: &mut dyn FnMut(u64, Value) -> Resu
     visit(root, from, None, &mut None, &mut |seq, _, v| f(seq, v))
 }
 
+/// [`scan_events`] from `from` on, only when the line before it has the hash `previous`: a
+/// reader that kept where it stopped goes on only on the history it read.
+pub fn scan_events_after(root: &Path, from: u64, previous: &str, f: &mut dyn FnMut(u64, Value) -> Result<bool, String>) -> Result<(), String> {
+    visit(root, from, Some(previous), &mut None, &mut |seq, _, v| f(seq, v))
+}
+
 /// Verified, newline-terminated lines starting at the zero-based sequence number.
 pub fn scan(root: &Path, from: u64, f: &mut dyn FnMut(u64, &str) -> Result<bool, String>) -> Result<(), String> {
     visit(root, from, None, &mut None, &mut |seq, line, _| f(seq, line))
