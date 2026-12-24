@@ -1733,7 +1733,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Ok(ExitCode::SUCCESS)
         }
         ["--version" | "version" | "-V"] => {
-            println!("cpt {}", env!("CARGO_PKG_VERSION"));
+            // The commit it was built from (build.rs); `unknown` for a build without git.
+            println!("cpt {} (commit {})", env!("CARGO_PKG_VERSION"), env!("CPT_COMMIT"));
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(usage_of(&a)),

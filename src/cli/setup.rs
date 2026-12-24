@@ -137,7 +137,9 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                 ["check"] => {
                     let (wrong, unpinned) = cpt::ext::check(&config)?;
                     // Worth knowing, not wrong: accepted grants that name a program by bare name.
-                    let warnings = cpt::proposal::bare_programs(&config)?;
+                    let mut warnings = cpt::proposal::bare_programs(&config)?;
+                    // And what a loaded adapter publishes that only built-in adapters are asked for.
+                    warnings.extend(cpt::ext::adapter_notes(&config)?);
                     let ok = wrong.is_empty();
                     print_json("cpt.ext-check/1", &json!({ "ok": ok, "wrong": wrong, "unpinned": unpinned, "warnings": warnings }));
                     if !ok {

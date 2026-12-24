@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.judgment/1#answer",
+  "title": "What a judge program answers (cpt.judgment/1)",
+  "description": "One JSON object on stdout, 16 KiB at most, exit 0. A value that is not of the judge's kind does not pass.",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "value"
+  ],
+  "properties": {
+    "value": {
+      "description": "bool: true or false. score: a number from 0 to 1 (it passes at the judge's pass_at). choice: one of the request's options.",
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "confidence": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": 0,
+      "maximum": 1
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "kept in the record without control characters, 500 characters at most; one shaped like a secret is withheld"
+    }
+  }
+}

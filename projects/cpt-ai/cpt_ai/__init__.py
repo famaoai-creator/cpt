@@ -63,7 +63,9 @@ def resolve_cpt_bin(repo: Path | None = None, explicit: str | None = None) -> st
                 package = tomllib.load(f)["package"]
             expected = f"{package['name']} {package['version']}"
             version = cli.run([binary, "--version"], capture_output=True, text=True, timeout=5)
-            if version.returncode or version.stdout.strip() != expected:
+            # "cpt 0.1.0 (commit <hash>)"; a cpt built before it said the commit ends at the version.
+            said = version.stdout.strip()
+            if version.returncode or not (said == expected or said.startswith(expected + " (")):
                 raise ValueError(f"{binary} does not match {expected} in {repo}. Set CPT_BIN.")
         return binary
 

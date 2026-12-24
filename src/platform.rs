@@ -47,6 +47,26 @@ impl Os {
     }
 }
 
+/// The host OS as the registry of external clients names it (`cpt_adapter::external_clients`):
+/// what is neither macOS nor Windows keeps its files where Linux does.
+pub fn client_os() -> cpt_adapter::external_clients::HostOs {
+    use cpt_adapter::external_clients::HostOs;
+    match Os::host() {
+        Os::Darwin => HostOs::MacOs,
+        Os::Win32 => HostOs::Windows,
+        Os::Linux | Os::Unknown => HostOs::Linux,
+    }
+}
+
+/// The folder the OS names for applications' roaming data (Windows: `APPDATA`), read with
+/// `var`; none on an OS that names no such folder in its environment.
+pub fn app_data(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
+    match Os::host() {
+        Os::Win32 => var("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from),
+        Os::Darwin | Os::Linux | Os::Unknown => None,
+    }
+}
+
 /// The processor, named as Node names it (`arm64`, `x64`), which Kyberion's artifact keys use.
 pub fn host_arch() -> &'static str {
     match std::env::consts::ARCH {

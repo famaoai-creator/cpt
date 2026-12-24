@@ -5,7 +5,8 @@ use cpt_companion::pack::{
 };
 use cpt_companion::panel::handle_panel_request;
 use cpt_companion::server::{
-    build_shared_state, handle, parse_desk_reply, read_http_request_from, validate_renderer_plugin_path, Request, Response, ServerConfig, SharedState,
+    build_shared_state, handle, parse_desk_reply, read_http_request, read_http_request_from, validate_renderer_plugin_path, Request, Response, ServerConfig,
+    SharedState,
 };
 use cpt_companion::settings::handle_check_settings;
 use cpt_companion::state::{reduce_snapshot, Locale, SnapshotInput};
@@ -1395,4 +1396,44 @@ fn live_say_refreshes_compartment_state_immediately_after_desk_creates_hold() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["phase"], "held");
     assert_eq!(events[0]["mouth"], 0);
+}
+
+/// The checks come before the body: a request that is not let in is answered on its
+/// headers, and the body it announces is neither waited for nor given room.
+#[test]
+fn a_request_that_is_not_let_in_sends_no_body() {
+    use std::net::{TcpListener, TcpStream};
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let ask = |head: String, body: &'static [u8]| {
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client.write_all(head.as_bytes()).unwrap();
+        client.write_all(body).unwrap();
+        let (mut served, _) = listener.accept().unwrap();
+        served.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let seen = std::cell::Cell::new(false);
+        let permitted = |req: &Request| {
+            seen.set(true);
+            assert!(req.body.is_empty(), "the check sees the headers only");
+            if req.header("x-cpt-companion") == Some("k") {
+                Ok(())
+            } else {
+                Err(Response { status: 401, content_type: "text/plain", body: Vec::new(), csp: "" })
+            }
+        };
+        let started = std::time::Instant::now();
+        let read = read_http_request(&mut served, &permitted);
+        assert!(seen.get() && started.elapsed() < std::time::Duration::from_secs(4), "the body was waited for");
+        drop(client);
+        read.map(|r| (r.method, r.body)).map_err(|r| r.status)
+    };
+    let head = |extra: &str, len: usize| format!("POST /api/say HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{extra}Content-Length: {len}\r\n\r\n");
+    // No key: refused at once, though the megabyte it announces never comes.
+    assert_eq!(ask(head("", 1 << 20), b"").unwrap_err(), 401);
+    assert_eq!(ask(head("X-Cpt-Companion: k\r\n", 2), b"{}").unwrap(), ("POST".to_owned(), b"{}".to_vec()));
+    // Let in, and longer than its path may be.
+    assert_eq!(ask(head("X-Cpt-Companion: k\r\n", 64 << 20), b"").unwrap_err(), 413);
+    // A GET carries no body.
+    let get = format!("GET /api/info HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Cpt-Companion: k\r\nContent-Length: 2\r\n\r\n");
+    assert_eq!(ask(get, b"{}").unwrap_err(), 413);
 }

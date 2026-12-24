@@ -101,7 +101,7 @@ cpt which <path>                          # 所属と処理ポリシー
 cpt check [--as <id>] <read|write> <path> # 可否（拒否なら exit 1）
 cpt policy <path>...                      # 複数の入力をまとめて処理するときの、最も厳しい条件
 cpt hook <agent>                           # エージェントのフック（cpt hook llm <接続名> も）
-cpt help                                  # コマンドの一覧（cpt --version で版）
+cpt help                                  # コマンドの一覧（cpt --version で版と、ビルド元のコミット）
 ```
 
 - JSON を出すコマンドは、どれも `schema` に形の名前を入れます（`cpt.sessions/1` など。一覧を返すものは `items` に入れます）。

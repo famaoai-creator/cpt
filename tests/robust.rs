@@ -135,6 +135,10 @@ fn the_command_line_helps_and_says_what_went_wrong() {
     assert!(String::from_utf8_lossy(&help.stdout).contains("Outside sessions"));
     let v = cpt(&["--version"], &root);
     assert!(v.status.success() && String::from_utf8_lossy(&v.stdout).starts_with("cpt "));
+    // It says the commit it was built from: hex digits, or `unknown` for a build without git.
+    let said = String::from_utf8_lossy(&v.stdout).trim().to_owned();
+    let commit = said.strip_suffix(')').and_then(|s| s.rsplit_once(" (commit ")).map(|(_, c)| c.to_owned()).unwrap_or_default();
+    assert!(commit == "unknown" || (commit.len() >= 7 && commit.bytes().all(|b| b.is_ascii_hexdigit())), "{said}");
 
     let wrong = cpt(&["stop", "r1"], &root);
     assert_eq!(wrong.status.code(), Some(2));

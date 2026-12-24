@@ -793,6 +793,7 @@ dependencies = [
 name = "cpt-bundle-put-folder"
 version = "0.1.0"
 dependencies = [
+ "cpt-client",
  "serde_json",
 ]
 

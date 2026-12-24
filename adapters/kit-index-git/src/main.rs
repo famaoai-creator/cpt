@@ -144,7 +144,9 @@ fn show(mirror: &Path, commit: &str, path: &str) -> Result<Vec<u8>, String> {
 
 fn run() -> Result<Option<(String, Value)>, String> {
     let file = std::env::args_os().last().ok_or("no request file")?;
-    let req: Value = serde_json::from_slice(&fs::read(&file).map_err(|e| format!("the request: {e}"))?).map_err(|e| format!("the request: {e}"))?;
+    // A request is a few names and paths.
+    let req = cpt_client::files::read_file_at_most(Path::new(&file), 1 << 20).map_err(|e| format!("the request: {e}"))?;
+    let req: Value = serde_json::from_slice(&req).map_err(|e| format!("the request: {e}"))?;
     if req["schema"] != SCHEMA {
         return Err(format!("not a {SCHEMA} request"));
     }

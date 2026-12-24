@@ -18,6 +18,7 @@
 //!
 //! It only carries bytes: it decides nothing.
 
+use cpt_client::files;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,34 +39,26 @@ fn main() {
     println!("{answer}");
 }
 
-/// A plain relative path piece (`meeting-minutes`, `3`): one component, no separators.
+/// The most a request file holds: a few names and paths.
+const MAX_REQUEST: u64 = 1 << 20;
+/// The most a kit's manifest holds.
+const MAX_MANIFEST: u64 = 64 << 20;
+
+/// One plain path piece (`meeting-minutes`): no separators, not `..`.
 fn piece(s: &str) -> Result<&str, String> {
-    if s.is_empty() || s.contains('/') || s.contains('\\') || s == ".." || s == "." {
-        return Err(format!("{s:?} is not one plain path piece"));
+    match files::plain_relative(s) {
+        Ok(p) if p.components().count() == 1 => Ok(s),
+        _ => Err(format!("{s:?} is not one plain path piece")),
     }
-    Ok(s)
 }
 
 fn sha256(bytes: &[u8]) -> String {
     cpt_client::sha256_hex(bytes)
 }
 
-/// Copy the folder `from` to `to` whole: regular files only; a link or a special file does
-/// not travel in a kit.
+/// Copy the folder `from` to `to` whole; a link or a special file does not travel in a kit.
 fn copy(from: &Path, to: &Path) -> Result<(), String> {
-    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    for e in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))?.flatten() {
-        let (src, dst) = (e.path(), to.join(e.file_name()));
-        let t = e.file_type().map_err(|e| format!("{}: {e}", src.display()))?;
-        if t.is_dir() {
-            copy(&src, &dst)?;
-        } else if t.is_file() {
-            fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", dst.display()))?;
-        } else {
-            return Err(format!("{}: links and special files do not travel in a kit", src.display()));
-        }
-    }
-    Ok(())
+    files::copy_tree(from, to).map_err(|e| e.to_string())
 }
 
 /// The artifacts the index holds: `<dir>/kits/<name>/<version>/` with a manifest.json.
@@ -95,14 +88,15 @@ fn entries(dir: &Path) -> Vec<(String, u64, PathBuf)> {
 
 /// The manifest at `dir`, its sha256 and its claims.
 fn manifest(dir: &Path) -> Result<(String, Value), String> {
-    let bytes = fs::read(dir.join("manifest.json")).map_err(|e| format!("{}: {e}", dir.join("manifest.json").display()))?;
+    let bytes = files::read_file_at_most(&dir.join("manifest.json"), MAX_MANIFEST).map_err(|e| e.to_string())?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", dir.join("manifest.json").display()))?;
     Ok((sha256(&bytes), v))
 }
 
 fn run() -> Result<Option<(String, Value)>, String> {
     let file = std::env::args_os().last().ok_or("no request file")?;
-    let req: Value = serde_json::from_slice(&fs::read(&file).map_err(|e| format!("the request: {e}"))?).map_err(|e| format!("the request: {e}"))?;
+    let req = files::read_file_at_most(Path::new(&file), MAX_REQUEST).map_err(|e| format!("the request: {e}"))?;
+    let req: Value = serde_json::from_slice(&req).map_err(|e| format!("the request: {e}"))?;
     if req["schema"] != SCHEMA {
         return Err(format!("not a {SCHEMA} request"));
     }

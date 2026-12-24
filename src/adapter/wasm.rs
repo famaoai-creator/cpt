@@ -94,8 +94,14 @@ impl WasmModule {
 
     /// One request (JSON), in a fresh instance; the answer's `ok`, shaped as `T`.
     pub fn call<T: DeserializeOwned>(&self, request: &impl serde::Serialize) -> Result<T, String> {
-        let req = serde_json::to_vec(request).map_err(|e| e.to_string())?;
-        let v = self.with_instance(|store, inst| {
+        self.call_kind(request).map_err(|f| f.message)
+    }
+
+    /// [`WasmModule::call`], an error answer with the kind the module gave it.
+    fn call_kind<T: DeserializeOwned>(&self, request: &impl serde::Serialize) -> Result<T, wire::Failed> {
+        let plain = |message: String| wire::Failed { message, kind: None };
+        let req = serde_json::to_vec(request).map_err(|e| plain(e.to_string()))?;
+        let read = self.with_instance(|store, inst| {
             let fail = |what: &str, e: &dyn std::fmt::Display| format!("{} {}: {what}: {e}", self.what, self.path.display());
             let memory = inst.get_memory(&*store, "memory").ok_or_else(|| fail("no memory", &"missing export"))?;
             let alloc = inst.get_typed_func::<i32, i32>(&*store, "cpt_alloc").map_err(|e| fail("cpt_alloc", &e))?;
@@ -114,23 +120,38 @@ impl WasmModule {
                 .checked_add(n)
                 .and_then(|end| memory.data(&*store).get(p..end))
                 .ok_or_else(|| fail("reading the answer", &"response outside guest memory"))?;
-            wire::answer(bytes).map_err(|e| format!("{} {}: {e}", self.what, self.path.display()))
-        })?;
-        serde_json::from_value(v).map_err(|e| format!("{} {} answered out of shape: {e}", self.what, self.path.display()))
+            Ok(wire::read(bytes))
+        });
+        let v = read.map_err(plain)?.map_err(|f| wire::Failed { message: format!("{} {}: {}", self.what, self.path.display(), f.message), kind: f.kind })?;
+        serde_json::from_value(v).map_err(|e| plain(format!("{} {} answered out of shape: {e}", self.what, self.path.display())))
     }
 }
 
-/// `true` when the module's own JSON reader does not know a request (the compatibility
-/// signal of the wire), not when the request ran and failed. The module path precedes the
-/// wire error in `e`, so this is a substring test; the variant name makes it exact.
-fn unknown_request(e: &str, variant: &str) -> bool {
+/// Whether a module built before `capabilities` (2026-12-16) says it has no such request.
+/// Such a module cannot say it by kind, only in the words of the JSON reader compiled into
+/// it. Those words are part of its pinned bytes and do not change with cpt or its
+/// dependencies; a module built since reports `capabilities` and is never read this way.
+fn said_unknown_before_capabilities(e: &str, variant: &str) -> bool {
     e.contains(&format!("bad request: unknown variant `{variant}`"))
+}
+
+/// What an optional request came to.
+enum Optional<T> {
+    Answered(T),
+    /// The module does not have the request: not sent, or (a module without `capabilities`)
+    /// answered as unknown.
+    NotHad,
+    /// The module has the request and it failed (a trap, no fuel left, an answer out of shape).
+    Failed(String),
 }
 
 pub struct WasmAdapter {
     m: WasmModule,
     describe: Describe,
     capabilities: Option<Vec<String>>,
+    /// The optional requests that failed where cpt goes on as if the module had nothing to
+    /// say, each said once ([`WasmAdapter::read_as_nothing`]).
+    said: std::sync::Mutex<Vec<&'static str>>,
 }
 
 impl std::fmt::Debug for WasmAdapter {
@@ -151,11 +172,78 @@ impl WasmAdapter {
             .transpose()
             .map_err(|e| format!("invalid adapter capabilities: {e}"))?;
         let describe = serde_json::from_value(value).map_err(|e| format!("adapter {} answered out of shape: {e}", path.display()))?;
-        Ok(Self { m, describe, capabilities })
+        Ok(Self { m, describe, capabilities, said: Default::default() })
     }
 
-    fn supports(&self, name: &str) -> bool {
-        self.capabilities.as_ref().is_none_or(|calls| calls.iter().any(|c| c == name))
+    /// Whether the module has the request `name`, by what it reports: the one decision.
+    /// `None` for a module built before `capabilities`, which is asked and answers for itself.
+    fn has(&self, name: &str) -> Option<bool> {
+        let listed = self.capabilities.as_ref()?;
+        Some(wire::REQUIRED.contains(&name) || wire::BEFORE_THE_LIST.contains(&name) || listed.iter().any(|c| c == name))
+    }
+
+    /// The optional requests this module has and cpt may ask it (for `cpt ext check`).
+    pub fn optional_requests(&self) -> Vec<&'static str> {
+        wire::CAPABILITIES.iter().copied().filter(|name| self.has(name) == Some(true)).collect()
+    }
+
+    /// Ask an optional request.
+    fn optional<T: DeserializeOwned>(&self, request: &Request) -> Optional<T> {
+        let name = request.name();
+        let before_capabilities = match self.has(name) {
+            Some(false) => return Optional::NotHad,
+            Some(true) => false,
+            None => true,
+        };
+        match self.m.call_kind::<T>(request) {
+            Ok(answer) => Optional::Answered(answer),
+            Err(f) if before_capabilities && (f.kind.as_deref() == Some(wire::UNKNOWN_REQUEST) || said_unknown_before_capabilities(&f.message, name)) => {
+                Optional::NotHad
+            }
+            Err(f) => Optional::Failed(f.message),
+        }
+    }
+
+    /// An optional request whose failure cpt can go on without (there is nothing to refuse):
+    /// its answer, or `None`. A failure is not "nothing to say": it is written once per
+    /// request to this process's diagnostics, and `cpt ext check` reports it.
+    fn read_as_nothing<T: DeserializeOwned>(&self, request: &Request) -> Option<T> {
+        match self.optional(request) {
+            Optional::Answered(answer) => Some(answer),
+            Optional::NotHad => None,
+            Optional::Failed(e) => {
+                let name = request.name();
+                let mut said = self.said.lock().unwrap_or_else(|p| p.into_inner());
+                if !said.contains(&name) {
+                    said.push(name);
+                    eprintln!("cpt: the adapter's {name} failed and is read as nothing to say: {e}. Check the module with `cpt ext check`");
+                }
+                None
+            }
+        }
+    }
+
+    /// Ask each optional request the module has once, with a small input, and say which
+    /// fail: what `cpt ext check` shows the module's author before a session meets it.
+    /// Only requests that answer "nothing" for an input they do not know are asked.
+    pub fn failing_optional_requests(&self) -> Vec<String> {
+        let probes = [
+            Request::ExplainFailure { error: String::new() },
+            Request::UsageLimit { error: String::new() },
+            Request::SpilledResult { text: String::new() },
+            Request::TranslateHook { payload: serde_json::json!({}) },
+            Request::Hosted,
+            Request::InstallPaths,
+            Request::HostedAllow { wanted: String::new() },
+            Request::RenderAllow { reason: String::new() },
+        ];
+        let mut out = Vec::new();
+        for probe in probes {
+            if let Optional::Failed(e) = self.optional::<Value>(&probe) {
+                out.push(format!("{}: {e}", probe.name()));
+            }
+        }
+        out
     }
 
     fn legacy_answer(&self, event: &str, answer: &cpt_adapter::HookEventAnswer) -> HookOut {
@@ -194,85 +282,75 @@ impl Adapter for WasmAdapter {
         }
     }
     fn render_allow(&self, reason: &str) -> Option<HookOut> {
-        if !self.supports("render_allow") {
-            return None;
-        }
-        match self.call(&Request::RenderAllow { reason: reason.into() }) {
-            Ok(answer) => answer,
-            Err(e) if self.capabilities.is_none() && unknown_request(&e, "render_allow") => None,
-            Err(e) => {
+        match self.optional(&Request::RenderAllow { reason: reason.into() }) {
+            Optional::Answered(answer) => answer,
+            Optional::NotHad => None,
+            Optional::Failed(e) => {
                 let why = format!("the adapter failed to render approval, refusing: {e}");
                 Some(HookOut { stdout: Some(cpt_adapter::fallback_deny(&why)), stderr: Some(why), exit: 2 })
             }
         }
     }
     fn render_event(&self, event: &str, answer: &cpt_adapter::HookEventAnswer) -> HookOut {
-        if !self.supports("render_event") {
-            return self.legacy_answer(event, answer);
-        }
-        match self.call::<HookOut>(&Request::RenderEvent { event: event.to_owned(), answer: answer.clone() }) {
-            Ok(out) => out,
-            // Only the request's absence means a module built before RenderEvent; any other
-            // failure is the module failing, not a reason to write the answer for it.
-            Err(e) if self.capabilities.is_none() && unknown_request(&e, "render_event") => self.legacy_answer(event, answer),
-            Err(e) => HookOut { stderr: Some(format!("the adapter failed to answer the hook event, refusing: {e}")), exit: 2, ..HookOut::default() },
+        match self.optional::<HookOut>(&Request::RenderEvent { event: event.to_owned(), answer: answer.clone() }) {
+            Optional::Answered(out) => out,
+            // Only the request's absence means a module built before RenderEvent; a failure
+            // is the module failing, not a reason to write the answer for it.
+            Optional::NotHad => self.legacy_answer(event, answer),
+            Optional::Failed(e) => {
+                HookOut { stderr: Some(format!("the adapter failed to answer the hook event, refusing: {e}")), exit: 2, ..HookOut::default() }
+            }
         }
     }
     fn ask(&self, resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {
-        self.call(&Request::Ask { resume: resume.map(str::to_owned) }).ok().flatten()
+        self.read_as_nothing::<Option<(Vec<String>, AskProtocol)>>(&Request::Ask { resume: resume.map(str::to_owned) }).flatten()
     }
     fn usage(&self, source: usize, file: &str, records: &[String]) -> Result<Vec<Usage>, String> {
         self.call(&Request::Usage { source, file: file.to_owned(), records: records.to_vec() })
     }
     fn explain_failure(&self, error: &str) -> Option<String> {
-        self.call(&Request::ExplainFailure { error: error.to_owned() }).ok().flatten()
+        self.read_as_nothing::<Option<String>>(&Request::ExplainFailure { error: error.to_owned() }).flatten()
     }
     fn usage_limit(&self, error: &str) -> Option<cpt_adapter::UsageLimit> {
-        if !self.supports("usage_limit") {
-            return None;
-        }
-        self.call(&Request::UsageLimit { error: error.to_owned() }).ok().flatten()
+        self.read_as_nothing::<Option<cpt_adapter::UsageLimit>>(&Request::UsageLimit { error: error.to_owned() }).flatten()
     }
     fn spilled_result(&self, text: &str) -> Option<String> {
-        self.call(&Request::SpilledResult { text: text.to_owned() }).ok().flatten()
+        self.read_as_nothing::<Option<String>>(&Request::SpilledResult { text: text.to_owned() }).flatten()
     }
     fn translate_hook(&self, payload: &mut Value) {
-        if let Ok(translated) = self.call::<Value>(&Request::TranslateHook { payload: payload.clone() }) {
+        // Left as it came, the hook refuses a payload it cannot read: nothing passes unread.
+        if let Some(translated) = self.read_as_nothing::<Value>(&Request::TranslateHook { payload: payload.clone() }) {
             *payload = translated;
         }
     }
     fn translate_answer(&self, event: &str, out: &mut HookOut) {
-        match self.call::<HookOut>(&Request::TranslateAnswer { event: event.to_owned(), out: out.clone() }) {
-            Ok(translated) => *out = translated,
-            Err(e) if unknown_request(&e, "translate_answer") => {}
-            Err(e) if out.exit != 0 || out.stdout.is_some() => {
+        match self.optional::<HookOut>(&Request::TranslateAnswer { event: event.to_owned(), out: out.clone() }) {
+            Optional::Answered(translated) => *out = translated,
+            Optional::NotHad => {}
+            Optional::Failed(e) if out.exit != 0 || out.stdout.is_some() => {
                 let reason = format!("the adapter failed to answer the hook event, refusing: {e}");
                 *out = HookOut { stdout: Some(cpt_adapter::fallback_deny(&reason)), stderr: Some(reason), exit: 2 };
             }
-            Err(_) => {}
+            Optional::Failed(_) => {}
         }
     }
     fn install_paths(&self) -> Vec<String> {
-        self.call(&Request::InstallPaths).unwrap_or_default()
+        self.read_as_nothing(&Request::InstallPaths).unwrap_or_default()
     }
     fn hosted(&self) -> Option<cpt_adapter::hosted::Hosted> {
-        self.call(&Request::Hosted).ok().flatten()
+        self.read_as_nothing::<Option<cpt_adapter::hosted::Hosted>>(&Request::Hosted).flatten()
     }
     fn hosted_step(&self, op: &cpt_adapter::hosted::Op, so_far: &[Value], run_dir: &str) -> Result<cpt_adapter::hosted::Step, String> {
         self.call(&Request::HostedStep { op: Box::new(op.clone()), so_far: so_far.to_vec(), run_dir: run_dir.to_owned() })
     }
     fn hosted_allow(&self, wanted: &str) -> Option<String> {
-        self.call(&Request::HostedAllow { wanted: wanted.to_owned() }).ok().flatten()
+        self.read_as_nothing::<Option<String>>(&Request::HostedAllow { wanted: wanted.to_owned() }).flatten()
     }
     fn program_version(&self, line: &str) -> Result<(), String> {
-        // A module built before this request cannot say; the built-in adapters can.
-        if !self.supports("program_version") {
-            return Ok(());
-        }
-        match self.call::<()>(&Request::ProgramVersion { line: line.to_owned() }) {
-            Ok(()) => Ok(()),
-            Err(e) if self.capabilities.is_none() && unknown_request(&e, "program_version") => Ok(()),
-            Err(e) => Err(e),
+        // A module without this request cannot say; the built-in adapters can.
+        match self.optional::<()>(&Request::ProgramVersion { line: line.to_owned() }) {
+            Optional::Answered(()) | Optional::NotHad => Ok(()),
+            Optional::Failed(e) => Err(e),
         }
     }
     fn hosted_guard(&self, name: &str, path: &str, home: &str, text: &str) -> Option<String> {
@@ -325,12 +403,10 @@ impl cpt_adapter::driver::Driver for WasmDriver {
 mod unknown_request_tests {
     #[test]
     fn only_the_missing_wire_request_is_compatibility() {
-        assert!(super::unknown_request(
-            "adapter /x.wasm: bad request: unknown variant `program_version`, expected one of `describe` at line 1 column 27",
-            "program_version"
-        ));
-        assert!(!super::unknown_request("adapter /x.wasm: bad request: invalid type: string, expected unit", "program_version"));
-        assert!(!super::unknown_request("adapter /x.wasm: bad request inside the adapter", "program_version"));
-        assert!(!super::unknown_request("adapter /x.wasm: bad request: unknown variant `render_event`", "program_version"));
+        use super::said_unknown_before_capabilities as unknown;
+        assert!(unknown("adapter /x.wasm: bad request: unknown variant `program_version`, expected one of `describe` at line 1 column 27", "program_version"));
+        assert!(!unknown("adapter /x.wasm: bad request: invalid type: string, expected unit", "program_version"));
+        assert!(!unknown("adapter /x.wasm: bad request inside the adapter", "program_version"));
+        assert!(!unknown("adapter /x.wasm: bad request: unknown variant `render_event`", "program_version"));
     }
 }

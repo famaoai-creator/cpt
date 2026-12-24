@@ -1,0 +1,22 @@
+# Weekly pull requests for dependency updates, so a fix for a pinned (`=`) dependency or
+# a pinned action does not wait for someone to look. Each goes through CI like any change.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directories:
+      - /
+      # Not in the workspace: they build for wasm32 and keep lock files of their own.
+      - /adapters/builtin-wasm
+      - /drivers/builtin-wasm
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # Patch releases together; a minor or major release is looked at on its own.
+      patch:
+        update-types: [patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5

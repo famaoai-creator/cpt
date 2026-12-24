@@ -10,7 +10,12 @@ folder = "/path/to/tree/company-a"
 managed_root = "/path/to/tree"
 compartment = "company-a"
 project = "p1"
+# 省けます。cpt-operator が動かすプログラムを待つ秒数です（1〜604800）。
+call_timeout_secs = 300      # 状態の読み取り、計画、承認、提出、停止
+run_timeout_secs = 14400     # `run`（起動。始めたセッションが続くあいだ続きます）
 ```
+
+待つ秒数を過ぎると、cpt-operator は動かしたプログラムを止めてエラーで終わります。そのプログラムが始めたセッションは残ることがあるので、`cpt sessions` で確かめてください。
 
 ```sh
 cargo build --locked --release -p cpt-operator

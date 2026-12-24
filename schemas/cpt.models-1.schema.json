@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.models/1",
   "title": "cpt models result",
-  "description": "Context and output limits of models: set in the config, and built in. Read by projects/console.",
+  "description": "Context and output limits of models: set in the config, built in, and published by the adapters loaded as modules for models no built-in adapter lists. Read by projects/console.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,
@@ -59,6 +59,28 @@
           }
         }
       }
+    },
+    "loaded": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "model"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "context": {
+            "type": "integer"
+          },
+          "output": {
+            "type": "integer"
+          }
+        }
+      },
+      "description": "What adapters loaded as WebAssembly modules publish (Describe::model_limits) for models no built-in adapter lists; looked up after set and builtin."
     }
   }
 }

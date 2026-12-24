@@ -112,6 +112,22 @@ fn installed_from(config: &Path, conns: &crate::connect::Connections) -> Result<
             out.push(json!({ "kind": "pack", "id": n, "file": format!("controls/{n}") }));
         }
     }
+    // The operator's process declarations (a kit's own are in the kit).
+    if let Ok(rd) = std::fs::read_dir(config.join("processes")) {
+        let mut names: Vec<String> =
+            rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_file())).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        for n in names {
+            out.push(json!({ "kind": "process", "id": n, "file": format!("processes/{n}") }));
+        }
+    }
+    for k in crate::kit::list(config) {
+        let name = k["kit"].as_str().unwrap_or_default();
+        out.push(json!({ "kind": "kit", "id": name, "file": format!("{}/{name}/kit.toml", crate::kit::DIR), "version": k["version"], "sha256": k["sha256"] }));
+    }
+    for (id, command) in crate::analyze::declared_solvers(config)? {
+        out.push(json!({ "kind": "proof-solver", "id": id, "command": command, "pinned": false }));
+    }
     if let Ok(rd) = std::fs::read_dir(config.join(crate::runtime::DIR)) {
         let mut names: Vec<String> = rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".json")).collect();
         names.sort();
@@ -152,6 +168,7 @@ pub fn check(config: &Path) -> Result<(Vec<String>, Vec<String>), String> {
     let conns = crate::connect::Connections::load(config)?;
     let items = installed_from(config, &conns)?;
     wrong.extend(crate::adapter::module_errors(config, &conns).map(|e| format!("adapter {e}")));
+    wrong.extend(crate::adapter::module_notes(config, &conns).0.into_iter().map(|e| format!("adapter {e}")));
     for x in items {
         let (kind, id) = (x["kind"].as_str().unwrap_or_default(), x["id"].as_str().unwrap_or_default());
         if kind == "adapter" {
@@ -181,6 +198,12 @@ pub fn check(config: &Path) -> Result<(Vec<String>, Vec<String>), String> {
         }
     }
     Ok((wrong, unpinned))
+}
+
+/// What is worth knowing of the loaded adapters and not wrong: what each publishes that cpt
+/// reads from built-in adapters only (`cpt ext check` shows it under `warnings`).
+pub fn adapter_notes(config: &Path) -> Result<Vec<String>, String> {
+    Ok(crate::adapter::module_notes(config, &crate::connect::Connections::load(config)?).1)
 }
 
 /// Whether the program `prog` (a path, or a name found on PATH) is the one pinned.
