@@ -4,7 +4,8 @@ screenshot or open a memo Work twice. Transcription is M1 (docs/formal/m1_transc
 Two ticks run at once (a schedule and a person's `cpt-playground meeting-tick`, or two
 schedules); each asks cpt for the same meeting slot.
 
-(a) Recording, `cpt capture-audio capture` (src/capture.rs `run`):
+(a) Recording, `cpt capture-audio capture` (src/capture.rs `run`: `Session::device_lock`, then
+    `Session::segment` and `Segment::start`):
     lock:    open + try_lock `capture.lock` (busy: answer busy);
     present: the slot's file exists? (`already-present`);
     record:  the audit's start line, then the device writes the slot's file;

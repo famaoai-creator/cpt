@@ -1,7 +1,7 @@
 """F3: an extension's registration is used only as the person accepted it (sha256 match)
 (src/ext.rs `require`, `accept_file`, `registration_accepted`; src/main.rs `extensions_ok`;
 src/cli/messages.rs `cpt store|dialog|settings`; src/cli/matters.rs `cpt act read --ext`;
-src/capture.rs `run`; src/proposal.rs applying a `cpt ext propose` grant).
+src/capture.rs `run` (`registered_media`); src/proposal.rs applying a `cpt ext propose` grant).
 
 (a) Use. A governed command that runs on its own (not the person at a terminal):
   check:  `extensions_ok` -> `ext::require`: the fingerprint of the operator's files equals
