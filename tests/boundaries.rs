@@ -1591,3 +1591,38 @@ fn rpc_and_document_commands_require_host_capabilities() {
         assert!(call.starts_with("for_protocol("), "RPC variant leaked into the session host");
     }
 }
+
+/// Which OS cpt runs on is asked of `platform` (and what differs per OS is the adapters' and
+/// drivers'), not decided where a feature is written. The few `cfg!` decisions left outside
+/// it are counted, so none is added: put a new one in `src/platform.rs`, or behind an
+/// adapter or a driver.
+#[test]
+fn the_core_decides_the_os_in_platform() {
+    let allowed: BTreeMap<&str, usize> = [("ask.rs", 1), ("boxed.rs", 1), ("life.rs", 1), ("cli/start.rs", 1)].into_iter().collect();
+    let mut counted: BTreeMap<String, usize> = BTreeMap::new();
+    let mut found = Vec::new();
+    for (file, n, line) in core_code() {
+        if file == "platform.rs" {
+            continue;
+        }
+        let decisions = line.matches("cfg!(").filter(|_| ["windows", "unix", "target_os", "target_family"].iter().any(|os| line.contains(os))).count();
+        if decisions > 0 {
+            *counted.entry(file.clone()).or_default() += decisions;
+        }
+        // Where an OS keeps its applications is the registry's to say (cpt_adapter::external_clients).
+        if line.contains("\"/Applications") {
+            found.push(format!("src/{file}:{n}: a path of one OS"));
+        }
+    }
+    for (file, n) in &counted {
+        let most = allowed.get(file.as_str()).copied().unwrap_or(0);
+        if *n > most {
+            found.push(format!("src/{file}: {n} cfg!(<os>) decisions, at most {most}"));
+        }
+    }
+    assert!(found.is_empty(), "the core decides the OS outside src/platform.rs:\n{}", found.join("\n"));
+    assert!(
+        counted.values().sum::<usize>() >= 1 && core_code().iter().any(|(f, _, l)| f == "platform.rs" && l.contains("cfg!(target_os")),
+        "the core's code was not read"
+    );
+}
