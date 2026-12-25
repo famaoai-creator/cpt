@@ -156,6 +156,11 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                 }),
             );
         }
+        ["checkpoint", id] => {
+            let point = serde_json::from_str(&stdin_request("work checkpoint")?).map_err(|_| "expected a checkpoint JSON object")?;
+            work::local_checkpoint(&p, id, point, &by, run.as_deref())?;
+            print_json("cpt.work/1", &json!(work::show(&p, id)?));
+        }
         ["evidence", id, n, args @ ..] => {
             let n: usize = n.parse().map_err(|_| "criterion must be a number")?;
             print_json("cpt.work/1", &serde_json::to_value(work::evidence(&p, id, n, &note_of(args)?, &by)?).map_err(|e| e.to_string())?);
@@ -231,6 +236,7 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
 /// `cpt work list` outside sessions: the works of every compartment (or one), with where
 /// each stands: what waits for the person, for an agent, or for nobody.
 pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError> {
+    let mut planning = false;
     let (mut compartment, mut status, mut dir) = (None, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -238,6 +244,7 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
         match *a {
             "--compartment" => compartment = Some(cpt::CompartmentId::new(val()?)?),
             "--status" => status = Some(val()?),
+            "--planning" => planning = true,
             w if !w.starts_with("--") && dir.is_none() => dir = Some(w),
             _ => return Err(usage_of(&["work", "list"])),
         }
@@ -252,13 +259,14 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
     }
     // The due works a recipe's `daily` keeps back. A policy that cannot be read (its tz
     // names the day) stops the handoffs and says so there: the list still shows the works.
-    let waiting = state_dir().and_then(|s| cpt::handoff::waiting(&root, &s, compartment.as_ref()).ok()).unwrap_or_default();
+    let waiting = state_dir().and_then(|s| cpt::handoff::waiting(&root, &s, compartment.as_ref()).ok());
     let mut items = Vec::new();
     for (c, _) in cpt::run::compartments(&root)? {
         if compartment.as_ref().is_some_and(|o| o != &c) {
             continue;
         }
         let works = cpt::work::load(&root, &c)?;
+        let matters = if planning && works.values().any(|w| w.opened_by.starts_with("matter:")) { cpt::matter::load(&root, &c)? } else { Default::default() };
         // A usage limit of the compartment's agent: until then nothing is handed on by itself.
         let limited = cpt::handoff::limited_until(&works, cpt::clock::now_unix());
         for w in works.values() {
@@ -266,24 +274,23 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
             if status.is_some_and(|s| !standing.matches(s)) {
                 continue;
             }
-            // What keeps a turn that would start by itself from starting now.
-            let review_failed = standing == cpt::work::Standing::Delivered && w.advice.as_ref().is_some_and(|a| a["error"].is_string());
-            let mut waits =
-                waiting.iter().find(|x| x.compartment == c.as_str() && x.work == w.id).map(|x| json!({ "daily": x.daily, "used": x.used, "again": x.again }));
-            if let Some(until) = limited.as_ref().filter(|_| standing == cpt::work::Standing::Due || review_failed) {
-                waits.get_or_insert_with(|| json!({}))["limited_until"] = json!(until);
+            let mut row = cpt::handoff::work_summary(w, waiting.as_deref().unwrap_or_default(), limited.as_deref());
+            if planning {
+                row["daily_wait_known"] = json!(waiting.is_some());
+                row["checkpoint"] = json!(w.checkpoint);
+                if !w.past_attempts.is_empty() {
+                    row["past_attempts"] = json!(w.past_attempts);
+                }
+                row["reworks"] = json!(w.reworks);
+                row["verdict_note"] = json!(w.verdict_note);
+                row["last_review"] = json!(w.notes.iter().rev().find(|n| n.starts_with("verdict ")).map(|n| cpt_client::clip(n, 320)));
+                row["rework_note"] = json!(w.rework_note.as_deref().map(|n| cpt_client::clip(n, 320)));
+                let recipe = w.from.as_ref().and_then(|f| f.recipe.split('@').next());
+                let process = w.opened_by.strip_prefix("matter:").and_then(|m| matters.get(m)).map(|v| v.process.as_str());
+                row["hold_scopes"] = json!(cpt::handoff::work_scopes(&c, w, recipe, process));
             }
-            items.push(json!({
-                "id": format!("{c}:{}", w.id), "compartment": c, "work": w.id, "status": w.status, "stands": standing.word(), "goal": w.goal,
-                "recipe": w.from.as_ref().map(|f| f.recipe.clone()), "round": w.handoffs, "rounds": w.from.as_ref().map(|f| f.rounds),
-                "advice": w.advice.as_ref().map(|a| a["verdict"].clone()), "last_error": w.last_error,
-                "why": w.matter_ended,
-                // What the reviewer still wants of a work whose rounds ran out, so the person can
-                // give it rounds or finish it.
-                "wants": w.rework_note.as_deref().filter(|_| w.rounds_spent()).map(|n| cpt_client::clip(n, 600)),
-                "waits": waits,
-                "next": w.next_action(),
-            }));
+            row["id"] = json!(format!("{c}:{}", w.id));
+            items.push(row);
         }
     }
     print_json("cpt.work-list/2", &json!(items));

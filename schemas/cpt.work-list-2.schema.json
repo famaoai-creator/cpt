@@ -43,6 +43,14 @@
           "status": {
             "type": "string"
           },
+          "past_attempts": {"type": "array", "maxItems": 3, "items": {"type": "object", "required": ["round", "tried", "reason"], "properties": {"round": {"type": "integer", "minimum": 1}, "tried": {"type": "string", "maxLength": 512}, "reason": {"type": "string", "maxLength": 512}}}},
+          "reworks": {"type":"integer","minimum":0},
+          "verdict_note": {"type":["string","null"]},
+          "checkpoint": {"type": ["object", "null"]},
+          "rework_note": {"type": ["string", "null"]},
+          "last_review": {"type": ["string", "null"]},
+          "daily_wait_known": {"type": "boolean"},
+          "hold_scopes": {"type": "array", "items": {"type": "string"}},
           "stands": {
             "type": "string",
             "description": "status, or due / stuck for open work"

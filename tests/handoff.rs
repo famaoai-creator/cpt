@@ -189,22 +189,45 @@ fn stats_tell_each_recipe_version_apart() {
     let a = Fake::new(true);
     t.drop_doc("a.txt", "one");
     t.drop_doc("b.txt", "two");
-    t.run(Pick::Due(3), &a);
     let p = t.place();
+    work::local_checkpoint(&p, "w2", json!({"tried":"read","reason":"pause","next":"draft"}), "person:test", None).unwrap();
+    t.run(Pick::Due(3), &a);
+    assert!(a.seen.lock().unwrap().iter().any(|v| v.2.contains("Prior checkpoint")));
     work::verdict(&p, "w1", Verdict::Accept, "", "person:test").unwrap();
     work::verdict(&p, "w2", Verdict::Rework, "wrong tone", "person:test").unwrap();
+    assert!(t.work("w2").checkpoint.is_none());
+    assert_eq!(t.work("w2").past_attempts[0].tried, "read");
+    assert!(handoff::task_of(&t.work("w2"), true).contains("Previous attempts before rework"));
     t.run(Pick::Due(3), &a);
     work::verdict(&p, "w2", Verdict::Accept, "", "person:test").unwrap();
     // Version 2 of the recipe: what lands from now on opens works of the new version.
     fs::write(t.root.join("company-b/.label.toml"), LABEL.replace("rounds = 2", "rounds = 2\nversion = 2")).unwrap();
     t.drop_doc("c.txt", "three");
     work::open(&p, "by hand", vec![work::Criterion::Ask("ok?".into())], "person:test").unwrap();
+    let reference = [("ref".to_owned(), json!("work:company-b/w1:review"))].into_iter().collect();
+    cpt::life::start_with(&t.root, &p.compartment, "metrics", "claude", 1, reference).unwrap();
+    cpt::life::end(&t.root, "metrics", "other").unwrap();
+    cpt::audit::append(
+        &t.root,
+        &json!({"tool":"cpt run","access":"usage","event":"usage","compartment":"company-b","run":"metrics","llm":"claude",
+        "models":[{"model":"fixture","tokens":cpt::prices::Tokens{ input:20,output:15,cache_read:10,..Default::default() }}]}),
+    )
+    .unwrap();
     let st = handoff::stats(&t.root, None, None).unwrap();
     let row = |r: &str| st.iter().find(|x| x["recipe"] == r).unwrap().clone();
     let v1 = row("reply@1");
+    assert_eq!(v1["timed"], 2);
+    assert_eq!(v1["metered"], 1);
+    assert_eq!(v1["mean_tokens"], 45.0);
+    assert!(v1["mean_seconds"].is_number());
+    assert_eq!(row("reply@2")["timed"], 0);
+    assert!(row("reply@2")["mean_tokens"].is_null());
     assert_eq!((v1["accepted"].clone(), v1["accepted_first_time"].clone(), v1["reworks"].clone()), (json!(2), json!(0.5), json!(1)));
     assert!(v1["review_notes"].to_string().contains("wrong tone"));
     let v2 = row("reply@2");
+    assert_eq!(v1["current_recipe"], false);
+    assert_eq!(v2["current_recipe"], true);
+    assert_eq!(row("(by hand)")["current_recipe"], false);
     assert_eq!((v2["opened"].clone(), v2["due"].clone()), (json!(1), json!(1)), "items that land from now on open works of the new version");
     assert_eq!(row("(by hand)")["opened"], 1);
     // From an audit log line on: only the works opened since (a change compared with before).
@@ -643,6 +666,10 @@ fn a_review_that_failed_is_asked_again_a_bounded_number_of_times() {
     assert_eq!(ran[0].advice.as_ref().unwrap()["verdict"], "ok");
     assert_eq!((t.work("w1").status, t.work("w1").handoffs), (Status::Delivered, 1));
     assert!(t.run(Pick::Due(3), &a).is_empty(), "reviewed: nothing more to ask");
+    work::verdict(&t.place(), "w1", Verdict::Accept, "verified", "person:test").unwrap();
+    let stats = handoff::stats(&t.root, None, None).unwrap();
+    assert_eq!(stats[0]["human_reviews_after_ok"], 1);
+    assert_eq!(stats[0]["human_accepts_after_ok"], 1);
     // A reviewer that always fails is asked three times in all; then the review is the person's.
     let t = tree(&label);
     t.drop_doc("q.txt", "hello");

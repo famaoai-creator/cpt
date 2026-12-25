@@ -293,6 +293,7 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
           [--decision <case>/<E-id>]...    the decisions it rests on (cpt decisions affected)
   cpt work basis <id> <case>/<E-id>...     add decisions a work rests on
   cpt work open ... --ref <source-id> --source-sha256 <sha256>
+  cpt work checkpoint <id>  (JSON on stdin)
   cpt work list | show <id> | evidence <id> <n> [--note <text>] | deliver <id> [--note <text>]
                                            (open answers cpt.work-open/1, deliver cpt.work-deliver/1)
 
@@ -341,7 +342,7 @@ Outside sessions (sessions cannot grant themselves authority):
                                            conversation; cpt delivers what was written (changed files)
   cpt work run [--compartment <c>] [--role <r>] <id>...
                                            hand these open works on (--role: as this role)
-  cpt work list [--compartment <c>] [--status due|stuck|delivered|open|accepted|rejected] [<dir>]
+  cpt work list [--planning] [--compartment <c>] [--status due|stuck|delivered|open|accepted|rejected] [<dir>]
                                            the works of every compartment (or one): where each stands
                                            (due: waits for its agent; stuck: handed on, nothing came;
                                            delivered: waits for your review), its round, the advice,
@@ -1606,6 +1607,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                         "created": g.created,
                         "expires": g.expires,
                         "expires_in_seconds": g.expires.saturating_sub(now_u64),
+                        "renewal":g.renewal(now_u64),
                         "direct_egress_allowed": direct_egress_allowed,
                     })
                 })

@@ -67,6 +67,8 @@
       "type": "object",
       "description": "latest evidence per criterion index"
     },
+    "past_attempts": {"type": "array", "maxItems": 3, "items": {"type": "object", "required": ["round", "tried", "reason"], "properties": {"round": {"type": "integer", "minimum": 1}, "tried": {"type": "string", "maxLength": 512}, "reason": {"type": "string", "maxLength": 512}}}},
+    "checkpoint": {"type": "object", "required": ["reason", "tried", "next"], "properties": {"reason": {"type": "string", "maxLength": 512}, "tried": {"type": "string", "maxLength": 512}, "next": {"type": "string", "maxLength": 512}, "wait_for": {"type": ["string", "null"]}, "deadline": {"type": ["integer", "null"], "minimum": 0, "maximum": 253402300799}, "revisit_at": {"type": ["integer", "null"], "minimum": 0, "maximum": 253402300799}, "priority": {"type": "integer", "minimum": 0, "maximum": 3}, "depends_on": {"type": "array", "maxItems": 16, "items": {"type": "string"}}}},
     "notes": {
       "type": "array",
       "items": {

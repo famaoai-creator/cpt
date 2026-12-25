@@ -4,7 +4,7 @@
 //! Two bridges share one server and one grant:
 //! * **Bridge 2 (scoped tools)**: `read`, `listen`, `list`, `search`, `inspect`,
 //!   `definitions`, `knowledge_health`, `decisions`, `raise_issue`, `propose_decision`,
-//!   `work_*`, and `act_request`. Every returned payload is treated as egress to
+//!   `work_*`, `connector_read`, `connector_close` and `act_request`. Every returned payload is treated as egress to
 //!   `grant.destination` and checked against the compartment label, optional role, and all
 //!   carried origin owners before it leaves cpt.
 //! * **Bridge 1 (confined delegation)**: `delegate` starts a task inside `cpt run` (where
@@ -15,6 +15,8 @@
 //! terminals, talk tools, hosted connectors, label proposals and extension proposals are
 //! never offered here.
 
+mod briefing;
+mod connectors;
 use super::{inspect_bytes, pretty};
 use crate::error::CptError;
 use crate::external::{self, Grant};
@@ -23,6 +25,8 @@ use crate::label::{CompartmentId, Label};
 use crate::origin::{Origin, Source};
 use crate::perceive::{self, Verb};
 use crate::work::{self, Criterion};
+use briefing::Recovery;
+use connectors::Lease;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -41,6 +45,7 @@ struct Live {
     grant: Grant,
     dir: PathBuf,
     label: Label,
+    recovery: std::cell::Cell<Recovery>,
 }
 
 fn read_only_ann() -> Value {
@@ -130,7 +135,7 @@ impl ExternalServer {
             .map(|(_, d)| d)
             .ok_or_else(|| format!("compartment '{}' is not in {}", grant.compartment, grant.root.display()))?;
         let label = crate::label::read(&dir)?;
-        Ok(Live { grant, dir, label })
+        Ok(Live { grant, dir, label, recovery: std::cell::Cell::new(Recovery::Inspect) })
     }
 
     fn actor(g: &Grant) -> String {
@@ -165,8 +170,12 @@ impl ExternalServer {
         match external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, origins) {
             Ok(()) => Ok(()),
             Err(why) => {
+                live.recovery.set(Recovery::Egress);
                 let msg = if live.grant.mode.allows_delegate() {
-                    format!("{why}. Direct tool output cannot be sent to '{}'; use delegate to run the task inside cpt instead", live.grant.destination)
+                    format!(
+                        "{why}. Direct tool output cannot be sent to '{}'; check scope_status and use delegate only if available and not held",
+                        live.grant.destination
+                    )
                 } else {
                     format!("{why}. Direct tool output cannot be sent to '{}'", live.grant.destination)
                 };
@@ -174,6 +183,24 @@ impl ExternalServer {
                 Err(msg)
             }
         }
+    }
+
+    fn hold_reason(&self, live: &Live) -> Result<Option<String>, String> {
+        Ok(crate::autonomy::held(&self.state_dir, &[format!("compartment:{}", live.grant.compartment)])?.map(|h| h.reason))
+    }
+
+    // Recheck on every action, even if a previous resume recommended it.
+    fn require_action(&self, live: &Live, name: &str, access: &str) -> Result<(), String> {
+        let (kind, reason) = if let Some(reason) = self.hold_reason(live)? {
+            (Recovery::Held, format!("compartment '{}' is held ({reason})", live.grant.compartment))
+        } else if name != "delegate" && self.role_read_only(live)? {
+            (Recovery::ReadOnly, format!("this grant's role is read-only and cannot use {name}"))
+        } else {
+            return Ok(());
+        };
+        live.recovery.set(kind);
+        self.audit(live, name, access, false, Some(&reason), json!({}))?;
+        Err(reason)
     }
 
     fn role_read_only(&self, live: &Live) -> Result<bool, String> {
@@ -224,7 +251,7 @@ impl ExternalServer {
                 format!(
                     "External client bridge for compartment '{}' (grant '{}', destination '{}', mode '{}'). \
                      {egress} \
-                     Use scope_status to inspect permissions and do_plan to plan work without changing files. \
+                     Use briefing when listed for a work overview, scope_status to inspect permissions and do_plan to plan work without changing files. \
                      When direct egress is refused and mode allows delegation, use delegate to run tasks inside cpt's confined session; \
                      answers carrying disallowed origins or held by the send filter are withheld. \
                      This bridge never carries person authority (no shell, terminals, talk, label changes, or approvals). \
@@ -244,8 +271,8 @@ impl ExternalServer {
         let live = self.live()?;
         let path = json!({ "type": "string", "description": "file path, relative to the compartment folder or absolute" });
         let id = json!({ "type": "string", "description": "work id, such as w1" });
-        let note = json!({ "type": "string" });
-        let list = json!({ "type": "array", "items": { "type": "string" } });
+        let note = json!({ "type": "string", "maxLength":work::MAX_GOAL_BYTES });
+        let list = json!({ "type": "array", "maxItems":work::MAX_CRITERIA, "items": { "type": "string" } });
         let mut out = vec![
             tool(
                 "scope_status",
@@ -311,7 +338,7 @@ impl ExternalServer {
                 tool(
                     "search",
                     "Bounded literal search within this compartment's visible files. Returns up to 40 snippets if egress to this grant's destination is allowed for the scope and matched files.",
-                    json!({ "path": path, "query": note }),
+                    json!({ "path": path, "query": {"type":"string"} }),
                     &["path", "query"],
                     read_only_ann(),
                 ),
@@ -366,7 +393,9 @@ impl ExternalServer {
                     &["case", "issue", "value", "reason"],
                     local_write_ann(),
                 ),
-                tool("work_list", "List work items in this compartment.", json!({}), &[], read_only_ann()),
+                tool("briefing", "Scope, newest active work, agenda and pending decisions. Filter work only. Default 5 rows.", briefing::filters(), &[], read_only_ann()),
+                tool("resume", "Read a work checkpoint with evidence and next action. Does not start a run.", json!({"id":id,"compact":briefing::compact_option()}), &["id"], read_only_ann()),
+                tool("work_list", "Search work by id or goal. Use limit and offset for pages. Resume before delivery.", briefing::filters(), &[], read_only_ann()),
                 tool("work_show", "Show one work item with its criteria and evidence.", json!({ "id": id }), &["id"], read_only_ann()),
                 tool(
                     "work_open",
@@ -375,10 +404,13 @@ impl ExternalServer {
                     &["goal"],
                     local_write_ann(),
                 ),
+                tool("work_checkpoint", "Save advisory progress on open work. Use Unix seconds. Does not submit or authorize work.",
+                    super::tools::checkpoint_fields(&id),
+                    &["id","checkpoint"],local_write_ann()),
                 tool(
                     "work_evidence",
                     "Record evidence for an artifact criterion (cpt hashes the file itself).",
-                    json!({ "id": id, "criterion": { "type": "integer" }, "note": note }),
+                    json!({ "id": id, "criterion": { "type": "integer", "minimum":0, "maximum":work::MAX_CRITERIA-1 }, "note": note }),
                     &["id", "criterion"],
                     local_write_ann(),
                 ),
@@ -389,13 +421,18 @@ impl ExternalServer {
                     &["id"],
                     local_write_ann(),
                 ),
+                tool("connector_read", "Start or reuse one scoped connector session. Supply the returned session on subsequent reads and act_request. See scope_status.",
+                    json!({"connection":{"type":"string"},"tool":{"type":"string"},"args":{"type":"object"},"session":{"type":"string"}}),
+                    &["connection","tool"],external_action_ann()),
+                tool("connector_close","End the connector session and discard its references.",json!({"session":{"type":"string"}}), &["session"],local_write_ann()),
                 tool(
                     "act_request",
-                    "Request a declared connector write under this compartment's normal policy decision (inline only when a live rule allows; otherwise deferred for review).",
+                    "Request a declared connector write. Session writes need immediate approval. Check outcome and next_action before continuing. Never retry an unknown outcome.",
                     json!({
                         "connection": { "type": "string" },
                         "tool": { "type": "string" },
                         "args": { "type": "object" },
+                        "session": {"type":"string"},
                         "matter": { "type": "string" }
                     }),
                     &["connection", "tool"],
@@ -440,159 +477,192 @@ impl ExternalServer {
         Ok(Value::Array(out))
     }
 
-    fn call(&self, name: &str, a: &Value) -> Result<String, CptError> {
-        let live = self.live()?;
+    fn call(&self, live: &Live, name: &str, a: &Value, lease: Option<&mut Option<Lease>>) -> Result<String, CptError> {
         let (label, phase) = crate::expiry::of(&live.grant.root, &live.grant.compartment)?;
         if name == "scope_status" {
             if !matches!(phase, cpt_core::expiry::Phase::Open | cpt_core::expiry::Phase::Grace) {
+                live.recovery.set(Recovery::Phase);
                 return Err(CptError::refused(format!("compartment '{}' is {} (closed to external tools)", live.grant.compartment, phase.as_str())));
             }
         } else {
-            crate::expiry::allows(&label, phase, crate::expiry::Use::Tool(name)).map_err(CptError::refused)?;
+            crate::expiry::allows(&label, phase, crate::expiry::Use::Tool(name))
+                .inspect_err(|_| live.recovery.set(Recovery::Phase))
+                .map_err(CptError::refused)?;
         }
         let s = |k: &str| a[k].as_str().ok_or_else(|| CptError::usage(format!("missing '{k}'")));
-        let strings =
-            |k: &str| -> Vec<String> { a[k].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
-        // The kind is said where this function decides (a refusal it records, a missing
-        // argument, a tool that is not there); what the tools themselves answer is an `error`.
+        let work_id = || briefing::work_id(a);
+        let work_note = || -> Result<&str, String> {
+            let note = a.get("note").map(|v| v.as_str().ok_or("note must be text")).transpose()?.unwrap_or("");
+            if !note.is_empty() {
+                crate::name::text_check("work note", note, work::MAX_GOAL_BYTES)?;
+            }
+            Ok(note)
+        };
         let answered: Result<String, String> = match name {
-            "scope_status" => self.scope_status(&live, phase),
-            "do_plan" => self.do_plan(&live, a),
+            "scope_status" => self.scope_status(live, phase),
+            "do_plan" => self.do_plan(live, a),
             "delegate" => {
                 if !live.grant.mode.allows_delegate() {
+                    live.recovery.set(Recovery::Mode);
                     let msg = format!("grant '{}' (mode '{}') does not allow delegate", live.grant.id, live.grant.mode.as_str());
-                    let _ = self.audit(&live, "delegate", "delegate", false, Some(&msg), json!({}));
+                    let _ = self.audit(live, "delegate", "delegate", false, Some(&msg), json!({}));
                     return Err(CptError::refused(msg));
                 }
-                self.delegate(&live, a)
+                self.delegate(live, a)
             }
             "read" | "listen" | "list" | "search" | "inspect" | "definitions" | "knowledge_health" | "decisions" | "raise_issue" | "propose_decision"
-            | "work_list" | "work_show" | "work_open" | "work_evidence" | "work_deliver" | "act_request" | "agenda" | "send" => {
+            | "briefing" | "resume" | "work_list" | "work_show" | "work_open" | "work_checkpoint" | "work_evidence" | "work_deliver" | "connector_read"
+            | "connector_close" | "act_request" | "agenda" | "send" => {
                 if !live.grant.mode.allows_tools() {
+                    live.recovery.set(Recovery::Mode);
                     let msg = format!("grant '{}' (mode '{}') does not allow tool '{name}'", live.grant.id, live.grant.mode.as_str());
-                    let _ = self.audit(&live, name, "external-tool", false, Some(&msg), json!({}));
+                    let _ = self.audit(live, name, "external-tool", false, Some(&msg), json!({}));
                     return Err(CptError::refused(msg));
                 }
                 match name {
-                    "read" | "listen" => self.perceive(&live, name, s("path")?),
-                    "list" => self.list(&live, a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
-                    "search" => self.search(&live, s("path")?, s("query")?),
-                    "inspect" => self.inspect(&live, s("path")?),
-                    "definitions" => self.definitions(&live, a),
+                    "read" | "listen" => self.perceive(live, name, s("path")?),
+                    "list" => self.list(live, a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
+                    "search" => self.search(live, s("path")?, s("query")?),
+                    "inspect" => self.inspect(live, s("path")?),
+                    "definitions" => self.definitions(live, a),
                     "knowledge_health" => {
-                        self.require_egress(&live, "knowledge_health", &Origin::new())?;
+                        self.require_egress(live, "knowledge_health", &Origin::new())?;
                         let v = crate::knowledge::health_with_proposals(
                             &live.grant.root,
                             Some(&self.state_dir),
                             std::slice::from_ref(&live.grant.compartment),
                             crate::clock::now_unix(),
                         )?;
-                        self.audit(&live, "knowledge_health", "read", true, None, json!({}))?;
+                        self.audit(live, "knowledge_health", "read", true, None, json!({}))?;
                         Ok(pretty(&v))
                     }
-                    "decisions" => self.decisions(&live, a),
+                    "decisions" => self.decisions(live, a),
                     "raise_issue" => {
-                        if self.role_read_only(&live)? {
-                            let msg = "this grant's role is read-only and cannot raise issues".to_owned();
-                            let _ = self.audit(&live, "raise_issue", "write", false, Some(&msg), json!({}));
-                            return Err(CptError::refused(msg));
-                        }
+                        self.require_action(live, "raise_issue", "write")?;
                         let by = Self::actor(&live.grant);
                         let i =
-                            crate::ledger::raise(&Self::place(&live), s("case")?, s("title")?, a["subject"].as_str(), a["ref"].as_str(), &by, Origin::new())?;
-                        self.audit(&live, "raise_issue", "write", true, None, json!({ "case": s("case")?, "issue": i }))?;
+                            crate::ledger::raise(&Self::place(live), s("case")?, s("title")?, a["subject"].as_str(), a["ref"].as_str(), &by, Origin::new())?;
+                        self.audit(live, "raise_issue", "write", true, None, json!({ "case": s("case")?, "issue": i }))?;
                         Ok(format!("raised {i}"))
                     }
                     "propose_decision" => {
-                        if self.role_read_only(&live)? {
-                            let msg = "this grant's role is read-only and cannot propose decisions".to_owned();
-                            let _ = self.audit(&live, "propose_decision", "write", false, Some(&msg), json!({}));
-                            return Err(CptError::refused(msg));
-                        }
+                        self.require_action(live, "propose_decision", "write")?;
                         let v = match &a["value"] {
                             Value::String(t) => crate::ledger::value(t)?,
                             Value::Null => return Err("missing 'value'".into()),
                             other => crate::ledger::value(&other.to_string())?,
                         };
                         let by = Self::actor(&live.grant);
-                        let id = crate::ledger::propose(&Self::place(&live), s("case")?, s("issue")?, v, Some(s("reason")?), &by, Origin::new())?;
-                        self.audit(&live, "propose_decision", "write", true, None, json!({ "case": s("case")?, "issue": s("issue")?, "proposal": id }))?;
+                        let id = crate::ledger::propose(&Self::place(live), s("case")?, s("issue")?, v, Some(s("reason")?), &by, Origin::new())?;
+                        self.audit(live, "propose_decision", "write", true, None, json!({ "case": s("case")?, "issue": s("issue")?, "proposal": id }))?;
                         Ok(format!("proposed as {id}: it waits for a person or rule"))
                     }
-                    "work_list" => {
-                        self.require_egress(&live, "work_list", &Origin::new())?;
-                        let works = work::load(&live.grant.root, &live.grant.compartment)?;
-                        let rows: Vec<Value> = works.values().map(|w| json!({ "id": w.id, "status": w.status, "goal": w.goal })).collect();
-                        self.audit(&live, "work_list", "read", true, None, json!({}))?;
-                        Ok(pretty(&rows))
-                    }
+                    "briefing" | "resume" | "work_list" => self.work_view(live, phase, name, a),
                     "work_show" => {
-                        self.require_egress(&live, "work_show", &Origin::new())?;
-                        let w = work::show(&Self::place(&live), s("id")?)?;
-                        self.audit(&live, "work_show", "read", true, None, json!({ "work": s("id")? }))?;
+                        self.require_egress(live, "work_show", &Origin::new())?;
+                        let w = work::show(&Self::place(live), work_id()?)?;
+                        let origins = self.work_origins(live, name, &w, None)?;
+                        self.audit(live, "work_show", "read", true, None, json!({ "work": w.id, "derived_from":origins }))?;
                         Ok(pretty(&w))
                     }
                     "work_open" => {
-                        if self.role_read_only(&live)? {
-                            let msg = "this grant's role is read-only and cannot open work items".to_owned();
-                            let _ = self.audit(&live, "work_open", "write", false, Some(&msg), json!({}));
-                            return Err(CptError::refused(msg));
+                        self.require_action(live, "work_open", "write")?;
+                        let strings = |key: &str| -> Result<Vec<String>, String> {
+                            let Some(raw) = a.get(key) else { return Ok(Vec::new()) };
+                            let values = raw.as_array().ok_or_else(|| format!("{key} must be an array of strings"))?;
+                            if values.len() > work::MAX_CRITERIA {
+                                return Err(format!("too many {key}"));
+                            }
+                            values.iter().map(|v| v.as_str().map(str::to_owned).ok_or_else(|| format!("{key} must contain only strings"))).collect()
+                        };
+                        let artifacts = strings("artifacts")?;
+                        let checks = strings("checks")?;
+                        let asks = strings("asks")?;
+                        // A conflict can disclose the id of an existing Work.
+                        if !artifacts.is_empty() {
+                            self.require_egress(live, name, &Origin::new())?;
                         }
-                        let artifacts = strings("artifacts");
                         for art in &artifacts {
+                            if art.len() > work::MAX_CRITERION_BYTES || !crate::name::line_ok(art, work::MAX_CRITERION_BYTES) {
+                                return Err("invalid artifact path".into());
+                            }
                             let target = crate::locate::locate(Path::new(art), &live.dir)?;
-                            if !self.role_allows_write(&live, &target.path)? {
+                            if !self.role_allows_write(live, &target.path)? {
                                 let msg = format!("role does not allow writing {}", target.path.display());
-                                let _ = self.audit(&live, "work_open", "write", false, Some(&msg), json!({}));
+                                let _ = self.audit(live, "work_open", "write", false, Some(&msg), json!({}));
                                 return Err(CptError::refused(msg));
                             }
                         }
                         let mut c: Vec<Criterion> = artifacts.into_iter().map(|p| Criterion::Artifact(p.into())).collect();
-                        c.extend(strings("checks").into_iter().map(Criterion::Check));
-                        c.extend(strings("asks").into_iter().map(Criterion::Ask));
+                        c.extend(checks.into_iter().map(Criterion::Check));
+                        c.extend(asks.into_iter().map(Criterion::Ask));
                         let by = Self::actor(&live.grant);
-                        let id = work::open(&Self::place(&live), s("goal")?, c, &by)?;
-                        self.audit(&live, "work_open", "write", true, None, json!({ "work": id }))?;
+                        let id = work::open(&Self::place(live), s("goal")?, c, &by)?;
+                        self.audit(live, "work_open", "write", true, None, json!({ "work": id }))?;
                         Ok(format!("opened {id}"))
                     }
+                    "work_checkpoint" => {
+                        self.require_action(live, name, "write")?;
+                        self.require_egress(live, name, &Origin::new())?;
+                        let id = work_id()?;
+                        let mut origins = Origin::new();
+                        work::checkpoint(&Self::place(live), id, a["checkpoint"].clone(), &Self::actor(&live.grant), |w| {
+                            origins = self.work_origins(live, name, w, None)?;
+                            live.recovery.set(Recovery::CheckWork);
+                            Ok(())
+                        })?;
+                        self.audit(live, name, "write", true, None, json!({"work":id,"derived_from":origins}))?;
+                        Ok(pretty(&json!({"id":id,"saved":true})))
+                    }
                     "work_evidence" => {
-                        if self.role_read_only(&live)? {
-                            let msg = "this grant's role is read-only and cannot record work evidence".to_owned();
-                            let _ = self.audit(&live, "work_evidence", "write", false, Some(&msg), json!({}));
-                            return Err(CptError::refused(msg));
-                        }
-                        let id = s("id")?;
-                        let i = a["criterion"].as_u64().ok_or("missing 'criterion'")? as usize;
-                        let place = Self::place(&live);
+                        self.require_action(live, "work_evidence", "write")?;
+                        self.require_egress(live, name, &Origin::new())?;
+                        let id = work_id()?;
+                        let i = a["criterion"]
+                            .as_u64()
+                            .and_then(|i| usize::try_from(i).ok())
+                            .filter(|i| *i < work::MAX_CRITERIA)
+                            .ok_or("invalid criterion index")?;
+                        let place = Self::place(live);
                         let shown = work::show(&place, id)?;
-                        if let Some(Criterion::Artifact(p)) = shown.criteria.get(i) {
-                            let target = crate::locate::locate(p, &live.dir)?;
-                            if !self.role_allows_write(&live, &target.path)? {
-                                let msg = format!("role does not allow writing {}", target.path.display());
-                                let _ = self.audit(&live, "work_evidence", "write", false, Some(&msg), json!({ "work": id, "criterion": i }));
+                        if let Some(Criterion::Artifact(path)) = shown.criteria.get(i) {
+                            if !self.role_allows_write(live, &crate::locate::locate(path, &live.dir)?.path)? {
+                                let msg = "role does not allow writing this artifact";
+                                self.audit(live, name, "write", false, Some(msg), json!({"work":id,"criterion":i}))?;
                                 return Err(CptError::refused(msg));
                             }
                         }
-                        let by = Self::actor(&live.grant);
-                        let e = work::evidence(&place, id, i, a["note"].as_str().unwrap_or(""), &by)?;
-                        self.audit(&live, "work_evidence", "write", true, None, json!({ "work": id, "criterion": i }))?;
+                        let mut origins = Origin::new();
+                        let e = work::evidence_checked(&place, id, i, work_note()?, &Self::actor(&live.grant), |w, ev| {
+                            origins = self.work_origins(live, name, w, ev.sha256.as_deref().map(|hash| (i, hash)))?;
+                            Ok(())
+                        })?;
+                        self.audit(live, name, "write", true, None, json!({"work":id,"criterion":i,"derived_from":origins}))?;
                         Ok(pretty(&e))
                     }
                     "work_deliver" => {
-                        if self.role_read_only(&live)? {
-                            let msg = "this grant's role is read-only and cannot deliver work".to_owned();
-                            let _ = self.audit(&live, "work_deliver", "write", false, Some(&msg), json!({}));
-                            return Err(CptError::refused(msg));
-                        }
-                        let id = s("id")?;
-                        let by = Self::actor(&live.grant);
-                        work::deliver(&Self::place(&live), id, a["note"].as_str().unwrap_or(""), &by)?;
-                        self.audit(&live, "work_deliver", "write", true, None, json!({ "work": id }))?;
-                        Ok(format!("{id} delivered; a person reviews it with: cpt work review {id}"))
+                        self.require_action(live, "work_deliver", "write")?;
+                        self.require_egress(live, name, &Origin::new())?;
+                        let id = work_id()?;
+                        let mut origins = Origin::new();
+                        work::deliver_checked(&Self::place(live), id, work_note()?, &Self::actor(&live.grant), |w| {
+                            origins = self.work_origins(live, name, w, None)?;
+                            live.recovery.set(Recovery::CheckWork);
+                            Ok(())
+                        })?;
+                        live.recovery.set(Recovery::Inspect);
+                        self.audit(live, name, "write", true, None, json!({"work":id,"derived_from":origins}))?;
+                        Ok(format!("{id} delivered for independent review by a person or rule"))
                     }
-                    "act_request" => self.act_request(&live, a),
-                    "agenda" => self.agenda(&live, a),
-                    "send" => self.send(&live, a),
+                    "connector_close" => {
+                        self.require_action(live, name, "act")?;
+                        let closed = connectors::close(lease, a)?;
+                        self.audit(live, name, "act", true, None, json!({}))?;
+                        Ok(closed)
+                    }
+                    "connector_read" | "act_request" => self.connector(live, name, a, lease),
+                    "agenda" => self.agenda(live, a),
+                    "send" => self.send(live, a),
                     _ => unreachable!(),
                 }
             }
@@ -602,36 +672,39 @@ impl ExternalServer {
     }
 
     fn scope_status(&self, live: &Live, phase: cpt_core::expiry::Phase) -> Result<String, String> {
-        let egress = external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, &Origin::new());
-        let delegate_llms =
-            if live.grant.mode.allows_delegate() { self.delegate_llms(live, live.grant.role.as_deref()).unwrap_or_default() } else { Vec::new() };
-        let expiry_notice = crate::clock::today(&live.grant.root).ok().and_then(|today| crate::expiry::notice(&live.label, &today));
-        let held = crate::autonomy::held(&self.state_dir, &[format!("compartment:{}", live.grant.compartment)])?.map(|h| h.reason);
-        let read_only_role = self.role_read_only(live).unwrap_or(false);
-        let now_u64 = u64::try_from(crate::clock::now_unix()).unwrap_or(0);
-        let channels: Vec<&String> = live.label.channel.keys().collect();
-        let (skill, skill_sha256, _) = bundled_skill_entry();
+        let scope = self.scope(live, phase, false)?;
         self.audit(live, "scope_status", "read", true, None, json!({}))?;
-        Ok(pretty(&json!({
-            "grant": live.grant.id,
-            "compartment": live.grant.compartment,
-            "destination": live.grant.destination,
-            "role": live.grant.role,
-            "mode": live.grant.mode.as_str(),
-            "phase": phase.as_str(),
-            "held": held,
-            "read_only_role": read_only_role,
-            "expires": live.grant.expires,
-            "expires_in_seconds": live.grant.expires.saturating_sub(now_u64),
-            "channels": channels,
-            "direct_egress_allowed": egress.is_ok(),
-            "direct_egress_reason": egress.err(),
-            "delegate_allowed": live.grant.mode.allows_delegate(),
-            "delegate_llms": delegate_llms,
-            "expiry_notice": expiry_notice,
-            "skill_uri": skill.uri,
-            "skill_sha256": skill_sha256,
-        })))
+        Ok(pretty(&scope))
+    }
+
+    fn scope(&self, live: &Live, phase: cpt_core::expiry::Phase, compact: bool) -> Result<Value, String> {
+        let g = &live.grant;
+        let egress = external::check_destination(&g.root, &live.label, g.role.as_deref(), &g.destination, &Origin::new());
+        let now = u64::try_from(crate::clock::now_unix()).unwrap_or(0);
+        let mut scope = json!({
+            "compartment":g.compartment,"destination":g.destination,"role":g.role,"mode":g.mode.as_str(),
+            "phase":phase.as_str(),"held":self.hold_reason(live)?,"read_only_role":self.role_read_only(live)?,
+            "expires_in_seconds":g.expires.saturating_sub(now),"direct_egress_allowed":egress.is_ok(),
+            "delegate_allowed":g.mode.allows_delegate()
+        });
+        if let Some(renewal) = g.renewal(now) {
+            scope["renewal"] = renewal;
+        }
+        if !compact {
+            let (skill, skill_sha256, _) = bundled_skill_entry();
+            scope["grant"] = json!(g.id);
+            scope["expires"] = json!(g.expires);
+            scope["channels"] = json!(live.label.channel.keys().collect::<Vec<_>>());
+            if g.mode.allows_tools() && egress.is_ok() {
+                scope["capabilities"] = self.capabilities(live, phase, scope["held"].is_null() && scope["read_only_role"] == false)?;
+            }
+            scope["direct_egress_reason"] = json!(egress.err());
+            scope["delegate_llms"] = json!(if g.mode.allows_delegate() { self.delegate_llms(live, g.role.as_deref()).unwrap_or_default() } else { Vec::new() });
+            scope["expiry_notice"] = json!(crate::clock::today(&g.root).ok().and_then(|today| crate::expiry::notice(&live.label, &today)));
+            scope["skill_uri"] = json!(skill.uri);
+            scope["skill_sha256"] = json!(skill_sha256);
+        }
+        Ok(scope)
     }
 
     fn do_plan(&self, live: &Live, a: &Value) -> Result<String, String> {
@@ -686,11 +759,7 @@ impl ExternalServer {
             return Err(format!("task must be non-empty and at most {} KiB", MAX_DELEGATE_TASK_BYTES >> 10));
         }
         let me = &live.grant.compartment;
-        if let Some(h) = crate::autonomy::held(&self.state_dir, &[format!("compartment:{me}")])? {
-            let msg = format!("compartment '{me}' is held ({})", h.reason);
-            let _ = self.audit(live, "delegate", "delegate", false, Some(&msg), json!({}));
-            return Err(msg);
-        }
+        self.require_action(live, "delegate", "delegate")?;
         let requested_role = a["role"].as_str().filter(|r| !r.is_empty());
         let effective_role = match (&live.grant.role, requested_role) {
             (Some(gr), Some(req)) if gr != req => {
@@ -1030,61 +1099,6 @@ impl ExternalServer {
         }
     }
 
-    fn act_request(&self, live: &Live, a: &Value) -> Result<String, String> {
-        if self.role_read_only(live)? {
-            let msg = "this grant's role is read-only and cannot request connector writes".to_owned();
-            let _ = self.audit(live, "act_request", "act", false, Some(&msg), json!({}));
-            return Err(msg);
-        }
-        let config = self.config_dir.as_deref().ok_or("cpt mcp --external needs its config dir")?;
-        let connection = a["connection"].as_str().ok_or("missing 'connection'")?;
-        let tool_name = a["tool"].as_str().ok_or("missing 'tool'")?;
-        let args = match &a["args"] {
-            Value::Null => json!({}),
-            Value::Object(_) => a["args"].clone(),
-            _ => return Err("'args' must be an object".into()),
-        };
-        if !live.label.allow.iter().any(|x| crate::label::covers(x, connection)) {
-            let msg = format!("compartment '{}' does not allow connection '{connection}'", live.grant.compartment);
-            let _ = self.audit(live, "act_request", "act", false, Some(&msg), json!({ "connection": connection, "target_tool": tool_name }));
-            return Err(msg);
-        }
-        if let Some(r) = &live.grant.role {
-            if !live.label.role(r)?.allows(connection, false) {
-                let msg = format!("role '{r}' does not allow connection '{connection}'");
-                let _ = self.audit(live, "act_request", "act", false, Some(&msg), json!({ "connection": connection, "target_tool": tool_name }));
-                return Err(msg);
-            }
-        }
-        let effect = crate::act::declared(config, connection, tool_name)?;
-        let by = Self::actor(&live.grant);
-        let mut res = crate::act::request_now(crate::act::Request {
-            root: &live.grant.root,
-            config,
-            state: &self.state_dir,
-            compartment: &live.grant.compartment,
-            run: None,
-            connection,
-            tool: tool_name,
-            args: &args,
-            effect,
-            matter: a["matter"].as_str().filter(|m| !m.is_empty()),
-            derived_from: Origin::new(),
-            by: &by,
-            now: crate::clock::now_unix(),
-        })?;
-        if res.get("answer").is_some_and(|v| !v.is_null())
-            && external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, &Origin::new()).is_err()
-        {
-            if let Some(obj) = res.as_object_mut() {
-                obj.remove("answer");
-                obj.insert("answer_withheld".into(), json!(true));
-            }
-        }
-        self.audit(live, "act_request", "act", true, None, json!({ "connection": connection, "target_tool": tool_name }))?;
-        Ok(pretty(&res))
-    }
-
     fn agenda(&self, live: &Live, a: &Value) -> Result<String, String> {
         self.require_egress(live, "agenda", &Origin::new())?;
         let closed = a["all"].as_bool().unwrap_or(false);
@@ -1098,11 +1112,7 @@ impl ExternalServer {
     }
 
     fn send(&self, live: &Live, a: &Value) -> Result<String, String> {
-        if self.role_read_only(live)? {
-            let msg = "this grant's role is read-only and cannot draft outbound messages".to_owned();
-            let _ = self.audit(live, "send", "send", false, Some(&msg), json!({}));
-            return Err(msg);
-        }
+        self.require_action(live, "send", "send")?;
         let channel = a["channel"].as_str().ok_or("missing 'channel'")?;
         let to = a["to"].as_str().ok_or("missing 'to'")?;
         let me = &live.grant.compartment;
@@ -1149,6 +1159,10 @@ impl ExternalServer {
 
     /// Answer one JSON-RPC message; `None` for notifications.
     pub fn handle(&self, msg: &Value) -> Option<Value> {
+        self.dispatch(msg, None)
+    }
+
+    fn dispatch(&self, msg: &Value, lease: Option<&mut Option<Lease>>) -> Option<Value> {
         let id = msg.get("id")?.clone();
         let is_modern = match cpt_adapter::mcp::validate_modern_meta(msg) {
             Ok(m) => m,
@@ -1280,8 +1294,24 @@ impl ExternalServer {
                     let g = self.live().ok()?.grant;
                     Some((g.root, json!({ "grant": g.id, "destination": g.destination, "compartment": g.compartment, "role": g.role })))
                 };
-                let r = super::guarded(name, who, || self.call(name, args));
-                Ok(with_modern_meta(r.map(|text| cpt_adapter::mcp::tool_text(&text)).unwrap_or_else(|failed| failed), is_modern, false))
+                let mut recovery = None;
+                let r = super::guarded(name, who, || {
+                    let live = self.live().inspect_err(|_| recovery = Some(Recovery::Unavailable.details(None)))?;
+                    self.call(&live, name, args, lease).map_err(|error| {
+                        recovery = Some(self.recovery(&live, name, args));
+                        match live.recovery.get() {
+                            Recovery::Held | Recovery::ReadOnly | Recovery::Egress => CptError::refused(error.message),
+                            _ => error,
+                        }
+                    })
+                });
+                let result = r.map(|text| cpt_adapter::mcp::tool_text(&text)).unwrap_or_else(|mut failed| {
+                    if let Some(details) = recovery {
+                        failed["structuredContent"] = details;
+                    }
+                    failed
+                });
+                Ok(with_modern_meta(result, is_modern, false))
             }
             m => Err(json!({ "code": -32601, "message": format!("method not found: {m}") })),
         };
@@ -1295,18 +1325,37 @@ impl ExternalServer {
     pub fn serve(&self) -> Result<(), String> {
         let mut input = crate::stdio_rpc::Reader::stdin();
         let mut out = std::io::stdout().lock();
+        let mut lease: Option<Lease> = None;
         loop {
-            let line = match input.wait() {
+            let incoming = match &lease {
+                Some(active) => input.next(active.until.min(std::time::Instant::now() + Duration::from_secs(5))),
+                None => input.wait(),
+            };
+            let line = match incoming {
+                Err(crate::stdio_rpc::Failure::Late) => {
+                    if lease.as_ref().is_some_and(|s| !s.valid(self)) {
+                        lease = None;
+                    }
+                    continue;
+                }
                 Ok(l) => l,
                 Err(crate::stdio_rpc::Failure::Ended) => break,
                 Err(f) => return Err(f.input_text()),
             };
+            if lease.as_ref().is_some_and(|s| !s.valid(self)) {
+                lease = None;
+            }
             let line = String::from_utf8(line).map_err(|_| "standard input is not UTF-8 text".to_owned())?;
             if line.trim().is_empty() {
                 continue;
             }
             let reply = match cpt_adapter::mcp::message(line.as_bytes()) {
-                Ok(msg) => self.handle(&msg),
+                Ok(msg) => {
+                    if msg["method"] == "initialize" {
+                        lease = None;
+                    }
+                    self.dispatch(&msg, Some(&mut lease))
+                }
                 Err(unclassified) => {
                     Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": unclassified.code(), "message": unclassified.to_string() } }))
                 }

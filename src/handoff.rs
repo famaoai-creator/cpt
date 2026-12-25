@@ -263,14 +263,26 @@ fn next_day(policy: &crate::autonomy::Policy, now: i64) -> i64 {
 /// The scopes a hold may stop a work's automatic handoff by: its compartment and its
 /// recipe, and, for a work a matter opened, that matter and its process.
 fn hold_scopes(root: &Path, c: &CompartmentId, w: &Work, recipe: &str) -> Result<Vec<String>, String> {
-    let mut s = vec![format!("compartment:{c}"), format!("recipe:{c}/{recipe}")];
+    let process = match w.opened_by.strip_prefix("matter:") {
+        Some(m) => crate::matter::context(root, c, m)?.map(|(process, ..)| process),
+        None => None,
+    };
+    Ok(work_scopes(c, w, Some(recipe), process.as_deref()))
+}
+
+/// Batch views can resolve all matter processes from a single snapshot.
+pub fn work_scopes(c: &CompartmentId, w: &Work, recipe: Option<&str>, process: Option<&str>) -> Vec<String> {
+    let mut s = vec![format!("compartment:{c}")];
+    if let Some(recipe) = recipe {
+        s.push(format!("recipe:{c}/{recipe}"));
+    }
     if let Some(m) = w.opened_by.strip_prefix("matter:") {
-        if let Some((process, ..)) = crate::matter::context(root, c, m)? {
+        if let Some(process) = process {
             s.push(format!("process:{c}/{process}"));
         }
         s.push(format!("matter:{c}/{m}"));
     }
-    Ok(s)
+    s
 }
 
 /// The due works a recipe's `daily` keeps back now, with the count and when it starts
@@ -298,6 +310,30 @@ pub fn waiting_with(root: &Path, state: &Path, only: Option<&CompartmentId>, pol
         }
     }
     Ok(out)
+}
+
+/// Shared work list projection. The CLI qualifies the local id across compartments.
+pub fn work_summary(w: &Work, waiting: &[Waiting], limited: Option<&str>) -> Value {
+    let c = &w.compartment;
+    let standing = w.standing();
+    // What keeps a turn that would start by itself from starting now.
+    let review_failed = standing == work::Standing::Delivered && w.advice.as_ref().is_some_and(|a| a["error"].is_string());
+    let mut waits =
+        waiting.iter().find(|x| x.compartment == c.as_str() && x.work == w.id).map(|x| json!({ "daily": x.daily, "used": x.used, "again": x.again }));
+    if let Some(until) = limited.as_ref().filter(|_| standing == work::Standing::Due || review_failed) {
+        waits.get_or_insert_with(|| json!({}))["limited_until"] = json!(until);
+    }
+    json!({
+        "id": w.id, "compartment": c, "work": w.id, "status": w.status, "stands": standing.word(), "goal": w.goal,
+        "recipe": w.from.as_ref().map(|f| f.recipe.clone()), "round": w.handoffs, "rounds": w.from.as_ref().map(|f| f.rounds),
+        "advice": w.advice.as_ref().map(|a| a["verdict"].clone()), "last_error": w.last_error,
+        "why": w.matter_ended,
+        // What the reviewer still wants of a work whose rounds ran out, so the person can
+        // give it rounds or finish it.
+        "wants": w.rework_note.as_deref().filter(|_| w.rounds_spent()).map(|n| cpt_client::clip(n, 600)),
+        "waits": waits,
+        "next": w.next_action(),
+    })
 }
 
 /// What a run does for one work.
@@ -933,8 +969,26 @@ fn settle(place: &Place, id: &str, before: &[Option<String>], by: &str) -> Resul
 /// its role's instructions. `since`: only works opened at or after that audit log line (as
 /// `cpt audit show` and `follow` number them), to compare before and after a change.
 pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> Result<Vec<Value>, String> {
+    let usage = crate::usage::report(root, None, &["compartment", "work"], None, None)?;
+    stats_with_usage(root, only, since, &usage)
+}
+
+pub(crate) fn stats_with_usage(root: &Path, only: Option<&CompartmentId>, since: Option<u64>, usage: &[crate::usage::Row]) -> Result<Vec<Value>, String> {
+    let tokens: BTreeMap<_, _> = usage
+        .iter()
+        .filter_map(|r| {
+            let total = r.tokens.all_input().saturating_add(r.tokens.output);
+            Some(((r.key.get("compartment")?.as_str(), r.key.get("work")?.as_str()), total))
+        })
+        .collect();
     #[derive(Default)]
     struct S {
+        seconds: u64,
+        timed: u32,
+        tokens: u64,
+        metered: u32,
+        human_reviews: u64,
+        human_accepts: u64,
         opened: u32,
         open: u32,
         due: u32,
@@ -957,6 +1011,19 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> R
             let key = w.from.as_ref().map(|f| f.recipe.clone()).unwrap_or_else(|| "(by hand)".into());
             let s = by.entry(key).or_default();
             s.opened += 1;
+            s.human_reviews += u64::from(w.human_reviews);
+            s.human_accepts += u64::from(w.human_accepts);
+            if matches!(w.status, Status::Accepted | Status::Rejected) {
+                if let Some((start, end)) = w.opened_at.zip(w.decided_at).filter(|(a, b)| b >= a) {
+                    s.seconds = s.seconds.saturating_add((end - start) as u64);
+                    s.timed += 1;
+                }
+                let key = format!("{}/{}", c.id, w.id);
+                if let Some(&n) = tokens.get(&(c.id.as_str(), key.as_str())).filter(|n| **n > 0) {
+                    s.tokens = s.tokens.saturating_add(n);
+                    s.metered += 1;
+                }
+            }
             s.reworks += w.reworks;
             s.handoffs += w.handoffs;
             s.failed_handoffs += u32::from(w.last_error.is_some());
@@ -985,15 +1052,21 @@ pub fn stats(root: &Path, only: Option<&CompartmentId>, since: Option<u64>) -> R
             }
         }
         for (recipe, s) in by {
+            let current_recipe =
+                recipe.split_once('@').is_some_and(|(name, version)| c.label.recipe.get(name).is_some_and(|r| version == r.version.to_string()));
             let decided = s.accepted + s.rejected;
             let rate = |n: u32| if decided == 0 { Value::Null } else { json!((n as f64 / decided as f64 * 100.0).round() / 100.0) };
             let skip = s.notes.len().saturating_sub(10);
             rows.push(json!({
-                "compartment": c.id, "recipe": recipe, "opened": s.opened, "open": s.open, "due": s.due,
+                "compartment": c.id, "recipe": recipe, "current_recipe": current_recipe, "opened": s.opened, "open": s.open, "due": s.due,
                 "delivered": s.delivered, "waiting_review": s.delivered, "accepted": s.accepted, "rejected": s.rejected,
                 "accepted_first_time": rate(s.first_time), "accepted_share": rate(s.accepted),
                 "reworks": s.reworks, "handoffs": s.handoffs, "handoffs_failed_last": s.failed_handoffs,
                 "stuck": s.stuck, "review_notes": s.notes[skip..],
+                "timed":s.timed,"metered":s.metered,
+                "mean_seconds":(s.timed>0).then(||s.seconds as f64/f64::from(s.timed)),
+                "mean_tokens":(s.metered>0).then(||s.tokens as f64/f64::from(s.metered)),
+                "human_reviews_after_ok":s.human_reviews,"human_accepts_after_ok":s.human_accepts,
                 "advised": s.advised, "advice_concerns": s.concerns,
             }));
         }

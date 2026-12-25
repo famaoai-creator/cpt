@@ -1261,6 +1261,11 @@ impl Server {
                 let id = crate::ledger::propose(&p, s("case")?, s("issue")?, v, Some(s("reason")?), &by, carries)?;
                 Ok(format!("proposed as {id}: it waits for the person, who records decisions with cpt decisions decide"))
             }
+            "work_checkpoint" => {
+                let p = self.place()?;
+                work::local_checkpoint(&p, s("id")?, a["checkpoint"].clone(), &by, self.run.as_deref())?;
+                Ok("checkpoint saved".into())
+            }
             "work_evidence" => {
                 let i = a["criterion"].as_u64().ok_or("missing 'criterion'")? as usize;
                 let e = work::evidence(&self.place()?, s("id")?, i, a["note"].as_str().unwrap_or(""), &by)?;

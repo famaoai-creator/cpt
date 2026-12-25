@@ -39,6 +39,17 @@
         }
       }
     },
+    "wait_check_error": {"type": "string"},
+    "wait_check": {
+      "type": "object",
+      "required": ["ready_count", "waiting_count", "ready", "waiting"],
+      "properties": {
+        "ready_count": {"type":"integer","minimum":0},
+        "waiting_count": {"type":"integer","minimum":0},
+        "ready": {"type":"array","maxItems":25,"items":{"type":"string"}},
+        "waiting": {"type":"array","maxItems":25,"items":{"type":"object","required":["work","reason"]}}
+      }
+    },
     "ran": {
       "type": "array",
       "items": {

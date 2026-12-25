@@ -169,6 +169,8 @@ pub enum Kind {
 #[derive(Debug, Clone, Default)]
 pub struct Connections {
     pub defs: BTreeMap<String, Kind>,
+    /// Command connectors explicitly available for external, stateful reads.
+    pub external_session: std::collections::BTreeSet<String>,
     /// Connectors that are the person's own (`personal = true`: a browser with the person's
     /// sign-ins, a device): only the personal compartment (`self`) may allow them; what they
     /// bring in is routed on from there.
@@ -367,6 +369,7 @@ impl Connections {
         let mut defs = BTreeMap::new();
         let mut effects: BTreeMap<String, BTreeMap<String, crate::act::Effect>> = BTreeMap::new();
         let mut personal = std::collections::BTreeSet::new();
+        let mut external_session = std::collections::BTreeSet::new();
         let mut table = table;
         let mut reads = tool_patterns(&mut table, "reads")?;
         // Only where the hook answers for the person: a connector cpt starts has its bridge.
@@ -451,6 +454,13 @@ impl Connections {
                         return Err(format!("connector '{name}' needs a command or a url").into());
                     }
                     check_reach(&name, &t)?;
+                    match t.remove("external_session") {
+                        None | Some(toml::Value::Boolean(false)) => {}
+                        Some(toml::Value::Boolean(true)) if t.contains_key("command") && !t.contains_key("url") => {
+                            external_session.insert(name.clone());
+                        }
+                        _ => return Err(format!("connector '{name}': external_session is a boolean for command connectors").into()),
+                    }
                     match t.remove("personal") {
                         None | Some(toml::Value::Boolean(false)) => {}
                         Some(toml::Value::Boolean(true)) => {
@@ -500,7 +510,7 @@ impl Connections {
                 engine.generation_model = Some(Box::new(model));
             }
         }
-        Ok(Self { defs, personal, reads, effects, confirm })
+        Ok(Self { defs, personal, reads, effects, confirm, external_session })
     }
 
     /// What `name` is, or `None` if nobody defines it.

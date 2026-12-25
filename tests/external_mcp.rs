@@ -232,6 +232,9 @@ fn bridge2_tools_enforce_egress_provenance_and_role_and_audit() {
     let (_gr, rtok) = cpt::external::grant(&t.root, &t.state, &dev, "agy", Some("reader"), cpt::external::Mode::Tools, 1, "person:t").unwrap();
     let rs = server(&t, &rtok);
     assert!(!tool_names(&rs).contains(&"send".to_owned()));
+    let denied = rs.handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"work_open","arguments":{"goal":"blocked"}}})).unwrap();
+    assert_eq!(denied["result"]["_meta"]["cpt/kind"], "refused");
+    assert_eq!(denied["result"]["structuredContent"]["kind"], "read_only_role");
     let (ok, text) = call(&rs, "read", json!({ "path": "work/notes.md" }));
     assert!(ok, "{text}");
     let (ok, text) = call(&rs, "work_open", json!({ "goal": "blocked" }));
@@ -269,6 +272,7 @@ fn confidential_compartment_refuses_direct_egress_and_guides_to_delegate() {
 
     t.write("secret-co/work/private.md", "top secret\n");
     for (tool, args) in [
+        ("work_open", json!({"goal":"private","artifacts":["work/private.md"]})),
         ("read", json!({ "path": "work/private.md" })),
         ("list", json!({ "path": "work" })),
         ("search", json!({ "path": "work", "query": "top" })),
@@ -297,6 +301,14 @@ fn scope_status_reports_phase_hold_role_expiry_and_channels() {
     assert_eq!(v["read_only_role"], true, "{v}");
     assert!(v["expires_in_seconds"].as_u64().is_some_and(|n| n > 0), "{v}");
     assert_eq!(v["channels"], json!(["slack"]), "{v}");
+    assert!(v.get("renewal").is_none());
+    let draft = _g.renewal(_g.expires - 1440).unwrap();
+    assert_eq!(
+        draft["preview_args"],
+        json!(["mcp", "grant", "dev", "--destination", "agy", "--mode", "both", "--hours", "2", "--role", "reader", "--dry-run"])
+    );
+    assert!(draft["people_only"] == true);
+    assert!(_g.renewal(_g.expires - 1441).is_none());
 }
 
 #[cfg(unix)]
@@ -1364,4 +1376,420 @@ fn a_failed_tool_call_says_its_kind_beside_the_unchanged_text() {
     let (kind, _, r) = kind_of("no_such_tool", json!({}), true);
     assert_eq!(kind, "not_found");
     assert!(r["_meta"][cpt_adapter::mcp::MCP_META_SERVER_INFO].is_object(), "{r}");
+}
+
+fn work_reply(s: &cpt::mcp::ExternalServer, name: &str, args: Value) -> Value {
+    let (ok, text) = call(s, name, args);
+    assert!(ok, "{name}: {text}");
+    serde_json::from_str(&text).unwrap()
+}
+
+fn refusal(s: &cpt::mcp::ExternalServer, name: &str, args: Value) -> Value {
+    let reply = s.handle(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":name,"arguments":args}})).unwrap();
+    assert_eq!(reply["result"]["isError"], true);
+    reply["result"]["structuredContent"].clone()
+}
+
+#[test]
+fn checkpoint_is_advisory_and_survives_reconnect() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    assert!(call(&s, "work_open", json!({"goal":"Check","artifacts":["work/n.md"]})).0);
+    let mut args = json!({"id":"w1","checkpoint":{"reason":"missing source","tried":"checked inbox","next":"ask","depends_on":["w2"],"priority":2}});
+    assert_eq!(work_reply(&s, "work_checkpoint", args.clone())["saved"], true);
+    for (k, v) in [("next", json!("bad\ntext")), ("priority", json!(4)), ("depends_on", json!(["w1"])), ("other", json!(true))] {
+        let mut bad = args.clone();
+        bad["checkpoint"][k] = v;
+        assert!(!call(&s, "work_checkpoint", bad).0);
+    }
+    args["checkpoint"]["next"] = json!("replace");
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:dev", "paused", "person:test").unwrap();
+    assert!(!call(&s, "work_checkpoint", args).0);
+    let v = work_reply(&server(&t, &token), "resume", json!({"id":"w1","compact":true}));
+    assert_eq!(v["work"]["checkpoint"]["next"], "ask");
+    assert_eq!(v["work"]["status"], "open");
+    assert_eq!(v["next_action"]["executable"], false);
+}
+
+#[test]
+fn briefing_and_resume_follow_evidence_across_connections() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    assert_eq!(work_reply(&s, "briefing", json!({}))["active_count"], 0);
+    assert!(call(&s, "raise_issue", json!({"case":"design","title":"Choose format"})).0);
+    cpt::agenda::add(&t.root, "dev", &cpt::agenda::Spec { title: Some("Review".into()), at: Some("2035-01-10".into()), ..Default::default() }, "person:test")
+        .unwrap();
+    assert!(call(&s, "work_open", json!({"goal":"Check note","artifacts":["work/notes.md"]})).0);
+    let b = work_reply(&s, "briefing", json!({}));
+    assert_eq!(b["scope"]["compartment"], "dev");
+    assert_eq!(b["pending_decisions"][0]["title"], "Choose format");
+    assert_eq!(b["agenda"][0]["title"], "Review");
+    let args = b["active"][0]["resume"]["arguments"].clone();
+    let list = work_reply(&s, "work_list", json!({}));
+    assert_eq!(list[0]["id"], args["id"]);
+    assert_eq!(list[0]["stands"], "open");
+    assert!(list[0]["next"].as_str().unwrap().contains("evidence"));
+    assert!(list[0].get("waits").is_some());
+    let checkpoint = work_reply(&s, "resume", args.clone());
+    let next = &checkpoint["next_action"];
+    assert_eq!(next["tool"], "work_evidence");
+    assert_eq!(next["executable"], true);
+    assert_eq!(work_reply(&s, "work_evidence", next["arguments"].clone())["ok"], true);
+    // A separate stdio process must recover the same checkpoint without conversation history.
+    let mut child = t
+        .cpt("")
+        .args(["mcp", "--external"])
+        .env(cpt::external::ENV, &token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    for (id, name, arguments) in [(1, "briefing", json!({})), (2, "resume", args.clone())] {
+        writeln!(child.stdin.as_mut().unwrap(), "{}", json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}}))
+            .unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let replies: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let reply: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(reply["result"]["isError"], false);
+            serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+        })
+        .collect();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["active"][0]["id"], args["id"]);
+    assert_eq!(replies[1]["next_action"]["tool"], "work_deliver");
+    let fresh = server(&t, &token);
+    assert_eq!(work_reply(&fresh, "resume", args.clone())["next_action"]["tool"], "work_deliver");
+    t.write("dev/work/notes.md", "changed");
+    let recovery = refusal(&fresh, "work_deliver", args.clone());
+    assert_eq!(recovery["recovery"]["tool"], "resume");
+    assert_eq!(work_reply(&fresh, "resume", recovery["recovery"]["arguments"].clone())["evidence_status"], "gaps");
+    let stale = work_reply(&fresh, "resume", args.clone());
+    assert_eq!(stale["artifact_gaps"].as_array().unwrap().len(), 1);
+    assert_eq!(stale["next_action"], *next);
+    assert_eq!(work_reply(&fresh, "work_evidence", next["arguments"].clone())["ok"], true);
+    assert!(call(&fresh, "work_deliver", args.clone()).0);
+    let delivered = work_reply(&fresh, "resume", args.clone());
+    assert_eq!(delivered["next_action"]["kind"], "review");
+    assert_eq!(delivered["next_action"]["executable"], false);
+    for bad in [json!({}), json!({"id":"other:w1"}), json!({"id":"w1\n"}), json!({"id":"w999"})] {
+        assert!(!call(&fresh, "resume", bad).0);
+    }
+    assert!(cpt::external::revoke(Some(&t.root), &t.state, &g.id, "person:test").unwrap());
+    assert_eq!(refusal(&fresh, "resume", args)["kind"], "scope_unavailable");
+}
+
+#[test]
+fn briefing_respects_provenance_mode_hold_and_role() {
+    use cpt::external::Mode;
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let grant = |role: Option<&str>, mode| {
+        let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", role, mode, 1, "person:test").unwrap();
+        server(&t, &token)
+    };
+    let s = grant(None, Mode::Both);
+    let delegate = grant(None, Mode::Delegate);
+    for name in ["briefing", "resume"] {
+        assert!(tool_names(&s).contains(&name.to_owned()));
+        assert!(!tool_names(&delegate).contains(&name.to_owned()));
+        assert_eq!(refusal(&delegate, name, json!({}))["kind"], "mode_denied");
+    }
+    for i in 0..6 {
+        let path = if i == 0 { "work/notes.md".to_owned() } else { format!("work/task{i}.md") };
+        assert!(call(&s, "work_open", json!({"goal":format!("task {i}"),"artifacts":[path]})).0);
+    }
+    let b = work_reply(&s, "briefing", json!({}));
+    assert_eq!(b["active_count"], 6);
+    assert_eq!(b["active"].as_array().unwrap().len(), 5);
+    assert_eq!(b["active"][0]["goal"], "task 5");
+    let args = json!({"id":"w1"});
+    for (role, kind) in [("reader", "read_only_role"), ("scoped", "path_denied")] {
+        let view = work_reply(&grant(Some(role), Mode::Tools), "resume", args.clone());
+        assert_eq!(view["next_action"]["kind"], kind);
+        assert_eq!(view["next_action"]["executable"], false);
+    }
+    let p = cpt::work::Place { root: t.root.clone(), dir: t.root.join("dev"), compartment: dev.clone() };
+    let origin = cpt::origin::Source { agreement: "nda-secret".into(), owner: cpt::CompartmentId::new("secret-co").unwrap() };
+    cpt::ledger::raise(&p, "design", "private issue", None, None, "person:test", [origin].into_iter().collect()).unwrap();
+    assert_eq!(refusal(&s, "briefing", json!({}))["kind"], "egress_denied");
+    fs::write(t.config.join("connections.toml"), "[local-llm]\nkind = \"llm\"\nagent = \"claude\"\n").unwrap();
+    assert_eq!(refusal(&s, "briefing", json!({}))["recovery"]["tool"], "delegate");
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:dev", "pending", "person:test").unwrap();
+    assert_eq!(refusal(&s, "briefing", json!({}))["recovery"]["tool"], "scope_status");
+    assert_eq!(work_reply(&s, "resume", args.clone())["next_action"]["kind"], "held");
+    cpt::audit::append(
+        &t.root,
+        &json!({"tool":"Write","access":"write","allowed":true,"path":p.dir.join("work/notes.md"),
+        "derived_from":[{"agreement":"nda-secret","owner":"secret-co"}]}),
+    )
+    .unwrap();
+    assert_eq!(refusal(&s, "resume", args)["kind"], "egress_denied");
+}
+
+#[test]
+fn hold_after_resume_stops_every_external_action_but_not_reads() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    assert!(call(&s, "work_open", json!({"goal":"Review","artifacts":["work/notes.md"]})).0);
+    let args = json!({"id":"w1","compact":true});
+    let ev = json!({"id":"w1","criterion":0});
+    assert_eq!(work_reply(&s, "work_evidence", ev.clone())["ok"], true);
+    let ready = work_reply(&s, "resume", args.clone());
+    assert_eq!(ready["next_action"]["tool"], "work_deliver");
+    let tools = s.handle(&json!({"jsonrpc":"2.0","method":"tools/list","id":1})).unwrap();
+    let actions: Vec<_> = tools["result"]["tools"].as_array().unwrap().iter().filter(|t| t["annotations"]["readOnlyHint"] == false).collect();
+    assert_eq!(actions.len(), 11);
+    for name in ["connector_read", "connector_close"] {
+        assert!(actions.iter().any(|t| t["name"] == name));
+    }
+    for scope in ["compartment:dev", "all"] {
+        cpt::autonomy::hold(&t.root, &t.state, scope, "pause", "person:test").unwrap();
+        for tool in &actions {
+            let name = tool["name"].as_str().unwrap();
+            let params = match name {
+                "work_deliver" => ready["next_action"]["arguments"].clone(),
+                "work_evidence" => ev.clone(),
+                "delegate" => json!({"task":"review"}),
+                _ => json!({}),
+            };
+            let error = refusal(&s, name, params);
+            assert_eq!(error["kind"], "held", "{name}");
+            assert_eq!(error["recovery"]["tool"], "scope_status");
+        }
+        let view = work_reply(&s, "resume", args.clone());
+        assert_eq!(view["next_action"]["kind"], "held");
+        assert_eq!(view["work"], ready["work"]);
+        assert_eq!(view["scope"]["destination"], "agy");
+        assert_eq!(work_reply(&s, "resume", json!({"id":"w1"}))["summary"]["next"], "");
+        assert_eq!(work_reply(&s, "work_list", json!({}))[0]["next"], "");
+        assert_eq!(work_reply(&s, "briefing", json!({"compact":true}))["scope"]["held"], "pause");
+        assert!(cpt::autonomy::unhold(&t.root, &t.state, scope, "person:test").unwrap());
+    }
+    assert!(call(&s, "work_deliver", json!({"id":"w1"})).0);
+    let log = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    let denials = log.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|v| v["tool"] == "work_deliver" && v["allowed"] == false).count();
+    assert_eq!(denials, 2);
+}
+
+#[test]
+fn external_artifact_reservation_lasts_through_delivery_and_search_counts_only_active_work() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    let args = json!({"goal":"Résumé","artifacts":["work/notes.md"]});
+    let retry = json!({"goal":"another goal","artifacts":["work/allowed/ok.md","work/./notes.md"]});
+    assert_eq!(call(&s, "work_open", args.clone()).1, "opened w1");
+    for delivered in [false, true] {
+        if delivered {
+            assert!(call(&s, "work_evidence", json!({"id":"w1","criterion":0})).0);
+            assert!(call(&s, "work_deliver", json!({"id":"w1"})).0);
+        }
+        let (ok, reason) = call(&s, "work_open", retry.clone());
+        assert!(!ok && reason.contains("Work w1"), "{reason}");
+    }
+    let p = cpt::work::Place { root: t.root.clone(), dir: t.root.join("dev"), compartment: dev };
+    cpt::work::verdict(&p, "w1", cpt::work::Verdict::Reject, "superseded", "person:test").unwrap();
+    assert_eq!(call(&s, "work_open", args).1, "opened w2");
+    let b = work_reply(&s, "briefing", json!({"query":"RÉSUMÉ"}));
+    assert_eq!(b["active_count"], 1);
+    assert_eq!(b["matched_count"], 1);
+    assert_eq!(b["active"][0]["id"], "w2");
+    let b = work_reply(&s, "briefing", json!({"query":"absent"}));
+    assert_eq!(b["active_count"], 1);
+    assert_eq!(b["matched_count"], 0);
+    assert_eq!(work_reply(&s, "work_list", json!({"query":"w1"}))[0]["status"], "rejected");
+}
+
+#[test]
+fn work_filters_page_before_projection_and_compact_resume_checks_bytes() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    for (goal, path) in
+        ["Report 通期", "Other", "REPORT 半期", "Report 四半期"].into_iter().zip(["work/notes.md", "work/other.md", "work/allowed/ok.md", "work/q.md"])
+    {
+        assert!(call(&s, "work_open", json!({"goal":goal,"artifacts":[path]})).0);
+    }
+    for id in ["w1", "w3"] {
+        assert_eq!(work_reply(&s, "work_evidence", json!({"id":id,"criterion":0}))["ok"], true);
+    }
+    assert!(call(&s, "work_deliver", json!({"id":"w3"})).0);
+    t.write("dev/work/notes.md", "revised");
+    let mut params = json!({"query":"rePort","status":"open","compact":true,"limit":1});
+    let first = work_reply(&s, "briefing", params.clone());
+    assert_eq!(first["active_count"], 4);
+    assert_eq!(first["matched_count"], 2);
+    assert_eq!(first["active"][0]["id"], "w4");
+    assert_eq!(first["next_offset"], 1);
+    params["offset"] = first["next_offset"].clone();
+    let page = work_reply(&s, "briefing", params);
+    assert!(page["next_offset"].is_null());
+    assert_eq!(page["active"][0]["id"], "w1");
+    assert_eq!(page["active"][0]["evidence_status"], "unchecked");
+    let args = page["active"][0]["resume"]["arguments"].clone();
+    assert_eq!(args["compact"], true);
+    let compact = work_reply(&s, "resume", args);
+    let full = work_reply(&s, "resume", json!({"id":"w1"}));
+    assert_eq!(compact["evidence_status"], "gaps");
+    assert_eq!(compact["next_action"]["tool"], "work_evidence");
+    assert!(compact.get("summary").is_none());
+    for key in ["work", "next_action", "artifact_gaps", "evidence_status"] {
+        assert_eq!(compact[key], full[key]);
+    }
+    let list = work_reply(&s, "work_list", json!({"query":"通期"}));
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert_eq!(list[0]["evidence_status"], "unchecked");
+    assert!(!list[0]["next"].as_str().unwrap().contains("work deliver"));
+    assert_eq!(work_reply(&s, "work_list", json!({"query":"W3","status":"delivered"}))[0]["id"], "w3");
+    assert_eq!(work_reply(&s, "work_list", json!({"query":"report","limit":1,"offset":1,"compact":true}))[0]["id"], "w3");
+    assert_eq!(work_reply(&s, "work_list", json!({"offset":10})), json!([]));
+    for bad in [
+        json!({"query":""}),
+        json!({"query":"a\nb"}),
+        json!({"query":"あ".repeat(86)}),
+        json!({"query":1}),
+        json!({"limit":0}),
+        json!({"limit":101}),
+        json!({"offset":-1}),
+        json!({"offset":4294967296_u64}),
+        json!({"status":"unknown"}),
+        json!({"compact":"true"}),
+    ] {
+        for name in ["briefing", "work_list"] {
+            assert!(!call(&s, name, bad.clone()).0, "{name} {bad}");
+        }
+    }
+}
+
+#[test]
+fn external_review_work_detail_and_updates_share_origin_checks() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    assert!(call(&s, "work_open", json!({"goal":"Review","artifacts":["work/notes.md"]})).0);
+    let args = json!({"id":"w1"});
+    assert_eq!(work_reply(&s, "work_evidence", json!({"id":"w1","criterion":0}))["ok"], true);
+    let place = cpt::work::Place { root: t.root.clone(), dir: t.root.join("dev"), compartment: dev };
+    let before = cpt::work::show(&place, "w1").unwrap();
+    cpt::audit::append(
+        &t.root,
+        &json!({"tool":"Write","access":"write","allowed":true,"path":place.dir.join("work/notes.md"),
+        "derived_from":[{"agreement":"nda-secret","owner":"secret-co"}]}),
+    )
+    .unwrap();
+    for (tool, a) in
+        [("resume", args.clone()), ("work_show", args.clone()), ("work_evidence", json!({"id":"w1","criterion":0,"note":"blocked"})), ("work_deliver", args)]
+    {
+        assert_eq!(refusal(&s, tool, a)["kind"], "egress_denied", "{tool}");
+    }
+    let after = cpt::work::show(&place, "w1").unwrap();
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.notes, before.notes);
+}
+
+#[test]
+fn external_review_rejects_incomplete_criteria_and_mistyped_notes() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    for bad in [json!({"artifacts":["work/notes.md",42]}), json!({"checks":"check"}), json!({"asks":[null]}), json!({"artifacts":["work/test\n"]})] {
+        let mut a = bad;
+        a["goal"] = json!("Review");
+        if a.get("asks").is_none() {
+            a["asks"] = json!(["Ready?"]);
+        } else {
+            a["checks"] = json!(["check"]);
+        }
+        assert!(!call(&s, "work_open", a).0);
+    }
+    assert_eq!(work_reply(&s, "work_list", json!({})), json!([]));
+    assert!(call(&s, "work_open", json!({"goal":"Review","asks":["Ready?"]})).0);
+    assert!(!call(&s, "work_deliver", json!({"id":"w1","note":false})).0);
+    assert_eq!(work_reply(&s, "work_show", json!({"id":"w1"}))["status"], "open");
+}
+
+#[test]
+fn external_review_large_listing_explains_how_to_page() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    for _ in 0..5 {
+        assert!(call(&s, "work_open", json!({"goal":"g".repeat(60000),"asks":["Ready?"]})).0);
+    }
+    let err = refusal(&s, "work_list", json!({}));
+    assert_eq!(err["kind"], "response_too_large");
+    let recovery = &err["recovery"];
+    assert_eq!(recovery["tool"], "work_list");
+    let rows = work_reply(&s, "work_list", recovery["arguments"].clone());
+    assert_eq!(rows.as_array().unwrap().len(), 5);
+    assert_eq!(rows[0]["goal_truncated"], true);
+}
+
+#[test]
+fn external_review_non_file_artifacts_do_not_suggest_recording_evidence() {
+    let t = setup_tree();
+    let c = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &c, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    for (path, expected) in [("work/missing.txt", "create_artifact"), ("work/allowed", "artifact_unavailable")] {
+        let (ok, opened) = call(&s, "work_open", json!({"goal":"Write report","artifacts":[path]}));
+        assert!(ok);
+        let view = work_reply(&s, "resume", json!({"id":opened.trim_start_matches("opened ")}));
+        assert_eq!(view["next_action"]["kind"], expected);
+        assert_eq!(view["next_action"]["executable"], false);
+        assert_eq!(view["summary"]["next"], "");
+    }
+}
+
+#[test]
+fn indexed_work_views_keep_matter_end_scope_and_first_open_even_on_broad_search() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    let open = |scope: &str, i: usize, goal: &str, by: &str| {
+        cpt::audit::append(
+            &t.root,
+            &json!({"access":"work","allowed":true,"event":"open","compartment":scope,
+            "work":format!("w{i}"),"by":by,"goal":goal,"criteria":[cpt::work::Criterion::Ask("Ready?".into())]}),
+        )
+        .unwrap();
+    };
+    open("secret-co", 1, "hidden", "person:test");
+    open("dev", 1, "first", "person:test");
+    open("dev", 1, "duplicate", "person:test");
+    open("dev", 2, "past", "matter:m1");
+    for event in ["open", "abandon"] {
+        cpt::audit::append(&t.root, &json!({"access":"matter","allowed":true,"event":event,"compartment":"dev","matter":"m1"})).unwrap();
+    }
+    assert_eq!(work_reply(&s, "resume", json!({"id":"w1"}))["work"]["goal"], "first");
+    assert_eq!(work_reply(&s, "resume", json!({"id":"w2"}))["next_action"]["kind"], "matter_ended");
+    assert_eq!(work_reply(&s, "work_list", json!({"query":"duplicate"})), json!([]));
+    for i in 3..=515 {
+        open("dev", i, "batch", "person:test");
+    }
+    let narrow = work_reply(&s, "briefing", json!({"query":"first","compact":true}));
+    assert_eq!(narrow["active_count"], 514);
+    assert_eq!(narrow["matched_count"], 1);
+    let broad = work_reply(&s, "briefing", json!({"query":"batch","offset":512,"compact":true}));
+    assert_eq!(broad["active_count"], 514);
+    assert_eq!(broad["matched_count"], 513);
+    assert_eq!(broad["active"][0]["id"], "w3");
 }

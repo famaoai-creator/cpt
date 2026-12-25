@@ -50,6 +50,13 @@ fn talk_tools() -> Vec<Value> {
     ]
 }
 
+pub(super) fn checkpoint_fields(id: &Value) -> Value {
+    json!({"id":id,"checkpoint":{"type":"object","additionalProperties":false,"required":["reason","tried","next"],
+                    "properties":{"reason":{"type":"string","maxLength":512},"tried":{"type":"string","maxLength":512},"next":{"type":"string","maxLength":512},
+                    "wait_for":{"type":"string","maxLength":512},"deadline":{"type":"integer","minimum":0},"revisit_at":{"type":"integer","minimum":0},
+                    "priority":{"type":"integer","minimum":0,"maximum":3},"depends_on":{"type":"array","items":id,"maxItems":16}}}})
+}
+
 fn tools() -> Value {
     let path = json!({ "type": "string", "description": "file path, relative to the session folder or absolute" });
     let id = json!({ "type": "string", "description": "work id, such as w1" });
@@ -159,6 +166,7 @@ fn tools() -> Value {
             json!({ "case": { "type": "string" }, "issue": { "type": "string" }, "value": { "description": "text or JSON" }, "reason": { "type": "string" } }),
             &["case", "issue", "value", "reason"]
         ),
+        tool("work_checkpoint","Save advisory progress on open work. Use Unix seconds.",checkpoint_fields(&id),&["id","checkpoint"]),
         tool("work_show", "One work item with its criteria and evidence.", json!({ "id": id }), &["id"]),
         tool(
             "work_evidence",

@@ -143,7 +143,8 @@ pub(crate) fn check_access(l: &Label) -> Result<(), String> {
 /// `hold:<scope>`, `tokens:<c>/<work>`, `file:<path>`). The same records give the same summary.
 pub fn records(root: &Path, state: &Path, c: &Compartment) -> Result<BTreeMap<String, Value>, String> {
     let mut out = BTreeMap::new();
-    for mut row in crate::handoff::stats(root, Some(&c.id), None)? {
+    let usage = crate::usage::report(root, None, &["compartment", "work"], None, None)?;
+    for mut row in crate::handoff::stats_with_usage(root, Some(&c.id), None, &usage)? {
         let recipe = row["recipe"].as_str().unwrap_or_default().to_owned();
         if let Some(o) = row.as_object_mut() {
             o.remove("compartment");
@@ -166,7 +167,7 @@ pub fn records(root: &Path, state: &Path, c: &Compartment) -> Result<BTreeMap<St
         }
     }
     // The tokens each of its works used: the settled launches, as `cpt cost --by work` sums them.
-    for r in crate::usage::report(root, None, &["compartment", "work"], None, None)? {
+    for r in usage {
         if r.key.get("compartment").map(String::as_str) != Some(id) {
             continue;
         }
