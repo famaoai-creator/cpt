@@ -64,4 +64,6 @@ allow = ["gui-app"]
 
 For destructive or mutating GUI operations, declare them in CPT's normal connector / `act` approval flow so a human or live `autonomy.toml` rule approves before `cpt-gui` runs without `--read-only`.
 
-CPT starts the connector anew for each approved write. Give such a connection `--count-file` (an absolute path in a folder that agents cannot write to), or `--max-actions` limits each approval instead of all of them together. Delete the file to start the count again.
+For [external connector sessions](../../docs/changes/external-connector-sessions.md), opt in with `external_session = true` and declare only observation tools such as `get_window_state` in `reads`. Keep the mixed `computer` tool in `effects` on a write-enabled connection. Give it the effect of the most consequential action it can perform. Keep the PID restriction. Start with `connector_read`, then pass the session to `act_request`. A session write requires immediate approval.
+
+Outside a retained session, CPT starts the connector anew for each approved write. Give such a connection `--count-file` (an absolute path in a folder that agents cannot write to), or `--max-actions` limits each process separately. Delete the file to start the count again.

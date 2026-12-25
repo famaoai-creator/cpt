@@ -1519,7 +1519,10 @@ fn hold_after_resume_stops_every_external_action_but_not_reads() {
     assert_eq!(ready["next_action"]["tool"], "work_deliver");
     let tools = s.handle(&json!({"jsonrpc":"2.0","method":"tools/list","id":1})).unwrap();
     let actions: Vec<_> = tools["result"]["tools"].as_array().unwrap().iter().filter(|t| t["annotations"]["readOnlyHint"] == false).collect();
-    assert_eq!(actions.len(), 8);
+    assert_eq!(actions.len(), 10);
+    for name in ["connector_read", "connector_close"] {
+        assert!(actions.iter().any(|t| t["name"] == name));
+    }
     for scope in ["compartment:dev", "all"] {
         cpt::autonomy::hold(&t.root, &t.state, scope, "pause", "person:test").unwrap();
         for tool in &actions {

@@ -384,6 +384,10 @@ pub fn ask<'a>(e: &'a Envelope, subject: &'a str, m: Option<&'a MatterCtx>, flag
 /// Decide a write asked for by a session (through the bridge): inline when a live rule
 /// decides at once, else deferred; refused when it may not be asked for at all.
 pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
+    decide_request(r, false)
+}
+
+fn decide_request(r: Request<'_>, inline_only: bool) -> Result<Verdict, crate::CptError> {
     let args_text = r.args.to_string();
     if args_text.len() > MAX_ARGS {
         return Ok(Verdict::Refused(format!("the arguments are larger than {} KiB", MAX_ARGS >> 10)));
@@ -464,6 +468,12 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
             },
         }
     };
+    // A reference into a live connector cannot be delivered later to another process.
+    if inline_only {
+        if let Err(why) = &inline {
+            return Ok(Verdict::Refused(format!("session action needs immediate approval and was not queued: {why}")));
+        }
+    }
     let sha256 = Some(pin(&e)?);
     let dir = folder(r.root, r.compartment)?;
     let path = envelope_path(&dir, &id);
@@ -530,11 +540,18 @@ pub fn request(r: Request<'_>) -> Result<Verdict, crate::CptError> {
 /// Ask for a write outside any session (a program, or cpt itself for a state's `do`) and,
 /// when it is decided at once, make it now: the same decision as a session's write.
 pub fn request_now(r: Request<'_>) -> Result<Value, String> {
+    request_via(r, None)
+}
+
+pub(crate) fn request_via(r: Request<'_>, session: Option<&mut crate::stdio_rpc::Session>) -> Result<Value, String> {
     let (root, config, state, c, now) = (r.root, r.config, r.state, r.compartment.clone(), r.now);
     let (conn, tool, args) = (r.connection.to_owned(), r.tool.to_owned(), r.args.clone());
-    Ok(match request(r)? {
+    Ok(match decide_request(r, session.is_some())? {
         Verdict::Inline { act, by } => {
-            let answer = call(root, config, &c, &conn, &tool, &args);
+            let answer = match session {
+                Some(s) => invoke(s, &tool, &args),
+                None => call(root, config, &c, &conn, &tool, &args),
+            };
             if let Ok(e) = load(root, &c, &act) {
                 tell_irreversible(root, config, state, &e, &by);
             }
@@ -549,7 +566,10 @@ pub fn request_now(r: Request<'_>) -> Result<Value, String> {
 /// What a connection's tool does, as the operator declared it; an error says why it may
 /// not be asked for (a tool that only reads needs no decision; an undeclared one is refused).
 pub fn declared(config: &Path, connection: &str, tool: &str) -> Result<Effect, String> {
-    let conns = crate::connect::Connections::load(config)?;
+    declared_in(&crate::connect::Connections::load(config)?, connection, tool)
+}
+
+pub(crate) fn declared_in(conns: &crate::connect::Connections, connection: &str, tool: &str) -> Result<Effect, String> {
     if !matches!(conns.defs.get(connection), Some(crate::connect::Kind::Connector(_))) {
         return Err(format!("'{connection}' is not a connector of connections.toml"));
     }
@@ -715,6 +735,22 @@ pub fn read_now(
     args: &Value,
     by: &str,
 ) -> Result<Value, crate::CptError> {
+    read_via(&crate::connect::Connections::load(config)?, None, root, config, state, c, connection, tool, args, by)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn read_via(
+    conns: &crate::connect::Connections,
+    session: Option<&mut Option<crate::stdio_rpc::Session>>,
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &CompartmentId,
+    connection: &str,
+    tool: &str,
+    args: &Value,
+    by: &str,
+) -> Result<Value, crate::CptError> {
     let args_text = args.to_string();
     if !args.is_object() {
         return Err("--args is a JSON object".into());
@@ -722,7 +758,7 @@ pub fn read_now(
     if args_text.len() > MAX_ARGS {
         return Err(format!("the arguments are larger than {} KiB", MAX_ARGS >> 10).into());
     }
-    let conns = crate::connect::Connections::load(config)?;
+
     if !matches!(conns.defs.get(connection), Some(crate::connect::Kind::Connector(_))) {
         return Err(format!("'{connection}' is not a connector of connections.toml").into());
     }
@@ -747,7 +783,8 @@ pub fn read_now(
     if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{c}")])? {
         return Err(crate::CptError::refused(format!("held ({}): {}", h.scope, h.reason)));
     }
-    let answer = call(root, config, c, connection, tool, args);
+    let external = session.is_some();
+    let answer = call_via(conns, session.unwrap_or(&mut None), root, config, c, connection, tool, args);
     let outcome = outcome_of(&answer);
     let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
     audit::append(
@@ -782,6 +819,11 @@ pub fn read_now(
             flags.join(", "),
             audit::sha256_hex(body.as_bytes())
         ));
+    }
+    if external && !kept_out {
+        // Text snapshots can be plain text. Keep them only after the intake check.
+        v["answer"] = answer.unwrap_or(Value::Null);
+        v.as_object_mut().expect("read result").remove("values");
     }
     Ok(v)
 }
@@ -1053,7 +1095,23 @@ pub fn settle(
 /// Call `tool` of the connection, as cpt: through `cpt __mcp-bridge` (which fills the
 /// compartment's secrets in its own memory), speaking MCP over its stdio.
 pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, tool: &str, args: &Value) -> Result<Value, String> {
-    let conns = crate::connect::Connections::load(config)?;
+    call_via(&crate::connect::Connections::load(config)?, &mut None, root, config, c, connection, tool, args)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn call_via(
+    conns: &crate::connect::Connections,
+    slot: &mut Option<crate::stdio_rpc::Session>,
+    root: &Path,
+    config: &Path,
+    c: &CompartmentId,
+    connection: &str,
+    tool: &str,
+    args: &Value,
+) -> Result<Value, String> {
+    if let Some(session) = slot {
+        return invoke(session, tool, args);
+    }
     let def = match conns.defs.get(connection) {
         Some(crate::connect::Kind::Connector(m)) => m.clone(),
         _ => return Err(format!("'{connection}' is not a connector of connections.toml")),
@@ -1080,7 +1138,11 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
     // `--own-call`: a remote connector's bridge ends once no answer can come, which `wait`
     // below reads as no answer; an error the bridge wrote could be the connector's own words.
     cmd.args(spec["args"].as_array().into_iter().flatten().filter_map(Value::as_str)).arg("--own-call");
-    cmd.env_remove("CPT_SESSION").env_remove("CPT_RUN");
+    cmd.env_remove("CPT_SESSION")
+        .env_remove("CPT_RUN")
+        .env_remove(crate::external::ENV)
+        .env_remove(crate::external::FILE_ENV)
+        .env_remove(crate::external::KEYRING_ENV);
     for (k, v) in spec["env"].as_object().into_iter().flatten() {
         if let Some(v) = v.as_str() {
             if k != "CPT_RUN" {
@@ -1097,19 +1159,27 @@ pub fn call(root: &Path, config: &Path, c: &CompartmentId, connection: &str, too
     // Each answer within ANSWER_WAIT. The bridge ends when its connector does: its closed
     // output is known at once, not after the time an answer may take. Either way no answer
     // came, and the write may have happened (the outcome is unknown).
-    let until = || std::time::Instant::now() + std::time::Duration::from_secs(ANSWER_WAIT);
-    let why = |f: crate::stdio_rpc::Failure, method: &str| match f {
-        crate::stdio_rpc::Failure::Late => "the connector did not answer".to_owned(),
-        crate::stdio_rpc::Failure::Ended => "the connector (or its bridge) ended before it answered".to_owned(),
-        f => f.text("the connector", method),
-    };
-    // The whole answer: an error the connector gave is its outcome, not a lost call. One it
-    // gave to `initialize` is too: the call is not sent, so nothing was made.
-    let init = session.initialize("cpt", until()).map_err(|f| why(f, "initialize"))?;
+    let init = session.initialize("cpt", deadline()).map_err(|f| transport_error(f, "initialize"))?;
     if init.get("error").is_some() {
         return Ok(init);
     }
-    session.request("tools/call", cpt_adapter::mcp::tools_call(tool, args), until()).map_err(|f| why(f, "tools/call"))
+    invoke(slot.insert(session), tool, args)
+}
+
+fn deadline() -> std::time::Instant {
+    std::time::Instant::now() + std::time::Duration::from_secs(ANSWER_WAIT)
+}
+
+fn transport_error(f: crate::stdio_rpc::Failure, method: &str) -> String {
+    match f {
+        crate::stdio_rpc::Failure::Late => "the connector did not answer".to_owned(),
+        crate::stdio_rpc::Failure::Ended => "the connector (or its bridge) ended before it answered".to_owned(),
+        f => f.text("the connector", method),
+    }
+}
+
+fn invoke(session: &mut crate::stdio_rpc::Session, tool: &str, args: &Value) -> Result<Value, String> {
+    session.request("tools/call", cpt_adapter::mcp::tools_call(tool, args), deadline()).map_err(|f| transport_error(f, "tools/call"))
 }
 
 #[cfg(test)]

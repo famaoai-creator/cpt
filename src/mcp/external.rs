@@ -4,7 +4,7 @@
 //! Two bridges share one server and one grant:
 //! * **Bridge 2 (scoped tools)**: `read`, `listen`, `list`, `search`, `inspect`,
 //!   `definitions`, `knowledge_health`, `decisions`, `raise_issue`, `propose_decision`,
-//!   `work_*`, and `act_request`. Every returned payload is treated as egress to
+//!   `work_*`, `connector_read`, `connector_close` and `act_request`. Every returned payload is treated as egress to
 //!   `grant.destination` and checked against the compartment label, optional role, and all
 //!   carried origin owners before it leaves cpt.
 //! * **Bridge 1 (confined delegation)**: `delegate` starts a task inside `cpt run` (where
@@ -16,6 +16,7 @@
 //! never offered here.
 
 mod briefing;
+mod connectors;
 use super::{inspect_bytes, pretty};
 use crate::error::CptError;
 use crate::external::{self, Grant};
@@ -25,6 +26,7 @@ use crate::origin::{Origin, Source};
 use crate::perceive::{self, Verb};
 use crate::work::{self, Criterion};
 use briefing::Recovery;
+use connectors::Lease;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -416,13 +418,18 @@ impl ExternalServer {
                     &["id"],
                     local_write_ann(),
                 ),
+                tool("connector_read", "Start or reuse one scoped connector session. Supply the returned session on subsequent reads and act_request. See scope_status.",
+                    json!({"connection":{"type":"string"},"tool":{"type":"string"},"args":{"type":"object"},"session":{"type":"string"}}),
+                    &["connection","tool"],external_action_ann()),
+                tool("connector_close","End the connector session and discard its references.",json!({"session":{"type":"string"}}), &["session"],local_write_ann()),
                 tool(
                     "act_request",
-                    "Request a declared connector write under this compartment's normal policy decision (inline only when a live rule allows; otherwise deferred for review).",
+                    "Request a declared connector write. Session writes need immediate approval. Check outcome and next_action before continuing. Never retry an unknown outcome.",
                     json!({
                         "connection": { "type": "string" },
                         "tool": { "type": "string" },
                         "args": { "type": "object" },
+                        "session": {"type":"string"},
                         "matter": { "type": "string" }
                     }),
                     &["connection", "tool"],
@@ -467,7 +474,7 @@ impl ExternalServer {
         Ok(Value::Array(out))
     }
 
-    fn call(&self, live: &Live, name: &str, a: &Value) -> Result<String, CptError> {
+    fn call(&self, live: &Live, name: &str, a: &Value, lease: Option<&mut Option<Lease>>) -> Result<String, CptError> {
         let (label, phase) = crate::expiry::of(&live.grant.root, &live.grant.compartment)?;
         if name == "scope_status" {
             if !matches!(phase, cpt_core::expiry::Phase::Open | cpt_core::expiry::Phase::Grace) {
@@ -501,7 +508,8 @@ impl ExternalServer {
                 self.delegate(live, a)
             }
             "read" | "listen" | "list" | "search" | "inspect" | "definitions" | "knowledge_health" | "decisions" | "raise_issue" | "propose_decision"
-            | "briefing" | "resume" | "work_list" | "work_show" | "work_open" | "work_evidence" | "work_deliver" | "act_request" | "agenda" | "send" => {
+            | "briefing" | "resume" | "work_list" | "work_show" | "work_open" | "work_evidence" | "work_deliver" | "connector_read" | "connector_close"
+            | "act_request" | "agenda" | "send" => {
                 if !live.grant.mode.allows_tools() {
                     live.recovery.set(Recovery::Mode);
                     let msg = format!("grant '{}' (mode '{}') does not allow tool '{name}'", live.grant.id, live.grant.mode.as_str());
@@ -630,7 +638,13 @@ impl ExternalServer {
                         self.audit(live, name, "write", true, None, json!({"work":id,"derived_from":origins}))?;
                         Ok(format!("{id} delivered for independent review by a person or rule"))
                     }
-                    "act_request" => self.act_request(live, a),
+                    "connector_close" => {
+                        self.require_action(live, name, "act")?;
+                        let closed = connectors::close(lease, a)?;
+                        self.audit(live, name, "act", true, None, json!({}))?;
+                        Ok(closed)
+                    }
+                    "connector_read" | "act_request" => self.connector(live, name, a, lease),
                     "agenda" => self.agenda(live, a),
                     "send" => self.send(live, a),
                     _ => unreachable!(),
@@ -662,6 +676,9 @@ impl ExternalServer {
             scope["grant"] = json!(g.id);
             scope["expires"] = json!(g.expires);
             scope["channels"] = json!(live.label.channel.keys().collect::<Vec<_>>());
+            if g.mode.allows_tools() && egress.is_ok() {
+                scope["capabilities"] = self.capabilities(live, phase, scope["held"].is_null() && scope["read_only_role"] == false)?;
+            }
             scope["direct_egress_reason"] = json!(egress.err());
             scope["delegate_llms"] = json!(if g.mode.allows_delegate() { self.delegate_llms(live, g.role.as_deref()).unwrap_or_default() } else { Vec::new() });
             scope["expiry_notice"] = json!(crate::clock::today(&g.root).ok().and_then(|today| crate::expiry::notice(&live.label, &today)));
@@ -1063,57 +1080,6 @@ impl ExternalServer {
         }
     }
 
-    fn act_request(&self, live: &Live, a: &Value) -> Result<String, String> {
-        self.require_action(live, "act_request", "act")?;
-        let config = self.config_dir.as_deref().ok_or("cpt mcp --external needs its config dir")?;
-        let connection = a["connection"].as_str().ok_or("missing 'connection'")?;
-        let tool_name = a["tool"].as_str().ok_or("missing 'tool'")?;
-        let args = match &a["args"] {
-            Value::Null => json!({}),
-            Value::Object(_) => a["args"].clone(),
-            _ => return Err("'args' must be an object".into()),
-        };
-        if !live.label.allow.iter().any(|x| crate::label::covers(x, connection)) {
-            let msg = format!("compartment '{}' does not allow connection '{connection}'", live.grant.compartment);
-            let _ = self.audit(live, "act_request", "act", false, Some(&msg), json!({ "connection": connection, "target_tool": tool_name }));
-            return Err(msg);
-        }
-        if let Some(r) = &live.grant.role {
-            if !live.label.role(r)?.allows(connection, false) {
-                let msg = format!("role '{r}' does not allow connection '{connection}'");
-                let _ = self.audit(live, "act_request", "act", false, Some(&msg), json!({ "connection": connection, "target_tool": tool_name }));
-                return Err(msg);
-            }
-        }
-        let effect = crate::act::declared(config, connection, tool_name)?;
-        let by = Self::actor(&live.grant);
-        let mut res = crate::act::request_now(crate::act::Request {
-            root: &live.grant.root,
-            config,
-            state: &self.state_dir,
-            compartment: &live.grant.compartment,
-            run: None,
-            connection,
-            tool: tool_name,
-            args: &args,
-            effect,
-            matter: a["matter"].as_str().filter(|m| !m.is_empty()),
-            derived_from: Origin::new(),
-            by: &by,
-            now: crate::clock::now_unix(),
-        })?;
-        if res.get("answer").is_some_and(|v| !v.is_null())
-            && external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, &Origin::new()).is_err()
-        {
-            if let Some(obj) = res.as_object_mut() {
-                obj.remove("answer");
-                obj.insert("answer_withheld".into(), json!(true));
-            }
-        }
-        self.audit(live, "act_request", "act", true, None, json!({ "connection": connection, "target_tool": tool_name }))?;
-        Ok(pretty(&res))
-    }
-
     fn agenda(&self, live: &Live, a: &Value) -> Result<String, String> {
         self.require_egress(live, "agenda", &Origin::new())?;
         let closed = a["all"].as_bool().unwrap_or(false);
@@ -1174,6 +1140,10 @@ impl ExternalServer {
 
     /// Answer one JSON-RPC message; `None` for notifications.
     pub fn handle(&self, msg: &Value) -> Option<Value> {
+        self.dispatch(msg, None)
+    }
+
+    fn dispatch(&self, msg: &Value, lease: Option<&mut Option<Lease>>) -> Option<Value> {
         let id = msg.get("id")?.clone();
         let is_modern = match cpt_adapter::mcp::validate_modern_meta(msg) {
             Ok(m) => m,
@@ -1308,7 +1278,7 @@ impl ExternalServer {
                 let mut recovery = None;
                 let r = super::guarded(name, who, || {
                     let live = self.live().inspect_err(|_| recovery = Some(Recovery::Unavailable.details(None)))?;
-                    self.call(&live, name, args).map_err(|error| {
+                    self.call(&live, name, args, lease).map_err(|error| {
                         recovery = Some(self.recovery(&live, name, args));
                         match live.recovery.get() {
                             Recovery::Held | Recovery::ReadOnly | Recovery::Egress => CptError::refused(error.message),
@@ -1336,18 +1306,37 @@ impl ExternalServer {
     pub fn serve(&self) -> Result<(), String> {
         let mut input = crate::stdio_rpc::Reader::stdin();
         let mut out = std::io::stdout().lock();
+        let mut lease: Option<Lease> = None;
         loop {
-            let line = match input.wait() {
+            let incoming = match &lease {
+                Some(active) => input.next(active.until.min(std::time::Instant::now() + Duration::from_secs(5))),
+                None => input.wait(),
+            };
+            let line = match incoming {
+                Err(crate::stdio_rpc::Failure::Late) => {
+                    if lease.as_ref().is_some_and(|s| !s.valid(self)) {
+                        lease = None;
+                    }
+                    continue;
+                }
                 Ok(l) => l,
                 Err(crate::stdio_rpc::Failure::Ended) => break,
                 Err(f) => return Err(f.input_text()),
             };
+            if lease.as_ref().is_some_and(|s| !s.valid(self)) {
+                lease = None;
+            }
             let line = String::from_utf8(line).map_err(|_| "standard input is not UTF-8 text".to_owned())?;
             if line.trim().is_empty() {
                 continue;
             }
             let reply = match cpt_adapter::mcp::message(line.as_bytes()) {
-                Ok(msg) => self.handle(&msg),
+                Ok(msg) => {
+                    if msg["method"] == "initialize" {
+                        lease = None;
+                    }
+                    self.dispatch(&msg, Some(&mut lease))
+                }
                 Err(unclassified) => {
                     Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": unclassified.code(), "message": unclassified.to_string() } }))
                 }

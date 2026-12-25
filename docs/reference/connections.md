@@ -83,6 +83,8 @@ skill は**知識の一つの形**として扱います（[知識](records.md#kn
 
 ### ブラウザ（`cpt-browser`）
 
+外部 MCP から観察とクリックを同じプロセスで行うには、下の設定の `[browser]` に `external_session = true` を追加します。[必要な権限と手順](../changes/external-connector-sessions.md)を確認してください。
+
 ブラウザは、MCP のコネクタとして使います。付属の [`cpt-browser`](../../projects/browser/README.md) は Rust だけで書いた MCP サーバで、この機械に入っている Chrome・Edge・Chromium を DevTools プロトコルで動かします。Node や npm、ブラウザのダウンロードは要りません。macOS・Windows・Linux で動きます。
 
 ```toml

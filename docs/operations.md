@@ -15,6 +15,8 @@ If you already know what you want done, start with `cpt do` ([Start from what yo
 
 ## External work sessions
 
+For stateful browser or GUI operations, check `scope_status.capabilities` and follow [external connector sessions](changes/external-connector-sessions.md). A successful MCP exchange can report an unknown action outcome. Verify it before settlement and never replay it automatically.
+
 With a scoped external MCP connection, start with [`briefing`](changes/external-work-briefing.md) when listed. Use [search and compact views](changes/external-work-search-and-holds.md) to find a task by goal. With a known id, go straight to `resume({"id":"w1","compact":true})` to check evidence and the next step. If an action returns `held`, stop and recheck after the hold is lifted. A delivered item still awaits independent review. For oversized responses, use the [recovery arguments](changes/external-work-detail-checks.md) to request a smaller page. Confirm the full goal before acting on a truncated preview. Use `scope_status` for connection diagnostics.
 
 ## Daily Checks
