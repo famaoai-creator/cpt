@@ -15,6 +15,13 @@
 3. `act_request` に同じ `connection`、`session`、`tool: "browser_click"`、`args: {"ref":"取得した参照"}` を渡します。セッション付き操作にはその場で許可する live 規則が必要です。判断を待つ場合は実行を拒否し、後日別のプロセスで実行されることがないようキューに残しません。
 4. 結果を再観察し、必要な成果物を証拠に登録します。`connector_close` に `session` を渡して終了します。新しい接続、保留、設定変更、失効、通信断の後は古い参照を捨て、再観察してください。
 
+## 入力の検査とセッションの扱い
+
+- `act_request` と `connector_read` の `args` はオブジェクト、`act_request` の `matter` は案件 ID の文字列です。従来の `act_request` は `"args": null` と `"matter": ""`、文字列でない `matter` を省略として扱っていましたが、今後は依頼全体を拒否します（`'args' must be an object`、`invalid matter`）。使わない項目は `null` や空文字列で埋めず、項目ごと省いてください。
+- 送信前の検査で拒否された `connector_read`（`reads` に無いツール、`effects` にもあるツール、大きすぎる引数など）は、コネクタに何も送らず、セッションと参照を保ちます。送信後に失敗した場合、応答を開示できない場合はセッションを終了します。
+- hold 中は `connector_read`、`connector_close`、`act_request` を拒否します。hold を置いた時点でセッションは終了するため、`connector_close` は不要です。解除後に観察からやり直してください。
+- セッション付きの操作を影モード（shadow）の規則が判断する場合、操作を拒否し、規則の判断も記録しません。キューに残らない操作には、照合する人の判断が生じないためです。影モードの規則の一致を積むには、セッションなしの `act_request` を使います。
+
 ## 結果の読み方
 
 `act_request` の `done` は処理の終了を示します。成功を確認するには `succeeded` と `outcome` を使います。セッションなしの要求は従来どおり判断を待てます。

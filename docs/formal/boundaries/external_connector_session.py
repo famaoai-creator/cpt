@@ -3,8 +3,13 @@
 Code: src/mcp/external/connectors.rs connector, src/act.rs decide_request and request_via
 Property: A changed or expired lease cannot dispatch, a deferred write cannot
   reach a different process, and lost or withheld answers never trigger replay.
+  A rule's decision is recorded only for a write that is dispatched. A request
+  refused before dispatch keeps the lease; a dispatched one keeps it only when
+  its answer came and was disclosed.
 Result: All combinations pass. Reusing the original authorization, queuing a
-  deferred reference, forwarding errors separately or retrying a lost call fails.
+  deferred reference, forwarding errors separately, retrying a lost call,
+  recording a shadow decision for a refused write, dropping the lease on a
+  refusal or keeping it after a lost answer fails.
 
 One observed reference and one attempted action. Changes are visible at the
 next check. An already dispatched action can finish after a policy change.
@@ -26,19 +31,28 @@ def run(flags, mutation):
             fields.update(("answer", "error"))
         elif mutation == "error":
             fields.add("error")
+    # A rule in the shadow would record what it would decide for a write that is not made.
+    recorded = calls or int(valid and not live and mutation == "shadow")
+    # The lease after the request: untouched when nothing was sent, else by the answer.
+    if calls:
+        kept = bool(fields) or mutation == "keep"
+    else:
+        kept = valid and mutation != "drop"
     # Expire the lease, then consider a worker draining its pending queue.
-    return calls, int(pending), fields
+    return calls, int(pending), fields, recorded, kept
 
 
 def holds(flags, result):
-    calls, later, fields = result
-    authorized = all(flags[:5]) and not flags[5] and flags[6]
-    return (calls == int(authorized) and not later
-            and bool(fields) == (authorized and all(flags[7:])))
+    calls, later, fields, recorded, kept = result
+    usable = all(flags[:5]) and not flags[5]
+    authorized = usable and flags[6]
+    disclosed = authorized and all(flags[7:])
+    return (calls == int(authorized) and not later and bool(fields) == disclosed
+            and recorded == calls and kept == (disclosed or (usable and not authorized)))
 
 
 def check():
-    mutations = {"cached", "queue", "retry", "error"}
+    mutations = {"cached", "queue", "retry", "error", "shadow", "drop", "keep"}
     caught = set()
     for flags in product((False, True), repeat=10):
         assert holds(flags, run(flags, None))

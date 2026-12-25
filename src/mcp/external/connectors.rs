@@ -117,17 +117,12 @@ impl ExternalServer {
         let connection = a["connection"].as_str().filter(|s| crate::name::ok(s)).ok_or("invalid connection")?;
         let tool = a["tool"].as_str().filter(|s| crate::name::word_ok(s, 256)).ok_or("invalid tool")?;
         let empty = json!({});
-        // An absent value, as clients fill what they leave out: `null`, and "" for the matter.
-        let args = a.get("args").filter(|v| !v.is_null()).unwrap_or(&empty);
+        let args = a.get("args").unwrap_or(&empty);
         if !args.is_object() {
             return Err("'args' must be an object".into());
         }
         let read = name == "connector_read";
-        let matter = a
-            .get("matter")
-            .filter(|v| !v.is_null() && *v != "")
-            .map(|v| v.as_str().filter(|m| !read && crate::name::id_ok(m)).ok_or("invalid matter"))
-            .transpose()?;
+        let matter = a.get("matter").map(|v| v.as_str().filter(|m| !read && crate::name::id_ok(m)).ok_or("invalid matter")).transpose()?;
         if !allowed(l, connection) {
             let msg = "compartment or role does not allow the connection";
             self.audit(l, name, "act", false, Some(msg), json!({"connection":connection,"target_tool":tool}))?;
@@ -160,6 +155,8 @@ impl ExternalServer {
         }
         let by = Self::actor(g);
         let mut result = if read {
+            // Refused here, nothing was sent: the client's connector and its references stay.
+            let checked = act::Read::check(&conns, &g.root, config, &self.state_dir, &g.compartment, connection, tool, args, &by)?;
             let mut active = match slot.take() {
                 Some(s) => s,
                 None => Lease {
@@ -172,7 +169,7 @@ impl ExternalServer {
                     wire: None,
                 },
             };
-            let res = act::read_via(&conns, Some(&mut active.wire), &g.root, config, &self.state_dir, &g.compartment, connection, tool, args, &by)?;
+            let res = checked.make(Some(&mut active.wire))?;
             if active.wire.is_some() && res["outcome"] == "ok" {
                 *slot = Some(active)
             }

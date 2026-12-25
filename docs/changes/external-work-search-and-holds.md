@@ -1,6 +1,6 @@
 # 外部 MCP の作業を絞り込み、保留中の変更を止める
 
-以前は `resume` が保留を知らせても、外部 MCP から直接提出できました。今後は全体または対象区画の hold を、変更操作と委譲の受付時に確認します。`raise_issue`、`propose_decision`、`work_open`、`work_evidence`、`work_deliver`、`act_request`、`send`、`delegate` を拒否し、理由を監査に残します。受け付け済みの処理は取り消しません。読み取りには従来の権限と開示条件が適用されます。
+以前は `resume` が保留を知らせても、外部 MCP から直接提出できました。今後は全体または対象区画の hold を、変更操作と委譲の受付時に確認します。`raise_issue`、`propose_decision`、`work_open`、`work_evidence`、`work_deliver`、`connector_read`、`connector_close`、`act_request`、`send`、`delegate` を拒否し、理由を監査に残します。受け付け済みの処理は取り消しません。読み取りには従来の権限と開示条件が適用されます。
 
 以前は先頭5件にない作業を探すために全件を取得していました。目的が分かる場合は次のように検索できます。
 

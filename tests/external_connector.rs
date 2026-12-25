@@ -107,6 +107,16 @@ command="hidden-program"
     .unwrap();
     t
 }
+/// The decisions of rules the log holds.
+fn decided(t: &Tree) -> usize {
+    let mut n = 0;
+    cpt::audit::scan_events(&t.root, 0, &mut |_, v| {
+        n += usize::from(v["access"] == "autonomy" && v["event"] == "decided");
+        Ok(true)
+    })
+    .unwrap();
+    n
+}
 fn req(tool: &str) -> Value {
     json!({"connection":"ui","tool":tool})
 }
@@ -124,8 +134,13 @@ fn reads_and_immediate_writes_share_only_one_clients_process() {
     assert!(!scope.to_string().contains("fake.py"));
     assert_eq!(caps["devices"][0]["permitted"], true);
     assert_eq!(caps["direct_capture"], false);
-    // What a client fills for what it leaves out is no matter and no arguments, as before.
-    let queued = c.call("act_request", json!({"connection":"ui","tool":"change","args":null,"matter":""}));
+    // Checked where it comes in: a value of another type is not read as one left out.
+    for (key, value) in [("args", Value::Null), ("matter", json!("")), ("matter", Value::Null)] {
+        let mut bad = req("change");
+        bad[key] = value;
+        c.send("act_request", bad, false);
+    }
+    let queued = c.call("act_request", req("change"));
     assert_eq!(queued["next_action"]["kind"], "await_decision");
     assert_eq!(queued["succeeded"], false);
     c.send("connector_read", req("change"), false);
@@ -135,6 +150,16 @@ fn reads_and_immediate_writes_share_only_one_clients_process() {
     let refused = c.send("act_request", action.clone(), false);
     assert!(refused.as_str().unwrap().contains("not queued"), "{refused}");
     assert_eq!(fs::read_dir(t.root.join("demo/out/act")).unwrap().count(), 1);
+    // A read refused before it is sent leaves the connector and its references.
+    c.send("connector_read", in_session("change", &r), false);
+    c.send("connector_read", in_session("undeclared", &r), false);
+    assert_eq!(c.call("connector_read", in_session("view", &r))["answer"]["result"], r["answer"]["result"]);
+    // A rule in the shadow decides nothing here: what is not queued leaves it no decision
+    // of a person's to compare with, so none is recorded.
+    fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n[[rule]]\ndecision = \"act\"\ncompartment = \"demo\"\n").unwrap();
+    let shadow = c.send("act_request", action.clone(), false);
+    assert!(shadow.as_str().unwrap().contains("not queued") && shadow.as_str().unwrap().contains("shadow"), "{shadow}");
+    assert_eq!(decided(&t), 0);
     live(&t);
     Client::start(&t, "client").send("act_request", action.clone(), false);
     c.send("act_request", req("change"), false);
@@ -144,7 +169,8 @@ fn reads_and_immediate_writes_share_only_one_clients_process() {
     assert_eq!(c.call("connector_read", in_session("view", &r))["session"], r["session"]);
     c.call("connector_close", json!({"session":r["session"]}));
     c.send("act_request", action, false);
-    assert_eq!(fs::read_to_string(t.base.join("seen")).unwrap(), "view\nchange\nview\n");
+    assert_eq!(decided(&t), 1);
+    assert_eq!(fs::read_to_string(t.base.join("seen")).unwrap(), "view\nview\nchange\nview\n");
     cpt::audit::verify(&t.root).unwrap();
 }
 

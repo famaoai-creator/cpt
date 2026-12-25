@@ -461,6 +461,10 @@ fn decide_request(r: Request<'_>, inline_only: bool) -> Result<Verdict, crate::C
         match crate::autonomy::consider(r.state, &policy, &a, r.now)? {
             crate::autonomy::Considered::Person(why) => Err(why),
             crate::autonomy::Considered::Rule(ready) if !ready.keys.is_empty() => Err(keys_wait(&ready.rule)),
+            // What is refused below is no decision to compare a person's with: not recorded.
+            crate::autonomy::Considered::Rule(ready) if inline_only && ready.mode != crate::autonomy::Mode::Live => {
+                Err(format!("rule {} runs in the shadow ({})", ready.rule, ready.why))
+            }
             crate::autonomy::Considered::Rule(ready) => match crate::autonomy::record(r.root, r.state, &policy, &a, &ready, r.now)? {
                 crate::autonomy::Outcome::Live { by, .. } => Ok(by),
                 crate::autonomy::Outcome::Shadow { rule, why } => Err(format!("rule {rule} runs in the shadow ({why})")),
@@ -735,97 +739,128 @@ pub fn read_now(
     args: &Value,
     by: &str,
 ) -> Result<Value, crate::CptError> {
-    read_via(&crate::connect::Connections::load(config)?, None, root, config, state, c, connection, tool, args, by)
+    let conns = crate::connect::Connections::load(config)?;
+    Read::check(&conns, root, config, state, c, connection, tool, args, by)?.make(None)
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn read_via(
-    conns: &crate::connect::Connections,
-    session: Option<&mut Option<crate::stdio_rpc::Session>>,
-    root: &Path,
-    config: &Path,
-    state: &Path,
-    c: &CompartmentId,
-    connection: &str,
-    tool: &str,
-    args: &Value,
-    by: &str,
-) -> Result<Value, crate::CptError> {
-    let args_text = args.to_string();
-    if !args.is_object() {
-        return Err("--args is a JSON object".into());
-    }
-    if args_text.len() > MAX_ARGS {
-        return Err(format!("the arguments are larger than {} KiB", MAX_ARGS >> 10).into());
+/// A read that may be made now: checked once, before any connector is reached, so a
+/// refusal leaves a caller's live connector as it was.
+pub(crate) struct Read<'a> {
+    conns: &'a crate::connect::Connections,
+    root: &'a Path,
+    config: &'a Path,
+    state: &'a Path,
+    c: &'a CompartmentId,
+    connection: &'a str,
+    tool: &'a str,
+    args: &'a Value,
+    by: &'a str,
+    args_text: String,
+}
+
+impl<'a> Read<'a> {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn check(
+        conns: &'a crate::connect::Connections,
+        root: &'a Path,
+        config: &'a Path,
+        state: &'a Path,
+        c: &'a CompartmentId,
+        connection: &'a str,
+        tool: &'a str,
+        args: &'a Value,
+        by: &'a str,
+    ) -> Result<Self, crate::CptError> {
+        let args_text = args.to_string();
+        if !args.is_object() {
+            return Err("--args is a JSON object".into());
+        }
+        if args_text.len() > MAX_ARGS {
+            return Err(format!("the arguments are larger than {} KiB", MAX_ARGS >> 10).into());
+        }
+
+        if !matches!(conns.defs.get(connection), Some(crate::connect::Kind::Connector(_))) {
+            return Err(format!("'{connection}' is not a connector of connections.toml").into());
+        }
+        let reads = conns.reads.get(connection).map(Vec::as_slice).unwrap_or_default();
+        if !crate::connect::reads_tool(reads, tool) {
+            return Err(format!(
+                "'{tool}' of '{connection}' is not among its reads (connections.toml reads = [\"{tool}\"]); a write goes through cpt act request"
+            )
+            .into());
+        }
+        if conns.effects.get(connection).and_then(|t| effect_of(t, tool)).is_some() {
+            return Err(format!("'{tool}' of '{connection}' is also among its effects: it is a write (cpt act request)").into());
+        }
+        let dir = crate::run::compartments(root)?
+            .into_iter()
+            .find(|(x, _)| x == c)
+            .map(|(_, d)| d)
+            .ok_or_else(|| crate::CptError::not_found(format!("no compartment '{c}'")))?;
+        let label = crate::label::read(&dir)?;
+        if !label.allow.iter().any(|n| crate::label::covers(n, connection)) {
+            return Err(crate::CptError::refused(format!("the label of '{c}' does not allow '{connection}': a person adds it to allow")));
+        }
+        if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{c}")])? {
+            return Err(crate::CptError::refused(format!("held ({}): {}", h.scope, h.reason)));
+        }
+        Ok(Self { conns, root, config, state, c, connection, tool, args, by, args_text })
     }
 
-    if !matches!(conns.defs.get(connection), Some(crate::connect::Kind::Connector(_))) {
-        return Err(format!("'{connection}' is not a connector of connections.toml").into());
-    }
-    let reads = conns.reads.get(connection).map(Vec::as_slice).unwrap_or_default();
-    if !crate::connect::reads_tool(reads, tool) {
-        return Err(
-            format!("'{tool}' of '{connection}' is not among its reads (connections.toml reads = [\"{tool}\"]); a write goes through cpt act request").into()
-        );
-    }
-    if conns.effects.get(connection).and_then(|t| effect_of(t, tool)).is_some() {
-        return Err(format!("'{tool}' of '{connection}' is also among its effects: it is a write (cpt act request)").into());
-    }
-    let dir = crate::run::compartments(root)?
-        .into_iter()
-        .find(|(x, _)| x == c)
-        .map(|(_, d)| d)
-        .ok_or_else(|| crate::CptError::not_found(format!("no compartment '{c}'")))?;
-    let label = crate::label::read(&dir)?;
-    if !label.allow.iter().any(|n| crate::label::covers(n, connection)) {
-        return Err(crate::CptError::refused(format!("the label of '{c}' does not allow '{connection}': a person adds it to allow")));
-    }
-    if let Some(h) = crate::autonomy::held(state, &[format!("compartment:{c}")])? {
-        return Err(crate::CptError::refused(format!("held ({}): {}", h.scope, h.reason)));
-    }
-    let external = session.is_some();
-    let answer = call_via(conns, session.unwrap_or(&mut None), root, config, c, connection, tool, args);
-    let outcome = outcome_of(&answer);
-    let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
-    audit::append(
-        root,
-        &json!({ "tool": "cpt act read", "access": "act-read", "allowed": true, "event": "read", "compartment": c, "connection": connection,
+    /// Make the read, through the caller's live connector when it keeps one (`session`): the
+    /// answer is then returned whole, once the intake check let it in.
+    pub(crate) fn make(self, session: Option<&mut Option<crate::stdio_rpc::Session>>) -> Result<Value, crate::CptError> {
+        let Self { conns, root, config, state, c, connection, tool, args, by, args_text } = self;
+        let external = session.is_some();
+        let answer = call_via(conns, session.unwrap_or(&mut None), root, config, c, connection, tool, args);
+        let outcome = outcome_of(&answer);
+        let body = answer.as_ref().map(|v| v.to_string()).unwrap_or_default();
+        audit::append(
+            root,
+            &json!({ "tool": "cpt act read", "access": "act-read", "allowed": true, "event": "read", "compartment": c, "connection": connection,
                  "ctool": tool, "by": by, "outcome": outcome, "args_sha256": audit::sha256_hex(args_text.as_bytes()),
                  "answer_sha256": audit::sha256_hex(body.as_bytes()), "answer_bytes": body.len(),
                  "error": answer.as_ref().err().map(|x| crate::intake::error_class(x)) }),
-    )?;
-    let error = match &answer {
-        Err(e) => Some(e.clone()),
-        Ok(v) if outcome == "error" => Some(
-            v["error"]["message"].as_str().or_else(|| v["result"]["content"][0]["text"].as_str()).unwrap_or("the connector answered with an error").to_owned(),
-        ),
-        Ok(_) => None,
-    };
-    // What came in from outside is checked as an inbox item is (stage intake): a filter may
-    // keep it out (hold, refuse: no values, a person lets it through with cpt filter pass)
-    // or mark it (flags).
-    let filtered = match &answer {
-        Ok(_) => Some(crate::filter::check(root, config, state, c, "intake", body.as_bytes(), json!({ "connection": connection, "tool": tool, "by": by }))?),
-        Err(_) => None,
-    };
-    let kept_out = filtered.as_ref().is_some_and(|o| o.effective() >= crate::filter::Verdict::Hold);
-    let flags = filtered.as_ref().map(crate::filter::Outcome::flags).unwrap_or_default();
-    let mut v = json!({ "compartment": c, "tool": format!("{connection}:{tool}"), "outcome": if kept_out { "filtered" } else { outcome },
+        )?;
+        let error = match &answer {
+            Err(e) => Some(e.clone()),
+            Ok(v) if outcome == "error" => Some(
+                v["error"]["message"]
+                    .as_str()
+                    .or_else(|| v["result"]["content"][0]["text"].as_str())
+                    .unwrap_or("the connector answered with an error")
+                    .to_owned(),
+            ),
+            Ok(_) => None,
+        };
+        // What came in from outside is checked as an inbox item is (stage intake): a filter may
+        // keep it out (hold, refuse: no values, a person lets it through with cpt filter pass)
+        // or mark it (flags).
+        let filtered = match &answer {
+            Ok(_) => {
+                Some(crate::filter::check(root, config, state, c, "intake", body.as_bytes(), json!({ "connection": connection, "tool": tool, "by": by }))?)
+            }
+            Err(_) => None,
+        };
+        let kept_out = filtered.as_ref().is_some_and(|o| o.effective() >= crate::filter::Verdict::Hold);
+        let flags = filtered.as_ref().map(crate::filter::Outcome::flags).unwrap_or_default();
+        let mut v = json!({ "compartment": c, "tool": format!("{connection}:{tool}"), "outcome": if kept_out { "filtered" } else { outcome },
                "answer_sha256": audit::sha256_hex(body.as_bytes()),
                "values": if kept_out { Value::Null } else { answer.as_ref().map(answer_values).unwrap_or(Value::Null) }, "error": error, "flags": flags });
-    if kept_out {
-        v["error"] = json!(format!(
-            "a filter keeps the answer out ({}): a person lets it through with cpt filter pass {c} {}",
-            flags.join(", "),
-            audit::sha256_hex(body.as_bytes())
-        ));
+        if kept_out {
+            v["error"] = json!(format!(
+                "a filter keeps the answer out ({}): a person lets it through with cpt filter pass {c} {}",
+                flags.join(", "),
+                audit::sha256_hex(body.as_bytes())
+            ));
+        }
+        if external && !kept_out {
+            // Text snapshots can be plain text. Keep them only after the intake check.
+            v["answer"] = answer.unwrap_or(Value::Null);
+            v.as_object_mut().expect("read result").remove("values");
+        }
+        Ok(v)
     }
-    if external && !kept_out {
-        // Text snapshots can be plain text. Keep them only after the intake check.
-        v["answer"] = answer.unwrap_or(Value::Null);
-        v.as_object_mut().expect("read result").remove("values");
-    }
-    Ok(v)
 }
 
 /// Deliver a deferred action: decided already (by the person, or a rule); cpt makes the
