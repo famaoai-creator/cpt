@@ -1,7 +1,7 @@
 """Multi-compartment camera config isolation, unified camera lock, and ad-hoc camera opt-in.
 
 Code: src/capture.rs (`resolve_media_settings`, `start_adhoc_camera`, `adhoc_camera_started`,
-  `adhoc_started`, `run`), src/device.rs (`lock_with`, `try_lock_with`, `holder`),
+  `adhoc_started`, `run`, `find_grant`, `Session::device_lock`), src/device.rs (`lock_with`, `try_lock_with`, `holder`),
   src/intake.rs (`device_poll`), src/cli/intake.rs (`device_cmd`)
 Property:
   C1 (config isolation): mixing top-level `folder` and `[compartments]` is refused;

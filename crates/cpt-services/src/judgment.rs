@@ -118,10 +118,22 @@ pub fn weakest(records: impl IntoIterator<Item = Stat>) -> Option<Stat> {
 type Open = (String, String, bool, Option<String>);
 
 /// Streaming state for [`tally`] so callers need not hold the entire audit log in memory.
-#[derive(Default)]
+/// It serializes, so a host may keep it with how far it has read and feed only the lines
+/// after: the judgments are kept as counts, not one for each line.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Tally {
     open: BTreeMap<String, BTreeMap<String, Open>>,
-    judged: Vec<(String, String, Option<String>, bool)>,
+    judged: Vec<Judged>,
+}
+
+/// How many judgments one judge made in one scope with one engine, answered or not.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Judged {
+    judge: String,
+    scope: String,
+    engine: Option<String>,
+    answered: bool,
+    count: u32,
 }
 
 impl Tally {
@@ -135,7 +147,11 @@ impl Tally {
             if let Some(e) = &engine {
                 engines.entry(scope.clone()).or_default().saw(e);
             }
-            self.judged.push((judge.to_owned(), scope, engine.clone(), l["passed"].as_bool().is_some()));
+            let answered = l["passed"].as_bool().is_some();
+            match self.judged.iter_mut().find(|j| j.judge == judge && j.scope == scope && j.engine == engine && j.answered == answered) {
+                Some(j) => j.count = j.count.saturating_add(1),
+                None => self.judged.push(Judged { judge: judge.to_owned(), scope, engine: engine.clone(), answered, count: 1 }),
+            }
             if let Some(p) = l["passed"].as_bool() {
                 if !settled.contains_key(&format!("{judge}|{subject}")) {
                     self.open.entry(subject.to_owned()).or_default().insert(judge.to_owned(), (c, d, p, engine));
@@ -149,7 +165,7 @@ impl Tally {
     }
 
     /// Finalize the per-judge and scoped statistics.
-    pub fn finish(self, settled: &BTreeMap<String, Settled>, engines: &mut BTreeMap<String, Engines>) -> BTreeMap<String, Stat> {
+    pub fn finish(&self, settled: &BTreeMap<String, Settled>, engines: &mut BTreeMap<String, Engines>) -> BTreeMap<String, Stat> {
         for x in settled.values() {
             if let Some(e) = &x.engine {
                 let known = engines.entry(scoped(&x.judge, &x.compartment, &x.decision)).or_default();
@@ -160,12 +176,12 @@ impl Tally {
         }
         let counts = |scope: &str, engine: Option<&str>| engines.get(scope).is_none_or(|e| e.counts(engine));
         let mut out: BTreeMap<String, Stat> = BTreeMap::new();
-        for (judge, scope, engine, answered) in &self.judged {
+        for Judged { judge, scope, engine, answered, count } in &self.judged {
             for k in [Some(judge), counts(scope, engine.as_deref()).then_some(scope)].into_iter().flatten() {
                 let s = out.entry(k.clone()).or_default();
-                s.judged += 1;
+                s.judged = s.judged.saturating_add(*count);
                 if !answered {
-                    s.unanswered += 1;
+                    s.unanswered = s.unanswered.saturating_add(*count);
                 }
             }
         }

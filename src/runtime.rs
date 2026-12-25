@@ -767,15 +767,15 @@ impl Registry {
         crate::platform::package_signed_by(&text, mb.signer.as_deref().unwrap_or_default())
             .map_err(|e| format!("{}: {e}; nothing was installed", pkg.display()))?;
         let argv = crate::platform::package_install_argv(self.facts.os, &pkg).ok_or("this OS installs no pkg")?;
-        eprintln!("cpt: {} (the system asks for the administrator password)", argv.join(" "));
+        crate::diag::note("tools.install", format!("{} (the system asks for the administrator password)", argv.join(" ")));
         let st = Command::new(&argv[0]).args(&argv[1..]).status().map_err(|e| format!("cannot run {}: {e}", argv[0]))?;
         if !st.success() {
             return Err(format!("{} failed ({st})", argv.join(" ")));
         }
         for b in &r.after_install {
             let p = self.facts.find_on(&b.command, self.environment.path.as_deref()).ok_or_else(|| format!("'{}' is not found after installing", b.command))?;
-            eprintln!("cpt: {} {}", b.command, b.args.join(" "));
-            let st = Command::new(p).args(&b.args).status().map_err(|e| e.to_string())?;
+            crate::diag::note("tools.install", format!("{} {}", b.command, b.args.join(" ")));
+            let st = Command::new(p).args(&b.args).status().map_err(|e| format!("cannot run {}: {e}", b.command))?;
             if !st.success() {
                 return Err(format!("{} {} failed ({st})", b.command, b.args.join(" ")));
             }
@@ -796,24 +796,19 @@ impl Registry {
             .call()
             .map_err(|e| format!("{}: {e} (the download is given {} minutes; run the install again)", a.url, DOWNLOAD_WITHIN.as_secs() / 60))?
             .into_body();
-        let data = body.with_config().limit(1 << 30).read_to_vec().map_err(|e| format!("{}: {e}", a.url))?;
-        let digest = crate::audit::sha256_hex(&data);
-        if !digest.eq_ignore_ascii_case(&a.sha256) {
-            return Err(format!("{} has sha256 {digest}, but the record pins {}; nothing was installed", a.url, a.sha256));
-        }
-        let staging = dir.join(format!(".download.{}", std::process::id()));
-        // A left-over from an install that was stopped: write_program writes a new file only.
-        let _ = std::fs::remove_file(&staging);
+        // What an install that was stopped left here (each has its own name, see below).
+        remove_stale_downloads(&dir);
+        let staging = dir.join(format!("{STAGING}{}", std::process::id()));
         // `install` probes the program right after: it must not be open for writing anywhere.
-        cpt_client::pinned::write_program(&staging, &mut data.as_slice())?;
+        stage_download(&mut body.with_config().limit(DOWNLOAD_BYTES).reader(), &staging, &a.sha256, &a.url)?;
         let result = match mb.archive.as_deref() {
-            None | Some("pkg") => std::fs::rename(&staging, &target).map_err(|e| e.to_string()),
+            None | Some("pkg") => std::fs::rename(&staging, &target).map_err(cpt_client::files::failed("write", &target)),
             Some(kind) => mb.driver(kind, self.facts.os).and_then(|driver| extract_for(self, &driver, &staging, &dir)),
         };
         let _ = std::fs::remove_file(&staging);
         result?;
         if mb.archive.as_deref() != Some("pkg") {
-            crate::platform::make_executable(&target).map_err(|e| e.to_string())?;
+            crate::platform::make_executable(&target).map_err(cpt_client::files::failed("make executable", &target))?;
         }
         Ok(())
     }
@@ -878,6 +873,69 @@ fn tail(s: &str, n: usize) -> String {
 }
 
 /// An archive's entries are checked to stay in `dir` before anything is extracted.
+/// The most a managed tool's download may be.
+const DOWNLOAD_BYTES: u64 = 1 << 30;
+
+/// How the file a download is written to begins, in the folder its program goes to; the
+/// rest of the name is the id of the process that writes it.
+const STAGING: &str = ".download.";
+
+/// Write what `from` reads to the new file `staging` while hashing it: the download is
+/// never held in memory. Unless its SHA-256 is `pinned`, the file is removed and nothing of
+/// it is used; so is one that could not be written whole.
+fn stage_download(from: &mut dyn std::io::Read, staging: &Path, pinned: &str, url: &str) -> Result<(), String> {
+    struct Hashing<'a>(&'a mut dyn std::io::Read, cpt_client::Sha256);
+    impl std::io::Read for Hashing<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let n = self.0.read(buf)?;
+            self.1.update(&buf[..n]);
+            Ok(n)
+        }
+    }
+    // A left-over of this process id: write_program writes a new file only.
+    let _ = std::fs::remove_file(staging);
+    let mut from = Hashing(from, cpt_client::Sha256::new());
+    let written = cpt_client::pinned::write_program(staging, &mut from).map_err(|e| format!("{url}: {e}; nothing was installed"));
+    let digest = from.1.finish_hex();
+    let checked = written.and_then(|()| match digest.eq_ignore_ascii_case(pinned) {
+        true => Ok(()),
+        false => Err(format!("{url} has sha256 {digest}, but the record pins {pinned}; nothing was installed")),
+    });
+    if checked.is_err() {
+        let _ = std::fs::remove_file(staging);
+    }
+    checked
+}
+
+/// Remove the downloads in `dir` that an install left more than a day ago (it was killed
+/// before it could remove its own). One still being written is younger than that: a
+/// download is given [`DOWNLOAD_WITHIN`].
+fn remove_stale_downloads(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let stale =
+            e.metadata().ok().filter(|m| m.is_file()).and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() > 86_400);
+        if stale && e.file_name().to_string_lossy().starts_with(STAGING) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// [`remove_stale_downloads`] for every managed tool under `state_dir`, for the tidying a
+/// launch does ([`crate::life::tidy`]): each tool's folder and the folders in it, where a
+/// record puts its program (`bin/`). A record that keeps its program deeper, or elsewhere
+/// (`managed_env_subpath`), has its left-overs removed when it is next installed.
+pub fn tidy_downloads(state_dir: &Path) {
+    let folders = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).take(1024).collect()
+    };
+    for tool in folders(&state_dir.join("runtime").join(DIR)) {
+        remove_stale_downloads(&tool);
+        for inner in folders(&tool) {
+            remove_stale_downloads(&inner);
+        }
+    }
+}
+
 fn extract_for(registry: &Registry, driver: &cpt_adapter::driver::archives::ArchiveDriver, archive: &Path, dir: &Path) -> Result<(), String> {
     let path = registry.environment.path.as_deref();
     let exts = registry.facts.path_exts;
@@ -1212,6 +1270,54 @@ mod tests {
         // The convenience form calls a timeout an error.
         let e = output_within(sh("sleep 30"), Duration::from_millis(300)).unwrap_err();
         assert!(e.contains("took longer than"), "{e}");
+    }
+
+    /// A download is written to its file while it is hashed, and only one with the pinned
+    /// hash stays; what a stopped install left is removed after a day, also by the tidying
+    /// of a launch.
+    #[test]
+    fn a_download_is_staged_only_with_its_pinned_hash_and_old_ones_are_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("runtime").join(DIR).join("x").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let staging = bin.join(format!("{STAGING}1"));
+        let data = vec![7u8; 300_000];
+        let pin = crate::audit::sha256_hex(&data);
+        stage_download(&mut data.as_slice(), &staging, &pin.to_uppercase(), "https://example.invalid/x").unwrap();
+        assert_eq!(std::fs::read(&staging).unwrap(), data);
+        // Again over a left-over of the same name, with another pin: nothing stays.
+        let e = stage_download(&mut data.as_slice(), &staging, &"a".repeat(64), "https://example.invalid/x").unwrap_err();
+        assert!(e.contains(&pin) && e.contains("nothing was installed"), "{e}");
+        assert!(!staging.exists());
+        // Cut short (the limit, the time, the connection): nothing stays either.
+        struct Cut(usize);
+        impl std::io::Read for Cut {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.0 += 1;
+                if self.0 > 2 {
+                    return Err(std::io::Error::other("the connection was lost"));
+                }
+                buf[0] = 1;
+                Ok(1)
+            }
+        }
+        let e = stage_download(&mut Cut(0), &staging, &pin, "https://example.invalid/x").unwrap_err();
+        assert!(e.contains("the connection was lost"), "{e}");
+        assert!(!staging.exists());
+        // Left-overs: an old one goes, a young one (an install may be writing it) and any
+        // other file stay.
+        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 86_400);
+        let aged = |p: &Path| {
+            std::fs::write(p, "x").unwrap();
+            std::fs::File::options().write(true).open(p).unwrap().set_modified(old).unwrap();
+        };
+        let (stale, deep, young, other) = (bin.join(".download.77"), bin.parent().unwrap().join(".download.78"), bin.join(".download.79"), bin.join("tool"));
+        aged(&stale);
+        aged(&deep);
+        aged(&other);
+        std::fs::write(&young, "x").unwrap();
+        tidy_downloads(d.path());
+        assert_eq!([stale.exists(), deep.exists(), young.exists(), other.exists()], [false, false, true, true]);
     }
 
     /// Once cpt is interrupted, a run that keeps its output is asked to end as at its

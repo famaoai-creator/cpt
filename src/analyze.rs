@@ -96,6 +96,18 @@ fn parse_solvers(text: &str) -> Result<Solvers, String> {
     Ok(solvers)
 }
 
+/// The proof solvers the operator declares (`proof-solvers.toml`), each with its command:
+/// what `cpt ext list` shows. None when the file is not there.
+pub fn declared_solvers(config: &Path) -> Result<Vec<(String, Vec<String>)>, String> {
+    let path = config.join(SOLVERS_FILE);
+    let text = match cpt_client::files::read_text_at_most(&path, crate::ext::MAX_CONFIG_TEXT as u64) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.to_string()),
+    };
+    Ok(parse_solvers(&text).map_err(|e| format!("{}: {e}", path.display()))?.solvers.into_iter().map(|(name, s)| (name, s.command)).collect())
+}
+
 pub(crate) fn check_solver_config(text: &str) -> Result<(), String> {
     parse_solvers(text).map(|_| ())
 }

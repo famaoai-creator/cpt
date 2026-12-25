@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ext-check/1",
+  "title": "cpt ext check result",
+  "description": "What is wrong with the installed extensions and what is worth knowing. Exit 1 when ok is false.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "ok",
+    "wrong",
+    "unpinned",
+    "warnings"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.ext-check/1"
+    },
+    "ok": {
+      "type": "boolean",
+      "description": "wrong is empty"
+    },
+    "wrong": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "what is not used as it is: a pin that does not match, a module that does not load, an optional request a module lists and fails"
+    },
+    "unpinned": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "programs without a pin"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "worth knowing, not wrong: a grant that names a program by bare name, what a loaded adapter publishes that only built-in adapters are asked for"
+    }
+  }
+}

@@ -43,6 +43,9 @@ pub struct Plan {
     pub settings: Value,
     /// Passed to `claude --mcp-config`.
     pub mcp: Value,
+    /// Per connector of the session, what its bridge is told to run
+    /// ([`connect::bridged_sha256`]): recorded with the launch.
+    pub bridged: serde_json::Map<String, Value>,
     /// Environment for `claude`: the contract's, plus `CPT_SESSION` and `CPT_RUN`.
     pub env: Vec<(String, String)>,
     /// The LLM this session uses.
@@ -524,9 +527,13 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     // Connectors: the ones this compartment allows, started with its own credentials.
     let secrets = connect::secrets_dir(i.config_dir, &me);
     let mut servers = serde_json::Map::new();
+    let mut bridged = serde_json::Map::new();
     for (name, k) in &allowed {
         if let Kind::Connector(def) = k {
-            servers.insert(name.clone(), connect::for_session(name, def, &secrets, &me, cpt_exe, i.pass_env, i.run_id, &root)?);
+            let spec = connect::for_session(name, def, &secrets, &me, cpt_exe, i.pass_env, i.run_id, &root)?;
+            // Kept in the launch's record: its bridge runs this connector and no other.
+            bridged.insert(name.clone(), json!(connect::bridged_sha256(&|k| spec["env"][k].as_str().map(str::to_owned))));
+            servers.insert(name.clone(), spec);
             // Which secrets it starts with, and whether a person has stored them.
             let names = connect::secret_names(def);
             if !names.is_empty() {
@@ -695,6 +702,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
         root,
         settings: launch.settings,
         mcp: launch.mcp,
+        bridged,
         env,
         llm: llm_name,
         agent,

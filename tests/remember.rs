@@ -35,6 +35,8 @@ for line in sys.stdin:
         print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": out}), flush=True)
 "#;
 
+/// The key of the launches these tests record.
+const RUN_KEY: &str = "the-launch-key";
 const SECRET: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 struct T {
@@ -77,6 +79,8 @@ impl T {
     fn launch(&self, run: &str) {
         let mut more = serde_json::Map::new();
         more.insert("reads".into(), json!({ "fake": ["search"] }));
+        // The bridge is started by what shows the launch's key.
+        more.insert("key_sha256".into(), json!(cpt::life::key_sha256(RUN_KEY)));
         cpt::life::start_with(&self.root, &cpt::CompartmentId::new("company-b").unwrap(), run, "claude", 99999990, more).unwrap();
     }
 
@@ -99,6 +103,7 @@ impl T {
         c.env("CPT_SESSION", "company-b")
             .env("CPT_MCP_NAME", "fake")
             .env("CPT_RUN", run)
+            .env("CPT_RUN_KEY", RUN_KEY)
             .env("CPT_ROOT", &self.root)
             .env("CPT_MCP_COMMAND", "python3")
             .env("CPT_MCP_ARGS", &args_of)

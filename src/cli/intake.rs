@@ -290,6 +290,15 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let ctx = cpt::intake::Ctx { root: &root, state: &state, now: cpt::clock::now_unix(), force };
             cpt::intake::poll(&ctx, compartment.as_ref(), &cpt::intake::SignIns)?
         };
+        cpt::diag::debug(
+            "intake.poll",
+            format!(
+                "polled {} source(s): {} landed, {} failed",
+                out.len(),
+                out.iter().map(|o| o.landed).sum::<usize>(),
+                out.iter().filter(|o| o.error.is_some()).count()
+            ),
+        );
         // The poll's lock is let go first: agents take long, and the next poll (or a
         // capture) need not wait for them. Handoffs have their own lock per compartment.
         // The classifiers first: what they send on opens works that are handed on next.
@@ -350,6 +359,9 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
     match words.as_slice() {
         ["status"] | [] => print_json("cpt.intake-status/1", &json!(cpt::intake::status(&root, &state, now)?)),
         ["poll"] => {
+            rotate_job_log(&poll_key(&root), &state.join("intake").join("poll.log"));
+            // As in the watch below: a signal stops what the poll started (exit 130).
+            cpt::interrupt::listen();
             let (out, classified, ran, waiting, scouted) = poll_once(now_flag)?;
             let autonomy = autonomy_round(no_run);
             let failures = [
@@ -359,20 +371,20 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 ("handed", ran.iter().filter(|r| r.outcome == "error").count()),
                 ("autonomy", usize::from(autonomy.get("error").is_some())),
             ];
-            print_json(
+            print_run(
                 "cpt.intake-poll/1",
-                &json!({ "sources": out, "classified": classified, "handed": ran, "waiting": waiting, "scouted": scouted, "autonomy": autonomy }),
+                &json!({ "at": cpt::clock::rfc3339(now), "sources": out, "classified": classified, "handed": ran, "waiting": waiting, "scouted": scouted, "autonomy": autonomy }),
             );
             if failures.iter().any(|(_, n)| *n > 0) {
                 for (stage, n) in failures.into_iter().filter(|(_, n)| *n > 0) {
-                    eprintln!("cpt: {stage}: {n} failed. See the {stage} field in the poll result.");
+                    cpt::diag::warn("intake.stage", format!("{stage}: {n} failed. See the {stage} field in the poll result."));
                 }
                 return Ok(ExitCode::from(1));
             }
         }
         ["watch"] => {
             let tick = tick.unwrap_or_else(|| cpt::intake::tick(&root)).max(10);
-            eprintln!("cpt: watching {} every {tick}s (Ctrl-C ends); each round is one JSON line", root.display());
+            cpt::diag::note("intake.watch", format!("watching {} every {tick}s (Ctrl-C ends); each round is one JSON line", root.display()));
             // The operator's files are looked at again every round, not only at the start:
             // a watch runs on after them. Outside a terminal a round does not poll while
             // they wait for the person's accept (cpt ext accept; a `config` rule may accept
@@ -381,6 +393,10 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
             let at_terminal = person(env_session);
             let config = config_dir();
             let mut warned: Option<String> = None;
+            // A signal from here on stops what a round started (the sources' programs and the
+            // agents run in groups of their own, which the signal does not reach) as at its
+            // time limit, and the watch ends with exit 130 instead of leaving them behind.
+            cpt::interrupt::listen();
             loop {
                 let gate = match &config {
                     Some(c) => cpt::ext::require(Some(&root), c, &state, at_terminal).map_err(|e| e.to_string()),
@@ -395,7 +411,10 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                             .chain(s.changed.iter().map(|x| format!("{x} (changed)")))
                             .chain(s.removed.iter().map(|x| format!("{x} (removed)")))
                             .collect();
-                        eprintln!("cpt: the operator's files changed since you accepted them ({}): cpt ext accept when you have looked", what.join(", "));
+                        cpt::diag::warn(
+                            "ext.changed",
+                            format!("the operator's files changed since you accepted them ({}): cpt ext accept when you have looked", what.join(", ")),
+                        );
                     }
                 }
                 let line = match gate {
@@ -403,29 +422,38 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                     Ok(_) => match poll_once(false) {
                         Ok((out, classified, ran, waiting, scouted)) => {
                             for s in scouted.as_array().into_iter().flatten().filter(|s| s["outcome"] == "error") {
-                                eprintln!("cpt: {} / scout: {}", s["compartment"].as_str().unwrap_or("intake"), s["error"]);
+                                cpt::diag::warn("intake.scout", format!("{} / scout: {}", s["compartment"].as_str().unwrap_or("intake"), s["error"]));
                             }
                             for c in &classified {
-                                eprintln!(
-                                    "cpt: {}/{} item {}: {}{}",
-                                    c.compartment,
-                                    c.source,
-                                    c.id,
-                                    c.outcome,
-                                    c.to.as_deref().map(|t| format!(" → {t}")).unwrap_or_default()
+                                cpt::diag::CPT.compartment(c.compartment.as_str()).note(
+                                    "intake.classified",
+                                    format!(
+                                        "{}/{} item {}: {}{}",
+                                        c.compartment,
+                                        c.source,
+                                        c.id,
+                                        c.outcome,
+                                        c.to.as_deref().map(|t| format!(" → {t}")).unwrap_or_default()
+                                    ),
                                 );
                             }
                             for r in &ran {
-                                eprintln!("cpt: {}/{} handed to {} ({}): {}", r.compartment, r.work, r.handed.role, r.handed.llm, r.outcome);
+                                cpt::diag::CPT.compartment(r.compartment.as_str()).note(
+                                    "intake.handed",
+                                    format!("{}/{} handed to {} ({}): {}", r.compartment, r.work, r.handed.role, r.handed.llm, r.outcome),
+                                );
                             }
                             for o in out.iter().filter(|o| o.landed > 0 || o.error.is_some()) {
-                                eprintln!(
-                                    "cpt: {}/{}: {} landed, works {}{}",
-                                    o.compartment,
-                                    o.source,
-                                    o.landed,
-                                    if o.works.is_empty() { "none".into() } else { o.works.join(", ") },
-                                    o.error.as_deref().map(|e| format!(" — failed: {e}")).unwrap_or_default()
+                                cpt::diag::CPT.compartment(o.compartment.as_str()).note(
+                                    "intake.landed",
+                                    format!(
+                                        "{}/{}: {} landed, works {}{}",
+                                        o.compartment,
+                                        o.source,
+                                        o.landed,
+                                        if o.works.is_empty() { "none".into() } else { o.works.join(", ") },
+                                        o.error.as_deref().map(|e| format!(" — failed: {e}")).unwrap_or_default()
+                                    ),
                                 );
                             }
                             json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "sources": out.into_iter().filter(|o| o.ran).collect::<Vec<_>>(), "classified": classified, "handed": ran, "waiting": waiting, "scouted": scouted, "autonomy": autonomy_round(no_run) })
@@ -433,8 +461,19 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                         Err(e) => json!({ "schema": "cpt.intake-round/1", "at": cpt::clock::now_unix(), "skipped": e }),
                     },
                 };
+                // A round a signal cut short is not said as a round: what it started was stopped.
+                if cpt::interrupt::by().is_some() {
+                    break;
+                }
                 println!("{line}");
-                std::thread::sleep(std::time::Duration::from_secs(tick as u64));
+                // In slices, so a signal ends the wait within one.
+                let next = std::time::Instant::now() + std::time::Duration::from_secs(tick as u64);
+                while std::time::Instant::now() < next && cpt::interrupt::by().is_none() {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                if cpt::interrupt::by().is_some() {
+                    break;
+                }
             }
         }
         ["schedule", action @ ..] => {
@@ -446,7 +485,7 @@ pub(crate) fn intake_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 _ => return Err(usage()),
             };
             let program = std::env::current_exe().map_err(|e| e.to_string())?;
-            let key = format!("intake-{}", &cpt::audit::sha256_hex(root.to_string_lossy().as_bytes())[..8]);
+            let key = poll_key(&root);
             let args = vec!["intake".to_owned(), "poll".to_owned(), root.to_string_lossy().into_owned()];
             let log = state.join("intake").join("poll.log");
             let every = every.unwrap_or_else(|| cpt::intake::tick(&root)) as u64;
@@ -487,6 +526,48 @@ fn scout_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<Exi
         _ => return Err(usage_of(&["intake", "scout"])),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// The name of the OS job that polls the tree at `root`: one per tree.
+fn poll_key(root: &Path) -> String {
+    format!("intake-{}", &cpt::audit::sha256_hex(root.to_string_lossy().as_bytes())[..8])
+}
+
+/// The size past which the log of a command the OS runs again and again is moved aside, and
+/// how many moved ones are kept: at most 32 MiB of output a job.
+const JOB_LOG_BYTES: u64 = 8 << 20;
+const JOB_LOGS_KEPT: usize = 3;
+
+/// Before a command the OS runs again and again says anything: move its log aside once it
+/// is over its size (the OS job only ever appends to it). `key` and `log` are the job's, as
+/// its schedule was made with (`OsJob`): the OS may keep the log elsewhere than `log`.
+/// A log that cannot be moved is said, and the run goes on.
+pub(crate) fn rotate_job_log(key: &str, log: &Path) {
+    let Some(home) = cpt_client::env::home() else { return };
+    let job = cpt::platform::Job { key, program: Path::new(""), args: &[], env: &[], every: 0, log, workdir: Path::new("") };
+    rotate_log_at(&cpt::platform::schedule_log(cpt::platform::Os::host(), &job, &home));
+}
+
+/// [`rotate_job_log`] for a log whose place is known (a loop's record keeps it).
+pub(crate) fn rotate_log_at(log: &Path) {
+    if let Err(e) = cpt_client::files::rotate(log, JOB_LOG_BYTES, JOB_LOGS_KEPT) {
+        cpt::diag::warn("intake.log", format!("the log {} is over {} MiB and could not be moved aside: {e}", log.display(), JOB_LOG_BYTES >> 20));
+    }
+}
+
+/// What a command the OS runs again and again answers: for a person at a terminal as every
+/// command prints, else one line a run, so the job's log (to which the OS only appends) has
+/// one JSON line for each run.
+pub(crate) fn print_run(schema: &str, v: &serde_json::Value) {
+    use std::io::IsTerminal;
+    if std::io::stdout().is_terminal() {
+        return print_json(schema, v);
+    }
+    let mut v = v.clone();
+    if let Some(m) = v.as_object_mut() {
+        m.entry("schema").or_insert_with(|| json!(schema));
+    }
+    println!("{v}");
 }
 
 /// A command the OS runs every `every` seconds (see cpt::platform::schedule).
@@ -634,9 +715,9 @@ pub(crate) fn os_schedule(
     audit::append(root, &event)?;
     outcome?;
     if action == "install" {
-        eprintln!("cpt: {} runs {runs} every {every}s; its output goes to {}", sched.name, log.display());
+        cpt::diag::note("intake.schedule", format!("{} runs {runs} every {every}s; its output goes to {}", sched.name, log.display()));
     } else {
-        eprintln!("cpt: removed {}", sched.name);
+        cpt::diag::note("intake.schedule", format!("removed {}", sched.name));
     }
     Ok(None)
 }

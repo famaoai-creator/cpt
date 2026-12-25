@@ -176,6 +176,57 @@ fn every_schema_used_outside_the_core_has_a_file() {
     assert!(missing.is_empty(), "schemas used across the boundary without a file:\n{}", missing.join("\n"));
 }
 
+/// A contract the catalogue of extension points names (`cpt ext points`) is what someone
+/// outside this repository writes a program against: each has a schema file of the core's,
+/// and so has what `cpt ext` itself answers.
+#[test]
+fn every_contract_of_the_extension_catalogue_has_a_schema() {
+    let have = schemas();
+    let mut named = BTreeSet::new();
+    for p in cpt::ext::POINTS {
+        // The catalogue writes a contract bare (`cpt.fact/1 (a request file in, ...)`).
+        for word in p.contract.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '/'))) {
+            names_in(&format!("\"{}\"", word.trim_end_matches('.')), &mut named);
+        }
+    }
+    assert!(named.contains("cpt.fact/1") && named.contains("cpt.gate/1") && named.len() >= 10, "the catalogue's contracts were not read: {named:?}");
+    named.extend(["cpt.ext/1", "cpt.ext-points/1", "cpt.ext-check/1", "cpt.ext-status/1", "cpt.ext-files/1", "cpt.ext-accept/1"].map(str::to_owned));
+    let missing: Vec<&String> = named.iter().filter(|n| have.get(*n).map(String::as_str) != Some("core")).collect();
+    assert!(missing.is_empty(), "contracts of the extension catalogue without a schema in schemas/: {missing:?}");
+    // A program reads a request and writes an answer: both forms are there for the
+    // contracts whose two sides differ.
+    for (name, forms) in [("cpt.fact-1", ["request", "answer"]), ("cpt.judgment-1", ["request", "answer"]), ("cpt.gate-1", ["request", "answer"])] {
+        for form in forms {
+            assert!(root().join(format!("schemas/{name}.{form}.schema.json")).is_file(), "schemas/{name}.{form}.schema.json");
+        }
+    }
+}
+
+/// The new schemas say what the code writes and reads.
+#[test]
+fn the_fact_and_judgment_schemas_take_what_cpt_writes() {
+    let validator = |file: &str| {
+        let mut schema: Value = serde_json::from_str(&fs::read_to_string(root().join("schemas").join(file)).unwrap()).unwrap();
+        // The files' `$id` names the form (`cpt.fact/1#request`), which is not a URI a validator takes.
+        schema.as_object_mut().unwrap().remove("$id");
+        jsonschema::validator_for(&schema).unwrap()
+    };
+    let fact = validator("cpt.fact-1.request.schema.json");
+    let request = serde_json::json!({ "schema": "cpt.fact/1", "op": "observe", "compartment": "a", "matter": "m1", "process": "review",
+        "state": "waiting", "vars": {}, "facts": ["ci.passed"], "item": "/t/a/inbox/x", "events": [] });
+    assert!(fact.is_valid(&request), "{:?}", fact.iter_errors(&request).map(|e| e.to_string()).collect::<Vec<_>>());
+    let answer = validator("cpt.fact-1.answer.schema.json");
+    assert!(answer.is_valid(&serde_json::json!({ "facts": [{ "name": "ci.passed", "value": { "ok": true, "run": "r-1", "n": 3 } }] })));
+    assert!(!answer.is_valid(&serde_json::json!({ "facts": [{ "name": "ci.passed", "value": { "nested": {} } }] })));
+    let judge = validator("cpt.judgment-1.request.schema.json");
+    let request = serde_json::json!({ "schema": "cpt.judgment/1", "decision": "share", "subject": "s", "compartment": "a", "kind": "choice",
+        "options": ["yes", "no"], "question": "/s/question.txt" });
+    assert!(judge.is_valid(&request));
+    let answer = validator("cpt.judgment-1.answer.schema.json");
+    assert!(answer.is_valid(&serde_json::json!({ "value": 0.7, "confidence": 0.9, "reason": "close to the template" })));
+    assert!(!answer.is_valid(&serde_json::json!({ "confidence": 2 })));
+}
+
 #[test]
 fn the_core_owns_what_it_writes_or_reads() {
     // A schema both the core and a program outside use is the core's contract, but for the

@@ -113,6 +113,14 @@ impl Pos {
 pub struct Index {
     conn: Mutex<Connection>,
     pos: Pos,
+    /// What made the database's file itself when it was opened ([`file_of`]); `None`: not
+    /// known, and the index is not kept for a later load.
+    file: Option<(u64, u64)>,
+}
+
+/// What makes the file at `p` itself, where the platform can say.
+fn file_of(p: &Path) -> Option<(u64, u64)> {
+    crate::platform::file_id(&fs::metadata(p).ok()?)
 }
 
 fn path(root: &Path) -> PathBuf {
@@ -132,13 +140,71 @@ fn legacy_checkpoint_path(root: &Path, s: &Seal) -> PathBuf {
 /// so apart from the log: the index is only a copy of what the log holds, and
 /// `cpt audit verify` writes it again from the log.
 fn sql(e: rusqlite::Error) -> String {
-    let damaged = matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase));
-    if damaged {
+    if is_damage(&e) {
         format!("the audit log's index is damaged ({e}); the log itself is not judged by this: run cpt audit verify, which checks the log and writes the index again from it")
     } else {
         format!("the audit log's index: {e}")
     }
 }
+
+/// Whether SQLite says the file itself is broken (not a lock, a full disk or a bad query).
+fn is_damage(e: &rusqlite::Error) -> bool {
+    matches!(e.sqlite_error_code(), Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase))
+}
+
+/// Whether the index's database is there and broken as a database: SQLite cannot read it,
+/// or its own check of the pages finds something. Asked only after the index failed to
+/// load, to tell a broken copy (mended from the log) from a log that does not verify.
+fn damaged(root: &Path) -> bool {
+    let p = path(root);
+    if !p.is_file() {
+        return false;
+    }
+    let check = || -> rusqlite::Result<bool> {
+        let c = Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        c.busy_timeout(std::time::Duration::from_secs(20))?;
+        let found: String = c.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+        Ok(found != "ok")
+    };
+    check().unwrap_or_else(|e| is_damage(&e))
+}
+
+/// How the index is found, without changing it (`cpt status`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// No index yet: the next command that needs it builds it from the log.
+    Absent,
+    /// It holds every line of the log (this many).
+    Current(u64),
+    /// The log has lines past it (it holds this many), or it is of another version: the
+    /// next command that needs it brings it up.
+    Behind(u64),
+    /// It does not read as the index: why.
+    Damaged(String),
+}
+
+/// Look at the index as it is on disk: nothing is taken in, built or mended.
+pub fn standing(root: &Path) -> Standing {
+    let p = path(root);
+    if !p.is_file() {
+        return Standing::Absent;
+    }
+    if damaged(root) {
+        return Standing::Damaged("its database is damaged".into());
+    }
+    let read = || -> Result<Standing, String> {
+        let c = Connection::open_with_flags(&p, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(sql)?;
+        Ok(match read_pos(&c)? {
+            Some(pos) if current(root, &pos)? => Standing::Current(pos.lines),
+            Some(pos) => Standing::Behind(pos.lines),
+            None => Standing::Behind(0),
+        })
+    };
+    read().unwrap_or_else(Standing::Damaged)
+}
+
+/// Where a damaged index is kept aside when it is replaced: one file, the last one.
+const DAMAGED: &str = "index.damaged.db";
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -331,11 +397,11 @@ fn catch_up(c: &Connection, root: &Path, pos: &mut Pos, stop_at: Option<u64>) ->
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(pos.offset == 0),
             Err(e) => return Err(format!("cannot open the audit log {}: {e}", file.display())),
         };
-        let len = f.metadata().map_err(|e| e.to_string())?.len();
+        let len = f.metadata().map_err(cpt_client::files::failed("read", &file))?.len();
         if len < pos.offset {
             return Ok(false);
         }
-        f.seek(SeekFrom::Start(pos.offset)).map_err(|e| e.to_string())?;
+        f.seek(SeekFrom::Start(pos.offset)).map_err(cpt_client::files::failed("read", &file))?;
         let mut reader = BufReader::new(f);
         let mut buf = Vec::new();
         let mut first = true;
@@ -537,7 +603,76 @@ fn bring_up(c: &mut Connection, root: &Path) -> Result<(), String> {
 }
 
 /// The index, brought up to date with the log.
+///
+/// An index whose database is damaged is only a broken copy of what the log holds: it is
+/// written again from the log, once, and loaded. The log itself must verify first (every
+/// kept segment against its seal); if it does not, or the rebuild fails, the first error
+/// stays and nothing is replaced.
 pub fn load(root: &Path) -> Result<Arc<Index>, String> {
+    let first = match load_now(root) {
+        Ok(idx) => return Ok(idx),
+        Err(e) => e,
+    };
+    if !damaged(root) {
+        return Err(first);
+    }
+    match repair(root) {
+        Ok(mended) => {
+            if mended {
+                crate::diag::warn(
+                    "index.rebuilt",
+                    format!(
+                        "the audit log's index was damaged and is written again from the log, which verifies; the damaged file is kept as {}",
+                        root.join(audit::AUDIT_DIR).join(DAMAGED).display()
+                    ),
+                );
+            }
+            load_now(root)
+        }
+        Err(why) => Err(format!("{first}; writing it again from the log did not work: {why}")),
+    }
+}
+
+/// Replace a damaged index by one built from the log. `false`: another process had mended
+/// it by the time this one held the index.
+///
+/// The log is verified without its lock and before the index is held: a seal holds the
+/// log's lock while it waits for the index (`checkpoint`), so taking them the other way
+/// round here would leave the two waiting for each other. For the same reason no line is
+/// added to the log here (a load can run inside a seal); the damaged file kept aside and
+/// the line on standard error are the trace.
+fn repair(root: &Path) -> Result<bool, String> {
+    audit::verify_snapshot(root).map_err(|e| format!("the log itself does not verify ({e}): run cpt audit verify"))?;
+    let _held = hold(root)?;
+    if !damaged(root) {
+        return Ok(false);
+    }
+    let (built, fresh) = build(root, None)?;
+    drop(fresh);
+    let db = path(root);
+    let aside = root.join(audit::AUDIT_DIR).join(DAMAGED);
+    let moved = fs::rename(&db, &aside).map_err(|e| format!("cannot move {} aside: {e}", db.display()));
+    // What SQLite kept beside the damaged file belongs to it, not to the new one.
+    remove_db(&db);
+    let done = moved.and_then(|()| put_in_place(root, &built));
+    remove_db(&built);
+    done.map(|()| true)
+}
+
+/// Make the index hold what the database built at `built` holds (the index is held).
+fn put_in_place(root: &Path, built: &Path) -> Result<(), String> {
+    let db = path(root);
+    let mut c = match open(&db) {
+        Ok(c) => c,
+        Err(_) => {
+            remove_db(&db);
+            open(&db)?
+        }
+    };
+    replace_with(&mut c, Some(built))
+}
+
+fn load_now(root: &Path) -> Result<Arc<Index>, String> {
     let dir = root.join(audit::AUDIT_DIR);
     // Only a missing directory means a new tree. A broken link, a file or
     // a failed lookup must not erase evidence of unfinished launches.
@@ -550,10 +685,16 @@ pub fn load(root: &Path) -> Result<Arc<Index>, String> {
             let c = Connection::open_in_memory().map_err(sql)?;
             c.execute_batch(SCHEMA).map_err(sql)?;
             write_pos(&c, &Pos::start())?;
-            return Ok(Arc::new(Index { conn: Mutex::new(c), pos: Pos::start() }));
+            return Ok(Arc::new(Index { conn: Mutex::new(c), pos: Pos::start(), file: None }));
         }
     }
+    if let Some(kept) = kept(root)? {
+        return Ok(kept);
+    }
+    // Known only when the same file is there before and after it is opened.
+    let file = file_of(&path(root));
     let mut c = open(&path(root))?;
+    let file = file.filter(|f| file_of(&path(root)) == Some(*f));
     let pos = match read_pos(&c)? {
         Some(pos) if current(root, &pos)? => pos,
         _ => {
@@ -562,7 +703,57 @@ pub fn load(root: &Path) -> Result<Arc<Index>, String> {
             read_pos(&c)?.ok_or("the audit log's index has no position")?
         }
     };
-    Ok(Arc::new(Index { conn: Mutex::new(c), pos }))
+    let index = Arc::new(Index { conn: Mutex::new(c), pos, file });
+    KEPT.with(|k| {
+        let mut slot = k.borrow_mut();
+        if slot.keeping {
+            slot.last = Some((root.to_path_buf(), index.clone()));
+        }
+    });
+    Ok(index)
+}
+
+/// Whether a [`Kept`] is alive on a thread, and the index it loaded last with its tree.
+#[derive(Default)]
+struct Slot {
+    keeping: bool,
+    last: Option<(PathBuf, Arc<Index>)>,
+}
+
+thread_local! {
+    static KEPT: std::cell::RefCell<Slot> = const { std::cell::RefCell::new(Slot { keeping: false, last: None }) };
+}
+
+/// While this lives, [`load`] on this thread hands out the index it opened last for as long
+/// as the log has nothing past it, in place of opening the database again. `cpt hook` holds
+/// one for its one call, which asks for the index several times before it appends a line.
+#[must_use]
+pub struct Kept(());
+
+/// Start keeping the loaded index on this thread (see [`Kept`]).
+pub fn keep() -> Kept {
+    KEPT.with(|k| *k.borrow_mut() = Slot { keeping: true, last: None });
+    Kept(())
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        KEPT.with(|k| *k.borrow_mut() = Slot::default());
+    }
+}
+
+/// The kept index of `root`, when a load now would read no line either: the database is
+/// still the file it was opened from, it still says the position this index has, and the
+/// log has nothing past that. These are the tests a new load passes before it takes the
+/// database as it is, so a kept index is never behind one opened now: after a line is
+/// appended (by this process or another), or the index is written again, the next load
+/// opens and catches up as always.
+fn kept(root: &Path) -> Result<Option<Arc<Index>>, String> {
+    let Some(index) = KEPT.with(|k| k.borrow().last.as_ref().filter(|(of, _)| of == root).map(|(_, i)| i.clone())) else {
+        return Ok(None);
+    };
+    let same = index.file.is_some() && index.file == file_of(&path(root)) && index.with(read_pos)?.as_ref() == Some(&index.pos);
+    Ok((same && current(root, &index.pos)?).then_some(index))
 }
 
 impl Index {
@@ -676,6 +867,25 @@ impl Index {
         self.query_launches("SELECT run, entry FROM launches WHERE finished = 0 ORDER BY ord")
     }
 
+    /// The latest launch whose process was `pid`, started at `started` (among those still
+    /// running only, with `running`): looked up newest first, so the launch just started is
+    /// found without reading the ones before it.
+    pub fn launch_of_process(&self, pid: u32, started: &str, running: bool) -> Result<Option<(String, LaunchEntry)>, String> {
+        const OF: &str = "json_extract(entry, '$.start.pid') = ?1 AND json_extract(entry, '$.start.pid_started') = ?2 ORDER BY ord DESC LIMIT 1";
+        let q = if running {
+            format!("SELECT run, entry FROM launches WHERE finished = 0 AND {OF}")
+        } else {
+            format!("SELECT run, entry FROM launches WHERE {OF}")
+        };
+        self.with(|c| {
+            let found: Option<(String, String)> =
+                c.prepare_cached(&q).and_then(|mut s| s.query_row(params![pid, started], |r| Ok((r.get(0)?, r.get(1)?))).optional()).map_err(sql)?;
+            found
+                .map(|(run, e)| serde_json::from_str(&e).map(|e| (run.clone(), e)).map_err(|x| format!("the audit log's index: launch {run}: {x}")))
+                .transpose()
+        })
+    }
+
     fn query_launches(&self, q: &str) -> Result<Vec<(String, LaunchEntry)>, String> {
         self.with(|c| {
             let mut s = c.prepare_cached(q).map_err(sql)?;
@@ -718,6 +928,16 @@ impl Index {
             let mut s = c.prepare_cached("SELECT line FROM ledger WHERE compartment = ?1 AND (?2 IS NULL OR kase = ?2) ORDER BY seq").map_err(sql)?;
             let rows = s.query_map(params![compartment, case], |r| r.get::<_, String>(0)).map_err(sql)?;
             rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
+        })
+    }
+
+    /// The matter lines of `compartment` from line `from` of the log on, in order, each with
+    /// its `seq`: what a reader that folded the lines before needs to go on.
+    pub fn matters_from(&self, compartment: &str, from: u64) -> Result<Vec<(u64, Value)>, String> {
+        self.with(|c| {
+            let mut s = c.prepare_cached("SELECT seq, line FROM matter WHERE compartment = ?1 AND seq >= ?2 ORDER BY seq").map_err(sql)?;
+            let rows = s.query_map(params![compartment, from], |r| Ok((r.get::<_, u64>(0)?, r.get::<_, String>(1)?))).map_err(sql)?;
+            rows.map(|r| r.map_err(sql).and_then(|(seq, t)| Ok((seq, serde_json::from_str(&t).map_err(|e| e.to_string())?)))).collect()
         })
     }
 
@@ -838,7 +1058,8 @@ fn copy_to(c: &Connection, to: &Path) -> Result<(), String> {
     let tmp = to.with_extension(format!("{}.tmp", std::process::id()));
     let _ = fs::remove_file(&tmp);
     c.execute("VACUUM INTO ?1", [tmp.to_string_lossy()]).map_err(sql)?;
-    fs::File::open(&tmp).and_then(|f| f.sync_all()).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
+    // Opened for writing: Windows refuses to flush a file opened for reading.
+    fs::OpenOptions::new().write(true).open(&tmp).and_then(|f| f.sync_all()).map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, to).map_err(|e| format!("cannot write {}: {e}", to.display()))
 }
 
@@ -908,7 +1129,7 @@ pub fn ensure_checkpoint(root: &Path, s: &Seal) -> Result<(), String> {
 pub fn rebuild(root: &Path) -> Result<bool, String> {
     let (p, fresh) = build(root, None)?;
     let fresh_pos = read_pos(&fresh)?;
-    let fresh = Index { conn: Mutex::new(fresh), pos: fresh_pos.clone().unwrap_or_else(Pos::start) };
+    let fresh = Index { conn: Mutex::new(fresh), pos: fresh_pos.clone().unwrap_or_else(Pos::start), file: None };
     let fresh_digest = fresh.digest();
     drop(fresh);
     let fresh_digest = match fresh_digest {
@@ -928,19 +1149,11 @@ pub fn rebuild(root: &Path) -> Result<bool, String> {
             return Ok(true);
         }
         let pos = read_pos(&c)?;
-        let old = Index { conn: Mutex::new(c), pos: pos.clone().unwrap_or_else(Pos::start) };
+        let old = Index { conn: Mutex::new(c), pos: pos.clone().unwrap_or_else(Pos::start), file: None };
         Ok(pos != fresh_pos || old.digest()? != fresh_digest)
     })()
     .unwrap_or(true);
-    let mut c = match open(&db) {
-        Ok(c) => c,
-        Err(_) => {
-            remove_db(&db);
-            open(&db)?
-        }
-    };
-    let done = replace_with(&mut c, Some(&p));
-    drop(c);
+    let done = put_in_place(root, &p);
     remove_db(&p);
     done?;
     let _ = fs::remove_file(root.join(audit::AUDIT_DIR).join(LEGACY));

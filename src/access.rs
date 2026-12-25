@@ -47,6 +47,33 @@ impl Context<'_> {
     pub const NONE: Context<'static> = Context { agreements: &[], today: "1970-01-01", origin: &NO_ORIGIN, reader_open: true };
 }
 
+/// The bytes of the file a judgment was made about (`path`: its [`Resolved::path`]), at most
+/// `limit` of them: the one way a judged path is read by cpt itself for a session or an
+/// external client. The path is opened where it is, no link followed on the way
+/// ([`crate::platform::open_in_place`]): the session writes its own folders, so between
+/// the judgment and the read it may turn one into a link to another compartment's file,
+/// and a plain open would follow it from outside the session's box. What is opened is
+/// checked to be a file. Every error names the path; one over the limit is a
+/// [`cpt_client::files::TooLarge`].
+pub fn read_judged(path: &std::path::Path, limit: u64) -> std::io::Result<Vec<u8>> {
+    use std::io::{Error, ErrorKind};
+    let named = |e: Error| match cpt_client::files::too_large(&e) {
+        Some(_) => Error::new(ErrorKind::FileTooLarge, cpt_client::files::TooLarge { limit, path: Some(path.to_path_buf()) }),
+        None => Error::new(e.kind(), format!("{}: {e}", path.display())),
+    };
+    let file = crate::platform::open_in_place(path).map_err(named)?;
+    if !file.metadata().map_err(named)?.is_file() {
+        return Err(Error::new(ErrorKind::InvalidInput, format!("{}: not a file", path.display())));
+    }
+    cpt_client::files::read_at_most(file, limit).map_err(named)
+}
+
+/// [`read_judged`] as UTF-8 text.
+pub fn read_judged_text(path: &std::path::Path, limit: u64) -> std::io::Result<String> {
+    String::from_utf8(read_judged(path, limit)?)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{}: not UTF-8 text", path.display())))
+}
+
 /// Resolve `path`, load the agreements of its managed tree, and decide as of today.
 pub fn judge(session: Option<&CompartmentId>, access: Access, path: &std::path::Path, cwd: &std::path::Path) -> Result<(Resolved, Decision), String> {
     let target = crate::locate::locate(path, cwd)?;
@@ -276,5 +303,33 @@ fn rule(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx:
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod read_judged_tests {
+    use super::{read_judged, read_judged_text};
+
+    #[test]
+    fn a_judged_path_is_read_where_it_was_judged_not_through_a_link_put_there_since() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        std::fs::create_dir_all(base.join("a/notes")).unwrap();
+        std::fs::create_dir_all(base.join("b/notes")).unwrap();
+        std::fs::write(base.join("a/notes/n.md"), "A's").unwrap();
+        std::fs::write(base.join("b/notes/n.md"), "B's").unwrap();
+        let judged = base.join("a/notes/n.md");
+        assert_eq!(read_judged_text(&judged, 16).unwrap(), "A's");
+        // Over the limit: nothing of it, and the error names the file.
+        let e = read_judged(&judged, 2).unwrap_err();
+        assert_eq!(cpt_client::files::too_large(&e).and_then(|t| t.path.clone()), Some(judged.clone()));
+        // A folder is no file to read.
+        assert!(read_judged(&base.join("a/notes"), 16).unwrap_err().to_string().contains("not a file"));
+        // After the judgment the session turns the folder into a link to B's: not read.
+        std::fs::rename(base.join("a/notes"), base.join("a/kept")).unwrap();
+        std::os::unix::fs::symlink(base.join("b/notes"), base.join("a/notes")).unwrap();
+        assert_eq!(std::fs::read_to_string(&judged).unwrap(), "B's", "a plain open follows the link");
+        let e = read_judged(&judged, 16).unwrap_err();
+        assert!(e.to_string().contains(&judged.display().to_string()), "{e}");
     }
 }

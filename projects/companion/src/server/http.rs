@@ -12,7 +12,6 @@ pub const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; 
 pub const SVG_CSP: &str = "sandbox; default-src 'none'";
 pub const PERMISSIONS: &str = "microphone=(self), camera=(), geolocation=(), display-capture=()";
 
-pub const MAX_HEADER_LINE: u64 = 8192;
 pub const MAX_JSON_BODY: usize = 1 << 20;
 pub const MAX_VOICE_BODY: usize = (16_000 * 2 * 60) + 4096;
 pub const MAX_WAV_BODY: usize = 8 << 20;
@@ -62,62 +61,36 @@ pub fn status_reason(code: u16) -> &'static str {
     }
 }
 
-/// Read one HTTP request from `stream` with bounded header lines and body size.
-pub fn read_http_request(stream: &mut TcpStream) -> Result<Request, (u16, String)> {
-    let cloned = stream.try_clone().map_err(|e| (500, e.to_string()))?;
+/// The most bytes of a request's body, by its path.
+fn body_limit(path: &str) -> usize {
+    match path {
+        "/api/lipsync-wav" => MAX_WAV_BODY,
+        "/api/voice" => MAX_VOICE_BODY,
+        _ => MAX_JSON_BODY,
+    }
+}
+
+/// Read one HTTP request from `stream` (cpt_client::http: bounded lines, headers and body).
+/// `permitted` sees the request once its headers are read, before a byte of its body is:
+/// who is not let in makes the companion hold no body in memory.
+pub fn read_http_request(stream: &mut TcpStream, permitted: &dyn Fn(&Request) -> Result<(), Response>) -> Result<Request, Response> {
+    let cloned = stream.try_clone().map_err(|e| err_json(500, e.to_string()))?;
     let mut reader = BufReader::new(cloned);
-    read_http_request_from(&mut reader)
+    let refused = |(status, why): (u16, String)| err_json(status, why);
+    let head = cpt_client::http::read_head(&mut reader).map_err(refused)?;
+    let mut req = Request { method: head.method.clone(), path: head.path().to_owned(), headers: head.headers.clone(), body: Vec::new() };
+    permitted(&req)?;
+    // `permitted` asks the key of every request but a GET, so a GET carries no body.
+    let limit = if req.method == "GET" { 0 } else { body_limit(&req.path) };
+    req.body = cpt_client::http::read_body(&mut reader, &head, limit).map_err(refused)?;
+    Ok(req)
 }
 
 /// Read one HTTP request from any buffered reader (enables socket-free parser tests).
 pub fn read_http_request_from<R: Read>(reader: &mut BufReader<R>) -> Result<Request, (u16, String)> {
-    let first = cpt_client::files::read_line_at_most(reader, MAX_HEADER_LINE).map_err(|e| (400, e.to_string()))?.ok_or((400, "empty request".into()))?;
-    let mut parts = first.split_whitespace();
-    let method = parts.next().ok_or((400, "missing method".into()))?.to_owned();
-    let target = parts.next().ok_or((400, "missing path".into()))?;
-    let path = target.split('?').next().unwrap_or(target).to_owned();
-
-    let mut headers = Vec::new();
-    let mut content_len: Option<usize> = None;
-    while let Some(line) = cpt_client::files::read_line_at_most(reader, MAX_HEADER_LINE).map_err(|e| (400, e.to_string()))? {
-        if headers.len() >= 64 {
-            return Err((400, "too many headers".into()));
-        }
-        let trimmed = line.trim_end_matches(['\r', '\n']);
-        if trimmed.is_empty() {
-            break;
-        }
-        if let Some((k, v)) = trimmed.split_once(':') {
-            let key = k.trim().to_owned();
-            let val = v.trim().to_owned();
-            if key.eq_ignore_ascii_case("transfer-encoding") {
-                return Err((400, "transfer-encoding is not supported".into()));
-            }
-            if key.eq_ignore_ascii_case("content-length") {
-                if content_len.is_some() {
-                    return Err((400, "duplicate content-length".into()));
-                }
-                content_len = Some(val.parse::<usize>().map_err(|_| (400, "invalid content-length".into()))?);
-            }
-            headers.push((key, val));
-        }
-    }
-
-    let content_len = content_len.unwrap_or(0);
-
-    let limit = match path.as_str() {
-        "/api/lipsync-wav" => MAX_WAV_BODY,
-        "/api/voice" => MAX_VOICE_BODY,
-        _ => MAX_JSON_BODY,
-    };
-    if content_len > limit {
-        return Err((413, format!("request body exceeds {limit} byte limit")));
-    }
-    let mut body = vec![0u8; content_len];
-    if content_len > 0 {
-        reader.read_exact(&mut body).map_err(|e| (400, format!("incomplete body: {e}")))?;
-    }
-    Ok(Request { method, path, headers, body })
+    let head = cpt_client::http::read_head(reader)?;
+    let body = cpt_client::http::read_body(reader, &head, body_limit(head.path()))?;
+    Ok(Request { method: head.method.clone(), path: head.path().to_owned(), headers: head.headers, body })
 }
 
 pub fn write_http_response(stream: &mut TcpStream, res: &Response) -> std::io::Result<()> {
@@ -134,37 +107,25 @@ pub fn write_http_response(stream: &mut TcpStream, res: &Response) -> std::io::R
     stream.flush()
 }
 
-pub fn constant_time_eq(a: &str, b: &str) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (x, y) in a.bytes().zip(b.bytes()) {
-        diff |= x ^ y;
-    }
-    diff == 0
+/// Whether `req` carries the companion's key.
+pub fn has_key(req: &Request, key: &str) -> bool {
+    cpt_client::same_bytes(req.header("x-cpt-companion").unwrap_or(""), key)
 }
 
+/// The one decision cpt's local pages share (cpt_client::http::local_page), in the
+/// companion's words.
 pub fn check_loopback_origin(req: &Request, port: u16) -> Result<(), Response> {
-    let allowed_127 = format!("127.0.0.1:{port}");
-    let allowed_local = format!("localhost:{port}");
-    match req.header("host") {
-        Some(h) if h == allowed_127 || h == allowed_local => {}
-        _ => return Err(err_json(403, "forbidden host")),
-    }
-    if let Some(origin) = req.header("origin") {
-        let ok_127 = format!("http://127.0.0.1:{port}");
-        let ok_local = format!("http://localhost:{port}");
-        if origin != ok_127 && origin != ok_local {
-            return Err(err_json(403, "forbidden origin"));
-        }
-    }
-    if let Some(site) = req.header("sec-fetch-site") {
-        if site != "same-origin" && site != "none" {
-            return Err(err_json(403, "forbidden fetch site"));
-        }
-    }
-    Ok(())
+    use cpt_client::http::NotLocal;
+    cpt_client::http::local_page(&req.headers, port).map_err(|why| {
+        err_json(
+            403,
+            match why {
+                NotLocal::Host => "forbidden host",
+                NotLocal::Origin => "forbidden origin",
+                NotLocal::Site => "forbidden fetch site",
+            },
+        )
+    })
 }
 
 struct SseGuard<'a> {

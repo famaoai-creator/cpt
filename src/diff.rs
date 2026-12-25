@@ -89,8 +89,12 @@ fn take(dir: &Path, skip: &[PathBuf], old: &Snapshot, strict: bool) -> Result<Sn
     Ok(Snapshot { files })
 }
 
-fn nested(root: &Path, dir: &Path) -> Result<Vec<PathBuf>, String> {
-    Ok(crate::run::compartments(root)?.into_iter().map(|(_, d)| d).filter(|d| d != dir && d.starts_with(dir)).collect())
+/// The tree's compartments as one caller listed them ([`crate::run::compartments`]): one
+/// look uses one listing, however often it asks.
+pub type Listed = [(CompartmentId, PathBuf)];
+
+fn nested(all: &Listed, dir: &Path) -> Vec<PathBuf> {
+    all.iter().map(|(_, d)| d).filter(|d| d.as_path() != dir && d.starts_with(dir)).cloned().collect()
 }
 
 fn save(path: &Path, s: &Snapshot) -> Result<(), String> {
@@ -111,18 +115,36 @@ fn hold(state_dir: &Path, run: &str) -> Result<crate::platform::Locked, String> 
 
 /// Take the starting snapshot of session `run` over `dir`, unless it already has one.
 pub fn baseline(root: &Path, state_dir: &Path, run: &str, dir: &Path) -> Result<(), String> {
+    baseline_among(&crate::run::compartments(root)?, state_dir, run, dir)
+}
+
+fn baseline_among(all: &Listed, state_dir: &Path, run: &str, dir: &Path) -> Result<(), String> {
     let path = file_of(state_dir, run)?;
     let _held = hold(state_dir, run)?;
     if path.exists() {
         return Ok(());
     }
-    save(&path, &take(dir, &nested(root, dir)?, &Snapshot::default(), false)?)
+    save(&path, &take(dir, &nested(all, dir), &Snapshot::default(), false)?)
 }
 
 /// Compare `dir` with session `run`'s snapshot; tag every file that appeared or changed
 /// with what the session has read (recorded as a write by `tool`). Keeps the new snapshot,
 /// or with `last` removes it. Returns the files tagged. Without a snapshot, starts one.
 pub fn settle(root: &Path, state_dir: &Path, run: &str, compartment: &CompartmentId, dir: &Path, tool: &str, last: bool) -> Result<Vec<PathBuf>, String> {
+    settle_among(root, &crate::run::compartments(root)?, state_dir, run, compartment, dir, tool, last)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn settle_among(
+    root: &Path,
+    all: &Listed,
+    state_dir: &Path,
+    run: &str,
+    compartment: &CompartmentId,
+    dir: &Path,
+    tool: &str,
+    last: bool,
+) -> Result<Vec<PathBuf>, String> {
     let path = file_of(state_dir, run)?;
     let held = hold(state_dir, run)?;
     let foreign = origin::foreign(root, compartment, run)?;
@@ -132,17 +154,20 @@ pub fn settle(root: &Path, state_dir: &Path, run: &str, compartment: &Compartmen
         Err(_) if last => return Ok(Vec::new()),
         Err(_) => {
             drop(held);
-            return baseline(root, state_dir, run, dir).map(|_| Vec::new());
+            return baseline_among(all, state_dir, run, dir).map(|_| Vec::new());
         }
     };
-    let now = take(dir, &nested(root, dir)?, &old, foreign && last)?;
+    let now = take(dir, &nested(all, dir), &old, foreign && last)?;
     let changed: Vec<PathBuf> = now.files.iter().filter(|(p, e)| old.files.get(*p).is_none_or(|o| o.sha256 != e.sha256)).map(|(p, _)| p.clone()).collect();
-    let tags = origin::of_session(root, run)?;
+    // Most looks find nothing changed: then nothing below is asked of the log or built.
+    let tags = if changed.is_empty() { origin::Origin::new() } else { origin::of_session(root, run)? };
     // A file whose content was in a tagged file before (`cp`, `mv`, `cat a > b`) keeps that
     // file's tags, whatever the session read: a shell read is seen by no hook.
     let mut by_content: BTreeMap<&str, Vec<&PathBuf>> = BTreeMap::new();
-    for (p, e) in &old.files {
-        by_content.entry(e.sha256.as_str()).or_default().push(p);
+    if !changed.is_empty() {
+        for (p, e) in &old.files {
+            by_content.entry(e.sha256.as_str()).or_default().push(p);
+        }
     }
     // One line per set of tags, naming every file that takes it: a build that writes
     // thousands of files adds a line, not thousands.
@@ -201,11 +226,25 @@ pub fn settle(root: &Path, state_dir: &Path, run: &str, compartment: &Compartmen
 
 /// [`settle`] for a session known only by its run id: finds its compartment's folder.
 pub fn settle_run(root: &Path, state_dir: &Path, run: &str, compartment: &CompartmentId, tool: &str, last: bool) -> Result<Vec<PathBuf>, String> {
-    let Some((_, dir)) = crate::run::compartments(root)?.into_iter().find(|(c, _)| c == compartment) else {
+    settle_run_among(root, &crate::run::compartments(root)?, state_dir, run, compartment, tool, last)
+}
+
+/// [`settle_run`] with the tree's compartments already listed (`all`), so a caller that has
+/// listed them for this look does not have them listed again.
+pub fn settle_run_among(
+    root: &Path,
+    all: &Listed,
+    state_dir: &Path,
+    run: &str,
+    compartment: &CompartmentId,
+    tool: &str,
+    last: bool,
+) -> Result<Vec<PathBuf>, String> {
+    let Some((_, dir)) = all.iter().find(|(c, _)| c == compartment) else {
         if origin::foreign(root, compartment, run)? {
             return Err(format!("cannot settle session {run}: missing compartment {compartment}"));
         }
         return Ok(Vec::new());
     };
-    settle(root, state_dir, run, compartment, &dir, tool, last)
+    settle_among(root, all, state_dir, run, compartment, dir, tool, last)
 }

@@ -7,7 +7,8 @@
 //! [`Error`] with its kind. Every way of calling cpt goes through here, whatever its answer:
 //!
 //! * one JSON document: [`Cpt::call`], [`Cpt::call_bounded`], [`Cpt::send`],
-//!   [`Cpt::send_bounded`] (and [`Cpt::call_async`] with the `tokio` feature);
+//!   [`Cpt::send_bounded`], with a time limit [`Cpt::call_within`] and [`Cpt::send_within`]
+//!   (and [`Cpt::call_async`] with the `tokio` feature);
 //! * one JSON document per line: [`Cpt::lines`], each line checked as it comes;
 //! * text (a command that answers no JSON): [`Cpt::call_text`];
 //! * bytes or the person's terminal: [`Cpt::command`] (and [`Cpt::async_command`]), the
@@ -53,7 +54,7 @@ pub const MAX_ANSWER: usize = 64 << 20;
 const MAX_DIAGNOSTICS: u64 = 64 * 1024;
 
 /// What went wrong: `kind` is cpt's (`usage`, `refused`, `people_only`, `not_found`, ...),
-/// or `spawn` / `protocol` for this side.
+/// or `spawn` / `protocol` / `timeout` for this side.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Error {
     pub kind: String,
@@ -72,23 +73,79 @@ fn err(kind: &str, message: impl Into<String>) -> Error {
     Error { kind: kind.into(), message: message.into() }
 }
 
+/// A plain message is an `error`, as it is in cpt (`CptError`): the kind is decided where the
+/// error is raised, never read back from the words.
+impl From<String> for Error {
+    fn from(message: String) -> Error {
+        err("error", message)
+    }
+}
+
+impl From<&str> for Error {
+    fn from(message: &str) -> Error {
+        err("error", message)
+    }
+}
+
+impl Error {
+    /// The exit code cpt gives this kind: a refusal is an answer (1), the rest did not run
+    /// (2). This side's kinds (`spawn`, `protocol`) and any kind this version does not know
+    /// did not run.
+    pub fn exit_code(&self) -> u8 {
+        match self.kind.as_str() {
+            "refused" | "gate" | "budget" | "people_only" => 1,
+            _ => 2,
+        }
+    }
+
+    /// The `cpt.error/1` line.
+    pub fn to_json(&self) -> Value {
+        json!({ "schema": "cpt.error/1", "error": self.message, "kind": self.kind })
+    }
+}
+
+/// How a program built on cpt ends: its `main` returns `finish("cpt-ops", run())`. A failure
+/// is said as cpt says its own: the message on standard error, the `cpt.error/1` line after
+/// it when standard error is not a terminal (or `CPT_OUTPUT=json`), and cpt's exit code for
+/// the kind ([`Error::exit_code`]). An error that is an [`Error`] (also boxed) keeps the kind
+/// cpt gave it; any other is an `error`.
+pub fn finish<E: Into<Box<dyn std::error::Error>>>(program: &str, result: Result<std::process::ExitCode, E>) -> std::process::ExitCode {
+    let e = match result {
+        Ok(code) => return code,
+        Err(e) => e.into(),
+    };
+    let e = match e.downcast::<Error>() {
+        Ok(known) => *known,
+        Err(other) => err("error", other.to_string()),
+    };
+    eprintln!("{program}: {}", e.message);
+    if diag::json_wanted() {
+        eprintln!("{}", e.to_json());
+    }
+    std::process::ExitCode::from(e.exit_code())
+}
+
 pub use cpt_core::endpoint;
 
 /// The variables cpt reads that programs built on it name. A program (or its tests) names
 /// them by these, never by cpt's internals or a copy of the string.
+pub mod diag;
 pub mod dialog;
 pub mod files;
+pub mod http;
 pub mod layout;
 pub mod name;
 pub mod pcm;
 pub mod pinned;
 pub mod platform;
+pub mod run;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 mod store;
 pub mod timeline;
 
 pub use self::dialog::{Asked, Dialog, Question};
+pub use self::run::{run_bounded, Limits, Ran, Stopped};
 #[cfg(feature = "local-store")]
 pub use self::store::local;
 pub use self::store::{Db, Kv, KvEntry, Sql, Statement, Store, StoreOutcome, Tx};
@@ -165,6 +222,14 @@ pub fn uuid4(prefix: &str) -> Result<String, String> {
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
     let h = hex(bytes);
     Ok(format!("{prefix}{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..]))
+}
+
+/// Whether two secrets (a key, a ticket, a hash of one) are the same bytes, in a time that
+/// depends on their lengths only: where the first difference is cannot be measured. The one
+/// comparison for every secret that cpt or a program built on it checks.
+pub fn same_bytes(a: impl AsRef<[u8]>, b: impl AsRef<[u8]>) -> bool {
+    let (a, b) = (a.as_ref(), b.as_ref());
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
 
 /// The SHA-256 of `bytes` as cpt writes hashes everywhere: 64 lowercase hex digits.
@@ -259,6 +324,9 @@ pub mod env {
     /// A file where cpt also writes its `cpt.error/1` line, for a caller whose standard error
     /// is the person's terminal ([`super::Cpt::call_terminal`] sets it).
     pub const ERROR_FILE: &str = "CPT_ERROR_FILE";
+    /// How much cpt and the programs built on it say on standard error ([`super::diag`]):
+    /// `debug` adds lines for finding a fault. A session does not inherit it.
+    pub const LOG: &str = "CPT_LOG";
 
     use std::path::PathBuf;
 
@@ -457,19 +525,32 @@ impl Cpt {
 
     /// Run a single JSON command with a hard stdout limit and bounded diagnostics.
     pub fn call_bounded(&self, args: &[&str], schema: &str, max_bytes: usize) -> Result<Answer, Error> {
-        Self::finish(self.exchange(args, None, max_bytes)?, schema)
+        Self::finish(self.exchange(args, None, max_bytes, None)?, schema)
+    }
+
+    /// [`Cpt::call_bounded`] with a time limit: a cpt that has not answered and ended
+    /// within `within` is stopped, and the error's kind is `timeout`. For a command that
+    /// only reads or records; a command that starts a session has cpt's own limits.
+    pub fn call_within(&self, args: &[&str], schema: &str, max_bytes: usize, within: std::time::Duration) -> Result<Answer, Error> {
+        Self::finish(self.exchange(args, None, max_bytes, Some(within))?, schema)
+    }
+
+    /// [`Cpt::send_bounded`] with a time limit (see [`Cpt::call_within`]).
+    pub fn send_within(&self, args: &[&str], request: &Value, schema: &str, max_bytes: usize, within: std::time::Duration) -> Result<Answer, Error> {
+        let body = serde_json::to_vec(request).map_err(|e| err("protocol", e.to_string()))?;
+        Self::finish(self.exchange(args, Some(body), max_bytes, Some(within))?, schema)
     }
 
     /// Run `cpt <args>` with `request` on its standard input, its answer at most `max_bytes`.
     pub fn send_bounded(&self, args: &[&str], request: &Value, schema: &str, max_bytes: usize) -> Result<Answer, Error> {
         let body = serde_json::to_vec(request).map_err(|e| err("protocol", e.to_string()))?;
-        Self::finish(self.exchange(args, Some(body), max_bytes)?, schema)
+        Self::finish(self.exchange(args, Some(body), max_bytes, None)?, schema)
     }
 
     /// Run a command that answers text, not JSON (at most `max_bytes`): its text when it
     /// succeeded, else its error with cpt's kind.
     pub fn call_text(&self, args: &[&str], max_bytes: usize) -> Result<String, Error> {
-        let out = self.exchange(args, None, max_bytes)?;
+        let out = self.exchange(args, None, max_bytes, None)?;
         if !out.status.success() {
             return Err(failure(out.status.code(), &out.stderr));
         }
@@ -493,36 +574,20 @@ impl Cpt {
     }
 
     /// Run `cpt <args>`, `input` on its standard input (else none), reading at most
-    /// `max_bytes` of its answer and [`MAX_DIAGNOSTICS`] of its diagnostics.
-    fn exchange(&self, args: &[&str], input: Option<Vec<u8>>, max_bytes: usize) -> Result<Output, Error> {
-        let mut child = self
-            .command(args)
-            .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| err("spawn", format!("{}: {e}", self.exe.display())))?;
-        // Written apart, so that a cpt that answers before reading all of it never blocks us.
-        let writer = match (input, child.stdin.take()) {
-            (Some(body), Some(mut stdin)) => Some(std::thread::spawn(move || stdin.write_all(&body))),
-            _ => None,
-        };
-        let diagnostics = drain(child.stderr.take().ok_or_else(|| err("spawn", "missing CPT stderr"))?);
-        let read = files::read_at_most(child.stdout.take().ok_or_else(|| err("spawn", "missing CPT stdout"))?, max_bytes as u64);
-        if read.is_err() {
-            let _ = child.kill();
+    /// `max_bytes` of its answer and [`MAX_DIAGNOSTICS`] of its diagnostics, within `within`
+    /// when one is given.
+    fn exchange(&self, args: &[&str], input: Option<Vec<u8>>, max_bytes: usize, within: Option<std::time::Duration>) -> Result<Output, Error> {
+        let limits = Limits { within, stdout: max_bytes as u64, stderr: MAX_DIAGNOSTICS, own_group: false };
+        match run_bounded(&mut self.command(args), input, &limits) {
+            Ok(ran) => Ok(Output { status: ran.status, stdout: ran.stdout, stderr: ran.stderr }),
+            Err(Stopped::Spawn(e)) => Err(err("spawn", format!("{}: {e}", self.exe.display()))),
+            Err(Stopped::TooLarge(_)) => Err(err("protocol", "CPT response exceeds the output size limit")),
+            Err(Stopped::TimedOut(d)) => {
+                let what = args.iter().take(2).copied().collect::<Vec<_>>().join(" ");
+                Err(err("timeout", format!("cpt {what} took longer than {} s and was stopped", d.as_secs_f64())))
+            }
+            Err(Stopped::Io(e)) => Err(err("spawn", e.to_string())),
         }
-        let status = child.wait().map_err(|e| err("spawn", e.to_string()))?;
-        if let Some(w) = writer {
-            // A cpt that stopped reading (it refused early) says why on stderr.
-            let _ = w.join();
-        }
-        let stderr = diagnostics.join().map_err(|_| err("spawn", "CPT diagnostics reader stopped"))?.map_err(|e| err("spawn", e.to_string()))?;
-        let stdout = read.map_err(|e| match files::too_large(&e) {
-            Some(_) => err("protocol", "CPT response exceeds the output size limit"),
-            None => err("spawn", e.to_string()),
-        })?;
-        Ok(Output { status, stdout, stderr })
     }
 
     /// [`Cpt::call_bounded`] for tokio. cpt is killed when the future is dropped (a timeout).
@@ -860,6 +925,15 @@ mod error_line_tests {
     fn two_names_asked_for_at_once_are_never_the_same() {
         let names: std::collections::HashSet<u128> = (0..10_000).map(|_| nonce()).collect();
         assert_eq!(names.len(), 10_000);
+    }
+
+    #[test]
+    fn a_refusal_exits_1_and_what_did_not_run_exits_2() {
+        let code = |kind: &str| err(kind, "x").exit_code();
+        assert_eq!(["refused", "gate", "budget", "people_only"].map(code), [1; 4]);
+        assert_eq!(["usage", "not_found", "audit_log", "error", "spawn", "protocol", "a-later-kind"].map(code), [2; 7]);
+        assert_eq!(Error::from("plain").kind, "error");
+        assert_eq!(err("gate", "no").to_json(), json!({ "schema": "cpt.error/1", "error": "no", "kind": "gate" }));
     }
 
     #[test]

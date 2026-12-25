@@ -55,14 +55,15 @@ what makes it vendor-independent.
 ## The egress proxy
 
 `cpt __egress-proxy` is a small forward proxy: `CONNECT` for TLS (it never terminates TLS;
-it checks the host and copies bytes) and plain HTTP in absolute form. The allowlist is the
+it checks the host, reads the name the tunnel's ClientHello asks for, and copies bytes) and
+plain HTTP in absolute form. The allowlist is the
 compartment's host connections; `host` matches itself and its subdomains. Every decision,
 allowed or refused, is an `egress` event in the audit log. It exits when its stdin closes
 or the launcher pid (`CPT_EGRESS_PARENT`) dies. The Seatbelt profile of a box with a proxy
 carries one opening: `(allow network-outbound (remote tcp "127.0.0.1:<port>"))` after the
 blanket deny.
 
-On the data path the proxy checks three things, and records each decision before the
+On the data path the proxy checks four things, and records each decision before the
 connection proceeds (a passage whose record cannot be written is refused):
 
 - the host is one of the compartment's (itself or a subdomain);
@@ -71,12 +72,30 @@ connection proceeds (a passage whose record cannot be written is refused):
 - the name does not lead to this machine or a private network (loopback, RFC 1918,
   link-local and the metadata address, CGNAT, unique-local): a name that rebinds there is
   refused. The proxy connects to the addresses it checked, with a 10 s connect timeout,
-  and closes a tunnel quiet for 5 minutes.
+  and closes a tunnel quiet for 5 minutes;
+- a `CONNECT` tunnel for a host name that opens with TLS names that very host in its
+  ClientHello (the SNI). On a shared address (a CDN) the name in the hello, not the
+  address, chooses the service, so a hello that names another host, or none, would reach
+  a service the compartment does not have: the tunnel is closed before a byte of it goes
+  on, and the refusal is recorded (a second `egress` event, `allowed: false`). The hello
+  is read whole (over several records too, up to 64 KiB); a tunnel that says it is TLS
+  and does not open with a readable ClientHello is closed too.
 
 Plain HTTP is one request per connection (the upstream is told `Connection: close`), so a
-second request on a kept-alive connection cannot carry another `Host:` unchecked. A
-CONNECT tunnel is not inspected (TLS is not terminated): its SNI is not compared with the
-host, so domain fronting through a shared CDN is outside what this door sees.
+second request on a kept-alive connection cannot carry another `Host:` unchecked.
+
+What the name check does not cover:
+
+- TLS is not terminated, so nothing inside the session is seen: the HTTP `Host:` of a
+  request inside TLS is the server's to judge (servers answer a `Host:` that differs from
+  the SNI with 421, or serve it; the door cannot tell).
+- A tunnel whose first bytes are not a TLS record is carried as before (plain HTTP through
+  `CONNECT` to port 80, say): a name inside such bytes is not compared with the host. The
+  `Host:` field of a plain HTTP request is passed on as the client wrote it.
+- A tunnel to an address the label names literally is not judged: the operator chose that
+  machine, whatever it is called.
+- A ClientHello that hides its name (ECH) shows the door its outer name; when that is not
+  the host asked for, the tunnel is refused, not passed.
 
 Every event carries the compartment (`CPT_EGRESS_COMPARTMENT`) as well as the run.
 

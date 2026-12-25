@@ -59,6 +59,59 @@ fn one_listing_of_the_tree_answers_a_whole_call() {
     assert_ne!(hook::run(by_name("claude").unwrap(), &shell, &plain, &cwd), first, "without one, the tree is listed again");
 }
 
+/// The look after a shell command (`PostToolUse`) uses the call's one listing too: the files
+/// of a compartment nested in the session's are not the session's. A listing kept across a
+/// change to the tree would take a compartment made since for the session's own files, so a
+/// caller that lives across calls passes none.
+#[test]
+fn the_look_after_a_shell_command_uses_the_calls_listing() {
+    let t = tree::Tree::new();
+    t.write("b/.label.toml", "compartment = \"b\"\ninner = [\"in\"]\n");
+    t.write("b/own.txt", "x");
+    let cwd = t.root.join("b");
+    let after = json!({ "hook_event_name": "PostToolUse", "cwd": cwd, "session_id": "c", "tool_name": "Bash", "tool_input": { "command": "ls" } }).to_string();
+    let plain = HookEnv { session: Some("b"), root: Some(&t.root), run: Some("r1"), state_dir: Some(&t.state), ..HookEnv::default() };
+    let scan = hook::Scan::default();
+    let once = HookEnv { scan: Some(&scan), ..plain };
+    let snapshot = || std::fs::read_to_string(t.state.join("snapshots/r1.json")).unwrap();
+    let ok = |env: &HookEnv| assert_eq!(hook::run(by_name("claude").unwrap(), &after, env, &cwd).exit, 0);
+
+    ok(&once);
+    assert!(snapshot().contains("own.txt"));
+    t.write("b/in/.label.toml", "compartment = \"in\"\n");
+    t.write("b/in/theirs.txt", "y");
+    t.write("b/more.txt", "z");
+    ok(&plain);
+    assert!(snapshot().contains("more.txt") && !snapshot().contains("theirs.txt"), "listed again: the nested compartment is left out");
+    t.write("b/last.txt", "z");
+    ok(&once);
+    assert!(snapshot().contains("last.txt") && snapshot().contains("theirs.txt"), "the listing of the earlier call was used, as one call's must be");
+}
+
+/// A call that takes more than a fifth of its time limit leaves how long it took in the
+/// tree's log, with which call it was; one within it, or with no limit known, leaves nothing.
+#[test]
+fn a_slow_call_says_how_long_it_took() {
+    let t = tree::Tree::new();
+    t.write("b/.label.toml", "compartment = \"b\"\n");
+    let cwd = t.root.join("b");
+    let shell = json!({ "hook_event_name": "PreToolUse", "cwd": cwd, "session_id": "c", "tool_name": "Bash", "tool_input": { "command": "ls" } }).to_string();
+    let plain = HookEnv { session: Some("b"), root: Some(&t.root), run: Some("r1"), ..HookEnv::default() };
+    let notes = || cpt::audit::read(&t.root, None, None).unwrap().into_iter().filter(|l| l["event"] == "slow-hook").collect::<Vec<_>>();
+    let quick = hook::run(by_name("claude").unwrap(), &shell, &plain, &cwd);
+    let roomy = HookEnv { limit: Some(std::time::Duration::from_secs(3600)), ..plain };
+    assert_eq!(hook::run(by_name("claude").unwrap(), &shell, &roomy, &cwd), quick);
+    assert!(notes().is_empty());
+    // No call fits in a limit of nothing.
+    let none = HookEnv { limit: Some(std::time::Duration::ZERO), ..plain };
+    assert_eq!(hook::run(by_name("claude").unwrap(), &shell, &none, &cwd), quick, "the answer is the same");
+    let n = notes();
+    assert_eq!(n.len(), 1, "{n:?}");
+    assert_eq!((n[0]["access"].as_str(), n[0]["hook_event"].as_str(), n[0]["hook_tool"].as_str()), (Some("note"), Some("PreToolUse"), Some("Bash")));
+    assert_eq!((n[0]["run"].as_str(), n[0]["compartment"].as_str(), n[0]["limit_ms"].as_u64()), (Some("r1"), Some("b"), Some(0)));
+    assert!(n[0]["took_ms"].is_u64());
+}
+
 /// A refused tool call, byte for byte: Claude Code's `hookSpecificOutput` (Codex's, Devin's
 /// and Grok's too, as their adapters say it) and Antigravity's `decision: deny`, for a
 /// payload in its own terms; the reason reads back from Claude Code's form.

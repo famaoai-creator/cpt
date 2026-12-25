@@ -1076,6 +1076,10 @@ pub struct Outcome {
     pub works: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The poll went on, but its line could not be added to the audit log: why. What landed
+    /// is in the folders and the source's ledger; the log has no line for it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unrecorded: Option<String>,
 }
 
 /// Take in what is in one drop source of `id` now, as [`poll`] does for all of them.
@@ -1127,7 +1131,7 @@ fn pull(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source,
         Err(e) => {
             o.ran = true;
             o.error = Some(format!("its record cannot be read: {e}"));
-            record(ctx, c, name, Kind::Pull, &o, &[]);
+            record(ctx, c, name, Kind::Pull, &mut o, &[]);
             return o;
         }
     };
@@ -1227,7 +1231,7 @@ fn pull(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source,
         o.ok = false;
         o.error = Some(e);
     }
-    record(ctx, c, name, Kind::Pull, &o, &landed);
+    record(ctx, c, name, Kind::Pull, &mut o, &landed);
     o
 }
 
@@ -1279,7 +1283,7 @@ fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &
         Err(e) => {
             o.ran = true;
             o.error = Some(format!("its record cannot be read: {e}"));
-            record(ctx, c, name, Kind::Device, &o, &[]);
+            record(ctx, c, name, Kind::Device, &mut o, &[]);
             return o;
         }
     };
@@ -1360,7 +1364,7 @@ fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &
         o.ok = false;
         o.error = Some(e);
     }
-    record(ctx, c, name, Kind::Device, &o, &landed);
+    record(ctx, c, name, Kind::Device, &mut o, &landed);
     o
 }
 
@@ -1537,7 +1541,7 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
         Err(e) => o.error = Some(e),
     }
     if o.landed > 0 || o.error.is_some() || o.refused_names > 0 || o.refused_bundles > 0 {
-        record(ctx, c, name, Kind::Drop, &o, &landed);
+        record(ctx, c, name, Kind::Drop, &mut o, &landed);
     }
     o
 }
@@ -1553,14 +1557,18 @@ pub fn error_class(e: &str) -> String {
 
 /// One poll in the audit log. `kind` says how the items came: `pull` is cpt's own reading
 /// through a connector (what [`pulled_as`] counts), `drop` a file someone put in the folder.
-fn record(ctx: &Ctx, c: &Compartment, name: &str, kind: Kind, o: &Outcome, landed: &[(String, Landed)]) {
+///
+/// A line that cannot be written does not undo the poll (the items are in the folders
+/// already): it is said on standard error and in the outcome (`unrecorded`).
+fn record(ctx: &Ctx, c: &Compartment, name: &str, kind: Kind, o: &mut Outcome, landed: &[(String, Landed)]) {
     let mut by_place: BTreeMap<&str, Vec<&Landed>> = BTreeMap::new();
     for (place, l) in landed {
         by_place.entry(place.as_str()).or_default().push(l);
     }
     let rows = |ls: &[&Landed]| -> Vec<Value> { ls.iter().take(100).map(|l| json!({ "path": l.path, "sha256": l.sha256, "works": l.works })).collect() };
     let own = format!("{}/{name}", c.id);
-    let _ = audit::append(
+    let mut unrecorded = Vec::new();
+    let polled = audit::append(
         ctx.root,
         &json!({ "tool": "cpt intake", "access": "intake", "event": "poll", "compartment": c.id, "source": name, "kind": kind,
                  "allowed": o.ok, "items": o.items, "new": o.new, "changed": o.changed, "baseline": o.baseline,
@@ -1568,13 +1576,20 @@ fn record(ctx: &Ctx, c: &Compartment, name: &str, kind: Kind, o: &Outcome, lande
                  "failed": o.failed, "set_aside": o.set_aside, "refused_names": o.refused_names, "refused_bundles": o.refused_bundles,
                  "landed": rows(by_place.get(own.as_str()).map(Vec::as_slice).unwrap_or_default()), "error": o.error.as_deref().map(error_class) }),
     );
+    unrecorded.extend(polled.err());
     for (place, ls) in by_place.iter().filter(|(p, _)| **p != own) {
         let (to, source) = place.split_once('/').unwrap_or((place, ""));
-        let _ = audit::append(
+        let routed = audit::append(
             ctx.root,
             &json!({ "tool": "cpt intake", "access": "intake", "event": "routed", "compartment": to, "source": source, "kind": kind,
                      "allowed": true, "from": own, "landed": rows(ls) }),
         );
+        unrecorded.extend(routed.err());
+    }
+    // One reason is enough: they fail for the same cause.
+    if let Some(e) = unrecorded.into_iter().next() {
+        crate::diag::CPT.compartment(c.id.as_str()).warn("intake.audit", format!("intake {own}: the poll is not in the audit log: {e}"));
+        o.unrecorded = Some(e.message);
     }
 }
 

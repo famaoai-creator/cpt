@@ -232,18 +232,14 @@ fn a_remote_connectors_secrets_are_filled_by_the_bridge_and_written_nowhere() {
                                   "headers": { "Authorization": "Bearer {secret:remote-token}" } });
     let def = def.as_object().unwrap();
     assert_eq!(cpt::connect::secret_names(def), ["remote-token", "remote-key"]);
-    let pass = [("CPT_CONFIG_DIR".to_owned(), cfg.path().to_string_lossy().into_owned())];
-    let v = cpt::connect::for_session(
-        "remote",
-        def,
-        std::path::Path::new("/s"),
-        &b,
-        std::path::Path::new(env!("CARGO_BIN_EXE_cpt")),
-        &pass,
-        "r1",
-        std::path::Path::new("/t"),
-    )
-    .unwrap();
+    // The bridge is started by a launch of the compartment, which shows the launch's key.
+    let t = tree::Tree::named("work");
+    t.label("b", "company-b", "");
+    let keyed: serde_json::Map<String, serde_json::Value> = [("key_sha256".to_owned(), serde_json::json!(cpt::life::key_sha256("k1")))].into_iter().collect();
+    cpt::life::start_with(&t.root, &b, "r1", "claude", 99999990, keyed).unwrap();
+    let pass = [("CPT_CONFIG_DIR".to_owned(), cfg.path().to_string_lossy().into_owned()), (cpt::life::KEY_ENV.to_owned(), "k1".to_owned())];
+    let v = cpt::connect::for_session("remote", def, std::path::Path::new("/s"), &b, std::path::Path::new(env!("CARGO_BIN_EXE_cpt")), &pass, "r1", &t.root)
+        .unwrap();
     assert_eq!(v["args"], serde_json::json!(["__mcp-bridge", "company-b"]));
     assert!(v.get("url").is_none() && !v.to_string().contains("tok-B") && !v.to_string().contains("QK-123"), "only references: {v}");
 
@@ -276,7 +272,7 @@ fn a_remote_connectors_secrets_are_filled_by_the_bridge_and_written_nowhere() {
         std::path::Path::new(env!("CARGO_BIN_EXE_cpt")),
         &pass,
         "r1",
-        std::path::Path::new("/t"),
+        &t.root,
     )
     .unwrap();
     let (o, out) = bridge(cfg.path(), "company-b", &v, &input);

@@ -389,3 +389,68 @@ fn contended_writers_and_sealing_keep_each_record_once() {
     ids.sort_unstable();
     assert_eq!(ids, (0..65).collect::<Vec<_>>());
 }
+
+/// `cpt autonomy tick` refreshes the judges' records every round: it reads the log on from
+/// where the last refresh stopped, and from the start again whenever what it kept is not of
+/// the log and the files it finds (another history, a pruned log, a file removed or changed).
+#[test]
+fn a_refresh_reads_on_from_the_last_one_only_on_the_history_it_read() {
+    let (t, root) = tree();
+    let state = t.state.clone();
+    let judged = |subject: &str| {
+        json!({ "tool": "cpt judgment", "access": "judgment", "event": "judged", "compartment": "b",
+        "decision": "act", "subject": subject, "judge": "role:checker", "passed": true })
+    };
+    let decided = |act: &str, word: &str| json!({ "tool": "cpt act", "access": "act", "event": word, "compartment": "b", "act": act, "by": "person:p" });
+    let read = || -> serde_json::Value { serde_json::from_slice(&fs::read(state.join("judgment/read.json")).unwrap()).unwrap() };
+    let checker = |s: &std::collections::BTreeMap<String, judgment::Stat>| (s["role:checker"].judged, s["role:checker"].settled, s["role:checker"].agreed);
+    let same_as_the_log = |kept: &std::collections::BTreeMap<String, judgment::Stat>| assert_eq!(json!(kept), json!(judgment::stats(&root).unwrap()));
+
+    audit::append(&root, &judged("b:a-1")).unwrap();
+    audit::append(&root, &judged("b:a-2")).unwrap();
+    let first = judgment::refresh(&root, &state).unwrap();
+    assert_eq!(checker(&first), (2, 0, 0));
+    assert_eq!(read()["next"], 2);
+
+    // Decided after the refresh: the judgment it kept open is settled by the lines read on.
+    audit::append(&root, &decided("a-1", "executing")).unwrap();
+    audit::append(&root, &judged("b:a-3")).unwrap();
+    let second = judgment::refresh(&root, &state).unwrap();
+    assert_eq!(checker(&second), (3, 1, 1));
+    assert_eq!(read()["next"], 4);
+    same_as_the_log(&second);
+    // Nothing new: the same again.
+    assert_eq!(json!(judgment::refresh(&root, &state).unwrap()), json!(second));
+
+    // A kept file removed (as its error says a person may): everything is read again.
+    fs::remove_file(state.join("judgment/settled.json")).unwrap();
+    audit::append(&root, &decided("a-2", "withdrawn")).unwrap();
+    let third = judgment::refresh(&root, &state).unwrap();
+    assert_eq!(checker(&third), (3, 2, 1), "a-1 is settled again from the log, not lost with the file");
+    same_as_the_log(&third);
+
+    // What was kept does not read, or names a line the log does not have: from the start.
+    fs::write(state.join("judgment/read.json"), "{").unwrap();
+    assert_eq!(json!(judgment::refresh(&root, &state).unwrap()), json!(third));
+    let mut r = read();
+    r["head"] = json!("0".repeat(64));
+    fs::write(state.join("judgment/read.json"), r.to_string()).unwrap();
+    audit::append(&root, &decided("a-3", "executing")).unwrap();
+    let fourth = judgment::refresh(&root, &state).unwrap();
+    assert_eq!(checker(&fourth), (3, 3, 2));
+    same_as_the_log(&fourth);
+
+    // Across a seal the reading goes on; a prune takes the judgments of its lines with it.
+    audit::append(&root, &judged("b:a-4")).unwrap();
+    index::seal(&root, true).unwrap().unwrap();
+    audit::append(&root, &judged("b:a-5")).unwrap();
+    let fifth = judgment::refresh(&root, &state).unwrap();
+    assert_eq!(checker(&fifth), (5, 3, 2));
+    same_as_the_log(&fifth);
+    let tomorrow = clock::date(clock::now_unix() + 86_400);
+    assert_eq!(judgment::prune_log(&root, &state, &tomorrow, "person:test").unwrap().len(), 1);
+    audit::append(&root, &decided("a-4", "executing")).unwrap();
+    audit::append(&root, &decided("a-5", "executing")).unwrap();
+    let sixth = judgment::refresh(&root, &state).unwrap();
+    assert_eq!(checker(&sixth), (1, 4, 3), "a-4 was asked in the lines removed and decided after: it goes with them, as before");
+}

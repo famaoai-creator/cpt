@@ -1935,13 +1935,7 @@ const USAGE: &str = "usage: cpt-desk --settings <absolute-cpt> [--to <compartmen
     | improve list | improve stop <recipe> | improve resume <recipe>";
 
 fn main() -> std::process::ExitCode {
-    match run() {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("cpt-desk: {e}");
-            std::process::ExitCode::FAILURE
-        }
-    }
+    cpt_client::finish("cpt-desk", run())
 }
 
 fn run() -> Result<std::process::ExitCode> {

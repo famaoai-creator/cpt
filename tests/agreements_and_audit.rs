@@ -263,10 +263,21 @@ fn compartment_filter_applies_before_the_audit_tail() {
         audit::append(t.path(), &json!({"compartment":c,"event":"test"})).unwrap();
     }
     let id = CompartmentId::new("a").unwrap();
-    let events = audit::read_filtered(t.path(), None, Some(&id), Some(1)).unwrap();
+    let last = |n: usize| {
+        let mut out = Vec::new();
+        audit::show(t.path(), &audit::Only::default().compartment(id.clone()), Some(n), &mut |v| {
+            out.push(v);
+            Ok(())
+        })
+        .unwrap();
+        out
+    };
+    let events = last(1);
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["compartment"], "a");
-    assert!(audit::read_filtered(t.path(), None, Some(&id), Some(0)).unwrap().is_empty());
+    // Two are not in the open segment: the sealed one is read as well.
+    assert_eq!(last(2).len(), 2);
+    assert!(last(0).is_empty());
 }
 
 /// A line that cannot be added is an `audit_log` error whoever asked for it, and says what to

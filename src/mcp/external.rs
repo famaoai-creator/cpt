@@ -16,6 +16,7 @@
 //! never offered here.
 
 use super::{inspect_bytes, pretty};
+use crate::error::CptError;
 use crate::external::{self, Grant};
 use crate::hook::Who;
 use crate::label::{CompartmentId, Label};
@@ -108,7 +109,9 @@ fn with_modern_meta(mut result: Value, is_modern: bool, cacheable: bool) -> Valu
     if is_modern {
         if let Some(obj) = result.as_object_mut() {
             obj.insert("resultType".into(), json!("complete"));
-            obj.insert("_meta".into(), json!({ cpt_adapter::mcp::MCP_META_SERVER_INFO: server_info() }));
+            // Beside what the result already says there (a failed call's kind).
+            let meta = obj.entry("_meta").or_insert_with(|| json!({}));
+            meta[cpt_adapter::mcp::MCP_META_SERVER_INFO] = server_info();
             if cacheable {
                 obj.insert("ttlMs".into(), json!(0));
                 obj.insert("cacheScope".into(), json!("private"));
@@ -437,27 +440,29 @@ impl ExternalServer {
         Ok(Value::Array(out))
     }
 
-    fn call(&self, name: &str, a: &Value) -> Result<String, String> {
+    fn call(&self, name: &str, a: &Value) -> Result<String, CptError> {
         let live = self.live()?;
         let (label, phase) = crate::expiry::of(&live.grant.root, &live.grant.compartment)?;
         if name == "scope_status" {
             if !matches!(phase, cpt_core::expiry::Phase::Open | cpt_core::expiry::Phase::Grace) {
-                return Err(format!("compartment '{}' is {} (closed to external tools)", live.grant.compartment, phase.as_str()));
+                return Err(CptError::refused(format!("compartment '{}' is {} (closed to external tools)", live.grant.compartment, phase.as_str())));
             }
         } else {
-            crate::expiry::allows(&label, phase, crate::expiry::Use::Tool(name))?;
+            crate::expiry::allows(&label, phase, crate::expiry::Use::Tool(name)).map_err(CptError::refused)?;
         }
-        let s = |k: &str| a[k].as_str().ok_or_else(|| format!("missing '{k}'"));
+        let s = |k: &str| a[k].as_str().ok_or_else(|| CptError::usage(format!("missing '{k}'")));
         let strings =
             |k: &str| -> Vec<String> { a[k].as_array().map(|v| v.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default() };
-        match name {
+        // The kind is said where this function decides (a refusal it records, a missing
+        // argument, a tool that is not there); what the tools themselves answer is an `error`.
+        let answered: Result<String, String> = match name {
             "scope_status" => self.scope_status(&live, phase),
             "do_plan" => self.do_plan(&live, a),
             "delegate" => {
                 if !live.grant.mode.allows_delegate() {
                     let msg = format!("grant '{}' (mode '{}') does not allow delegate", live.grant.id, live.grant.mode.as_str());
                     let _ = self.audit(&live, "delegate", "delegate", false, Some(&msg), json!({}));
-                    return Err(msg);
+                    return Err(CptError::refused(msg));
                 }
                 self.delegate(&live, a)
             }
@@ -466,7 +471,7 @@ impl ExternalServer {
                 if !live.grant.mode.allows_tools() {
                     let msg = format!("grant '{}' (mode '{}') does not allow tool '{name}'", live.grant.id, live.grant.mode.as_str());
                     let _ = self.audit(&live, name, "external-tool", false, Some(&msg), json!({}));
-                    return Err(msg);
+                    return Err(CptError::refused(msg));
                 }
                 match name {
                     "read" | "listen" => self.perceive(&live, name, s("path")?),
@@ -490,7 +495,7 @@ impl ExternalServer {
                         if self.role_read_only(&live)? {
                             let msg = "this grant's role is read-only and cannot raise issues".to_owned();
                             let _ = self.audit(&live, "raise_issue", "write", false, Some(&msg), json!({}));
-                            return Err(msg);
+                            return Err(CptError::refused(msg));
                         }
                         let by = Self::actor(&live.grant);
                         let i =
@@ -502,7 +507,7 @@ impl ExternalServer {
                         if self.role_read_only(&live)? {
                             let msg = "this grant's role is read-only and cannot propose decisions".to_owned();
                             let _ = self.audit(&live, "propose_decision", "write", false, Some(&msg), json!({}));
-                            return Err(msg);
+                            return Err(CptError::refused(msg));
                         }
                         let v = match &a["value"] {
                             Value::String(t) => crate::ledger::value(t)?,
@@ -531,7 +536,7 @@ impl ExternalServer {
                         if self.role_read_only(&live)? {
                             let msg = "this grant's role is read-only and cannot open work items".to_owned();
                             let _ = self.audit(&live, "work_open", "write", false, Some(&msg), json!({}));
-                            return Err(msg);
+                            return Err(CptError::refused(msg));
                         }
                         let artifacts = strings("artifacts");
                         for art in &artifacts {
@@ -539,7 +544,7 @@ impl ExternalServer {
                             if !self.role_allows_write(&live, &target.path)? {
                                 let msg = format!("role does not allow writing {}", target.path.display());
                                 let _ = self.audit(&live, "work_open", "write", false, Some(&msg), json!({}));
-                                return Err(msg);
+                                return Err(CptError::refused(msg));
                             }
                         }
                         let mut c: Vec<Criterion> = artifacts.into_iter().map(|p| Criterion::Artifact(p.into())).collect();
@@ -554,7 +559,7 @@ impl ExternalServer {
                         if self.role_read_only(&live)? {
                             let msg = "this grant's role is read-only and cannot record work evidence".to_owned();
                             let _ = self.audit(&live, "work_evidence", "write", false, Some(&msg), json!({}));
-                            return Err(msg);
+                            return Err(CptError::refused(msg));
                         }
                         let id = s("id")?;
                         let i = a["criterion"].as_u64().ok_or("missing 'criterion'")? as usize;
@@ -565,7 +570,7 @@ impl ExternalServer {
                             if !self.role_allows_write(&live, &target.path)? {
                                 let msg = format!("role does not allow writing {}", target.path.display());
                                 let _ = self.audit(&live, "work_evidence", "write", false, Some(&msg), json!({ "work": id, "criterion": i }));
-                                return Err(msg);
+                                return Err(CptError::refused(msg));
                             }
                         }
                         let by = Self::actor(&live.grant);
@@ -577,7 +582,7 @@ impl ExternalServer {
                         if self.role_read_only(&live)? {
                             let msg = "this grant's role is read-only and cannot deliver work".to_owned();
                             let _ = self.audit(&live, "work_deliver", "write", false, Some(&msg), json!({}));
-                            return Err(msg);
+                            return Err(CptError::refused(msg));
                         }
                         let id = s("id")?;
                         let by = Self::actor(&live.grant);
@@ -591,8 +596,9 @@ impl ExternalServer {
                     _ => unreachable!(),
                 }
             }
-            other => Err(format!("unknown tool {other}")),
-        }
+            other => return Err(CptError::not_found(format!("unknown tool {other}"))),
+        };
+        Ok(answered?)
     }
 
     fn scope_status(&self, live: &Live, phase: cpt_core::expiry::Phase) -> Result<String, String> {
@@ -970,7 +976,7 @@ impl ExternalServer {
         if !meta.is_file() {
             return Err(format!("{} is not a file", target.path.display()));
         }
-        let bytes = cpt_client::files::read_file_at_most(&target.path, MAX_BYTES).map_err(|e| match cpt_client::files::too_large(&e) {
+        let bytes = crate::access::read_judged(&target.path, MAX_BYTES).map_err(|e| match cpt_client::files::too_large(&e) {
             Some(_) => format!("{} is over {} MiB", target.path.display(), MAX_BYTES >> 20),
             None => format!("cannot read {e}"),
         })?;
@@ -1114,7 +1120,7 @@ impl ExternalServer {
                     origin.insert(Source { owner: owner.clone(), agreement });
                 }
                 origin.extend(crate::origin::of_path(&live.grant.root, &target.path)?);
-                cpt_client::files::read_text_at_most(&target.path, (crate::channel::MAX_TEXT * 4) as u64).map_err(|e| format!("cannot read {e}"))?
+                crate::access::read_judged_text(&target.path, (crate::channel::MAX_TEXT * 4) as u64).map_err(|e| format!("cannot read {e}"))?
             }
             _ => return Err("give text or file, one of them".into()),
         };
@@ -1270,16 +1276,12 @@ impl ExternalServer {
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
                 let args = &msg["params"]["arguments"];
-                let r =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.call(name, args))).unwrap_or_else(|_| Err("cpt crashed on this call".into()));
-                Ok(with_modern_meta(
-                    match r {
-                        Ok(text) => json!({ "content": [{ "type": "text", "text": text }], "isError": false }),
-                        Err(e) => json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
-                    },
-                    is_modern,
-                    false,
-                ))
+                let who = || {
+                    let g = self.live().ok()?.grant;
+                    Some((g.root, json!({ "grant": g.id, "destination": g.destination, "compartment": g.compartment, "role": g.role })))
+                };
+                let r = super::guarded(name, who, || self.call(name, args));
+                Ok(with_modern_meta(r.map(|text| cpt_adapter::mcp::tool_text(&text)).unwrap_or_else(|failed| failed), is_modern, false))
             }
             m => Err(json!({ "code": -32601, "message": format!("method not found: {m}") })),
         };

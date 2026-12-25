@@ -98,6 +98,15 @@ impl Loc {
     }
 }
 
+/// The folders application bundles are installed in (macOS: for every user, and the
+/// person's own); none on an OS that has no such folders.
+pub fn app_dirs(host: &HostPaths) -> Vec<PathBuf> {
+    match host.os {
+        HostOs::MacOs => vec![PathBuf::from("/Applications"), host.home.join("Applications")],
+        HostOs::Linux | HostOs::Windows => Vec::new(),
+    }
+}
+
 fn join_rel(mut p: PathBuf, rel: &str) -> PathBuf {
     for seg in rel.split('/').filter(|s| !s.is_empty()) {
         p.push(seg);
@@ -635,6 +644,13 @@ mod tests {
         let empty = BTreeMap::new();
         assert!(McpShape::Plain.format_json("/bin/cpt", &args, &empty).get("env").is_none());
         assert!(McpShape::OpenCode.format_json("/bin/cpt", &args, &empty).get("environment").is_none());
+    }
+
+    #[test]
+    fn only_macos_has_folders_of_application_bundles() {
+        let host = |os| HostPaths { os, home: PathBuf::from("/Users/alice"), xdg_config: None, app_data: None, vars: BTreeMap::new() };
+        assert_eq!(app_dirs(&host(HostOs::MacOs)), [PathBuf::from("/Applications"), PathBuf::from("/Users/alice/Applications")]);
+        assert!(app_dirs(&host(HostOs::Linux)).is_empty() && app_dirs(&host(HostOs::Windows)).is_empty());
     }
 
     #[test]

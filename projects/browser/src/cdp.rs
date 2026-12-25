@@ -139,32 +139,20 @@ impl Wire {
     }
 }
 
-/// Give the child `read` as descriptor 3 and `write` as 4 (what `--remote-debugging-pipe`
-/// expects), whatever numbers they have here.
+/// `cmd`'s program and arguments, started so that it reads `read` as descriptor 3 and writes
+/// `write` as 4 (what `--remote-debugging-pipe` expects), whatever numbers they have here.
+/// The two are given to a shell as its input and output, which it copies to 3 and 4 before
+/// it becomes the program (`exec`: the process started is the browser). Rust's standard
+/// library places only descriptors 0 to 2 without `unsafe`; the program and its arguments
+/// are passed as the shell's own arguments, never read as shell text. The program's input
+/// and output are the null device, as before. Dropping the command closes this process's
+/// copies of the two ends.
 #[cfg(unix)]
-fn hand_pipes(cmd: &mut Command, read: i32, write: i32) {
-    use std::os::unix::process::CommandExt;
-    extern "C" {
-        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
-        fn dup2(old: i32, new: i32) -> i32;
-    }
-    // Close-on-exec copies: only 3 and 4 (dup2 clears it there) reach the browser.
-    #[cfg(target_os = "macos")]
-    const F_DUPFD_CLOEXEC: i32 = 67;
-    #[cfg(not(target_os = "macos"))]
-    const F_DUPFD_CLOEXEC: i32 = 1030;
-    // SAFETY: between fork and exec only async-signal-safe calls (fcntl, dup2) on
-    // descriptors this process owns; nothing is allocated.
-    unsafe {
-        cmd.pre_exec(move || {
-            // First above 10, so that placing one at 3 cannot overwrite the other.
-            let (r, w) = (fcntl(read, F_DUPFD_CLOEXEC, 10), fcntl(write, F_DUPFD_CLOEXEC, 10));
-            if r < 0 || w < 0 || dup2(r, 3) < 0 || dup2(w, 4) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+fn with_pipes(cmd: &Command, read: std::io::PipeReader, write: std::io::PipeWriter) -> Command {
+    let mut sh = Command::new("/bin/sh");
+    sh.args(["-c", r#"exec "$@" 3<&0 4>&1 </dev/null >/dev/null"#, "sh"]).arg(cmd.get_program()).args(cmd.get_args());
+    sh.stdin(read).stdout(write).stderr(Stdio::null());
+    sh
 }
 
 /// A running browser and the DevTools connection to it.
@@ -203,14 +191,13 @@ impl Browser {
     }
 
     #[cfg(unix)]
-    fn spawn_piped(mut cmd: Command, l: &Launch) -> Result<(Child, Wire), String> {
-        use std::os::fd::AsRawFd;
+    fn spawn_piped(cmd: Command, l: &Launch) -> Result<(Child, Wire), String> {
         let (their_read, to) = std::io::pipe().map_err(|e| format!("no pipe: {e}"))?;
         let (from_them, their_write) = std::io::pipe().map_err(|e| format!("no pipe: {e}"))?;
-        hand_pipes(&mut cmd, their_read.as_raw_fd(), their_write.as_raw_fd());
-        let child = cmd.spawn().map_err(|e| format!("cannot start the browser {}: {e}", l.program.display()))?;
+        let mut piped = with_pipes(&cmd, their_read, their_write);
+        let child = piped.spawn().map_err(|e| format!("cannot start the browser {}: {e}", l.program.display()))?;
         // Only the browser holds its ends now: when it goes, our reads end.
-        drop((their_read, their_write));
+        drop(piped);
         // Bounded: a page that floods events slows the browser rather than filling memory.
         let (tx, rx) = mpsc::sync_channel(4096);
         std::thread::spawn(move || {
@@ -452,6 +439,26 @@ mod tests {
         assert_eq!(base64("aGk=").unwrap(), b"hi");
         assert_eq!(base64("YWJj").unwrap(), b"abc");
         assert!(base64("a$==").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_program_gets_the_pipes_as_descriptors_3_and_4_and_its_arguments_as_they_are() {
+        use std::io::{Read, Write};
+        let (their_read, mut to) = std::io::pipe().unwrap();
+        let (mut from_them, their_write) = std::io::pipe().unwrap();
+        // The "browser": says its last argument and what it reads on 3, on 4.
+        let mut cmd = Command::new("/bin/sh");
+        cmd.args(["-c", r#"printf '%s|' "$1" >&4; cat <&3 >&4"#, "sh", "a b; $(echo x) 'q'"]);
+        let mut piped = with_pipes(&cmd, their_read, their_write);
+        let mut child = piped.spawn().unwrap();
+        drop(piped);
+        to.write_all(b"hello").unwrap();
+        drop(to);
+        let mut got = String::new();
+        from_them.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "a b; $(echo x) 'q'|hello");
+        assert!(child.wait().unwrap().success());
     }
 
     #[test]

@@ -195,6 +195,15 @@ fn a_session_cannot_write_or_read_another_compartments_definitions() {
         talks: Default::default(),
         terminals: Default::default(),
     };
+    // A failed call says its kind beside its text: a missing argument, a refusal, no such tool.
+    let kind = |name: &str, args: Value| {
+        let r = server.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } })).unwrap();
+        assert_eq!(r["result"]["isError"], true, "{r}");
+        r["result"]["_meta"]["cpt/kind"].as_str().unwrap_or_default().to_owned()
+    };
+    assert_eq!(kind("definitions", json!({ "compartment": "company-c" })), "refused");
+    assert_eq!(kind("work_show", json!({})), "usage");
+    assert_eq!(kind("no_such_tool", json!({})), "not_found");
     let call = |args: Value| tree::mcp_call(&server, "definitions", args).1;
     assert!(call(json!({ "type": "cpt.glossary/1", "name": "staff" })).contains("of company-b"));
     assert!(call(json!({ "compartment": "common" })).contains("staff"));

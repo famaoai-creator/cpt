@@ -13,7 +13,7 @@
 //! No text of a client's config goes into an error: it may hold other servers' secrets.
 
 use crate::label::CompartmentId;
-use cpt_adapter::external_clients::{self, ConfigFormat, ExternalClientSpec, HostOs, HostPaths, McpTarget, OwnerCli};
+use cpt_adapter::external_clients::{self, ConfigFormat, ExternalClientSpec, HostPaths, McpTarget, OwnerCli};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -110,42 +110,29 @@ pub struct Uninstalled {
     pub method: &'static str,
 }
 
-fn current_os() -> HostOs {
-    if cfg!(target_os = "macos") {
-        HostOs::MacOs
-    } else if cfg!(windows) {
-        HostOs::Windows
-    } else {
-        HostOs::Linux
-    }
-}
-
 /// Gather host paths and client override variables from the current process environment.
 pub fn host_paths() -> Result<HostPaths, String> {
     let home = cpt_client::env::home().ok_or_else(|| "HOME is not set".to_owned())?;
     let xdg_config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let app_data = if cfg!(windows) { std::env::var_os("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from) } else { None };
+    let app_data = crate::platform::app_data(|name| std::env::var_os(name));
     let mut vars = BTreeMap::new();
     for name in external_clients::env_var_names() {
         if let Some(val) = std::env::var(name).ok().filter(|v| !v.is_empty()) {
             vars.insert(name.to_owned(), val);
         }
     }
-    Ok(HostPaths { os: current_os(), home, xdg_config, app_data, vars })
+    Ok(HostPaths { os: crate::platform::client_os(), home, xdg_config, app_data, vars })
 }
 
 /// Build `HostPaths` for an explicit `home` directory and variable map (used in tests).
 pub fn host_paths_for(home: PathBuf, vars: BTreeMap<String, String>) -> HostPaths {
     let xdg_config = vars.get("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from);
-    let app_data = if cfg!(windows) { vars.get("APPDATA").filter(|v| !v.is_empty()).map(PathBuf::from) } else { None };
-    HostPaths { os: current_os(), home, xdg_config, app_data, vars }
+    let app_data = crate::platform::app_data(|name| vars.get(name).map(std::ffi::OsString::from));
+    HostPaths { os: crate::platform::client_os(), home, xdg_config, app_data, vars }
 }
 
 fn app_bundle_exists(host: &HostPaths, app: &str) -> bool {
-    if host.os != HostOs::MacOs {
-        return false;
-    }
-    Path::new("/Applications").join(app).exists() || host.home.join("Applications").join(app).exists()
+    external_clients::app_dirs(host).iter().any(|dir| dir.join(app).exists())
 }
 
 fn is_installed(spec: &ExternalClientSpec, host: &HostPaths, path_env: Option<&OsStr>) -> bool {

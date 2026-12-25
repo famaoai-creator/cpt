@@ -17,7 +17,7 @@ cpt の上にプログラムを作る人、エージェントやツールを足�
 
 ## エージェントごとの違いは adapter に閉じる
 
-Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API で違う部分は、`src/adapter/` の `Adapter` trait にまとめてあります。cpt 本体はコンパートメントのルールを中立の `Rules` に組み立て、エージェントを名指しせずに adapter を呼びます。
+Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API で違う部分は、`crates/cpt-adapter` の `Adapter` trait（`crates/cpt-adapter/src/lib.rs`）にまとめてあります。組み込みの adapter も同じクレートの `builtin/` にあります。中核の `src/adapter/` は、それを読み込んで確かめる側です（WASM の読み込み、名前とフォルダの検査）。cpt 本体はコンパートメントのルールを中立の `Rules` に組み立て、エージェントを名指しせずに adapter を呼びます。
 
 | メソッド | 役割 |
 |---|---|
@@ -59,10 +59,24 @@ adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列で�
 
 **適用範囲**　独自の MCP サーバーを読み込む起動では WASM の `hosted` と `hosted_guard` も使います。コネクタの一覧・名前解決と `hosted_step`、`hosted_allow` による操作は組み込みに限ります。`detect` は接続雛形の生成、`media_job` と `check_media_tool` は認証ファイルと孤立ホーム内の hook に関わるため、現在は組み込み専用です。外部の生成処理には generation extension、WASM driver、API モデルが使えます。
 
+WASM で足した adapter が公開しても、cpt が組み込みの adapter にしか尋ねないものは次のとおりです。`cpt ext check` は、該当する WASM の adapter があると `warnings` に同じことを出します。
+
+<!-- only-of-builtins -->
+| adapter が公開するもの | WASM の adapter での扱い | 代わりにすること |
+|---|---|---|
+| 指示ファイル名（`instructions`）、渡さない環境変数（`own_env`・`credentials`）、閉じるホームの場所（`home_private`） | 組み込みと同じに使います | なし |
+| モデルの上限（`model_limits` の `context`・`output`・`tier`） | 組み込みと `models.toml` に無いモデルに限り使います（`cpt models` の `loaded`、`cpt context` の `source` は `adapter`） | 変えたいときは `models.toml` に書きます |
+| モデルの料金（`model_limits` の `price`） | 使いません。予算の判定に関わるので、既定の料金は組み込みだけです | `prices.json` に書きます |
+| 機械にあるプログラムの検出（`probe`、`detect`） | 使いません。`cpt start`・`cpt llms` が探すのは組み込みだけです | `connections.toml` に接続を書きます |
+| サインイン経由のコネクタの一覧と操作（`hosted`、`hosted_step`、`hosted_allow`） | 使いません。`allow` の名前（`claude-ai` など）は組み込みのものです | コネクタとして `connections.toml` に書きます |
+| 画像・動画を作る CLI の起動（`media_job`） | 使いません（wire に要求がありません） | generation extension、WASM driver、API モデルを使います |
+| `cpt agents` の一覧 | 組み込みだけを載せます（`agent = "<名前>"` に書ける名前の一覧だからです） | なし |
+<!-- /only-of-builtins -->
+
 **名前とホーム**　異なる SHA-256 のモジュールが `name` または `home_suffix` を共有すると、一覧から双方を除き、個別指定でも拒否します。同じ SHA-256 は複数接続で共有できます。更新時には共有する全接続の pin を揃えてください。
 
 - **作り方**：`crates/cpt-adapter` の `Adapter` trait を実装し、`cpt_adapter::export!(MyAdapter);` と書いて、`--target wasm32-unknown-unknown` の `cdylib` としてビルドします。Homebrew の rustc は wasm32 の標準ライブラリを持たないので、公式のツールチェーンを `RUSTC=<公式の rustc> cargo build --release --target wasm32-unknown-unknown --features claude` のように指定します。公式のツールチェーンは `rustup`（`--no-modify-path --profile minimal --target wasm32-unknown-unknown`）で `~/.rustup` に入れられ、`RUSTC=~/.rustup/toolchains/stable-<ホスト>/bin/rustc` と指定します。`Describe` の欄や trait のメソッドを足したら、`tests/fixtures/*-wasm.wasm` も作り直します（一致テストが、説明・起動・判定・拒否・使用量・インストール先・サインイン経由のコネクタの各手順を比べます）。例は `adapters/builtin-wasm` です（組み込みの adapter を名前とフォルダだけ変えて包んだもの。`--features claude` などで7つのどれかを選ぶ）。
-- **やり取り**：JSON を渡して JSON を受け取ります（`cpt_alloc` / `cpt_call`、ABI 版 1）。フックの道具呼び出し以外の答えは、cpt が `render_event` に意味（止める・止まる前に知らせる・黙る）で渡し、adapter がエージェントの形にします。`render_event` を持たない古いモジュールには、従来の共有形式と `translate_answer` に落ちるので、このために作り直す必要はありません。
+- **やり取り**：JSON を渡して JSON を受け取ります（`cpt_alloc` / `cpt_call`、ABI 版 1）。フックの道具呼び出し以外の答えは、cpt が `render_event` に意味（止める・止まる前に知らせる・黙る）で渡し、adapter がエージェントの形にします。`render_event` を持たない古いモジュールには、従来の共有形式と `translate_answer` に落ちるので、このために作り直す必要はありません。持たない要求への答えは `{"err": "...", "kind": "unknown_request"}` です（`export!` が書きます）。
 - **cpt が読み込む条件**：
   - ハッシュが一致する。
   - import がひとつもない（WASI なし：ファイル・ネットワーク・時計に触れない）。
@@ -77,7 +91,7 @@ adapter_sha256 = "<64桁の16進>"       # このハッシュのバイト列で�
 - **プログラムの上書き**：起動するプログラムは adapter が名乗る `CPT_*` 変数で差し替えられます。
 - **Antigravity の WASM を作り直す**：Antigravity の入力（`hookEventName`・`toolCall`）を読むのと、止まる前の答えを `continue` にするのは、中核ではなく Antigravity の adapter（`translate_hook`・`translate_answer`）になりました。この変更より前に `--features agy` で作ったモジュールは入力を直さないので、ツールの呼び出しも開始・止まる前の通知も、すべて「missing tool_name and hook_event_name: the adapter did not read this agent's hook input; if it is a WASM module, rebuild it from adapters/builtin-wasm for this cpt」で拒否されます（閉じる側に倒れます）。`adapters/builtin-wasm` から `cargo build --features agy --target wasm32-unknown-unknown --release` で作り直し、`adapter_sha256` を新しいハッシュに直してください。ほかのエージェントのモジュールは作り直さなくても同じ答えです。
 
-組み込みの6つ（Claude Code・Codex・Devin・Grok Build・Antigravity CLI・API）は、どれも WASM にしても同じ答えを返します。Cursor Agent も `adapters/builtin-wasm`（`--features cursor`）で WASM にビルドできます。試験で、名乗り・起動・`cpt ask`・各エージェントのツール名の判定・拒否の形・使用量の読み取りを、組み込み版と1つずつ突き合わせています。`cpt run --print` の起動計画も、6つとも、エージェントの種類とコンパートメントごとのフォルダ名を除いて同じでした。WASM 版はコンパートメントごとのフォルダが別になるので、サインインも別に要ります。
+組み込みの7つ（Claude Code・Codex・Devin・Grok Build・Cursor Agent・Antigravity CLI・API）は、どれも WASM にしても同じ答えを返します（`adapters/builtin-wasm` の `--features claude` などでビルドします）。試験で、名乗り・起動・`cpt ask`・各エージェントのツール名の判定・拒否の形・使用量の読み取りを、組み込み版と1つずつ突き合わせています。`cpt run --print` の起動計画も、エージェントの種類とコンパートメントごとのフォルダ名を除いて同じでした。WASM 版はコンパートメントごとのフォルダが別になるので、サインインも別に要ります。
 
 最初に、組み込みの Devin と、WASM にした Devin を比べた結果です。`cpt run --print` の出力はフォルダ名以外まったく同じでした。フックの答えは21件中20件が同じで、残る1件は拒否の理由の文に adapter のパスが付くだけです。フックの所要時間は平均 9ms から 11ms でした。
 
@@ -145,7 +159,7 @@ CPT 本体が隔離するパスを決め、同じ実行ファイルとドライ�
 
 ## 拡張点：cpt を広げる仕組み（`cpt ext`）
 
-cpt は決まった拡張点からだけ広げます。どの拡張点も、何をしてよいかの種類（クラス）、話す約束（コントラクト）、信頼のしかたが決まっています。一覧は `cpt ext points`、入っているものは `cpt ext list`、固定の確認は `cpt ext check` です。
+cpt は決まった拡張点からだけ広げます。どの拡張点も、何をしてよいかの種類（クラス）、話す約束（コントラクト）、信頼のしかたが決まっています。一覧は `cpt ext points`、入っているものは `cpt ext list`、固定の確認は `cpt ext check` です。`cpt ext list` は、プロセス（`<config>/processes/` のファイル）、入れたキット（`kit`）、証明のソルバー（`proof-solver`）も出します。この3つは一覧に出すだけで、`--probe` では動かしません（プログラムごとに起動のしかたと副作用が違い、試しに呼ぶための約束がまだ無いためです）。
 
 **規則：拡張は「狭める・見る・運ぶ・計算する・翻訳する」のどれかで、許可を与えることはありません。** 何をどこまで許すかは、人が書くファイル（ラベル、合意、autonomy の方針）だけが決めます。拡張を足しても、それだけで何かが広がることはありません。
 
@@ -172,7 +186,13 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 - **コントラクトの形は1つです。** プログラムやモジュールの拡張は、版のついた JSON（`cpt.<種類>/<n>`）で話します。運び方は3つです。
   - WebAssembly：adapter は ABI 1、driver は ABI 2。import なし、sha256 で固定。モジュールのファイルと実行時メモリはそれぞれ最大 64 MiB。応答は割り当て済みのメモリ内に収まる必要があります。
   - `cpt ext points` はローダーと同じ定数から `abi_version`、`memory_bytes`、`fuel` を示します。`cpt ext check` は固定した WASM の読み込みと宣言も検査します。
-  - adapter の `describe` 応答の `capabilities` は、追加の要求のうち受け付けるものを示す文字列の配列です。現在の対象は `render_event`、`program_version`、`usage_limit` です。空配列ならこの3つを呼びません。項目を持たない旧版に限り、未対応の要求へのエラーから互換処理を選びます。宣言しても権限は増えません。
+  - adapter の `describe` 応答の `capabilities` は、必須の要求（`describe`・`launch`・`classify`・`render`・`ask`・`usage`）のほかに受け付ける要求の名前の配列です。cpt はこの配列だけで、どの要求を送るかを決めます。エラーの文言は読みません。載せた要求が失敗したら「未対応」ではなく失敗です。宣言しても権限は増えません。いまの名前は次のとおりです。
+    <!-- capabilities -->
+    `render_event`、`program_version`、`usage_limit`、`render_allow`、`explain_failure`、`spilled_result`、`translate_hook`、`hosted`、`install_paths`、`hosted_step`、`hosted_allow`、`hosted_guard`、`translate_answer`
+    <!-- /capabilities -->
+    - 一覧が完全になる前に作ったモジュール（`capabilities` に最初の4つまでしか載せていないもの）は、`explain_failure` 以降の9つを載せていなくても持っているものとして扱います。どれも `capabilities` より前から wire にあった要求だからです。作り直す必要はありません。
+    - `capabilities` を持たないモジュール（2026-12-16 より前のビルド）に限り、どの要求も送り、未対応かどうかをモジュール自身の答えで読みます（`kind` か、当時のモジュールに組み込まれた JSON 読み取りの文言）。その文言はモジュールのバイト列の一部なので、cpt や依存の更新では変わりません。
+    - 失敗しても先へ進める要求（`explain_failure`、`usage_limit`、`spilled_result`、`translate_hook`、`hosted`、`hosted_allow`、`install_paths`、`ask`）が失敗すると、cpt は「言うことが無い」として進みますが、要求ごとに1度だけ標準エラーに理由を書きます。`cpt ext check` は、モジュールが持つこれらの要求を小さな入力で1度ずつ呼び、失敗するものを `wrong` に出します。
   - プログラム：標準入力に要求を1つ、標準出力に答えを1つ。環境変数は消して渡します。
   - cpt が話す既存の約束：MCP、エージェントの CLI。
 <a id="pin-matrix"></a>

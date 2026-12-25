@@ -2,12 +2,9 @@ use super::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, File};
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
-use std::sync::mpsc::{self, TryRecvError};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::{Command, ExitStatus};
+use std::time::Duration;
 
 const MAX_ARTIFACT: u64 = 4 * 1024 * 1024;
 const MAX_PROGRAM_FILE: u64 = 64 * 1024 * 1024;
@@ -76,63 +73,16 @@ fn execute(spec: &Spec, directory: &Path, artifact: &Path, definition: &Path, ti
         .env("PYTHONNOUSERSITE", "1")
         .env("PYTHONPYCACHEPREFIX", directory.join("python-cache"))
         .env("PYTHONSAFEPATH", "1")
-        .env("PYTHONUTF8", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
+        .env("PYTHONUTF8", "1");
+    // A group of its own: a descendant can keep stdout open after its parent exits, and
+    // is stopped with it. Its diagnostics are read and dropped.
+    let limits = cpt_client::Limits { within: Some(timeout), stdout: MAX_STDOUT, stderr: 0, own_group: true };
+    match cpt_client::run_bounded(&mut command, None, &limits) {
+        Ok(ran) => Ok((ran.status, ran.stdout)),
+        Err(cpt_client::Stopped::TimedOut(_)) => Err("checker timed out".into()),
+        Err(cpt_client::Stopped::TooLarge(_)) => Err("checker output exceeds the size limit".into()),
+        Err(cpt_client::Stopped::Spawn(e) | cpt_client::Stopped::Io(e)) => Err(e.into()),
     }
-    let mut child = command.spawn()?;
-    let stdout = child.stdout.take().expect("checker stdout is piped");
-    let (send, receive) = mpsc::channel();
-    // Reading concurrently lets us enforce both the output cap and the deadline.
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let result = stdout.take(MAX_STDOUT + 1).read_to_end(&mut bytes).map(|_| bytes);
-        let _ = send.send(result);
-    });
-    let deadline = Instant::now() + timeout;
-    let result = (|| {
-        let mut output = None;
-        loop {
-            if output.is_none() {
-                match receive.try_recv() {
-                    Ok(bytes) => {
-                        let bytes = bytes?;
-                        if bytes.len() as u64 > MAX_STDOUT {
-                            return Err("checker output exceeds the size limit".into());
-                        }
-                        output = Some(bytes);
-                    }
-                    Err(TryRecvError::Empty) => {}
-                    Err(TryRecvError::Disconnected) => return Err("checker output reader stopped".into()),
-                }
-            }
-            if let Some(bytes) = &mut output {
-                if let Some(status) = child.try_wait()? {
-                    return Ok((status, std::mem::take(bytes)));
-                }
-            }
-            if Instant::now() >= deadline {
-                return Err("checker timed out".into());
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-    })();
-    if result.is_err() {
-        // A descendant can keep stdout open after its parent exits.
-        #[cfg(unix)]
-        {
-            let group = rustix::process::Pid::from_child(&child);
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    result
 }
 
 fn report(spec: &Spec, status: Option<i32>, output: &[u8]) -> Result<Value> {

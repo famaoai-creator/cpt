@@ -599,9 +599,6 @@ fn run() -> Result<(), String> {
     }
 }
 
-fn main() {
-    if let Err(err) = run() {
-        eprintln!("cpt-companion: {err}");
-        std::process::exit(1);
-    }
+fn main() -> std::process::ExitCode {
+    cpt_client::finish("cpt-companion", run().map(|()| std::process::ExitCode::SUCCESS))
 }

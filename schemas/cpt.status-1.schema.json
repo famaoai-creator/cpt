@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.status/1",
+  "title": "cpt status result",
+  "description": "How this machine's cpt stands, one item per check (cpt status [--json] [<dir>]; exit 1 when an item is not ok). Nothing is changed by asking. Later versions may add items: read them by name.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "ok",
+    "at",
+    "root",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.status/1"
+    },
+    "ok": {
+      "type": "boolean",
+      "description": "Whether every item is ok."
+    },
+    "at": {
+      "type": "string",
+      "description": "When it was looked at (RFC 3339)."
+    },
+    "root": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The managed tree looked at; null outside one (the items of a tree are then absent)."
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "name",
+          "ok",
+          "reason",
+          "next"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The check: config, state, extensions, loops, loop-watch, tree, labels, audit, index, intake, backups; or caller, audit, index when cpt cannot tell whether an agent session calls."
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "description": "What was found, in one line."
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The command to run when the item is not ok; null when it is."
+          }
+        }
+      }
+    }
+  }
+}

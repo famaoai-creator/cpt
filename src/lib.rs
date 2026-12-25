@@ -10,6 +10,8 @@
 //! every decision in a hash-chained log under `<root>/.cpt/`.
 #![forbid(unsafe_code)]
 
+/// What cpt says to whoever operates it, the same for cpt and the programs built on it.
+pub use cpt_client::diag;
 /// The rules for names, the same for cpt and the programs built on it.
 pub use cpt_client::name;
 
@@ -101,6 +103,7 @@ pub mod seam;
 pub mod secrets;
 pub mod skills;
 pub mod start;
+pub mod status;
 pub mod stdio_rpc;
 pub mod store;
 pub mod talk;

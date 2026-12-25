@@ -170,6 +170,10 @@ fn run_passes_route_network_run_id_and_the_mcp_server() {
     assert_eq!(gmail["env"]["CPT_MCP_COMMAND"], "gm");
     let inner: serde_json::Value = serde_json::from_str(gmail["env"]["CPT_MCP_ENV"].as_str().unwrap()).unwrap();
     assert_eq!(inner["CRED"], cred.as_str());
+    // What the bridge is told to run is kept for the launch's record, by its hash: the
+    // bridge compares its own environment with it (cpt's own MCP server is no connector).
+    let told = cpt::connect::bridged_sha256(&|k| gmail["env"][k].as_str().map(str::to_owned));
+    assert_eq!(serde_json::Value::Object(p.bridged.clone()), json!({ "gmail": told }));
     assert!(deny.contains("\"WebFetch\"") && deny.contains("\"WebSearch\""), "B does not allow web: {deny}");
     assert_eq!(p.settings["hooks"]["PreToolUse"][0]["matcher"], "*", "the hook sees every tool");
 

@@ -228,7 +228,7 @@ pub fn proposal_source(root: &Path, c: &CompartmentId, file: &Path, cwd: &Path, 
     if m.len() > MAX_BYTES as u64 {
         return Err(format!("a definition is at most {MAX_BYTES} bytes; {} has {}", path.display(), m.len()).into());
     }
-    let bytes = cpt_client::files::read_file_at_most(&path, MAX_BYTES as u64).map_err(|e| e.to_string())?;
+    let bytes = cpt_client::files::read_file_at_most(&path, MAX_BYTES as u64).map_err(cpt_client::files::failed("read", &path))?;
     Ok(String::from_utf8(bytes).map_err(|_| format!("{}: a definition is UTF-8 text", path.display()))?)
 }
 
@@ -270,7 +270,7 @@ pub(crate) fn current(root: &Path, c: &CompartmentId, h: &Head) -> Result<(PathB
     no_links(&dir, &h.kind)?;
     let path = path_of(&dir, &h.kind, &h.name);
     let before = match fs::symlink_metadata(&path) {
-        Ok(m) if m.is_file() => Some(cpt_client::files::read_file_at_most(&path, MAX_BYTES as u64).map_err(|e| e.to_string())?),
+        Ok(m) if m.is_file() => Some(cpt_client::files::read_file_at_most(&path, MAX_BYTES as u64).map_err(cpt_client::files::failed("read", &path))?),
         Ok(_) => return Err(format!("{} is not a file; a person fixes it", path.display()).into()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(format!("{}: {e}", path.display()).into()),

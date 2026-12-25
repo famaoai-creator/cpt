@@ -20,14 +20,15 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             let stalled = items.iter().any(|i| !i["stalled"].is_null());
             let late = cpt::loops::watch_late(&state, &loops, now);
             if let Some(why) = &late {
-                eprintln!("cpt: {why}");
+                cpt::diag::warn("loop.watch", why);
             }
             print_json("cpt.loops/1", &json!({ "items": items, "watch": watch_view(&state, late.as_deref()) }));
             Ok(if (stalled || late.is_some()) && rest == ["status"] { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         ["watch"] => {
+            rotate_job_log(&watch_key(&state), &state.join("loops").join("_watch.log"));
             let v = cpt::loops::watch(&state, &config, now)?;
-            print_json("cpt.loop-watch/1", &v);
+            print_run("cpt.loop-watch/1", &v);
             Ok(ExitCode::SUCCESS)
         }
         ["watch", "schedule", action @ ..] => {
@@ -48,19 +49,22 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             // The watch is what tells this loop's stall too: its lateness counts here as well.
             let late = cpt::loops::watch_late(&state, &loops, now);
             if let Some(why) = &late {
-                eprintln!("cpt: {why}");
+                cpt::diag::warn("loop.watch", why);
             }
             print_json("cpt.loops/1", &json!({ "items": [v], "watch": watch_view(&state, late.as_deref()) }));
             Ok(if stalled || late.is_some() { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         ["run", name] => {
             let l = find(name)?;
+            // The OS job only appends to the loop's log: past its size it is moved aside
+            // before this run writes its line (and its program anything).
+            rotate_log_at(&cpt::loops::log_of(&state, &l.name, &cpt::loops::record(&state, &l.name)));
             // A signal from here on stops the loop's program as at its timeout, and the run is
             // recorded (exit 130).
             cpt::interrupt::listen();
             let exe = std::env::current_exe().map_err(|e| e.to_string())?;
             // When this run began: the OS job only appends what is printed to the loop's log,
-            // which says no time of its own.
+            // which says no time of its own. The run's id is in `run.id`.
             let at = cpt::clock::rfc3339(cpt::clock::now_unix());
             let v = cpt::loops::run(&root, &state, &l, &exe)?;
             // Each run also looks after the others: one that stopped is told to the person.
@@ -72,10 +76,10 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
             let failed = v.get("error").is_some_and(|e| !e.is_null());
             let mut out = json!({ "at": at, "run": v, "informed": informed });
             if let Some(e) = inform_error {
-                eprintln!("cpt: the stalled loops could not be told to the person: {e}");
+                cpt::diag::warn("loop.watch", format!("the stalled loops could not be told to the person: {e}"));
                 out["inform_error"] = json!(e);
             }
-            print_json("cpt.loop-run/1", &out);
+            print_run("cpt.loop-run/1", &out);
             Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
         }
         ["schedule", name, action @ ..] => {
@@ -104,7 +108,10 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
                     if cpt::loops::watch_record(&state).installed_at.is_none() {
                         match watch_schedule("install", &program, &root, &state, env_session) {
                             Ok(_) => cpt::loops::mark_watch_installed(&state, Some(now))?,
-                            Err(e) => eprintln!("cpt: the loop is scheduled, but its watch is not ({e}); cpt loop watch schedule install puts it in place"),
+                            Err(e) => cpt::diag::warn(
+                                "loop.watch",
+                                format!("the loop is scheduled, but its watch is not ({e}); cpt loop watch schedule install puts it in place"),
+                            ),
                         }
                     }
                 }
@@ -116,7 +123,10 @@ pub(crate) fn loop_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> 
                     if !others && cpt::loops::watch_record(&state).installed_at.is_some() {
                         match watch_schedule("remove", &program, &root, &state, env_session) {
                             Ok(_) => cpt::loops::mark_watch_installed(&state, None)?,
-                            Err(e) => eprintln!("cpt: no loop is scheduled now, but its watch could not be removed ({e}); cpt loop watch schedule remove"),
+                            Err(e) => cpt::diag::warn(
+                                "loop.watch",
+                                format!("no loop is scheduled now, but its watch could not be removed ({e}); cpt loop watch schedule remove"),
+                            ),
                         }
                     }
                 }
@@ -141,11 +151,16 @@ fn schedule_action(action: &[&str]) -> Option<&'static str> {
 fn watch_schedule(action: &str, program: &Path, root: &Path, state: &Path, env_session: Option<&str>) -> Result<Option<serde_json::Value>, CptError> {
     // One watch per state folder (its record is there), under a name no loop's job can take
     // (a loop's is loop-<name>-…).
-    let key = format!("loopwatch-{}", &cpt::audit::sha256_hex(state.to_string_lossy().as_bytes())[..8]);
+    let key = watch_key(state);
     let args = vec!["loop".to_owned(), "watch".to_owned()];
     let log = state.join("loops").join("_watch.log");
     let os = OsJob { key: &key, program, args: &args, every: cpt::loops::WATCH_EVERY as u64, log: &log, workdir: root, script_dir: &state.join("loops") };
     os_schedule(action, &os, root, state, env_session, "cpt loop", "loop", "cpt loop watch")
+}
+
+/// The name of the watch's OS job: one per state folder.
+fn watch_key(state: &Path) -> String {
+    format!("loopwatch-{}", &cpt::audit::sha256_hex(state.to_string_lossy().as_bytes())[..8])
 }
 
 /// The watch's standing for `cpt loop status`.

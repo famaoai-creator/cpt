@@ -48,10 +48,8 @@ use crate::model::{Action, Panel, View};
 use crate::source::Source;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
-use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -594,75 +592,33 @@ fn run_pinned(src: &Source, what: &str, command: &[String], sha256: &str, timeou
     // The panel that runs is the copy the pin was checked on: replacing its program
     // after the check, or while it is being read, changes nothing.
     let (mut cmd, _pinned) = cpt_client::pinned::pinned_command(&command[0], sha256).map_err(|e| format!("{}: it does not run", e))?;
-    cmd.args(&command[1..]).current_dir(&src.root).env_clear().stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.args(&command[1..]).current_dir(&src.root).env_clear();
     // What a program for cpt keeps (so it may call cpt in the same configuration).
     cmd.envs(cpt_client::kept_env());
-    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
-    let input = input.to_vec();
-    let mut stdin = child.stdin.take();
-    let writer = std::thread::spawn(move || {
-        if let Some(i) = stdin.as_mut() {
-            let _ = i.write_all(&input);
+    let limits = cpt_client::Limits { within: Some(Duration::from_secs(timeout)), stdout: max, stderr: 8 * 1024, own_group: false };
+    let ran = cpt_client::run_bounded(&mut cmd, Some(input.to_vec()), &limits).map_err(|e| match e {
+        cpt_client::Stopped::Spawn(e) => format!("{}: {e}", exe.display()),
+        cpt_client::Stopped::TimedOut(_) => format!("{what} took longer than {timeout} s"),
+        cpt_client::Stopped::TooLarge(_) => {
+            let size = if max >= 1 << 20 { format!("{} MiB", max >> 20) } else { format!("{} KiB", max >> 10) };
+            format!("{what} exceeds {size}")
         }
-    });
-    let out = child.stdout.take().ok_or("no output")?;
-    let err = child.stderr.take().ok_or("no error output")?;
-    let cap = usize::try_from(max).unwrap_or(usize::MAX);
-    let reader = std::thread::spawn(move || read_capped(out, cap));
-    let err_reader = std::thread::spawn(move || read_capped(err, 8 * 1024));
-    let until = Instant::now() + Duration::from_secs(timeout);
-    let status = loop {
-        if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
-            break s;
-        }
-        if Instant::now() > until {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(format!("{what} took longer than {timeout} s"));
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let _ = writer.join();
-    let (bytes, over) = reader.join().map_err(|_| "the output could not be read")?;
-    let (err_bytes, err_over) = err_reader.join().map_err(|_| "the error output could not be read")?;
-    if !status.success() {
-        let detail = String::from_utf8_lossy(&err_bytes);
+        cpt_client::Stopped::Io(e) => format!("{what}: {e}"),
+    })?;
+    if !ran.status.success() {
+        let detail = String::from_utf8_lossy(&ran.stderr);
         let detail = detail.trim();
-        let mut msg = format!("{what} exited {status}");
+        let mut msg = format!("{what} exited {}", ran.status);
         if !detail.is_empty() {
             msg.push_str(": ");
             msg.push_str(&cpt_client::clip(detail, 2_000));
-            if err_over {
+            if ran.stderr_cut {
                 msg.push('…');
             }
         }
         return Err(msg);
     }
-    if over {
-        let size = if max >= 1 << 20 { format!("{} MiB", max >> 20) } else { format!("{} KiB", max >> 10) };
-        return Err(format!("{what} exceeds {size}"));
-    }
-    Ok(bytes)
-}
-
-/// Read all of `r`, keeping at most `max` bytes and saying whether more came. The rest is
-/// still read: a program must not block on a full pipe because its diagnostics were long.
-fn read_capped(mut r: impl Read, max: usize) -> (Vec<u8>, bool) {
-    let mut out = Vec::new();
-    let mut over = false;
-    let mut buf = [0u8; 8192];
-    loop {
-        match r.read(&mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => {
-                let room = max.saturating_sub(out.len());
-                let keep = n.min(room);
-                out.extend_from_slice(&buf[..keep]);
-                over |= keep < n;
-            }
-        }
-    }
-    (out, over)
+    Ok(ran.stdout)
 }
 
 #[cfg(test)]

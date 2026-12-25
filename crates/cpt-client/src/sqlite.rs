@@ -37,7 +37,7 @@ pub fn run_one(c: &rusqlite::Connection, sql: &str, params: &[Value]) -> Result<
     let before = c.total_changes();
     let mut st = c.prepare(sql)?;
     let args: Vec<Sql> = params.iter().map(to_sql).collect();
-    let names: Vec<String> = st.column_names().iter().map(|s| s.to_string()).collect();
+    let names: Vec<String> = st.column_names().map(|s| s.to_string()).collect();
     if names.is_empty() {
         st.execute(rusqlite::params_from_iter(args))?;
         let n = if c.total_changes() == before { 0 } else { c.changes() as usize };

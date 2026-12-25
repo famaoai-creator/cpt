@@ -122,7 +122,7 @@ pub fn held(state: &Path, root: Option<&Path>) -> Option<Grant> {
     }
     let g: Grant = serde_json::from_str(&std::fs::read_to_string(path(state, id)).ok()?).ok()?;
     let given = crate::audit::sha256_hex(secret.as_bytes());
-    if given.len() != g.sha256.len() || given.bytes().zip(g.sha256.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) != 0 {
+    if !cpt_client::same_bytes(&given, &g.sha256) {
         return None;
     }
     if g.expires <= now() || !crate::life::alive(g.pid) {

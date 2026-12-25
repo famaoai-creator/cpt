@@ -33,6 +33,12 @@ pub fn read_text(dir: &std::path::Path) -> std::io::Result<String> {
     })
 }
 
+/// Why the label in compartment folder `dir` was not read, as a sentence that names the
+/// file: `read_text(dir).map_err(unread(dir))`.
+pub fn unread(dir: &std::path::Path) -> impl FnOnce(std::io::Error) -> String {
+    cpt_client::files::failed("read", dir.join(LABEL_FILE))
+}
+
 /// Whether `e`, from [`read_text`], is a label longer than [`MAX_LABEL_BYTES`].
 pub fn too_large(e: &std::io::Error) -> bool {
     e.kind() == std::io::ErrorKind::FileTooLarge
@@ -40,7 +46,7 @@ pub fn too_large(e: &std::io::Error) -> bool {
 
 /// The label in compartment folder `dir`: one that cannot be read or parsed is an error.
 pub fn read(dir: &std::path::Path) -> Result<Label, String> {
-    Label::parse(&read_text(dir).map_err(|e| e.to_string())?)
+    Label::parse(&read_text(dir).map_err(unread(dir))?)
 }
 
 /// The one compartment every session may read but none may write into from outside.
@@ -432,7 +438,7 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
     let mut out = Vec::new();
     for (id, dir) in crate::run::compartments(root)? {
         let file = dir.join(LABEL_FILE);
-        let text = read_text(&dir).map_err(|e| e.to_string())?;
+        let text = read_text(&dir).map_err(unread(&dir))?;
         let l = Label::parse(&text);
         let summary = match &l {
             Ok(l) => serde_json::json!({
@@ -461,7 +467,7 @@ pub fn narrows(root: &std::path::Path, id: &str, text: &str) -> Result<Option<St
         .into_iter()
         .find(|(c, _)| c.as_str() == id)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
-    let before = read_text(&dir).map_err(|e| e.to_string())?;
+    let before = read_text(&dir).map_err(unread(&dir))?;
     let new = Label::parse(text).map_err(|e| format!("the new label: {e}"))?;
     Ok(match Label::parse(&before) {
         Ok(old) => wider(&old, &new),
@@ -496,7 +502,7 @@ pub fn check(root: &std::path::Path, id: &str, text: &str, known: &dyn Fn(&str) 
         .into_iter()
         .find(|(c, _)| c.as_str() == id)
         .ok_or_else(|| crate::CptError::not_found(format!("no compartment {id}")))?;
-    let before = read_text(&dir).map_err(|e| e.to_string())?;
+    let before = read_text(&dir).map_err(unread(&dir))?;
     holds(&cid, &before, text, known)?;
     Ok(widens(&before, text))
 }
@@ -654,7 +660,7 @@ pub fn set(
     let (cid, dir) = compartment(root, id)?;
     let _lock = lock(root, id)?;
     let file = dir.join(LABEL_FILE);
-    let before = read_text(&dir).map_err(|e| e.to_string())?;
+    let before = read_text(&dir).map_err(unread(&dir))?;
     let before_sha = crate::audit::sha256_hex(before.as_bytes());
     if was.is_some_and(|w| w != before_sha) {
         return Err(format!("{} changed since it was read: read it again", file.display()).into());
@@ -722,7 +728,7 @@ pub fn edit_preview(
     removals: &[crate::merge::Removal],
 ) -> Result<(crate::merge::Outcome, String), crate::CptError> {
     let (_, dir) = compartment(root, id)?;
-    let before = read_text(&dir).map_err(|e| e.to_string())?;
+    let before = read_text(&dir).map_err(unread(&dir))?;
     Ok((crate::merge::edit(&before, fragment, removals)?, crate::audit::sha256_hex(before.as_bytes())))
 }
 
@@ -746,7 +752,7 @@ pub fn edit(
     let (cid, dir) = compartment(root, id)?;
     let _lock = lock(root, id)?;
     let file = dir.join(LABEL_FILE);
-    let before = read_text(&dir).map_err(|e| e.to_string())?;
+    let before = read_text(&dir).map_err(unread(&dir))?;
     let before_sha = crate::audit::sha256_hex(before.as_bytes());
     if was.is_some_and(|w| w != before_sha) {
         return Err(format!("{} changed since it was read: read it again", file.display()).into());

@@ -82,22 +82,47 @@ fn a_rebuild_finds_a_line_edited_in_what_was_indexed() {
     assert_eq!(json!(origin::of_session(&root2, "run-1").unwrap()), json!([{ "agreement": "nda", "owner": "company-a" }]));
 }
 
-/// An index file that is no database any more stops what reads it, and says that the log is
-/// not what is damaged and what writes the index again.
-#[test]
-fn an_index_that_is_no_database_says_how_it_is_written_again() {
-    let (_t, root) = tree();
-    read_event(&root, "run-1", "company-a");
-    origin::of_session(&root, "run-1").unwrap();
+fn break_the_index(root: &std::path::Path) {
     for f in ["index.db-wal", "index.db-shm"] {
         let _ = fs::remove_file(root.join(".cpt").join(f));
     }
     fs::write(root.join(".cpt/index.db"), "not a database, though as long as a page of one".repeat(40)).unwrap();
-    let e = origin::of_session(&root, "run-1").unwrap_err();
-    assert!(e.contains("index is damaged") && e.contains("cpt audit verify"), "{e}");
-    assert!(index::rebuild(&root).unwrap(), "the damaged index disagreed with the log");
+}
+
+/// An index file that is no database any more is only a broken copy: it is written again
+/// from the log, which verifies, and what reads it goes on. The damaged file is kept aside.
+#[test]
+fn an_index_that_is_no_database_is_written_again_from_a_log_that_verifies() {
+    let (_t, root) = tree();
+    read_event(&root, "run-1", "company-a");
+    origin::of_session(&root, "run-1").unwrap();
+    break_the_index(&root);
     assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 1);
+    assert!(fs::read_to_string(root.join(".cpt/index.damaged.db")).unwrap().starts_with("not a database"));
+    assert!(!index::rebuild(&root).unwrap(), "the index written again agrees with the log");
     assert!(audit::verify(&root).is_ok());
+    // Damaged a second time: mended again, and one file is kept aside, not one per time.
+    break_the_index(&root);
+    assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 1);
+    let kept = fs::read_dir(root.join(".cpt")).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().contains("damaged")).count();
+    assert_eq!(kept, 1);
+}
+
+/// With a log that does not verify, a damaged index is not replaced: the error stays, says
+/// both, and the files are as they were.
+#[test]
+fn a_damaged_index_is_not_written_again_from_a_log_that_does_not_verify() {
+    let (_t, root) = tree();
+    read_event(&root, "run-1", "company-a");
+    read_event(&root, "run-1", "company-c");
+    origin::of_session(&root, "run-1").unwrap();
+    let log = audit::log_path(&root);
+    fs::write(&log, fs::read_to_string(&log).unwrap().replacen("company-a", "company-b", 1)).unwrap();
+    break_the_index(&root);
+    let e = origin::of_session(&root, "run-1").unwrap_err();
+    assert!(e.contains("index is damaged") && e.contains("the log itself does not verify") && e.contains("cpt audit verify"), "{e}");
+    assert!(fs::read_to_string(root.join(".cpt/index.db")).unwrap().starts_with("not a database"), "the damaged index is left where it was");
+    assert!(!root.join(".cpt/index.damaged.db").exists());
 }
 
 /// An origin the index kept that no longer reads is refused, not read as none (which would
@@ -141,4 +166,53 @@ fn a_tool_call_does_not_read_the_whole_log() {
     let verify = full.elapsed();
     eprintln!("3000 lines: per call {per_call:?}, full verify {verify:?}");
     assert!(per_call < verify * 3, "per call {per_call:?}, full verify {verify:?}");
+}
+
+/// `cpt hook` keeps the index it opened for its one call (`index::keep`). A kept index is
+/// handed out only while a load now would read no line either: not past a line appended
+/// since, not past an index written again, and not once the call is over.
+#[test]
+fn a_kept_index_is_never_behind_one_opened_now() {
+    use std::sync::Arc;
+    let (_t, root) = tree();
+    read_event(&root, "run-1", "company-a");
+    assert!(!Arc::ptr_eq(&index::load(&root).unwrap(), &index::load(&root).unwrap()), "nothing is kept unless asked");
+    {
+        let _kept = index::keep();
+        let first = index::load(&root).unwrap();
+        assert!(Arc::ptr_eq(&first, &index::load(&root).unwrap()), "opened once while the log stays as it is");
+        assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 1);
+
+        read_event(&root, "run-1", "company-c");
+        let second = index::load(&root).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second), "a line was appended: the index is opened again");
+        assert_eq!(second.lines(), first.lines() + 1);
+        assert_eq!(origin::of_session(&root, "run-1").unwrap().len(), 2, "what the line says is seen");
+        assert!(Arc::ptr_eq(&second, &index::load(&root).unwrap()));
+
+        // The log cut back behind what the kept index read (as a restored log would be).
+        let log = root.join(".cpt/audit.jsonl");
+        let before = fs::read(&log).unwrap();
+        read_event(&root, "run-2", "company-a");
+        let third = index::load(&root).unwrap();
+        fs::write(&log, &before).unwrap();
+        assert!(!Arc::ptr_eq(&third, &index::load(&root).unwrap()), "an index that read on is not the log's");
+        assert!(origin::of_session(&root, "run-2").unwrap().is_empty(), "the log has no such line");
+
+        // The index written again as a new file: the kept one is of a file that is gone.
+        let kept = index::load(&root).unwrap();
+        for x in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(root.join(format!(".cpt/index.db{x}")));
+        }
+        let again = index::load(&root).unwrap();
+        assert!(!Arc::ptr_eq(&kept, &again));
+        assert_eq!(again.lines(), kept.lines());
+
+        // One tree's index does not answer for another.
+        let (_u, other) = tree();
+        read_event(&other, "run-9", "company-a");
+        assert_eq!(index::load(&other).unwrap().lines(), 1);
+        assert_eq!(index::load(&root).unwrap().lines(), 2);
+    }
+    assert!(!Arc::ptr_eq(&index::load(&root).unwrap(), &index::load(&root).unwrap()), "the call is over: nothing is kept");
 }

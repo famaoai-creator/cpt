@@ -349,6 +349,30 @@ pub fn other_engine(state: &Path, key: &str, compartment: &str, decision: &str, 
         .then(|| format!("it is now run by {}, and its record here was earned by {kept}", engine.unwrap_or("something cpt cannot name"))))
 }
 
+/// How far into the log the last [`refresh`] read, and the tally there, so the next one
+/// reads only the lines after. It is taken up again only on the history it was made from:
+/// the line before `next` still has the hash `head`, the log still starts at `base` (a
+/// prune takes judgments with it, and the tally is made again from what is left), and the
+/// files kept beside it are the ones it was written with. Anything else, or a file that
+/// does not read, is a reading from the start, as before this was kept.
+#[derive(Serialize, Deserialize)]
+struct Read {
+    next: u64,
+    head: String,
+    base: u64,
+    settled_sha256: String,
+    engines_sha256: String,
+    tally: Tally,
+}
+
+fn read_path(state: &Path) -> PathBuf {
+    state.join("judgment").join("read.json")
+}
+
+fn sha_of(p: &Path) -> String {
+    cpt_client::sha256_file(p).unwrap_or_default()
+}
+
 /// Compute the records and keep them where decisions read them. One refresh at a time:
 /// two that overlap a prune would each write what it read, and the later could put back a
 /// settled.json without what the earlier kept from the pruned lines.
@@ -360,11 +384,40 @@ pub fn refresh(root: &Path, state: &Path) -> Result<BTreeMap<String, Stat>, Stri
     // may hold what a pruned log no longer has.
     let mut settled: BTreeMap<String, Settled> = read_kept(&settled_path(state))?;
     let mut engines = engines_kept(state)?;
-    let mut t = Tally::default();
-    audit::each(root, &mut |l| {
-        t.feed(&l, &mut settled, &mut engines);
-        Ok(true)
-    })?;
+    let base = audit::first_kept(root)?;
+    let before: Option<Read> =
+        cpt_client::files::read_file_at_most(&read_path(state), crate::channel::MAX_JSON).ok().and_then(|b| serde_json::from_slice(&b).ok()).filter(
+            |r: &Read| r.next > 0 && r.base == base && r.settled_sha256 == sha_of(&settled_path(state)) && r.engines_sha256 == sha_of(&engines_path(state)),
+        );
+    // On from where the last refresh stopped, on copies: a log that does not continue what
+    // was read then leaves nothing half-fed behind.
+    let resumed = before.and_then(|r| {
+        let (mut t, mut s, mut e, mut next, mut head) = (r.tally, settled.clone(), engines.clone(), r.next, r.head.clone());
+        audit::scan_events_after(root, r.next, &r.head, &mut |seq, l| {
+            t.feed(&l, &mut s, &mut e);
+            next = seq + 1;
+            head = l["hash"].as_str().unwrap_or_default().to_owned();
+            Ok(true)
+        })
+        .ok()?;
+        Some((t, s, e, next, head))
+    });
+    let (t, next, head) = match resumed {
+        Some((t, s, e, next, head)) => {
+            (settled, engines) = (s, e);
+            (t, next, head)
+        }
+        None => {
+            let (mut t, mut next, mut head) = (Tally::default(), 0, String::new());
+            audit::scan_events(root, 0, &mut |seq, l| {
+                t.feed(&l, &mut settled, &mut engines);
+                next = seq + 1;
+                head = l["hash"].as_str().unwrap_or_default().to_owned();
+                Ok(true)
+            })?;
+            (t, next, head)
+        }
+    };
     let s = t.finish(&settled, &mut engines);
     let p = stats_path(state);
     if let Some(d) = p.parent() {
@@ -373,6 +426,9 @@ pub fn refresh(root: &Path, state: &Path) -> Result<BTreeMap<String, Stat>, Stri
     crate::channel::write_json(&settled_path(state), &json!(settled))?;
     crate::channel::write_json(&engines_path(state), &json!(engines))?;
     crate::channel::write_json(&p, &json!(s))?;
+    // Last, naming the files as written: a refresh cut short before this reads from the start.
+    let read = Read { next, head, base, settled_sha256: sha_of(&settled_path(state)), engines_sha256: sha_of(&engines_path(state)), tally: t };
+    crate::channel::write_json(&read_path(state), &json!(read))?;
     Ok(s)
 }
 

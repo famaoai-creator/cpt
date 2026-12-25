@@ -160,15 +160,15 @@ pub(super) fn run(
     let work = dir.join("work");
     let vars = crate::platform::job_env(reg.facts.os, dir, None).map_err(|e| e.to_string())?;
     for d in [&home, &work] {
-        crate::platform::create_private_dir(d).map_err(|e| e.to_string())?;
+        crate::platform::create_private_dir(d).map_err(cpt_client::files::failed("create", d))?;
     }
     let mut c = job_box(engine, "", dir, &[], JobBoxCtx { root, env, reg, tool_ids: &[] });
     // Only reopen the specific executable, never its enclosing agent home.
-    c.read.push(program.canonicalize().map_err(|e| e.to_string())?);
+    c.read.push(program.canonicalize().map_err(cpt_client::files::failed("resolve", program))?);
     for (src, target) in auth_files {
         let dest = home.join(target);
         if let Some(parent) = dest.parent() {
-            crate::platform::create_private_dir(parent).map_err(|e| e.to_string())?;
+            crate::platform::create_private_dir(parent).map_err(cpt_client::files::failed("create", parent))?;
         }
         crate::platform::link_media_auth(&src, &dest)?;
         c.read.push(src);
@@ -187,13 +187,13 @@ pub(super) fn run(
     for file in &job.files {
         let dest = home.join(&file.path);
         if let Some(parent) = dest.parent() {
-            crate::platform::create_private_dir(parent).map_err(|e| e.to_string())?;
+            crate::platform::create_private_dir(parent).map_err(cpt_client::files::failed("create", parent))?;
         }
         let content = match &hook_cmd {
             Some(cmd) => file.content.replace("{hook}", cmd),
             None => file.content.clone(),
         };
-        cpt_client::files::replace_private(&dest, content.as_bytes()).map_err(|e| e.to_string())?;
+        cpt_client::files::replace_private(&dest, content.as_bytes()).map_err(cpt_client::files::failed("write", &dest))?;
     }
     let prompt_file = work.join("prompt.txt");
     let ref_note = if reference.is_some() { " Use reference.png in the current directory as the reference image." } else { "" };
@@ -203,9 +203,9 @@ pub(super) fn run(
         job.tool,
         engine.verb.name()
     );
-    fs::write(&prompt_file, instruction).map_err(|e| e.to_string())?;
+    fs::write(&prompt_file, instruction).map_err(cpt_client::files::failed("write", &prompt_file))?;
     if let Some(data) = reference {
-        fs::write(work.join("reference.png"), data).map_err(|e| e.to_string())?;
+        fs::write(work.join("reference.png"), data).map_err(cpt_client::files::failed("write", work.join("reference.png")))?;
     }
     c.workdir = Some(work.clone());
     let mut inner = vec![program.to_string_lossy().into_owned()];
@@ -220,7 +220,11 @@ pub(super) fn run(
     for (k, v) in job.env {
         cmd.env(k, v);
     }
-    let stdin = if job.args.contains(&"-") { fs::File::open(prompt_file).map_err(|e| e.to_string())?.into() } else { std::process::Stdio::null() };
+    let stdin = if job.args.contains(&"-") {
+        fs::File::open(&prompt_file).map_err(cpt_client::files::failed("open", &prompt_file))?.into()
+    } else {
+        std::process::Stdio::null()
+    };
     let result = crate::runtime::output_with_stdin(cmd, Duration::from_secs(1800), stdin)?;
     if !result.status.success() {
         return Err(format!("{} failed ({}); check compartment sign-in and CLI tool support", job.tool, result.status));
@@ -241,7 +245,7 @@ pub(super) fn run(
     let [file] = files.as_slice() else {
         return Err(format!("expected one generated {ext} file, found {}", files.len()));
     };
-    let meta = fs::symlink_metadata(file).map_err(|e| e.to_string())?;
+    let meta = fs::symlink_metadata(file).map_err(cpt_client::files::failed("read", file))?;
     let limit: usize = if ext == "png" { 36 << 20 } else { 256 << 20 };
     if !meta.is_file() || multiply_linked(&meta, file)? || !file.canonicalize().is_ok_and(|p| p.starts_with(dir)) || meta.len() > limit as u64 {
         return Err("invalid or oversized generated file".into());
@@ -276,13 +280,13 @@ fn collect(dir: &Path, ext: &str, depth: usize, files: &mut Vec<PathBuf>, remain
     if depth > 10 {
         return Err("media job directory too deep".into());
     }
-    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+    for entry in fs::read_dir(dir).map_err(cpt_client::files::failed("read", dir))? {
         *remaining = remaining.checked_sub(1).ok_or("too many media job files")?;
-        let entry = entry.map_err(|e| e.to_string())?;
+        let entry = entry.map_err(cpt_client::files::failed("read", dir))?;
         if entry.file_name().as_encoded_bytes().starts_with(b".") {
             continue;
         }
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let kind = entry.file_type().map_err(cpt_client::files::failed("read", entry.path()))?;
         if kind.is_dir() {
             collect(&entry.path(), ext, depth + 1, files, remaining)?;
         }

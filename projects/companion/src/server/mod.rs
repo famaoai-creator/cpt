@@ -10,7 +10,7 @@ use crate::bridge::FusionEngine;
 use crate::pack::{load_and_verify, CharacterPack, CharacterSummary, MouthAnchor, MouthMode, StarterPreset, STARTER_ASSET_KEYS};
 use crate::source::{fetch_compartment_snapshot, list_compartments};
 use crate::state::{reduce_snapshot, CompanionState, Locale, SnapshotInput};
-use http::{check_loopback_origin, constant_time_eq, err_json, ok_json, serve_sse, write_http_response, CSP};
+use http::{check_loopback_origin, err_json, has_key, ok_json, serve_sse, write_http_response, CSP};
 use media::{encode_base64, handle_say, handle_voice, serve_pack_asset};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -330,7 +330,7 @@ pub fn build_shared_state(cfg: ServerConfig) -> Result<Arc<SharedState>, String>
 pub fn build_server(cfg: ServerConfig) -> Result<Server, String> {
     let port_cfg = cfg.port;
     let state = build_shared_state(cfg)?;
-    let listener = TcpListener::bind(("127.0.0.1", port_cfg)).map_err(|e| format!("bind 127.0.0.1:{port_cfg}: {e}"))?;
+    let listener = cpt_client::http::listen(port_cfg).map_err(|e| format!("bind 127.0.0.1:{port_cfg}: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     let key = cpt_client::random_hex(24)?;
     Ok(Server { listener, port, key, state })
@@ -456,8 +456,7 @@ pub fn handle(req: &Request, state: &SharedState, key: &str, port: u16) -> Respo
         _ => {}
     }
 
-    let provided = req.header("x-cpt-companion").unwrap_or("");
-    if !constant_time_eq(provided, key) {
+    if !has_key(req, key) {
         return err_json(401, "missing or invalid X-Cpt-Companion key");
     }
 
@@ -468,21 +467,24 @@ fn handle_connection(mut stream: TcpStream, state: &SharedState, key: &str, port
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
-    let req = match read_http_request(&mut stream) {
+    // Before the body: this page's own request, and for anything that sends one, the key.
+    let permitted = |req: &Request| {
+        check_loopback_origin(req, port)?;
+        if req.method != "GET" && !has_key(req, key) {
+            return Err(err_json(401, "missing or invalid X-Cpt-Companion key"));
+        }
+        Ok(())
+    };
+    let req = match read_http_request(&mut stream, &permitted) {
         Ok(r) => r,
-        Err((code, msg)) => {
-            let _ = write_http_response(&mut stream, &err_json(code, msg));
+        Err(resp) => {
+            let _ = write_http_response(&mut stream, &resp);
             return;
         }
     };
 
     if req.method == "GET" && req.path == "/api/events" {
-        if let Err(resp) = check_loopback_origin(&req, port) {
-            let _ = write_http_response(&mut stream, &resp);
-            return;
-        }
-        let provided = req.header("x-cpt-companion").unwrap_or("");
-        if !constant_time_eq(provided, key) {
+        if !has_key(&req, key) {
             let _ = write_http_response(&mut stream, &err_json(401, "missing or invalid X-Cpt-Companion key"));
             return;
         }

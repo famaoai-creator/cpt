@@ -107,7 +107,7 @@ impl Sqlite {
             c.busy_timeout(std::time::Duration::from_secs(10)).map_err(sqlerr)?;
             c.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(sqlerr)
         };
-        let c = if file.exists() {
+        let mut c = if file.exists() {
             let fast = rusqlite::Connection::open(&file).map_err(sqlerr)?;
             if init_conn(&fast)? == STORE_SCHEMA_VERSION {
                 fast
@@ -120,13 +120,13 @@ impl Sqlite {
         };
         c.pragma_update(None, "foreign_keys", "ON").map_err(sqlerr)?;
         c.pragma_update(None, "trusted_schema", "OFF").map_err(sqlerr)?;
-        c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0);
-        c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 16 << 20);
-        c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_EXPR_DEPTH, 100);
-        c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_COMPOUND_SELECT, 50);
+        c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_ATTACHED, 0).map_err(sqlerr)?;
+        c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 16 << 20).map_err(sqlerr)?;
+        c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_EXPR_DEPTH, 100).map_err(sqlerr)?;
+        c.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_COMPOUND_SELECT, 50).map_err(sqlerr)?;
         let mode = Arc::new(AtomicU8::new(READ_ONLY));
         let m = mode.clone();
-        c.authorizer(Some(move |ctx: AuthContext<'_>| authorize(m.load(Ordering::SeqCst), &ctx)));
+        c.authorizer(Some(move |ctx: AuthContext<'_>| authorize(m.load(Ordering::SeqCst), &ctx))).map_err(sqlerr)?;
         let deadline_ms = Arc::new(AtomicU64::new(0));
         let d = deadline_ms.clone();
         c.progress_handler(
@@ -135,7 +135,8 @@ impl Sqlite {
                 let limit = d.load(Ordering::Relaxed);
                 limit != 0 && now_ms() >= limit
             }),
-        );
+        )
+        .map_err(sqlerr)?;
         Ok(Sqlite { c, mode, deadline_ms, timeout_ms: DEFAULT_QUERY_TIMEOUT_MS, delivery_lock: file.with_extension("sqlite.delivery.lock") })
     }
 

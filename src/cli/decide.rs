@@ -7,7 +7,7 @@ use crate::*;
 /// (the caller would do it again).
 pub(crate) fn told_queue(root: &Path, state: &Path, subject: &str, word: &str, by: &str) {
     if let Err(e) = cpt::queue::decided_elsewhere(root, state, subject, word, by, cpt::clock::now_unix()) {
-        eprintln!("cpt: done, but the queue still asks about {subject}: {e}");
+        cpt::diag::warn("queue.sync", format!("done, but the queue still asks about {subject}: {e}"));
     }
 }
 
@@ -657,7 +657,7 @@ pub(crate) fn answerer_while(cwd: &Path) -> Option<(std::sync::Arc<std::sync::at
     let join = std::thread::spawn(move || {
         while !flag.load(std::sync::atomic::Ordering::Relaxed) {
             if let Err(e) = answer_by_rules(&root, Some(&compartment), false) {
-                eprintln!("cpt: answering by rule: {e}");
+                cpt::diag::warn("decide.rule", format!("answering by rule: {e}"));
             }
             for _ in 0..20 {
                 if flag.load(std::sync::atomic::Ordering::Relaxed) {

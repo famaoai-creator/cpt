@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.fact/1#request",
+  "title": "What cpt asks a source of facts (cpt.fact/1)",
+  "description": "Written to request.json in the source's scratch folder and passed as the program's last argument (src/matter.rs). The operator declares the source in <config>/sources.toml ([source.<id>] command = [\"/abs/program\", ...], sha256 = \"...\"; hosts, secret, every, events are optional). cpt runs it in its box with a cleared environment (the compartment's secret as CPT_SOURCE_TOKEN when the source names one), in the scratch folder, for at most 120 seconds, only while the program's sha256 matches. It may read the item and the event files; it reaches the network only through the hosts the source lists.",
+  "x-owner": "core",
+  "type": "object",
+  "required": [
+    "schema",
+    "op",
+    "compartment",
+    "matter",
+    "process",
+    "state",
+    "vars",
+    "facts",
+    "item",
+    "events"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.fact/1"
+    },
+    "op": {
+      "const": "observe"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "matter": {
+      "type": "string",
+      "description": "the matter's id"
+    },
+    "process": {
+      "type": "string",
+      "description": "the process the matter follows"
+    },
+    "state": {
+      "type": "string",
+      "description": "the matter's state now"
+    },
+    "vars": {
+      "type": "object",
+      "description": "the matter's values, by name"
+    },
+    "facts": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "the names of the facts cpt wants; an answer names no other"
+    },
+    "item": {
+      "type": "string",
+      "description": "the absolute path of the item the matter was opened on"
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "absolute paths of the items waiting in the source's events intake (empty when it has none)"
+    }
+  }
+}

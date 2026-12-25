@@ -6,7 +6,8 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
+use std::time::Duration;
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -20,13 +21,36 @@ struct Profile {
     managed_root: PathBuf,
     compartment: String,
     project: String,
+    /// The seconds a program this one runs may take to read or record (status, plan,
+    /// approval, submit, stop).
+    #[serde(default = "call_secs")]
+    call_timeout_secs: u64,
+    /// The seconds a launch (`run`) may take: it lasts as long as the session it starts.
+    #[serde(default = "run_secs")]
+    run_timeout_secs: u64,
 }
+
+fn call_secs() -> u64 {
+    300
+}
+
+fn run_secs() -> u64 {
+    4 * 60 * 60
+}
+
+/// The longest limit a profile may give (a week): a limit is always there.
+const MAX_TIMEOUT_SECS: u64 = 7 * 24 * 60 * 60;
 
 impl Profile {
     fn validate(&self) -> Result<()> {
         for path in [&self.cpt, &self.workflow, &self.control, &self.folder, &self.managed_root] {
             if !path.is_absolute() {
                 return Err("operator profile paths must be absolute".into());
+            }
+        }
+        for (name, secs) in [("call_timeout_secs", self.call_timeout_secs), ("run_timeout_secs", self.run_timeout_secs)] {
+            if !(1..=MAX_TIMEOUT_SECS).contains(&secs) {
+                return Err(format!("operator profile: {name} is 1 to {MAX_TIMEOUT_SECS} seconds").into());
             }
         }
         let folder = self.folder.canonicalize()?;
@@ -49,10 +73,19 @@ fn refuse_old_databases(keys: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn call(command: &mut Command) -> Result<Value> {
-    let output = command.stdin(Stdio::null()).output()?;
+/// Run a program to its end within `secs` seconds and read its JSON answer. One that takes
+/// longer is stopped and said so: this program does not wait on it for ever.
+fn call(command: &mut Command, secs: u64) -> Result<Value> {
+    let program = command.get_program().to_string_lossy().into_owned();
+    let limits = cpt_client::Limits { within: Some(Duration::from_secs(secs)), stdout: cpt_client::MAX_ANSWER as u64, stderr: 64 * 1024, own_group: false };
+    let output = cpt_client::run_bounded(command, None, &limits).map_err(|e| match e {
+        cpt_client::Stopped::TimedOut(_) => format!(
+            "{program} took longer than {secs} s and was stopped; what it started may still run (see `cpt sessions`). The limit is call_timeout_secs or run_timeout_secs in the profile"
+        ),
+        other => format!("{program}: {other}"),
+    })?;
     if !output.status.success() {
-        return Err(failure(&command.get_program().to_string_lossy(), output.status.code(), &output.stderr).into());
+        return Err(failure(&program, output.status.code(), &output.stderr).into());
     }
     Ok(serde_json::from_slice(&output.stdout)?)
 }
@@ -77,7 +110,7 @@ fn failure(program: &str, code: Option<i32>, stderr: &[u8]) -> String {
 /// `cpt-control --settings <cpt> <verb> <args>`: Control keeps its tables in the store of
 /// the profile's cpt.
 fn control(profile: &Profile, verb: &str, args: &[&str]) -> Result<Value> {
-    call(Command::new(&profile.control).arg("--settings").arg(&profile.cpt).arg(verb).args(args))
+    call(Command::new(&profile.control).arg("--settings").arg(&profile.cpt).arg(verb).args(args), profile.call_timeout_secs)
 }
 
 fn project_works(profile: &Profile) -> Result<Value> {
@@ -93,7 +126,12 @@ fn project_works(profile: &Profile) -> Result<Value> {
 }
 
 fn inventory(profile: &Profile) -> Result<Value> {
-    let answer = cpt_client::Cpt::new(&profile.cpt).in_dir(&profile.folder).call(&["work", "inventory"], "cpt.work-inventory/1")?;
+    let answer = cpt_client::Cpt::new(&profile.cpt).in_dir(&profile.folder).call_within(
+        &["work", "inventory"],
+        "cpt.work-inventory/1",
+        cpt_client::MAX_ANSWER,
+        Duration::from_secs(profile.call_timeout_secs),
+    )?;
     if !answer.held {
         return Err("CPT inventory did not complete".into());
     }
@@ -143,7 +181,7 @@ fn attach(profile: &Profile, id: &str) -> Result<Value> {
 }
 
 fn work(profile: &Profile, id: &str) -> Result<Value> {
-    let work = call(Command::new(&profile.workflow).args([&profile.cpt, &profile.folder]).args(["status", id]))?;
+    let work = call(Command::new(&profile.workflow).args([&profile.cpt, &profile.folder]).args(["status", id]), profile.call_timeout_secs)?;
     if work["schema"] != "cpt.workflow/1" || work["compartment"] != profile.compartment || work["work"] != id {
         return Err("Work does not match this operator profile's scope".into());
     }
@@ -266,7 +304,7 @@ fn checked_launch(profile: &Profile, id: &str, view: &Value, pinned_gate: Option
     } else {
         cmd.args(["run", id, role]);
     }
-    let result = call(&mut cmd)?;
+    let result = call(&mut cmd, profile.run_timeout_secs)?;
     if result["schema"] != "cpt.workflow/1"
         || result["work"] != id
         || result["compartment"] != profile.compartment
@@ -387,8 +425,12 @@ fn tick(profile: &Profile, live: bool) -> Result<bool> {
                 if next == "run" {
                     let gate = serde_json::to_vec(&(&profile.control, "gate"))?;
                     let digest = cpt_client::sha256_hex(gate);
-                    let gate_check =
-                        cpt_client::Cpt::new(&profile.cpt).in_dir(&profile.folder).call(&["gate", "check-command", &digest], "cpt.gate-command/1")?;
+                    let gate_check = cpt_client::Cpt::new(&profile.cpt).in_dir(&profile.folder).call_within(
+                        &["gate", "check-command", &digest],
+                        "cpt.gate-command/1",
+                        cpt_client::MAX_ANSWER,
+                        Duration::from_secs(profile.call_timeout_secs),
+                    )?;
                     if !gate_check.held || gate_check.value["sha256"] != digest {
                         return Err("CPT did not confirm the configured Control gate".into());
                     }
@@ -397,7 +439,7 @@ fn tick(profile: &Profile, live: bool) -> Result<bool> {
                     report["action"]["status"] = result["status"].clone();
                 } else {
                     store.put(&key, &report)?;
-                    let result = call(Command::new(&profile.workflow).args([&profile.cpt, &profile.folder]).args(["submit", id]))?;
+                    let result = call(Command::new(&profile.workflow).args([&profile.cpt, &profile.folder]).args(["submit", id]), profile.call_timeout_secs)?;
                     if result["schema"] != "cpt.workflow/1"
                         || result["work"] != id
                         || result["compartment"] != profile.compartment
@@ -528,7 +570,10 @@ fn main() -> Result<std::process::ExitCode> {
             if view["binding"]["project"] != profile.project || view["status"] != "open" {
                 return Err("plan requires an open Work attached to the selected project".into());
             }
-            let plan = call(Command::new(&profile.workflow).args([&profile.cpt, &profile.folder]).args(["plan-project", id, role, &profile.project]))?;
+            let plan = call(
+                Command::new(&profile.workflow).args([&profile.cpt, &profile.folder]).args(["plan-project", id, role, &profile.project]),
+                profile.call_timeout_secs,
+            )?;
             println!("{plan}");
         }
         ("approve", [charter, expires]) => println!("{}", approve(&profile, id, charter, expires)?),
@@ -554,7 +599,7 @@ fn main() -> Result<std::process::ExitCode> {
             if now(&profile, id)?["next"] != "stop-or-inspect" {
                 return Err("the profile has no uniquely correlated unstopped run".into());
             }
-            let result = call(Command::new(&profile.workflow).args([&profile.cpt, &profile.folder]).args(["stop", id]))?;
+            let result = call(Command::new(&profile.workflow).args([&profile.cpt, &profile.folder]).args(["stop", id]), profile.call_timeout_secs)?;
             println!("{result}");
         }
         ("review", []) => {
@@ -588,6 +633,29 @@ mod old_profile_tests {
 #[cfg(test)]
 mod failure_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_that_does_not_end_is_stopped_and_said_so() {
+        let started = std::time::Instant::now();
+        let e = call(Command::new("/bin/sh").args(["-c", "sleep 30"]), 1).unwrap_err().to_string();
+        assert!(e.contains("took longer than 1 s") && e.contains("call_timeout_secs"), "{e}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        assert_eq!(call(Command::new("/bin/sh").args(["-c", "echo '{\"ok\":true}'"]), 5).unwrap(), json!({ "ok": true }));
+    }
+
+    #[test]
+    fn a_profile_has_limits_and_may_set_them() {
+        // Paths that are absolute on this system: Windows wants a drive.
+        let r = if cfg!(windows) { "C:/" } else { "/" };
+        let text = &format!("cpt='{r}c'\nworkflow='{r}w'\ncontrol='{r}k'\nfolder='{r}f'\nmanaged_root='{r}r'\ncompartment='a'\nproject='p'\n");
+        let p: Profile = toml::from_str(text).unwrap();
+        assert_eq!((p.call_timeout_secs, p.run_timeout_secs), (300, 4 * 60 * 60));
+        let p: Profile = toml::from_str(&format!("{text}call_timeout_secs=0\n")).unwrap();
+        assert!(p.validate().unwrap_err().to_string().contains("call_timeout_secs is 1 to"));
+        let p: Profile = toml::from_str(&format!("{text}run_timeout_secs=99999999\n")).unwrap();
+        assert!(p.validate().unwrap_err().to_string().contains("run_timeout_secs"));
+    }
 
     #[test]
     fn a_failed_program_is_said_with_its_code_and_its_own_words() {

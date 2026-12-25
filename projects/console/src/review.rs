@@ -560,10 +560,7 @@ pub fn frame_ticket(t: &Target) -> Result<String, String> {
 pub fn frame_page(ticket: &str) -> Result<Vec<u8>, String> {
     let mut all = TICKETS.lock().map_err(|_| "tickets are not usable")?;
     all.retain(|(_, _, _, at)| at.elapsed() < TICKET_LIFE);
-    let i = all
-        .iter()
-        .position(|(t, _, _, _)| t.len() == ticket.len() && t.bytes().zip(ticket.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0)
-        .ok_or("this address was used or is too old: open the review again")?;
+    let i = all.iter().position(|(t, _, _, _)| cpt_client::same_bytes(t, ticket)).ok_or("this address was used or is too old: open the review again")?;
     let (_, t, p, _) = all.remove(i);
     drop(all);
     read_inside(&t, &p, MAX_RENDERED)

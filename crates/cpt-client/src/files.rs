@@ -1,4 +1,5 @@
-//! Reading at most so much, writing a file whole, and holding a lock file.
+//! Reading at most so much, writing a file whole, copying a folder whole, and holding a
+//! lock file.
 use std::fs::{File, TryLockError};
 use std::io::{self, BufRead, Read, Write};
 use std::path::Path;
@@ -32,6 +33,21 @@ fn over(limit: u64, path: Option<&Path>) -> io::Error {
 /// Why an error of [`read_at_most`] or the others here failed, if it went past the limit.
 pub fn too_large(e: &io::Error) -> Option<&TooLarge> {
     e.get_ref().and_then(|e| e.downcast_ref::<TooLarge>())
+}
+
+/// `cannot <verb> <path>: <why>` for an io error, to pass to `map_err`:
+/// `fs::read(p).map_err(files::failed("read", p))`. The system's own text
+/// (`Permission denied (os error 13)`) names neither the file nor what was tried. An error
+/// that already starts with the path (a [`TooLarge`] of a file) is not given it twice.
+pub fn failed<P: AsRef<Path>>(verb: &'static str, path: P) -> impl FnOnce(io::Error) -> String {
+    move |e| {
+        let (path, why) = (path.as_ref().display().to_string(), e.to_string());
+        if why.starts_with(&path) {
+            format!("cannot {verb} {why}")
+        } else {
+            format!("cannot {verb} {path}: {why}")
+        }
+    }
 }
 
 /// All of `r`, when it is at most `limit` bytes; else a [`TooLarge`] error, after reading
@@ -87,6 +103,63 @@ pub fn read_line_at_most(r: &mut impl BufRead, limit: u64) -> io::Result<Option<
     String::from_utf8(line).map(Some).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "a line is not UTF-8 text"))
 }
 
+/// `text` as a plain relative path (`agreements/nda-ab`, a generation's id): one or more
+/// names, with no `..`, `.`, root, drive, backslash or control character. What a worker
+/// joins to its own folder from a request is checked with this, so a request names nothing
+/// outside that folder.
+pub fn plain_relative(text: &str) -> Result<&Path, String> {
+    let p = Path::new(text);
+    let plain = !text.is_empty()
+        && !text.contains('\\')
+        && !text.chars().any(crate::name::control)
+        && p.components().all(|c| matches!(c, std::path::Component::Normal(_)))
+        // `a/./b` and `a//b` have the same components as `a/b`: one spelling per path.
+        && p.components().count() == text.split('/').count();
+    if plain {
+        Ok(p)
+    } else {
+        Err(format!("{text:?} is not a plain relative path"))
+    }
+}
+
+/// The deepest folder [`copy_tree`] follows.
+pub const MAX_TREE_DEPTH: usize = 64;
+
+/// Copy the folder `from` to `to` whole: its regular files and folders. A link or a special
+/// file is an error that names it (nothing is read through a link, and a copy that left
+/// something out is not a copy), as is an entry that cannot be read or a folder deeper
+/// than [`MAX_TREE_DEPTH`]. On an error `to` is left as far as it got: copy to a name
+/// beside the destination and rename it.
+pub fn copy_tree(from: &Path, to: &Path) -> io::Result<()> {
+    copy_level(from, to, 0)
+}
+
+fn copy_level(from: &Path, to: &Path, depth: usize) -> io::Result<()> {
+    let at = |p: &Path, e: io::Error| io::Error::new(e.kind(), format!("{}: {e}", p.display()));
+    if depth > MAX_TREE_DEPTH {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{}: folders nested deeper than {MAX_TREE_DEPTH} are not copied", from.display())));
+    }
+    std::fs::create_dir_all(to).map_err(|e| at(to, e))?;
+    for entry in std::fs::read_dir(from).map_err(|e| at(from, e))? {
+        let entry = entry.map_err(|e| at(from, e))?;
+        let (src, dst) = (entry.path(), to.join(entry.file_name()));
+        // The entry's own kind: a link is a link, whatever it points to.
+        let kind = entry.file_type().map_err(|e| at(&src, e))?;
+        if kind.is_dir() {
+            copy_level(&src, &dst, depth + 1)?;
+        } else if kind.is_file() {
+            std::fs::copy(&src, &dst).map_err(|e| at(&src, e))?;
+        } else {
+            let what = if kind.is_symlink() { "a link" } else { "a special file" };
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{}: {what} is not copied; remove it or put a regular file in its place", src.display()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Put `bytes` in place of the file `path` at once: written whole (and synced) to a new
 /// file of this write's own beside it, then moved over `path` in one step. A reader sees
 /// the old file or the new one, never half of one; two writes at once each publish a
@@ -111,6 +184,73 @@ pub fn create_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// [`create_new`], the file readable by its owner only (on Unix, mode 600).
 pub fn create_new_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write(path, bytes, true, false)
+}
+
+/// Keep a log that a program only ever appends to from growing for good: once `path` is
+/// larger than `max_bytes` it is moved to `<path>.1`, the earlier `<path>.1` to `<path>.2`
+/// and so on, and the one past `keep` is removed, so at most `keep` old files stay (about
+/// `(keep + 1) * max_bytes` in all). Returns whether it was moved.
+///
+/// The file is moved, never emptied: a writer that has it open goes on writing into the
+/// moved file and loses nothing, and the next one to open `path` starts a new file. Call it
+/// before the output of one run begins. Two calls at once move the log once (the second
+/// finds none to move); the old files may then move one place further than one call moves
+/// them, so the oldest can go a round early.
+pub fn rotate(path: &Path, max_bytes: u64, keep: usize) -> io::Result<bool> {
+    match std::fs::metadata(path) {
+        Ok(m) if m.is_file() && m.len() > max_bytes => {}
+        Ok(_) => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    }
+    let old = |n: usize| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(format!(".{n}"));
+        std::path::PathBuf::from(name)
+    };
+    if keep == 0 {
+        return std::fs::remove_file(path).map(|()| true);
+    }
+    for n in (1..keep).rev() {
+        match std::fs::rename(old(n), old(n + 1)) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    match std::fs::rename(path, old(1)) {
+        Ok(()) => Ok(true),
+        // Another call moved it between the look and here.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
+#[test]
+fn a_log_over_its_size_is_moved_aside_and_only_so_many_old_ones_stay() {
+    use std::fs;
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("x.log");
+    assert!(!rotate(&log, 10, 2).unwrap(), "no log yet");
+    fs::write(&log, "short").unwrap();
+    assert!(!rotate(&log, 10, 2).unwrap(), "not over its size");
+    for round in ["first", "second", "third"] {
+        fs::write(&log, format!("{round}: more than ten bytes")).unwrap();
+        assert!(rotate(&log, 10, 2).unwrap());
+        assert!(!log.exists());
+    }
+    let read = |n: &str| fs::read_to_string(dir.path().join(n)).unwrap();
+    assert!(read("x.log.1").starts_with("third") && read("x.log.2").starts_with("second"));
+    let mut names: Vec<String> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    names.sort();
+    assert_eq!(names, ["x.log.1", "x.log.2"], "the oldest is gone");
+    // A writer that had it open keeps writing into the moved file.
+    use std::io::Write;
+    fs::write(&log, "an open log of more than ten bytes").unwrap();
+    let mut open = File::options().append(true).open(&log).unwrap();
+    assert!(rotate(&log, 10, 2).unwrap());
+    open.write_all(b" and its end").unwrap();
+    assert!(read("x.log.1").ends_with("bytes and its end"));
 }
 
 fn write(path: &Path, bytes: &[u8], private: bool, overwrite: bool) -> io::Result<()> {

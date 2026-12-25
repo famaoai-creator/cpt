@@ -288,6 +288,19 @@ python3 eval/voice-moshi-pilot.py --language ja \
 - `python3 eval/macos-document-ocr-pilot.py target/debug/cpt` は生成した表のPNGをCPT経由でOCRし、Markdownの行列とラベルによる拒否を確認します。macOS 26以降のSDKとPythonのPillowを使います。
 - `python3 eval/macos-mflux-pilot.py target/debug/cpt /path/to/mflux-generate /path/to/model` はCPTのネットワークを閉じたエンジンで512×512のPNG生成とラベルによる拒否を確認します。実行環境や重みのリンクに追加の読み取り許可が必要な場合は `--read-path` を指定できます。
 
+## 規模を変えて hook と tick を測る
+
+```sh
+cargo build --release --bin cpt
+CPT_BIN=target/release/cpt python3 eval/scale-runtime.py           # 20000 フォルダ、20000 ファイル、監査 3000 行
+CPT_BIN=target/release/cpt python3 eval/scale-runtime.py --quick   # 小さい規模（2000、2000、500）
+CPT_BIN=target/release/cpt python3 eval/scale-runtime.py --check   # hook が上限の 5 分の 1 を超えたら失敗
+```
+
+一時ツリーを作り、コンパートメントの外のフォルダ数、コンパートメントの中のファイル数、監査ログの行数を、小さいツリーから 1 つずつ増やして測ります。測るのは、Read の hook、シェルの前の hook、シェルの後の hook（スナップショットの照合）、`cpt autonomy tick` の 4 つで、それぞれ 5 回の中央値（ミリ秒）です。監査ログの行は hook の呼び出しで書きます（ログを直接は書きません）。最後の列は、監査ログに残った `slow-hook` の行数です（[フックの上限](../docs/reference/agents.md)の 5 分の 1 を超えた呼び出し）。
+
+同じプロセスを並行に流す計測は `eval/parallel-runtime.py` です。
+
 ## 長時間の運用を測る（desk の耐久試験）
 
 `eval/desk-soak.py` は、desk を cpt のループとして何十回も回し、1週間の運用で見るのと同じ数字を数分で測ります。モデルは偽の OpenAI 互換サーバーで、ループバックの外には出ません。

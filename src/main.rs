@@ -42,6 +42,10 @@ Start here:
                                            say what you want done: cpt finds what does it, says what
                                            it will set up, asks once, then starts the work
   cpt guide [--compartment <c>] [--kit <name>]   inspect setup without running an agent or accepting changes
+  cpt status [--json] [<dir>]              how cpt stands here, in one answer: its folders, the operator's files,
+                                           loops and their watch, labels, the audit log and its index, intake,
+                                           backups; each with what to run next (cpt.status/1; exit 1 if one is
+                                           not well; it changes nothing)
   cpt new <compartment> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]
                                            make a compartment here (label, inbox/ work/ out/ share/
                                            knowledge/); --until: its last day, then its sessions only
@@ -387,8 +391,11 @@ Autonomy (what you delegate in <config>/autonomy.toml; new rules run in the shad
 The audit log:
   cpt audit snapshot                       inspect the tree and audit chain without repair or probes
   cpt audit verify [<dir>]                 recompute the whole chain, rebuild the index (exit 1 = broken)
-  cpt audit show [--agreement <id>] [--compartment <c>] [-n N] [<dir>]
-                                           print lines; --agreement gives the disclosure ledger
+  cpt audit show [--agreement <id>] [--compartment <c>] [--run <id>] [--tool <name>] [--denied] [--since YYYY-MM-DD] [-n N] [<dir>]
+                                           print lines, those every condition given holds for; --agreement gives
+                                           the disclosure ledger, --compartment one compartment's lines, --run one launch, --tool lines of that tool,
+                                           --denied refusals, --since that day (UTC) and later; -n: the last N
+                                           of them (100000 at most)
   cpt audit stats [<dir>]                  sizes: lines, segments, the index, launches
   cpt audit seal [<dir>]                   seal the open segment now (cpt run seals it past 64 MiB)
   cpt gate replay [--cedar <file>] [--since <days>]
@@ -676,15 +683,17 @@ fn write_error_file(path: &std::path::Path, line: &str) -> Result<(), String> {
     #[cfg(unix)]
     let mut f: std::fs::File = {
         use rustix::fs::{Mode, OFlags};
-        rustix::fs::open(path, OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty()).map_err(|e| e.to_string())?.into()
+        rustix::fs::open(path, OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC, Mode::empty())
+            .map_err(|e| format!("cannot open {}: {e}", path.display()))?
+            .into()
     };
     #[cfg(not(unix))]
-    let mut f = std::fs::OpenOptions::new().write(true).open(path).map_err(|e| e.to_string())?;
-    let opened = f.metadata().map_err(|e| e.to_string())?;
+    let mut f = std::fs::OpenOptions::new().write(true).open(path).map_err(cpt_client::files::failed("open", path))?;
+    let opened = f.metadata().map_err(cpt_client::files::failed("read", path))?;
     if !opened.is_file() || opened.len() != 0 {
         return Err("not an empty regular file".into());
     }
-    f.write_all(line.as_bytes()).map_err(|e| e.to_string())
+    f.write_all(line.as_bytes()).map_err(cpt_client::files::failed("write", path))
 }
 
 fn run(args: &[String]) -> Result<ExitCode, CptError> {
@@ -697,37 +706,25 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         println!("{}", usage_text(&words).trim_start_matches("usage: "));
         return Ok(ExitCode::SUCCESS);
     }
-    // What says it is a launch (CPT_RUN) is held to that launch's record. The hook answers
-    // in its agent's own form (cpt::hook); the egress door is cpt's own child and only
-    // records under the name.
-    let launch = match a.as_slice() {
-        ["hook", ..] | ["__media-hook", ..] | ["__egress-proxy"] => None,
+    // What `run` decides from the words alone is said once per command (cli::commands).
+    let (row, rest) = match a.split_first() {
+        Some((word, rest)) => (command(word), rest),
+        None => (None, &[][..]),
+    };
+    // What says it is a launch (CPT_RUN) is held to that launch's record.
+    let launch = match row {
+        Some(c) if !c.held_to_launch(rest) => None,
         _ => claimed_launch(&cwd, env_session.as_deref())?,
     };
     // What starts agents or runs extensions uses the operator's files only as the person
     // accepted them (see cpt::ext).
-    let governed = matches!(
-        a.as_slice(),
-        ["run", ..]
-            | ["ask", ..]
-            | ["talk", ..]
-            | ["intake", "poll" | "watch", ..]
-            | ["loop", "run", ..]
-            | ["act", "read", ..]
-            | ["autonomy", "tick", ..]
-            | ["channel", "poll"]
-            | ["work", "run", ..]
-            | ["work", "review", _, "--auto"]
-            | ["store", ..]
-            | ["dialog", ..]
-            | ["settings", ..]
-            | ["capture-audio" | "capture-camera" | "capture-window", ..]
-    ) || matches!(a.as_slice(), ["send", x, ..] if !matches!(*x, "list" | "inspect" | "status"));
-    // Stopping a recording, or saying an event is over, only narrows: a timer may do it
-    // while the operator's files wait for the person's accept.
-    let governed = governed && !matches!(a.as_slice(), ["capture-audio" | "capture-camera", "stop" | "done" | "end-io", ..]);
-    if governed {
+    if row.is_some_and(|c| c.governed(rest)) {
         extensions_ok(&cwd, env_session.as_deref())?;
+    }
+    // A word without a row is no command, whatever arm below names it: an arm added
+    // without saying whether it is governed does not run.
+    if row.is_none() && !a.is_empty() {
+        return Err(usage_of(&a));
     }
     match a.as_slice() {
         // Who calls: an agent session or not, as cpt decides it for its own commands. For
@@ -777,6 +774,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             print_json("cpt.check/1", &json!({ "session": session, "access": access, "decision": d }));
             Ok(if d.allowed { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }
+        ["status", rest @ ..] => status_cmd(rest, &cwd, env_session.as_deref()),
         ["audit", ..] => audit_cmd(&a, &cwd, env_session.as_deref()),
         ["policy", paths @ ..] if !paths.is_empty() => {
             let inputs = paths.iter().map(|p| locate(&PathBuf::from(p), &cwd)).collect::<Result<Vec<_>, _>>()?;
@@ -846,7 +844,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     )?;
                     report["held"] = json!(format!("rule:{rule}"));
                     report["next"] = json!(format!("cpt unhold rule:{rule} lets the rule decide again"));
-                    eprintln!("cpt: rule {rule} started this recording; stopping it before the event ended holds the rule (breaker). cpt unhold rule:{rule} lifts it; {tool} done says the event is over without holding it");
+                    cpt::diag::warn("capture.rule", format!("rule {rule} started this recording; stopping it before the event ended holds the rule (breaker). cpt unhold rule:{rule} lifts it; {tool} done says the event is over without holding it"));
                 }
                 print_json(if camera { "cpt.capture-camera/1" } else { "cpt.capture-audio/1" }, &report);
                 return Ok(ExitCode::SUCCESS);
@@ -1072,7 +1070,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         // A connector started with its compartment's secrets in its environment.
         ["__mcp-bridge", compartment] => mcp_bridge(compartment, false),
         ["__mcp-bridge", compartment, "--own-call"] => mcp_bridge(compartment, true),
-        ["__with-secrets", compartment, "--", program, args @ ..] => with_secrets(compartment, program, args),
+        ["__with-secrets", compartment, ..] => with_secrets(compartment),
         ["__egress-proxy"] => {
             // The one door out of a confined network: hidden, spawn it through `cpt run` only.
             let list = std::env::var("CPT_EGRESS_ALLOW")
@@ -1673,16 +1671,16 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let (by, _) = person_or_rule("cpt new", &a, env_session.as_deref(), &root, None)?;
             let dir = cpt::life::new_compartment_ending(&cwd, &id, &by, &ends)?;
             println!("{}", dir.display());
-            eprintln!("cpt: made compartment '{id}' (inbox/ work/ out/ share/ knowledge/). Next:");
-            if id.is_common() {
-                eprintln!("cpt: common is shared. Use a separate work compartment for private files. Run cpt guide.");
+            let next = if id.is_common() {
+                "common is shared. Use a separate work compartment for private files. Run cpt guide.".to_owned()
             } else {
-                eprintln!("cpt:   1. cpt guide --compartment {id}  (setup and next steps)");
-                eprintln!("cpt:   2. In that folder: cpt work open --goal 'First summary' --artifact work/summary.md");
-                eprintln!("cpt:   3. Write work/summary.md, then follow cpt work list and cpt queue.");
-                eprintln!("cpt: Optional AI: cpt llms, allow the chosen LLM in .label.toml, then cpt run --print before cpt run.");
-                eprintln!("cpt: Delegation is optional. Review cpt autonomy templates first: the default enables live rules.");
-            }
+                format!(
+                    "  1. cpt guide --compartment {id}  (setup and next steps)\n  2. In that folder: cpt work open --goal 'First summary' --artifact work/summary.md\n  3. Write work/summary.md, then follow cpt work list and cpt queue.\nOptional AI: cpt llms, allow the chosen LLM in .label.toml, then cpt run --print before cpt run.\nDelegation is optional. Review cpt autonomy templates first: the default enables live rules."
+                )
+            };
+            cpt::diag::CPT
+                .compartment(id.as_str())
+                .note("compartment.made", format!("made compartment '{id}' (inbox/ work/ out/ share/ knowledge/). Next:\n{next}"));
             Ok(ExitCode::SUCCESS)
         }
         ["close", ..] => close_cmd(&a, &cwd, env_session.as_deref()),
@@ -1746,7 +1744,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Ok(ExitCode::SUCCESS)
         }
         ["--version" | "version" | "-V"] => {
-            println!("cpt {}", env!("CARGO_PKG_VERSION"));
+            // The commit it was built from (build.rs); `unknown` for a build without git.
+            println!("cpt {} (commit {})", env!("CARGO_PKG_VERSION"), env!("CPT_COMMIT"));
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(usage_of(&a)),
@@ -1816,9 +1815,12 @@ fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), CptError> 
     let root = find_root(cwd);
     if let Some(s) = cpt::ext::require(root.as_deref(), &config, &state, person(env_session))? {
         let what: Vec<&String> = s.added.iter().chain(&s.changed).chain(&s.removed).collect();
-        eprintln!(
-            "cpt: the operator's files changed since you accepted them ({}): nothing runs on its own until you run cpt ext accept",
-            what.iter().map(|x| x.as_str()).collect::<Vec<_>>().join(", ")
+        cpt::diag::warn(
+            "ext.changed",
+            format!(
+                "the operator's files changed since you accepted them ({}): nothing runs on its own until you run cpt ext accept",
+                what.iter().map(|x| x.as_str()).collect::<Vec<_>>().join(", ")
+            ),
         );
     }
     Ok(())

@@ -1,5 +1,5 @@
 """S6: what says it is a launch acts as that launch only when it holds the launch's key
-(src/life.rs: Launch::holds_key, Launch::claimed; src/main.rs: claimed_launch; src/hook.rs).
+(src/life.rs: Launch::holds_key, Launch::claimed; src/main.rs: claimed_launch, for the commands src/cli/commands.rs `COMMANDS` holds to a launch; src/hook.rs).
 
 Two launches, each recorded in the audit log (sessions cannot write it) with its
 compartment, its role and the SHA-256 of a key cpt made for it:

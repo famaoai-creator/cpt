@@ -42,7 +42,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             }
             print_json("cpt.autonomy-init/1", &v);
             if v["written"].as_array().is_some_and(|files| files.len() > 1) {
-                eprintln!("cpt: the control packs are the operator's files: cpt ext accept takes them in");
+                cpt::diag::note("ext.packs", "the control packs are the operator's files: cpt ext accept takes them in");
             }
             return Ok(ExitCode::SUCCESS);
         }
@@ -159,7 +159,7 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             )?;
             cpt::queue::sync(&root, &state, cpt::clock::now_unix())?;
             print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| e.to_string())?);
-            eprintln!("cpt: proposed as {}: it waits in cpt queue for the person's apply or reject", p.id);
+            cpt::diag::note("proposal", format!("proposed as {}: it waits in cpt queue for the person's apply or reject", p.id));
         }
         ["allow", decision, rest @ ..] => {
             people_only("cpt autonomy allow", env_session)?;
@@ -279,7 +279,7 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
     // A full segment is sealed here too, as at a launch: a tree that only the tick and
     // outside clients work in (no `cpt run`) would otherwise keep one segment that only grows.
     if let Some(s) = cpt::index::seal(root, false)? {
-        eprintln!("cpt: the audit log's segment {} was sealed ({} lines)", s.file_name(), s.last - s.first + 1);
+        cpt::diag::note("audit.sealed", format!("the audit log's segment {} was sealed ({} lines)", s.file_name(), s.last - s.first + 1));
     }
     let mut done = Vec::new();
     if policy.rules.iter().any(|r| r.covers("dispose")) {

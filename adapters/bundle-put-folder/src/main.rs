@@ -19,9 +19,10 @@
 //!
 //! It only carries what cpt made: it decides nothing.
 
+use cpt_client::files::{self, plain_relative as plain};
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 
 const SCHEMA: &str = "cpt.bundle-put/1";
 
@@ -33,18 +34,15 @@ fn main() {
     println!("{answer}");
 }
 
-/// A plain relative path (`agreements/nda-ab`, a generation's id): no `..`, not absolute.
-fn plain(s: &str) -> Result<&Path, String> {
-    let p = Path::new(s);
-    if s.is_empty() || !p.components().all(|c| matches!(c, Component::Normal(_))) {
-        return Err(format!("{s:?} is not a plain relative path"));
-    }
-    Ok(p)
-}
+/// The most a request file holds: a few names and paths.
+const MAX_REQUEST: u64 = 1 << 20;
+/// The most a generation's manifest holds, to compare two of them.
+const MAX_MANIFEST: u64 = 64 << 20;
 
 fn run() -> Result<Option<String>, String> {
     let file = std::env::args_os().last().ok_or("no request file")?;
-    let req: Value = serde_json::from_slice(&fs::read(&file).map_err(|e| format!("the request: {e}"))?).map_err(|e| format!("the request: {e}"))?;
+    let req = files::read_file_at_most(std::path::Path::new(&file), MAX_REQUEST).map_err(|e| format!("the request: {e}"))?;
+    let req: Value = serde_json::from_slice(&req).map_err(|e| format!("the request: {e}"))?;
     if req["schema"] != SCHEMA {
         return Err(format!("not a {SCHEMA} request"));
     }
@@ -62,7 +60,9 @@ fn run() -> Result<Option<String>, String> {
             let from = PathBuf::from(req["folder"].as_str().ok_or("no folder")?);
             if dest.join("manifest.json").is_file() {
                 // Already put: the same generation, or a refusal.
-                if fs::read(dest.join("manifest.json")).ok() != fs::read(from.join("manifest.json")).ok() {
+                // A manifest that cannot be read is not "the same".
+                let manifest = |dir: &PathBuf| files::read_file_at_most(&dir.join("manifest.json"), MAX_MANIFEST).map_err(|e| e.to_string());
+                if manifest(&dest)? != manifest(&from)? {
                     return Err(format!("{} holds another generation of that name", dest.display()));
                 }
                 return Ok(Some(generation.display().to_string()));
@@ -71,7 +71,12 @@ fn run() -> Result<Option<String>, String> {
             // Whole or nothing: written beside, then renamed.
             let tmp = dir.join(format!(".{}.tmp-{}", generation.display(), std::process::id()));
             let _ = fs::remove_dir_all(&tmp);
-            copy(&from, &tmp)?;
+            // Whole: a link or a special file in the generation fails the put (it is not
+            // left out of a backup that then says it succeeded).
+            if let Err(e) = files::copy_tree(&from, &tmp) {
+                let _ = fs::remove_dir_all(&tmp);
+                return Err(e.to_string());
+            }
             fs::rename(&tmp, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
             Ok(Some(generation.display().to_string()))
         }
@@ -91,28 +96,12 @@ fn run() -> Result<Option<String>, String> {
     }
 }
 
-/// Copy folder `from` to `to`: its plain files and folders, never through a link.
-fn copy(from: &Path, to: &Path) -> Result<(), String> {
-    fs::create_dir_all(to).map_err(|e| format!("{}: {e}", to.display()))?;
-    for e in fs::read_dir(from).map_err(|e| format!("{}: {e}", from.display()))? {
-        let e = e.map_err(|e| e.to_string())?;
-        let t = e.file_type().map_err(|e| e.to_string())?;
-        let (src, dst) = (e.path(), to.join(e.file_name()));
-        if t.is_dir() {
-            copy(&src, &dst)?;
-        } else if t.is_file() {
-            fs::copy(&src, &dst).map_err(|e| format!("{}: {e}", src.display()))?;
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn only_plain_relative_paths_name_a_generation_or_a_part() {
+    fn a_generation_or_a_part_is_a_plain_relative_path() {
         for good in ["company-a-20261211-b1", "agreements/nda-ab"] {
             assert!(plain(good).is_ok(), "{good}");
         }

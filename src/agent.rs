@@ -16,7 +16,9 @@
 //! It runs as a one-off (`-p <task>`), as a line-by-line conversation on the terminal, or
 //! as an ACP server for `cpt ask` (`acp`).
 
-use crate::adapter::builtin::api::{CONFIG_FILE, CONVERSATIONS, SKILLS};
+mod skills;
+
+use crate::adapter::builtin::api::{CONFIG_FILE, CONVERSATIONS};
 use crate::adapter::Usage;
 use cpt_adapter::ask_event::{acp_server as acp, AskEvent};
 use cpt_services::act::ANSWER_WAIT;
@@ -27,13 +29,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+/// What the agent says beside its answers, as `cpt agent: ...`.
+const SAYS: crate::diag::Diag<'static> = crate::diag::Diag::new("cpt agent");
 /// Model calls in one turn before the agent gives up on it.
 const MAX_STEPS: usize = 60;
 /// A file the Read tool returns whole; longer ones are cut, and say so.
 const READ_LIMIT: usize = 256 * 1024;
-/// The skills given whole in the instructions, in bytes; past it a skill is named with where to
-/// read it.
-const SKILLS_WHOLE: usize = 48 * 1024;
 const HOOK_TIMEOUT: Duration = Duration::from_secs(60);
 /// The most of what `key_command` prints that is read: a key, not a file.
 const KEY_OUTPUT: usize = 64 << 10;
@@ -300,33 +301,6 @@ fn key_from(prog: &str, args: &[String], deadline: Duration) -> Result<String, S
     Ok(k)
 }
 
-/// The session's skills for the instructions: whole while they fit (a kit's role has one or
-/// two), then by name, description and file. cpt placed them at this launch (`skills::place`).
-fn skills_of(home: &Path) -> String {
-    let mut found: Vec<PathBuf> =
-        std::fs::read_dir(home.join(SKILLS)).into_iter().flatten().flatten().map(|e| e.path().join("SKILL.md")).filter(|p| p.is_file()).collect();
-    found.sort();
-    let mut out = String::new();
-    let mut whole = 0;
-    for p in found {
-        // One too long to read here, or not text, is still named, for the Read tool to say why.
-        let text = cpt_client::files::read_text_at_most(&p, READ_LIMIT as u64).unwrap_or_default();
-        let name = p.parent().and_then(Path::file_name).unwrap_or_default().to_string_lossy().into_owned();
-        if !text.is_empty() && whole + text.len() <= SKILLS_WHOLE {
-            whole += text.len();
-            out.push_str(&format!("\n\n## {name}\n{}", text.trim()));
-        } else {
-            let about = text.lines().find_map(|l| l.strip_prefix("description:")).unwrap_or_default().trim().chars().take(1024).collect::<String>();
-            out.push_str(&format!("\n\n## {name}\n{about}\nRead {} before doing this.", p.display()));
-        }
-    }
-    if out.is_empty() {
-        out
-    } else {
-        format!("\n\n# Skills\nHow work of a kind is done here. When a task is of that kind, follow its skill.{out}")
-    }
-}
-
 fn valid_id(id: &str) -> bool {
     crate::name::id_ok(id)
 }
@@ -395,7 +369,7 @@ impl Agent {
              What you may read and write is checked before each tool call: a refused call says why, and is not to be worked around. \
              Answer in the language the person writes in.{skills}{more}",
             dir = agent.config.dir,
-            skills = skills_of(Path::new(&agent.config.home)),
+            skills = skills::skills_of(Path::new(&agent.config.home)),
             more = if instructions.is_empty() { String::new() } else { format!("\n\n# Tools of the MCP servers\n{}", instructions.join("\n\n")) },
         );
         Ok(agent)
@@ -456,8 +430,8 @@ impl Agent {
 
     fn record(&self, u: &Usage) -> Result<(), String> {
         let p = self.conv_path("usage.jsonl");
-        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(|e| e.to_string())?;
-        writeln!(f, "{}", serde_json::to_string(u).unwrap_or_default()).map_err(|e| e.to_string())
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(cpt_client::files::failed("open", &p))?;
+        writeln!(f, "{}", serde_json::to_string(u).unwrap_or_default()).map_err(cpt_client::files::failed("write", &p))
     }
 
     fn post(&self) -> Result<Value, String> {
@@ -510,7 +484,7 @@ impl Agent {
             let v = self.post()?;
             let reply = self.protocol.reply(&v, &self.conversation, crate::clock::now_unix(), std::env::var("CPT_RUN").ok())?;
             if let Err(e) = reply.compactions.iter().chain([&reply.usage]).try_for_each(|u| self.record(u)) {
-                eprintln!("cpt agent: what this call used is not kept: {e}");
+                SAYS.warn("agent.usage", format!("what this call used is not kept: {e}"));
             }
             if let Some(r) = reply.refused {
                 return Err(r);
@@ -671,7 +645,7 @@ fn open_same(p: &Path, write: bool) -> Result<std::fs::File, crate::CptError> {
     } else {
         crate::platform::open_in_place(&real).map_err(|e| format!("{}: {e}", p.display()))?
     };
-    let after = f.metadata().map_err(|e| e.to_string())?;
+    let after = f.metadata().map_err(cpt_client::files::failed("read", p))?;
     let again = p.canonicalize().map_err(|e| format!("{}: {e}", p.display()))?;
     if crate::platform::file_id(&after) != crate::platform::file_id(&before) || again != real {
         return Err(crate::CptError::refused(format!("{} changed while it was opened; refused", p.display())));
@@ -825,13 +799,13 @@ pub fn main(args: &[&str]) -> Result<(), crate::CptError> {
     launched_by_cpt_run(path, &config)?;
     let mut agent = Agent::start(config)?;
     for n in &agent.notes {
-        eprintln!("cpt agent: {n}");
+        SAYS.note("agent.note", n);
     }
     if acp {
         return Ok(serve_acp(&mut agent)?);
     }
     agent.open(resume)?;
-    eprintln!("cpt agent: conversation {}", agent.conversation);
+    SAYS.note("agent.conversation", format!("conversation {}", agent.conversation));
     let result = match task {
         Some(t) => agent.turn(t).map(|a| println!("{a}")),
         None => {
@@ -857,7 +831,7 @@ pub fn main(args: &[&str]) -> Result<(), crate::CptError> {
                 match agent.turn(line) {
                     Ok(a) => println!("{a}\n"),
                     Err(e) => {
-                        eprintln!("cpt agent: {e}");
+                        SAYS.warn("agent.turn", &e);
                         out = Err(e);
                     }
                 }
@@ -969,20 +943,6 @@ mod tests {
         assert_eq!(says(Ok(Heard { out: "{}".into(), ok: true, cut: false }), false), HookSays::default());
         assert_eq!(says(Err("no answer".into()), false), HookSays::default());
         assert!(says(Err("no answer".into()), true).deny.is_some());
-    }
-
-    #[test]
-    fn skills_are_given_whole_until_they_are_too_long() {
-        let d = tempfile::tempdir().unwrap();
-        assert_eq!(skills_of(d.path()), "");
-        for (name, body) in [("a-clerk", "Write slips.".to_owned()), ("b-long", "x".repeat(SKILLS_WHOLE)), ("c-check", "Read slips.".to_owned())] {
-            let dir = d.path().join(SKILLS).join(name);
-            std::fs::create_dir_all(&dir).unwrap();
-            std::fs::write(dir.join("SKILL.md"), format!("---\nname: {name}\ndescription: About {name}\n---\n{body}\n")).unwrap();
-        }
-        let said = skills_of(d.path());
-        assert!(said.contains("Write slips.") && said.contains("Read slips."), "{said}");
-        assert!(!said.contains("xxxx") && said.contains("About b-long\nRead ") && said.contains("b-long"), "{said}");
     }
 
     #[cfg(unix)]

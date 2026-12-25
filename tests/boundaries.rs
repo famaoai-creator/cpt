@@ -983,6 +983,14 @@ fn projects_pass_only_the_stable_flags() {
         flags_passed(&base.join(dir), &commands, &mut passed);
     }
     assert!(passed.contains_key(&("work".to_owned(), "--compartment".to_owned())), "{passed:?}");
+    // Lists that begin with a word cpt also has but are arguments of another program:
+    // (word, flag, file, whose they are).
+    const NOT_CPT: [(&str, &str, &str, &str); 1] =
+        [("status", "--porcelain", "kits/software-factory/bin/dev-mcp.py", "git status, appended to the git command")];
+    for (c, f, file, _) in NOT_CPT {
+        let found = passed.remove(&(c.to_owned(), f.to_owned()));
+        assert_eq!(found.as_deref(), Some(file), "{c} {f} is no longer passed in {file}: take it out of NOT_CPT");
+    }
     let unlisted: Vec<_> =
         passed.iter().filter(|((c, f), _)| !flags.get(c).is_some_and(|l| l.contains(f))).map(|((c, f), p)| format!("{c} {f} (in {p})")).collect();
     assert!(unlisted.is_empty(), "programs outside the core pass flags not in docs/core-surface.md:\n{}", unlisted.join("\n"));
@@ -1412,6 +1420,66 @@ fn unbounded_reads_in_the_core_do_not_grow() {
     );
 }
 
+/// What cpt says to whoever operates it goes through `cpt::diag` (`cpt_client::diag`): the
+/// sentence at a terminal, one `cpt.diagnostic/1` line with the time, the run and the
+/// compartment anywhere else, and `CPT_LOG` deciding how much. A bare `eprintln!` has none
+/// of that. Those left are not diagnostics: the screens a person reads and answers at a
+/// terminal (`cli/start.rs`, the review and release of `cli/work.rs`), a hook's answer to
+/// its agent (`cli/launch.rs`), the last words of a command that then exits with an error
+/// (`main.rs`, `mcp_bridge.rs`), and the evaluation program's progress (`bin/cpt-eval.rs`).
+#[test]
+fn bare_diagnostics_in_the_core_do_not_grow() {
+    const COUNT: usize = 55;
+    let found: Vec<String> =
+        core_code().into_iter().flat_map(|(file, n, line)| std::iter::repeat_n(format!("{file}:{n}"), line.matches("eprintln!(").count())).collect();
+    assert_eq!(
+        found.len(),
+        COUNT,
+        "eprintln! in src/: {} found, COUNT says {COUNT}. A warning or a notice is said with cpt::diag::warn or note (debug for what only helps find a fault). {EXACT}\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
+/// How many times `line` turns an error into its bare text: `map_err(|e| e.to_string())`,
+/// whatever the closure's argument is called.
+fn bare_error_texts(line: &str) -> usize {
+    line.split("map_err(|")
+        .skip(1)
+        .filter(|rest| {
+            rest.split_once("| ").is_some_and(|(arg, body)| !arg.is_empty() && body.strip_prefix(arg).is_some_and(|b| b.starts_with(".to_string())")))
+        })
+        .count()
+}
+
+#[test]
+fn a_bare_error_text_is_seen_whatever_its_argument_is_called() {
+    assert_eq!(bare_error_texts("fs::read(p).map_err(|e| e.to_string())?"), 1);
+    assert_eq!(bare_error_texts("a.map_err(|err| err.to_string()).and(b.map_err(|error| error.to_string()))"), 2);
+    assert_eq!(bare_error_texts(r#"fs::read(p).map_err(|e| format!("cannot read: {e}"))"#), 0);
+    assert_eq!(bare_error_texts(r#"fs::read(p).map_err(cpt_client::files::failed("read", p))"#), 0);
+    assert_eq!(bare_error_texts("x.map_err(|e| other.to_string())"), 0);
+}
+
+/// An io error's own text (`Permission denied (os error 13)`) names neither the file nor
+/// what was tried, and `map_err(|e| e.to_string())` passes on only that. Their number may
+/// only fall. For an io error about a path, say it with `cpt_client::files::failed`
+/// (`cannot read <path>: <why>`); for a label, `cpt::label::unread`. Those left turn other
+/// errors into text (serde, TOML, SQLite, Cedar), or are io errors where no path is at hand
+/// (a file handle, a pipe, a temporary folder not yet named, this program's own path).
+#[test]
+fn bare_error_texts_in_the_core_do_not_grow() {
+    const COUNT: usize = 271;
+    let found: Vec<String> = core_code().into_iter().flat_map(|(file, n, line)| std::iter::repeat_n(format!("{file}:{n}"), bare_error_texts(&line))).collect();
+    assert_eq!(
+        found.len(),
+        COUNT,
+        "map_err(|e| e.to_string()) in src/: {} found, COUNT says {COUNT}. An io error about a path is said with cpt_client::files::failed(verb, path). {EXACT}\n{}",
+        found.len(),
+        found.join("\n")
+    );
+}
+
 /// Reading a stream to its end, or a line of it, holds what it sends however long it is:
 /// `.lines()` on a reader (`BufReader::new(..)`, a locked stdin), `read_to_end(`,
 /// `read_line(` and `from_reader(` (serde reading a stream whole) in src/ outside tests.
@@ -1487,7 +1555,6 @@ fn every_program_the_core_starts_is_resolved_first() {
         ("channel.rs", "cpt_client::platform::program(prog, path.as_deref())?", "an unpinned backend, on the PATH it gets"),
         ("cli/intake.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the host scheduler's program"),
         ("cli/launch.rs", "&program", "adapter::program_to_run"),
-        ("cli/secrets.rs", "resolved", "platform::program_on_path, before the secrets are filled in"),
         ("detect.rs", "bin", "a candidate from Facts::find_on or adapter::installed_at"),
         ("device.rs", "program", "platform::program_on_path"),
         ("egress.rs", "exe", "cpt itself (current_exe)"),
@@ -1590,4 +1657,68 @@ fn rpc_and_document_commands_require_host_capabilities() {
     for call in production.split("RpcKind::").skip(1) {
         assert!(call.starts_with("for_protocol("), "RPC variant leaked into the session host");
     }
+}
+
+/// Which OS cpt runs on is asked of `platform` (and what differs per OS is the adapters' and
+/// drivers'), not decided where a feature is written. The few `cfg!` decisions left outside
+/// it are counted, so none is added: put a new one in `src/platform.rs`, or behind an
+/// adapter or a driver.
+#[test]
+fn the_core_decides_the_os_in_platform() {
+    let allowed: BTreeMap<&str, usize> = [("ask.rs", 1), ("boxed.rs", 1), ("life.rs", 1), ("cli/start.rs", 1)].into_iter().collect();
+    let mut counted: BTreeMap<String, usize> = BTreeMap::new();
+    let mut found = Vec::new();
+    for (file, n, line) in core_code() {
+        if file == "platform.rs" {
+            continue;
+        }
+        let decisions = line.matches("cfg!(").filter(|_| ["windows", "unix", "target_os", "target_family"].iter().any(|os| line.contains(os))).count();
+        if decisions > 0 {
+            *counted.entry(file.clone()).or_default() += decisions;
+        }
+        // Where an OS keeps its applications is the registry's to say (cpt_adapter::external_clients).
+        if line.contains("\"/Applications") {
+            found.push(format!("src/{file}:{n}: a path of one OS"));
+        }
+    }
+    for (file, n) in &counted {
+        let most = allowed.get(file.as_str()).copied().unwrap_or(0);
+        if *n > most {
+            found.push(format!("src/{file}: {n} cfg!(<os>) decisions, at most {most}"));
+        }
+    }
+    assert!(found.is_empty(), "the core decides the OS outside src/platform.rs:\n{}", found.join("\n"));
+    assert!(
+        counted.values().sum::<usize>() >= 1 && core_code().iter().any(|(f, _, l)| f == "platform.rs" && l.contains("cfg!(target_os")),
+        "the core's code was not read"
+    );
+}
+
+/// A file of more than 1,000 lines is hard to review as a whole, most of all where it decides
+/// a permission. Their number in src/ only falls: a new part goes into a module of its own
+/// (`src/<module>/<part>.rs`), and a file that grows past the limit is split first, as a pure
+/// move in a change of its own.
+#[test]
+fn long_files_in_the_core_do_not_grow_in_number() {
+    const LINES: usize = 1000;
+    const COUNT: usize = 21;
+    let mut files = Vec::new();
+    sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let mut found: Vec<String> = files
+        .iter()
+        .filter_map(|file| {
+            let lines = fs::read_to_string(file).unwrap().lines().count();
+            (lines > LINES).then(|| format!("{}: {lines} lines", file.strip_prefix(env!("CARGO_MANIFEST_DIR")).unwrap().display()))
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found.len(),
+        COUNT,
+        "files of more than {LINES} lines in src/: {} found, COUNT says {COUNT}. Move a part of the file that grew into a module of its own \
+         (a pure move, in its own change) instead of raising the count. The count is exact: when a split takes a file under {LINES} lines, \
+         lower the constant in the same change, so the room is not taken by another file.\n{}",
+        found.len(),
+        found.join("\n")
+    );
 }

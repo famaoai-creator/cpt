@@ -152,24 +152,23 @@ fn tree() -> Tree {
 }
 
 #[test]
-fn only_its_own_sessions_connector_gets_a_compartments_secret() {
+fn with_secrets_fills_no_secret_for_anyone_and_says_what_to_do() {
     let t = tree();
     Store::new(&t.config, Backend::File).set(&id("company-b"), "mail", "tok-B").unwrap();
-    let run = |session: &str| {
-        cpt(
+    // It took the caller's word for its compartment (CPT_SESSION) and filled secrets into
+    // any program: refused now, whoever asks, and the connector's place is named.
+    for session in ["company-b", "company-a"] {
+        let o = cpt(
             &t.config,
             &t.root,
             &["__with-secrets", "company-b", "--", "/bin/sh", "-c", "echo \"$MAIL_TOKEN\""],
             &[("MAIL_TOKEN", "Bearer {secret:mail}"), ("CPT_SESSION", session)],
-        )
-    };
-    let o = run("company-b");
-    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
-    assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), "Bearer tok-B");
-    let o = run("company-a");
-    assert!(!o.status.success());
-    assert!(String::from_utf8_lossy(&o.stderr).contains("for a connector of its own session"));
-    assert!(!String::from_utf8_lossy(&o.stdout).contains("tok-B"));
+        );
+        assert!(!o.status.success());
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(err.contains("no longer starts anything") && err.contains("connections.toml") && err.contains("cpt run"), "{err}");
+        assert!(!String::from_utf8_lossy(&o.stdout).contains("tok-B") && !err.contains("tok-B"));
+    }
 }
 
 #[test]

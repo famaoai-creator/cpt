@@ -81,7 +81,7 @@ fn record_with(db: &mut dyn Durable, publish: &Publisher, root: &Path, r: &Reque
         if r.op == "migrate" {
             answer["committed"] = json!(true);
         }
-        eprintln!("cpt store: audit pending, the next call will retry delivery: {e}");
+        crate::diag::Diag::new("cpt store").warn("store.audit-pending", format!("audit pending, the next call will retry delivery: {e}"));
     }
     Ok(answer)
 }

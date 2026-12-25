@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+#[path = "support/schema.rs"]
+mod schema;
 #[path = "support/tree.rs"]
 mod tree;
 
@@ -455,4 +457,71 @@ fn concurrent_observers_only_report_the_notice_they_created() {
     let queue = cpt::queue::all(&t.state).unwrap();
     assert_eq!(queue.len(), 1);
     assert_eq!(reports, [queue[0].id.clone()]);
+}
+
+/// What the OS job appends to the loop's log is one JSON line a run, with when it began and
+/// the run's id (the audit log's line of the run names the same id); a log over its size is
+/// moved aside before the run writes.
+#[test]
+fn a_scheduled_run_is_one_line_with_its_id_and_a_log_over_its_size_is_moved_aside() {
+    let t = T::new();
+    t.define("echo done > ran", "");
+    let logs = t.state.join("loops");
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(logs.join("x.log"), vec![b'x'; (8 << 20) + 1]).unwrap();
+    let o = tree::cpt().args(["loop", "run", "x"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let out = String::from_utf8(o.stdout).unwrap();
+    assert_eq!(out.lines().count(), 1, "one line a run: {out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["schema"], "cpt.loop-run/1");
+    assert!(v["at"].as_str().is_some_and(|at| cpt::clock::parse(at).is_some()), "{v}");
+    let id = v["run"]["id"].as_str().unwrap();
+    assert!(id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()), "{id}");
+    let recorded = cpt::audit::read(&t.root, None, None).unwrap().into_iter().find(|l| l["event"] == "run" && l["tool"] == "cpt loop").unwrap();
+    assert_eq!(recorded["loop_run"], id);
+    assert!(!logs.join("x.log").exists() && fs::metadata(logs.join("x.log.1")).unwrap().len() > 8 << 20, "moved aside, not emptied");
+    // A log within its size stays where it is.
+    fs::write(logs.join("x.log"), "short\n").unwrap();
+    assert!(t.cpt(&["loop", "run", "x"]).0);
+    assert_eq!(fs::read_to_string(logs.join("x.log")).unwrap(), "short\n");
+}
+
+/// What cpt says beside its answer, where stderr is not a terminal: one `cpt.diagnostic/1`
+/// line each. `CPT_LOG=debug` adds the start and the end of the run, with the run's id and
+/// the loop's compartment; without it (or with a word cpt does not know) nothing is added.
+#[test]
+fn off_a_terminal_a_diagnostic_is_one_json_line_and_cpt_log_adds_the_debug_ones() {
+    let t = T::new();
+    t.define("echo done > ran", "");
+    let run = |log: Option<&str>| -> (Value, Vec<Value>) {
+        let mut c = tree::cpt();
+        c.args(["loop", "run", "x"]).current_dir(&t.root).env("CPT_STATE_DIR", &t.state).env("CPT_CONFIG_DIR", &t.config);
+        if let Some(l) = log {
+            c.env(cpt_client::env::LOG, l);
+        }
+        let o = c.output().unwrap();
+        let err = String::from_utf8(o.stderr).unwrap();
+        assert!(o.status.success(), "{err}");
+        // Every line cpt wrote there is a diagnostic: none is a bare sentence.
+        (serde_json::from_slice(&o.stdout).unwrap(), err.lines().map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{l}: {e}"))).collect())
+    };
+    for quiet in [None, Some("verbose"), Some("")] {
+        assert!(run(quiet).1.iter().all(|d| d["level"] != "debug"), "{quiet:?}");
+    }
+    let (answer, said) = run(Some("debug"));
+    let schema_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/cpt.diagnostic-1.schema.json");
+    for d in &said {
+        schema::validate(&schema_file, d);
+    }
+    let of_the_run: Vec<&Value> = said.iter().filter(|d| d["event"] == "loop.run").collect();
+    assert_eq!(of_the_run.len(), 2, "{said:?}");
+    let id = answer["run"]["id"].as_str().unwrap();
+    for d in &of_the_run {
+        assert!(d["level"] == "debug" && d["program"] == "cpt" && d["compartment"] == "acme", "{d}");
+        assert!(cpt::clock::parse(d["at"].as_str().unwrap()).is_some(), "{d}");
+        assert!(d["message"].as_str().unwrap().starts_with(&format!("loop x run {id}: ")), "{d}");
+        assert!(d.get("run").is_none(), "no launch, no run: {d}");
+    }
+    assert!(of_the_run[1]["message"].as_str().unwrap().contains("exit 0 after "), "{}", of_the_run[1]);
 }

@@ -313,8 +313,14 @@ fn refuse_unasked(root: &Path, request: &Value, reason: String) -> Option<String
         "run": request["run"], "session": request["compartment"], "compartment": request["compartment"],
         "asked": request["tool"], "ref": request["ref"], "task_sha256": request["task_sha256"], "request_sha256": crate::audit::sha256_hex(request.to_string().as_bytes()), "reason": reason,
     });
-    let _ = crate::audit::append(root, &event);
-    Some(reason)
+    // Refused either way; a refusal the log could not take is said, not dropped.
+    match crate::audit::append(root, &event) {
+        Ok(_) => Some(reason),
+        Err(e) => {
+            crate::diag::CPT.compartment(request["compartment"].as_str()).warn("gate.audit", format!("gate: a refusal is not in the audit log: {e}"));
+            Some(format!("{reason} (this refusal is not in the audit log: {e})"))
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -507,6 +513,21 @@ pub fn replay(root: &Path, cedar: &str, since_days: Option<i64>) -> Result<Value
 #[cfg(test)]
 mod cedar_tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_the_log_cannot_record_stays_a_refusal_and_says_so() {
+        let d = tempfile::tempdir().unwrap();
+        let request = json!({ "point": "tool", "run": "r1", "compartment": "acme", "tool": "Bash" });
+        assert_eq!(refuse_unasked(d.path(), &request, "no grant".into()).as_deref(), Some("no grant"));
+        let line = &crate::audit::read(d.path(), None, None).unwrap()[0];
+        assert_eq!((&line["allowed"], &line["reason"]), (&json!(false), &json!("no grant")));
+        // The log cannot be written: a folder is where its file belongs.
+        let log = crate::audit::log_path(d.path());
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        let said = refuse_unasked(d.path(), &request, "no grant".into()).expect("still refused");
+        assert!(said.starts_with("no grant (this refusal is not in the audit log: "), "{said}");
+    }
 
     fn gate(policies: &str) -> Gate {
         Gate { command: Vec::new(), timeout_ms: 5000, points: all_points(), cedar: Some(policies.into()), store: None }

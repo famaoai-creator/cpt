@@ -102,9 +102,9 @@ impl Recording<'_> {
                 (_, Some(input)) => Source::camera(self.devices, input, self.settings.camera_fps, preset, fps, camera_duration_seconds(duration))?,
                 _ => return Err("missing video input".into()),
             };
-            eprintln!(
-                "cpt: waiting for {kind} video ({fps} fps, no audio, up to {} s). Stop all tracks with cpt capture-audio stop {event}",
-                duration.as_secs()
+            crate::diag::note(
+                "capture.video",
+                format!("waiting for {kind} video ({fps} fps, no audio, up to {} s). Stop all tracks with cpt capture-audio stop {event}", duration.as_secs()),
             );
             let mut latest = None;
             let mut origin = None;
@@ -170,7 +170,7 @@ impl Recording<'_> {
                             if first.symlink_metadata().is_ok() {
                                 return Err("a video segment already exists for this second; retry in a moment".into());
                             }
-                            eprintln!("cpt: recording {kind} video for {event}");
+                            crate::diag::note("capture.video", format!("recording {kind} video for {event}"));
                             origin = Some(frame.received);
                         }
                         latest = Some(frame);
@@ -208,7 +208,7 @@ impl Recording<'_> {
                 let bytes = encoder.take().ok_or("missing video encoder")?.finish(total - saved, &mut || during_encoding(&mut source, &mut stopped))?;
                 let hash = audit::sha256_hex(&bytes);
                 check()?;
-                platform::publish_new_work_file(&self.place.root, &target, &bytes).map_err(|e| e.to_string())?;
+                platform::publish_new_work_file(&self.place.root, &target, &bytes).map_err(cpt_client::files::failed("write", &target))?;
                 row["event"] = json!(artifact.event());
                 row["access"] = json!("write");
                 row["slot"] = json!(slot);
@@ -221,7 +221,7 @@ impl Recording<'_> {
                 audit::append(&self.place.root, &row)?;
                 repeated_total += repeated;
                 if std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-                    eprintln!("cpt: saved {} ({repeated} repeated frames)", target.display());
+                    crate::diag::note("capture.video", format!("saved {} ({repeated} repeated frames)", target.display()));
                 }
                 path = Some(target);
                 saved = total;

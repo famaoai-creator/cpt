@@ -11,9 +11,9 @@
 | 種類 | どこにあるか | 守られ方 |
 |---|---|---|
 | コマンドと JSON 出力 | 下の「安定したコマンド」。中核の envelope のスキーマは `schemas/`。`results[].payload` のような拡張所有の payload スキーマは、その拡張の `schemas/`（例：`crates/cpt-document/schemas/`） | `tests/schemas.rs`（中核の外が読む名前にはスキーマのファイルがある）、`tests/boundaries.rs`（中核の外が呼ぶコマンドは下の一覧にある） |
-| クライアントライブラリ | `crates/cpt-client`（`Cpt`、`Store`・`Dialog`、`layout`、`env`） | `tests/boundaries.rs`（中核の外は cpt-client だけに依存する） |
+| クライアントライブラリ | `crates/cpt-client`（`Cpt`、`Store`・`Dialog`、`layout`、`env`、`http`、`run_bounded`、`files`） | `tests/boundaries.rs`（中核の外は cpt-client だけに依存する） |
 | 拡張の状態・人との対話・設定 | `cpt store`（`cpt.store/1`）、`cpt dialog`、`cpt settings`・`cpt ext accept` | 同上。どれもコンパートメントごとに分かれ、監査ログに残る |
-| セッションの MCP ツール | `src/mcp.rs` の `tools/list` | 名前を消さない。引数は足すだけ |
+| セッションの MCP ツール | `src/mcp.rs` の `tools/list` | 名前を消さない。引数は足すだけ。失敗した呼び出しの結果は、文（`content`）に加えて `_meta` の `cpt/kind` に `cpt.error/1` と同じ種別を持つ（外部クライアント向けの `cpt mcp --external` も同じ） |
 | アダプター・WASM・seam・ドライバー・ワーカー・チャンネルの契約 | `crates/cpt-adapter`、`cpt.channel/1` など | 新しい要求は古いモジュールに `None` で応じる（[development-policy.md](development-policy.md)） |
 
 ## 安定したコマンド
@@ -30,11 +30,14 @@ ext            filter         gate           guide          help           hold
 intake         kit            knowledge      label          llms           loop
 matter         mcp            memory         models         new            queue
 read           release        run            send           sessions       settings
-stop           store          tools          unhold         which          work
+status         stop           store          tools          unhold         which
+work
 ```
 <!-- core-surface:end -->
 
 `cpt guide [--compartment <c>] [--kit <name>]` はセッション外で使う読み取り専用の診断です。[cpt.guide/1](../schemas/cpt.guide-1.schema.json) の `stage` が確認箇所、`next` と `manual` は表示用の案内です。自動実行には使いません。接続先はラベルの順で、`program_found` はプログラムを確認できない方式では null です。認証、通信、実行の成功を保証しません。終了コード 0 は診断の完了を表します。
+
+`cpt status [--json] [<dir>]` はセッション外で使う読み取り専用の診断です。[cpt.status/1](../schemas/cpt.status-1.schema.json) の `items` に、確認ごとの `ok`・`reason`（1 行）・`next`（悪いときに打つコマンド）を返します。1 つでも `ok` が偽なら終了コード 1 です。項目は名前で読みます（後の版で増えます）。監視に載せられます。
 
 `cpt do` はやりたいことを言葉で受け取り、必要な準備を計画として返します（[cpt.do/1](../schemas/cpt.do-1.schema.json)）。計画を作るだけでは何も書きません。プログラムは `stage` が `ready` の計画を人に見せ、その `plan_sha256` を `--apply` に渡して実行します。途中で何かが変わっていれば断ります。各手順は、それぞれのコマンドと同じ判断（人、または `autonomy.toml` の規則）を通ります。詳しくは[やりたいことから始める](reference/start.md)にあります。
 

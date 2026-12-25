@@ -1,0 +1,9 @@
+# The Rust that cpt is built and checked with, here and in CI (.github/workflows/ci.yml):
+# one version, so a new stable release does not change a build nobody touched. Raise it in
+# a change of its own, with cargo fmt, clippy and the tests run under the new version.
+# The wasm32 target builds the adapters and drivers that are loaded as modules.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]
+targets = ["wasm32-unknown-unknown"]

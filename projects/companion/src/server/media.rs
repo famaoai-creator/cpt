@@ -7,12 +7,10 @@ use crate::bridge::CueInput;
 use crate::pack::{builtin_asset_svg, read_verified_asset};
 use crate::state::{Expression, Phase};
 use serde_json::{json, Value};
-use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::Ordering;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const MAX_SAY_CHARS: usize = 2000;
 const MAX_CMD_STDERR: u64 = 256 * 1024;
@@ -337,60 +335,21 @@ pub fn run_bounded_command(
     timeout: Duration,
 ) -> Result<Vec<u8>, String> {
     let mut cmd = Command::new(exe);
-    cmd.env_clear()
-        .envs(cpt_client::kept_env())
-        .args(args)
-        .stdin(if stdin_bytes.is_some() { Stdio::piped() } else { Stdio::null() })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.env_clear().envs(cpt_client::kept_env()).args(args);
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    let mut child = cmd.spawn().map_err(|e| format!("{}: {e}", exe.display()))?;
-
-    let writer_handle = stdin_bytes.map(|bytes| {
-        let owned = bytes.to_vec();
-        let mut stdin = child.stdin.take().expect("piped stdin");
-        thread::spawn(move || {
-            let _ = stdin.write_all(&owned);
-            let _ = stdin.flush();
-        })
-    });
-
-    let stdout_pipe = child.stdout.take().ok_or("missing child stdout")?;
-    let stderr_pipe = child.stderr.take().ok_or("missing child stderr")?;
-    let stdout_handle = thread::spawn(move || cpt_client::files::read_at_most(stdout_pipe, max_stdout));
-    let stderr_handle = thread::spawn(move || cpt_client::files::read_at_most(stderr_pipe, MAX_CMD_STDERR));
-
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait().map_err(|e| format!("wait {}: {e}", exe.display()))? {
-            Some(st) => break st,
-            None if Instant::now() >= deadline => {
-                let _ = child.kill();
-                let _ = child.wait();
-                if let Some(w) = writer_handle {
-                    let _ = w.join();
-                }
-                let _ = stdout_handle.join();
-                let _ = stderr_handle.join();
-                return Err(format!("{} timed out after {}s", exe.display(), timeout.as_secs()));
-            }
-            None => thread::sleep(Duration::from_millis(20)),
-        }
-    };
-
-    if let Some(w) = writer_handle {
-        let _ = w.join();
+    let limits = cpt_client::Limits { within: Some(timeout), stdout: max_stdout, stderr: MAX_CMD_STDERR, own_group: false };
+    let ran = cpt_client::run_bounded(&mut cmd, stdin_bytes.map(<[u8]>::to_vec), &limits).map_err(|e| match e {
+        cpt_client::Stopped::Spawn(e) => format!("{}: {e}", exe.display()),
+        cpt_client::Stopped::TimedOut(_) => format!("{} timed out after {}s", exe.display(), timeout.as_secs()),
+        cpt_client::Stopped::TooLarge(_) | cpt_client::Stopped::Io(_) => format!("{}: stdout: {e}", exe.display()),
+    })?;
+    if !ran.status.success() {
+        let msg = String::from_utf8_lossy(&ran.stderr);
+        return Err(format!("{} failed ({}): {}", exe.display(), ran.status, msg.trim()));
     }
-    let out_bytes = stdout_handle.join().map_err(|_| "stdout reader panicked")?.map_err(|e| format!("stdout: {e}"))?;
-    let err_bytes = stderr_handle.join().map_err(|_| "stderr reader panicked")?.map_err(|e| format!("stderr: {e}"))?;
-
-    if !status.success() {
-        let msg = String::from_utf8_lossy(&err_bytes);
-        return Err(format!("{} failed ({}): {}", exe.display(), status, msg.trim()));
-    }
-    Ok(out_bytes)
+    Ok(ran.stdout)
 }
 
 /// Synthesize a short ~0.72 s 16 kHz mono PCM16 gentle spoken-cadence envelope WAV

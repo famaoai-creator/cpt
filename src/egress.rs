@@ -5,7 +5,8 @@
 //! on the data path itself, and every passage, allowed or refused, is in the audit log.
 //!
 //! The proxy is a small forward proxy: `CONNECT host:port` for TLS (it never terminates
-//! TLS: it checks the host and copies bytes), and plain HTTP requests in absolute form.
+//! TLS: it checks the host, that the tunnel's TLS hello names that host, and copies
+//! bytes), and plain HTTP requests in absolute form.
 //! The hosts it passes are the ones its environment names (`CPT_EGRESS_ALLOW`, comma
 //! separated; a name matches itself and what ends in it). It writes its port as the first
 //! line of stdout for the parent that spawned it, and exits when its stdin closes (the
@@ -144,6 +145,147 @@ fn tunnel_plain(a: TcpStream, b: TcpStream) {
     let _ = t.join();
 }
 
+/// What a tunnel opens with.
+#[derive(Debug, PartialEq, Eq)]
+enum Opening {
+    /// Not a TLS record: carried as it is (plain HTTP through CONNECT, say).
+    NotTls,
+    /// A TLS ClientHello, and the server name it asks for (lower case), if it names one.
+    Hello(Option<String>),
+}
+
+/// The most of a ClientHello read to find its server name. Hellos are a few KiB (with a
+/// post-quantum key share too); one that says it is longer is refused, not read.
+const HELLO_LIMIT: usize = 64 * 1024;
+
+/// Read the opening of a tunnel from `r` into `first` (which may hold bytes read already;
+/// every byte read is kept there, to be passed on untouched): as far as its ClientHello
+/// reaches if it is TLS, its first byte or two otherwise. `Err`: it says it is TLS and is
+/// not a ClientHello cpt can read (another record first, a hello over [`HELLO_LIMIT`], a
+/// malformed one, the client gone in the middle of it): nothing of it is passed on.
+fn opening(r: &mut impl Read, first: &mut Vec<u8>) -> Result<Opening, String> {
+    const HANDSHAKE: u8 = 0x16;
+    const CLIENT_HELLO: u8 = 1;
+    // `first` filled to `to` bytes; `false` when the client ended before that.
+    fn fill(r: &mut impl Read, first: &mut Vec<u8>, to: usize) -> Result<bool, String> {
+        let mut chunk = [0u8; 4096];
+        while first.len() < to {
+            match r.read(&mut chunk) {
+                Ok(0) => return Ok(false),
+                Ok(n) => first.extend_from_slice(&chunk[..n]),
+                Err(e) => return Err(format!("the tunnel's first bytes could not be read: {e}")),
+            }
+        }
+        Ok(true)
+    }
+    // A TLS record: a content type (20 to 24) and a version 3.x. Anything else is not TLS,
+    // told from its first two bytes: no more is waited for.
+    if !fill(r, first, 1)? || !(0x14..=0x18).contains(&first[0]) || !fill(r, first, 2)? || first[1] != 3 {
+        return Ok(Opening::NotTls);
+    }
+    let cut = "the client ended in the middle of its TLS hello";
+    // The hello may be spread over several handshake records: their payloads, joined.
+    let mut hello: Vec<u8> = Vec::new();
+    let mut at = 0;
+    loop {
+        if !fill(r, first, at + 5)? {
+            return Err(cut.into());
+        }
+        let len = u16::from_be_bytes([first[at + 3], first[at + 4]]) as usize;
+        if first[at] != HANDSHAKE || first[at + 1] != 3 || len == 0 || len > (16 << 10) + 256 {
+            return Err("the tunnel is TLS but does not open with a ClientHello".into());
+        }
+        if !fill(r, first, at + 5 + len)? {
+            return Err(cut.into());
+        }
+        hello.extend_from_slice(&first[at + 5..at + 5 + len]);
+        at += 5 + len;
+        if hello.len() < 4 {
+            continue;
+        }
+        let whole = 4 + u32::from_be_bytes([0, hello[1], hello[2], hello[3]]) as usize;
+        if hello[0] != CLIENT_HELLO {
+            return Err("the tunnel is TLS but does not open with a ClientHello".into());
+        }
+        if whole > HELLO_LIMIT {
+            return Err(format!("a TLS hello over {} KiB", HELLO_LIMIT >> 10));
+        }
+        if hello.len() >= whole {
+            return server_name(&hello[4..whole]).map(Opening::Hello).ok_or_else(|| "a TLS hello that cannot be read".to_owned());
+        }
+    }
+}
+
+/// The server name (SNI) of a ClientHello's body, lower case; `Some(None)` when it names
+/// none; `None` when the body is malformed, or names more than one (which a server may read
+/// either way).
+fn server_name(body: &[u8]) -> Option<Option<String>> {
+    // Take `n` bytes off the front.
+    fn take<'a>(b: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        let (head, rest) = b.split_at_checked(n)?;
+        *b = rest;
+        Some(head)
+    }
+    fn u8_of(b: &mut &[u8]) -> Option<usize> {
+        take(b, 1).map(|x| x[0] as usize)
+    }
+    fn u16_of(b: &mut &[u8]) -> Option<usize> {
+        take(b, 2).map(|x| u16::from_be_bytes([x[0], x[1]]) as usize)
+    }
+    let mut b = body;
+    take(&mut b, 2 + 32)?; // version, random
+    let n = u8_of(&mut b)?;
+    take(&mut b, n)?; // session id
+    let n = u16_of(&mut b)?;
+    take(&mut b, n)?; // cipher suites
+    let n = u8_of(&mut b)?;
+    take(&mut b, n)?; // compression methods
+    if b.is_empty() {
+        return Some(None); // no extensions
+    }
+    let n = u16_of(&mut b)?;
+    let mut exts = take(&mut b, n)?;
+    if !b.is_empty() {
+        return None;
+    }
+    let mut name = None;
+    while !exts.is_empty() {
+        let kind = u16_of(&mut exts)?;
+        let n = u16_of(&mut exts)?;
+        let mut ext = take(&mut exts, n)?;
+        if kind != 0 {
+            continue;
+        }
+        // server_name: a list of one entry, a host name (type 0).
+        let n = u16_of(&mut ext)?;
+        let mut list = take(&mut ext, n)?;
+        let entry = u8_of(&mut list)?;
+        let n = u16_of(&mut list)?;
+        let host = take(&mut list, n)?;
+        if name.is_some() || entry != 0 || !list.is_empty() || !ext.is_empty() || host.is_empty() {
+            return None;
+        }
+        name = Some(std::str::from_utf8(host).ok()?.to_ascii_lowercase());
+    }
+    Some(name)
+}
+
+/// Whether a tunnel asked for `host` (a name) may open with `opening`: `Err` says why not.
+/// A TLS hello must name that very host: on shared hosting (a CDN) the name in the hello,
+/// not the address, chooses the service, so another name there would reach a host the
+/// compartment does not have. What is not TLS is not judged here.
+fn opens_to(host: &str, opening: &Opening) -> Result<(), String> {
+    let same = |a: &str, b: &str| a.trim_end_matches('.').eq_ignore_ascii_case(b.trim_end_matches('.'));
+    match opening {
+        Opening::NotTls => Ok(()),
+        Opening::Hello(Some(name)) if same(name, host) => Ok(()),
+        // The name is the client's text: said only when it is a host name's characters.
+        Opening::Hello(Some(name)) if check_host(name).is_ok() => Err(format!("its TLS hello names {name}, not the host asked for")),
+        Opening::Hello(Some(_)) => Err("its TLS hello names something else than the host asked for".into()),
+        Opening::Hello(None) => Err("its TLS hello names no host".into()),
+    }
+}
+
 /// Serve one connection of the proxy.
 fn conn(mut client: TcpStream, list: &[String], root: &Path, run: &str) {
     let head_timeout = Some(Duration::from_secs(30));
@@ -240,8 +382,21 @@ fn conn(mut client: TcpStream, list: &[String], root: &Path, run: &str) {
     if connect {
         let _ = client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n");
         // Whatever was already read past the head belongs to the tunnel (rare, but legal).
-        if buf.len() > head_len {
-            let _ = upstream.try_clone().and_then(|mut u| u.write_all(&buf[head_len..]).map_err(|e| std::io::Error::new(e.kind(), e)));
+        let mut first = buf[head_len..].to_vec();
+        // A name was asked for: a TLS tunnel to it names it too, checked before a byte
+        // goes on. An address the label names is that machine, whatever it is called.
+        if host.parse::<std::net::IpAddr>().is_err() {
+            if let Err(why) = opening(&mut client, &mut first).and_then(|o| opens_to(&host, &o)) {
+                audit(
+                    root,
+                    run,
+                    serde_json::json!({"connection": format!("{host}:{port}"), "host": host, "port": port, "allowed": false, "why": why, "tool": "shell-egress"}),
+                );
+                return;
+            }
+        }
+        if (&upstream).write_all(&first).is_err() {
+            return;
         }
         tunnel_plain(client, upstream);
     } else {
@@ -454,6 +609,103 @@ pub fn check_host(h: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    /// A ClientHello naming `names` (one server_name extension each), in TLS records of at
+    /// most `record` bytes of payload.
+    fn hello(names: &[&str], record: usize) -> Vec<u8> {
+        let mut exts = vec![0x00, 0x2b, 0x00, 0x03, 0x02, 0x03, 0x04]; // supported_versions, first
+        for n in names {
+            let n = n.as_bytes();
+            let entry = [&[0u8][..], &(n.len() as u16).to_be_bytes(), n].concat();
+            let list = [&(entry.len() as u16).to_be_bytes()[..], &entry].concat();
+            exts.extend([&[0u8, 0][..], &(list.len() as u16).to_be_bytes(), &list].concat());
+        }
+        let mut body = vec![3, 3];
+        body.extend([7u8; 32]); // random
+        body.extend([1, 9]); // session id
+        body.extend([0, 2, 0x13, 0x01]); // cipher suites
+        body.extend([1, 0]); // compression
+        body.extend((exts.len() as u16).to_be_bytes());
+        body.extend(exts);
+        let mut msg = vec![1];
+        msg.extend(&(body.len() as u32).to_be_bytes()[1..]);
+        msg.extend(body);
+        msg.chunks(record).flat_map(|c| [&[0x16u8, 3, 1][..], &(c.len() as u16).to_be_bytes(), c].concat()).collect()
+    }
+
+    fn opened(bytes: &[u8]) -> (Result<super::Opening, String>, Vec<u8>) {
+        // A byte at a time: nothing depends on how the bytes arrive.
+        struct Slow<'a>(&'a [u8]);
+        impl std::io::Read for Slow<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                let n = self.0.len().min(1).min(buf.len());
+                buf[..n].copy_from_slice(&self.0[..n]);
+                self.0 = &self.0[n..];
+                Ok(n)
+            }
+        }
+        let mut first = Vec::new();
+        let o = super::opening(&mut Slow(bytes), &mut first);
+        (o, first)
+    }
+
+    #[test]
+    fn a_tls_tunnel_names_the_host_it_was_opened_for() {
+        use super::{opens_to, Opening};
+        // The hello's name is read, in one record or spread over several, and every byte
+        // read is kept to pass on.
+        for record in [16384, 64, 5] {
+            let bytes = hello(&["API.github.com"], record);
+            let (o, first) = opened(&[&bytes[..], b"after"].concat());
+            assert_eq!(o, Ok(Opening::Hello(Some("api.github.com".into()))), "{record}");
+            assert_eq!(first, bytes, "read to the end of the hello, no further");
+        }
+        let named = |n: &str| Opening::Hello(Some(n.into()));
+        assert_eq!(opens_to("api.github.com", &named("api.github.com")), Ok(()));
+        assert_eq!(opens_to("API.github.com.", &named("api.github.com")), Ok(()));
+        // Another name on the same address (fronting), a subdomain, a parent: refused.
+        assert!(opens_to("api.github.com", &named("other.example")).unwrap_err().contains("names other.example"));
+        assert!(opens_to("github.com", &named("api.github.com")).is_err());
+        assert!(opens_to("api.github.com", &named("github.com")).is_err());
+        // The client's text is not repeated when it is no host name.
+        assert!(!opens_to("github.com", &named("x\u{1b}[2J")).unwrap_err().contains('\u{1b}'));
+        // No name at all: the server would choose. Refused.
+        assert_eq!(opened(&hello(&[], 16384)).0, Ok(Opening::Hello(None)));
+        assert!(opens_to("github.com", &Opening::Hello(None)).is_err());
+        // What is not TLS is carried as before, told from its first bytes.
+        for plain in [&b"GET / HTTP/1.1\r\n\r\n"[..], b"", b"\x16", b"\x16\x02\x00", b"\x80\x2e\x01\x03\x01"] {
+            let (o, first) = opened(plain);
+            assert_eq!(o, Ok(Opening::NotTls), "{plain:?}");
+            assert!(first.len() <= 2 && plain.starts_with(&first), "{plain:?}");
+            assert_eq!(opens_to("github.com", &Opening::NotTls), Ok(()));
+        }
+    }
+
+    #[test]
+    fn a_tls_opening_that_is_no_readable_hello_is_refused() {
+        let good = hello(&["github.com"], 16384);
+        // Cut short, at every length past the two bytes that say it is TLS.
+        for n in 2..good.len() {
+            assert!(opened(&good[..n]).0.is_err(), "{n}");
+        }
+        // Two names: a server may take either.
+        assert!(opened(&hello(&["github.com", "other.example"], 16384)).0.is_err());
+        // Another record before the hello (a change-cipher-spec, an alert).
+        assert!(opened(&[&[0x14, 3, 3, 0, 1, 1][..], &good].concat()).0.is_err());
+        assert!(opened(&[&[0x15, 3, 3, 0, 2, 1, 0][..], &good].concat()).0.is_err());
+        // A handshake message that is not a ClientHello; an empty record; a hello that
+        // says it is longer than cpt reads.
+        assert!(opened(&[0x16, 3, 3, 0, 4, 2, 0, 0, 0]).0.is_err());
+        assert!(opened(&[&[0x16, 3, 1, 0, 0][..], &good].concat()).0.is_err());
+        let (o, first) = opened(&[&[0x16, 3, 1, 0, 4, 1, 0x02, 0, 0][..], &vec![0u8; 200_000]].concat());
+        assert!(o.unwrap_err().contains("over 64 KiB"));
+        assert!(first.len() < 16, "refused from its length, not read");
+        // Lengths inside the hello that reach past it.
+        let mut bad = good.clone();
+        let at = bad.len() - "github.com".len() - 2;
+        bad[at..at + 2].copy_from_slice(&500u16.to_be_bytes());
+        assert!(opened(&bad).0.is_err());
+    }
+
     #[test]
     fn saturated_proxy_recovers_when_a_connection_finishes() {
         let mut connections = super::Connections { active: Default::default(), limit: 2 };

@@ -15,6 +15,7 @@ If you already know what you want done, start with `cpt do` ([Start from what yo
 
 | Question | First command | Reference |
 |---|---|---|
+| Is anything wrong at all? | `cpt status` | [One answer for every check](#one-answer-for-every-check-cpt-status) |
 | Which compartment owns a path? | `cpt which <path>` | [Ownership & access rules](reference/access.md#rules) |
 | What is waiting on me? | `cpt queue` | [Questions & answers](reference/queue.md#ask) |
 | Which work items need action? | `cpt work list` (`--status delivered` for reviews) | [Running & reviewing work](reference/work.md#run-work) |
@@ -23,6 +24,27 @@ If you already know what you want done, start with `cpt do` ([Start from what yo
 | What did autonomy rules decide? | `cpt autonomy digest` | [Autonomy delegation](reference/autonomy.md) |
 | Is the audit log intact? | `cpt audit verify` | [Audit log](reference/access.md#audit) |
 | Which external MCP grants are active? | `cpt mcp grants` | [External client MCP bridge](changes/external-client-mcp-bridge.md) |
+
+## One Answer for Every Check (`cpt status`)
+
+`cpt status [--json] [<dir>]` makes the checks below in one run and exits `1` if one is not well. Each item says what was found (`reason`) and the command to run next (`next`). At a terminal it prints one line per check; otherwise (or with `--json`) it prints [`cpt.status/1`](../schemas/cpt.status-1.schema.json), so a monitor can run it. It takes no lock, mends nothing, records nothing and tells the person nothing.
+
+| Item | What is looked at | Next when it is not well |
+|---|---|---|
+| `config`, `state` | cpt's two folders are known, and are folders if they exist | set `CPT_CONFIG_DIR` / `CPT_STATE_DIR` (or `HOME`) |
+| `extensions` | the operator's files are as the person accepted them | `cpt ext status`, then `cpt ext accept` |
+| `loops` | no loop of `loops.toml` is stalled, and each loop's record reads | `cpt loop status` |
+| `loop-watch` | the watch that tells a stalled loop is installed and runs | `cpt loop watch schedule install` |
+| `tree` | the folder is in a managed tree (the items below need one) | `cd` into the tree |
+| `labels` | every `.label.toml` reads | `cpt label show` |
+| `audit` | the open segment of the audit log verifies (what `cpt run` checks before a launch; the whole chain is `cpt audit verify`) | `cpt audit verify` |
+| `index` | the log's index reads as a database (behind the log is fine) | `cpt audit verify` |
+| `intake` | no source is stalled, and each can run | `cpt intake status` |
+| `backups` | every place a label gives a period (`every`) has a generation no older than twice that period | `cpt backup list` |
+
+- It is not for an agent session (`people_only`): it names every compartment's loops, sources and places.
+- Like every cpt command it first decides whether a session calls it, which reads the tree's launches through the index. That step takes new log lines into the index, and writes a damaged index again from the log (below); the checks themselves read only. SQLite may keep its `-wal`/`-shm` files beside `index.db` while it is read.
+- When cpt cannot tell whether a session calls (the launches do not read, usually because the log does not verify), it reports `caller`, `audit` and `index` only, which name no compartment, and exits `1`.
 
 ## Exit Codes & Error Handling (`cpt.error/1`)
 
@@ -41,6 +63,29 @@ When stderr is not a TTY (or `CPT_OUTPUT=json`), errors emit a JSON line `{"sche
 
 Signal interrupts (`SIGINT`, `SIGTERM`, `SIGHUP`) perform graceful shutdown and exit `130`.
 
+The programs built on cpt that end through `cpt_client::finish` (`cpt-ops`, `cpt-console`, `cpt-desk`, `cpt-companion`) use the same contract: the message on stderr, the `cpt.error/1` line after it when stderr is not a TTY (or `CPT_OUTPUT=json`), exit `1` for a refusal cpt gave them (`people_only`, `refused`, `gate`, `budget`) and `2` for everything else. A failure cpt did not classify for them is `error`.
+
+A failed MCP tool call carries the same `kind` beside its text: `result._meta["cpt/kind"]` (both `cpt mcp` and `cpt mcp --external`). A call cpt crashed on leaves one `crashed` line in the audit log (the tool's name, never its arguments) and answers its `seq` in `result._meta["cpt/audit_seq"]`; find it with `cpt audit show --tool "cpt mcp"`.
+
+## Warnings and Notices on stderr (`cpt.diagnostic/1`, `CPT_LOG`)
+
+What cpt says beside a command's answer and its error (a warning, a notice of what it did) goes to stderr in one of two forms:
+
+- **At a terminal:** the sentence, `cpt: <message>`.
+- **Anywhere else** (a log file, a scheduler, an MCP host; or `CPT_OUTPUT=json`): one JSON line per message, [`cpt.diagnostic/1`](../schemas/cpt.diagnostic-1.schema.json):
+
+  ```json
+  {"schema":"cpt.diagnostic/1","at":"2026-12-24T03:10:00Z","program":"cpt","pid":4711,"level":"warn","event":"mcp.audit","message":"mcp: a refusal is not in the audit log: ...","run":"run-1798081800-4711","compartment":"company-a"}
+  ```
+
+  `at` is UTC. `pid` tells the lines of several processes on one stream apart (several connectors of one agent share its stderr). `run` is there when the process runs in a launch (`CPT_RUN`), `compartment` when the line is about one. `event` is a stable name to search for; the words of `message` may change. `level` is `warn` (something did not happen as it should; the command goes on), `note`, or `debug`.
+
+`CPT_LOG=debug` adds `debug` lines (for example the start and end of each `cpt loop run`, and what an `intake poll` round found). Any other value, or none, is the default. A session started by `cpt run` does not inherit it (no `CPT_*` of the shell is inherited), and neither does a scheduled job unless its definition sets it: it is for the command the operator runs.
+
+Not in this form, as before: a command's error (`cpt: <message>`, then `cpt.error/1`), the screens a person answers at a terminal (`cpt start`, `cpt work review`), and a hook's answer to its agent. Nothing is written here that the message's author did not put in it: no arguments, payloads or environment.
+
+An io error names what was tried and the file: `cannot read /work/company-a/.cpt-label.toml: Permission denied (os error 13)`.
+
 ## Quick Troubleshooting
 
 | Symptom | Check first |
@@ -50,6 +95,10 @@ Signal interrupts (`SIGINT`, `SIGTERM`, `SIGHUP`) perform graceful shutdown and 
 | Content held or flagged before action | `cpt filter list` (and `cpt filter pass <c> <sha256> --reason "..."` at a terminal if safe) |
 | Compartment or rule paused unexpectedly | `cpt hold list` and `cpt autonomy doubtful` |
 | Unexpected model spend or blocked budget | `cpt cost --by compartment,month` (check `total.complete` and `total.unpriced`) |
+| `the audit log's index was damaged and is written again` on stderr | Nothing to do: the index is a copy of the log, the log verified, and the damaged file is kept as `.cpt/index.damaged.db`. If it repeats, check the disk. If instead the error says the log itself does not verify, run `cpt audit verify` |
+| What did one launch, one tool or the gate refuse? | `cpt audit show --run <id>`, `--tool <name>`, `--denied`, `--since YYYY-MM-DD` (combine them; `-n N` for the last N that match) |
+| A loop's or the poll's log grew large | Nothing to do: past 8 MiB the log is moved to `<log>.1` at the start of a run, and three old files are kept. Each run is one JSON line with `at` (and for a loop `run.id`, the `loop_run` of its audit line) |
+| The console's page is blank or refused | `cpt-console`'s stderr has one line for each refused or failed request (status, method, path; never the key, the query or the body). `GET /api/health` with the console's key answers `{"ok":true}`, or `503` when the console must be restarted |
 | Need to revoke external AI MCP access | `cpt mcp revoke <id>`, `cpt mcp revoke --compartment <c>`, or `cpt mcp revoke --all` |
 
 For historical changes, limits, signal exit codes (`130`), and upgrade steps, see [docs/changes/](changes/README.md) and [legacy migration notes](changes/legacy-migration-notes.md).
