@@ -16,6 +16,7 @@
 mod bridge;
 mod cdp;
 mod run;
+mod setup;
 
 use cdp::{Browser, Launch};
 use serde_json::{json, Value};
@@ -72,7 +73,7 @@ fn usage() -> String {
      cpt-browser bridge --mailbox <dir> [--out <dir>]\n  \
      cpt-browser host --mailbox <dir> --inbox <dir>\n  \
      cpt-browser install-host --extension-id <id> --mailbox <dir> --inbox <dir> [--dir <dir>]\n  \
-     cpt-browser uninstall-host"
+     cpt-browser uninstall-host\n  cpt-browser setup | repair | status | doctor | uninstall"
         .into()
 }
 
@@ -424,6 +425,7 @@ fn serve(name: &str, tools: Vec<Value>, mut call: impl FnMut(&str, &Value) -> Re
 fn run(args: &[String]) -> Result<(), String> {
     let need = |name: &str| flag(args, name).ok_or_else(|| format!("{name} <dir>"));
     match args.first().map(String::as_str) {
+        Some(cmd @ ("setup" | "repair" | "status" | "doctor" | "uninstall")) if args.len() == 1 => setup::run(cmd),
         Some("bridge") => {
             let mb = bridge::Mailbox::new(&need("--mailbox")?)?;
             let out = flag(args, "--out");

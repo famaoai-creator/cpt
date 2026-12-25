@@ -786,6 +786,7 @@ dependencies = [
  "cpt-client",
  "serde_json",
  "tempfile",
+ "toml",
  "tungstenite",
 ]
 

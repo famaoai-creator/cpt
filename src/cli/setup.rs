@@ -411,14 +411,19 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             print_json("cpt.label-set/1", &r);
             Ok(ExitCode::SUCCESS)
         }
-        ["label", "edit", id] => {
+        ["label", "edit", id, rest @ ..] => {
             // The same change of a label as `label set`, but by parts: a TOML fragment to
             // merge in (add-only, idempotent, what the label already says differently is
             // reported as conflicts, never overwritten) and keys or array entries to take
             // away. The merge is computed under the label's lock, so a change made since
             // the caller read it is merged with, not lost.
             let root = root_of(None, &cwd)?;
-            let input = stdin_request("cpt label edit")?;
+            let input = match rest {
+                [] => stdin_request("cpt label edit")?,
+                ["--in", file] => cpt_client::files::read_text_at_most(Path::new(file), STDIN_REQUEST_BYTES)
+                    .map_err(|e| format!("cpt label edit: cannot read request (maximum 1 MiB): {e}"))?,
+                _ => return Err(usage_of(&a)),
+            };
             let v: serde_json::Value = serde_json::from_str(&input)
                 .map_err(|e| format!("cpt label edit reads {{\"merge\": toml, \"remove\": [{{\"path\": [...], \"entry\": ...}}], \"was\": sha256}}: {e}"))?;
             let (fragment, removals) = match edit_form(&v)? {

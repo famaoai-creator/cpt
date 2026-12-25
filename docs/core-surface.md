@@ -55,7 +55,7 @@ work
 
 `cpt check name <name>` は名前の妥当性を `cpt.name-check/1` の `valid` と `rule` で返します。無効な名前でも検査が完了すれば終了コードは 0 です。
 
-`cpt label edit <compartment>` はラベルの変更を部分で書きます。stdin に `{"merge": TOML 断片, "remove": [{"path": [key, ...], "entry": ...}], "was": sha256}`（merge と remove の少なくとも一方）。マージは add-only・冪等で、すでにある値を上書きしません。断片が求めるのにラベルが違うことを言っている箇所は [cpt.label-edit/1](../schemas/cpt.label-edit-1.schema.json) の `conflicts` に返し、その分は人が解決します。書き込みはラベルのロックの内側でマージを計算するため、読んでからの変更を失いません。拡大の検査と監査は `label set` と同じです。
+`cpt label edit <compartment> [--in <file>]` はラベルの変更を部分で書きます。標準入力または `--in` のファイル（最大 1 MiB）に `{"merge": TOML 断片, "remove": [{"path": [key, ...], "entry": ...}], "was": sha256}`（merge と remove の少なくとも一方）。マージは add-only・冪等で、すでにある値を上書きしません。断片が求めるのにラベルが違うことを言っている箇所は [cpt.label-edit/1](../schemas/cpt.label-edit-1.schema.json) の `conflicts` に返し、その分は人が解決します。書き込みはラベルのロックの内側でマージを計算するため、読んでからの変更を失いません。拡大の検査と監査は `label set` と同じです。
 
 `cpt config put` のリクエスト ([cpt.config-put/1](../schemas/cpt.config-put-1.schema.json)) は、全文 (`text`) のほか、edit 形 (`merge`: TOML 断片、`remove`: キーや配列の要素) を受け付けます。`cpt label edit` と同じマージで、ファイルのロックの内側で計算します。
 
@@ -84,6 +84,7 @@ hold           --reason
 intake         --every --file --name --text
 kit            --as --compartment --hash --publisher --to
 knowledge      --as
+label          --in
 matter         --reason
 memory         --about --file
 queue          --all --remember

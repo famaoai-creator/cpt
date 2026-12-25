@@ -131,6 +131,10 @@ hosts = ["example.co.jp", "github.com"]   # 行ける先（とそのサブドメ
 
 上の `cpt-browser` は、cpt が自分で起動するブラウザ（専用のプロファイル）を動かします。本人が普段使っている Chrome・Edge（そのサインインのまま）とつなぐには、拡張 [`projects/browser/extension/`](../../projects/browser/extension/) と、`cpt-browser` のもう2つの役割を使います。どちらも本人のものなので、self だけです。
 
+**自動設定**　本人用の `self`（`personal = true`）がある管理ツリーで `cpt-browser setup` を実行します。下記の接続定義・ラベルへの追加、拡張の配置、ホスト登録を行います。表示されたフォルダをブラウザに読み込むと、拡張との通信を自動確認します。`cpt ext status` で変更全体を確認し、承認する場合のみ `cpt ext accept` を実行してください。[更新・診断・解除の手順](../../projects/browser/README.md)も参照してください。
+
+**手動で設定する場合**
+
 1. 拡張を入れる：`chrome://extensions`（Edge は `edge://extensions`）で「デベロッパーモード」を入れ、「パッケージ化されていない拡張機能を読み込む」で `projects/browser/extension/` を選びます。表示される ID（a〜p の32文字）を控えます。拡張のフォルダを動かすと ID が変わり、2 をやり直すことになります。
 2. ブラウザに cpt を教える（本人が一度だけ。`cpt-browser` は上のとおり `cargo install` したもの）：
 

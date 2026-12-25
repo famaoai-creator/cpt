@@ -524,7 +524,12 @@ fn answer_watching(out: &Mutex<impl Write>) -> Result<(), String> {
 /// changes (looked at each `every`) and `mailbox_heartbeat` after 16 looks without one.
 /// The first signature is taken before the answer goes out: what comes after the answer
 /// differs from it, so it is told (taken later, it would be part of the first signature).
-fn watch<W: Write + Send + 'static>(out: &Arc<Mutex<W>>, every: Duration, mut signature: impl FnMut() -> String + Send + 'static) -> Result<(), String> {
+fn watch<W: Write + Send + 'static>(
+    out: &Arc<Mutex<W>>,
+    every: Duration,
+    mut probe: impl FnMut() -> Option<String> + Send + 'static,
+    mut signature: impl FnMut() -> String + Send + 'static,
+) -> Result<(), String> {
     let mut last = signature();
     answer_watching(out)?;
     let out = out.clone();
@@ -534,7 +539,9 @@ fn watch<W: Write + Send + 'static>(out: &Arc<Mutex<W>>, every: Duration, mut si
             std::thread::sleep(every);
             let now_sig = signature();
             ticks += 1;
-            let frame = if now_sig != last {
+            let frame = if let Some(token) = probe() {
+                json!({"type":"setup_probe","token":token})
+            } else if now_sig != last {
                 last = now_sig;
                 ticks = 0;
                 json!({ "ok": true, "type": "mailbox_hint" })
@@ -567,8 +574,26 @@ pub fn host(mb: Mailbox, inbox: PathBuf) -> Result<(), String> {
             } else {
                 watching = true;
                 let mb = mb.clone();
-                watch(&out, Duration::from_millis(1500), move || mb.signature())?;
+                let dir = mb.dir.clone();
+                let mut sent = None;
+                watch(
+                    &out,
+                    Duration::from_millis(1500),
+                    move || {
+                        let token = crate::setup::challenge(&dir)?;
+                        if sent.as_ref() == Some(&token) {
+                            return None;
+                        }
+                        sent = Some(token.clone());
+                        Some(token)
+                    },
+                    move || mb.signature(),
+                )?;
             }
+            continue;
+        }
+        if watching && m["type"] == "setup_ack" {
+            crate::setup::ack(&mb.dir, &m["token"]);
             continue;
         }
         if m["type"] == "keepalive" {
@@ -615,6 +640,10 @@ pub fn launcher(exe: &Path, mailbox: &Path, inbox: &Path) -> (String, String) {
     }
 }
 
+pub fn registry_keys() -> [String; 3] {
+    [r"Google\Chrome", r"Microsoft\Edge", "Chromium"].map(|browser| format!(r"HKCU\Software\{browser}\NativeMessagingHosts\{HOST_NAME}"))
+}
+
 /// Register the host: the launcher and manifest in `dir`, and each browser told where it is.
 pub fn install(dir: &Path, exe: &Path, mailbox: &Path, inbox: &Path, extension_id: &str) -> Result<Vec<String>, String> {
     for (what, p) in [("--dir", dir), ("--mailbox", mailbox), ("--inbox", inbox), ("this program", exe)] {
@@ -632,7 +661,7 @@ pub fn install(dir: &Path, exe: &Path, mailbox: &Path, inbox: &Path, extension_i
     }
     let (name, text) = launcher(exe, mailbox, inbox);
     let launch = dir.join(name);
-    std::fs::write(&launch, text).map_err(|e| format!("cannot write {}: {e}", launch.display()))?;
+    cpt_client::files::replace_private(&launch, text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", launch.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -643,10 +672,9 @@ pub fn install(dir: &Path, exe: &Path, mailbox: &Path, inbox: &Path, extension_i
     let mut done = vec![launch.display().to_string()];
     if cfg!(windows) {
         let file = dir.join(format!("{HOST_NAME}.json"));
-        std::fs::write(&file, &man_text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+        cpt_client::files::replace_private(&file, man_text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
         done.push(file.display().to_string());
-        for key in ["Google\\Chrome", "Microsoft\\Edge", "Chromium"] {
-            let k = format!("HKCU\\Software\\{key}\\NativeMessagingHosts\\{HOST_NAME}");
+        for k in registry_keys() {
             let st = std::process::Command::new("reg")
                 .args(["add", &k, "/ve", "/t", "REG_SZ", "/d"])
                 .arg(&file)
@@ -667,7 +695,7 @@ pub fn install(dir: &Path, exe: &Path, mailbox: &Path, inbox: &Path, extension_i
             }
             std::fs::create_dir_all(&d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
             let file = d.join(format!("{HOST_NAME}.json"));
-            std::fs::write(&file, &man_text).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+            cpt_client::files::replace_private(&file, man_text.as_bytes()).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
             done.push(file.display().to_string());
         }
         if done.len() == 1 {
@@ -682,8 +710,7 @@ pub fn install(dir: &Path, exe: &Path, mailbox: &Path, inbox: &Path, extension_i
 pub fn uninstall() -> Result<Vec<String>, String> {
     let mut done = Vec::new();
     if cfg!(windows) {
-        for key in ["Google\\Chrome", "Microsoft\\Edge", "Chromium"] {
-            let k = format!("HKCU\\Software\\{key}\\NativeMessagingHosts\\{HOST_NAME}");
+        for k in registry_keys() {
             let st = std::process::Command::new("reg")
                 .args(["delete", &k, "/f"])
                 .stdout(std::process::Stdio::null())
@@ -1017,7 +1044,7 @@ mod tests {
             }
             mailbox.lock().unwrap().clone()
         };
-        watch(&out, Duration::from_millis(5), signature).unwrap();
+        watch(&out, Duration::from_millis(5), || None, signature).unwrap();
         let until = std::time::Instant::now() + Duration::from_secs(20);
         while frames.lock().unwrap().len() < 2 && std::time::Instant::now() < until {
             std::thread::sleep(Duration::from_millis(5));

@@ -10,6 +10,27 @@
       "type": "list",
       "items": [
         {
+          "title": "本人のブラウザを接続",
+          "subtitle": "管理ツリーの端末で設定し、拡張を読み込んでください。",
+          "actions": [
+            {
+              "kind": "copy",
+              "label": "初期設定をコピー",
+              "text": "cpt-browser setup"
+            },
+            {
+              "kind": "copy",
+              "label": "接続診断をコピー",
+              "text": "cpt-browser doctor"
+            },
+            {
+              "kind": "copy",
+              "label": "修復をコピー",
+              "text": "cpt-browser repair"
+            }
+          ]
+        },
+        {
           "title": "専用ブラウザを起動",
           "subtitle": "cpt-browser --profile \"$PROFILE_DIR\" --out \"$OUT_DIR\"",
           "actions": [

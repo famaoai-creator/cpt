@@ -273,3 +273,25 @@ fn every_kits_label_fragment_merges_cleanly() {
     }
     assert!(checked >= 10, "the kits of the repository are checked ({checked})");
 }
+
+#[test]
+fn a_request_file_keeps_the_same_gate_and_size_limit() {
+    let t = tree();
+    let file = t.root.join("edit.json");
+    let run = |grant: Option<String>| {
+        let mut c = t.cpt("");
+        c.args(["label", "edit", "company-a", "--in"]).arg(&file).stdin(Stdio::null());
+        if let Some(token) = grant {
+            c.env("CPT_CONSOLE_GRANT", token);
+        }
+        c.output().unwrap()
+    };
+    fs::write(&file, json!({"merge":"[intake.mail]\nkind = \"drop\"\n"}).to_string()).unwrap();
+    let refused = run(None);
+    assert!(!refused.status.success() && !label(&t).contains("intake"));
+    let token = plant(&t);
+    assert_eq!(out(&run(Some(token.clone())))["changed"], true);
+    fs::write(&file, vec![b' '; (1 << 20) + 1]).unwrap();
+    let oversized = run(Some(token));
+    assert!(!oversized.status.success() && String::from_utf8_lossy(&oversized.stderr).contains("1 MiB"));
+}

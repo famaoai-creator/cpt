@@ -658,6 +658,16 @@ impl Cpt {
         self.send_bounded(args, request, schema, MAX_ANSWER)
     }
 
+    /// Submit an edit without replacing the operator's terminal with a pipe.
+    /// A non-interactive caller still needs the usual delegation.
+    pub fn label_edit(&self, compartment: &str, request: &Value) -> Result<Value, Error> {
+        use std::io::IsTerminal;
+        let args = ["label", "edit", compartment];
+        let answer =
+            if std::io::stdin().is_terminal() { self.at_terminal(&args, request, "cpt.label-edit/1")? } else { self.send(&args, request, "cpt.label-edit/1")? };
+        Ok(answer.value)
+    }
+
     /// Run `cpt <args> --in <file>` with this process's terminal: the person may be asked.
     fn at_terminal(&self, args: &[&str], request: &Value, schema: &str) -> Result<Answer, Error> {
         let dir = std::env::temp_dir();
