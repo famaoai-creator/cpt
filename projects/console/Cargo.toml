@@ -16,7 +16,7 @@ path = "src/main.rs"
 cpt-client = { path = "../../crates/cpt-client" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
-toml = "0.8"
+toml = "1.2"
 toml_edit = "0.22"
 
 [dev-dependencies]

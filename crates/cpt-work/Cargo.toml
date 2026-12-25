@@ -12,4 +12,4 @@ cpt-client = { path = "../cpt-client" }
 cpt-core = { path = "../cpt-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-toml = "0.8"
+toml = "1.2"
