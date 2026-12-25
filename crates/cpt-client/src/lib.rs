@@ -206,7 +206,7 @@ pub fn hex(bytes: impl AsRef<[u8]>) -> String {
 /// `len` random bytes from the operating system.
 pub fn random_bytes(len: usize) -> Result<Vec<u8>, String> {
     let mut bytes = vec![0u8; len];
-    getrandom::getrandom(&mut bytes).map_err(|e| format!("no randomness: {e}"))?;
+    getrandom::fill(&mut bytes).map_err(|e| format!("no randomness: {e}"))?;
     Ok(bytes)
 }
 
