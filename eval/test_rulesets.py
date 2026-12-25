@@ -90,6 +90,13 @@ class Rulesets(unittest.TestCase):
             missing = [c for c in checks if c not in names]
             self.assertEqual(missing, [], f"{path.name}: required checks with no job in ci.yml")
 
+    def test_ci_cancels_superseded_runs_of_the_same_pr_or_branch(self):
+        block = """concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+"""
+        self.assertIn(block, CI.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
