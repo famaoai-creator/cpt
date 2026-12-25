@@ -61,8 +61,12 @@ pub fn of_path_in(index: &crate::index::Index, path: &Path) -> Result<Origin, St
 /// it: as [`of_path`], but a release counts only when it was of those bytes, not of what the
 /// file holds by the time this is asked (it may have been rewritten and released since).
 pub fn of_content(root: &Path, path: &Path, content: &str) -> Result<Origin, String> {
+    of_content_in(&*crate::index::load(root)?, path, content)
+}
+
+pub(crate) fn of_content_in(index: &crate::index::Index, path: &Path, content: &str) -> Result<Origin, String> {
     let mut out = Origin::new();
-    for (p, origin, released) in crate::index::load(root)?.files_under(&path.to_string_lossy())? {
+    for (p, origin, released) in index.files_under(&path.to_string_lossy())? {
         if Path::new(p.as_str()) == path && released.as_deref() != Some(content) {
             out.extend(origin.iter().cloned());
         }

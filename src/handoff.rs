@@ -300,6 +300,30 @@ pub fn waiting_with(root: &Path, state: &Path, only: Option<&CompartmentId>, pol
     Ok(out)
 }
 
+/// Shared work list projection. The CLI qualifies the local id across compartments.
+pub fn work_summary(w: &Work, waiting: &[Waiting], limited: Option<&str>) -> Value {
+    let c = &w.compartment;
+    let standing = w.standing();
+    // What keeps a turn that would start by itself from starting now.
+    let review_failed = standing == work::Standing::Delivered && w.advice.as_ref().is_some_and(|a| a["error"].is_string());
+    let mut waits =
+        waiting.iter().find(|x| x.compartment == c.as_str() && x.work == w.id).map(|x| json!({ "daily": x.daily, "used": x.used, "again": x.again }));
+    if let Some(until) = limited.as_ref().filter(|_| standing == work::Standing::Due || review_failed) {
+        waits.get_or_insert_with(|| json!({}))["limited_until"] = json!(until);
+    }
+    json!({
+        "id": w.id, "compartment": c, "work": w.id, "status": w.status, "stands": standing.word(), "goal": w.goal,
+        "recipe": w.from.as_ref().map(|f| f.recipe.clone()), "round": w.handoffs, "rounds": w.from.as_ref().map(|f| f.rounds),
+        "advice": w.advice.as_ref().map(|a| a["verdict"].clone()), "last_error": w.last_error,
+        "why": w.matter_ended,
+        // What the reviewer still wants of a work whose rounds ran out, so the person can
+        // give it rounds or finish it.
+        "wants": w.rework_note.as_deref().filter(|_| w.rounds_spent()).map(|n| cpt_client::clip(n, 600)),
+        "waits": waits,
+        "next": w.next_action(),
+    })
+}
+
 /// What a run does for one work.
 enum Job {
     /// Hand it to the agent of this role.

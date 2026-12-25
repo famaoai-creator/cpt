@@ -1,0 +1,355 @@
+//! Read-only projections of live state. Suggestions confer no authority.
+use super::{pretty, ExternalServer, Live, MAX_PERCEIVE_OUTPUT_BYTES};
+use crate::{agenda, handoff, ledger, origin::Origin, work};
+use cpt_core::expiry::Phase;
+use serde_json::{json, Value};
+
+const PREVIEW: usize = 5;
+const PAGE_MAX: usize = 100;
+const QUERY_BYTES: usize = 256;
+
+pub(super) fn work_id(args: &Value) -> Result<&str, String> {
+    args["id"].as_str().filter(|id| crate::name::id_ok(id)).ok_or_else(|| "use a local work id such as w1".into())
+}
+
+fn preview_goal(row: &mut Value, w: &work::Work) {
+    let goal = cpt_client::clip(&w.goal, 320);
+    if goal != w.goal {
+        row["goal_truncated"] = json!(true);
+    }
+    row["goal"] = json!(goal);
+}
+
+pub(super) fn compact_option() -> Value {
+    json!({"type":"boolean","description":"Omit repeated metadata. Keep work evidence and next action on resume."})
+}
+
+pub(super) fn filters() -> Value {
+    json!({
+        "query":{"type":"string","description":"Case-insensitive substring of goal or local id, up to 256 UTF-8 bytes.","maxLength":QUERY_BYTES},
+        "status":{"type":"string","enum":work::Standing::ALL.map(work::Standing::word)},
+        "limit":{"type":"integer","minimum":1,"maximum":PAGE_MAX},
+        "offset":{"type":"integer","minimum":0,"maximum":u32::MAX},
+        "compact":compact_option()
+    })
+}
+
+struct Filter {
+    query: Option<String>,
+    status: Option<work::Standing>,
+    limit: usize,
+    offset: usize,
+}
+
+impl Filter {
+    fn parse(args: &Value, default_limit: usize) -> Result<Self, String> {
+        let query = args
+            .get("query")
+            .map(|v| {
+                let q = v.as_str().ok_or("query must be text")?;
+                if q.len() > QUERY_BYTES || !crate::name::line_ok(q, QUERY_BYTES) {
+                    return Err(format!("query must be one nonempty line of at most {QUERY_BYTES} bytes"));
+                }
+                Ok(q.trim().to_lowercase())
+            })
+            .transpose()?;
+        let status = args.get("status").map(|v| work::Standing::ALL.into_iter().find(|s| v == s.word()).ok_or("invalid work status")).transpose()?;
+        let number = |key: &str| {
+            args.get(key).map(|v| v.as_u64().and_then(|n| u32::try_from(n).ok()).map(|n| n as usize).ok_or_else(|| format!("invalid {key}"))).transpose()
+        };
+        let limit = number("limit")?;
+        if limit.is_some_and(|n| !(1..=PAGE_MAX).contains(&n)) {
+            return Err(format!("limit must be 1 through {PAGE_MAX}"));
+        }
+        Ok(Self { query, status, limit: limit.unwrap_or(default_limit), offset: number("offset")?.unwrap_or(0) })
+    }
+
+    fn matches(&self, w: &work::Work) -> bool {
+        self.status.is_none_or(|s| w.standing().matches(s.word()))
+            && self.query.as_ref().is_none_or(|q| w.id.to_lowercase().contains(q) || w.goal.to_lowercase().contains(q))
+    }
+}
+
+fn needs_verification(w: &work::Work) -> bool {
+    w.status == work::Status::Open && w.criteria.iter().any(|c| matches!(c, work::Criterion::Artifact(_)))
+}
+
+// Recorded only on the current request, at the check that refused it.
+// Never derive recovery actions from user-controlled error strings.
+#[derive(Clone, Copy)]
+pub(super) enum Recovery {
+    Inspect,
+    Egress,
+    ReadOnly,
+    Held,
+    Mode,
+    Phase,
+    CheckWork,
+    TooLarge,
+    Unavailable,
+}
+
+impl Recovery {
+    pub(super) fn details(self, tool: Option<&str>) -> Value {
+        let kind = match self {
+            Self::Inspect => "tool_error",
+            Self::Egress => "egress_denied",
+            Self::ReadOnly => "read_only_role",
+            Self::Held => "held",
+            Self::Mode => "mode_denied",
+            Self::Phase => "phase_denied",
+            Self::TooLarge => "response_too_large",
+            Self::CheckWork => "check_work",
+            Self::Unavailable => "scope_unavailable",
+        };
+        json!({"kind":kind,"retryable":false,"recovery":tool.map(|t| json!({"tool":t}))})
+    }
+}
+
+impl ExternalServer {
+    pub(super) fn recovery(&self, live: &Live, name: &str, args: &Value) -> Value {
+        let recovery = live.recovery.get();
+        if matches!(recovery, Recovery::TooLarge) {
+            let mut error = recovery.details(None);
+            if matches!(name, "work_list" | "briefing") {
+                let mut options = json!({"compact":true,"limit":args["limit"].as_u64().unwrap_or(5).min(5)});
+                for key in ["query", "status", "offset"] {
+                    if let Some(v) = args.get(key) {
+                        options[key] = v.clone();
+                    }
+                }
+                error["recovery"] = json!({"tool":name,"arguments":options});
+            } else if name == "resume" {
+                error["recovery"] = json!({"tool":"work_show","arguments":{"id":args["id"]}});
+            }
+            return error;
+        }
+        let tool = match recovery {
+            Recovery::Egress
+                if live.grant.mode.allows_delegate()
+                    && self.hold_reason(live).is_ok_and(|h| h.is_none())
+                    && self.delegate_llms(live, live.grant.role.as_deref()).is_ok_and(|l| !l.is_empty()) =>
+            {
+                Some("delegate")
+            }
+            Recovery::CheckWork
+                if crate::external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, &Origin::new())
+                    .is_ok() =>
+            {
+                Some("resume")
+            }
+            Recovery::Inspect | Recovery::Unavailable | Recovery::Phase | Recovery::TooLarge => None,
+            _ => Some("scope_status"),
+        };
+        let mut error = recovery.details(tool);
+        if tool == Some("resume") {
+            error["recovery"]["arguments"] = json!({"id":args["id"],"compact":true});
+        }
+        error
+    }
+
+    // Work detail, delivery diagnostics and hashes all reveal artifact information.
+    // Use one index snapshot per check, including previously recorded fingerprints.
+    pub(super) fn work_origins(&self, live: &Live, name: &str, w: &work::Work, new_hash: Option<(usize, &str)>) -> Result<Origin, String> {
+        let mut origins = Origin::new();
+        if w.criteria.iter().any(|c| matches!(c, work::Criterion::Artifact(_))) {
+            let index = crate::index::load(&live.grant.root)?;
+            for (i, criterion) in w.criteria.iter().enumerate() {
+                let work::Criterion::Artifact(path) = criterion else { continue };
+                origins.extend(crate::origin::of_path_in(&index, path)?);
+                let stored = w.evidence.get(&i).and_then(|ev| ev.sha256.as_deref());
+                let current = new_hash.filter(|(n, _)| *n == i).map(|(_, hash)| hash);
+                for hash in stored.into_iter().chain(current.filter(|h| Some(*h) != stored)) {
+                    origins.extend(crate::origin::of_content_in(&index, path, hash)?);
+                }
+            }
+            self.require_egress(live, name, &origins)?;
+        }
+        Ok(origins)
+    }
+
+    pub(super) fn work_view(&self, live: &Live, phase: Phase, name: &str, args: &Value) -> Result<String, String> {
+        self.require_egress(live, name, &Origin::new())?;
+        let root = &live.grant.root;
+        let c = &live.grant.compartment;
+        if !args.is_null() && !args.is_object() {
+            return Err("expected an arguments object".into());
+        }
+        let selected = if name == "resume" { Some(work_id(args)?) } else { None };
+        let compact = args.get("compact").map(|v| v.as_bool().ok_or("compact must be boolean")).transpose()?.unwrap_or(false);
+        let filter = Filter::parse(args, if name == "briefing" { PREVIEW } else { usize::MAX })?;
+        let index = crate::index::load(root)?;
+        let selection = if let Some(id) = selected {
+            Some((vec![id.to_owned()], 0))
+        } else if let Some(query) = &filter.query {
+            index.work_candidates(c.as_str(), query)?
+        } else {
+            None
+        };
+        let skipped = selection.as_ref().map_or(0, |(_, n)| *n);
+        let works = work::load_selected(&index, c, selection.as_ref().map(|(ids, _)| ids.as_slice()))?;
+        let now = crate::clock::now_unix();
+        // A single history can omit another Work's compartment-wide limit.
+        // Search skips only untouched opens, which cannot carry a limit.
+        let limited = if !compact && selected.is_some() && works.values().any(|w| w.due || w.advice.is_some()) {
+            handoff::limited_until(&work::load_selected(&index, c, None)?, now)
+        } else {
+            handoff::limited_until(&works, now)
+        };
+        drop(index);
+        let waiting = if !compact && works.values().any(|w| w.due) {
+            self.config_dir
+                .as_deref()
+                .map(crate::autonomy::load)
+                .transpose()
+                .and_then(|policy| handoff::waiting_with(root, &self.state_dir, Some(c), &policy.unwrap_or_default(), now))
+                .ok()
+        } else {
+            Some(Vec::new())
+        };
+        let scope = self.scope(live, phase, compact || name == "work_list")?;
+        let blocked = !scope["held"].is_null() || scope["read_only_role"] == true;
+        let summary = |w: &work::Work| {
+            let mut row = handoff::work_summary(w, waiting.as_deref().unwrap_or_default(), limited.as_deref());
+            let check = needs_verification(w);
+            row["evidence_status"] = json!(if check { "unchecked" } else { "not_applicable" });
+            // A recorded fingerprint alone cannot establish that a file is still current.
+            if check && w.from.is_none() && w.matter_ended.is_none() && w.pending_artifact().is_none() {
+                row["next"] = json!(format!("cpt work show {} (verify evidence before delivery)", w.id));
+            }
+            if blocked {
+                row["next"] = Value::String(String::new());
+            }
+            row["daily_wait_known"] = json!(waiting.is_some());
+            row
+        };
+        let list_row = |w: &work::Work| {
+            if compact {
+                let mut row = json!({"id":w.id,"stands":w.standing().word(),"status":w.status,
+                    "evidence_status":if needs_verification(w) {"unchecked"} else {"not_applicable"}});
+                preview_goal(&mut row, w);
+                row
+            } else {
+                summary(w)
+            }
+        };
+        if name == "work_list" {
+            // Stop at the first row that cannot fit, even for a legacy unpaged request.
+            let mut text = String::from("[");
+            for w in works.values().filter(|w| filter.matches(w)).skip(filter.offset).take(filter.limit) {
+                let row = list_row(w);
+                let encoded = if compact { row.to_string() } else { pretty(&row) };
+                if text.len() > 1 {
+                    text.push(',');
+                }
+                if text.len() + encoded.len() + 1 > MAX_PERCEIVE_OUTPUT_BYTES {
+                    live.recovery.set(Recovery::TooLarge);
+                    return Err("work list exceeds 256 KiB; request a compact page with limit and offset".into());
+                }
+                text.push_str(&encoded);
+            }
+            text.push(']');
+            self.audit(live, name, "read", true, None, json!({}))?;
+            return Ok(text);
+        }
+        let origins;
+        let result = if let Some(id) = selected {
+            let w = works.get(id).ok_or("no such work in this compartment")?;
+            origins = self.work_origins(live, name, w, None)?;
+            let gaps = if w.status == work::Status::Open { work::indexed_artifact_gaps(w) } else { vec![] };
+            let action = self.next_step(live, w, &scope, &gaps)?;
+            let evidence_status = if !needs_verification(w) {
+                "not_applicable"
+            } else if gaps.is_empty() {
+                "verified"
+            } else {
+                "gaps"
+            };
+            let mut result = json!({"scope":scope,"work":w,
+                "artifact_gaps":gaps.iter().map(|(_,s)|s).collect::<Vec<_>>(),
+                "evidence_status":evidence_status,"next_action":action});
+            if !compact {
+                let mut row = summary(w);
+                row["evidence_status"] = json!(evidence_status);
+                if evidence_status == "verified" && result["next_action"]["executable"] == true {
+                    row["next"] = json!(w.next_action());
+                }
+                if result["next_action"]["executable"] == false {
+                    row["next"] = Value::String(String::new());
+                }
+                result["summary"] = row;
+            }
+            result
+        } else {
+            let issues = ledger::issues(root, c, None, ledger::View::default())?;
+            origins = issues.iter().flat_map(|i| i.carries.iter().cloned()).collect();
+            self.require_egress(live, name, &origins)?;
+            let pending: Vec<_> = issues.iter().filter(|i| matches!(i.state.as_str(), "open" | "proposed" | "reopened")).collect();
+            let items = agenda::list(root, Some(std::slice::from_ref(c)), &agenda::Window { compartments: None, from: None, to: None, closed: false })?;
+            let mut active: Vec<_> =
+                works.values().filter(|w| matches!(w.status, work::Status::Open | work::Status::Delivered) && w.matter_ended.is_none()).collect();
+            let active_count = active.len() + skipped;
+            active.retain(|w| filter.matches(w));
+            active.sort_by_key(|w| std::cmp::Reverse(w.opened_seq()));
+            let preview: Vec<_> = active
+                .iter()
+                .skip(filter.offset)
+                .take(filter.limit)
+                .map(|w| {
+                    let mut row = list_row(w);
+                    if !compact {
+                        preview_goal(&mut row, w);
+                    }
+                    if !compact || w.last_error.is_some() {
+                        row["last_error"] = json!(w.last_error.as_deref().map(|e| cpt_client::clip(e, 320)));
+                    }
+                    row["resume"] = json!({"tool":"resume","arguments":{"id":w.id}});
+                    if compact {
+                        row["resume"]["arguments"]["compact"] = json!(true);
+                    }
+                    row
+                })
+                .collect();
+            let end = filter.offset.saturating_add(preview.len());
+            json!({"scope":scope, "active_count":active_count,"active":preview,
+                "matched_count":active.len(),"next_offset":(end<active.len()).then_some(end),
+                "pending_count":pending.len(),"pending_decisions":pending.iter().take(PREVIEW).map(|i|json!({"case":i.case,"issue":i.issue,"state":i.state,"title":cpt_client::clip(&i.title,200)})).collect::<Vec<_>>(),
+                "agenda_count":items.len(),"agenda":items.iter().take(PREVIEW).map(|i|json!({"id":i.id,"start":i.start,"title":i.title})).collect::<Vec<_>>()})
+        };
+        let text = if compact { result.to_string() } else { pretty(&result) };
+        if text.len() > MAX_PERCEIVE_OUTPUT_BYTES {
+            live.recovery.set(Recovery::TooLarge);
+            return Err("work view exceeds 256 KiB; use a smaller page or work_show".into());
+        }
+        self.audit(live, name, "read", true, None, json!({"work":selected,"derived_from":origins}))?;
+        Ok(text)
+    }
+
+    fn next_step(&self, live: &Live, w: &work::Work, scope: &Value, gaps: &[(usize, String)]) -> Result<Value, String> {
+        use work::Status;
+        Ok(match w.status {
+            Status::Accepted | Status::Rejected => json!({"kind":"finished","executable":false}),
+            _ if w.matter_ended.is_some() => json!({"kind":"matter_ended","executable":false}),
+            _ if !scope["held"].is_null() => json!({"kind":"held","executable":false}),
+            Status::Delivered => json!({"kind":"review","actor":"person_or_rule","executable":false}),
+            Status::Open if scope["read_only_role"] == true => json!({"kind":"read_only_role","executable":false}),
+            Status::Open if w.from.is_some() => json!({"kind":"handoff","executable":false}),
+            Status::Open => {
+                if let Some((i, _)) = gaps.first() {
+                    let work::Criterion::Artifact(path) = &w.criteria[*i] else { return Err("invalid artifact criterion".into()) };
+                    if !self.role_allows_write(live, path)? {
+                        json!({"kind":"path_denied","executable":false})
+                    } else if matches!(path.try_exists(), Ok(false)) {
+                        json!({"kind":"create_artifact","criterion":i,"executable":false})
+                    } else if work::open_artifact(path).is_err() {
+                        json!({"kind":"artifact_unavailable","criterion":i,"executable":false})
+                    } else {
+                        json!({"kind":"evidence","tool":"work_evidence","arguments":{"id":w.id,"criterion":i},"executable":true})
+                    }
+                } else {
+                    json!({"kind":"deliver","tool":"work_deliver","arguments":{"id":w.id},"executable":true})
+                }
+            }
+        })
+    }
+}

@@ -36,7 +36,14 @@ pub fn actor(person: bool, run: Option<&str>) -> String {
 pub fn load(root: &Path, compartment: &CompartmentId) -> Result<BTreeMap<String, Work>, String> {
     // The index checks each line it takes in against the chain.
     let index = crate::index::load(root)?;
-    let mut works = load_at(&index, compartment, index.lines())?;
+    load_selected(&index, compartment, None)
+}
+
+pub(crate) fn load_selected(index: &crate::index::Index, compartment: &CompartmentId, ids: Option<&[String]>) -> Result<BTreeMap<String, Work>, String> {
+    let mut works = match ids {
+        Some(ids) => cpt_work::work::fold(compartment, index.work_events(compartment.as_str(), ids)?)?,
+        None => load_at(index, compartment, index.lines())?,
+    };
     // A work of a matter that ended waits for nobody: read with the matters of the same
     // index, so no handoff sees the work without its matter's end. Nothing is recorded:
     // the work's own rows, its evidence and its files are as they were.
@@ -196,8 +203,11 @@ fn open_record(
     }
     // One artifact, one Work under way: an agent asked to do Work w1 does not open w2 for
     // the same files, which would leave the person two reviews of one thing.
-    if let Some((w, path)) =
-        works.values().filter(|_| by.starts_with("agent:")).filter(|w| matches!(w.status, Status::Open | Status::Delivered)).find_map(|w| {
+    if let Some((w, path)) = works
+        .values()
+        .filter(|_| by.starts_with("agent:") || by.starts_with("external:"))
+        .filter(|w| matches!(w.status, Status::Open | Status::Delivered))
+        .find_map(|w| {
             checked.iter().find_map(|c| match c {
                 Criterion::Artifact(path) if w.criteria.contains(c) => Some((w.id.clone(), path.clone())),
                 _ => None,
@@ -355,7 +365,10 @@ pub fn handoff(p: &Place, id: &str, h: &Handed, by: &str) -> Result<(), String> 
 }
 
 fn get(p: &Place, id: &str) -> Result<Work, crate::CptError> {
-    load(&p.root, &p.compartment)?.remove(id).ok_or_else(|| crate::CptError::not_found(format!("no work {id} in compartment '{}'", p.compartment)))
+    let index = crate::index::load(&p.root)?;
+    load_selected(&index, &p.compartment, Some(&[id.to_owned()]))?
+        .remove(id)
+        .ok_or_else(|| crate::CptError::not_found(format!("no work {id} in compartment '{}'", p.compartment)))
 }
 
 /// The bytes of an artifact, read only where it was named: a link, or a folder on the way
@@ -397,6 +410,18 @@ pub fn fingerprint_artifact(path: &Path) -> Result<(String, u64), String> {
 
 /// Evidence for an artifact: cpt hashes the file itself; the caller only names it.
 pub fn evidence(p: &Place, id: &str, criterion: usize, note: &str, by: &str) -> Result<Evidence, String> {
+    evidence_checked(p, id, criterion, note, by, |_, _| Ok(()))
+}
+
+/// Check disclosure of the exact fingerprint before recording it.
+pub(crate) fn evidence_checked(
+    p: &Place,
+    id: &str,
+    criterion: usize,
+    note: &str,
+    by: &str,
+    check: impl FnOnce(&Work, &Evidence) -> Result<(), String>,
+) -> Result<Evidence, String> {
     // Checked and written under the work's lock: no verdict comes in between.
     let _acceptance = lock_acceptance(p, id)?;
     let w = get(p, id)?;
@@ -411,16 +436,22 @@ pub fn evidence(p: &Place, id: &str, criterion: usize, note: &str, by: &str) -> 
         Some(_) => return Err("only artifact criteria take evidence before review; checks and questions are settled by the reviewer".into()),
         None => return Err(format!("{id} has no criterion {criterion}")),
     };
+    check(&w, &ev)?;
     append(&p.root, &p.compartment, id, "evidence", by, json!({ "criterion": criterion, "result": ev, "note": note }))?;
     Ok(ev)
 }
 
 /// Mark the work ready for review: every artifact needs evidence that still matches.
 pub fn deliver(p: &Place, id: &str, note: &str, by: &str) -> Result<(), String> {
+    deliver_checked(p, id, note, by, |_| Ok(()))
+}
+
+pub(crate) fn deliver_checked(p: &Place, id: &str, note: &str, by: &str, check: impl FnOnce(&Work) -> Result<(), String>) -> Result<(), String> {
     // Checked and written under the work's lock: a deliver that read `open` before a
     // verdict does not land after it (an accepted work would read as delivered again).
     let _acceptance = lock_acceptance(p, id)?;
     let w = get(p, id)?;
+    check(&w)?;
     if w.status != Status::Open {
         return Err(format!("{id} is {:?}, not open", w.status).to_lowercase());
     }
@@ -433,6 +464,10 @@ pub fn deliver(p: &Place, id: &str, note: &str, by: &str) -> Result<(), String> 
 
 /// Artifacts without evidence, or changed since.
 pub fn artifact_gaps(w: &Work) -> Vec<String> {
+    indexed_artifact_gaps(w).into_iter().map(|(_, reason)| reason).collect()
+}
+
+pub(crate) fn indexed_artifact_gaps(w: &Work) -> Vec<(usize, String)> {
     let mut gaps = Vec::new();
     for (i, c) in w.criteria.iter().enumerate() {
         let Criterion::Artifact(path) = c else { continue };
@@ -440,10 +475,10 @@ pub fn artifact_gaps(w: &Work) -> Vec<String> {
             Some(Evidence { ok: true, sha256: Some(h), .. }) => {
                 let now = fingerprint_artifact(path).map(|(hash, _)| hash).ok();
                 if now.as_deref() != Some(h.as_str()) {
-                    gaps.push(format!("criterion {i}: {} changed since its evidence", path.display()));
+                    gaps.push((i, format!("criterion {i}: {} changed since its evidence", path.display())));
                 }
             }
-            _ => gaps.push(format!("criterion {i}: no evidence for {}", path.display())),
+            _ => gaps.push((i, format!("criterion {i}: no evidence for {}", path.display()))),
         }
     }
     gaps

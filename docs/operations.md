@@ -13,6 +13,10 @@ If you already know what you want done, start with `cpt do` ([Start from what yo
 3. Restrict [`allow`](reference/network.md#allow) to needed connections, check [isolation limits](reference/agents.md#limits), and start work via [`cpt run`](reference/agents.md#run).
 4. Before delegating decisions, review [autonomy rules and controls](reference/autonomy.md#policy) and start in `shadow` mode.
 
+## External work sessions
+
+With a scoped external MCP connection, start with [`briefing`](changes/external-work-briefing.md) when listed. Use [search and compact views](changes/external-work-search-and-holds.md) to find a task by goal. With a known id, go straight to `resume({"id":"w1","compact":true})` to check evidence and the next step. If an action returns `held`, stop and recheck after the hold is lifted. A delivered item still awaits independent review. For oversized responses, use the [recovery arguments](changes/external-work-detail-checks.md) to request a smaller page. Confirm the full goal before acting on a truncated preview. Use `scope_status` for connection diagnostics.
+
 ## Daily Checks
 
 | Question | First command | Reference |

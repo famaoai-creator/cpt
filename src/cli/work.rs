@@ -266,24 +266,9 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
             if status.is_some_and(|s| !standing.matches(s)) {
                 continue;
             }
-            // What keeps a turn that would start by itself from starting now.
-            let review_failed = standing == cpt::work::Standing::Delivered && w.advice.as_ref().is_some_and(|a| a["error"].is_string());
-            let mut waits =
-                waiting.iter().find(|x| x.compartment == c.as_str() && x.work == w.id).map(|x| json!({ "daily": x.daily, "used": x.used, "again": x.again }));
-            if let Some(until) = limited.as_ref().filter(|_| standing == cpt::work::Standing::Due || review_failed) {
-                waits.get_or_insert_with(|| json!({}))["limited_until"] = json!(until);
-            }
-            items.push(json!({
-                "id": format!("{c}:{}", w.id), "compartment": c, "work": w.id, "status": w.status, "stands": standing.word(), "goal": w.goal,
-                "recipe": w.from.as_ref().map(|f| f.recipe.clone()), "round": w.handoffs, "rounds": w.from.as_ref().map(|f| f.rounds),
-                "advice": w.advice.as_ref().map(|a| a["verdict"].clone()), "last_error": w.last_error,
-                "why": w.matter_ended,
-                // What the reviewer still wants of a work whose rounds ran out, so the person can
-                // give it rounds or finish it.
-                "wants": w.rework_note.as_deref().filter(|_| w.rounds_spent()).map(|n| cpt_client::clip(n, 600)),
-                "waits": waits,
-                "next": w.next_action(),
-            }));
+            let mut row = cpt::handoff::work_summary(w, &waiting, limited.as_deref());
+            row["id"] = json!(format!("{c}:{}", w.id));
+            items.push(row);
         }
     }
     print_json("cpt.work-list/2", &json!(items));

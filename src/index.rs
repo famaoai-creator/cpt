@@ -38,7 +38,7 @@ const LOCK: &str = "index.lock";
 /// The JSON index of earlier versions: taken in once, then removed.
 const LEGACY: &str = "index.json";
 /// Bumped when what the index holds changes: an index of another version is rebuilt.
-const VERSION: u32 = 6;
+const VERSION: u32 = 7;
 /// The version of the JSON index a legacy file or copy may have.
 const LEGACY_VERSION: u32 = 2;
 
@@ -231,6 +231,8 @@ CREATE TABLE IF NOT EXISTS recipe_adoptions (seq INTEGER PRIMARY KEY, compartmen
 CREATE INDEX IF NOT EXISTS recipe_adoptions_by_scope ON recipe_adoptions(compartment, recipe, seq);
 CREATE INDEX IF NOT EXISTS works_source_reference ON works(json_extract(line, '$.source.reference'))
 WHERE json_extract(line, '$.event') = 'open' AND json_extract(line, '$.source.reference') IS NOT NULL;
+CREATE INDEX IF NOT EXISTS works_by_id ON works(compartment, json_extract(line, '$.work'), seq,
+    json_extract(line, '$.event'), json_extract(line, '$.by'), json_extract(line, '$.goal'));
 CREATE INDEX IF NOT EXISTS works_acceptance ON works(compartment, json_extract(line, '$.work'), seq)
 WHERE json_extract(line, '$.event') IN ('verdict', 'retract');
 ";
@@ -966,6 +968,60 @@ impl Index {
             let mut s = c.prepare_cached("SELECT line FROM agenda WHERE compartment = ?1 ORDER BY seq").map_err(sql)?;
             let rows = s.query_map([compartment], |r| r.get::<_, String>(0)).map_err(sql)?;
             rows.map(|r| r.map_err(sql).and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))).collect()
+        })
+    }
+
+    pub(crate) fn work_events(&self, compartment: &str, ids: &[String]) -> Result<Vec<Value>, String> {
+        let cutoff = self.lines();
+        self.with(|c| {
+            let mut s =
+                c.prepare_cached("SELECT line FROM works WHERE compartment=?1 AND json_extract(line, '$.work')=?2 AND seq<?3 ORDER BY seq").map_err(sql)?;
+            let mut events = Vec::new();
+            // Work histories are independent. Only the order within an id matters.
+            for id in ids {
+                let mut rows = s.query(params![compartment, id, cutoff]).map_err(sql)?;
+                while let Some(row) = rows.next().map_err(sql)? {
+                    events
+                        .push(serde_json::from_str(&row.get::<_, String>(0).map_err(sql)?).map_err(|e| format!("invalid work event in the audit index: {e}"))?);
+                }
+            }
+            Ok(events)
+        })
+    }
+
+    /// Return a small replay set and the number of known active nonmatches.
+    /// A group with multiple events always goes through the regular fold, so
+    /// the metadata columns are only consulted for single-row groups.
+    pub(crate) fn work_candidates(&self, compartment: &str, query: &str) -> Result<Option<(Vec<String>, usize)>, String> {
+        let cutoff = self.lines();
+        self.with(|c| {
+            let mut s = c
+                .prepare_cached(
+                    "SELECT json_extract(line, '$.work'), count(*), json_extract(line, '$.event'),
+                json_extract(line, '$.by'), json_extract(line, '$.goal') FROM works INDEXED BY works_by_id
+                WHERE compartment=?1 AND seq<?2 GROUP BY json_extract(line, '$.work')",
+                )
+                .map_err(sql)?;
+            let mut rows = s.query(params![compartment, cutoff]).map_err(sql)?;
+            let mut ids = Vec::new();
+            let mut skipped = 0;
+            while let Some(row) = rows.next().map_err(sql)? {
+                let Ok(id) = row.get_ref(0).map_err(sql)?.as_str() else { return Ok(None) };
+                if row.get::<_, i64>(1).map_err(sql)? == 1
+                    && row.get_ref(2).map_err(sql)?.as_str() == Ok("open")
+                    && row.get_ref(3).map_err(sql)?.as_str().is_ok_and(|by| !by.starts_with("matter:"))
+                    && row.get_ref(4).map_err(sql)?.as_str().is_ok_and(|goal| !id.to_lowercase().contains(query) && !goal.to_lowercase().contains(query))
+                {
+                    skipped += 1;
+                } else {
+                    // Prefer a sequential replay over many individual seeks.
+                    if ids.len() >= 512 {
+                        return Ok(None);
+                    }
+                    ids.push(id.to_owned());
+                }
+            }
+            Ok(Some((ids, skipped)))
         })
     }
 
