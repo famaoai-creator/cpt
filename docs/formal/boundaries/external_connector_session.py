@@ -5,11 +5,12 @@ Property: A changed or expired lease cannot dispatch, a deferred write cannot
   reach a different process, and lost or withheld answers never trigger replay.
   A rule's decision is recorded only for a write that is dispatched. A request
   refused before dispatch keeps the lease; a dispatched one keeps it only when
-  its answer came and was disclosed.
+  its answer came and was disclosed. A lease invalidated during dispatch
+  permits neither answer nor error disclosure.
 Result: All combinations pass. Reusing the original authorization, queuing a
   deferred reference, forwarding errors separately, retrying a lost call,
   recording a shadow decision for a refused write, dropping the lease on a
-  refusal or keeping it after a lost answer fails.
+  refusal, disclosing after invalidation or keeping a lost session fails.
 
 One observed reference and one attempted action. Changes are visible at the
 next check. An already dispatched action can finish after a policy change.
@@ -18,7 +19,7 @@ from itertools import product
 
 
 def run(flags, mutation):
-    same, grant, config, time, allowed, held, live, reply, destination, safe = flags
+    same, grant, config, time, allowed, held, live, reply, destination, safe, still_valid = flags
     valid = same and (mutation == "cached" or (grant and config and time and allowed and not held))
     pending = valid and not live and mutation == "queue"
     calls = int(valid and live)
@@ -27,7 +28,7 @@ def run(flags, mutation):
         if not reply:
             if mutation == "retry":
                 calls += 1
-        elif destination and safe:
+        elif destination and safe and (still_valid or mutation == "late"):
             fields.update(("answer", "error"))
         elif mutation == "error":
             fields.add("error")
@@ -52,9 +53,9 @@ def holds(flags, result):
 
 
 def check():
-    mutations = {"cached", "queue", "retry", "error", "shadow", "drop", "keep"}
+    mutations = {"cached", "queue", "retry", "error", "shadow", "drop", "keep", "late"}
     caught = set()
-    for flags in product((False, True), repeat=10):
+    for flags in product((False, True), repeat=11):
         assert holds(flags, run(flags, None))
         caught.update(m for m in mutations if not holds(flags, run(flags, m)))
     assert caught == mutations
