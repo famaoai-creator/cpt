@@ -25,8 +25,8 @@ use wasmi::{CompilationMode, Config, Engine, Linker, Module, Store, StoreLimits,
 /// Memory a module may grow to.
 pub const MEMORY_BYTES: usize = 64 << 20;
 /// Work a call may do. A launch of the Devin adapter takes a few million under wasmi 2's
-/// stable fuel costs; a module that loops stops by fuel instead of taking cpt with it.
-pub const FUEL: u64 = 200_000_000;
+/// stable fuel costs, so this leaves ample room while still ending a loop promptly.
+pub const FUEL: u64 = 50_000_000;
 
 /// A loaded module of either kind (adapter or driver): pinned, importing nothing, and
 /// run in a fresh instance for every call.
