@@ -26,7 +26,7 @@ cpt-adapter = { path = "crates/cpt-adapter" }
 cpt-client = { path = "crates/cpt-client", features = ["sqlite"] }
 cpt-document = { path = "crates/cpt-document" }
 cpt-perception = { path = "crates/cpt-perception" }
-wasmi = { version = "0.40", default-features = false, features = ["std"] }
+wasmi = { version = "2.0", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = "0.8"
