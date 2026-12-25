@@ -81,7 +81,7 @@ WASM で足した adapter が公開しても、cpt が組み込みの adapter �
   - ハッシュが一致する。
   - import がひとつもない（WASI なし：ファイル・ネットワーク・時計に触れない）。
   - ABI 版が同じ。
-- **呼び出しのたびに**：新しいインスタンスで動かし、メモリは 64MB、計算量は 2 億 fuel を上限にします。
+- **呼び出しのたびに**：新しいインスタンスで動かし、メモリは 64MB、計算量は 5,000 万 fuel を上限にします。
 - **cpt が確かめること**：
   - 名前が、cpt が意味を持たせた名前と重ならない：組み込みの adapter と LLM の名前、`web`、`cpt`、サインイン経由のコネクタ（`claude-ai`、`chatgpt` と、その `<種類>:<名前>`）、`llm`。判定は `connect::reserved` の一か所で、`connections.toml` の名前と、見つけた MCP サーバーの提案の名前も同じ規則です。
   - コンパートメントごとのフォルダ名（接尾辞）がほかのエージェントと重ならない。
@@ -122,7 +122,7 @@ options = { model = "/Users/me/.local/share/whisper.cpp/ggml-large-v3-turbo-q5_0
   - `read_result` の `payload` は、拡張が所有する構造化結果です。cpt は JSON object であること、空でない `schema` 文字列を持つこと、シリアライズ後 1 MiB 以内であることだけを確かめ、`schema` の中身は解釈しません。形や上限に合わない payload は、その仕事を失敗させます。
 - **記録**：監査ログの `event = "engine"` の行に、ドライバ（WebAssembly ならハッシュ付き）と最初の round の各手が入ります。2回目以降は、round ごとに `event = "engine-round"` の行へ round 番号と各手を、動かす前に書きます。
 - **運用者のエンジンは `internal:*` を呼べません**。`internal:*` は bundled perception extension（`crates/cpt-perception`）が宣言する実装の入口で、外部からの契約ではありません。以前 `command = ["internal:text"]` と書いていた設定は、組み込みエンジンに任せるなら消すか、独自処理が要るなら外部コマンドか pinned driver に直してください。
-- **WebAssembly の条件**は adapter と同じです：ハッシュが一致する、import がない、呼ぶたびに新しいインスタンス（64MB、2 億 fuel）。driver の ABI は **version 2** です。複数 round と payload に対応する前の version 1 の module は、読み込み時に `speaks ABI 1; cpt speaks 2` と断ります。旧 ABI への実行時 fallback はありません。1 round の driver は、現在の `cpt-adapter` でそのままビルドし直せば、既定の写像が `next` / `read_result` に応答します。作り方は `crates/cpt-adapter` の `Driver` trait を実装し、`cpt_adapter::export_driver!(MyDriver);` と書いて `wasm32-unknown-unknown` の `cdylib` にします。例は `drivers/builtin-wasm`（`--features whisper`）です。
+- **WebAssembly の条件**は adapter と同じです：ハッシュが一致する、import がない、呼ぶたびに新しいインスタンス（64MB、5,000 万 fuel）。driver の ABI は **version 2** です。複数 round と payload に対応する前の version 1 の module は、読み込み時に `speaks ABI 1; cpt speaks 2` と断ります。旧 ABI への実行時 fallback はありません。1 round の driver は、現在の `cpt-adapter` でそのままビルドし直せば、既定の写像が `next` / `read_result` に応答します。作り方は `crates/cpt-adapter` の `Driver` trait を実装し、`cpt_adapter::export_driver!(MyDriver);` と書いて `wasm32-unknown-unknown` の `cdylib` にします。例は `drivers/builtin-wasm`（`--features whisper`）です。
 - **組み込みの whisper.cpp もドライバです**（シェルを使わず ffmpeg と whisper-cli を順に起動するので、Windows でも同じに動きます）。WebAssembly にしたものと同じ答えを返すことを試験で突き合わせています。この Mac で、`say` で作った日本語の音声を組み込みのドライバで書き起こせることも確かめました。
 
 ## OS の違い（`src/platform.rs`）

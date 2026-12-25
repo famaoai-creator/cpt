@@ -20,13 +20,13 @@ use cpt_adapter::wire::{self, Request, ABI_VERSION};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use wasmi::{Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
+use wasmi::{CompilationMode, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 /// Memory a module may grow to.
 pub const MEMORY_BYTES: usize = 64 << 20;
-/// Work a call may do (wasmi fuel: about one per instruction). A launch of the Devin
-/// adapter takes a few million; a module that loops stops in well under a second.
-pub const FUEL: u64 = 200_000_000;
+/// Work a call may do. A launch of the Devin adapter takes a few million under wasmi 2's
+/// stable fuel costs, so this leaves ample room while still ending a loop promptly.
+pub const FUEL: u64 = 50_000_000;
 
 /// A loaded module of either kind (adapter or driver): pinned, importing nothing, and
 /// run in a fresh instance for every call.
@@ -59,6 +59,9 @@ impl WasmModule {
         let bytes = Self::verified_bytes(path, sha256, what)?;
         let mut config = Config::default();
         config.consume_fuel(true);
+        // Compile while loading as wasmi 0.40 did; lazy translation would make the
+        // first call pay a different amount of fuel from later calls.
+        config.compilation_mode(CompilationMode::Eager);
         let engine = Engine::new(&config);
         let module = Module::new(&engine, &bytes).map_err(|e| format!("{what} {} is no WebAssembly module: {e}", path.display()))?;
         if let Some(i) = module.imports().next() {
@@ -85,10 +88,7 @@ impl WasmModule {
         store.limiter(|l| l);
         store.set_fuel(FUEL).map_err(|e| e.to_string())?;
         let linker = <Linker<StoreLimits>>::new(&self.engine);
-        let inst = linker
-            .instantiate(&mut store, &self.module)
-            .and_then(|pre| pre.start(&mut store))
-            .map_err(|e| format!("{} {}: {e}", self.what, self.path.display()))?;
+        let inst = linker.instantiate_and_start(&mut store, &self.module).map_err(|e| format!("{} {}: {e}", self.what, self.path.display()))?;
         f(&mut store, &inst)
     }
 
