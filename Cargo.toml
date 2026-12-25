@@ -65,7 +65,7 @@ winapi-util = "=0.1.11"
 cpt-client = { path = "crates/cpt-client", features = ["tokio", "local-store"] }
 wat = "1"
 # Validate real cpt JSON output against the versioned schemas in integration tests.
-jsonschema = { version = "=0.61.2", default-features = false }
+jsonschema = { version = "=0.67.0", default-features = false }
 
 # Development and test builds keep file and line numbers for panics and backtraces, and
 # leave out the rest of the debug information (a debugger shows no variable values).
