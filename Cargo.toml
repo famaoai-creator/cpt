@@ -67,7 +67,18 @@ wat = "1"
 # Validate real cpt JSON output against the versioned schemas in integration tests.
 jsonschema = { version = "=0.61.2", default-features = false }
 
+# Development and test builds keep file and line numbers for panics and backtraces, and
+# leave out the rest of the debug information (a debugger shows no variable values).
+# For a debugging session: CARGO_PROFILE_DEV_DEBUG=true (and CARGO_PROFILE_TEST_DEBUG=true).
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# The released programs are built for size.
 [profile.release]
-opt-level = 3
+opt-level = "s"
+codegen-units = 1
 lto = true
 strip = true

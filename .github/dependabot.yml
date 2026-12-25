@@ -12,9 +12,17 @@ updates:
       interval: weekly
     open-pull-requests-limit: 5
     groups:
-      # Patch releases together; a minor or major release is looked at on its own.
+      # Patch releases together; their semver ranges already let every lock file
+      # resolve the same release, so split directories do not contradict one another.
       patch:
         update-types: [patch]
+      # Minor and major releases can rewrite requirements in crates/cpt-adapter,
+      # which the root and the standalone wasm lock files share. Keep those
+      # updates in one pull request across every directory instead of letting
+      # each directory update a different lock file.
+      shared-workspaces:
+        group-by: dependency-name
+        update-types: [minor, major]
   - package-ecosystem: github-actions
     directory: /
     schedule:
