@@ -23,7 +23,17 @@ impl Client {
         let (_, token) =
             cpt::external::grant(&t.root, &t.state, &cpt::CompartmentId::new("demo").unwrap(), dest, role, cpt::external::Mode::Tools, 1, "person:test")
                 .unwrap();
-        let mut child = t.cpt("").args(["mcp", "--external"]).env(cpt::external::ENV, token).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        // The bridge of a connector opens the secret store: the file here, as Linux has no
+        // OS store (the bridge would end before it answered) and no test reads the person's.
+        let mut child = t
+            .cpt("")
+            .args(["mcp", "--external"])
+            .env(cpt::external::ENV, token)
+            .env("CPT_SECRET_BACKEND", "file")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         let lines = BufReader::new(child.stdout.take().unwrap());
         Self { child, lines, seq: 0 }
     }
@@ -114,7 +124,8 @@ fn reads_and_immediate_writes_share_only_one_clients_process() {
     assert!(!scope.to_string().contains("fake.py"));
     assert_eq!(caps["devices"][0]["permitted"], true);
     assert_eq!(caps["direct_capture"], false);
-    let queued = c.call("act_request", req("change"));
+    // What a client fills for what it leaves out is no matter and no arguments, as before.
+    let queued = c.call("act_request", json!({"connection":"ui","tool":"change","args":null,"matter":""}));
     assert_eq!(queued["next_action"]["kind"], "await_decision");
     assert_eq!(queued["succeeded"], false);
     c.send("connector_read", req("change"), false);
