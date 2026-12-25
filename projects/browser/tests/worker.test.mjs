@@ -15,6 +15,7 @@ test('worker confines tab operations and keeps control values out of the panel',
   const onMessage = event();
   const url = 'chrome-extension://test/sidepanel.html';
   const sent = [];
+  let push;
   let request;
   const intervals = [];
   const timer = globalThis.setInterval;
@@ -57,11 +58,11 @@ test('worker confines tab operations and keeps control values out of the panel',
       set: async (v) => { writes.push(JSON.stringify(v)); Object.assign(storage, structuredClone(v)); },
     } },
     runtime: {
-      onMessage, onInstalled: event(), onConnect: event(), getURL: () => url,
+      onMessage, onStartup: event(), onInstalled: event(), onConnect: event(), getURL: () => url,
       connectNative: () => ({
         onMessage: event(), onDisconnect: event(), disconnect() {},
         postMessage(msg) {
-          if (msg.type === 'watch_mailbox') return;
+          if (msg.type === 'watch_mailbox') { push = this; return; }
           if (msg.type === 'poll_requests') {
             this.onMessage.receive({ ok: true, requests: [request], sessions: [] });
           } else {
@@ -73,6 +74,12 @@ test('worker confines tab operations and keeps control values out of the panel',
     },
   };
   await import('../extension/background.js');
+  const token = '0a'.repeat(16);
+  push.onMessage.receive({ type: 'setup_probe', token: token + 'x' });
+  assert.equal(replies.length, 0);
+  push.onMessage.receive({ type: 'setup_probe', token });
+  assert.deepEqual(replies.pop(), { type: 'setup_ack', token });
+  chrome.runtime.onStartup.receive();
   async function run(op) {
     request = {
       request_id: 'bbr-' + randomUUID(), request_kind: 'control_step',

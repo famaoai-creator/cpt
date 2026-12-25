@@ -2183,6 +2183,9 @@ function connectMailboxPush() {
   try {
     const port = chrome.runtime.connectNative(NATIVE_HOST);
     port.onMessage.addListener((message) => {
+      if (message?.type === 'setup_probe' && typeof message.token === 'string' && /^[0-9a-f]{32}$/.test(message.token)) {
+        port.postMessage({ type: 'setup_ack', token: message.token });
+      }
       if (message?.type === 'mailbox_hint') {
         void schedulePoll();
       }
@@ -2205,6 +2208,7 @@ function connectMailboxPush() {
   }
 }
 
+chrome.runtime.onStartup.addListener(connectMailboxPush);
 connectMailboxPush();
 
 function startFastPoll() {
@@ -3414,7 +3418,10 @@ chrome.notifications.onClicked.addListener((notificationId) => {
 // Poller wiring: the alarm (1 min, Chrome's minimum period) always runs; the
 // 5 s fast poll runs only while a Side Panel holds a `sidepanel` port.
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm?.name === MAILBOX_ALARM) void schedulePoll();
+  if (alarm?.name === MAILBOX_ALARM) {
+    connectMailboxPush();
+    void schedulePoll();
+  }
 });
 Promise.resolve(chrome.alarms.get(MAILBOX_ALARM))
   .then((existing) =>

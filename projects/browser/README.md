@@ -20,6 +20,29 @@ cpt での使い方（コンパートメントごとのブラウザ、`hosts` �
 
 ## 本人のブラウザ（Browser Bridge）
 
+同じ版の `cpt` と `cpt-browser` をインストールします。リポジトリから入れる場合は次の順です。
+
+```sh
+cargo install --locked --path . --bin cpt
+cargo install --locked --path projects/browser
+```
+
+1. Chrome・Edge・Chromium のいずれかを一度起動します。本人用の `self`（`personal = true`）がある管理ツリーに移動し、本人の端末で `cpt-browser setup` を実行します。
+2. 表示されたフォルダを `chrome://extensions` または `edge://extensions` の「デベロッパーモード」→「パッケージ化されていない拡張機能を読み込む」で選択します。拡張は実行ファイルに同梱され、配置先は CPT 設定フォルダの `browser-bridge/extension` です。ID の転記は不要です。
+3. 120秒以内に拡張が応答すると「接続済み」と表示されます。時間切れでも設定は残ります。読み込み後に `cpt-browser status` で再確認できます。接続確認はタブを開かず、ページも読みません。
+4. `cpt ext status` で保留中の変更全体を確認し、承認できる場合に `cpt ext accept` を実行します。接続確認だけでは自律実行や各サイトの操作は許可されません。
+
+| コマンド | 動作 |
+|---|---|
+| `cpt-browser status` | 設定とホスト登録を調べ、拡張への問い合わせに5秒以内に応答があるか確認します。 |
+| `cpt-browser doctor` | 配置先・ID・受信先も表示し、受信フォルダを確認します。 |
+| `cpt-browser repair` | 同梱ファイルとホストを再配置し、設定の不足分を追加します。対象ツリーと起動先を確認してから実行し、拡張を再読み込みします。 |
+| `cpt-browser uninstall` | ブラウザのホスト登録を解除します。ブラウザ側で拡張を削除して再起動してください。CPT 設定、配置ファイル、受信内容は残ります。 |
+
+接続設定とラベルは順に保存します。途中で止まった場合は原因を解消して再実行してください。異なる接続定義は自動で書き換えません。従来の手動登録から移行するときは旧拡張を無効化し、既存の登録を確認して `cpt-browser uninstall-host` で解除してから設定します。旧拡張のサイト許可は引き継ぎません。
+
+### 手動登録
+
 ```sh
 cpt-browser bridge --mailbox <dir> [--out <dir>]    # self のセッションの MCP サーバ（bridge_*）
 cpt-browser host --mailbox <dir> --inbox <dir>      # 拡張の Native Messaging host（ブラウザが起動する）

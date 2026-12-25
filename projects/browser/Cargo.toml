@@ -10,6 +10,7 @@ publish = false
 # The one PATH lookup (cpt_client::platform::find_on).
 cpt-client = { path = "../../crates/cpt-client" }
 serde_json = "1"
+toml = "0.8"
 # The DevTools protocol's WebSocket, plain ws:// on this machine only (no TLS).
 tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 

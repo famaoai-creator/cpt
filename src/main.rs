@@ -72,7 +72,7 @@ Start here:
                                            the person's (<when>: YYYY-MM-DD, or YYYY-MM-DDThh:mm with its zone)
   cpt label show | set <compartment>       the compartments' labels; set: write one (JSON text, was
                                            on stdin), checked, recorded  [person or label rule]
-  cpt label edit <compartment>             change one by parts: merge a TOML fragment in and take keys away
+  cpt label edit <compartment> [--in file] change one by parts: merge a TOML fragment in and take keys away
                                            (JSON merge, remove [{path, entry?}], was on stdin); add-only,
                                            conflicts reported, never overwritten  [person or label rule]
   cpt label check <compartment>            read only: would the label on stdin hold, and what it widens;

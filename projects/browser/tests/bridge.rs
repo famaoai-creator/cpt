@@ -440,3 +440,22 @@ fn the_extension_takes_no_file_or_secret_from_a_session_and_speaks_of_cpt() {
     }
     assert!(!read("bridge-inbox.js").contains("cpt approvals"), "no command cpt does not have");
 }
+
+#[test]
+fn only_the_current_probe_reaches_the_watching_extension_and_is_acknowledged() {
+    let t = tempfile::tempdir().unwrap();
+    let mailbox = t.path().join("mailbox");
+    let mut host = Host::start(&mailbox, t.path());
+    assert_eq!(host.send(json!({"type":"watch_mailbox"}))["watching"], true);
+    let token = "ab".repeat(16);
+    std::fs::write(mailbox.join("setup.challenge"), &token).unwrap();
+    assert_eq!(host.read(), json!({"type":"setup_probe","token":token}));
+    for answer in ["cd".repeat(16), token.clone()] {
+        let bytes = json!({"type":"setup_ack","token":answer}).to_string();
+        host.stdin.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
+        host.stdin.write_all(bytes.as_bytes()).unwrap();
+        assert_eq!(host.send(json!({"type":"ping"}))["pong"], true);
+        assert_eq!(mailbox.join("setup.reply").exists(), answer == token);
+    }
+    assert_eq!(std::fs::read_to_string(mailbox.join("setup.reply")).unwrap(), token);
+}
