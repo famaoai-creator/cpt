@@ -26,7 +26,9 @@ cpt-adapter = { path = "crates/cpt-adapter" }
 cpt-client = { path = "crates/cpt-client", features = ["sqlite"] }
 cpt-document = { path = "crates/cpt-document" }
 cpt-perception = { path = "crates/cpt-perception" }
-wasmi = { version = "2.0", default-features = false, features = ["std"] }
+# Portable indirect dispatch does not depend on host tail calls: a module that loops must
+# stop when its fuel ends, not by overflowing cpt's native stack.
+wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "portable-dispatch", "indirect-dispatch"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 toml = "0.8"
