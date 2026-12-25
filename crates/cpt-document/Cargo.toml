@@ -15,7 +15,7 @@ csv = "=1.4.0"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
-zip = { version = "=9.9.0", default-features = false, features = ["deflate"] }
+zip = { version = "=9.10.0", default-features = false, features = ["deflate"] }
 ttf-parser = { version = "=0.25.1", default-features = false }
 # The deck's own fonts, found where this machine keeps them (already in the tree via pdf_oxide).
 fontdb = "=0.24.0"
