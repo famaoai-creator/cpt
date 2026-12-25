@@ -15,7 +15,7 @@ local-store = ["sqlite"]
 
 [dependencies]
 cpt-core = { path = "../cpt-core" }
-getrandom = "0.2"
+getrandom = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"], optional = true }
 serde_json = "1"
 # sha256_hex: one way to write a hash, for cpt and the programs built on it.
