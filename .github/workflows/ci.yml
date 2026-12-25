@@ -106,6 +106,7 @@ jobs:
           python3 -B -m unittest discover -s tests/kit_cli/scheduled-intake -v
           python3 -B -m unittest discover -s tests/kit_cli/meeting-minutes -v
           python3 -B eval/solo-business-pilot.py target/debug
+          python3 -B -m unittest eval/test_desk_pilot.py
 
       - name: Test connector and business-kit Python programs
         if: runner.os != 'Windows'
