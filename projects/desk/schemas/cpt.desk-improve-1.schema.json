@@ -65,6 +65,7 @@
               "kept",
               "worse",
               "expired",
+              "obsolete",
               null
             ]
           },

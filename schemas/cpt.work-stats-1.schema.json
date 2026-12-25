@@ -37,6 +37,13 @@
             "type": "string",
             "description": "<name>@<version>, or (by hand)"
           },
+          "current_recipe": {"type":"boolean","description":"Recipe name and version match the current compartment label."},
+          "metered": {"type": "integer", "minimum": 0},
+          "timed": {"type": "integer", "minimum": 0},
+          "human_reviews_after_ok": {"type": "integer", "minimum": 0},
+          "human_accepts_after_ok": {"type": "integer", "minimum": 0},
+          "mean_seconds": {"type": ["number", "null"], "minimum": 0},
+          "mean_tokens": {"type": ["number", "null"], "minimum": 0},
           "opened": {
             "type": "integer"
           },

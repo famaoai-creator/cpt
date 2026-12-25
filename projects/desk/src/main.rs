@@ -24,6 +24,7 @@
 //! anything common to other compartments (that is `cpt knowledge adopt`, a decision).
 
 mod panel;
+mod plan;
 
 use cpt_client::{Db, Sql, Statement};
 use serde_json::{json, Value};
@@ -64,6 +65,7 @@ struct Settings {
     daily_turns: i64,
     /// The improvement loop, when the person turned it on (`[improve]`).
     improve: Option<Improve>,
+    recheck_waits: bool,
     /// The compartment's channels (its label's `[channel.<name>]`) whose words from the
     /// person go to the coordinator; its answers go back to where they were said.
     channels: Vec<String>,
@@ -90,6 +92,7 @@ struct Settings {
 struct Improve {
     role: String,
     min_decided: i64,
+    max_growth: Option<f64>,
     below: f64,
     /// How much lower first-time acceptance must be after a change to call it worse (one
     /// work more or less must not flip the verdict).
@@ -124,7 +127,7 @@ impl Settings {
             None => None,
             Some(i) => {
                 let t = i.as_object().ok_or("desk settings: improve is a table")?;
-                const KEYS: [&str; 6] = ["role", "min_decided", "below", "margin", "max_attempts", "expire_days"];
+                const KEYS: [&str; 7] = ["max_growth", "role", "min_decided", "below", "margin", "max_attempts", "expire_days"];
                 if let Some(k) = t.keys().find(|k| !KEYS.contains(&k.as_str())) {
                     return Err(format!("desk settings: improve.{k} is not a setting ({})", KEYS.join(", ")).into());
                 }
@@ -148,6 +151,10 @@ impl Settings {
                 };
                 Some(Improve {
                     role,
+                    max_growth: i
+                        .get("max_growth")
+                        .map(|x| x.as_f64().filter(|v| (0.0..=10.0).contains(v)).ok_or("desk settings: improve.max_growth is 0 to 10"))
+                        .transpose()?,
                     min_decided: int("min_decided", 10, 100)?,
                     below,
                     margin,
@@ -197,6 +204,7 @@ impl Settings {
             })
             .transpose()?;
         Ok(Settings {
+            recheck_waits: v.get("recheck_waits").map(|v| v.as_bool().ok_or("desk settings: recheck_waits is a boolean")).transpose()?.unwrap_or(false),
             stay_awake,
             parallel: int("parallel", 2, 16)? as usize,
             max_turn_minutes,
@@ -246,6 +254,7 @@ trait Host: Agent {
     /// How the compartment's works went per recipe version (`cpt work stats`), only those
     /// opened at or after audit line `since` when given.
     fn work_stats(&self, since: Option<i64>) -> Result<Vec<Value>>;
+    fn planning_rows(&self) -> Result<Vec<Value>>;
     /// Tell the person in the compartment's queue, once per `reference` (`cpt dialog`).
     fn inform(&self, reference: &str, text: &str) -> Result<()>;
     /// A message cpt took from a channel, by the audit line that says so (`cpt channel
@@ -322,9 +331,21 @@ fn turned(a: &Value) -> Turned {
 }
 
 impl Host for Cpt {
+    fn planning_rows(&self) -> Result<Vec<Value>> {
+        let mut works = self.0.call(&["work", "list", "--planning", "--compartment", &self.1], "cpt.work-list/2")?.value;
+        match works["items"].take() {
+            Value::Array(rows) => Ok(rows),
+            _ => Err("missing work list".into()),
+        }
+    }
     fn holds(&self) -> Result<Vec<String>> {
         let a = self.0.call(&["hold", "list"], "cpt.holds/1")?.value;
-        Ok(a["items"].as_array().or(a.as_array()).into_iter().flatten().filter_map(|h| h["scope"].as_str().map(str::to_owned)).collect())
+        a["items"]
+            .as_array()
+            .ok_or("missing hold list")?
+            .iter()
+            .map(|h| h["scope"].as_str().filter(|s| !s.is_empty()).map(str::to_owned).ok_or_else(|| "missing hold scope".into()))
+            .collect()
     }
     fn log_end(&self) -> Result<i64> {
         let text = self.0.call_text(&["audit", "show", "-n", "1"], 1 << 20)?;
@@ -429,6 +450,7 @@ fn steps() -> Vec<(i64, Sql)> {
             sql("CREATE TABLE asks (id INTEGER PRIMARY KEY, text TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'new', \
                  attempts INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL)"),
         ),
+        (6, sql("CREATE TABLE measurements (change_thread TEXT PRIMARY KEY, initial TEXT NOT NULL, final_metrics TEXT)")),
     ]
 }
 
@@ -655,6 +677,17 @@ fn open_thread(db: &Dbs, s: &Settings, title: &str, role: &str, goal: &str) -> R
     Ok(Ok((id, statement)))
 }
 
+fn close_statements(id: &str, t: i64) -> Vec<Statement> {
+    vec![
+        Statement::new(sql("UPDATE threads SET status = 'closed', pending = NULL, updated = ?2 WHERE id = ?1 AND status <> 'running'"))
+            .param(id)
+            .param(t)
+            .changed(1),
+        Statement::new(sql("DELETE FROM watches WHERE thread = ?1")).param(id),
+        Statement::new(sql("DELETE FROM wakes WHERE thread = ?1")).param(id),
+    ]
+}
+
 /// Carry out one checked action: what was done, or why not.
 fn apply(db: &Dbs, host: &dyn Host, s: &Settings, a: &Action) -> Result<std::result::Result<String, String>> {
     let t = cpt_client::now_unix();
@@ -719,16 +752,7 @@ fn apply(db: &Dbs, host: &dyn Host, s: &Settings, a: &Action) -> Result<std::res
         }
         Action::Close { thread: id } => {
             // A closed thread watches nothing and has nothing waiting.
-            let done = db
-                .tx(&[
-                    Statement::new(sql("UPDATE threads SET status = 'closed', pending = NULL, updated = ?2 WHERE id = ?1 AND status <> 'running'"))
-                        .param(id.as_str())
-                        .param(t)
-                        .changed(1),
-                    Statement::new(sql("DELETE FROM watches WHERE thread = ?1")).param(id.as_str()),
-                    Statement::new(sql("DELETE FROM wakes WHERE thread = ?1")).param(id.as_str()),
-                ])?
-                .committed;
+            let done = db.tx(&close_statements(id, t))?.committed;
             if done {
                 Ok(format!("closed {id}"))
             } else {
@@ -836,11 +860,48 @@ fn run_threads(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
     let since = cpt_client::now_unix() - 86_400;
     let today = db.query(sql("SELECT count(*) AS n FROM log WHERE who LIKE 'thread:%' AND at >= ?1"), &[json!(since)])?[0]["n"].as_i64().unwrap_or_default();
     let budget = (s.daily_turns - today).clamp(0, s.max_turns as i64) as usize;
-    let queued = db.query(sql("SELECT * FROM threads WHERE status = 'queued' ORDER BY updated, id"), &[])?;
+    let queued = db.query(
+        sql("SELECT t.*, i.recipe AS improving, i.outcome AS judgment, s.recipe AS stopped_recipe \
+        FROM threads t LEFT JOIN improvements i ON i.thread=t.id LEFT JOIN stopped s ON s.recipe=i.recipe \
+        WHERE t.status='queued' ORDER BY t.updated,t.id"),
+        &[],
+    )?;
     if budget < queued.len().min(s.max_turns) {
         ran.push(json!({"note": format!("{} thread turns in the last 24 hours (daily_turns {})", today, s.daily_turns)}));
     }
-    let picks: Vec<Value> = queued.into_iter().take(budget).collect();
+    // An improvement may have waited across a label change or a stop. Inspect
+    // the current version once per batch, including turns started from say.
+    let mut active = None;
+    let mut picks = Vec::new();
+    for th in queued {
+        if picks.len() >= budget {
+            break;
+        }
+        if let Some(recipe) = th["improving"].as_str() {
+            let note = if s.improve.is_none() || !th["stopped_recipe"].is_null() || !th["judgment"].is_null() {
+                Some("improvement disabled, stopped or already judged")
+            } else {
+                let recipes = active.get_or_insert_with(|| {
+                    host.work_stats(None).ok().map(|rows| {
+                        rows.into_iter()
+                            .filter(|r| r["current_recipe"] == true)
+                            .filter_map(|r| r["recipe"].as_str().map(str::to_owned))
+                            .collect::<std::collections::BTreeSet<_>>()
+                    })
+                });
+                match recipes {
+                    None => Some("cannot verify current recipe"),
+                    Some(set) if !set.contains(recipe) => Some("recipe version no longer current"),
+                    _ => None,
+                }
+            };
+            if let Some(note) = note {
+                ran.push(json!({"thread":th["id"],"note":note,"recipe":recipe}));
+                continue;
+            }
+        }
+        picks.push(th);
+    }
     // `parallel` workers take the picked threads in order; each turn is its own claim.
     let next = std::sync::atomic::AtomicUsize::new(0);
     let done: std::sync::Mutex<Vec<(usize, Turn)>> = Default::default();
@@ -1371,6 +1432,55 @@ fn say(db: &Dbs, host: &dyn Host, s: &Settings, message: &str) -> Result<Value> 
     )
 }
 
+fn metrics(row: &Value) -> Value {
+    json!({"accepted_share":row["accepted_share"],"mean_tokens":row["mean_tokens"],"metered":row["metered"],
+        "mean_seconds":row["mean_seconds"],"timed":row["timed"]})
+}
+
+fn regression(before: &Value, after: &Value, imp: &Improve) -> Option<&'static str> {
+    let growth = imp.max_growth?;
+    if before["accepted_share"].as_f64().zip(after["accepted_share"].as_f64()).is_some_and(|(b, a)| a + imp.margin < b) {
+        return Some("accepted_share");
+    }
+    for (key, count) in [("mean_tokens", "metered"), ("mean_seconds", "timed")] {
+        if [before, after].iter().all(|v| v[count].as_i64().is_some_and(|n| n >= imp.min_decided))
+            && before[key].as_f64().zip(after[key].as_f64()).is_some_and(|(b, a)| b > 0.0 && a > b * (1.0 + growth))
+        {
+            return Some(key);
+        }
+    }
+    None
+}
+
+/// A missing statistics row is not proof of retirement. Only close known
+/// improvement threads, leaving their reports, log and completed judgments intact.
+fn retire_obsolete(db: &Dbs, s: &Settings, rows: &[Value], out: &mut Vec<Value>) -> Result<()> {
+    let obsolete: std::collections::BTreeSet<_> = rows
+        .iter()
+        .filter(|r| r["compartment"] == s.compartment && r["current_recipe"] == false)
+        .filter_map(|r| r["recipe"].as_str().filter(|name| name.contains('@')))
+        .collect();
+    if obsolete.is_empty() {
+        return Ok(());
+    }
+    for row in
+        db.query(sql("SELECT i.recipe, i.thread, i.seq FROM improvements i JOIN threads t ON t.id=i.thread WHERE t.status NOT IN ('running','closed')"), &[])?
+    {
+        let (Some(recipe), Some(id), Some(seq)) = (row["recipe"].as_str(), row["thread"].as_str(), row["seq"].as_i64()) else { continue };
+        if !obsolete.contains(recipe) {
+            continue;
+        }
+        let mut st = close_statements(id, cpt_client::now_unix());
+        st.insert(0, Statement::new(sql("SELECT id FROM threads WHERE id=?1 AND status NOT IN ('running','closed')")).param(id).rows(true));
+        st.push(Statement::new(sql("UPDATE improvements SET outcome='obsolete' WHERE seq=?1 AND outcome IS NULL")).param(seq));
+        st.push(log_statement("desk:maintenance", &format!("closed {id}: obsolete recipe {recipe}")));
+        if db.tx(&st)?.committed {
+            out.push(json!({"recipe":recipe,"thread":id,"closed":true,"reason":"obsolete_recipe"}));
+        }
+    }
+    Ok(())
+}
+
 /// The improvement loop's step, in a tick (see [`Improve`]). It opens at most one thread per
 /// recipe at a time, judges a change only on works opened after its thread was done, and
 /// stops for good on a recipe that an undo did not help or that used up its attempts: that
@@ -1390,10 +1500,12 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
         }
         Ok(cache.borrow()[&since].iter().find(|r| r["recipe"] == recipe).cloned())
     };
+    let all = host.work_stats(None)?;
+    retire_obsolete(db, s, &all, &mut out)?;
     let mut judged = Vec::new();
     // 1. Changes waiting for their outcome.
     let waiting =
-        db.query(sql("SELECT seq, recipe, kind, thread, baseline, since_line, settled, at FROM improvements WHERE outcome IS NULL ORDER BY seq"), &[])?;
+        db.query(sql("SELECT seq, recipe, kind, thread, baseline, since_line, settled, at, initial FROM improvements LEFT JOIN measurements ON change_thread=thread WHERE outcome IS NULL ORDER BY seq"), &[])?;
     for w in &waiting {
         let (Some(seq), Some(recipe), Some(base), Some(since)) = (w["seq"].as_i64(), w["recipe"].as_str(), w["baseline"].as_f64(), w["since_line"].as_i64())
         else {
@@ -1428,17 +1540,25 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
             continue;
         }
         let Some(row) = stats(Some(since), recipe)? else { continue };
+        if row["current_recipe"] != true {
+            continue;
+        }
         let (Some(after), true) = (rate(&row), decided(&row) >= imp.min_decided) else { continue };
-        let worse = after + imp.margin < base;
+        let before: Value = w["initial"].as_str().map(serde_json::from_str).transpose()?.unwrap_or_default();
+        let current = metrics(&row);
+        let cause = if after + imp.margin < base { Some("accepted_first_time") } else { regression(&before, &current, imp) };
+        let worse = cause.is_some();
+        let comparison = format!("metrics {before} -> {current}, regression: {}", cause.unwrap_or("none"));
         let n = decided(&row);
         let judge = |outcome: &str, how: &str| {
-            let text = format!("the change {thread_id} made to the procedure of {recipe} ({kind}): first-time acceptance {base:.2} before, {after:.2} over the {n} works decided since: {how}");
+            let text = format!("the change {thread_id} made to the procedure of {recipe} ({kind}): first-time acceptance {base:.2} before, {after:.2} over the {n} works decided since: {how}. {comparison}");
             vec![
                 Statement::new(sql("UPDATE improvements SET after = ?2, outcome = ?3 WHERE seq = ?1 AND outcome IS NULL"))
                     .param(seq)
                     .param(after)
                     .param(outcome)
                     .changed(1),
+                Statement::new(sql("UPDATE measurements SET final_metrics=?1 WHERE change_thread=?2")).param(current.to_string()).param(thread_id),
                 line_statement(&text),
             ]
         };
@@ -1449,10 +1569,12 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
             (true, "improve") => {
                 let goal = format!(
                     "Thread {thread_id} changed the procedure that recipe {recipe} runs by. Since then, first-time acceptance went from {base:.2} to {after:.2} \
-                     over {n} decided works. Undo that change: put the procedure back as it was before it (see what {thread_id} reported it changed). \
+                     over {n} decided works. {comparison}. Undo that change: put the procedure back as it was before it (see what {thread_id} reported it changed). \
                      Change nothing else. Report what you put back."
                 );
-                match change(db, host, s, imp, recipe, "undo", after, &goal)? {
+                // An undo must restore the pre-change baseline. A flat result at the
+                // degraded level is still a regression.
+                match change(db, host, s, imp, recipe, "undo", base, &before, &goal)? {
                     Ok((id, mut st)) => {
                         let mut all = judge("worse", &format!("worse; thread {id} was opened to undo it"));
                         all.append(&mut st);
@@ -1469,14 +1591,14 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
                 let mut all = judge("worse", "worse even after the undo: the desk stops improving it and asks the person");
                 all.push(stop_statement(
                     recipe,
-                    &format!("an undo by {thread_id} did not bring first-time acceptance back ({base:.2} before, {after:.2} after)"),
+                    &format!("an undo by {thread_id} did not restore performance ({base:.2} before, {after:.2} after). {comparison}"),
                 ));
                 (all, json!({"stopped": true}))
             }
         };
         if db.tx(&statements)?.committed {
             judged.push(recipe.to_owned());
-            let mut v = json!({"recipe": recipe, "thread": thread_id, "before": base, "after": after, "outcome": if worse { "worse" } else { "kept" }});
+            let mut v = json!({"regression":cause,"initial":before,"final_metrics":current,"recipe": recipe, "thread": thread_id, "before": base, "after": after, "outcome": if worse { "worse" } else { "kept" }});
             if let Value::Object(m) = extra {
                 v.as_object_mut().expect("an object").extend(m);
             }
@@ -1494,10 +1616,9 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
         sql("SELECT recipe, max(since_line) AS since, sum(CASE WHEN kind = 'improve' THEN 1 ELSE 0 END) AS attempts FROM improvements GROUP BY recipe"),
         &[],
     )?;
-    let all = host.work_stats(None)?;
     for row in &all {
         let Some(recipe) = row["recipe"].as_str() else { continue };
-        if recipe == "(by hand)" || busy.iter().any(|p| p == recipe) || judged.iter().any(|j| j == recipe) {
+        if row["current_recipe"] != true || recipe == "(by hand)" || busy.iter().any(|p| p == recipe) || judged.iter().any(|j| j == recipe) {
             continue;
         }
         let mine = last.iter().find(|l| l["recipe"] == recipe);
@@ -1509,7 +1630,7 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
             None => row.clone(),
         };
         let Some(r) = rate(&row) else { continue };
-        if decided(&row) < imp.min_decided || r >= imp.below {
+        if row["current_recipe"] != true || decided(&row) < imp.min_decided || r >= imp.below {
             continue;
         }
         // Out of attempts: the person looks at it.
@@ -1536,7 +1657,9 @@ fn improve(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Vec<Value>> {
                 notes.iter().map(|n| format!("- {}", cpt_client::clip(n, 300))).collect::<Vec<_>>().join("\n")
             }
         );
-        match change(db, host, s, imp, recipe, "improve", r, &goal)? {
+        let initial = metrics(&row);
+        let goal = format!("Baseline measurements: {initial}. Preserve quality and avoid unnecessary elapsed time or tokens.\n{goal}");
+        match change(db, host, s, imp, recipe, "improve", r, &initial, &goal)? {
             Ok((id, mut st)) => {
                 st.push(line_statement(&format!(
                     "works of {recipe} were accepted the first time {r:.2} of the time (under {:.2}): thread {id} was opened to improve its procedure",
@@ -1580,6 +1703,7 @@ fn change(
     recipe: &str,
     kind: &str,
     baseline: f64,
+    initial: &Value,
     goal: &str,
 ) -> Result<std::result::Result<(String, Vec<Statement>), String>> {
     let title = cpt_client::clip(&format!("{kind} procedure of {recipe}"), 80);
@@ -1603,6 +1727,7 @@ fn change(
             .param(since)
             .param(cpt_client::now_unix())
             .changed(1),
+            Statement::new(sql("INSERT INTO measurements(change_thread,initial) VALUES(?1,?2)")).param(id.as_str()).param(initial.to_string()),
             open,
         ],
     )))
@@ -1668,6 +1793,12 @@ fn tick(db: &Dbs, host: &dyn Host, s: &Settings) -> Result<Value> {
             }
             let ran = run_threads(db, host, s)?;
             answer["ran"] = json!(ran);
+            if s.recheck_waits {
+                match plan::recheck(host, &s.compartment) {
+                    Ok(view) => answer["wait_check"] = view,
+                    Err(_) => answer["wait_check_error"] = json!("could not verify waits; check cpt-desk plan"),
+                }
+            }
             // The coordinator hears of reports, and of turns cut off (told once: also those a
             // failed answer left untold), even when no thread ran.
             // Lines alone wait while the coordinator's turns fail (a model outage): not a turn every
@@ -1879,6 +2010,7 @@ fn run_desk(base: &cpt_client::Cpt, folder: &str, settings: &Value, verb: &str, 
     let db: &Dbs = &store;
     let host = Cpt(client.clone(), s.compartment.clone());
     Ok(match (verb, rest) {
+        ("plan", args) => plan::plan(&host, args)?,
         ("say", words) if !words.is_empty() => {
             check_coordinator(&client, &mut s)?;
             say(db, &host, &s, &words.join(" "))?
@@ -1915,7 +2047,7 @@ fn run_desk(base: &cpt_client::Cpt, folder: &str, settings: &Value, verb: &str, 
             db.migrate(&steps())?;
             match (verb.as_str(), rest) {
                 ("list", []) => json!({"schema": "cpt.desk-improve/1", "compartment": s.compartment,
-                    "changes": db.query(sql("SELECT seq, recipe, kind, thread, baseline, after, outcome, settled, at FROM improvements ORDER BY seq"), &[])?,
+                    "changes": db.query(sql("SELECT seq, recipe, kind, thread, baseline, after, outcome, settled, at, initial, final_metrics FROM improvements LEFT JOIN measurements ON change_thread=thread ORDER BY seq"), &[])?,
                     "stopped": db.query(sql("SELECT recipe, why, at FROM stopped ORDER BY recipe"), &[])?}),
                 // The person stops the loop for one recipe, or lets it try again.
                 ("stop", [recipe]) => {
@@ -1939,7 +2071,7 @@ fn run_desk(base: &cpt_client::Cpt, folder: &str, settings: &Value, verb: &str, 
 
 const USAGE: &str = "usage: cpt-desk --settings <absolute-cpt> [--to <compartment>] \
     say [@<compartment>] <message> | tick | threads | thread <id> | log [n] | close <id> | panel [chat] \
-    | improve list | improve stop <recipe> | improve resume <recipe>";
+    | plan [work-id] [--page N] | improve list | improve stop <recipe> | improve resume <recipe>";
 
 fn main() -> std::process::ExitCode {
     cpt_client::finish("cpt-desk", run())
@@ -2032,6 +2164,8 @@ mod tests {
         answers: RefCell<Vec<(String, String)>>,
         told: RefCell<Vec<(String, Option<String>, String)>>,
         holds: Vec<String>,
+        obsolete: Option<String>,
+        planning: Vec<Value>,
         /// The compartment's audit log: (line, event).
         log: RefCell<Vec<(i64, Value)>>,
         /// Decided works: (recipe, the log line it opened at, accepted the first time).
@@ -2055,6 +2189,8 @@ mod tests {
                 answers: RefCell::new(answers.iter().rev().map(|(r, a)| (r.to_string(), a.to_string())).collect()),
                 told: RefCell::new(Vec::new()),
                 holds: Vec::new(),
+                obsolete: None,
+                planning: Vec::new(),
                 log: RefCell::new(Vec::new()),
                 works: RefCell::new(Vec::new()),
                 informed: RefCell::new(Vec::new()),
@@ -2097,6 +2233,9 @@ mod tests {
     }
 
     impl Host for Scripted {
+        fn planning_rows(&self) -> Result<Vec<Value>> {
+            Ok(self.planning.clone())
+        }
         fn holds(&self) -> Result<Vec<String>> {
             Ok(self.holds.clone())
         }
@@ -2132,7 +2271,7 @@ mod tests {
             Ok(by
                 .into_iter()
                 .map(|(r, (n, first))| {
-                    json!({"recipe": r, "accepted": n, "rejected": 0, "reworks": n - first,
+                    json!({"compartment":"tenant","recipe": r, "current_recipe": self.obsolete.as_ref()!=Some(&r), "accepted": n, "rejected": 0, "reworks": n - first,
                     "accepted_first_time": first as f64 / n as f64, "review_notes": ["w1: verdict rework: wrong tone"]})
                 })
                 .collect())
@@ -2459,12 +2598,28 @@ mod tests {
     fn improving(max_attempts: i64) -> Settings {
         let mut s = settings();
         s.max_open = 10;
-        s.improve = Some(Improve { role: "writer".into(), min_decided: 4, below: 0.7, margin: 0.1, max_attempts, expire_days: 30 });
+        s.improve = Some(Improve { role: "writer".into(), max_growth: None, min_decided: 4, below: 0.7, margin: 0.1, max_attempts, expire_days: 30 });
         s
     }
 
     fn idle(db: &Local, id: &str) {
         db.tx(&[Statement::new(sql("UPDATE threads SET status = 'idle' WHERE id = ?1")).param(id)]).unwrap();
+    }
+
+    #[test]
+    fn measurements_need_opt_in_and_enough_samples() {
+        let mut imp = improving(2).improve.unwrap();
+        let a = json!({"accepted_share":1.0,"mean_seconds":10,"timed":4,"mean_tokens":100,"metered":4});
+        let mut b = json!({"accepted_share":1.0,"mean_seconds":13,"timed":4,"mean_tokens":130,"metered":4});
+        assert_eq!(regression(&a, &b, &imp), None);
+        imp.max_growth = Some(0.25);
+        assert_eq!(regression(&a, &b, &imp), Some("mean_tokens"));
+        b["metered"] = json!(3);
+        assert_eq!(regression(&a, &b, &imp), Some("mean_seconds"));
+        b["mean_seconds"] = json!(12);
+        assert_eq!(regression(&a, &b, &imp), None);
+        b["accepted_share"] = json!(0.7);
+        assert_eq!(regression(&a, &b, &imp), Some("accepted_share"));
     }
 
     #[test]
@@ -2510,6 +2665,75 @@ mod tests {
     }
 
     #[test]
+    fn tick_rechecks_waits_without_dispatching_or_assuming_a_text_condition_is_met() {
+        let db = db();
+        let mut s = settings();
+        let mut host = Scripted::new(&[]);
+        let mut w = json!({"work":"w1","compartment":"tenant","status":"open","stands":"open","daily_wait_known":true,"hold_scopes":["compartment:tenant"],"checkpoint":{"depends_on":["w2"],"revisit_at":1}});
+        host.planning.push(w.clone());
+        assert!(tick(&db, &host, &s).unwrap().get("wait_check").is_none());
+        s.recheck_waits = true;
+        assert_eq!(tick(&db, &host, &s).unwrap()["wait_check"]["waiting"][0]["reason"], "dependency");
+        host.planning.push(json!({"work":"w2","compartment":"tenant","status":"accepted"}));
+        assert_eq!(tick(&db, &host, &s).unwrap()["wait_check"]["ready"], json!(["w1"]));
+        w["checkpoint"]["wait_for"] = json!("approval");
+        host.planning[0] = w;
+        assert_eq!(tick(&db, &host, &s).unwrap()["wait_check"]["waiting"][0]["reason"], "verify_condition");
+        assert!(host.told.borrow().is_empty());
+    }
+
+    #[test]
+    fn obsolete_cleanup_releases_slots_but_preserves_running_and_other_threads() {
+        let db = db();
+        let mut s = improving(3);
+        s.max_open = 2;
+        let mut host = Scripted::new(&[]);
+        host.decided("reply@1", 4, 0);
+        improve(&db, &host, &s).unwrap();
+        let (_, other) = open_thread(&db, &s, "manual", "writer", "ordinary").unwrap().unwrap();
+        db.tx(&[other, Statement::new(sql("UPDATE threads SET status='running' WHERE id='t1'"))]).unwrap();
+        host.obsolete = Some("reply@1".into());
+        host.decided("reply@2", 4, 1);
+        improve(&db, &host, &s).unwrap();
+        assert_eq!(status(&db, "t1"), "running");
+        idle(&db, "t1");
+        let v = improve(&db, &host, &s).unwrap();
+        assert_eq!(v[0]["reason"], "obsolete_recipe");
+        assert_eq!(status(&db, "t1"), "closed");
+        assert_eq!(status(&db, "t2"), "queued");
+        assert_eq!(status(&db, "t3"), "queued");
+        assert_eq!(db.query(sql("SELECT outcome FROM improvements WHERE thread='t1'"), &[]).unwrap()[0]["outcome"], "obsolete");
+        assert!(improve(&db, &host, &s).unwrap().is_empty());
+    }
+
+    #[test]
+    fn queued_change_rechecks_stop_and_version_before_launch() {
+        let db = db();
+        let s = improving(2);
+        let mut host = Scripted::new(&[("writer", "done")]);
+        host.decided("reply@1", 4, 1);
+        improve(&db, &host, &s).unwrap();
+        host.obsolete = Some("reply@1".into());
+        assert_eq!(run_threads(&db, &host, &s).unwrap()[0]["note"], "recipe version no longer current");
+        host.obsolete = None;
+        db.tx(&[stop_statement("reply@1", "test")]).unwrap();
+        assert!(run_threads(&db, &host, &s).unwrap()[0]["note"].is_string());
+        assert!(host.told.borrow().is_empty());
+        db.tx(&[Statement::new(sql("DELETE FROM stopped WHERE recipe='reply@1'"))]).unwrap();
+        assert_eq!(run_threads(&db, &host, &s).unwrap()[0]["status"], "idle");
+    }
+
+    #[test]
+    fn old_recipe_results_do_not_rewrite_current_instructions() {
+        let db = db();
+        let mut host = Scripted::new(&[]);
+        host.obsolete = Some("reply@0".into());
+        host.decided("reply@0", 10, 0);
+        host.decided("reply@1", 4, 4);
+        assert!(improve(&db, &host, &improving(3)).unwrap().is_empty());
+    }
+
+    #[test]
     fn an_undo_that_does_not_help_stops_the_loop_for_that_recipe_and_tells_the_person() {
         let db = db();
         let s = improving(3);
@@ -2522,28 +2746,10 @@ mod tests {
         assert_eq!(improve(&db, &host, &s).unwrap()[0]["undo"], "t2");
         idle(&db, "t2");
         improve(&db, &host, &s).unwrap();
-        // Still at 0 after the undo (baseline 0, so not worse by the margin): kept, and the
-        // recipe is still poor: a new improvement is asked only in a later tick.
+        // Remaining at zero is not recovery to the original 50%.
         host.decided("reply@1", 4, 0);
         let v = improve(&db, &host, &s).unwrap();
-        assert_eq!(v[0]["outcome"], "kept", "{v:?}");
-        assert_eq!(v.len(), 1, "{v:?}");
-        let v = improve(&db, &host, &s).unwrap();
-        assert_eq!((v[0]["kind"].clone(), v[0]["thread"].clone()), (json!("improve"), json!("t3")), "{v:?}");
-        // t3 makes it worse, and the undo of it does not help: the desk stops, and tells.
-        idle(&db, "t3");
-        improve(&db, &host, &s).unwrap();
-        host.decided("reply@1", 4, 4);
-        host.decided("reply@1", 0, 0);
-        db.tx(&[Statement::new(sql("UPDATE improvements SET baseline = 0.9 WHERE thread = 't3'"))]).unwrap();
-        host.decided("reply@1", 4, 0);
-        let v = improve(&db, &host, &s).unwrap();
-        assert_eq!(v[0]["undo"], "t4", "{v:?}");
-        idle(&db, "t4");
-        improve(&db, &host, &s).unwrap();
-        db.tx(&[Statement::new(sql("UPDATE improvements SET baseline = 0.9 WHERE thread = 't4'"))]).unwrap();
-        host.decided("reply@1", 4, 0);
-        let v = improve(&db, &host, &s).unwrap();
+        assert_eq!(v[0]["before"], 0.5);
         assert_eq!((v[0]["outcome"].clone(), v[0]["stopped"].clone()), (json!("worse"), json!(true)), "{v:?}");
         assert_eq!(host.informed.borrow().len(), 1);
         assert!(host.informed.borrow()[0].1.contains("improve resume reply@1"));
@@ -2870,7 +3076,7 @@ mod tests {
         };
         assert_eq!(
             with(json!({"role": "improver"})).unwrap().improve,
-            Some(Improve { role: "improver".into(), min_decided: 10, below: 0.7, margin: 0.1, max_attempts: 3, expire_days: 30 })
+            Some(Improve { role: "improver".into(), max_growth: None, min_decided: 10, below: 0.7, margin: 0.1, max_attempts: 3, expire_days: 30 })
         );
         for bad in [
             json!({"role": "ghost"}),

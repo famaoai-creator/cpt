@@ -404,6 +404,9 @@ impl ExternalServer {
                     &["goal"],
                     local_write_ann(),
                 ),
+                tool("work_checkpoint", "Save advisory progress on open work. Use Unix seconds. Does not submit or authorize work.",
+                    super::tools::checkpoint_fields(&id),
+                    &["id","checkpoint"],local_write_ann()),
                 tool(
                     "work_evidence",
                     "Record evidence for an artifact criterion (cpt hashes the file itself).",
@@ -508,8 +511,8 @@ impl ExternalServer {
                 self.delegate(live, a)
             }
             "read" | "listen" | "list" | "search" | "inspect" | "definitions" | "knowledge_health" | "decisions" | "raise_issue" | "propose_decision"
-            | "briefing" | "resume" | "work_list" | "work_show" | "work_open" | "work_evidence" | "work_deliver" | "connector_read" | "connector_close"
-            | "act_request" | "agenda" | "send" => {
+            | "briefing" | "resume" | "work_list" | "work_show" | "work_open" | "work_checkpoint" | "work_evidence" | "work_deliver" | "connector_read"
+            | "connector_close" | "act_request" | "agenda" | "send" => {
                 if !live.grant.mode.allows_tools() {
                     live.recovery.set(Recovery::Mode);
                     let msg = format!("grant '{}' (mode '{}') does not allow tool '{name}'", live.grant.id, live.grant.mode.as_str());
@@ -598,6 +601,19 @@ impl ExternalServer {
                         self.audit(live, "work_open", "write", true, None, json!({ "work": id }))?;
                         Ok(format!("opened {id}"))
                     }
+                    "work_checkpoint" => {
+                        self.require_action(live, name, "write")?;
+                        self.require_egress(live, name, &Origin::new())?;
+                        let id = work_id()?;
+                        let mut origins = Origin::new();
+                        work::checkpoint(&Self::place(live), id, a["checkpoint"].clone(), &Self::actor(&live.grant), |w| {
+                            origins = self.work_origins(live, name, w, None)?;
+                            live.recovery.set(Recovery::CheckWork);
+                            Ok(())
+                        })?;
+                        self.audit(live, name, "write", true, None, json!({"work":id,"derived_from":origins}))?;
+                        Ok(pretty(&json!({"id":id,"saved":true})))
+                    }
                     "work_evidence" => {
                         self.require_action(live, "work_evidence", "write")?;
                         self.require_egress(live, name, &Origin::new())?;
@@ -671,6 +687,9 @@ impl ExternalServer {
             "expires_in_seconds":g.expires.saturating_sub(now),"direct_egress_allowed":egress.is_ok(),
             "delegate_allowed":g.mode.allows_delegate()
         });
+        if let Some(renewal) = g.renewal(now) {
+            scope["renewal"] = renewal;
+        }
         if !compact {
             let (skill, skill_sha256, _) = bundled_skill_entry();
             scope["grant"] = json!(g.id);

@@ -441,6 +441,36 @@ pub(crate) fn evidence_checked(
     Ok(ev)
 }
 
+pub fn local_checkpoint(p: &Place, id: &str, value: Value, by: &str, run: Option<&str>) -> Result<(), String> {
+    checkpoint(p, id, value, by, |_| {
+        if !crate::ledger::session_carries(&p.root, &p.compartment, run)?.is_empty() {
+            return Err("cannot save a checkpoint carrying another compartment's information".into());
+        }
+        Ok(())
+    })
+}
+
+pub(crate) fn checkpoint(p: &Place, id: &str, value: Value, by: &str, check: impl FnOnce(&Work) -> Result<(), String>) -> Result<(), String> {
+    let point: cpt_work::work::Checkpoint = serde_json::from_value(value).map_err(|_| "invalid checkpoint fields")?;
+    let lines = [&point.reason, &point.tried, &point.next];
+    if !crate::name::id_ok(id)
+        || point.priority > 3
+        || point.depends_on.len() > 16
+        || point.depends_on.iter().any(|x| x == id || !crate::name::id_ok(x))
+        || lines.into_iter().chain(point.wait_for.as_ref()).any(|s| !crate::name::line_ok(s, 512))
+        || [point.revisit_at, point.deadline].into_iter().flatten().any(|t| t > 253402300799)
+    {
+        return Err("checkpoint needs single lines of 1–512 characters, priority 0–3, Unix seconds and up to 16 other local work ids".into());
+    }
+    let _lock = lock_acceptance(p, id)?;
+    let w = get(p, id)?;
+    check(&w)?;
+    if w.status != Status::Open || w.matter_ended.is_some() {
+        return Err("checkpoint needs open work in an active matter".into());
+    }
+    append(&p.root, &p.compartment, id, "checkpoint", by, json!({"checkpoint":point}))
+}
+
 /// Mark the work ready for review: every artifact needs evidence that still matches.
 pub fn deliver(p: &Place, id: &str, note: &str, by: &str) -> Result<(), String> {
     deliver_checked(p, id, note, by, |_| Ok(()))

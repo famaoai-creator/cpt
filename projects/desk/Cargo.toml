@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+petgraph = { version = "0.7.1", default-features = false, features = ["graphmap"] }
 cpt-client = { path = "../../crates/cpt-client" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 

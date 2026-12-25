@@ -271,6 +271,22 @@ cpt work stats                     # レシピの版ごとに：初回で受理�
 
 `cpt work list --status open` は、未完了のうち `status` が `open` のものをまとめて表示します。`stands` が `due` ならエージェントへの引き渡し待ち、`stuck` なら引き渡し後に成果物が届かず自動再試行の予定もない作業です。`cpt work stats` も同じ条件で数えます。案件が終了したため引き渡さない作業は `why` に理由が出ます。`next` は操作の候補です。実行時には権限や保留の条件が改めて適用されます。
 
+### 中断時の記録と着手順
+
+作業中の区画で次のように入力します。秘密や他の区画の内容は書かないでください。記録は監査履歴に残ります。
+
+```sh
+echo '{"reason":"集計元が未確定","tried":"受信記録を確認","next":"更新後に再集計","depends_on":["w2"],"priority":2}' | cpt work checkpoint w1
+cpt work show w1
+cpt work list --planning
+```
+
+MCP は `work_checkpoint` に `id` と上の JSON を `checkpoint` として渡します。`reason`、`tried`、`next` は必須、`wait_for` は任意で各1〜512文字の1行です。重要度 `priority` は0〜3、`depends_on` は同じ区画の別の作業 ID を16件まで、期限 `deadline` と再確認時刻 `revisit_at` は Unix 秒です。
+
+開いている作業の記録を丸ごと置き換えます。最新の内容は `work_show`、外部 MCP の `resume` と次回の作業依頼に含まれ、差し戻しでクリアされます。差し戻し時点の `tried` と `reason` は直近3回分まで `past_attempts` に残り、再開時の参考情報として表示します。以前の指示、依存先、期限は復元しません。引き継ぎは参考情報です。待ち条件は [Desk の plan](../../projects/desk/README.md) が使い、通常の自動引き渡しを停止する効力はありません。停止には hold を使います。
+
+`work stats` は受理・却下までの経過秒数（待ち時間込み）の平均 `mean_seconds` と件数 `timed`、精算済みの入力・キャッシュ・出力の合計が正の作業の平均 `mean_tokens` と件数 `metered` も返します。測定対象がない平均は null です。`current_recipe` はレシピ名と版が現在の区画ラベルに一致するときだけ true です。手動の作業や廃止した版では false です。確認役の OK に続く人の判定件数と受理件数は `human_reviews_after_ok` と `human_accepts_after_ok` です。
+
 **改善のループ：** `cpt work stats` で、レシピの版ごとの結果と、人が書いた rework の理由を見ます。それをもとに、手順書（`roles/<役割>.md`）やレシピを直し、`version` を上げます。直すのは、人か、人が `write = ["roles"]` を与えた役割のエージェントです（[Desk](../../projects/desk/README.md) の改善役のスレッドなど）。Desk の `[improve]` を書けば、成績の悪いレシピを desk が見つけて直させ、直した後に開いた作業（`cpt work stats --since-line <監査ログの行>`）で前と比べ、悪くなれば戻させます。コンパートメントの中の改善は自律的にしてよく、書いたものは監査ログと由来の印に残ります。版ごとに数字が分かれるので、直した前後を比べられます（版を上げた後に来た項目から、新しい版の数字になります）。学んだことはそのコンパートメントの中に閉じています。全コンパートメントに共通のナレッジに引き上げるのは判断です（`cpt knowledge adopt`。人か、人が書いた規則が決めます）。
 
 <a id="roles"></a>

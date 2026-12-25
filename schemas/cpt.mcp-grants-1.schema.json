@@ -37,6 +37,7 @@
           "created": { "type": "integer" },
           "expires": { "type": "integer" },
           "expires_in_seconds": { "type": "integer" },
+          "renewal": {"type": ["object", "null"], "properties": {"people_only": {"const": true}, "preview_args": {"type": "array", "items": {"type": "string"}}, "confirm_client_and_storage": {"const": true}}},
           "direct_egress_allowed": { "type": ["boolean", "null"] }
         }
       }

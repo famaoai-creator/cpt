@@ -125,6 +125,32 @@ pub struct Grant {
     pub expires: u64,
 }
 
+impl Grant {
+    /// Only a preview. Client, storage and installation choices are not grant fields.
+    pub fn renewal(&self, now: u64) -> Option<serde_json::Value> {
+        let lifetime = self.expires.saturating_sub(self.created);
+        if self.expires.saturating_sub(now) > (lifetime / 5).min(3600) {
+            return None;
+        }
+        let mut args = vec![
+            "mcp".to_owned(),
+            "grant".into(),
+            self.compartment.to_string(),
+            "--destination".into(),
+            self.destination.clone(),
+            "--mode".into(),
+            self.mode.as_str().to_owned(),
+            "--hours".into(),
+            (lifetime / 3600).to_string(),
+        ];
+        if let Some(role) = &self.role {
+            args.extend(["--role".to_owned(), role.clone()]);
+        }
+        args.push("--dry-run".into());
+        Some(json!({"people_only":true,"preview_args":args,"confirm_client_and_storage":true}))
+    }
+}
+
 fn now() -> u64 {
     u64::try_from(crate::clock::now_unix()).unwrap_or(0)
 }

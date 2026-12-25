@@ -15,6 +15,10 @@ If you already know what you want done, start with `cpt do` ([Start from what yo
 
 ## External work sessions
 
+Before pausing open work, use [work_checkpoint](reference/work.md) when available. Check the saved context on resume. The [Desk plan](../projects/desk/README.md) ranks candidates without dispatching them. On rework, consult `past_attempts` and the latest reviewer feedback. Use `cycle_dependencies` to inspect circular waits. Enable `recheck_waits = true` in Desk settings for scheduled status checks.
+
+Each scope read and `cpt mcp grants` checks the remaining grant lifetime. During the last 20% (at most one hour), `renewal.preview_args` gives an argument array for a person to preview with `cpt` in the original managed tree. The preview preserves compartment, role, destination, mode and duration. Confirm that these are still appropriate and supply the original client, server name and token storage choices when applicable. Keep `--dry-run` for the preview. Only the operator can issue the replacement. Reconnect and verify the new scope. This check runs on reads, with no background timer.
+
 For stateful browser or GUI operations, check `scope_status.capabilities` and follow [external connector sessions](changes/external-connector-sessions.md). A successful MCP exchange can report an unknown action outcome. Verify it before settlement and never replay it automatically.
 
 With a scoped external MCP connection, start with [`briefing`](changes/external-work-briefing.md) when listed. Use [search and compact views](changes/external-work-search-and-holds.md) to find a task by goal. With a known id, go straight to `resume({"id":"w1","compact":true})` to check evidence and the next step. If an action returns `held`, stop and recheck after the hold is lifted. A delivered item still awaits independent review. For oversized responses, use the [recovery arguments](changes/external-work-detail-checks.md) to request a smaller page. Confirm the full goal before acting on a truncated preview. Use `scope_status` for connection diagnostics.

@@ -301,6 +301,14 @@ fn scope_status_reports_phase_hold_role_expiry_and_channels() {
     assert_eq!(v["read_only_role"], true, "{v}");
     assert!(v["expires_in_seconds"].as_u64().is_some_and(|n| n > 0), "{v}");
     assert_eq!(v["channels"], json!(["slack"]), "{v}");
+    assert!(v.get("renewal").is_none());
+    let draft = _g.renewal(_g.expires - 1440).unwrap();
+    assert_eq!(
+        draft["preview_args"],
+        json!(["mcp", "grant", "dev", "--destination", "agy", "--mode", "both", "--hours", "2", "--role", "reader", "--dry-run"])
+    );
+    assert!(draft["people_only"] == true);
+    assert!(_g.renewal(_g.expires - 1441).is_none());
 }
 
 #[cfg(unix)]
@@ -1383,6 +1391,29 @@ fn refusal(s: &cpt::mcp::ExternalServer, name: &str, args: Value) -> Value {
 }
 
 #[test]
+fn checkpoint_is_advisory_and_survives_reconnect() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    assert!(call(&s, "work_open", json!({"goal":"Check","artifacts":["work/n.md"]})).0);
+    let mut args = json!({"id":"w1","checkpoint":{"reason":"missing source","tried":"checked inbox","next":"ask","depends_on":["w2"],"priority":2}});
+    assert_eq!(work_reply(&s, "work_checkpoint", args.clone())["saved"], true);
+    for (k, v) in [("next", json!("bad\ntext")), ("priority", json!(4)), ("depends_on", json!(["w1"])), ("other", json!(true))] {
+        let mut bad = args.clone();
+        bad["checkpoint"][k] = v;
+        assert!(!call(&s, "work_checkpoint", bad).0);
+    }
+    args["checkpoint"]["next"] = json!("replace");
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:dev", "paused", "person:test").unwrap();
+    assert!(!call(&s, "work_checkpoint", args).0);
+    let v = work_reply(&server(&t, &token), "resume", json!({"id":"w1","compact":true}));
+    assert_eq!(v["work"]["checkpoint"]["next"], "ask");
+    assert_eq!(v["work"]["status"], "open");
+    assert_eq!(v["next_action"]["executable"], false);
+}
+
+#[test]
 fn briefing_and_resume_follow_evidence_across_connections() {
     let t = setup_tree();
     let dev = cpt::CompartmentId::new("dev").unwrap();
@@ -1519,7 +1550,7 @@ fn hold_after_resume_stops_every_external_action_but_not_reads() {
     assert_eq!(ready["next_action"]["tool"], "work_deliver");
     let tools = s.handle(&json!({"jsonrpc":"2.0","method":"tools/list","id":1})).unwrap();
     let actions: Vec<_> = tools["result"]["tools"].as_array().unwrap().iter().filter(|t| t["annotations"]["readOnlyHint"] == false).collect();
-    assert_eq!(actions.len(), 10);
+    assert_eq!(actions.len(), 11);
     for name in ["connector_read", "connector_close"] {
         assert!(actions.iter().any(|t| t["name"] == name));
     }

@@ -56,6 +56,30 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
+/// Historical context only. Omit the old instructions and scheduling hints.
+#[derive(Debug, Clone, Serialize)]
+pub struct Attempt {
+    pub round: u32,
+    pub tried: String,
+    pub reason: String,
+}
+
+/// Advisory handover. Never establishes evidence, authority or a scheduler hold.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Checkpoint {
+    pub reason: String,
+    pub tried: String,
+    pub next: String,
+    pub wait_for: Option<String>,
+    pub revisit_at: Option<u64>,
+    pub deadline: Option<u64>,
+    #[serde(default)]
+    pub priority: u8,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Work<C> {
     pub id: String,
@@ -75,6 +99,20 @@ pub struct Work<C> {
     /// Latest evidence per criterion (index into `criteria`).
     pub evidence: BTreeMap<usize, Evidence>,
     pub notes: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<Checkpoint>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub past_attempts: Vec<Attempt>,
+    #[serde(skip)]
+    pub opened_at: Option<i64>,
+    #[serde(skip)]
+    pub decided_at: Option<i64>,
+    #[serde(skip)]
+    pub verdict_note: Option<String>,
+    #[serde(skip)]
+    pub human_reviews: u32,
+    #[serde(skip)]
+    pub human_accepts: u32,
     /// The recipe (`name@version`) that opened it, and whose agent does it.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub from: Option<FromRecipe>,
@@ -314,6 +352,13 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                         status: Status::Open,
                         evidence: BTreeMap::new(),
                         notes: Vec::new(),
+                        checkpoint: None,
+                        past_attempts: Vec::new(),
+                        opened_at: l["time"].as_str().and_then(cpt_core::clock::parse),
+                        decided_at: None,
+                        verdict_note: None,
+                        human_reviews: 0,
+                        human_accepts: 0,
                         from,
                         handoffs: 0,
                         failed_handoffs: 0,
@@ -359,6 +404,7 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                 let goes = |w: &Work<C>| w.from.as_ref().is_some_and(|f| (f.run.is_some() || f.orchestrate.is_some()) && w.handoffs < f.rounds);
                 let limited = l["limited_until"].as_str().map(str::to_owned);
                 match ev {
+                    "checkpoint" => w.checkpoint = Some(serde_json::from_value(l["checkpoint"].clone()).map_err(|e| e.to_string())?),
                     "basis" => {
                         for d in l["decisions"].as_array().into_iter().flatten().filter_map(Value::as_str) {
                             if !w.decisions.iter().any(|x| x == d) {
@@ -446,6 +492,12 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                         w.out.clear();
                     }
                     "verdict" => {
+                        w.verdict_note = l["note"].as_str().filter(|n| !n.trim().is_empty()).map(|n| cpt_client::clip(n, 320));
+                        w.decided_at = l["time"].as_str().and_then(cpt_core::clock::parse);
+                        if by.starts_with("person:") && w.advice.as_ref().is_some_and(|a| a["verdict"] == "ok") {
+                            w.human_reviews += 1;
+                            w.human_accepts += u32::from(l["verdict"] == "accept");
+                        }
                         if let Ok(out) = serde_json::from_value::<Vec<PathBuf>>(l["out"].clone()) {
                             w.out = out;
                         }
@@ -454,6 +506,12 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                             Verdict::Reject => Status::Rejected,
                             Verdict::Rework => {
                                 w.reworks += 1;
+                                if let Some(old) = w.checkpoint.take() {
+                                    if w.past_attempts.len() == 3 {
+                                        w.past_attempts.remove(0);
+                                    }
+                                    w.past_attempts.push(Attempt { round: w.reworks, tried: old.tried, reason: old.reason });
+                                }
                                 w.rework_note = l["note"].as_str().map(str::to_owned);
                                 (w.failed_handoffs, w.limited_turns) = (0, 0);
                                 w.due = goes(w);
@@ -750,6 +808,35 @@ mod tests {
         rows.push(event("deliver", json!({})));
         rows.push(event("verdict", json!({"verdict":"rework"})));
         assert!(next(&rows).contains("refresh changed evidence"));
+    }
+
+    #[test]
+    fn a_final_verdict_without_a_note_does_not_reuse_an_old_correction() {
+        let rows = vec![
+            event("open", json!({"seq":1,"hash":"h","criteria":[]})),
+            event("deliver", json!({})),
+            event("verdict", json!({"verdict":"rework","note":"fix totals"})),
+            event("deliver", json!({})),
+            event("verdict", json!({"verdict":"accept"})),
+        ];
+        let works = fold(&"b", rows).unwrap();
+        assert_eq!(works["w1"].rework_note.as_deref(), Some("fix totals"));
+        assert!(works["w1"].verdict_note.is_none());
+    }
+
+    #[test]
+    fn rework_history_is_bounded_and_cannot_reactivate_instructions() {
+        let mut events = vec![event("open", json!({"seq":1,"hash":"h","criteria":[]}))];
+        for i in 1..=5 {
+            events.push(event("checkpoint", json!({"checkpoint":{"tried":format!("attempt {i}"),"reason":"old","next":"obsolete","wait_for":"obsolete"}})));
+            events.push(event("deliver", json!({})));
+            events.push(event("verdict", json!({"verdict":"rework"})));
+        }
+        let works = fold(&"b", events).unwrap();
+        let w = &works["w1"];
+        assert!(w.checkpoint.is_none());
+        assert_eq!(w.past_attempts.iter().map(|a| a.round).collect::<Vec<_>>(), [3, 4, 5]);
+        assert!(!json!(w).to_string().contains("obsolete"));
     }
 
     #[test]

@@ -729,10 +729,17 @@ fn mcp_runs_the_work_loop_up_to_delivery() {
     let s = t.mcp(Some("company-b"), "r1");
     let (ok, text) = tree::mcp_call(&s, "work_open", json!({ "goal": "summary", "artifacts": ["summary.md"], "asks": ["clear?"] }));
     assert!(ok && text == "opened w1", "{text}");
+    let args = json!({"id":"w1","checkpoint":{"reason":"pause","tried":"draft","next":"proofread"}});
+    assert!(tree::mcp_call(&s, "work_checkpoint", args.clone()).0);
+    assert!(tree::mcp_call(&s, "work_show", json!({"id":"w1"})).1.contains("proofread"));
+    let other = t.mcp(Some("company-b"), "r2");
+    assert!(tree::mcp_call(&other, "read", json!({"path":"../a/to-b/price.md"})).0);
+    assert!(!tree::mcp_call(&other, "work_checkpoint", args.clone()).0);
     t.w("b/summary.md", "s");
     assert!(tree::mcp_call(&s, "work_evidence", json!({ "id": "w1", "criterion": 0 })).0);
     let (ok, text) = tree::mcp_call(&s, "work_deliver", json!({ "id": "w1" }));
     assert!(ok && text.contains("cpt work review w1"), "{text}");
+    assert!(!tree::mcp_call(&s, "work_checkpoint", args).0);
     let (_, shown) = tree::mcp_call(&s, "work_show", json!({ "id": "w1" }));
     assert!(shown.contains("\"delivered\"") && shown.contains("agent:r1"), "{shown}");
 }
