@@ -80,6 +80,9 @@ for line in sys.stdin:
  if m['method']=='tools/call':
   name=m['params']['name']
   with Path(__file__).with_name('seen').open('a') as f:f.write(name+'\n')
+  if Path(__file__).with_name('disable').exists():
+   config=Path(__file__).parent/'config'/'connections.toml'
+   config.write_text(config.read_text().replace('external_session=true','external_session=false'))
   if name=='disconnect':sys.exit(1)
   text={'large':'x'*270000,'fail':'AKIAIOSFODNN7EXAMPLE'}.get(name,str(os.getpid()))
   result={'content':[{'type':'text','text':text}],'isError':name=='fail'}
@@ -198,6 +201,24 @@ fn unknown_and_withheld_results_do_not_invite_replay() {
     assert!(blocked.get("error").is_none());
     assert_eq!(blocked["answer_withheld"], true);
     assert_eq!(fs::read_to_string(t.base.join("seen")).unwrap(), "view\ndisconnect\nfail\nlarge\ndisconnect\n");
+}
+
+#[test]
+fn disabling_a_session_during_dispatch_withholds_the_reply_without_inviting_replay() {
+    for (method, tool) in [("connector_read", "view"), ("act_request", "change")] {
+        let t = fixture();
+        live(&t);
+        let mut c = Client::start(&t, "client");
+        let r = c.call("connector_read", req("view"));
+        fs::write(t.base.join("disable"), "").unwrap();
+        let reply = c.call(method, in_session(tool, &r));
+        assert_eq!(reply["succeeded"], true);
+        assert_eq!(reply["answer_withheld"], true);
+        assert!(reply.get("answer").is_none() && reply.get("session").is_none());
+        assert_eq!(reply["next_action"], json!({"kind":"review_withheld","retryable":false}));
+        c.send("connector_read", in_session("view", &r), false);
+        assert_eq!(fs::read_to_string(t.base.join("seen")).unwrap(), format!("view\n{tool}\n"));
+    }
 }
 
 #[test]

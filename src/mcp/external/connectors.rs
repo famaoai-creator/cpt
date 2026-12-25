@@ -170,9 +170,8 @@ impl ExternalServer {
                 },
             };
             let res = checked.make(Some(&mut active.wire))?;
-            if active.wire.is_some() && res["outcome"] == "ok" {
-                *slot = Some(active)
-            }
+            // Keep the binding until disclosure has been checked, even on a failed read.
+            *slot = Some(active);
             res
         } else {
             let effect = act::declared_in(&conns, connection, tool)?;
@@ -196,6 +195,7 @@ impl ExternalServer {
                 wire,
             )?
         };
+        let session_bound = read || requested.is_some();
         let pending = result["done"] == false;
         let successful = result["outcome"] == "ok";
         // After dispatch, a disclosure failure must never look like a failed write to retry.
@@ -216,7 +216,8 @@ impl ExternalServer {
                 payload.as_bytes(),
                 json!({"tool":name,"connection":connection,"target_tool":tool,"grant":g.id,"destination":g.destination}),
             )
-            .is_ok_and(|o| o.verdict < filter::Verdict::Hold);
+            .is_ok_and(|o| o.verdict < filter::Verdict::Hold)
+            && (!session_bound || slot.as_ref().is_some_and(|s| s.valid(self)));
         if !disclose {
             result.as_object_mut().expect("act result").retain(|k, _| matches!(k.as_str(), "act" | "done" | "outcome"));
             result["answer_withheld"] = json!(true);
@@ -230,8 +231,8 @@ impl ExternalServer {
             _ => "inspect_failure",
         };
         result["next_action"] = json!({"kind":next,"retryable":false});
-        if read || requested.is_some() {
-            if !successful || !disclose || slot.as_ref().is_some_and(|s| !s.valid(self)) {
+        if session_bound {
+            if !successful || !disclose || slot.as_ref().is_none_or(|s| s.wire.is_none()) {
                 *slot = None
             }
             if let Some(s) = slot {
