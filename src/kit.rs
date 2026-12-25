@@ -39,9 +39,12 @@ pub const DIR: &str = "kits";
 mod customize;
 pub mod index;
 mod lifecycle;
+mod overview;
 pub use customize::{diff, fork, newer_in_index, upgrade};
 pub(crate) use lifecycle::check_install;
 pub use lifecycle::relocate;
+pub use overview::overview;
+pub(crate) use overview::scoped;
 /// The most definition types a kit may require.
 pub const MAX_REQUIRES: usize = 32;
 /// The longest `why` of a requirement.
@@ -823,14 +826,16 @@ pub fn adopt(
 }
 
 pub(crate) fn load_installed(home: &Path) -> Result<(Kit, Value), crate::CptError> {
-    let text = fs::read_to_string(home.join("kit.toml")).map_err(|_| crate::CptError::not_found(format!("no kit installed at {}", home.display())))?;
+    let text = cpt_client::files::read_text_at_most(&home.join("kit.toml"), crate::ext::MAX_CONFIG_TEXT as u64)
+        .map_err(|_| crate::CptError::not_found(format!("no kit installed at {}", home.display())))?;
     let k = parse(&text)?;
     // Programs and declarations as installed.
     let pdir = home.parent().and_then(Path::parent).map(|c| c.join(crate::process::DIR)).ok_or("no config folder")?;
     let mut processes = Vec::new();
     for f in &k.processes {
         let base = Path::new(f).file_name().ok_or("a process file has no name")?;
-        let t = fs::read_to_string(pdir.join(base)).map_err(|e| format!("{}: {e}", pdir.join(base).display()))?;
+        let path = pdir.join(base);
+        let t = cpt_client::files::read_text_at_most(&path, crate::ext::MAX_CONFIG_TEXT as u64).map_err(cpt_client::files::failed("read", &path))?;
         let r = crate::process::check(&t, None)?;
         processes.push(json!({ "file": f, "process": r.process, "version": r.version, "sha256": r.sha256 }));
     }

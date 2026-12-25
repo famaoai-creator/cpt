@@ -53,6 +53,8 @@
     "folder": {
       "type": "string"
     },
+    "kit_overview": {"type": "object", "description": "cpt.kit-overview/1 for the selected compartment"},
+    "kit_overview_unavailable": {"type": "boolean"},
     "extensions_accepted": {
       "type": "boolean"
     },

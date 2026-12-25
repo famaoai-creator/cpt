@@ -4,7 +4,7 @@ brief から報告書・提案書・説明資料の Markdown パックを作り�
 
 ## 流れ
 
-1. `inbox/briefs/` に brief を置くと Work が開きます。
+1. `inbox/deliverable-briefs/` に brief を置くと Work が開きます。
 2. writer が `work/deliverables/<sid>.md` に outline、draft、evidence、review 欄を書きます。
 3. checker が根拠・開示・未解消を見直します。
 4. `deliverable-lint.py` が必須節・引用・placeholder・人のレビュー欄を確かめます。定義は `cpt def show <compartment> cpt.deliverable-format/1 proposal > file` の JSON で渡します。

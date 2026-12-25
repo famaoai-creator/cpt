@@ -272,6 +272,7 @@ fn confidential_compartment_refuses_direct_egress_and_guides_to_delegate() {
 
     t.write("secret-co/work/private.md", "top secret\n");
     for (tool, args) in [
+        ("kit_overview", json!({})),
         ("work_open", json!({"goal":"private","artifacts":["work/private.md"]})),
         ("read", json!({ "path": "work/private.md" })),
         ("list", json!({ "path": "work" })),
@@ -1792,4 +1793,37 @@ fn indexed_work_views_keep_matter_end_scope_and_first_open_even_on_broad_search(
     assert_eq!(broad["active_count"], 514);
     assert_eq!(broad["matched_count"], 513);
     assert_eq!(broad["active"][0]["id"], "w3");
+}
+
+#[test]
+fn kit_overview_only_exposes_locally_adopted_recipes_after_acceptance() {
+    let t = setup_tree();
+    let id = cpt::CompartmentId::new("dev").unwrap();
+    for name in ["meeting-minutes", "action-tracker"] {
+        cpt::kit::install(Some(&t.root), &t.config, &Path::new(env!("CARGO_MANIFEST_DIR")).join("kits").join(name), "person:test").unwrap();
+    }
+    let kit = cpt::kit::installed(&t.config, "meeting-minutes").unwrap();
+    let path = t.root.join("dev/.label.toml");
+    fs::OpenOptions::new().append(true).open(path).unwrap().write_all(kit.request.label.unwrap().as_bytes()).unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &id, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    assert!(tool_names(&s).contains(&"kit_overview".to_string()));
+    let overview = || {
+        let (ok, text) = call(&s, "kit_overview", json!({}));
+        assert!(ok, "{text}");
+        for secret in ["secret-co", "action-tracker", "work/minutes", "slack-tok", "requests"] {
+            assert!(!text.contains(secret), "{text}");
+        }
+        let v: Value = serde_json::from_str(&text).unwrap();
+        validate_schema("cpt.kit-overview-1.schema.json", &v);
+        v
+    };
+    assert_eq!(overview()["kits"], json!([]));
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let v = overview();
+    assert_eq!(v["kits"][0]["next"], "define", "{v}");
+    assert_eq!(v["kits"][0]["missing_required"], json!(["cpt.minutes-format/1"]));
+    assert!(!call(&s, "kit_overview", json!({"compartment":"secret-co"})).0);
+    t.label("dev", "dev", "allow = [\"agy\"]");
+    assert_eq!(overview()["kits"], json!([]));
 }

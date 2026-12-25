@@ -81,6 +81,24 @@
         },
         "starts_here": {
           "type": "boolean"
+        },
+        "produces": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 63
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "accepts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 63
+          },
+          "maxItems": 16,
+          "uniqueItems": true
         }
       }
     },
@@ -125,6 +143,24 @@
           },
           "starts_here": {
             "type": "boolean"
+          },
+          "produces": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 63
+            },
+            "maxItems": 16,
+            "uniqueItems": true
+          },
+          "accepts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 63
+            },
+            "maxItems": 16,
+            "uniqueItems": true
           }
         }
       }
@@ -262,6 +298,39 @@
     },
     "handed": {
       "type": "array"
+    },
+    "source": {
+      "type": "string"
+    },
+    "handoffs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "format",
+          "mentioned",
+          "requires_acceptance"
+        ],
+        "properties": {
+          "from": {
+            "type": "string"
+          },
+          "to": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "mentioned": {
+            "type": "boolean"
+          },
+          "requires_acceptance": {
+            "const": true
+          }
+        }
+      }
     }
   },
   "allOf": [

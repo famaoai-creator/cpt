@@ -216,13 +216,15 @@ fn one_yes_sets_everything_up_and_starts_the_work() {
     assert_eq!(code, Some(0), "{done} {err}");
     assert_eq!((done["works"].as_array().map(Vec::len), done["works"][0]["status"].as_str()), (Some(1), Some("delivered")), "{done}");
     assert_eq!(fs::read_to_string(done["works"][0]["artifacts"][0].as_str().unwrap()).unwrap(), "# draft\n");
+    assert_eq!(done["source"], "transcripts");
+    assert_eq!(done["handoffs"][0]["to"], "action-tracker");
     let audit = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
     assert!(!audit.contains("山田"), "what was given is not in the record");
 }
 
 #[cfg(unix)]
 #[test]
-fn another_work_on_the_same_intake_gets_a_compartment_of_its_own() {
+fn reports_and_deliverables_share_a_compartment_and_keep_distinct_intakes() {
     let t = Tree::new();
     let go = |args: &[&str]| -> Value {
         let (_, p, e) = cpt_do(&t, true, args);
@@ -236,10 +238,16 @@ fn another_work_on_the_same_intake_gets_a_compartment_of_its_own() {
     let item = fs::read_dir(t.root.join("my-work/inbox/briefs")).unwrap().next().unwrap().unwrap().path();
     assert_eq!(fs::read_to_string(item).unwrap(), "進捗報告の資料を作って。読み手は部長、見積は完了");
     assert_eq!(d["works"].as_array().unwrap().len(), 1);
-    // Both kits read inbox/briefs: one brief would start both.
-    let (_, p, _) = cpt_do(&t, true, &["提案書を作って"]);
-    assert_eq!((p["stage"].as_str(), p["suggest"].as_str()), (Some("conflict"), Some("my-work-deliverable-factory")), "{p}");
-    go(&["提案書を作って", "--compartment", "my-work-deliverable-factory"]);
+    let d = go(&["提案書を作って"]);
+    assert_eq!(d["compartment"], "my-work");
+    assert_eq!(d["works"].as_array().unwrap().len(), 1);
+    assert!(d["works"][0]["artifacts"][0].as_str().unwrap().contains("deliverables/"));
+    let again = go(&["提案書を作って"]);
+    assert_eq!(again["works"], d["works"]);
+    let report = go(&["進捗報告の資料を作って。次の報告"]);
+    assert_eq!(report["works"].as_array().unwrap().len(), 1);
+    assert!(report["works"][0]["artifacts"][0].as_str().unwrap().contains("reports/"));
+    t.label("other", "other", "");
     // Two compartments now: whose work it is is asked, never guessed.
     let (_, p, _) = cpt_do(&t, true, &["議事録", "--file", "x.txt"]);
     assert_eq!((p["stage"].as_str(), p["compartments"].as_array().map(Vec::len)), (Some("where"), Some(2)), "{p}");
@@ -401,4 +409,46 @@ fn setup_remediation_for_uninstalled_kit_is_executable_end_to_end() {
     assert!(msg.contains("cpt kit install "), "{msg}");
     assert!(msg.contains("cpt ext accept"), "{msg}");
     assert!(msg.contains("cpt kit adopt conn-kit --compartment acme"), "{msg}");
+}
+
+#[test]
+fn planning_keeps_the_second_task_visible_without_starting_it() {
+    let t = Tree::new();
+    t.labels(&[("a", ""), ("b", "")]);
+    let p = start::plan(&env(&t, Some(&t.root)), &ask("議事録を作って宿題を追跡して")).unwrap();
+    assert_eq!(p.stage(), "where");
+    assert_eq!(
+        p.answer["handoffs"],
+        json!([{"from":"meeting-minutes","to":"action-tracker","format":"meeting-minutes-md","mentioned":true,"requires_acceptance":true}])
+    );
+    assert!(p.sha256().is_none());
+    let a = start::plan(&env(&t, Some(&t.root)), &ask("宿題を追跡して")).unwrap();
+    assert_eq!(a.answer["handoffs"][0]["mentioned"], false);
+    let text = fs::read_to_string(repo().join("kits/meeting-minutes/start.toml")).unwrap();
+    assert!(start::parse(&text.replace("meeting-minutes-md", "../outside")).is_err());
+    assert!(start::parse(&text.replace("transcripts", "../outside")).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn old_installed_kit_keeps_its_source_and_still_refuses_a_collision() {
+    let t = Tree::new();
+    t.labels(&[("a", ""), ("common", "")]);
+    let dir = t.config.join("kits/deliverable-factory");
+    fs::create_dir_all(&dir).unwrap();
+    let old = fs::read_to_string(repo().join("kits/deliverable-factory/kit.toml"))
+        .unwrap()
+        .replace("version = 2", "version = 1")
+        .replace("deliverable-briefs", "briefs");
+    fs::write(dir.join("kit.toml"), old).unwrap();
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let (_, p, e) = cpt_do(&t, true, &["提案書を作って"]);
+    assert_eq!(p["source"], "briefs", "{p} {e}");
+    let label = fs::read_to_string(repo().join("kits/report-writing/kit.toml")).unwrap();
+    t.label("a", "a", &cpt::kit::parse(&label).unwrap().request.label.unwrap());
+    let (_, p, e) = cpt_do(&t, true, &["提案書を作って"]);
+    assert_eq!(p["stage"], "conflict", "{p} {e}");
+    assert!(p.get("plan_sha256").is_none());
+    let v: Value = serde_json::from_slice(&t.cpt("a").arg("guide").output().unwrap().stdout).unwrap();
+    assert_eq!(v["kit_overview"]["kits"][0]["conflicting_sources"], json!(["briefs"]));
 }

@@ -1403,7 +1403,7 @@ Two changes that each lower it by one merge without a text conflict and then fai
 /// text is read by `webread::body_text`, with a limit, and counted there once.
 #[test]
 fn unbounded_reads_in_the_core_do_not_grow() {
-    const COUNT: usize = 133;
+    const COUNT: usize = 131;
     let found: Vec<String> = core_code()
         .into_iter()
         .flat_map(|(file, n, line)| {

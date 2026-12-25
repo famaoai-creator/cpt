@@ -69,6 +69,9 @@ impl Text {
 pub struct Input {
     /// The drop source of the kit's label request that takes it.
     pub source: String,
+    /// Older installed kit versions may still use their original intake.
+    #[serde(default)]
+    pub source_by_version: BTreeMap<String, String>,
     /// What to give, in words.
     pub needs: Text,
     /// What the person asked is enough by itself (a brief); else a file is needed.
@@ -98,6 +101,11 @@ pub struct Entry {
     pub gives: Text,
     /// Words that name it when a person asks.
     pub words: Vec<String>,
+    /// Advisory artifact formats. Handoffs require separate acceptance and authorization.
+    #[serde(default)]
+    pub produces: Vec<String>,
+    #[serde(default)]
+    pub accepts: Vec<String>,
     #[serde(default)]
     pub input: Option<Input>,
     /// For each definition type the kit requires: the file of the kit to start with.
@@ -115,6 +123,19 @@ pub fn parse(text: &str) -> Result<Entry, String> {
     let e: Entry = toml::from_str(text).map_err(|e| format!("{FILE}: {e}"))?;
     if e.schema != SCHEMA {
         return Err(format!("{FILE}: schema is {SCHEMA:?}, not {:?}", e.schema));
+    }
+    for formats in [&e.produces, &e.accepts] {
+        if formats.len() > 16 || formats.iter().any(|s| !crate::process::name_ok(s)) || formats.iter().collect::<BTreeSet<_>>().len() != formats.len() {
+            return Err(format!("{FILE}: at most 16 unique artifact format names"));
+        }
+    }
+    if let Some(i) = &e.input {
+        if !crate::name::ok(&i.source)
+            || i.source_by_version.len() > 16
+            || i.source_by_version.iter().any(|(v, s)| v.parse::<u32>().map_or(true, |n| n.to_string() != *v) || !crate::name::ok(s))
+        {
+            return Err(format!("{FILE}: invalid input source or kit version"));
+        }
     }
     let mut shown = vec![&e.title, &e.gives];
     shown.extend(e.input.iter().map(|i| &i.needs));
@@ -220,14 +241,15 @@ fn names(text: &str, word: &str) -> bool {
 /// The tasks `what` names: those that share the most of its words, best first alone.
 pub fn matching<'a>(tasks: &'a [Task], what: &str) -> Vec<&'a Task> {
     let what = what.to_lowercase();
-    let score = |t: &Task| -> usize {
-        let words: BTreeSet<String> =
-            t.entry.words.iter().map(|w| w.to_lowercase()).chain([&t.id, &t.entry.title.ja, &t.entry.title.en].map(|w| w.to_lowercase())).collect();
-        words.iter().filter(|w| names(&what, w)).map(|w| w.chars().count()).sum()
-    };
-    let scored: Vec<(usize, &Task)> = tasks.iter().map(|t| (score(t), t)).filter(|(n, _)| *n > 0).collect();
+    let scored: Vec<(usize, &Task)> = tasks.iter().map(|t| (score(t, &what), t)).filter(|(n, _)| *n > 0).collect();
     let best = scored.iter().map(|(n, _)| *n).max().unwrap_or(0);
     scored.into_iter().filter(|(n, _)| *n == best).map(|(_, t)| t).collect()
+}
+
+fn score(t: &Task, what: &str) -> usize {
+    let words: BTreeSet<String> =
+        t.entry.words.iter().map(|w| w.to_lowercase()).chain([&t.id, &t.entry.title.ja, &t.entry.title.en].map(|w| w.to_lowercase())).collect();
+    words.iter().filter(|w| names(what, w)).map(|w| w.chars().count()).sum()
 }
 
 /// Where `cpt do` works.
@@ -306,7 +328,7 @@ impl Plan {
 }
 
 fn task_json(t: &Task, ja: bool) -> Value {
-    json!({ "task": t.id, "kind": if t.kit { "kit" } else { "project" }, "title": t.entry.title.get(ja), "gives": t.entry.gives.get(ja),
+    json!({ "produces": t.entry.produces, "accepts": t.entry.accepts, "task": t.id, "kind": if t.kit { "kit" } else { "project" }, "title": t.entry.title.get(ja), "gives": t.entry.gives.get(ja),
             "needs": t.entry.input.as_ref().map(|i| i.needs.get(ja)), "words_enough": t.entry.input.as_ref().map(|i| i.words),
             "starts_here": t.entry.input.is_some() || (t.entry.program.is_some() && t.entry.setup.is_none()) })
 }
@@ -486,6 +508,20 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
     };
     let e = &task.entry;
     answer["task"] = task_json(task, ja);
+    // Keep the second intent visible even when keyword ranking selected only one.
+    // No new work, file transfer or authority is implied by matching formats.
+    let what = ask.what.to_lowercase();
+    let mut links = Vec::new();
+    for other in tasks.iter().filter(|o| o.id != task.id) {
+        for (from, to) in [(task, other), (other, task)] {
+            if let Some(format) = from.entry.produces.iter().find(|f| to.entry.accepts.contains(f)) {
+                links.push(json!({"from":from.id,"to":to.id,"format":format,"mentioned":score(other,&what)>0,"requires_acceptance":true}));
+            }
+        }
+    }
+    if !links.is_empty() {
+        answer["handoffs"] = json!(links);
+    }
     let readme = task.dir.join("README.md");
     let Some(input) = &e.input else {
         let mut more = json!({ "readme": readme });
@@ -614,6 +650,12 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
             (k, info)
         }
     };
+    let mut resolved = input.clone();
+    if let Some(source) = input.source_by_version.get(&kit.version.to_string()) {
+        resolved.source.clone_from(source);
+    }
+    let input = &resolved;
+    answer["source"] = json!(input.source);
     if kit.request.connections.is_some() || kit.request.autonomy.is_some() {
         // Those have steps of the person's own (a sign-in, a rule to apply): give the
         // exact executable sequence so the user can run it straight away.
@@ -697,10 +739,10 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
             "conflict",
             t(
                 &format!(
-                    "区画「{id}」では、同じ入れ物（inbox/{}）を別の仕事「{other}」が使っています。別の区画名を付けると、新しく作って始められます。",
+                    "区画「{id}」では、同じ入れ物（inbox/{}）を別の仕事「{other}」が使っています。取り込み先を分けるか、情報を分離する必要があれば別の区画を指定してください。",
                     input.source
                 ),
-                &format!("In '{id}', inbox/{} already starts other work ('{other}'): name another compartment and it is made for this.", input.source),
+                &format!("In '{id}', inbox/{} already starts other work ('{other}'): use distinct intake sources, or another compartment if ownership differs.", input.source),
             ),
             json!({ "suggest": format!("{id}-{}", task.id) }),
         );

@@ -1,0 +1,207 @@
+#![forbid(unsafe_code)]
+//! Operator-side planning only. Never copy documents or infer a permission from a contract.
+use cpt_client::{files, name, Cpt};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::BTreeSet;
+use std::io::{self, IsTerminal};
+use std::time::Duration;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Template {
+    schema: String,
+    compartments: Vec<Scope>,
+    #[serde(default)]
+    handoffs: Vec<Route>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scope {
+    name: String,
+    kits: Vec<String>,
+    #[serde(default)]
+    track: Vec<Work>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Work {
+    work: String,
+    opened_sha256: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Route {
+    owner: String,
+    reader: String,
+    agreement: String,
+}
+
+fn parse(bytes: &[u8]) -> Result<Template, &'static str> {
+    let t: Template = serde_json::from_slice(bytes).map_err(|_| "invalid compartment template")?;
+    if t.schema != "cpt.compartment-template/1" || !(1..=16).contains(&t.compartments.len()) || t.handoffs.len() > 32 {
+        return Err("expected cpt.compartment-template/1 with 1-16 compartments and at most 32 handoffs");
+    }
+    let mut names = BTreeSet::new();
+    for c in &t.compartments {
+        if !name::ok(&c.name) || c.name == "common" || !names.insert(&c.name) {
+            return Err("use distinct work compartments");
+        }
+        let mut kits = BTreeSet::new();
+        if c.kits.len() > 32 || c.kits.iter().any(|k| !name::dotted_ok(k) || !kits.insert(k)) {
+            return Err("expected up to 32 distinct kit names per compartment");
+        }
+        let mut ids = BTreeSet::new();
+        if c.track.len() > 64 || c.track.iter().any(|w| !name::id_ok(&w.work) || !ids.insert(&w.work) || !cpt_client::is_sha256(&w.opened_sha256)) {
+            return Err("expected up to 64 distinct Work ids and opening hashes per compartment");
+        }
+    }
+    let mut agreements = BTreeSet::new();
+    for r in &t.handoffs {
+        if r.owner == r.reader
+            || !names.contains(&r.owner)
+            || !names.contains(&r.reader)
+            || !name::reference_ok(&r.agreement)
+            || !agreements.insert(&r.agreement)
+        {
+            return Err("each handoff needs two declared compartments and a unique agreement reference");
+        }
+    }
+    Ok(t)
+}
+
+fn read(cpt: &Cpt, args: &[&str], schema: &str) -> Result<Value, &'static str> {
+    let a = cpt.call_within(args, schema, 4 << 20, Duration::from_secs(20)).map_err(|_| "CPT diagnostic failed, check guide and agreement list locally")?;
+    if !a.held {
+        return Err("CPT declined diagnostic");
+    }
+    Ok(a.value)
+}
+
+fn route(r: &Route, items: &[Value]) -> &'static str {
+    let mut matching = items.iter().filter(|v| v["id"] == r.agreement);
+    let Some(a) = matching.next() else { return "missing" };
+    if matching.next().is_some() {
+        return "ambiguous";
+    }
+    if a["owner"] != r.owner || a["reader"] != r.reader {
+        return "wrong_direction";
+    }
+    if a["in_force"] != true {
+        return "inactive";
+    }
+    if a["folder_exists"] != true {
+        return "folder_missing";
+    }
+    "check_file"
+}
+
+fn track(w: &Work, items: &[Value]) -> Value {
+    let mut matches = items.iter().filter(|v| v["work"] == w.work);
+    if let Some(v) = matches.next() {
+        if matches.next().is_none() && v["opened_sha256"] == w.opened_sha256 && v["status"].as_str().is_some_and(name::ok) && v["revision"].is_u64() {
+            return json!({"work":w.work,"status":v["status"],"revision":v["revision"]});
+        }
+    }
+    json!({"work":w.work,"status":"unverified"})
+}
+
+fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
+    let base = read(cpt, &["guide"], "cpt.guide/1")?;
+    let root = base["managed_root"].as_str().ok_or("run in a managed tree")?;
+    let existing = base["compartments"].as_array().ok_or("missing compartment list")?;
+    let mut scopes = Vec::new();
+    for c in t.compartments {
+        if !existing.iter().any(|v| v == &c.name) {
+            scopes.push(json!({"name":c.name,"next":"check_or_create","requested":c.kits}));
+            continue;
+        }
+        let guide = read(cpt, &["guide", "--compartment", &c.name], "cpt.guide/1")?;
+        let overview = &guide["kit_overview"];
+        if guide["managed_root"] != root || guide["compartment"] != c.name || overview["compartment"] != c.name || overview["schema"] != "cpt.kit-overview/1" {
+            return Err("unavailable or mismatched kit overview");
+        }
+        let installed = overview["kits"].as_array().ok_or("missing kit list")?;
+        let kits: Vec<_> =
+            c.kits.iter().map(|k| installed.iter().find(|v| v["kit"] == *k).cloned().unwrap_or_else(|| json!({"kit":k,"next":"check_install"}))).collect();
+        let mut tracked = Vec::new();
+        if !c.track.is_empty() {
+            let folder = guide["folder"].as_str().ok_or("missing compartment folder")?;
+            let v = read(&cpt.clone().in_dir(folder), &["work", "inventory"], "cpt.work-inventory/1")?;
+            if v["managed_root"] != root || v["compartment"] != c.name {
+                return Err("Work inventory scope changed");
+            }
+            let items = v["items"].as_array().ok_or("missing Work inventory")?;
+            tracked.extend(c.track.iter().map(|w| track(w, items)));
+        }
+        scopes.push(json!({"name":c.name,"next":guide["stage"],"kits":kits,"tracked":tracked}));
+    }
+    let mut routes = Vec::new();
+    if !t.handoffs.is_empty() {
+        let agreements = read(cpt, &["agreement", "list"], "cpt.agreements/1")?;
+        let items = agreements["items"].as_array().ok_or("missing agreements")?;
+        for r in t.handoffs {
+            let next = if [&r.owner, &r.reader].iter().any(|n| !existing.iter().any(|v| v == *n)) { "check_compartments" } else { route(&r, items) };
+            routes.push(json!({"owner":r.owner,"reader":r.reader,"agreement":r.agreement,"next":next}));
+        }
+    }
+    Ok(json!({"schema":"cpt.compartment-plan/1","compartments":scopes,"handoffs":routes,"read_only":true}))
+}
+
+fn main() {
+    const HELP: &str = "cpt-compartment-plan < template.json   Read-only checks for compartments, kits, agreements and tracked Work.";
+    if std::env::args_os().len() != 1 || io::stdin().is_terminal() {
+        println!("{HELP}");
+        if std::env::args_os().len() == 2 && matches!(std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()), Some("-h" | "--help")) {
+            return;
+        }
+        std::process::exit(2);
+    }
+    let result = files::read_at_most(io::stdin().lock(), 65536)
+        .map_err(|_| "expected at most 64 KiB")
+        .and_then(|b| parse(&b))
+        .and_then(|t| run(t, &Cpt::installed().map_err(|_| "cpt not found")?));
+    match result {
+        Ok(v) => println!("{v}"),
+        Err(e) => {
+            cpt_client::diag::warn("compartment_plan", e);
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn require_declared_distinct_endpoints() {
+        let template = include_str!("../../examples/client-office.json");
+        assert!(parse(template.as_bytes()).is_ok());
+        assert!(parse(include_bytes!("../../examples/client.json")).is_ok());
+        for bad in ["common", "../other", "accounting"] {
+            assert!(parse(template.replace("customer-a", bad).as_bytes()).is_err());
+        }
+        assert!(parse(template.replacen("accounting", "other", 1).as_bytes()).is_err());
+    }
+    #[test]
+    fn contract_is_only_a_prompt_to_check_the_file() {
+        let r = Route { owner: "a".into(), reader: "b".into(), agreement: "sale".into() };
+        let mut a = json!({"owner":"b","reader":"a","id":"sale","in_force":true,"folder_exists":true});
+        assert_eq!(route(&r, &[]), "missing");
+        assert_eq!(route(&r, &[a.clone()]), "wrong_direction");
+        a["owner"] = json!("a");
+        a["reader"] = json!("b");
+        assert_eq!(route(&r, &[a.clone()]), "check_file");
+        assert_eq!(route(&r, &[a.clone(), a.clone()]), "ambiguous");
+        a["in_force"] = json!(false);
+        assert_eq!(route(&r, &[a]), "inactive");
+    }
+    #[test]
+    fn same_local_work_id_cannot_replace_a_tracked_opening() {
+        let w = Work { work: "w1".into(), opened_sha256: "1".repeat(64) };
+        let mut item = json!({"work":"w1","opened_sha256":"2".repeat(64),"revision":0,"status":"accepted"});
+        assert_eq!(track(&w, &[item.clone()])["status"], "unverified");
+        item["opened_sha256"] = json!(w.opened_sha256);
+        assert_eq!(track(&w, &[item])["status"], "accepted");
+    }
+}

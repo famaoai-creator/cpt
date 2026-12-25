@@ -1,0 +1,12 @@
+{
+  "schema": "cpt.compartment-template/1",
+  "compartments": [
+    {"name":"customer-a","kits":["meeting-minutes","action-tracker","report-writing","deliverable-factory"]},
+    {"name":"accounting","kits":["solo-office"]},
+    {"name":"management","kits":["business-plan","periodic-digest"]}
+  ],
+  "handoffs": [
+    {"owner":"customer-a","reader":"accounting","agreement":"client-billing"},
+    {"owner":"accounting","reader":"management","agreement":"sales-summary"}
+  ]
+}

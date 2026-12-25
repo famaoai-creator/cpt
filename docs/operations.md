@@ -6,6 +6,8 @@ Reference for setting up, operating, and troubleshooting CPT day to day. Run `cp
 
 For a personal Chrome, Edge or Chromium profile, run `cpt-browser setup` from the managed tree. Follow the [Browser Bridge instructions](../projects/browser/README.md) to load the extension and review changes.
 
+For multiple compartments, [check kit setup and agreement directions with a template](../projects/workflow/README.md#区画とキットの構成を診断する).
+
 If you already know what you want done, start with `cpt do` ([Start from what you want done](reference/start.md)). To walk through every mechanism manually, see [Getting Started](getting-started.md). `cpt guide` works even before a managed tree or compartment exists; pass `--compartment <c>` (and `--kit <name>`) once set up.
 
 1. Review [managed tree layout and labels](reference/access.md#layout) and create one compartment per client or project.

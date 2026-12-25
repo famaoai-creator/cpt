@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.compartment-template/1",
+  "title": "Requested compartment configuration",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "compartments"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.compartment-template/1"
+    },
+    "compartments": {
+      "minItems": 1,
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "kits"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "kits": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string"
+            }
+          },
+          "track": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "work",
+                "opened_sha256"
+              ],
+              "properties": {
+                "work": {
+                  "type": "string"
+                },
+                "opened_sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "handoffs": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "owner",
+          "reader",
+          "agreement"
+        ],
+        "properties": {
+          "owner": {
+            "type": "string"
+          },
+          "reader": {
+            "type": "string"
+          },
+          "agreement": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,81 @@
+//! Compact setup diagnostics. Never serialize a request, path, parser error or definition name.
+use super::*;
+use crate::intake::Compartment;
+
+const LIMIT: usize = 128;
+
+pub fn overview(root: &Path, config: &Path, c: &Compartment, accepted: bool) -> Result<Value, String> {
+    collect(root, config, c, accepted, false)
+}
+
+pub(crate) fn scoped(root: &Path, config: &Path, c: &Compartment, accepted: bool) -> Result<Value, String> {
+    collect(root, config, c, accepted, true)
+}
+
+fn collect(root: &Path, config: &Path, c: &Compartment, accepted: bool, scoped: bool) -> Result<Value, String> {
+    let mut kits = Vec::new();
+    let dir = config.join(DIR);
+    if (!scoped || accepted) && dir.try_exists().map_err(|_| "cannot inspect kit directory")? {
+        if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
+            return Err("invalid kit directory".into());
+        }
+        for (i, entry) in fs::read_dir(dir).map_err(|_| "cannot list kits")?.enumerate() {
+            if i >= LIMIT {
+                return Err("too many kit entries for overview".into());
+            }
+            let entry = entry.map_err(|_| "cannot inspect kit entry")?;
+            let Some(name) = entry.file_name().to_str().filter(|n| crate::process::name_ok(n)).map(str::to_owned) else { continue };
+            if !entry.file_type().is_ok_and(|m| m.is_dir()) || !fs::symlink_metadata(entry.path().join("kit.toml")).is_ok_and(|m| m.is_file()) {
+                continue;
+            }
+            match row(root, config, c, &name, accepted, scoped) {
+                Ok(Some(v)) => kits.push(v),
+                Ok(None) => (),
+                Err(_) if scoped => (),
+                Err(_) => kits.push(json!({"kit":name,"next":"inspect"})),
+            }
+        }
+    }
+    kits.sort_by(|a, b| a["kit"].as_str().cmp(&b["kit"].as_str()));
+    Ok(json!({"schema":"cpt.kit-overview/1","compartment":c.id,"extensions_accepted":accepted,"kits":kits}))
+}
+
+fn row(root: &Path, config: &Path, c: &Compartment, name: &str, accepted: bool, scoped: bool) -> Result<Option<Value>, String> {
+    let st = status(root, config, name, Some(c))?;
+    if st["kit"] != name {
+        return Err("wrong kit name".into());
+    }
+    let request = st["requests"].as_array().and_then(|rs| rs.iter().find(|r| r["request"].is_null()));
+    let text = request.and_then(|r| r["text"].as_str()).unwrap_or_default();
+    let label: toml::Table = toml::from_str(text).map_err(|_| "invalid request")?;
+    let recipes = label.get("recipe").and_then(toml::Value::as_table);
+    if scoped && !(request.is_some_and(|r| r["adopted"] == true) && recipes.is_some_and(|rs| rs.keys().any(|k| c.label.recipe.contains_key(k)))) {
+        return Ok(None);
+    }
+    let mut conflicts = std::collections::BTreeSet::new();
+    if let Some(rs) = recipes {
+        for source in rs.values().filter_map(|r| r.get("on")?.as_array()).flatten().filter_map(toml::Value::as_str) {
+            if crate::name::ok(source) && c.label.recipe.iter().any(|(n, r)| !rs.contains_key(n) && r.on.iter().any(|s| s == source)) {
+                conflicts.insert(source);
+            }
+        }
+    }
+    let label_conflict = request.is_some_and(|r| r["adopted"] != true) && {
+        let current = crate::label::read_text(&c.dir).map_err(|_| "cannot inspect label")?;
+        !crate::merge::edit(&current, Some(text), &[])?.conflicts.is_empty()
+    };
+    let next = if !accepted {
+        "extensions"
+    } else if label_conflict || !conflicts.is_empty() {
+        "conflict"
+    } else if st["all_adopted"] != true {
+        "adopt"
+    } else if st["requires_satisfied"] != true {
+        "define"
+    } else {
+        "configured"
+    };
+    Ok(Some(
+        json!({"kit":name,"version":st["version"],"all_adopted":st["all_adopted"],"missing_required":st["missing_required"],"conflicting_sources":conflicts,"next":next}),
+    ))
+}

@@ -51,6 +51,8 @@ fn kit_setup_and_approval_are_separate() {
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
     let v = guide(&t, "a", &["--kit", "meeting-minutes"]);
     assert_eq!(v["stage"], "kit");
+    let overview = || guide(&t, "a", &[])["kit_overview"]["kits"][0].clone();
+    assert_eq!(overview()["next"], "adopt");
     assert_eq!(
         v["next"],
         "cpt kit adopt meeting-minutes --compartment a (then cpt queue for what is proposed; cpt kit status meeting-minutes --compartment a shows what is missing)"
@@ -61,6 +63,7 @@ fn kit_setup_and_approval_are_separate() {
     let s: Value = serde_json::from_slice(&status.stdout).unwrap();
     assert_eq!(s["extensions_accepted"], true);
     t.label("a", "a", s["requests"][0]["text"].as_str().unwrap());
+    assert_eq!(overview()["next"], "define");
     let def = kit.join("examples/minutes-format.toml");
     let run = |args: &[&str]| {
         let o = t.cpt("").args(args).output().unwrap();
@@ -69,6 +72,7 @@ fn kit_setup_and_approval_are_separate() {
     };
     cpt::defs::put(&t.root, &cpt::CompartmentId::new("a").unwrap(), &std::fs::read_to_string(def).unwrap(), cpt::defs::Put::Add, "person:test").unwrap();
     assert_eq!(guide(&t, "a", &["--kit", "meeting-minutes"])["stage"], "allow");
+    assert_eq!(overview()["next"], "configured");
     run(&["intake", "put", "a", "transcripts", "--name", "weekly.md", "--text", "[10:00] Review the estimate next week."]);
     run(&["intake", "poll", "--no-run", "--compartment", "a"]);
     let works = run(&["work", "list", "--compartment", "a"]);
@@ -108,4 +112,24 @@ fn keep_requested_kit_through_selection_and_missing_install() {
     assert_eq!(answer["stage"], "install");
     assert_eq!(answer["requested_kit"], "meeting-minutes");
     assert!(!t.cpt("a").args(["guide", "--kit", "../other"]).output().unwrap().status.success());
+}
+
+#[test]
+fn kit_overview_distinguishes_custom_labels_and_broken_installations() {
+    let t = Tree::new();
+    t.label(
+        "a",
+        "a",
+        "[intake.transcripts]\nkind = \"drop\"\n[recipe.minutes]\non = [\"transcripts\"]\ngoal = \"Custom\"\nartifact = [\"work/custom/{sid}.md\"]\n",
+    );
+    t.label("common", "common", "");
+    let kit = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("kits/meeting-minutes");
+    cpt::kit::install(Some(&t.root), &t.config, &kit, "person:test").unwrap();
+    tree::w(&t.config.join("kits/broken/kit.toml"), "INVALID-SECRET");
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    let v = guide(&t, "a", &[]);
+    let rows = &v["kit_overview"]["kits"];
+    assert_eq!(rows[0]["next"], "inspect", "{v}");
+    assert_eq!(rows[1]["next"], "conflict", "{v}");
+    assert!(!v.to_string().contains("INVALID-SECRET"));
 }

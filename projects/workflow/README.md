@@ -283,3 +283,22 @@ cpt-work-coverage --corrections company-a --after 812  # 監査ログの 812 行
 - 1回に 200 件までです。それより多ければ `truncated` が true になるので、最後の `audit_line` を `--after` に渡して続きを読みます。監査ログは対象のコンパートメントの行だけを読み、ほかのコンパートメントの行が混じれば終了コード 1 で何も返しません。
 
 知識の工場のキット（`kits/knowledge-factory`）の `correction-flags.py` が、この一覧をキュレーターへの旗にします。
+
+## 区画とキットの構成を診断する
+
+管理ツリーの中で、運用者がテンプレートを渡します。顧客ごとに情報の所有者、許可する接続先、保持期限が同じなら、複数の仕事を同じ区画に置けます。これらが異なる経理や経営は別の区画にし、必要な引き渡しだけを記述します。[顧客のみ](examples/client.json) と [顧客・経理・経営](examples/client-office.json) の例をコピーし、区画名・キット名・契約 ID を自分の環境に合わせてください。
+
+```sh
+# ソースのルートでビルド
+cargo build --locked -p cpt --bin cpt -p cpt-workflow --bin cpt-compartment-plan
+repo=$PWD
+cd /path/to/managed/tree
+"$repo/target/debug/cpt-compartment-plan" < "$repo/projects/workflow/examples/client-office.json"
+```
+
+- [入力](schemas/cpt.compartment-template-1.schema.json)は最大 64 KiB、16 区画、各 32 キットと 64 件の Work、32 経路です。契約 ID は Work の参照と同じ文字集合です。
+- [結果](schemas/cpt.compartment-plan-1.schema.json)の `next` は確認先です。`check_or_create` なら未作成・終了済み・名前違いを確認します。既存区画は `cpt guide` の段階とキットごとの不足条件を表示します。`check_install` はインストールの確認が必要です。
+- `handoffs` は契約の ID、向き、有効期間とフォルダーの存在を確認します。`check_file` でも個々のファイルが共有できるとは限りません。`cpt agreement list` で範囲を確認し、受理済みの成果物について運用者または委任規則で `cpt share` を判断します。受け手は `cpt check --as <reader> read <path>` で確認してください。次の区画への転送には元の情報の由来も適用されます。
+- 引き渡し両側の作業を追うには各区画に `"track":[{"work":"w1","opened_sha256":"…"}]` を足します。各区画の `cpt work inventory` の開設ハッシュを指定してください。同じローカル ID でも開設が一致しなければ `unverified` です。作業の状態と版は確認時点の値です。2 件の Work の因果関係やファイルの到達は証明しません。
+
+診断は設定変更、ファイル転送、Work 作成を行いません。終了コード 0 は診断完了、1 は取得・入力エラー、2 は呼び出し方の誤りです。
