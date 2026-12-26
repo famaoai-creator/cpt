@@ -19,4 +19,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
+cpt-client = { path = "../../crates/cpt-client", features = ["local-store"] }
 jsonschema = { version = "=0.67.0", default-features = false }
+tempfile = "3"

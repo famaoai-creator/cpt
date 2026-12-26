@@ -22,9 +22,10 @@ pub struct Policy {
     /// How many times one fact may be notified in total.
     pub renotify_max: u32,
     pub renotify_interval_hours: u32,
-    /// A deadline this close (or overdue) is urgent.
+    /// A deadline this close is notified.
     pub deadline_notify_within_hours: u32,
-    /// A deadline this far out is batched; farther out is not a candidate.
+    /// A deadline this far out is batched; farther out (and outside the window
+    /// above) is not a candidate.
     pub deadline_batch_within_days: u32,
     /// A queue decision waiting this long becomes a notification.
     pub queue_notify_after_hours: u32,
@@ -67,13 +68,11 @@ const KEYS: &[&str] = &[
 ];
 
 fn minute_of_day(what: &str, s: &str) -> Result<MinuteOfDay, String> {
-    let (h, m) = s.split_once(':').ok_or_else(|| format!("notify settings: {what} {s:?}: HH:MM"))?;
-    let h: u16 = h.parse().map_err(|_| format!("notify settings: {what} {s:?}: HH:MM"))?;
-    let m: u16 = m.parse().map_err(|_| format!("notify settings: {what} {s:?}: HH:MM"))?;
-    if h > 23 || m > 59 || h.to_string().len() != 2 || m.to_string().len() != 2 {
-        return Err(format!("notify settings: {what} {s:?}: HH:MM"));
+    let two = |part: &str| -> Option<u16> { (part.len() == 2 && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse().ok())? };
+    match s.split_once(':').and_then(|(h, m)| Some((two(h)?, two(m)?))) {
+        Some((h, m)) if h <= 23 && m <= 59 => Ok(h * 60 + m),
+        _ => Err(format!("notify settings: {what} {s:?}: HH:MM")),
     }
-    Ok(h * 60 + m)
 }
 
 fn offset_minutes(s: &str) -> Result<i32, String> {
@@ -158,6 +157,10 @@ impl Policy {
         if let Some(rules) = v.get("rule") {
             let rules = rules.as_array().filter(|a| a.len() <= 32).ok_or("notify settings: rule is a list of at most 32 tables")?;
             for r in rules {
+                let table = r.as_object().ok_or("notify settings: rule is a list of tables")?;
+                if let Some(key) = table.keys().find(|k| !["kind", "verdict"].contains(&k.as_str())) {
+                    return Err(format!("notify settings: rule.{key} is not a setting (kind, verdict); a rule covers its kind in every compartment"));
+                }
                 let kind = r["kind"].as_str().ok_or("notify settings: rule.kind is a string")?;
                 let verdict = r["verdict"].as_str().ok_or("notify settings: rule.verdict is a string")?;
                 if !crate::candidate::Kind::ALL.iter().any(|k| k.as_str() == kind) {
@@ -166,10 +169,17 @@ impl Policy {
                 if !["notify", "batch", "silent"].contains(&verdict) {
                     return Err(format!("notify settings: rule.verdict {verdict:?}: notify, batch or silent"));
                 }
-                p.kind_verdicts.insert(kind.to_owned(), verdict.to_owned());
+                if p.kind_verdicts.insert(kind.to_owned(), verdict.to_owned()).is_some() {
+                    return Err(format!("notify settings: two rules for {kind}; keep one"));
+                }
             }
         }
         Ok(p)
+    }
+
+    /// How far ahead a deadline is a candidate, in seconds.
+    pub fn deadline_horizon(&self) -> i64 {
+        (self.deadline_batch_within_days as i64 * 86_400).max(self.deadline_notify_within_hours as i64 * 3600)
     }
 
     /// Local minute of day for a Unix time under the policy offset.
@@ -216,6 +226,24 @@ mod tests {
         assert_eq!(p.daily_limit, 3);
         assert!(Policy::from_settings(&json!({ "daily_lmit": 3 })).is_err());
         assert!(Policy::from_settings(&json!({ "rule": [{ "kind": "nope", "verdict": "notify" }] })).is_err());
+    }
+
+    #[test]
+    fn times_are_two_digits_each() {
+        let p = Policy::from_settings(&json!({ "utc_offset": "-03:30", "quiet_hours": ["22:05", "06:00"], "batch_times": ["07:40", "00:00"] })).unwrap();
+        assert_eq!((p.utc_offset_minutes, p.quiet_start, p.quiet_end), (-210, 22 * 60 + 5, 360));
+        assert_eq!(p.batch_times, [0, 460]);
+        for bad in ["7:40", "07:4", "007:40", "24:00", "07:60", "+7:40", "07-40", ""] {
+            assert!(Policy::from_settings(&json!({ "batch_times": [bad] })).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_rule_that_would_cover_more_than_it_says_is_refused() {
+        let rule = |r: Value| Policy::from_settings(&json!({ "rule": r }));
+        assert!(rule(json!([{ "kind": "deadline", "verdict": "silent" }])).is_ok());
+        assert!(rule(json!([{ "kind": "deadline", "verdict": "silent", "compartment": "acme" }])).is_err());
+        assert!(rule(json!([{ "kind": "deadline", "verdict": "silent" }, { "kind": "deadline", "verdict": "notify" }])).is_err());
     }
 
     #[test]

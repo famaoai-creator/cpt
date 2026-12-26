@@ -132,6 +132,7 @@ pub use cpt_core::endpoint;
 pub mod diag;
 pub mod dialog;
 pub mod files;
+pub mod hold;
 pub mod http;
 pub mod layout;
 pub mod name;
