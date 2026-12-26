@@ -1143,17 +1143,7 @@ impl Server {
                 }
                 Ok(full)
             }
-            "search" => {
-                let ignore_case = match a.get("ignore_case") {
-                    None | Some(Value::Null) => false,
-                    Some(v) => v.as_bool().ok_or_else(|| CptError::usage("ignore_case must be a boolean"))?,
-                };
-                let glob = match a.get("glob") {
-                    None | Some(Value::Null) => None,
-                    Some(v) => Some(v.as_str().ok_or_else(|| CptError::usage("glob must be a string"))?),
-                };
-                self.search(s("path")?, s("query")?, search::Options { ignore_case, glob })
-            }
+            "search" => self.search(&search::arguments(a).map_err(CptError::usage)?),
             "list" => self.list(a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
             "inspect" => self.inspect(s("path")?),
             "delegate" => self.delegate(s("role")?, s("task")?, &strings("writes")),

@@ -1,65 +1,287 @@
 //! Bounded literal search for sessions and scoped external clients.
 //! Permits own compartment, `common`, or an active one-way agreement while
 //! tracking origin tags for every searched scope and matched file.
+//!
+//! With an explicit `path` the search stays in that one folder, as before.
+//! Without `path` (or with a `scope`) it searches every folder the caller may
+//! read: its own compartment, `common`, and the folders active agreements
+//! open to it. Each hit carries the compartment it came from, and a hit is
+//! returned only when `keep` accepts the origins of its file, so an external
+//! caller never receives a name or a snippet its destination may not see.
 use super::Server;
 use crate::{access, audit, locate, origin, platform};
 use cpt_core::pattern::Pattern;
-use serde_json::json;
-use std::path::Path;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
 const FILE_BYTES: u64 = 1 << 20;
 const SCAN_BYTES: usize = 24 << 20;
 const ENTRIES: usize = 4096;
 const HITS: usize = 40;
+const RESULT_BYTES: usize = 16 * 1024;
 const MAX_GLOB_BYTES: usize = 128;
+/// Folders one scope search opens at most (own, common, then agreements).
+const MAX_SCOPES: usize = 64;
 
-#[derive(Default, Clone, Copy)]
-pub(super) struct Options<'a> {
+/// How to write a search, shown whenever the arguments do not name a readable
+/// folder. It names no real compartment: which folders exist is not the
+/// caller's to learn from an error.
+pub(super) const EXAMPLE: &str = "omit path to search your own compartment, common, and the folders \
+    active agreements open to you, or give one folder: path \".\" or \"work\" (your compartment), \
+    \"../common\", or \"../<owner>/<agreement-folder>\"; scope is one of \"own\", \"common\", \
+    \"agreements\", or \"all-readable\"";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Scope {
+    Own,
+    Common,
+    Agreements,
+    AllReadable,
+}
+
+pub(super) struct Arguments {
+    pub path: Option<String>,
+    pub scope: Option<Scope>,
+    pub query: String,
     pub ignore_case: bool,
-    pub glob: Option<&'a str>,
+    pub glob: Option<String>,
+}
+
+/// The `search` arguments both MCP servers accept, checked once here.
+pub(super) fn arguments(a: &Value) -> Result<Arguments, String> {
+    let text = |k: &str| match a.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or_else(|| format!("{k} must be a string; {EXAMPLE}")),
+    };
+    let path = text("path")?.filter(|p| !p.trim().is_empty());
+    let scope = match text("scope")?.as_deref() {
+        None => None,
+        Some("own") => Some(Scope::Own),
+        Some("common") => Some(Scope::Common),
+        Some("agreements") => Some(Scope::Agreements),
+        Some("all-readable") => Some(Scope::AllReadable),
+        Some(other) => return Err(format!("unknown scope {other:?}; {EXAMPLE}")),
+    };
+    if path.is_some() && scope.is_some() {
+        return Err(format!("give path or scope, not both; {EXAMPLE}"));
+    }
+    let query = text("query")?.ok_or_else(|| "missing 'query'".to_owned())?;
+    let ignore_case = match a.get("ignore_case") {
+        None | Some(Value::Null) => false,
+        Some(v) => v.as_bool().ok_or("ignore_case must be a boolean")?,
+    };
+    Ok(Arguments { path, scope, query, ignore_case, glob: text("glob")? })
 }
 
 impl Server {
-    pub(super) fn search(&self, path: &str, query: &str, opts: Options<'_>) -> Result<String, String> {
+    pub(super) fn search(&self, args: &Arguments) -> Result<String, String> {
         let me = self.me()?;
         let run = self.run.as_deref().ok_or("search requires a recorded launch")?;
         let root = self.root()?;
-        let (text, _) = search_in(&root, &self.cwd, me, Some(run), None, path, query, opts)?;
+        let (text, _) = search(&root, &self.cwd, me, Some(run), None, args, &|_| true)?;
         Ok(text)
     }
 }
 
-/// Bounded literal search within `me`'s visible files (own compartment, `common`, or an
-/// active one-way agreement). Returns the JSON result string together with all origin tags
-/// gathered from the searched scope and matching files so an external caller can enforce
-/// egress rules before returning any matches.
+/// The query, checked once for every folder searched.
+struct Prepared<'a> {
+    needle: String,
+    ignore_case: bool,
+    glob: Option<Pattern<'a>>,
+}
+
+impl<'a> Prepared<'a> {
+    fn new(args: &'a Arguments) -> Result<Prepared<'a>, String> {
+        if args.query.trim().is_empty() || args.query.len() > 256 || args.query.contains(['\r', '\n']) {
+            return Err("give one nonblank literal of at most 256 bytes".into());
+        }
+        let glob = match &args.glob {
+            None => None,
+            Some(g) => {
+                if !crate::name::line_ok(g, MAX_GLOB_BYTES) {
+                    return Err(format!("glob must be one nonblank line of at most {MAX_GLOB_BYTES} bytes without control characters"));
+                }
+                Some(Pattern::parse(g).map_err(|e| format!("invalid glob {g:?}: {e}"))?)
+            }
+        };
+        let needle = if args.ignore_case { args.query.to_lowercase() } else { args.query.clone() };
+        Ok(Prepared { needle, ignore_case: args.ignore_case, glob })
+    }
+}
+
+/// What one search may still spend, shared across the folders of a scope
+/// search so widening the scope does not widen the work.
+struct Budget {
+    entries: usize,
+    bytes: usize,
+    hits: usize,
+    result_bytes: usize,
+}
+
+impl Budget {
+    fn new() -> Budget {
+        Budget { entries: ENTRIES, bytes: 0, hits: HITS, result_bytes: 0 }
+    }
+}
+
+struct Outcome {
+    hits: Vec<Value>,
+    truncated: bool,
+    skipped: usize,
+    /// Origins of the files whose hits are returned.
+    hit_tags: origin::Origin,
+    /// Origins of the searched folder itself (its agreement, what it holds).
+    scope_tags: origin::Origin,
+}
+
+enum Refused {
+    /// The folder is not one the caller may read; nothing about it is said.
+    Folder,
+    Other(String),
+}
+
+impl From<crate::CptError> for Refused {
+    fn from(e: crate::CptError) -> Refused {
+        Refused::Other(e.to_string())
+    }
+}
+
+impl From<String> for Refused {
+    fn from(e: String) -> Refused {
+        Refused::Other(e)
+    }
+}
+
+/// Bounded literal search within `me`'s visible files. Returns the JSON result
+/// together with the origin tags the caller takes in, so an external caller
+/// can enforce egress rules before returning any matches. `keep` decides, per
+/// matched file, whether its hits may be returned at all; it is consulted
+/// only for a scope search, where one folder's refusal must not hide the
+/// folders the caller may see. An explicit `path` keeps its old behavior:
+/// the whole search is refused when the destination may not see it.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn search_in(
+pub(super) fn search(
     root: &Path,
     cwd: &Path,
     me: &crate::label::CompartmentId,
     run: Option<&str>,
     grant: Option<&str>,
-    path: &str,
-    query: &str,
-    opts: Options<'_>,
+    args: &Arguments,
+    keep: &dyn Fn(&origin::Origin) -> bool,
 ) -> Result<(String, origin::Origin), String> {
-    if query.trim().is_empty() || query.len() > 256 || query.contains(['\r', '\n']) {
-        return Err("give one nonblank literal of at most 256 bytes".into());
+    let prepared = Prepared::new(args)?;
+    let mut budget = Budget::new();
+    if let Some(path) = &args.path {
+        let out = search_one(root, cwd, me, run, grant, Path::new(path), &prepared, &mut budget, &|_| true, true).map_err(|e| match e {
+            Refused::Folder => format!("search requires a visible path in your own compartment, common, or an active agreement; {EXAMPLE}"),
+            Refused::Other(e) => e,
+        })?;
+        let mut tags = out.scope_tags;
+        tags.extend(out.hit_tags);
+        return Ok((result(out.hits, out.truncated, out.skipped), tags));
     }
-    let glob = match opts.glob {
-        None => None,
-        Some(g) => {
-            if !crate::name::line_ok(g, MAX_GLOB_BYTES) {
-                return Err(format!("glob must be one nonblank line of at most {MAX_GLOB_BYTES} bytes without control characters"));
+    let (folders, mut truncated) = readable_folders(root, me, args.scope.unwrap_or(Scope::AllReadable))?;
+    let mut hits = Vec::new();
+    let mut skipped = 0;
+    let mut tags = origin::Origin::new();
+    let mut searched = 0;
+    for folder in &folders {
+        if budget.hits == 0 || budget.entries == 0 {
+            truncated = true;
+            break;
+        }
+        match search_one(root, cwd, me, run, grant, folder, &prepared, &mut budget, keep, false) {
+            Ok(out) => {
+                searched += 1;
+                hits.extend(out.hits);
+                skipped += out.skipped;
+                truncated |= out.truncated;
+                tags.extend(out.hit_tags);
             }
-            Some(Pattern::parse(g).map_err(|e| format!("invalid glob {g:?}: {e}"))?)
+            // A folder that stopped being readable (an agreement ended, its
+            // owner closed) is left out without a word: the rest still answer.
+            Err(Refused::Folder) => {}
+            Err(Refused::Other(e)) => return Err(e),
+        }
+    }
+    if searched == 0 {
+        return Err(format!("no readable folder to search; {EXAMPLE}"));
+    }
+    Ok((result(hits, truncated, skipped), tags))
+}
+
+fn result(hits: Vec<Value>, truncated: bool, skipped: usize) -> String {
+    json!({ "matches": hits, "truncated": truncated, "skipped": skipped }).to_string()
+}
+
+/// The folders a scope names: own compartment, `common`, and each folder an
+/// agreement in force opens to `me`, in that order and without repeats. The
+/// second value says folders past the cap were left out.
+fn readable_folders(root: &Path, me: &crate::label::CompartmentId, scope: Scope) -> Result<(Vec<PathBuf>, bool), String> {
+    let compartments = crate::run::compartments(root)?;
+    let dir_of = |id: &crate::label::CompartmentId| compartments.iter().find(|(c, _)| c == id).map(|(_, d)| d.clone());
+    let mut folders: Vec<PathBuf> = Vec::new();
+    let mut push = |p: PathBuf| {
+        // A folder inside one already searched (an agreement into common,
+        // say) would only return the same hits twice.
+        if !folders.iter().any(|f| p.starts_with(f)) {
+            folders.push(p);
         }
     };
-    let needle = if opts.ignore_case { query.to_lowercase() } else { query.to_owned() };
-    let (top, decision) = access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), cwd)?;
+    if matches!(scope, Scope::Own | Scope::AllReadable) {
+        push(dir_of(me).ok_or_else(|| format!("no compartment '{me}' in this tree"))?);
+    }
+    if matches!(scope, Scope::Common | Scope::AllReadable) {
+        if let Some(common) = compartments.iter().find(|(c, _)| c.is_common()).map(|(_, d)| d.clone()) {
+            push(common);
+        }
+    }
+    if matches!(scope, Scope::Agreements | Scope::AllReadable) {
+        let today = crate::clock::today(root)?;
+        for agreement in crate::agreement::load(root)? {
+            if &agreement.reader != me || !agreement.in_force(&today) {
+                continue;
+            }
+            let Some(owner_dir) = dir_of(&agreement.owner) else { continue };
+            let mut folder = owner_dir;
+            for part in agreement.path.components() {
+                if let std::path::Component::Normal(name) = part {
+                    folder.push(name);
+                }
+            }
+            push(folder);
+        }
+    }
+    let truncated = folders.len() > MAX_SCOPES;
+    folders.truncate(MAX_SCOPES);
+    Ok((folders, truncated))
+}
+
+/// Search one folder. `tag_scope` records the folder's own origins in the
+/// audit line even for a negative result (an explicit path, as a shell read
+/// would); a scope search records only what its returned hits carry, so
+/// searching everything readable does not tag the caller with every
+/// agreement it holds.
+#[allow(clippy::too_many_arguments)]
+fn search_one(
+    root: &Path,
+    cwd: &Path,
+    me: &crate::label::CompartmentId,
+    run: Option<&str>,
+    grant: Option<&str>,
+    path: &Path,
+    prepared: &Prepared<'_>,
+    budget: &mut Budget,
+    keep: &dyn Fn(&origin::Origin) -> bool,
+    tag_scope: bool,
+) -> Result<Outcome, Refused> {
+    let (top, decision) = access::judge(Some(me), cpt_adapter::Access::Read, path, cwd)?;
     let same_root = |p: &locate::Resolved| p.location.root() == Some(root);
     let top_compartment = top.location.compartment().cloned();
+    let label_dir = match &top.location {
+        locate::Location::Compartment { label_dir, .. } => Some(label_dir.clone()),
+        _ => None,
+    };
     let is_own = same_root(&top) && top_compartment.as_ref() == Some(me);
     let is_common = same_root(&top) && top_compartment.as_ref().is_some_and(crate::label::CompartmentId::is_common);
     let is_agreed = same_root(&top) && decision.agreement.is_some();
@@ -69,11 +291,11 @@ pub(super) fn search_in(
     };
     let allowed = decision.allowed && top.path.exists() && visible(&top) && (is_own || is_common || is_agreed);
     // Like a shell read, conservatively carry the scope's origins even for a negative result.
-    let mut tags = decision.origin;
+    let mut scope_tags = decision.origin;
     if let (Some(agreement), Some(owner)) = (&decision.agreement, &top_compartment) {
-        tags.insert(origin::Source { owner: owner.clone(), agreement: agreement.clone() });
+        scope_tags.insert(origin::Source { owner: owner.clone(), agreement: agreement.clone() });
     }
-    tags.retain(|s| &s.owner != me);
+    scope_tags.retain(|s| &s.owner != me);
     let record = |tags: &origin::Origin| {
         let mut event = json!({
             "tool":"cpt search", "access":"read", "path":top.path, "session":me, "compartment":me,
@@ -87,15 +309,13 @@ pub(super) fn search_in(
     };
     if !allowed {
         record(&origin::Origin::new())?;
-        return Err("search requires a visible path in your own compartment, common, or an active agreement".into());
+        return Err(Refused::Folder);
     }
     let expected_agreement = decision.agreement.clone();
     let mut cache = if is_own { None } else { Some(access::JudgeCache::load(root)?) };
     let mut pending = vec![top.path.clone()];
     let mut hits = Vec::new();
-    let mut result_bytes = 0;
-    let mut remaining = ENTRIES;
-    let mut bytes = 0;
+    let mut hit_tags = origin::Origin::new();
     let mut skipped = 0;
     let mut truncated = false;
     let same_scope = |v: &locate::Resolved| same_root(v) && v.location.compartment() == top_compartment.as_ref();
@@ -127,11 +347,11 @@ pub(super) fn search_in(
             };
             let start = pending.len();
             for item in entries {
-                if remaining == 0 {
+                if budget.entries == 0 {
                     truncated = true;
                     break;
                 }
-                remaining -= 1;
+                budget.entries -= 1;
                 let Ok(entry) = item else {
                     skipped += 1;
                     continue;
@@ -154,7 +374,7 @@ pub(super) fn search_in(
         } else {
             p.strip_prefix(&top.path).unwrap_or(&p).to_string_lossy().into_owned()
         };
-        if let Some(pat) = glob {
+        if let Some(pat) = &prepared.glob {
             let fname = p.file_name().unwrap_or_default().to_string_lossy();
             if !pat.matches(&rel) && !pat.matches(&fname) {
                 continue;
@@ -169,7 +389,7 @@ pub(super) fn search_in(
                 continue;
             }
         }
-        if bytes >= SCAN_BYTES || meta.len() > (SCAN_BYTES - bytes) as u64 {
+        if budget.bytes >= SCAN_BYTES || meta.len() > (SCAN_BYTES - budget.bytes) as u64 {
             truncated = true;
             break;
         }
@@ -182,7 +402,7 @@ pub(super) fn search_in(
             Some(Ok(buf)) => buf,
             // What was read of it still counts against the search's budget.
             Some(Err(e)) if cpt_client::files::too_large(&e).is_some() => {
-                bytes += FILE_BYTES as usize + 1;
+                budget.bytes += FILE_BYTES as usize + 1;
                 skipped += 1;
                 continue;
             }
@@ -191,7 +411,7 @@ pub(super) fn search_in(
                 continue;
             }
         };
-        bytes += buf.len();
+        budget.bytes += buf.len();
         if buf.contains(&0) {
             skipped += 1;
             continue;
@@ -200,11 +420,24 @@ pub(super) fn search_in(
             skipped += 1;
             continue;
         };
-        let before = hits.len();
+        // Collect at most what the budget could still return: a file of
+        // nothing but matches must not build a hit per line before the
+        // egress check decides whether any of them may be shown.
+        let mut found: Vec<Value> = Vec::new();
+        let mut more = false;
         for (i, line) in text.lines().enumerate() {
-            let snippet = if opts.ignore_case {
+            if found.len() >= budget.hits.max(1) {
+                // One more matching line than can be returned: truncated.
+                let hit = if prepared.ignore_case { line.to_lowercase().contains(&prepared.needle) } else { line.contains(&prepared.needle) };
+                if hit {
+                    more = true;
+                    break;
+                }
+                continue;
+            }
+            let snippet = if prepared.ignore_case {
                 let lower = line.to_lowercase();
-                let Some(pos) = lower.find(&needle) else { continue };
+                let Some(pos) = lower.find(&prepared.needle) else { continue };
                 if lower.len() == line.len() && line.is_char_boundary(pos) {
                     let start = line[..pos].char_indices().rev().nth(79).map_or(0, |(i, _)| i);
                     line[start..].chars().take(360).collect::<String>()
@@ -212,30 +445,56 @@ pub(super) fn search_in(
                     line.chars().take(360).collect::<String>()
                 }
             } else {
-                let Some(pos) = line.find(&needle) else { continue };
+                let Some(pos) = line.find(&prepared.needle) else { continue };
                 let start = line[..pos].char_indices().rev().nth(79).map_or(0, |(i, _)| i);
                 line[start..].chars().take(360).collect::<String>()
             };
-            let hit = json!({"path":rel,"line":i+1,"text":snippet});
-            result_bytes += hit.to_string().len();
-            if result_bytes > 16 * 1024 {
+            let in_compartment = label_dir.as_ref().and_then(|d| p.strip_prefix(d).ok()).map_or_else(|| rel.clone(), |r| r.to_string_lossy().into_owned());
+            found.push(json!({
+                "path": rel,
+                "compartment": top_compartment,
+                "compartment_path": in_compartment,
+                "line": i + 1,
+                "text": snippet,
+            }));
+        }
+        if found.is_empty() {
+            continue;
+        }
+        // The file's origins decide whether any of its hits may be returned;
+        // a withheld file leaves no name, snippet, or tag behind.
+        let mut file_tags = scope_tags.clone();
+        file_tags.extend(origin::of_content(root, &p, &audit::sha256_hex(&buf))?);
+        file_tags.retain(|s| &s.owner != me);
+        if !keep(&file_tags) {
+            continue;
+        }
+        hit_tags.extend(file_tags);
+        truncated |= more;
+        for hit in found {
+            budget.result_bytes += hit.to_string().len();
+            if budget.result_bytes > RESULT_BYTES || budget.hits == 0 {
                 truncated = true;
                 break;
             }
+            budget.hits -= 1;
             hits.push(hit);
-            if hits.len() >= HITS {
+            if budget.hits == 0 {
                 truncated = true;
                 break;
             }
         }
-        if hits.len() != before {
-            tags.extend(origin::of_content(root, &p, &audit::sha256_hex(&buf))?);
-            tags.retain(|s| &s.owner != me);
-        }
-        if hits.len() >= HITS || result_bytes > 16 * 1024 {
+        if budget.hits == 0 || budget.result_bytes > RESULT_BYTES {
             break;
         }
     }
-    record(&tags)?;
-    Ok((json!({"matches":hits,"truncated":truncated,"skipped":skipped}).to_string(), tags))
+    let recorded = if tag_scope {
+        let mut tags = scope_tags.clone();
+        tags.extend(hit_tags.iter().cloned());
+        tags
+    } else {
+        hit_tags.clone()
+    };
+    record(&recorded)?;
+    Ok(Outcome { hits, truncated, skipped, hit_tags, scope_tags })
 }
