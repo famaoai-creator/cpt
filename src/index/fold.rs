@@ -29,7 +29,8 @@ pub(super) fn fold(c: &Connection, l: &Value) -> Result<(), String> {
             took.insert(Source { agreement: a.to_owned(), owner: CompartmentId::new(owner)? });
         }
         if !took.is_empty() {
-            for key in [crate::audit::agent_session(l), l["run"].as_str()].into_iter().flatten() {
+            let grant_key = l["grant"].as_str().map(|g| format!("grant:{g}"));
+            for key in [crate::audit::agent_session(l), l["run"].as_str(), grant_key.as_deref()].into_iter().flatten() {
                 let mut all = session_in(c, key)?;
                 let before = all.len();
                 all.extend(took.iter().cloned());

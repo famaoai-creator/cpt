@@ -162,6 +162,17 @@ fn search_is_literal_bounded_and_stays_in_the_launch_compartment() {
     let r = result(call("many", "a.b"));
     assert_eq!(r["matches"].as_array().unwrap().len(), 40);
     assert_eq!(r["truncated"], true);
+    w(&root.join("common/.label.toml"), "compartment = \"common\"\n");
+    w(&root.join("common/ref.md"), "Shared Term\n");
+    assert_eq!(
+        result(
+            server
+                .handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":"search","arguments":{"path":"../common","query":"shared term","ignore_case":true,"glob":"*.md"}}}))
+                .unwrap()
+        )["matches"],
+        json!([{"path":"ref.md","line":1,"text":"Shared Term"}])
+    );
     let log = cpt::audit::read(&root, None, None).unwrap();
     assert!(log.iter().any(|v| v["tool"] == "cpt search" && v["allowed"] == false));
     assert!(log.iter().any(|v| v["tool"] == "cpt search" && v["allowed"] == true && v["run"] == "run-1"));

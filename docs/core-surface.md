@@ -14,8 +14,8 @@
 | クライアントライブラリ | `crates/cpt-client`（`Cpt`、`Store`・`Dialog`、`layout`、`env`、`http`、`run_bounded`、`files`） | `tests/boundaries.rs`（中核の外は cpt-client だけに依存する） |
 | 拡張の状態・人との対話・設定 | `cpt store`（`cpt.store/1`）、`cpt dialog`、`cpt settings`・`cpt ext accept` | 同上。どれもコンパートメントごとに分かれ、監査ログに残る |
 | 外部 MCP の接続 | [connector_read、act_request、connector_close](changes/external-connector-sessions.md) | 継続利用は明示設定したコネクタに限定 |
-| 外部 MCP のキット診断 | `kit_overview`（引数なし）、[cpt.kit-overview/1](../schemas/cpt.kit-overview-1.schema.json) | Grant の区画でラベル要求を採用済みのレシピに限定。外部送信の許可が必要 |
-| 外部 MCP の作業確認 | `cpt mcp --external` の `tools/list`（[briefing、resume、work_list](changes/external-work-briefing.md)、[work_checkpoint](changes/work-planning-and-feedback.md)） | Grant の範囲で公開。既存の項目を維持 |
+| 外部 MCP のキット診断 | `kit_overview`（引数なし）、[cpt.kit-overview/1](../schemas/cpt.kit-overview-1.schema.json) | Grant の区画でラベル要求を採用済みのレシピに限定。未採用有無の任意項目 `has_unadopted_kits`。外部送信の許可が必要 |
+| 外部 MCP の作業確認 | `cpt mcp --external` の `tools/list`（[briefing、resume、work_list](changes/external-work-briefing.md)、[work_checkpoint](changes/work-planning-and-feedback.md)、[work_write、work_handoff_preview](changes/external-mcp-work-write-and-plan-init.md)） | Grant の範囲で公開。既存の項目を維持 |
 | セッションの MCP ツール | `src/mcp.rs` の `tools/list` | 名前を消さない。引数は足すだけ。失敗した呼び出しの結果は、文（`content`）に加えて `_meta` の `cpt/kind` に `cpt.error/1` と同じ種別を持つ（外部クライアント向けの `cpt mcp --external` も同じ） |
 | アダプター・WASM・seam・ドライバー・ワーカー・チャンネルの契約 | `crates/cpt-adapter`、`cpt.channel/1` など | 新しい要求は古いモジュールに `None` で応じる（[development-policy.md](development-policy.md)） |
 

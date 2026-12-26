@@ -10,6 +10,7 @@
     "schema": {"const": "cpt.kit-overview/1"},
     "compartment": {"type": "string"},
     "extensions_accepted": {"type": "boolean"},
+    "has_unadopted_kits": {"type": "boolean"},
     "kits": {
       "type": "array",
       "maxItems": 128,

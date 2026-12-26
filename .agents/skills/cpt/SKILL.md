@@ -34,9 +34,9 @@ When `scope.renewal` appears, show the operator its `preview_args` for `cpt` as 
 
 ### Choosing kits and planning handoffs
 
-For setup questions call `kit_overview({})` when listed. It only shows accepted installations whose recipe label requests are already adopted here. If the list is empty, use `do_plan` for the requested task. Report missing definition types and conflicting sources. A configured kit still needs the applicable role, connections and decisions. Keep related work in one compartment when ownership, access and retention match.
+For setup questions call `kit_overview({})` when listed. It only shows accepted installations whose recipe label requests are already adopted here. If the list is empty, check `extensions_accepted` and `has_unadopted_kits` before falling back to `do_plan` for the requested task. Report missing definition types and conflicting sources. A configured kit still needs the applicable role, connections and decisions. Keep related work in one compartment when ownership, access and retention match.
 
-Check `do_plan.handoffs` in both directions. Preserve a second requested task when `mentioned` is true. These are format suggestions only. Verify acceptance and the receiving kit's setup before proceeding. A grant for this compartment never authorizes a transfer to another one.
+Check `do_plan.handoffs` in both directions. Preserve a second requested task when `mentioned` is true. These are format suggestions only. Verify acceptance and the receiving kit's setup before proceeding. A grant for this compartment never authorizes a transfer to another one. Use `work_handoff_preview` to inspect a sender-side accepted artifact handoff under an active outgoing agreement without triggering a copy.
 
 ### Connector observations, actions and devices
 
@@ -49,7 +49,7 @@ Check `do_plan.handoffs` in both directions. Preserve a second requested task wh
 
 | Situation | Action |
 |---|---|
-| `direct_egress_allowed: true` and `mode` allows `tools` | Use **Bridge 2** tools directly: `read`, `listen`, `list`, `search`, `inspect`, `definitions`, `knowledge_health`, `agenda`, `decisions`, `raise_issue`, `propose_decision`, `work_list`, `work_show`, `work_open`, `work_evidence`, `work_deliver`, `act_request`, and `send` (draft envelope only — never sends immediately). |
+| `direct_egress_allowed: true` and `mode` allows `tools` | Use **Bridge 2** tools directly: `read` (supports `start_line`/`end_line` or `offset`/`limit`), `listen`, `list`, `search` (supports `ignore_case`, `glob`, `common/`, and active agreements), `inspect`, `definitions`, `knowledge_health`, `agenda`, `decisions`, `raise_issue`, `propose_decision`, `work_list`, `work_show`, `work_open`, `work_write` (UTF-8 inside `work/`, inheriting grant provenance), `work_handoff_preview` (read-only sender check), `work_evidence`, `work_deliver`, `act_request`, and `send` (draft envelope only — never sends immediately). |
 | `direct_egress_allowed: false`, or a specific file/folder is refused by provenance (e.g., an agreed share from a compartment that disallows `destination`) | Use **Bridge 1** (`delegate`) when `delegate_allowed: true`: the task executes inside `cpt run` with hooks and provenance tracking, and `CPT_EXTERNAL_GRANT` is stripped from the inner agent. |
 | Preparing a workflow before execution | Call **`do_plan`** (read-only, locked to the grant's compartment). Return `stage`, `will`, `notes`, and `plan_sha256` to the human for approval. |
 | `delegate` returns `answer_withheld: true` | Do not retry to extract the text. Report `withheld_reason`, `run`, `filter_verdict`, and `facts` so the human can inspect via `cpt filter list` or `cpt work show`. |

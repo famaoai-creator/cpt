@@ -98,6 +98,137 @@ enum PeerCmd {
 /// Longest wait in `talk_inbox` (agents give up on a tool call after a minute or so).
 const MAX_WAIT_S: u64 = 50;
 
+/// Slice tool output by 1-based line range (`start_line`/`end_line`) or UTF-8 byte range
+/// (`offset`/`limit`), keeping default truncation messages compatible with existing clients.
+pub(super) fn slice_output(text: &str, args: &Value, max_bytes: usize) -> Result<String, CptError> {
+    let opt_u64 = |key: &str| -> Result<Option<usize>, CptError> {
+        match args.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => {
+                v.as_u64().and_then(|n| usize::try_from(n).ok()).map(Some).ok_or_else(|| CptError::usage(format!("{key} must be a non-negative integer")))
+            }
+        }
+    };
+    let start_line = opt_u64("start_line")?;
+    let end_line = opt_u64("end_line")?;
+    let offset = opt_u64("offset")?;
+    let limit = opt_u64("limit")?;
+
+    let has_lines = start_line.is_some() || end_line.is_some();
+    let has_bytes = offset.is_some() || limit.is_some();
+    if has_lines && has_bytes {
+        return Err(CptError::usage("specify either start_line/end_line or offset/limit, not both"));
+    }
+
+    let trunc_label = if max_bytes == 256 * 1024 { "256 KiB".to_owned() } else { format!("{max_bytes} bytes") };
+
+    if has_lines {
+        let start = start_line.unwrap_or(1);
+        if start == 0 {
+            return Err(CptError::usage("start_line must be at least 1"));
+        }
+        if let Some(e) = end_line {
+            if e == 0 {
+                return Err(CptError::usage("end_line must be at least 1"));
+            }
+            if e < start {
+                return Err(CptError::usage("end_line must be greater than or equal to start_line"));
+            }
+        }
+        let lines: Vec<&str> = text.lines().collect();
+        let total = lines.len();
+        let requested_end = end_line.unwrap_or(total);
+        let end = requested_end.min(total);
+        if start > total || start > end {
+            return Ok(format!("[lines {start}-{requested_end} of {total}: empty]"));
+        }
+        let mut body = String::new();
+        let mut shown_end = start - 1;
+        let mut hit_cap = false;
+        let mut single_line_truncated = false;
+        for (idx, line) in lines[start - 1..end].iter().enumerate() {
+            let line_no = start + idx;
+            let sep = if body.is_empty() { 0 } else { 1 };
+            if body.len() + sep + line.len() > max_bytes {
+                if body.is_empty() {
+                    let mut cut = max_bytes;
+                    while !line.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    body.push_str(&line[..cut]);
+                    shown_end = line_no;
+                    single_line_truncated = true;
+                }
+                hit_cap = true;
+                break;
+            }
+            if sep > 0 {
+                body.push('\n');
+            }
+            body.push_str(line);
+            shown_end = line_no;
+        }
+        let mut out = format!("[lines {start}-{shown_end} of {total}]\n{body}");
+        if single_line_truncated {
+            out.push_str(&format!("\n[... line {shown_end} truncated at {trunc_label}; use offset/limit to read the remainder]"));
+        } else if hit_cap {
+            let next_line = if shown_end < start { start } else { shown_end.saturating_add(1) };
+            out.push_str(&format!("\n[... truncated at {trunc_label}; continue with start_line={next_line}]"));
+        } else if end < total {
+            out.push_str(&format!("\n[continue with start_line={}]", end.saturating_add(1)));
+        }
+        return Ok(out);
+    }
+
+    if has_bytes {
+        let start_raw = offset.unwrap_or(0);
+        if let Some(lim) = limit {
+            if lim == 0 || lim > max_bytes {
+                return Err(CptError::usage(format!("limit must be between 1 and {max_bytes}")));
+            }
+        }
+        let total = text.len();
+        if start_raw >= total {
+            return Ok(format!("[bytes {start_raw}-{start_raw} of {total}: empty]"));
+        }
+        let mut start = start_raw;
+        while start < total && !text.is_char_boundary(start) {
+            start += 1;
+        }
+        if start >= total {
+            return Ok(format!("[bytes {start_raw}-{total} of {total}: empty]"));
+        }
+        let max_len = limit.unwrap_or(max_bytes).min(max_bytes);
+        let mut end = start.saturating_add(max_len).min(total);
+        while end > start && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end == start {
+            end = start + text[start..].chars().next().map_or(0, char::len_utf8);
+        }
+        let mut out = text[start..end].to_owned();
+        if end < total {
+            out.push_str(&format!("\n[bytes {start}-{end} of {total}; continue with offset={end}]"));
+        } else {
+            out.push_str(&format!("\n[bytes {start}-{end} of {total}]"));
+        }
+        return Ok(out);
+    }
+
+    if text.len() <= max_bytes {
+        return Ok(text.to_owned());
+    }
+    let mut cut = max_bytes;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    let prefix = &text[..cut];
+    let shown_lines = prefix.lines().count();
+    let total_lines = text.lines().count();
+    let next_line = if prefix.ends_with('\n') { shown_lines.saturating_add(1) } else { shown_lines.max(1) };
+    Ok(format!("{prefix}\n[... truncated at {trunc_label}]\n[lines 1-{shown_lines} of {total_lines}; continue with start_line={next_line} or offset={cut}]"))
+}
+
 /// A file's form, without its text (the `inspect` tool).
 pub fn inspect_bytes(b: &[u8]) -> Value {
     let bom = if b.starts_with(&[0xEF, 0xBB, 0xBF]) {
@@ -1006,9 +1137,23 @@ impl Server {
                 for f in &acted.failed {
                     text.push_str(&format!("[engine {} failed: {}]\n", f.engine, f.why));
                 }
-                Ok(text.trim_end().to_owned())
+                let full = text.trim_end().to_owned();
+                if name == "read" && ["start_line", "end_line", "offset", "limit"].iter().any(|k| a.get(*k).is_some()) {
+                    return slice_output(&full, a, 256 * 1024);
+                }
+                Ok(full)
             }
-            "search" => self.search(s("path")?, s("query")?),
+            "search" => {
+                let ignore_case = match a.get("ignore_case") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => v.as_bool().ok_or_else(|| CptError::usage("ignore_case must be a boolean"))?,
+                };
+                let glob = match a.get("glob") {
+                    None | Some(Value::Null) => None,
+                    Some(v) => Some(v.as_str().ok_or_else(|| CptError::usage("glob must be a string"))?),
+                };
+                self.search(s("path")?, s("query")?, search::Options { ignore_case, glob })
+            }
             "list" => self.list(a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
             "inspect" => self.inspect(s("path")?),
             "delegate" => self.delegate(s("role")?, s("task")?, &strings("writes")),

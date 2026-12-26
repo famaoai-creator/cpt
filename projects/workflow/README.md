@@ -294,7 +294,13 @@ cargo build --locked -p cpt --bin cpt -p cpt-workflow --bin cpt-compartment-plan
 repo=$PWD
 cd /path/to/managed/tree
 "$repo/target/debug/cpt-compartment-plan" < "$repo/projects/workflow/examples/client-office.json"
+
+# 既存の管理ツリーから雛形 JSON を生成する（読み取り専用）
+"$repo/target/debug/cpt-compartment-plan" --init > template.json
+"$repo/target/debug/cpt-compartment-plan" < template.json
 ```
+
+`--init` は `common` を除く最大 16 区画、各区画で採用・設定済みのキット（最大 32 件）と `cpt work inventory` の作業（最大 64 件）、有効な契約（最大 32 件）から `cpt.compartment-template/1` の雛形を標準出力へ出します。設定やファイルは変更しません。超過した項目は診断メッセージで通知します。
 
 - [入力](schemas/cpt.compartment-template-1.schema.json)は最大 64 KiB、16 区画、各 32 キットと 64 件の Work、32 経路です。契約 ID は Work の参照と同じ文字集合です。同一契約で複数の成果物を扱うときは、送受信先を揃え、Work ID と条件番号の組ごとに経路を一つ記載します。結果の各行にも指定した `artifact` が出ます。
 - [結果](schemas/cpt.compartment-plan-1.schema.json)の `next` は確認先です。`check_or_create` なら未作成・終了済み・名前違いを確認します。既存区画は `cpt guide` の段階とキットごとの不足条件を表示します。`check_install` はインストールの確認が必要です。`overview_unavailable` は一覧を取得できなかった状態です。Work と経路の診断は継続します。個別に `cpt kit status <kit> --compartment <name>` を確認してください。

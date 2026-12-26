@@ -38,7 +38,7 @@ const LOCK: &str = "index.lock";
 /// The JSON index of earlier versions: taken in once, then removed.
 const LEGACY: &str = "index.json";
 /// Bumped when what the index holds changes: an index of another version is rebuilt.
-const VERSION: u32 = 7;
+const VERSION: u32 = 8;
 /// The version of the JSON index a legacy file or copy may have.
 const LEGACY_VERSION: u32 = 2;
 

@@ -4,7 +4,7 @@
 //! Two bridges share one server and one grant:
 //! * **Bridge 2 (scoped tools)**: `read`, `listen`, `list`, `search`, `inspect`,
 //!   `definitions`, `kit_overview`, `knowledge_health`, `decisions`, `raise_issue`, `propose_decision`,
-//!   `work_*`, `connector_read`, `connector_close` and `act_request`. Every returned payload is treated as egress to
+//!   `work_*` (including `work_write` and `work_handoff_preview`), `connector_read`, `connector_close` and `act_request`. Every returned payload is treated as egress to
 //!   `grant.destination` and checked against the compartment label, optional role, and all
 //!   carried origin owners before it leaves cpt.
 //! * **Bridge 1 (confined delegation)**: `delegate` starts a task inside `cpt run` (where
@@ -316,8 +316,14 @@ impl ExternalServer {
             out.extend([
                 tool(
                     "read",
-                    "Text of a document or image (PDF, Word, PowerPoint, Excel, HTML, text; images by OCR). Returning the text is gated as egress to this grant's destination.",
-                    json!({ "path": path }),
+                    "Text of a document or image (PDF, Word, PowerPoint, Excel, HTML, text; images by OCR). Returning the text is gated as egress to this grant's destination. Optional start_line/end_line (1-based) or offset/limit (UTF-8 bytes) return a slice.",
+                    json!({
+                        "path": path,
+                        "start_line": { "type": "integer", "minimum": 1 },
+                        "end_line": { "type": "integer", "minimum": 1 },
+                        "offset": { "type": "integer", "minimum": 0 },
+                        "limit": { "type": "integer", "minimum": 1, "maximum": MAX_PERCEIVE_OUTPUT_BYTES }
+                    }),
                     &["path"],
                     read_only_ann(),
                 ),
@@ -337,8 +343,13 @@ impl ExternalServer {
                 ),
                 tool(
                     "search",
-                    "Bounded literal search within this compartment's visible files. Returns up to 40 snippets if egress to this grant's destination is allowed for the scope and matched files.",
-                    json!({ "path": path, "query": {"type":"string"} }),
+                    "Bounded literal search within this compartment, common, or an active agreement folder. Optional ignore_case and glob (exact, prefix*, or *suffix). Returns up to 40 snippets if egress to this grant's destination is allowed for the scope and matched files.",
+                    json!({
+                        "path": path,
+                        "query": { "type": "string" },
+                        "ignore_case": { "type": "boolean" },
+                        "glob": { "type": "string", "maxLength": 128 }
+                    }),
                     &["path", "query"],
                     read_only_ann(),
                 ),
@@ -414,6 +425,30 @@ impl ExternalServer {
                     json!({ "id": id, "criterion": { "type": "integer", "minimum":0, "maximum":work::MAX_CRITERIA-1 }, "note": note }),
                     &["id", "criterion"],
                     local_write_ann(),
+                ),
+                tool(
+                    "work_write",
+                    "Create or overwrite a UTF-8 file inside this compartment's work/ folder (max 256 KiB). Respects role write paths, refuses symlinks and dotfiles, inherits grant provenance tags, and writes audit records before modifying files.",
+                    json!({
+                        "path": path,
+                        "content": { "type": "string", "maxLength": MAX_PERCEIVE_OUTPUT_BYTES },
+                        "overwrite": { "type": "boolean" },
+                        "expected_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+                    }),
+                    &["path", "content"],
+                    local_write_ann(),
+                ),
+                tool(
+                    "work_handoff_preview",
+                    "Read-only preview of an accepted artifact handoff under an active outgoing agreement from this compartment. Never copies files or exposes receiving-compartment state.",
+                    json!({
+                        "work": id,
+                        "criterion": { "type": "integer", "minimum": 0, "maximum": work::MAX_CRITERIA - 1 },
+                        "reader": { "type": "string" },
+                        "agreement": { "type": "string" }
+                    }),
+                    &["work", "criterion", "reader", "agreement"],
+                    read_only_ann(),
                 ),
                 tool(
                     "work_deliver",
@@ -511,9 +546,32 @@ impl ExternalServer {
                 }
                 self.delegate(live, a)
             }
-            "read" | "listen" | "list" | "search" | "inspect" | "definitions" | "knowledge_health" | "decisions" | "raise_issue" | "propose_decision"
-            | "kit_overview" | "briefing" | "resume" | "work_list" | "work_show" | "work_open" | "work_checkpoint" | "work_evidence" | "work_deliver"
-            | "connector_read" | "connector_close" | "act_request" | "agenda" | "send" => {
+            "read"
+            | "listen"
+            | "list"
+            | "search"
+            | "inspect"
+            | "definitions"
+            | "knowledge_health"
+            | "decisions"
+            | "raise_issue"
+            | "propose_decision"
+            | "kit_overview"
+            | "briefing"
+            | "resume"
+            | "work_list"
+            | "work_show"
+            | "work_open"
+            | "work_checkpoint"
+            | "work_write"
+            | "work_handoff_preview"
+            | "work_evidence"
+            | "work_deliver"
+            | "connector_read"
+            | "connector_close"
+            | "act_request"
+            | "agenda"
+            | "send" => {
                 if !live.grant.mode.allows_tools() {
                     live.recovery.set(Recovery::Mode);
                     let msg = format!("grant '{}' (mode '{}') does not allow tool '{name}'", live.grant.id, live.grant.mode.as_str());
@@ -521,9 +579,9 @@ impl ExternalServer {
                     return Err(CptError::refused(msg));
                 }
                 match name {
-                    "read" | "listen" => self.perceive(live, name, s("path")?),
+                    "read" | "listen" => return self.perceive(live, name, s("path")?, a),
                     "list" => self.list(live, a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
-                    "search" => self.search(live, s("path")?, s("query")?),
+                    "search" => return self.search(live, s("path")?, s("query")?, a),
                     "inspect" => self.inspect(live, s("path")?),
                     "kit_overview" => {
                         self.require_egress(live, name, &Origin::new())?;
@@ -661,6 +719,8 @@ impl ExternalServer {
                         self.audit(live, name, "write", true, None, json!({"work":id,"criterion":i,"derived_from":origins}))?;
                         Ok(pretty(&e))
                     }
+                    "work_write" => return self.work_write(live, a),
+                    "work_handoff_preview" => return self.work_handoff_preview(live, a),
                     "work_deliver" => {
                         self.require_action(live, "work_deliver", "write")?;
                         self.require_egress(live, name, &Origin::new())?;
@@ -912,13 +972,13 @@ impl ExternalServer {
         })))
     }
 
-    fn perceive(&self, live: &Live, name: &str, path: &str) -> Result<String, String> {
+    fn perceive(&self, live: &Live, name: &str, path: &str, args: &Value) -> Result<String, CptError> {
         let me = &live.grant.compartment;
         let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &live.dir)?;
         if !d.allowed || matches!(target.location, crate::locate::Location::Unmanaged) {
             let reason = if d.allowed { format!("{} is outside the managed tree", target.path.display()) } else { d.reason };
             let _ = self.audit(live, name, "read", false, Some(&reason), json!({ "path": target.path }));
-            return Err(reason);
+            return Err(CptError::refused(reason));
         }
         let mut origins = d.origin;
         if let (Some(agreement), Some(owner)) = (d.agreement, target.location.compartment()) {
@@ -929,7 +989,7 @@ impl ExternalServer {
         let who = Who { agent_session: None, run: None, session: Some(me) };
         let env = perceive::Env { config_dir: self.config_dir.as_deref(), state_dir: &self.state_dir };
         let pick = perceive::Pick::default();
-        let acted = perceive::act(verb, Path::new(path), None, &live.dir, &who, &env, &pick).map_err(|e| e.to_string())?;
+        let acted = perceive::act(verb, Path::new(path), None, &live.dir, &who, &env, &pick)?;
         self.audit(live, name, "read", true, None, json!({ "path": target.path, "derived_from": origins }))?;
         let mut text = String::new();
         for p in &acted.results {
@@ -940,6 +1000,9 @@ impl ExternalServer {
             text.push_str(&format!("[engine {} failed: {}]\n", f.engine, f.why));
         }
         let mut text = text.trim_end().to_owned();
+        if name == "read" {
+            return super::slice_output(&text, args, MAX_PERCEIVE_OUTPUT_BYTES);
+        }
         if text.len() > MAX_PERCEIVE_OUTPUT_BYTES {
             let mut cut = MAX_PERCEIVE_OUTPUT_BYTES;
             while !text.is_char_boundary(cut) {
@@ -1040,11 +1103,221 @@ impl ExternalServer {
         Ok(text)
     }
 
-    fn search(&self, live: &Live, path: &str, query: &str) -> Result<String, String> {
-        self.require_egress(live, "search", &Origin::new())?;
-        let (text, origins) = super::search::search_in(&live.grant.root, &live.dir, &live.grant.compartment, None, Some(&live.grant.id), path, query)?;
+    fn search(&self, live: &Live, path: &str, query: &str, args: &Value) -> Result<String, CptError> {
+        let ignore_case = match args.get("ignore_case") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| CptError::usage("ignore_case must be a boolean"))?,
+        };
+        let glob = match args.get("glob") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str().ok_or_else(|| CptError::usage("glob must be a string"))?),
+        };
+        let me = &live.grant.compartment;
+        let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &live.dir)?;
+        if d.allowed {
+            let mut top_origins = d.origin;
+            if let (Some(agreement), Some(owner)) = (d.agreement, target.location.compartment()) {
+                top_origins.insert(Source { owner: owner.clone(), agreement });
+            }
+            top_origins.retain(|s| &s.owner != me);
+            self.require_egress(live, "search", &top_origins)?;
+        } else {
+            self.require_egress(live, "search", &Origin::new())?;
+        }
+        let opts = super::search::Options { ignore_case, glob };
+        let (text, origins) = super::search::search_in(&live.grant.root, &live.dir, me, None, Some(&live.grant.id), path, query, opts)?;
         self.require_egress(live, "search", &origins)?;
         Ok(text)
+    }
+
+    fn work_write(&self, live: &Live, args: &Value) -> Result<String, CptError> {
+        const MAX_WORK_DEPTH: usize = 16;
+        self.require_action(live, "work_write", "write")?;
+        self.require_egress(live, "work_write", &Origin::new())?;
+        let raw_path = args["path"].as_str().ok_or_else(|| CptError::usage("missing 'path'"))?;
+        if !crate::name::line_ok(raw_path, 4096) {
+            return Err(CptError::usage("path must be a non-empty single line without control characters"));
+        }
+        let content = args["content"].as_str().ok_or_else(|| CptError::usage("missing 'content'"))?;
+        if content.len() > MAX_PERCEIVE_OUTPUT_BYTES {
+            return Err(CptError::usage(format!("content exceeds {} KiB", MAX_PERCEIVE_OUTPUT_BYTES >> 10)));
+        }
+        let overwrite = match args.get("overwrite") {
+            None | Some(Value::Null) => false,
+            Some(v) => v.as_bool().ok_or_else(|| CptError::usage("overwrite must be a boolean"))?,
+        };
+        let expected_sha256 = match args.get("expected_sha256") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let h =
+                    v.as_str().filter(|s| cpt_client::is_sha256(s)).ok_or_else(|| CptError::usage("expected_sha256 must be 64 lowercase hex characters"))?;
+                Some(h)
+            }
+        };
+        if expected_sha256.is_some() && !overwrite {
+            return Err(CptError::usage("expected_sha256 requires overwrite: true"));
+        }
+        let me = &live.grant.compartment;
+        let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Write, Path::new(raw_path), &live.dir)?;
+        if !d.allowed || target.location.root() != Some(live.grant.root.as_path()) || target.location.compartment() != Some(me) {
+            let reason = if d.allowed { format!("work_write writes only inside compartment '{me}'") } else { d.reason };
+            let _ = self.audit(live, "work_write", "write", false, Some(&reason), json!({ "path": target.path }));
+            return Err(CptError::refused(reason));
+        }
+        let work_dir = live.dir.join(crate::life::WORK);
+        let rel_work = target.path.strip_prefix(&work_dir).ok().filter(|p| !p.as_os_str().is_empty()).ok_or_else(|| {
+            let msg = "work_write writes only inside this compartment's work/ folder";
+            let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+            CptError::refused(msg)
+        })?;
+        let mut depth = 0usize;
+        for comp in rel_work.components() {
+            depth += 1;
+            if depth > MAX_WORK_DEPTH {
+                let msg = format!("work_write path depth exceeds {MAX_WORK_DEPTH}");
+                let _ = self.audit(live, "work_write", "write", false, Some(&msg), json!({ "path": target.path }));
+                return Err(CptError::refused(msg));
+            }
+            match comp {
+                std::path::Component::Normal(part) if !part.to_string_lossy().starts_with('.') => {}
+                _ => {
+                    let msg = "work_write refuses hidden files, dotfiles, and parent traversal inside work/";
+                    let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                    return Err(CptError::refused(msg));
+                }
+            }
+        }
+        if !self.role_allows_write(live, &target.path)? {
+            let msg = "role does not allow writing this path";
+            let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+            return Err(CptError::refused(msg));
+        }
+        let lock_dir = live.grant.root.join(crate::audit::AUDIT_DIR).join("work-writes");
+        crate::platform::create_private_dir(&lock_dir).map_err(|e| CptError::from(cpt_client::files::failed("create", &lock_dir)(e)))?;
+        let lock_key = crate::audit::sha256_hex(json!([me.as_str(), rel_work.to_string_lossy().replace('\\', "/")]).to_string().as_bytes());
+        let _lock = crate::platform::lock_file(&lock_dir.join(lock_key))?;
+        let mut origins = crate::origin::of_session(&live.grant.root, &format!("grant:{}", live.grant.id))?;
+        match std::fs::symlink_metadata(&target.path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.is_file() {
+                    let msg = "work_write refuses to write over a symlink or directory";
+                    let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                    return Err(CptError::refused(msg));
+                }
+                if !overwrite {
+                    let msg = "file already exists; pass overwrite: true to replace it";
+                    let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                    return Err(CptError::refused(msg));
+                }
+                let existing_origins = crate::origin::of_path(&live.grant.root, &target.path)?;
+                self.require_egress(live, "work_write", &existing_origins)?;
+                if let Some(expected) = expected_sha256 {
+                    let mut file = crate::platform::open_in_place(&target.path).map_err(|e| CptError::refused(format!("cannot verify existing file: {e}")))?;
+                    if !file.metadata().is_ok_and(|m| m.is_file()) {
+                        let msg = "work_write refuses to write over a symlink or directory";
+                        let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                        return Err(CptError::refused(msg));
+                    }
+                    let mut hasher = cpt_client::Sha256::new();
+                    std::io::copy(&mut file, &mut hasher).map_err(|e| CptError::refused(format!("cannot verify existing file: {e}")))?;
+                    if hasher.finish_hex() != expected {
+                        let msg = "existing file sha256 does not match expected_sha256";
+                        let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                        return Err(CptError::refused(msg));
+                    }
+                }
+                origins.extend(existing_origins);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if expected_sha256.is_some() {
+                    return Err(CptError::refused("expected_sha256 requires an existing file"));
+                }
+            }
+            Err(e) => return Err(CptError::from(cpt_client::files::failed("inspect", &target.path)(e))),
+        }
+        origins.retain(|s| &s.owner != me);
+        let sha256 = crate::audit::sha256_hex(content.as_bytes());
+        self.audit(
+            live,
+            "work_write",
+            "write",
+            true,
+            None,
+            json!({
+                "path": target.path,
+                "content_sha256": sha256,
+                "bytes": content.len(),
+                "overwrite": overwrite,
+                "derived_from": origins,
+            }),
+        )?;
+        crate::platform::write_work_file(&live.grant.root, &work_dir, &target.path, content.as_bytes(), overwrite)
+            .map_err(cpt_client::files::failed("write", &target.path))?;
+        let rel = target.path.strip_prefix(&live.dir).unwrap_or(&target.path).to_string_lossy().replace('\\', "/");
+        Ok(pretty(&json!({
+            "path": rel,
+            "bytes": content.len(),
+            "sha256": sha256,
+            "derived_from": origins,
+        })))
+    }
+
+    fn work_handoff_preview(&self, live: &Live, args: &Value) -> Result<String, CptError> {
+        self.require_egress(live, "work_handoff_preview", &Origin::new())?;
+        let work_id = args["work"].as_str().filter(|id| crate::name::id_ok(id)).ok_or_else(|| CptError::usage("invalid 'work' id"))?;
+        let criterion = args["criterion"]
+            .as_u64()
+            .and_then(|i| usize::try_from(i).ok())
+            .filter(|i| *i < work::MAX_CRITERIA)
+            .ok_or_else(|| CptError::usage("invalid 'criterion' index"))?;
+        let reader_raw = args["reader"].as_str().ok_or_else(|| CptError::usage("missing 'reader'"))?;
+        let reader = CompartmentId::new(reader_raw).map_err(CptError::usage)?;
+        let agreement = args["agreement"].as_str().filter(|id| crate::name::reference_ok(id)).ok_or_else(|| CptError::usage("invalid 'agreement' id"))?;
+        let me = &live.grant.compartment;
+        // Avoid probing whether an arbitrary compartment exists when no active outgoing agreement matches.
+        let agreements = crate::agreement::load(&live.grant.root)?;
+        let today = crate::clock::today(&live.grant.root)?;
+        let mut matched = agreements.iter().filter(|a| a.id == agreement && &a.owner == me && a.reader == reader && a.in_force(&today));
+        if matched.next().is_none() || matched.next().is_some() {
+            let msg = "no matching active agreement for this handoff";
+            let _ = self.audit(live, "work_handoff_preview", "read", false, Some(msg), json!({ "work": work_id, "agreement": agreement }));
+            return Err(CptError::refused(msg));
+        }
+        let place = Self::place(live);
+        let w = work::show(&place, work_id)?;
+        let origins = self.work_origins(live, "work_handoff_preview", &w, None)?;
+        let req = work::transfer::Request { work: work_id, criterion, reader: &reader, agreement };
+        let raw = work::transfer::preview(&place, &self.state_dir, &req)?;
+        let mut out = json!({
+            "owner": raw["owner"],
+            "reader": raw["reader"],
+            "agreement": raw["agreement"],
+            "artifact": raw["artifact"],
+            "shared": raw["shared"],
+            "stage": raw["stage"],
+            "copy_present": raw["copy_present"],
+            "plan_sha256": raw["plan_sha256"],
+        });
+        if raw["stage"] == "planned" {
+            out["operator_preview_args"] = json!(["work", "handoff", format!("{work_id}:{criterion}"), reader.as_str(), agreement]);
+            out["executable"] = json!(false);
+        }
+        self.audit(
+            live,
+            "work_handoff_preview",
+            "read",
+            true,
+            None,
+            json!({
+                "work": work_id,
+                "criterion": criterion,
+                "reader": reader,
+                "agreement": agreement,
+                "stage": raw["stage"],
+                "derived_from": origins,
+            }),
+        )?;
+        Ok(pretty(&out))
     }
 
     fn inspect(&self, live: &Live, path: &str) -> Result<String, String> {

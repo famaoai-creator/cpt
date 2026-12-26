@@ -244,13 +244,118 @@ fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
     Ok(json!({"schema":"cpt.compartment-plan/1","compartments":scopes,"handoffs":routes,"read_only":true}))
 }
 
-fn main() {
-    const HELP: &str = "cpt-compartment-plan < template.json   Read-only checks for compartments, kits, agreements and tracked Work.";
-    if std::env::args_os().len() != 1 || io::stdin().is_terminal() {
-        println!("{HELP}");
-        if std::env::args_os().len() == 2 && matches!(std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()), Some("-h" | "--help")) {
-            return;
+fn init(cpt: &Cpt) -> Result<Value, &'static str> {
+    let base = read(cpt, &["guide"], "cpt.guide/1")?;
+    let _root = base["managed_root"].as_str().ok_or("run in a managed tree")?;
+    let existing = base["compartments"].as_array().ok_or("missing compartment list")?;
+    let mut names: Vec<String> = existing.iter().filter_map(|v| v.as_str()).filter(|n| *n != "common" && name::ok(n)).map(str::to_owned).collect();
+    names.sort();
+    names.dedup();
+    if names.is_empty() {
+        return Err("no work compartments found in managed tree");
+    }
+    if names.len() > 16 {
+        cpt_client::diag::note("compartment_plan", "more than 16 work compartments found; template includes the first 16");
+        names.truncate(16);
+    }
+    let included: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    let mut compartments = Vec::new();
+    for c in &names {
+        let guide = read(cpt, &["guide", "--compartment", c], "cpt.guide/1")?;
+        let mut kits = BTreeSet::new();
+        if guide["kit_overview_unavailable"] == true {
+            cpt_client::diag::note("compartment_plan", format!("kit overview unavailable for compartment {c}; leaving kits empty"));
+        } else if let Some(rows) = guide["kit_overview"]["kits"].as_array() {
+            for row in rows {
+                let configured = row["all_adopted"] == true || matches!(row["next"].as_str(), Some("configured" | "define" | "conflict" | "extensions"));
+                if configured {
+                    if let Some(k) = row["kit"].as_str().filter(|k| name::dotted_ok(k)) {
+                        kits.insert(k.to_owned());
+                    }
+                }
+            }
         }
+        let kit_list: Vec<String> = kits.into_iter().take(32).collect();
+        let mut track = Vec::new();
+        if let Some(folder) = guide["folder"].as_str() {
+            let inv = read(&cpt.clone().in_dir(folder), &["work", "inventory"], "cpt.work-inventory/1")?;
+            if let Some(items) = inv["items"].as_array() {
+                let mut seen = BTreeSet::new();
+                for item in items {
+                    let (Some(w), Some(h)) =
+                        (item["work"].as_str().filter(|s| name::id_ok(s)), item["opened_sha256"].as_str().filter(|s| cpt_client::is_sha256(s)))
+                    else {
+                        continue;
+                    };
+                    if seen.insert(w.to_owned()) {
+                        track.push(json!({"work": w, "opened_sha256": h}));
+                        if track.len() >= 64 {
+                            cpt_client::diag::note("compartment_plan", format!("compartment {c} has more than 64 Work items; template includes 64"));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let mut entry = json!({"name": c, "kits": kit_list});
+        if !track.is_empty() {
+            entry["track"] = json!(track);
+        }
+        compartments.push(entry);
+    }
+    let mut handoffs = Vec::new();
+    let agreements = read(cpt, &["agreement", "list"], "cpt.agreements/1")?;
+    if let Some(items) = agreements["items"].as_array() {
+        let mut seen = BTreeSet::new();
+        for a in items {
+            if a["in_force"] != true {
+                continue;
+            }
+            let (Some(id), Some(owner), Some(reader)) = (a["id"].as_str().filter(|s| name::reference_ok(s)), a["owner"].as_str(), a["reader"].as_str()) else {
+                continue;
+            };
+            if owner == reader || !included.contains(owner) || !included.contains(reader) {
+                continue;
+            }
+            if seen.insert(id.to_owned()) {
+                handoffs.push(json!({"owner": owner, "reader": reader, "agreement": id}));
+                if handoffs.len() >= 32 {
+                    cpt_client::diag::note("compartment_plan", "more than 32 active agreements found; template includes 32");
+                    break;
+                }
+            }
+        }
+    }
+    let template = json!({
+        "schema": "cpt.compartment-template/1",
+        "compartments": compartments,
+        "handoffs": handoffs
+    });
+    let bytes = serde_json::to_vec_pretty(&template).map_err(|_| "cannot serialize template")?;
+    parse(&bytes)?;
+    Ok(template)
+}
+
+fn main() {
+    const HELP: &str = "cpt-compartment-plan [--init] < template.json   Read-only checks for compartments, kits, agreements and tracked Work (--init prints a starter template).";
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help") {
+        println!("{HELP}");
+        return;
+    }
+    if args.len() == 1 && args[0] == "--init" {
+        let result = Cpt::installed().map_err(|_| "cpt not found").and_then(|cpt| init(&cpt));
+        match result {
+            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())),
+            Err(e) => {
+                cpt_client::diag::warn("compartment_plan", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if !args.is_empty() || io::stdin().is_terminal() {
+        println!("{HELP}");
         std::process::exit(2);
     }
     let result = files::read_at_most(io::stdin().lock(), 65536)

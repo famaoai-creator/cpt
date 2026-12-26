@@ -66,8 +66,13 @@ fn tools() -> Value {
         tool(
             "read",
             "Text of a document or image (PDF, Word, PowerPoint, Excel, HTML, text; images by OCR). \
-              The engine is chosen to respect the data's label; access is checked and logged.",
-            json!({ "path": path }),
+              The engine is chosen to respect the data's label; access is checked and logged. \
+              Optional start_line/end_line (1-based) or offset/limit (UTF-8 bytes) return a slice.",
+            json!({ "path": path,
+                     "start_line": { "type": "integer", "minimum": 1 },
+                     "end_line": { "type": "integer", "minimum": 1 },
+                     "offset": { "type": "integer", "minimum": 0 },
+                     "limit": { "type": "integer", "minimum": 1 } }),
             &["path"]
         ),
         tool(
@@ -81,8 +86,8 @@ fn tools() -> Value {
         ),
         tool(
             "search",
-            "Find a literal or symbol in your own file or directory without a shell. Returns up to 40 UTF-8 snippets with relative paths and 1-based line numbers. Narrow path if truncated. Skips hidden, dependency and build directories and files over 1 MiB.",
-            json!({"path":path,"query":note}),
+            "Find a literal in your own compartment, common, or an active agreement folder without a shell. Returns up to 40 UTF-8 snippets with relative paths and 1-based line numbers. Optional ignore_case and glob (exact, prefix*, or *suffix). Skips hidden, dependency and build directories and files over 1 MiB.",
+            json!({"path":path,"query":note,"ignore_case":{"type":"boolean"},"glob":{"type":"string","maxLength":128}}),
             &["path","query"]
         ),
         tool(
