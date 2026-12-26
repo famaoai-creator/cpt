@@ -28,6 +28,7 @@ pub struct Context {
     pub sent_last_24h: u32,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decide(
     candidate: &Candidate,
     verdict: Verdict,
@@ -36,6 +37,7 @@ fn decide(
     policy_ref: &str,
     ctx: &Context,
     next_review_at_unix: Option<i64>,
+    shadow: bool,
 ) -> Decision {
     Decision {
         schema: crate::DECISION_SCHEMA.to_owned(),
@@ -50,7 +52,8 @@ fn decide(
         policy_ref: policy_ref.to_owned(),
         next_review_at_unix,
         urgent: false,
-        shadow: true,
+        shadow,
+        delivery_id: None,
     }
 }
 
@@ -58,13 +61,14 @@ fn decide(
 /// context always give the same decision.
 pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Context) -> Decision {
     let now = ctx.now_unix;
+    let shadow = !policy.outlet.live;
 
     // Mandatory suppressions, in order. Policy cannot relax these.
     if ctx.held {
-        return decide(candidate, Verdict::Silent, "hold_active", "a hold covers this".into(), "notify.toml#hold", ctx, None);
+        return decide(candidate, Verdict::Silent, "hold_active", "a hold covers this".into(), "notify.toml#hold", ctx, None, shadow);
     }
     if ctx.resolved {
-        return decide(candidate, Verdict::Silent, "reason_resolved", "the reason no longer stands".into(), "notify.toml#resolved", ctx, None);
+        return decide(candidate, Verdict::Silent, "reason_resolved", "the reason no longer stands".into(), "notify.toml#resolved", ctx, None, shadow);
     }
     if fact.notify_count >= policy.renotify_max.max(1) && fact.last_notified_at_unix.is_some() {
         return decide(
@@ -75,6 +79,7 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
             "notify.toml#renotify",
             ctx,
             None,
+            shadow,
         );
     }
     if let Some(last) = fact.last_notified_at_unix {
@@ -88,6 +93,7 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
                 "notify.toml#renotify",
                 ctx,
                 Some(earliest),
+                shadow,
             );
         }
     }
@@ -104,6 +110,7 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
                     "notify.toml#rule",
                     ctx,
                     None,
+                    shadow,
                 );
             }
             "batch" => {
@@ -115,6 +122,7 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
                     "notify.toml#rule",
                     ctx,
                     Some(policy.next_batch_at(now)),
+                    shadow,
                 );
             }
             _ => {} // "notify": fall through to urgency, quiet hours and the rate limit
@@ -171,6 +179,7 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
                 "notify.toml#quiet_hours",
                 ctx,
                 Some(policy.next_batch_at(now)),
+                shadow,
             );
         }
         if ctx.sent_last_24h >= policy.daily_limit {
@@ -182,12 +191,13 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
                 "notify.toml#daily_limit",
                 ctx,
                 Some(policy.next_batch_at(now)),
+                shadow,
             );
         }
     }
 
     let next_review = if verdict == Verdict::Batch { Some(policy.next_batch_at(now)) } else { None };
-    Decision { urgent, ..decide(candidate, verdict, reason_code, reason, policy_ref, ctx, next_review) }
+    Decision { urgent, ..decide(candidate, verdict, reason_code, reason, policy_ref, ctx, next_review, shadow) }
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 //! together with its decision, and a place under the daily limit is taken in
 //! one transaction, so neither tick undoes what the other recorded.
 
-use crate::candidate::Decision;
+use crate::candidate::{Candidate, Decision, Verdict};
 use crate::judge::FactState;
 use cpt_client::{Db, Error, Sql, Statement};
 use serde_json::{json, Value};
@@ -27,15 +27,27 @@ fn sql(text: &str) -> Sql {
 }
 
 pub fn steps() -> Vec<(i64, Sql)> {
-    vec![(
-        1,
-        Sql::same(
-            "CREATE TABLE fact (key TEXT PRIMARY KEY, rev BIGINT NOT NULL, last_notified_at BIGINT, notify_count BIGINT NOT NULL, updated_at BIGINT NOT NULL);
-             CREATE TABLE decision (id TEXT PRIMARY KEY, at BIGINT NOT NULL, sent_id TEXT, value TEXT NOT NULL);
-             CREATE INDEX decision_at ON decision (at);
-             CREATE TABLE sent (id TEXT PRIMARY KEY, at BIGINT NOT NULL);",
+    vec![
+        (
+            1,
+            Sql::same(
+                "CREATE TABLE fact (key TEXT PRIMARY KEY, rev BIGINT NOT NULL, last_notified_at BIGINT, notify_count BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+                 CREATE TABLE decision (id TEXT PRIMARY KEY, at BIGINT NOT NULL, sent_id TEXT, value TEXT NOT NULL);
+                 CREATE INDEX decision_at ON decision (at);
+                 CREATE TABLE sent (id TEXT PRIMARY KEY, at BIGINT NOT NULL);",
+            ),
         ),
-    )]
+        (
+            2,
+            Sql::same(
+                "CREATE TABLE delivery (id TEXT PRIMARY KEY, fact_key TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
+                    candidate TEXT NOT NULL, decision TEXT NOT NULL, channel TEXT, destination TEXT, envelope TEXT,
+                    attempts BIGINT NOT NULL, due_at BIGINT NOT NULL, next_attempt_at BIGINT NOT NULL, claim_until BIGINT,
+                    last_error TEXT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+                 CREATE INDEX delivery_open ON delivery (state, due_at);",
+            ),
+        ),
+    ]
 }
 
 /// The id of the notification that follows `count` earlier ones of a fact. It
@@ -43,6 +55,44 @@ pub fn steps() -> Vec<(i64, Sql)> {
 /// is run again, so that one notification never takes two places.
 pub fn sent_id(fact_key: &str, count: u32) -> String {
     cpt_client::sha256_hex(format!("{fact_key}\n{count}"))
+}
+
+/// The id of a fact's place in the digest due at `due_at`: the same while
+/// ticks repeat before that time, so the fact is queued once for it.
+pub fn batch_id(fact_key: &str, due_at: i64) -> String {
+    cpt_client::sha256_hex(format!("{fact_key}\nbatch\n{due_at}"))
+}
+
+/// What a live decision queues at the outlet, recorded in the same
+/// transaction as the decision itself: a tick that stops between judging
+/// and queueing loses neither.
+pub struct DeliverySeed<'a> {
+    pub id: String,
+    pub candidate: &'a Candidate,
+}
+
+/// One queued or finished handing of a notification to `cpt send`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Delivery {
+    pub id: String,
+    pub fact_key: String,
+    /// `notify` (its own envelope) or `batch` (a place in a digest).
+    pub kind: String,
+    /// queued | composing | waiting | delivered | closed | failed |
+    /// refused | expired | superseded
+    pub state: String,
+    pub candidate: Candidate,
+    pub decision: Decision,
+    pub channel: Option<String>,
+    pub destination: Option<String>,
+    pub envelope: Option<String>,
+    pub attempts: u32,
+    pub due_at: i64,
+    pub next_attempt_at: i64,
+    pub claim_until: Option<i64>,
+    pub last_error: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
 }
 
 pub fn facts(db: &dyn Db, keys: &[&str]) -> Result<BTreeMap<String, FactState>, Error> {
@@ -94,12 +144,13 @@ pub fn reserve(operator: &dyn Db, id: &str, limit: u32, now: i64) -> Result<bool
     Ok(tx.committed)
 }
 
-/// Record one compartment's decisions with the facts they were made from, all
-/// or none. False when a fact changed since it was read: nothing was recorded.
-pub fn record(db: &dyn Db, decided: &[(&Decision, &FactState)], now: i64) -> Result<bool, Error> {
+/// Record one compartment's decisions with the facts they were made from and
+/// the deliveries they queue, all or none. False when a fact changed since
+/// it was read: nothing was recorded.
+pub fn record(db: &dyn Db, decided: &[(&Decision, &FactState, Option<&DeliverySeed>)], now: i64) -> Result<bool, Error> {
     let mut statements = Vec::new();
-    for (d, fact) in decided {
-        let notified = d.verdict == crate::Verdict::Notify;
+    for (d, fact, seed) in decided {
+        let notified = d.verdict == Verdict::Notify;
         let last = if notified { Some(now) } else { fact.last_notified_at_unix };
         let count = fact.notify_count + u32::from(notified);
         let write = if fact.rev == 0 {
@@ -115,13 +166,34 @@ pub fn record(db: &dyn Db, decided: &[(&Decision, &FactState)], now: i64) -> Res
                 .param(format!("{}:{}", d.candidate_id, fact.rev + 1))
                 .param(now)
                 .param(json!(counted))
-                .param(value),
+                .param(value.clone()),
         );
+        if let Some(seed) = seed {
+            let due = if d.verdict == Verdict::Batch { d.next_review_at_unix.unwrap_or(now) } else { now };
+            let candidate = serde_json::to_string(seed.candidate).map_err(|e| e.to_string())?;
+            statements.push(
+                Statement::new(sql(
+                    "INSERT INTO delivery (id, fact_key, kind, state, candidate, decision, attempts, due_at, next_attempt_at, created_at, updated_at) \
+                     VALUES (?1, ?2, ?3, 'queued', ?4, ?5, 0, ?6, ?6, ?7, ?7) ON CONFLICT (id) DO NOTHING",
+                ))
+                .param(seed.id.as_str())
+                .param(d.fact_key.as_str())
+                .param(d.verdict.as_str())
+                .param(candidate)
+                .param(value)
+                .param(due)
+                .param(now),
+            );
+        }
     }
     // A test time (`--now`) ahead of the clock forgets nothing early.
     let clock = now.min(cpt_client::now_unix());
     statements.push(Statement::new(sql("DELETE FROM decision WHERE at < ?1")).param(clock - KEEP_DECISIONS));
     statements.push(Statement::new(sql("DELETE FROM fact WHERE updated_at < ?1")).param(clock - KEEP_FACTS));
+    statements.push(
+        Statement::new(sql("DELETE FROM delivery WHERE state IN ('delivered', 'closed', 'failed', 'refused', 'expired', 'superseded') AND updated_at < ?1"))
+            .param(clock - KEEP_DECISIONS),
+    );
     Ok(db.tx(&statements)?.committed)
 }
 
@@ -129,4 +201,97 @@ pub fn record(db: &dyn Db, decided: &[(&Decision, &FactState)], now: i64) -> Res
 pub fn newest(db: &dyn Db, limit: usize) -> Result<Vec<Value>, Error> {
     let rows = db.query(sql("SELECT value FROM decision ORDER BY at DESC, id LIMIT ?1"), &[json!(limit)])?;
     rows.iter().map(|r| serde_json::from_str(r["value"].as_str().unwrap_or_default()).map_err(|e| Error::from(format!("a recorded decision: {e}")))).collect()
+}
+
+fn delivery_of(r: &Value) -> Result<Delivery, Error> {
+    fn parse<T: serde::de::DeserializeOwned>(r: &Value, key: &str) -> Result<T, Error> {
+        serde_json::from_str(r[key].as_str().unwrap_or_default()).map_err(|e| Error::from(format!("a recorded delivery: {e}")))
+    }
+    Ok(Delivery {
+        id: r["id"].as_str().unwrap_or_default().to_owned(),
+        fact_key: r["fact_key"].as_str().unwrap_or_default().to_owned(),
+        kind: r["kind"].as_str().unwrap_or_default().to_owned(),
+        state: r["state"].as_str().unwrap_or_default().to_owned(),
+        candidate: parse(r, "candidate")?,
+        decision: parse(r, "decision")?,
+        channel: r["channel"].as_str().map(str::to_owned),
+        destination: r["destination"].as_str().map(str::to_owned),
+        envelope: r["envelope"].as_str().map(str::to_owned),
+        attempts: r["attempts"].as_u64().unwrap_or(0) as u32,
+        due_at: r["due_at"].as_i64().unwrap_or(0),
+        next_attempt_at: r["next_attempt_at"].as_i64().unwrap_or(0),
+        claim_until: r["claim_until"].as_i64(),
+        last_error: r["last_error"].as_str().map(str::to_owned),
+        created_at: r["created_at"].as_i64().unwrap_or(0),
+        updated_at: r["updated_at"].as_i64().unwrap_or(0),
+    })
+}
+
+const DELIVERY_COLUMNS: &str =
+    "id, fact_key, kind, state, candidate, decision, channel, destination, envelope, attempts, due_at, next_attempt_at, claim_until, last_error, created_at, updated_at";
+
+/// Deliveries still open (queued, composing or waiting), oldest first.
+pub fn open_deliveries(db: &dyn Db) -> Result<Vec<Delivery>, Error> {
+    let rows = db.query(
+        sql(&format!("SELECT {DELIVERY_COLUMNS} FROM delivery WHERE state IN ('queued', 'composing', 'waiting') ORDER BY due_at, created_at, id LIMIT 1000")),
+        &[],
+    )?;
+    rows.iter().map(delivery_of).collect()
+}
+
+/// The newest `limit` deliveries, newest first.
+pub fn newest_deliveries(db: &dyn Db, limit: usize) -> Result<Vec<Delivery>, Error> {
+    let rows = db.query(sql(&format!("SELECT {DELIVERY_COLUMNS} FROM delivery ORDER BY updated_at DESC, id LIMIT ?1")), &[json!(limit)])?;
+    rows.iter().map(delivery_of).collect()
+}
+
+/// Take queued deliveries for one handing attempt: all of them or none, so
+/// two ticks never compose the same notification, nor split one digest into
+/// two envelopes. The attempt counts here, so a tick that stops half way
+/// has still spent it.
+pub fn claim_many(db: &dyn Db, ids: &[&str], now: i64, claim_until: i64) -> Result<bool, Error> {
+    let statements: Vec<Statement> = ids
+        .iter()
+        .map(|id| {
+            Statement::new(sql(
+                "UPDATE delivery SET state = 'composing', attempts = attempts + 1, claim_until = ?2, updated_at = ?3 WHERE id = ?1 AND state = 'queued'",
+            ))
+            .param(*id)
+            .param(claim_until)
+            .param(now)
+            .changed(1)
+        })
+        .collect();
+    Ok(db.tx(&statements)?.committed)
+}
+
+/// Move a delivery from `from` to `state`, recording how the attempt went.
+/// False when it was no longer in `from`.
+#[allow(clippy::too_many_arguments)]
+pub fn finish(
+    db: &dyn Db,
+    id: &str,
+    from: &str,
+    state: &str,
+    channel: Option<&str>,
+    destination: Option<&str>,
+    envelope: Option<&str>,
+    last_error: Option<&str>,
+    next_attempt_at: i64,
+    now: i64,
+) -> Result<bool, Error> {
+    let tx = db.tx(&[Statement::new(sql("UPDATE delivery SET state = ?3, channel = COALESCE(?4, channel), destination = COALESCE(?5, destination), \
+         envelope = COALESCE(?6, envelope), last_error = ?7, next_attempt_at = ?8, claim_until = NULL, updated_at = ?9 \
+         WHERE id = ?1 AND state = ?2"))
+    .param(id)
+    .param(from)
+    .param(state)
+    .param(json!(channel))
+    .param(json!(destination))
+    .param(json!(envelope))
+    .param(json!(last_error))
+    .param(next_attempt_at)
+    .param(now)
+    .changed(1)])?;
+    Ok(tx.committed)
 }

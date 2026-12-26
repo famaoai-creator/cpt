@@ -33,6 +33,40 @@ pub struct Policy {
     /// It never overrides the mandatory suppressions (hold, resolved,
     /// already notified).
     pub kind_verdicts: BTreeMap<String, String>,
+    /// Where decisions go: recorded only (shadow, the default), or handed to
+    /// the compartment's own channel as a send envelope (live).
+    pub outlet: Outlet,
+}
+
+/// One compartment's notification route: its own channel, and the place on
+/// that channel the envelope is addressed to. A fact of one compartment is
+/// never sent on another compartment's channel.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Route {
+    pub compartment: String,
+    pub channel: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outlet {
+    /// False: shadow. Decisions are recorded, nothing is handed out. Live
+    /// only when the person writes `mode = "live"` under `[outlet]`.
+    pub live: bool,
+    /// How many times handing one notification to `cpt send` is tried before
+    /// it is recorded as failed. Once an envelope exists, delivery is cpt's
+    /// (the person or a live `send` rule decides; cpt never posts twice).
+    pub retry_max: u32,
+    /// Minutes between handing attempts.
+    pub retry_interval_minutes: u32,
+    /// Routes by compartment.
+    pub routes: BTreeMap<String, Route>,
+}
+
+impl Default for Outlet {
+    fn default() -> Outlet {
+        Outlet { live: false, retry_max: 3, retry_interval_minutes: 30, routes: BTreeMap::new() }
+    }
 }
 
 impl Default for Policy {
@@ -49,6 +83,7 @@ impl Default for Policy {
             deadline_batch_within_days: 7,
             queue_notify_after_hours: 24,
             kind_verdicts: BTreeMap::new(),
+            outlet: Outlet::default(),
         }
     }
 }
@@ -63,6 +98,7 @@ const KEYS: &[&str] = &[
     "queue_notify_after_hours",
     "deadline",
     "rule",
+    "outlet",
     // The store registration table; cpt reads it, the policy ignores it.
     "cpt",
 ];
@@ -174,6 +210,9 @@ impl Policy {
                 }
             }
         }
+        if let Some(outlet) = v.get("outlet") {
+            p.outlet = Outlet::from_settings(outlet)?;
+        }
         Ok(p)
     }
 
@@ -215,6 +254,62 @@ impl Policy {
     }
 }
 
+impl Outlet {
+    fn from_settings(v: &Value) -> Result<Outlet, String> {
+        let table = v.as_object().ok_or("notify settings: outlet is a table")?;
+        for key in table.keys() {
+            if !["mode", "retry_max", "retry_interval_minutes", "route"].contains(&key.as_str()) {
+                return Err(format!("notify settings: outlet.{key} is not a setting (mode, retry_max, retry_interval_minutes, route)"));
+            }
+        }
+        let mut o = Outlet::default();
+        if let Some(mode) = v.get("mode") {
+            o.live = match mode.as_str() {
+                Some("shadow") => false,
+                Some("live") => true,
+                _ => return Err("notify settings: outlet.mode is \"shadow\" or \"live\"".into()),
+            };
+        }
+        if let Some(n) = count(v, "retry_max", 10)? {
+            if n == 0 {
+                return Err("notify settings: outlet.retry_max is 1 to 10".into());
+            }
+            o.retry_max = n;
+        }
+        if let Some(n) = count(v, "retry_interval_minutes", 24 * 60)? {
+            if n == 0 {
+                return Err("notify settings: outlet.retry_interval_minutes is 1 to 1440".into());
+            }
+            o.retry_interval_minutes = n;
+        }
+        if let Some(routes) = v.get("route") {
+            let routes = routes.as_array().filter(|a| a.len() <= 64).ok_or("notify settings: outlet.route is a list of at most 64 tables")?;
+            for r in routes {
+                let table = r.as_object().ok_or("notify settings: outlet.route is a list of tables")?;
+                if let Some(key) = table.keys().find(|k| !["compartment", "channel", "to"].contains(&k.as_str())) {
+                    return Err(format!("notify settings: outlet.route.{key} is not a setting (compartment, channel, to)"));
+                }
+                let compartment = r["compartment"].as_str().ok_or("notify settings: outlet.route.compartment is a string")?;
+                let channel = r["channel"].as_str().ok_or("notify settings: outlet.route.channel is a string")?;
+                let to = r["to"].as_str().ok_or("notify settings: outlet.route.to is a string")?;
+                cpt_client::name::check("compartment", compartment).map_err(|e| format!("notify settings: outlet.route: {e}"))?;
+                cpt_client::name::check("channel", channel).map_err(|e| format!("notify settings: outlet.route: {e}"))?;
+                if to.is_empty() || !cpt_client::name::line_ok(to, 128) {
+                    return Err(format!("notify settings: outlet.route.to {to:?}: the place on the channel, one line of at most 128 characters"));
+                }
+                let route = Route { compartment: compartment.to_owned(), channel: channel.to_owned(), to: to.to_owned() };
+                if o.routes.insert(compartment.to_owned(), route).is_some() {
+                    return Err(format!("notify settings: two outlet routes for {compartment}; keep one"));
+                }
+            }
+        }
+        if o.live && o.routes.is_empty() {
+            return Err("notify settings: outlet.mode is \"live\" but no [[outlet.route]] says where notifications go; add a route or keep \"shadow\"".into());
+        }
+        Ok(o)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,6 +339,26 @@ mod tests {
         assert!(rule(json!([{ "kind": "deadline", "verdict": "silent" }])).is_ok());
         assert!(rule(json!([{ "kind": "deadline", "verdict": "silent", "compartment": "acme" }])).is_err());
         assert!(rule(json!([{ "kind": "deadline", "verdict": "silent" }, { "kind": "deadline", "verdict": "notify" }])).is_err());
+    }
+
+    #[test]
+    fn the_outlet_is_shadow_until_the_person_writes_live_with_a_route() {
+        let p = Policy::from_settings(&json!({})).unwrap();
+        assert!(!p.outlet.live && p.outlet.routes.is_empty());
+        let live =
+            Policy::from_settings(&json!({ "outlet": { "mode": "live", "route": [{ "compartment": "acme", "channel": "ops", "to": "room" }] } })).unwrap();
+        assert!(live.outlet.live && live.outlet.routes["acme"].channel == "ops");
+        // Live with nowhere to send, a second route for one compartment, and
+        // a typo are all refused rather than silently narrowing the outlet.
+        assert!(Policy::from_settings(&json!({ "outlet": { "mode": "live" } })).is_err());
+        assert!(Policy::from_settings(&json!({ "outlet": { "mode": "live", "route": [
+            { "compartment": "acme", "channel": "ops", "to": "room" },
+            { "compartment": "acme", "channel": "ops", "to": "elsewhere" }] } }))
+        .is_err());
+        assert!(Policy::from_settings(&json!({ "outlet": { "mod": "live" } })).is_err());
+        assert!(Policy::from_settings(&json!({ "outlet": { "mode": "live", "retry_max": 0,
+            "route": [{ "compartment": "acme", "channel": "ops", "to": "room" }] } }))
+        .is_err());
     }
 
     #[test]

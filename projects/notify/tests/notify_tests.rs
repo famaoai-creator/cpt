@@ -192,3 +192,210 @@ fn old_decisions_are_forgotten() {
     assert_eq!(acme.value("SELECT COUNT(*) FROM decision"), 1);
     assert_eq!(acme.value("SELECT notify_count FROM fact"), 2, "the fact is remembered");
 }
+
+// ------------------------------------------------ the outlet
+
+use cpt_notify::outlet::{process, Handed, SendError, Sender};
+use cpt_notify::{Outlet, Route};
+use std::collections::BTreeSet;
+
+fn live_policy() -> Policy {
+    Policy {
+        outlet: Outlet {
+            live: true,
+            retry_max: 2,
+            retry_interval_minutes: 30,
+            routes: BTreeMap::from([("acme".to_owned(), Route { compartment: "acme".into(), channel: "ops".into(), to: "room".into() })]),
+        },
+        ..Policy::default()
+    }
+}
+
+#[derive(Default)]
+struct FakeSender {
+    calls: RefCell<Vec<(String, String, String, String)>>,
+    delivered: bool,
+    fail: Option<SendError>,
+    pending: RefCell<BTreeSet<String>>,
+}
+
+impl Sender for FakeSender {
+    fn send(&self, compartment: &str, channel: &str, to: &str, text: &str) -> Result<Handed, SendError> {
+        self.calls.borrow_mut().push((compartment.into(), channel.into(), to.into(), text.into()));
+        if let Some(e) = &self.fail {
+            return Err(e.clone());
+        }
+        let envelope = format!("s-{}", self.calls.borrow().len());
+        if !self.delivered {
+            self.pending.borrow_mut().insert(envelope.clone());
+        }
+        Ok(Handed { envelope, delivered: self.delivered, by: None, waits_for: (!self.delivered).then(|| "the person or a rule".into()) })
+    }
+    fn pending(&self, _compartment: &str) -> Result<BTreeSet<String>, SendError> {
+        Ok(self.pending.borrow().clone())
+    }
+}
+
+fn live_tick(candidates: &[Candidate], stores: &Stores<Shared<'_>>, policy: &Policy, now: i64) -> Vec<cpt_notify::Decision> {
+    let round = run(candidates, policy, &|_| false, stores, now, true).unwrap();
+    assert!(round.failed.is_empty(), "{:?}", round.failed);
+    round.decisions
+}
+
+fn hand(stores: &Stores<Shared<'_>>, policy: &Policy, sender: &FakeSender, candidates: &[Candidate], now: i64) -> Vec<cpt_notify::outlet::Outcome> {
+    let current: BTreeSet<String> = candidates.iter().map(|c| c.fact_key.clone()).collect();
+    process(stores, &["acme".to_owned()], policy, sender, Some(&current), &|_| false, now).unwrap()
+}
+
+#[test]
+fn a_live_notify_is_queued_with_its_decision_and_handed_once() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    let c = stalled(&["digest"]);
+    let decisions = live_tick(&c, &s, &policy, NOON);
+    assert!(!decisions[0].shadow && decisions[0].delivery_id.is_some());
+    assert_eq!(acme.value("SELECT COUNT(*) FROM delivery WHERE state = 'queued'"), 1, "queued in the decision's transaction");
+
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    let outcomes = hand(&s, &policy, &sender, &c, NOON);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!((outcomes[0].state.as_str(), outcomes[0].channel.as_deref(), outcomes[0].destination.as_deref()), ("delivered", Some("ops"), Some("room")));
+    let calls = sender.calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].3.contains("loop stalled: digest") && calls[0].3.contains("Why now:"), "{}", calls[0].3);
+    drop(calls);
+    // Handed once: a second tick over the same state sends nothing again.
+    live_tick(&c, &s, &policy, NOON + 60);
+    assert!(hand(&s, &policy, &sender, &c, NOON + 60).is_empty());
+    assert_eq!(sender.calls.borrow().len(), 1);
+    assert_eq!(acme.value("SELECT COUNT(*) FROM delivery WHERE state = 'delivered'"), 1);
+}
+
+#[test]
+fn shadow_queues_no_delivery() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let c = stalled(&["digest"]);
+    let decisions = live_tick(&c, &s, &Policy::default(), NOON);
+    assert!(decisions[0].shadow && decisions[0].delivery_id.is_none());
+    assert_eq!(acme.value("SELECT COUNT(*) FROM delivery"), 0);
+}
+
+#[test]
+fn a_waiting_envelope_is_recorded_and_settles_when_it_leaves_the_pending_list() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    let sender = FakeSender::default(); // not delivered: waits for the person or a rule
+    let outcomes = hand(&s, &policy, &sender, &c, NOON);
+    assert_eq!(outcomes[0].state, "waiting");
+    assert!(hand(&s, &policy, &sender, &c, NOON + 60).is_empty(), "still waiting, nothing new");
+    sender.pending.borrow_mut().clear();
+    let outcomes = hand(&s, &policy, &sender, &c, NOON + 120);
+    assert_eq!(outcomes[0].state, "closed");
+    assert_eq!(sender.calls.borrow().len(), 1, "never composed twice");
+}
+
+#[test]
+fn an_egress_refusal_is_recorded_and_retried_only_up_to_the_limit() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy(); // retry_max 2, every 30 minutes
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    let sender = FakeSender {
+        fail: Some(SendError { kind: "refused".into(), message: "channel 'ops' of 'acme' does not send to \"room\"".into() }),
+        ..Default::default()
+    };
+    let first = hand(&s, &policy, &sender, &c, NOON);
+    assert_eq!(first[0].state, "queued");
+    assert!(first[0].error.as_deref().unwrap().starts_with("egress_refused:"), "{first:?}");
+    assert!(hand(&s, &policy, &sender, &c, NOON + 60).is_empty(), "the retry interval has not passed");
+    let second = hand(&s, &policy, &sender, &c, NOON + 30 * 60);
+    assert_eq!(second[0].state, "failed");
+    assert!(hand(&s, &policy, &sender, &c, NOON + 3600).is_empty(), "the limit is spent");
+    assert_eq!(sender.calls.borrow().len(), 2);
+    let rows = ledger::newest_deliveries(&s.compartments["acme"], 1).unwrap();
+    assert_eq!((rows[0].state.as_str(), rows[0].attempts), ("failed", 2));
+    assert!(rows[0].last_error.as_deref().unwrap().contains("egress_refused"));
+}
+
+#[test]
+fn batch_places_go_as_one_digest_at_the_batch_time_and_resolved_ones_expire() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    // Two fresh queue decisions batch; the older one is the most important.
+    let queue = vec![
+        json!({ "id": "q1", "compartment": "acme", "decision": "review", "title": "Accept w1?", "created": NOON - 7200, "state": "open" }),
+        json!({ "id": "q2", "compartment": "acme", "decision": "review", "title": "Accept w2?", "created": NOON - 3600, "state": "open" }),
+        json!({ "id": "q3", "compartment": "acme", "decision": "review", "title": "Accept w3?", "created": NOON - 1800, "state": "open" }),
+    ];
+    let (c, _) = generate(&Sources { queue: &queue, ..Default::default() }, &[], &policy, NOON);
+    let decisions = live_tick(&c, &s, &policy, NOON);
+    assert!(decisions.iter().all(|d| d.verdict == Verdict::Batch && d.delivery_id.is_some()));
+    let due = decisions[0].next_review_at_unix.unwrap();
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    assert!(hand(&s, &policy, &sender, &c, NOON + 60).is_empty(), "not due yet");
+    // q3 was answered meanwhile: its place expires instead of being sent.
+    let still: Vec<Candidate> = c.iter().filter(|x| x.subject_ref != "q3").cloned().collect();
+    let outcomes = hand(&s, &policy, &sender, &still, due);
+    let states: Vec<&str> = outcomes.iter().map(|o| o.state.as_str()).collect();
+    assert_eq!(states, ["expired", "delivered", "delivered"], "{outcomes:?}");
+    let calls = sender.calls.borrow();
+    assert_eq!(calls.len(), 1, "one digest envelope");
+    assert!(calls[0].3.starts_with("cpt-notify: 2 notifications for acme"), "{}", calls[0].3);
+    assert!(calls[0].3.contains("Most important: decision waiting (review): Accept w1?"), "{}", calls[0].3);
+    assert!(!calls[0].3.contains("w3"), "{}", calls[0].3);
+}
+
+#[test]
+fn no_route_refuses_and_a_hold_defers() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let mut policy = live_policy();
+    policy.outlet.routes.clear();
+    policy.outlet.live = true; // judged live, but the route was removed since
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    let outcomes = hand(&s, &policy, &sender, &c, NOON);
+    assert_eq!(outcomes[0].state, "refused");
+    assert!(outcomes[0].error.as_deref().unwrap().starts_with("no_route:"), "{outcomes:?}");
+    assert!(sender.calls.borrow().is_empty());
+
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    live_tick(&c, &s, &policy, NOON);
+    let current: BTreeSet<String> = c.iter().map(|x| x.fact_key.clone()).collect();
+    let outcomes = process(&s, &["acme".to_owned()], &policy, &sender, Some(&current), &|_| true, NOON).unwrap();
+    assert_eq!(outcomes[0].state, "queued");
+    assert!(outcomes[0].error.as_deref().unwrap().starts_with("hold_active:"), "{outcomes:?}");
+    assert!(sender.calls.borrow().is_empty(), "nothing handed under a hold");
+    // The hold lifts: the same delivery goes out.
+    let outcomes = hand(&s, &policy, &sender, &c, NOON + 30 * 60);
+    assert_eq!(outcomes[0].state, "delivered");
+}
+
+#[test]
+fn a_claimed_delivery_is_not_handed_twice_and_an_expired_claim_is_retried() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    // Another tick holds the claim.
+    acme.exec("UPDATE delivery SET state = 'composing', attempts = 1, claim_until = 9999999999");
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    assert!(hand(&s, &policy, &sender, &c, NOON).is_empty());
+    assert!(sender.calls.borrow().is_empty());
+    // Its claim expired (the tick stopped): queued again and handed.
+    acme.exec(&format!("UPDATE delivery SET claim_until = {}", NOON - 1));
+    let outcomes = hand(&s, &policy, &sender, &c, NOON);
+    assert_eq!(outcomes.iter().map(|o| o.state.as_str()).collect::<Vec<_>>(), ["queued", "delivered"]);
+    assert_eq!(sender.calls.borrow().len(), 1);
+}

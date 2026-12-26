@@ -90,6 +90,11 @@ pub struct Decision {
     pub urgent: bool,
     /// Shadow mode: the decision is recorded, nothing is sent.
     pub shadow: bool,
+    /// The delivery this decision queued at the outlet (live mode, notify or
+    /// batch). The same notification keeps the same id across ticks, so it
+    /// is handed to `cpt send` at most once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
 }
 
 /// The state cpt reported, as JSON items from the stable commands.
