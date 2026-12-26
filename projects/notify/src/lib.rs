@@ -12,16 +12,20 @@
 #![forbid(unsafe_code)]
 
 pub mod candidate;
+pub mod feedback;
 pub mod judge;
 pub mod ledger;
 pub mod policy;
 pub mod round;
 
 pub use candidate::{generate, held, Candidate, Decision, Kind, Sources, Verdict};
+pub use feedback::{Feedback, Reaction, Source};
 pub use judge::{judge, Context, FactState};
 pub use policy::Policy;
 
 pub const CANDIDATE_SCHEMA: &str = "cpt.notify-candidate/1";
 pub const DECISION_SCHEMA: &str = "cpt.notify-decision/1";
 pub const TICK_SCHEMA: &str = "cpt.notify-tick/1";
+pub const FEEDBACK_SCHEMA: &str = "cpt.notify-feedback/1";
+pub const REPORT_SCHEMA: &str = "cpt.notify-report/1";
 pub const EXT: &str = "notify";

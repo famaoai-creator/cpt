@@ -1,11 +1,18 @@
 """Notification judgment (projects/notify): hold silences, one fact is not
 notified twice without the renotify conditions, also when two ticks run at once.
 
-Code: projects/notify/src/judge.rs `judge`, with the ledger state it reads
+Code: projects/notify/src/feedback.rs `proposals` and `observe` for P6/P7
+  (the policy file is read through `cpt settings notify` and changed only by
+  the person editing it and running `cpt ext accept`);
+  projects/notify/src/judge.rs `judge`, with the ledger state it reads
   (FactState: last notified time, notify count) and the policy limits
   (renotify_max, renotify_interval_hours); projects/notify/src/round.rs `run`
   and ledger.rs `reserve`, `record` for ticks that overlap or stop half way
 Property: P1 a candidate under a hold is never notified (or batched);
+  P6 the policy changes only when the person accepts an edit, and P7 a
+  policy-change proposal exists only after at least three of the person's
+  own corrections of one kind say the same thing (observed reactions,
+  silence above all, never count toward one);
   P2 the same fact is notified again only after the renotify interval and
   never past renotify_max; P3 a resolved reason is never notified;
   P4 with two ticks at once, each fact is notified at most once in the
@@ -173,10 +180,62 @@ def overlap(limit, no_rev=False, count_then_write=False, new_place=False):
     return check(init, actions, invariant)
 
 
+THRESHOLD = 3  # PROPOSAL_THRESHOLD in feedback.rs
+
+
+def feedback(count_observed=False, apply_without_accept=False):
+    """Corrections, observation, proposals and the policy file.
+
+    State: (person corrections of one kind, observed no_response records,
+    whether a proposal stands, whether the policy differs from the person's
+    last accepted edit, whether the person accepted an edit since).
+    A proposal is recomputed from the counts whenever feedback lands; the
+    policy itself moves only on the person's accept (or, in the broken
+    variant, when a proposal appears)."""
+    init = (0, 0, False, False, False)
+
+    def propose(person, observed):
+        return person + (observed if count_observed else 0) >= THRESHOLD
+
+    def actions(s):
+        person, observed, standing, changed, accepted = s
+        out = []
+        for person2, observed2, what in [
+            (min(person + 1, THRESHOLD), observed, "the person corrects"),
+            (person, min(observed + 1, THRESHOLD), "observation records no_response"),
+        ]:
+            standing2 = propose(person2, observed2)
+            changed2 = changed or (apply_without_accept and standing2)
+            out.append((what, (person2, observed2, standing2, changed2, accepted)))
+        if standing and not changed:
+            out.append(("the person edits and accepts", (person, observed, standing, True, True)))
+        return out
+
+    def invariant(s):
+        person, observed, standing, changed, accepted = s
+        if standing and person < THRESHOLD:
+            return "P7: a proposal without three of the person's corrections"
+        if changed and not accepted:
+            return "P6: the policy changed without the person's accept"
+        return None
+
+    return check(init, actions, invariant)
+
+
 if __name__ == "__main__":
     ok = report("notify judgment as implemented", model())
+    ok = report("feedback proposals and the policy file", feedback()) and ok
     for limit in (1, 2):
         ok = report(f"overlapping ticks, {limit} a day", overlap(limit)) and ok
+    for name, bad in [
+        ("broken: silence counts toward a proposal", {"count_observed": True}),
+        ("broken: a proposal applies itself", {"apply_without_accept": True}),
+    ]:
+        states, counterexample = feedback(**bad)
+        print(f"  {'FAIL' if counterexample else 'OK  '} {name}: "
+              f"{'counterexample ' + str(counterexample[1][-1]) if counterexample else 'no counterexample'}"
+              f" ({states} states)")
+        ok = ok and counterexample is not None
     for name, bad in [
         ("broken: hold checked after urgency", {"hold_last": True}),
         ("broken: renotify on silence alone", {"no_interval": True}),

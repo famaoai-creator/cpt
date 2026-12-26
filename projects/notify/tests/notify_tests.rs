@@ -192,3 +192,41 @@ fn old_decisions_are_forgotten() {
     assert_eq!(acme.value("SELECT COUNT(*) FROM decision"), 1);
     assert_eq!(acme.value("SELECT notify_count FROM fact"), 2, "the fact is remembered");
 }
+
+#[test]
+fn feedback_is_recorded_found_and_observed_once() {
+    use cpt_notify::feedback::{self, Feedback, Reaction};
+    let acme = new_db();
+    let s = stores(&acme, None);
+    let c = stalled(&["digest"]);
+    tick(&c, &s, NOON);
+    let store = &s.compartments["acme"];
+    // Found by fact key and by candidate id.
+    let by_fact = ledger::decision_for(store, &c[0].fact_key).unwrap().unwrap();
+    let by_id = ledger::decision_for(store, &c[0].id).unwrap().unwrap();
+    assert_eq!(by_fact.candidate_id, by_id.candidate_id);
+    assert!(ledger::decision_for(store, "queue:acme:nope").unwrap().is_none());
+
+    let record = Feedback::from_person(&by_fact, Reaction::Useful, Some("good timing".to_owned()), NOON + 60);
+    validate("cpt.notify-feedback-1.schema.json", &serde_json::to_value(&record).unwrap());
+    assert_eq!(ledger::record_feedback(store, std::slice::from_ref(&record), NOON + 60).unwrap(), 1);
+    assert_eq!(ledger::record_feedback(store, std::slice::from_ref(&record), NOON + 60).unwrap(), 0, "the same record twice is one");
+
+    // The loop recovered: observation derives resolved, once.
+    let decisions = ledger::decisions(store, ledger::LOAD_LIMIT).unwrap();
+    let have = ledger::feedback(store, ledger::LOAD_LIMIT).unwrap();
+    let observed = feedback::observe(&decisions, &have, &Default::default(), NOON + 3600);
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].reaction, Reaction::Resolved);
+    assert_eq!(ledger::record_feedback(store, &observed, NOON + 3600).unwrap(), 1);
+    let have = ledger::feedback(store, ledger::LOAD_LIMIT).unwrap();
+    assert!(feedback::observe(&decisions, &have, &Default::default(), NOON + 7200).is_empty());
+
+    let mut report = feedback::summarize(&decisions, &have, &Policy::default());
+    report["schema"] = json!(cpt_notify::REPORT_SCHEMA);
+    report["at_unix"] = json!(NOON);
+    report["shadow"] = json!(true);
+    validate("cpt.notify-report-1.schema.json", &report);
+    assert_eq!(report["feedback"]["useful_rate"], 1.0);
+    assert!(report["proposals"].as_array().unwrap().is_empty());
+}

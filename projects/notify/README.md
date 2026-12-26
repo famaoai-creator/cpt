@@ -41,6 +41,10 @@ cpt-notify check-settings   # 方針ファイルの検証
 cpt-notify candidates       # 候補と判定案を表示（記録しない）
 cpt-notify tick             # 判定して台帳に記録し、決定を表示（送信しない）
 cpt-notify decisions        # 記録済みの決定履歴（新しい順）
+cpt-notify feedback <fact-key|candidate-id> --verdict useful|too-early|too-late|unneeded|acted [--note <text>]
+                            # 判定への人の反応を記録する
+cpt-notify observe          # 状態から反応を導出して記録する（下記）
+cpt-notify report           # 集計と方針変更の提案を表示する（適用はしない）
 ```
 
 `--compartment <c>` で区画を絞れます。`tick` は OS のタイマーや `cpt loop` から定期実行する想定です。
@@ -62,6 +66,19 @@ cpt-notify decisions        # 記録済みの決定履歴（新しい順）
 
 始まった予定や、仕事が受け入れ済みの期限は候補になりません。停滞したループを `cpt` が判断待ちに入れたお知らせは、ループの停滞と同じ事実なので数えません。
 
+## フィードバックと方針の改善
+
+判定が当たっていたかを台帳に残し、方針の調整につなげます。反応には2つの出所があり、混ぜません。
+
+- **人の反応**（`feedback`）: `useful`（知らせてよかった）、`too-early`、`too-late`、`unneeded`（知らせなくてよかった）、`acted`（対応した）を、fact-key か candidate-id で記録します。同じ事実への新しい記録が、その人の現在の評価になります。
+- **観測**（`observe`）: 状態から導出します。知らせる／まとめる判定の事実が候補でなくなれば `resolved`（判断待ちが答えられた、期限が settled した、ループが回復した等。本人が対応した証明ではありません）、7日たっても開いたままで人の反応がなければ `no_response` を記録します。同じ事実への観測は一度だけです。`tick` の後に定期実行する想定です。
+
+`report` は、有用率（人の評価のうち `useful` の割合、種類ごとにも）、反応の内訳、黙った決定の事後検証（理由コード別の件数と、黙る／まとめる判定のあとに緊急になった・`too-late` と言われた事実＝見落としの候補）を表示します。
+
+あわせて、方針ファイルの変更**提案**を表示します。提案が出るのは、同じ種類の事実3件以上に同じ訂正（`unneeded` / `too-early` / `too-late`）が付いたときだけです。観測した反応、とくに沈黙（`no_response`）だけでは決して提案しません。提案は差分（TOML断片）と根拠の件数を示すだけで、**自動適用はしません**。方針を変えるのは、人が `<config>/ext/notify.toml` を編集して `cpt ext accept` したときだけです。
+
+反応の記録は区画ごとの台帳に180日残ります。
+
 ## 同時実行と失敗
 
 - `tick` が重なっても、同じ事実を二度知らせず、回数も失いません。事実と決定は区画ごとに1つのトランザクションで書き、読んだ後に変わっていれば判定し直します。
@@ -74,5 +91,5 @@ cpt-notify decisions        # 記録済みの決定履歴（新しい順）
 - 台帳は区画ごとに分かれます。区画をまたぐのは、通知の時刻と、内容を読めない識別子（ハッシュ）だけです（operator スコープ）。`operator` を scopes に書かない場合は、区画ごとの決定履歴から数えます。
 - 監査ログのカーソル（どこまで見たか）を operator スコープに記録します。候補の生成は現在の状態から行うため、カーソルは進捗の記録です。
 
-スキーマ: `schemas/cpt.notify-candidate-1.schema.json`、`cpt.notify-decision-1.schema.json`、`cpt.notify-tick-1.schema.json`、`cpt.notify-settings-1.schema.json`。
+スキーマ: `schemas/cpt.notify-candidate-1.schema.json`、`cpt.notify-decision-1.schema.json`、`cpt.notify-tick-1.schema.json`、`cpt.notify-settings-1.schema.json`、`cpt.notify-feedback-1.schema.json`、`cpt.notify-report-1.schema.json`。
 形式モデル: `docs/formal/projects/notify_judgment.py`（hold 中は決して知らせない、同じ事実は条件なしに二度知らせない、`tick` が重なっても途中で止まっても回数と上限を守る）。
