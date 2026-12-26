@@ -3,6 +3,7 @@ use super::{pretty, ExternalServer, Live, MAX_PERCEIVE_OUTPUT_BYTES};
 use crate::{agenda, handoff, ledger, origin::Origin, work};
 use cpt_core::expiry::Phase;
 use serde_json::{json, Value};
+use std::cmp::Reverse;
 
 const PREVIEW: usize = 5;
 const PAGE_MAX: usize = 100;
@@ -32,6 +33,49 @@ pub(super) fn filters() -> Value {
         "offset":{"type":"integer","minimum":0,"maximum":u32::MAX},
         "compact":compact_option()
     })
+}
+
+pub(super) fn briefing_filters() -> Value {
+    let mut options = filters();
+    options["order"] = json!({"type":"string","enum":["attention","newest"],"default":"attention",
+        "description":"Attention: delivered for review, stuck, then other active work; newest within each group. Newest: previous chronological order."});
+    options
+}
+
+#[derive(Clone, Copy)]
+enum BriefingOrder {
+    Attention,
+    Newest,
+}
+
+impl BriefingOrder {
+    fn parse(args: &Value) -> Result<Self, String> {
+        match args.get("order") {
+            None => Ok(Self::Attention),
+            Some(v) if v == "attention" => Ok(Self::Attention),
+            Some(v) if v == "newest" => Ok(Self::Newest),
+            _ => Err("order must be attention or newest".into()),
+        }
+    }
+
+    fn word(self) -> &'static str {
+        match self {
+            Self::Attention => "attention",
+            Self::Newest => "newest",
+        }
+    }
+
+    fn key(self, w: &work::Work) -> (u8, Reverse<u64>) {
+        // Rank existing ledger states, not agent-written checkpoints or inferred permission.
+        // Review may be delegated to a rule; nothing in this view grants execution.
+        let rank = match (self, w.standing()) {
+            (Self::Attention, work::Standing::Delivered) => 0,
+            (Self::Attention, work::Standing::Stuck) => 1,
+            (Self::Attention, _) => 2,
+            (Self::Newest, _) => 0,
+        };
+        (rank, Reverse(w.opened_seq()))
+    }
 }
 
 struct Filter {
@@ -113,7 +157,10 @@ impl ExternalServer {
             let mut error = recovery.details(None);
             if matches!(name, "work_list" | "briefing") {
                 let mut options = json!({"compact":true,"limit":args["limit"].as_u64().unwrap_or(5).min(5)});
-                for key in ["query", "status", "offset"] {
+                for key in ["query", "status", "offset", "order"] {
+                    if key == "order" && name != "briefing" {
+                        continue;
+                    }
                     if let Some(v) = args.get(key) {
                         options[key] = v.clone();
                     }
@@ -178,6 +225,7 @@ impl ExternalServer {
         let selected = if name == "resume" { Some(work_id(args)?) } else { None };
         let compact = args.get("compact").map(|v| v.as_bool().ok_or("compact must be boolean")).transpose()?.unwrap_or(false);
         let filter = Filter::parse(args, if name == "briefing" { PREVIEW } else { usize::MAX })?;
+        let order = if name == "briefing" { BriefingOrder::parse(args)? } else { BriefingOrder::Newest };
         let index = crate::index::load(root)?;
         let selection = if let Some(id) = selected {
             Some((vec![id.to_owned()], 0))
@@ -290,7 +338,7 @@ impl ExternalServer {
                 works.values().filter(|w| matches!(w.status, work::Status::Open | work::Status::Delivered) && w.matter_ended.is_none()).collect();
             let active_count = active.len() + skipped;
             active.retain(|w| filter.matches(w));
-            active.sort_by_key(|w| std::cmp::Reverse(w.opened_seq()));
+            active.sort_by_key(|w| order.key(w));
             let preview: Vec<_> = active
                 .iter()
                 .skip(filter.offset)
@@ -311,7 +359,7 @@ impl ExternalServer {
                 })
                 .collect();
             let end = filter.offset.saturating_add(preview.len());
-            json!({"scope":scope, "active_count":active_count,"active":preview,
+            json!({"scope":scope, "order":order.word(), "active_count":active_count,"active":preview,
                 "matched_count":active.len(),"next_offset":(end<active.len()).then_some(end),
                 "pending_count":pending.len(),"pending_decisions":pending.iter().take(PREVIEW).map(|i|json!({"case":i.case,"issue":i.issue,"state":i.state,"title":cpt_client::clip(&i.title,200)})).collect::<Vec<_>>(),
                 "agenda_count":items.len(),"agenda":items.iter().take(PREVIEW).map(|i|json!({"id":i.id,"start":i.start,"title":i.title})).collect::<Vec<_>>()})
