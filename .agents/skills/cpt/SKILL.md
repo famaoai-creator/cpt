@@ -79,7 +79,7 @@ Preferred handoff: put the same validated setup in the person's queue. This also
 cpt mcp grant <compartment> --destination codex --mode both --hours 12 --client codex --install-skill --propose --why "connect Codex to this compartment"
 ```
 
-Tell the human to run `cpt queue`, review the exact destination, client, mode, profile, token storage, config path, and skill outcome, then answer `cpt queue answer <q> apply` or `reject`. The proposal is pinned to the label, exact client config content, skill state, cpt binary path, server arguments, and client environment it was validated against; if any of those change, make a fresh proposal instead of asking the human to force it.
+Tell the human to run `cpt queue`, review the exact compartment, destination, role scope (or whole compartment), mode, profile, hours, client/server name, token storage, config path, and skill outcome (including force), then answer `cpt queue answer <q> apply` or `reject`. The proposal is pinned to the label, exact client config content, skill state, cpt binary path, server arguments, and client environment it was validated against; if any of those change, make a fresh proposal instead of asking the human to force it.
 
 When `cpt` MCP is already connected, prefer the `propose_mcp_setup` tool for the same flow. It takes `destination`, `client`, optional `role`, `mode`, `profile`, `hours`, `server_name`, `token_storage`, `install_skill`, `force`, and required one-line `why`. Choose the narrowest profile and mode that can do the work. Do not wait for the answer; finish current work and mention what the proposal would unblock.
 
