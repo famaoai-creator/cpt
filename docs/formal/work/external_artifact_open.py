@@ -1,6 +1,6 @@
 """Admission of two competing Work opens for the same resolved artifact.
 
-Code: src/work.rs open_record, src/mcp/external.rs work_open
+Code: src/work.rs open_record, src/mcp/external/work_actions.rs work_open
 Property: With a common lock around lookup and append, two agents including
   external clients cannot both reserve a free artifact or reuse a pending one.
 Result: All actor pairs, starting states and orderings pass. Omitting external

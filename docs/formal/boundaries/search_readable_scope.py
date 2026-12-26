@@ -4,7 +4,7 @@ Code: src/mcp/search.rs `readable_folders` (own, common, and the folders
 agreements in force open to the reader, without those whose owner refuses the
 destination), `search_one` (each file judged by its own origins; only a file
 with a returned hit tags the caller), src/access.rs `JudgeCache::judge_walk`
-(a derived file does not refuse its folder), src/mcp/external.rs `search`
+(a derived file does not refuse its folder), src/mcp/external/files.rs `search`
 (`keep` is the egress check)
 Property: R (returned) every returned hit is in a file the reader may read
 whose origins may go to the destination; C (complete) a hit that may be
