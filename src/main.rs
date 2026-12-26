@@ -215,7 +215,7 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
   cpt mcp grants | revoke <grant> | --compartment <c> | --all
                                            issue, list or revoke scoped grants and configure external MCP
                                            clients (never grants person authority)  [person]
-  cpt mcp --external                       serve an external MCP client using CPT_EXTERNAL_GRANT or CPT_EXTERNAL_GRANT_FILE
+  cpt mcp --external [--profile full|read|work|minimal]  serve an external MCP client using CPT_EXTERNAL_GRANT or CPT_EXTERNAL_GRANT_FILE
 
 Programs built on cpt (registered by the person in <config>/ext/<name>.toml; crates/cpt-client):
   cpt store [--in <file>]                  a program's state (cpt.store/1, JSON on stdin): a key-value
@@ -1122,20 +1122,39 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             server.serve()?;
             Ok(ExitCode::SUCCESS)
         }
-        ["mcp", "--external"] => {
+        ["mcp", "--external", rest @ ..] => {
             if env_session.is_some() || under_a_session() {
                 return Err(CptError::people_only("cpt mcp --external is for an external client outside cpt run"));
             }
+            let mut profile_arg: Option<cpt::external::Profile> = None;
+            let mut it = rest.iter();
+            while let Some(flag) = it.next() {
+                match *flag {
+                    "--profile" => {
+                        let raw = it.next().ok_or_else(|| CptError::usage("usage: cpt mcp --external [--profile full|read|work|minimal]"))?;
+                        profile_arg = Some(raw.parse().map_err(CptError::usage)?);
+                    }
+                    other => return Err(CptError::usage(format!("unknown flag {other}"))),
+                }
+            }
+            let profile = match profile_arg {
+                Some(p) => p,
+                None => match std::env::var(cpt::external::PROFILE_ENV).ok().filter(|v| !v.is_empty()) {
+                    Some(raw) => raw.parse().map_err(CptError::usage)?,
+                    None => cpt::external::Profile::Full,
+                },
+            };
             let state = state_folder()?;
-            let token = cpt::external::read_token_from_env(&state)?.ok_or_else(|| {
+            let source = cpt::external::token_source_from_env(&state)?.ok_or_else(|| {
                 CptError::usage(format!(
                     "cpt mcp --external requires {} or {} (issue one with: cpt mcp grant <compartment> --destination <name>)",
                     cpt::external::ENV,
                     cpt::external::FILE_ENV
                 ))
             })?;
+            let token = source.read(&state)?;
             cpt::external::verify(&state, &token)?;
-            let server = cpt::mcp::ExternalServer { token, config_dir: config_dir(), state_dir: state };
+            let server = cpt::mcp::ExternalServer::new(source, config_dir(), state, profile);
             server.serve()?;
             Ok(ExitCode::SUCCESS)
         }
@@ -1319,10 +1338,11 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
         }
         ["mcp", "grant", compartment, rest @ ..] => {
             people_only("cpt mcp grant", env_session.as_deref())?;
-            let usage = "usage: cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--hours N] [--client <id>] [--server-name <name>] [--token-storage grant-file|keychain|inline] [--inline-token] [--install-skill] [--force] [--dry-run]";
+            let usage = "usage: cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--profile full|read|work|minimal] [--hours N] [--client <id>] [--server-name <name>] [--token-storage grant-file|keychain|inline] [--inline-token] [--install-skill] [--force] [--dry-run]";
             let mut destination: Option<&str> = None;
             let mut role: Option<&str> = None;
             let mut mode = cpt::external::Mode::Both;
+            let mut profile = cpt::external::Profile::Full;
             let mut hours = cpt::external::DEFAULT_HOURS;
             let mut client: Option<&str> = None;
             let mut server_name = "cpt";
@@ -1342,6 +1362,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     "--destination" => destination = Some(it.next().ok_or_else(|| CptError::usage(usage))?),
                     "--role" => role = Some(it.next().ok_or_else(|| CptError::usage(usage))?),
                     "--mode" => mode = it.next().ok_or_else(|| CptError::usage(usage))?.parse().map_err(CptError::usage)?,
+                    "--profile" => profile = it.next().ok_or_else(|| CptError::usage(usage))?.parse().map_err(CptError::usage)?,
                     "--hours" => hours = it.next().ok_or_else(|| CptError::usage(usage))?.parse().map_err(|_| CptError::usage("--hours takes a number"))?,
                     "--client" => client = Some(it.next().ok_or_else(|| CptError::usage(usage))?),
                     "--token-storage" => {
@@ -1442,6 +1463,11 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     env_map.insert(key.to_owned(), val);
                 }
             }
+            let mut mcp_args = vec!["mcp".to_owned(), "--external".to_owned()];
+            if profile != cpt::external::Profile::Full {
+                mcp_args.push("--profile".to_owned());
+                mcp_args.push(profile.as_str().to_owned());
+            }
             if dry_run {
                 let mut env_preview = env_map;
                 match storage {
@@ -1465,6 +1491,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                         "destination": destination,
                         "role": role,
                         "mode": mode.as_str(),
+                        "profile": profile.as_str(),
                         "root": canon_root,
                         "expires": now_u64 + hours * 3600,
                         "direct_egress_allowed": direct_egress,
@@ -1476,7 +1503,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                         "installed_skill": skill_preview,
                         "mcp_config": {
                             "command": exe,
-                            "args": ["mcp", "--external"],
+                            "args": mcp_args,
                             "env": env_preview,
                         },
                     }),
@@ -1504,8 +1531,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     }
                 };
                 let Some(at) = &place else { return Ok((grant_file, None)) };
-                let args = ["mcp".to_owned(), "--external".to_owned()];
-                let done = installed.insert(cpt::external_setup::install_mcp(at, &id, &exe.to_string_lossy(), &args, &env_map)?);
+                let done = installed.insert(cpt::external_setup::install_mcp(at, &id, &exe.to_string_lossy(), &mcp_args, &env_map)?);
                 let skill = if install_skill_flag { Some(cpt::external_setup::install_skill(at.spec, at.host, &state, force, false)?) } else { None };
                 cpt::audit::append(
                     &canon_root,
@@ -1565,6 +1591,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     "destination": g.destination,
                     "role": g.role,
                     "mode": g.mode.as_str(),
+                    "profile": profile.as_str(),
                     "root": g.root,
                     "expires": g.expires,
                     "direct_egress_allowed": direct_egress,
@@ -1576,7 +1603,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     "installed_skill": installed_skill,
                     "mcp_config": {
                         "command": exe,
-                        "args": ["mcp", "--external"],
+                        "args": mcp_args,
                         "env": env_map,
                     },
                 }),

@@ -291,45 +291,171 @@ pub fn write_token_file(state: &Path, id: &str, token: &str) -> Result<PathBuf, 
     Ok(p)
 }
 
-/// Resolve the external grant token from `CPT_EXTERNAL_GRANT`, `CPT_EXTERNAL_GRANT_FILE`,
-/// and/or `CPT_EXTERNAL_GRANT_KEYRING`. Refuses symlinked token files and fails closed if
-/// multiple sources disagree.
-pub fn read_token_from_env(state: &Path) -> Result<Option<String>, String> {
+/// Environment variable selecting an external MCP tool profile (`full`, `read`, `work`, `minimal`).
+pub const PROFILE_ENV: &str = "CPT_EXTERNAL_PROFILE";
+
+/// Tool exposure profile for `cpt mcp --external`. A profile only narrows what the grant's
+/// mode already permits; it never grants additional authority.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Profile {
+    #[default]
+    Full,
+    Read,
+    Work,
+    Minimal,
+}
+
+impl Profile {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Profile::Full => "full",
+            Profile::Read => "read",
+            Profile::Work => "work",
+            Profile::Minimal => "minimal",
+        }
+    }
+
+    pub fn allows(self, tool: &str) -> bool {
+        if tool == "scope_status" {
+            return true;
+        }
+        match self {
+            Profile::Full => true,
+            Profile::Read => matches!(
+                tool,
+                "do_plan"
+                    | "briefing"
+                    | "resume"
+                    | "read"
+                    | "listen"
+                    | "list"
+                    | "search"
+                    | "inspect"
+                    | "definitions"
+                    | "knowledge_health"
+                    | "kit_overview"
+                    | "decisions"
+                    | "agenda"
+                    | "work_list"
+                    | "work_show"
+                    | "work_handoff_preview"
+            ),
+            Profile::Work => matches!(
+                tool,
+                "briefing"
+                    | "resume"
+                    | "read"
+                    | "list"
+                    | "search"
+                    | "work_list"
+                    | "work_show"
+                    | "work_open"
+                    | "work_checkpoint"
+                    | "work_write"
+                    | "work_evidence"
+                    | "work_deliver"
+                    | "work_handoff_preview"
+                    | "decisions"
+                    | "raise_issue"
+                    | "propose_decision"
+                    | "flag_knowledge"
+                    | "propose_knowledge"
+                    | "delegate"
+            ),
+            Profile::Minimal => matches!(tool, "briefing" | "resume" | "read" | "search" | "list" | "delegate"),
+        }
+    }
+}
+
+impl FromStr for Profile {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "full" => Ok(Profile::Full),
+            "read" => Ok(Profile::Read),
+            "work" => Ok(Profile::Work),
+            "minimal" => Ok(Profile::Minimal),
+            other => Err(format!("invalid profile {other:?}: expected full, read, work, or minimal")),
+        }
+    }
+}
+
+/// Source from which an external grant token is read on each call, enabling seamless
+/// hot-reload when a token file or keyring entry is rotated for the same scope.
+#[derive(Debug, Clone)]
+pub enum TokenSource {
+    Inline(String),
+    File(PathBuf),
+    Keyring(String),
+}
+
+impl TokenSource {
+    /// Read the current token value using the same symlink and size checks as startup.
+    pub fn read(&self, state: &Path) -> Result<String, String> {
+        match self {
+            TokenSource::Inline(tok) => Ok(tok.clone()),
+            TokenSource::File(p) => read_token_file(p),
+            TokenSource::Keyring(id) => read_token_keyring(state, id)?.ok_or_else(|| "external grant is invalid, expired, or revoked".to_owned()),
+        }
+    }
+}
+
+fn read_token_file(p: &Path) -> Result<String, String> {
+    let file = crate::platform::open_in_place(p).map_err(|e| format!("cannot read {FILE_ENV} {}: {e}", p.display()))?;
+    if !file.metadata().is_ok_and(|m| m.is_file()) {
+        return Err(format!("{FILE_ENV} {}: must be a regular file, not a symlink or directory", p.display()));
+    }
+    let bytes = cpt_client::files::read_at_most(file, MAX_TOKEN_FILE_BYTES).map_err(|e| format!("cannot read {FILE_ENV} {}: {e}", p.display()))?;
+    let text = String::from_utf8(bytes).map_err(|_| format!("{FILE_ENV} {}: token file must be valid UTF-8", p.display()))?;
+    let tok = text.trim().to_owned();
+    if tok.is_empty() {
+        return Err(format!("{FILE_ENV} {}: token file is empty", p.display()));
+    }
+    Ok(tok)
+}
+
+/// Resolve the external grant token source from `CPT_EXTERNAL_GRANT`, `CPT_EXTERNAL_GRANT_FILE`,
+/// and/or `CPT_EXTERNAL_GRANT_KEYRING`. Fails closed if multiple sources disagree at startup.
+pub fn token_source_from_env(state: &Path) -> Result<Option<TokenSource>, String> {
     let inline = std::env::var(ENV).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
-    let file_token = match std::env::var_os(FILE_ENV).filter(|v| !v.is_empty()) {
+    let file_path = std::env::var_os(FILE_ENV).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let keyring_id = std::env::var(KEYRING_ENV).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty());
+
+    let file_token = file_path.as_deref().map(read_token_file).transpose()?;
+    let keyring_token = match &keyring_id {
         None => None,
-        Some(raw) => {
-            let p = PathBuf::from(raw);
-            let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("cannot read {FILE_ENV} {}: {e}", p.display()))?;
-            if meta.file_type().is_symlink() || !meta.is_file() {
-                return Err(format!("{FILE_ENV} {}: must be a regular file, not a symlink or directory", p.display()));
-            }
-            let text = cpt_client::files::read_text_at_most(&p, MAX_TOKEN_FILE_BYTES).map_err(|e| format!("cannot read {FILE_ENV} {e}"))?;
-            let tok = text.trim().to_owned();
-            if tok.is_empty() {
-                return Err(format!("{FILE_ENV} {}: token file is empty", p.display()));
-            }
-            Some(tok)
-        }
+        Some(id) => Some(read_token_keyring(state, id)?.ok_or_else(|| "external grant is invalid, expired, or revoked".to_owned())?),
     };
-    let keyring_token = match std::env::var(KEYRING_ENV).ok().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()) {
-        None => None,
-        Some(id) => {
-            let tok = read_token_keyring(state, &id)?.ok_or_else(|| "external grant is invalid, expired, or revoked".to_owned())?;
-            Some(tok)
-        }
-    };
+
     let mut resolved: Option<String> = None;
-    for candidate in [inline, file_token, keyring_token].into_iter().flatten() {
+    for candidate in [inline.as_deref(), file_token.as_deref(), keyring_token.as_deref()].into_iter().flatten() {
         match &resolved {
-            None => resolved = Some(candidate),
-            Some(prev) if prev != &candidate => {
+            None => resolved = Some(candidate.to_owned()),
+            Some(prev) if prev != candidate => {
                 return Err(format!("multiple external grant variables ({ENV}, {FILE_ENV}, {KEYRING_ENV}) are set with different tokens"));
             }
             Some(_) => {}
         }
     }
-    Ok(resolved)
+    if resolved.is_none() {
+        return Ok(None);
+    }
+    if let Some(p) = file_path {
+        Ok(Some(TokenSource::File(p)))
+    } else if let Some(id) = keyring_id {
+        Ok(Some(TokenSource::Keyring(id)))
+    } else {
+        Ok(inline.map(TokenSource::Inline))
+    }
+}
+
+/// Resolve the external grant token from `CPT_EXTERNAL_GRANT`, `CPT_EXTERNAL_GRANT_FILE`,
+/// and/or `CPT_EXTERNAL_GRANT_KEYRING`. Refuses symlinked token files and fails closed if
+/// multiple sources disagree.
+pub fn read_token_from_env(state: &Path) -> Result<Option<String>, String> {
+    token_source_from_env(state)?.map(|src| src.read(state)).transpose()
 }
 
 /// The id of the grant that a client's server entry uses, from its variables. A token file

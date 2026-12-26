@@ -683,6 +683,42 @@ pub fn unsettled(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, Str
     Ok(out)
 }
 
+pub(crate) struct BriefingActions {
+    pub rows: Vec<(Value, Option<i64>, Origin)>,
+}
+
+/// All actions of a compartment, newest first, each carrying its envelope origins (for
+/// per-item destination egress checks) and latest timestamp.
+pub(crate) fn list_for_briefing(root: &Path, state: &Path, c: &CompartmentId) -> Result<BriefingActions, String> {
+    let now = crate::clock::now_unix();
+    let dir = folder(root, c).ok();
+    let mut v: Vec<(Value, Option<i64>, Option<i64>, Origin)> = fates(state, c)?
+        .into_iter()
+        .map(|(id, f)| {
+            let e = dir.as_deref().and_then(|d| load_in(d, c, &id).ok());
+            let row_origins = e.as_ref().map(|env| env.derived_from.clone()).unwrap_or_default();
+            let created = e.as_ref().map(|e| e.created);
+            let latest_ts = [created, f.at, f.settled.as_ref().map(|s| s.at)].into_iter().flatten().max();
+            let mut row = json!({
+                "act": format!("{c}/{id}"),
+                "status": f.status,
+                "outcome": f.outcome,
+                "inline": f.inline,
+                "by": f.by,
+                "tool": e.as_ref().map(Envelope::action),
+                "effect": e.as_ref().map(|e| e.effect),
+                "matter": e.as_ref().and_then(|e| e.matter.clone()),
+                "created": created.map(crate::clock::rfc3339),
+            });
+            let abandoned = !f.unsettled() && e.as_ref().is_some_and(|e| left(root, e, &f, now));
+            row["requires_settlement"] = json!(f.unsettled() || abandoned);
+            (row, created, latest_ts, row_origins)
+        })
+        .collect();
+    v.sort_by_key(|a| std::cmp::Reverse(a.1));
+    Ok(BriefingActions { rows: v.into_iter().map(|(row, _, ts, orig)| (row, ts, orig)).collect() })
+}
+
 /// All actions of a compartment, newest first.
 pub fn list(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Value>, String> {
     let now = crate::clock::now_unix();

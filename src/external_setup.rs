@@ -361,10 +361,10 @@ fn auth_mode(entry: &Value) -> &'static str {
     entry_env(entry).map_or("other", |env| auth_mode_from_keys(env.keys().map(String::as_str)))
 }
 
-/// Whether cpt wrote `entry`: it has a grant, or runs `cpt mcp --external`.
+/// Whether cpt wrote `entry`: it has a grant, or runs `cpt mcp --external` (with optional flags like `--profile`).
 fn is_cpts(entry: &Value) -> bool {
-    let ends_so = |key: &str| entry[key].as_array().is_some_and(|a| a.ends_with(&["mcp".into(), "--external".into()]));
-    auth_mode(entry) != "other" || ends_so("args") || ends_so("command")
+    let has_ext = |key: &str| entry[key].as_array().is_some_and(|a| a.windows(2).any(|w| w[0] == "mcp" && w[1] == "--external"));
+    auth_mode(entry) != "other" || has_ext("args") || has_ext("command")
 }
 
 /// The grant `entry` uses.
