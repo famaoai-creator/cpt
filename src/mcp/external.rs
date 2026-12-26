@@ -405,7 +405,7 @@ impl ExternalServer {
                     local_write_ann(),
                 ),
                 tool("kit_overview", "Check accepted kits with adopted recipes in this compartment. Configuration only. No execution or approval.", json!({}), &[], read_only_ann()),
-                tool("briefing", "Scope, newest active work, agenda and pending decisions. Filter work only. Default 5 rows.", briefing::filters(), &[], read_only_ann()),
+                tool("briefing", "Scope, active work (review, stuck, then other work), agenda and pending decisions. Default 5 rows, ordered by attention; use next_offset and the same filters/order for more. Resume before acting.", briefing::briefing_filters(), &[], read_only_ann()),
                 tool("resume", "Read a work checkpoint with evidence and next action. Does not start a run.", json!({"id":id,"compact":briefing::compact_option()}), &["id"], read_only_ann()),
                 tool("work_list", "Search work by id or goal. Use limit and offset for pages. Resume before delivery.", briefing::filters(), &[], read_only_ann()),
                 tool("work_show", "Show one work item with its criteria and evidence.", json!({ "id": id }), &["id"], read_only_ann()),

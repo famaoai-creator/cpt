@@ -1677,6 +1677,63 @@ fn work_filters_page_before_projection_and_compact_resume_checks_bytes() {
 }
 
 #[test]
+fn briefing_prioritizes_review_and_stuck_before_new_work() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    for i in 1..=8 {
+        let path = format!("work/task{i}.md");
+        t.write(&format!("dev/{path}"), "synthetic artifact");
+        assert_eq!(call(&s, "work_open", json!({"goal":format!("Task {i}"),"artifacts":[path]})).1, format!("opened w{i}"));
+    }
+    // An old delivery requires independent review even when newer work exists.
+    for id in ["w1", "w3"] {
+        assert!(call(&s, "work_evidence", json!({"id":id,"criterion":0})).0);
+        assert!(call(&s, "work_deliver", json!({"id":id})).0);
+    }
+    // A completed handoff with nothing delivered is stuck in the existing ledger model.
+    cpt::audit::append(&t.root, &json!({"access":"work","allowed":true,"event":"handoff","compartment":"dev","work":"w2","by":"person:test"})).unwrap();
+    let p = cpt::work::Place { root: t.root.clone(), dir: t.root.join("dev"), compartment: dev };
+    cpt::work::verdict(&p, "w3", cpt::work::Verdict::Accept, "checked", "person:test").unwrap();
+
+    // A new connection supplies no prior Work ID or goal.
+    let s = server(&t, &token);
+    let ids = |b: &Value| b["active"].as_array().unwrap().iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    for compact in [false, true] {
+        let b = work_reply(&s, "briefing", json!({"compact":compact}));
+        assert_eq!(b["order"], "attention");
+        assert_eq!(b["active_count"], 7);
+        assert_eq!(b["matched_count"], 7);
+        assert_eq!(ids(&b), ["w1", "w2", "w8", "w7", "w6"]);
+        assert_eq!(b["active"][0]["stands"], "delivered");
+        assert_eq!(b["active"][1]["stands"], "stuck");
+        let next = work_reply(&s, "resume", b["active"][0]["resume"]["arguments"].clone());
+        assert_eq!(next["next_action"]["kind"], "review");
+        assert_eq!(next["next_action"]["executable"], false);
+        let page = work_reply(&s, "briefing", json!({"compact":compact,"order":"attention","offset":b["next_offset"]}));
+        assert_eq!(ids(&page), ["w5", "w4"]);
+        assert!(page["next_offset"].is_null());
+
+        let recent = work_reply(&s, "briefing", json!({"compact":compact,"order":"newest"}));
+        assert_eq!(recent["order"], "newest");
+        assert_eq!(ids(&recent), ["w8", "w7", "w6", "w5", "w4"]);
+        let page = work_reply(&s, "briefing", json!({"compact":compact,"order":"newest","offset":recent["next_offset"]}));
+        assert_eq!(ids(&page), ["w2", "w1"]);
+        let filtered = work_reply(&s, "briefing", json!({"compact":compact,"query":"Task","status":"open","limit":1}));
+        assert_eq!(filtered["matched_count"], 6);
+        assert_eq!(ids(&filtered), ["w2"]);
+        assert_eq!(filtered["next_offset"], 1);
+    }
+    let accepted = work_reply(&s, "work_list", json!({"status":"accepted"}));
+    assert_eq!(accepted[0]["id"], "w3");
+    assert_eq!(work_reply(&s, "resume", json!({"id":"w3"}))["next_action"]["kind"], "finished");
+    for bad in [json!("unknown"), json!(null), json!(1)] {
+        assert!(!call(&s, "briefing", json!({"order":bad})).0);
+    }
+}
+
+#[test]
 fn external_review_work_detail_and_updates_share_origin_checks() {
     let t = setup_tree();
     let dev = cpt::CompartmentId::new("dev").unwrap();
