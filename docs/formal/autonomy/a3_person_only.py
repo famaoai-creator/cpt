@@ -10,8 +10,9 @@ Part 1, who may act (every combination, exhaustively):
   and what makes a program the person; every other decision a rule may take, see A14):
     cpt autonomy init, cpt autonomy check, cpt autonomy mode, cpt ext generation register, cpt ext accept (every file: the limits and grants),
     cpt console grant (a terminal on stdin), cpt audit restore (no log yet to record a rule's
-    decision in): people_only.
-    a proposal (policy rule, extension grant, label that widens) applied from the queue
+    decision in), actual external MCP client setup (cpt mcp grant without --dry-run/--propose,
+    cpt mcp install-skill, cpt mcp uninstall), and cpt mcp revoke --all: people_only.
+    a proposal (policy rule, extension grant, label that widens, external MCP setup) applied from the queue
       (src/queue.rs answer -> src/proposal.rs decide): answered at the terminal
       (cpt queue answer: people_only, by person:<name>), on a channel (src/cli/matters.rs:
       only decisions [[via]] names, which src/autonomy/load.rs load keeps to ASKED; by
@@ -53,8 +54,11 @@ def const_list(name):
 
 # ---- part 1 ----
 
-PERSON_ONLY = ["cpt autonomy init", "cpt autonomy check", "cpt autonomy mode", "cpt ext accept", "cpt ext generation register", "cpt console grant", "cpt audit restore",
-               "proposal apply (policy, ext, widening label)"]
+PERSON_ONLY = [
+    "cpt autonomy init", "cpt autonomy check", "cpt autonomy mode", "cpt ext accept", "cpt ext generation register", "cpt console grant", "cpt audit restore",
+    "cpt mcp grant", "cpt mcp install-skill", "cpt mcp uninstall", "cpt mcp revoke --all",
+    "proposal apply (policy, ext, widening label, external MCP setup)",
+]
 CALLERS = ["terminal", "console", "channel", "surface", "answer rule", "program"]
 
 

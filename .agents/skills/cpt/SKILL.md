@@ -59,7 +59,7 @@ Check `do_plan.handoffs` in both directions and `handoff_chains` for two success
 
 ## 3. First-Time Connection (Human Handoff)
 
-Issuing and revoking external grants, installing client configs, and uninstalling them are **`people_only`** operations.
+Issuing an external grant, installing a client config, and uninstalling one are **`people_only`** operations. Dry-run previews and inert setup proposals are not: an operator program outside every session may prepare them. Applying a proposal is always the person's one word. Revoking one grant or one compartment's grants is a narrowing operation and may also be performed by a live `external` autonomy rule scoped with `what = ["revoke"]`; `cpt mcp revoke --all` remains person-only.
 
 First, inspect detected clients on the machine:
 
@@ -72,6 +72,18 @@ For Codex, have the operator preview the setup in the managed tree, using the de
 ```sh
 cpt mcp grant <compartment> --destination codex --mode both --hours 12 --client codex --install-skill --dry-run
 ```
+
+You may instead put the same validated setup in the person's queue. This creates no grant and writes no client file:
+
+```sh
+cpt mcp grant <compartment> --destination codex --mode both --hours 12 --client codex --install-skill --propose --why "connect Codex to this compartment"
+```
+
+Tell the human to run `cpt queue`, review the exact destination, client, mode, profile, token storage, config path, and skill outcome, then answer `cpt queue answer <q> apply` or `reject`. The proposal is pinned to the label, client config, skill state, paths, and environment it was validated against; if any of those change, make a fresh proposal instead of asking the human to force it.
+
+When `cpt` MCP is already connected, prefer the `propose_mcp_setup` tool for the same flow. It takes `destination`, `client`, optional `role`, `mode`, `profile`, `hours`, `server_name`, `token_storage`, `install_skill`, `force`, and required one-line `why`. Do not wait for the answer; finish current work and mention what the proposal would unblock.
+
+`propose_autonomy` may likewise queue rule candidates, but only rules scoped to the current compartment: every `[[rule]]` must name that compartment explicitly. Prefer `mode = "shadow"`, one decision, explicit `what`/`to`, hours, daily, and sample limits. The person applies or rejects the exact text.
 
 Reconnect and verify `scope_status` before doing work. If the server is missing, check that the installed client entry points to the intended CPT executable and grant file. Never ask for the token.
 
@@ -110,10 +122,10 @@ cpt mcp revoke --all
 
 ## 4. Hard Boundaries (`people_only`)
 
-`CPT_EXTERNAL_GRANT` **never** grants person authority, and the external MCP bridge never exposes `shell`, `terminal_*`, `talk_*`, hosted connectors, `propose_label_change`, or `propose_extension_grant`.
+`CPT_EXTERNAL_GRANT` **never** grants person authority, and the external MCP bridge never exposes `shell`, `terminal_*`, `talk_*`, or hosted connectors. It may expose `propose_autonomy`, `propose_mcp_setup`, `propose_label_change`, and `propose_extension_grant` when the grant mode, profile, and egress rules allow them; these tools only validate and queue inert proposals. They never change labels, policy, extensions, clients, or grants by themselves.
 
 Never retry `kind: "people_only"` errors. Hand these commands directly to the human's terminal:
-- `cpt mcp grant`, `cpt mcp revoke`
+- `cpt mcp grant` without `--propose`; `cpt mcp revoke --all` (other revokes need either the person or a live scoped `external` rule)
 - `cpt ext accept`, `cpt autonomy init`, `cpt label set`
 - `cpt work review` (without `--auto`), `cpt decisions decide`
 - `cpt filter pass`, `cpt do --apply <plan_sha256>`

@@ -23,6 +23,11 @@
 //! writes the file and accepts that one file as `cpt ext accept` does. Applying checks the
 //! text against the sha256 audited when it was proposed: a proposal changed since is refused.
 //!
+//! An **external MCP client setup** may be proposed too: the exact grant choices, client
+//! entry, skill state and validation snapshot the person saw, never a token. It is applied
+//! only by the person at a terminal or console. Applying validates the world again and
+//! refuses when the label, client configuration, skill, paths or environment changed since.
+//!
 //! A **definition** (`defs/<type>/<name>.toml` of a compartment, see [`crate::defs`]) may be
 //! proposed too (`cpt def propose`, the session tool `propose_definition`), whole, for the
 //! proposer's own compartment, from text that carries no other compartment's information. Its
@@ -32,6 +37,8 @@
 //! `define`, which a rule may take: so this proposal, unlike the others, is applied by the
 //! person or by a live `define` rule for that compartment (`cpt def apply`; the host asks the
 //! rule and passes its `policy:` name), never by a session.
+mod def;
+mod mcp_setup;
 mod rules;
 
 use crate::label::{CompartmentId, Label, LABEL_FILE};
@@ -39,6 +46,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
 use std::path::Path;
+
+use def::def_relative;
+pub use def::propose_def;
+pub use mcp_setup::propose_mcp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -51,6 +62,8 @@ pub enum What {
     Ext,
     /// The whole new text of a compartment's definition (`defs/<type>/<name>.toml`).
     Def,
+    /// An external MCP client grant and host setup.
+    Mcp,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +105,7 @@ impl Proposal {
             What::Policy => "policy",
             What::Ext => "ext",
             What::Def => "def",
+            What::Mcp => "mcp",
         }
     }
 
@@ -180,10 +194,15 @@ fn add(
             // supplied and validated a fresh request, which needs its own decision.
             p.state = State::Superseded;
         }
-        if what == What::Ext {
-            let n = s.items.iter().filter(|p| p.tree == tree && p.state == State::Proposed && p.what == What::Ext && p.compartment == compartment).count();
-            if n >= MAX_EXT_WAITING {
-                return Err(format!("{compartment} has {n} extension grants waiting on the person already (at most {MAX_EXT_WAITING}): wait for their answer"));
+        let waiting_cap = match what {
+            What::Ext => Some((MAX_EXT_WAITING, "extension grants")),
+            What::Mcp => Some((MAX_MCP_WAITING, "external MCP setups")),
+            _ => None,
+        };
+        if let Some((cap, kind)) = waiting_cap {
+            let n = s.items.iter().filter(|p| p.tree == tree && p.state == State::Proposed && p.what == what && p.compartment == compartment).count();
+            if n >= cap {
+                return Err(format!("{compartment} has {n} {kind} waiting on the person already (at most {cap}): wait for their answer"));
             }
         }
         s.next = s.next.max(1);
@@ -359,6 +378,34 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// The one line of reason the person reads beside a proposal that creates or delegates
+/// authority. Bounded and free of line breaks so the queue shows exactly what was asked.
+fn check_why(why: &str) -> Result<(), String> {
+    crate::name::text_check("why", why, 500)?;
+    if why.contains('\n') {
+        return Err("give the reason in one line".into());
+    }
+    Ok(())
+}
+
+/// Whether every rule of `rules` is for compartment `c` alone. Session and external MCP
+/// proposal tools are scoped to one compartment: they may ask the person for rules of that
+/// compartment, but not for wildcard or other-compartment delegations.
+pub fn rules_scoped_to(rules: &str, c: &CompartmentId) -> Result<(), String> {
+    let parsed = rules_of(rules)?;
+    if parsed.is_empty() {
+        return Err("no [[rule]] tables to propose".into());
+    }
+    if let Some(r) = parsed.iter().find(|r| r.compartment != c.as_str()) {
+        let c = c.as_str();
+        return Err(format!(
+            "a proposal of {c} writes rules for {c} alone (compartment = {c:?}), not {:?}; a wider rule is the person's to write",
+            r.compartment
+        ));
+    }
+    Ok(())
+}
+
 /// Propose `rules` (TOML: `[[rule]]` tables) to be added to the person's policy.
 #[allow(clippy::too_many_arguments)]
 pub fn propose_policy(
@@ -374,6 +421,7 @@ pub fn propose_policy(
     if rules.trim().is_empty() {
         return Err("no rules to propose".into());
     }
+    check_why(why)?;
     shown_in_full(rules.trim().lines().count())?;
     let (before, _) = policy_with(config, rules)?;
     let base = sha(&before);
@@ -384,6 +432,8 @@ pub fn propose_policy(
 pub const MAX_EXT_BYTES: usize = 16 << 10;
 /// At most this many extension grants of one compartment wait on the person at once.
 pub const MAX_EXT_WAITING: usize = 3;
+/// At most this many external MCP setups of one compartment wait on the person at once.
+pub const MAX_MCP_WAITING: usize = 3;
 
 fn ext_relative(name: &str) -> String {
     format!("{}/{name}.toml", crate::store::EXT_DIR)
@@ -496,69 +546,6 @@ pub fn propose_ext(
     add(root, state, What::Ext, c.as_str(), Some(name), text, base, why, by, now).map_err(Into::into)
 }
 
-/// Propose `text` as the whole of a definition of compartment `c` (its type and name are
-/// the text's head). `was`: the definition's sha256 the proposer read, if it read one: a
-/// definition changed since is not proposed over. Nothing changes until the person, or a live
-/// `define` rule for `c`, applies it.
-#[allow(clippy::too_many_arguments)]
-pub fn propose_def(
-    root: &Path,
-    state: &Path,
-    c: &CompartmentId,
-    text: &str,
-    was: Option<&str>,
-    why: &str,
-    by: &str,
-    now: i64,
-) -> Result<Proposal, crate::CptError> {
-    if !root.join(crate::ROOT_FILE).is_file() {
-        return Err(format!("{} is not a managed tree: a proposed definition is audited there", root.display()).into());
-    }
-    if let Some(run) = by.strip_prefix("agent:") {
-        if run.is_empty() {
-            return Err("a session needs a cpt run launch to propose a definition".into());
-        }
-        // Every session of the compartment reads a definition: never from what this
-        // session read of another compartment (that goes by share or release).
-        if let Some(o) = crate::origin::of_session(root, run)?.into_iter().find(|o| &o.owner != c) {
-            return Err(crate::CptError::refused(format!(
-                        "this session read information of '{}' (agreement {}): a definition of {c} is not proposed from it; write what you found in your report instead",
-                        o.owner, o.agreement
-                    )));
-        }
-    }
-    if why.chars().any(char::is_control) {
-        return Err("give the reason in one line without control characters".into());
-    }
-    let h = crate::defs::check(text)?;
-    let (_, before) = crate::defs::current(root, c, &h)?;
-    let before =
-        before.map(|b| String::from_utf8(b).map_err(|_| format!("{} '{}' of '{c}' is not UTF-8 text; a person fixes it", h.kind, h.name))).transpose()?;
-    let base = before.as_deref().map(sha).unwrap_or_default();
-    if let Some(w) = was.filter(|w| *w != base) {
-        return Err(format!(
-            "{} '{}' of '{c}' is {} now, not {w}: read it again (cpt def show) and propose from it",
-            h.kind,
-            h.name,
-            if base.is_empty() { "gone" } else { &base[..12] }
-        )
-        .into());
-    }
-    if before.as_deref() == Some(text) {
-        return Err("the proposed definition is the definition as it is: nothing to propose".into());
-    }
-    shown_in_full(cpt_services::proposal::definition_changes(before.as_deref().unwrap_or_default(), text).len())?;
-    add(root, state, What::Def, c.as_str(), None, text, base, why, by, now).map_err(Into::into)
-}
-
-/// Where a proposed definition is kept, relative to the managed root.
-fn def_relative(root: &Path, p: &Proposal) -> Result<(crate::defs::Head, String), String> {
-    let h = crate::defs::check(&p.text)?;
-    let c = CompartmentId::new(&p.compartment)?;
-    let (path, _) = crate::defs::current(root, &c, &h).map_err(|e| e.to_string())?;
-    Ok((h, path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/")))
-}
-
 fn proposal_event(root: &Path, p: &Proposal) -> Result<Value, String> {
     let mut event = json!({"proposal":p.id, "compartment":p.compartment, "allowed":true,
         "sha256":sha(&p.text), "before_sha256":p.base_sha256, "by":p.by});
@@ -585,7 +572,9 @@ fn proposal_event(root: &Path, p: &Proposal) -> Result<Value, String> {
                 event["name"] = h.name.into();
                 file.into()
             }
-            _ => crate::autonomy::POLICY_FILE.into(),
+            What::Policy => crate::autonomy::POLICY_FILE.into(),
+            What::Mcp => "external-mcp".into(),
+            What::Ext => unreachable!("extension grants are handled above"),
         };
     }
     Ok(event)
@@ -621,7 +610,7 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
     let name = p.ext.as_deref().unwrap_or_default();
     let before = match p.what {
         What::Label => label_dir(root, &p.compartment).ok().and_then(|d| crate::label::read_text(&d).ok()),
-        What::Policy => None,
+        What::Policy | What::Mcp => None,
         What::Ext => Some(fs::read_to_string(config.join(ext_relative(name))).unwrap_or_default()),
         // None: the definition cannot be read now (a proposal that cannot be applied).
         What::Def => crate::defs::check(&p.text).ok().and_then(|h| {
@@ -636,6 +625,7 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
         (What::Def, None) => vec!["(the definition cannot be read now: the proposal cannot be applied)".into()],
         (What::Label | What::Ext, None) => vec!["(the label cannot be read now: the proposal cannot be applied)".into()],
         (What::Policy, _) => p.text.trim().lines().map(|l| format!("+ {l}")).collect(),
+        (What::Mcp, _) => crate::external_setup_plan::summary_lines(&p.text).unwrap_or_else(|e| vec![format!("(the MCP setup cannot be read now: {e})")]),
     };
     if lines.len() > MAX_SHOWN {
         // Refused when proposed; a label changed since cannot be applied anyway.
@@ -661,6 +651,7 @@ pub fn title(root: &Path, config: &Path, p: &Proposal) -> String {
             let verb = if p.base_sha256.is_empty() { "add" } else { "change" };
             format!("{verb} {}'s definition {kind} '{name}' (every session of {} reads it)", p.compartment, p.compartment)
         }
+        What::Mcp => format!("set up external MCP access for {}: yours alone, at the terminal or console", p.compartment),
     };
     let named = if p.what == What::Ext { paths_in(&settings_of(&p.text), host_program) } else { Named::default() };
     let programs: Vec<String> = named.absolute.iter().map(|x| x.display().to_string()).collect();
@@ -819,6 +810,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
             let widens = match p.what {
                 What::Policy => Some("a rule of the policy".to_owned()),
                 What::Ext => Some("an extension grant".to_owned()),
+                What::Mcp => Some("an external MCP grant".to_owned()),
                 // Narrow: it gives no access; the filters look at it before it is written.
                 What::Def => None,
                 What::Label => {
@@ -878,6 +870,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                     let h = crate::ext::accept_file(Some(root), config, state, &ext_relative(name), &sha(&p.text), by, id)?;
                     json!({ "proposal": id, "extension": name, "file": path, "sha256": h, "accepted": true })
                 }
+                What::Mcp => mcp_setup::apply_mcp(&p, root, state, config, by, &p.id)?,
                 What::Def => {
                     let c = CompartmentId::new(&p.compartment)?;
                     let (_, file) = def_relative(root, &p)?;

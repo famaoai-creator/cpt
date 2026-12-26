@@ -10,6 +10,7 @@
 mod external;
 pub use external::ExternalServer;
 mod search;
+mod setup_proposal;
 mod tools;
 use crate::error::CptError;
 use crate::hook::Who;
@@ -1352,6 +1353,24 @@ impl Server {
                 let run = self.run.as_deref().ok_or("flag_knowledge needs a cpt run launch")?;
                 let opt = |k: &str| a[k].as_str().filter(|x| !x.is_empty());
                 crate::knowledge::flag(&self.root()?, me, run, s("target")?, s("kind")?, s("what")?, opt("suggestion"), opt("sha256"), crate::clock::now_unix())
+            }
+            "propose_mcp_setup" => {
+                let me = self.me()?;
+                let run = self.run.as_deref().ok_or("propose_mcp_setup needs a cpt run launch")?;
+                let root = self.root()?;
+                setup_proposal::propose(&root, &self.state_dir, self.config_dir.as_deref(), me, &format!("agent:{run}"), a)
+            }
+            "propose_autonomy" => {
+                let me = self.me()?;
+                let run = self.run.as_deref().ok_or("propose_autonomy needs a cpt run launch")?;
+                let root = self.root()?;
+                let config = self.config_dir.as_deref().ok_or("no config folder")?;
+                let rules = s("rules")?;
+                crate::proposal::rules_scoped_to(rules, me)?;
+                let p =
+                    crate::proposal::propose_policy(&root, config, &self.state_dir, me, rules, s("why")?, &format!("agent:{run}"), crate::clock::now_unix())?;
+                crate::queue::sync(&root, &self.state_dir, crate::clock::now_unix())?;
+                Ok(format!("proposed as {}: it waits in the person's queue for apply or reject; no rule is active until then", p.id))
             }
             "propose_label_change" => {
                 let me = self.me()?;

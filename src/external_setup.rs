@@ -86,6 +86,8 @@ pub struct Place<'a> {
 pub struct Planned {
     pub path: PathBuf,
     pub replaces: Option<String>,
+    /// SHA-256 of the exact config text read during validation (`None`: no file).
+    pub sha256: Option<String>,
 }
 
 /// A written entry, with what [`undo_mcp`] needs to take it back.
@@ -534,10 +536,12 @@ impl Place<'_> {
 pub fn validate_mcp_target(at: &Place, compartment: &CompartmentId) -> Result<Planned, String> {
     let (target, path) = at.target()?;
     let file = real_file(&path)?;
-    let text = read_config(&file)?.unwrap_or_default();
+    let text = read_config(&file)?;
+    let sha256 = text.as_deref().map(|t| crate::audit::sha256_hex(t.as_bytes()));
+    let text = text.unwrap_or_default();
     let config = Config::parse(target.format, &file, &text)?;
     let replaces = at.replaces(&config, &target, &file, compartment)?;
-    Ok(Planned { path: file, replaces })
+    Ok(Planned { path: file, replaces, sha256 })
 }
 
 fn ensure_parent(path: &Path) -> Result<(), String> {

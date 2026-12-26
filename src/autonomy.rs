@@ -16,11 +16,12 @@
 //! packs = ["financial"]      # control packs in <config>/controls/<name>.toml: they only tighten
 //!
 //! [[rule]]
-//! decision = "accept"        # accept | rework | dispatch | share | release | dispose | prune
-//!                            # | tools | schedule | new | close | secret-remove | capture
-//!                            # | send | act | answer | agenda | knowledge | label | define
-//!                            # | record | config | unhold | secret-set | filter | move
-//!                            # | decisions | console | update | publish | memory
+//! decision = "accept"        # accept | rework | dispatch | share | handover | backup
+//!                            # | restore | release | dispose | prune | tools | schedule | new
+//!                            # | close | secret-remove | capture | send | act | answer | agenda
+//!                            # | knowledge | label | define | record | config | unhold
+//!                            # | secret-set | filter | move | decisions | console | external
+//!                            # | update | publish | memory
 //!                            # (every decision but NEVER's)
 //! compartment = "company-b"  # or "*"
 //! recipe = "digest"          # accept/rework: only works of this recipe
@@ -100,6 +101,7 @@ pub const DELEGABLE: &[&str] = &[
     "move",
     "decisions",
     "console",
+    "external",
     "update",
     "publish",
     "memory",
@@ -136,11 +138,12 @@ pub const OPT_IN: &[(&str, &str)] = &[
     ("act", crate::act::MADE),
     ("act", crate::act::NOT_MADE),
     ("rework", crate::work::ROUNDS),
+    ("external", "revoke"),
 ];
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
 pub const WITH_WHAT: &[&str] =
-    &["unhold", "secret-set", "filter", "move", "decisions", "console", "label", "restore", "send", "act", "rework", "update", "publish"];
+    &["unhold", "secret-set", "filter", "move", "decisions", "console", "external", "label", "restore", "send", "act", "rework", "update", "publish"];
 
 /// The decisions cpt queue the person on a channel (`[[via]]`): what the question queue holds.
 pub const ASKED: &[&str] = &["accept", "send", "dispatch", "answer"];

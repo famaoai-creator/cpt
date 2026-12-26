@@ -363,6 +363,10 @@ impl Profile {
                     | "propose_decision"
                     | "flag_knowledge"
                     | "propose_knowledge"
+                    | "propose_autonomy"
+                    | "propose_mcp_setup"
+                    | "propose_label_change"
+                    | "propose_extension_grant"
                     | "delegate"
             ),
             Profile::Minimal => matches!(tool, "briefing" | "resume" | "read" | "search" | "list" | "delegate"),
@@ -610,6 +614,19 @@ fn audit_revoke(root: Option<&Path>, stored: Option<&Grant>, id: &str, by: &str)
         crate::audit::append(r, &event)?;
     }
     Ok(())
+}
+
+/// The grant stored for `id`, whether active or expired. A malformed or unreadable file is
+/// `None` here; revoking it is still the cleanup it was before.
+pub fn stored(state: &Path, id: &str) -> Option<Grant> {
+    if !valid_id(id) {
+        return None;
+    }
+    let p = path(state, id);
+    if !p.is_file() {
+        return None;
+    }
+    cpt_client::files::read_text_at_most(&p, MAX_GRANT_BYTES).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(|g: &Grant| g.id == id)
 }
 
 /// Revoke grant `id`. Returns `true` if a grant file was removed.

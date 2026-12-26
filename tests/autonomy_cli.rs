@@ -856,6 +856,131 @@ fn a_console_rule_ends_a_grant_and_grants_none() {
 }
 
 #[test]
+fn an_external_rule_revokes_only_the_grants_it_scopes_and_never_issues_or_revokes_all() {
+    let t = T::new();
+    let c = cpt::CompartmentId::new("company-b").unwrap();
+    let (g, _) = cpt::external::grant(&t.root, &t.state, &c, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &g.id]);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    assert!(cpt::external::stored(&t.state, &g.id).is_some());
+
+    t.policy("[[rule]]\ndecision = \"external\"\ncompartment = \"company-b\"\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &g.id]);
+    assert!(!ok && err.contains("what = [\"revoke\"]"), "a revoke rule must name the operation: {err}");
+
+    t.policy("[[rule]]\ndecision = \"external\"\ncompartment = \"company-b\"\nwhat = [\"revoke\", \"grant\"]\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &g.id]);
+    assert!(!ok && err.contains("what = [\"revoke\"]"), "a rule may not smuggle issuance into the external decision: {err}");
+
+    t.policy("[[rule]]\ndecision = \"external\"\ncompartment = \"company-b\"\nwhat = [\"revoke\", \"revoke\"]\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &g.id]);
+    assert!(!ok && err.contains("what = [\"revoke\"]"), "the operation is named exactly once: {err}");
+
+    t.policy("[[rule]]\ndecision = \"external\"\ncompartment = \"company-b\"\nwhat = [\"revoke\"]\nto = [\"not a destination\"]\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &g.id]);
+    assert!(!ok && err.contains("not a destination"), "a destination scope is validated: {err}");
+
+    t.policy("[[rule]]\ndecision = \"external\"\ncompartment = \"company-b\"\nwhat = [\"revoke\"]\nto = [\"other\"]\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &g.id]);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    assert!(cpt::external::stored(&t.state, &g.id).is_some());
+
+    t.policy("[[rule]]\ndecision = \"external\"\ncompartment = \"company-b\"\nwhat = [\"revoke\"]\nto = [\"agy\"]\nmode = \"live\"\n");
+    let (ok, out, err) = t.cpt(&["mcp", "revoke", &g.id]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["revoked"], true);
+    assert!(cpt::external::stored(&t.state, &g.id).is_none());
+    let row = t.log().into_iter().find(|l| l["event"] == "external-revoke" && l["grant"] == g.id).unwrap();
+    assert!(row["by"].as_str().unwrap().starts_with("policy:r-"), "{row}");
+
+    // A compartment-scoped revocation uses the same decision, but not a destination-scoped rule.
+    let (g1, _) = cpt::external::grant(&t.root, &t.state, &c, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let (g2, _) = cpt::external::grant(&t.root, &t.state, &c, "other", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", "--compartment", "company-b"]);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    t.policy("[[rule]]\ndecision = \"external\"\ncompartment = \"company-b\"\nwhat = [\"revoke\"]\nmode = \"live\"\n");
+    let (ok, out, err) = t.cpt(&["mcp", "revoke", "--compartment", "company-b"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["revoked_count"], 2);
+    assert!(cpt::external::stored(&t.state, &g1.id).is_none());
+    assert!(cpt::external::stored(&t.state, &g2.id).is_none());
+
+    // A wildcard rule is deliberately narrow in operation, not in compartment: it can clean up
+    // one grant or one compartment anywhere, but it never turns the emergency bulk operation
+    // into a delegated one.
+    let (g3, _) = cpt::external::grant(&t.root, &t.state, &c, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let other_c = cpt::CompartmentId::new("company-c").unwrap();
+    let (g4, _) = cpt::external::grant(&t.root, &t.state, &other_c, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    t.policy("[[rule]]\ndecision = \"external\"\nwhat = [\"revoke\"]\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", "--all"]);
+    assert!(!ok && err.contains("for a person at a terminal"), "{err}");
+    assert!(cpt::external::stored(&t.state, &g3.id).is_some());
+    assert!(cpt::external::stored(&t.state, &g4.id).is_some());
+    let (ok, out, err) = t.cpt(&["mcp", "revoke", "--compartment", "company-c"]);
+    assert!(ok, "{err}");
+    let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["revoked_count"], 1, "{v}");
+    assert!(cpt::external::stored(&t.state, &g4.id).is_none());
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &g3.id]);
+    assert!(ok, "{err}");
+    assert!(cpt::external::stored(&t.state, &g3.id).is_none());
+
+    // A session never uses the rule, and a process carrying an external grant never does either.
+    let (g3, _) = cpt::external::grant(&t.root, &t.state, &c, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let (ok, _, err) = t.cpt_in("company-b", &["mcp", "revoke", &g3.id], Some("company-b"));
+    assert!(!ok && err.contains("a session never does it"), "{err}");
+    let mut cmd = support::cpt();
+    let out = cmd
+        .args(["mcp", "revoke", &g3.id])
+        .current_dir(&t.root)
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env(cpt::external::ENV, "e-abcdef.secret")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not for an external MCP grant"));
+    assert!(cpt::external::stored(&t.state, &g3.id).is_some());
+}
+
+#[test]
+fn cedar_never_delegates_external_revocation_but_may_forbid_it() {
+    let t = T::new();
+    let c = cpt::CompartmentId::new("company-b").unwrap();
+    let (g, _) = cpt::external::grant(&t.root, &t.state, &c, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+
+    // A Cedar permit cannot become the external rule, even when it names the decision:
+    // that rule's required operation shape is TOML-only.
+    t.policy("");
+    t.w(
+        &t.config.join(cpt::autonomy::CEDAR_FILE),
+        "@id(\"external-any\") @mode(\"live\")\npermit (principal, action == Cpt::Action::\"external\", resource);\n",
+    );
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &g.id]);
+    assert!(!ok && err.contains("external rule is written in autonomy.toml"), "{err}");
+    assert!(cpt::external::stored(&t.state, &g.id).is_some());
+
+    // An unconstrained permit would include the new decision in its expansion, so it is
+    // refused too rather than silently becoming an external revocation rule.
+    t.w(&t.config.join(cpt::autonomy::CEDAR_FILE), "@id(\"broad\") @mode(\"live\")\npermit (principal, action, resource);\n");
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &g.id]);
+    assert!(!ok && err.contains("external rule is written in autonomy.toml"), "{err}");
+    assert!(cpt::external::stored(&t.state, &g.id).is_some());
+
+    // A Cedar pack can still tighten the TOML rule by forbidding the decision.
+    fs::remove_file(t.config.join(cpt::autonomy::CEDAR_FILE)).unwrap();
+    t.w(&t.config.join("controls/noexternal.cedar"), "@id(\"no-external-revoke\")\nforbid (principal, action == Cpt::Action::\"external\", resource);\n");
+    t.policy("packs = [\"noexternal\"]\n[[rule]]\ndecision = \"external\"\ncompartment = \"company-b\"\nwhat = [\"revoke\"]\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &g.id]);
+    assert!(!ok && err.contains("no-external-revoke"), "{err}");
+    assert!(cpt::external::stored(&t.state, &g.id).is_some());
+}
+
+#[test]
 fn a_cedar_pack_can_keep_the_agents_memory_out_of_what_a_rule_backs_up() {
     let t = T::new();
     with_backup(&t, "memory = true\n");

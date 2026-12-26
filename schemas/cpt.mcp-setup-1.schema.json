@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.mcp-setup/1",
+  "title": "queued external MCP setup proposal payload",
+  "description": "The JSON payload stored in the text of a cpt.proposal/1 entry whose what is mcp. It pins the requested setup and the validation snapshot; it never contains a grant token. This is not a standalone command output.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "request", "expect"],
+  "properties": {
+    "schema": { "const": "cpt.mcp-setup/1" },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compartment", "destination", "mode", "profile", "hours", "client", "server_name", "token_storage"],
+      "properties": {
+        "compartment": { "type": "string" },
+        "destination": { "type": "string" },
+        "role": { "type": "string" },
+        "mode": { "enum": ["tools", "delegate", "both"] },
+        "profile": { "enum": ["full", "read", "work", "minimal"] },
+        "hours": { "type": "integer", "minimum": 1, "maximum": 168 },
+        "client": { "type": "string" },
+        "server_name": { "type": "string" },
+        "token_storage": { "enum": ["grant_file", "keychain", "inline"] },
+        "install_skill": { "type": "boolean" },
+        "force": { "type": "boolean" }
+      }
+    },
+    "expect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "root",
+        "state_dir",
+        "label_sha256",
+        "direct_egress_allowed",
+        "note",
+        "exe",
+        "env",
+        "mcp_args",
+        "config_path",
+        "config_sha256",
+        "replaces",
+        "skill",
+        "spec_sha256"
+      ],
+      "properties": {
+        "root": { "type": "string" },
+        "state_dir": { "type": "string" },
+        "label_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "direct_egress_allowed": { "type": "boolean" },
+        "note": { "type": ["string", "null"] },
+        "exe": { "type": "string" },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "mcp_args": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "config_path": { "type": ["string", "null"] },
+        "config_sha256": { "type": ["string", "null"] },
+        "replaces": { "type": ["string", "null"] },
+        "skill": { "type": ["object", "null"] },
+        "spec_sha256": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

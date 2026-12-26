@@ -1,0 +1,30 @@
+# 外部 MCP のセットアップと権限整理を AI が提案できるようにする
+
+以前は、外部 MCP の導入について AI ができたのは説明だけでした。`cpt mcp grant --dry-run` と `cpt mcp install-skill --dry-run` も人の端末が必要で、クライアント設定や `autonomy.toml` の候補を人がエディタで書く必要がありました。外部 MCP grant の失効（revoke）も、1件・コンパートメント単位・全体のいずれも人だけの操作でした。
+
+## 新しい動作
+
+- **dry-run は人の端末なしで preview できます。** セッションの外で動く運用プログラムは、`cpt mcp grant --dry-run` と `cpt mcp install-skill --dry-run` を実行できます。どちらも従来どおり grant・クライアント設定・skill を作りません。セッションの中、および外部 MCP grant を持つプロセスからは実行できません。実際の発行・インストールは従来どおり人だけです。
+- **`cpt mcp grant --propose --why <一行>` を追加しました。** `--client` を指定したセットアップを dry-run と同じ方法で検査し、`cpt.proposal/1` の `what = "mcp"` として人の列に出します。提案には token を保存しません。クライアント設定を書かない形（`--client` なし）では、適用時に token を表示する必要があるため提案できません。
+- **MCP ツール `propose_mcp_setup` を追加しました。** セッション内の `cpt mcp` と、許可された外部 MCP (`cpt mcp --external`) のどちらでも、同じセットアップ案を人の列に出せます。`destination`、`client`、`why` は必須で、`role`、`mode`、`profile`、`hours`、`server_name`、`token_storage`、`install_skill`、`force` を指定できます。
+- **提案はスナップショットに固定されます。** 提案時に検査したコンパートメントのラベル、クライアント設定ファイル、skill の状態、cpt のパス、クライアントに書く環境変数を記録します。人が `cpt queue answer <q> apply` で適用するときに全部を再検査し、どれかが変わっていれば適用しません。新しい dry-run または提案を作り直してください。提案文の payload の形は [cpt.mcp-setup/1](../../schemas/cpt.mcp-setup-1.schema.json) で、token は入りません。
+- **適用は人だけです。** `apply` で初めて grant を発行し、クライアント設定と任意の skill を書きます。失敗した場合は従来の `cpt mcp grant` と同じく、新しい grant とクライアント設定をロールバックします。適用できなかった案は開いたままなので、直せる失敗なら直して再度 `apply`、状態が変わった案なら `reject` して新しい案を作ってください。チャンネル、ルール、エージェント、外部プログラムは適用できません。`reject` は設定を変えずに案を閉じます。
+- **外部 MCP から人の設定変更を提案できます。** 許可された外部 MCP では `propose_autonomy`、`propose_label_change`、`propose_extension_grant` も使えます。いずれも検査して列に出すだけで、ラベル・方針・拡張は変わりません。セッションと外部 MCP の案はそのコンパートメントに限られます。`propose_autonomy` では、すべての `[[rule]]` がそのコンパートメントを `compartment` に名指ししている必要があります（省略や `"*"`、別のコンパートメントの規則は提案できません）。`read` プロファイルでは公開されず、`work` と `full` では公開されます。
+- **外部 MCP grant の revoke だけは狭く委任できます。** `decision = "external"`、`what = ["revoke"]` の live 規則が、`cpt mcp revoke <grant>` と `cpt mcp revoke --compartment <c>` を決められます。`to = ["<destination>"]` を書くとその宛先の grant だけです。例：
+
+  ```toml
+  [[rule]]
+  decision = "external"
+  compartment = "company-b"
+  what = ["revoke"]
+  to = ["agy"]
+  mode = "live"
+  ```
+
+  grant の発行と `cpt mcp revoke --all` は引き続き人だけです。セッションは規則があっても revoke できません。Cedar の permit では `external` の規則を書けません（`what = ["revoke"]` を必須にするため TOML だけです）。Cedar の forbid と統制パックでは `external` を締められます。
+
+## 移行
+
+既存の設定や grant に移行作業はありません。`cpt.proposal/1` を読むプログラムは、`what` に `mcp` が増えたことを受け入れてください。`decision = "external"` の規則には `what = ["revoke"]` が必須です（以前は有効な `external` 規則を書けなかったため、既存の有効な設定を壊しません）。
+
+詳細は [外部 MCP ブリッジ](external-client-mcp-bridge.md) と [判断を任せる規則](../reference/autonomy.md) を参照してください。

@@ -392,6 +392,18 @@ impl Server {
                 &["target", "kind", "what"],
             ));
             list.push(tool(
+                "propose_mcp_setup",
+                "Propose one external MCP client grant and host setup for this compartment. It is validated like a dry run, but nothing is issued or written to the client: the exact destination, client, mode, profile, token storage, config path and skill outcome wait in the person's queue, and only the person applies or rejects them at a terminal or console. Do not wait for it.",
+                crate::mcp::setup_proposal::input_schema(),
+                crate::mcp::setup_proposal::REQUIRED,
+            ));
+            list.push(tool(
+                "propose_autonomy",
+                "Propose additions to the person's autonomy rules for this compartment (TOML [[rule]] text, every rule naming this compartment). It waits in the person's queue with the exact rules and your reason; the person applies or rejects it at a terminal, and nothing is delegated until then. Prefer shadow mode, one decision, one compartment, explicit what/to/files, hours, daily and sample limits. Do not wait for it.",
+                json!({ "rules": { "type": "string", "description": "one or more [[rule]] tables" }, "why": { "type": "string", "description": "one line" } }),
+                &["rules", "why"],
+            ));
+            list.push(tool(
                 "propose_label_change",
                 "Propose a new label for this compartment (the whole new .label.toml text), when the work needs something it does not allow yet (a connection, a role). It waits in the person's queue with the lines it changes and your reason; the person applies or rejects it with one word. Do not wait for it: finish with what you can do now and say what the change would unblock.",
                 json!({ "text": { "type": "string", "description": "the whole new label" }, "why": { "type": "string" } }),

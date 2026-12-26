@@ -208,13 +208,16 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
   cpt console grant --pid <pid> [--hours N] | revoke <grant> | list
                                            the person's console (cpt-console): at a terminal, the person lets
                                            the console that ran this act for them until it ends  [person]
-  cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--hours N] [--client <id>] [--server-name <name>] [--token-storage grant-file|keychain|inline] [--inline-token] [--install-skill] [--force] [--dry-run]
+  cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--profile full|read|work|minimal] [--hours N] [--client <id>] [--server-name <name>] [--token-storage grant-file|keychain|inline] [--inline-token] [--install-skill] [--force] [--dry-run|--propose --why <one line>]
   cpt mcp clients [--installed] [--server-name <name>]
   cpt mcp install-skill <client|--all> [--force] [--dry-run]
   cpt mcp uninstall <client> [--server-name <name>] [--remove-skill] [--force]
   cpt mcp grants | revoke <grant> | --compartment <c> | --all
                                            issue, list or revoke scoped grants and configure external MCP
-                                           clients (never grants person authority)  [person]
+                                           clients (never grants person authority). Actual issuance,
+                                           install, uninstall and revoke --all are [person]; dry-run and
+                                           proposals only queue an inert candidate; narrow revocation
+                                           may follow a live external rule
   cpt mcp --external [--profile full|read|work|minimal]  serve an external MCP client using CPT_EXTERNAL_GRANT or CPT_EXTERNAL_GRANT_FILE
 
 Programs built on cpt (registered by the person in <config>/ext/<name>.toml; crates/cpt-client):
@@ -1194,7 +1197,6 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Ok(ExitCode::SUCCESS)
         }
         ["mcp", "install-skill", rest @ ..] => {
-            people_only("cpt mcp install-skill", env_session.as_deref())?;
             let mut target: Option<&str> = None;
             let mut all = false;
             let mut force = false;
@@ -1208,6 +1210,11 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     other if target.is_none() => target = Some(other),
                     other => return Err(CptError::usage(format!("unexpected argument {other}"))),
                 }
+            }
+            if dry_run {
+                outside_delegated_authority("cpt mcp install-skill --dry-run", env_session.as_deref())?;
+            } else {
+                people_only("cpt mcp install-skill", env_session.as_deref())?;
             }
             let host = cpt::external_setup::host_paths()?;
             let state = state_folder()?;
@@ -1337,8 +1344,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Ok(ExitCode::SUCCESS)
         }
         ["mcp", "grant", compartment, rest @ ..] => {
-            people_only("cpt mcp grant", env_session.as_deref())?;
-            let usage = "usage: cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--profile full|read|work|minimal] [--hours N] [--client <id>] [--server-name <name>] [--token-storage grant-file|keychain|inline] [--inline-token] [--install-skill] [--force] [--dry-run]";
+            let usage = "usage: cpt mcp grant <compartment> --destination <name> [--role <role>] [--mode tools|delegate|both] [--profile full|read|work|minimal] [--hours N] [--client <id>] [--server-name <name>] [--token-storage grant-file|keychain|inline] [--inline-token] [--install-skill] [--force] [--dry-run|--propose --why <one line>]";
             let mut destination: Option<&str> = None;
             let mut role: Option<&str> = None;
             let mut mode = cpt::external::Mode::Both;
@@ -1352,6 +1358,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let mut install_skill_flag = false;
             let mut force = false;
             let mut dry_run = false;
+            let mut propose = false;
+            let mut propose_why: Option<&str> = None;
             let mut it = rest.iter();
             while let Some(flag) = it.next() {
                 match *flag {
@@ -1359,6 +1367,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     "--inline-token" => inline_token = true,
                     "--force" => force = true,
                     "--dry-run" => dry_run = true,
+                    "--propose" => propose = true,
+                    "--why" => propose_why = Some(it.next().ok_or_else(|| CptError::usage(usage))?),
                     "--destination" => destination = Some(it.next().ok_or_else(|| CptError::usage(usage))?),
                     "--role" => role = Some(it.next().ok_or_else(|| CptError::usage(usage))?),
                     "--mode" => mode = it.next().ok_or_else(|| CptError::usage(usage))?.parse().map_err(CptError::usage)?,
@@ -1376,6 +1386,25 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 }
             }
             let destination = destination.ok_or_else(|| CptError::usage(usage))?;
+            if propose && dry_run {
+                return Err(CptError::usage("--propose already validates without issuing anything; do not pass --dry-run too"));
+            }
+            if propose && client.is_none() {
+                return Err(CptError::usage(
+                    "--propose requires --client <id>: without one the applied grant's token would have to be shown in the queue answer",
+                ));
+            }
+            if propose {
+                let why = propose_why.ok_or_else(|| CptError::usage("--propose requires --why <one line>"))?;
+                cpt::name::text_check("why", why, 500).map_err(CptError::usage)?;
+            } else if propose_why.is_some() {
+                return Err(CptError::usage("--why requires --propose"));
+            }
+            if dry_run || propose {
+                outside_delegated_authority(if dry_run { "cpt mcp grant --dry-run" } else { "cpt mcp grant --propose" }, env_session.as_deref())?;
+            } else {
+                people_only("cpt mcp grant", env_session.as_deref())?;
+            }
             if install_skill_flag && client.is_none() {
                 return Err(CptError::usage("--install-skill requires --client <id> (or use: cpt mcp install-skill <client|--all>)"));
             }
@@ -1391,223 +1420,50 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             if force && !install_skill_flag {
                 return Err(CptError::usage("--force requires --install-skill"));
             }
-            let client_spec = match client {
-                Some(id) => Some(cpt_adapter::external_clients::find_client(id).ok_or_else(|| {
-                    let ids: Vec<&str> = cpt_adapter::external_clients::clients().iter().map(|c| c.id).collect();
-                    CptError::usage(format!("unknown client {id:?}; expected one of: {}", ids.join(", ")))
-                })?),
-                None => None,
-            };
-            let host = if client_spec.is_some() { Some(cpt::external_setup::host_paths()?) } else { None };
-            let root = root_of(None, &cwd)?;
-            let state = state_folder()?;
-            let id = cpt::CompartmentId::new(compartment)?;
-            let path_env = std::env::var_os("PATH");
-            let place = match (client_spec, host.as_ref()) {
-                (Some(spec), Some(host)) => Some(cpt::external_setup::Place { spec, host, state: &state, server_name, path_env: path_env.as_deref() }),
-                _ => None,
-            };
-            let planned = place.as_ref().map(|at| cpt::external_setup::validate_mcp_target(at, &id)).transpose()?;
-            let skill_preview = match place.as_ref().filter(|_| install_skill_flag) {
-                Some(at) => Some(cpt::external_setup::install_skill(at.spec, at.host, &state, force, true)?),
-                None => None,
-            };
-            let (canon_root, label) = cpt::external::validate_grant(&root, &id, destination, role, hours)?;
-            let by = cpt::work::actor(true, None);
-            let direct_egress = Some(cpt::external::check_destination(&canon_root, &label, role, destination, &cpt::Origin::new()).is_ok());
-            // A name the label allows that does not resolve blocks delegate and guide, even
-            // when direct egress to the destination works: say so when the grant is issued.
-            let blocked = config_dir().and_then(|config| match cpt::connect::Connections::load(&config) {
-                Ok(connections) => connections.blocked(&label),
-                // The load error can quote config lines; name the file instead.
-                Err(_) => Some(
-                    "connections.toml cannot be loaded: delegate and cpt guide will fail until it is fixed (cpt connections list shows the error locally)"
-                        .to_owned(),
-                ),
-            });
-            let note = match (direct_egress, mode) {
-                (Some(false), cpt::external::Mode::Tools) => Some(format!(
-                    "compartment '{id}' does not allow direct egress to '{destination}', and --mode tools omits delegate; add '{destination}' to allow or reissue with --mode both/delegate"
-                )),
-                (Some(false), _) if blocked.is_some() => {
-                    Some(format!("direct tool egress to '{destination}' is currently refused by compartment '{id}'"))
-                }
-                (Some(false), _) => Some(format!(
-                    "direct tool egress to '{destination}' is currently refused by compartment '{id}'; Bridge 1 (delegate) can still run tasks inside cpt"
-                )),
-                _ => None,
-            };
-            let note = match (note, blocked) {
-                (Some(n), Some(b)) => Some(format!("{n}; {b}")),
-                (n, b) => n.or(b),
-            };
-            let exe = std::env::current_exe().map_err(|e| format!("cannot find the cpt binary: {e}"))?;
-            let storage = if client_spec.is_none() || inline_token {
+            let storage = if client.is_none() || inline_token {
                 cpt::external::TokenStorage::Inline
             } else {
                 explicit_storage.unwrap_or(cpt::external::TokenStorage::GrantFile)
             };
-            let token_storage = storage.as_str();
-            if storage == cpt::external::TokenStorage::Keychain {
-                cpt::external::keyring_backend()?;
-            }
-            // The client starts cpt from a folder of its own, so these are absolute.
-            let mut env_map = std::collections::BTreeMap::new();
-            for (key, dir) in [("CPT_CONFIG_DIR", config_dir()), ("CPT_STATE_DIR", Some(state.clone()))] {
-                if let (true, Some(dir)) = (std::env::var_os(key).is_some_and(|v| !v.is_empty()), dir) {
-                    env_map.insert(key.to_owned(), dir.display().to_string());
-                }
-            }
-            for key in ["CPT_SECRET_BACKEND", "CPT_FILE_SECRETS"] {
-                if let Some(val) = std::env::var(key).ok().filter(|v| !v.is_empty()) {
-                    env_map.insert(key.to_owned(), val);
-                }
-            }
-            let mut mcp_args = vec!["mcp".to_owned(), "--external".to_owned()];
-            if profile != cpt::external::Profile::Full {
-                mcp_args.push("--profile".to_owned());
-                mcp_args.push(profile.as_str().to_owned());
-            }
+            let root = root_of(None, &cwd)?;
+            let state = state_folder()?;
+            let request = cpt::external_setup_plan::GrantSetupRequest {
+                compartment: compartment.to_string(),
+                destination: destination.to_string(),
+                role: role.map(str::to_owned),
+                mode,
+                profile,
+                hours,
+                client: client.map(str::to_owned),
+                server_name: server_name.to_string(),
+                token_storage: storage,
+                install_skill: install_skill_flag,
+                force,
+            };
+            let prepared = cpt::external_setup_plan::prepare(request, &root, &state, config_dir().as_deref())?;
             if dry_run {
-                let mut env_preview = env_map;
-                match storage {
-                    cpt::external::TokenStorage::GrantFile => {
-                        env_preview.insert(cpt::external::FILE_ENV.to_owned(), state.join("external-grants/<grant>.token").display().to_string())
-                    }
-                    cpt::external::TokenStorage::Keychain => env_preview.insert(cpt::external::KEYRING_ENV.to_owned(), "<grant>".to_owned()),
-                    cpt::external::TokenStorage::Inline => env_preview.insert(cpt::external::ENV.to_owned(), "<redacted-dry-run>".to_owned()),
-                };
-                let now_u64 = u64::try_from(cpt::clock::now_unix()).unwrap_or(0);
-                print_json(
-                    "cpt.mcp-grant/1",
-                    &json!({
-                        "grant": "dry-run",
-                        "token": "<redacted-dry-run>",
-                        "dry_run": true,
-                        "token_storage": token_storage,
-                        "grant_file": serde_json::Value::Null,
-                        "install_method": serde_json::Value::Null,
-                        "compartment": id,
-                        "destination": destination,
-                        "role": role,
-                        "mode": mode.as_str(),
-                        "profile": profile.as_str(),
-                        "root": canon_root,
-                        "expires": now_u64 + hours * 3600,
-                        "direct_egress_allowed": direct_egress,
-                        "note": note,
-                        "client": client_spec.map(|c| c.id),
-                        "server_name": client_spec.map(|_| server_name),
-                        "installed_config": planned.as_ref().map(|p| &p.path),
-                        "replaced_grant": planned.as_ref().and_then(|p| p.replaces.as_ref()),
-                        "installed_skill": skill_preview,
-                        "mcp_config": {
-                            "command": exe,
-                            "args": mcp_args,
-                            "env": env_preview,
-                        },
-                    }),
-                );
+                print_json("cpt.mcp-grant/1", &prepared.dry_run_json());
                 return Ok(ExitCode::SUCCESS);
             }
-            let (g, token) = cpt::external::grant(&canon_root, &state, &id, destination, role, mode, hours, &by)?;
-            // Everything after the grant, or nothing: on a failure the client's config goes back
-            // and the grant ends, so no access is left that the person was not told of.
-            let mut installed: Option<cpt::external_setup::Installed> = None;
-            let set_up = (|| -> Result<_, CptError> {
-                let grant_file = match storage {
-                    cpt::external::TokenStorage::GrantFile => {
-                        let p = cpt::external::write_token_file(&state, &g.id, &token)?;
-                        env_map.insert(cpt::external::FILE_ENV.to_owned(), p.display().to_string());
-                        Some(p)
-                    }
-                    cpt::external::TokenStorage::Keychain => {
-                        env_map.insert(cpt::external::KEYRING_ENV.to_owned(), cpt::external::write_token_keyring(&state, &g.id, &token)?);
-                        None
-                    }
-                    cpt::external::TokenStorage::Inline => {
-                        env_map.insert(cpt::external::ENV.to_owned(), token.clone());
-                        None
-                    }
-                };
-                let Some(at) = &place else { return Ok((grant_file, None)) };
-                let done = installed.insert(cpt::external_setup::install_mcp(at, &id, &exe.to_string_lossy(), &mcp_args, &env_map)?);
-                let skill = if install_skill_flag { Some(cpt::external_setup::install_skill(at.spec, at.host, &state, force, false)?) } else { None };
-                cpt::audit::append(
-                    &canon_root,
-                    &json!({
-                        "tool": "cpt mcp",
-                        "access": "person",
-                        "event": "external-client-install",
-                        "grant": g.id,
-                        "replaces": done.replaces,
-                        "client": at.spec.id,
-                        "server_name": server_name,
-                        "token_storage": token_storage,
-                        "install_method": done.method,
-                        "config_path": done.path,
-                        "skill_status": skill.as_ref().map(|r| r.status),
-                        "by": by,
-                        "allowed": true,
-                    }),
+            if propose {
+                let payload = prepared.proposal_payload()?;
+                let proposed_by = if person(env_session.as_deref()) { cpt::work::actor(true, None) } else { "program".to_owned() };
+                let p = cpt::proposal::propose_mcp(
+                    prepared.root(),
+                    &state,
+                    prepared.compartment(),
+                    &payload,
+                    propose_why.expect("checked above"),
+                    &proposed_by,
+                    cpt::clock::now_unix(),
                 )?;
-                if let Some(old) = &done.replaces {
-                    cpt::external::revoke(None, &state, old, &by)?;
-                }
-                Ok((grant_file, skill))
-            })();
-            let (grant_file, installed_skill) = match set_up {
-                Ok(x) => x,
-                Err(e) => {
-                    let mut left: Vec<String> = Vec::new();
-                    if let Err(x) = cpt::external::revoke(Some(&canon_root), &state, &g.id, &by) {
-                        left.push(format!("grant {} may still be live (cpt mcp revoke {}): {x}", g.id, g.id));
-                    }
-                    if let (Some(at), Some(done)) = (&place, &installed) {
-                        if let Err(x) = cpt::external_setup::undo_mcp(at, done) {
-                            left.push(format!("the client's config still has the entry: {x}"));
-                        }
-                    }
-                    return Err(if left.is_empty() { e } else { format!("{e}; {}", left.join("; ")).into() });
-                }
-            };
-            // A token that is already where the client reads it is not shown.
-            let shown_token = if place.is_some() {
-                env_map.entry(cpt::external::ENV.to_owned()).and_modify(|v| *v = STORED_TOKEN.to_owned());
-                STORED_TOKEN
-            } else {
-                token.as_str()
-            };
-            print_json(
-                "cpt.mcp-grant/1",
-                &json!({
-                    "grant": g.id,
-                    "token": shown_token,
-                    "dry_run": false,
-                    "token_storage": token_storage,
-                    "grant_file": grant_file,
-                    "install_method": installed.as_ref().map(|d| d.method),
-                    "compartment": g.compartment,
-                    "destination": g.destination,
-                    "role": g.role,
-                    "mode": g.mode.as_str(),
-                    "profile": profile.as_str(),
-                    "root": g.root,
-                    "expires": g.expires,
-                    "direct_egress_allowed": direct_egress,
-                    "note": note,
-                    "client": client_spec.map(|c| c.id),
-                    "server_name": client_spec.map(|_| server_name),
-                    "installed_config": installed.as_ref().map(|d| &d.path),
-                    "replaced_grant": installed.as_ref().and_then(|d| d.replaces.as_ref()),
-                    "installed_skill": installed_skill,
-                    "mcp_config": {
-                        "command": exe,
-                        "args": mcp_args,
-                        "env": env_map,
-                    },
-                }),
-            );
+                cpt::queue::sync(prepared.root(), &state, cpt::clock::now_unix())?;
+                print_json("cpt.proposal/1", &serde_json::to_value(&p).map_err(|e| format!("the proposal cannot be written as JSON: {e}"))?);
+                return Ok(ExitCode::SUCCESS);
+            }
+            let by = cpt::work::actor(true, None);
+            let out = cpt::external_setup_plan::execute(&prepared, &state, &by, None)?;
+            print_json("cpt.mcp-grant/1", &out);
             Ok(ExitCode::SUCCESS)
         }
         ["mcp", "revoke", "--all"] => {
@@ -1619,10 +1475,10 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Ok(ExitCode::SUCCESS)
         }
         ["mcp", "revoke", "--compartment", c] => {
-            people_only("cpt mcp revoke", env_session.as_deref())?;
             let state = state_folder()?;
             let id = cpt::CompartmentId::new(c)?;
-            let by = cpt::work::actor(true, None);
+            let subject = format!("external-mcp-compartment:{id}");
+            let by = external_revoker("cpt mcp revoke --compartment", id.as_str(), &subject, None, env_session.as_deref(), &cwd)?;
             let ids = cpt::external::revoke_matching(find_root(&cwd).as_deref(), &state, Some(&id), &by)?;
             print_json(
                 "cpt.mcp-revoke/1",
@@ -1631,9 +1487,12 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Ok(ExitCode::SUCCESS)
         }
         ["mcp", "revoke", id] => {
-            people_only("cpt mcp revoke", env_session.as_deref())?;
             let state = state_folder()?;
-            let by = cpt::work::actor(true, None);
+            let stored = cpt::external::stored(&state, id);
+            let compartment = stored.as_ref().map(|g| g.compartment.to_string()).unwrap_or_else(|| "*".to_owned());
+            let destination = stored.as_ref().map(|g| g.destination.clone());
+            let subject = format!("external-mcp-grant:{id}");
+            let by = external_revoker("cpt mcp revoke", &compartment, &subject, destination.as_deref(), env_session.as_deref(), &cwd)?;
             let gone = cpt::external::revoke(find_root(&cwd).as_deref(), &state, id, &by)?;
             print_json("cpt.mcp-revoke/1", &json!({ "grant": id, "revoked": gone }));
             Ok(ExitCode::SUCCESS)
@@ -1860,6 +1719,49 @@ fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), CptError> 
     Ok(())
 }
 
+/// Who revokes external MCP grants: the person, or a program outside sessions under an
+/// `external` rule. A process carrying an external grant never uses one grant's authority
+/// to decide the fate of grants.
+fn external_revoker(
+    what: &str,
+    compartment: &str,
+    subject: &str,
+    destination: Option<&str>,
+    env_session: Option<&str>,
+    cwd: &Path,
+) -> Result<String, CptError> {
+    if cpt::external::has_env() {
+        return Err(CptError::people_only(format!("{what} is not for an external MCP grant")));
+    }
+    let root = find_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let a = cpt::autonomy::Ask { decision: "external", compartment, subject, what: "revoke", to: destination, ..Default::default() };
+    let (by, _) = person_or_rule(what, &a, env_session, &root, None)?;
+    Ok(by)
+}
+
+/// A non-executing preview or proposal an operator program may run: outside every session,
+/// and never with an external-client grant. Unlike a person's operation it needs no terminal
+/// or console; unlike execution it neither issues a grant nor installs client state.
+fn outside_delegated_authority(what: &str, env_session: Option<&str>) -> Result<(), CptError> {
+    if cpt::external::has_env() {
+        return Err(CptError::people_only(format!("{what} is not for an external MCP grant")));
+    }
+    let evidence = if env_session.is_some() { SessionEvidence::Inside("variables") } else { session_evidence() };
+    if matches!(evidence, SessionEvidence::Outside) {
+        return Ok(());
+    }
+    if let SessionEvidence::Indeterminate(why) = evidence {
+        let why = match why {
+            "launches" => "the tree's launches cannot be read",
+            _ => "the parent processes cannot all be read",
+        };
+        return Err(CptError::people_only(format!(
+            "cpt cannot tell whether this process runs inside a session ({why}), so it is treated as one: {what} is not for a session"
+        )));
+    }
+    Err(CptError::people_only(format!("{what} is not for a session")))
+}
+
 fn people_only(what: &str, env_session: Option<&str>) -> Result<(), CptError> {
     if cpt::external::has_env() {
         return Err(CptError::people_only(format!("{what} is for a person at a terminal, outside external MCP grants and cpt run")));
@@ -1879,9 +1781,6 @@ fn people_only(what: &str, env_session: Option<&str>) -> Result<(), CptError> {
     }
     Err(CptError::people_only(format!("{what} is for a person at a terminal, outside cpt run")))
 }
-
-/// Shown in place of a grant's token once it is stored for the client.
-const STORED_TOKEN: &str = "<stored-for-the-client>";
 
 /// The box for agents' checks, chosen by the operator.
 fn box_kind() -> Result<cpt::platform::BoxKind, CptError> {

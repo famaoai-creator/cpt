@@ -74,10 +74,25 @@ fn grant_lifecycle_and_live_revocation() {
     let s = server(&t, &token);
 
     let names = tool_names(&s);
-    for expected in ["scope_status", "do_plan", "delegate", "read", "list", "search", "inspect", "decisions", "work_open", "act_request"] {
+    for expected in [
+        "scope_status",
+        "do_plan",
+        "delegate",
+        "read",
+        "list",
+        "search",
+        "inspect",
+        "decisions",
+        "work_open",
+        "act_request",
+        "propose_autonomy",
+        "propose_mcp_setup",
+        "propose_label_change",
+        "propose_extension_grant",
+    ] {
         assert!(names.iter().any(|n| n == expected), "missing {expected} in {names:?}");
     }
-    for forbidden in ["shell", "terminal_start", "talk_send", "propose_label_change", "propose_extension_grant"] {
+    for forbidden in ["shell", "terminal_start", "talk_send"] {
         assert!(!names.iter().any(|n| n == forbidden), "forbidden {forbidden} exposed in {names:?}");
     }
 
@@ -685,6 +700,70 @@ fn onboarding_cli_manages_json_toml_dedup_user_edits_and_permissions() {
     assert!(cpt::external::list(&state).is_empty());
     assert!(!home.join(".gemini/config/skills/cpt/SKILL.md").exists());
 
+    // 2b. An operator program may propose the same validated setup; applying it is still the
+    // person's one word, and a proposal whose pinned client config changed is not applied.
+    let original_agy_cfg = fs::read_to_string(&agy_cfg).unwrap();
+    let propose = |name: &str, why: &str| -> Value {
+        let out =
+            run_cpt(&["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--server-name", name, "--install-skill", "--propose", "--why", why]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        validate_schema("cpt.proposal-1.schema.json", &v);
+        assert_eq!(v["what"], "mcp");
+        assert!(!v["text"].as_str().unwrap().contains("secret"), "{v}");
+        v
+    };
+    let happy = propose("cpt-proposed", "try the scoped bridge");
+    let stale = propose("cpt-stale", "a stale comparison");
+    assert_eq!(fs::read_to_string(&agy_cfg).unwrap(), original_agy_cfg, "proposing writes no client config");
+    assert!(cpt::external::list(&state).is_empty(), "proposing issues no grant");
+    assert!(!home.join(".gemini/config/skills/cpt/SKILL.md").exists(), "proposing installs no skill");
+
+    let queue_item = |proposal: &Value| -> String {
+        let out = run_cpt(&["queue"]);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let q: Value = serde_json::from_slice(&out.stdout).unwrap();
+        q["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["subject"] == format!("proposal:{}", proposal["id"].as_str().unwrap()))
+            .unwrap_or_else(|| panic!("proposal {} is not queued: {q}", proposal["id"].as_str().unwrap()))["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let happy_q = queue_item(&happy);
+    let stale_q = queue_item(&stale);
+
+    let out = run_cpt(&["queue", "answer", &happy_q, "apply"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.queue-answer-1.schema.json", &answer);
+    let applied = &answer["done"];
+    assert_eq!(applied["client"], "antigravity", "{answer}");
+    assert_eq!(applied["server_name"], "cpt-proposed", "{answer}");
+    assert_eq!(applied["token"], cpt::external_setup_plan::STORED_TOKEN, "{answer}");
+    assert_eq!(applied["installed_skill"]["status"], "installed", "{answer}");
+    let applied_cfg: Value = serde_json::from_str(&fs::read_to_string(&agy_cfg).unwrap()).unwrap();
+    assert!(applied_cfg["mcpServers"]["cpt-proposed"].is_object(), "{applied_cfg}");
+    assert!(home.join(".gemini/config/skills/cpt/SKILL.md").is_file());
+    assert_eq!(cpt::external::list(&state).len(), 1);
+
+    // The other proposal was written against the config before cpt-proposed appeared.
+    let out = run_cpt(&["queue", "answer", &stale_q, "apply"]);
+    assert!(!out.status.success(), "a stale MCP setup proposal unexpectedly applied: {}", String::from_utf8_lossy(&out.stdout));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("changed since it was proposed"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(cpt::external::list(&state).len(), 1, "the stale proposal issued no grant");
+    assert!(serde_json::from_str::<Value>(&fs::read_to_string(&agy_cfg).unwrap()).unwrap()["mcpServers"].get("cpt-stale").is_none());
+
+    // Clean up the proposal-installed entry before the direct grant below.
+    let out = run_cpt(&["mcp", "uninstall", "agy", "--server-name", "cpt-proposed", "--remove-skill"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(serde_json::from_str::<Value>(&fs::read_to_string(&agy_cfg).unwrap()).unwrap(), serde_json::from_str::<Value>(&original_agy_cfg).unwrap());
+    assert!(cpt::external::list(&state).is_empty());
+    assert!(!home.join(".gemini/config/skills/cpt/SKILL.md").exists());
+
     // 3. Grant + install into Antigravity JSON (secret-free CPT_EXTERNAL_GRANT_FILE by default, 0600, preserves unrelated keys, installs skill).
     let out = run_cpt(&["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--install-skill"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -890,7 +969,195 @@ fn dry_run_validates_like_live_grant_and_rejects_misused_flags() {
     assert!(!run(&["mcp", "grant", "dev", "--destination", "agy", "--inline-token"]).status.success());
     assert!(!run(&["mcp", "grant", "dev", "--destination", "agy", "--server-name", "alt"]).status.success());
     assert!(!run(&["mcp", "grant", "dev", "--destination", "agy", "--force"]).status.success());
+    let out = run(&["mcp", "grant", "dev", "--destination", "agy", "--propose", "--why", "no client"]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("--propose requires --client"), "{}", String::from_utf8_lossy(&out.stderr));
+    let out = run(&["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--dry-run", "--propose", "--why", "both"]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("do not pass --dry-run"), "{}", String::from_utf8_lossy(&out.stderr));
     assert!(cpt::external::list(&t.state).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn dry_run_previews_do_not_need_a_person_but_sessions_and_external_grants_do_not_run_them() {
+    let t = setup_tree();
+    let home = t.base.join("mock-home-preview");
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    let base = |cmd: &mut std::process::Command| {
+        cmd.env("HOME", &home).env("PATH", "/usr/bin:/bin").stdin(Stdio::null());
+    };
+
+    // An operator program outside every session may inspect the exact result first.
+    let mut cmd = t.cpt("");
+    cmd.args(["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--install-skill", "--dry-run"]);
+    base(&mut cmd);
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let dry: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(dry["dry_run"], true);
+    assert_eq!(dry["token"], "<redacted-dry-run>");
+    assert!(cpt::external::list(&t.state).is_empty());
+    assert!(!home.join(".gemini/config/skills/cpt/SKILL.md").exists());
+
+    let mut cmd = t.cpt("");
+    cmd.args(["mcp", "install-skill", "agy", "--dry-run"]);
+    base(&mut cmd);
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!home.join(".gemini/config/skills/cpt/SKILL.md").exists());
+
+    // The same program may queue an inert candidate, but still cannot issue or install it.
+    let mut cmd = t.cpt("");
+    cmd.args(["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--propose", "--why", "try the scoped bridge"]);
+    base(&mut cmd);
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let proposal: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.proposal-1.schema.json", &proposal);
+    let payload: Value = serde_json::from_str(proposal["text"].as_str().unwrap()).unwrap();
+    validate_schema("cpt.mcp-setup-1.schema.json", &payload);
+    assert_eq!(proposal["what"], "mcp");
+    assert_eq!(proposal["by"], "program");
+    assert!(cpt::external::list(&t.state).is_empty());
+    assert!(!home.join(".gemini/config/mcp_config.json").exists());
+
+    // The program that proposed it still cannot apply it.
+    let mut cmd = t.cpt("");
+    cmd.args(["queue"]);
+    base(&mut cmd);
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let queue: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qid =
+        queue["items"].as_array().unwrap().iter().find(|x| x["subject"] == format!("proposal:{}", proposal["id"].as_str().unwrap())).expect("proposal queued")
+            ["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+    let mut cmd = t.cpt("");
+    cmd.args(["queue", "answer", &qid, "apply"]);
+    base(&mut cmd);
+    let out = cmd.output().unwrap();
+    assert!(!out.status.success(), "a program unexpectedly applied an MCP setup proposal");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("for a person at a terminal"), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(cpt::external::list(&t.state).is_empty());
+    assert!(!home.join(".gemini/config/mcp_config.json").exists());
+
+    // Nor can a person answering on a channel, where anyone who can write there could answer.
+    let err = cpt::proposal::decide(&t.root, &t.state, &t.config, proposal["id"].as_str().unwrap(), "apply", "person:me@dev/slack", &|_| true).unwrap_err();
+    assert!(err.contains("not on a channel"), "{err}");
+    assert!(cpt::external::list(&t.state).is_empty());
+    assert!(!home.join(".gemini/config/mcp_config.json").exists());
+
+    let mut cmd = t.cpt("");
+    cmd.args(["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--why", "mistaken flag"]);
+    base(&mut cmd);
+    let out = cmd.output().unwrap();
+    assert!(!out.status.success(), "--why without --propose unexpectedly succeeded");
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--why requires --propose"), "{}", String::from_utf8_lossy(&out.stderr));
+
+    // The real operations still need the person's terminal or console.
+    for args in [&["mcp", "grant", "dev", "--destination", "agy"][..], &["mcp", "install-skill", "agy"][..]] {
+        let mut cmd = t.cpt("");
+        cmd.args(args);
+        base(&mut cmd);
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "{args:?} unexpectedly succeeded");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("people_only"), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    // A session may not use the previews as a way to inspect or prepare client authority.
+    for args in [
+        &["mcp", "grant", "dev", "--destination", "agy", "--dry-run"][..],
+        &["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--propose", "--why", "x"][..],
+        &["mcp", "install-skill", "agy", "--dry-run"][..],
+    ] {
+        let mut cmd = t.cpt("");
+        cmd.args(args).env("CPT_SESSION", "dev");
+        base(&mut cmd);
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "{args:?} unexpectedly succeeded in a session");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("not for a session"), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    // Nor may a process carrying an external-client grant.
+    for var in [cpt::external::ENV, cpt::external::FILE_ENV, cpt::external::KEYRING_ENV] {
+        let mut cmd = t.cpt("");
+        cmd.args(["mcp", "grant", "dev", "--destination", "agy", "--dry-run"]).env(var, "e-abcdef.secret");
+        base(&mut cmd);
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success(), "{var} unexpectedly allowed a dry-run");
+        assert!(String::from_utf8_lossy(&out.stderr).contains("not for an external MCP grant"), "{var}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_mcp_proposal_application_rolls_back_and_can_be_answered_again() {
+    let t = setup_tree();
+    let home = t.base.join("mock-home-proposal-rollback");
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    let agy_cfg = home.join(".gemini/config/mcp_config.json");
+    let original_cfg = r#"{"mcpServers":{"other":{"command":"echo","args":[]}},"extra":true}"#;
+    fs::write(&agy_cfg, original_cfg).unwrap();
+    // `skills` is a file, so writing the skill fails after the client entry is written.
+    let blocked_skills = home.join(".gemini/config/skills");
+    fs::write(&blocked_skills, "not a directory").unwrap();
+    let console = tree::console_grant(&t.state, &t.root);
+    let run_cpt = |args: &[&str]| -> std::process::Output {
+        t.cpt("")
+            .args(args)
+            .env("HOME", &home)
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env("CPT_STATE_DIR", &t.state)
+            .env("CPT_CONSOLE_GRANT", &console)
+            .env("PATH", "/usr/bin:/bin")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+
+    let out = run_cpt(&[
+        "mcp",
+        "grant",
+        "dev",
+        "--destination",
+        "agy",
+        "--client",
+        "agy",
+        "--server-name",
+        "cpt-rollback",
+        "--install-skill",
+        "--propose",
+        "--why",
+        "try the scoped bridge",
+    ]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let proposal: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let out = run_cpt(&["queue"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let q: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let qid =
+        q["items"].as_array().unwrap().iter().find(|x| x["subject"] == format!("proposal:{}", proposal["id"].as_str().unwrap())).expect("proposal queued")
+            ["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+    let out = run_cpt(&["queue", "answer", &qid, "apply"]);
+    assert!(!out.status.success(), "the obstructed skill install unexpectedly succeeded: {}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(cpt::external::list(&t.state).len(), 0, "the half-issued grant is rolled back");
+    assert_eq!(fs::read_to_string(&agy_cfg).unwrap(), original_cfg, "the half-written client entry is rolled back");
+    assert!(!home.join(".gemini/config/skills/cpt/SKILL.md").exists());
+    assert_eq!(cpt::proposal::waiting(&t.state).unwrap().len(), 1, "a failed application is not marked applied");
+
+    // With the host obstruction removed, the same still-current proposal can be applied.
+    fs::remove_file(&blocked_skills).unwrap();
+    let out = run_cpt(&["queue", "answer", &qid, "apply"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(cpt::external::list(&t.state).len(), 1);
+    let applied_cfg: Value = serde_json::from_str(&fs::read_to_string(&agy_cfg).unwrap()).unwrap();
+    assert!(applied_cfg["mcpServers"]["cpt-rollback"].is_object(), "{applied_cfg}");
+    assert!(home.join(".gemini/config/skills/cpt/SKILL.md").is_file());
 }
 
 #[cfg(unix)]
@@ -953,6 +1220,148 @@ fn batch_install_skill_dry_run_dedups_and_rejects_symlinks() {
     let cj: Value = serde_json::from_slice(&c_out.stdout).unwrap();
     let agy_st = cj["clients"].as_array().unwrap().iter().find(|c| c["id"] == "antigravity").unwrap();
     assert_eq!(agy_st["skill_status"], "symlink_refused");
+}
+
+#[test]
+fn external_proposals_wait_for_the_person_and_change_nothing_by_themselves() {
+    let t = setup_tree();
+    fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    // Autonomy rules are a proposal, never an immediate delegation.
+    let rules = "[[rule]]\ndecision = \"external\"\ncompartment = \"dev\"\nwhat = [\"revoke\"]\nto = [\"agy\"]\nmode = \"shadow\"\n";
+    let (ok, text) = call(&s, "propose_autonomy", json!({ "rules": rules, "why": "revoke a stale client" }));
+    assert!(ok, "{text}");
+    assert!(text.contains("waits in the person's queue"), "{text}");
+    assert_eq!(fs::read_to_string(t.config.join("autonomy.toml")).unwrap(), "owner = \"P\"\n");
+
+    // A label proposal is locked to the grant's compartment and stays inert.
+    let before = fs::read_to_string(t.root.join("dev/.label.toml")).unwrap();
+    let wider = format!("{before}\n[role.proposed]\nllms = [\"agy\"]\nwrite = []\nshell = false\n");
+    let (ok, text) = call(&s, "propose_label_change", json!({ "text": wider, "why": "a read-only helper" }));
+    assert!(ok, "{text}");
+    assert_eq!(fs::read_to_string(t.root.join("dev/.label.toml")).unwrap(), before);
+
+    // An extension registration is validated and scoped, but inactive until applied.
+    let ext =
+        "endpoint = \"https://only-in-the-body.example\"\n\n[[grants]]\nevent = \"weekly\"\nstart_unix = 100\nend_unix = 200\n\n[cpt]\nscopes = [\"dev\"]\n";
+    let (ok, text) = call(&s, "propose_extension_grant", json!({ "name": "recorder", "text": ext, "why": "meeting" }));
+    assert!(ok, "{text}");
+    assert!(!t.config.join("ext/recorder.toml").exists());
+    let (ok, text) =
+        call(&s, "propose_extension_grant", json!({ "name": "recorder", "text": ext.replace("[\"dev\"]", "[\"open-co\"]"), "why": "wrong scope" }));
+    assert!(!ok && text.contains("alone"), "{text}");
+    let (ok, text) = call(&s, "propose_autonomy", json!({ "rules": "[[rule]]\ndecision = \"policy\"\ncompartment = \"dev\"\n", "why": "take over" }));
+    assert!(!ok && text.contains("never delegated"), "{text}");
+    let (ok, text) = call(&s, "propose_autonomy", json!({ "rules": rules, "why": "not\n one line" }));
+    assert!(!ok && text.contains("one line"), "{text}");
+    for rules in [
+        "[[rule]]\ndecision = \"accept\"\ncompartment = \"open-co\"\n",
+        "[[rule]]\ndecision = \"accept\"\ncompartment = \"*\"\n",
+        "[[rule]]\ndecision = \"accept\"\n",
+    ] {
+        let (ok, text) = call(&s, "propose_autonomy", json!({ "rules": rules, "why": "too wide" }));
+        assert!(!ok && text.contains("alone"), "{rules}: {text}");
+    }
+    let (ok, text) = call(&s, "propose_mcp_setup", json!({ "destination": "agy", "client": "agy", "force": true, "why": "misused force" }));
+    assert!(!ok && text.contains("--force requires --install-skill"), "{text}");
+
+    // The queue holds the three proposals; the person applies the policy one with one word.
+    let qs = cpt::queue::sync(&t.root, &t.state, 2).unwrap();
+    assert_eq!(qs.iter().filter(|q| q.subject.starts_with("proposal:")).count(), 3, "{qs:?}");
+    let q = qs.iter().find(|q| q.decision.as_str() == "policy").expect("policy proposal waits");
+    cpt::queue::answer(&t.root, &t.state, &t.config, &q.id, "apply", "", "person:test", "terminal", 3).unwrap();
+    let written = fs::read_to_string(t.config.join("autonomy.toml")).unwrap();
+    assert!(written.contains("decision = \"external\"") && written.contains("to = [\"agy\"]"), "{written}");
+
+    // Refused and accepted attempts never carry the proposed text into the audit log.
+    let log = serde_json::to_string(&cpt::audit::read(&t.root, None, None).unwrap()).unwrap();
+    assert!(!log.contains("take over") && !log.contains("scopes ="), "proposal contents stay out of the audit log: {log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn external_mcp_propose_mcp_setup_waits_for_the_person_without_writing_the_client() {
+    let t = setup_tree();
+    let home = t.base.join("mock-home-propose-tool");
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+
+    let mut cmd = t.cpt("");
+    cmd.args(["mcp", "--external"])
+        .env("HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .env(cpt::external::ENV, &token)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    for (id, why) in [(0, "not\n one line"), (1, "try the scoped bridge")] {
+        writeln!(
+            child.stdin.as_mut().unwrap(),
+            "{}",
+            json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "tools/call",
+                "params": {
+                    "name": "propose_mcp_setup",
+                    "arguments": {
+                        "destination": "agy",
+                        "client": "agy",
+                        "server_name": "cpt-tool-proposed",
+                        "install_skill": true,
+                        "why": why
+                    }
+                }
+            })
+        )
+        .unwrap();
+    }
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 2, "{}", lines.join("\n"));
+    let bad: Value = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(bad["result"]["isError"], true, "{bad}");
+    assert!(bad["result"]["content"][0]["text"].as_str().unwrap_or_default().contains("one line"), "{bad}");
+    let reply: Value = serde_json::from_str(lines[1]).unwrap();
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert!(text.contains("waits in the person's queue"), "{text}");
+
+    // The original grant is still the only one; the client and skill are untouched.
+    assert_eq!(cpt::external::list(&t.state).len(), 1);
+    assert!(!home.join(".gemini/config/mcp_config.json").exists());
+    assert!(!home.join(".gemini/config/skills/cpt/SKILL.md").exists());
+    let waiting = cpt::proposal::waiting(&t.state).unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0].what, cpt::proposal::What::Mcp);
+    assert!(waiting[0].by.starts_with("external:"), "{waiting:?}");
+    assert!(!waiting[0].text.contains(&token), "the proposal never carries a token");
+    let mut wrong: Value = serde_json::from_str(&waiting[0].text).unwrap();
+    wrong["request"]["compartment"] = "company-a".into();
+    let err = cpt::proposal::propose_mcp(&t.root, &t.state, &dev, &wrong.to_string(), "wrong compartment", "program", 1).unwrap_err();
+    assert!(err.contains("not for compartment dev"), "{err}");
+    for i in 1..cpt::proposal::MAX_MCP_WAITING {
+        let mut next: Value = serde_json::from_str(&waiting[0].text).unwrap();
+        next["request"]["server_name"] = format!("cpt-cap-{i}").into();
+        cpt::proposal::propose_mcp(&t.root, &t.state, &dev, &next.to_string(), "cap test", "program", 1).unwrap();
+    }
+    let mut one_more: Value = serde_json::from_str(&waiting[0].text).unwrap();
+    one_more["request"]["server_name"] = "cpt-cap-over".into();
+    let err = cpt::proposal::propose_mcp(&t.root, &t.state, &dev, &one_more.to_string(), "cap test", "program", 1).unwrap_err();
+    assert!(err.contains("external MCP setups") && err.contains("at most"), "{err}");
+    let qs = cpt::queue::sync(&t.root, &t.state, 2).unwrap();
+    let q = qs.iter().find(|q| q.subject == format!("proposal:{}", waiting[0].id)).expect("queued");
+    let title = q.title.own().unwrap_or_default();
+    assert!(title.contains("try the scoped bridge") && title.contains("cpt-tool-proposed") && title.contains("grant_file"), "{title}");
+    assert!(title.contains("cpt binary:") && title.contains("server arguments: mcp --external") && title.contains("client environment:"), "{title}");
 }
 
 #[test]
@@ -1674,8 +2083,8 @@ fn hold_after_resume_stops_every_external_action_but_not_reads() {
     assert_eq!(ready["next_action"]["tool"], "work_deliver");
     let tools = s.handle(&json!({"jsonrpc":"2.0","method":"tools/list","id":1})).unwrap();
     let actions: Vec<_> = tools["result"]["tools"].as_array().unwrap().iter().filter(|t| t["annotations"]["readOnlyHint"] == false).collect();
-    assert_eq!(actions.len(), 14);
-    for name in ["connector_read", "connector_close", "work_write", "flag_knowledge", "propose_knowledge"] {
+    assert_eq!(actions.len(), 18);
+    for name in ["connector_read", "connector_close", "work_write", "flag_knowledge", "propose_knowledge", "propose_autonomy", "propose_mcp_setup"] {
         assert!(actions.iter().any(|t| t["name"] == name));
     }
     for scope in ["compartment:dev", "all"] {
@@ -2610,7 +3019,15 @@ fn tool_profiles_narrow_listed_and_callable_tools() {
     let read_tools = tool_names(&read_s);
     assert!(read_tools.contains(&"read".to_owned()) && read_tools.contains(&"list".to_owned()));
     assert!(!read_tools.contains(&"work_write".to_owned()) && !read_tools.contains(&"delegate".to_owned()));
+    assert!(!read_tools.contains(&"propose_autonomy".to_owned()));
     assert!(!call(&read_s, "work_write", json!({ "path": "work/x.md", "content": "no" })).0);
+
+    let work_s =
+        cpt::mcp::ExternalServer::new(cpt::external::TokenSource::Inline(token.clone()), Some(t.config.clone()), t.state.clone(), cpt::external::Profile::Work);
+    let work_tools = tool_names(&work_s);
+    for proposal_tool in ["propose_autonomy", "propose_mcp_setup", "propose_label_change", "propose_extension_grant"] {
+        assert!(work_tools.contains(&proposal_tool.to_owned()), "work profile missing {proposal_tool}");
+    }
     assert_eq!(work_reply(&read_s, "scope_status", json!({}))["profile"], "read");
 
     let work_s =

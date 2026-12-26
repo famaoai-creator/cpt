@@ -178,10 +178,11 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | move | `cpt matter move <c>/<id> --to <状態>` | `what`（行き先の状態）。宣言の人の辺（`cause = { person = true }`）だけ |
   | decisions | `cpt decisions decide/confirm/reopen/withdraw/correct` | `what`（記録の種類：`decided`、`confirmed`、`reopened`、`withdrawn`、`corrected`） |
   | console | `cpt console revoke <id>` | `what = ["revoke"]`。許可を与える `cpt console grant` は人だけ |
+  | external | `cpt mcp revoke <id>`、`cpt mcp revoke --compartment <c>` | `what = ["revoke"]`（必須）。`to` に外部送信先（destination）を書くと、その宛先の grant だけ。発行（`cpt mcp grant`）と `revoke --all` は人だけ。Cedar の permit には書けません（TOML に書きます。Cedar の forbid は使えます） |
   | publish | `cpt kit publish <dir> --to <索引>` | `what`（必須。公開してよい索引）。公開は取り返せない開示なので、索引を名指ししない規則は決めません。`compartment` は `"*"`。この版では鍵は使えません（成果物は機械の置き場にあり、鍵の読むコンパートメントの中に無いため。鍵を名指す規則は委任できず、人が決めます） |
   | update | `cpt update run <名>`、`cpt kit upgrade <名>` | `what`（必須。入れてよい更新の名前、または更新してよいキットの名前）。`decision` だけの規則は何も委任しません。キットの更新では、判断は何も運ばれる前に、索引の答えたハッシュを名指して行われます |
 
-- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合、答えが来なかった書き込みが行われたか（`cpt act settle` の `made`・`not-made`）は、もとの判断（`label`、`restore`、`send`、`act`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。`publish` は判断そのものがこの扱いです：索引を `what` に名指しした規則だけが決めます（filter と update と同じく）。
+- **後から任せられるようになった操作（`what` の名指し）：** ラベルを広げる、`--replace` の復元、送信の照合、答えが来なかった書き込みが行われたか（`cpt act settle` の `made`・`not-made`）、外部 MCP grant の revoke は、もとの判断（`label`、`restore`、`send`、`act`、`external`）の規則が `what` で名指ししたときだけ決めます。前から書いてあった規則や Cedar の規則が、黙って広がることはありません。`what` の前方一致（`*`）も、これらを名指ししたことになりません。`publish` は判断そのものがこの扱いです：索引を `what` に名指しした規則だけが決めます（filter と update と同じく）。
 - **`what` の書き方：** 操作の名前、すべての `*`、前方一致の `<始め>*`（`matter:company-b/*`）のどれかです。照合は道具の `reads` と同じ一つの実装（`cpt_core::pattern`）です。`*<終わり>`、`**`、途中の `*`、空の名前は、読み込むときに断ります。以前、`*<終わり>` や途中の `*` は `*` の文字を含むその名前だけを指していて、どの操作にも当たりませんでした。今のまま後方一致として読むと規則が黙って広がるため、断ります。操作の名前を並べるか、`<始め>*` で書きます（フィルターの規則の `what` は検出の種類で、これまでどおり名前だけです）。
 
 - **二重の鍵：** share、handover、release、send、act、knowledge、dispatch の規則には `keys = ["checker", "second"]` のように役割を書けます。
@@ -211,12 +212,13 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - cpt の外の行為：契約の締結、OS の管理者権限が要る作業（pkg のインストールなど）。
   - hold の解除、ラベルを広げること、フィルターが止めた内容を通すこと、秘密の値の設定は、規則で任せられます（上の表。それぞれ守りがあります）。マイクとカメラの収録開始も、規則に任せられます。ただし、マイクとカメラは周りの人も写るので、取り込み源を名指しした `capture` の規則だけが始められます。カレンダーで予定された会議の録音は `record` の規則に任せられます（[会議の録音を規則で始める](agenda.md#agenda)）。
   - これ以外は、規則を書けば任せられます。規制業界で人の関与が必須の判断は、統制パック（`forbid`）や Cedar の forbid で任せないように締めます。
-- **人の変更は、AI が案を書き、人が一語で決めます（`cpt label propose`、`cpt autonomy propose`、拡張の許可は `cpt ext propose`、定義は `cpt def propose`）。** ラベルを広げる変更と方針の規則は人のものですが、人がコマンドを打つ必要はありません。定義の案だけは判断 `define` なので、そのコンパートメントの live の `define` 規則も `cpt def apply` で適用できます（[定義](agenda.md)）。
-  - エージェントやプログラムが変更案を書きます。ラベルは新しい全文を `{"text": "...", "why": "..."}`、方針は足す規則を `{"rules": "[[rule]] ...", "why": "..."}` として標準入力で渡します。セッションが案を出せるのは、自分のコンパートメントのラベルだけです。
-  - 案は作るときに検査します（ラベルが読めること、規則を足した方針を cpt が読み込めること）。案は `cpt queue` に `label` または `policy` の判断として並び、変わる設定（`-`/`+`、表の中の設定は `[role.writer] shell = false` のように表の名前つき）、誰の案か、理由を見せます。ラベルを広げる案には、何を広げるか（`WIDENS allow` など）を見出しに出します。
+- **人の変更は、AI が案を書き、人が一語で決めます（`cpt label propose`、`cpt autonomy propose`、拡張の許可は `cpt ext propose`、定義は `cpt def propose`、外部 MCP の設定は `cpt mcp grant --propose` または MCP ツール `propose_mcp_setup`）。** ラベルを広げる変更、方針の規則、外部 MCP の grant は人のものですが、人がエディタで設定を書く必要はありません。定義の案だけは判断 `define` なので、そのコンパートメントの live の `define` 規則も `cpt def apply` で適用できます（[定義](agenda.md)）。
+  - エージェントやプログラムが変更案を書きます。ラベルは新しい全文を `{"text": "...", "why": "..."}`、方針は足す規則を `{"rules": "[[rule]] ...", "why": "..."}` として標準入力で渡します。セッションと外部 MCP の提案ツールが案を出せるのは、自分のコンパートメントに限ったものだけです。方針の案では、どの `[[rule]]` も `compartment = "<そのコンパートメント>"` を名指ししている必要があります。
+  - 案は作るときに検査します（ラベルが読めること、規則を足した方針を cpt が読み込めること）。案は `cpt queue` にその種類の判断として並び、変わる設定（`-`/`+`、表の中の設定は `[role.writer] shell = false` のように表の名前つき）、誰の案か、理由を見せます。ラベルを広げる案には、何を広げるか（`WIDENS allow` など）を見出しに出します。
   - 人に見せきれない大きな案（変わる設定や足す規則が40行を超えるもの）は作れません。分けて出します。見せていない変更を適用しないためです。
-  - 人は `cpt queue answer <q> apply` か `reject` の一語で答えます（端末、コンソール、方針が許すチャンネル）。ただし方針の規則と、ラベルを広げる案は、チャンネルでは適用しません（そのチャンネルに書ける誰もが答えられるため）。端末かコンソールで答えます。cpt が人の名前で変更し、監査ログに `label-changed` や `policy-changed` を残します。
+  - 人は `cpt queue answer <q> apply` か `reject` の一語で答えます（端末、コンソール、方針が許すチャンネル）。ただし方針の規則、ラベルを広げる案、拡張の許可、外部 MCP の設定は、チャンネルでは適用しません（そのチャンネルに書ける誰もが答えられるため）。端末かコンソールで答えます。cpt が人の名前で変更し、監査ログに `label-changed` や `policy-changed` を残します。
   - 規則、エージェント、プログラムの答えでは適用しません。案を書いたあとにラベルや方針が変わっていたら適用せず、案の出し直しを求めます。
+  - 外部 MCP の設定案は、クライアントの設定を書く場合（`--client`）だけ作れます。人の答えを待つものは1つのコンパートメントにつき3件までです。案には token を入れず、検査したコンパートメントのラベル、クライアント設定、skill、パス、環境のスナップショットを持ちます。適用するときにもう一度全部検査し、どれかが変わっていれば断ります。`cpt queue answer <q> apply` で初めて grant を発行し、クライアント設定と skill を書きます。チャンネルや規則では適用できません。適用に失敗した案は開いたままなので、直せる失敗は直して再度答え、変わった案は見送って出し直します。
   - 案は状態フォルダ（`proposals.json`）に置きます。セッションからは読み書きできません。
   - 提案を適用する際は、同じ管理ツリーの監査ログで ID、種類、区画、対象ファイル、拡張名（該当時）、提案者、変更前と提案文の SHA-256 を照合します。
   - 監査記録がない旧版の提案は適用できません。元の内容を確認して再提案し、新しい ID の提案を確認して回答してください。古い提案は `superseded` になり、保留一覧から外れます。変更前の版が変わった場合も同様です。この状態を保存した後は、同じ状態フォルダを使う端末やコンソールも更新版を使ってください。
@@ -224,7 +226,8 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
 ```sh
 echo '{"text":"<新しいラベルの全文>","why":"Gmail を Claude で読むため"}' | cpt label propose company-b
 echo '{"rules":"[[rule]]\ndecision = \"dispatch\"\ncompartment = \"company-b\"\nmode = \"shadow\"","why":"振り分けを任せる"}' | cpt autonomy propose
-cpt queue                       # label / policy の判断として並ぶ
+cpt mcp grant company-b --destination agy --client agy --install-skill --propose --why "外部 AI をつなぐ"
+cpt queue                       # label / policy / mcp の判断として並ぶ
 cpt queue answer <q> apply      # 人の一語で適用（reject で見送り）
 ```
 
@@ -274,7 +277,7 @@ forbid (principal, action, resource) when { context.minute < 480 || context.minu
 
 規則は `autonomy.toml` の `[[rule]]` の代わりに、Cedar の permit でも書けます。両方あれば TOML の規則が先に見られます。`owner` は `autonomy.toml` に書きます（規則があれば必須）。
 
-- **permit が規則：** scope の action が委任する判断（複数可、省略は全部）、resource がコンパートメント（省略はすべてのコンパートメント）、`when` が条件です。
+- **permit が規則：** scope の action が委任する判断（複数可、省略は全部）、resource がコンパートメント（省略はすべてのコンパートメント）、`when` が条件です。`external` の規則は Cedar には書けません（`what = ["revoke"]` を必須にするため TOML に書きます。action を省略した permit も `external` を含むものとして断ります。forbid には使えます）。
 - **注釈：** `@id`、`@mode("shadow"|"live")`（既定は shadow）、`@sample("0.1")`、`@daily("5")`、`@keys("checker,second")`、`@keep_days("30")`、`@reason`。知らない注釈（`@modee` など）は読み込みで断ります。
 - **TOML と同じ必須項目：** release には `@keys`、prune には `@keep_days`。`@keys` は share、handover、release、send、act、answer、knowledge、dispatch だけです。
 - **forbid は人の除外：** 同じファイルの forbid は、パックと同じようにすべての規則にかかります。
