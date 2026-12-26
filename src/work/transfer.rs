@@ -102,6 +102,15 @@ fn inspect(p: &Place, state: &Path, r: &Request) -> Result<Plan, CptError> {
     Ok(Plan { receiver, source, dest, goal, result, reference, proof, answer })
 }
 
+/// Read-only preview of a handoff plan under the sender's acceptance lock.
+pub(crate) fn preview(p: &Place, state: &Path, r: &Request<'_>) -> Result<Value, CptError> {
+    if !crate::name::id_ok(r.work) {
+        return Err(CptError::usage("invalid Work id"));
+    }
+    let _lock = lock_acceptance(p, r.work)?;
+    Ok(inspect(p, state, r)?.answer)
+}
+
 pub fn handoff(
     p: &Place,
     state: &Path,

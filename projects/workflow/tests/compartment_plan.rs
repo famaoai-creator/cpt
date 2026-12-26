@@ -53,4 +53,28 @@ fn a_plan_tracks_only_requested_openings_and_does_not_create_missing_scopes() {
     assert_eq!(v["handoffs"][0]["next"], "check_compartments");
     assert!(!v.to_string().contains("unrelated") && !v.to_string().contains("private-text"));
     assert!(!root.join("accounting").exists());
+
+    // --init emits a valid template with compartments, tracked Work, and active agreements
+    // that pipes straight back into cpt-compartment-plan read-only.
+    std::fs::write(
+        root.join(".cpt-agreements.toml"),
+        "[[agreement]]\nid = \"demo-link\"\nowner = \"customer-a\"\nreader = \"unrelated\"\npath = \"share/unrelated\"\n",
+    )
+    .unwrap();
+    let init_out = command(planner).current_dir(&root).arg("--init").output().unwrap();
+    assert!(init_out.status.success(), "{init_out:?}");
+    let template: Value = serde_json::from_slice(&init_out.stdout).unwrap();
+    assert_eq!(template["schema"], "cpt.compartment-template/1");
+    assert_eq!(template["compartments"].as_array().unwrap().len(), 2);
+    assert_eq!(template["compartments"][0]["track"][0]["work"], work["work"]);
+    assert_eq!(template["compartments"][0]["track"][0]["opened_sha256"], work["opened_sha256"]);
+    assert_eq!(template["handoffs"], json!([{"owner":"customer-a","reader":"unrelated","agreement":"demo-link"}]));
+    let mut check = command(planner).current_dir(&root).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    check.stdin.take().unwrap().write_all(&init_out.stdout).unwrap();
+    let check_out = check.wait_with_output().unwrap();
+    assert!(check_out.status.success(), "{check_out:?}");
+    let plan: Value = serde_json::from_slice(&check_out.stdout).unwrap();
+    assert_eq!(plan["schema"], "cpt.compartment-plan/1");
+    assert_eq!(plan["read_only"], true);
+    assert_eq!(plan["handoffs"][0]["agreement"], "demo-link");
 }

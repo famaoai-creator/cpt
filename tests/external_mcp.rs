@@ -1551,8 +1551,8 @@ fn hold_after_resume_stops_every_external_action_but_not_reads() {
     assert_eq!(ready["next_action"]["tool"], "work_deliver");
     let tools = s.handle(&json!({"jsonrpc":"2.0","method":"tools/list","id":1})).unwrap();
     let actions: Vec<_> = tools["result"]["tools"].as_array().unwrap().iter().filter(|t| t["annotations"]["readOnlyHint"] == false).collect();
-    assert_eq!(actions.len(), 11);
-    for name in ["connector_read", "connector_close"] {
+    assert_eq!(actions.len(), 12);
+    for name in ["connector_read", "connector_close", "work_write"] {
         assert!(actions.iter().any(|t| t["name"] == name));
     }
     for scope in ["compartment:dev", "all"] {
@@ -1819,11 +1819,216 @@ fn kit_overview_only_exposes_locally_adopted_recipes_after_acceptance() {
         v
     };
     assert_eq!(overview()["kits"], json!([]));
+    assert!(overview().get("has_unadopted_kits").is_none());
     cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
     let v = overview();
     assert_eq!(v["kits"][0]["next"], "define", "{v}");
     assert_eq!(v["kits"][0]["missing_required"], json!(["cpt.minutes-format/1"]));
+    assert_eq!(v["has_unadopted_kits"], true, "{v}");
     assert!(!call(&s, "kit_overview", json!({"compartment":"secret-co"})).0);
     t.label("dev", "dev", "allow = [\"agy\"]");
-    assert_eq!(overview()["kits"], json!([]));
+    let v = overview();
+    assert_eq!(v["kits"], json!([]));
+    assert_eq!(v["has_unadopted_kits"], true, "{v}");
+}
+
+#[test]
+fn work_write_enforces_scope_role_optimistic_lock_and_inherits_grant_provenance() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    // Creates nested directories under work/ and refuses overwrite by default.
+    let (ok, text) = call(&s, "work_write", json!({ "path": "work/handoffs/review.md", "content": "first draft\n" }));
+    assert!(ok, "{text}");
+    let created: Value = serde_json::from_str(&text).unwrap();
+    let first_sha = created["sha256"].as_str().unwrap().to_owned();
+    assert_eq!(created["path"], "work/handoffs/review.md");
+    assert_eq!(fs::read_to_string(t.root.join("dev/work/handoffs/review.md")).unwrap(), "first draft\n");
+
+    let (ok, text) = call(&s, "work_write", json!({ "path": "work/handoffs/review.md", "content": "second\n" }));
+    assert!(!ok && text.contains("already exists"), "{text}");
+
+    // Optimistic locking rejects stale sha256 and accepts matching sha256.
+    let (ok, text) =
+        call(&s, "work_write", json!({ "path": "work/handoffs/review.md", "content": "stale\n", "overwrite": true, "expected_sha256": "0".repeat(64) }));
+    assert!(!ok && text.contains("expected_sha256"), "{text}");
+    let (ok, text) =
+        call(&s, "work_write", json!({ "path": "work/handoffs/review.md", "content": "updated\n", "overwrite": true, "expected_sha256": first_sha }));
+    assert!(ok, "{text}");
+    assert_eq!(fs::read_to_string(t.root.join("dev/work/handoffs/review.md")).unwrap(), "updated\n");
+
+    // Refuses writes outside work/, hidden files, dotfiles, parent traversal, and symlinks.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(t.root.join("open-co/share/dev/public.md"), t.root.join("dev/work/link.md")).unwrap();
+    for bad in ["inbox/x.md", "out/x.md", "share/x.md", ".label.toml", "work/.hidden", "work/.box/x", "../open-co/work/x.md"] {
+        let (ok, text) = call(&s, "work_write", json!({ "path": bad, "content": "nope" }));
+        assert!(!ok, "{bad} should be refused: {text}");
+    }
+    #[cfg(unix)]
+    {
+        let (ok, text) = call(&s, "work_write", json!({ "path": "work/link.md", "content": "nope", "overwrite": true }));
+        assert!(!ok, "symlink should be refused: {text}");
+    }
+
+    // expected_sha256 requires overwrite: true; excessive nesting (> 16 segments) is refused.
+    let (ok, text) = call(&s, "work_write", json!({ "path": "work/handoffs/review.md", "content": "x", "expected_sha256": first_sha }));
+    assert!(!ok && text.contains("overwrite: true"), "{text}");
+    let deep = format!("work/{}/f.md", vec!["d"; 16].join("/"));
+    let (ok, text) = call(&s, "work_write", json!({ "path": deep, "content": "x" }));
+    assert!(!ok && text.contains("depth"), "{text}");
+
+    // Concurrent non-overwrite writes serialize via path lock: one succeeds and logs allowed=true.
+    let s1 = server(&t, &token);
+    let s2 = server(&t, &token);
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let b1 = barrier.clone();
+    let b2 = barrier;
+    let h1 = std::thread::spawn(move || {
+        b1.wait();
+        call(&s1, "work_write", json!({ "path": "work/race.md", "content": "from-1\n" }))
+    });
+    let h2 = std::thread::spawn(move || {
+        b2.wait();
+        call(&s2, "work_write", json!({ "path": "work/race.md", "content": "from-2\n" }))
+    });
+    let r1 = h1.join().unwrap();
+    let r2 = h2.join().unwrap();
+    assert_eq!(usize::from(r1.0) + usize::from(r2.0), 1, "r1={r1:?} r2={r2:?}");
+    let target_str = t.root.join("dev/work/race.md").to_string_lossy().into_owned();
+    let race_allowed = cpt::audit::read(&t.root, None, None)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e["tool"] == "work_write" && e["path"].as_str() == Some(&target_str) && e["allowed"] == true)
+        .count();
+    assert_eq!(race_allowed, 1, "only winning concurrent write must audit allowed=true");
+
+    // Scoped role respects its write prefix without leaking host paths; read-only role refuses work_write.
+    let (_gs, stok) = cpt::external::grant(&t.root, &t.state, &dev, "agy", Some("scoped"), cpt::external::Mode::Tools, 1, "person:t").unwrap();
+    let ss = server(&t, &stok);
+    assert!(call(&ss, "work_write", json!({ "path": "work/allowed/new.md", "content": "ok" })).0);
+    let (ok, text) = call(&ss, "work_write", json!({ "path": "work/blocked/new.md", "content": "no" }));
+    assert!(!ok && !text.contains(&t.root.to_string_lossy().to_string()), "{text}");
+
+    let (_gr, rtok) = cpt::external::grant(&t.root, &t.state, &dev, "agy", Some("reader"), cpt::external::Mode::Tools, 1, "person:t").unwrap();
+    let rs = server(&t, &rtok);
+    let (ok, text) = call(&rs, "work_write", json!({ "path": "work/reader.md", "content": "no" }));
+    assert!(!ok && text.contains("read-only"), "{text}");
+
+    // Hold refuses work_write.
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:dev", "pause", "person:t").unwrap();
+    assert!(!call(&s, "work_write", json!({ "path": "work/held.md", "content": "no" })).0);
+    cpt::autonomy::unhold(&t.root, &t.state, "compartment:dev", "person:t").unwrap();
+
+    // Grant provenance inheritance: reading open-co tags subsequent work_write outputs with open-co.
+    let (_gp, ptok) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:t").unwrap();
+    let ps = server(&t, &ptok);
+    assert!(call(&ps, "read", json!({ "path": "../open-co/share/dev/public.md" })).0);
+    let (ok, text) = call(&ps, "work_write", json!({ "path": "work/derived.md", "content": "summary of open-co\n" }));
+    assert!(ok, "{text}");
+    let derived: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(derived["derived_from"], json!([{ "agreement": "nda-open", "owner": "open-co" }]), "{derived}");
+    let tags = cpt::origin::of_path(&t.root, &t.root.join("dev/work/derived.md")).unwrap();
+    assert!(tags.iter().any(|src| src.owner.as_str() == "open-co" && src.agreement == "nda-open"), "{tags:?}");
+
+    // Direct egress disallowed blocks work_write.
+    let (_gl, ltok) = cpt::external::grant(&t.root, &t.state, &dev, "agy", Some("local"), cpt::external::Mode::Tools, 1, "person:t").unwrap();
+    let ls = server(&t, &ltok);
+    assert!(!call(&ls, "work_write", json!({ "path": "work/local.md", "content": "no" })).0);
+}
+
+#[test]
+fn external_read_supports_line_and_byte_slices_and_search_supports_options_and_agreed_scopes() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    let lines: Vec<String> = (1..=20).map(|i| format!("line-{i:02}")).collect();
+    t.write("dev/work/multi.md", &lines.join("\n"));
+
+    let (ok, text) = call(&s, "read", json!({ "path": "work/multi.md", "start_line": 1, "end_line": 1 }));
+    assert!(ok && text.contains("[engine:"), "{text}");
+    let (ok, text) = call(&s, "read", json!({ "path": "work/multi.md", "start_line": 5, "end_line": 8 }));
+    assert!(ok && text.contains("line-04") && text.contains("line-07") && !text.contains("line-03") && !text.contains("line-08"), "{text}");
+    assert!(text.contains("continue with start_line=9"), "{text}");
+
+    let (ok, text) = call(&s, "read", json!({ "path": "work/multi.md", "offset": 0, "limit": 24 }));
+    assert!(ok && text.contains("continue with offset=24"), "{text}");
+
+    // Conflicting slice modes are refused.
+    assert!(!call(&s, "read", json!({ "path": "work/multi.md", "start_line": 1, "offset": 0 })).0);
+
+    // Single line longer than 256 KiB points callers to offset/limit instead of skipping the rest.
+    t.write("dev/work/longline.md", &format!("ok\n{}\n", "x".repeat(270 * 1024)));
+    let (ok, text) = call(&s, "read", json!({ "path": "work/longline.md", "start_line": 3, "end_line": 3 }));
+    assert!(ok && text.contains("line 3 truncated") && text.contains("offset/limit"), "{text}");
+
+    // Search supports ignore_case, glob, common/, and allowed agreement folders; denies disallowed owner.
+    t.write("dev/work/CaseNote.md", "Hello MixedToken World\n");
+    t.write("dev/work/skip.txt", "mixedtoken ignored\n");
+    t.write("common/guide.md", "Shared common needle\n");
+
+    let (ok, text) = call(&s, "search", json!({ "path": "work", "query": "mixedtoken", "ignore_case": true, "glob": "*.md" }));
+    assert!(ok, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["matches"].as_array().unwrap().len(), 1, "{v}");
+    assert!(v["matches"][0]["path"].as_str().unwrap().ends_with("CaseNote.md"), "{v}");
+
+    let (ok, text) = call(&s, "search", json!({ "path": "../common", "query": "common needle" }));
+    assert!(ok && text.contains("guide.md"), "{text}");
+
+    let (ok, text) = call(&s, "search", json!({ "path": "../open-co/share/dev", "query": "shared from open-co" }));
+    assert!(ok && text.contains("public.md"), "{text}");
+
+    let (ok, text) = call(&s, "search", json!({ "path": "../secret-co/share/dev", "query": "secret" }));
+    assert!(!ok && text.contains("secret-co") && !text.contains("confidential.md"), "{text}");
+}
+
+#[test]
+fn external_work_handoff_preview_is_sender_scoped_and_never_copies_or_leaks_reader_state() {
+    let t = setup_tree();
+    t.write(cpt::AGREEMENTS_FILE, "[[agreement]]\nid = \"out-open\"\nowner = \"dev\"\nreader = \"open-co\"\npath = \"share/open-co\"\n");
+    t.write("dev/work/deliverable.md", "accepted artifact\n");
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let place = cpt::work::Place { root: t.root.clone(), dir: t.root.join("dev"), compartment: dev.clone() };
+    let wid = cpt::work::open(&place, "Ship deliverable", vec![cpt::work::Criterion::Artifact("work/deliverable.md".into())], "person:test").unwrap();
+    cpt::work::evidence(&place, &wid, 0, "ok", "person:test").unwrap();
+    cpt::work::deliver(&place, &wid, "ready", "person:test").unwrap();
+    cpt::work::verdict(&place, &wid, cpt::work::Verdict::Accept, "good", "person:test").unwrap();
+
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    // No matching agreement refuses uniformly without probing reader existence.
+    let (ok, text) = call(&s, "work_handoff_preview", json!({ "work": wid, "criterion": 0, "reader": "nonexistent-co", "agreement": "nope" }));
+    assert!(!ok && text.contains("no matching active agreement"), "{text}");
+
+    // Matching agreement returns planned sender-side projection with operator_preview_args.
+    let (ok, text) = call(&s, "work_handoff_preview", json!({ "work": wid, "criterion": 0, "reader": "open-co", "agreement": "out-open" }));
+    assert!(ok, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["stage"], "planned", "{v}");
+    assert_eq!(v["copy_present"], false, "{v}");
+    assert_eq!(v["executable"], false, "{v}");
+    assert_eq!(v["operator_preview_args"], json!(["work", "handoff", format!("{wid}:0"), "open-co", "out-open"]));
+    for hidden in ["follow_up", "completed", "result", "managed_root"] {
+        assert!(v.get(hidden).is_none(), "{hidden} leaked in {v}");
+    }
+
+    // Apply handoff as operator; preview now reports linked without exposing receiving Work state.
+    let reader = cpt::CompartmentId::new("open-co").unwrap();
+    let req = cpt::work::transfer::Request { work: &wid, criterion: 0, reader: &reader, agreement: "out-open" };
+    let hash = v["plan_sha256"].as_str().unwrap().to_owned();
+    cpt::work::transfer::handoff(&place, &t.state, req, Some(&hash), |_, _| Ok("person:test".to_owned())).unwrap();
+
+    let (ok, text) = call(&s, "work_handoff_preview", json!({ "work": wid, "criterion": 0, "reader": "open-co", "agreement": "out-open" }));
+    assert!(ok, "{text}");
+    let linked: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(linked["stage"], "linked", "{linked}");
+    assert_eq!(linked["copy_present"], true, "{linked}");
+    for hidden in ["follow_up", "completed", "result", "managed_root", "operator_preview_args"] {
+        assert!(linked.get(hidden).is_none(), "{hidden} leaked in {linked}");
+    }
 }

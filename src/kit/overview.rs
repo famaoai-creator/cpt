@@ -14,6 +14,7 @@ pub(crate) fn scoped(root: &Path, config: &Path, c: &Compartment, accepted: bool
 
 fn collect(root: &Path, config: &Path, c: &Compartment, accepted: bool, scoped: bool) -> Result<Value, String> {
     let mut kits = Vec::new();
+    let mut has_unadopted = false;
     let dir = config.join(DIR);
     if (!scoped || accepted) && dir.try_exists().map_err(|_| "cannot inspect kit directory")? {
         if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
@@ -30,14 +31,22 @@ fn collect(root: &Path, config: &Path, c: &Compartment, accepted: bool, scoped: 
             }
             match row(root, config, c, &name, accepted, scoped) {
                 Ok(Some(v)) => kits.push(v),
-                Ok(None) => (),
+                Ok(None) => {
+                    if scoped && accepted {
+                        has_unadopted = true;
+                    }
+                }
                 Err(_) if scoped => (),
                 Err(_) => kits.push(json!({"kit":name,"next":"inspect"})),
             }
         }
     }
     kits.sort_by(|a, b| a["kit"].as_str().cmp(&b["kit"].as_str()));
-    Ok(json!({"schema":"cpt.kit-overview/1","compartment":c.id,"extensions_accepted":accepted,"kits":kits}))
+    let mut out = json!({"schema":"cpt.kit-overview/1","compartment":c.id,"extensions_accepted":accepted,"kits":kits});
+    if scoped && accepted {
+        out["has_unadopted_kits"] = json!(has_unadopted);
+    }
+    Ok(out)
 }
 
 fn row(root: &Path, config: &Path, c: &Compartment, name: &str, accepted: bool, scoped: bool) -> Result<Option<Value>, String> {

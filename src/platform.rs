@@ -1319,6 +1319,154 @@ pub(crate) fn publish_new_work_file(_root: &Path, _target: &Path, _bytes: &[u8])
     Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "artifact publication requires directory handles"))
 }
 
+/// Write a file inside `work_dir` (`<compartment>/work/`) using directory-relative, no-follow
+/// syscalls. Missing parent directories are created only at or below `work_dir`. When
+/// `overwrite` is false, an existing file or link is refused with `AlreadyExists`. When
+/// `overwrite` is true, an existing regular file is replaced atomically while symlinks and
+/// directories are refused.
+#[cfg(unix)]
+pub(crate) fn write_work_file(root: &Path, work_dir: &Path, target: &Path, bytes: &[u8], overwrite: bool) -> std::io::Result<()> {
+    use rustix::fs::{linkat, mkdirat, open, openat, renameat, statat, unlinkat, AtFlags, FileType, Mode, OFlags};
+    use std::io::{Error, ErrorKind, Write};
+    use std::path::Component;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP: AtomicU64 = AtomicU64::new(0);
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let work_rel = work_dir.strip_prefix(root).map_err(|_| Error::new(ErrorKind::InvalidInput, "work directory outside managed root"))?;
+    let target_in_work = target.strip_prefix(work_dir).map_err(|_| Error::new(ErrorKind::InvalidInput, "artifact outside work directory"))?;
+    if target_in_work.as_os_str().is_empty() {
+        return Err(Error::new(ErrorKind::InvalidInput, "missing artifact filename"));
+    }
+    let relative = target.strip_prefix(root).map_err(|_| Error::new(ErrorKind::InvalidInput, "artifact outside managed root"))?;
+    let filename = relative.file_name().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "missing artifact filename"))?;
+    let parent = relative.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "missing artifact directory"))?;
+    let work_depth = work_rel
+        .components()
+        .map(|c| match c {
+            Component::Normal(_) => Ok(()),
+            _ => Err(Error::new(ErrorKind::InvalidInput, "invalid work directory component")),
+        })
+        .collect::<std::io::Result<Vec<_>>>()?
+        .len();
+    let parts: Vec<&std::ffi::OsStr> = parent
+        .components()
+        .map(|c| match c {
+            Component::Normal(name) => Ok(name),
+            _ => Err(Error::new(ErrorKind::InvalidInput, "invalid artifact directory component")),
+        })
+        .collect::<std::io::Result<_>>()?;
+    if work_depth == 0 || parts.len() < work_depth || work_rel.components().zip(parts.iter()).any(|(a, b)| a.as_os_str() != *b) {
+        return Err(Error::new(ErrorKind::InvalidInput, "artifact outside work directory"));
+    }
+    let root_fd = open(root, flags, Mode::empty())?;
+    let staging = openat(&root_fd, crate::audit::AUDIT_DIR, flags, Mode::empty())?;
+    let descend = |create_missing: bool| -> std::io::Result<std::fs::File> {
+        let mut dir = openat(&root_fd, ".", flags, Mode::empty())?;
+        for (i, name) in parts.iter().enumerate() {
+            let can_mkdir = create_missing && i >= work_depth - 1;
+            match openat(&dir, *name, flags, Mode::empty()) {
+                Ok(next) => dir = next,
+                Err(rustix::io::Errno::NOENT) if can_mkdir => {
+                    match mkdirat(&dir, *name, Mode::RUSR | Mode::WUSR | Mode::XUSR) {
+                        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
+                        Err(e) => return Err(e.into()),
+                    }
+                    dir = openat(&dir, *name, flags, Mode::empty())?;
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(dir.into())
+    };
+    let directory = descend(true)?;
+    if overwrite {
+        match statat(&directory, filename, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(st) if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile => {
+                return Err(Error::new(ErrorKind::InvalidInput, "destination is not a regular file"));
+            }
+            Ok(_) | Err(rustix::io::Errno::NOENT) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let temp = format!(".work-write-{}-{}", std::process::id(), TEMP.fetch_add(1, Ordering::Relaxed));
+    let fd = openat(&staging, temp.as_str(), OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC, Mode::RUSR | Mode::WUSR)?;
+    let mut file = std::fs::File::from(fd);
+    let mut keep_temp = false;
+    let result = (|| -> std::io::Result<()> {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        if file_id(&directory.metadata()?) != file_id(&descend(false)?.metadata()?) {
+            return Err(Error::new(ErrorKind::InvalidInput, "artifact directory changed"));
+        }
+        if overwrite {
+            match statat(&directory, filename, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(st) if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile => {
+                    return Err(Error::new(ErrorKind::InvalidInput, "destination is not a regular file"));
+                }
+                Ok(_) | Err(rustix::io::Errno::NOENT) => {}
+                Err(e) => return Err(e.into()),
+            }
+            renameat(&staging, temp.as_str(), &directory, filename)?;
+            keep_temp = true;
+        } else {
+            linkat(&staging, temp.as_str(), &directory, filename, AtFlags::empty())?;
+        }
+        Ok(())
+    })();
+    if !keep_temp {
+        let _ = unlinkat(&staging, temp.as_str(), AtFlags::empty());
+    }
+    result
+}
+
+#[cfg(not(unix))]
+pub(crate) fn write_work_file(root: &Path, work_dir: &Path, target: &Path, bytes: &[u8], overwrite: bool) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::path::Component;
+
+    let work_rel = work_dir.strip_prefix(root).map_err(|_| Error::new(ErrorKind::InvalidInput, "work directory outside managed root"))?;
+    let target_in_work = target.strip_prefix(work_dir).map_err(|_| Error::new(ErrorKind::InvalidInput, "artifact outside work directory"))?;
+    if target_in_work.as_os_str().is_empty() {
+        return Err(Error::new(ErrorKind::InvalidInput, "missing artifact filename"));
+    }
+    let parent_in_work = target_in_work.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "missing artifact directory"))?;
+    let mut cur = root.to_path_buf();
+    for component in work_rel.components() {
+        let Component::Normal(name) = component else {
+            return Err(Error::new(ErrorKind::InvalidInput, "invalid work directory component"));
+        };
+        cur.push(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(Error::new(ErrorKind::InvalidInput, "work directory is not a regular folder"));
+            }
+        }
+    }
+    for component in parent_in_work.components() {
+        let Component::Normal(name) = component else {
+            return Err(Error::new(ErrorKind::InvalidInput, "invalid artifact directory component"));
+        };
+        cur.push(name);
+        if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(Error::new(ErrorKind::InvalidInput, "artifact directory is not a regular folder"));
+            }
+        }
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(target) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(Error::new(ErrorKind::InvalidInput, "destination is not a regular file"));
+        }
+    }
+    std::fs::create_dir_all(&cur)?;
+    if overwrite {
+        cpt_client::files::replace(target, bytes)
+    } else {
+        cpt_client::files::create_new(target, bytes)
+    }
+}
+
 // Reopen a single read-only agent credential in an isolated media job.
 #[cfg(unix)]
 pub(crate) fn link_media_auth(auth: &Path, dest: &Path) -> Result<(), String> {
