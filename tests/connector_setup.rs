@@ -13,7 +13,7 @@ fn example() -> Tree {
     fs::write(
         t.base.join(".claude.json"),
         r#"{"mcpServers":{
-        "notes":{"command":"cpt-absent-test","env":{"API_KEY":"private-example-key"}},
+        "notes":{"command":"cpt-absent-test","args":["-y","notes-server"],"env":{"API_KEY":"private-example-key"}},
         "review":{"command":"not-invoked","args":["--token","private-example-key"]},
         "docs":{"url":"https://example.org/mcp","type":"http"}
     }}"#,
@@ -48,21 +48,29 @@ fn preview_and_apply_are_scoped_replay_safe_and_reversible() {
     let preview = ok(cmd(&t, "setup").args(["notes", "docs"]));
     let pin = preview["plan"].as_str().unwrap();
     assert_eq!(preview["register"], serde_json::json!(["notes", "docs"]));
+    // A person reviews what would run: the arguments and the names it is given, never a value.
+    let notes = &preview["items"][0];
+    assert_eq!(
+        (&notes["target"], &notes["args"], &notes["env"]),
+        (&serde_json::json!("cpt-absent-test"), &serde_json::json!(["-y", "notes-server"]), &serde_json::json!(["API_KEY"]))
+    );
     assert!(!cmd(&t, "setup").args(["notes", "docs", "--apply", pin]).output().unwrap().status.success());
     assert!(!config.exists());
     assert_eq!(fs::read(&label).unwrap(), original);
     let applied = ok(cmd(&t, "setup").args(["notes", "docs", "--apply", pin]).env("CPT_CONSOLE_GRANT", &person));
     assert_eq!(applied["applied"], true);
     assert_eq!(applied["items"][0]["allowed"], true);
+    assert_eq!(applied["items"][0]["args"], notes["args"], "the applied state reads as its preview did");
     assert_eq!(applied["items"][0]["missing_secrets"].as_array().unwrap().len(), 1);
     let cfg = fs::read_to_string(&config).unwrap();
     assert!(!cfg.contains("private-example-key") && cfg.contains("{secret:"));
     assert!(fs::read_to_string(&label).unwrap().contains("# keep"));
     assert!(!fs::read_to_string(t.root.join("other/.label.toml")).unwrap().contains("notes"));
     assert!(!cmd(&t, "setup").args(["notes", "docs", "--apply", pin]).env("CPT_CONSOLE_GRANT", &person).output().unwrap().status.success());
-    let repair = ok(cmd(&t, "repair").arg("notes"));
-    assert_eq!(repair["register"], serde_json::json!([]));
-    assert_eq!(repair["allow"], serde_json::json!([]));
+    // The same selection again has nothing left to do.
+    let again = ok(cmd(&t, "setup").arg("notes"));
+    assert_eq!(again["register"], serde_json::json!([]));
+    assert_eq!(again["allow"], serde_json::json!([]));
     let check = ok(&mut cmd(&t, "doctor"));
     assert!(check["items"].as_array().unwrap().iter().any(|r| r["name"] == "notes" && r["issues"].to_string().contains("missing_program")));
     let revoke = ok(cmd(&t, "remove").arg("notes"));
@@ -79,7 +87,7 @@ fn manual_review_project_definitions_and_changed_inputs_never_apply() {
     for name in ["project", "review", "missing", "claude", "web", "chatgpt", "bad\nname"] {
         assert!(!cmd(&t, "setup").arg(name).output().unwrap().status.success(), "{name:?}");
     }
-    assert!(!cmd(&t, "discover").env("CPT_SESSION", "team").output().unwrap().status.success());
+    assert!(!cmd(&t, "doctor").env("CPT_SESSION", "team").output().unwrap().status.success());
     let preview = ok(cmd(&t, "setup").arg("notes"));
     t.label("team", "team", "# concurrent change\n");
     assert!(!cmd(&t, "setup")
@@ -95,7 +103,7 @@ fn manual_review_project_definitions_and_changed_inputs_never_apply() {
 #[test]
 fn hosted_access_does_not_implicitly_add_an_agent_or_grant_a_whole_provider() {
     let t = example();
-    let plan = ok(cmd(&t, "add").arg("chatgpt:calendar"));
+    let plan = ok(cmd(&t, "setup").arg("chatgpt:calendar"));
     assert_eq!(plan["allow"], serde_json::json!(["chatgpt:calendar"]));
     assert_eq!(plan["items"][0]["missing_agent"], "codex");
     assert!(plan["items"][0]["connected"].is_null());
@@ -104,7 +112,7 @@ fn hosted_access_does_not_implicitly_add_an_agent_or_grant_a_whole_provider() {
 }
 
 #[test]
-fn sync_reports_drift_and_repair_preserves_the_registered_definition() {
+fn a_registered_definition_stands_and_a_differing_source_is_reported() {
     let t = example();
     let path = t.config.join("connections.toml");
     let definition = "[notes]\nkind = \"connector\"\ncommand = \"original\"\nreads = [\"list\"]\n";
@@ -113,12 +121,20 @@ fn sync_reports_drift_and_repair_preserves_the_registered_definition() {
     let row = report["items"].as_array().unwrap().iter().find(|r| r["name"] == "notes").unwrap();
     assert_eq!(row["target"], "original");
     assert!(row["issues"].to_string().contains("source_differs"));
-    assert!(!cmd(&t, "sync").arg("notes").output().unwrap().status.success());
-    let plan = ok(cmd(&t, "repair").arg("notes"));
+    let plan = ok(cmd(&t, "setup").arg("notes"));
     assert_eq!(plan["register"], serde_json::json!([]));
+    assert_eq!(plan["items"][0]["target"], "original");
+    assert!(plan["items"][0]["issues"].to_string().contains("source_differs"));
+    // A registered argument that looks like a secret is not shown.
+    fs::write(&path, "[notes]\nkind = \"connector\"\ncommand = \"original\"\nargs = [\"--token\", \"private-example-key\", \"serve\"]\n").unwrap();
+    assert_eq!(ok(&mut cmd(&t, "status"))["items"][0]["args"], serde_json::json!(["serve", "…"]));
+    fs::write(&path, definition).unwrap();
+    for gone in ["add", "repair", "sync", "discover"] {
+        assert!(!cmd(&t, gone).arg("notes").output().unwrap().status.success(), "{gone}");
+    }
     let hash = plan["plan"].as_str().unwrap();
     fs::write(&path, format!("{definition}# updated\n")).unwrap();
-    assert!(!cmd(&t, "repair")
+    assert!(!cmd(&t, "setup")
         .args(["notes", "--apply", hash])
         .env("CPT_CONSOLE_GRANT", tree::console_grant(&t.state, &t.root))
         .output()

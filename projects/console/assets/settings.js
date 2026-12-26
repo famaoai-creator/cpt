@@ -590,6 +590,9 @@ function connectors(E, arg, again, go) {
     review_tools: tx("reads・effects の設定を確認", "Review reads and effects"),
     not_connector: tx("接続定義を確認", "Check definition")
   };
+  // What a connector starts or reaches, and the names (never values) it is given: cpt's reading.
+  const runs = (item) => [[item.target, ...item.args].filter(Boolean).join(" "),
+    [...item.env, ...item.headers].length ? tx("渡す名前", "Given") + ": " + [...item.env, ...item.headers].join(", ") : null];
   const wrap = E.h("div", {}, loading(E));
   E.api("GET", "/api/labels").then((labels) => {
     if (!labels.person) return wrap.replaceChildren(viewOnly(E));
@@ -616,7 +619,7 @@ function connectors(E, arg, again, go) {
               .filter(([, values]) => values.length).map(([key, values]) => E.h("p", { text: key + " · " + values.join(", ") }));
             if (!details.length) return E.toast(tx("変更はありません", "No changes"));
             for (const item of preview.items) {
-              const lines = [item.target, ...item.issues.map(code => issues[code] || code), item.missing_agent, ...item.missing_secrets].filter(Boolean);
+              const lines = [...runs(item), ...item.issues.map(code => issues[code] || code), item.missing_agent, ...item.missing_secrets].filter(Boolean);
               if (lines.length) details.push(E.h("p", { text: [item.name, ...lines].join(" · ") }));
             }
             details.push(E.callout("info", tx("認証情報はコピーしません。変更後に設定の承認やサインインが必要な場合があります。", "Credentials stay in place. Review pending settings and sign in if needed.")));
@@ -631,7 +634,7 @@ function connectors(E, arg, again, go) {
           } catch (e) { E.toast(e.message, "bad"); }
         };
         const rows = report.items.map(item => {
-          const description = [item.source, item.transport, item.target, item.connected === true ? tx("接続済み", "Connected") : null,
+          const description = [item.source, item.transport, ...runs(item), item.connected === true ? tx("接続済み", "Connected") : null,
             ...item.issues.map(code => issues[code] || code), item.missing_agent, ...item.missing_secrets].filter(Boolean).join(" · ");
           const control = item.allowed && item.exact && item.selectable && !item.import
             ? E.btn(tx("解除を確認", "Review removal"), "ghost", () => change("remove", [item.name]))

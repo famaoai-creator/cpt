@@ -8,7 +8,7 @@
   "properties": {
     "schema": { "const": "cpt.connector-setup/1" },
     "compartment": { "type": "string" },
-    "action": { "enum": ["setup", "add", "remove", "repair", "sync", "discover", "status", "doctor"] },
+    "action": { "enum": ["status", "doctor", "setup", "remove"] },
     "applied": { "type": "boolean" },
     "accepted": { "type": "boolean" },
     "providers": { "type": "object", "additionalProperties": { "enum": ["listed", "sign_in", "unavailable"] } },
@@ -20,12 +20,15 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name", "allowed", "exact", "selectable", "import", "issues", "missing_secrets", "connected"],
+        "required": ["name", "allowed", "exact", "selectable", "import", "args", "env", "headers", "issues", "missing_secrets", "connected"],
         "properties": {
           "name": { "type": "string" },
           "target": { "type": ["string", "null"] },
           "source": { "type": ["string", "null"] },
           "transport": { "type": ["string", "null"] },
+          "args": { "$ref": "#/$defs/names" },
+          "env": { "$ref": "#/$defs/names" },
+          "headers": { "$ref": "#/$defs/names" },
           "allowed": { "type": "boolean" },
           "exact": { "type": "boolean" },
           "selectable": { "type": "boolean" },

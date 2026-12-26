@@ -555,13 +555,14 @@ Connections and secrets (what a label's allow can name; connections.toml in cpt'
                                            Codex, Cursor, Gemini, Claude Desktop), with a connections.toml
                                            entry for each; names only, never values (detect: the default)
   cpt connectors setup <compartment> --interactive  select connectors, review changes and set missing secrets
-  cpt connectors setup <compartment> [name ...] [--apply <plan>]
-                                           list candidates or preview selected imports and grants;
-                                           repeat with the plan hash to apply the same changes
-  cpt connectors discover <compartment> [--hosted]  find local servers and optionally query signed-in apps
-  cpt connectors status <compartment>       configured connectors and missing permissions or secrets
-  cpt connectors doctor <compartment> [--hosted]  also check executables and optional sign-ins
-  cpt connectors add|repair|sync <compartment> <name>... [--apply <plan>]  add missing settings only
+  cpt connectors status <compartment>      registered connectors, with what each starts or reaches, and the
+                                           permissions or secrets it lacks
+  cpt connectors doctor <compartment> [--hosted]
+                                           also the servers the LLMs here are set up with and whether their
+                                           programs are found; --hosted asks the sign-ins for their apps
+  cpt connectors setup <compartment> <name>... [--apply <plan>]
+                                           preview registering and allowing the selection (missing settings
+                                           only); repeat with the preview's plan to apply just that
   cpt connectors remove <compartment> <name>... [--apply <plan>]  revoke exact label entries only
   cpt connectors chatgpt <compartment>     the ChatGPT apps of that compartment's Codex sign-in, and which
                                            its label allows (chatgpt:<app>); no model is used
