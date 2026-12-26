@@ -128,11 +128,37 @@ impl JudgeCache {
         path: &std::path::Path,
         cwd: &std::path::Path,
     ) -> Result<(Resolved, Decision), String> {
+        self.judge_with(session, access, path, cwd, crate::origin::of_path_in)
+    }
+
+    /// Whether `session` may walk the folder `path`, for a caller that judges every file in
+    /// it on its own with [`JudgeCache::judge`]. The origins of the files below do not
+    /// refuse the folder, so one derived file does not hide its clean neighbours. Every
+    /// other rule is that of [`JudgeCache::judge`], and so is the answer for a file.
+    pub fn judge_walk(&mut self, session: Option<&CompartmentId>, path: &std::path::Path, cwd: &std::path::Path) -> Result<(Resolved, Decision), String> {
+        self.judge_with(session, Access::Read, path, cwd, |index, path| {
+            if path.is_dir() {
+                // Only what was recorded of the folder itself; no release covers a folder.
+                crate::origin::of_content_in(index, path, "")
+            } else {
+                crate::origin::of_path_in(index, path)
+            }
+        })
+    }
+
+    fn judge_with(
+        &mut self,
+        session: Option<&CompartmentId>,
+        access: Access,
+        path: &std::path::Path,
+        cwd: &std::path::Path,
+        origin_of: impl Fn(&crate::index::Index, &std::path::Path) -> Result<Origin, String>,
+    ) -> Result<(Resolved, Decision), String> {
         let target = crate::locate::locate(path, cwd)?;
         if target.location.root() != Some(self.root.as_path()) {
             return judge(session, access, path, cwd);
         }
-        let origin = crate::origin::of_path_in(&self.index, &target.path)?;
+        let origin = origin_of(&self.index, &target.path)?;
         let reader_open = match (session, &target.location) {
             (Some(s), Location::Compartment { label, .. }) if &label.compartment != s => {
                 if let Some(&open) = self.open_cache.get(s) {
@@ -149,7 +175,7 @@ impl JudgeCache {
         if d.allowed && d.agreement.is_some() {
             if let Location::Compartment { root, label, .. } = &target.location {
                 let _capture = crate::origin::disclosure_lock(root, &label.compartment)?;
-                let origin = crate::origin::of_path(root, &target.path)?;
+                let origin = origin_of(&*crate::index::load(root)?, &target.path)?;
                 if let Err(why) = crate::origin::check_disclosure(root, &label.compartment) {
                     return Ok((target, Decision::deny(why)));
                 }
