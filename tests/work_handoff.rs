@@ -43,6 +43,7 @@ fn cli_previews_applies_once_tracks_completion_and_withdraws_the_copy() {
     let v = inspect(&t);
     let shared = t.root.join(v["shared"].as_str().unwrap());
     assert_eq!(v["stage"], "planned");
+    assert_eq!(v["copy_present"], false);
     assert!(!shared.exists());
     let apply = || {
         let mut cmd = t.cpt("customer");
@@ -56,6 +57,7 @@ fn cli_previews_applies_once_tracks_completion_and_withdraws_the_copy() {
     assert!(out.status.success(), "{out:?}");
     let linked = inspect(&t);
     assert_eq!(linked["follow_up"]["status"], "open");
+    assert_eq!(linked["copy_present"], true);
     assert_eq!(fs::read_to_string(&shared).unwrap(), "private source text");
     assert!(apply().output().unwrap().status.success());
     let p = place(&t, "office");
@@ -151,6 +153,10 @@ fn existing_partial_publication_is_recovered_only_with_approval() {
     let v = inspect(&t);
     let shared = t.root.join(v["shared"].as_str().unwrap());
     tree::w(&shared, "private source text");
+    let retry = inspect(&t);
+    assert_eq!(retry["copy_present"], true);
+    assert_eq!(retry["stage"], "planned");
+    assert_eq!(retry["plan_sha256"], v["plan_sha256"]);
     let hash = v["plan_sha256"].as_str();
     assert!(handoff(&p, &t.state, req(), hash, |_, _| Err(cpt::CptError::refused("no"))).is_err());
     assert!(work::load(&t.root, &office.compartment).unwrap().is_empty());
@@ -190,9 +196,13 @@ fn operator_template_tracks_only_the_pinned_opening() {
     }
     let t = setup();
     let v = inspect(&t);
+    for i in 0..129 {
+        fs::create_dir_all(t.config.join(format!("kits/kit-{i}"))).unwrap();
+    }
     let plan = |hash: &Value| {
-        let request = serde_json::json!({"schema":"cpt.compartment-template/1","compartments":[{"name":"customer","kits":[]},{"name":"office","kits":[]}],
-            "handoffs":[{"owner":"customer","reader":"office","agreement":"billing","artifact":{"work":"w1","criterion":0,"opened_sha256":hash}}]});
+        let request = serde_json::json!({"schema":"cpt.compartment-template/1","compartments":[{"name":"customer","kits":["meeting-minutes"]},{"name":"office","kits":[]}],
+            "handoffs":[{"owner":"customer","reader":"office","agreement":"billing","artifact":{"work":"w1","criterion":0,"opened_sha256":hash}},
+            {"owner":"customer","reader":"office","agreement":"billing","artifact":{"work":"w1","criterion":1,"opened_sha256":hash}}]});
         let mut cmd = Command::new(&bin);
         tree::without_cpt_env(&mut cmd);
         let mut child = cmd
@@ -210,11 +220,20 @@ fn operator_template_tracks_only_the_pinned_opening() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("projects/workflow/schemas");
         schema::validate(&dir.join("cpt.compartment-template-1.schema.json"), &request);
         schema::validate(&dir.join("cpt.compartment-plan-1.schema.json"), &answer);
+        assert_eq!(answer["compartments"][0]["kits"][0]["next"], "overview_unavailable");
+        let missing = &answer["handoffs"][1];
+        assert_eq!(missing["artifact"]["criterion"], 1);
+        assert_eq!(missing["reason"], "preview_unavailable");
+        assert!(missing.get("apply_args").is_none());
         answer["handoffs"][0].clone()
     };
-    assert_eq!(plan(&Value::String("0".repeat(64)))["next"], "check_source");
+    let stale = plan(&Value::String("0".repeat(64)));
+    assert_eq!(stale["next"], "check_source");
+    assert_eq!(stale["reason"], "opening_mismatch");
+    assert!(stale.get("apply_args").is_none());
     let row = plan(&v["opened_sha256"]);
     assert_eq!(row["next"], "review_handoff", "{row}");
+    assert_eq!(row["copy_present"], false);
     assert!(!t.root.join(v["shared"].as_str().unwrap()).exists());
     let out = t
         .cpt("customer")
@@ -231,6 +250,36 @@ fn operator_template_tracks_only_the_pinned_opening() {
     tree::w(Path::new(v["result"].as_str().unwrap()), "review complete");
     work::evidence(&office, id, 0, "", "agent").unwrap();
     work::deliver(&office, id, "", "agent").unwrap();
+    assert_eq!(plan(&v["opened_sha256"])["next"], "review_follow_up");
     work::verdict(&office, id, Verdict::Accept, "", "person:test").unwrap();
     assert_eq!(plan(&v["opened_sha256"])["next"], "completed");
+}
+
+#[test]
+fn oversized_source_or_copy_stops_before_decision() {
+    for copy in [false, true] {
+        let t = setup();
+        let v = inspect(&t);
+        let p = place(&t, "customer");
+        let reader = place(&t, "office").compartment;
+        let file = if copy { t.root.join(v["shared"].as_str().unwrap()) } else { p.dir.join("out/note.md") };
+        tree::w(&file, "");
+        fs::File::options().write(true).open(file).unwrap().set_len((8 << 20) + 1).unwrap();
+        let req = Request { work: "w1", criterion: 0, reader: &reader, agreement: "billing" };
+        let err = handoff(&p, &t.state, req, v["plan_sha256"].as_str(), |_, _| panic!()).unwrap_err();
+        assert_eq!(err.kind, cpt::error::Kind::Refused);
+        assert!(err.to_string().contains("size limit"), "{err}");
+    }
+}
+
+#[test]
+fn reference_lookup_preserves_scope_and_retries() {
+    let t = setup();
+    let v = inspect(&t);
+    let source = work::SourceReference { reference: v["reference"].as_str().unwrap().into(), sha256: "a".repeat(64) };
+    let open = |scope| work::open_referenced(&place(&t, scope), "other", vec![Criterion::Artifact("work/other.md".into())], "person:test", source.clone());
+    assert_eq!(open("other").unwrap(), open("other").unwrap());
+    assert!(open("office").is_err());
+    assert!(!t.cpt("customer").args(CMD).output().unwrap().status.success());
+    assert!(!t.root.join(v["shared"].as_str().unwrap()).exists());
 }

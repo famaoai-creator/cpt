@@ -38,12 +38,10 @@ fn inspect(p: &Place, state: &Path, r: &Request) -> Result<Plan, CptError> {
         return Err(CptError::refused("handoff is held"));
     }
     let receiver = Place { root: p.root.clone(), dir: life::folder_of(&p.root, reader)?, compartment: reader.clone() };
-    let proof = accepted_artifact(p, r.work, r.criterion)?;
-    let source = p.dir.join(life::OUT).join(&proof.path);
-    if open_artifact(&source)?.metadata().map_err(|_| "cannot inspect handoff size")?.len() > crate::filter::MAX_CONTENT as u64 {
-        return Err(CptError::refused("handoff exceeds the send filter size limit"));
-    }
     let w = show(p, r.work)?;
+    let limit = crate::filter::MAX_CONTENT as u64;
+    let proof = verify_artifact(p, &w, r.criterion, limit).map_err(CptError::refused)?;
+    let source = p.dir.join(life::OUT).join(&proof.path);
     let slot = w.criteria[..r.criterion].iter().filter(|c| matches!(c, Criterion::Artifact(_))).count();
     let name = filename(&w.opened_sha256, slot, reader.as_str());
     let dest = p.dir.join(life::SHARE).join(reader.as_str()).join(&name);
@@ -87,18 +85,18 @@ fn inspect(p: &Place, state: &Path, r: &Request) -> Result<Plan, CptError> {
     answer["stage"] = json!("planned");
     answer["completed"] = json!(false);
     let published = dest.try_exists().map_err(|_| "cannot inspect shared file")?;
-    if published && fingerprint_artifact(&dest)?.0 != proof.sha256 {
+    if published && fingerprint_with_limit(&dest, limit).map_err(CptError::refused)?.0 != proof.sha256 {
         return Err(CptError::refused("existing shared file differs from the accepted artifact"));
     }
-    if crate::index::load(&p.root)?.work_source_exists_elsewhere(reader.as_str(), &reference.reference)? {
-        return Err(CptError::refused("handoff reference already belongs to another compartment"));
-    }
-    if let Some(work) = load(&p.root, reader)?.into_values().find(|w| w.source.as_ref().is_some_and(|s| s.reference == reference.reference)) {
+    answer["copy_present"] = json!(published);
+    let index = crate::index::load(&p.root)?;
+    if let Some(id) = index.work_by_source(reader.as_str(), &reference.reference).map_err(CptError::refused)? {
+        let work = load_selected(&index, reader, Some(std::slice::from_ref(&id)))?.remove(&id).ok_or("missing referenced Work")?;
         if !published || work.source.as_ref() != Some(&reference) || work.goal != goal || work.criteria != [Criterion::Artifact(result.clone())] {
             return Err(CptError::refused("existing follow-up no longer matches this handoff, inspect it before proceeding"));
         }
         answer["stage"] = json!("linked");
-        answer["completed"] = json!(work.status == Status::Accepted && accepted_artifact(&receiver, &work.id, 0).is_ok());
+        answer["completed"] = json!(work.status == Status::Accepted && verify_artifact(&receiver, &work, 0, u64::MAX).is_ok());
         answer["follow_up"] = json!({"work":work.id,"opened_sha256":work.opened_sha256,"status":work.status,"revision":work.reworks});
     }
     Ok(Plan { receiver, source, dest, goal, result, reference, proof, answer })

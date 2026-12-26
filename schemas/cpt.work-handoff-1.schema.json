@@ -115,6 +115,7 @@
         }
       }
     },
+    "copy_present": { "type": "boolean" },
     "completed": {
       "type": "boolean"
     },

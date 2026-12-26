@@ -1047,16 +1047,25 @@ impl Index {
         })
     }
 
-    pub(crate) fn work_source_exists_elsewhere(&self, compartment: &str, reference: &str) -> Result<bool, String> {
+    /// Use works_source_reference to identify the one opening without reading
+    /// unrelated goals or evidence. Never return an id from another scope.
+    pub(crate) fn work_by_source(&self, compartment: &str, reference: &str) -> Result<Option<String>, String> {
         self.with(|c| {
-            c.query_row(
-                "SELECT EXISTS(SELECT 1 FROM works WHERE json_extract(line, '$.event') = 'open'
+            let mut stmt = c
+                .prepare(
+                    "SELECT compartment, json_extract(line, '$.work') FROM works WHERE json_extract(line, '$.event') = 'open'
                  AND json_extract(line, '$.source.reference') IS NOT NULL
-                 AND json_extract(line, '$.source.reference') = ?1 AND compartment != ?2)",
-                rusqlite::params![reference, compartment],
-                |r| r.get(0),
-            )
-            .map_err(sql)
+                 AND json_extract(line, '$.source.reference') = ?1 LIMIT 2",
+                )
+                .map_err(sql)?;
+            let mut rows = stmt.query([reference]).map_err(sql)?;
+            let Some(row) = rows.next().map_err(sql)? else { return Ok(None) };
+            let scope: String = row.get(0).map_err(sql)?;
+            let id: String = row.get(1).map_err(sql)?;
+            if scope != compartment || rows.next().map_err(sql)?.is_some() {
+                return Err("source reference already belongs to another Work in this tree".into());
+            }
+            Ok(Some(id))
         })
     }
 

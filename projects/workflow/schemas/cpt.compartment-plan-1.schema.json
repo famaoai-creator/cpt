@@ -112,6 +112,7 @@
               "check_file",
               "review_handoff",
               "track_follow_up",
+              "review_follow_up",
               "rejected",
               "check_result",
               "completed",
@@ -138,6 +139,40 @@
               "revision",
               "status"
             ]
+          },
+          "reason": {
+            "enum": [
+              "preview_unavailable",
+              "scope_mismatch",
+              "opening_mismatch",
+              "invalid_response"
+            ]
+          },
+          "copy_present": {
+            "type": "boolean"
+          },
+          "artifact": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "work",
+              "opened_sha256",
+              "criterion"
+            ],
+            "properties": {
+              "work": {
+                "type": "string"
+              },
+              "opened_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "criterion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              }
+            }
           }
         }
       }

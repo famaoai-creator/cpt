@@ -1045,10 +1045,12 @@ pub(crate) fn share_as(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, ex
             return Err("handoff destination changed".into());
         }
         fs::create_dir_all(&folder).map_err(|_| "cannot prepare handoff folder")?;
-        match cpt_client::files::create_new_private(&dest, &bytes) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && crate::work::fingerprint_artifact(&dest).is_ok_and(|(h, _)| h == hash) => (),
-            Err(_) => return Err("cannot publish handoff without overwriting an existing file".into()),
+        if let Err(e) = cpt_client::files::create_new_private(&dest, &bytes) {
+            if e.kind() != std::io::ErrorKind::AlreadyExists
+                || !crate::work::fingerprint_with_limit(&dest, crate::filter::MAX_CONTENT as u64).is_ok_and(|(h, _)| h == hash)
+            {
+                return Err("cannot publish handoff without overwriting an existing file".into());
+            }
         }
         event(
             root,

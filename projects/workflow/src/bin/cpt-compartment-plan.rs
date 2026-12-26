@@ -66,7 +66,8 @@ fn parse(bytes: &[u8]) -> Result<Template, &'static str> {
             return Err("expected up to 64 distinct Work ids and opening hashes per compartment");
         }
     }
-    let mut agreements = BTreeSet::new();
+    let mut agreements = BTreeMap::new();
+    let mut artifacts = BTreeSet::new();
     for r in &t.handoffs {
         if r.artifact.as_ref().is_some_and(|a| !name::id_ok(&a.work) || !cpt_client::is_sha256(&a.opened_sha256) || a.criterion >= 256) {
             return Err("expected an artifact with Work id, opening hash and criterion index");
@@ -75,9 +76,10 @@ fn parse(bytes: &[u8]) -> Result<Template, &'static str> {
             || !names.contains(&r.owner)
             || !names.contains(&r.reader)
             || !name::reference_ok(&r.agreement)
-            || !agreements.insert(&r.agreement)
+            || agreements.insert(&r.agreement, (&r.owner, &r.reader)).is_some_and(|pair| pair != (&r.owner, &r.reader))
+            || !artifacts.insert((&r.agreement, r.artifact.as_ref().map(|a| (&a.work, a.criterion))))
         {
-            return Err("each handoff needs two declared compartments and a unique agreement reference");
+            return Err("declare distinct endpoints and use each agreement with one direction and distinct artifacts");
         }
     }
     Ok(t)
@@ -122,34 +124,58 @@ fn track(w: &Work, items: &[Value]) -> Value {
 fn preview(cpt: &Cpt, root: &str, r: &Route, a: &Artifact) -> Result<Value, &'static str> {
     let spec = format!("{}:{}", a.work, a.criterion);
     let args = ["work", "handoff", &spec, &r.reader, &r.agreement];
-    let v = read(cpt, &args, "cpt.work-handoff/1")?;
+    let v = read(cpt, &args, "cpt.work-handoff/1").map_err(|_| "preview_unavailable")?;
+    project_preview(&v, root, r, a, &args)
+}
+
+fn project_preview(v: &Value, root: &str, r: &Route, a: &Artifact, args: &[&str]) -> Result<Value, &'static str> {
     if v["managed_root"] != root
         || v["owner"] != r.owner
         || v["reader"] != r.reader
         || v["agreement"] != r.agreement
-        || v["opened_sha256"] != a.opened_sha256
         || v["artifact"]["work"] != a.work
         || v["artifact"]["criterion"] != a.criterion
     {
-        return Err("handoff scope or opening changed");
+        return Err("scope_mismatch");
+    }
+    if v["opened_sha256"] != a.opened_sha256 {
+        return Err("opening_mismatch");
+    }
+    if !v["completed"].is_boolean() || v.get("copy_present").is_some_and(|c| !c.is_boolean()) {
+        return Err("invalid_response");
     }
     match v["stage"].as_str() {
-        Some("planned") => {
-            let hash = v["plan_sha256"].as_str().filter(|h| cpt_client::is_sha256(h)).ok_or("invalid plan hash")?;
-            Ok(json!({"next":"review_handoff","preview_args":args,"apply_args":["work","handoff",spec,r.reader,r.agreement,"--apply",hash]}))
+        Some("planned") if v["completed"] == false && v.get("follow_up").is_none() => {
+            let hash = v["plan_sha256"].as_str().filter(|h| cpt_client::is_sha256(h)).ok_or("invalid_response")?;
+            let mut apply = args.to_vec();
+            apply.extend(["--apply", hash]);
+            let mut row = json!({"next":"review_handoff","preview_args":args,"apply_args":apply});
+            if let Some(present) = v["copy_present"].as_bool() {
+                row["copy_present"] = json!(present);
+            }
+            Ok(row)
         }
         Some("linked") => {
             let f = &v["follow_up"];
+            if !f["work"].as_str().is_some_and(name::id_ok)
+                || !f["opened_sha256"].as_str().is_some_and(cpt_client::is_sha256)
+                || !f["revision"].is_u64()
+                || (v["completed"] == true && f["status"] != "accepted")
+                || v["copy_present"] == false
+            {
+                return Err("invalid_response");
+            }
             let next = match f["status"].as_str() {
                 Some("accepted") if v["completed"] == true => "completed",
                 Some("accepted") => "check_result",
                 Some("rejected") => "rejected",
-                Some("open" | "delivered") => "track_follow_up",
-                _ => return Err("unknown follow-up status"),
+                Some("open") => "track_follow_up",
+                Some("delivered") => "review_follow_up",
+                _ => return Err("invalid_response"),
             };
             Ok(json!({"next":next,"follow_up":{"work":f["work"],"opened_sha256":f["opened_sha256"],"revision":f["revision"],"status":f["status"]}}))
         }
-        _ => Err("unknown handoff stage"),
+        _ => Err("invalid_response"),
     }
 }
 
@@ -166,12 +192,22 @@ fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
         }
         let guide = read(cpt, &["guide", "--compartment", &c.name], "cpt.guide/1")?;
         let overview = &guide["kit_overview"];
-        if guide["managed_root"] != root || guide["compartment"] != c.name || overview["compartment"] != c.name || overview["schema"] != "cpt.kit-overview/1" {
+        let unavailable = guide["kit_overview_unavailable"] == true;
+        if guide["managed_root"] != root
+            || guide["compartment"] != c.name
+            || (!unavailable && (overview["compartment"] != c.name || overview["schema"] != "cpt.kit-overview/1"))
+        {
             return Err("unavailable or mismatched kit overview");
         }
-        let installed = overview["kits"].as_array().ok_or("missing kit list")?;
-        let kits: Vec<_> =
-            c.kits.iter().map(|k| installed.iter().find(|v| v["kit"] == *k).cloned().unwrap_or_else(|| json!({"kit":k,"next":"check_install"}))).collect();
+        let installed = if unavailable { None } else { Some(overview["kits"].as_array().ok_or("missing kit list")?) };
+        let kits: Vec<_> = c
+            .kits
+            .iter()
+            .map(|k| match installed {
+                None => json!({"kit":k,"next":"overview_unavailable"}),
+                Some(rows) => rows.iter().find(|v| v["kit"] == *k).cloned().unwrap_or_else(|| json!({"kit":k,"next":"check_install"})),
+            })
+            .collect();
         let mut tracked = Vec::new();
         let folder = guide["folder"].as_str().ok_or("missing compartment folder")?;
         folders.insert(c.name.clone(), folder.to_owned());
@@ -192,9 +228,12 @@ fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
         for r in t.handoffs {
             let next = if [&r.owner, &r.reader].iter().any(|n| !existing.iter().any(|v| v == *n)) { "check_compartments" } else { route(&r, items) };
             let mut row = json!({"owner":r.owner,"reader":r.reader,"agreement":r.agreement,"next":next});
+            if let Some(a) = &r.artifact {
+                row["artifact"] = json!({"work":a.work,"criterion":a.criterion,"opened_sha256":a.opened_sha256});
+            }
             if let Some(a) = r.artifact.as_ref().filter(|_| matches!(next, "check_file" | "folder_missing")) {
                 let sender = cpt.clone().in_dir(&folders[&r.owner]);
-                let fields = preview(&sender, root, &r, a).unwrap_or_else(|_| json!({"next":"check_source"}));
+                let fields = preview(&sender, root, &r, a).unwrap_or_else(|reason| json!({"next":"check_source","reason":reason}));
                 for (k, v) in fields.as_object().ok_or("invalid preview")? {
                     row[k] = v.clone();
                 }
@@ -240,6 +279,40 @@ mod tests {
         }
         assert!(parse(template.replacen("accounting", "other", 1).as_bytes()).is_err());
     }
+    #[test]
+    fn one_agreement_can_cover_distinct_outputs_in_the_same_direction() {
+        let mut t: Value = serde_json::from_str(include_str!("../../examples/client-office.json")).unwrap();
+        let mut r = t["handoffs"][0].clone();
+        r["artifact"] = json!({"work":"w1","criterion":0,"opened_sha256":"a".repeat(64)});
+        t["handoffs"] = json!([r, r]);
+        assert!(parse(t.to_string().as_bytes()).is_err());
+        t["handoffs"][1]["artifact"]["criterion"] = json!(1);
+        assert!(parse(t.to_string().as_bytes()).is_ok());
+        t["handoffs"][1]["reader"] = json!("management");
+        assert!(parse(t.to_string().as_bytes()).is_err());
+    }
+
+    #[test]
+    fn invalid_preview_never_suggests_applying_or_claims_completion() {
+        let r = Route { owner: "a".into(), reader: "b".into(), agreement: "sale".into(), artifact: None };
+        let a = Artifact { work: "w1".into(), criterion: 0, opened_sha256: "a".repeat(64) };
+        let mut v = json!({"managed_root":"root","owner":"a","reader":"b","agreement":"sale","artifact":{"work":"w1","criterion":0},
+            "opened_sha256":a.opened_sha256,"stage":"planned","completed":false,"plan_sha256":"a".repeat(64),"copy_present":true});
+        let project = |v: &Value| project_preview(v, "root", &r, &a, &["work", "handoff", "w1:0", "b", "sale"]);
+        assert_eq!(project(&v).unwrap()["copy_present"], true);
+        v["owner"] = json!("unknown");
+        assert_eq!(project(&v), Err("scope_mismatch"));
+        v["owner"] = json!("a");
+        v["completed"] = json!(true);
+        assert_eq!(project(&v), Err("invalid_response"));
+        v["stage"] = json!("linked");
+        v["follow_up"] = json!({"work":"w2","opened_sha256":"b".repeat(64),"revision":0,"status":"delivered"});
+        assert_eq!(project(&v), Err("invalid_response"));
+        v["follow_up"]["status"] = json!("accepted");
+        v["copy_present"] = json!(false);
+        assert_eq!(project(&v), Err("invalid_response"));
+    }
+
     #[test]
     fn contract_is_only_a_prompt_to_check_the_file() {
         let r = Route { owner: "a".into(), reader: "b".into(), agreement: "sale".into(), artifact: None };
