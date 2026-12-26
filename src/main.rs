@@ -1403,6 +1403,29 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 )),
                 _ => None,
             };
+            // A name the label allows but connections.toml does not define blocks
+            // delegate and guide, even when direct egress to the destination works.
+            // Say so at issue time, with the destination-only declaration as the fix
+            // for an external agent that is neither an LLM nor a connector.
+            let note = {
+                let warning = config_dir().and_then(|config| match cpt::connect::Connections::load(&config) {
+                    Ok(connections) => {
+                        let undefined = connections.undefined(&label);
+                        (!undefined.is_empty()).then(|| {
+                            format!(
+                                "compartment '{id}' allows {}, which connections.toml does not define: delegate and cpt guide cannot resolve the label until each name is defined there, declared destination-only with kind = \"external\", or removed from allow",
+                                undefined.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ")
+                            )
+                        })
+                    }
+                    // The load error can quote config lines; name the file instead.
+                    Err(_) => Some("connections.toml cannot be loaded: delegate and cpt guide will fail until it is fixed (cpt connections list shows the error locally)".to_owned()),
+                });
+                match (note, warning) {
+                    (Some(n), Some(w)) => Some(format!("{n}; {w}")),
+                    (n, w) => n.or(w),
+                }
+            };
             let exe = std::env::current_exe().map_err(|e| format!("cannot find the cpt binary: {e}"))?;
             let storage = if client_spec.is_none() || inline_token {
                 cpt::external::TokenStorage::Inline

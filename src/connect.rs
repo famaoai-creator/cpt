@@ -40,6 +40,9 @@
 //! verb = "read"
 //! exts = ["png", "jpg"]
 //! command = ["my-ocr", "{in}"]
+//!
+//! [moka]                           # a destination only: an external agent that receives
+//! kind = "external"                # data through a grant; cpt starts nothing for it
 //! ```
 //!
 //! Names that need no definition:
@@ -164,6 +167,11 @@ pub enum Kind {
     /// of them, or one (`claude-ai:Gmail`). The kinds are the adapters' ([`crate::hosted`]).
     Hosted(String),
     Host,
+    /// A destination only (`kind = "external"`): an external agent or service that may
+    /// receive a compartment's data (through an external MCP grant, say) but that cpt
+    /// never starts, asks, or delegates to. Declaring it lets a label allow the name
+    /// without the name having to be an LLM, a connector, or an engine.
+    External,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -484,7 +492,14 @@ impl Connections {
                     crate::perceive::check_operator_engine(&e)?;
                     Kind::Engine(e)
                 }
-                other => return Err(format!("'{name}' has kind {other:?}; use llm, connector or engine").into()),
+                "external" => {
+                    if !t.is_empty() {
+                        let keys: Vec<&str> = t.keys().map(String::as_str).collect();
+                        return Err(format!("'{name}' is a destination only (kind = \"external\"): it takes no other keys, not {}", keys.join(", ")).into());
+                    }
+                    Kind::External
+                }
+                other => return Err(format!("'{name}' has kind {other:?}; use llm, connector, engine or external").into()),
             };
             defs.insert(name, k);
         }
@@ -548,7 +563,8 @@ impl Connections {
                 None => Err(format!(
                     "compartment '{}' allows '{n}', which {CONNECTIONS_FILE} (in cpt's config folder, ~/.config/cpt or \
                      $CPT_CONFIG_DIR) does not define{}: add it there (`cpt llms` prints entries for LLMs, `cpt connectors` \
-                     for the MCP servers your LLMs use), or remove '{n}' from the label's allow",
+                     for the MCP servers your LLMs use; a name that is only a destination for an external agent is \
+                     `[{n}]` with `kind = \"external\"`), or remove '{n}' from the label's allow",
                     label.compartment,
                     near_miss(n).map(|b| format!(" (did you mean the built-in '{b}'?)")).unwrap_or_default()
                 )),
@@ -561,6 +577,19 @@ impl Connections {
     /// Whether `connections.toml` itself defines `name` (not a built-in name).
     pub fn defines(&self, name: &str) -> bool {
         self.defs.contains_key(name)
+    }
+
+    /// The names a label allows that nobody defines, in label order, each once. Such a
+    /// name blocks resolving the label (delegate, guide, a session launch), so callers
+    /// that can still answer say which names they are instead of failing whole.
+    pub fn undefined(&self, label: &Label) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for n in &label.allow {
+            if self.kind(n).is_none() && !out.contains(n) {
+                out.push(n.clone());
+            }
+        }
+        out
     }
 
     /// The names `connections.toml` defines.

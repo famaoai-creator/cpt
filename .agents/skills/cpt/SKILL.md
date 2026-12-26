@@ -19,7 +19,7 @@ Use **`cpt mcp --external`** (backed by a person-issued `CPT_EXTERNAL_GRANT`) as
   - `compartment`, `destination`, `role`, `mode` (`tools` | `delegate` | `both`)
   - `phase` (`open` | `grace` | ended), `held`, `read_only_role`, `expires_in_seconds`
   - `direct_egress_allowed`, `direct_egress_reason`
-  - `delegate_allowed`, `delegate_llms`, `channels`
+  - `delegate_allowed`, `delegate_reason`, `delegate_llms`, `channels` (`delegate_allowed` means delegate can run now; when false, `delegate_reason` says why)
 - **Outside `cpt run` without `cpt` MCP connected:** Go to [First-Time Connection](#first-time-connection-human-handoff).
 
 When `scope.renewal` appears, show the operator its `preview_args` for `cpt` as arguments. Have them confirm the original client and storage before renewal. Do not run grant commands. Check again after reconnecting.
