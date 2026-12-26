@@ -343,7 +343,9 @@ impl Profile {
             ),
             Profile::Work => matches!(
                 tool,
-                "briefing"
+                "do_plan"
+                    | "kit_overview"
+                    | "briefing"
                     | "resume"
                     | "read"
                     | "list"

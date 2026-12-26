@@ -38,7 +38,7 @@ work
 ```
 <!-- core-surface:end -->
 
-`cpt work handoff <work>:<criterion> <reader> <agreement> [--apply <plan_sha256>]` は送信元区画の運用者向けです。[cpt.work-handoff/1](../schemas/cpt.work-handoff-1.schema.json) の `planned` は引き渡し候補、`linked` は受け手の Work が存在する状態です。実行時には既存の share 判断を通ります。[運用手順](reference/work.md#handoff)を参照してください。
+`cpt work handoff <work>:<criterion> <reader> <agreement> [--kit <kit> --format <format>] [--apply <plan_sha256>]` は送信元区画の運用者向けです。[cpt.work-handoff/1](../schemas/cpt.work-handoff-1.schema.json) の `planned` は引き渡し候補、`linked` は受け手の Work が存在する状態です。実行時には既存の share 判断を通ります。[運用手順](reference/work.md#handoff)を参照してください。
 
 `cpt guide [--compartment <c>] [--kit <name>]` はセッション外で使う読み取り専用の診断です。[cpt.guide/1](../schemas/cpt.guide-1.schema.json) の `stage` が確認箇所、`next` と `manual` は表示用の案内です。自動実行には使いません。接続先はラベルの順で、`program_found` はプログラムを確認できない方式では null です。認証、通信、実行の成功を保証しません。終了コード 0 は診断の完了を表します。
 
@@ -55,6 +55,8 @@ work
 `cpt queue answer <q> <word> --remember once|task|connection|always` は、答えた判断と同じ種類の判断をこれからは規則に任せる `[[rule]]` を派生して書き、答えの出力に `remember` として返します（[cpt.queue-answer/1](../schemas/cpt.queue-answer-1.schema.json) の任意の項目）。`task` はいちばん狭い絞り込み（work はレシピ、act は接続先と道具、dispatch は取り込み元と宛先）、`connection` はその経路なら、`always` はその種類ならいつでも、です。不可逆の書き込みなど派生できない判断では、答える前に断ります。
 
 `cpt audit show --compartment <compartment> -n N` は対象のコンパートメントに絞ってから直近 N 件を `cpt.audit-show/1` の JSON Lines で返します。
+
+`cpt send status <envelope>` は、封筒がどうなったかを [cpt.send-status/1](../schemas/cpt.send-status-1.schema.json) の `fate.status` で返します。区画のフォルダの中で、セッションの外から呼びます。`sending` は投稿中か、投稿の結果が分からない状態で、cpt は送り直しません。
 
 `cpt memory [<compartment>] [--about <text>]` はコンパートメントのエージェントが覚えているもの（記憶のノート、台本、知識）を [cpt.memory/1](../schemas/cpt.memory-1.schema.json) で返します。読むだけです。`cpt memory forget <compartment> --file <unit>... | --about <text>` は記憶の単位を忘れ（[cpt.memory-forget/1](../schemas/cpt.memory-forget-1.schema.json)）、消す前に内容のハッシュを監査ログに残します。台本とスキルは削除対象外です。`--about` で一致した保護対象は `remaining`、検索できなかった単位は `unscanned`、削除に失敗した単位は `kept` で報告します。人または `memory` の規則の操作で、そのコンパートメントのセッションが動いている間は断ります。
 
@@ -101,7 +103,7 @@ run            --print --role --llm
 send           --text --thread
 sessions       --ref
 stop           --reason
-work           --apply --auto --artifact --ask --compartment --goal --json --planning --ref --since-line --source-sha256
+work           --apply --auto --artifact --ask --compartment --format --goal --json --kit --planning --ref --since-line --source-sha256
 ```
 <!-- core-surface-flags:end -->
 

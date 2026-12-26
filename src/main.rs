@@ -292,7 +292,7 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
   cpt work open --goal <text> [--artifact <path>]... [--check <cmd>]... [--ask <question>]...
           [--decision <case>/<E-id>]...    the decisions it rests on (cpt decisions affected)
   cpt work basis <id> <case>/<E-id>...     add decisions a work rests on
-  cpt work handoff <work>:<criterion> <reader> <agreement> [--apply <plan sha256>]
+  cpt work handoff <work>:<criterion> <reader> <agreement> [--kit <kit> --format <format>] [--apply <plan sha256>]
                                            inspect or share an accepted artifact and open one follow-up Work
   cpt work open ... --ref <source-id> --source-sha256 <sha256>
   cpt work checkpoint <id>  (JSON on stdin)

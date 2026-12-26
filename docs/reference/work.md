@@ -61,6 +61,14 @@ cpt work handoff w1:0 accounting client-billing --apply <plan_sha256>
 cpt work handoff w1:0 accounting client-billing
 ```
 
+既定のレビューに代えて、受け手の kit を使った下書きを依頼するには、次のように対象と入力形式を指定します。
+
+```sh
+cpt work handoff w1:0 accounting client-billing --kit report-writing --format followup-brief-md.v1
+```
+
+受け手の kit が設定済みで、インストール版と棚の版が一致し、棚が指定形式を受け付ける場合に限ります。形式の指定は運用者の申告です。本文との一致は受け手も確認します。適用時は同じ引数の後ろに `--apply <plan_sha256>` を付け、追跡時にも同じ kit と形式を指定します。kit、版、形式は後続 Work の目的に含まれます。同じ成果物と宛先に別目的の Work を重ねて作成することはできません。下書きの出力先は通常の引き渡しと同じです。レシピの起動や inbox への投入は行いません。
+
 最初の `planned` は共有候補です。実行権限は付与しません。現在の受理記録、成果物の SHA-256、送信元から受け手への有効な契約、対象パス、両区画の状態と hold を確認します。契約 ID には Work の参照と同じ文字が使えます。最大 8 MiB です。別の有効な契約が同じ共有先を覆う場合は停止します。`common` は対象外です。
 
 実行時は `cpt share` と同じ send フィルターと share 判断を通します。端末やコンソールの運用者、またはその宛先への live 規則と指定された鍵が判断します。承認中に撤回・再受理された場合、同じ内容でも古い計画は使えません。

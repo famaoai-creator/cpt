@@ -2,7 +2,7 @@
 name = "cpt-notify"
 version = "0.1.0"
 edition = "2021"
-description = "Notification judgment layer for cpt: decides notify / batch / silent from queue, agenda, hold and loop state (shadow mode, sends nothing)"
+description = "Notification judgment layer for cpt: decides notify / batch / silent from queue, agenda, hold and loop state, and hands live decisions to the compartment channel through cpt send"
 publish = false
 
 [lib]

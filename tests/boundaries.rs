@@ -1701,7 +1701,7 @@ fn the_core_decides_the_os_in_platform() {
 #[test]
 fn long_files_in_the_core_do_not_grow_in_number() {
     const LINES: usize = 1000;
-    const COUNT: usize = 21;
+    const COUNT: usize = 20;
     let mut files = Vec::new();
     sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
     let mut found: Vec<String> = files

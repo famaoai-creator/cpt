@@ -41,25 +41,36 @@ impl<D: Db> Judging<'_, D> {
         let id = ledger::sent_id(&candidate.fact_key, fact.notify_count);
         let others = self.sent.iter().filter(|s| **s != id).count() as u32;
         let mut ctx = Context { now_unix: self.now, held: (self.held)(candidate), resolved: false, sent_last_24h: others };
-        let decision = judge(candidate, self.policy, fact, &ctx);
-        if decision.verdict != Verdict::Notify || decision.urgent {
-            return Ok(decision);
-        }
-        if let (true, Some(operator)) = (self.recording, &self.stores.operator) {
-            // Another tick may have taken the last place since `sent` was read.
-            if !ledger::reserve(operator, &id, self.policy.daily_limit, self.now)? {
-                ctx.sent_last_24h = others.max(self.policy.daily_limit);
-                return Ok(judge(candidate, self.policy, fact, &ctx));
+        let mut decision = judge(candidate, self.policy, fact, &ctx);
+        if decision.verdict == Verdict::Notify && !decision.urgent {
+            if let (true, Some(operator)) = (self.recording, &self.stores.operator) {
+                // Another tick may have taken the last place since `sent` was read.
+                if !ledger::reserve(operator, &id, self.policy.daily_limit, self.now)? {
+                    ctx.sent_last_24h = others.max(self.policy.daily_limit);
+                    decision = judge(candidate, self.policy, fact, &ctx);
+                }
+            }
+            if decision.verdict == Verdict::Notify {
+                self.sent.insert(id.clone());
             }
         }
-        self.sent.insert(id);
+        // Live outlet: name the delivery this decision queues. The id is the
+        // notification's own (or its digest place's), so repeated ticks
+        // queue it once.
+        if self.policy.outlet.live {
+            decision.delivery_id = match decision.verdict {
+                Verdict::Notify => Some(id),
+                Verdict::Batch => Some(ledger::batch_id(&candidate.fact_key, decision.next_review_at_unix.unwrap_or(self.now))),
+                Verdict::Silent => None,
+            };
+        }
         Ok(decision)
     }
 
     fn facts(&self, compartment: &str, candidates: &[&Candidate]) -> Result<BTreeMap<String, FactState>, Error> {
         let keys: Vec<&str> = candidates.iter().map(|c| c.fact_key.as_str()).collect();
         let db = self.stores.compartments.get(compartment).ok_or_else(|| Error::from(format!("no store for '{compartment}'")))?;
-        ledger::facts(db, &keys)
+        ledger::facts(db, &keys, self.policy.outlet.live)
     }
 }
 
@@ -103,8 +114,11 @@ pub fn run<D: Db>(
             let mut settle = || -> Result<(), Error> {
                 for _ in 0..TRIES {
                     let states: Vec<FactState> = its.iter().map(|c| state(&facts, c)).collect();
-                    let rows: Vec<(&Decision, &FactState)> = its.iter().map(|c| &decided[c.fact_key.as_str()]).zip(&states).collect();
-                    if ledger::record(&stores.compartments[*compartment], &rows, now)? {
+                    let seeds: Vec<Option<ledger::DeliverySeed>> =
+                        its.iter().map(|c| decided[c.fact_key.as_str()].delivery_id.clone().map(|id| ledger::DeliverySeed { id, candidate: c })).collect();
+                    let rows: Vec<(&Decision, &FactState, Option<&ledger::DeliverySeed>)> =
+                        its.iter().map(|c| &decided[c.fact_key.as_str()]).zip(&states).zip(&seeds).map(|((d, f), s)| (d, f, s.as_ref())).collect();
+                    if ledger::record(&stores.compartments[*compartment], &rows, policy.outlet.live, now)? {
                         return Ok(());
                     }
                     // Another tick recorded some of these facts: judge from what it left.

@@ -2,6 +2,7 @@
 schema = "cpt.start/1"
 title = { ja = "契約書を確認する", en = "Review a contract" }
 gives = { ja = "条項の対応表、気になる点、質問と修正案（法的な判断はしません）", en = "A clause map, issues, questions and redlines (no legal judgment)" }
+produces = ["contract-review-md.v1"]
 words = ["契約", "契約書", "条項", "覚書", "利用規約", "contract", "agreement", "nda", "terms"]
 
 [input]

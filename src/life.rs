@@ -1001,7 +1001,14 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Opti
     share_as(file, to, cwd, by, expect, None)
 }
 
-pub(crate) fn share_as(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Option<&str>, handoff: Option<&str>) -> Result<PathBuf, crate::CptError> {
+pub(crate) fn share_as(
+    file: &Path,
+    to: &CompartmentId,
+    cwd: &Path,
+    by: &str,
+    expect: Option<&str>,
+    handoff: Option<(&str, &Path)>,
+) -> Result<PathBuf, crate::CptError> {
     let r = locate(file, cwd)?;
     let Location::Compartment { label, label_dir, root } = &r.location else {
         return Err(crate::CptError::not_found(format!("{} is in no compartment", r.path.display())));
@@ -1036,12 +1043,13 @@ pub(crate) fn share_as(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, ex
         }
     }
     let folder = label_dir.join(SHARE).join(to.as_str());
-    if let Some(name) = handoff {
+    if let Some((name, selected)) = handoff {
         if !name.strip_prefix("handoff-").is_some_and(cpt_client::is_sha256) {
             return Err("invalid handoff name".into());
         }
-        let dest = folder.join(name);
-        if locate(&dest, cwd)?.path != dest {
+        let legacy = folder.join(name);
+        let dest = if selected == legacy { legacy } else { crate::work::transfer::typed_path(&legacy, &r.path) };
+        if dest != selected || locate(&dest, cwd)?.path != dest {
             return Err("handoff destination changed".into());
         }
         fs::create_dir_all(&folder).map_err(|_| "cannot prepare handoff folder")?;

@@ -98,7 +98,7 @@ pub struct Feedback {
     pub kind: Kind,
     pub candidate_id: String,
     pub fact_key: String,
-    /// The verdict being reacted to (the newest decision for the fact).
+    /// The verdict being reacted to (`ledger::decision_for`).
     pub decision_verdict: Verdict,
     pub reaction: Reaction,
     pub source: Source,
@@ -139,13 +139,22 @@ impl Feedback {
     }
 }
 
-/// The newest decision per fact.
-fn newest_per_fact(decisions: &[Decision]) -> BTreeMap<&str, &Decision> {
-    let mut out: BTreeMap<&str, &Decision> = BTreeMap::new();
-    for d in decisions {
-        let newer = out.get(d.fact_key.as_str()).is_none_or(|old| d.decided_at_unix >= old.decided_at_unix);
-        if newer {
-            out.insert(&d.fact_key, d);
+/// Per fact the person was told of (or would be, in shadow): since when, and
+/// the newest decision that told it. A notification outweighs a digest place,
+/// and a silent decision tells nothing: the ticks after a notification record
+/// `already_notified`, and an item waiting for its digest is batched again on
+/// every tick.
+fn told_per_fact(decisions: &[Decision]) -> BTreeMap<&str, (i64, &Decision)> {
+    let mut out: BTreeMap<&str, (i64, &Decision)> = BTreeMap::new();
+    for d in decisions.iter().filter(|d| d.verdict != Verdict::Silent) {
+        let (since, newest) = out.entry(&d.fact_key).or_insert((d.decided_at_unix, d));
+        if d.verdict == newest.verdict {
+            *since = (*since).min(d.decided_at_unix);
+            if d.decided_at_unix >= newest.decided_at_unix {
+                *newest = d;
+            }
+        } else if d.verdict == Verdict::Notify {
+            (*since, *newest) = (d.decided_at_unix, d);
         }
     }
     out
@@ -154,23 +163,21 @@ fn newest_per_fact(decisions: &[Decision]) -> BTreeMap<&str, &Decision> {
 /// Derive the observed reactions that are not recorded yet, for one
 /// compartment. Only facts the judgment told (or would tell) the person
 /// about — `notify` or `batch` — are observed; a silent fact resolving is
-/// the ordinary course, not feedback.
-pub fn observe(decisions: &[Decision], recorded: &[Feedback], current_facts: &BTreeSet<String>, now: i64) -> Vec<Feedback> {
+/// the ordinary course, not feedback. A live decision counts once its
+/// delivery is in `delivered`: nobody can answer what never reached them.
+/// `current_facts` must be every candidate there is: a fact missing from it
+/// is taken for resolved.
+pub fn observe(decisions: &[Decision], recorded: &[Feedback], current_facts: &BTreeSet<String>, delivered: &BTreeSet<String>, now: i64) -> Vec<Feedback> {
+    let decisions: Vec<Decision> = decisions.iter().filter(|d| d.delivery_id.as_ref().is_none_or(|id| delivered.contains(id))).cloned().collect();
     let have: BTreeSet<(&str, Reaction, Source)> = recorded.iter().map(|f| (f.fact_key.as_str(), f.reaction, f.source)).collect();
     let person_spoke: BTreeSet<&str> = recorded.iter().filter(|f| f.source == Source::Person).map(|f| f.fact_key.as_str()).collect();
     let mut out = Vec::new();
-    for (fact_key, decision) in newest_per_fact(decisions) {
-        if decision.verdict == Verdict::Silent {
-            continue;
-        }
+    for (fact_key, (since, decision)) in told_per_fact(&decisions) {
         if !current_facts.contains(fact_key) {
             if !have.contains(&(fact_key, Reaction::Resolved, Source::Observed)) {
                 out.push(Feedback::observed(decision, Reaction::Resolved, now));
             }
-        } else if now - decision.decided_at_unix >= NO_RESPONSE_AFTER
-            && !person_spoke.contains(fact_key)
-            && !have.contains(&(fact_key, Reaction::NoResponse, Source::Observed))
-        {
+        } else if now - since >= NO_RESPONSE_AFTER && !person_spoke.contains(fact_key) && !have.contains(&(fact_key, Reaction::NoResponse, Source::Observed)) {
             out.push(Feedback::observed(decision, Reaction::NoResponse, now));
         }
     }
@@ -387,21 +394,29 @@ pub fn summarize(decisions: &[Decision], feedback: &[Feedback], policy: &Policy)
         .collect();
 
     // Silent review: what staying silent (or batching) may have missed — a
-    // fact first judged silent/batch and later urgent, and facts the person
-    // called too late after a silent/batch verdict.
+    // fact judged silent/batch before any notification and later urgent, and
+    // facts the person called too late that were kept quiet at first.
     let mut chronological: Vec<&Decision> = decisions.iter().collect();
     chronological.sort_by_key(|d| d.decided_at_unix);
     let mut quiet_first: BTreeSet<&str> = BTreeSet::new();
+    let mut notified: BTreeSet<&str> = BTreeSet::new();
     let mut misses: Vec<Value> = Vec::new();
     let mut missed_facts: BTreeSet<&str> = BTreeSet::new();
     for d in &chronological {
         if d.verdict != Verdict::Notify {
-            quiet_first.insert(&d.fact_key);
-        } else if d.urgent && quiet_first.contains(d.fact_key.as_str()) && missed_facts.insert(&d.fact_key) {
+            if !notified.contains(d.fact_key.as_str()) {
+                quiet_first.insert(&d.fact_key);
+            }
+            continue;
+        }
+        notified.insert(&d.fact_key);
+        if d.urgent && quiet_first.contains(d.fact_key.as_str()) && missed_facts.insert(&d.fact_key) {
             misses.push(json!({ "fact_key": d.fact_key, "compartment": d.compartment, "kind": d.kind.as_str(), "then": "urgent" }));
         }
     }
-    for f in ratings.values().filter(|f| f.reaction == Reaction::TooLate && f.decision_verdict != Verdict::Notify) {
+    for f in
+        ratings.values().filter(|f| f.reaction == Reaction::TooLate && (f.decision_verdict != Verdict::Notify || quiet_first.contains(f.fact_key.as_str())))
+    {
         if missed_facts.insert(&f.fact_key) {
             misses.push(json!({ "fact_key": f.fact_key, "compartment": f.compartment, "kind": f.kind.as_str(), "then": "too_late" }));
         }
@@ -451,6 +466,7 @@ mod tests {
             next_review_at_unix: None,
             urgent: false,
             shadow: true,
+            delivery_id: None,
         }
     }
 
@@ -468,13 +484,55 @@ mod tests {
         ];
         let current: BTreeSet<String> = ["open", "fresh"].into_iter().map(str::to_owned).collect();
         let now = 100 + NO_RESPONSE_AFTER;
-        let first = observe(&decisions, &[], &current, now);
+        let none = BTreeSet::new();
+        let first = observe(&decisions, &[], &current, &none, now);
         let got: Vec<(&str, Reaction)> = first.iter().map(|f| (f.fact_key.as_str(), f.reaction)).collect();
         assert_eq!(got, [("gone", Reaction::Resolved), ("open", Reaction::NoResponse)], "silent and fresh facts are not observed");
-        assert!(observe(&decisions, &first, &current, now + 86_400).is_empty(), "observation does not repeat itself");
+        assert!(observe(&decisions, &first, &current, &none, now + 86_400).is_empty(), "observation does not repeat itself");
         // The person's word on a fact ends no_response observation for it.
         let spoken = vec![Feedback::from_person(&decisions[1], Reaction::Useful, None, now)];
-        assert!(observe(&decisions[1..2], &spoken, &current, now + 86_400).is_empty());
+        assert!(observe(&decisions[1..2], &spoken, &current, &none, now + 86_400).is_empty());
+    }
+
+    #[test]
+    fn the_ticks_after_a_notification_do_not_hide_it_from_observation() {
+        let none = BTreeSet::new();
+        // Notified once, then `already_notified` on every tick; batched on every tick.
+        let mut decisions = vec![decision("told", Kind::QueueDecision, Verdict::Notify, 100)];
+        for day in 0..=7 {
+            decisions.push(decision("told", Kind::QueueDecision, Verdict::Silent, 200 + day * 86_400));
+            decisions.push(decision("listed", Kind::Deadline, Verdict::Batch, 100 + day * 86_400));
+        }
+        let now = 100 + NO_RESPONSE_AFTER;
+        let open: BTreeSet<String> = ["told", "listed"].into_iter().map(str::to_owned).collect();
+        let got = observe(&decisions, &[], &open, &none, now);
+        assert_eq!(
+            got.iter().map(|f| (f.fact_key.as_str(), f.reaction)).collect::<Vec<_>>(),
+            [("listed", Reaction::NoResponse), ("told", Reaction::NoResponse)]
+        );
+        assert_eq!(got[1].decision_verdict, Verdict::Notify);
+        assert!(observe(&decisions, &[], &none, &none, now).iter().all(|f| f.reaction == Reaction::Resolved));
+    }
+
+    #[test]
+    fn a_live_decision_is_observed_only_once_it_was_delivered() {
+        let mut d = decision("f", Kind::QueueDecision, Verdict::Notify, 100);
+        d.delivery_id = Some("n1".into());
+        let (open, now) = (BTreeSet::from(["f".to_owned()]), 100 + NO_RESPONSE_AFTER);
+        assert!(observe(std::slice::from_ref(&d), &[], &open, &BTreeSet::new(), now).is_empty());
+        assert_eq!(observe(std::slice::from_ref(&d), &[], &open, &BTreeSet::from(["n1".to_owned()]), now).len(), 1);
+    }
+
+    #[test]
+    fn a_fact_notified_before_it_went_quiet_is_not_a_miss() {
+        let mut urgent = decision("f", Kind::Deadline, Verdict::Notify, 500);
+        urgent.urgent = true;
+        let told_first = [decision("f", Kind::Deadline, Verdict::Notify, 100), decision("f", Kind::Deadline, Verdict::Silent, 200), urgent];
+        assert_eq!(summarize(&told_first, &[], &Policy::default())["silent_review"]["possible_miss_facts"], 0);
+        // Kept quiet, then notified, and the person says that was too late.
+        let quiet_first = [decision("g", Kind::Deadline, Verdict::Batch, 100), decision("g", Kind::Deadline, Verdict::Notify, 200)];
+        let late = [Feedback::from_person(&quiet_first[1], Reaction::TooLate, None, 300)];
+        assert_eq!(summarize(&quiet_first, &late, &Policy::default())["silent_review"]["possible_misses"][0]["then"], "too_late");
     }
 
     #[test]

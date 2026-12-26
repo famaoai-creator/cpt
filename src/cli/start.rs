@@ -55,7 +55,15 @@ fn say(plan: &Plan, ja: bool) {
         let to = link["to"].as_str().unwrap_or_default();
         let note =
             if ja { "受理後に別途引き渡せます。自動では実行しません。" } else { "Possible after acceptance. No automatic handoff." };
-        cpt::diag::note("handoff", format!("{from} → {to}  {note}"));
+        let format = link["format"].as_str().unwrap_or_default();
+        cpt::diag::note("handoff", format!("{from} → {to} ({format})  {note}"));
+    }
+    for link in list("handoff_chains") {
+        let chain = link["tasks"].as_array().into_iter().flatten().filter_map(serde_json::Value::as_str).collect::<Vec<_>>().join(" → ");
+        cpt::diag::note("handoff", format!("{}  {chain}", if ja { "各段階で受理が必要です。" } else { "Each step requires acceptance." }));
+    }
+    if v["handoffs_truncated"] == true {
+        cpt::diag::note("handoff", if ja { "候補の一部を表示しています。" } else { "Showing a subset of handoff candidates." });
     }
     for k in ["compartments", "llms"] {
         for (i, n) in list(k).iter().enumerate() {
@@ -213,6 +221,8 @@ pub(crate) fn do_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
     }
     let task = plan.answer["task"].clone();
     let handoffs = plan.answer.get("handoffs").cloned().unwrap_or_else(|| json!([]));
+    let chains = plan.answer.get("handoff_chains").cloned().unwrap_or_else(|| json!([]));
+    let truncated = plan.answer["handoffs_truncated"] == true;
     let source = plan.answer["source"].clone();
     let decide = |what: &str, q: &cpt::autonomy::Ask, root: &Path| person_or_rule(what, q, env_session, root, None).map(|(by, _)| by);
     let placed = start::carry_out(&env, plan, is_person, &caller(), &decide)?;
@@ -266,7 +276,7 @@ pub(crate) fn do_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
     if !talks || !std::io::stdout().is_terminal() {
         print_json(
             "cpt.do/1",
-            &json!({ "stage": "started", "task": task, "handoffs": handoffs, "source": source, "compartment": placed.compartment, "folder": placed.dir, "works": shown, "handed": ran }),
+            &json!({ "stage": "started", "task": task, "handoffs": handoffs, "handoff_chains":chains,"handoffs_truncated":truncated, "source": source, "compartment": placed.compartment, "folder": placed.dir, "works": shown, "handed": ran }),
         );
     }
     Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })
