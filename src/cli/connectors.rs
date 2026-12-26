@@ -6,7 +6,7 @@ mod setup;
 
 /// `cpt connectors`: the MCP servers the LLMs on this machine are connected to.
 pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
-    if let [action @ ("setup" | "add" | "remove" | "status" | "doctor" | "repair" | "sync" | "discover"), compartment, args @ ..] = rest {
+    if let [action @ ("setup" | "remove" | "status" | "doctor"), compartment, args @ ..] = rest {
         operator_program("cpt connectors setup", env_session)?;
         return setup::run(action, compartment, args, cwd);
     }

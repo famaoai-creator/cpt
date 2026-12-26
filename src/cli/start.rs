@@ -4,7 +4,7 @@ use crate::*;
 use cpt::start::{self, Ask, Env, Plan};
 
 /// Japanese when the person writes it or their locale is it.
-fn japanese(what: &str) -> bool {
+pub(crate) fn japanese(what: &str) -> bool {
     let kana = |c: char| ('\u{3040}'..='\u{30ff}').contains(&c) || ('\u{4e00}'..='\u{9fff}').contains(&c);
     what.chars().any(kana)
         || ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty())).is_some_and(|v| v.starts_with("ja"))
