@@ -393,7 +393,7 @@ impl Server {
             ));
             list.push(tool(
                 "propose_mcp_setup",
-                "Propose one external MCP client grant and host setup for this compartment. It is validated like a dry run, but nothing is issued or written to the client: the exact destination, client, mode, profile, token storage, config path and skill outcome wait in the person's queue, and only the person applies or rejects them at a terminal or console. Do not wait for it.",
+                "Propose one external MCP client grant and host setup for this compartment. It is validated like a dry run, but nothing is issued or written to the client: the exact compartment, destination, role (or whole compartment), mode, profile, hours, client/server name, token storage, config path and skill outcome (including force) wait in the person's queue, and only the person applies or rejects them at a terminal or console. Do not wait for it.",
                 crate::mcp::setup_proposal::input_schema(),
                 crate::mcp::setup_proposal::REQUIRED,
             ));

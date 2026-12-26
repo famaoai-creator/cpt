@@ -442,8 +442,9 @@ pub fn summary_lines(text: &str) -> Result<Vec<String>, String> {
             crate::external::TokenStorage::Inline => "token storage: inline (the token is written into the client config)".to_owned(),
         },
     ];
-    if let Some(role) = &r.role {
-        lines.push(format!("role: {role}"));
+    match &r.role {
+        Some(role) => lines.push(format!("role: {role}")),
+        None => lines.push("role: none (the whole compartment)".to_owned()),
     }
     if let Some(path) = &payload.expect.config_path {
         lines.push(format!("client config: {}", path.display()));
@@ -455,6 +456,9 @@ pub fn summary_lines(text: &str) -> Result<Vec<String>, String> {
         let status = payload.expect.skill.as_ref().and_then(|s| s["status"].as_str()).unwrap_or("planned");
         let path = payload.expect.skill.as_ref().and_then(|s| s["path"].as_str()).unwrap_or("");
         lines.push(format!("skill: {status} {path}"));
+        if r.force {
+            lines.push("skill force: true (a copy the person edited may be overwritten)".to_owned());
+        }
     } else {
         lines.push("skill: not installed".to_owned());
     }

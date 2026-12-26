@@ -704,11 +704,28 @@ fn onboarding_cli_manages_json_toml_dedup_user_edits_and_permissions() {
     // person's one word, and a proposal whose pinned client config changed is not applied.
     let original_agy_cfg = fs::read_to_string(&agy_cfg).unwrap();
     let propose = |name: &str, why: &str| -> Value {
-        let out =
-            run_cpt(&["mcp", "grant", "dev", "--destination", "agy", "--client", "agy", "--server-name", name, "--install-skill", "--propose", "--why", why]);
+        let out = run_cpt(&[
+            "mcp",
+            "grant",
+            "dev",
+            "--destination",
+            "agy",
+            "--client",
+            "agy",
+            "--server-name",
+            name,
+            "--install-skill",
+            "--force",
+            "--propose",
+            "--why",
+            why,
+        ]);
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         validate_schema("cpt.proposal-1.schema.json", &v);
+        let shown = cpt::external_setup_plan::summary_lines(v["text"].as_str().unwrap()).unwrap();
+        assert!(shown.iter().any(|line| line.contains("skill force: true")), "{shown:?}");
+        assert!(shown.iter().any(|line| line == "role: none (the whole compartment)"), "{shown:?}");
         assert_eq!(v["what"], "mcp");
         assert!(!v["text"].as_str().unwrap().contains("secret"), "{v}");
         v
