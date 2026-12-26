@@ -1394,37 +1394,31 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let (canon_root, label) = cpt::external::validate_grant(&root, &id, destination, role, hours)?;
             let by = cpt::work::actor(true, None);
             let direct_egress = Some(cpt::external::check_destination(&canon_root, &label, role, destination, &cpt::Origin::new()).is_ok());
+            // A name the label allows that does not resolve blocks delegate and guide, even
+            // when direct egress to the destination works: say so when the grant is issued.
+            let blocked = config_dir().and_then(|config| match cpt::connect::Connections::load(&config) {
+                Ok(connections) => connections.blocked(&label),
+                // The load error can quote config lines; name the file instead.
+                Err(_) => Some(
+                    "connections.toml cannot be loaded: delegate and cpt guide will fail until it is fixed (cpt connections list shows the error locally)"
+                        .to_owned(),
+                ),
+            });
             let note = match (direct_egress, mode) {
                 (Some(false), cpt::external::Mode::Tools) => Some(format!(
                     "compartment '{id}' does not allow direct egress to '{destination}', and --mode tools omits delegate; add '{destination}' to allow or reissue with --mode both/delegate"
                 )),
+                (Some(false), _) if blocked.is_some() => {
+                    Some(format!("direct tool egress to '{destination}' is currently refused by compartment '{id}'"))
+                }
                 (Some(false), _) => Some(format!(
                     "direct tool egress to '{destination}' is currently refused by compartment '{id}'; Bridge 1 (delegate) can still run tasks inside cpt"
                 )),
                 _ => None,
             };
-            // A name the label allows but connections.toml does not define blocks
-            // delegate and guide, even when direct egress to the destination works.
-            // Say so at issue time, with the destination-only declaration as the fix
-            // for an external agent that is neither an LLM nor a connector.
-            let note = {
-                let warning = config_dir().and_then(|config| match cpt::connect::Connections::load(&config) {
-                    Ok(connections) => {
-                        let undefined = connections.undefined(&label);
-                        (!undefined.is_empty()).then(|| {
-                            format!(
-                                "compartment '{id}' allows {}, which connections.toml does not define: delegate and cpt guide cannot resolve the label until each name is defined there, declared destination-only with kind = \"external\", or removed from allow",
-                                undefined.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ")
-                            )
-                        })
-                    }
-                    // The load error can quote config lines; name the file instead.
-                    Err(_) => Some("connections.toml cannot be loaded: delegate and cpt guide will fail until it is fixed (cpt connections list shows the error locally)".to_owned()),
-                });
-                match (note, warning) {
-                    (Some(n), Some(w)) => Some(format!("{n}; {w}")),
-                    (n, w) => n.or(w),
-                }
+            let note = match (note, blocked) {
+                (Some(n), Some(b)) => Some(format!("{n}; {b}")),
+                (n, b) => n.or(b),
             };
             let exe = std::env::current_exe().map_err(|e| format!("cannot find the cpt binary: {e}"))?;
             let storage = if client_spec.is_none() || inline_token {
