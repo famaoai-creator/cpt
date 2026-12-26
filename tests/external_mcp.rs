@@ -2615,7 +2615,10 @@ fn tool_profiles_narrow_listed_and_callable_tools() {
 
     let work_s =
         cpt::mcp::ExternalServer::new(cpt::external::TokenSource::Inline(token.clone()), Some(t.config.clone()), t.state.clone(), cpt::external::Profile::Work);
-    assert_eq!(refusal(&work_s, "work_open", json!({"artifacts":[]}))["kind"], "usage");
+    let request = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"work_open","arguments":{"artifacts":[]}}});
+    let failure = work_s.handle(&request).unwrap();
+    assert_eq!(failure["result"]["_meta"]["cpt/kind"], "usage");
+    assert_eq!(failure["result"]["structuredContent"]["kind"], "tool_error");
     let names = tool_names(&work_s);
     for (name, args) in [("kit_overview", json!({})), ("do_plan", json!({"what":"something","lang":"en"}))] {
         assert!(names.iter().any(|n| n == name));
