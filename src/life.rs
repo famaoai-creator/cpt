@@ -998,6 +998,10 @@ pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path,
 /// `expect`: the sha256 of the content the filters and the decision were about: those bytes
 /// are shared, or none.
 pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Option<&str>) -> Result<PathBuf, crate::CptError> {
+    share_as(file, to, cwd, by, expect, None)
+}
+
+pub(crate) fn share_as(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Option<&str>, handoff: Option<&str>) -> Result<PathBuf, crate::CptError> {
     let r = locate(file, cwd)?;
     let Location::Compartment { label, label_dir, root } = &r.location else {
         return Err(crate::CptError::not_found(format!("{} is in no compartment", r.path.display())));
@@ -1011,7 +1015,12 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Opti
     let to_dir = folder_of(root, to)?;
     let to_label = read_label(&to_dir)?;
     crate::expiry::allows_now(root, &to_label, crate::expiry::Use::Any).map_err(|why| format!("compartment '{to}' is not active: {why}"))?;
-    let hash = audit::sha256_hex(&origin::read_for_share(root, &label.compartment, &r.path)?);
+    let bytes = if handoff.is_some() {
+        origin::read_for_handoff(root, &label.compartment, &r.path)?
+    } else {
+        origin::read_for_share(root, &label.compartment, &r.path)?
+    };
+    let hash = audit::sha256_hex(&bytes);
     let tags = origin::of_content(root, &r.path, &hash)?;
     let foreign: Vec<String> = tags.iter().filter(|s| &s.owner != to).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
     if !foreign.is_empty() {
@@ -1026,8 +1035,30 @@ pub fn share(file: &Path, to: &CompartmentId, cwd: &Path, by: &str, expect: Opti
             return Err(format!("{} changed since the filters read it: nothing is shared; run cpt share again", r.path.display()).into());
         }
     }
+    let folder = label_dir.join(SHARE).join(to.as_str());
+    if let Some(name) = handoff {
+        if !name.strip_prefix("handoff-").is_some_and(cpt_client::is_sha256) {
+            return Err("invalid handoff name".into());
+        }
+        let dest = folder.join(name);
+        if locate(&dest, cwd)?.path != dest {
+            return Err("handoff destination changed".into());
+        }
+        fs::create_dir_all(&folder).map_err(|_| "cannot prepare handoff folder")?;
+        match cpt_client::files::create_new_private(&dest, &bytes) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && crate::work::fingerprint_artifact(&dest).is_ok_and(|(h, _)| h == hash) => (),
+            Err(_) => return Err("cannot publish handoff without overwriting an existing file".into()),
+        }
+        event(
+            root,
+            json!({"tool":"cpt share","access":"write","path":dest,"compartment":label.compartment,"from":r.path,"content_sha256":hash,"derived_from":tags,"by":by}),
+        )?;
+        return Ok(dest);
+    }
+    drop(bytes);
     let name = r.path.file_name().ok_or("no file name")?;
-    let dest = label_dir.join(SHARE).join(to.as_str()).join(name);
+    let dest = folder.join(name);
     Ok(place(root, &label.compartment, &r.path, &dest, &tags, "cpt share", by, Some(&hash))?)
 }
 

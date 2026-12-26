@@ -109,7 +109,34 @@
               "wrong_direction",
               "inactive",
               "folder_missing",
-              "check_file"
+              "check_file",
+              "review_handoff",
+              "track_follow_up",
+              "rejected",
+              "check_result",
+              "completed",
+              "check_source"
+            ]
+          },
+          "preview_args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "apply_args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "follow_up": {
+            "type": "object",
+            "required": [
+              "work",
+              "opened_sha256",
+              "revision",
+              "status"
             ]
           }
         }

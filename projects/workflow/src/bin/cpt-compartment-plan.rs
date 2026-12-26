@@ -3,7 +3,7 @@
 use cpt_client::{files, name, Cpt};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IsTerminal};
 use std::time::Duration;
 
@@ -35,6 +35,16 @@ struct Route {
     owner: String,
     reader: String,
     agreement: String,
+    #[serde(default)]
+    artifact: Option<Artifact>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Artifact {
+    work: String,
+    opened_sha256: String,
+    criterion: usize,
 }
 
 fn parse(bytes: &[u8]) -> Result<Template, &'static str> {
@@ -58,6 +68,9 @@ fn parse(bytes: &[u8]) -> Result<Template, &'static str> {
     }
     let mut agreements = BTreeSet::new();
     for r in &t.handoffs {
+        if r.artifact.as_ref().is_some_and(|a| !name::id_ok(&a.work) || !cpt_client::is_sha256(&a.opened_sha256) || a.criterion >= 256) {
+            return Err("expected an artifact with Work id, opening hash and criterion index");
+        }
         if r.owner == r.reader
             || !names.contains(&r.owner)
             || !names.contains(&r.reader)
@@ -106,11 +119,46 @@ fn track(w: &Work, items: &[Value]) -> Value {
     json!({"work":w.work,"status":"unverified"})
 }
 
+fn preview(cpt: &Cpt, root: &str, r: &Route, a: &Artifact) -> Result<Value, &'static str> {
+    let spec = format!("{}:{}", a.work, a.criterion);
+    let args = ["work", "handoff", &spec, &r.reader, &r.agreement];
+    let v = read(cpt, &args, "cpt.work-handoff/1")?;
+    if v["managed_root"] != root
+        || v["owner"] != r.owner
+        || v["reader"] != r.reader
+        || v["agreement"] != r.agreement
+        || v["opened_sha256"] != a.opened_sha256
+        || v["artifact"]["work"] != a.work
+        || v["artifact"]["criterion"] != a.criterion
+    {
+        return Err("handoff scope or opening changed");
+    }
+    match v["stage"].as_str() {
+        Some("planned") => {
+            let hash = v["plan_sha256"].as_str().filter(|h| cpt_client::is_sha256(h)).ok_or("invalid plan hash")?;
+            Ok(json!({"next":"review_handoff","preview_args":args,"apply_args":["work","handoff",spec,r.reader,r.agreement,"--apply",hash]}))
+        }
+        Some("linked") => {
+            let f = &v["follow_up"];
+            let next = match f["status"].as_str() {
+                Some("accepted") if v["completed"] == true => "completed",
+                Some("accepted") => "check_result",
+                Some("rejected") => "rejected",
+                Some("open" | "delivered") => "track_follow_up",
+                _ => return Err("unknown follow-up status"),
+            };
+            Ok(json!({"next":next,"follow_up":{"work":f["work"],"opened_sha256":f["opened_sha256"],"revision":f["revision"],"status":f["status"]}}))
+        }
+        _ => Err("unknown handoff stage"),
+    }
+}
+
 fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
     let base = read(cpt, &["guide"], "cpt.guide/1")?;
     let root = base["managed_root"].as_str().ok_or("run in a managed tree")?;
     let existing = base["compartments"].as_array().ok_or("missing compartment list")?;
     let mut scopes = Vec::new();
+    let mut folders = BTreeMap::new();
     for c in t.compartments {
         if !existing.iter().any(|v| v == &c.name) {
             scopes.push(json!({"name":c.name,"next":"check_or_create","requested":c.kits}));
@@ -125,8 +173,9 @@ fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
         let kits: Vec<_> =
             c.kits.iter().map(|k| installed.iter().find(|v| v["kit"] == *k).cloned().unwrap_or_else(|| json!({"kit":k,"next":"check_install"}))).collect();
         let mut tracked = Vec::new();
+        let folder = guide["folder"].as_str().ok_or("missing compartment folder")?;
+        folders.insert(c.name.clone(), folder.to_owned());
         if !c.track.is_empty() {
-            let folder = guide["folder"].as_str().ok_or("missing compartment folder")?;
             let v = read(&cpt.clone().in_dir(folder), &["work", "inventory"], "cpt.work-inventory/1")?;
             if v["managed_root"] != root || v["compartment"] != c.name {
                 return Err("Work inventory scope changed");
@@ -142,7 +191,15 @@ fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
         let items = agreements["items"].as_array().ok_or("missing agreements")?;
         for r in t.handoffs {
             let next = if [&r.owner, &r.reader].iter().any(|n| !existing.iter().any(|v| v == *n)) { "check_compartments" } else { route(&r, items) };
-            routes.push(json!({"owner":r.owner,"reader":r.reader,"agreement":r.agreement,"next":next}));
+            let mut row = json!({"owner":r.owner,"reader":r.reader,"agreement":r.agreement,"next":next});
+            if let Some(a) = r.artifact.as_ref().filter(|_| matches!(next, "check_file" | "folder_missing")) {
+                let sender = cpt.clone().in_dir(&folders[&r.owner]);
+                let fields = preview(&sender, root, &r, a).unwrap_or_else(|_| json!({"next":"check_source"}));
+                for (k, v) in fields.as_object().ok_or("invalid preview")? {
+                    row[k] = v.clone();
+                }
+            }
+            routes.push(row);
         }
     }
     Ok(json!({"schema":"cpt.compartment-plan/1","compartments":scopes,"handoffs":routes,"read_only":true}))
@@ -185,7 +242,7 @@ mod tests {
     }
     #[test]
     fn contract_is_only_a_prompt_to_check_the_file() {
-        let r = Route { owner: "a".into(), reader: "b".into(), agreement: "sale".into() };
+        let r = Route { owner: "a".into(), reader: "b".into(), agreement: "sale".into(), artifact: None };
         let mut a = json!({"owner":"b","reader":"a","id":"sale","in_force":true,"folder_exists":true});
         assert_eq!(route(&r, &[]), "missing");
         assert_eq!(route(&r, &[a.clone()]), "wrong_direction");

@@ -12,6 +12,7 @@
 //! Every step is a line in the audit log of the managed tree, so the hash chain covers the
 //! work history too. Works belong to one compartment and are seen only from it.
 
+pub mod transfer;
 use crate::audit;
 use crate::label::CompartmentId;
 use crate::locate::{locate, Location};
@@ -608,17 +609,33 @@ pub fn retract(p: &Place, id: &str, reason: &str, by: &str) -> Result<Vec<PathBu
     }
     let keep = p.dir.join(crate::life::WORK).join("retracted").join(id);
     let mut moved = Vec::new();
-    for o in w.out.iter().filter(|o| o.is_file()) {
-        let sha = audit::sha256_hex(&read_artifact(o)?);
-        // Copies shared from out/ are the same bytes under share/<compartment>/.
-        let mut copies = vec![o.clone()];
-        if let Ok(rd) = std::fs::read_dir(p.dir.join(crate::life::SHARE)) {
-            for to in rd.flatten() {
-                let c = to.path().join(o.file_name().unwrap_or_default());
-                if c.is_file() && read_artifact(&c).is_ok_and(|b| audit::sha256_hex(&b) == sha) {
-                    copies.push(c);
+    for (slot, o) in w.out.iter().enumerate() {
+        let sha = o.is_file().then(|| fingerprint_artifact(o)).transpose()?.map(|(hash, _)| hash);
+        // A handoff has its own name bound to this opening, even when the
+        // output went missing before a retraction could finish.
+        let mut copies = Vec::new();
+        let folder = p.dir.join(crate::life::SHARE);
+        if folder.try_exists().map_err(|_| "cannot inspect outgoing shares")? {
+            for entry in std::fs::read_dir(&folder).map_err(|_| "cannot list outgoing shares")? {
+                let to = entry.map_err(|_| "cannot inspect shared folder")?;
+                if !to.file_type().map_err(|_| "cannot inspect shared folder")?.is_dir() {
+                    continue;
+                }
+                let named = to.path().join(o.file_name().unwrap_or_default());
+                let linked = to.path().join(transfer::filename(&w.opened_sha256, slot, &to.file_name().to_string_lossy()));
+                if named != linked
+                    && named.is_file()
+                    && sha.as_ref().is_some_and(|expected| fingerprint_artifact(&named).is_ok_and(|(hash, _)| &hash == expected))
+                {
+                    copies.push(named);
+                }
+                if linked.try_exists().map_err(|_| "cannot inspect handoff copy")? {
+                    copies.push(linked);
                 }
             }
+        }
+        if sha.is_some() {
+            copies.push(o.clone());
         }
         for c in copies {
             let rel = c.strip_prefix(&p.dir).unwrap_or(&c).to_path_buf();

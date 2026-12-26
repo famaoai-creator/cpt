@@ -1179,3 +1179,35 @@ fn a_full_template_catalog_is_ordered_and_never_silently_truncated() {
     fs::create_dir(root.join("one-more")).unwrap();
     assert!(cpt::templates::catalog(&t.config).unwrap_err().contains("128"));
 }
+
+#[test]
+fn accepted_handoff_uses_share_keys_and_keeps_the_result_in_the_owners_share() {
+    use cpt::work::{self, Criterion, Verdict};
+    let t = T::new();
+    t.w(&t.root.join(cpt::AGREEMENTS_FILE), "[[agreement]]\nid='handoff'\nowner='company-b'\nreader='company-c'\npath='share/company-c'\n");
+    t.policy("[[rule]]\ndecision = \"share\"\ncompartment = \"company-b\"\nto = [\"company-c\"]\nkeys = [\"checker\", \"second\"]\nmode = \"live\"\n");
+    let p = work::place(Some(&cpt::CompartmentId::new("company-b").unwrap()), &t.root.join("company-b")).unwrap();
+    for (i, text) in ["LEAK: blocked", "a clean summary"].iter().enumerate() {
+        let file = p.dir.join(format!("work/{i}.md"));
+        t.w(&file, text);
+        let id = work::open(&p, "review", vec![Criterion::Artifact(file)], "agent").unwrap();
+        work::evidence(&p, &id, 0, "", "agent").unwrap();
+        work::deliver(&p, &id, "", "agent").unwrap();
+        work::verdict(&p, &id, Verdict::Accept, "", "person:test").unwrap();
+        let spec = format!("{id}:0");
+        let args = ["work", "handoff", &spec, "company-c", "handoff"];
+        let (ok, out, err) = t.cpt_in("company-b", &args, None);
+        assert!(ok, "{err}");
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let apply = [&args[..], &["--apply", v["plan_sha256"].as_str().unwrap()]].concat();
+        let (ok, _, err) = t.cpt_in("company-b", &apply, None);
+        assert_eq!(ok, i == 1, "{err}");
+        assert_eq!(t.root.join(v["shared"].as_str().unwrap()).exists(), ok);
+        if ok {
+            assert!(t.cpt_in("company-b", &apply, None).0);
+        } else {
+            assert!(err.contains("did not say OK"), "{err}");
+        }
+    }
+    assert_eq!(t.log().iter().filter(|l| l["event"] == "key" && l["word"] == "ok").count(), 2);
+}

@@ -79,6 +79,29 @@
           },
           "agreement": {
             "type": "string"
+          },
+          "artifact": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "work",
+              "opened_sha256",
+              "criterion"
+            ],
+            "properties": {
+              "work": {
+                "type": "string"
+              },
+              "opened_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "criterion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              }
+            }
           }
         }
       }

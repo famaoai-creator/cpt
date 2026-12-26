@@ -302,3 +302,16 @@ cd /path/to/managed/tree
 - 引き渡し両側の作業を追うには各区画に `"track":[{"work":"w1","opened_sha256":"…"}]` を足します。各区画の `cpt work inventory` の開設ハッシュを指定してください。同じローカル ID でも開設が一致しなければ `unverified` です。作業の状態と版は確認時点の値です。2 件の Work の因果関係やファイルの到達は証明しません。
 
 診断は設定変更、ファイル転送、Work 作成を行いません。終了コード 0 は診断完了、1 は取得・入力エラー、2 は呼び出し方の誤りです。
+
+### 受理済みの成果物を指定して後続 Work を追う
+
+`handoffs` の各経路に、必要な場合だけ次の項目を追加します。`opened_sha256` には送信元の `cpt work inventory` で確認した 64 桁の値を指定します。
+
+```json
+{"owner":"customer-a","reader":"accounting","agreement":"client-billing",
+ "artifact":{"work":"w1","criterion":0,"opened_sha256":"<送信元の開設ハッシュ>"}}
+```
+
+- `review_handoff` なら、送信元の区画で `preview_args` を引数配列として `cpt` に渡し、内容を確認します。運用者または既存の share 規則に任せたプログラムが `apply_args` を同様に渡すと、[引き渡し](../../docs/reference/work.md#handoff) が実行されます。テンプレートの診断自体は共有を行いません。
+- `check_source` なら送信元の受理状態、開設ハッシュ、共有範囲、hold と CLI の版を確認してください。
+- 実行後に同じテンプレートを診断すると `follow_up` と `track_follow_up`、`completed`、`check_result`、`rejected` のいずれかが出ます。`check_result` は受理後の確認結果を検証できない状態です。

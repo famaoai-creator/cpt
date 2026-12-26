@@ -292,6 +292,8 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
   cpt work open --goal <text> [--artifact <path>]... [--check <cmd>]... [--ask <question>]...
           [--decision <case>/<E-id>]...    the decisions it rests on (cpt decisions affected)
   cpt work basis <id> <case>/<E-id>...     add decisions a work rests on
+  cpt work handoff <work>:<criterion> <reader> <agreement> [--apply <plan sha256>]
+                                           inspect or share an accepted artifact and open one follow-up Work
   cpt work open ... --ref <source-id> --source-sha256 <sha256>
   cpt work checkpoint <id>  (JSON on stdin)
   cpt work list | show <id> | evidence <id> <n> [--note <text>] | deliver <id> [--note <text>]
@@ -1698,33 +1700,9 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let (Some(from), Location::Compartment { root, .. }) = (r.location.compartment().cloned(), &r.location) else {
                 return Err(CptError::not_found(format!("{} is in no compartment", r.path.display())));
             };
-            let subject = format!("{}->{to}", r.path.display());
-            // The sender's filters first, whoever decides: what they refuse or hold is not
-            // shown to another compartment, and a rule (and its keys) is not asked about it.
-            let (config, state) = (config_folder()?, state_folder()?);
-            let bytes = cpt::origin::read_for_share(root, &from, &r.path)?;
-            let rel = r.path.strip_prefix(root).unwrap_or(&r.path).display().to_string();
-            let found = cpt::filter::check(root, &config, &state, &from, "send", &bytes, json!({ "share": to, "file": rel }))?;
-            if let Some(why) = cpt::filter::stops(&found) {
-                return Err(CptError::refused(format!(
-                    "{} is not shared with '{to}': {why}. Change the file; held content a person may let through (cpt filter pass {from} {})",
-                    r.path.display(),
-                    &found.sha256[..12]
-                )));
-            }
-            let a = cpt::autonomy::Ask {
-                decision: "share",
-                compartment: from.as_str(),
-                subject: &subject,
-                what: "share",
-                to: Some(to.as_str()),
-                flags: found.flags(),
-                ..Default::default()
-            };
-            let task = key_task(&r.path, &format!("it is shown to the compartment '{to}'"));
-            let (by, _) = person_or_rule("cpt share", &a, env_session.as_deref(), root, Some((&from, task)))?;
+            let (by, hash) = approve_share(root, &from, &r.path, &to, env_session.as_deref(), None)?;
             // The bytes the filters saw are the bytes shared, or none.
-            let dest = cpt::life::share(&r.path, &to, &cwd, &by, Some(&found.sha256))?;
+            let dest = cpt::life::share(&r.path, &to, &cwd, &by, Some(&hash))?;
             println!("{}", dest.display());
             Ok(ExitCode::SUCCESS)
         }

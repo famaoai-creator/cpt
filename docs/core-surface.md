@@ -38,6 +38,8 @@ work
 ```
 <!-- core-surface:end -->
 
+`cpt work handoff <work>:<criterion> <reader> <agreement> [--apply <plan_sha256>]` は送信元区画の運用者向けです。[cpt.work-handoff/1](../schemas/cpt.work-handoff-1.schema.json) の `planned` は引き渡し候補、`linked` は受け手の Work が存在する状態です。実行時には既存の share 判断を通ります。[運用手順](reference/work.md#handoff)を参照してください。
+
 `cpt guide [--compartment <c>] [--kit <name>]` はセッション外で使う読み取り専用の診断です。[cpt.guide/1](../schemas/cpt.guide-1.schema.json) の `stage` が確認箇所、`next` と `manual` は表示用の案内です。自動実行には使いません。接続先はラベルの順で、`program_found` はプログラムを確認できない方式では null です。認証、通信、実行の成功を保証しません。終了コード 0 は診断の完了を表します。
 
 `cpt status [--json] [<dir>]` はセッション外で使う読み取り専用の診断です。[cpt.status/1](../schemas/cpt.status-1.schema.json) の `items` に、確認ごとの `ok`・`reason`（1 行）・`next`（悪いときに打つコマンド）を返します。1 つでも `ok` が偽なら終了コード 1 です。項目は名前で読みます（後の版で増えます）。監視に載せられます。
@@ -96,7 +98,7 @@ run            --print --role --llm
 send           --text --thread
 sessions       --ref
 stop           --reason
-work           --auto --artifact --ask --compartment --goal --json --planning --ref --since-line --source-sha256
+work           --apply --auto --artifact --ask --compartment --goal --json --planning --ref --since-line --source-sha256
 ```
 <!-- core-surface-flags:end -->
 
