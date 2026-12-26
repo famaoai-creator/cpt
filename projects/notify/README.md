@@ -1,8 +1,8 @@
-# cpt-notify — 通知判定層（shadow）
+# cpt-notify — 通知判定層
 
 判断待ち（`cpt queue`）、期限（`cpt agenda`）、ループ停滞（`cpt loop`）から「知らせる候補」を作り、人が書く方針（`<config>/ext/notify.toml`）の規則で **今知らせる／定時にまとめる／黙る** を決め、決定と理由を台帳（`cpt store`、拡張 `notify`）に記録します。
 
-**いまは shadow 段階です。** 決定は記録と表示だけで、送信は一切しません。決定ログを見て方針を調整してから、出口（チャネル送信、イベント push）へ接続します。
+既定は shadow です。決定は記録と表示だけで、送信は一切しません。方針に `[[push.route]]` を書いて受け入れた場合だけ、`notify` / `batch` の決定を宣言済みの外部宛先へ署名つき webhook で push します（下記「イベント push」）。チャネル送信の出口は別途です。
 
 ## セットアップ
 
@@ -41,6 +41,7 @@ cpt-notify check-settings   # 方針ファイルの検証
 cpt-notify candidates       # 候補と判定案を表示（記録しない）
 cpt-notify tick             # 判定して台帳に記録し、決定を表示（送信しない）
 cpt-notify decisions        # 記録済みの決定履歴（新しい順）
+cpt-notify pushes           # イベント push の台帳（新しい順）
 ```
 
 `--compartment <c>` で区画を絞れます。`tick` は OS のタイマーや `cpt loop` から定期実行する想定です。
@@ -74,5 +75,33 @@ cpt-notify decisions        # 記録済みの決定履歴（新しい順）
 - 台帳は区画ごとに分かれます。区画をまたぐのは、通知の時刻と、内容を読めない識別子（ハッシュ）だけです（operator スコープ）。`operator` を scopes に書かない場合は、区画ごとの決定履歴から数えます。
 - 監査ログのカーソル（どこまで見たか）を operator スコープに記録します。候補の生成は現在の状態から行うため、カーソルは進捗の記録です。
 
-スキーマ: `schemas/cpt.notify-candidate-1.schema.json`、`cpt.notify-decision-1.schema.json`、`cpt.notify-tick-1.schema.json`、`cpt.notify-settings-1.schema.json`。
-形式モデル: `docs/formal/projects/notify_judgment.py`（hold 中は決して知らせない、同じ事実は条件なしに二度知らせない、`tick` が重なっても途中で止まっても回数と上限を守る）。
+## イベント push
+
+外部サポート役へ決定を届ける出口です。既定は無効で、次の3つが揃ったときだけ送ります。
+
+1. `connections.toml` に宛先が宣言されている（`[moka]` に `kind = "external"`）
+2. 区画のラベルの `allow` にその宛先名がある
+3. 方針に経路が書かれ、`cpt ext accept` で受け入れられている
+
+```toml
+# <config>/ext/notify.toml に追加
+[push]
+retry_max = 3                   # 1イベントの試行回数の上限（初回含む）
+retry_interval_minutes = 30     # 最初の再送待ち。以後は倍々
+
+[[push.route]]
+destination = "moka"            # connections.toml の kind = "external" の名前
+url = "https://example.invalid/hook"   # https のみ（http はこの機械宛てだけ）
+secret_env = "CPT_NOTIFY_PUSH_SECRET"  # 共有秘密を持つ環境変数の名前。秘密自体は書かない
+# compartments = ["company-a"]  # 省略時は判定する全区画
+# verdicts = ["notify"]         # 省略時は notify と batch。silent は決して送らない
+```
+
+- ペイロード（`cpt.notify-push/1`）は決定のメタ情報と1行の要約だけです。区画のファイル内容、`fact_key`、根拠の文面は含みません。他の区画の情報を含む質問の文面は、候補の時点で写されていません。
+- egress の判定（宛先宣言とラベルの `allow`）は、キューに入れる時と各試行の時に行います。どちらかを取り除けば push は止まり、拒否は理由つきで台帳に残って再送されません。
+- 署名は `x-cpt-signature: sha256=<HMAC-SHA256>` で、対象は `<x-cpt-timestamp>.<本文>` です。`x-cpt-event-id` はイベントごとに安定しているので、受信側はこれで重複を排除できます。再送でも同じ ID です。
+- 失敗（接続不可、5xx、408、429）は上限まで再送し、他の 4xx と上限到達は最終失敗として台帳に残ります。秘密の環境変数が無い場合も試行として数え、送らずに記録します。
+- `tick` の出力に `push` の集計（queued / sent / refused / failed / retrying）が付き、`cpt-notify pushes` で台帳を見られます。監査ログの生イベントは送りません。送るのは判定を通った決定だけです。
+
+スキーマ: `schemas/cpt.notify-candidate-1.schema.json`、`cpt.notify-decision-1.schema.json`、`cpt.notify-tick-1.schema.json`、`cpt.notify-settings-1.schema.json`、`cpt.notify-push-1.schema.json`。
+形式モデル: `docs/formal/projects/notify_judgment.py`（hold 中は決して知らせない、同じ事実は条件なしに二度知らせない、`tick` が重なっても途中で止まっても回数と上限を守る、egress が通らない間は push せず試行は上限まで）。

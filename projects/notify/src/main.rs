@@ -3,13 +3,17 @@
 //! `tick` generates candidates from the state cpt reports, judges each one
 //! against the person's policy (`<config>/ext/notify.toml`), records the
 //! decisions in the ledger (`cpt store`, extension `notify`) and prints
-//! them. Nothing is sent. `candidates` judges without recording;
-//! `decisions` shows the recorded history; `check-settings` validates the
-//! policy file.
+//! them. `candidates` judges without recording; `decisions` shows the
+//! recorded history; `check-settings` validates the policy file; `pushes`
+//! shows the event-push ledger. Nothing is sent unless the person wrote a
+//! `[[push.route]]` (see `push.rs`): then `tick` also queues `notify` and
+//! `batch` decisions and attempts due pushes to the declared external
+//! destination, behind the label's allow list.
 
 #![forbid(unsafe_code)]
 
 use cpt_client::Store;
+use cpt_notify::push::{self, PushOutcome};
 use cpt_notify::round::{self, Round, Stores};
 use cpt_notify::{generate, held, ledger, Candidate, Policy, Sources, EXT};
 use serde_json::{json, Value};
@@ -26,9 +30,13 @@ fn usage() -> &'static str {
   cpt-notify tick [--compartment <c>] [--now <unix>] [--cpt <abs>] [--root <dir>]
   cpt-notify candidates [--compartment <c>] [--now <unix>] [--cpt <abs>] [--root <dir>]
   cpt-notify decisions [--compartment <c>] [--cpt <abs>] [--root <dir>]
+  cpt-notify pushes [--compartment <c>] [--cpt <abs>] [--root <dir>]
   cpt-notify check-settings [--cpt <abs>] [--root <dir>]
 
-Shadow mode: decisions are recorded and shown, nothing is sent.
+Shadow mode: decisions are recorded and shown, nothing is sent, unless a
+[[push.route]] in the policy pushes notify/batch decisions to a declared
+external destination (kind external in connections.toml, allowed by the
+compartment's label).
 Policy and ledger registration live in <config>/ext/notify.toml, e.g.
   daily_limit = 3
   [cpt]
@@ -63,7 +71,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         }
         i += 1;
     }
-    if !["tick", "candidates", "decisions", "check-settings"].contains(&out.command.as_str()) {
+    if !["tick", "candidates", "decisions", "pushes", "check-settings"].contains(&out.command.as_str()) {
         return Err(usage().to_owned());
     }
     if let Some(c) = &out.compartment {
@@ -113,12 +121,17 @@ struct World {
     /// without the operator's, the daily limit counts over all of them.
     stores: Stores<Store>,
     policy: Policy,
+    /// Each compartment's label allow list, for the push egress gate.
+    label_allow: BTreeMap<String, Vec<String>>,
+    /// Destinations declared `kind = "external"` in connections.toml.
+    external: BTreeSet<String>,
 }
 
 /// The store of `scope` with its tables, or none when the person did not
 /// register the scope.
 fn store_of(store: Store) -> Result<Option<Store>, String> {
-    match store.migrate(&ledger::steps()) {
+    let migrated = store.migrate(&ledger::steps()).and_then(|_| store.migrate(&push::steps()));
+    match migrated {
         Ok(_) => Ok(Some(store)),
         Err(e) if e.kind == "refused" => Ok(None),
         Err(e) => Err(format!("store: {e}")),
@@ -134,7 +147,23 @@ fn open(args: &Args) -> Result<World, String> {
     })?;
     let policy = Policy::from_settings(&settings)?;
     let labels = client.call_bounded(&["label", "show"], "cpt.labels/1", MAX_ANSWER_BYTES).map_err(|e| format!("label show: {e}"))?;
-    let labeled: BTreeSet<String> = items(&labels.value).into_iter().filter_map(|l| l["compartment"].as_str().map(str::to_owned)).collect();
+    let label_items = items(&labels.value);
+    let labeled: BTreeSet<String> = label_items.iter().filter_map(|l| l["compartment"].as_str().map(str::to_owned)).collect();
+    let label_allow: BTreeMap<String, Vec<String>> = label_items
+        .iter()
+        .filter_map(|l| {
+            let compartment = l["compartment"].as_str()?.to_owned();
+            let allow = l["label"]["allow"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_owned)).collect()).unwrap_or_default();
+            Some((compartment, allow))
+        })
+        .collect();
+    // The declared external destinations, only when push could send.
+    let external: BTreeSet<String> = if policy.push.enabled() {
+        let connections = client.call_bounded(&["connections", "list"], "cpt.connections/1", MAX_ANSWER_BYTES).map_err(|e| format!("connections list: {e}"))?;
+        items(&connections.value).into_iter().filter(|i| i["kind"] == "external").filter_map(|i| i["name"].as_str().map(str::to_owned)).collect()
+    } else {
+        BTreeSet::new()
+    };
     if let Some(c) = args.compartment.as_ref().filter(|c| !labeled.contains(*c)) {
         return Err(format!("compartment {c:?} is not labeled in this tree"));
     }
@@ -151,7 +180,7 @@ fn open(args: &Args) -> Result<World, String> {
         let what = args.compartment.as_ref().map_or_else(|| "no compartment of this tree is".to_owned(), |c| format!("compartment {c:?} is not"));
         return Err(format!("{what} listed in [cpt] scopes of <config>/ext/notify.toml; add it, then cpt ext accept"));
     }
-    Ok(World { client, compartments, unregistered, stores, policy })
+    Ok(World { client, compartments, unregistered, stores, policy, label_allow, external })
 }
 
 /// Advance the audit cursor (operator scope, per tree) and return the line
@@ -188,6 +217,38 @@ fn judge_all(world: &World, now: i64, recording: bool) -> Result<(Vec<Candidate>
     Ok((candidates, round, dropped))
 }
 
+/// Queue this tick's notify/batch decisions on the push routes and attempt
+/// everything due, per compartment. Egress is gated on the label allow list
+/// and the external declaration, at enqueue and again at each attempt.
+fn push_all(world: &World, candidates: &[Candidate], decisions: &[cpt_notify::Decision], now: i64) -> Result<PushOutcome, String> {
+    let mut total = PushOutcome::default();
+    if !world.policy.push.enabled() {
+        return Ok(total);
+    }
+    let by_id: BTreeMap<&str, &Candidate> = candidates.iter().map(|c| (c.id.as_str(), c)).collect();
+    for compartment in &world.compartments {
+        let db = &world.stores.compartments[compartment];
+        let allow = world.label_allow.get(compartment).cloned().unwrap_or_default();
+        for decision in decisions.iter().filter(|d| &d.compartment == compartment) {
+            if let Some(candidate) = by_id.get(decision.candidate_id.as_str()) {
+                let out = push::enqueue(db, &world.policy.push, candidate, decision, &allow, &world.external, now).map_err(|e| format!("store: {e}"))?;
+                total.queued += out.queued;
+                total.refused += out.refused;
+            }
+        }
+        let gate = |destination: &str| {
+            let route = world.policy.push.routes.iter().find(|r| r.destination == destination)?;
+            push::egress_refusal(route, compartment, &allow, &world.external)
+        };
+        let out = push::attempt_due(db, &world.policy.push, &gate, &|name| std::env::var(name).ok(), &push::Https, now).map_err(|e| format!("store: {e}"))?;
+        total.sent += out.sent;
+        total.refused += out.refused;
+        total.failed += out.failed;
+        total.retrying += out.retrying;
+    }
+    Ok(total)
+}
+
 fn print_json(value: &Value) {
     println!("{}", serde_json::to_string(value).unwrap_or_else(|_| "{}".into()));
 }
@@ -205,19 +266,35 @@ fn run() -> Result<ExitCode, String> {
                 "unregistered": world.unregistered,
                 "daily_limit": world.policy.daily_limit,
                 "renotify_max": world.policy.renotify_max,
+                "push_enabled": world.policy.push.enabled(),
+                "push_routes": world.policy.push.routes.iter().map(|r| json!({
+                    "destination": r.destination,
+                    "declared_external": world.external.contains(&r.destination),
+                    "compartments": r.compartments,
+                    "verdicts": r.verdicts,
+                })).collect::<Vec<_>>(),
             }));
         }
         "candidates" | "tick" => {
             let recorded = args.command == "tick";
             let (candidates, Round { decisions, failed }, dropped) = judge_all(&world, now, recorded)?;
             let cursor = if recorded { advance_cursor(&world) } else { None };
+            let pushed = if recorded { push_all(&world, &candidates, &decisions, now)? } else { PushOutcome::default() };
             let counts: BTreeMap<&str, usize> =
                 ["notify", "batch", "silent"].into_iter().map(|v| (v, decisions.iter().filter(|d| d.verdict.as_str() == v).count())).collect();
             print_json(&json!({
                 "schema": cpt_notify::TICK_SCHEMA,
                 "at_unix": now,
-                "shadow": true,
+                "shadow": !world.policy.push.enabled(),
                 "recorded": recorded,
+                "push": {
+                    "enabled": world.policy.push.enabled(),
+                    "queued": pushed.queued,
+                    "sent": pushed.sent,
+                    "refused": pushed.refused,
+                    "failed": pushed.failed,
+                    "retrying": pushed.retrying,
+                },
                 "frequency_scope": if world.stores.operator.is_some() { "operator" } else { "compartment" },
                 "unregistered": world.unregistered,
                 "dropped": dropped,
@@ -230,6 +307,24 @@ fn run() -> Result<ExitCode, String> {
             if !failed.is_empty() {
                 return Ok(ExitCode::from(2));
             }
+        }
+        "pushes" => {
+            let mut rows = Vec::new();
+            for compartment in &world.compartments {
+                for mut row in push::newest(&world.stores.compartments[compartment], MAX_DECISIONS_SHOWN).map_err(|e| format!("store: {e}"))? {
+                    row["compartment"] = json!(compartment);
+                    rows.push(row);
+                }
+            }
+            rows.sort_by_key(|v| std::cmp::Reverse(v["created_at"].as_i64().unwrap_or(0)));
+            rows.truncate(MAX_DECISIONS_SHOWN);
+            print_json(&json!({
+                "schema": cpt_notify::TICK_SCHEMA,
+                "at_unix": now,
+                "shadow": !world.policy.push.enabled(),
+                "recorded": false,
+                "pushes": rows,
+            }));
         }
         "decisions" => {
             let mut rows = Vec::new();

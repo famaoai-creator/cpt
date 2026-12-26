@@ -15,6 +15,7 @@ pub mod candidate;
 pub mod judge;
 pub mod ledger;
 pub mod policy;
+pub mod push;
 pub mod round;
 
 pub use candidate::{generate, held, Candidate, Decision, Kind, Sources, Verdict};
@@ -25,3 +26,4 @@ pub const CANDIDATE_SCHEMA: &str = "cpt.notify-candidate/1";
 pub const DECISION_SCHEMA: &str = "cpt.notify-decision/1";
 pub const TICK_SCHEMA: &str = "cpt.notify-tick/1";
 pub const EXT: &str = "notify";
+pub use push::PUSH_SCHEMA;

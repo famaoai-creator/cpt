@@ -33,6 +33,8 @@ pub struct Policy {
     /// It never overrides the mandatory suppressions (hold, resolved,
     /// already notified).
     pub kind_verdicts: BTreeMap<String, String>,
+    /// Event push routes (`[push]`); empty routes: push is off.
+    pub push: crate::push::PushPolicy,
 }
 
 impl Default for Policy {
@@ -49,6 +51,7 @@ impl Default for Policy {
             deadline_batch_within_days: 7,
             queue_notify_after_hours: 24,
             kind_verdicts: BTreeMap::new(),
+            push: crate::push::PushPolicy::default(),
         }
     }
 }
@@ -63,6 +66,7 @@ const KEYS: &[&str] = &[
     "queue_notify_after_hours",
     "deadline",
     "rule",
+    "push",
     // The store registration table; cpt reads it, the policy ignores it.
     "cpt",
 ];
@@ -174,6 +178,7 @@ impl Policy {
                 }
             }
         }
+        p.push = crate::push::PushPolicy::from_settings(v.get("push"))?;
         Ok(p)
     }
 

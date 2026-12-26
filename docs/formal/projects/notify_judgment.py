@@ -6,6 +6,9 @@ Code: projects/notify/src/judge.rs `judge`, with the ledger state it reads
   (renotify_max, renotify_interval_hours); projects/notify/src/round.rs `run`
   and ledger.rs `reserve`, `record` for ticks that overlap or stop half way
 Property: P1 a candidate under a hold is never notified (or batched);
+  P6 an event is pushed only while egress allows it (declared external
+  destination, allowed by the label), at most retry_max attempts, and a
+  refusal is final;
   P2 the same fact is notified again only after the renotify interval and
   never past renotify_max; P3 a resolved reason is never notified;
   P4 with two ticks at once, each fact is notified at most once in the
@@ -173,6 +176,48 @@ def overlap(limit, no_rev=False, count_then_write=False, new_place=False):
     return check(init, actions, invariant)
 
 
+# --- Event push (projects/notify/src/push.rs) ---
+# One queued event. The environment may open and close the egress gate
+# (declaration or label removed) between attempts; each attempt either is
+# refused by the gate, fails at the receiver, or is sent. Attempts are
+# claimed one at a time and counted at claim time.
+RETRY_MAX = 3
+
+
+def push_model(gate_at_attempt=True, cap=True):
+    # state: (state, attempts, gate_open, sent_while_closed, violation)
+    init = ("queued", 0, True, False, "")
+
+    def actions(s):
+        state, attempts, gate, bad_sent, violation = s
+        if violation or state in ("sent", "failed", "refused") or attempts > RETRY_MAX:
+            return []
+        out = []
+        for gate2 in (gate, not gate):
+            if gate_at_attempt and not gate2:
+                out.append((f"attempt gate={gate2} -> refused", ("refused", attempts + 1, gate2, bad_sent, "")))
+                continue
+            for outcome in ("sent", "failed_attempt"):
+                sent_bad = bad_sent or (outcome == "sent" and not gate2)
+                if outcome == "sent":
+                    out.append((f"attempt gate={gate2} -> sent", ("sent", attempts + 1, gate2, sent_bad, "")))
+                elif cap and attempts + 1 >= RETRY_MAX:
+                    out.append((f"attempt gate={gate2} -> failed", ("failed", attempts + 1, gate2, sent_bad, "")))
+                else:
+                    out.append((f"attempt gate={gate2} -> retry", ("queued", attempts + 1, gate2, sent_bad, "")))
+        return out
+
+    def invariant(s):
+        state, attempts, gate, bad_sent, violation = s
+        if bad_sent:
+            return "P6: an event was pushed while egress refused it"
+        if attempts > RETRY_MAX:
+            return "P6: more attempts than retry_max"
+        return None
+
+    return check(init, actions, invariant)
+
+
 if __name__ == "__main__":
     ok = report("notify judgment as implemented", model())
     for limit in (1, 2):
@@ -193,6 +238,16 @@ if __name__ == "__main__":
         ("broken: a new place on every try", 1, {"new_place": True}),
     ]:
         states, counterexample = overlap(limit, **bad)
+        print(f"  {'FAIL' if counterexample else 'OK  '} {name}: "
+              f"{'counterexample ' + str(counterexample[1][-1]) if counterexample else 'no counterexample'}"
+              f" ({states} states)")
+        ok = ok and counterexample is not None
+    ok = report("event push as implemented", push_model()) and ok
+    for name, bad in [
+        ("broken: egress checked only at enqueue", {"gate_at_attempt": False}),
+        ("broken: no attempt cap", {"cap": False}),
+    ]:
+        states, counterexample = push_model(**bad)
         print(f"  {'FAIL' if counterexample else 'OK  '} {name}: "
               f"{'counterexample ' + str(counterexample[1][-1]) if counterexample else 'no counterexample'}"
               f" ({states} states)")
