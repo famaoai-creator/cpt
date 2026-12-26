@@ -1177,8 +1177,17 @@ impl ExternalServer {
             // then each hit is kept only when its file's origins may go there.
             self.require_egress(live, "search", &Origin::new())?;
         }
-        let keep =
-            |origins: &Origin| external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, origins).is_ok();
+        // Each answer reads every label of the tree, so it is asked once per set
+        // of origins; `require_egress` below checks what is returned afresh.
+        let asked = std::cell::RefCell::new(std::collections::BTreeMap::<Origin, bool>::new());
+        let keep = |origins: &Origin| {
+            if let Some(ok) = asked.borrow().get(origins) {
+                return *ok;
+            }
+            let ok = external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, origins).is_ok();
+            asked.borrow_mut().insert(origins.clone(), ok);
+            ok
+        };
         let (text, origins) = super::search::search(&live.grant.root, &live.dir, me, None, Some(&live.grant.id), &parsed, &keep)?;
         self.require_egress(live, "search", &origins)?;
         Ok(text)

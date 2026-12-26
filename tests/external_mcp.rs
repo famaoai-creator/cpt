@@ -2251,3 +2251,93 @@ fn external_work_handoff_preview_is_sender_scoped_and_never_copies_or_leaks_read
         assert!(linked.get(hidden).is_none(), "{hidden} leaked in {linked}");
     }
 }
+
+/// Record that the file `rel` of the tree was derived from `owner`'s information.
+fn derive(t: &T, rel: &str, owner: &str, agreement: &str) {
+    let event = json!({ "tool": "Write", "access": "write", "allowed": true, "run": "r", "path": t.root.join(rel),
+        "compartment": rel.split('/').next().unwrap(), "derived_from": [{ "agreement": agreement, "owner": owner }] });
+    cpt::audit::append(&t.root, &event).unwrap();
+}
+
+/// A scope search by a new grant of `dev`: the server, the answer, and the files with a hit.
+fn search_all(t: &T, query: &str) -> (cpt::mcp::ExternalServer, Value, Vec<String>) {
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:t").unwrap();
+    let s = server(t, &token);
+    let (ok, text) = call(&s, "search", json!({ "query": query }));
+    assert!(ok, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let found = v["matches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| format!("{}/{}", m["compartment"].as_str().unwrap(), m["compartment_path"].as_str().unwrap()))
+        .collect();
+    (s, v, found)
+}
+
+/// What a file written after the search is recorded as derived from.
+fn tagged_after(s: &cpt::mcp::ExternalServer) -> Value {
+    let (ok, text) = call(s, "work_write", json!({ "path": "work/after.md", "content": "x", "overwrite": true }));
+    assert!(ok, "{text}");
+    serde_json::from_str::<Value>(&text).unwrap()["derived_from"].clone()
+}
+
+#[test]
+fn a_scope_search_judges_each_file_by_its_own_origins() {
+    let t = setup_tree();
+    for f in ["dev/work/clean.md", "dev/work/from-open.md", "dev/work/from-secret.md", "common/clean.md", "common/from-secret.md"] {
+        t.write(f, "zebra\n");
+    }
+    t.write("dev/work/other.md", "no match\n");
+    derive(&t, "dev/work/from-secret.md", "secret-co", "nda-secret");
+    derive(&t, "dev/work/other.md", "open-co", "nda-open");
+    derive(&t, "common/from-secret.md", "secret-co", "nda-secret");
+    // A derived neighbour neither hides a clean file nor tags the caller. The
+    // file of common that may not be read is counted, not named.
+    let (s, v, found) = search_all(&t, "zebra");
+    assert_eq!(found, ["dev/work/clean.md", "dev/work/from-open.md", "common/clean.md"], "{v}");
+    assert_eq!(v["skipped"], 1, "{v}");
+    assert_eq!(tagged_after(&s), json!([]));
+    // A returned hit of a derived file does tag the caller.
+    derive(&t, "dev/work/from-open.md", "open-co", "nda-open");
+    let (s, v, found) = search_all(&t, "zebra");
+    assert_eq!(found, ["dev/work/clean.md", "dev/work/from-open.md", "common/clean.md"], "{v}");
+    assert_eq!(tagged_after(&s), json!([{ "agreement": "nda-open", "owner": "open-co" }]));
+}
+
+#[test]
+fn a_scope_search_out_of_room_takes_no_origin_from_what_it_did_not_return() {
+    let t = setup_tree();
+    // Fewer than 40 hits, but more than the answer holds.
+    t.write("dev/work/long.md", &format!("zebra {}\n", "あ".repeat(400)).repeat(30));
+    t.write("open-co/share/dev/z.md", "zebra\n");
+    let (s, v, found) = search_all(&t, "zebra");
+    assert!(v["truncated"] == true && !found.is_empty() && found.iter().all(|f| f == "dev/work/long.md"), "{v}");
+    assert_eq!(tagged_after(&s), json!([]));
+}
+
+#[test]
+fn a_scope_search_does_not_open_a_folder_whose_owner_refuses_the_destination() {
+    let t = setup_tree();
+    t.write("dev/work/z.md", "zebra\n");
+    let (_, before, _) = search_all(&t, "zebra");
+    for i in 0..3 {
+        t.write(&format!("secret-co/share/dev/binary-{i}"), "x\0");
+    }
+    let (_, after, _) = search_all(&t, "zebra");
+    assert_eq!(before, after, "the number of files there shows");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_broken_agreement_folder_leaves_the_rest_of_a_scope_search() {
+    let t = setup_tree();
+    t.write("dev/work/z.md", "zebra\n");
+    let share = t.root.join("open-co/share/dev");
+    std::fs::remove_dir_all(&share).unwrap();
+    std::os::unix::fs::symlink(t.root.join("nowhere"), &share).unwrap();
+    let (_, v, found) = search_all(&t, "zebra");
+    assert_eq!(found, ["dev/work/z.md"], "{v}");
+    assert!(v["skipped"] == 1 && !v.to_string().contains("open-co"), "{v}");
+}

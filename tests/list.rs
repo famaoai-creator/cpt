@@ -192,6 +192,13 @@ fn search_is_literal_bounded_and_stays_in_the_launch_compartment() {
     assert_eq!(r["matches"][0]["compartment"], "other", "{r}");
     let r = result(call_args(json!({ "query": "shared term", "ignore_case": true, "scope": "own" })));
     assert_eq!(r["matches"], json!([]), "{r}");
+    // An agreement into a compartment nested in this one: the walk of this one leaves it out,
+    // so its folder is searched on its own.
+    w(&cwd.join(".label.toml"), "compartment = \"own\"\ninner = [\"nested\"]\n");
+    w(&root.join(cpt::AGREEMENTS_FILE), "[[agreement]]\nid = \"nda-nested\"\nowner = \"own-nested\"\nreader = \"own\"\npath = \"share\"\n");
+    w(&cwd.join("nested/share/note.md"), "Nested Term\n");
+    let r = result(call_args(json!({ "query": "Nested Term" })));
+    assert_eq!(r["matches"], json!([{"path":"note.md","compartment":"own-nested","compartment_path":"share/note.md","line":1,"text":"Nested Term"}]), "{r}");
     // A path that is not readable, and path with scope, say how to write one.
     for args in [
         json!({ "path": "../other", "query": "foo" }),

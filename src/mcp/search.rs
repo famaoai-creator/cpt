@@ -122,6 +122,11 @@ impl Budget {
     fn new() -> Budget {
         Budget { entries: ENTRIES, bytes: 0, hits: HITS, result_bytes: 0 }
     }
+
+    /// No further hit can be returned.
+    fn answer_full(&self) -> bool {
+        self.hits == 0 || self.result_bytes > RESULT_BYTES
+    }
 }
 
 struct Outcome {
@@ -135,7 +140,7 @@ struct Outcome {
 }
 
 enum Refused {
-    /// The folder is not one the caller may read; nothing about it is said.
+    /// The folder cannot be opened, or is not one the caller may read.
     Folder,
     Other(String),
 }
@@ -154,11 +159,12 @@ impl From<String> for Refused {
 
 /// Bounded literal search within `me`'s visible files. Returns the JSON result
 /// together with the origin tags the caller takes in, so an external caller
-/// can enforce egress rules before returning any matches. `keep` decides, per
-/// matched file, whether its hits may be returned at all; it is consulted
-/// only for a scope search, where one folder's refusal must not hide the
-/// folders the caller may see. An explicit `path` keeps its old behavior:
-/// the whole search is refused when the destination may not see it.
+/// can enforce egress rules before returning any matches. `keep` decides
+/// whether an agreement's folder is opened at all, and then, per matched file,
+/// whether its hits may be returned; it is consulted only for a scope search,
+/// where one folder's refusal must not hide the folders the caller may see. An
+/// explicit `path` keeps its old behavior: the whole search is refused when
+/// the destination may not see it.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn search(
     root: &Path,
@@ -171,8 +177,9 @@ pub(super) fn search(
 ) -> Result<(String, origin::Origin), String> {
     let prepared = Prepared::new(args)?;
     let mut budget = Budget::new();
+    let mut cache = access::JudgeCache::load(root)?;
     if let Some(path) = &args.path {
-        let out = search_one(root, cwd, me, run, grant, Path::new(path), &prepared, &mut budget, &|_| true, true).map_err(|e| match e {
+        let out = search_one(root, cwd, me, run, grant, Path::new(path), &prepared, &mut budget, &mut cache, &|_| true, true).map_err(|e| match e {
             Refused::Folder => format!("search requires a visible path in your own compartment, common, or an active agreement; {EXAMPLE}"),
             Refused::Other(e) => e,
         })?;
@@ -180,17 +187,17 @@ pub(super) fn search(
         tags.extend(out.hit_tags);
         return Ok((result(out.hits, out.truncated, out.skipped), tags));
     }
-    let (folders, mut truncated) = readable_folders(root, me, args.scope.unwrap_or(Scope::AllReadable))?;
+    let (folders, mut truncated) = readable_folders(root, me, args.scope.unwrap_or(Scope::AllReadable), keep)?;
     let mut hits = Vec::new();
     let mut skipped = 0;
     let mut tags = origin::Origin::new();
     let mut searched = 0;
     for folder in &folders {
-        if budget.hits == 0 || budget.entries == 0 {
+        if budget.answer_full() || budget.entries == 0 {
             truncated = true;
             break;
         }
-        match search_one(root, cwd, me, run, grant, folder, &prepared, &mut budget, keep, false) {
+        match search_one(root, cwd, me, run, grant, folder, &prepared, &mut budget, &mut cache, keep, false) {
             Ok(out) => {
                 searched += 1;
                 hits.extend(out.hits);
@@ -198,9 +205,10 @@ pub(super) fn search(
                 truncated |= out.truncated;
                 tags.extend(out.hit_tags);
             }
-            // A folder that stopped being readable (an agreement ended, its
-            // owner closed) is left out without a word: the rest still answer.
-            Err(Refused::Folder) => {}
+            // A folder that does not open (missing, broken, its owner closed)
+            // is counted, so the answer does not pass for a complete one, and
+            // the rest still answer. Which folder it was is not said.
+            Err(Refused::Folder) => skipped += 1,
             Err(Refused::Other(e)) => return Err(e),
         }
     }
@@ -215,31 +223,43 @@ fn result(hits: Vec<Value>, truncated: bool, skipped: usize) -> String {
 }
 
 /// The folders a scope names: own compartment, `common`, and each folder an
-/// agreement in force opens to `me`, in that order and without repeats. The
-/// second value says folders past the cap were left out.
-fn readable_folders(root: &Path, me: &crate::label::CompartmentId, scope: Scope) -> Result<(Vec<PathBuf>, bool), String> {
+/// agreement in force opens to `me`, in that order and without repeats. An
+/// agreement whose owner `keep` refuses is left out before anything of it is
+/// read, so neither its files nor their number show in the answer. The second
+/// value says folders past the cap were left out.
+fn readable_folders(
+    root: &Path,
+    me: &crate::label::CompartmentId,
+    scope: Scope,
+    keep: &dyn Fn(&origin::Origin) -> bool,
+) -> Result<(Vec<PathBuf>, bool), String> {
     let compartments = crate::run::compartments(root)?;
     let dir_of = |id: &crate::label::CompartmentId| compartments.iter().find(|(c, _)| c == id).map(|(_, d)| d.clone());
-    let mut folders: Vec<PathBuf> = Vec::new();
-    let mut push = |p: PathBuf| {
+    let mut folders: Vec<(crate::label::CompartmentId, PathBuf)> = Vec::new();
+    let mut push = |owner: &crate::label::CompartmentId, p: PathBuf| {
         // A folder inside one already searched (an agreement into common,
-        // say) would only return the same hits twice.
-        if !folders.iter().any(|f| p.starts_with(f)) {
-            folders.push(p);
+        // say) would only return the same hits twice. One of a compartment
+        // nested in the other is not: a walk stays in its own compartment.
+        if !folders.iter().any(|(o, f)| o == owner && p.starts_with(f)) {
+            folders.push((owner.clone(), p));
         }
     };
     if matches!(scope, Scope::Own | Scope::AllReadable) {
-        push(dir_of(me).ok_or_else(|| format!("no compartment '{me}' in this tree"))?);
+        push(me, dir_of(me).ok_or_else(|| format!("no compartment '{me}' in this tree"))?);
     }
     if matches!(scope, Scope::Common | Scope::AllReadable) {
-        if let Some(common) = compartments.iter().find(|(c, _)| c.is_common()).map(|(_, d)| d.clone()) {
-            push(common);
+        if let Some((common, dir)) = compartments.iter().find(|(c, _)| c.is_common()) {
+            push(common, dir.clone());
         }
     }
     if matches!(scope, Scope::Agreements | Scope::AllReadable) {
         let today = crate::clock::today(root)?;
         for agreement in crate::agreement::load(root)? {
             if &agreement.reader != me || !agreement.in_force(&today) {
+                continue;
+            }
+            let source = origin::Source { owner: agreement.owner.clone(), agreement: agreement.id.clone() };
+            if !keep(&origin::Origin::from([source])) {
                 continue;
             }
             let Some(owner_dir) = dir_of(&agreement.owner) else { continue };
@@ -249,19 +269,20 @@ fn readable_folders(root: &Path, me: &crate::label::CompartmentId, scope: Scope)
                     folder.push(name);
                 }
             }
-            push(folder);
+            push(&agreement.owner, folder);
         }
     }
     let truncated = folders.len() > MAX_SCOPES;
     folders.truncate(MAX_SCOPES);
-    Ok((folders, truncated))
+    Ok((folders.into_iter().map(|(_, folder)| folder).collect(), truncated))
 }
 
-/// Search one folder. `tag_scope` records the folder's own origins in the
-/// audit line even for a negative result (an explicit path, as a shell read
-/// would); a scope search records only what its returned hits carry, so
-/// searching everything readable does not tag the caller with every
-/// agreement it holds.
+/// Search one folder. `explicit` says the caller named it: it is then refused
+/// as a whole when anything in it may not be read, and the audit line records
+/// its origins even for a negative result, as a shell read would. A scope
+/// search judges each file on its own (one it may not read is counted as
+/// skipped) and records only what its returned hits carry, so searching
+/// everything readable does not tag the caller with every agreement it holds.
 #[allow(clippy::too_many_arguments)]
 fn search_one(
     root: &Path,
@@ -272,10 +293,16 @@ fn search_one(
     path: &Path,
     prepared: &Prepared<'_>,
     budget: &mut Budget,
+    cache: &mut access::JudgeCache,
     keep: &dyn Fn(&origin::Origin) -> bool,
-    tag_scope: bool,
+    explicit: bool,
 ) -> Result<Outcome, Refused> {
-    let (top, decision) = access::judge(Some(me), cpt_adapter::Access::Read, path, cwd)?;
+    let (top, decision) = if explicit {
+        access::judge(Some(me), cpt_adapter::Access::Read, path, cwd)?
+    } else {
+        // The error may name a path of another compartment.
+        cache.judge_walk(Some(me), path, cwd).map_err(|_| Refused::Folder)?
+    };
     let same_root = |p: &locate::Resolved| p.location.root() == Some(root);
     let top_compartment = top.location.compartment().cloned();
     let label_dir = match &top.location {
@@ -290,11 +317,14 @@ fn search_one(
             if p.path.strip_prefix(label_dir).is_ok_and(|rel| rel.iter().all(|part| !part.to_string_lossy().starts_with('.'))))
     };
     let allowed = decision.allowed && top.path.exists() && visible(&top) && (is_own || is_common || is_agreed);
-    // Like a shell read, conservatively carry the scope's origins even for a negative result.
-    let mut scope_tags = decision.origin;
+    // What the agreement that opens this folder gives every file in it.
+    let mut agreed = origin::Origin::new();
     if let (Some(agreement), Some(owner)) = (&decision.agreement, &top_compartment) {
-        scope_tags.insert(origin::Source { owner: owner.clone(), agreement: agreement.clone() });
+        agreed.insert(origin::Source { owner: owner.clone(), agreement: agreement.clone() });
     }
+    // Like a shell read, an explicit path conservatively carries the scope's origins even for a negative result.
+    let mut scope_tags = decision.origin;
+    scope_tags.extend(agreed.iter().cloned());
     scope_tags.retain(|s| &s.owner != me);
     let record = |tags: &origin::Origin| {
         let mut event = json!({
@@ -312,7 +342,6 @@ fn search_one(
         return Err(Refused::Folder);
     }
     let expected_agreement = decision.agreement.clone();
-    let mut cache = if is_own { None } else { Some(access::JudgeCache::load(root)?) };
     let mut pending = vec![top.path.clone()];
     let mut hits = Vec::new();
     let mut hit_tags = origin::Origin::new();
@@ -331,11 +360,12 @@ fn search_one(
         }
         if meta.is_dir() {
             // Verify each folder (`top.path` and subdirs, which could be nested compartments).
-            let ok = match &mut cache {
-                None => locate::locate(&p, cwd).is_ok_and(|v| v.path == p && same_scope(&v) && visible(&v)),
-                Some(c) => c
-                    .judge(Some(me), cpt_adapter::Access::Read, &p, cwd)
-                    .is_ok_and(|(v, d)| v.path == p && same_scope(&v) && visible(&v) && d.allowed && d.agreement == expected_agreement),
+            let ok = if is_own {
+                locate::locate(&p, cwd).is_ok_and(|v| v.path == p && same_scope(&v) && visible(&v))
+            } else {
+                cache
+                    .judge_walk(Some(me), &p, cwd)
+                    .is_ok_and(|(v, d)| v.path == p && same_scope(&v) && visible(&v) && d.allowed && d.agreement == expected_agreement)
             };
             if !ok {
                 skipped += 1;
@@ -380,8 +410,8 @@ fn search_one(
                 continue;
             }
         }
-        if let Some(c) = &mut cache {
-            let ok = c
+        if !is_own {
+            let ok = cache
                 .judge(Some(me), cpt_adapter::Access::Read, &p, cwd)
                 .is_ok_and(|(v, d)| v.path == p && same_scope(&v) && visible(&v) && d.allowed && d.agreement == expected_agreement);
             if !ok {
@@ -461,16 +491,17 @@ fn search_one(
         if found.is_empty() {
             continue;
         }
-        // The file's origins decide whether any of its hits may be returned;
-        // a withheld file leaves no name, snippet, or tag behind.
-        let mut file_tags = scope_tags.clone();
+        // The file's own origins, not those of its neighbours, decide whether
+        // any of its hits may be returned; a withheld file leaves no name,
+        // snippet, or tag behind.
+        let mut file_tags = agreed.clone();
         file_tags.extend(origin::of_content(root, &p, &audit::sha256_hex(&buf))?);
         file_tags.retain(|s| &s.owner != me);
         if !keep(&file_tags) {
             continue;
         }
-        hit_tags.extend(file_tags);
         truncated |= more;
+        let returned = hits.len();
         for hit in found {
             budget.result_bytes += hit.to_string().len();
             if budget.result_bytes > RESULT_BYTES || budget.hits == 0 {
@@ -484,11 +515,15 @@ fn search_one(
                 break;
             }
         }
-        if budget.hits == 0 || budget.result_bytes > RESULT_BYTES {
+        // A file whose hits did not fit was not shown, so it tags nothing.
+        if hits.len() > returned {
+            hit_tags.extend(file_tags);
+        }
+        if budget.answer_full() {
             break;
         }
     }
-    let recorded = if tag_scope {
+    let recorded = if explicit {
         let mut tags = scope_tags.clone();
         tags.extend(hit_tags.iter().cloned());
         tags
