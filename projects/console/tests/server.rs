@@ -362,3 +362,43 @@ fn a_connection_over_the_limit_is_answered_503_instead_of_dropped() {
     assert!(answer.ends_with("{\"error\":\"too many connections at once: try again\"}"), "{answer:?}");
     drop(held);
 }
+
+#[test]
+fn connector_discovery_and_edits_require_the_operator_console() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = console(dir.path());
+    for action in ["doctor", "setup", "remove"] {
+        let (status, _) = call(&c, "POST", "/api/connector-setup", Some(json!({"action":action,"compartment":"company-a","names":["notes"]})));
+        assert_eq!(status, 409);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn an_applied_connector_change_reads_cpts_state_again_and_a_preview_does_not() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    let log = d.path().join("args");
+    let exe = d.path().join("cpt");
+    let script = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\ncase \"$*\" in *--apply*) a=true;; *) a=false;; esac\nprintf '{{\"schema\":\"cpt.connector-setup/1\",\"applied\":%s}}\\n' $a\n",
+        log.display()
+    );
+    std::fs::write(&exe, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    {
+        let mut g = c.write().unwrap();
+        g.source.exe = exe;
+        g.source.person = Some("test-grant".into());
+    }
+    let mut body = json!({ "action": "setup", "compartment": "company-a", "names": ["notes"] });
+    let (s, v) = call(&c, "POST", "/api/connector-setup", Some(body.clone()));
+    assert_eq!((s, v["applied"].clone()), (200, json!(false)), "{v}");
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().collect::<Vec<_>>(), ["connectors", "setup", "company-a", "notes"]);
+    body["plan"] = json!("a".repeat(64));
+    let (s, v) = call(&c, "POST", "/api/connector-setup", Some(body));
+    assert_eq!((s, v["applied"].clone()), (200, json!(true)), "{v}");
+    let args = std::fs::read_to_string(&log).unwrap();
+    assert!(args.lines().skip(10).any(|l| l == "show" || l == "console"), "connections.toml may now wait for accept: {args}");
+}

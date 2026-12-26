@@ -4,6 +4,8 @@ Reference for setting up, operating, and troubleshooting CPT day to day. Run `cp
 
 ## Initial Setup
 
+Run `cpt connectors setup self --interactive` from a managed tree to review detected MCP servers and grant access to selected connectors. Replace `self` with the intended compartment. See [connector diagnostics and recovery](reference/connections.md#コネクタの初期設定と診断).
+
 For a personal Chrome, Edge or Chromium profile, run `cpt-browser setup` from the managed tree. Follow the [Browser Bridge instructions](../projects/browser/README.md) to load the extension and review changes.
 
 For multiple compartments, [check kit setup and agreement directions with a template](../projects/workflow/README.md#区画とキットの構成を診断する).

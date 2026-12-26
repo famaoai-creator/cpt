@@ -622,10 +622,20 @@ pub fn near_miss(n: &str) -> Option<String> {
 /// letter or digit and no control character).
 fn hosted_kind(n: &str) -> Option<String> {
     let k = crate::hosted::kind_of(n)?;
-    match n.strip_prefix(&format!("{k}:")) {
-        None => Some(k),
-        Some(c) => (!crate::label::connector_key(c).is_empty() && !c.chars().any(char::is_control)).then_some(k),
+    if n == k {
+        Some(k)
+    } else {
+        hosted_app(n)
     }
+}
+
+/// The kind of the sign-in when `n` names one of its connectors (`claude-ai:Gmail`): the
+/// part after the kind has a letter or digit to compare and no control character. The one
+/// rule for a label's allow and for a setup's selection.
+pub fn hosted_app(n: &str) -> Option<String> {
+    let k = crate::hosted::kind_of(n)?;
+    let c = n.strip_prefix(&format!("{k}:"))?;
+    (!crate::label::connector_key(c).is_empty() && !c.chars().any(char::is_control)).then_some(k)
 }
 
 /// The folder of `me`'s credentials: `<config>/secrets/<compartment>`.

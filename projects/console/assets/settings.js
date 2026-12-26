@@ -9,7 +9,7 @@
 const W = {
   ja: {
     search: "設定を検索", home: "ホーム", want: "やりたいこと", items: "項目", advanced: "詳細",
-    ai: "AI（LLM・モデル）", compartments: "コンパートメント", devices: "音声・機器", look: "見た目", layouts: "レイアウト", keys: "キー",
+    ai: "AI（LLM・モデル）", compartments: "コンパートメント", connectors: "コネクタ", devices: "音声・機器", look: "見た目", layouts: "レイアウト", keys: "キー",
     operator: "運用者のファイル（直接）", file: "console.toml（直接）", ext: "拡張",
     kitsTitle: "キットでできること", noKits: "入っているキットはありません", noKitsHint: "スキル付きキットは共通区画が必要です。なければ管理ルートで cpt new common を実行し、cpt kit install <フォルダ> で入れます。入れると、ここに準備の手順が出ます。",
     left: (n) => `あと ${n} つ`, ready: "準備OK", openKits: "キットの画面を開く",
@@ -77,7 +77,7 @@ const W = {
   },
   en: {
     search: "Search settings", home: "Home", want: "What you want to do", items: "Items", advanced: "Advanced",
-    ai: "AI (LLMs, models)", compartments: "Compartments", devices: "Voice & devices", look: "Look", layouts: "Layouts", keys: "Keys",
+    ai: "AI (LLMs, models)", compartments: "Compartments", connectors: "Connectors", devices: "Voice & devices", look: "Look", layouts: "Layouts", keys: "Keys",
     operator: "Operator's files (raw)", file: "console.toml (raw)", ext: "Extensions",
     kitsTitle: "What kits do", noKits: "No kit is installed", noKitsHint: "Install one at a terminal with cpt kit install <folder>; its steps show here.",
     left: (n) => `${n} to go`, ready: "Ready", openKits: "Open the kits",
@@ -148,14 +148,14 @@ let L = W.ja;
 
 const STYLES = ["standard", "editorial", "midnight-signal", "graphite-executive", "aurora", "paper-minimal"];
 // Sections, in the side bar's groups. Old tab names still open their section.
-const SECTIONS = [["home", ""], ["ai", "items"], ["compartments", "items"], ["devices", "items"], ["look", "items"], ["ext", "advanced"], ["layouts", "advanced"], ["keys", "advanced"], ["operator", "advanced"], ["file", "advanced"]];
+const SECTIONS = [["home", ""], ["ai", "items"], ["compartments", "items"], ["connectors", "items"], ["devices", "items"], ["look", "items"], ["ext", "advanced"], ["layouts", "advanced"], ["keys", "advanced"], ["operator", "advanced"], ["file", "advanced"]];
 const ADV_IDS = new Set(["ext", "layouts", "keys", "operator", "file"]);
 const ALIASES = { llms: "ai", compartments2: "compartments" };
 // What the search finds, besides the sections' own names.
 const FIND = {
-  ja: { look: "テーマ デザイン 密度 アクセント 色 文字 言語 更新 間隔 最初", ai: "エージェント モデル エフォート 契約 コンテクスト 窓 モデル", compartments: "allow 役割 ロール シェル 書ける フォルダ ラベル 接続",
+  ja: { connectors: "MCP 接続 診断 設定 認証", look: "テーマ デザイン 密度 アクセント 色 文字 言語 更新 間隔 最初", ai: "エージェント モデル エフォート 契約 コンテクスト 窓 モデル", compartments: "allow 役割 ロール シェル 書ける フォルダ ラベル 接続",
     devices: "音声 声 マイク 文字起こし フォーム 拡張の設定", layouts: "レイアウト パネル 列", keys: "キー ショートカット", operator: "運用者 承認 accept toml", file: "console.toml 直接", ext: "拡張 パネル 表示 スクリプト surface" },
-  en: { look: "theme design density accent color text language refresh start", ai: "agent model effort contract context window model", compartments: "allow role shell write folder label connection",
+  en: { connectors: "MCP setup connections credentials", look: "theme design density accent color text language refresh start", ai: "agent model effort contract context window model", compartments: "allow role shell write folder label connection",
     devices: "voice microphone transcription form extension settings", layouts: "layout panel columns", keys: "keys shortcuts", operator: "operator accept toml", file: "console.toml raw", ext: "extension panel view script surface" },
 };
 // The palette (app.js) reads the same words, so a section is found by the same terms in
@@ -260,7 +260,7 @@ export function openSettingsPage(E, want = "home", arg) {
     paneBody.replaceChildren();
     const again = () => { refreshSticky(); draw(s, a); };
     if (s.startsWith("kit:")) return paneBody.append(E.kitPane({ kit: s.slice(4), compartment: E.S.compartment, inSettings: true }));
-    const parts = { home, ai, compartments, devices, look, layouts: () => E.layoutEditor(), keys, operator: () => E.operatorEditor(typeof a === "string" ? a : a?.file), file, ext };
+    const parts = { home, ai, compartments, connectors, devices, look, layouts: () => E.layoutEditor(), keys, operator: () => E.operatorEditor(typeof a === "string" ? a : a?.file), file, ext };
     paneBody.append((parts[s] || home)(E, a, again, go, read));
   };
   body.append(nav, pane);
@@ -574,6 +574,89 @@ function compartmentCreator(E, ro, again, open) {
     E.h("div", { class: "row end" }, create));
   if (open) (dis.matches("details") ? dis : dis.querySelector("details"))?.setAttribute("open", "");
   return dis;
+}
+
+// Ask CPT for a fresh preview. Never derive grants from checkbox state alone.
+function connectors(E, arg, again, go) {
+  const ja = L === W.ja;
+  const tx = (a, b) => ja ? a : b;
+  const issues = {
+    not_registered: tx("未登録", "Not registered"), not_allowed: tx("未許可", "Not allowed"),
+    review_source: tx("手動確認が必要です。cpt connectors detect で確認してください", "Review with cpt connectors detect"),
+    missing_secrets: tx("認証情報が不足", "Missing credentials"), personal_only: tx("本人用のみ", "Personal only"),
+    missing_agent: tx("エージェントの許可が必要", "Agent permission needed"), missing_program: tx("実行ファイルが見つかりません", "Program not found"),
+    disconnected: tx("再認証が必要", "Reconnect"), check_sign_in: tx("サインインを確認", "Check sign-in"),
+    source_differs: tx("検出した設定と異なるため登録済みの定義を使用", "Using existing definition, detected settings differ"),
+    review_tools: tx("reads・effects の設定を確認", "Review reads and effects"),
+    not_connector: tx("接続定義を確認", "Check definition")
+  };
+  // What a connector starts or reaches, and the names (never values) it is given: cpt's reading.
+  const runs = (item) => [[item.target, ...item.args].filter(Boolean).join(" "),
+    [...item.env, ...item.headers].length ? tx("渡す名前", "Given") + ": " + [...item.env, ...item.headers].join(", ") : null];
+  const wrap = E.h("div", {}, loading(E));
+  E.api("GET", "/api/labels").then((labels) => {
+    if (!labels.person) return wrap.replaceChildren(viewOnly(E));
+    const options = labels.items.filter(x => !x.error && x.compartment !== "common").map(x => ({ label: x.compartment, value: x.compartment }));
+    if (!options.length) return wrap.replaceChildren(E.emptyEl());
+    const id = [arg, E.S.compartment].find(x => options.some(o => o.value === x)) || options[0].value;
+    const api = (action, data = {}) => E.api("POST", "/api/connector-setup", { action, compartment: id, ...data });
+    const list = E.h("div");
+    let serial = 0;
+    const load = async (hosted) => {
+      const current = ++serial;
+      list.replaceChildren(loading(E));
+      try {
+        const report = await api("doctor", { hosted });
+        if (current !== serial) return;
+        const chosen = new Set();
+        const change = async (action, names) => {
+          if (!names.length || names.length > 32) return E.toast(tx("1〜32件選択してください", "Select 1–32 connectors"), "bad");
+          try {
+            const preview = await api(action, { names });
+            if (!preview.plan || current !== serial) return;
+            const details = [[tx("共有設定に登録", "Register globally"), preview.register],
+              [tx("許可", "Allow"), preview.allow], [tx("許可を解除", "Revoke"), preview.revoke]]
+              .filter(([, values]) => values.length).map(([key, values]) => E.h("p", { text: key + " · " + values.join(", ") }));
+            if (!details.length) return E.toast(tx("変更はありません", "No changes"));
+            for (const item of preview.items) {
+              const lines = [...runs(item), ...item.issues.map(code => issues[code] || code), item.missing_agent, ...item.missing_secrets].filter(Boolean);
+              if (lines.length) details.push(E.h("p", { text: [item.name, ...lines].join(" · ") }));
+            }
+            details.push(E.callout("info", tx("認証情報はコピーしません。変更後に設定の承認やサインインが必要な場合があります。", "Credentials stay in place. Review pending settings and sign in if needed.")));
+            const yes = await E.modalStack(L.connectors + " · " + id, details, () => true,
+              { label: tx("反映する", "Apply"), variant: "danger" });
+            if (!yes || current !== serial) return;
+            const result = await api(action, { names, plan: preview.plan });
+            if (!result.applied) throw new Error(L.notSaved);
+            E.toast(result.accepted ? L.saved : L.savedWaiting);
+            await E.reload();
+            go("connectors", id);
+          } catch (e) { E.toast(e.message, "bad"); }
+        };
+        const rows = report.items.map(item => {
+          const description = [item.source, item.transport, ...runs(item), item.connected === true ? tx("接続済み", "Connected") : null,
+            ...item.issues.map(code => issues[code] || code), item.missing_agent, ...item.missing_secrets].filter(Boolean).join(" · ");
+          const control = item.allowed && item.exact && item.selectable && !item.import
+            ? E.btn(tx("解除を確認", "Review removal"), "ghost", () => change("remove", [item.name]))
+            : E.field("ui:checkbox", { label: item.name, hide_label: true, disabled: !item.selectable || (item.allowed && !item.import), value: item.allowed && !item.import },
+                on => on ? chosen.add(item.name) : chosen.delete(item.name)).el;
+          return row(E, item.name, control, description);
+        });
+        const notes = Object.entries(report.providers).map(([provider, status]) => E.h("p", { text: provider + " · " +
+          ({ sign_in: tx("サインインが必要", "Sign in"), listed: tx("一覧を取得", "Listed"), unavailable: tx("取得できません", "Unavailable") })[status] }));
+        if (report.items.some(item => item.allowed && item.missing_secrets.length))
+          notes.push(E.callout("info", tx("端末で不足分を登録してください", "Set missing credentials at a terminal"), "cpt secret setup " + id));
+        list.replaceChildren(...notes, ...(rows.length ? rows : [E.emptyEl()]),
+          E.btn(tx("選択した接続を確認", "Review selection"), "primary", () => change("setup", [...chosen])));
+      } catch (e) { if (current === serial) list.replaceChildren(E.callout("danger", e.message)); }
+    };
+    wrap.replaceChildren(group(E, L.connectors, tx("ローカル MCP は起動せず設定を診断します。サインイン先への問い合わせは任意です。", "Local checks do not start MCP servers. Query signed-in apps separately."),
+      E.field("ui:select", { label: L.compartment, options, value: id }, v => go("connectors", v)).el,
+      E.h("div", { class: "row" }, E.btn(tx("再診断", "Refresh"), "secondary", () => load(false)),
+        E.btn(tx("サインイン先も確認", "Include signed-in apps"), "secondary", () => load(true))), list));
+    load(false);
+  }).catch(e => wrap.replaceChildren(E.callout("danger", e.message)));
+  return wrap;
 }
 
 function compartments(E, want, again) {

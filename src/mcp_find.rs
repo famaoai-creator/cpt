@@ -166,6 +166,37 @@ fn secret_name_for(conn: &str, part: &str) -> String {
     format!("{conn}-{}-{hash}", cut.trim_end_matches('-'))
 }
 
+/// The arguments of a server's command that may be shown and copied, and what was left out
+/// with why: a flag that takes a secret goes with the value after it, and an argument that
+/// looks like a secret goes alone. The one answer for the suggested entry and for what a
+/// setup preview shows.
+pub fn shown_args(args: &[String]) -> (Vec<String>, Vec<String>) {
+    let mut shown: Vec<String> = Vec::new();
+    let mut left_out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let flag_takes_secret = a.starts_with('-') && !a.contains('=') && (secret_name(a) || ["--header", "-H", "--headers"].contains(&a.as_str()));
+        let secret_here = a.split_once('=').is_some_and(|(k, v)| !v.is_empty() && (secret_name(k) || !plainly_safe(v)))
+            || a.contains("Bearer ")
+            || a.contains("Basic ")
+            || (a.contains("://") && !url_safe(a))
+            || random_looking(a);
+        if flag_takes_secret && i + 1 < args.len() {
+            left_out.push(format!("left out: {a} and the secret after it; give it to the server through env as {{secret:<name>}} if it reads one"));
+            i += 2;
+            continue;
+        }
+        if secret_here {
+            left_out.push(format!("left out: argument {} looks like a secret; give it to the server through env as {{secret:<name>}} if it reads one", i + 1));
+        } else {
+            shown.push(a.clone());
+        }
+        i += 1;
+    }
+    (shown, left_out)
+}
+
 /// One server definition (`command`/`args`/`env`, or `url`/`type`/`headers`) as found.
 fn server(cfg: &McpConfig, file: &Path, project: Option<&str>, name: &str, def: &Map<String, Value>) -> FoundServer {
     let source = cfg.source.as_str();
@@ -194,31 +225,8 @@ fn server(cfg: &McpConfig, file: &Path, project: Option<&str>, name: &str, def: 
             lines.push(format!("command = {}", toml_str(cmd)));
             let args: Vec<String> =
                 def.get("args").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
-            let mut shown: Vec<String> = Vec::new();
-            let mut i = 0;
-            while i < args.len() {
-                let a = &args[i];
-                let flag_takes_secret = a.starts_with('-') && !a.contains('=') && (secret_name(a) || ["--header", "-H", "--headers"].contains(&a.as_str()));
-                let secret_here = a.split_once('=').is_some_and(|(k, v)| !v.is_empty() && (secret_name(k) || !plainly_safe(v)))
-                    || a.contains("Bearer ")
-                    || a.contains("Basic ")
-                    || (a.contains("://") && !url_safe(a))
-                    || random_looking(a);
-                if flag_takes_secret && i + 1 < args.len() {
-                    review.push(format!("left out: {a} and the secret after it; give it to the server through env as {{secret:<name>}} if it reads one"));
-                    i += 2;
-                    continue;
-                }
-                if secret_here {
-                    review.push(format!(
-                        "left out: argument {} looks like a secret; give it to the server through env as {{secret:<name>}} if it reads one",
-                        i + 1
-                    ));
-                } else {
-                    shown.push(a.clone());
-                }
-                i += 1;
-            }
+            let (shown, left_out) = shown_args(&args);
+            review.extend(left_out);
             if !shown.is_empty() {
                 lines.push(format!("args = [{}]", shown.iter().map(|a| toml_str(a)).collect::<Vec<_>>().join(", ")));
             }
@@ -353,7 +361,11 @@ fn servers_of(cfg: &McpConfig, file: &Path, project: Option<&str>, m: &Value, ou
 }
 
 fn config_file(p: &Path, format: Format) -> Option<Value> {
-    let text = std::fs::read_to_string(p).ok()?;
+    // A project file can be supplied by a checkout. Bound it before parsing.
+    if !p.is_file() {
+        return None;
+    }
+    let text = cpt_client::files::read_text_at_most(p, 16 << 20).ok()?;
     match format {
         Format::Json => serde_json::from_str(&text).ok(),
         Format::Toml => serde_json::to_value(toml::from_str::<toml::Table>(&text).ok()?).ok(),

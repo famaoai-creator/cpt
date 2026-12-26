@@ -554,6 +554,16 @@ Connections and secrets (what a label's allow can name; connections.toml in cpt'
   cpt connectors [detect]                  the MCP servers the LLMs here are set up with (Claude Code,
                                            Codex, Cursor, Gemini, Claude Desktop), with a connections.toml
                                            entry for each; names only, never values (detect: the default)
+  cpt connectors setup <compartment> --interactive  select connectors, review changes and set missing secrets
+  cpt connectors status <compartment>      registered connectors, with what each starts or reaches, and the
+                                           permissions or secrets it lacks
+  cpt connectors doctor <compartment> [--hosted]
+                                           also the servers the LLMs here are set up with and whether their
+                                           programs are found; --hosted asks the sign-ins for their apps
+  cpt connectors setup <compartment> <name>... [--apply <plan>]
+                                           preview registering and allowing the selection (missing settings
+                                           only); repeat with the preview's plan to apply just that
+  cpt connectors remove <compartment> <name>... [--apply <plan>]  revoke exact label entries only
   cpt connectors chatgpt <compartment>     the ChatGPT apps of that compartment's Codex sign-in, and which
                                            its label allows (chatgpt:<app>); no model is used
   cpt connectors claude-ai <compartment>   the claude.ai connectors of that compartment's Claude sign-in, and

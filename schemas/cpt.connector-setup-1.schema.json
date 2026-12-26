@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.connector-setup/1",
+  "title": "Connector inventory, setup preview or applied selection",
+  "x-owner": "core",
+  "type": "object",
+  "required": ["schema", "compartment", "action", "applied", "accepted", "providers", "items"],
+  "properties": {
+    "schema": { "const": "cpt.connector-setup/1" },
+    "compartment": { "type": "string" },
+    "action": { "enum": ["status", "doctor", "setup", "remove"] },
+    "applied": { "type": "boolean" },
+    "accepted": { "type": "boolean" },
+    "providers": { "type": "object", "additionalProperties": { "enum": ["listed", "sign_in", "unavailable"] } },
+    "plan": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "register": { "$ref": "#/$defs/names" },
+    "allow": { "$ref": "#/$defs/names" },
+    "revoke": { "$ref": "#/$defs/names" },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "allowed", "exact", "selectable", "import", "args", "env", "headers", "issues", "missing_secrets", "connected"],
+        "properties": {
+          "name": { "type": "string" },
+          "target": { "type": ["string", "null"] },
+          "source": { "type": ["string", "null"] },
+          "transport": { "type": ["string", "null"] },
+          "args": { "$ref": "#/$defs/names" },
+          "env": { "$ref": "#/$defs/names" },
+          "headers": { "$ref": "#/$defs/names" },
+          "allowed": { "type": "boolean" },
+          "exact": { "type": "boolean" },
+          "selectable": { "type": "boolean" },
+          "import": { "type": "boolean" },
+          "issues": { "$ref": "#/$defs/names" },
+          "missing_secrets": { "$ref": "#/$defs/names" },
+          "missing_agent": { "type": ["string", "null"] },
+          "connected": { "type": ["boolean", "null"] }
+        }
+      }
+    }
+  },
+  "$defs": { "names": { "type": "array", "items": { "type": "string" } } }
+}

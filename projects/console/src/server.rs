@@ -776,6 +776,26 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             // again rather than adding what the request merely meant to make.
             mutate_setting(console, |c| crate::settings::new_compartment(c, &b))
         }
+        ("POST", "/api/connector-setup") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            let answer = match read() {
+                Ok(c) => crate::settings::connector_setup(&c, &b),
+                Err(r) => return r,
+            };
+            match answer {
+                Ok(v) => {
+                    // Applied: connections.toml may wait for accept and the label changed.
+                    if v["applied"] == true {
+                        reload_after_change(console);
+                    }
+                    ok_json(v)
+                }
+                Err(e) => err(409, e),
+            }
+        }
         ("GET", "/api/labels") => match read() {
             Ok(c) => match c.source.json(None, &["label", "show"], "cpt.labels/1") {
                 Ok(v) => ok_json(json!({ "items": v["items"], "person": c.source.person.is_some(),

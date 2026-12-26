@@ -436,19 +436,7 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             // would come out against the label read now; the write decides again, under the
             // lock, against the label as it is then.
             let preview = cpt::label::edit_preview(&root, id, fragment, &removals)?.0.text;
-            let (by, may_widen) = match cpt::label::narrows(&root, id, &preview)? {
-                None => {
-                    let a = cpt::autonomy::Ask { decision: "label", compartment: id, subject: id, what: "narrow", ..Default::default() };
-                    let (by, rule) = person_or_rule("cpt label edit", &a, env_session.as_deref(), &root, None)?;
-                    (by, !rule)
-                }
-                Some(wider) => {
-                    let a = cpt::autonomy::Ask { decision: "label", compartment: id, subject: id, what: "widen", ..Default::default() };
-                    let what =
-                        format!("cpt label edit that widens the label ({wider}; or cpt label propose {id}, for the person's one-word apply in cpt queue)");
-                    (person_or_rule(&what, &a, env_session.as_deref(), &root, None)?.0, true)
-                }
-            };
+            let (by, may_widen) = label_authority(&root, id, &preview, env_session.as_deref())?;
             let config = config_folder()?;
             let c = cpt::connect::Connections::load(&config)?;
             let r = cpt::label::edit(&root, id, fragment, &removals, v["was"].as_str(), &|n| c.kind(n).is_some(), &by, may_widen)?;
@@ -962,4 +950,20 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
     out["scope"] = json!("Setup only. Sign-in, model access and execution are untested.");
     print_json("cpt.guide/1", &out);
     Ok(ExitCode::SUCCESS)
+}
+
+/// Authorize the actual proposed label, including changes made by connector setup.
+pub(crate) fn label_authority(root: &Path, id: &str, preview: &str, env_session: Option<&str>) -> Result<(String, bool), CptError> {
+    Ok(match cpt::label::narrows(root, id, preview)? {
+        None => {
+            let a = cpt::autonomy::Ask { decision: "label", compartment: id, subject: id, what: "narrow", ..Default::default() };
+            let (by, rule) = person_or_rule("cpt label edit", &a, env_session, root, None)?;
+            (by, !rule)
+        }
+        Some(wider) => {
+            let a = cpt::autonomy::Ask { decision: "label", compartment: id, subject: id, what: "widen", ..Default::default() };
+            let what = format!("cpt label edit that widens the label ({wider}; or cpt label propose {id}, for the person's one-word apply in cpt queue)");
+            (person_or_rule(&what, &a, env_session, root, None)?.0, true)
+        }
+    })
 }
