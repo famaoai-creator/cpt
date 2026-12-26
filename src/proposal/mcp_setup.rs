@@ -20,7 +20,7 @@ pub fn propose_mcp(root: &Path, state: &Path, compartment: &CompartmentId, paylo
 /// Apply a reviewed setup proposal. The caller already established the answer word; the
 /// actor check is repeated here because this proposal creates external access.
 pub(super) fn apply_mcp(p: &Proposal, root: &Path, state: &Path, config: &Path, by: &str, id: &str) -> Result<Value, crate::CptError> {
-    if !by.starts_with("person:") || by.contains('@') {
+    if !by.starts_with("person:") || super::channel_person(by) {
         return Err("an MCP setup proposal is applied by the person at a terminal or console".into());
     }
     crate::external_setup_plan::apply_proposed(&p.text, root, state, Some(config), by, id).map_err(Into::into)

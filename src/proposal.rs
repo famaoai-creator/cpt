@@ -781,6 +781,12 @@ pub fn bare_programs(config: &Path) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// Whether `by` is a person answering on a channel (`person:<user>@<compartment>/<channel>`),
+/// rather than a local terminal or console person whose account name itself contains `@`.
+pub(crate) fn channel_person(by: &str) -> bool {
+    by.strip_prefix("person:").is_some_and(|rest| rest.rsplit_once('@').is_some_and(|(_, via)| via.contains('/')))
+}
+
 /// The person's word on proposal `id`: `apply` makes the change in their name, `reject` drops it.
 pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by: &str, known: &dyn Fn(&str) -> bool) -> Result<Value, String> {
     // A rule's name (`policy:…`) comes only from the host, which asked the rule (`cpt def
@@ -804,9 +810,9 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
         if word == "apply" && !audited(root, &p)? {
             return Err(format!("{id} changed since it was proposed or has no matching audit record: not applied; submit a fresh proposal"));
         }
-        // An answer on a channel is `person:<user>@<channel>`: whoever can write there. A rule of
+        // An answer on a channel is `person:<user>@<compartment>/<channel>`: whoever can write there. A rule of
         // the policy, or a label that widens, is applied only at the terminal or the console.
-        if word == "apply" && by.contains('@') {
+        if word == "apply" && channel_person(by) {
             let widens = match p.what {
                 What::Policy => Some("a rule of the policy".to_owned()),
                 What::Ext => Some("an extension grant".to_owned()),

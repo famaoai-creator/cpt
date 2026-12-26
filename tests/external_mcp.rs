@@ -1088,6 +1088,17 @@ fn dry_run_previews_do_not_need_a_person_but_sessions_and_external_grants_do_not
         assert!(!out.status.success(), "{var} unexpectedly allowed a dry-run");
         assert!(String::from_utf8_lossy(&out.stderr).contains("not for an external MCP grant"), "{var}: {}", String::from_utf8_lossy(&out.stderr));
     }
+
+    // A local account name may itself contain `@`; only the channel actor shape
+    // (`@<compartment>/<channel>`) is not enough authority for an external grant.
+    let console = tree::console_grant(&t.state, &t.root);
+    let mut cmd = t.cpt("");
+    cmd.args(["queue", "answer", &qid, "apply"]).env("CPT_CONSOLE_GRANT", &console).env("USER", "me@example.com");
+    base(&mut cmd);
+    let out = cmd.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(cpt::external::list(&t.state).len(), 1);
+    assert!(home.join(".gemini/config/mcp_config.json").exists());
 }
 
 #[cfg(unix)]
