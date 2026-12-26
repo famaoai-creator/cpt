@@ -13,9 +13,11 @@
 
 pub mod candidate;
 pub mod judge;
+pub mod ledger;
 pub mod policy;
+pub mod round;
 
-pub use candidate::{generate, Candidate, Decision, Kind, Sources, Verdict};
+pub use candidate::{generate, held, Candidate, Decision, Kind, Sources, Verdict};
 pub use judge::{judge, Context, FactState};
 pub use policy::Policy;
 

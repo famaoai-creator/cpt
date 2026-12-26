@@ -10,6 +10,8 @@ use crate::policy::Policy;
 pub struct FactState {
     pub last_notified_at_unix: Option<i64>,
     pub notify_count: u32,
+    /// How often it was recorded (0: never), so that a write finds it as read.
+    pub rev: i64,
 }
 
 /// The situation at judgment time. State is read again here, never frozen
@@ -18,11 +20,11 @@ pub struct FactState {
 #[derive(Debug, Clone, Default)]
 pub struct Context {
     pub now_unix: i64,
-    /// A hold covers the candidate's compartment (or `all`).
+    /// A hold covers the candidate's compartment, its loop, or everything.
     pub held: bool,
     /// The underlying thing is already dealt with.
     pub resolved: bool,
-    /// Notifications (notify verdicts) in the rolling last 24 hours.
+    /// Notifications in the rolling last 24 hours, urgent ones not counted.
     pub sent_last_24h: u32,
 }
 
@@ -47,6 +49,7 @@ fn decide(
         decided_at_unix: ctx.now_unix,
         policy_ref: policy_ref.to_owned(),
         next_review_at_unix,
+        urgent: false,
         shadow: true,
     }
 }
@@ -58,7 +61,7 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
 
     // Mandatory suppressions, in order. Policy cannot relax these.
     if ctx.held {
-        return decide(candidate, Verdict::Silent, "hold_active", "a hold covers this compartment".into(), "notify.toml#hold", ctx, None);
+        return decide(candidate, Verdict::Silent, "hold_active", "a hold covers this".into(), "notify.toml#hold", ctx, None);
     }
     if ctx.resolved {
         return decide(candidate, Verdict::Silent, "reason_resolved", "the reason no longer stands".into(), "notify.toml#resolved", ctx, None);
@@ -122,7 +125,7 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
     let (mut verdict, reason_code, reason, policy_ref, urgent) = match candidate.kind {
         Kind::Deadline => {
             let deadline = candidate.deadline_unix.unwrap_or(now);
-            if deadline <= now {
+            if candidate.overdue {
                 (Verdict::Notify, "deadline_overdue", "the deadline has passed and it is still open".to_owned(), "notify.toml#deadline", true)
             } else if deadline - now <= policy.deadline_notify_within_hours as i64 * 3600 {
                 (
@@ -146,9 +149,9 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
         Kind::QueueDecision => {
             let waiting = candidate.since_unix.map(|since| now - since).unwrap_or(0);
             if waiting >= policy.queue_notify_after_hours as i64 * 3600 {
-                (Verdict::Notify, "queue_waiting", format!("a decision has waited {} hours", waiting / 3600), "notify.toml#queue", false)
+                (Verdict::Notify, "queue_waiting", format!("it has waited in the queue for {} hours", waiting / 3600), "notify.toml#queue", false)
             } else {
-                (Verdict::Batch, "batched", "a new decision waits; batched unless it waits longer".to_owned(), "notify.toml#queue", false)
+                (Verdict::Batch, "batched", "new in the queue; batched unless it waits longer".to_owned(), "notify.toml#queue", false)
             }
         }
     };
@@ -184,7 +187,7 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
     }
 
     let next_review = if verdict == Verdict::Batch { Some(policy.next_batch_at(now)) } else { None };
-    decide(candidate, verdict, reason_code, reason, policy_ref, ctx, next_review)
+    Decision { urgent, ..decide(candidate, verdict, reason_code, reason, policy_ref, ctx, next_review) }
 }
 
 #[cfg(test)]
@@ -202,6 +205,7 @@ mod tests {
             fact: "fact".into(),
             fact_key: "queue:acme:q1".into(),
             deadline_unix,
+            overdue: false,
             since_unix,
             evidence_ref: "queue:q1".into(),
         }
@@ -213,7 +217,7 @@ mod tests {
     #[test]
     fn a_hold_always_silences() {
         let p = Policy::default();
-        let c = candidate(Kind::Deadline, Some(NOON - 3600), None);
+        let c = Candidate { overdue: true, ..candidate(Kind::Deadline, Some(NOON - 3600), None) };
         let ctx = Context { now_unix: NOON, held: true, ..Default::default() };
         let d = judge(&c, &p, &FactState::default(), &ctx);
         assert_eq!(d.verdict, Verdict::Silent);
@@ -225,13 +229,13 @@ mod tests {
         let p = Policy::default();
         let c = candidate(Kind::LoopStalled, None, None);
         let ctx = Context { now_unix: NOON, ..Default::default() };
-        let fact = FactState { last_notified_at_unix: Some(NOON - 3600), notify_count: 1 };
+        let fact = FactState { last_notified_at_unix: Some(NOON - 3600), notify_count: 1, rev: 1 };
         assert_eq!(judge(&c, &p, &fact, &ctx).reason_code, "already_notified");
         // After the interval, a renotify is allowed once more...
         let later = Context { now_unix: NOON + 24 * 3600, ..Default::default() };
         assert_eq!(judge(&c, &p, &fact, &later).verdict, Verdict::Notify);
         // ...but never past renotify_max.
-        let spent = FactState { last_notified_at_unix: Some(NOON - 48 * 3600), notify_count: 2 };
+        let spent = FactState { last_notified_at_unix: Some(NOON - 48 * 3600), notify_count: 2, rev: 2 };
         assert_eq!(judge(&c, &p, &spent, &ctx).verdict, Verdict::Silent);
     }
 
@@ -244,8 +248,12 @@ mod tests {
         let busy = Context { now_unix: NOON, sent_last_24h: 3, ..Default::default() };
         assert_eq!(judge(&c, &p, &FactState::default(), &busy).reason_code, "rate_limited");
         // An overdue deadline is the one thing that still notifies at night.
-        let overdue = candidate(Kind::Deadline, Some(night.now_unix - 3600), None);
-        assert_eq!(judge(&overdue, &p, &FactState::default(), &night).verdict, Verdict::Notify);
+        let overdue = Candidate { overdue: true, ..candidate(Kind::Deadline, Some(night.now_unix - 3600), None) };
+        let d = judge(&overdue, &p, &FactState::default(), &night);
+        assert!(d.verdict == Verdict::Notify && d.urgent);
+        // One that is only close waits for the morning.
+        let close = candidate(Kind::Deadline, Some(night.now_unix + 3600), None);
+        assert_eq!(judge(&close, &p, &FactState::default(), &night).reason_code, "quiet_hours");
     }
 
     #[test]

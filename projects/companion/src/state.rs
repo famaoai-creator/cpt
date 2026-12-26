@@ -120,16 +120,6 @@ pub struct SnapshotInput<'a> {
     pub at_unix: i64,
 }
 
-fn hold_applies_to(scope: &str, compartment: &str) -> bool {
-    let desk_exact = format!("ext:desk/{compartment}");
-    let desk_sub = format!("ext:desk/{compartment}/");
-    scope == "all"
-        || scope == format!("compartment:{compartment}")
-        || scope == desk_exact
-        || scope.starts_with(&desk_sub)
-        || scope.starts_with(&format!("{compartment}:"))
-}
-
 pub fn reduce_snapshot(input: &SnapshotInput<'_>) -> Result<CompanionState, String> {
     cpt_client::name::check("compartment", input.compartment)?;
     if !input.pack.ai_proxy {
@@ -137,7 +127,7 @@ pub fn reduce_snapshot(input: &SnapshotInput<'_>) -> Result<CompanionState, Stri
     }
     let c = input.compartment;
 
-    let holds = input.hold_items.iter().filter(|h| h["scope"].as_str().is_some_and(|s| hold_applies_to(s, c))).count();
+    let holds = input.hold_items.iter().filter(|h| h["scope"].as_str().is_some_and(|s| cpt_client::hold::quiets(s, c))).count();
 
     let queue = input.queue_items.iter().filter(|q| q["compartment"].as_str() == Some(c) && q["state"].as_str().unwrap_or("open") == "open").count();
 
