@@ -331,6 +331,48 @@
           }
         }
       }
+    },
+    "handoffs_truncated": {
+      "type": "boolean"
+    },
+    "handoff_chains": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 64,
+      "items": {
+        "type": "object",
+        "required": [
+          "tasks",
+          "formats",
+          "requires_acceptance"
+        ],
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "minItems": 3,
+            "maxItems": 3,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            }
+          },
+          "formats": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 63
+            }
+          },
+          "requires_acceptance": {
+            "const": true
+          }
+        },
+        "additionalProperties": false
+      }
     }
   },
   "allOf": [

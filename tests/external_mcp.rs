@@ -277,6 +277,7 @@ fn confidential_compartment_refuses_direct_egress_and_guides_to_delegate() {
     t.write("secret-co/work/private.md", "top secret\n");
     for (tool, args) in [
         ("kit_overview", json!({})),
+        ("do_plan", json!({"what":"draft","file":"work/private.md"})),
         ("work_open", json!({"goal":"private","artifacts":["work/private.md"]})),
         ("read", json!({ "path": "work/private.md" })),
         ("list", json!({ "path": "work" })),
@@ -2269,6 +2270,22 @@ fn external_work_handoff_preview_is_sender_scoped_and_never_copies_or_leaks_read
     for hidden in ["follow_up", "completed", "result", "managed_root", "operator_preview_args"] {
         assert!(linked.get(hidden).is_none(), "{hidden} leaked in {linked}");
     }
+    // A separate work-profile grant can take the receiving Work through
+    // drafting, evidence and delivery without borrowing sender authority.
+    let (_, key) = cpt::external::grant(&t.root, &t.state, &reader, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let receiver =
+        cpt::mcp::ExternalServer::new(cpt::external::TokenSource::Inline(key), Some(t.config.clone()), t.state.clone(), cpt::external::Profile::Work);
+    let view = work_reply(&receiver, "resume", json!({"id":"w1","compact":true}));
+    let next = &view["next_action"];
+    assert_eq!(next["tool"], "work_write", "{view}");
+    let (ok, read) = call(&receiver, "read", json!({"path":format!("../{}",linked["shared"].as_str().unwrap())}));
+    assert!(ok && read.contains("accepted artifact"), "{read}");
+    let output = work_reply(&receiver, "work_write", json!({"path":next["arguments"]["path"],"content":"draft"}));
+    assert!(output["derived_from"].as_array().is_some_and(|a| !a.is_empty()), "{output}");
+    assert_eq!(work_reply(&receiver, "work_evidence", json!({"id":"w1","criterion":0}))["ok"], true);
+    let (ok, text) = call(&receiver, "work_deliver", json!({"id":"w1"}));
+    assert!(ok, "{text}");
+    assert_eq!(work_reply(&receiver, "resume", json!({"id":"w1"}))["next_action"]["kind"], "review");
 }
 
 /// Record that the file `rel` of the tree was derived from `owner`'s information.
@@ -2596,6 +2613,19 @@ fn tool_profiles_narrow_listed_and_callable_tools() {
     assert!(!call(&read_s, "work_write", json!({ "path": "work/x.md", "content": "no" })).0);
     assert_eq!(work_reply(&read_s, "scope_status", json!({}))["profile"], "read");
 
+    let work_s =
+        cpt::mcp::ExternalServer::new(cpt::external::TokenSource::Inline(token.clone()), Some(t.config.clone()), t.state.clone(), cpt::external::Profile::Work);
+    let request = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"work_open","arguments":{"artifacts":[]}}});
+    let failure = work_s.handle(&request).unwrap();
+    assert_eq!(failure["result"]["_meta"]["cpt/kind"], "usage");
+    assert_eq!(failure["result"]["structuredContent"]["kind"], "tool_error");
+    let names = tool_names(&work_s);
+    for (name, args) in [("kit_overview", json!({})), ("do_plan", json!({"what":"something","lang":"en"}))] {
+        assert!(names.iter().any(|n| n == name));
+        let (ok, text) = call(&work_s, name, args);
+        assert!(ok, "{text}");
+    }
+    assert!(!names.iter().any(|n| n == "act_request"));
     let min_s = cpt::mcp::ExternalServer::new(
         cpt::external::TokenSource::Inline(token.clone()),
         Some(t.config.clone()),

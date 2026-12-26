@@ -61,11 +61,36 @@ fn a_plan_tracks_only_requested_openings_and_does_not_create_missing_scopes() {
         "[[agreement]]\nid = \"demo-link\"\nowner = \"customer-a\"\nreader = \"unrelated\"\npath = \"share/unrelated\"\n",
     )
     .unwrap();
+    // Pending extensions can mask the adoption status in the next-action hint.
+    let kit = base.join("config/kits/brief");
+    std::fs::create_dir_all(&kit).unwrap();
+    std::fs::write(
+        kit.join("kit.toml"),
+        r#"schema = "cpt.kit/1"
+name = "brief"
+version = 1
+[request]
+label = """[intake.notes]
+kind = "drop"
+"""
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("customer-a").join(layout::LABEL_FILE),
+        r#"compartment = "customer-a"
+[intake.notes]
+kind = "drop"
+"#,
+    )
+    .unwrap();
     let init_out = command(planner).current_dir(&root).arg("--init").output().unwrap();
     assert!(init_out.status.success(), "{init_out:?}");
     let template: Value = serde_json::from_slice(&init_out.stdout).unwrap();
     assert_eq!(template["schema"], "cpt.compartment-template/1");
     assert_eq!(template["compartments"].as_array().unwrap().len(), 2);
+    assert_eq!(template["compartments"][0]["kits"], json!(["brief"]));
+    assert_eq!(template["compartments"][1]["kits"], json!([]));
     assert_eq!(template["compartments"][0]["track"][0]["work"], work["work"]);
     assert_eq!(template["compartments"][0]["track"][0]["opened_sha256"], work["opened_sha256"]);
     assert_eq!(template["handoffs"], json!([{"owner":"customer-a","reader":"unrelated","agreement":"demo-link"}]));

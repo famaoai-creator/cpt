@@ -38,6 +38,11 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     let p = work::place(session.as_ref(), cwd)?;
     if let ["handoff", spec, reader, agreement, tail @ ..] = rest {
         operator_program("cpt work handoff", env_session)?;
+        let config = config_folder()?;
+        let (target, tail) = match tail {
+            ["--kit", kit, "--format", format, rest @ ..] => (Some(work::transfer::KitTarget { kit, format, config: &config }), rest),
+            _ => (None, tail),
+        };
         let apply = match tail {
             [] => None,
             ["--apply", hash] if cpt_client::is_sha256(hash) => Some(*hash),
@@ -47,7 +52,7 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
         let criterion = n.parse::<usize>().map_err(|_| CptError::usage("invalid artifact index"))?;
         let reader = cpt::CompartmentId::new(reader)?;
         let req = work::transfer::Request { work: id, criterion, reader: &reader, agreement };
-        let result = work::transfer::handoff(&p, &state_folder()?, req, apply, |path, sha| {
+        let result = work::transfer::handoff_to(&p, &state_folder()?, req, target.as_ref(), apply, |path, sha| {
             approve_share(&p.root, &p.compartment, path, &reader, env_session, Some(sha)).map(|(by, _)| by)
         })?;
         print_json("cpt.work-handoff/1", &result);

@@ -633,11 +633,16 @@ pub fn retract(p: &Place, id: &str, reason: &str, by: &str) -> Result<Vec<PathBu
                 }
                 let named = to.path().join(o.file_name().unwrap_or_default());
                 let linked = to.path().join(transfer::filename(&w.opened_sha256, slot, &to.file_name().to_string_lossy()));
+                let typed = transfer::typed_path(&linked, o);
                 if named != linked
+                    && named != typed
                     && named.is_file()
                     && sha.as_ref().is_some_and(|expected| fingerprint_artifact(&named).is_ok_and(|(hash, _)| &hash == expected))
                 {
                     copies.push(named);
+                }
+                if typed != linked && typed.try_exists().map_err(|_| "cannot inspect typed handoff copy")? {
+                    copies.push(typed);
                 }
                 if linked.try_exists().map_err(|_| "cannot inspect handoff copy")? {
                     copies.push(linked);

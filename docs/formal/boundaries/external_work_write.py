@@ -1,6 +1,6 @@
 """Safety boundaries of external MCP work_write and work_handoff_preview.
 
-Code: src/mcp/external.rs work_write, work_handoff_preview,
+Code: src/mcp/external/write.rs work_write, src/mcp/external/handoff.rs work_handoff_preview,
   src/platform.rs write_work_file, src/index/fold.rs fold
 Property: External work_write succeeds only when tools mode, egress, active
   status (not held, not read-only role), strict containment under work/

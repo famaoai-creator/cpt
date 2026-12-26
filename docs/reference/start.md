@@ -89,3 +89,7 @@ A shelf entry may declare up to 16 unique `produces` and 16 `accepts` format ide
 The optional `input.source_by_version` maps up to 16 kit version numbers (as strings) to intake names. The plan reports the resolved `source` when it loads the kit. A source serving another recipe still stops planning.
 
 For multiple compartments, use the [operator templates](../../projects/workflow/README.md#区画とキットの構成を診断する).
+
+The `work` profile includes both planning tools. A file supplied to `do_plan` must also pass destination and origin checks. The shelf matches every shared format by exact identifier. For example, `report-md.v1` and `report-md.v2` are distinct. A kit may explicitly accept both. An unversioned identifier retains its original meaning.
+
+`handoff_chains` lists two successive candidate transfers starting at the chosen task, with three distinct tasks and two formats. For example, minutes → action tracker → report writing. Each stage requires a new accepted output and its own authorization. Both direct and two-step lists are limited to 64 candidates each. Check `handoffs_truncated` for omitted candidates. These hints do not verify document contents or supply the missing brief, policy or other inputs of the next task.

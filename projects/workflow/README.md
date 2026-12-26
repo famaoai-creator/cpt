@@ -302,7 +302,7 @@ cd /path/to/managed/tree
 
 `--init` は `common` を除く最大 16 区画、各区画で採用・設定済みのキット（最大 32 件）と `cpt work inventory` の作業（最大 64 件）、有効な契約（最大 32 件）から `cpt.compartment-template/1` の雛形を標準出力へ出します。設定やファイルは変更しません。超過した項目は診断メッセージで通知します。
 
-- [入力](schemas/cpt.compartment-template-1.schema.json)は最大 64 KiB、16 区画、各 32 キットと 64 件の Work、32 経路です。契約 ID は Work の参照と同じ文字集合です。同一契約で複数の成果物を扱うときは、送受信先を揃え、Work ID と条件番号の組ごとに経路を一つ記載します。結果の各行にも指定した `artifact` が出ます。
+- [入力](schemas/cpt.compartment-template-1.schema.json)は生成時・読込時ともに最大 512 KiB、16 区画、各 32 キットと 64 件の Work、32 経路です。契約 ID は Work の参照と同じ文字集合です。同一契約で複数の成果物を扱うときは、送受信先を揃え、Work ID と条件番号の組ごとに経路を一つ記載します。結果の各行にも指定した `artifact` が出ます。
 - [結果](schemas/cpt.compartment-plan-1.schema.json)の `next` は確認先です。`check_or_create` なら未作成・終了済み・名前違いを確認します。既存区画は `cpt guide` の段階とキットごとの不足条件を表示します。`check_install` はインストールの確認が必要です。`overview_unavailable` は一覧を取得できなかった状態です。Work と経路の診断は継続します。個別に `cpt kit status <kit> --compartment <name>` を確認してください。
 - `handoffs` は契約の ID、向き、有効期間とフォルダーの存在を確認します。`check_file` でも個々のファイルが共有できるとは限りません。`cpt agreement list` で範囲を確認し、受理済みの成果物について運用者または委任規則で `cpt share` を判断します。受け手は `cpt check --as <reader> read <path>` で確認してください。次の区画への転送には元の情報の由来も適用されます。
 - 引き渡し両側の作業を追うには各区画に `"track":[{"work":"w1","opened_sha256":"…"}]` を足します。各区画の `cpt work inventory` の開設ハッシュを指定してください。同じローカル ID でも開設が一致しなければ `unverified` です。作業の状態と版は確認時点の値です。2 件の Work の因果関係やファイルの到達は証明しません。
@@ -322,3 +322,18 @@ cd /path/to/managed/tree
 - `review_handoff` で `copy_present` が true のときは共有先に同じ内容があり、後続 Work は未開設です。中断から再開するときも共有判断を通します。旧版でこの項目がなければ有無は不明です。
 - `check_source` のときは実行引数を出しません。`reason` が `opening_mismatch` なら送信元の `cpt work inventory` で開設を照合し、`scope_mismatch` なら管理ツリー、送受信先、契約と対象の指定を確認します。`preview_unavailable` なら送信元で `cpt work handoff <work>:<criterion> <reader> <agreement>` を実行して受理状態、共有範囲や hold を確認します。`invalid_response` なら CLI の版と応答を確認します。
 - 実行後に同じテンプレートを診断すると `follow_up` と `track_follow_up`（作業中）、`review_follow_up`（提出済みでレビュー待ち）、`completed`、`check_result`、`rejected` のいずれかが出ます。`check_result` は受理後の確認結果を検証できない状態です。
+
+### 区画の分け方を見直す
+
+入力の各区画に、扱う情報ごとの分類を最大 32 件まで任意で記載できます。各値は短い識別子です。
+
+```json
+{"name":"sales","kits":["report-writing"],"boundaries":[
+  {"owner":"sales","access":"team","retention":"one-year"},
+  {"owner":"sales","access":"private","retention":"one-year"}
+]}
+```
+
+この例では閲覧範囲が異なるため、`boundary_review` に `review_split` と差のある項目 `access` が出ます。単一区分の区画同士で所有者、閲覧範囲、保存方針がすべて同じ場合は `review_merge` が出ます。未記載の区画は比較しません。分類は運用者の申告です。実際の権限や契約は個別に確認してください。診断は区画を作成・統合せず、契約も変更しません。
+
+受理済み成果物の経路に `"target":{"kit":"report-writing","format":"followup-brief-md.v1"}` を追加すると、指定した kit で下書きを作成するための確認・適用引数が得られます。`artifact` も必須です。共有契約や導入状態の確認に失敗した場合、適用引数は出ません。
