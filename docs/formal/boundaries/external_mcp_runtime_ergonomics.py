@@ -1,6 +1,6 @@
 """Safety boundaries of external MCP runtime ergonomics.
 
-Code: src/external.rs Profile, TokenSource, src/mcp/external.rs live, call, list,
+Code: src/external.rs Profile, TokenSource, src/mcp/external.rs live, call, src/mcp/external/files.rs list,
   src/mcp/external/delegate.rs progress_message, submit_delegate, poll_delegate,
   src/mcp/search.rs readable_folders
 Property:

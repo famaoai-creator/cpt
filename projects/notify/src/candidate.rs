@@ -6,6 +6,7 @@
 use crate::policy::Policy;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -56,6 +57,10 @@ pub struct Candidate {
     pub kind: Kind,
     pub subject_ref: String,
     pub fact: String,
+    /// The words of `fact` that may leave (a channel, an event push), when not all may: a
+    /// queue title can hold a message or a write the person has not approved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<String>,
     /// Identity of the fact for deduplication: the same fact is not
     /// notified twice unless the renotify conditions are met. A changed
     /// date or a new stall episode is a new fact.
@@ -69,6 +74,13 @@ pub struct Candidate {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_unix: Option<i64>,
     pub evidence_ref: String,
+}
+
+impl Candidate {
+    /// The words that may leave this machine.
+    pub fn words_outside(&self) -> &str {
+        self.outside.as_deref().unwrap_or(&self.fact)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -90,10 +102,22 @@ pub struct Decision {
     pub urgent: bool,
     /// Shadow mode: the decision is recorded, nothing is sent.
     pub shadow: bool,
+    /// The delivery this decision queued at the outlet (live mode, notify or
+    /// batch). The same notification keeps the same id across ticks, so it
+    /// is handed to `cpt send` at most once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<String>,
+}
+
+impl Decision {
+    /// Quiet hours or the daily limit put this notification in a digest.
+    pub fn moved_to_batch(&self) -> bool {
+        self.verdict == Verdict::Batch && ["quiet_hours", "rate_limited"].contains(&self.reason_code.as_str())
+    }
 }
 
 /// The state cpt reported, as JSON items from the stable commands.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Sources<'a> {
     /// `cpt queue list` items (`cpt.queue/1`).
     pub queue: &'a [Value],
@@ -101,6 +125,17 @@ pub struct Sources<'a> {
     pub agenda: &'a [Value],
     /// `cpt loop list` items (`cpt.loops/1`).
     pub loops: &'a [Value],
+    /// Queue subjects (`send:<compartment>:<envelope>`) of the outlet's own
+    /// envelopes: a notification that waits to be sent is not news itself.
+    pub own: &'a BTreeSet<String>,
+}
+
+static NONE: BTreeSet<String> = BTreeSet::new();
+
+impl Default for Sources<'_> {
+    fn default() -> Self {
+        Sources { queue: &[], agenda: &[], loops: &[], own: &NONE }
+    }
 }
 
 const MAX_CANDIDATES: usize = 1000;
@@ -114,6 +149,7 @@ struct NewCandidate {
     kind: Kind,
     subject_ref: String,
     fact: String,
+    outside: Option<String>,
     fact_key: String,
     deadline_unix: Option<i64>,
     overdue: bool,
@@ -130,6 +166,7 @@ fn candidate(new: NewCandidate) -> Candidate {
         kind: new.kind,
         subject_ref: new.subject_ref,
         fact: clip(&new.fact, 200),
+        outside: new.outside.map(|o| clip(&o, 200)),
         fact_key: new.fact_key,
         deadline_unix: new.deadline_unix,
         overdue: new.overdue,
@@ -185,6 +222,9 @@ pub fn generate(sources: &Sources, compartments: &[String], policy: &Policy, now
         if informs && item["from"] == "cpt loop" {
             continue;
         }
+        if item["subject"].as_str().is_some_and(|s| sources.own.contains(s)) {
+            continue;
+        }
         let decision = item["decision"].as_str().unwrap_or("");
         let what = if informs { "notice in the queue".to_owned() } else { format!("decision waiting ({decision})") };
         // Text with another compartment's information is only for the terminal.
@@ -194,6 +234,7 @@ pub fn generate(sources: &Sources, compartments: &[String], policy: &Policy, now
             kind: Kind::QueueDecision,
             subject_ref: id.to_owned(),
             fact: format!("{what}: {title}"),
+            outside: Some(format!("{what} (see cpt queue)")),
             fact_key: format!("queue:{compartment}:{id}"),
             deadline_unix: None,
             overdue: false,
@@ -221,6 +262,7 @@ pub fn generate(sources: &Sources, compartments: &[String], policy: &Policy, now
             kind: Kind::Deadline,
             subject_ref: id.to_owned(),
             fact: format!("{}{kind}: {title}", if overdue { "overdue " } else { "" }),
+            outside: None,
             // A moved date is a new fact; the same date is the same fact.
             fact_key: format!("agenda:{compartment}:{id}:{at}"),
             deadline_unix: Some(at),
@@ -245,6 +287,7 @@ pub fn generate(sources: &Sources, compartments: &[String], policy: &Policy, now
             kind: Kind::LoopStalled,
             subject_ref: name.to_owned(),
             fact: format!("loop stalled: {name} ({stalled})"),
+            outside: None,
             fact_key: format!("loop:{compartment}:{name}:stalled:{}", since.unwrap_or(0)),
             deadline_unix: None,
             overdue: false,
@@ -260,7 +303,7 @@ pub fn generate(sources: &Sources, compartments: &[String], policy: &Policy, now
         Kind::QueueDecision => 3,
     };
     out.sort_by(|a, b| (urgency(a), a.deadline_unix.or(a.since_unix), &a.fact_key).cmp(&(urgency(b), b.deadline_unix.or(b.since_unix), &b.fact_key)));
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen = BTreeSet::new();
     out.retain(|c| seen.insert(c.fact_key.clone()));
     let dropped = out.len().saturating_sub(MAX_CANDIDATES);
     out.truncate(MAX_CANDIDATES);
@@ -284,7 +327,7 @@ mod tests {
         ];
         let loops = vec![json!({ "name": "digest", "compartment": "acme", "stalled": "no run for 3 days", "record": { "finished_at": 500 } })];
         let now = 900_000;
-        let (got, _) = generate(&Sources { queue: &queue, agenda: &agenda, loops: &loops }, &[], &Policy::default(), now);
+        let (got, _) = generate(&Sources { queue: &queue, agenda: &agenda, loops: &loops, ..Default::default() }, &[], &Policy::default(), now);
         assert_eq!(got.len(), 3);
         assert!(got.iter().any(|c| c.kind == Kind::QueueDecision && c.fact_key == "queue:acme:q1"));
         assert!(got.iter().any(|c| c.kind == Kind::Deadline));
@@ -332,7 +375,7 @@ mod tests {
             let loops = [
                 json!({ "name": "digest", "compartment": "acme", "stalled": "failed", "record": { "installed_at": 1, "ok_at": 500, "finished_at": finished } }),
             ];
-            generate(&Sources { queue: &queue, agenda: &[], loops: &loops }, &[], &Policy::default(), NOW).0
+            generate(&Sources { queue: &queue, agenda: &[], loops: &loops, ..Default::default() }, &[], &Policy::default(), NOW).0
         };
         assert_eq!(at(600).len(), 1);
         assert_eq!(at(600)[0].fact_key, at(900)[0].fact_key);
@@ -359,7 +402,7 @@ mod tests {
             .map(|i| json!({ "id": format!("q{i}"), "compartment": "acme", "decision": "review", "title": "T", "created": i, "state": "open" }))
             .collect();
         let agenda = [json!({ "id": "a", "compartment": "zeta", "kind": "due", "title": "T", "start_unix": 5, "state": "open", "overdue": true })];
-        let (got, dropped) = generate(&Sources { queue: &queue, agenda: &agenda, loops: &[] }, &[], &Policy::default(), NOW);
+        let (got, dropped) = generate(&Sources { queue: &queue, agenda: &agenda, ..Default::default() }, &[], &Policy::default(), NOW);
         assert_eq!((got.len(), dropped, got[0].compartment.as_str()), (MAX_CANDIDATES, 1, "zeta"));
     }
 }

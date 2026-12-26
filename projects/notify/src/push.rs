@@ -3,23 +3,25 @@
 //! `[[push.route]]` in `<config>/ext/notify.toml` and accepts it.
 //!
 //! A route names a destination. The destination must be declared in
-//! `connections.toml` as `kind = "external"` (PR #254) and the compartment's
-//! label must allow that name; both are rechecked at enqueue and at every
-//! attempt, so removing either stops the push. The payload is the decision's
-//! metadata and one-line fact — the same summary the operator sees — never
-//! compartment contents, and never a fact the candidate itself withheld.
+//! `connections.toml` as `kind = "external"` and the compartment's label must
+//! allow that name; both, and the route itself, are read again on every tick
+//! that attempts, so removing any of them stops the push. The payload is the
+//! decision's metadata and the words of its fact that may leave
+//! ([`Candidate::words_outside`]), never compartment contents.
 //!
 //! Each event has a stable id (the receiver deduplicates on it), is signed
 //! with HMAC-SHA256 over `<timestamp>.<body>` using a secret named by
 //! environment variable (never written in the policy file), and is retried a
 //! bounded number of times from the ledger (`push` table in the compartment's
 //! store scope). A refusal (egress) is recorded with its reason and never
-//! retried; a final failure is recorded too.
+//! retried; a final failure is recorded too. What a hold covers waits.
 
 use crate::candidate::{Candidate, Decision, Verdict};
 use cpt_client::{Db, Error, Sql, Statement};
+use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
+use std::time::Instant;
 
 pub const PUSH_SCHEMA: &str = "cpt.notify-push/1";
 /// A claim older than this is taken again: the tick that held it stopped.
@@ -57,23 +59,18 @@ impl Default for PushPolicy {
     }
 }
 
-fn url_ok(url: &str) -> bool {
-    // HTTPS, or plain HTTP to this machine only (a local receiver).
-    if let Some(rest) = url.strip_prefix("https://") {
-        return !rest.is_empty() && !rest.starts_with('/') && !url.contains(char::is_whitespace);
+impl Route {
+    /// Whether the person sends this decision this way.
+    fn covers(&self, decision: &Decision) -> bool {
+        self.verdicts.iter().any(|v| v == decision.verdict.as_str()) && (self.compartments.is_empty() || self.compartments.contains(&decision.compartment))
     }
-    ["http://127.0.0.1", "http://[::1]", "http://localhost"]
-        .iter()
-        .any(|host| url.strip_prefix(host).is_some_and(|rest| rest.is_empty() || rest.starts_with(':') || rest.starts_with('/')))
-        && !url.contains(char::is_whitespace)
 }
 
 impl PushPolicy {
-    /// Parse the `[push]` table of the settings. Absent: push is off.
-    /// Unknown keys are refused, as everywhere in the policy.
-    pub fn from_settings(v: Option<&Value>) -> Result<PushPolicy, String> {
+    /// Parse the `[push]` table of the settings. Unknown keys are refused, as
+    /// everywhere in the policy.
+    pub fn from_settings(v: &Value) -> Result<PushPolicy, String> {
         let mut p = PushPolicy::default();
-        let Some(v) = v else { return Ok(p) };
         let table = v.as_object().ok_or("notify settings: push is a table")?;
         for key in table.keys() {
             if !["route", "retry_max", "retry_interval_minutes"].contains(&key.as_str()) {
@@ -99,8 +96,9 @@ impl PushPolicy {
             let destination = r["destination"].as_str().ok_or("notify settings: push.route.destination is a string")?;
             cpt_client::name::check("push destination", destination)?;
             let url = r["url"].as_str().ok_or("notify settings: push.route.url is a string")?;
-            if !url_ok(url) {
-                return Err(format!("notify settings: push.route.url {url:?}: https://... (http only to this machine)"));
+            // The url may hold a token: the error does not repeat it.
+            if url.len() > 2048 || !cpt_client::endpoint::may_carry_secret(url) {
+                return Err(format!("notify settings: push.route.url for {destination}: https://..., or http:// to this machine, at most 2048 characters"));
             }
             let secret_env = r["secret_env"].as_str().ok_or("notify settings: push.route.secret_env is a string")?;
             if secret_env.is_empty()
@@ -148,31 +146,44 @@ impl PushPolicy {
     }
 }
 
-/// The egress gate for one event: the destination is declared external and
-/// the compartment's label allows it. `None`: it may go.
-pub fn egress_refusal(route: &Route, compartment: &str, label_allow: &[String], external: &BTreeSet<String>) -> Option<String> {
-    if !external.contains(&route.destination) {
-        return Some(format!("destination {:?} is not declared kind = \"external\" in connections.toml", route.destination));
-    }
-    if !label_allow.iter().any(|a| a == &route.destination) {
-        return Some(format!("the label of {compartment} does not allow {:?}", route.destination));
-    }
-    None
+/// What cpt says of the way out of one compartment.
+pub struct Egress<'a> {
+    pub compartment: &'a str,
+    /// The `allow` list of the compartment's label.
+    pub label_allow: &'a [String],
+    /// Destinations declared `kind = "external"` in connections.toml.
+    pub external: &'a BTreeSet<String>,
 }
 
-/// The stable id of one decision's event to one destination. The receiver
-/// deduplicates on it; a retry carries the same id.
-pub fn event_id(destination: &str, decision: &Decision) -> String {
-    let key = format!("{destination}\n{}\n{}\n{}", decision.fact_key, decision.verdict.as_str(), decision.decided_at_unix);
+impl Egress<'_> {
+    /// Why nothing may go to `destination`. `None`: it may.
+    pub fn refusal(&self, destination: &str) -> Option<String> {
+        if !self.external.contains(destination) {
+            return Some(format!("destination {destination:?} is not declared kind = \"external\" in connections.toml"));
+        }
+        if !self.label_allow.iter().any(|a| a == destination) {
+            return Some(format!("the label of {} does not allow {destination:?}", self.compartment));
+        }
+        None
+    }
+}
+
+/// The stable id of one event on one route. The receiver deduplicates on it;
+/// a retry carries the same id. A notification is recorded once, so its time
+/// names it; an item for the digest is batched again on every tick, so it is
+/// one event for its fact.
+pub fn event_id(route: &Route, decision: &Decision) -> String {
+    let at = if decision.verdict == Verdict::Notify { decision.decided_at_unix } else { 0 };
+    let key = format!("{}\n{}\n{}\n{}\n{at}", route.destination, route.url, decision.fact_key, decision.verdict.as_str());
     format!("np-{}", &cpt_client::sha256_hex(key.as_bytes())[..32])
 }
 
-/// The payload: decision metadata and the candidate's one-line fact. No
-/// compartment contents, no fact_key (it names subjects), no evidence text.
+/// The payload: decision metadata and the words of the fact that may leave.
+/// No compartment contents, no fact_key (it names subjects), no evidence.
 pub fn payload(route: &Route, candidate: &Candidate, decision: &Decision, attempt: u32, sent_at_unix: i64) -> Value {
     json!({
         "schema": PUSH_SCHEMA,
-        "event_id": event_id(&route.destination, decision),
+        "event_id": event_id(route, decision),
         "destination": route.destination,
         "attempt": attempt,
         "sent_at_unix": sent_at_unix,
@@ -181,7 +192,7 @@ pub fn payload(route: &Route, candidate: &Candidate, decision: &Decision, attemp
         "verdict": decision.verdict,
         "reason_code": decision.reason_code,
         "reason": decision.reason,
-        "fact": candidate.fact,
+        "fact": candidate.words_outside(),
         "candidate_id": candidate.id,
         "deadline_unix": candidate.deadline_unix,
         "decided_at_unix": decision.decided_at_unix,
@@ -239,21 +250,14 @@ fn sql(text: &str) -> Sql {
     Sql::numbered(text)
 }
 
-/// The push table, as the store's second migration step. Kept apart from
-/// `ledger::steps` so the two can grow independently.
-pub fn steps() -> Vec<(i64, Sql)> {
-    vec![(
-        2,
-        Sql::same(
-            "CREATE TABLE push (id TEXT PRIMARY KEY, destination TEXT NOT NULL, url TEXT NOT NULL, secret_env TEXT NOT NULL, \
-             state TEXT NOT NULL, attempts BIGINT NOT NULL, next_attempt_at BIGINT NOT NULL, claimed_at BIGINT, \
-             last_error TEXT, payload TEXT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);\
-             CREATE INDEX push_due ON push (state, next_attempt_at);",
-        ),
-    )]
-}
+/// The push table: step 4 of `ledger::steps`. A step that has run is never edited.
+pub(crate) const STEP_4: &str = "CREATE TABLE push (id TEXT PRIMARY KEY, destination TEXT NOT NULL, url TEXT NOT NULL,
+        state TEXT NOT NULL, attempts BIGINT NOT NULL, next_attempt_at BIGINT NOT NULL, claimed_at BIGINT,
+        last_error TEXT, candidate TEXT NOT NULL, decision TEXT NOT NULL, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+    CREATE INDEX push_due ON push (state, next_attempt_at);";
 
-#[derive(Debug, Default, Clone, PartialEq)]
+/// How many events went which way in one tick.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
 pub struct PushOutcome {
     pub queued: usize,
     pub sent: usize,
@@ -265,165 +269,161 @@ pub struct PushOutcome {
 /// Queue one decision's event on every route that covers it. Idempotent:
 /// the same event queued twice is one row. Egress is checked here; a refusal
 /// is recorded as a settled row, so the reason stays in the ledger.
-#[allow(clippy::too_many_arguments)]
 pub fn enqueue(
     db: &dyn Db,
     policy: &PushPolicy,
     candidate: &Candidate,
     decision: &Decision,
-    label_allow: &[String],
-    external: &BTreeSet<String>,
+    egress: &Egress,
     now: i64,
-) -> Result<PushOutcome, Error> {
-    let mut out = PushOutcome::default();
+    out: &mut PushOutcome,
+) -> Result<(), Error> {
     if decision.verdict == Verdict::Silent {
-        return Ok(out);
+        return Ok(());
     }
-    for route in &policy.routes {
-        if !route.verdicts.iter().any(|v| v == decision.verdict.as_str()) {
-            continue;
-        }
-        if !route.compartments.is_empty() && !route.compartments.iter().any(|c| c == &decision.compartment) {
-            continue;
-        }
-        let id = event_id(&route.destination, decision);
-        let refusal = egress_refusal(route, &decision.compartment, label_allow, external);
-        let (state, error) = match &refusal {
-            Some(why) => ("refused", Some(why.clone())),
-            None => ("queued", None),
-        };
-        let body = payload(route, candidate, decision, 1, now).to_string();
+    for route in policy.routes.iter().filter(|r| r.covers(decision)) {
+        let refusal = egress.refusal(&route.destination);
         let tx = db.tx(&[Statement::new(sql(
-            "INSERT INTO push (id, destination, url, secret_env, state, attempts, next_attempt_at, claimed_at, last_error, payload, created_at, updated_at) \
-             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, NULL, ?7, ?8, ?6, ?6) ON CONFLICT (id) DO NOTHING",
+            "INSERT INTO push (id, destination, url, state, attempts, next_attempt_at, last_error, candidate, decision, created_at, updated_at) \
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, ?7, ?8, ?5, ?5) ON CONFLICT (id) DO NOTHING",
         ))
-        .param(id.as_str())
+        .param(event_id(route, decision))
         .param(route.destination.as_str())
         .param(route.url.as_str())
-        .param(route.secret_env.as_str())
-        .param(state)
+        .param(if refusal.is_some() { "refused" } else { "queued" })
         .param(now)
-        .param(json!(error))
-        .param(body)
+        .param(json!(refusal))
+        .param(serde_json::to_string(candidate).map_err(|e| e.to_string())?)
+        .param(serde_json::to_string(decision).map_err(|e| e.to_string())?)
         .changed(1)])?;
         // Not committed: the same event was already queued (or refused).
         if tx.committed {
-            if refusal.is_some() {
-                out.refused += 1;
-            } else {
-                out.queued += 1;
-            }
+            *(if refusal.is_some() { &mut out.refused } else { &mut out.queued }) += 1;
         }
     }
-    Ok(out)
+    Ok(())
+}
+
+/// One event this tick looks at, as the ledger holds it.
+struct Row {
+    id: String,
+    state: String,
+    attempts: u32,
+    destination: String,
+    url: String,
+    candidate: Candidate,
+    decision: Decision,
+}
+
+impl Row {
+    fn of(r: &Value) -> Result<Row, Error> {
+        let text = |key: &str| r[key].as_str().unwrap_or_default().to_owned();
+        let broken = |e: serde_json::Error| Error::from(format!("a recorded push: {e}"));
+        Ok(Row {
+            id: text("id"),
+            state: text("state"),
+            attempts: r["attempts"].as_u64().unwrap_or(0) as u32,
+            destination: text("destination"),
+            url: text("url"),
+            candidate: serde_json::from_str(&text("candidate")).map_err(broken)?,
+            decision: serde_json::from_str(&text("decision")).map_err(broken)?,
+        })
+    }
+
+    /// Move the event on, unless another tick has touched it since it was read.
+    fn step(&self, db: &dyn Db, state: &str, attempts: u32, error: Option<&str>, next: i64, now: i64) -> Result<bool, Error> {
+        let claimed = (state == "sending").then_some(now);
+        let statement =
+            Statement::new(sql("UPDATE push SET state = ?4, attempts = ?5, last_error = ?6, next_attempt_at = ?7, claimed_at = ?8, updated_at = ?9 \
+             WHERE id = ?1 AND state = ?2 AND attempts = ?3"))
+            .param(self.id.as_str())
+            .param(self.state.as_str())
+            .param(self.attempts)
+            .param(state)
+            .param(attempts)
+            .param(json!(error))
+            .param(next)
+            .param(json!(claimed))
+            .param(now)
+            .changed(1);
+        Ok(db.tx(&[statement])?.committed)
+    }
+}
+
+/// What attempts need besides the ledger and the policy.
+pub struct Attempts<'a> {
+    pub egress: Egress<'a>,
+    /// Whether a hold covers the candidate now.
+    pub held: &'a dyn Fn(&Candidate) -> bool,
+    /// The value of the environment variable a route names.
+    pub secret: &'a dyn Fn(&str) -> Option<String>,
+    pub transport: &'a dyn Transport,
 }
 
 /// Attempt every due event in one compartment's store, oldest first, up to a
-/// bound. Egress is rechecked per attempt through `gate` (destination ->
-/// refusal), so a label or declaration removed since enqueue stops the push.
-/// `secret` resolves a route's secret by its environment variable name.
-pub fn attempt_due(
-    db: &dyn Db,
-    policy: &PushPolicy,
-    gate: &dyn Fn(&str) -> Option<String>,
-    secret: &dyn Fn(&str) -> Option<String>,
-    transport: &dyn Transport,
-    now: i64,
-) -> Result<PushOutcome, Error> {
-    let mut out = PushOutcome::default();
+/// bound. `out` counts what was done, also when the ledger fails on the way.
+pub fn attempt_due(db: &dyn Db, policy: &PushPolicy, with: &Attempts, now: i64, out: &mut PushOutcome) -> Result<(), Error> {
+    let started = Instant::now();
+    // Posting may be slow: a claim and a signature are dated when they are made.
+    let clock = || now + started.elapsed().as_secs() as i64;
+    // Forgotten once settled for a while; an event as old that never went is no news either.
+    db.tx(&[Statement::new(sql("DELETE FROM push WHERE updated_at < ?1")).param(now.min(cpt_client::now_unix()) - KEEP_PUSH)])?;
     let due = db.query(
-        sql("SELECT id, destination, url, secret_env, attempts, payload FROM push \
+        sql("SELECT id, state, attempts, destination, url, candidate, decision FROM push \
              WHERE (state = 'queued' AND next_attempt_at <= ?1) OR (state = 'sending' AND claimed_at <= ?2) \
              ORDER BY created_at, id LIMIT ?3"),
         &[json!(now), json!(now - CLAIM_STALE_SECONDS), json!(MAX_ATTEMPTS_PER_TICK)],
     )?;
-    for row in due {
-        let (id, destination, url, secret_env) = (
-            row["id"].as_str().unwrap_or_default().to_owned(),
-            row["destination"].as_str().unwrap_or_default().to_owned(),
-            row["url"].as_str().unwrap_or_default().to_owned(),
-            row["secret_env"].as_str().unwrap_or_default().to_owned(),
-        );
-        let attempts = row["attempts"].as_u64().unwrap_or(0) as u32;
+    for row in &due {
+        let mut row = Row::of(row)?;
+        if row.attempts >= policy.retry_max {
+            let why = "no attempts left, and the last one was cut short: the receiver may have it";
+            out.failed += usize::from(row.step(db, "failed", row.attempts, Some(why), now, clock())?);
+            continue;
+        }
+        if (with.held)(&row.candidate) {
+            row.step(db, "queued", row.attempts, Some("hold_active: a hold covers this"), now + retry_wait(policy, 1), clock())?;
+            continue;
+        }
+        // The route as the person's policy has it now, not as it was when queued.
+        let route = policy.routes.iter().find(|r| r.destination == row.destination && r.url == row.url && r.covers(&row.decision));
+        let route = match (route, with.egress.refusal(&row.destination)) {
+            (Some(route), None) => route,
+            (_, refusal) => {
+                let why = refusal.unwrap_or_else(|| "the policy no longer has this route".into());
+                out.refused += usize::from(row.step(db, "refused", row.attempts, Some(&why), now, clock())?);
+                continue;
+            }
+        };
         // Claim it: one tick sends one event, however many ticks run.
-        let claim = db.tx(&[Statement::new(sql("UPDATE push SET state = 'sending', claimed_at = ?2, attempts = attempts + 1, updated_at = ?2 \
-             WHERE id = ?1 AND ((state = 'queued' AND next_attempt_at <= ?2) OR (state = 'sending' AND claimed_at <= ?3))"))
-        .param(id.as_str())
-        .param(now)
-        .param(now - CLAIM_STALE_SECONDS)
-        .changed(1)])?;
-        if !claim.committed {
+        let attempt = row.attempts + 1;
+        let at = clock();
+        if !row.step(db, "sending", attempt, None, at, at)? {
             continue;
         }
-        let attempt = attempts + 1;
-        let settle = |state: &str, error: Option<String>, next: i64| -> Result<(), Error> {
-            db.tx(&[Statement::new(sql(
-                "UPDATE push SET state = ?2, last_error = ?3, next_attempt_at = ?4, claimed_at = NULL, updated_at = ?5 WHERE id = ?1",
-            ))
-            .param(id.as_str())
-            .param(state)
-            .param(json!(error))
-            .param(next)
-            .param(now)])?;
-            Ok(())
-        };
-        if let Some(why) = gate(&destination) {
-            settle("refused", Some(why), now)?;
-            out.refused += 1;
-            continue;
-        }
-        let Some(secret) = secret(&secret_env).filter(|s| !s.is_empty()) else {
-            // Not the receiver's fault and not retryable by waiting alone:
-            // count it as a failed attempt, so the bound still ends it.
-            let why = format!("the secret environment variable {secret_env} is not set");
-            if attempt >= policy.retry_max {
-                settle("failed", Some(why), now)?;
-                out.failed += 1;
-            } else {
-                settle("queued", Some(why), now + retry_wait(policy, attempt))?;
-                out.retrying += 1;
-            }
-            continue;
-        };
-        // The stored payload carries attempt 1 and the enqueue time; restamp
-        // both for this attempt. The event id does not change.
-        let mut body: Value = serde_json::from_str(row["payload"].as_str().unwrap_or_default()).unwrap_or_else(|_| json!({}));
-        body["attempt"] = json!(attempt);
-        body["sent_at_unix"] = json!(now);
-        let body = body.to_string();
-        let sig = signature(&secret, now, &body);
-        let timestamp = now.to_string();
-        let headers = [("x-cpt-event-id", id.as_str()), ("x-cpt-timestamp", timestamp.as_str()), ("x-cpt-signature", sig.as_str())];
-        match transport.post(&url, &headers, &body) {
-            Ok(status) if (200..300).contains(&status) => {
-                settle("sent", None, now)?;
-                out.sent += 1;
-            }
-            Ok(status) => {
-                let why = format!("the receiver answered HTTP {status}");
-                if attempt >= policy.retry_max || (400..500).contains(&status) && status != 408 && status != 429 {
-                    settle("failed", Some(why), now)?;
-                    out.failed += 1;
-                } else {
-                    settle("queued", Some(why), now + retry_wait(policy, attempt))?;
-                    out.retrying += 1;
+        (row.state, row.attempts) = ("sending".into(), attempt);
+        // Why it did not go, and whether another try may help.
+        let failure = match (with.secret)(&route.secret_env).filter(|s| !s.is_empty()) {
+            None => Some((format!("the secret environment variable {} is not set", route.secret_env), true)),
+            Some(secret) => {
+                let body = payload(route, &row.candidate, &row.decision, attempt, at).to_string();
+                let (timestamp, sig) = (at.to_string(), signature(&secret, at, &body));
+                let headers = [("x-cpt-event-id", row.id.as_str()), ("x-cpt-timestamp", timestamp.as_str()), ("x-cpt-signature", sig.as_str())];
+                match with.transport.post(&route.url, &headers, &body) {
+                    Ok(200..=299) => None,
+                    Ok(status) => Some((format!("the receiver answered HTTP {status}"), !(400..500).contains(&status) || [408, 429].contains(&status))),
+                    Err(why) => Some((why, true)),
                 }
             }
-            Err(why) => {
-                if attempt >= policy.retry_max {
-                    settle("failed", Some(why), now)?;
-                    out.failed += 1;
-                } else {
-                    settle("queued", Some(why), now + retry_wait(policy, attempt))?;
-                    out.retrying += 1;
-                }
-            }
-        }
+        };
+        let (state, error, next, count) = match &failure {
+            None => ("sent", None, at, &mut out.sent),
+            Some((why, true)) if attempt < policy.retry_max => ("queued", Some(why.as_str()), at + retry_wait(policy, attempt), &mut out.retrying),
+            Some((why, _)) => ("failed", Some(why.as_str()), at, &mut out.failed),
+        };
+        *count += usize::from(row.step(db, state, attempt, error, next, clock())?);
     }
-    // Settled rows are kept for a while, then forgotten.
-    let clock = now.min(cpt_client::now_unix());
-    db.tx(&[Statement::new(sql("DELETE FROM push WHERE state IN ('sent', 'failed', 'refused') AND updated_at < ?1")).param(clock - KEEP_PUSH)])?;
-    Ok(out)
+    Ok(())
 }
 
 fn retry_wait(policy: &PushPolicy, attempt: u32) -> i64 {
@@ -434,7 +434,8 @@ fn retry_wait(policy: &PushPolicy, attempt: u32) -> i64 {
 /// The newest push rows, newest first, without payloads or secrets.
 pub fn newest(db: &dyn Db, limit: usize) -> Result<Vec<Value>, Error> {
     db.query(
-        sql("SELECT id, destination, state, attempts, next_attempt_at, last_error, created_at, updated_at \
+        sql("SELECT id, destination, state, attempts, next_attempt_at AS next_attempt_at_unix, last_error, \
+             created_at AS created_at_unix, updated_at AS updated_at_unix \
              FROM push ORDER BY created_at DESC, id LIMIT ?1"),
         &[json!(limit)],
     )
@@ -453,21 +454,22 @@ mod tests {
 
     #[test]
     fn push_is_off_by_default_and_routes_are_checked() {
-        assert!(!PushPolicy::from_settings(None).unwrap().enabled());
+        assert!(!PushPolicy::default().enabled());
         let ok = json!({ "route": [{ "destination": "moka", "url": "https://example.invalid/hook", "secret_env": "CPT_NOTIFY_SECRET" }] });
-        let p = PushPolicy::from_settings(Some(&ok)).unwrap();
+        let p = PushPolicy::from_settings(&ok).unwrap();
         assert_eq!(p.routes[0].verdicts, ["batch", "notify"]);
         for bad in [
             json!({ "route": [{ "destination": "moka", "url": "http://example.invalid/hook", "secret_env": "S" }] }),
+            json!({ "route": [{ "destination": "moka", "url": "http://localhost:80@example.invalid/hook", "secret_env": "S" }] }),
             json!({ "route": [{ "destination": "moka", "url": "https://x.invalid", "secret_env": "has space" }] }),
             json!({ "route": [{ "destination": "moka", "url": "https://x.invalid", "secret_env": "S", "verdicts": ["silent"] }] }),
             json!({ "route": [{ "destination": "moka", "url": "https://x.invalid", "secret_env": "S", "token": "plain" }] }),
             json!({ "retry_max": 0 }),
         ] {
-            assert!(PushPolicy::from_settings(Some(&bad)).is_err(), "{bad}");
+            assert!(PushPolicy::from_settings(&bad).is_err(), "{bad}");
         }
         let local = json!({ "route": [{ "destination": "moka", "url": "http://127.0.0.1:8787/hook", "secret_env": "S" }] });
-        assert!(PushPolicy::from_settings(Some(&local)).is_ok());
+        assert!(PushPolicy::from_settings(&local).is_ok());
     }
 
     fn decision() -> (Candidate, Decision) {
@@ -478,6 +480,7 @@ mod tests {
             kind: Kind::Deadline,
             subject_ref: "a1".into(),
             fact: "due: File".into(),
+            outside: None,
             fact_key: "agenda:acme:a1:100".into(),
             deadline_unix: Some(100),
             overdue: false,
@@ -498,38 +501,45 @@ mod tests {
             next_review_at_unix: None,
             urgent: false,
             shadow: true,
+            delivery_id: None,
         };
         (candidate, decision)
     }
 
+    fn route(url: &str) -> Route {
+        Route { destination: "moka".into(), url: url.into(), secret_env: "S".into(), compartments: vec![], verdicts: vec!["batch".into(), "notify".into()] }
+    }
+
     #[test]
-    fn the_payload_is_metadata_and_the_id_is_stable() {
-        let (candidate, decision) = decision();
-        let route = Route {
-            destination: "moka".into(),
-            url: "https://example.invalid/hook".into(),
-            secret_env: "S".into(),
-            compartments: vec![],
-            verdicts: vec!["notify".into()],
-        };
+    fn the_payload_is_metadata_and_holds_only_words_that_may_leave() {
+        let (mut candidate, decision) = decision();
+        let route = route("https://example.invalid/hook");
         let body = payload(&route, &candidate, &decision, 2, 60);
-        assert_eq!(body["event_id"], event_id("moka", &decision));
+        assert_eq!(body["event_id"], event_id(&route, &decision));
         assert!(body.get("fact_key").is_none() && body.get("evidence_ref").is_none());
         assert_eq!(body["fact"], "due: File");
+        candidate.fact = "Send? the draft nobody approved".into();
+        candidate.outside = Some("a send waits (see cpt queue)".into());
+        assert!(!payload(&route, &candidate, &decision, 1, 60).to_string().contains("draft"));
+    }
+
+    #[test]
+    fn an_event_id_is_one_per_route_notification_and_batched_fact() {
+        let (_, notify) = decision();
+        let (a, b) = (route("https://example.invalid/a"), route("https://example.invalid/b"));
+        assert_ne!(event_id(&a, &notify), event_id(&b, &notify));
+        let again = Decision { decided_at_unix: 90_000, ..notify.clone() };
+        assert_ne!(event_id(&a, &notify), event_id(&a, &again), "a renotification is news");
+        let (batch, later) = (Decision { verdict: Verdict::Batch, ..notify }, Decision { verdict: Verdict::Batch, ..again });
+        assert_eq!(event_id(&a, &batch), event_id(&a, &later), "the next tick batches the same item");
     }
 
     #[test]
     fn egress_needs_the_declaration_and_the_label() {
-        let route = Route {
-            destination: "moka".into(),
-            url: "https://example.invalid/hook".into(),
-            secret_env: "S".into(),
-            compartments: vec![],
-            verdicts: vec!["notify".into()],
-        };
-        let external: BTreeSet<String> = ["moka".to_owned()].into();
-        assert!(egress_refusal(&route, "acme", &["moka".into()], &external).is_none());
-        assert!(egress_refusal(&route, "acme", &[], &external).is_some());
-        assert!(egress_refusal(&route, "acme", &["moka".into()], &BTreeSet::new()).is_some());
+        let (external, allow) = (BTreeSet::from(["moka".to_owned()]), ["moka".to_owned()]);
+        let refusal = |label_allow: &[String], external: &BTreeSet<String>| Egress { compartment: "acme", label_allow, external }.refusal("moka");
+        assert!(refusal(&allow, &external).is_none());
+        assert!(refusal(&[], &external).is_some());
+        assert!(refusal(&allow, &BTreeSet::new()).is_some());
     }
 }

@@ -42,6 +42,7 @@ fn cli_previews_applies_once_tracks_completion_and_withdraws_the_copy() {
     let t = setup();
     let v = inspect(&t);
     let shared = t.root.join(v["shared"].as_str().unwrap());
+    assert_eq!(shared.extension().unwrap(), "md");
     assert_eq!(v["stage"], "planned");
     assert_eq!(v["copy_present"], false);
     assert!(!shared.exists());
@@ -200,9 +201,11 @@ fn operator_template_tracks_only_the_pinned_opening() {
         fs::create_dir_all(t.config.join(format!("kits/kit-{i}"))).unwrap();
     }
     let plan = |hash: &Value| {
-        let request = serde_json::json!({"schema":"cpt.compartment-template/1","compartments":[{"name":"customer","kits":["meeting-minutes"]},{"name":"office","kits":[]}],
+        let request = serde_json::json!({"schema":"cpt.compartment-template/1","compartments":[{"name":"customer","kits":["meeting-minutes"],"boundaries":[
+                {"owner":"sales","access":"team","retention":"year"},{"owner":"sales","access":"team","retention":"month"}
+            ]},{"name":"office","kits":[]}],
             "handoffs":[{"owner":"customer","reader":"office","agreement":"billing","artifact":{"work":"w1","criterion":0,"opened_sha256":hash}},
-            {"owner":"customer","reader":"office","agreement":"billing","artifact":{"work":"w1","criterion":1,"opened_sha256":hash}}]});
+            {"owner":"customer","reader":"office","agreement":"billing","artifact":{"work":"w1","criterion":1,"opened_sha256":hash},"target":{"kit":"report-writing","format":"followup-brief-md.v1"}}]});
         let mut cmd = Command::new(&bin);
         tree::without_cpt_env(&mut cmd);
         let mut child = cmd
@@ -221,7 +224,9 @@ fn operator_template_tracks_only_the_pinned_opening() {
         schema::validate(&dir.join("cpt.compartment-template-1.schema.json"), &request);
         schema::validate(&dir.join("cpt.compartment-plan-1.schema.json"), &answer);
         assert_eq!(answer["compartments"][0]["kits"][0]["next"], "overview_unavailable");
+        assert_eq!(answer["boundary_review"][0]["differences"], serde_json::json!(["retention"]));
         let missing = &answer["handoffs"][1];
+        assert_eq!(missing["target"]["kit"], "report-writing");
         assert_eq!(missing["artifact"]["criterion"], 1);
         assert_eq!(missing["reason"], "preview_unavailable");
         assert!(missing.get("apply_args").is_none());
@@ -282,4 +287,73 @@ fn reference_lookup_preserves_scope_and_retries() {
     assert!(open("office").is_err());
     assert!(!t.cpt("customer").args(CMD).output().unwrap().status.success());
     assert!(!t.root.join(v["shared"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn kit_draft_requires_configured_receiver_and_exact_plan() {
+    let t = setup();
+    let plain = inspect(&t);
+    let shelf = t.base.join("shelf");
+    let dir = shelf.join("kits/brief");
+    tree::w(&dir.join("kit.toml"), "schema='cpt.kit/1'\nname='brief'\nversion=1\n[request]\nlabel='''[intake.notes]\nkind = \"drop\"\n'''\n");
+    tree::w(
+        &dir.join("start.toml"),
+        "schema='cpt.start/1'\ntitle={ja='メモ',en='note'}\ngives={ja='案',en='draft'}\nsetup={ja='準備',en='setup'}\nwords=['draft']\naccepts=['note.v1','note.v2']\n",
+    );
+    cpt::kit::install(Some(&t.root), &t.config, &dir, "person:test").unwrap();
+    let run = |format: &str, hash: Option<&str>| {
+        let mut cmd = t.cpt("customer");
+        cmd.env("CPT_SHELF", &shelf).args(CMD).args(["--kit", "brief", "--format", format]);
+        if let Some(hash) = hash {
+            cmd.env("CPT_CONSOLE_GRANT", tree::console_grant(&t.state, &t.root)).args(["--apply", hash]);
+        }
+        cmd.output().unwrap()
+    };
+    assert!(!run("note.v1", None).status.success());
+    cpt::ext::accept(Some(&t.root), &t.config, &t.state, "person:test").unwrap();
+    assert!(!run("note.v1", None).status.success());
+    t.label("office", "office", "[intake.notes]\nkind = \"drop\"\n");
+    assert!(!run("note.v3", None).status.success());
+    let out = run("note.v1", None);
+    assert!(out.status.success(), "{out:?}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    schema::validate(&Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/cpt.work-handoff-1.schema.json"), &v);
+    assert_ne!(plain["plan_sha256"], v["plan_sha256"]);
+    assert!(v["goal"].as_str().unwrap().contains("Use kit brief v1"));
+    let hash = v["plan_sha256"].as_str();
+    assert!(!run("note.v2", hash).status.success());
+    assert!(!t.root.join(v["shared"].as_str().unwrap()).exists());
+    t.label("office", "office", "");
+    assert!(!run("note.v1", hash).status.success());
+    assert!(!t.root.join(v["shared"].as_str().unwrap()).exists());
+    t.label("office", "office", "[intake.notes]\nkind = \"drop\"\n");
+    for _ in 0..2 {
+        let out = run("note.v1", hash);
+        assert!(out.status.success(), "{out:?}");
+    }
+    let office = place(&t, "office");
+    assert_eq!(work::load(&t.root, &office.compartment).unwrap().len(), 1);
+    assert_eq!(work::show(&office, "w1").unwrap().goal, v["goal"]);
+}
+
+#[test]
+fn legacy_copy_can_be_resumed_and_retracted_without_duplicate_publication() {
+    let t = setup();
+    let v = inspect(&t);
+    let typed = t.root.join(v["shared"].as_str().unwrap());
+    let legacy = typed.with_extension("");
+    tree::w(&legacy, "private source text");
+    let retry = inspect(&t);
+    assert_eq!(t.root.join(retry["shared"].as_str().unwrap()), legacy);
+    assert_ne!(retry["plan_sha256"], v["plan_sha256"]);
+    let p = place(&t, "customer");
+    let reader = place(&t, "office").compartment;
+    let req = Request { work: "w1", criterion: 0, reader: &reader, agreement: "billing" };
+    handoff(&p, &t.state, req, retry["plan_sha256"].as_str(), |_, _| Ok("person:test".into())).unwrap();
+    assert!(!typed.exists());
+    assert_eq!(inspect(&t)["stage"], "linked");
+    tree::w(&typed, "private source text");
+    assert!(!t.cpt("customer").args(CMD).output().unwrap().status.success());
+    work::retract(&p, "w1", "withdraw", "person:test").unwrap();
+    assert!(!legacy.exists() && !typed.exists());
 }

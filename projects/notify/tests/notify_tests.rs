@@ -30,7 +30,7 @@ fn candidates_and_decisions_validate_against_their_schemas() {
     let agenda =
         vec![json!({ "id": "a1", "compartment": "acme", "kind": "due", "title": "File", "start_unix": now + 3600, "state": "open", "overdue": false })];
     let policy = Policy::default();
-    let (candidates, _) = generate(&Sources { queue: &queue, agenda: &agenda, loops: &[] }, &[], &policy, now);
+    let (candidates, _) = generate(&Sources { queue: &queue, agenda: &agenda, ..Default::default() }, &[], &policy, now);
     assert_eq!(candidates.len(), 2);
     for candidate in &candidates {
         validate("cpt.notify-candidate-1.schema.json", &serde_json::to_value(candidate).unwrap());
@@ -48,12 +48,12 @@ fn a_second_round_over_the_same_state_stays_silent() {
     let now = 12 * 3600 - 9 * 3600 + 86_400 * 20_000;
     let loops = vec![json!({ "name": "digest", "compartment": "acme", "stalled": "no run", "record": { "finished_at": now - 3600 } })];
     let policy = Policy::default();
-    let (candidates, _) = generate(&Sources { queue: &[], agenda: &[], loops: &loops }, &[], &policy, now);
+    let (candidates, _) = generate(&Sources { loops: &loops, ..Default::default() }, &[], &policy, now);
     assert_eq!(candidates.len(), 1);
     let ctx = Context { now_unix: now, ..Default::default() };
     let first = judge(&candidates[0], &policy, &FactState::default(), &ctx);
     assert_eq!(first.verdict, Verdict::Notify);
-    let ledger = FactState { last_notified_at_unix: Some(now), notify_count: 1, rev: 1 };
+    let ledger = FactState { last_notified_at_unix: Some(now), notify_count: 1, rev: 1, ..Default::default() };
     let second = judge(&candidates[0], &policy, &ledger, &Context { now_unix: now + 3600, ..Default::default() });
     assert_eq!(second.verdict, Verdict::Silent);
     assert_eq!(second.reason_code, "already_notified");
@@ -191,4 +191,536 @@ fn old_decisions_are_forgotten() {
     tick(&c, &s, NOON + ledger::KEEP_DECISIONS + 1);
     assert_eq!(acme.value("SELECT COUNT(*) FROM decision"), 1);
     assert_eq!(acme.value("SELECT notify_count FROM fact"), 2, "the fact is remembered");
+}
+
+#[test]
+fn feedback_is_recorded_found_and_observed_once() {
+    use cpt_notify::feedback::{self, Feedback, Reaction};
+    let acme = new_db();
+    let s = stores(&acme, None);
+    let c = stalled(&["digest"]);
+    tick(&c, &s, NOON);
+    let store = &s.compartments["acme"];
+    // Found by fact key and by candidate id.
+    let by_fact = ledger::decision_for(store, &c[0].fact_key).unwrap().unwrap();
+    let by_id = ledger::decision_for(store, &c[0].id).unwrap().unwrap();
+    assert_eq!(by_fact.candidate_id, by_id.candidate_id);
+    assert!(ledger::decision_for(store, "queue:acme:nope").unwrap().is_none());
+    // The next tick is silent; a reaction is still to what the person was told.
+    assert_eq!(tick(&c, &s, NOON + 30), ["already_notified"]);
+    assert_eq!(ledger::decision_for(store, &c[0].fact_key).unwrap().unwrap(), by_fact);
+
+    let record = Feedback::from_person(&by_fact, Reaction::Useful, Some("good timing".to_owned()), NOON + 60);
+    validate("cpt.notify-feedback-1.schema.json", &serde_json::to_value(&record).unwrap());
+    assert_eq!(ledger::record_feedback(store, std::slice::from_ref(&record), NOON + 60).unwrap(), 1);
+    assert_eq!(ledger::record_feedback(store, std::slice::from_ref(&record), NOON + 60).unwrap(), 0, "the same record twice is one");
+
+    // The loop recovered: observation derives resolved, once.
+    let decisions = ledger::decisions(store, ledger::LOAD_LIMIT).unwrap();
+    let have = ledger::feedback(store, ledger::LOAD_LIMIT).unwrap();
+    let observed = feedback::observe(&decisions, &have, &Default::default(), &Default::default(), NOON + 3600);
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].reaction, Reaction::Resolved);
+    assert_eq!(ledger::record_feedback(store, &observed, NOON + 3600).unwrap(), 1);
+    let have = ledger::feedback(store, ledger::LOAD_LIMIT).unwrap();
+    assert!(feedback::observe(&decisions, &have, &Default::default(), &Default::default(), NOON + 7200).is_empty());
+
+    let mut report = feedback::summarize(&decisions, &have, &Policy::default());
+    report["schema"] = json!(cpt_notify::REPORT_SCHEMA);
+    report["at_unix"] = json!(NOON);
+    report["shadow"] = json!(true);
+    validate("cpt.notify-report-1.schema.json", &report);
+    assert_eq!(report["feedback"]["useful_rate"], 1.0);
+    assert!(report["proposals"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_ledger_from_before_feedback_keeps_its_decisions_findable() {
+    let db = Local::new(&ledger::steps()[..2]);
+    let candidate = &stalled(&["digest"])[0];
+    let old = judge(candidate, &Policy::default(), &FactState::default(), &Context { now_unix: NOON, ..Default::default() });
+    let insert = Statement::new(Sql::numbered("INSERT INTO decision (id, at, value) VALUES ('d1', ?1, ?2)"));
+    db.tx(&[insert.param(NOON).param(serde_json::to_string(&old).unwrap())]).unwrap();
+    assert_eq!(db.migrate(&ledger::steps()).unwrap(), [3, 4]);
+    for target in [&old.fact_key, &old.candidate_id] {
+        assert_eq!(ledger::decision_for(&db, target).unwrap().unwrap(), old);
+    }
+    assert_eq!(db.value("SELECT verdict FROM decision"), "notify");
+}
+
+#[test]
+fn a_long_history_is_read_whole_and_in_order() {
+    let db = new_db();
+    let candidate = &stalled(&["digest"])[0];
+    let one = judge(candidate, &Policy::default(), &FactState::default(), &Context { now_unix: 7, ..Default::default() });
+    // More rows than cpt answers at once, several with one time.
+    db.exec(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000)
+         INSERT INTO decision (id, at, value) SELECT 'd' || i, i / 3, json_set('{}', '$.decided_at_unix', i / 3) FROM n",
+        serde_json::to_string(&one).unwrap().replace('\'', "''")
+    ));
+    let all = ledger::decisions(&db, ledger::LOAD_LIMIT).unwrap();
+    assert_eq!(all.len(), 12_000);
+    assert!(all.windows(2).all(|w| w[0].decided_at_unix <= w[1].decided_at_unix));
+    let newest = ledger::decisions(&db, 7_000).unwrap();
+    assert_eq!((newest.len(), newest.last()), (7_000, all.last()));
+}
+
+// ------------------------------------------------ the outlet
+
+use cpt_notify::outlet::{process, Fate, Handed, Processed, SendError, Sender};
+use cpt_notify::{Outlet, Route};
+use std::collections::BTreeSet;
+
+fn live_policy() -> Policy {
+    Policy {
+        outlet: Outlet {
+            live: true,
+            retry_max: 2,
+            retry_interval_minutes: 30,
+            routes: BTreeMap::from([("acme".to_owned(), Route { compartment: "acme".into(), channel: "ops".into(), to: "room".into() })]),
+        },
+        ..Policy::default()
+    }
+}
+
+#[derive(Default)]
+struct FakeSender {
+    calls: RefCell<Vec<(String, String, String, String)>>,
+    delivered: bool,
+    fail: Option<SendError>,
+    /// Words cpt's filter refuses.
+    refuses: Option<&'static str>,
+    fate: RefCell<Option<Fate>>,
+    pending: RefCell<BTreeSet<String>>,
+}
+
+impl Sender for FakeSender {
+    fn send(&self, compartment: &str, channel: &str, to: &str, text: &str) -> Result<Handed, SendError> {
+        self.calls.borrow_mut().push((compartment.into(), channel.into(), to.into(), text.into()));
+        if let Some(e) = &self.fail {
+            return Err(e.clone());
+        }
+        if self.refuses.is_some_and(|w| text.contains(w)) {
+            return Err(refused("a filter refuses these words"));
+        }
+        let envelope = format!("s-{}", self.calls.borrow().len());
+        if !self.delivered {
+            self.pending.borrow_mut().insert(envelope.clone());
+        }
+        Ok(Handed { envelope, delivered: self.delivered, why: None })
+    }
+    fn pending(&self, _compartment: &str) -> Result<BTreeSet<String>, SendError> {
+        Ok(self.pending.borrow().clone())
+    }
+    fn fate(&self, _compartment: &str, _envelope: &str) -> Result<Fate, SendError> {
+        Ok(self.fate.borrow().clone().unwrap_or(Fate::Sent))
+    }
+}
+
+fn refused(message: &str) -> SendError {
+    SendError { kind: "refused".into(), message: message.into(), unknown: false }
+}
+
+fn all_ok(p: Processed) -> Vec<cpt_notify::outlet::Outcome> {
+    assert!(p.failed.is_empty(), "{:?}", p.failed);
+    p.outcomes
+}
+
+fn live_tick(candidates: &[Candidate], stores: &Stores<Shared<'_>>, policy: &Policy, now: i64) -> Vec<cpt_notify::Decision> {
+    let round = run(candidates, policy, &|_| false, stores, now, true).unwrap();
+    assert!(round.failed.is_empty(), "{:?}", round.failed);
+    round.decisions
+}
+
+fn hand(stores: &Stores<Shared<'_>>, policy: &Policy, sender: &FakeSender, candidates: &[Candidate], now: i64) -> Vec<cpt_notify::outlet::Outcome> {
+    let current: BTreeSet<String> = candidates.iter().map(|c| c.fact_key.clone()).collect();
+    all_ok(process(stores, &["acme".to_owned()], policy, sender, Some(&current), &|_| false, now))
+}
+
+#[test]
+fn a_live_notify_is_queued_with_its_decision_and_handed_once() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    let c = stalled(&["digest"]);
+    let decisions = live_tick(&c, &s, &policy, NOON);
+    assert!(!decisions[0].shadow && decisions[0].delivery_id.is_some());
+    assert_eq!(acme.value("SELECT COUNT(*) FROM delivery WHERE state = 'queued'"), 1, "queued in the decision's transaction");
+
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    let outcomes = hand(&s, &policy, &sender, &c, NOON);
+    assert_eq!(outcomes.len(), 1);
+    assert_eq!((outcomes[0].state.as_str(), outcomes[0].channel.as_deref(), outcomes[0].destination.as_deref()), ("delivered", Some("ops"), Some("room")));
+    let calls = sender.calls.borrow();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].3.contains("loop stalled: digest") && calls[0].3.contains("Why now:"), "{}", calls[0].3);
+    drop(calls);
+    // Handed once: a second tick over the same state sends nothing again.
+    live_tick(&c, &s, &policy, NOON + 60);
+    assert!(hand(&s, &policy, &sender, &c, NOON + 60).is_empty());
+    assert_eq!(sender.calls.borrow().len(), 1);
+    assert_eq!(acme.value("SELECT COUNT(*) FROM delivery WHERE state = 'delivered'"), 1);
+}
+
+#[test]
+fn shadow_queues_no_delivery() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let c = stalled(&["digest"]);
+    let decisions = live_tick(&c, &s, &Policy::default(), NOON);
+    assert!(decisions[0].shadow && decisions[0].delivery_id.is_none());
+    assert_eq!(acme.value("SELECT COUNT(*) FROM delivery"), 0);
+}
+
+#[test]
+fn a_waiting_envelope_is_recorded_and_settles_when_it_leaves_the_pending_list() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    let sender = FakeSender::default(); // not delivered: waits for the person or a rule
+    let outcomes = hand(&s, &policy, &sender, &c, NOON);
+    assert_eq!(outcomes[0].state, "waiting");
+    assert!(hand(&s, &policy, &sender, &c, NOON + 60).is_empty(), "still waiting, nothing new");
+    sender.pending.borrow_mut().clear();
+    let outcomes = hand(&s, &policy, &sender, &c, NOON + 120);
+    assert_eq!(outcomes[0].state, "delivered", "cpt says it was sent");
+    assert_eq!(sender.calls.borrow().len(), 1, "never composed twice");
+}
+
+#[test]
+fn an_egress_refusal_is_recorded_and_retried_only_up_to_the_limit() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy(); // retry_max 2, every 30 minutes
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    let sender = FakeSender { fail: Some(refused("channel 'ops' of 'acme' does not send to \"room\"")), ..Default::default() };
+    let first = hand(&s, &policy, &sender, &c, NOON);
+    assert_eq!(first[0].state, "queued");
+    assert!(first[0].error.as_deref().unwrap().starts_with("egress_refused:"), "{first:?}");
+    assert!(hand(&s, &policy, &sender, &c, NOON + 60).is_empty(), "the retry interval has not passed");
+    let second = hand(&s, &policy, &sender, &c, NOON + 30 * 60);
+    assert_eq!(second[0].state, "failed");
+    assert!(hand(&s, &policy, &sender, &c, NOON + 3600).is_empty(), "the limit is spent");
+    assert_eq!(sender.calls.borrow().len(), 4, "each attempt also tries without the words");
+    let rows = ledger::newest_deliveries(&s.compartments["acme"], 1).unwrap();
+    assert_eq!((rows[0].state.as_str(), rows[0].attempts), ("failed", 2));
+    assert!(rows[0].last_error.as_deref().unwrap().contains("egress_refused"));
+}
+
+#[test]
+fn batch_places_go_as_one_digest_at_the_batch_time_and_resolved_ones_expire() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    // Two fresh queue decisions batch; the older one is the most important.
+    let queue = vec![
+        json!({ "id": "q1", "compartment": "acme", "decision": "review", "title": "Accept w1?", "created": NOON - 7200, "state": "open" }),
+        json!({ "id": "q2", "compartment": "acme", "decision": "review", "title": "Accept w2?", "created": NOON - 3600, "state": "open" }),
+        json!({ "id": "q3", "compartment": "acme", "decision": "review", "title": "Accept w3?", "created": NOON - 1800, "state": "open" }),
+    ];
+    let (c, _) = generate(&Sources { queue: &queue, ..Default::default() }, &[], &policy, NOON);
+    let decisions = live_tick(&c, &s, &policy, NOON);
+    assert!(decisions.iter().all(|d| d.verdict == Verdict::Batch && d.delivery_id.is_some()));
+    let due = decisions[0].next_review_at_unix.unwrap();
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    assert!(hand(&s, &policy, &sender, &c, NOON + 60).is_empty(), "not due yet");
+    // q3 was answered meanwhile: its place expires instead of being sent.
+    let still: Vec<Candidate> = c.iter().filter(|x| x.subject_ref != "q3").cloned().collect();
+    let outcomes = hand(&s, &policy, &sender, &still, due);
+    let states: Vec<&str> = outcomes.iter().map(|o| o.state.as_str()).collect();
+    assert_eq!(states, ["expired", "delivered", "delivered"], "{outcomes:?}");
+    let calls = sender.calls.borrow();
+    assert_eq!(calls.len(), 1, "one digest envelope");
+    assert!(calls[0].3.starts_with("cpt-notify: 2 notifications for acme"), "{}", calls[0].3);
+    assert!(calls[0].3.contains("Most important: decision waiting (review)"), "{}", calls[0].3);
+    assert!(calls[0].3.contains("queue:q1") && !calls[0].3.contains("q3"), "{}", calls[0].3);
+    assert!(!calls[0].3.contains("Accept"), "a queue title stays inside: {}", calls[0].3);
+}
+
+#[test]
+fn no_route_refuses_and_a_hold_defers() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let mut policy = live_policy();
+    policy.outlet.routes.clear();
+    policy.outlet.live = true; // judged live, but the route was removed since
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    let outcomes = hand(&s, &policy, &sender, &c, NOON);
+    assert_eq!(outcomes[0].state, "refused");
+    assert!(outcomes[0].error.as_deref().unwrap().starts_with("no_route:"), "{outcomes:?}");
+    assert!(sender.calls.borrow().is_empty());
+
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    live_tick(&c, &s, &policy, NOON);
+    let current: BTreeSet<String> = c.iter().map(|x| x.fact_key.clone()).collect();
+    let outcomes = all_ok(process(&s, &["acme".to_owned()], &policy, &sender, Some(&current), &|_| true, NOON));
+    assert_eq!(outcomes[0].state, "queued");
+    assert!(outcomes[0].error.as_deref().unwrap().starts_with("hold_active:"), "{outcomes:?}");
+    assert!(sender.calls.borrow().is_empty(), "nothing handed under a hold");
+    // The hold lifts: the same delivery goes out.
+    let outcomes = hand(&s, &policy, &sender, &c, NOON + 30 * 60);
+    assert_eq!(outcomes[0].state, "delivered");
+}
+
+fn state_of(db: &Local) -> Value {
+    db.value("SELECT state FROM delivery")
+}
+
+fn due_soon(days: i64) -> Vec<Candidate> {
+    let agenda = [json!({ "id": "a1", "compartment": "acme", "kind": "due", "title": "File", "start_unix": NOON + days * 86_400, "state": "open" })];
+    generate(&Sources { agenda: &agenda, ..Default::default() }, &[], &Policy::default(), NOON).0
+}
+
+#[test]
+fn a_claimed_delivery_is_not_handed_twice_and_an_abandoned_one_is_unknown_not_resent() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    // Another tick holds the claim.
+    acme.exec("UPDATE delivery SET state = 'composing', attempts = 1, claim_until = 9999999999");
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    assert!(hand(&s, &policy, &sender, &c, NOON).is_empty());
+    // That tick stopped: it may have sent it, so nobody sends it again.
+    acme.exec(&format!("UPDATE delivery SET claim_until = {}", NOON - 1));
+    let got = hand(&s, &policy, &sender, &c, NOON);
+    assert_eq!(got.iter().map(|o| o.state.as_str()).collect::<Vec<_>>(), ["unknown"]);
+    assert!(hand(&s, &policy, &sender, &c, NOON + 3600).is_empty());
+    assert!(sender.calls.borrow().is_empty());
+}
+
+#[test]
+fn an_answer_that_never_came_is_unknown_and_not_retried() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    let sender = FakeSender { fail: Some(SendError { kind: "error".into(), message: "cpt exited None: ".into(), unknown: true }), ..Default::default() };
+    assert_eq!(hand(&s, &policy, &sender, &c, NOON)[0].state, "unknown");
+    assert!(hand(&s, &policy, &sender, &c, NOON + 3600).is_empty());
+    assert_eq!(sender.calls.borrow().len(), 1);
+}
+
+#[test]
+fn a_slow_tick_records_its_envelope_over_unknown() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    live_tick(&stalled(&["digest"]), &s, &live_policy(), NOON);
+    let d = ledger::due(&acme, "notify", NOON).unwrap().remove(0);
+    assert!(ledger::claim_many(&acme, &[&d.id], NOON, NOON + 600).unwrap());
+    let unknown = ledger::Step { state: "unknown", ..Default::default() };
+    let sent = ledger::Step { state: "delivered", envelope: Some("s-1"), ..Default::default() };
+    assert!(ledger::advance(&acme, &d, "composing", &unknown, NOON + 700).unwrap());
+    assert!(!ledger::advance(&acme, &d, "composing", &sent, NOON + 701).unwrap());
+    assert!(ledger::advance(&acme, &d, "unknown", &sent, NOON + 701).unwrap());
+    assert_eq!(state_of(&acme), "delivered");
+}
+
+#[test]
+fn a_post_cpt_cannot_vouch_for_is_unknown_and_a_withdrawn_one_is_closed() {
+    for (fate, later, state) in [(Fate::Sending(Some(NOON)), 60, "waiting"), (Fate::Sending(Some(NOON)), 600, "unknown"), (Fate::Withdrawn, 60, "closed")] {
+        let (acme, operator) = (new_db(), new_db());
+        let s = stores(&acme, Some(&operator));
+        let c = stalled(&["digest"]);
+        live_tick(&c, &s, &live_policy(), NOON);
+        let sender = FakeSender::default();
+        hand(&s, &live_policy(), &sender, &c, NOON);
+        sender.pending.borrow_mut().clear();
+        *sender.fate.borrow_mut() = Some(fate.clone());
+        hand(&s, &live_policy(), &sender, &c, NOON + later);
+        assert_eq!(state_of(&acme), state, "{fate:?} after {later}s");
+    }
+}
+
+#[test]
+fn a_ledger_of_the_first_version_opens_and_keeps_what_it_knows() {
+    // Step 1 as released, byte for byte: cpt refuses a step whose text changed.
+    let released =
+        "CREATE TABLE fact (key TEXT PRIMARY KEY, rev BIGINT NOT NULL, last_notified_at BIGINT, notify_count BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+             CREATE TABLE decision (id TEXT PRIMARY KEY, at BIGINT NOT NULL, sent_id TEXT, value TEXT NOT NULL);
+             CREATE INDEX decision_at ON decision (at);
+             CREATE TABLE sent (id TEXT PRIMARY KEY, at BIGINT NOT NULL);";
+    let old = Local::new(&[(1, Sql::same(released))]);
+    old.exec("INSERT INTO fact VALUES ('k', 1, 5, 2, 5)");
+    assert_eq!(old.migrate(&ledger::steps()).unwrap(), [2, 3, 4]);
+    assert_eq!(old.value("SELECT notify_count FROM fact"), 2);
+}
+
+#[test]
+fn what_shadow_decided_does_not_silence_live() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let c = stalled(&["digest"]);
+    let judged = |policy: &Policy, now| live_tick(&c, &s, policy, now)[0].verdict;
+    assert_eq!(judged(&Policy::default(), NOON), Verdict::Notify);
+    assert_eq!(judged(&Policy::default(), NOON + 60), Verdict::Silent);
+    assert_eq!(judged(&live_policy(), NOON + 120), Verdict::Notify, "nobody received the shadow one");
+    assert_eq!(judged(&live_policy(), NOON + 180), Verdict::Silent);
+    // A look back at shadow does not forget what really went out.
+    assert_eq!(judged(&Policy::default(), NOON + 240), Verdict::Silent);
+    assert_eq!(judged(&live_policy(), NOON + 300), Verdict::Silent);
+}
+
+#[test]
+fn a_digest_does_not_repeat_an_item_but_urgency_still_notifies() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    let c = due_soon(6);
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    let mut now = NOON;
+    while now < NOON + 5 * 86_400 - 3600 {
+        live_tick(&c, &s, &policy, now);
+        hand(&s, &policy, &sender, &c, now);
+        now += 1800;
+    }
+    assert_eq!(sender.calls.borrow().len(), 2, "renotify_max digests");
+    let close = live_tick(&c, &s, &policy, NOON + 5 * 86_400 + 60);
+    assert_eq!(close[0].verdict, Verdict::Notify, "{:?}", close[0]);
+}
+
+#[test]
+fn what_went_out_on_its_own_leaves_the_next_digest() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    let c = stalled(&["digest"]);
+    let (night, morning, batch) = (NOON - 10 * 3600, NOON - 5 * 3600, NOON - 5 * 3600 + 40 * 60);
+    assert_eq!(live_tick(&c, &s, &policy, night)[0].reason_code, "quiet_hours");
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    for now in [morning, batch, batch + 60] {
+        live_tick(&c, &s, &policy, now);
+        hand(&s, &policy, &sender, &c, now);
+    }
+    assert_eq!(sender.calls.borrow().len(), 1);
+    assert_eq!(acme.value("SELECT COUNT(*) FROM delivery WHERE state = 'superseded'"), 1);
+}
+
+#[test]
+fn a_digest_in_place_of_a_notification_counts_as_one() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = Policy { batch_times: vec![6 * 60], ..live_policy() };
+    let c = stalled(&["digest"]);
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    for now in [NOON - 10 * 3600, NOON - 6 * 3600, NOON] {
+        live_tick(&c, &s, &policy, now);
+        hand(&s, &policy, &sender, &c, now);
+    }
+    assert_eq!(sender.calls.borrow().len(), 1, "not again on its own at noon");
+}
+
+#[test]
+fn words_a_filter_refuses_do_not_hold_back_the_digest() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = live_policy();
+    let c = due_soon(6);
+    let due = live_tick(&c, &s, &policy, NOON)[0].next_review_at_unix.unwrap();
+    let sender = FakeSender { delivered: true, refuses: Some("File"), ..Default::default() };
+    let got = hand(&s, &policy, &sender, &c, due);
+    assert_eq!(got[0].state, "delivered");
+    assert!(got[0].error.as_deref().unwrap().starts_with("egress_refused:"), "{got:?}");
+    assert!(!sender.calls.borrow()[1].3.contains("File"));
+}
+
+#[test]
+fn a_notification_that_never_went_out_gives_its_count_and_place_back() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let mut policy = live_policy();
+    policy.outlet.retry_max = 1;
+    let c = stalled(&["digest"]);
+    let broken = FakeSender { fail: Some(refused("no")), ..Default::default() };
+    for day in 0..3 {
+        let now = NOON + day * 86_400;
+        assert_eq!(live_tick(&c, &s, &policy, now)[0].verdict, Verdict::Notify, "day {day}");
+        assert_eq!(hand(&s, &policy, &broken, &c, now)[0].state, "failed");
+        assert_eq!(live_tick(&c, &s, &policy, now + 60)[0].verdict, Verdict::Silent, "the interval paces it");
+        assert_eq!(operator.value("SELECT COUNT(*) FROM sent"), 0);
+        assert_eq!(acme.value("SELECT notify_count FROM fact"), 0);
+    }
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    live_tick(&c, &s, &policy, NOON + 3 * 86_400);
+    assert_eq!(hand(&s, &policy, &sender, &c, NOON + 3 * 86_400)[0].state, "delivered");
+}
+
+#[test]
+fn a_route_added_later_sends_what_waited_for_it() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let c = stalled(&["digest"]);
+    let mut none = live_policy();
+    none.outlet.routes.clear();
+    live_tick(&c, &s, &none, NOON);
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    assert_eq!(hand(&s, &none, &sender, &c, NOON)[0].state, "refused");
+    assert!(hand(&s, &none, &sender, &c, NOON + 60).is_empty(), "said once");
+    assert_eq!(hand(&s, &live_policy(), &sender, &c, NOON + 120)[0].state, "delivered");
+}
+
+#[test]
+fn a_retry_waits_for_the_end_of_quiet_hours_not_for_a_quiet_batch_time() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = Policy { batch_times: vec![6 * 60 + 30], ..live_policy() };
+    let c = stalled(&["digest"]);
+    let evening = NOON + 10 * 3600 + 50 * 60;
+    live_tick(&c, &s, &policy, evening);
+    hand(&s, &policy, &FakeSender { fail: Some(refused("no")), ..Default::default() }, &c, evening);
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    assert!(hand(&s, &policy, &sender, &c, evening + 1800)[0].error.as_deref().unwrap().starts_with("quiet_hours:"));
+    assert_eq!(hand(&s, &policy, &sender, &c, NOON + 19 * 3600)[0].state, "delivered");
+}
+
+#[test]
+fn a_thousand_waiting_envelopes_do_not_hold_up_a_new_notification() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &live_policy(), NOON);
+    acme.exec(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1001)
+         INSERT INTO delivery (id, fact_key, kind, state, candidate, decision, envelope, attempts, due_at, next_attempt_at, created_at, updated_at)
+         SELECT 'w' || i, 'f' || i, 'batch', 'waiting', candidate, decision, 's-old', 1, 0, 0, 0, 0 FROM delivery, n",
+    );
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    sender.pending.borrow_mut().insert("s-old".into());
+    assert_eq!(hand(&s, &live_policy(), &sender, &c, NOON)[0].state, "delivered");
+}
+
+#[test]
+fn one_broken_ledger_does_not_stop_the_other_compartments() {
+    let (bad, good, operator) = (new_db(), new_db(), new_db());
+    let c = stalled(&["digest"]);
+    live_tick(&c, &stores(&good, Some(&operator)), &live_policy(), NOON);
+    bad.exec("DROP TABLE delivery");
+    let mut policy = live_policy();
+    policy.outlet.routes.insert("zeta".into(), Route { compartment: "zeta".into(), channel: "ops".into(), to: "room".into() });
+    let s = Stores { compartments: BTreeMap::from([("acme".to_owned(), Shared::new(&bad)), ("zeta".to_owned(), Shared::new(&good))]), operator: None };
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    let got = process(&s, &["acme".to_owned(), "zeta".to_owned()], &policy, &sender, None, &|_| false, NOON);
+    assert_eq!((got.failed.len(), got.failed[0].0.as_str(), got.outcomes[0].state.as_str()), (1, "acme", "delivered"));
+}
+
+#[test]
+fn the_outlets_own_envelopes_are_not_news() {
+    let queue = [
+        json!({ "id": "q1", "compartment": "acme", "decision": "send", "subject": "send:acme:s-1", "title": "t", "created": NOON, "state": "open" }),
+        json!({ "id": "q2", "compartment": "acme", "decision": "send", "subject": "send:acme:s-2", "title": "draft text", "created": NOON, "state": "open" }),
+    ];
+    let own = BTreeSet::from(["send:acme:s-1".to_owned()]);
+    let (c, _) = generate(&Sources { queue: &queue, own: &own, ..Default::default() }, &[], &Policy::default(), NOON);
+    assert_eq!(c.iter().map(|c| c.subject_ref.as_str()).collect::<Vec<_>>(), ["q2"]);
+    assert!(!c[0].outside.as_deref().unwrap().contains("draft"));
 }

@@ -49,6 +49,18 @@ fn collect(root: &Path, config: &Path, c: &Compartment, accepted: bool, scoped: 
     Ok(out)
 }
 
+/// Inspect only the requested installation during the locked handoff.
+pub(crate) fn configured(root: &Path, config: &Path, c: &Compartment, name: &str, version: u32) -> Result<bool, String> {
+    let home = installed_dir(config, name);
+    if !fs::symlink_metadata(config.join(DIR)).is_ok_and(|m| m.is_dir())
+        || !fs::symlink_metadata(&home).is_ok_and(|m| m.is_dir())
+        || !fs::symlink_metadata(home.join("kit.toml")).is_ok_and(|m| m.is_file())
+    {
+        return Ok(false);
+    }
+    Ok(row(root, config, c, name, true, false)?.is_some_and(|v| v["version"] == version && v["next"] == "configured"))
+}
+
 fn row(root: &Path, config: &Path, c: &Compartment, name: &str, accepted: bool, scoped: bool) -> Result<Option<Value>, String> {
     let st = status(root, config, name, Some(c))?;
     if st["kit"] != name {

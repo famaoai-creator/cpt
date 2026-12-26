@@ -1,26 +1,42 @@
 """Notification judgment (projects/notify): hold silences, one fact is not
-notified twice without the renotify conditions, also when two ticks run at once.
+notified twice without the renotify conditions, also when two ticks run at once;
+the outlet hands nothing egress refuses, and never hands one delivery twice.
 
 Code: projects/notify/src/judge.rs `judge`, with the ledger state it reads
   (FactState: last notified time, notify count) and the policy limits
   (renotify_max, renotify_interval_hours); projects/notify/src/round.rs `run`
-  and ledger.rs `reserve`, `record` for ticks that overlap or stop half way
+  and ledger.rs `reserve`, `record` for ticks that overlap or stop half way;
+  projects/notify/src/outlet.rs `process` and ledger.rs `claim_many`, `advance`
+  for the outlet; projects/notify/src/feedback.rs `proposals` and `observe`
+  (the policy file is read through `cpt settings notify` and changed only by
+  the person editing it and running `cpt ext accept`); push.rs `attempt_due`
 Property: P1 a candidate under a hold is never notified (or batched);
-  P6 an event is pushed only while egress allows it (declared external
-  destination, allowed by the label), at most retry_max attempts, and a
-  refusal is final;
   P2 the same fact is notified again only after the renotify interval and
   never past renotify_max; P3 a resolved reason is never notified;
   P4 with two ticks at once, each fact is notified at most once in the
   interval and its count says so, and no more notifications than the daily
   limit are recorded; P5 a tick run alone after others stopped anywhere finds
-  the places they took for its own facts, and does not lose them
+  the places they took for its own facts, and does not lose them;
+  P6 what egress refuses is never composed, and one delivery is composed at
+  most once, also when a tick stops or outlives its claim;
+  P7 the policy changes only when the person accepts an edit; P8 a
+  policy-change proposal exists only after at least three of the person's
+  own corrections of one kind say the same thing (observed reactions,
+  silence above all, never count toward one);
+  P9 an event is pushed only while egress allows it (declared external
+  destination, allowed by the label, route still in the policy), is posted at
+  most retry_max times, also when ticks stop, and a refusal is final
 Result: holds in all 13897 reachable states. Variants that check the hold
   after urgency, that renotify on silence alone (no interval), or that
   ignore the count cap give counterexamples (see the run output). For
   overlapping ticks, variants that write a fact without comparing its rev,
   that count the day's notifications and then write, or that take a new place
-  on every try give counterexamples too.
+  on every try give counterexamples too. The outlet holds in all 258 states;
+  handing without a claim, without the egress gate, or again after an expired
+  claim gives counterexamples. Feedback holds in all 20 states; counting
+  silence, or a proposal that applies itself, gives counterexamples. The push
+  holds in all 58 states; checking egress only at enqueue, no attempt cap, or
+  taking a stopped tick's claim again past the cap gives counterexamples.
 
 The first model is one fact over discrete hours. The environment may place and
 lift a hold, resolve the reason, and advance time; each hour the judgment
@@ -34,11 +50,26 @@ the places taken, judges each fact and takes its place (one transaction in
 the operator's scope), then records each compartment (one transaction), and
 judges again when the fact changed. It may stop between any two steps.
 
-Limits: urgent notifications take no place and are not in the second model;
+The third model is two ticks handing two deliveries at the outlet, one of
+which egress refuses. Each tick claims a queued delivery (one transaction,
+spending an attempt), asks cpt, and records the answer. It may stop between
+any two steps, also after the envelope exists. A claim may expire while its
+tick still runs; the delivery is then unknown and is never handed again.
+
+The fifth model is one pushed event. The environment opens and closes the
+egress gate between attempts. An attempt is counted when it is claimed; the
+tick may then stop before or after the post, and its claim is taken again.
+
+Limits: a claim is taken for stopped after ten minutes while a post ends in
+ten seconds, so a tick that posts on an expired claim is not modeled, and the
+gate is as this tick read it. Urgent notifications take no place and are not in the second model;
 nor is a ledger without the operator's scope, where overlapping ticks may
 exceed the daily limit (README). Quiet hours, the daily limit and per-kind policy rules only turn
 notify into batch or silent, so they cannot break P1-P3 and are not
-modeled; batching itself is not modeled.
+modeled; batching itself is not modeled. The outlet model covers the claim
+protocol and the egress gate, not cpt's own delivery (at most once, guarded
+by the send decision), nor the counts a failed or digested delivery gives
+back or adds (tests in projects/notify/tests/notify_tests.rs).
 """
 import os
 import sys
@@ -176,52 +207,159 @@ def overlap(limit, no_rev=False, count_then_write=False, new_place=False):
     return check(init, actions, invariant)
 
 
-# --- Event push (projects/notify/src/push.rs) ---
-# One queued event. The environment may open and close the egress gate
-# (declaration or label removed) between attempts; each attempt either is
-# refused by the gate, fails at the receiver, or is sent. Attempts are
-# claimed one at a time and counted at claim time.
-RETRY_MAX = 3
+THRESHOLD = 3  # PROPOSAL_THRESHOLD in feedback.rs
 
 
-def push_model(gate_at_attempt=True, cap=True):
-    # state: (state, attempts, gate_open, sent_while_closed, violation)
-    init = ("queued", 0, True, False, "")
+def feedback(count_observed=False, apply_without_accept=False):
+    """Corrections, observation, proposals and the policy file.
+
+    State: (person corrections of one kind, observed no_response records,
+    whether a proposal stands, whether the policy differs from the person's
+    last accepted edit, whether the person accepted an edit since).
+    A proposal is recomputed from the counts whenever feedback lands; the
+    policy itself moves only on the person's accept (or, in the broken
+    variant, when a proposal appears)."""
+    init = (0, 0, False, False, False)
+
+    def propose(person, observed):
+        return person + (observed if count_observed else 0) >= THRESHOLD
 
     def actions(s):
-        state, attempts, gate, bad_sent, violation = s
-        if violation or state in ("sent", "failed", "refused") or attempts > RETRY_MAX:
-            return []
+        person, observed, standing, changed, accepted = s
         out = []
-        for gate2 in (gate, not gate):
-            if gate_at_attempt and not gate2:
-                out.append((f"attempt gate={gate2} -> refused", ("refused", attempts + 1, gate2, bad_sent, "")))
-                continue
-            for outcome in ("sent", "failed_attempt"):
-                sent_bad = bad_sent or (outcome == "sent" and not gate2)
-                if outcome == "sent":
-                    out.append((f"attempt gate={gate2} -> sent", ("sent", attempts + 1, gate2, sent_bad, "")))
-                elif cap and attempts + 1 >= RETRY_MAX:
-                    out.append((f"attempt gate={gate2} -> failed", ("failed", attempts + 1, gate2, sent_bad, "")))
-                else:
-                    out.append((f"attempt gate={gate2} -> retry", ("queued", attempts + 1, gate2, sent_bad, "")))
+        for person2, observed2, what in [
+            (min(person + 1, THRESHOLD), observed, "the person corrects"),
+            (person, min(observed + 1, THRESHOLD), "observation records no_response"),
+        ]:
+            standing2 = propose(person2, observed2)
+            changed2 = changed or (apply_without_accept and standing2)
+            out.append((what, (person2, observed2, standing2, changed2, accepted)))
+        if standing and not changed:
+            out.append(("the person edits and accepts", (person, observed, standing, True, True)))
         return out
 
     def invariant(s):
-        state, attempts, gate, bad_sent, violation = s
-        if bad_sent:
-            return "P6: an event was pushed while egress refused it"
-        if attempts > RETRY_MAX:
-            return "P6: more attempts than retry_max"
+        person, observed, standing, changed, accepted = s
+        if standing and person < THRESHOLD:
+            return "P8: a proposal without three of the person's corrections"
+        if changed and not accepted:
+            return "P7: the policy changed without the person's accept"
         return None
+
+    return check(init, actions, invariant)
+
+
+def outlet(no_claim=False, no_egress=False, resend=False):
+    """Two ticks handing two deliveries: claim (one transaction), ask cpt,
+    record. Delivery 0 may go out, delivery 1 is refused by egress. `resend`
+    is the first version, which queued an expired claim again."""
+    # deliveries: (state, attempts) each; ticks: (step, holding) each;
+    # composed: envelopes per delivery
+    def put(t, i, v):
+        return t[:i] + (v,) + t[i + 1:]
+
+    init = ((("queued", 0), ("queued", 0)), (("claim", None), ("claim", None)), (0, 0), "")
+    egress_ok = (True, False)
+
+    def actions(s):
+        deliveries, ticks, composed, violation = s
+        if violation:
+            return []
+        out = []
+        for who, (step, i) in enumerate(ticks):
+            idle = put(ticks, who, ("claim", None))
+            if step != "claim":
+                out.append((f"tick {who} stops", (deliveries, idle, composed, violation)))
+            if step == "claim":
+                for j in FACTS:
+                    if (deliveries[j][0] == "queued" and deliveries[j][1] < 2) or (no_claim and deliveries[j][1] < 2):
+                        d2 = put(deliveries, j, ("composing", deliveries[j][1] + 1))
+                        out.append((f"tick {who} claims {j}", (d2, put(ticks, who, ("ask", j)), composed, violation)))
+            elif step == "ask":
+                if egress_ok[i] or no_egress:
+                    v = violation
+                    if not egress_ok[i]:
+                        v = "P6: composed what egress refuses"
+                    elif composed[i] >= 1:
+                        v = "P6: one delivery composed twice"
+                    out.append((f"cpt composes {i} for tick {who}",
+                                (deliveries, put(ticks, who, ("composed", i)), put(composed, i, composed[i] + 1), v)))
+                else:
+                    out.append((f"cpt refuses {i} for tick {who}", (deliveries, put(ticks, who, ("refused", i)), composed, violation)))
+            else:  # record the answer
+                state, tried = deliveries[i]
+                if step == "composed" and state in ("composing", "unknown"):
+                    d2 = put(deliveries, i, ("waiting", tried))
+                elif step == "refused" and state == "composing":
+                    d2 = put(deliveries, i, ("failed" if tried >= 2 else "queued", tried))
+                else:
+                    d2 = deliveries
+                out.append((f"tick {who} records {step} {i}", (d2, idle, composed, violation)))
+        for i in FACTS:
+            if deliveries[i][0] == "composing":
+                d2 = put(deliveries, i, ("queued" if resend else "unknown", deliveries[i][1]))
+                out.append((f"the claim on {i} expires", (d2, ticks, composed, violation)))
+        return out
+
+    def invariant(s):
+        return s[3] or None
+
+    return check(init, actions, invariant)
+
+
+RETRY_MAX = 3  # push.retry_max
+
+
+def push(gate_at_attempt=True, cap=True, cap_stale=True):
+    """One event. State: (state, attempts, posts, gate open, violation).
+    `cap_stale` False is the first version, which took the claim of a stopped
+    tick again however often it had been tried."""
+    init = ("queued", 0, 0, True, "")
+
+    def actions(s):
+        state, attempts, posts, gate, violation = s
+        if violation or posts > RETRY_MAX:
+            return []
+        if state in ("sent", "failed", "refused"):
+            return [("the gate moves", (state, attempts, posts, not gate, violation))]
+        out = [("the gate moves", (state, attempts, posts, not gate, violation))]
+        if attempts >= RETRY_MAX and cap and (cap_stale or state == "queued"):
+            return out + [("no attempts left", ("failed", attempts, posts, gate, violation))]
+        if gate_at_attempt and not gate:
+            return out + [("refused", ("refused", attempts, posts, gate, violation))]
+        attempts += 1
+        v = violation if gate else "P9: an event was pushed while egress refused it"
+        again = "failed" if cap and attempts >= RETRY_MAX else "queued"
+        out.append(("claims, stops before the post", ("sending", attempts, posts, gate, violation)))
+        out.append(("posts, stops before recording it", ("sending", attempts, posts + 1, gate, v)))
+        out.append(("posts, the receiver takes it", ("sent", attempts, posts + 1, gate, v)))
+        out.append((f"posts, the receiver fails: {again}", (again, attempts, posts + 1, gate, v)))
+        return out
+
+    def invariant(s):
+        if s[4]:
+            return s[4]
+        return "P9: posted more often than retry_max" if s[2] > RETRY_MAX else None
 
     return check(init, actions, invariant)
 
 
 if __name__ == "__main__":
     ok = report("notify judgment as implemented", model())
+    ok = report("outlet handing as implemented", outlet()) and ok
+    ok = report("feedback proposals and the policy file", feedback()) and ok
+    ok = report("event push as implemented", push()) and ok
     for limit in (1, 2):
         ok = report(f"overlapping ticks, {limit} a day", overlap(limit)) and ok
+    for name, bad in [
+        ("broken: silence counts toward a proposal", {"count_observed": True}),
+        ("broken: a proposal applies itself", {"apply_without_accept": True}),
+    ]:
+        states, counterexample = feedback(**bad)
+        print(f"  {'FAIL' if counterexample else 'OK  '} {name}: "
+              f"{'counterexample ' + str(counterexample[1][-1]) if counterexample else 'no counterexample'}"
+              f" ({states} states)")
+        ok = ok and counterexample is not None
     for name, bad in [
         ("broken: hold checked after urgency", {"hold_last": True}),
         ("broken: renotify on silence alone", {"no_interval": True}),
@@ -242,12 +380,22 @@ if __name__ == "__main__":
               f"{'counterexample ' + str(counterexample[1][-1]) if counterexample else 'no counterexample'}"
               f" ({states} states)")
         ok = ok and counterexample is not None
-    ok = report("event push as implemented", push_model()) and ok
+    for name, bad in [
+        ("broken: handing without a claim", {"no_claim": True}),
+        ("broken: composing without the egress gate", {"no_egress": True}),
+        ("broken: an expired claim is handed again", {"resend": True}),
+    ]:
+        states, counterexample = outlet(**bad)
+        print(f"  {'FAIL' if counterexample else 'OK  '} {name}: "
+              f"{'counterexample ' + str(counterexample[1][-1]) if counterexample else 'no counterexample'}"
+              f" ({states} states)")
+        ok = ok and counterexample is not None
     for name, bad in [
         ("broken: egress checked only at enqueue", {"gate_at_attempt": False}),
         ("broken: no attempt cap", {"cap": False}),
+        ("broken: a stopped tick's claim taken past the cap", {"cap_stale": False}),
     ]:
-        states, counterexample = push_model(**bad)
+        states, counterexample = push(**bad)
         print(f"  {'FAIL' if counterexample else 'OK  '} {name}: "
               f"{'counterexample ' + str(counterexample[1][-1]) if counterexample else 'no counterexample'}"
               f" ({states} states)")

@@ -19,11 +19,13 @@
 //! Every step is skipped when what it makes is there, so a run cut short is finished by
 //! asking again, and the same content given twice is one item and one work.
 
+mod routes;
 use crate::error::CptError;
 use crate::intake::Compartment;
 use crate::kit::Kit;
 use crate::label::CompartmentId;
 use crate::locate::{locate, Location};
+pub(crate) use routes::input_version;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -199,6 +201,10 @@ fn same_owner(p: &Path, home: &Path) -> bool {
     matches!((p.canonicalize(), home.canonicalize()), (Ok(p), Ok(h)) if p.starts_with(h.as_path()))
 }
 
+fn read_entry(file: &Path) -> Result<Entry, String> {
+    cpt_client::files::read_text_at_most(file, MAX_ENTRY).map_err(cpt_client::files::failed("read", file)).and_then(|t| parse(&t))
+}
+
 /// Everything on the shelf, by name (the first shelf wins), and what could not be read.
 pub fn shelf(shelves: &[PathBuf]) -> (Vec<Task>, Vec<String>) {
     let (mut found, mut problems) = (BTreeMap::new(), Vec::new());
@@ -212,8 +218,7 @@ pub fn shelf(shelves: &[PathBuf]) -> (Vec<Task>, Vec<String>) {
                 if !crate::process::name_ok(&id) || !file.is_file() || found.contains_key(&id) {
                     continue;
                 }
-                let read = cpt_client::files::read_text_at_most(&file, MAX_ENTRY).map_err(cpt_client::files::failed("read", &file)).and_then(|t| parse(&t));
-                match read {
+                match read_entry(&file) {
                     Ok(entry) => {
                         found.insert(id.clone(), Task { id, kit, dir, entry });
                     }
@@ -510,18 +515,7 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
     answer["task"] = task_json(task, ja);
     // Keep the second intent visible even when keyword ranking selected only one.
     // No new work, file transfer or authority is implied by matching formats.
-    let what = ask.what.to_lowercase();
-    let mut links = Vec::new();
-    for other in tasks.iter().filter(|o| o.id != task.id) {
-        for (from, to) in [(task, other), (other, task)] {
-            if let Some(format) = from.entry.produces.iter().find(|f| to.entry.accepts.contains(f)) {
-                links.push(json!({"from":from.id,"to":to.id,"format":format,"mentioned":score(other,&what)>0,"requires_acceptance":true}));
-            }
-        }
-    }
-    if !links.is_empty() {
-        answer["handoffs"] = json!(links);
-    }
+    routes::suggest(&tasks, task, &ask.what.to_lowercase(), &mut answer);
     let readme = task.dir.join("README.md");
     let Some(input) = &e.input else {
         let mut more = json!({ "readme": readme });

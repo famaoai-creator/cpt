@@ -2,9 +2,8 @@
 //! local store and a mock transport. No network, no real secret.
 
 use cpt_client::local::Local;
-use cpt_client::Db;
-use cpt_notify::push::{attempt_due, enqueue, newest, payload, signature, steps, PushPolicy, Route, Transport};
-use cpt_notify::{generate, judge, ledger, Context, FactState, Policy, Sources, Verdict};
+use cpt_notify::push::{self, newest, signature, Attempts, Egress, PushOutcome, PushPolicy, Transport};
+use cpt_notify::{generate, judge, ledger, Candidate, Context, Decision, FactState, Policy, Sources, Verdict};
 use serde_json::{json, Value};
 use std::cell::RefCell;
 use std::collections::BTreeSet;
@@ -21,11 +20,11 @@ fn validate(schema_file: &str, value: &Value) {
 }
 
 fn policy() -> PushPolicy {
-    PushPolicy::from_settings(Some(&json!({
+    PushPolicy::from_settings(&json!({
         "retry_max": 3,
         "retry_interval_minutes": 30,
         "route": [{ "destination": "moka", "url": "https://example.invalid/hook", "secret_env": "CPT_NOTIFY_TEST_SECRET" }]
-    })))
+    }))
     .unwrap()
 }
 
@@ -38,9 +37,7 @@ fn decision() -> (cpt_notify::Candidate, cpt_notify::Decision) {
 }
 
 fn store() -> Local {
-    let db = Local::new(&ledger::steps());
-    db.migrate(&steps()).unwrap();
-    db
+    Local::new(&ledger::steps())
 }
 
 struct Mock {
@@ -63,136 +60,171 @@ impl Transport for Mock {
     }
 }
 
-fn external() -> BTreeSet<String> {
-    ["moka".to_owned()].into()
+/// The way out as cpt and the environment have it; open unless a test closes it.
+struct World {
+    allow: Vec<String>,
+    external: BTreeSet<String>,
+    held: bool,
+    secret: Option<String>,
+}
+
+impl World {
+    fn open() -> World {
+        World { allow: vec!["moka".into()], external: ["moka".to_owned()].into(), held: false, secret: Some("test-secret".into()) }
+    }
+    fn egress(&self) -> Egress<'_> {
+        Egress { compartment: "acme", label_allow: &self.allow, external: &self.external }
+    }
+    fn enqueue(&self, db: &Local, policy: &PushPolicy, (candidate, decision): &(Candidate, Decision), now: i64) -> PushOutcome {
+        let mut out = PushOutcome::default();
+        push::enqueue(db, policy, candidate, decision, &self.egress(), now, &mut out).unwrap();
+        out
+    }
+    fn attempt(&self, db: &Local, policy: &PushPolicy, transport: &dyn Transport, now: i64) -> PushOutcome {
+        let mut out = PushOutcome::default();
+        let with = Attempts { egress: self.egress(), held: &|_| self.held, secret: &|_| self.secret.clone(), transport };
+        push::attempt_due(db, policy, &with, now, &mut out).unwrap();
+        out
+    }
+}
+
+fn only(db: &Local) -> Value {
+    let rows = newest(db, 10).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    rows[0].clone()
 }
 
 #[test]
 fn a_decision_is_pushed_once_signed_and_deduplicated() {
-    let db = store();
-    let (candidate, decision) = decision();
-    let policy = policy();
-    let allow = vec!["moka".to_owned()];
-    let first = enqueue(&db, &policy, &candidate, &decision, &allow, &external(), NOW).unwrap();
-    assert_eq!(first.queued, 1);
+    let (db, policy, world) = (store(), policy(), World::open());
+    assert_eq!(world.enqueue(&db, &policy, &decision(), NOW).queued, 1);
     // The same decision queued again is the same event, not a second row.
-    let again = enqueue(&db, &policy, &candidate, &decision, &allow, &external(), NOW).unwrap();
-    assert_eq!(again.queued, 0);
+    assert_eq!(world.enqueue(&db, &policy, &decision(), NOW).queued, 0);
 
     let mock = Mock::new(vec![Ok(204)]);
-    let out = attempt_due(&db, &policy, &|_| None, &|_| Some("test-secret".into()), &mock, NOW).unwrap();
-    assert_eq!(out.sent, 1);
+    assert_eq!(world.attempt(&db, &policy, &mock, NOW).sent, 1);
     let sent = mock.sent.borrow();
-    assert_eq!(sent.len(), 1);
     let (url, headers, body) = &sent[0];
-    assert_eq!(url, "https://example.invalid/hook");
+    assert_eq!((sent.len(), url.as_str()), (1, "https://example.invalid/hook"));
     let body_json: Value = serde_json::from_str(body).unwrap();
     validate("cpt.notify-push-1.schema.json", &body_json);
     let header = |name: &str| headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str()).unwrap();
     assert_eq!(header("x-cpt-event-id"), body_json["event_id"].as_str().unwrap());
-    assert_eq!(header("x-cpt-signature"), signature("test-secret", NOW, body));
+    assert_eq!(header("x-cpt-signature"), signature("test-secret", header("x-cpt-timestamp").parse().unwrap(), body));
     assert!(!body.contains("test-secret"));
 
     // Settled: a later tick sends nothing again.
-    let mock = Mock::new(vec![]);
-    let out = attempt_due(&db, &policy, &|_| None, &|_| Some("test-secret".into()), &mock, NOW + 3600).unwrap();
-    assert_eq!(out, Default::default());
-    let rows = newest(&db, 10).unwrap();
-    assert_eq!(rows[0]["state"], "sent");
-    assert_eq!(rows[0]["attempts"], 1);
+    assert_eq!(world.attempt(&db, &policy, &Mock::new(vec![]), NOW + 3600), PushOutcome::default());
+    assert_eq!((&only(&db)["state"], &only(&db)["attempts"]), (&json!("sent"), &json!(1)));
+}
+
+#[test]
+fn an_item_batched_on_every_tick_is_one_event() {
+    let (db, policy, world) = (store(), policy(), World::open());
+    let (candidate, mut decision) = decision();
+    decision.verdict = Verdict::Batch;
+    let mut queued = 0;
+    for tick in 0..5 {
+        decision.decided_at_unix = NOW + tick * 300;
+        queued += world.enqueue(&db, &policy, &(candidate.clone(), decision.clone()), NOW + tick * 300).queued;
+    }
+    assert_eq!(queued, 1);
 }
 
 #[test]
 fn egress_refusal_is_recorded_and_never_sent() {
-    let db = store();
-    let (candidate, decision) = decision();
-    let policy = policy();
-    // The label does not allow the destination.
-    let out = enqueue(&db, &policy, &candidate, &decision, &[], &external(), NOW).unwrap();
-    assert_eq!(out.refused, 1);
-    let mock = Mock::new(vec![]);
-    let out = attempt_due(&db, &policy, &|_| None, &|_| Some("s".into()), &mock, NOW).unwrap();
-    assert_eq!(out.sent, 0);
-    let rows = newest(&db, 10).unwrap();
-    assert_eq!(rows[0]["state"], "refused");
-    assert!(rows[0]["last_error"].as_str().unwrap().contains("does not allow"));
+    let (db, policy) = (store(), policy());
+    let closed = World { allow: vec![], ..World::open() };
+    assert_eq!(closed.enqueue(&db, &policy, &decision(), NOW).refused, 1);
+    // Allowed later: the refusal stays final.
+    assert_eq!(World::open().attempt(&db, &policy, &Mock::new(vec![]), NOW), PushOutcome::default());
+    assert_eq!(only(&db)["state"], "refused");
+    assert!(only(&db)["last_error"].as_str().unwrap().contains("does not allow"));
 }
 
 #[test]
-fn egress_is_rechecked_at_attempt_time() {
-    let db = store();
-    let (candidate, decision) = decision();
-    let policy = policy();
-    enqueue(&db, &policy, &candidate, &decision, &["moka".into()], &external(), NOW).unwrap();
-    // The declaration was removed between enqueue and attempt.
-    let mock = Mock::new(vec![]);
-    let gate = |_: &str| Some("destination \"moka\" is not declared".to_owned());
-    let out = attempt_due(&db, &policy, &gate, &|_| Some("s".into()), &mock, NOW).unwrap();
-    assert_eq!(out.refused, 1);
-    assert!(mock.sent.borrow().is_empty());
+fn what_the_person_took_away_since_stops_a_queued_event() {
+    let mut elsewhere = policy();
+    elsewhere.routes[0].url = "https://example.invalid/other".into();
+    let mut narrowed = policy();
+    narrowed.routes[0].compartments = vec!["other".into()];
+    let undeclared = World { external: BTreeSet::new(), ..World::open() };
+    for (world, now_policy, why) in
+        [(undeclared, policy(), "not declared"), (World::open(), elsewhere, "no longer has this route"), (World::open(), narrowed, "no longer has this route")]
+    {
+        let db = store();
+        World::open().enqueue(&db, &policy(), &decision(), NOW);
+        // The mock has no answer: a post would panic.
+        assert_eq!(world.attempt(&db, &now_policy, &Mock::new(vec![]), NOW).refused, 1);
+        assert!(only(&db)["last_error"].as_str().unwrap().contains(why), "{}", only(&db));
+    }
+}
+
+#[test]
+fn a_hold_postpones_the_push_without_spending_an_attempt() {
+    let (db, policy) = (store(), policy());
+    let held = World { held: true, ..World::open() };
+    World::open().enqueue(&db, &policy, &decision(), NOW);
+    assert_eq!(held.attempt(&db, &policy, &Mock::new(vec![]), NOW), PushOutcome::default());
+    assert_eq!((&only(&db)["state"], &only(&db)["attempts"]), (&json!("queued"), &json!(0)));
+    assert_eq!(World::open().attempt(&db, &policy, &Mock::new(vec![Ok(200)]), NOW + 1800).sent, 1);
 }
 
 #[test]
 fn failures_retry_with_the_same_event_id_then_stop() {
-    let db = store();
-    let (candidate, decision) = decision();
-    let policy = policy();
-    enqueue(&db, &policy, &candidate, &decision, &["moka".into()], &external(), NOW).unwrap();
-
-    let mock = Mock::new(vec![Err("connection refused".into()), Ok(500), Ok(400)]);
-    let secret = |_: &str| Some("s".to_owned());
-    let out = attempt_due(&db, &policy, &|_| None, &secret, &mock, NOW).unwrap();
-    assert_eq!(out.retrying, 1);
+    let (db, policy, world) = (store(), policy(), World::open());
+    world.enqueue(&db, &policy, &decision(), NOW);
+    let mock = Mock::new(vec![Err("connection refused".into()), Ok(500), Ok(503)]);
+    assert_eq!(world.attempt(&db, &policy, &mock, NOW).retrying, 1);
     // Not due yet.
-    let out = attempt_due(&db, &policy, &|_| None, &secret, &mock, NOW + 60).unwrap();
-    assert_eq!(out, Default::default());
-    let out = attempt_due(&db, &policy, &|_| None, &secret, &mock, NOW + 1800).unwrap();
-    assert_eq!(out.retrying, 1);
-    // Third attempt: HTTP 400 is final even though it is the last anyway.
-    let out = attempt_due(&db, &policy, &|_| None, &secret, &mock, NOW + 1800 + 3600).unwrap();
-    assert_eq!(out.failed, 1);
+    assert_eq!(world.attempt(&db, &policy, &mock, NOW + 60), PushOutcome::default());
+    assert_eq!(world.attempt(&db, &policy, &mock, NOW + 1800 + 5).retrying, 1);
+    assert_eq!(world.attempt(&db, &policy, &mock, NOW + 1800 + 3600 + 10).failed, 1);
     let ids: BTreeSet<String> =
         mock.sent.borrow().iter().map(|(_, headers, _)| headers.iter().find(|(k, _)| k == "x-cpt-event-id").unwrap().1.clone()).collect();
     assert_eq!(ids.len(), 1, "retries carry the same event id");
-    let rows = newest(&db, 10).unwrap();
-    assert_eq!(rows[0]["state"], "failed");
-    assert_eq!(rows[0]["attempts"], 3);
+    assert_eq!((&only(&db)["state"], &only(&db)["attempts"]), (&json!("failed"), &json!(3)));
+}
+
+#[test]
+fn a_refusal_by_the_receiver_is_final_at_once() {
+    let (db, policy, world) = (store(), policy(), World::open());
+    world.enqueue(&db, &policy, &decision(), NOW);
+    assert_eq!(world.attempt(&db, &policy, &Mock::new(vec![Ok(400)]), NOW).failed, 1);
+    assert_eq!(only(&db)["last_error"], "the receiver answered HTTP 400");
+}
+
+#[test]
+fn ticks_that_stop_while_sending_spend_the_attempts_too() {
+    let (db, policy, world) = (store(), policy(), World::open());
+    world.enqueue(&db, &policy, &decision(), NOW);
+    // A tick claimed it and stopped.
+    db.exec(&format!("UPDATE push SET state = 'sending', attempts = 2, claimed_at = {NOW}"));
+    assert_eq!(world.attempt(&db, &policy, &Mock::new(vec![]), NOW + 60), PushOutcome::default(), "the claim still stands");
+    db.exec(&format!("UPDATE push SET attempts = 3, claimed_at = {NOW}"));
+    assert_eq!(world.attempt(&db, &policy, &Mock::new(vec![]), NOW + 600).failed, 1, "no fourth post");
+    assert!(only(&db)["last_error"].as_str().unwrap().contains("may have it"));
 }
 
 #[test]
 fn a_missing_secret_fails_without_sending() {
-    let db = store();
-    let (candidate, decision) = decision();
-    let policy = policy();
-    enqueue(&db, &policy, &candidate, &decision, &["moka".into()], &external(), NOW).unwrap();
-    let mock = Mock::new(vec![]);
-    let out = attempt_due(&db, &policy, &|_| None, &|_| None, &mock, NOW).unwrap();
-    assert_eq!(out.retrying, 1);
-    assert!(mock.sent.borrow().is_empty());
-    let rows = newest(&db, 10).unwrap();
-    assert!(rows[0]["last_error"].as_str().unwrap().contains("CPT_NOTIFY_TEST_SECRET"));
+    let (db, policy) = (store(), policy());
+    let world = World { secret: None, ..World::open() };
+    world.enqueue(&db, &policy, &decision(), NOW);
+    assert_eq!(world.attempt(&db, &policy, &Mock::new(vec![]), NOW).retrying, 1);
+    assert!(only(&db)["last_error"].as_str().unwrap().contains("CPT_NOTIFY_TEST_SECRET"));
 }
 
 #[test]
-fn silent_decisions_and_uncovered_verdicts_are_not_queued() {
-    let db = store();
-    let (candidate, mut decision) = decision();
-    decision.verdict = Verdict::Silent;
-    let out = enqueue(&db, &policy(), &candidate, &decision, &["moka".into()], &external(), NOW).unwrap();
-    assert_eq!(out, Default::default());
-
-    let route = Route {
-        destination: "moka".into(),
-        url: "https://example.invalid/hook".into(),
-        secret_env: "S".into(),
-        compartments: vec!["other".into()],
-        verdicts: vec!["notify".into()],
-    };
-    let narrow = PushPolicy { routes: vec![route], ..Default::default() };
-    let (_, decision) = self::decision();
-    let out = enqueue(&db, &narrow, &candidate, &decision, &["moka".into()], &external(), NOW).unwrap();
-    assert_eq!(out, Default::default());
-    // The payload builder itself stays metadata-only.
-    let body = payload(&narrow.routes[0], &candidate, &decision, 1, NOW);
-    validate("cpt.notify-push-1.schema.json", &body);
+fn silent_decisions_and_uncovered_ones_are_not_queued() {
+    let (db, world) = (store(), World::open());
+    let (candidate, mut silent) = decision();
+    silent.verdict = Verdict::Silent;
+    assert_eq!(world.enqueue(&db, &policy(), &(candidate, silent), NOW), PushOutcome::default());
+    let mut narrow = policy();
+    narrow.routes[0].compartments = vec!["other".into()];
+    assert_eq!(world.enqueue(&db, &narrow, &decision(), NOW), PushOutcome::default());
+    let mut batch_only = policy();
+    batch_only.routes[0].verdicts = vec!["batch".into()];
+    assert_eq!(world.enqueue(&db, &batch_only, &decision(), NOW), PushOutcome::default());
 }

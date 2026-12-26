@@ -2,7 +2,7 @@
 name = "cpt-notify"
 version = "0.1.0"
 edition = "2021"
-description = "Notification judgment layer for cpt: decides notify / batch / silent from queue, agenda, hold and loop state; optionally pushes decisions to a declared external destination"
+description = "Notification judgment layer for cpt: decides notify / batch / silent from queue, agenda, hold and loop state, and hands live decisions to the compartment channel through cpt send or, as signed events, to a declared external destination"
 publish = false
 
 [lib]
@@ -17,7 +17,8 @@ path = "src/main.rs"
 cpt-client = { path = "../../crates/cpt-client" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
-ureq = { version = "3", features = ["json"] }
+# The event push's HTTPS POST (src/push.rs).
+ureq = "3"
 
 [dev-dependencies]
 cpt-client = { path = "../../crates/cpt-client", features = ["local-store"] }
