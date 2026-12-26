@@ -1,0 +1,239 @@
+//! The person's notification policy (`<config>/ext/notify.toml`, read through
+//! `cpt settings notify`). Defaults lean quiet: a notification too many
+//! breaks trust, while one too few can be found later in the decision log.
+
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Minutes from midnight, for quiet hours and batch times.
+pub type MinuteOfDay = u16;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Policy {
+    /// Fixed offset from UTC for quiet hours and batch times, in minutes.
+    /// A named zone needs a tz database; the offset is what the person
+    /// writes, and changing it is a settings change they accept.
+    pub utc_offset_minutes: i32,
+    pub quiet_start: MinuteOfDay,
+    pub quiet_end: MinuteOfDay,
+    pub batch_times: Vec<MinuteOfDay>,
+    /// Non-urgent notifications per rolling 24 hours.
+    pub daily_limit: u32,
+    /// How many times one fact may be notified in total.
+    pub renotify_max: u32,
+    pub renotify_interval_hours: u32,
+    /// A deadline this close (or overdue) is urgent.
+    pub deadline_notify_within_hours: u32,
+    /// A deadline this far out is batched; farther out is not a candidate.
+    pub deadline_batch_within_days: u32,
+    /// A queue decision waiting this long becomes a notification.
+    pub queue_notify_after_hours: u32,
+    /// Per-kind base verdict the person set (`[[rule]] kind = ..., verdict = ...`).
+    /// It never overrides the mandatory suppressions (hold, resolved,
+    /// already notified).
+    pub kind_verdicts: BTreeMap<String, String>,
+}
+
+impl Default for Policy {
+    fn default() -> Policy {
+        Policy {
+            utc_offset_minutes: 9 * 60,
+            quiet_start: 23 * 60,
+            quiet_end: 7 * 60,
+            batch_times: vec![7 * 60 + 40, 14 * 60 + 40, 20 * 60 + 40],
+            daily_limit: 3,
+            renotify_max: 2,
+            renotify_interval_hours: 24,
+            deadline_notify_within_hours: 24,
+            deadline_batch_within_days: 7,
+            queue_notify_after_hours: 24,
+            kind_verdicts: BTreeMap::new(),
+        }
+    }
+}
+
+const KEYS: &[&str] = &[
+    "utc_offset",
+    "quiet_hours",
+    "batch_times",
+    "daily_limit",
+    "renotify_max",
+    "renotify_interval_hours",
+    "queue_notify_after_hours",
+    "deadline",
+    "rule",
+    // The store registration table; cpt reads it, the policy ignores it.
+    "cpt",
+];
+
+fn minute_of_day(what: &str, s: &str) -> Result<MinuteOfDay, String> {
+    let (h, m) = s.split_once(':').ok_or_else(|| format!("notify settings: {what} {s:?}: HH:MM"))?;
+    let h: u16 = h.parse().map_err(|_| format!("notify settings: {what} {s:?}: HH:MM"))?;
+    let m: u16 = m.parse().map_err(|_| format!("notify settings: {what} {s:?}: HH:MM"))?;
+    if h > 23 || m > 59 || h.to_string().len() != 2 || m.to_string().len() != 2 {
+        return Err(format!("notify settings: {what} {s:?}: HH:MM"));
+    }
+    Ok(h * 60 + m)
+}
+
+fn offset_minutes(s: &str) -> Result<i32, String> {
+    let bad = || format!("notify settings: utc_offset {s:?}: +HH:MM or -HH:MM");
+    let (sign, rest) = match s.strip_prefix('+') {
+        Some(r) => (1, r),
+        None => (-1, s.strip_prefix('-').ok_or_else(bad)?),
+    };
+    let minutes = minute_of_day("utc_offset", rest).map_err(|_| bad())? as i32;
+    if minutes > 14 * 60 {
+        return Err(bad());
+    }
+    Ok(sign * minutes)
+}
+
+fn count(v: &Value, key: &str, max: u32) -> Result<Option<u32>, String> {
+    match v.get(key) {
+        None => Ok(None),
+        Some(x) => {
+            let n = x.as_u64().filter(|n| *n <= max as u64).ok_or_else(|| format!("notify settings: {key} is 0 to {max}"))?;
+            Ok(Some(n as u32))
+        }
+    }
+}
+
+impl Policy {
+    /// Parse the settings table `cpt settings notify` returns. Unknown keys
+    /// are refused: a typo must not silently widen or narrow notifications.
+    pub fn from_settings(v: &Value) -> Result<Policy, String> {
+        let table = v.as_object().ok_or("notify settings: a table")?;
+        for key in table.keys() {
+            if !KEYS.contains(&key.as_str()) {
+                return Err(format!("notify settings: {key} is not a setting ({})", KEYS.join(", ")));
+            }
+        }
+        let mut p = Policy::default();
+        if let Some(s) = v.get("utc_offset") {
+            p.utc_offset_minutes = offset_minutes(s.as_str().ok_or("notify settings: utc_offset is a string")?)?;
+        }
+        if let Some(q) = v.get("quiet_hours") {
+            let pair = q.as_array().filter(|a| a.len() == 2).ok_or("notify settings: quiet_hours is [\"HH:MM\", \"HH:MM\"]")?;
+            p.quiet_start = minute_of_day("quiet_hours", pair[0].as_str().ok_or("notify settings: quiet_hours holds strings")?)?;
+            p.quiet_end = minute_of_day("quiet_hours", pair[1].as_str().ok_or("notify settings: quiet_hours holds strings")?)?;
+        }
+        if let Some(b) = v.get("batch_times") {
+            let list = b.as_array().filter(|a| !a.is_empty() && a.len() <= 12).ok_or("notify settings: batch_times is 1 to 12 times")?;
+            let mut times = Vec::new();
+            for t in list {
+                times.push(minute_of_day("batch_times", t.as_str().ok_or("notify settings: batch_times holds strings")?)?);
+            }
+            times.sort_unstable();
+            times.dedup();
+            p.batch_times = times;
+        }
+        if let Some(n) = count(v, "daily_limit", 100)? {
+            p.daily_limit = n;
+        }
+        if let Some(n) = count(v, "renotify_max", 10)? {
+            p.renotify_max = n;
+        }
+        if let Some(n) = count(v, "renotify_interval_hours", 24 * 30)? {
+            p.renotify_interval_hours = n;
+        }
+        if let Some(n) = count(v, "queue_notify_after_hours", 24 * 30)? {
+            p.queue_notify_after_hours = n;
+        }
+        if let Some(d) = v.get("deadline") {
+            let d = d.as_object().ok_or("notify settings: deadline is a table")?;
+            for key in d.keys() {
+                if !["notify_within_hours", "batch_within_days"].contains(&key.as_str()) {
+                    return Err(format!("notify settings: deadline.{key} is not a setting (notify_within_hours, batch_within_days)"));
+                }
+            }
+            let dv = Value::Object(d.clone());
+            if let Some(n) = count(&dv, "notify_within_hours", 24 * 30)? {
+                p.deadline_notify_within_hours = n;
+            }
+            if let Some(n) = count(&dv, "batch_within_days", 90)? {
+                p.deadline_batch_within_days = n;
+            }
+        }
+        if let Some(rules) = v.get("rule") {
+            let rules = rules.as_array().filter(|a| a.len() <= 32).ok_or("notify settings: rule is a list of at most 32 tables")?;
+            for r in rules {
+                let kind = r["kind"].as_str().ok_or("notify settings: rule.kind is a string")?;
+                let verdict = r["verdict"].as_str().ok_or("notify settings: rule.verdict is a string")?;
+                if !crate::candidate::Kind::ALL.iter().any(|k| k.as_str() == kind) {
+                    return Err(format!("notify settings: rule.kind {kind:?}: one of {}", crate::candidate::Kind::ALL.map(|k| k.as_str()).join(", ")));
+                }
+                if !["notify", "batch", "silent"].contains(&verdict) {
+                    return Err(format!("notify settings: rule.verdict {verdict:?}: notify, batch or silent"));
+                }
+                p.kind_verdicts.insert(kind.to_owned(), verdict.to_owned());
+            }
+        }
+        Ok(p)
+    }
+
+    /// Local minute of day for a Unix time under the policy offset.
+    pub fn local_minute(&self, unix: i64) -> MinuteOfDay {
+        let local = unix + self.utc_offset_minutes as i64 * 60;
+        (local.rem_euclid(86_400) / 60) as MinuteOfDay
+    }
+
+    pub fn in_quiet_hours(&self, unix: i64) -> bool {
+        if self.quiet_start == self.quiet_end {
+            return false;
+        }
+        let m = self.local_minute(unix);
+        if self.quiet_start < self.quiet_end {
+            m >= self.quiet_start && m < self.quiet_end
+        } else {
+            m >= self.quiet_start || m < self.quiet_end
+        }
+    }
+
+    /// The next batch time strictly after `unix`, as a Unix time.
+    pub fn next_batch_at(&self, unix: i64) -> i64 {
+        let offset = self.utc_offset_minutes as i64 * 60;
+        let local = unix + offset;
+        let day_start = local - local.rem_euclid(86_400);
+        for t in &self.batch_times {
+            let at = day_start + *t as i64 * 60 - offset;
+            if at > unix {
+                return at;
+            }
+        }
+        day_start + 86_400 + self.batch_times[0] as i64 * 60 - offset
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn defaults_lean_quiet_and_unknown_keys_are_refused() {
+        let p = Policy::from_settings(&json!({})).unwrap();
+        assert_eq!(p.daily_limit, 3);
+        assert!(Policy::from_settings(&json!({ "daily_lmit": 3 })).is_err());
+        assert!(Policy::from_settings(&json!({ "rule": [{ "kind": "nope", "verdict": "notify" }] })).is_err());
+    }
+
+    #[test]
+    fn quiet_hours_wrap_midnight() {
+        let p = Policy::default(); // +09:00, 23:00-07:00
+        let at = |h: i64| h * 3600 - 9 * 3600; // local hour h on day 0
+        assert!(p.in_quiet_hours(at(23)));
+        assert!(p.in_quiet_hours(at(3)));
+        assert!(!p.in_quiet_hours(at(12)));
+        assert!(!p.in_quiet_hours(at(7)));
+    }
+
+    #[test]
+    fn next_batch_time_is_strictly_after() {
+        let p = Policy::default();
+        let noon = 12 * 3600 - 9 * 3600;
+        assert_eq!(p.next_batch_at(noon), 14 * 3600 + 40 * 60 - 9 * 3600);
+        let late = 21 * 3600 - 9 * 3600;
+        assert_eq!(p.next_batch_at(late), 86_400 + 7 * 3600 + 40 * 60 - 9 * 3600);
+    }
+}

@@ -1,0 +1,22 @@
+[package]
+name = "cpt-notify"
+version = "0.1.0"
+edition = "2021"
+description = "Notification judgment layer for cpt: decides notify / batch / silent from queue, agenda, hold and loop state (shadow mode, sends nothing)"
+publish = false
+
+[lib]
+name = "cpt_notify"
+path = "src/lib.rs"
+
+[[bin]]
+name = "cpt-notify"
+path = "src/main.rs"
+
+[dependencies]
+cpt-client = { path = "../../crates/cpt-client" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[dev-dependencies]
+jsonschema = { version = "=0.67.0", default-features = false }

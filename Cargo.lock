@@ -949,6 +949,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cpt-notify"
+version = "0.1.0"
+dependencies = [
+ "cpt-client",
+ "jsonschema",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cpt-operator"
 version = "0.1.0"
 dependencies = [
