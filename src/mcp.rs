@@ -98,6 +98,39 @@ enum PeerCmd {
 /// Longest wait in `talk_inbox` (agents give up on a tool call after a minute or so).
 const MAX_WAIT_S: u64 = 50;
 
+/// Format perception output for `read` (and other verbs) while keeping line and byte
+/// slices aligned to the file body itself rather than shifting by the `[engine: ...]` header.
+pub(super) fn format_read_output(acted: &perceive::Acted, args: &Value, max_bytes: usize, slice_always: bool) -> Result<String, CptError> {
+    let mut header = Vec::new();
+    let mut bodies = Vec::new();
+    for p in &acted.results {
+        let runs = if p.builtin { "on this machine" } else { "a connection the label allows" };
+        header.push(format!("[engine: {} ({runs})]", p.engine));
+        bodies.push(p.text.trim_end());
+    }
+    if let Some(total) = acted.estimated_microusd {
+        header.push(format!("[estimated cost: {total} micro-USD]"));
+    }
+    for f in &acted.failed {
+        header.push(format!("[engine {} failed: {}]", f.engine, f.why));
+    }
+    let header_text = header.join("\n");
+    let has_slice_arg = ["start_line", "end_line", "offset", "limit"].iter().any(|k| args.get(*k).is_some_and(|v| !v.is_null()));
+    let body = bodies.join("\n");
+    if acted.results.is_empty() {
+        if has_slice_arg {
+            let _ = slice_output("", args, max_bytes)?;
+        }
+        return Ok(header_text);
+    }
+    let rendered = if slice_always || has_slice_arg { slice_output(&body, args, max_bytes)? } else { body };
+    if header_text.is_empty() {
+        Ok(rendered)
+    } else {
+        Ok(format!("{header_text}\n{rendered}"))
+    }
+}
+
 /// Slice tool output by 1-based line range (`start_line`/`end_line`) or UTF-8 byte range
 /// (`offset`/`limit`), keeping default truncation messages compatible with existing clients.
 pub(super) fn slice_output(text: &str, args: &Value, max_bytes: usize) -> Result<String, CptError> {
@@ -782,11 +815,116 @@ impl Server {
         Ok(serde_json::to_string_pretty(&inspect_bytes(&bytes)).unwrap_or_default())
     }
 
-    fn list(&self, path: &str, depth: u64) -> Result<String, String> {
-        const MAX_ENTRIES: usize = 500;
+    fn list(&self, args: &Value) -> Result<String, String> {
         let me = self.me()?;
-        let depth = depth.clamp(1, 8) as usize;
         let root = self.root()?;
+        let depth = args["depth"].as_u64().unwrap_or(3).clamp(1, 8) as usize;
+        let path_arg = match args.get("path") {
+            None | Some(Value::Null) => None,
+            Some(v) => v.as_str().map(|s| s.to_owned()).ok_or_else(|| format!("path must be a string; {}", search::EXAMPLE)).map(Some)?,
+        }
+        .filter(|p| !p.trim().is_empty());
+        let scope = search::parse_scope(args)?;
+        if path_arg.is_some() && scope.is_some() {
+            return Err(format!("give path or scope, not both; {}", search::EXAMPLE));
+        }
+        if let Some(scope) = scope {
+            let own_dir = crate::run::compartments(&root)?.into_iter().find(|(id, _)| id == me).map(|(_, d)| d).unwrap_or_else(|| self.cwd.clone());
+            let (folders, mut truncated) = search::readable_folders(&root, me, scope, &|_| true)?;
+            let mut cache = crate::access::JudgeCache::load(&root)?;
+            let (mut sections, mut total_entries, mut skipped, mut hidden) = (Vec::new(), 0usize, 0usize, 0usize);
+            const MAX_ENTRIES: usize = 500;
+            for (owner, folder) in folders {
+                if total_entries >= MAX_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                let Ok((top, d)) = cache.judge_walk(Some(me), &folder, &self.cwd) else {
+                    skipped += 1;
+                    continue;
+                };
+                if !d.allowed || !top.path.is_dir() {
+                    skipped += 1;
+                    continue;
+                }
+                let top_compartment = top.location.compartment().cloned();
+                let expected_agreement = d.agreement.clone();
+                let same_scope =
+                    |v: &crate::locate::Resolved| v.location.root() == Some(root.as_path()) && v.location.compartment() == top_compartment.as_ref();
+                let event = json!({ "tool": "cpt list", "access": "read", "path": top.path, "session": me, "compartment": me,
+                                    "run": self.run, "allowed": true, "reason": d.reason, "agreement": d.agreement });
+                crate::audit::append(&root, &event).map_err(|e| format!("audit log unavailable, so the listing is refused: {e}"))?;
+                let mut entries = Vec::new();
+                let mut stack = vec![(top.path.clone(), 0usize)];
+                while let Some((dir, level)) = stack.pop() {
+                    let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                    let mut items: Vec<_> = rd.flatten().collect();
+                    items.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+                    for e in items {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        if name.starts_with('.') {
+                            continue;
+                        }
+                        let p = e.path();
+                        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                        if meta.is_symlink() {
+                            hidden += 1;
+                            continue;
+                        }
+                        let rpath = search::relative_from(&own_dir, &p);
+                        if meta.is_dir() {
+                            match cache.judge_walk(Some(me), &p, &self.cwd) {
+                                Ok((v, d)) if same_scope(&v) && d.allowed && d.agreement == expected_agreement => {}
+                                _ => {
+                                    skipped += 1;
+                                    continue;
+                                }
+                            }
+                            entries.push(format!("{rpath}/"));
+                            total_entries += 1;
+                            if level + 1 < depth {
+                                stack.push((p, level + 1));
+                            }
+                        } else if meta.is_file() {
+                            match cache.judge(Some(me), cpt_adapter::Access::Read, &p, &self.cwd) {
+                                Ok((v, d)) if same_scope(&v) && d.allowed && d.agreement == expected_agreement => {
+                                    entries.push(format!("{rpath}  ({} bytes)", meta.len()));
+                                    total_entries += 1;
+                                }
+                                _ => hidden += 1,
+                            }
+                        }
+                        if total_entries >= MAX_ENTRIES {
+                            truncated = true;
+                            break;
+                        }
+                    }
+                    if total_entries >= MAX_ENTRIES {
+                        break;
+                    }
+                }
+                entries.sort();
+                let header = format!("[{owner}] {}:", search::relative_from(&own_dir, &top.path));
+                if entries.is_empty() {
+                    sections.push(format!("{header}\n(empty)"));
+                } else {
+                    sections.push(format!("{header}\n{}", entries.join("\n")));
+                }
+            }
+            let mut text = if sections.is_empty() { "(no readable folders)".to_owned() } else { sections.join("\n\n") };
+            if truncated {
+                text.push_str(&format!("\n(stopped at {MAX_ENTRIES} entries: narrow scope or list a folder further down)"));
+            }
+            if skipped > 0 {
+                text.push_str(&format!("\n({skipped} folder(s) you may not read are left out)"));
+            }
+            if hidden > 0 {
+                text.push_str(&format!("\n({hidden} file(s) you may not read are left out)"));
+            }
+            return Ok(text);
+        }
+        const MAX_ENTRIES: usize = 500;
+        let path = path_arg.as_deref().unwrap_or(".");
         let mut cache = crate::access::JudgeCache::load(&root)?;
         let (top, d) = cache.judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &self.cwd)?;
         let event = json!({ "tool": "cpt list", "access": "read", "path": top.path, "session": me, "compartment": me,
@@ -1126,6 +1264,9 @@ impl Server {
                 } else {
                     perceive::act(verb, path, out.as_deref(), &self.cwd, &self.who(), &env, &pick)?
                 };
+                if name == "read" {
+                    return format_read_output(&acted, a, 256 * 1024, false);
+                }
                 let mut text = String::new();
                 for p in &acted.results {
                     let runs = if p.builtin { "on this machine" } else { "a connection the label allows" };
@@ -1137,14 +1278,10 @@ impl Server {
                 for f in &acted.failed {
                     text.push_str(&format!("[engine {} failed: {}]\n", f.engine, f.why));
                 }
-                let full = text.trim_end().to_owned();
-                if name == "read" && ["start_line", "end_line", "offset", "limit"].iter().any(|k| a.get(*k).is_some()) {
-                    return slice_output(&full, a, 256 * 1024);
-                }
-                Ok(full)
+                Ok(text.trim_end().to_owned())
             }
             "search" => self.search(&search::arguments(a).map_err(CptError::usage)?),
-            "list" => self.list(a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
+            "list" => self.list(a),
             "inspect" => self.inspect(s("path")?),
             "delegate" => self.delegate(s("role")?, s("task")?, &strings("writes")),
             "send" => {

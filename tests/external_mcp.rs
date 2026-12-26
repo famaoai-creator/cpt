@@ -19,7 +19,7 @@ fn validate_schema(name: &str, instance: &Value) {
 }
 
 fn server(t: &T, token: &str) -> cpt::mcp::ExternalServer {
-    cpt::mcp::ExternalServer { token: token.to_owned(), config_dir: Some(t.config.clone()), state_dir: t.state.clone() }
+    cpt::mcp::ExternalServer::from_token(token.to_owned(), Some(t.config.clone()), t.state.clone())
 }
 
 fn tool_names(s: &cpt::mcp::ExternalServer) -> Vec<String> {
@@ -1673,8 +1673,8 @@ fn hold_after_resume_stops_every_external_action_but_not_reads() {
     assert_eq!(ready["next_action"]["tool"], "work_deliver");
     let tools = s.handle(&json!({"jsonrpc":"2.0","method":"tools/list","id":1})).unwrap();
     let actions: Vec<_> = tools["result"]["tools"].as_array().unwrap().iter().filter(|t| t["annotations"]["readOnlyHint"] == false).collect();
-    assert_eq!(actions.len(), 12);
-    for name in ["connector_read", "connector_close", "work_write"] {
+    assert_eq!(actions.len(), 14);
+    for name in ["connector_read", "connector_close", "work_write", "flag_knowledge", "propose_knowledge"] {
         assert!(actions.iter().any(|t| t["name"] == name));
     }
     for scope in ["compartment:dev", "all"] {
@@ -1928,14 +1928,25 @@ fn external_review_non_file_artifacts_do_not_suggest_recording_evidence() {
     let c = cpt::CompartmentId::new("dev").unwrap();
     let (_, token) = cpt::external::grant(&t.root, &t.state, &c, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
     let s = server(&t, &token);
-    for (path, expected) in [("work/missing.txt", "create_artifact"), ("work/allowed", "artifact_unavailable")] {
+    for (path, expected, hint_tool) in [("work/missing.txt", "create_artifact", Some("work_write")), ("work/allowed", "artifact_unavailable", None)] {
         let (ok, opened) = call(&s, "work_open", json!({"goal":"Write report","artifacts":[path]}));
         assert!(ok);
         let view = work_reply(&s, "resume", json!({"id":opened.trim_start_matches("opened ")}));
         assert_eq!(view["next_action"]["kind"], expected);
         assert_eq!(view["next_action"]["executable"], false);
+        assert_eq!(view["next_action"].get("tool").and_then(Value::as_str), hint_tool);
+        if hint_tool.is_some() {
+            assert_eq!(view["next_action"]["arguments"]["path"], path);
+        }
         assert_eq!(view["summary"]["next"], "");
     }
+    // Missing artifact outside work/ keeps create_artifact without suggesting work_write.
+    let (ok, opened) = call(&s, "work_open", json!({"goal":"Outside work","artifacts":["inbox/missing.txt"]}));
+    assert!(ok);
+    let view = work_reply(&s, "resume", json!({"id":opened.trim_start_matches("opened ")}));
+    assert_eq!(view["next_action"]["kind"], "create_artifact");
+    assert_eq!(view["next_action"]["executable"], false);
+    assert!(view["next_action"].get("tool").is_none());
 }
 
 #[test]
@@ -2128,21 +2139,21 @@ fn external_read_supports_line_and_byte_slices_and_search_supports_options_and_a
     t.write("dev/work/multi.md", &lines.join("\n"));
 
     let (ok, text) = call(&s, "read", json!({ "path": "work/multi.md", "start_line": 1, "end_line": 1 }));
-    assert!(ok && text.contains("[engine:"), "{text}");
+    assert!(ok && text.contains("[engine:") && text.contains("line-01") && !text.contains("line-02"), "{text}");
     let (ok, text) = call(&s, "read", json!({ "path": "work/multi.md", "start_line": 5, "end_line": 8 }));
-    assert!(ok && text.contains("line-04") && text.contains("line-07") && !text.contains("line-03") && !text.contains("line-08"), "{text}");
+    assert!(ok && text.contains("line-05") && text.contains("line-08") && !text.contains("line-04") && !text.contains("line-09"), "{text}");
     assert!(text.contains("continue with start_line=9"), "{text}");
 
-    let (ok, text) = call(&s, "read", json!({ "path": "work/multi.md", "offset": 0, "limit": 24 }));
-    assert!(ok && text.contains("continue with offset=24"), "{text}");
+    let (ok, text) = call(&s, "read", json!({ "path": "work/multi.md", "offset": 0, "limit": 15 }));
+    assert!(ok && text.contains("line-01\nline-02") && text.contains("continue with offset=15"), "{text}");
 
     // Conflicting slice modes are refused.
     assert!(!call(&s, "read", json!({ "path": "work/multi.md", "start_line": 1, "offset": 0 })).0);
 
     // Single line longer than 256 KiB points callers to offset/limit instead of skipping the rest.
     t.write("dev/work/longline.md", &format!("ok\n{}\n", "x".repeat(270 * 1024)));
-    let (ok, text) = call(&s, "read", json!({ "path": "work/longline.md", "start_line": 3, "end_line": 3 }));
-    assert!(ok && text.contains("line 3 truncated") && text.contains("offset/limit"), "{text}");
+    let (ok, text) = call(&s, "read", json!({ "path": "work/longline.md", "start_line": 2, "end_line": 2 }));
+    assert!(ok && text.contains("line 2 truncated") && text.contains("offset/limit"), "{text}");
 
     // Search supports ignore_case, glob, common/, and allowed agreement folders; denies disallowed owner.
     t.write("dev/work/CaseNote.md", "Hello MixedToken World\n");
@@ -2179,6 +2190,14 @@ fn external_read_supports_line_and_byte_slices_and_search_supports_options_and_a
         v["matches"].as_array().unwrap().iter().map(|m| (m["compartment"].as_str().unwrap(), m["compartment_path"].as_str().unwrap())).collect();
     assert_eq!(found, [("dev", "work/term.md"), ("common", "term.md"), ("open-co", "share/dev/term.md")], "{v}");
     assert!(!text.contains("secret-co") && !text.contains("confidential"), "{text}");
+
+    // Each hit carries read_path + line that feed directly into `read`.
+    for m in v["matches"].as_array().unwrap() {
+        let rp = m["read_path"].as_str().unwrap();
+        let line = m["line"].as_u64().unwrap();
+        let (ok, rtext) = call(&s, "read", json!({ "path": rp, "start_line": line, "end_line": line }));
+        assert!(ok && rtext.contains("readableterm"), "{rp}:{line}: {rtext}");
+    }
 
     // scope narrows the readable folders; path with scope is refused with an example.
     let (ok, text) = call(&s, "search", json!({ "query": "readableterm", "scope": "common" }));
@@ -2340,4 +2359,478 @@ fn a_broken_agreement_folder_leaves_the_rest_of_a_scope_search() {
     let (_, v, found) = search_all(&t, "zebra");
     assert_eq!(found, ["dev/work/z.md"], "{v}");
     assert!(v["skipped"] == 1 && !v.to_string().contains("open-co"), "{v}");
+}
+
+#[test]
+fn external_list_scope_filters_disallowed_owners_and_derived_files() {
+    let t = setup_tree();
+    t.write("common/shared.md", "shared\n");
+    t.write("dev/work/clean.md", "clean\n");
+    t.write("dev/work/derived-secret.md", "secret copy\n");
+    derive(&t, "dev/work/derived-secret.md", "secret-co", "nda-secret");
+    derive(&t, "common/derived.md", "secret-co", "nda-secret");
+    t.write("common/derived.md", "hidden\n");
+
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    let (ok, text) = call(&s, "list", json!({ "scope": "all-readable" }));
+    assert!(ok, "{text}");
+    assert!(text.contains("[dev] .:") && text.contains("work/clean.md"), "{text}");
+    assert!(text.contains("[common] ../common:") && text.contains("../common/shared.md"), "{text}");
+    assert!(text.contains("[open-co] ../open-co/share/dev:") && text.contains("../open-co/share/dev/public.md"), "{text}");
+    // Anti-oracle: secret-co folder and derived-secret files are completely omitted.
+    assert!(
+        !text.contains("secret-co") && !text.contains("confidential.md") && !text.contains("derived-secret.md") && !text.contains("common/derived.md"),
+        "{text}"
+    );
+    // Provenance from returned open-co entry is inherited.
+    assert_eq!(tagged_after(&s), json!([{ "agreement": "nda-open", "owner": "open-co" }]));
+
+    // path and scope together are refused.
+    assert!(!call(&s, "list", json!({ "path": "work", "scope": "own" })).0);
+
+    // Nested compartment inside `dev` whose owner disallows `agy` must not be walked by `own`.
+    t.label(
+        "dev",
+        "dev",
+        concat!(
+            "allow = [\"agy\", \"local-llm\"]\n",
+            "inner = [\"nested\"]\n\n",
+            "[role.reader]\nllms = [\"agy\"]\nwrite = []\nshell = false\n\n",
+            "[role.local]\nllms = [\"local-llm\"]\n\n",
+            "[role.scoped]\nllms = [\"agy\"]\nwrite = [\"work/allowed\"]\nshell = false\n\n",
+            "[channel.slack]\nkind = \"slack\"\ntoken = \"slack-tok\"\nto = [\"general\"]\n",
+        ),
+    );
+    t.label("dev/nested", "dev-nested", "allow = [\"local-llm\"]\n");
+    t.write("dev/nested/private.md", "nested secret\n");
+    t.write(
+        cpt::AGREEMENTS_FILE,
+        concat!(
+            "[[agreement]]\nid = \"nda-secret\"\nowner = \"secret-co\"\nreader = \"dev\"\npath = \"share/dev\"\n",
+            "[[agreement]]\nid = \"nda-open\"\nowner = \"open-co\"\nreader = \"dev\"\npath = \"share/dev\"\n",
+            "[[agreement]]\nid = \"nda-nested\"\nowner = \"dev-nested\"\nreader = \"dev\"\npath = \"share\"\n",
+        ),
+    );
+    t.write("dev/nested/share/hidden-nested.md", "nested agreed secret\n");
+    let (ok, text) = call(&s, "list", json!({ "scope": "all-readable" }));
+    assert!(ok, "{text}");
+    assert!(!text.contains("dev-nested") && !text.contains("private.md") && !text.contains("hidden-nested.md"), "{text}");
+}
+
+#[test]
+fn work_write_supports_unique_edit_and_append_with_sha_and_provenance() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    let initial: Value = serde_json::from_str(&call(&s, "work_write", json!({ "path": "work/doc.md", "content": "alpha\nbeta\nbeta\ngamma\n" })).1).unwrap();
+    assert_eq!(initial["mode"], "write");
+    let sha1 = initial["sha256"].as_str().unwrap().to_owned();
+
+    // Missing match and multiple matches both refuse without modifying the file.
+    assert!(!call(&s, "work_write", json!({ "path": "work/doc.md", "old_text": "nope", "new_text": "x" })).0);
+    assert!(!call(&s, "work_write", json!({ "path": "work/doc.md", "old_text": "beta", "new_text": "BETA" })).0);
+    // Stale sha256 refuses.
+    assert!(!call(&s, "work_write", json!({ "path": "work/doc.md", "old_text": "alpha", "new_text": "ALPHA", "expected_sha256": "0".repeat(64) })).0);
+    // Unique match succeeds with matching expected_sha256.
+    let edited: Value =
+        serde_json::from_str(&call(&s, "work_write", json!({ "path": "work/doc.md", "old_text": "alpha", "new_text": "ALPHA", "expected_sha256": sha1 })).1)
+            .unwrap();
+    assert_eq!(edited["mode"], "edit");
+    assert_eq!(fs::read_to_string(t.root.join("dev/work/doc.md")).unwrap(), "ALPHA\nbeta\nbeta\ngamma\n");
+
+    // Append works on both existing and new files, and refuses overwrite: false.
+    assert!(!call(&s, "work_write", json!({ "path": "work/doc.md", "content": "delta\n", "append": true, "overwrite": false })).0);
+    let appended: Value = serde_json::from_str(&call(&s, "work_write", json!({ "path": "work/doc.md", "content": "delta\n", "append": true })).1).unwrap();
+    assert_eq!(appended["mode"], "append");
+    assert_eq!(fs::read_to_string(t.root.join("dev/work/doc.md")).unwrap(), "ALPHA\nbeta\nbeta\ngamma\ndelta\n");
+    assert!(call(&s, "work_write", json!({ "path": "work/new-log.md", "content": "entry 1\n", "append": true })).0);
+    assert_eq!(fs::read_to_string(t.root.join("dev/work/new-log.md")).unwrap(), "entry 1\n");
+
+    // Exceeding 256 KiB via append refuses.
+    let big = "a".repeat(256 * 1024);
+    assert!(!call(&s, "work_write", json!({ "path": "work/doc.md", "content": big, "append": true })).0);
+
+    // Edit inherits grant provenance.
+    assert!(call(&s, "read", json!({ "path": "../open-co/share/dev/public.md" })).0);
+    let derived: Value = serde_json::from_str(&call(&s, "work_write", json!({ "path": "work/doc.md", "old_text": "gamma", "new_text": "GAMMA" })).1).unwrap();
+    assert_eq!(derived["derived_from"], json!([{ "agreement": "nda-open", "owner": "open-co" }]));
+}
+
+#[test]
+fn external_flag_and_propose_knowledge_enforce_permissions_and_origins() {
+    let t = setup_tree();
+    t.label("dev", "dev", concat!("allow = [\"agy\"]\n", "[intake.flags]\nkind = \"drop\"\n", "[role.reader]\nllms = [\"agy\"]\nwrite = []\nshell = false\n",));
+    t.write("dev/knowledge/note.md", "useful practice\n");
+    t.write("dev/knowledge/secret-note.md", "secret practice\n");
+    derive(&t, "dev/knowledge/secret-note.md", "secret-co", "nda-secret");
+
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    assert!(call(&s, "read", json!({ "path": "../open-co/share/dev/public.md" })).0);
+    let (ok, text) = call(&s, "flag_knowledge", json!({ "target": "note.md", "kind": "stale", "what": "needs update" }));
+    assert!(ok && text.contains("flagged"), "{text}");
+
+    // Flag inherits grant provenance tags in the audit log.
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let flag_ev = log.iter().rev().find(|e| e["tool"] == "cpt flag_knowledge").unwrap();
+    assert_eq!(flag_ev["derived_from"], json!([{ "agreement": "nda-open", "owner": "open-co" }]), "{flag_ev}");
+
+    // propose_knowledge succeeds on clean note and refuses note derived from disallowed owner.
+    let (ok, text) = call(&s, "propose_knowledge", json!({ "note": "note.md", "why": "helpful for all" }));
+    assert!(ok && text.contains("proposed"), "{text}");
+    assert_eq!(refusal(&s, "propose_knowledge", json!({ "note": "secret-note.md", "why": "nope" }))["kind"], "egress_denied");
+
+    // Read-only role and hold block both tools.
+    let (_gr, rtok) = cpt::external::grant(&t.root, &t.state, &dev, "agy", Some("reader"), cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let rs = server(&t, &rtok);
+    assert!(!call(&rs, "flag_knowledge", json!({ "target": "note.md", "kind": "wrong", "what": "no" })).0);
+    assert!(!call(&rs, "propose_knowledge", json!({ "note": "note.md", "why": "no" })).0);
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:dev", "pause", "person:test").unwrap();
+    assert!(!call(&s, "flag_knowledge", json!({ "target": "note.md", "kind": "wrong", "what": "no" })).0);
+    assert!(!call(&s, "propose_knowledge", json!({ "note": "note.md", "why": "no" })).0);
+}
+
+#[test]
+fn briefing_reports_inbox_rework_act_counts_and_since_changes() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+
+    let before = cpt::clock::now_unix() - 10;
+    t.write("dev/inbox/mail.txt", "incoming\n");
+    let place = cpt::work::Place { root: t.root.clone(), dir: t.root.join("dev"), compartment: dev.clone() };
+    let wid = cpt::work::open(&place, "Draft memo", vec![cpt::work::Criterion::Ask("ok?".into())], "person:test").unwrap();
+    cpt::work::deliver(&place, &wid, "first", "person:test").unwrap();
+    cpt::work::verdict(&place, &wid, cpt::work::Verdict::Rework, "clarify scope", "person:test").unwrap();
+    let issue = cpt::ledger::raise(&place, "ops", "Pick plan", None, None, "person:test", cpt::Origin::new()).unwrap();
+    cpt::ledger::decide(
+        &place,
+        &cpt::ledger::Policy::default(),
+        "ops",
+        &issue,
+        cpt::ledger::Decide {
+            value: json!("plan-a"),
+            options: None,
+            decided_by: cpt::ledger::Actor::parse("person:test", None).unwrap(),
+            decided_at: cpt::clock::rfc3339(cpt::clock::now_unix()),
+            via: None,
+            evidence: vec![],
+            supersedes: None,
+            change: None,
+            reason: None,
+        },
+        "person:test",
+    )
+    .unwrap();
+
+    let b = work_reply(&s, "briefing", json!({ "since": before }));
+    assert_eq!(b["inbox_count"], 1, "{b}");
+    assert_eq!(b["rework_count"], 1, "{b}");
+    assert_eq!(b["act_attention_count"], 0, "{b}");
+    assert_eq!(b["changes"]["since"], before, "{b}");
+    assert_eq!(b["changes"]["inbox_new_count"], 1, "{b}");
+    assert_eq!(b["changes"]["reworked_works"][0]["id"], wid, "{b}");
+    assert_eq!(b["changes"]["reworked_works"][0]["rework_note"], "clarify scope", "{b}");
+    assert_eq!(b["changes"]["decided_issues"][0]["issue"], issue, "{b}");
+    assert!(b["changes"]["act_updates"].is_array(), "{b}");
+    assert!(!call(&s, "briefing", json!({ "since": -1 })).0);
+}
+
+#[cfg(unix)]
+#[test]
+fn grant_hot_reload_accepts_same_scope_renewal_and_rejects_scope_change() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let other = cpt::CompartmentId::new("open-co").unwrap();
+    let (g1, tok1) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:t").unwrap();
+    let tok_file = t.base.join("shared.token");
+    fs::write(&tok_file, format!("{tok1}\n")).unwrap();
+
+    let s = cpt::mcp::ExternalServer::new(
+        cpt::external::TokenSource::File(tok_file.clone()),
+        Some(t.config.clone()),
+        t.state.clone(),
+        cpt::external::Profile::Full,
+    );
+    let v1: Value = serde_json::from_str(&call(&s, "scope_status", json!({})).1).unwrap();
+    assert_eq!(v1["grant"], g1.id);
+
+    // Rotate token file to a new grant for the same (root, compartment, destination).
+    let (g2, tok2) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:t").unwrap();
+    fs::write(&tok_file, format!("{tok2}\n")).unwrap();
+    let v2: Value = serde_json::from_str(&call(&s, "scope_status", json!({})).1).unwrap();
+    assert_eq!(v2["grant"], g2.id);
+    assert_eq!(v2["mode"], "both");
+
+    // Rotate token file to a different compartment -> fails closed.
+    let (_g3, tok3) = cpt::external::grant(&t.root, &t.state, &other, "agy", None, cpt::external::Mode::Tools, 1, "person:t").unwrap();
+    fs::write(&tok_file, format!("{tok3}\n")).unwrap();
+    let (ok, text) = call(&s, "scope_status", json!({}));
+    assert!(!ok && text.contains("changed scope"), "{text}");
+
+    // Restoring same-scope grant and revoking fails closed.
+    fs::write(&tok_file, format!("{tok2}\n")).unwrap();
+    assert!(cpt::external::revoke(Some(&t.root), &t.state, &g2.id, "person:t").unwrap());
+    assert!(!call(&s, "scope_status", json!({})).0);
+}
+
+#[test]
+fn tool_profiles_narrow_listed_and_callable_tools() {
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:t").unwrap();
+
+    let read_s =
+        cpt::mcp::ExternalServer::new(cpt::external::TokenSource::Inline(token.clone()), Some(t.config.clone()), t.state.clone(), cpt::external::Profile::Read);
+    let read_tools = tool_names(&read_s);
+    assert!(read_tools.contains(&"read".to_owned()) && read_tools.contains(&"list".to_owned()));
+    assert!(!read_tools.contains(&"work_write".to_owned()) && !read_tools.contains(&"delegate".to_owned()));
+    assert!(!call(&read_s, "work_write", json!({ "path": "work/x.md", "content": "no" })).0);
+    assert_eq!(work_reply(&read_s, "scope_status", json!({}))["profile"], "read");
+
+    let min_s = cpt::mcp::ExternalServer::new(
+        cpt::external::TokenSource::Inline(token.clone()),
+        Some(t.config.clone()),
+        t.state.clone(),
+        cpt::external::Profile::Minimal,
+    );
+    let min_tools = tool_names(&min_s);
+    assert_eq!(min_tools.len(), 7, "{min_tools:?}");
+    assert!(!min_tools.contains(&"work_open".to_owned()) && !min_tools.contains(&"act_request".to_owned()));
+    assert_eq!(work_reply(&min_s, "scope_status", json!({}))["profile"], "minimal");
+
+    // `cpt mcp grant --profile minimal` validates schema and writes `--profile minimal` to args.
+    let console = tree::console_grant(&t.state, &t.root);
+    let out = t
+        .cpt("")
+        .args(["mcp", "grant", "dev", "--destination", "agy", "--profile", "minimal", "--dry-run"])
+        .env("CPT_CONSOLE_GRANT", &console)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.mcp-grant-1.schema.json", &v);
+    assert_eq!(v["profile"], "minimal");
+    assert_eq!(v["mcp_config"]["args"], json!(["mcp", "--external", "--profile", "minimal"]));
+}
+
+#[cfg(unix)]
+#[test]
+fn delegate_emits_safe_progress_and_supports_async_submit_poll_and_cancel() {
+    let t = setup_tree();
+    let agent = t.base.join("bin/fake-claude-prog");
+    let script = r#"
+import json, os, sys, time
+sid = "prog-%d" % os.getpid()
+print(json.dumps({"type": "system", "subtype": "init", "session_id": sid}), flush=True)
+for line in sys.stdin:
+    msg = json.loads(line)["message"]["content"]
+    if "SLOW" in msg:
+        time.sleep(0.4)
+    print(json.dumps({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": "SECRET_TOOL_TITLE", "input": {}}]}}), flush=True)
+    if "SECRET" in msg:
+        ans = "leaked AKIAIOSFODNN7EXAMPLE"
+    else:
+        ans = "delegate done"
+    print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": ans, "session_id": sid}), flush=True)
+"#;
+    tree::program(&agent, &format!("#!/bin/sh\nexec python3 -c '{}' \"$@\"\n", script.replace('\'', "'\\''")));
+    fs::write(t.config.join("connections.toml"), "[local-llm]\nkind = \"llm\"\nagent = \"claude\"\n").unwrap();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Delegate, 1, "person:t").unwrap();
+
+    // 1. Sync delegate with progressToken emits notifications/progress without leaking secret answer or tool title.
+    let mut child = t
+        .cpt("")
+        .args(["mcp", "--external"])
+        .env(cpt::external::ENV, &token)
+        .env("CPT_CLAUDE", &agent)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "_meta": { "progressToken": "tok-1" },
+            "name": "delegate",
+            "arguments": { "task": "SECRET check", "llm": "local-llm" }
+        }
+    });
+    writeln!(child.stdin.as_mut().unwrap(), "{req}").unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<Value> = String::from_utf8_lossy(&out.stdout).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let notes: Vec<&Value> = lines.iter().filter(|v| v["method"] == "notifications/progress").collect();
+    assert!(!notes.is_empty(), "expected progress notifications in {lines:?}");
+    for n in &notes {
+        let s = n.to_string();
+        assert!(!s.contains("AKIAIOSFODNN7EXAMPLE") && !s.contains("SECRET_TOOL_TITLE"), "progress leaked data: {s}");
+        assert_eq!(n["params"]["progressToken"], "tok-1");
+    }
+    let reply = lines.iter().find(|v| v["id"] == 1).unwrap();
+    let res: Value = serde_json::from_str(reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(res["answer_withheld"], true, "{res}");
+
+    // 2. Async submit + poll + cancel + revoke-blocks-poll via subprocess stdio.
+    let mut child = t
+        .cpt("")
+        .args(["mcp", "--external"])
+        .env(cpt::external::ENV, &token)
+        .env("CPT_CLAUDE", &agent)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut reader = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut send_req = |id: u64, args: Value| -> Value {
+        writeln!(
+            child.stdin.as_mut().unwrap(),
+            "{}",
+            json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": { "name": "delegate", "arguments": args } })
+        )
+        .unwrap();
+        child.stdin.as_mut().unwrap().flush().unwrap();
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut reader, &mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let sub_reply = send_req(2, json!({ "task": "SLOW ok", "llm": "local-llm", "submit": true }));
+    let submitted: Value = serde_json::from_str(sub_reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let job_id = submitted["job"].as_str().unwrap().to_owned();
+    assert_eq!(submitted["status"], "running", "{submitted}");
+    let poll_reply = send_req(3, json!({ "poll": job_id, "wait_seconds": 15 }));
+    let done: Value = serde_json::from_str(poll_reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["answer"], "delegate done", "{done}");
+
+    let sub2_reply = send_req(4, json!({ "task": "SLOW cancel", "llm": "local-llm", "submit": true }));
+    let submitted2: Value = serde_json::from_str(sub2_reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    let job2 = submitted2["job"].as_str().unwrap().to_owned();
+    let cancel_reply = send_req(5, json!({ "cancel": job2 }));
+    let cancelled: Value = serde_json::from_str(cancel_reply["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(matches!(cancelled["status"].as_str(), Some("cancelling" | "cancelled")), "{cancelled}");
+
+    assert!(cpt::external::revoke(Some(&t.root), &t.state, &g.id, "person:t").unwrap());
+    let revoked_poll = send_req(6, json!({ "poll": job_id }));
+    assert_eq!(revoked_poll["result"]["isError"], true, "{revoked_poll}");
+    drop(child.stdin.take());
+    let out2 = child.wait_with_output().unwrap();
+    assert!(out2.status.success(), "{}", String::from_utf8_lossy(&out2.stderr));
+}
+
+#[test]
+fn review_regressions_profile_consistency_input_validation_and_briefing_isolation() {
+    let t = setup_tree();
+    t.label("dev", "dev", concat!("allow = [\"agy\"]\n", "[intake.flags]\nkind = \"drop\"\n",));
+    t.write("dev/knowledge/note.md", "good note\n");
+    t.write("dev/work/ready.md", "artifact ready\n");
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let place = cpt::work::Place { root: t.root.clone(), dir: t.root.join("dev"), compartment: dev.clone() };
+    let wid = cpt::work::open(&place, "Ship ready", vec![cpt::work::Criterion::Artifact("work/ready.md".into())], "person:test").unwrap();
+
+    // 1. Profile::Read reports delegate_allowed=false and does not suggest delegate on egress_denied.
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let read_s =
+        cpt::mcp::ExternalServer::new(cpt::external::TokenSource::Inline(token.clone()), Some(t.config.clone()), t.state.clone(), cpt::external::Profile::Read);
+    let st = work_reply(&read_s, "scope_status", json!({}));
+    assert_eq!(st["delegate_allowed"], false, "{st}");
+    assert!(st["delegate_reason"].as_str().is_some_and(|r| r.contains("profile") && r.contains("read")), "{st}");
+    let eg = refusal(&read_s, "read", json!({ "path": "../secret-co/share/dev/confidential.md" }));
+    assert_eq!(eg["kind"], "egress_denied");
+    assert_ne!(eg["recovery"]["tool"], "delegate", "{eg}");
+
+    // 2. Profile::Minimal marks evidence/deliver next_action as executable=false.
+    let min_s = cpt::mcp::ExternalServer::new(
+        cpt::external::TokenSource::Inline(token.clone()),
+        Some(t.config.clone()),
+        t.state.clone(),
+        cpt::external::Profile::Minimal,
+    );
+    let r = work_reply(&min_s, "resume", json!({ "id": wid }));
+    assert_eq!(r["next_action"]["kind"], "evidence", "{r}");
+    assert_eq!(r["next_action"]["executable"], false, "{r}");
+    assert!(r["next_action"].get("tool").is_none(), "{r}");
+
+    // Renewal preview keeps --profile minimal when near expiry.
+    let mut g_json: Value = serde_json::from_str(&fs::read_to_string(t.state.join("external-grants").join(format!("{}.json", _g.id))).unwrap()).unwrap();
+    let now_u64 = u64::try_from(cpt::clock::now_unix()).unwrap();
+    g_json["created"] = json!(now_u64.saturating_sub(3500));
+    g_json["expires"] = json!(now_u64 + 100);
+    fs::write(t.state.join("external-grants").join(format!("{}.json", _g.id)), g_json.to_string()).unwrap();
+    let min_st = work_reply(&min_s, "scope_status", json!({}));
+    assert!(min_st["renewal"]["preview_args"].as_array().unwrap().windows(2).any(|w| w[0] == "--profile" && w[1] == "minimal"), "{min_st}");
+
+    // 3. delegate rejects invalid job IDs (including control chars) and invalid wait_seconds.
+    let full_s = server(&t, &token);
+    for bad_id in ["bad", "dj-", "dj-zzzz", "dj-1234\x1b[2J"] {
+        let (ok, text) = call(&full_s, "delegate", json!({ "poll": bad_id }));
+        assert!(!ok && text.contains("invalid delegate job id") && !text.contains('\x1b'), "{bad_id:?}: {text}");
+        let (ok, text) = call(&full_s, "delegate", json!({ "cancel": bad_id }));
+        assert!(!ok && text.contains("invalid delegate job id") && !text.contains('\x1b'), "{bad_id:?}: {text}");
+    }
+    for bad_wait in [json!(-1), json!(31), json!("10")] {
+        let (ok, text) = call(&full_s, "delegate", json!({ "poll": "dj-abcdef012345", "wait_seconds": bad_wait }));
+        assert!(!ok && text.contains("wait_seconds"), "{bad_wait}: {text}");
+    }
+
+    // 4. flag_knowledge and propose_knowledge reject control chars and empty why.
+    assert!(!call(&full_s, "flag_knowledge", json!({ "target": "note.md", "kind": "stale", "what": "bad\x07text" })).0);
+    assert!(!call(&full_s, "flag_knowledge", json!({ "target": "note.md", "kind": "stale", "what": "ok", "suggestion": "bad\x1btext" })).0);
+    assert!(!call(&full_s, "propose_knowledge", json!({ "note": "note.md", "why": "  " })).0);
+    assert!(!call(&full_s, "propose_knowledge", json!({ "note": "note.md", "why": "bad\x00why" })).0);
+
+    // 5. briefing omits disallowed-origin act envelopes per item (no whole-briefing denial) and orders reworked_works newest-first.
+    let now = cpt::clock::now_unix();
+    let act_env = json!({
+        "id": "a-deadbeef",
+        "compartment": "dev",
+        "connection": "ext",
+        "tool": "send",
+        "args": {},
+        "effect": "reversible",
+        "by": "person:test",
+        "created": now,
+        "derived_from": [{ "owner": "secret-co", "agreement": "nda-secret" }],
+    });
+    t.write("dev/out/act/a-deadbeef.json", &act_env.to_string());
+    let fate_map = json!({
+        "a-deadbeef": { "status": "pending", "at": now, "by": "person:test", "inline": false, "shadowed": false }
+    });
+    fs::create_dir_all(t.state.join("act")).unwrap();
+    fs::write(t.state.join("act/dev.json"), fate_map.to_string()).unwrap();
+
+    let w_old = cpt::work::open(&place, "Old rework", vec![cpt::work::Criterion::Ask("ok?".into())], "person:test").unwrap();
+    cpt::work::deliver(&place, &w_old, "d1", "person:test").unwrap();
+    cpt::work::verdict(&place, &w_old, cpt::work::Verdict::Rework, "first rework", "person:test").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    let w_new = cpt::work::open(&place, "New rework", vec![cpt::work::Criterion::Ask("ok?".into())], "person:test").unwrap();
+    cpt::work::deliver(&place, &w_new, "d2", "person:test").unwrap();
+    cpt::work::verdict(&place, &w_new, cpt::work::Verdict::Rework, "second rework", "person:test").unwrap();
+
+    let b = work_reply(&full_s, "briefing", json!({ "since": now - 60 }));
+    assert_eq!(b["act_attention_count"], 0, "{b}");
+    assert_eq!(b["changes"]["act_updates"], json!([]), "{b}");
+    assert_eq!(b["changes"]["reworked_works"][0]["id"], w_new, "{b}");
+    assert_eq!(b["changes"]["reworked_works"][1]["id"], w_old, "{b}");
+
+    // 6. TokenSource::File error does not leak host path.
+    let missing_file = t.base.join("secret-dir/missing-token.tok");
+    let missing_s =
+        cpt::mcp::ExternalServer::new(cpt::external::TokenSource::File(missing_file), Some(t.config.clone()), t.state.clone(), cpt::external::Profile::Full);
+    let (ok, err_text) = call(&missing_s, "scope_status", json!({}));
+    assert!(!ok && !err_text.contains("missing-token.tok") && !err_text.contains(&t.base.to_string_lossy().to_string()), "{err_text}");
 }

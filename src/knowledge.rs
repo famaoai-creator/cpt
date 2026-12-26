@@ -116,6 +116,27 @@ pub fn flag(
     sha256: Option<&str>,
     now: i64,
 ) -> Result<String, String> {
+    flag_for(root, c, run, run, Some(run), None, None, target, kind, what, suggestion, sha256, now)
+}
+
+/// Shared implementation for `flag_knowledge` (both internal `cpt run` sessions and scoped
+/// external grants). `session_key` selects the origin tags inherited (`<run>` or `grant:<id>`).
+#[allow(clippy::too_many_arguments)]
+pub fn flag_for(
+    root: &Path,
+    c: &CompartmentId,
+    session_key: &str,
+    actor: &str,
+    run: Option<&str>,
+    grant: Option<&str>,
+    destination: Option<&str>,
+    target: &str,
+    kind: &str,
+    what: &str,
+    suggestion: Option<&str>,
+    sha256: Option<&str>,
+    now: i64,
+) -> Result<String, String> {
     let dir = compartment_dir(root, c)?;
     let label = crate::label::read(&dir)?;
     if !label.intake.get(FLAGS).is_some_and(|s| s.kind == crate::intake::Kind::Drop) {
@@ -140,13 +161,18 @@ pub fn flag(
     if let Some(h) = &sha256 {
         text.push_str(&format!("sha256: {h}\n"));
     }
-    text.push_str(&format!("run: {}\nat: {now}\n---\n\n{what}\n", one_line(run)));
+    if run.is_some() {
+        text.push_str(&format!("run: {}\n", one_line(actor)));
+    } else {
+        text.push_str(&format!("by: {}\n", one_line(actor)));
+    }
+    text.push_str(&format!("at: {now}\n---\n\n{what}\n"));
     if let Some(s) = suggestion {
         text.push_str(&format!("\n## Suggestion\n\n{s}\n"));
     }
     let folder = dir.join(crate::life::INBOX).join(FLAGS);
     fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let stem: String = run.chars().filter(|x| x.is_ascii_alphanumeric()).take(12).collect();
+    let stem: String = session_key.chars().filter(|x| x.is_ascii_alphanumeric()).take(12).collect();
     let mut n = 0;
     let path = loop {
         let p = folder.join(format!("{now}-{stem}-{n}.md"));
@@ -155,16 +181,44 @@ pub fn flag(
         }
         n += 1;
     };
-    let carried = crate::origin::of_session(root, run)?;
-    crate::audit::append(
-        root,
-        &json!({ "tool": "cpt flag_knowledge", "access": "write", "allowed": true, "path": path, "run": run,
-                 "session": c, "compartment": c, "derived_from": carried, "target": target, "kind": kind,
-                 "content_sha256": crate::audit::sha256_hex(text.as_bytes()) }),
-    )?;
+    let carried = crate::origin::of_session(root, session_key)?;
+    let mut event = json!({
+        "tool": "cpt flag_knowledge",
+        "access": "write",
+        "allowed": true,
+        "path": path,
+        "session": c,
+        "compartment": c,
+        "derived_from": carried,
+        "target": target,
+        "kind": kind,
+        "content_sha256": crate::audit::sha256_hex(text.as_bytes()),
+    });
+    if let Some(r) = run {
+        event["run"] = json!(r);
+    }
+    if let Some(g) = grant {
+        event["grant"] = json!(g);
+    }
+    if let Some(d) = destination {
+        event["destination"] = json!(d);
+    }
+    crate::audit::append(root, &event)?;
     // Whole or not at all: the log's line above names these bytes.
     cpt_client::files::replace(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(format!("flagged ({kind}, {target}): it waits for this compartment's curator in inbox/{FLAGS}/"))
+}
+
+/// Resolve and containment-check a knowledge note or skill path inside `c`'s `knowledge/` folder.
+pub fn note_path(root: &Path, c: &CompartmentId, note: &str) -> Result<PathBuf, String> {
+    let note = clean(note)?;
+    let k = compartment_dir(root, c).map_err(|e| e.message)?.join(DIR);
+    let p = k.join(&note);
+    match own(&k, &p) {
+        Ok(real) => Ok(real),
+        Err(e) if !e.is_empty() => Err(e),
+        Err(_) => Err(format!("no note {note} in {c}'s knowledge/ (a skill is named by its folder, with its SKILL.md)")),
+    }
 }
 
 /// How the knowledge loop runs, item by item (a note, or a skill folder), for the works and

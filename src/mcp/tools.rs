@@ -78,15 +78,18 @@ fn tools() -> Value {
         tool(
             "list",
             "The files under a folder you may read (default: the session folder), with their sizes: \
-              to find what to read when you have no shell. depth: how many folder levels to go down \
-              (1-8, default 3). Folders you may not read are left out; access is checked and logged.",
+              to find what to read when you have no shell. Optional scope (own, common, agreements, \
+              all-readable) lists across readable folders and prints paths you can pass directly to read. \
+              depth: how many folder levels to go down (1-8, default 3). Folders you may not read are left out; \
+              access is checked and logged.",
             json!({ "path": { "type": "string", "description": "folder path, relative to the session folder or absolute" },
+                     "scope": { "type": "string", "enum": ["own", "common", "agreements", "all-readable"], "description": "list readable folders across this scope instead of a single path" },
                      "depth": { "type": "integer" } }),
             &[]
         ),
         tool(
             "search",
-            "Find a literal without a shell. Without path, searches everything you may read: your own compartment, common, and the folders active agreements open to you; scope (own, common, agreements, all-readable) narrows that. With path, searches that one folder only (\".\", \"work\", \"../common\", \"../<owner>/<agreement-folder>\"). Returns up to 40 UTF-8 snippets; each match has path (relative to the folder searched), compartment and compartment_path (relative to that compartment's folder), and a 1-based line. Optional ignore_case and glob (exact, prefix*, or *suffix). Skips hidden, dependency and build directories and files over 1 MiB.",
+            "Find a literal without a shell. Without path, searches everything you may read: your own compartment, common, and the folders active agreements open to you; scope (own, common, agreements, all-readable) narrows that. With path, searches that one folder only (\".\", \"work\", \"../common\", \"../<owner>/<agreement-folder>\"). Returns up to 40 UTF-8 snippets; each match has path (relative to the folder searched), read_path (pass directly to read), compartment and compartment_path (relative to that compartment's folder), and a 1-based line matching read's start_line. Optional ignore_case and glob (exact, prefix*, or *suffix). Skips hidden, dependency and build directories and files over 1 MiB.",
             json!({"path":{"type":"string","description":"one folder to search, relative to the session folder or absolute; omit to search everything readable"},
                    "scope":{"type":"string","enum":["own","common","agreements","all-readable"],"description":"which readable folders to search when path is omitted (default all-readable)"},
                    "query":note,"ignore_case":{"type":"boolean"},"glob":{"type":"string","maxLength":128}}),

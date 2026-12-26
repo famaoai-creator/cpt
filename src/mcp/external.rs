@@ -17,9 +17,10 @@
 
 mod briefing;
 mod connectors;
+mod delegate;
 use super::{inspect_bytes, pretty};
 use crate::error::CptError;
-use crate::external::{self, Grant};
+use crate::external::{self, Grant, Profile, TokenSource};
 use crate::hook::Who;
 use crate::label::{CompartmentId, Label};
 use crate::origin::{Origin, Source};
@@ -30,15 +31,36 @@ use connectors::Lease;
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::Duration;
 
 const MAX_DELEGATE_TASK_BYTES: usize = 64 << 10;
 const MAX_PERCEIVE_OUTPUT_BYTES: usize = 256 * 1024;
 
+#[derive(Clone, PartialEq, Eq)]
+struct PinnedScope {
+    root: PathBuf,
+    compartment: CompartmentId,
+    destination: String,
+}
+
 pub struct ExternalServer {
-    pub token: String,
+    token_source: TokenSource,
     pub config_dir: Option<PathBuf>,
     pub state_dir: PathBuf,
+    pub profile: Profile,
+    pinned_scope: Mutex<Option<PinnedScope>>,
+    jobs: delegate::DelegateJobs,
+}
+
+impl ExternalServer {
+    pub fn new(token_source: TokenSource, config_dir: Option<PathBuf>, state_dir: PathBuf, profile: Profile) -> Self {
+        Self { token_source, config_dir, state_dir, profile, pinned_scope: Mutex::new(None), jobs: delegate::DelegateJobs::default() }
+    }
+
+    pub fn from_token(token: String, config_dir: Option<PathBuf>, state_dir: PathBuf) -> Self {
+        Self::new(TokenSource::Inline(token), config_dir, state_dir, Profile::Full)
+    }
 }
 
 struct Live {
@@ -128,7 +150,19 @@ fn with_modern_meta(mut result: Value, is_modern: bool, cacheable: bool) -> Valu
 
 impl ExternalServer {
     fn live(&self) -> Result<Live, String> {
-        let grant = external::verify(&self.state_dir, &self.token)?;
+        let token = self.token_source.read(&self.state_dir).map_err(|_| "external grant is invalid, expired, revoked, or unreadable".to_owned())?;
+        let grant = external::verify(&self.state_dir, &token)?;
+        {
+            let mut pinned = self.pinned_scope.lock().unwrap_or_else(|e| e.into_inner());
+            let current = PinnedScope { root: grant.root.clone(), compartment: grant.compartment.clone(), destination: grant.destination.clone() };
+            match &*pinned {
+                None => *pinned = Some(current),
+                Some(prev) if prev != &current => {
+                    return Err("reloaded external grant changed scope (root, compartment, or destination); reconnect instead".to_owned());
+                }
+                Some(_) => {}
+            }
+        }
         let dir = crate::run::compartments(&grant.root)?
             .into_iter()
             .find(|(id, _)| id == &grant.compartment)
@@ -171,7 +205,7 @@ impl ExternalServer {
             Ok(()) => Ok(()),
             Err(why) => {
                 live.recovery.set(Recovery::Egress);
-                let msg = if live.grant.mode.allows_delegate() {
+                let msg = if live.grant.mode.allows_delegate() && self.profile.allows("delegate") {
                     format!(
                         "{why}. Direct tool output cannot be sent to '{}'; check scope_status and use delegate only if available and not held",
                         live.grant.destination
@@ -339,7 +373,7 @@ impl ExternalServer {
         if live.grant.mode.allows_delegate() {
             out.push(tool(
                 "delegate",
-                "Run a task inside cpt's confined agent session (cpt run) for this compartment and return its status and facts. The returned answer is withheld if it carries origins disallowed for this destination or is held by cpt's send filter.",
+                "Run a task inside cpt's confined agent session (cpt run) for this compartment and return its status and facts. The returned answer is withheld if it carries origins disallowed for this destination or is held by cpt's send filter. Supports MCP progress notifications, or async execution with submit: true followed by poll/cancel.",
                 json!({
                     "task": { "type": "string", "description": "task prompt for the compartment's agent (at most 64 KiB)" },
                     "llm": { "type": "string", "description": "optional LLM connection allowed by the compartment" },
@@ -347,9 +381,13 @@ impl ExternalServer {
                     "model": { "type": "string" },
                     "effort": { "type": "string" },
                     "resume": { "type": "string", "description": "conversation id from a previous delegate call" },
-                    "timeout_seconds": { "type": "integer", "description": "10 to 600, default 300" }
+                    "timeout_seconds": { "type": "integer", "description": "10 to 600, default 300" },
+                    "submit": { "type": "boolean", "description": "start the delegated run in the background and return a job id" },
+                    "poll": { "type": "string", "description": "check status or retrieve the completed result of a submitted job id" },
+                    "cancel": { "type": "string", "description": "cancel a submitted job id" },
+                    "wait_seconds": { "type": "integer", "minimum": 0, "maximum": 30, "description": "optional long-poll wait in seconds (default 0)" }
                 }),
-                &["task"],
+                &[],
                 external_action_ann(),
             ));
         }
@@ -357,7 +395,7 @@ impl ExternalServer {
             out.extend([
                 tool(
                     "read",
-                    "Text of a document or image (PDF, Word, PowerPoint, Excel, HTML, text; images by OCR). Returning the text is gated as egress to this grant's destination. Optional start_line/end_line (1-based) or offset/limit (UTF-8 bytes) return a slice.",
+                    "Text of a document or image (PDF, Word, PowerPoint, Excel, HTML, text; images by OCR). Returning the text is gated as egress to this grant's destination. Optional start_line/end_line (1-based, matching the file body and search line numbers) or offset/limit (UTF-8 bytes) return a slice.",
                     json!({
                         "path": path,
                         "start_line": { "type": "integer", "minimum": 1 },
@@ -377,14 +415,18 @@ impl ExternalServer {
                 ),
                 tool(
                     "list",
-                    "List visible files and folders under a readable directory in this compartment (depth 1-8, default 3). Gated as egress to this grant's destination.",
-                    json!({ "path": path, "depth": { "type": "integer" } }),
+                    "List visible files and folders under a readable directory in this compartment (depth 1-8, default 3), or across readable folders with scope (own, common, agreements, all-readable). Gated as egress to this grant's destination.",
+                    json!({
+                        "path": path,
+                        "scope": { "type": "string", "enum": ["own", "common", "agreements", "all-readable"], "description": "list readable folders across this scope instead of a single path" },
+                        "depth": { "type": "integer" }
+                    }),
                     &[],
                     read_only_ann(),
                 ),
                 tool(
                     "search",
-                    "Bounded literal search. Without path, searches everything this grant may read: this compartment, common, and the folders active agreements open to it; scope (own, common, agreements, all-readable) narrows that. With path, searches that one folder only (\".\", \"work\", \"../common\", \"../<owner>/<agreement-folder>\"). Optional ignore_case and glob (exact, prefix*, or *suffix). Returns up to 40 snippets; each match has path (relative to the folder searched), compartment and compartment_path (relative to that compartment's folder). A hit is returned only if egress to this grant's destination is allowed for its file's origins; hits that may not go there are left out without a name or snippet.",
+                    "Bounded literal search. Without path, searches everything this grant may read: this compartment, common, and the folders active agreements open to it; scope (own, common, agreements, all-readable) narrows that. With path, searches that one folder only (\".\", \"work\", \"../common\", \"../<owner>/<agreement-folder>\"). Optional ignore_case and glob (exact, prefix*, or *suffix). Returns up to 40 snippets; each match has path (relative to the folder searched), read_path (pass directly to read), compartment and compartment_path (relative to that compartment's folder), and a 1-based line matching read's start_line. A hit is returned only if egress to this grant's destination is allowed for its file's origins; hits that may not go there are left out without a name or snippet.",
                     json!({
                         "path": { "type": "string", "description": "one folder to search, relative to this compartment or absolute; omit to search everything readable" },
                         "scope": { "type": "string", "enum": ["own", "common", "agreements", "all-readable"], "description": "which readable folders to search when path is omitted (default all-readable)" },
@@ -419,6 +461,29 @@ impl ExternalServer {
                     json!({}),
                     &[],
                     read_only_ann(),
+                ),
+                tool(
+                    "flag_knowledge",
+                    "Report a note or skill as wrong, stale, or missing to this compartment's curator (inbox/flags/). Requires [intake.flags] drop source on the compartment label; inherits grant provenance tags.",
+                    json!({
+                        "target": { "type": "string", "description": "note or skill path under knowledge/, or 'missing'" },
+                        "kind": { "type": "string", "enum": ["wrong", "stale", "missing"] },
+                        "what": { "type": "string", "maxLength": 8000 },
+                        "suggestion": { "type": "string", "maxLength": 8000 },
+                        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+                    }),
+                    &["target", "kind", "what"],
+                    local_write_ann(),
+                ),
+                tool(
+                    "propose_knowledge",
+                    "Propose a note or skill from this compartment's knowledge/ folder to be promoted to common (waits for the person's review). Checks the note's origin egress before proposing.",
+                    json!({
+                        "note": { "type": "string", "description": "path relative to knowledge/" },
+                        "why": { "type": "string", "maxLength": 500 }
+                    }),
+                    &["note", "why"],
+                    local_write_ann(),
                 ),
                 tool(
                     "decisions",
@@ -470,14 +535,17 @@ impl ExternalServer {
                 ),
                 tool(
                     "work_write",
-                    "Create or overwrite a UTF-8 file inside this compartment's work/ folder (max 256 KiB). Respects role write paths, refuses symlinks and dotfiles, inherits grant provenance tags, and writes audit records before modifying files.",
+                    "Create, overwrite, append, or perform a unique single-match replacement in a UTF-8 file inside this compartment's work/ folder (max 256 KiB). Respects role write paths, refuses symlinks and dotfiles, inherits grant provenance tags, and writes audit records before modifying files.",
                     json!({
                         "path": path,
-                        "content": { "type": "string", "maxLength": MAX_PERCEIVE_OUTPUT_BYTES },
+                        "content": { "type": "string", "maxLength": MAX_PERCEIVE_OUTPUT_BYTES, "description": "full file content, or text to append when append is true" },
                         "overwrite": { "type": "boolean" },
-                        "expected_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+                        "expected_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+                        "old_text": { "type": "string", "maxLength": MAX_PERCEIVE_OUTPUT_BYTES, "description": "exact text to replace (must occur exactly once)" },
+                        "new_text": { "type": "string", "maxLength": MAX_PERCEIVE_OUTPUT_BYTES, "description": "replacement text for old_text" },
+                        "append": { "type": "boolean", "description": "append content to the file instead of replacing it" }
                     }),
-                    &["path", "content"],
+                    &["path"],
                     local_write_ann(),
                 ),
                 tool(
@@ -552,10 +620,19 @@ impl ExternalServer {
                 ));
             }
         }
+        out.retain(|entry| entry["name"].as_str().is_some_and(|n| self.profile.allows(n)));
         Ok(Value::Array(out))
     }
 
-    fn call(&self, live: &Live, name: &str, a: &Value, lease: Option<&mut Option<Lease>>) -> Result<String, CptError> {
+    fn call(
+        &self,
+        live: &Live,
+        name: &str,
+        a: &Value,
+        lease: Option<&mut Option<Lease>>,
+        progress_token: Option<&Value>,
+        notify: &mut dyn FnMut(Value),
+    ) -> Result<String, CptError> {
         let (label, phase) = crate::expiry::of(&live.grant.root, &live.grant.compartment)?;
         if name == "scope_status" {
             if !matches!(phase, cpt_core::expiry::Phase::Open | cpt_core::expiry::Phase::Grace) {
@@ -566,6 +643,12 @@ impl ExternalServer {
             crate::expiry::allows(&label, phase, crate::expiry::Use::Tool(name))
                 .inspect_err(|_| live.recovery.set(Recovery::Phase))
                 .map_err(CptError::refused)?;
+            if !self.profile.allows(name) {
+                live.recovery.set(Recovery::Mode);
+                let msg = format!("profile '{}' does not expose tool '{name}'", self.profile.as_str());
+                let _ = self.audit(live, name, "external-tool", false, Some(&msg), json!({}));
+                return Err(CptError::refused(msg));
+            }
         }
         let s = |k: &str| a[k].as_str().ok_or_else(|| CptError::usage(format!("missing '{k}'")));
         let work_id = || briefing::work_id(a);
@@ -586,7 +669,7 @@ impl ExternalServer {
                     let _ = self.audit(live, "delegate", "delegate", false, Some(&msg), json!({}));
                     return Err(CptError::refused(msg));
                 }
-                self.delegate(live, a)
+                self.delegate(live, a, progress_token, notify)
             }
             "read"
             | "listen"
@@ -595,6 +678,8 @@ impl ExternalServer {
             | "inspect"
             | "definitions"
             | "knowledge_health"
+            | "flag_knowledge"
+            | "propose_knowledge"
             | "decisions"
             | "raise_issue"
             | "propose_decision"
@@ -622,7 +707,7 @@ impl ExternalServer {
                 }
                 match name {
                     "read" | "listen" => return self.perceive(live, name, s("path")?, a),
-                    "list" => self.list(live, a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
+                    "list" => self.list(live, a),
                     "search" => return self.search(live, a),
                     "inspect" => self.inspect(live, s("path")?),
                     "kit_overview" => {
@@ -656,6 +741,53 @@ impl ExternalServer {
                         )?;
                         self.audit(live, "knowledge_health", "read", true, None, json!({}))?;
                         Ok(pretty(&v))
+                    }
+                    "flag_knowledge" => {
+                        self.require_action(live, "flag_knowledge", "write")?;
+                        self.require_egress(live, "flag_knowledge", &Origin::new())?;
+                        let what = s("what")?;
+                        crate::name::text_check("what", what, 8_000)?;
+                        let opt = |k: &str| a[k].as_str().filter(|x| !x.is_empty());
+                        let suggestion = opt("suggestion");
+                        if let Some(sug) = suggestion {
+                            crate::name::text_check("suggestion", sug, 8_000)?;
+                        }
+                        crate::knowledge::flag_for(
+                            &live.grant.root,
+                            &live.grant.compartment,
+                            &format!("grant:{}", live.grant.id),
+                            &Self::actor(&live.grant),
+                            None,
+                            Some(&live.grant.id),
+                            Some(&live.grant.destination),
+                            s("target")?,
+                            s("kind")?,
+                            what,
+                            suggestion,
+                            opt("sha256"),
+                            crate::clock::now_unix(),
+                        )
+                    }
+                    "propose_knowledge" => {
+                        self.require_action(live, "propose_knowledge", "write")?;
+                        self.require_egress(live, "propose_knowledge", &Origin::new())?;
+                        let note = s("note")?;
+                        let why = s("why")?;
+                        crate::name::text_check("why", why, 500)?;
+                        let path = crate::knowledge::note_path(&live.grant.root, &live.grant.compartment, note)?;
+                        let note_origins = crate::origin::of_path(&live.grant.root, &path)?;
+                        self.require_egress(live, "propose_knowledge", &note_origins)?;
+                        // Audit-first, fail-closed: record before modifying proposals.
+                        self.audit(live, "propose_knowledge", "write", true, None, json!({ "note": note, "derived_from": note_origins }))?;
+                        crate::knowledge::propose(
+                            &live.grant.root,
+                            &self.state_dir,
+                            &live.grant.compartment,
+                            note,
+                            why,
+                            &Self::actor(&live.grant),
+                            crate::clock::now_unix(),
+                        )
                     }
                     "decisions" => self.decisions(live, a),
                     "raise_issue" => {
@@ -808,19 +940,28 @@ impl ExternalServer {
         // `delegate_allowed` says delegate can run now, not only that the mode permits
         // it; when it cannot, `delegate_reason` says why and what to change. A hold comes
         // last: what must be changed anyway is said while the hold stands.
-        let (delegate_llms, delegate_reason) = if g.mode.allows_delegate() {
-            self.delegate_status(live, g.role.as_deref())
-        } else {
+        let (delegate_llms, delegate_reason) = if !g.mode.allows_delegate() {
             (Vec::new(), Some(format!("this grant's mode ({}) does not allow delegate", g.mode.as_str())))
+        } else if !self.profile.allows("delegate") {
+            (Vec::new(), Some(format!("this server's profile ({}) does not expose delegate", self.profile.as_str())))
+        } else {
+            self.delegate_status(live, g.role.as_deref())
         };
         let delegate_reason = delegate_reason.or_else(|| held.as_ref().map(|_| format!("compartment '{}' is held (see held)", g.compartment)));
         let mut scope = json!({
-            "compartment":g.compartment,"destination":g.destination,"role":g.role,"mode":g.mode.as_str(),
+            "compartment":g.compartment,"destination":g.destination,"role":g.role,"mode":g.mode.as_str(),"profile":self.profile.as_str(),
             "phase":phase.as_str(),"held":held,"read_only_role":self.role_read_only(live)?,
             "expires_in_seconds":g.expires.saturating_sub(now),"direct_egress_allowed":egress.is_ok(),
             "delegate_allowed":delegate_reason.is_none(),"delegate_reason":delegate_reason
         });
-        if let Some(renewal) = g.renewal(now) {
+        if let Some(mut renewal) = g.renewal(now) {
+            if self.profile != Profile::Full {
+                if let Some(arr) = renewal.get_mut("preview_args").and_then(Value::as_array_mut) {
+                    let pos = arr.iter().position(|v| v == "--dry-run").unwrap_or(arr.len());
+                    arr.insert(pos, json!(self.profile.as_str()));
+                    arr.insert(pos, json!("--profile"));
+                }
+            }
             scope["renewal"] = renewal;
         }
         if !compact {
@@ -885,145 +1026,6 @@ impl ExternalServer {
         Ok(pretty(&plan.answer))
     }
 
-    fn delegate(&self, live: &Live, a: &Value) -> Result<String, String> {
-        let config = self.config_dir.as_deref().ok_or("cpt mcp --external needs its config dir")?;
-        let task = a["task"].as_str().ok_or("missing 'task'")?;
-        if task.trim().is_empty() || task.len() > MAX_DELEGATE_TASK_BYTES {
-            return Err(format!("task must be non-empty and at most {} KiB", MAX_DELEGATE_TASK_BYTES >> 10));
-        }
-        let me = &live.grant.compartment;
-        self.require_action(live, "delegate", "delegate")?;
-        let requested_role = a["role"].as_str().filter(|r| !r.is_empty());
-        let effective_role = match (&live.grant.role, requested_role) {
-            (Some(gr), Some(req)) if gr != req => {
-                let msg = format!("grant '{}' pins role '{gr}'; cannot delegate as '{req}'", live.grant.id);
-                let _ = self.audit(live, "delegate", "delegate", false, Some(&msg), json!({}));
-                return Err(msg);
-            }
-            (Some(gr), _) => Some(gr.as_str()),
-            (None, Some(req)) => {
-                if req.contains(':') {
-                    let msg = format!("invalid role {req:?}: use a role name defined in compartment '{me}'");
-                    let _ = self.audit(live, "delegate", "delegate", false, Some(&msg), json!({}));
-                    return Err(msg);
-                }
-                live.label.role(req)?;
-                Some(req)
-            }
-            (None, None) => None,
-        };
-        let requested_llm = a["llm"].as_str().filter(|l| !l.is_empty());
-        let (chosen_llm, adapter) = crate::ask::agent_for(&live.dir, config, requested_llm, effective_role).map_err(|e| e.to_string())?;
-        let exe = crate::ask::exe()?;
-        let timeout_secs = a["timeout_seconds"].as_u64().unwrap_or(300).clamp(10, 600);
-        let ext_ref = format!("external:{}", live.grant.id);
-        let tasks = vec![task.to_owned()];
-        let req = crate::ask::Request {
-            cpt_exe: &exe,
-            cwd: &live.dir,
-            llm: Some(&chosen_llm),
-            model: a["model"].as_str().filter(|s| !s.is_empty()),
-            effort: a["effort"].as_str().filter(|s| !s.is_empty()),
-            role: effective_role,
-            ext_ref: Some(&ext_ref),
-            carries: &[],
-            adapter: &*adapter,
-            resume: a["resume"].as_str().filter(|s| !s.is_empty()),
-            tasks: &tasks,
-            turn_timeout: Duration::from_secs(timeout_secs),
-            state_dir: Some(&self.state_dir),
-            peer_of: None,
-            delegated_by: None,
-            cancel: None,
-        };
-        let asked = crate::ask::ask_streaming(&req, None, &mut |_| {})?;
-        let turn = asked.turns.first();
-        let raw_answer = turn.map(|t| t.answer.as_str()).unwrap_or("");
-        let turn_error = turn.and_then(|t| t.error.clone());
-
-        // Everything of the turn that the session chose the words of leaves through one gate: the
-        // answer, the turn's error, and the paths and reasons in the facts (a file name or a
-        // refused path is text the session wrote). An answer alone is checked as it is.
-        let facts = &asked.facts;
-        let mut disclosed = raw_answer.to_owned();
-        if let Some(e) = &turn_error {
-            disclosed.push('\n');
-            disclosed.push_str(e);
-        }
-        if !(facts.written.is_empty() && facts.denied.is_empty() && facts.read_from_others.is_empty()) {
-            disclosed.push('\n');
-            disclosed.push_str(&json!({ "written": facts.written, "denied": facts.denied, "read_from_others": facts.read_from_others }).to_string());
-        }
-        // Outbound disclosure gate: origins first, then cpt's send filter.
-        let blocked_origins = external::check_origins_for_destination(&live.grant.root, me, &live.grant.destination, &asked.facts.derived_from)?;
-        let (answer_out, answer_withheld, withheld_reason, filter_verdict, findings) = if !blocked_origins.is_empty() {
-            (
-                Value::Null,
-                true,
-                Some(format!("answer carries data from {} which does not allow egress to '{}'", blocked_origins.join(", "), live.grant.destination)),
-                Value::Null,
-                json!([]),
-            )
-        } else {
-            let outcome = crate::filter::check(
-                &live.grant.root,
-                config,
-                &self.state_dir,
-                me,
-                "send",
-                disclosed.as_bytes(),
-                json!({ "tool": "external_delegate", "grant": live.grant.id, "destination": live.grant.destination, "run": asked.run }),
-            )?;
-            if outcome.verdict >= crate::filter::Verdict::Hold {
-                (Value::Null, true, Some(format!("answer withheld by send filter ({:?})", outcome.verdict)), json!(outcome.verdict), json!(outcome.findings))
-            } else {
-                (json!(raw_answer), false, None, json!(outcome.verdict), json!(outcome.findings))
-            }
-        };
-
-        // What is withheld is withheld whole: the error and the facts' paths go with the answer,
-        // and only how many there were, and whose information the turn took in, are said.
-        let (error_out, facts_out) = if answer_withheld {
-            (
-                Value::Null,
-                json!({
-                    "written": [], "denied": [], "read_from_others": [], "derived_from": facts.derived_from,
-                    "withheld": { "error": turn_error.is_some(), "written": facts.written.len(), "denied": facts.denied.len(), "read_from_others": facts.read_from_others.len() },
-                }),
-            )
-        } else {
-            (json!(turn_error), json!(facts))
-        };
-
-        self.audit(
-            live,
-            "delegate",
-            "delegate",
-            true,
-            withheld_reason.as_deref(),
-            json!({
-                "run": asked.run,
-                "llm": asked.llm,
-                "effective_role": effective_role,
-                "answer_withheld": answer_withheld,
-                "derived_from": asked.facts.derived_from,
-            }),
-        )?;
-
-        Ok(pretty(&json!({
-            "run": asked.run,
-            "llm": asked.llm,
-            "conversation": asked.conversation,
-            "error": error_out,
-            "answer": answer_out,
-            "answer_withheld": answer_withheld,
-            "withheld_reason": withheld_reason,
-            "filter_verdict": filter_verdict,
-            "findings": findings,
-            "facts": facts_out,
-        })))
-    }
-
     fn perceive(&self, live: &Live, name: &str, path: &str, args: &Value) -> Result<String, CptError> {
         let me = &live.grant.compartment;
         let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &live.dir)?;
@@ -1043,6 +1045,9 @@ impl ExternalServer {
         let pick = perceive::Pick::default();
         let acted = perceive::act(verb, Path::new(path), None, &live.dir, &who, &env, &pick)?;
         self.audit(live, name, "read", true, None, json!({ "path": target.path, "derived_from": origins }))?;
+        if name == "read" {
+            return super::format_read_output(&acted, args, MAX_PERCEIVE_OUTPUT_BYTES, true);
+        }
         let mut text = String::new();
         for p in &acted.results {
             let runs = if p.builtin { "on this machine" } else { "a connection the label allows" };
@@ -1052,9 +1057,6 @@ impl ExternalServer {
             text.push_str(&format!("[engine {} failed: {}]\n", f.engine, f.why));
         }
         let mut text = text.trim_end().to_owned();
-        if name == "read" {
-            return super::slice_output(&text, args, MAX_PERCEIVE_OUTPUT_BYTES);
-        }
         if text.len() > MAX_PERCEIVE_OUTPUT_BYTES {
             let mut cut = MAX_PERCEIVE_OUTPUT_BYTES;
             while !text.is_char_boundary(cut) {
@@ -1066,10 +1068,140 @@ impl ExternalServer {
         Ok(text)
     }
 
-    fn list(&self, live: &Live, path: &str, depth: u64) -> Result<String, String> {
+    fn list(&self, live: &Live, args: &Value) -> Result<String, String> {
         const MAX_ENTRIES: usize = 500;
         let me = &live.grant.compartment;
-        let depth = depth.clamp(1, 8) as usize;
+        let depth = args["depth"].as_u64().unwrap_or(3).clamp(1, 8) as usize;
+        let path_arg = match args.get("path") {
+            None | Some(Value::Null) => None,
+            Some(v) => v.as_str().map(str::to_owned).ok_or_else(|| format!("path must be a string; {}", super::search::EXAMPLE)).map(Some)?,
+        }
+        .filter(|p| !p.trim().is_empty());
+        let scope = super::search::parse_scope(args)?;
+        if path_arg.is_some() && scope.is_some() {
+            return Err(format!("give path or scope, not both; {}", super::search::EXAMPLE));
+        }
+        if let Some(scope) = scope {
+            self.require_egress(live, "list", &Origin::new())?;
+            let asked = std::cell::RefCell::new(std::collections::BTreeMap::<Origin, bool>::new());
+            let keep = |origins: &Origin| {
+                if let Some(ok) = asked.borrow().get(origins) {
+                    return *ok;
+                }
+                let ok = external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, origins).is_ok();
+                asked.borrow_mut().insert(origins.clone(), ok);
+                ok
+            };
+            let (folders, mut truncated) = super::search::readable_folders(&live.grant.root, me, scope, &keep)?;
+            let mut cache = crate::access::JudgeCache::load(&live.grant.root)?;
+            let index = crate::index::load(&live.grant.root)?;
+            let (mut sections, mut total_entries, mut skipped, mut hidden) = (Vec::new(), 0usize, 0usize, 0usize);
+            let mut listed_tags = Origin::new();
+            for (owner, folder) in folders {
+                if total_entries >= MAX_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                let Ok((top, d)) = cache.judge_walk(Some(me), &folder, &live.dir) else {
+                    skipped += 1;
+                    continue;
+                };
+                if !d.allowed || !top.path.is_dir() {
+                    skipped += 1;
+                    continue;
+                }
+                let top_compartment = top.location.compartment().cloned();
+                let expected_agreement = d.agreement.clone();
+                let same_scope =
+                    |v: &crate::locate::Resolved| v.location.root() == Some(live.grant.root.as_path()) && v.location.compartment() == top_compartment.as_ref();
+                let mut agreed = Origin::new();
+                if let (Some(agreement), Some(comp)) = (&d.agreement, top.location.compartment()) {
+                    agreed.insert(Source { owner: comp.clone(), agreement: agreement.clone() });
+                }
+                let mut entries = Vec::new();
+                let mut stack = vec![(top.path.clone(), 0usize)];
+                while let Some((dir, level)) = stack.pop() {
+                    let Ok(rd) = std::fs::read_dir(&dir) else { continue };
+                    let mut items: Vec<_> = rd.flatten().collect();
+                    items.sort_by_key(|e| std::cmp::Reverse(e.file_name()));
+                    for e in items {
+                        let name = e.file_name().to_string_lossy().into_owned();
+                        if name.starts_with('.') {
+                            continue;
+                        }
+                        let p = e.path();
+                        let Ok(meta) = std::fs::symlink_metadata(&p) else { continue };
+                        if meta.is_symlink() {
+                            continue;
+                        }
+                        let rpath = super::search::relative_from(&live.dir, &p);
+                        if meta.is_dir() {
+                            let Ok((v, dd)) = cache.judge_walk(Some(me), &p, &live.dir) else {
+                                skipped += 1;
+                                continue;
+                            };
+                            if !same_scope(&v) || !dd.allowed || dd.agreement != expected_agreement {
+                                skipped += 1;
+                                continue;
+                            }
+                            entries.push(format!("{rpath}/"));
+                            total_entries += 1;
+                            if level + 1 < depth {
+                                stack.push((p, level + 1));
+                            }
+                        } else if meta.is_file() {
+                            let Ok((v, fd)) = cache.judge(Some(me), cpt_adapter::Access::Read, &p, &live.dir) else {
+                                hidden += 1;
+                                continue;
+                            };
+                            if !same_scope(&v) || !fd.allowed || fd.agreement != expected_agreement {
+                                hidden += 1;
+                                continue;
+                            }
+                            let mut file_tags = agreed.clone();
+                            file_tags.extend(crate::origin::of_path_in(&index, &p)?);
+                            file_tags.retain(|s| &s.owner != me);
+                            if !keep(&file_tags) {
+                                // Anti-oracle: omit without naming or counting.
+                                continue;
+                            }
+                            listed_tags.extend(file_tags);
+                            entries.push(format!("{rpath}  ({} bytes)", meta.len()));
+                            total_entries += 1;
+                        }
+                        if total_entries >= MAX_ENTRIES {
+                            truncated = true;
+                            break;
+                        }
+                    }
+                    if total_entries >= MAX_ENTRIES {
+                        break;
+                    }
+                }
+                entries.sort();
+                let header = format!("[{owner}] {}:", super::search::relative_from(&live.dir, &top.path));
+                if entries.is_empty() {
+                    sections.push(format!("{header}\n(empty)"));
+                } else {
+                    sections.push(format!("{header}\n{}", entries.join("\n")));
+                }
+            }
+            drop(index);
+            self.require_egress(live, "list", &listed_tags)?;
+            self.audit(live, "list", "read", true, None, json!({ "derived_from": listed_tags }))?;
+            let mut text = if sections.is_empty() { "(no readable folders)".to_owned() } else { sections.join("\n\n") };
+            if truncated {
+                text.push_str(&format!("\n(stopped at {MAX_ENTRIES} entries: narrow scope or list a folder further down)"));
+            }
+            if skipped > 0 {
+                text.push_str(&format!("\n({skipped} folder(s) you may not read are left out)"));
+            }
+            if hidden > 0 {
+                text.push_str(&format!("\n({hidden} file(s) you may not read are left out)"));
+            }
+            return Ok(text);
+        }
+        let path = path_arg.as_deref().unwrap_or(".");
         let mut cache = crate::access::JudgeCache::load(&live.grant.root)?;
         let (top, d) = cache.judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &live.dir)?;
         if !d.allowed {
@@ -1201,13 +1333,25 @@ impl ExternalServer {
         if !crate::name::line_ok(raw_path, 4096) {
             return Err(CptError::usage("path must be a non-empty single line without control characters"));
         }
-        let content = args["content"].as_str().ok_or_else(|| CptError::usage("missing 'content'"))?;
-        if content.len() > MAX_PERCEIVE_OUTPUT_BYTES {
-            return Err(CptError::usage(format!("content exceeds {} KiB", MAX_PERCEIVE_OUTPUT_BYTES >> 10)));
-        }
-        let overwrite = match args.get("overwrite") {
+        let content_opt = match args.get("content") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str().ok_or_else(|| CptError::usage("content must be a string"))?),
+        };
+        let old_text_opt = match args.get("old_text") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str().ok_or_else(|| CptError::usage("old_text must be a string"))?),
+        };
+        let new_text_opt = match args.get("new_text") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_str().ok_or_else(|| CptError::usage("new_text must be a string"))?),
+        };
+        let append = match args.get("append") {
             None | Some(Value::Null) => false,
-            Some(v) => v.as_bool().ok_or_else(|| CptError::usage("overwrite must be a boolean"))?,
+            Some(v) => v.as_bool().ok_or_else(|| CptError::usage("append must be a boolean"))?,
+        };
+        let overwrite_explicit = match args.get("overwrite") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_bool().ok_or_else(|| CptError::usage("overwrite must be a boolean"))?),
         };
         let expected_sha256 = match args.get("expected_sha256") {
             None | Some(Value::Null) => None,
@@ -1217,9 +1361,52 @@ impl ExternalServer {
                 Some(h)
             }
         };
-        if expected_sha256.is_some() && !overwrite {
-            return Err(CptError::usage("expected_sha256 requires overwrite: true"));
+
+        enum WriteMode<'a> {
+            Replace { content: &'a str, overwrite: bool },
+            Edit { old_text: &'a str, new_text: &'a str },
+            Append { content: &'a str },
         }
+
+        let has_edit = old_text_opt.is_some() || new_text_opt.is_some();
+        let mode = if has_edit {
+            if content_opt.is_some() || append {
+                return Err(CptError::usage("use either old_text/new_text, append+content, or content alone"));
+            }
+            if overwrite_explicit == Some(false) {
+                return Err(CptError::usage("old_text/new_text edits modify an existing file and cannot use overwrite: false"));
+            }
+            let (Some(old_text), Some(new_text)) = (old_text_opt, new_text_opt) else {
+                return Err(CptError::usage("old_text and new_text must both be provided for partial edit"));
+            };
+            if old_text.is_empty() || old_text.len() > MAX_PERCEIVE_OUTPUT_BYTES || new_text.len() > MAX_PERCEIVE_OUTPUT_BYTES {
+                return Err(CptError::usage(format!(
+                    "old_text must be non-empty and old_text/new_text must each be at most {} KiB",
+                    MAX_PERCEIVE_OUTPUT_BYTES >> 10
+                )));
+            }
+            WriteMode::Edit { old_text, new_text }
+        } else if append {
+            let content = content_opt.ok_or_else(|| CptError::usage("append requires 'content'"))?;
+            if content.len() > MAX_PERCEIVE_OUTPUT_BYTES {
+                return Err(CptError::usage(format!("content exceeds {} KiB", MAX_PERCEIVE_OUTPUT_BYTES >> 10)));
+            }
+            if overwrite_explicit == Some(false) {
+                return Err(CptError::usage("append cannot be combined with overwrite: false"));
+            }
+            WriteMode::Append { content }
+        } else {
+            let content = content_opt.ok_or_else(|| CptError::usage("missing 'content'"))?;
+            if content.len() > MAX_PERCEIVE_OUTPUT_BYTES {
+                return Err(CptError::usage(format!("content exceeds {} KiB", MAX_PERCEIVE_OUTPUT_BYTES >> 10)));
+            }
+            let overwrite = overwrite_explicit.unwrap_or(false);
+            if expected_sha256.is_some() && !overwrite {
+                return Err(CptError::usage("expected_sha256 requires overwrite: true"));
+            }
+            WriteMode::Replace { content, overwrite }
+        };
+
         let me = &live.grant.compartment;
         let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Write, Path::new(raw_path), &live.dir)?;
         if !d.allowed || target.location.root() != Some(live.grant.root.as_path()) || target.location.compartment() != Some(me) {
@@ -1260,46 +1447,125 @@ impl ExternalServer {
         let lock_key = crate::audit::sha256_hex(json!([me.as_str(), rel_work.to_string_lossy().replace('\\', "/")]).to_string().as_bytes());
         let _lock = crate::platform::lock_file(&lock_dir.join(lock_key))?;
         let mut origins = crate::origin::of_session(&live.grant.root, &format!("grant:{}", live.grant.id))?;
-        match std::fs::symlink_metadata(&target.path) {
+        let read_existing_utf8 = |path: &Path| -> Result<(String, String), CptError> {
+            let file = crate::platform::open_in_place(path).map_err(|e| CptError::refused(format!("cannot read existing file: {e}")))?;
+            if !file.metadata().is_ok_and(|m| m.is_file()) {
+                return Err(CptError::refused("work_write refuses to write over a symlink or directory"));
+            }
+            let bytes = cpt_client::files::read_at_most(file, MAX_PERCEIVE_OUTPUT_BYTES as u64)
+                .map_err(|e| CptError::refused(format!("cannot read existing file within {} KiB: {e}", MAX_PERCEIVE_OUTPUT_BYTES >> 10)))?;
+            let text = String::from_utf8(bytes).map_err(|_| CptError::refused("existing file is not valid UTF-8"))?;
+            let hash = crate::audit::sha256_hex(text.as_bytes());
+            Ok((text, hash))
+        };
+
+        let (final_bytes, do_overwrite, mode_name) = match std::fs::symlink_metadata(&target.path) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() || !meta.is_file() {
                     let msg = "work_write refuses to write over a symlink or directory";
                     let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
                     return Err(CptError::refused(msg));
                 }
-                if !overwrite {
-                    let msg = "file already exists; pass overwrite: true to replace it";
-                    let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
-                    return Err(CptError::refused(msg));
-                }
                 let existing_origins = crate::origin::of_path(&live.grant.root, &target.path)?;
                 self.require_egress(live, "work_write", &existing_origins)?;
-                if let Some(expected) = expected_sha256 {
-                    let mut file = crate::platform::open_in_place(&target.path).map_err(|e| CptError::refused(format!("cannot verify existing file: {e}")))?;
-                    if !file.metadata().is_ok_and(|m| m.is_file()) {
-                        let msg = "work_write refuses to write over a symlink or directory";
-                        let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
-                        return Err(CptError::refused(msg));
+                origins.extend(existing_origins);
+                match mode {
+                    WriteMode::Replace { content, overwrite } => {
+                        if !overwrite {
+                            let msg = "file already exists; pass overwrite: true to replace it";
+                            let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                            return Err(CptError::refused(msg));
+                        }
+                        if let Some(expected) = expected_sha256 {
+                            let mut file =
+                                crate::platform::open_in_place(&target.path).map_err(|e| CptError::refused(format!("cannot verify existing file: {e}")))?;
+                            if !file.metadata().is_ok_and(|m| m.is_file()) {
+                                let msg = "work_write refuses to write over a symlink or directory";
+                                let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                                return Err(CptError::refused(msg));
+                            }
+                            let mut hasher = cpt_client::Sha256::new();
+                            std::io::copy(&mut file, &mut hasher).map_err(|e| CptError::refused(format!("cannot verify existing file: {e}")))?;
+                            if hasher.finish_hex() != expected {
+                                let msg = "existing file sha256 does not match expected_sha256";
+                                let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                                return Err(CptError::refused(msg));
+                            }
+                        }
+                        (content.to_owned(), true, "write")
                     }
-                    let mut hasher = cpt_client::Sha256::new();
-                    std::io::copy(&mut file, &mut hasher).map_err(|e| CptError::refused(format!("cannot verify existing file: {e}")))?;
-                    if hasher.finish_hex() != expected {
-                        let msg = "existing file sha256 does not match expected_sha256";
-                        let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
-                        return Err(CptError::refused(msg));
+                    WriteMode::Edit { old_text, new_text } => {
+                        let (existing, hash) = read_existing_utf8(&target.path)?;
+                        if let Some(expected) = expected_sha256 {
+                            if hash != expected {
+                                let msg = "existing file sha256 does not match expected_sha256";
+                                let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                                return Err(CptError::refused(msg));
+                            }
+                        }
+                        let mut matches = existing.match_indices(old_text);
+                        let Some((start, _)) = matches.next() else {
+                            let msg = "old_text was not found in file";
+                            let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                            return Err(CptError::refused(msg));
+                        };
+                        if matches.next().is_some() {
+                            let msg = "old_text matches multiple locations; provide more context for a unique match";
+                            let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                            return Err(CptError::refused(msg));
+                        }
+                        let new_len = existing.len() - old_text.len() + new_text.len();
+                        if new_len > MAX_PERCEIVE_OUTPUT_BYTES {
+                            let msg = format!("resulting file exceeds {} KiB", MAX_PERCEIVE_OUTPUT_BYTES >> 10);
+                            let _ = self.audit(live, "work_write", "write", false, Some(&msg), json!({ "path": target.path }));
+                            return Err(CptError::refused(msg));
+                        }
+                        let mut updated = String::with_capacity(new_len);
+                        updated.push_str(&existing[..start]);
+                        updated.push_str(new_text);
+                        updated.push_str(&existing[start + old_text.len()..]);
+                        (updated, true, "edit")
+                    }
+                    WriteMode::Append { content } => {
+                        let (existing, hash) = read_existing_utf8(&target.path)?;
+                        if let Some(expected) = expected_sha256 {
+                            if hash != expected {
+                                let msg = "existing file sha256 does not match expected_sha256";
+                                let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                                return Err(CptError::refused(msg));
+                            }
+                        }
+                        let new_len = existing.len() + content.len();
+                        if new_len > MAX_PERCEIVE_OUTPUT_BYTES {
+                            let msg = format!("resulting file exceeds {} KiB", MAX_PERCEIVE_OUTPUT_BYTES >> 10);
+                            let _ = self.audit(live, "work_write", "write", false, Some(&msg), json!({ "path": target.path }));
+                            return Err(CptError::refused(msg));
+                        }
+                        let mut updated = String::with_capacity(new_len);
+                        updated.push_str(&existing);
+                        updated.push_str(content);
+                        (updated, true, "append")
                     }
                 }
-                origins.extend(existing_origins);
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 if expected_sha256.is_some() {
                     return Err(CptError::refused("expected_sha256 requires an existing file"));
                 }
+                match mode {
+                    WriteMode::Replace { content, overwrite } => (content.to_owned(), overwrite, "write"),
+                    WriteMode::Append { content } => (content.to_owned(), false, "append"),
+                    WriteMode::Edit { .. } => {
+                        let msg = "cannot apply old_text/new_text edit: file does not exist";
+                        let _ = self.audit(live, "work_write", "write", false, Some(msg), json!({ "path": target.path }));
+                        return Err(CptError::refused(msg));
+                    }
+                }
             }
             Err(e) => return Err(CptError::from(cpt_client::files::failed("inspect", &target.path)(e))),
-        }
+        };
         origins.retain(|s| &s.owner != me);
-        let sha256 = crate::audit::sha256_hex(content.as_bytes());
+        let sha256 = crate::audit::sha256_hex(final_bytes.as_bytes());
         self.audit(
             live,
             "work_write",
@@ -1309,18 +1575,20 @@ impl ExternalServer {
             json!({
                 "path": target.path,
                 "content_sha256": sha256,
-                "bytes": content.len(),
-                "overwrite": overwrite,
+                "bytes": final_bytes.len(),
+                "overwrite": do_overwrite,
+                "mode": mode_name,
                 "derived_from": origins,
             }),
         )?;
-        crate::platform::write_work_file(&live.grant.root, &work_dir, &target.path, content.as_bytes(), overwrite)
+        crate::platform::write_work_file(&live.grant.root, &work_dir, &target.path, final_bytes.as_bytes(), do_overwrite)
             .map_err(cpt_client::files::failed("write", &target.path))?;
         let rel = target.path.strip_prefix(&live.dir).unwrap_or(&target.path).to_string_lossy().replace('\\', "/");
         Ok(pretty(&json!({
             "path": rel,
-            "bytes": content.len(),
+            "bytes": final_bytes.len(),
             "sha256": sha256,
+            "mode": mode_name,
             "derived_from": origins,
         })))
     }
@@ -1516,10 +1784,10 @@ impl ExternalServer {
 
     /// Answer one JSON-RPC message; `None` for notifications.
     pub fn handle(&self, msg: &Value) -> Option<Value> {
-        self.dispatch(msg, None)
+        self.dispatch(msg, None, &mut |_| {})
     }
 
-    fn dispatch(&self, msg: &Value, lease: Option<&mut Option<Lease>>) -> Option<Value> {
+    fn dispatch(&self, msg: &Value, lease: Option<&mut Option<Lease>>, notify: &mut dyn FnMut(Value)) -> Option<Value> {
         let id = msg.get("id")?.clone();
         let is_modern = match cpt_adapter::mcp::validate_modern_meta(msg) {
             Ok(m) => m,
@@ -1530,7 +1798,7 @@ impl ExternalServer {
                 Ok(_) => Ok(json!({
                     "protocolVersion": msg["params"]["protocolVersion"].as_str().unwrap_or(cpt_adapter::mcp::MCP_PROTOCOL_VERSION),
                     "capabilities": {
-                        "tools": {},
+                        "tools": { "listChanged": true },
                         "resources": {},
                         "experimental": { cpt_adapter::mcp::MCP_SKILLS_EXTENSION: {} },
                     },
@@ -1552,7 +1820,7 @@ impl ExternalServer {
                                 "supportedVersions": [cpt_adapter::mcp::MCP_MODERN_PROTOCOL_VERSION],
                                 "instructions": self.instructions(),
                                 "capabilities": {
-                                    "tools": {},
+                                    "tools": { "listChanged": true },
                                     "resources": {},
                                     "extensions": { cpt_adapter::mcp::MCP_SKILLS_EXTENSION: {} },
                                 },
@@ -1647,6 +1915,7 @@ impl ExternalServer {
             "tools/call" => {
                 let name = msg["params"]["name"].as_str().unwrap_or("");
                 let args = &msg["params"]["arguments"];
+                let progress_tok = delegate::progress_token(msg);
                 let who = || {
                     let g = self.live().ok()?.grant;
                     Some((g.root, json!({ "grant": g.id, "destination": g.destination, "compartment": g.compartment, "role": g.role })))
@@ -1654,7 +1923,7 @@ impl ExternalServer {
                 let mut recovery = None;
                 let r = super::guarded(name, who, || {
                     let live = self.live().inspect_err(|_| recovery = Some(Recovery::Unavailable.details(None)))?;
-                    self.call(&live, name, args, lease).map_err(|error| {
+                    self.call(&live, name, args, lease, progress_tok.as_ref(), notify).map_err(|error| {
                         recovery = Some(self.recovery(&live, name, args));
                         match live.recovery.get() {
                             Recovery::Held | Recovery::ReadOnly | Recovery::Egress => CptError::refused(error.message),
@@ -1680,9 +1949,17 @@ impl ExternalServer {
 
     /// Serve an external MCP client on stdio, one JSON-RPC message per line.
     pub fn serve(&self) -> Result<(), String> {
+        struct Shutdown<'a>(&'a delegate::DelegateJobs);
+        impl Drop for Shutdown<'_> {
+            fn drop(&mut self) {
+                self.0.shutdown();
+            }
+        }
+        let _shutdown = Shutdown(&self.jobs);
         let mut input = crate::stdio_rpc::Reader::stdin();
         let mut out = std::io::stdout().lock();
         let mut lease: Option<Lease> = None;
+        let mut last_shape: Option<(external::Mode, Option<String>)> = self.live().ok().map(|l| (l.grant.mode, l.grant.role));
         loop {
             let incoming = match &lease {
                 Some(active) => input.next(active.until.min(std::time::Instant::now() + Duration::from_secs(5))),
@@ -1706,12 +1983,23 @@ impl ExternalServer {
             if line.trim().is_empty() {
                 continue;
             }
+            let mut emit = |note: Value| {
+                let _ = writeln!(out, "{note}").and_then(|_| out.flush());
+            };
             let reply = match cpt_adapter::mcp::message(line.as_bytes()) {
                 Ok(msg) => {
                     if msg["method"] == "initialize" {
                         lease = None;
                     }
-                    self.dispatch(&msg, Some(&mut lease))
+                    let reply = self.dispatch(&msg, Some(&mut lease), &mut emit);
+                    if let Ok(fresh) = self.live() {
+                        let shape = (fresh.grant.mode, fresh.grant.role);
+                        if last_shape.as_ref().is_some_and(|prev| prev != &shape) {
+                            emit(json!({ "jsonrpc": "2.0", "method": "notifications/tools/list_changed" }));
+                        }
+                        last_shape = Some(shape);
+                    }
+                    reply
                 }
                 Err(unclassified) => {
                     Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": unclassified.code(), "message": unclassified.to_string() } }))

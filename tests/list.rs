@@ -155,7 +155,7 @@ fn search_is_literal_bounded_and_stays_in_the_launch_compartment() {
     let result = |v: Value| serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(
         result(call(".", "foo()"))["matches"],
-        json!([{"path":"file.rs","compartment":"own","compartment_path":"file.rs","line":2,"text":"fn foo() {}"}])
+        json!([{"path":"file.rs","read_path":"file.rs","compartment":"own","compartment_path":"file.rs","line":2,"text":"fn foo() {}"}])
     );
     for path in ["../other", "..", ".hidden", "nested", "alias"] {
         assert_eq!(call(path, "foo")["result"]["isError"], true, "{path}");
@@ -174,7 +174,7 @@ fn search_is_literal_bounded_and_stays_in_the_launch_compartment() {
                     "params":{"name":"search","arguments":{"path":"../common","query":"shared term","ignore_case":true,"glob":"*.md"}}}))
                 .unwrap()
         )["matches"],
-        json!([{"path":"ref.md","compartment":"common","compartment_path":"ref.md","line":1,"text":"Shared Term"}])
+        json!([{"path":"ref.md","read_path":"../common/ref.md","compartment":"common","compartment_path":"ref.md","line":1,"text":"Shared Term"}])
     );
     // Without path: own, common, and the folder an agreement opens, each hit
     // naming its compartment; the rest of the owner's compartment stays out.
@@ -198,7 +198,22 @@ fn search_is_literal_bounded_and_stays_in_the_launch_compartment() {
     w(&root.join(cpt::AGREEMENTS_FILE), "[[agreement]]\nid = \"nda-nested\"\nowner = \"own-nested\"\nreader = \"own\"\npath = \"share\"\n");
     w(&cwd.join("nested/share/note.md"), "Nested Term\n");
     let r = result(call_args(json!({ "query": "Nested Term" })));
-    assert_eq!(r["matches"], json!([{"path":"note.md","compartment":"own-nested","compartment_path":"share/note.md","line":1,"text":"Nested Term"}]), "{r}");
+    assert_eq!(
+        r["matches"],
+        json!([{"path":"note.md","read_path":"nested/share/note.md","compartment":"own-nested","compartment_path":"share/note.md","line":1,"text":"Nested Term"}]),
+        "{r}"
+    );
+    // list with scope lists own, common, and active agreement folders with read-ready relative paths.
+    let list_res = server.handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list","arguments":{"scope":"all-readable"}}})).unwrap();
+    assert_eq!(list_res["result"]["isError"], false, "{list_res}");
+    let list_text = list_res["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(list_text.contains("[own]") && list_text.contains("[common] ../common:") && list_text.contains("../common/ref.md"), "{list_text}");
+    assert!(list_text.contains("[own-nested] nested/share:") && list_text.contains("nested/share/note.md"), "{list_text}");
+    assert!(!list_text.contains("other/secret.md"), "{list_text}");
+    // path and scope together are refused.
+    let bad_list =
+        server.handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list","arguments":{"path":".","scope":"own"}}})).unwrap();
+    assert_eq!(bad_list["result"]["isError"], true, "{bad_list}");
     // A path that is not readable, and path with scope, say how to write one.
     for args in [
         json!({ "path": "../other", "query": "foo" }),

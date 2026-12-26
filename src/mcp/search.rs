@@ -39,6 +39,48 @@ pub(super) enum Scope {
     AllReadable,
 }
 
+/// Parse an optional `scope` argument shared by `search` and `list`.
+pub(super) fn parse_scope(a: &Value) -> Result<Option<Scope>, String> {
+    match a.get("scope") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_str() {
+            Some("own") => Ok(Some(Scope::Own)),
+            Some("common") => Ok(Some(Scope::Common)),
+            Some("agreements") => Ok(Some(Scope::Agreements)),
+            Some("all-readable") => Ok(Some(Scope::AllReadable)),
+            Some(other) => Err(format!("unknown scope {other:?}; {EXAMPLE}")),
+            None => Err(format!("scope must be a string; {EXAMPLE}")),
+        },
+    }
+}
+
+/// Compute a `/`-normalized relative path from `base` (the caller's own compartment folder)
+/// to `target` without leaking host absolute paths.
+pub(super) fn relative_from(base: &Path, target: &Path) -> String {
+    use std::path::Component;
+    let base_parts: Vec<Component<'_>> = base.components().collect();
+    let target_parts: Vec<Component<'_>> = target.components().collect();
+    let mut common = 0;
+    while common < base_parts.len() && common < target_parts.len() && base_parts[common] == target_parts[common] {
+        common += 1;
+    }
+    if common == 0 {
+        return target.to_string_lossy().replace('\\', "/");
+    }
+    let mut out = Vec::new();
+    for _ in common..base_parts.len() {
+        out.push("..".to_owned());
+    }
+    for part in &target_parts[common..] {
+        out.push(part.as_os_str().to_string_lossy().into_owned());
+    }
+    if out.is_empty() {
+        ".".to_owned()
+    } else {
+        out.join("/")
+    }
+}
+
 pub(super) struct Arguments {
     pub path: Option<String>,
     pub scope: Option<Scope>,
@@ -54,14 +96,7 @@ pub(super) fn arguments(a: &Value) -> Result<Arguments, String> {
         Some(v) => v.as_str().map(|s| Some(s.to_owned())).ok_or_else(|| format!("{k} must be a string; {EXAMPLE}")),
     };
     let path = text("path")?.filter(|p| !p.trim().is_empty());
-    let scope = match text("scope")?.as_deref() {
-        None => None,
-        Some("own") => Some(Scope::Own),
-        Some("common") => Some(Scope::Common),
-        Some("agreements") => Some(Scope::Agreements),
-        Some("all-readable") => Some(Scope::AllReadable),
-        Some(other) => return Err(format!("unknown scope {other:?}; {EXAMPLE}")),
-    };
+    let scope = parse_scope(a)?;
     if path.is_some() && scope.is_some() {
         return Err(format!("give path or scope, not both; {EXAMPLE}"));
     }
@@ -178,11 +213,13 @@ pub(super) fn search(
     let prepared = Prepared::new(args)?;
     let mut budget = Budget::new();
     let mut cache = access::JudgeCache::load(root)?;
+    let own_dir = crate::run::compartments(root)?.into_iter().find(|(id, _)| id == me).map(|(_, d)| d).unwrap_or_else(|| cwd.to_path_buf());
     if let Some(path) = &args.path {
-        let out = search_one(root, cwd, me, run, grant, Path::new(path), &prepared, &mut budget, &mut cache, &|_| true, true).map_err(|e| match e {
-            Refused::Folder => format!("search requires a visible path in your own compartment, common, or an active agreement; {EXAMPLE}"),
-            Refused::Other(e) => e,
-        })?;
+        let out =
+            search_one(root, cwd, &own_dir, me, run, grant, Path::new(path), &prepared, &mut budget, &mut cache, &|_| true, true).map_err(|e| match e {
+                Refused::Folder => format!("search requires a visible path in your own compartment, common, or an active agreement; {EXAMPLE}"),
+                Refused::Other(e) => e,
+            })?;
         let mut tags = out.scope_tags;
         tags.extend(out.hit_tags);
         return Ok((result(out.hits, out.truncated, out.skipped), tags));
@@ -192,12 +229,12 @@ pub(super) fn search(
     let mut skipped = 0;
     let mut tags = origin::Origin::new();
     let mut searched = 0;
-    for folder in &folders {
+    for (_, folder) in &folders {
         if budget.answer_full() || budget.entries == 0 {
             truncated = true;
             break;
         }
-        match search_one(root, cwd, me, run, grant, folder, &prepared, &mut budget, &mut cache, keep, false) {
+        match search_one(root, cwd, &own_dir, me, run, grant, folder, &prepared, &mut budget, &mut cache, keep, false) {
             Ok(out) => {
                 searched += 1;
                 hits.extend(out.hits);
@@ -227,12 +264,12 @@ fn result(hits: Vec<Value>, truncated: bool, skipped: usize) -> String {
 /// agreement whose owner `keep` refuses is left out before anything of it is
 /// read, so neither its files nor their number show in the answer. The second
 /// value says folders past the cap were left out.
-fn readable_folders(
+pub(super) fn readable_folders(
     root: &Path,
     me: &crate::label::CompartmentId,
     scope: Scope,
     keep: &dyn Fn(&origin::Origin) -> bool,
-) -> Result<(Vec<PathBuf>, bool), String> {
+) -> Result<(Vec<(crate::label::CompartmentId, PathBuf)>, bool), String> {
     let compartments = crate::run::compartments(root)?;
     let dir_of = |id: &crate::label::CompartmentId| compartments.iter().find(|(c, _)| c == id).map(|(_, d)| d.clone());
     let mut folders: Vec<(crate::label::CompartmentId, PathBuf)> = Vec::new();
@@ -274,7 +311,7 @@ fn readable_folders(
     }
     let truncated = folders.len() > MAX_SCOPES;
     folders.truncate(MAX_SCOPES);
-    Ok((folders.into_iter().map(|(_, folder)| folder).collect(), truncated))
+    Ok((folders, truncated))
 }
 
 /// Search one folder. `explicit` says the caller named it: it is then refused
@@ -287,6 +324,7 @@ fn readable_folders(
 fn search_one(
     root: &Path,
     cwd: &Path,
+    own_dir: &Path,
     me: &crate::label::CompartmentId,
     run: Option<&str>,
     grant: Option<&str>,
@@ -479,9 +517,11 @@ fn search_one(
                 let start = line[..pos].char_indices().rev().nth(79).map_or(0, |(i, _)| i);
                 line[start..].chars().take(360).collect::<String>()
             };
-            let in_compartment = label_dir.as_ref().and_then(|d| p.strip_prefix(d).ok()).map_or_else(|| rel.clone(), |r| r.to_string_lossy().into_owned());
+            let in_compartment =
+                label_dir.as_ref().and_then(|d| p.strip_prefix(d).ok()).map_or_else(|| rel.replace('\\', "/"), |r| r.to_string_lossy().replace('\\', "/"));
             found.push(json!({
-                "path": rel,
+                "path": rel.replace('\\', "/"),
+                "read_path": relative_from(own_dir, &p),
                 "compartment": top_compartment,
                 "compartment_path": in_compartment,
                 "line": i + 1,

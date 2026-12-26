@@ -38,6 +38,9 @@
     "mode": {
       "enum": ["tools", "delegate", "both"]
     },
+    "profile": {
+      "enum": ["full", "read", "work", "minimal"]
+    },
     "root": {
       "type": "string"
     },
