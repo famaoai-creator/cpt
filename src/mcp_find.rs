@@ -353,7 +353,11 @@ fn servers_of(cfg: &McpConfig, file: &Path, project: Option<&str>, m: &Value, ou
 }
 
 fn config_file(p: &Path, format: Format) -> Option<Value> {
-    let text = std::fs::read_to_string(p).ok()?;
+    // A project file can be supplied by a checkout. Bound it before parsing.
+    if !p.is_file() {
+        return None;
+    }
+    let text = cpt_client::files::read_text_at_most(p, 16 << 20).ok()?;
     match format {
         Format::Json => serde_json::from_str(&text).ok(),
         Format::Toml => serde_json::to_value(toml::from_str::<toml::Table>(&text).ok()?).ok(),

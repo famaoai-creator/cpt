@@ -42,6 +42,42 @@ fn need_person(c: &Console) -> Result<(), String> {
     Ok(())
 }
 
+// The page can select names and return a preview hash, never supply TOML or CLI flags.
+fn connector_args(b: &Value) -> Result<Vec<&str>, String> {
+    let id = b["compartment"].as_str().filter(|n| cpt_client::name::ok(n)).ok_or("invalid compartment")?;
+    let action = b["action"].as_str().ok_or("missing connector action")?;
+    let mut args = vec!["connectors", action, id];
+    match action {
+        "doctor" => {
+            if b["hosted"] == true {
+                args.push("--hosted");
+            }
+        }
+        "setup" | "remove" => {
+            let names = b["names"].as_array().filter(|a| (1..=32).contains(&a.len())).ok_or("select 1 to 32 connectors")?;
+            for name in names {
+                args.push(name.as_str().filter(|n| !n.starts_with('-') && cpt_client::name::line_ok(n, 128)).ok_or("invalid connector")?);
+            }
+            if let Some(pin) = b.get("plan") {
+                args.extend(["--apply", pin.as_str().filter(|v| cpt_client::is_sha256(v)).ok_or("invalid plan")?]);
+            }
+        }
+        _ => return Err("invalid connector action".into()),
+    }
+    Ok(args)
+}
+
+pub fn connector_setup(c: &Console, b: &Value) -> Result<Value, String> {
+    let token = c.source.person.as_deref().ok_or("start the console at a terminal to manage connectors")?;
+    let args = connector_args(b)?;
+    c.source
+        .client(None)
+        .env(cpt_client::env::CONSOLE_GRANT, token)
+        .call_bounded(&args, "cpt.connector-setup/1", 4 << 20)
+        .map(|a| a.value)
+        .map_err(|e| e.message)
+}
+
 /// Change, add or remove an LLM contract of connections.toml:
 /// `{name, agent?, model?, models?, effort?, remove?}` or `{add: "<a cpt llms entry>"}`.
 /// cpt merges the change into the file as it is under its lock (`cpt config put` of the
@@ -249,6 +285,21 @@ pub fn label_edit(b: &Value, was: &str) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connector_selection_is_data_not_options() {
+        let mut body = json!({"action":"setup","compartment":"team","names":["docs","chatgpt:calendar"]});
+        assert_eq!(connector_args(&body).unwrap(), ["connectors", "setup", "team", "docs", "chatgpt:calendar"]);
+        body["plan"] = json!("a".repeat(64));
+        assert_eq!(connector_args(&body).unwrap()[5], "--apply");
+        body["names"] = json!(["--apply"]);
+        assert!(connector_args(&body).is_err());
+        body["action"] = json!("doctor");
+        body["hosted"] = json!(true);
+        assert_eq!(connector_args(&body).unwrap(), ["connectors", "doctor", "team", "--hosted"]);
+        body["action"] = json!("detect");
+        assert!(connector_args(&body).is_err());
+    }
 
     #[test]
     fn the_edit_form_of_the_settings_changes() {

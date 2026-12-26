@@ -27,7 +27,7 @@
 ```text
 act            agenda         agents         agreement      ask            audit
 autonomy       caller         capture-audio  capture-camera capture-window channel
-check          config         connections    console        context        cost
+check          config         connections    connectors     console        context        cost
 decisions      def            dialog         do             document       engines
 ext            filter         gate           guide          help           hold
 intake         kit            knowledge      label          llms           loop
@@ -68,6 +68,8 @@ work
 
 `cpt ask` と `cpt run` の `--role read-only:<compartment>:<role>` は、指定した所属と読み取り専用の役割を起動時に検査します。書き込み・接続先（LLM を除く）・機器には空のリスト、シェルとサブエージェントには false の明示が必要です。CPT から MCP サーバーは渡しません。起動記録にこの制限を残し、途中で役割の権限が広がってもフックはファイルの読み取り以外を拒否します。通常の `--role <role>` の動作は変わりません。ロール名にコロンは使えないため、未対応の版では役割が見つからず起動に失敗します。
 
+`cpt connectors discover|status|doctor <compartment>` と `cpt connectors setup|add|repair|sync|remove <compartment> <name>... [--apply <plan>]` は [cpt.connector-setup/1](../schemas/cpt.connector-setup-1.schema.json) を返します。discover と doctor の `--hosted` はサインイン先に一覧を問い合わせます。`connected: null` は未確認です。適用には同じ選択のプレビューで得た plan が必要です。詳しくは[接続設定](reference/connections.md)を参照してください。
+
 <!-- core-surface-flags:begin -->
 ```text
 act            --args --ext --reason --tool
@@ -78,6 +80,7 @@ autonomy       --advice --compartment --daily --hours --irreversible --key --liv
 capture-audio  --after-window --authorization --file --invocation --to --track --watch --window
 capture-camera --device --minutes --seconds --video --window
 capture-window --window
+connectors     --apply --hosted
 console        --hours --pid
 cost           --by
 def            --type

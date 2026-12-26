@@ -2,8 +2,14 @@
 
 use crate::*;
 
+mod setup;
+
 /// `cpt connectors`: the MCP servers the LLMs on this machine are connected to.
 pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -> Result<ExitCode, CptError> {
+    if let [action @ ("setup" | "add" | "remove" | "status" | "doctor" | "repair" | "sync" | "discover"), compartment, args @ ..] = rest {
+        operator_program("cpt connectors setup", env_session)?;
+        return setup::run(action, compartment, args, cwd);
+    }
     let home = cpt_client::env::home().ok_or("HOME is not set")?;
     let config = config_folder()?;
     let defined = cpt::connect::Connections::load(&config)?;
@@ -86,7 +92,7 @@ pub(crate) fn connectors_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Pat
                 .map(|k| {
                     let allowed = label.iter().any(|a| cpt::label::covers(a, &k.allow));
                     json!({ "connector": k.name, "allow_name": k.allow, "connected": k.connected, "allowed_here": allowed,
-                            "usable_here": allowed && llm_ok,
+                            "usable_here": k.connected && allowed && llm_ok,
                             "missing": if allowed && !llm_ok { json!([llm]) } else { json!([]) },
                             "vendor_own": k.vendor_own })
                 })

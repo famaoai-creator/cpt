@@ -362,3 +362,13 @@ fn a_connection_over_the_limit_is_answered_503_instead_of_dropped() {
     assert!(answer.ends_with("{\"error\":\"too many connections at once: try again\"}"), "{answer:?}");
     drop(held);
 }
+
+#[test]
+fn connector_discovery_and_edits_require_the_operator_console() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = console(dir.path());
+    for action in ["doctor", "setup", "remove"] {
+        let (status, _) = call(&c, "POST", "/api/connector-setup", Some(json!({"action":action,"compartment":"company-a","names":["notes"]})));
+        assert_eq!(status, 409);
+    }
+}
