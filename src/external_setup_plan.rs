@@ -309,7 +309,8 @@ pub fn prepare(request: GrantSetupRequest, root: &Path, state: &Path, config: Op
 
 /// Issue the grant and install the client entry and optional skill. On a failure after the
 /// grant exists, both are rolled back as `cpt mcp grant` has always done.
-pub fn execute(prepared: &Prepared, state: &Path, by: &str, proposal: Option<&str>) -> Result<Value, String> {
+pub fn execute(prepared: &Prepared, by: &str, proposal: Option<&str>) -> Result<Value, String> {
+    let state = prepared.state_dir.as_path();
     let path_env = std::env::var_os("PATH");
     let place = prepared.place(state, path_env.as_deref());
     let req = &prepared.request;
@@ -424,7 +425,7 @@ pub fn prepare_proposed(text: &str, root: &Path, state: &Path, config: Option<&P
 /// Apply a queued MCP setup proposal, after the caller established person authority.
 pub fn apply_proposed(text: &str, root: &Path, state: &Path, config: Option<&Path>, by: &str, proposal: &str) -> Result<Value, String> {
     let prepared = prepare_proposed(text, root, state, config)?;
-    execute(&prepared, state, by, Some(proposal))
+    execute(&prepared, by, Some(proposal))
 }
 
 /// Human-readable lines for the person's queue (no secrets; the payload never holds one).

@@ -28,22 +28,43 @@ pub fn input_schema() -> serde_json::Value {
 /// Validate the requested setup without issuing anything, store it as a proposal, and put it
 /// in the person's queue. The answer deliberately names no secret: none exists yet.
 pub fn propose(root: &Path, state: &Path, config: Option<&Path>, compartment: &CompartmentId, actor: &str, args: &Value) -> Result<String, String> {
-    let s = |k: &str| args[k].as_str().filter(|x| !x.is_empty()).ok_or_else(|| format!("missing {k}"));
-    let opt = |k: &str| args[k].as_str().filter(|x| !x.is_empty());
+    let s = |k: &str| -> Result<&str, String> {
+        match args.get(k) {
+            Some(Value::String(v)) if !v.is_empty() => Ok(v.as_str()),
+            Some(Value::Null) | None => Err(format!("missing {k}")),
+            Some(Value::String(_)) => Err(format!("missing {k}")),
+            Some(_) => Err(format!("{k} must be text")),
+        }
+    };
+    let opt = |k: &str| -> Result<Option<&str>, String> {
+        match args.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(v)) if !v.is_empty() => Ok(Some(v.as_str())),
+            Some(Value::String(_)) => Err(format!("{k} must not be empty")),
+            Some(_) => Err(format!("{k} must be text")),
+        }
+    };
+    let flag = |k: &str| -> Result<bool, String> {
+        match args.get(k) {
+            None | Some(Value::Null) => Ok(false),
+            Some(Value::Bool(v)) => Ok(*v),
+            Some(_) => Err(format!("{k} must be true or false")),
+        }
+    };
     let destination = s("destination")?;
     let client = s("client")?;
     let why = s("why")?;
     crate::name::text_check("why", why, 500)?;
     let mut mode = crate::external::Mode::Both;
-    if let Some(v) = opt("mode") {
+    if let Some(v) = opt("mode")? {
         mode = v.parse().map_err(|e: String| format!("mode: {e}"))?;
     }
     let mut profile = crate::external::Profile::Full;
-    if let Some(v) = opt("profile") {
+    if let Some(v) = opt("profile")? {
         profile = v.parse().map_err(|e: String| format!("profile: {e}"))?;
     }
     let mut token_storage = crate::external::TokenStorage::GrantFile;
-    if let Some(v) = opt("token_storage") {
+    if let Some(v) = opt("token_storage")? {
         token_storage = v.parse().map_err(|e: String| format!("token_storage: {e}"))?;
     }
     let hours = match args.get("hours") {
@@ -53,15 +74,15 @@ pub fn propose(root: &Path, state: &Path, config: Option<&Path>, compartment: &C
     let request = GrantSetupRequest {
         compartment: compartment.to_string(),
         destination: destination.to_owned(),
-        role: opt("role").map(str::to_owned),
+        role: opt("role")?.map(str::to_owned),
         mode,
         profile,
         hours,
         client: Some(client.to_owned()),
-        server_name: opt("server_name").unwrap_or("cpt").to_owned(),
+        server_name: opt("server_name")?.unwrap_or("cpt").to_owned(),
         token_storage,
-        install_skill: args["install_skill"].as_bool().unwrap_or(false),
-        force: args["force"].as_bool().unwrap_or(false),
+        install_skill: flag("install_skill")?,
+        force: flag("force")?,
     };
     let prepared = crate::external_setup_plan::prepare(request, root, state, config)?;
     let payload = prepared.proposal_payload()?;

@@ -399,7 +399,7 @@ impl Server {
             ));
             list.push(tool(
                 "propose_autonomy",
-                "Propose additions to the person's autonomy rules for this compartment (TOML [[rule]] text, every rule naming this compartment). It waits in the person's queue with the exact rules and your reason; the person applies or rejects it at a terminal, and nothing is delegated until then. Prefer shadow mode, one decision, one compartment, explicit what/to/files, hours, daily and sample limits. Do not wait for it.",
+                "Propose additions to the person's autonomy rules for this compartment (TOML [[rule]] text, every rule naming this compartment). It waits in the person's queue with the exact rules and your reason; the person applies or rejects it at a terminal or console, and nothing is delegated until then. Prefer shadow mode, one decision, one compartment, explicit what/to/files, hours, daily and sample limits. Do not wait for it.",
                 json!({ "rules": { "type": "string", "description": "one or more [[rule]] tables" }, "why": { "type": "string", "description": "one line" } }),
                 &["rules", "why"],
             ));

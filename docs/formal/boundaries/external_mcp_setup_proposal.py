@@ -26,6 +26,8 @@ a stale snapshot applies; a partial setup is left after an error.
 Not claimed: a non-cooperating client program's write in the tiny moment between the config
 comparison and the atomic rename, which no lock covers (the same limit as external_client_setup);
 a rollback or revocation that itself fails, which the implementation reports with the grant id.
+The selected client's owner CLI, PATH resolution and executable bytes are trusted client
+software, not part of the pinned cpt-side validation snapshot.
 """
 import os
 import sys

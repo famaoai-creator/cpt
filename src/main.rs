@@ -212,11 +212,11 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
   cpt mcp clients [--installed] [--server-name <name>]
   cpt mcp install-skill <client|--all> [--force] [--dry-run]
   cpt mcp uninstall <client> [--server-name <name>] [--remove-skill] [--force]
-  cpt mcp grants | revoke <grant> | --compartment <c> | --all
+  cpt mcp grants | revoke <grant> | revoke --compartment <c> | revoke --all
                                            issue, list or revoke scoped grants and configure external MCP
                                            clients (never grants person authority). Actual issuance,
-                                           install, uninstall and revoke --all are [person]; dry-run and
-                                           proposals only queue an inert candidate; narrow revocation
+                                           install, uninstall and revoke --all are [person]; dry-run only
+                                           previews, proposals only queue an inert candidate; narrow revocation
                                            may follow a live external rule
   cpt mcp --external [--profile full|read|work|minimal]  serve an external MCP client using CPT_EXTERNAL_GRANT or CPT_EXTERNAL_GRANT_FILE
 
@@ -1462,7 +1462,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 return Ok(ExitCode::SUCCESS);
             }
             let by = cpt::work::actor(true, None);
-            let out = cpt::external_setup_plan::execute(&prepared, &state, &by, None)?;
+            let out = cpt::external_setup_plan::execute(&prepared, &by, None)?;
             print_json("cpt.mcp-grant/1", &out);
             Ok(ExitCode::SUCCESS)
         }

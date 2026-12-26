@@ -3240,6 +3240,28 @@ fn review_regressions_profile_consistency_input_validation_and_briefing_isolatio
     assert!(!call(&full_s, "propose_knowledge", json!({ "note": "note.md", "why": "  " })).0);
     assert!(!call(&full_s, "propose_knowledge", json!({ "note": "note.md", "why": "bad\x00why" })).0);
 
+    // 4b. propose_mcp_setup rejects mistyped optional and required arguments rather than
+    // silently taking defaults.
+    let base = json!({ "destination": "agy", "client": "agy", "why": "typed input" });
+    for (key, bad, want) in [
+        ("destination", json!(1), "destination must be text"),
+        ("mode", json!(1), "mode must be text"),
+        ("mode", json!(""), "mode must not be empty"),
+        ("profile", json!(1), "profile must be text"),
+        ("profile", json!(""), "profile must not be empty"),
+        ("token_storage", json!(1), "token_storage must be text"),
+        ("token_storage", json!(""), "token_storage must not be empty"),
+        ("server_name", json!(""), "server_name must not be empty"),
+        ("hours", json!("12"), "hours takes a positive number"),
+        ("install_skill", json!("yes"), "install_skill must be true or false"),
+        ("force", json!("yes"), "force must be true or false"),
+    ] {
+        let mut args = base.clone();
+        args[key] = bad;
+        let (ok, text) = call(&full_s, "propose_mcp_setup", args);
+        assert!(!ok && text.contains(want), "{key}: {text}");
+    }
+
     // 5. briefing omits disallowed-origin act envelopes per item (no whole-briefing denial) and orders reworked_works newest-first.
     let now = cpt::clock::now_unix();
     let act_env = json!({

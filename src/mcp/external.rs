@@ -23,6 +23,7 @@ mod delegate;
 mod files;
 mod handoff;
 mod knowledge_actions;
+mod proposals;
 mod work_actions;
 mod write;
 use super::{inspect_bytes, pretty};
@@ -457,102 +458,8 @@ impl ExternalServer {
                     }
                     "definitions" => self.definitions(live, a),
                     "knowledge_health" | "flag_knowledge" | "propose_knowledge" => return self.knowledge_actions(live, name, a),
-                    "propose_mcp_setup" => {
-                        self.require_action(live, "propose_mcp_setup", "write")?;
-                        self.require_egress(live, "propose_mcp_setup", &Origin::new())?;
-                        crate::mcp::setup_proposal::propose(
-                            &live.grant.root,
-                            &self.state_dir,
-                            self.config_dir.as_deref(),
-                            &live.grant.compartment,
-                            &Self::actor(&live.grant),
-                            a,
-                        )
-                    }
-                    "propose_autonomy" => {
-                        self.require_action(live, "propose_autonomy", "write")?;
-                        self.require_egress(live, "propose_autonomy", &Origin::new())?;
-                        let rules = s("rules")?;
-                        let why = s("why")?;
-                        crate::name::text_check("why", why, 500)?;
-                        crate::proposal::rules_scoped_to(rules, &live.grant.compartment)?;
-                        let config = self.config_dir.as_deref().ok_or("missing config")?;
-                        self.audit(
-                            live,
-                            "propose_autonomy",
-                            "write",
-                            true,
-                            None,
-                            json!({ "rules_sha256": crate::audit::sha256_hex(rules.as_bytes()), "rules_bytes": rules.len() }),
-                        )?;
-                        let p = crate::proposal::propose_policy(
-                            &live.grant.root,
-                            config,
-                            &self.state_dir,
-                            &live.grant.compartment,
-                            rules,
-                            why,
-                            &Self::actor(&live.grant),
-                            crate::clock::now_unix(),
-                        )?;
-                        crate::queue::sync(&live.grant.root, &self.state_dir, crate::clock::now_unix())?;
-                        Ok(format!("proposed as {}: it waits in the person's queue for apply or reject; no rule is active until then", p.id))
-                    }
-                    "propose_label_change" => {
-                        self.require_action(live, "propose_label_change", "write")?;
-                        self.require_egress(live, "propose_label_change", &Origin::new())?;
-                        let text = s("text")?;
-                        let why = s("why")?;
-                        crate::name::text_check("why", why, 500)?;
-                        self.audit(
-                            live,
-                            "propose_label_change",
-                            "write",
-                            true,
-                            None,
-                            json!({ "text_sha256": crate::audit::sha256_hex(text.as_bytes()), "text_bytes": text.len() }),
-                        )?;
-                        let p = crate::proposal::propose_label(
-                            &live.grant.root,
-                            &self.state_dir,
-                            live.grant.compartment.as_str(),
-                            text,
-                            why,
-                            &Self::actor(&live.grant),
-                            crate::clock::now_unix(),
-                        )?;
-                        crate::queue::sync(&live.grant.root, &self.state_dir, crate::clock::now_unix())?;
-                        Ok(format!("proposed as {}: it waits in the person's queue for apply or reject; the label is unchanged until then", p.id))
-                    }
-                    "propose_extension_grant" => {
-                        self.require_action(live, "propose_extension_grant", "write")?;
-                        self.require_egress(live, "propose_extension_grant", &Origin::new())?;
-                        let name = s("name")?;
-                        let text = s("text")?;
-                        let why = s("why")?;
-                        crate::name::text_check("why", why, 500)?;
-                        let config = self.config_dir.as_deref().ok_or("missing config")?;
-                        self.audit(
-                            live,
-                            "propose_extension_grant",
-                            "write",
-                            true,
-                            None,
-                            json!({ "extension": name, "text_sha256": crate::audit::sha256_hex(text.as_bytes()), "text_bytes": text.len() }),
-                        )?;
-                        let p = crate::proposal::propose_ext(
-                            &live.grant.root,
-                            config,
-                            &self.state_dir,
-                            &live.grant.compartment,
-                            name,
-                            text,
-                            why,
-                            &Self::actor(&live.grant),
-                            crate::clock::now_unix(),
-                        )?;
-                        crate::queue::sync(&live.grant.root, &self.state_dir, crate::clock::now_unix())?;
-                        Ok(format!("proposed as {}: it waits in the person's queue for apply or reject; nothing is active until then", p.id))
+                    "propose_mcp_setup" | "propose_autonomy" | "propose_label_change" | "propose_extension_grant" => {
+                        return self.proposal_actions(live, name, a)
                     }
                     "decisions" => self.decisions(live, a),
                     "raise_issue" => {

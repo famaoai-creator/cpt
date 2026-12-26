@@ -17,6 +17,10 @@ Result: holds in all 896 combinations of caller, operation, rule shape, compartm
 This is the outer authority boundary, not the autonomy kernel: hours, holds, breakers, daily
 counts, keys and Cedar packs are modeled in the autonomy models. Here a "live" rule means one
 that kernel has already allowed to act.
+
+Malformed or missing grant metadata is outside the finite state machine. In the implementation
+it is authority-checked as wildcard compartment with no destination, so only a broad rule (or
+the person) can clean it up.
 """
 import itertools
 import sys

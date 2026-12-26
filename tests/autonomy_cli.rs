@@ -928,6 +928,21 @@ fn an_external_rule_revokes_only_the_grants_it_scopes_and_never_issues_or_revoke
     assert!(ok, "{err}");
     assert!(cpt::external::stored(&t.state, &g3.id).is_none());
 
+    // A malformed grant file has no trustworthy compartment or destination. The broad rule
+    // may clean it up; a rule narrowed by either cannot, because narrowing never widens.
+    let malformed = t.state.join("external-grants/e-deadbeef.json");
+    t.w(&malformed, "not json");
+    let (ok, out, err) = t.cpt(&["mcp", "revoke", "e-deadbeef"]);
+    assert!(ok, "{err}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["revoked"], true);
+    assert!(!malformed.exists());
+    t.w(&malformed, "not json");
+    t.policy("[[rule]]\ndecision = \"external\"\ncompartment = \"company-b\"\nwhat = [\"revoke\"]\nto = [\"agy\"]\nmode = \"live\"\n");
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", "e-deadbeef"]);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    assert!(malformed.exists());
+    fs::remove_file(&malformed).unwrap();
+
     // A session never uses the rule, and a process carrying an external grant never does either.
     let (g3, _) = cpt::external::grant(&t.root, &t.state, &c, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
     let (ok, _, err) = t.cpt_in("company-b", &["mcp", "revoke", &g3.id], Some("company-b"));

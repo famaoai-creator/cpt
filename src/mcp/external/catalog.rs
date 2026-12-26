@@ -153,7 +153,7 @@ impl ExternalServer {
                 ),
                 tool(
                     "propose_autonomy",
-                    "Propose additions to the person's autonomy rules for this grant's compartment (TOML [[rule]] text, every rule scoped to it). Nothing is delegated now: the exact rules wait in the person's queue and only the person applies or rejects them at a terminal. Prefer shadow mode, one decision, one compartment, explicit what/to/files, hours, daily and sample limits.",
+                    "Propose additions to the person's autonomy rules for this grant's compartment (TOML [[rule]] text, every rule scoped to it). Nothing is delegated now: the exact rules wait in the person's queue and only the person applies or rejects them at a terminal or console. Prefer shadow mode, one decision, one compartment, explicit what/to/files, hours, daily and sample limits.",
                     json!({
                         "rules": { "type": "string", "description": "one or more [[rule]] tables" },
                         "why": { "type": "string", "maxLength": 500, "description": "one line" }
@@ -163,7 +163,7 @@ impl ExternalServer {
                 ),
                 tool(
                     "propose_label_change",
-                    "Propose the whole new .label.toml text for this grant's compartment. It waits in the person's queue with the lines it changes; only the person applies or rejects it. Direct use requires egress to this grant's destination; otherwise use delegate.",
+                    "Propose the whole new .label.toml text for this grant's compartment. It waits in the person's queue with the lines it changes; only the person applies or rejects it at a terminal or console. Direct use requires egress to this grant's destination; otherwise use delegate.",
                     json!({
                         "text": { "type": "string", "description": "the whole new label" },
                         "why": { "type": "string", "maxLength": 500 }
@@ -173,7 +173,7 @@ impl ExternalServer {
                 ),
                 tool(
                     "propose_extension_grant",
-                    "Propose an extension registration scoped to this grant's compartment (the whole <config>/ext/<name>.toml text). It is validated but inactive until the person applies it at a terminal.",
+                    "Propose an extension registration scoped to this grant's compartment (the whole <config>/ext/<name>.toml text). It is validated but inactive until the person applies it at a terminal or console.",
                     json!({
                         "name": { "type": "string", "description": "the extension name" },
                         "text": { "type": "string", "description": "the whole registration" },
