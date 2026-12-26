@@ -214,8 +214,8 @@ impl ExternalServer {
         Ok(live.label.role(r)?.writes(&live.dir, target))
     }
 
-    /// The LLMs delegate could use now: none while a name the label allows is undefined,
-    /// because resolving the label for the confined session would fail on that name.
+    /// The LLMs delegate could use now: none while a name the label allows does not resolve,
+    /// because the confined session would fail on that name.
     fn delegate_llms(&self, live: &Live, requested_role: Option<&str>) -> Result<Vec<String>, String> {
         let (llms, reason) = self.delegate_status(live, requested_role);
         Ok(if reason.is_none() { llms } else { Vec::new() })
@@ -223,8 +223,8 @@ impl ExternalServer {
 
     /// The LLMs the label allows delegate to ask, and why delegate cannot run now
     /// (`None` when it can). A destination-only name (`kind = "external"`) is not an
-    /// LLM candidate and does not block delegate; an undefined name does, and is named
-    /// so the operator can declare or define it instead of guessing.
+    /// LLM candidate and does not block delegate; a name that does not resolve does, and is
+    /// named with its fix ([`crate::connect::Connections::blocked`]).
     fn delegate_status(&self, live: &Live, requested_role: Option<&str>) -> (Vec<String>, Option<String>) {
         let me = &live.grant.compartment;
         let Some(config) = self.config_dir.as_deref() else {
@@ -262,13 +262,9 @@ impl ExternalServer {
                 llms.push(name.clone());
             }
         }
-        let undefined = connections.undefined(&live.label);
-        let reason = if !undefined.is_empty() {
-            Some(format!(
-                "compartment '{me}' allows {}, which connections.toml does not define, so delegate cannot resolve the label; \
-                 define each name there, declare a destination-only name with kind = \"external\", or remove it from the label's allow",
-                undefined.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ")
-            ))
+        let blocked = connections.blocked(&live.label);
+        let reason = if blocked.is_some() {
+            blocked
         } else if allowed_llms.is_empty() {
             Some(match requested_role {
                 Some(r) => format!("role '{r}' of compartment '{me}' allows no LLM for delegate"),
@@ -807,16 +803,19 @@ impl ExternalServer {
         let g = &live.grant;
         let egress = external::check_destination(&g.root, &live.label, g.role.as_deref(), &g.destination, &Origin::new());
         let now = u64::try_from(crate::clock::now_unix()).unwrap_or(0);
+        let held = self.hold_reason(live)?;
         // `delegate_allowed` says delegate can run now, not only that the mode permits
-        // it; when it cannot, `delegate_reason` says why and what to change.
+        // it; when it cannot, `delegate_reason` says why and what to change. A hold comes
+        // last: what must be changed anyway is said while the hold stands.
         let (delegate_llms, delegate_reason) = if g.mode.allows_delegate() {
             self.delegate_status(live, g.role.as_deref())
         } else {
             (Vec::new(), Some(format!("this grant's mode ({}) does not allow delegate", g.mode.as_str())))
         };
+        let delegate_reason = delegate_reason.or_else(|| held.as_ref().map(|_| format!("compartment '{}' is held (see held)", g.compartment)));
         let mut scope = json!({
             "compartment":g.compartment,"destination":g.destination,"role":g.role,"mode":g.mode.as_str(),
-            "phase":phase.as_str(),"held":self.hold_reason(live)?,"read_only_role":self.role_read_only(live)?,
+            "phase":phase.as_str(),"held":held,"read_only_role":self.role_read_only(live)?,
             "expires_in_seconds":g.expires.saturating_sub(now),"direct_egress_allowed":egress.is_ok(),
             "delegate_allowed":delegate_reason.is_none(),"delegate_reason":delegate_reason
         });

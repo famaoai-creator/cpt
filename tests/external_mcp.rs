@@ -384,6 +384,56 @@ fn an_external_destination_is_declared_not_run_and_undefined_names_are_named() {
     assert!(v["items"].as_array().unwrap().iter().any(|i| i["name"] == "moka" && i["kind"] == "external" && i["builtin"] == false), "{v}");
 }
 
+#[test]
+fn a_hold_or_a_personal_connection_blocks_delegate_in_scope_and_grant_note() {
+    let t = T::new();
+    t.label("dev", "dev", "allow = [\"browser\", \"agy\"]\n");
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    let scope = || {
+        let (ok, text) = call(&s, "scope_status", json!({}));
+        assert!(ok, "{text}");
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let console = tree::console_grant(&t.state, &t.root);
+    let note = |destination: &str| {
+        let out = t
+            .cpt("")
+            .args(["mcp", "grant", "dev", "--destination", destination, "--mode", "both", "--dry-run"])
+            .env("CPT_CONSOLE_GRANT", &console)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["note"].clone()
+    };
+
+    // Defined, but only the personal compartment may use it: delegate refuses the label.
+    let browser = "[browser]\nkind = \"connector\"\ncommand = \"cpt-browser\"\n";
+    fs::write(t.config.join("connections.toml"), format!("{browser}personal = true\n")).unwrap();
+    let (ok, text) = call(&s, "delegate", json!({ "task": "x" }));
+    assert!(!ok && text.contains("personal = true"), "{text}");
+    let v = scope();
+    assert_eq!(v["delegate_allowed"], false, "{v}");
+    assert!(v["delegate_reason"].as_str().is_some_and(|r| r.contains("'browser'") && r.contains("personal = true")), "{v}");
+    assert!(note("agy").as_str().is_some_and(|n| n.contains("'browser'") && n.contains("personal = true")));
+    // The note does not offer delegate as the way round refused egress when it cannot run.
+    let n = note("elsewhere");
+    assert!(n.as_str().is_some_and(|n| n.contains("'elsewhere'") && n.contains("'browser'") && !n.contains("can still run")), "{n}");
+
+    fs::write(t.config.join("connections.toml"), browser).unwrap();
+    assert_eq!(scope()["delegate_allowed"], true);
+    assert!(note("agy").is_null());
+    assert!(note("elsewhere").as_str().is_some_and(|n| n.contains("can still run")));
+
+    // Held: delegate refuses, and scope says why until the hold is lifted.
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:dev", "review pending", "person:test").unwrap();
+    assert!(!call(&s, "delegate", json!({ "task": "x" })).0);
+    let v = scope();
+    assert_eq!(v["delegate_allowed"], false, "{v}");
+    assert!(v["delegate_reason"].as_str().is_some_and(|r| r.contains("held")), "{v}");
+}
+
 #[cfg(unix)]
 #[test]
 fn bridge1_delegate_runs_confined_strips_grant_env_and_filters_secrets() {

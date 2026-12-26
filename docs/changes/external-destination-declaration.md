@@ -13,9 +13,9 @@
 
   ラベルの `allow` に `moka` と書けば、直接 egress の宛先としてだけ使えます。`cpt connections list` には `kind: "external"` として出ます。未定義の名前を許可したときのエラー文も、この宣言を案内します。
 
-- **Grant 発行時の警告**：`cpt mcp grant`（`--dry-run` を含む）は、ラベルが許可する名前のうち `connections.toml` に未定義のものがあると、出力の `note` にその名前と直し方（定義する、`kind = "external"` で宣言する、`allow` から外す）を書きます。`connections.toml` 自体が読めない場合も警告します。発行は止めません。
+- **Grant 発行時の警告**：`cpt mcp grant`（`--dry-run` を含む）は、ラベルが許可する名前のうち `connections.toml` に未定義のものや、個人用区画（self）専用の接続（`personal = true`）があると、出力の `note` にその名前と直し方（定義する、`kind = "external"` で宣言する、`allow` から外す）を書きます。`connections.toml` 自体が読めない場合も警告します。発行は止めません。
 
-- **`scope_status` の `delegate_allowed` と `delegate_reason`**：`delegate_allowed` は「モードが許す」ではなく「いま delegate が実行できる」ことを表すようになりました。実行できないときは新しい項目 `delegate_reason` に理由と直し方を書きます（未定義の名前、許可された LLM がない、役割が LLM を許していない、モードが delegate を含まない、など）。実行できるときは `delegate_reason: null` です。`delegate_llms` は、未定義の名前で delegate が止まっている場合でも、直せば使える LLM を列挙します。
+- **`scope_status` の `delegate_allowed` と `delegate_reason`**：`delegate_allowed` は「モードが許す」ではなく「いま delegate が実行できる」ことを表すようになりました。実行できないときは新しい項目 `delegate_reason` に理由と直し方を書きます（未定義の名前、個人用区画専用の接続、許可された LLM がない、役割が LLM を許していない、モードが delegate を含まない、保留（hold）中、など）。実行できるときは `delegate_reason: null` です。`delegate_llms` は、未定義の名前や保留で delegate が止まっている場合でも、直すか解除すれば使える LLM を列挙します。
 
 ## 移行
 

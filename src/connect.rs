@@ -174,6 +174,14 @@ pub enum Kind {
     External,
 }
 
+/// Why a name in a label's allow does not resolve.
+enum NotAllowed {
+    /// Nobody defines it.
+    Undefined,
+    /// It is the person's own (`personal = true`) and the label is not the personal one.
+    Personal,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Connections {
     pub defs: BTreeMap<String, Kind>,
@@ -549,18 +557,28 @@ impl Connections {
         self.defs.values().filter_map(|k| if let Kind::Engine(e) = k { Some(e.clone()) } else { None }).collect()
     }
 
+    /// What the name `n` in `label`'s allow is, or why the label cannot have it: the one
+    /// check behind [`Self::resolve`] and [`Self::blocked`].
+    fn allowed(&self, label: &Label, n: &str) -> Result<Kind, NotAllowed> {
+        let kind = self.kind(n).ok_or(NotAllowed::Undefined)?;
+        if self.personal.contains(n) && !label.personal {
+            return Err(NotAllowed::Personal);
+        }
+        Ok(kind)
+    }
+
     /// Every name a label allows, resolved; an undefined name is an error.
     pub fn resolve(&self, label: &Label) -> Result<Vec<(String, Kind)>, String> {
         label
             .allow
             .iter()
-            .map(|n| match self.kind(n) {
-                Some(_) if self.personal.contains(n) && !label.personal => Err(format!(
+            .map(|n| match self.allowed(label, n) {
+                Err(NotAllowed::Personal) => Err(format!(
                     "compartment '{}' allows '{n}', which is the person's own (personal = true): only the personal compartment (self) uses it, and routes what it brings in",
                     label.compartment
                 )),
-                Some(k) => Ok((n.clone(), k)),
-                None => Err(format!(
+                Ok(k) => Ok((n.clone(), k)),
+                Err(NotAllowed::Undefined) => Err(format!(
                     "compartment '{}' allows '{n}', which {CONNECTIONS_FILE} (in cpt's config folder, ~/.config/cpt or \
                      $CPT_CONFIG_DIR) does not define{}: add it there (`cpt llms` prints entries for LLMs, `cpt connectors` \
                      for the MCP servers your LLMs use; a name that is only a destination for an external agent is \
@@ -579,17 +597,39 @@ impl Connections {
         self.defs.contains_key(name)
     }
 
-    /// The names a label allows that nobody defines, in label order, each once. Such a
-    /// name blocks resolving the label (delegate, guide, a session launch), so callers
-    /// that can still answer say which names they are instead of failing whole.
-    pub fn undefined(&self, label: &Label) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
+    /// Why [`Self::resolve`] refuses `label`, naming every name in the way and its fix
+    /// (`None`: it resolves). For answers that go on without the label's connections and say
+    /// what delegate, guide and a launch wait for.
+    pub fn blocked(&self, label: &Label) -> Option<String> {
+        let (mut undefined, mut personal) = (Vec::new(), Vec::new());
         for n in &label.allow {
-            if self.kind(n).is_none() && !out.contains(n) {
-                out.push(n.clone());
+            let list = match self.allowed(label, n) {
+                Ok(_) => continue,
+                Err(NotAllowed::Undefined) => &mut undefined,
+                Err(NotAllowed::Personal) => &mut personal,
+            };
+            let quoted = format!("'{n}'");
+            if !list.contains(&quoted) {
+                list.push(quoted);
             }
         }
-        out
+        let mut why = Vec::new();
+        if !undefined.is_empty() {
+            why.push(format!(
+                "{}, which {CONNECTIONS_FILE} does not define (define each name there, declare one that is only a destination with \
+                 kind = \"external\", or remove it from the label's allow)",
+                undefined.join(", ")
+            ));
+        }
+        if !personal.is_empty() {
+            why.push(format!(
+                "{}, which only the personal compartment (self) may use (personal = true; remove it from the label's allow)",
+                personal.join(", ")
+            ));
+        }
+        (!why.is_empty()).then(|| {
+            format!("compartment '{}' allows {}: delegate and cpt guide cannot resolve the label until this is fixed", label.compartment, why.join("; and "))
+        })
     }
 
     /// The names `connections.toml` defines.
