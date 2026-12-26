@@ -1,23 +1,30 @@
 """Notification judgment (projects/notify): hold silences, one fact is not
-notified twice without the renotify conditions, also when two ticks run at once.
+notified twice without the renotify conditions, also when two ticks run at once;
+the outlet hands nothing egress refuses, and never hands one delivery twice.
 
 Code: projects/notify/src/judge.rs `judge`, with the ledger state it reads
   (FactState: last notified time, notify count) and the policy limits
   (renotify_max, renotify_interval_hours); projects/notify/src/round.rs `run`
-  and ledger.rs `reserve`, `record` for ticks that overlap or stop half way
+  and ledger.rs `reserve`, `record` for ticks that overlap or stop half way;
+  projects/notify/src/outlet.rs `process` and ledger.rs `claim_many`, `advance`
+  for the outlet
 Property: P1 a candidate under a hold is never notified (or batched);
   P2 the same fact is notified again only after the renotify interval and
   never past renotify_max; P3 a resolved reason is never notified;
   P4 with two ticks at once, each fact is notified at most once in the
   interval and its count says so, and no more notifications than the daily
   limit are recorded; P5 a tick run alone after others stopped anywhere finds
-  the places they took for its own facts, and does not lose them
+  the places they took for its own facts, and does not lose them;
+  P6 what egress refuses is never composed, and one delivery is composed at
+  most once, also when a tick stops or outlives its claim
 Result: holds in all 13897 reachable states. Variants that check the hold
   after urgency, that renotify on silence alone (no interval), or that
   ignore the count cap give counterexamples (see the run output). For
   overlapping ticks, variants that write a fact without comparing its rev,
   that count the day's notifications and then write, or that take a new place
-  on every try give counterexamples too.
+  on every try give counterexamples too. The outlet holds in all 258 states;
+  handing without a claim, without the egress gate, or again after an expired
+  claim gives counterexamples.
 
 The first model is one fact over discrete hours. The environment may place and
 lift a hold, resolve the reason, and advance time; each hour the judgment
@@ -31,11 +38,20 @@ the places taken, judges each fact and takes its place (one transaction in
 the operator's scope), then records each compartment (one transaction), and
 judges again when the fact changed. It may stop between any two steps.
 
+The third model is two ticks handing two deliveries at the outlet, one of
+which egress refuses. Each tick claims a queued delivery (one transaction,
+spending an attempt), asks cpt, and records the answer. It may stop between
+any two steps, also after the envelope exists. A claim may expire while its
+tick still runs; the delivery is then unknown and is never handed again.
+
 Limits: urgent notifications take no place and are not in the second model;
 nor is a ledger without the operator's scope, where overlapping ticks may
 exceed the daily limit (README). Quiet hours, the daily limit and per-kind policy rules only turn
 notify into batch or silent, so they cannot break P1-P3 and are not
-modeled; batching itself is not modeled.
+modeled; batching itself is not modeled. The outlet model covers the claim
+protocol and the egress gate, not cpt's own delivery (at most once, guarded
+by the send decision), nor the counts a failed or digested delivery gives
+back or adds (tests in projects/notify/tests/notify_tests.rs).
 """
 import os
 import sys
@@ -173,8 +189,67 @@ def overlap(limit, no_rev=False, count_then_write=False, new_place=False):
     return check(init, actions, invariant)
 
 
+def outlet(no_claim=False, no_egress=False, resend=False):
+    """Two ticks handing two deliveries: claim (one transaction), ask cpt,
+    record. Delivery 0 may go out, delivery 1 is refused by egress. `resend`
+    is the first version, which queued an expired claim again."""
+    # deliveries: (state, attempts) each; ticks: (step, holding) each;
+    # composed: envelopes per delivery
+    def put(t, i, v):
+        return t[:i] + (v,) + t[i + 1:]
+
+    init = ((("queued", 0), ("queued", 0)), (("claim", None), ("claim", None)), (0, 0), "")
+    egress_ok = (True, False)
+
+    def actions(s):
+        deliveries, ticks, composed, violation = s
+        if violation:
+            return []
+        out = []
+        for who, (step, i) in enumerate(ticks):
+            idle = put(ticks, who, ("claim", None))
+            if step != "claim":
+                out.append((f"tick {who} stops", (deliveries, idle, composed, violation)))
+            if step == "claim":
+                for j in FACTS:
+                    if (deliveries[j][0] == "queued" and deliveries[j][1] < 2) or (no_claim and deliveries[j][1] < 2):
+                        d2 = put(deliveries, j, ("composing", deliveries[j][1] + 1))
+                        out.append((f"tick {who} claims {j}", (d2, put(ticks, who, ("ask", j)), composed, violation)))
+            elif step == "ask":
+                if egress_ok[i] or no_egress:
+                    v = violation
+                    if not egress_ok[i]:
+                        v = "P6: composed what egress refuses"
+                    elif composed[i] >= 1:
+                        v = "P6: one delivery composed twice"
+                    out.append((f"cpt composes {i} for tick {who}",
+                                (deliveries, put(ticks, who, ("composed", i)), put(composed, i, composed[i] + 1), v)))
+                else:
+                    out.append((f"cpt refuses {i} for tick {who}", (deliveries, put(ticks, who, ("refused", i)), composed, violation)))
+            else:  # record the answer
+                state, tried = deliveries[i]
+                if step == "composed" and state in ("composing", "unknown"):
+                    d2 = put(deliveries, i, ("waiting", tried))
+                elif step == "refused" and state == "composing":
+                    d2 = put(deliveries, i, ("failed" if tried >= 2 else "queued", tried))
+                else:
+                    d2 = deliveries
+                out.append((f"tick {who} records {step} {i}", (d2, idle, composed, violation)))
+        for i in FACTS:
+            if deliveries[i][0] == "composing":
+                d2 = put(deliveries, i, ("queued" if resend else "unknown", deliveries[i][1]))
+                out.append((f"the claim on {i} expires", (d2, ticks, composed, violation)))
+        return out
+
+    def invariant(s):
+        return s[3] or None
+
+    return check(init, actions, invariant)
+
+
 if __name__ == "__main__":
     ok = report("notify judgment as implemented", model())
+    ok = report("outlet handing as implemented", outlet()) and ok
     for limit in (1, 2):
         ok = report(f"overlapping ticks, {limit} a day", overlap(limit)) and ok
     for name, bad in [
@@ -193,6 +268,16 @@ if __name__ == "__main__":
         ("broken: a new place on every try", 1, {"new_place": True}),
     ]:
         states, counterexample = overlap(limit, **bad)
+        print(f"  {'FAIL' if counterexample else 'OK  '} {name}: "
+              f"{'counterexample ' + str(counterexample[1][-1]) if counterexample else 'no counterexample'}"
+              f" ({states} states)")
+        ok = ok and counterexample is not None
+    for name, bad in [
+        ("broken: handing without a claim", {"no_claim": True}),
+        ("broken: composing without the egress gate", {"no_egress": True}),
+        ("broken: an expired claim is handed again", {"resend": True}),
+    ]:
+        states, counterexample = outlet(**bad)
         print(f"  {'FAIL' if counterexample else 'OK  '} {name}: "
               f"{'counterexample ' + str(counterexample[1][-1]) if counterexample else 'no counterexample'}"
               f" ({states} states)")

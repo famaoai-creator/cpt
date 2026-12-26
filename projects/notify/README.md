@@ -1,8 +1,8 @@
-# cpt-notify — 通知判定層（shadow）
+# cpt-notify — 通知判定層
 
 判断待ち（`cpt queue`）、期限（`cpt agenda`）、ループ停滞（`cpt loop`）から「知らせる候補」を作り、人が書く方針（`<config>/ext/notify.toml`）の規則で **今知らせる／定時にまとめる／黙る** を決め、決定と理由を台帳（`cpt store`、拡張 `notify`）に記録します。
 
-**いまは shadow 段階です。** 決定は記録と表示だけで、送信は一切しません。決定ログを見て方針を調整してから、出口（チャネル送信、イベント push）へ接続します。
+**出口は既定で shadow です。** 決定は記録と表示だけで、送信は一切しません。決定ログを見て方針を調整し、`[outlet] mode = "live"` と区画ごとの経路を書いたときだけ、知らせる判定と定時のまとめを、その区画自身のチャネルへ `cpt send` の封筒で渡します（下の「出口（live）」）。
 
 ## セットアップ
 
@@ -39,8 +39,9 @@ scopes = ["company-a", "operator"]  # 台帳を持つ区画と、頻度管理の
 ```sh
 cpt-notify check-settings   # 方針ファイルの検証
 cpt-notify candidates       # 候補と判定案を表示（記録しない）
-cpt-notify tick             # 判定して台帳に記録し、決定を表示（送信しない）
+cpt-notify tick             # 判定して台帳に記録し、決定を表示（live なら出口へ渡す）
 cpt-notify decisions        # 記録済みの決定履歴（新しい順）
+cpt-notify deliveries       # 出口へ渡した記録（新しい順）
 ```
 
 `--compartment <c>` で区画を絞れます。`tick` は OS のタイマーや `cpt loop` から定期実行する想定です。
@@ -62,11 +63,80 @@ cpt-notify decisions        # 記録済みの決定履歴（新しい順）
 
 始まった予定や、仕事が受け入れ済みの期限は候補になりません。停滞したループを `cpt` が判断待ちに入れたお知らせは、ループの停滞と同じ事実なので数えません。
 
+## 出口（live）
+
+方針ファイルに出口を書くと、`tick` が知らせる判定を封筒にして渡します。書かなければ shadow のままで、既存の動きは変わりません。
+
+```toml
+[outlet]
+mode = "live"                   # shadow（既定）| live。live には経路が1つ以上必要
+retry_max = 3                   # 封筒を渡す試行の上限（既定 3）
+retry_interval_minutes = 30     # 試行の間隔（分、既定 30）
+
+[[outlet.route]]                # 区画ごとに1つ。その区画自身のチャネルへだけ送る
+compartment = "company-a"
+channel = "ops"                 # ラベルの [channel.ops]
+to = "C0123OPS"                 # そのチャネルで送ってよい先
+```
+
+渡し方は既存の送信経路そのものです。区画のフォルダの中で `cpt send <チャンネル> <宛先> --text ...` を実行し、封筒を作ります。文面は定型文（事実、なぜ今か、根拠への参照、delivery id）です。届けるかどうかは従来どおり人か、`autonomy.toml` の live な `send` 規則が決めます。規則が無ければ封筒は人の判断を待ち（`waiting`）、`cpt queue` に並びます。自動で届けさせたい場合は、チャンネル名を名指しした規則を書きます。
+
+```toml
+# <config>/autonomy.toml
+owner = "山田太郎"              # 規則の責任者（規則があるなら必須）
+[[rule]]
+decision = "send"
+compartment = "company-a"
+to = ["ops"]                    # チャンネル名
+mode = "live"
+```
+
+- **egress 判定は cpt が行います。** チャネルがその宛先へ送れない、フィルターが文面を拒む、といった場合は封筒が作られず、`egress_refused` として記録します。他の区画の情報を運ぶ封筒は、誰が決めても出ません。経路の無い区画の通知は `no_route` の `refused` として残し、経路を足せば渡します。hold がかかっている間は渡さず、次の試行へ回します。
+- **外に出す文面**: 判断待ちは種類と id だけを書き、題は書きません（題には、まだ承認していない送信文や書き込みの内容が入るため）。期限の題とループの名前は書きます。フィルターが文面を断ったときは、題も名前も含まない文面（種類と理由コードだけ）で渡し直します。
+- **まとめ（batch）** は `batch_times` の定時を過ぎた最初の `tick` で、区画ごとに1通の digest にして渡します。件数と最も重要なものを先に示します。定時までに理由が消えたものは送らず、`expired` として記録します。同じ事実を digest に載せるのも `renotify_max` 回まで、間隔は `renotify_interval_hours` 以上です。この回数は単独の通知とは別に数えるので、先に載った期限も、近づけば改めて知らせます。静穏時間や1日の上限でまとめに回った通知は、digest に載れば知らせた1回と数えます。
+- **再試行** は、cpt が封筒を作らずに断ったと分かるときだけです。`retry_interval_minutes` 間隔で `retry_max` 回まで試し、尽きたら `failed` として記録します。届かなかった通知は、知らせた回数にも1日の上限にも数えず、`renotify_interval_hours` の後にまた試します。静穏時間に当たった再試行は、静穏時間の終わりまで待ちます。
+- **二重送信の防止**: 決定と同じトランザクションで台帳に積み、claim を取った1つの `tick` だけが渡します。渡す途中で止まった `tick` の分や、答えが返らなかった分は、届いたかもしれないので送り直さず、`unknown` として記録します。`cpt send list` とチャネルを見て確かめてください。
+- **自分の封筒は知らせません。** `send` の規則が無いと封筒は `cpt queue` に並びますが、それを新しい判断待ちとして数えません。
+- 結果は台帳と `tick` の出力（`outlet.deliveries`）、`cpt-notify deliveries` に残ります。`failed`、`refused`、`unknown` になったものがある `tick` は終了コード 2 で終わります。
+
+| 状態 | 意味 |
+|---|---|
+| `queued` / `composing` | 渡す時刻を待っている / 渡している途中 |
+| `waiting` | 封筒が人か規則を待っている |
+| `delivered` | cpt が送った |
+| `closed` | 封筒が取り下げられた |
+| `unknown` | 届いたかどうか分からない（送り直さない） |
+| `failed` | 試行を使い切った |
+| `refused` | 経路が無い。経路を足せば次の `tick` で渡す |
+| `expired` / `superseded` | 理由が消えた / 同じ事実をほかの封筒で渡した |
+
+shadow の間の決定は誰にも届いていないので、live にすると知らせた回数を数え直します。
+
+### 定期実行（cpt loop への登録）
+
+`tick` は `cpt loop` に登録して回します。まとめの定時（`batch_times`）を過ぎてから次の `tick` で digest が出るので、間隔は定時に対して十分短くします（例: 5分）。
+
+```toml
+# <config>/loops.toml
+[loop.notify]
+compartment = "company-a"       # ループの所属（判定は scopes の全区画）
+program = "/abs/path/cpt-notify"
+args = ["tick", "--cpt", "{cpt}"]
+every = "5m"
+```
+
+```sh
+cpt ext accept                          # 人：notify.toml と loops.toml を受け入れる
+cpt loop schedule notify install        # 人：OS に登録する
+cpt loop status notify                  # 最後の実行と、止まっていないか
+```
+
 ## 同時実行と失敗
 
 - `tick` が重なっても、同じ事実を二度知らせず、回数も失いません。事実と決定は区画ごとに1つのトランザクションで書き、読んだ後に変わっていれば判定し直します。
 - 1日の上限の枠は、operator スコープの1つのトランザクションで取ります。`operator` を scopes に書かないと、重なった `tick` が合わせて上限を超えることがあります。
 - 台帳に書けなかった区画は出力の `failed` に理由と一緒に出し、ほかの区画は記録して、終了コード 2 で終わります。
+- 出口の delivery は決定と同じトランザクションで積むので、判定の途中で止まっても通知だけが失われることはありません。
 
 ## 境界
 
@@ -74,5 +144,5 @@ cpt-notify decisions        # 記録済みの決定履歴（新しい順）
 - 台帳は区画ごとに分かれます。区画をまたぐのは、通知の時刻と、内容を読めない識別子（ハッシュ）だけです（operator スコープ）。`operator` を scopes に書かない場合は、区画ごとの決定履歴から数えます。
 - 監査ログのカーソル（どこまで見たか）を operator スコープに記録します。候補の生成は現在の状態から行うため、カーソルは進捗の記録です。
 
-スキーマ: `schemas/cpt.notify-candidate-1.schema.json`、`cpt.notify-decision-1.schema.json`、`cpt.notify-tick-1.schema.json`、`cpt.notify-settings-1.schema.json`。
-形式モデル: `docs/formal/projects/notify_judgment.py`（hold 中は決して知らせない、同じ事実は条件なしに二度知らせない、`tick` が重なっても途中で止まっても回数と上限を守る）。
+スキーマ: `schemas/cpt.notify-candidate-1.schema.json`、`cpt.notify-decision-1.schema.json`、`cpt.notify-delivery-1.schema.json`、`cpt.notify-tick-1.schema.json`、`cpt.notify-settings-1.schema.json`。
+形式モデル: `docs/formal/projects/notify_judgment.py`（hold 中は決して知らせない、同じ事実は条件なしに二度知らせない、`tick` が重なっても途中で止まっても回数と上限を守る、出口は egress が通らない内容を渡さず、途中で止まっても同じ通知を二度渡さない）。
