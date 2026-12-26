@@ -214,27 +214,68 @@ impl ExternalServer {
         Ok(live.label.role(r)?.writes(&live.dir, target))
     }
 
+    /// The LLMs delegate could use now: none while a name the label allows does not resolve,
+    /// because the confined session would fail on that name.
     fn delegate_llms(&self, live: &Live, requested_role: Option<&str>) -> Result<Vec<String>, String> {
-        let Some(config) = self.config_dir.as_deref() else { return Ok(Vec::new()) };
-        let connections = crate::connect::Connections::load(config)?;
-        let allowed = connections.resolve(&live.label)?;
+        let (llms, reason) = self.delegate_status(live, requested_role);
+        Ok(if reason.is_none() { llms } else { Vec::new() })
+    }
+
+    /// The LLMs the label allows delegate to ask, and why delegate cannot run now
+    /// (`None` when it can). A destination-only name (`kind = "external"`) is not an
+    /// LLM candidate and does not block delegate; a name that does not resolve does, and is
+    /// named with its fix ([`crate::connect::Connections::blocked`]).
+    fn delegate_status(&self, live: &Live, requested_role: Option<&str>) -> (Vec<String>, Option<String>) {
+        let me = &live.grant.compartment;
+        let Some(config) = self.config_dir.as_deref() else {
+            return (Vec::new(), Some("delegate needs cpt's config folder, which this bridge does not have".to_owned()));
+        };
+        let connections = match crate::connect::Connections::load(config) {
+            Ok(c) => c,
+            // The load error can quote config lines; this answer leaves cpt, so it
+            // names the file to check instead of repeating the error.
+            Err(_) => {
+                return (
+                    Vec::new(),
+                    Some("delegate cannot resolve connections: connections.toml cannot be loaded; check it locally with cpt connections list".to_owned()),
+                )
+            }
+        };
         let role = match requested_role {
-            Some(r) => Some(live.label.role(r)?),
+            Some(r) => match live.label.role(r) {
+                Ok(role) => Some(role),
+                Err(e) => return (Vec::new(), Some(e)),
+            },
             None => None,
         };
-        let mut out = Vec::new();
-        for (name, kind) in allowed {
-            if !matches!(kind, crate::connect::Kind::Llm { .. }) {
+        let mut llms = Vec::new();
+        let mut allowed_llms = Vec::new();
+        for name in &live.label.allow {
+            let Some(kind @ crate::connect::Kind::Llm { .. }) = connections.kind(name) else { continue };
+            if role.is_some_and(|r| !r.allows(name, true)) {
                 continue;
             }
-            if role.is_some_and(|r| !r.allows(&name, true)) {
-                continue;
+            if !allowed_llms.contains(name) {
+                allowed_llms.push(name.clone());
             }
-            if crate::adapter::resolve(&kind, config).is_ok_and(|a| a.ask(None).is_some()) {
-                out.push(name);
+            if crate::adapter::resolve(&kind, config).is_ok_and(|a| a.ask(None).is_some()) && !llms.contains(name) {
+                llms.push(name.clone());
             }
         }
-        Ok(out)
+        let blocked = connections.blocked(&live.label);
+        let reason = if blocked.is_some() {
+            blocked
+        } else if allowed_llms.is_empty() {
+            Some(match requested_role {
+                Some(r) => format!("role '{r}' of compartment '{me}' allows no LLM for delegate"),
+                None => format!("compartment '{me}' allows no LLM for delegate; add an llm connection or a built-in name to its allow"),
+            })
+        } else if llms.is_empty() {
+            Some(format!("none of the LLMs compartment '{me}' allows ({}) can be asked by delegate", allowed_llms.join(", ")))
+        } else {
+            None
+        };
+        (llms, reason)
     }
 
     fn instructions(&self) -> String {
@@ -762,11 +803,21 @@ impl ExternalServer {
         let g = &live.grant;
         let egress = external::check_destination(&g.root, &live.label, g.role.as_deref(), &g.destination, &Origin::new());
         let now = u64::try_from(crate::clock::now_unix()).unwrap_or(0);
+        let held = self.hold_reason(live)?;
+        // `delegate_allowed` says delegate can run now, not only that the mode permits
+        // it; when it cannot, `delegate_reason` says why and what to change. A hold comes
+        // last: what must be changed anyway is said while the hold stands.
+        let (delegate_llms, delegate_reason) = if g.mode.allows_delegate() {
+            self.delegate_status(live, g.role.as_deref())
+        } else {
+            (Vec::new(), Some(format!("this grant's mode ({}) does not allow delegate", g.mode.as_str())))
+        };
+        let delegate_reason = delegate_reason.or_else(|| held.as_ref().map(|_| format!("compartment '{}' is held (see held)", g.compartment)));
         let mut scope = json!({
             "compartment":g.compartment,"destination":g.destination,"role":g.role,"mode":g.mode.as_str(),
-            "phase":phase.as_str(),"held":self.hold_reason(live)?,"read_only_role":self.role_read_only(live)?,
+            "phase":phase.as_str(),"held":held,"read_only_role":self.role_read_only(live)?,
             "expires_in_seconds":g.expires.saturating_sub(now),"direct_egress_allowed":egress.is_ok(),
-            "delegate_allowed":g.mode.allows_delegate()
+            "delegate_allowed":delegate_reason.is_none(),"delegate_reason":delegate_reason
         });
         if let Some(renewal) = g.renewal(now) {
             scope["renewal"] = renewal;
@@ -780,7 +831,7 @@ impl ExternalServer {
                 scope["capabilities"] = self.capabilities(live, phase, scope["held"].is_null() && scope["read_only_role"] == false)?;
             }
             scope["direct_egress_reason"] = json!(egress.err());
-            scope["delegate_llms"] = json!(if g.mode.allows_delegate() { self.delegate_llms(live, g.role.as_deref()).unwrap_or_default() } else { Vec::new() });
+            scope["delegate_llms"] = json!(delegate_llms);
             scope["expiry_notice"] = json!(crate::clock::today(&g.root).ok().and_then(|today| crate::expiry::notice(&live.label, &today)));
             scope["skill_uri"] = json!(skill.uri);
             scope["skill_sha256"] = json!(skill_sha256);

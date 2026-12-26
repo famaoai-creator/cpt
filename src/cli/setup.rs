@@ -221,6 +221,7 @@ pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>)
                     cpt::connect::Kind::Web => json!({ "kind": "web" }),
                     cpt::connect::Kind::Hosted(k) => json!({ "kind": k }),
                     cpt::connect::Kind::Host => json!({ "kind": "host" }),
+                    cpt::connect::Kind::External => json!({ "kind": "external" }),
                 };
                 let mut v = v;
                 v["name"] = json!(name);

@@ -40,6 +40,9 @@
 //! verb = "read"
 //! exts = ["png", "jpg"]
 //! command = ["my-ocr", "{in}"]
+//!
+//! [moka]                           # a destination only: an external agent that receives
+//! kind = "external"                # data through a grant; cpt starts nothing for it
 //! ```
 //!
 //! Names that need no definition:
@@ -164,6 +167,19 @@ pub enum Kind {
     /// of them, or one (`claude-ai:Gmail`). The kinds are the adapters' ([`crate::hosted`]).
     Hosted(String),
     Host,
+    /// A destination only (`kind = "external"`): an external agent or service that may
+    /// receive a compartment's data (through an external MCP grant, say) but that cpt
+    /// never starts, asks, or delegates to. Declaring it lets a label allow the name
+    /// without the name having to be an LLM, a connector, or an engine.
+    External,
+}
+
+/// Why a name in a label's allow does not resolve.
+enum NotAllowed {
+    /// Nobody defines it.
+    Undefined,
+    /// It is the person's own (`personal = true`) and the label is not the personal one.
+    Personal,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -484,7 +500,14 @@ impl Connections {
                     crate::perceive::check_operator_engine(&e)?;
                     Kind::Engine(e)
                 }
-                other => return Err(format!("'{name}' has kind {other:?}; use llm, connector or engine").into()),
+                "external" => {
+                    if !t.is_empty() {
+                        let keys: Vec<&str> = t.keys().map(String::as_str).collect();
+                        return Err(format!("'{name}' is a destination only (kind = \"external\"): it takes no other keys, not {}", keys.join(", ")).into());
+                    }
+                    Kind::External
+                }
+                other => return Err(format!("'{name}' has kind {other:?}; use llm, connector, engine or external").into()),
             };
             defs.insert(name, k);
         }
@@ -534,21 +557,32 @@ impl Connections {
         self.defs.values().filter_map(|k| if let Kind::Engine(e) = k { Some(e.clone()) } else { None }).collect()
     }
 
+    /// What the name `n` in `label`'s allow is, or why the label cannot have it: the one
+    /// check behind [`Self::resolve`] and [`Self::blocked`].
+    fn allowed(&self, label: &Label, n: &str) -> Result<Kind, NotAllowed> {
+        let kind = self.kind(n).ok_or(NotAllowed::Undefined)?;
+        if self.personal.contains(n) && !label.personal {
+            return Err(NotAllowed::Personal);
+        }
+        Ok(kind)
+    }
+
     /// Every name a label allows, resolved; an undefined name is an error.
     pub fn resolve(&self, label: &Label) -> Result<Vec<(String, Kind)>, String> {
         label
             .allow
             .iter()
-            .map(|n| match self.kind(n) {
-                Some(_) if self.personal.contains(n) && !label.personal => Err(format!(
+            .map(|n| match self.allowed(label, n) {
+                Err(NotAllowed::Personal) => Err(format!(
                     "compartment '{}' allows '{n}', which is the person's own (personal = true): only the personal compartment (self) uses it, and routes what it brings in",
                     label.compartment
                 )),
-                Some(k) => Ok((n.clone(), k)),
-                None => Err(format!(
+                Ok(k) => Ok((n.clone(), k)),
+                Err(NotAllowed::Undefined) => Err(format!(
                     "compartment '{}' allows '{n}', which {CONNECTIONS_FILE} (in cpt's config folder, ~/.config/cpt or \
                      $CPT_CONFIG_DIR) does not define{}: add it there (`cpt llms` prints entries for LLMs, `cpt connectors` \
-                     for the MCP servers your LLMs use), or remove '{n}' from the label's allow",
+                     for the MCP servers your LLMs use; a name that is only a destination for an external agent is \
+                     `[{n}]` with `kind = \"external\"`), or remove '{n}' from the label's allow",
                     label.compartment,
                     near_miss(n).map(|b| format!(" (did you mean the built-in '{b}'?)")).unwrap_or_default()
                 )),
@@ -561,6 +595,41 @@ impl Connections {
     /// Whether `connections.toml` itself defines `name` (not a built-in name).
     pub fn defines(&self, name: &str) -> bool {
         self.defs.contains_key(name)
+    }
+
+    /// Why [`Self::resolve`] refuses `label`, naming every name in the way and its fix
+    /// (`None`: it resolves). For answers that go on without the label's connections and say
+    /// what delegate, guide and a launch wait for.
+    pub fn blocked(&self, label: &Label) -> Option<String> {
+        let (mut undefined, mut personal) = (Vec::new(), Vec::new());
+        for n in &label.allow {
+            let list = match self.allowed(label, n) {
+                Ok(_) => continue,
+                Err(NotAllowed::Undefined) => &mut undefined,
+                Err(NotAllowed::Personal) => &mut personal,
+            };
+            let quoted = format!("'{n}'");
+            if !list.contains(&quoted) {
+                list.push(quoted);
+            }
+        }
+        let mut why = Vec::new();
+        if !undefined.is_empty() {
+            why.push(format!(
+                "{}, which {CONNECTIONS_FILE} does not define (define each name there, declare one that is only a destination with \
+                 kind = \"external\", or remove it from the label's allow)",
+                undefined.join(", ")
+            ));
+        }
+        if !personal.is_empty() {
+            why.push(format!(
+                "{}, which only the personal compartment (self) may use (personal = true; remove it from the label's allow)",
+                personal.join(", ")
+            ));
+        }
+        (!why.is_empty()).then(|| {
+            format!("compartment '{}' allows {}: delegate and cpt guide cannot resolve the label until this is fixed", label.compartment, why.join("; and "))
+        })
     }
 
     /// The names `connections.toml` defines.

@@ -87,7 +87,11 @@ fn grant_lifecycle_and_live_revocation() {
     assert_eq!(v["compartment"], "dev");
     assert_eq!(v["destination"], "agy");
     assert_eq!(v["direct_egress_allowed"], true);
-    assert_eq!(v["delegate_allowed"], true);
+    // The fixture label also allows `local-llm`, which nobody defines here, so
+    // delegate cannot resolve the label yet; scope says so instead of claiming true.
+    assert_eq!(v["delegate_allowed"], false, "{v}");
+    assert!(v["delegate_reason"].as_str().is_some_and(|r| r.contains("local-llm") && r.contains("external")), "{v}");
+    assert_eq!(v["delegate_llms"], json!(["agy"]), "{v}");
 
     // Revoking takes effect immediately on the next call using the same server instance.
     assert!(cpt::external::revoke(Some(&t.root), &t.state, &g.id, "person:test").unwrap());
@@ -310,6 +314,124 @@ fn scope_status_reports_phase_hold_role_expiry_and_channels() {
     );
     assert!(draft["people_only"] == true);
     assert!(_g.renewal(_g.expires - 1441).is_none());
+}
+
+#[test]
+fn an_external_destination_is_declared_not_run_and_undefined_names_are_named() {
+    // A destination-only declaration takes no other keys; unknown kinds name it.
+    let e = cpt::connect::Connections::parse("[moka]\nkind = \"external\"\ncommand = \"x\"\n").unwrap_err();
+    assert!(e.message.contains("destination only"), "{e}");
+    let e = cpt::connect::Connections::parse("[moka]\nkind = \"agent\"\n").unwrap_err();
+    assert!(e.message.contains("external"), "{e}");
+
+    let t = T::new();
+    t.label("dev", "dev", "allow = [\"moka\", \"agy\"]\n");
+    t.label("common", "common", "allow = []\n");
+    t.write("dev/work/notes.md", "hello moka\n");
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let console = tree::console_grant(&t.state, &t.root);
+    let dry_run = || {
+        let out = t
+            .cpt("")
+            .args(["mcp", "grant", "dev", "--destination", "moka", "--mode", "both", "--dry-run"])
+            .env("CPT_CONSOLE_GRANT", &console)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let guide_stage = || {
+        let out = t.cpt("").args(["guide", "--compartment", "dev"]).output().unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+
+    // Undefined: direct egress works, but delegate and guide cannot resolve the
+    // label, and both the grant note and scope_status say which name and the fix.
+    let note = dry_run()["note"].as_str().unwrap().to_owned();
+    assert!(note.contains("'moka'") && note.contains("kind = \"external\""), "{note}");
+    assert_eq!(guide_stage()["stage"], "connections");
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "moka", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    let (ok, text) = call(&s, "scope_status", json!({}));
+    assert!(ok, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["direct_egress_allowed"], true, "{v}");
+    assert_eq!(v["delegate_allowed"], false, "{v}");
+    assert!(v["delegate_reason"].as_str().is_some_and(|r| r.contains("'moka'") && r.contains("external")), "{v}");
+    assert_eq!(v["delegate_llms"], json!(["agy"]), "{v}");
+
+    // Declared destination-only: delegate and guide resolve again, the name is not
+    // a delegate candidate, and reads to it still work.
+    fs::write(t.config.join("connections.toml"), "[moka]\nkind = \"external\"\n").unwrap();
+    assert!(dry_run()["note"].is_null());
+    let g = guide_stage();
+    assert_ne!(g["stage"], "connections", "{g}");
+    assert_eq!(g["allowed_llms"][0]["connection"], "agy", "{g}");
+    let (ok, text) = call(&s, "scope_status", json!({}));
+    assert!(ok, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["delegate_allowed"], true, "{v}");
+    assert!(v["delegate_reason"].is_null(), "{v}");
+    assert_eq!(v["delegate_llms"], json!(["agy"]), "{v}");
+    let (ok, text) = call(&s, "read", json!({ "path": "work/notes.md" }));
+    assert!(ok && text.contains("hello moka"), "{text}");
+
+    let out = t.cpt("").args(["connections", "list"]).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    validate_schema("cpt.connections-1.schema.json", &v);
+    assert!(v["items"].as_array().unwrap().iter().any(|i| i["name"] == "moka" && i["kind"] == "external" && i["builtin"] == false), "{v}");
+}
+
+#[test]
+fn a_hold_or_a_personal_connection_blocks_delegate_in_scope_and_grant_note() {
+    let t = T::new();
+    t.label("dev", "dev", "allow = [\"browser\", \"agy\"]\n");
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    let scope = || {
+        let (ok, text) = call(&s, "scope_status", json!({}));
+        assert!(ok, "{text}");
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let console = tree::console_grant(&t.state, &t.root);
+    let note = |destination: &str| {
+        let out = t
+            .cpt("")
+            .args(["mcp", "grant", "dev", "--destination", destination, "--mode", "both", "--dry-run"])
+            .env("CPT_CONSOLE_GRANT", &console)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["note"].clone()
+    };
+
+    // Defined, but only the personal compartment may use it: delegate refuses the label.
+    let browser = "[browser]\nkind = \"connector\"\ncommand = \"cpt-browser\"\n";
+    fs::write(t.config.join("connections.toml"), format!("{browser}personal = true\n")).unwrap();
+    let (ok, text) = call(&s, "delegate", json!({ "task": "x" }));
+    assert!(!ok && text.contains("personal = true"), "{text}");
+    let v = scope();
+    assert_eq!(v["delegate_allowed"], false, "{v}");
+    assert!(v["delegate_reason"].as_str().is_some_and(|r| r.contains("'browser'") && r.contains("personal = true")), "{v}");
+    assert!(note("agy").as_str().is_some_and(|n| n.contains("'browser'") && n.contains("personal = true")));
+    // The note does not offer delegate as the way round refused egress when it cannot run.
+    let n = note("elsewhere");
+    assert!(n.as_str().is_some_and(|n| n.contains("'elsewhere'") && n.contains("'browser'") && !n.contains("can still run")), "{n}");
+
+    fs::write(t.config.join("connections.toml"), browser).unwrap();
+    assert_eq!(scope()["delegate_allowed"], true);
+    assert!(note("agy").is_null());
+    assert!(note("elsewhere").as_str().is_some_and(|n| n.contains("can still run")));
+
+    // Held: delegate refuses, and scope says why until the hold is lifted.
+    cpt::autonomy::hold(&t.root, &t.state, "compartment:dev", "review pending", "person:test").unwrap();
+    assert!(!call(&s, "delegate", json!({ "task": "x" })).0);
+    let v = scope();
+    assert_eq!(v["delegate_allowed"], false, "{v}");
+    assert!(v["delegate_reason"].as_str().is_some_and(|r| r.contains("held")), "{v}");
 }
 
 #[cfg(unix)]
