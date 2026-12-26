@@ -76,6 +76,12 @@ impl Inventory<'_> {
         self.label.allow.iter().any(|a| cpt::label::covers(a, name))
     }
 
+    /// Whether the sign-in listed the app `name` as connected. The label compares an app's
+    /// letters and digits only, so the listed spelling may differ from the label's.
+    fn connected(&self, name: &str) -> Option<bool> {
+        self.apps.iter().find(|(app, _)| cpt::label::covers(app, name)).map(|(_, on)| *on)
+    }
+
     fn row(&self, name: &str, doctor: bool) -> Value {
         let allowed = self.allowed(name);
         let mut issues = Vec::new();
@@ -92,9 +98,10 @@ impl Inventory<'_> {
                 issues.push("missing_agent");
                 llm = Some(agent);
             }
-            match self.apps.get(name) {
+            match self.connected(name) {
                 Some(false) => issues.push("disconnected"),
-                None if self.providers.contains_key(&h.kind) => issues.push("check_sign_in"),
+                // A whole kind names no one app, so the list says nothing about it.
+                None if name != h.kind && self.providers.contains_key(&h.kind) => issues.push("check_sign_in"),
                 _ => {}
             }
             selectable = valid(name);
@@ -156,7 +163,7 @@ impl Inventory<'_> {
         let target = target.filter(|s| cpt::name::line_ok(s, 256) && cpt::mcp_find::plainly_safe(s) && !s.contains("{secret:"));
         json!({"target":target,"name":name,"allowed":allowed,"exact":self.label.allow.iter().any(|a|a==name),"selectable":selectable,
             "import":import,"source":source,"transport":transport,"issues":issues,"missing_secrets":missing,
-            "missing_agent":llm,"connected":self.apps.get(name)})
+            "missing_agent":llm,"connected":self.connected(name)})
     }
 
     fn fragment(&self, names: &[&str]) -> Result<String, CptError> {
@@ -193,7 +200,7 @@ impl Inventory<'_> {
 
 fn prompt(question: &str) -> Result<String, CptError> {
     eprint!("{question} ");
-    let line = cpt_client::files::read_line_at_most(&mut std::io::stdin().lock(), 4096).map_err(|_| "入力は4096バイト以内で指定してください")?;
+    let line = cpt_client::files::read_line_at_most(&mut std::io::stdin().lock(), 4096).map_err(|_| "an answer is at most 4096 bytes")?;
     Ok(line.unwrap_or_default().trim().to_owned())
 }
 
@@ -202,7 +209,11 @@ fn interactive(id: &str, cwd: &Path) -> Result<ExitCode, CptError> {
     if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
         return Err(CptError::usage("--interactive requires a terminal; use setup <compartment> <name> for a preview"));
     }
-    let hosted = prompt("サインイン済みのサービスにも一覧を問い合わせますか？ [y/N]")?.eq_ignore_ascii_case("y");
+    // The person's language, as `cpt do` decides it.
+    let ja = japanese("");
+    let t = |j: &'static str, e: &'static str| if ja { j } else { e };
+    let hosted = prompt(t("サインイン済みのサービスにも一覧を問い合わせますか？ [y/N]", "Also ask the signed-in services for their apps? [y/N]"))?
+        .eq_ignore_ascii_case("y");
     let inventory = execute("doctor", id, if hosted { &["--hosted"] } else { &[] }, cwd)?;
     let mut choices = vec![];
     let mut menu = String::new();
@@ -217,32 +228,64 @@ fn interactive(id: &str, cwd: &Path) -> Result<ExitCode, CptError> {
         menu.push_str(&format!("[{index}] {name}  {}  {}\n", item["source"].as_str().unwrap_or_default(), item["issues"]));
     }
     if choices.is_empty() {
-        cpt::diag::note("connectors.empty", "自動設定できる候補がありません。cpt connectors detect で確認してください。");
+        cpt::diag::note(
+            "connectors.empty",
+            t(
+                "自動設定できる候補がありません。cpt connectors detect で確認してください。",
+                "Nothing here can be set up automatically. Check cpt connectors detect.",
+            ),
+        );
         return Ok(ExitCode::SUCCESS);
     }
-    let selection = prompt(&format!("{menu}登録・許可する番号を空白で区切って入力してください（空欄で中止）"))?;
+    let selection = prompt(&format!(
+        "{menu}{}",
+        t("登録・許可する番号を空白で区切って入力してください（空欄で中止）", "Numbers to register and allow, separated by spaces (empty: stop)")
+    ))?;
     if selection.is_empty() {
         return Ok(ExitCode::SUCCESS);
     }
     let mut names: Vec<_> = selection
         .split_whitespace()
-        .map(|n| n.parse::<usize>().ok().and_then(|i| i.checked_sub(1)).and_then(|i| choices.get(i)).copied().ok_or("一覧の番号を選択してください"))
+        .map(|n| {
+            n.parse::<usize>()
+                .ok()
+                .and_then(|i| i.checked_sub(1))
+                .and_then(|i| choices.get(i))
+                .copied()
+                .ok_or(t("一覧の番号を選択してください", "choose numbers from the list"))
+        })
         .collect::<Result<_, _>>()?;
     let preview = execute("setup", id, &names, cwd)?;
-    let mut summary = format!("共有の接続設定に登録 {}\n{id} に許可 {}\n", preview["register"], preview["allow"]);
+    let mut summary = format!(
+        "{} {}\n{id}{} {}\n",
+        t("共有の接続設定に登録", "Register in the shared connections"),
+        preview["register"],
+        t(" に許可", ": allow"),
+        preview["allow"]
+    );
     for item in preview["items"].as_array().ok_or("selection")? {
         summary.push_str(&format!("{}  {}  {}  {}\n", item["name"], item["transport"], item["target"], item["issues"]));
     }
-    if !prompt(&format!("{summary}この内容を反映しますか？ [y/N]"))?.eq_ignore_ascii_case("y") {
+    if !prompt(&format!("{summary}{}", t("この内容を反映しますか？ [y/N]", "Apply this? [y/N]")))?.eq_ignore_ascii_case("y") {
         return Ok(ExitCode::SUCCESS);
     }
     names.extend(["--apply", preview["plan"].as_str().ok_or("missing plan")?]);
     let result = execute("setup", id, &names, cwd)?;
     if result["accepted"] != true {
-        cpt::diag::note("connectors.accept", "cpt ext status で変更全体を確認し、承認する場合は cpt ext accept を実行してください。");
+        cpt::diag::note(
+            "connectors.accept",
+            t(
+                "cpt ext status で変更全体を確認し、承認する場合は cpt ext accept を実行してください。",
+                "Review every pending change with cpt ext status, then run cpt ext accept to accept them.",
+            ),
+        );
     }
     if result["items"].as_array().is_some_and(|rows| rows.iter().any(|r| r["missing_secrets"].as_array().is_some_and(|a| !a.is_empty())))
-        && prompt(&format!("{id} 全体で不足する認証情報の登録に進みますか？（各項目は空欄でスキップ） [y/N]"))?.eq_ignore_ascii_case("y")
+        && prompt(&format!(
+            "{id}: {}",
+            t("不足する認証情報をすべて登録しますか？（各項目は空欄でスキップ） [y/N]", "Set every missing credential now? (empty skips one) [y/N]")
+        ))?
+        .eq_ignore_ascii_case("y")
     {
         let code = secret_cmd(&["setup", id], None, cwd)?;
         if code != ExitCode::SUCCESS {
@@ -309,7 +352,10 @@ fn execute(action: &str, compartment: &str, args: &[&str], cwd: &Path) -> Result
     if names.is_empty() {
         let mut all: BTreeSet<_> = inv.defined.defs.iter().filter(|(_, k)| matches!(k, Kind::Connector(_))).map(|(n, _)| n.as_str()).collect();
         all.extend(inv.candidates.keys().copied());
-        all.extend(inv.apps.keys().map(String::as_str));
+        // An app the label names under another spelling is the label's row.
+        all.extend(
+            inv.apps.keys().filter(|app| !inv.label.allow.iter().any(|a| a != *app && a.contains(':') && cpt::label::covers(a, app))).map(String::as_str),
+        );
         all.extend(inv.label.allow.iter().filter(|n| cpt::hosted::of_allow(n).is_some() || inv.defined.kind(n).is_none()).map(String::as_str));
         report["items"] = all.into_iter().filter(|n| cpt::name::line_ok(n, 128)).map(|name| inv.row(name, action == "doctor")).collect();
     } else {

@@ -184,6 +184,13 @@ fn only_requested_sign_in_checks_contact_the_adapter_and_a_disconnected_app_is_n
     let item = active["items"].as_array().unwrap().iter().find(|r| r["name"] == "claude-ai:Google_Drive").unwrap();
     assert_eq!(item["connected"], false);
     assert_eq!(item["allowed"], true);
+    // The label compares letters and digits only: another spelling is the same app, in one row.
+    t.label("team", "team", "allow = [\"claude\", \"claude-ai\", \"claude-ai:google-drive\"]\n");
+    let respelled = ok(cmd(&t, "doctor").env("PATH", &bin).arg("--hosted"));
+    let rows: Vec<_> = respelled["items"].as_array().unwrap().iter().filter(|r| r["name"].as_str().unwrap().starts_with("claude-ai")).collect();
+    assert_eq!(rows.iter().map(|r| &r["name"]).collect::<Vec<_>>(), ["claude-ai", "claude-ai:google-drive"]);
+    assert_eq!(rows[0]["issues"], serde_json::json!([]), "a whole kind names no one app to check");
+    assert_eq!((&rows[1]["connected"], &rows[1]["issues"]), (&serde_json::json!(false), &serde_json::json!(["disconnected"])));
     let old = cmd(&t, "claude-ai").env("PATH", &bin).output().unwrap();
     assert!(old.status.success());
     assert_eq!(serde_json::from_slice::<Value>(&old.stdout).unwrap()["items"][0]["usable_here"], false);
