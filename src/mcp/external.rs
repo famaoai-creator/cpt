@@ -59,6 +59,10 @@ pub struct ExternalServer {
     jobs: delegate::DelegateJobs,
 }
 
+fn required_text<'a>(args: &'a Value, key: &str) -> Result<&'a str, CptError> {
+    args[key].as_str().ok_or_else(|| CptError::usage(format!("missing '{key}'")))
+}
+
 impl ExternalServer {
     pub fn new(token_source: TokenSource, config_dir: Option<PathBuf>, state_dir: PathBuf, profile: Profile) -> Self {
         Self { token_source, config_dir, state_dir, profile, pinned_scope: Mutex::new(None), jobs: delegate::DelegateJobs::default() }
@@ -374,7 +378,7 @@ impl ExternalServer {
                 return Err(CptError::refused(msg));
             }
         }
-        let s = |k: &str| a[k].as_str().ok_or_else(|| CptError::usage(format!("missing '{k}'")));
+        let s = |k: &str| required_text(a, k);
         let answered: Result<String, String> = match name {
             "scope_status" => self.scope_status(live, phase),
             "do_plan" => self.do_plan(live, a),

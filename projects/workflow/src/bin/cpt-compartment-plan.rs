@@ -42,15 +42,20 @@ struct Work {
     work: String,
     opened_sha256: String,
 }
+// Only omission selects the default route. Explicit null is not an object.
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Route {
     owner: String,
     reader: String,
     agreement: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     artifact: Option<Artifact>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     target: Option<Target>,
 }
 #[derive(Deserialize)]
@@ -361,8 +366,7 @@ fn init(cpt: &Cpt) -> Result<String, &'static str> {
             cpt_client::diag::note("compartment_plan", format!("kit overview unavailable for compartment {c}; leaving kits empty"));
         } else if let Some(rows) = guide["kit_overview"]["kits"].as_array() {
             for row in rows {
-                let configured = row["all_adopted"] == true || matches!(row["next"].as_str(), Some("configured" | "define" | "conflict" | "extensions"));
-                if configured {
+                if row["all_adopted"] == true {
                     if let Some(k) = row["kit"].as_str().filter(|k| name::dotted_ok(k)) {
                         kits.insert(k.to_owned());
                     }
@@ -477,6 +481,17 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn omitted_route_fields_are_optional_but_null_is_invalid() {
+        let route = json!({"owner":"a","reader":"b","agreement":"ab"});
+        assert!(serde_json::from_value::<Route>(route.clone()).is_ok());
+        for key in ["target", "artifact"] {
+            let mut invalid = route.clone();
+            invalid[key] = Value::Null;
+            assert!(serde_json::from_value::<Route>(invalid).is_err());
+        }
+    }
+
     #[test]
     fn template_roundtrip_and_scope_guards() {
         let works: Vec<_> = (1..=64).map(|i| json!({"work":format!("w{i}"),"opened_sha256":"a".repeat(64)})).collect();

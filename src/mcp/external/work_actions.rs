@@ -2,7 +2,7 @@ use super::*;
 
 impl ExternalServer {
     pub(super) fn work_actions(&self, live: &Live, name: &str, a: &Value) -> Result<String, CptError> {
-        let s = |k: &str| a[k].as_str().ok_or_else(|| format!("missing '{k}'"));
+        let s = |k: &str| required_text(a, k);
         let work_id = || briefing::work_id(a);
         let work_note = || -> Result<&str, String> {
             let note = a.get("note").map(|v| v.as_str().ok_or("note must be text")).transpose()?.unwrap_or("");

@@ -2615,6 +2615,7 @@ fn tool_profiles_narrow_listed_and_callable_tools() {
 
     let work_s =
         cpt::mcp::ExternalServer::new(cpt::external::TokenSource::Inline(token.clone()), Some(t.config.clone()), t.state.clone(), cpt::external::Profile::Work);
+    assert_eq!(refusal(&work_s, "work_open", json!({"artifacts":[]}))["kind"], "usage");
     let names = tool_names(&work_s);
     for (name, args) in [("kit_overview", json!({})), ("do_plan", json!({"what":"something","lang":"en"}))] {
         assert!(names.iter().any(|n| n == name));
