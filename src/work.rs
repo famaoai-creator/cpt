@@ -12,6 +12,7 @@
 //! Every step is a line in the audit log of the managed tree, so the hash chain covers the
 //! work history too. Works belong to one compartment and are seen only from it.
 
+pub mod transfer;
 use crate::audit;
 use crate::label::CompartmentId;
 use crate::locate::{locate, Location};
@@ -184,10 +185,8 @@ fn open_record(
     let _lock = crate::platform::lock_file(&lock_path)?;
     let works = load(&p.root, &p.compartment)?;
     if let Some(source) = &source {
-        if crate::index::load(&p.root)?.work_source_exists_elsewhere(p.compartment.as_str(), &source.reference)? {
-            return Err("source reference already belongs to another Work in this tree".into());
-        }
-        if let Some(existing) = works.values().find(|work| work.source.as_ref().is_some_and(|other| other.reference == source.reference)) {
+        if let Some(id) = crate::index::load(&p.root)?.work_by_source(p.compartment.as_str(), &source.reference)? {
+            let existing = works.get(&id).ok_or("missing referenced Work")?;
             if existing.source.as_ref() != Some(source) || existing.goal != goal || existing.criteria != checked {
                 return Err("source reference already binds a different Work revision".into());
             }
@@ -402,9 +401,17 @@ pub fn read_artifact(path: &Path) -> Result<Vec<u8>, String> {
 
 /// Fingerprint artifacts with bounded memory, regardless of their file size.
 pub fn fingerprint_artifact(path: &Path) -> Result<(String, u64), String> {
-    let mut file = open_artifact(path)?;
+    fingerprint_with_limit(path, u64::MAX)
+}
+
+pub(crate) fn fingerprint_with_limit(path: &Path, limit: u64) -> Result<(String, u64), String> {
+    use std::io::Read;
+    let mut file = open_artifact(path)?.take(limit.saturating_add(1));
     let mut hash = cpt_client::Sha256::new();
     let size = std::io::copy(&mut file, &mut hash).map_err(|e| format!("{}: {e}", path.display()))?;
+    if size > limit {
+        return Err("handoff exceeds the send filter size limit".into());
+    }
     Ok((hash.finish_hex(), size))
 }
 
@@ -540,14 +547,18 @@ pub struct AcceptedArtifact {
 }
 
 pub(crate) fn accepted_artifact(p: &Place, id: &str, criterion: usize) -> Result<AcceptedArtifact, String> {
-    let work = get(p, id)?;
+    verify_artifact(p, &get(p, id)?, criterion, u64::MAX)
+}
+
+fn verify_artifact(p: &Place, work: &Work, criterion: usize, limit: u64) -> Result<AcceptedArtifact, String> {
+    let id = work.id.as_str();
     if work.status != Status::Accepted || !matches!(work.criteria.get(criterion), Some(Criterion::Artifact(_))) {
         return Err("an accepted Work artifact criterion is required".into());
     }
     let index = work.criteria[..criterion].iter().filter(|c| matches!(c, Criterion::Artifact(_))).count();
     let output = work.out.get(index).ok_or("missing accepted output reference")?;
     let path = output.strip_prefix(p.dir.join(crate::life::OUT)).map_err(|_| "artifact is outside accepted outputs")?;
-    let (hash, _) = fingerprint_artifact(output)?;
+    let (hash, _) = fingerprint_with_limit(output, limit)?;
     if !work.evidence.get(&criterion).is_some_and(|e| e.ok && e.sha256.as_deref() == Some(hash.as_str())) {
         return Err("accepted artifact differs from its evidence".into());
     }
@@ -608,17 +619,33 @@ pub fn retract(p: &Place, id: &str, reason: &str, by: &str) -> Result<Vec<PathBu
     }
     let keep = p.dir.join(crate::life::WORK).join("retracted").join(id);
     let mut moved = Vec::new();
-    for o in w.out.iter().filter(|o| o.is_file()) {
-        let sha = audit::sha256_hex(&read_artifact(o)?);
-        // Copies shared from out/ are the same bytes under share/<compartment>/.
-        let mut copies = vec![o.clone()];
-        if let Ok(rd) = std::fs::read_dir(p.dir.join(crate::life::SHARE)) {
-            for to in rd.flatten() {
-                let c = to.path().join(o.file_name().unwrap_or_default());
-                if c.is_file() && read_artifact(&c).is_ok_and(|b| audit::sha256_hex(&b) == sha) {
-                    copies.push(c);
+    for (slot, o) in w.out.iter().enumerate() {
+        let sha = o.is_file().then(|| fingerprint_artifact(o)).transpose()?.map(|(hash, _)| hash);
+        // A handoff has its own name bound to this opening, even when the
+        // output went missing before a retraction could finish.
+        let mut copies = Vec::new();
+        let folder = p.dir.join(crate::life::SHARE);
+        if folder.try_exists().map_err(|_| "cannot inspect outgoing shares")? {
+            for entry in std::fs::read_dir(&folder).map_err(|_| "cannot list outgoing shares")? {
+                let to = entry.map_err(|_| "cannot inspect shared folder")?;
+                if !to.file_type().map_err(|_| "cannot inspect shared folder")?.is_dir() {
+                    continue;
+                }
+                let named = to.path().join(o.file_name().unwrap_or_default());
+                let linked = to.path().join(transfer::filename(&w.opened_sha256, slot, &to.file_name().to_string_lossy()));
+                if named != linked
+                    && named.is_file()
+                    && sha.as_ref().is_some_and(|expected| fingerprint_artifact(&named).is_ok_and(|(hash, _)| &hash == expected))
+                {
+                    copies.push(named);
+                }
+                if linked.try_exists().map_err(|_| "cannot inspect handoff copy")? {
+                    copies.push(linked);
                 }
             }
+        }
+        if sha.is_some() {
+            copies.push(o.clone());
         }
         for c in copies {
             let rel = c.strip_prefix(&p.dir).unwrap_or(&c).to_path_buf();

@@ -145,9 +145,22 @@ pub fn check_disclosure(root: &Path, owner: &CompartmentId) -> Result<(), String
 
 /// Capture bytes before a share filter sees them. The final copy checks their digest again.
 pub fn read_for_share(root: &Path, owner: &CompartmentId, path: &Path) -> Result<Vec<u8>, crate::CptError> {
+    capture_share(root, owner, path, false)
+}
+
+pub fn read_for_handoff(root: &Path, owner: &CompartmentId, path: &Path) -> Result<Vec<u8>, crate::CptError> {
+    capture_share(root, owner, path, true)
+}
+
+fn capture_share(root: &Path, owner: &CompartmentId, path: &Path, bounded: bool) -> Result<Vec<u8>, crate::CptError> {
     let _capture = disclosure_lock(root, owner)?;
     check_disclosure(root, owner).map_err(crate::CptError::refused)?;
-    let bytes = crate::work::read_artifact(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let bytes = if bounded {
+        cpt_client::files::read_at_most(crate::work::open_artifact(path)?, crate::filter::MAX_CONTENT as u64)
+            .map_err(cpt_client::files::failed("read", path))?
+    } else {
+        crate::work::read_artifact(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?
+    };
     check_disclosure(root, owner).map_err(crate::CptError::refused)?;
     Ok(bytes)
 }

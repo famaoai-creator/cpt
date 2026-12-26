@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit-overview/1",
+  "x-owner": "core",
+  "title": "Kit configuration in one compartment",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "compartment", "extensions_accepted", "kits"],
+  "properties": {
+    "schema": {"const": "cpt.kit-overview/1"},
+    "compartment": {"type": "string"},
+    "extensions_accepted": {"type": "boolean"},
+    "kits": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kit", "next"],
+        "properties": {
+          "kit": {"type": "string"},
+          "version": {"type": "integer"},
+          "all_adopted": {"type": "boolean"},
+          "missing_required": {"type": "array", "items": {"type": "string"}},
+          "conflicting_sources": {"type": "array", "items": {"type": "string"}},
+          "next": {"enum": ["inspect", "extensions", "conflict", "adopt", "define", "configured"]}
+        }
+      }
+    }
+  }
+}

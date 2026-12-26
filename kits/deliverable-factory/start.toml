@@ -5,7 +5,8 @@ gives = { ja = "構成・本文・根拠の一覧がそろった原稿（あと�
 words = ["提案書", "企画書", "納品物", "成果物", "スライド", "パワポ", "proposal", "deliverable", "slides", "deck"]
 
 [input]
-source = "briefs"
+source = "deliverable-briefs"
+source_by_version = { "1" = "briefs" }
 needs = { ja = "何を誰に提案・納品するかと使う事実を言葉で書くか、メモのファイルを渡してください。", en = "Say what it is, for whom and the facts to use, or give a file of notes." }
 words = true
 

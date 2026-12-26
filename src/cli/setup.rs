@@ -949,6 +949,12 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
     out["folder"] = json!(c.dir);
     out["compartment"] = json!(c.id);
     out["extensions_accepted"] = json!(accepted);
+    if !flags.contains_key("kit") {
+        match cpt::kit::overview(&root, &config, c, accepted) {
+            Ok(v) => out["kit_overview"] = v,
+            Err(_) => out["kit_overview_unavailable"] = json!(true),
+        }
+    }
     out["allowed_llms"] = json!(ai);
     out["stage"] = json!(stage);
     out["next"] = json!(next);

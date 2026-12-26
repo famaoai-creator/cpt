@@ -1,0 +1,285 @@
+#[path = "support/schema.rs"]
+mod schema;
+#[path = "support/tree.rs"]
+mod tree;
+use cpt::{
+    work::{
+        self,
+        transfer::{handoff, Request},
+        Criterion, Verdict,
+    },
+    CompartmentId,
+};
+use serde_json::Value;
+use std::{fs, path::Path};
+use tree::Tree;
+
+fn place(t: &Tree, name: &str) -> work::Place {
+    work::place(Some(&CompartmentId::new(name).unwrap()), &t.root.join(name)).unwrap()
+}
+const ROUTE: &str = "[[agreement]]\nid='billing'\nowner='customer'\nreader='office'\npath='share/office'\n";
+const CMD: &[&str] = &["work", "handoff", "w1:0", "office", "billing"];
+fn setup() -> Tree {
+    let t = Tree::new();
+    t.labels(&[("customer", ""), ("office", ""), ("other", "")]).write(cpt::AGREEMENTS_FILE, ROUTE).write("customer/work/note.md", "private source text");
+    let p = place(&t, "customer");
+    let id = work::open(&p, "send summary", vec![Criterion::Artifact("work/note.md".into())], "person:test").unwrap();
+    work::evidence(&p, &id, 0, "", "agent").unwrap();
+    work::deliver(&p, &id, "", "agent").unwrap();
+    work::verdict(&p, &id, Verdict::Accept, "", "person:test").unwrap();
+    t
+}
+fn inspect(t: &Tree) -> Value {
+    let out = t.cpt("customer").args(CMD).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    schema::validate(&Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas/cpt.work-handoff-1.schema.json"), &v);
+    assert!(!v.to_string().contains("private source text"));
+    v
+}
+#[test]
+fn cli_previews_applies_once_tracks_completion_and_withdraws_the_copy() {
+    let t = setup();
+    let v = inspect(&t);
+    let shared = t.root.join(v["shared"].as_str().unwrap());
+    assert_eq!(v["stage"], "planned");
+    assert_eq!(v["copy_present"], false);
+    assert!(!shared.exists());
+    let apply = || {
+        let mut cmd = t.cpt("customer");
+        cmd.args(CMD).args(["--apply", v["plan_sha256"].as_str().unwrap()]);
+        cmd
+    };
+    assert!(!apply().output().unwrap().status.success());
+    assert!(!apply().env("CPT_SESSION", "customer").output().unwrap().status.success());
+    assert!(!shared.exists());
+    let out = apply().env("CPT_CONSOLE_GRANT", tree::console_grant(&t.state, &t.root)).output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let linked = inspect(&t);
+    assert_eq!(linked["follow_up"]["status"], "open");
+    assert_eq!(linked["copy_present"], true);
+    assert_eq!(fs::read_to_string(&shared).unwrap(), "private source text");
+    assert!(apply().output().unwrap().status.success());
+    let p = place(&t, "office");
+    assert_eq!(work::load(&t.root, &p.compartment).unwrap().len(), 1);
+    assert!(!p.dir.join("inbox").exists());
+    let id = linked["follow_up"]["work"].as_str().unwrap();
+    let result = Path::new(linked["result"].as_str().unwrap());
+    tree::w(result, "reviewed");
+    work::evidence(&p, id, 0, "", "agent").unwrap();
+    work::deliver(&p, id, "", "agent").unwrap();
+    assert_eq!(inspect(&t)["follow_up"]["status"], "delivered");
+    work::verdict(&p, id, Verdict::Accept, "", "person:test").unwrap();
+    assert_eq!(inspect(&t)["follow_up"]["status"], "accepted");
+    assert_eq!(inspect(&t)["completed"], true);
+    let accepted = work::show(&p, id).unwrap();
+    fs::write(&accepted.out[0], "modified").unwrap();
+    assert_eq!(inspect(&t)["completed"], false);
+    work::retract(&place(&t, "customer"), "w1", "withdraw", "person:test").unwrap();
+    assert!(!shared.exists());
+    assert!(!apply().output().unwrap().status.success());
+}
+
+#[test]
+fn checks_route_hold_and_exact_acceptance_again_after_decision() {
+    let t = setup();
+    let owner = place(&t, "customer");
+    let reader = place(&t, "office").compartment;
+    let req = || Request { work: "w1", criterion: 0, reader: &reader, agreement: "billing" };
+    let v = inspect(&t);
+    let hash = v["plan_sha256"].as_str();
+    for bad in [
+        ROUTE.replace("share/office", "elsewhere"),
+        ROUTE.replace("reader='office'", "reader='other'"),
+        format!("{ROUTE}until='2000-01-01'"),
+        ROUTE.repeat(2),
+        format!("{ROUTE}{}", ROUTE.replace("billing", "broad").replace("reader='office'", "reader='other'")),
+    ] {
+        t.write(cpt::AGREEMENTS_FILE, &bad);
+        assert!(handoff(&owner, &t.state, req(), hash, |_, _| panic!()).is_err());
+    }
+    t.write(cpt::AGREEMENTS_FILE, ROUTE);
+    assert!(handoff(&owner, &t.state, req(), hash, |_, _| {
+        cpt::autonomy::hold(&t.root, &t.state, "compartment:office", "wait", "person:test").unwrap();
+        Ok("person:test".into())
+    })
+    .is_err());
+    cpt::autonomy::unhold(&t.root, &t.state, "compartment:office", "person:test").unwrap();
+    assert!(handoff(&owner, &t.state, req(), hash, |_, _| {
+        work::retract(&owner, "w1", "changed", "person:test").unwrap();
+        work::verdict(&owner, "w1", Verdict::Accept, "", "person:test").unwrap();
+        Ok("person:test".into())
+    })
+    .is_err());
+    assert_ne!(inspect(&t)["plan_sha256"], v["plan_sha256"]);
+    assert!(!t.root.join(v["shared"].as_str().unwrap()).exists());
+    assert!(work::load(&t.root, &reader).unwrap().is_empty());
+}
+
+#[test]
+fn simultaneous_retries_open_one_work_and_never_repair_a_tampered_copy() {
+    let t = setup();
+    let p = place(&t, "customer");
+    let reader = place(&t, "office").compartment;
+    let req = || Request { work: "w1", criterion: 0, reader: &reader, agreement: "billing" };
+    let v = inspect(&t);
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let decisions = AtomicUsize::new(0);
+    let apply = || {
+        handoff(&p, &t.state, req(), v["plan_sha256"].as_str(), |_, _| {
+            decisions.fetch_add(1, Ordering::SeqCst);
+            Ok("person:test".into())
+        })
+    };
+    std::thread::scope(|s| {
+        let a = s.spawn(apply);
+        let b = s.spawn(apply);
+        assert_eq!(a.join().unwrap().unwrap(), b.join().unwrap().unwrap());
+    });
+    assert_eq!(decisions.load(Ordering::SeqCst), 1);
+    assert_eq!(work::load(&t.root, &reader).unwrap().len(), 1);
+    let path = t.root.join(v["shared"].as_str().unwrap());
+    fs::write(&path, "modified").unwrap();
+    assert!(apply().is_err());
+    assert_eq!(fs::read_to_string(path).unwrap(), "modified");
+}
+
+#[test]
+fn existing_partial_publication_is_recovered_only_with_approval() {
+    let t = setup();
+    let p = place(&t, "customer");
+    let office = place(&t, "office");
+    let req = || Request { work: "w1", criterion: 0, reader: &office.compartment, agreement: "billing" };
+    let v = inspect(&t);
+    let shared = t.root.join(v["shared"].as_str().unwrap());
+    tree::w(&shared, "private source text");
+    let retry = inspect(&t);
+    assert_eq!(retry["copy_present"], true);
+    assert_eq!(retry["stage"], "planned");
+    assert_eq!(retry["plan_sha256"], v["plan_sha256"]);
+    let hash = v["plan_sha256"].as_str();
+    assert!(handoff(&p, &t.state, req(), hash, |_, _| Err(cpt::CptError::refused("no"))).is_err());
+    assert!(work::load(&t.root, &office.compartment).unwrap().is_empty());
+    let linked = handoff(&p, &t.state, req(), hash, |_, _| Ok("person:test".into())).unwrap();
+    assert_eq!(linked["stage"], "linked");
+    fs::remove_file(p.dir.join("out/note.md")).unwrap();
+    work::retract(&p, "w1", "withdraw", "person:test").unwrap();
+    assert!(!shared.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_output_redirect_after_preview_stops_before_approval() {
+    let t = setup();
+    let v = inspect(&t);
+    let p = place(&t, "customer");
+    let office = place(&t, "office");
+    let req = Request { work: "w1", criterion: 0, reader: &office.compartment, agreement: "billing" };
+    fs::create_dir_all(p.dir.join("share")).unwrap();
+    std::os::unix::fs::symlink(t.root.join("other"), p.dir.join("share/office")).unwrap();
+    assert!(handoff(&p, &t.state, req, v["plan_sha256"].as_str(), |_, _| panic!()).is_err());
+    assert!(!t.root.join(v["shared"].as_str().unwrap()).exists());
+}
+
+#[test]
+fn operator_template_tracks_only_the_pinned_opening() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let bin = Path::new(env!("CARGO_BIN_EXE_cpt")).with_file_name(format!("cpt-compartment-plan{}", std::env::consts::EXE_SUFFIX));
+    if !bin.is_file() {
+        let mut build = Command::new(env!("CARGO"));
+        build.current_dir(env!("CARGO_MANIFEST_DIR")).args(["build", "--locked", "-p", "cpt-workflow", "--bin", "cpt-compartment-plan"]);
+        if bin.parent().is_some_and(|p| p.ends_with("release")) {
+            build.arg("--release");
+        }
+        assert!(build.status().unwrap().success());
+    }
+    let t = setup();
+    let v = inspect(&t);
+    for i in 0..129 {
+        fs::create_dir_all(t.config.join(format!("kits/kit-{i}"))).unwrap();
+    }
+    let plan = |hash: &Value| {
+        let request = serde_json::json!({"schema":"cpt.compartment-template/1","compartments":[{"name":"customer","kits":["meeting-minutes"]},{"name":"office","kits":[]}],
+            "handoffs":[{"owner":"customer","reader":"office","agreement":"billing","artifact":{"work":"w1","criterion":0,"opened_sha256":hash}},
+            {"owner":"customer","reader":"office","agreement":"billing","artifact":{"work":"w1","criterion":1,"opened_sha256":hash}}]});
+        let mut cmd = Command::new(&bin);
+        tree::without_cpt_env(&mut cmd);
+        let mut child = cmd
+            .current_dir(&t.root)
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env("CPT_STATE_DIR", &t.state)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(request.to_string().as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("projects/workflow/schemas");
+        schema::validate(&dir.join("cpt.compartment-template-1.schema.json"), &request);
+        schema::validate(&dir.join("cpt.compartment-plan-1.schema.json"), &answer);
+        assert_eq!(answer["compartments"][0]["kits"][0]["next"], "overview_unavailable");
+        let missing = &answer["handoffs"][1];
+        assert_eq!(missing["artifact"]["criterion"], 1);
+        assert_eq!(missing["reason"], "preview_unavailable");
+        assert!(missing.get("apply_args").is_none());
+        answer["handoffs"][0].clone()
+    };
+    let stale = plan(&Value::String("0".repeat(64)));
+    assert_eq!(stale["next"], "check_source");
+    assert_eq!(stale["reason"], "opening_mismatch");
+    assert!(stale.get("apply_args").is_none());
+    let row = plan(&v["opened_sha256"]);
+    assert_eq!(row["next"], "review_handoff", "{row}");
+    assert_eq!(row["copy_present"], false);
+    assert!(!t.root.join(v["shared"].as_str().unwrap()).exists());
+    let out = t
+        .cpt("customer")
+        .env("CPT_CONSOLE_GRANT", tree::console_grant(&t.state, &t.root))
+        .args(row["apply_args"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let tracked = plan(&v["opened_sha256"]);
+    assert_eq!(tracked["next"], "track_follow_up");
+    assert!(tracked.get("apply_args").is_none());
+    let office = place(&t, "office");
+    let id = tracked["follow_up"]["work"].as_str().unwrap();
+    tree::w(Path::new(v["result"].as_str().unwrap()), "review complete");
+    work::evidence(&office, id, 0, "", "agent").unwrap();
+    work::deliver(&office, id, "", "agent").unwrap();
+    assert_eq!(plan(&v["opened_sha256"])["next"], "review_follow_up");
+    work::verdict(&office, id, Verdict::Accept, "", "person:test").unwrap();
+    assert_eq!(plan(&v["opened_sha256"])["next"], "completed");
+}
+
+#[test]
+fn oversized_source_or_copy_stops_before_decision() {
+    for copy in [false, true] {
+        let t = setup();
+        let v = inspect(&t);
+        let p = place(&t, "customer");
+        let reader = place(&t, "office").compartment;
+        let file = if copy { t.root.join(v["shared"].as_str().unwrap()) } else { p.dir.join("out/note.md") };
+        tree::w(&file, "");
+        fs::File::options().write(true).open(file).unwrap().set_len((8 << 20) + 1).unwrap();
+        let req = Request { work: "w1", criterion: 0, reader: &reader, agreement: "billing" };
+        let err = handoff(&p, &t.state, req, v["plan_sha256"].as_str(), |_, _| panic!()).unwrap_err();
+        assert_eq!(err.kind, cpt::error::Kind::Refused);
+        assert!(err.to_string().contains("size limit"), "{err}");
+    }
+}
+
+#[test]
+fn reference_lookup_preserves_scope_and_retries() {
+    let t = setup();
+    let v = inspect(&t);
+    let source = work::SourceReference { reference: v["reference"].as_str().unwrap().into(), sha256: "a".repeat(64) };
+    let open = |scope| work::open_referenced(&place(&t, scope), "other", vec![Criterion::Artifact("work/other.md".into())], "person:test", source.clone());
+    assert_eq!(open("other").unwrap(), open("other").unwrap());
+    assert!(open("office").is_err());
+    assert!(!t.cpt("customer").args(CMD).output().unwrap().status.success());
+    assert!(!t.root.join(v["shared"].as_str().unwrap()).exists());
+}

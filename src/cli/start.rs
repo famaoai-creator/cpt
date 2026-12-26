@@ -50,6 +50,13 @@ fn say(plan: &Plan, ja: bool) {
         };
         eprintln!("  {:>2}. {}{later}\n      {}", i + 1, t["title"].as_str().unwrap_or_default(), t["gives"].as_str().unwrap_or_default());
     }
+    for link in list("handoffs") {
+        let from = link["from"].as_str().unwrap_or_default();
+        let to = link["to"].as_str().unwrap_or_default();
+        let note =
+            if ja { "受理後に別途引き渡せます。自動では実行しません。" } else { "Possible after acceptance. No automatic handoff." };
+        cpt::diag::note("handoff", format!("{from} → {to}  {note}"));
+    }
     for k in ["compartments", "llms"] {
         for (i, n) in list(k).iter().enumerate() {
             eprintln!("  {}. {}", i + 1, n.as_str().unwrap_or_default());
@@ -205,6 +212,8 @@ pub(crate) fn do_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
         return Err(CptError::refused("this is not the plan that was shown (something changed since): look at the new plan and say yes to that one"));
     }
     let task = plan.answer["task"].clone();
+    let handoffs = plan.answer.get("handoffs").cloned().unwrap_or_else(|| json!([]));
+    let source = plan.answer["source"].clone();
     let decide = |what: &str, q: &cpt::autonomy::Ask, root: &Path| person_or_rule(what, q, env_session, root, None).map(|(by, _)| by);
     let placed = start::carry_out(&env, plan, is_person, &caller(), &decide)?;
     let works = placed.take_in(&env.state)?;
@@ -257,7 +266,7 @@ pub(crate) fn do_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
     if !talks || !std::io::stdout().is_terminal() {
         print_json(
             "cpt.do/1",
-            &json!({ "stage": "started", "task": task, "compartment": placed.compartment, "folder": placed.dir, "works": shown, "handed": ran }),
+            &json!({ "stage": "started", "task": task, "handoffs": handoffs, "source": source, "compartment": placed.compartment, "folder": placed.dir, "works": shown, "handed": ran }),
         );
     }
     Ok(if failed { ExitCode::from(1) } else { ExitCode::SUCCESS })

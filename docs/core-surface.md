@@ -14,6 +14,7 @@
 | クライアントライブラリ | `crates/cpt-client`（`Cpt`、`Store`・`Dialog`、`layout`、`env`、`http`、`run_bounded`、`files`） | `tests/boundaries.rs`（中核の外は cpt-client だけに依存する） |
 | 拡張の状態・人との対話・設定 | `cpt store`（`cpt.store/1`）、`cpt dialog`、`cpt settings`・`cpt ext accept` | 同上。どれもコンパートメントごとに分かれ、監査ログに残る |
 | 外部 MCP の接続 | [connector_read、act_request、connector_close](changes/external-connector-sessions.md) | 継続利用は明示設定したコネクタに限定 |
+| 外部 MCP のキット診断 | `kit_overview`（引数なし）、[cpt.kit-overview/1](../schemas/cpt.kit-overview-1.schema.json) | Grant の区画でラベル要求を採用済みのレシピに限定。外部送信の許可が必要 |
 | 外部 MCP の作業確認 | `cpt mcp --external` の `tools/list`（[briefing、resume、work_list](changes/external-work-briefing.md)、[work_checkpoint](changes/work-planning-and-feedback.md)） | Grant の範囲で公開。既存の項目を維持 |
 | セッションの MCP ツール | `src/mcp.rs` の `tools/list` | 名前を消さない。引数は足すだけ。失敗した呼び出しの結果は、文（`content`）に加えて `_meta` の `cpt/kind` に `cpt.error/1` と同じ種別を持つ（外部クライアント向けの `cpt mcp --external` も同じ） |
 | アダプター・WASM・seam・ドライバー・ワーカー・チャンネルの契約 | `crates/cpt-adapter`、`cpt.channel/1` など | 新しい要求は古いモジュールに `None` で応じる（[development-policy.md](development-policy.md)） |
@@ -36,6 +37,8 @@ status         stop           store          tools          unhold         which
 work
 ```
 <!-- core-surface:end -->
+
+`cpt work handoff <work>:<criterion> <reader> <agreement> [--apply <plan_sha256>]` は送信元区画の運用者向けです。[cpt.work-handoff/1](../schemas/cpt.work-handoff-1.schema.json) の `planned` は引き渡し候補、`linked` は受け手の Work が存在する状態です。実行時には既存の share 判断を通ります。[運用手順](reference/work.md#handoff)を参照してください。
 
 `cpt guide [--compartment <c>] [--kit <name>]` はセッション外で使う読み取り専用の診断です。[cpt.guide/1](../schemas/cpt.guide-1.schema.json) の `stage` が確認箇所、`next` と `manual` は表示用の案内です。自動実行には使いません。接続先はラベルの順で、`program_found` はプログラムを確認できない方式では null です。認証、通信、実行の成功を保証しません。終了コード 0 は診断の完了を表します。
 
@@ -95,7 +98,7 @@ run            --print --role --llm
 send           --text --thread
 sessions       --ref
 stop           --reason
-work           --auto --artifact --ask --compartment --goal --json --planning --ref --since-line --source-sha256
+work           --apply --auto --artifact --ask --compartment --goal --json --planning --ref --since-line --source-sha256
 ```
 <!-- core-surface-flags:end -->
 

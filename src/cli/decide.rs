@@ -687,3 +687,44 @@ pub(crate) fn key_task_files(files: &[PathBuf], doing: &str) -> String {
 pub(crate) fn key_task(file: &Path, doing: &str) -> String {
     key_task_files(&[file.to_path_buf()], doing)
 }
+
+/// Both direct shares and accepted Work handoffs use the same filters, decision and keys.
+pub(crate) fn approve_share(
+    root: &Path,
+    from: &cpt::CompartmentId,
+    file: &Path,
+    to: &cpt::CompartmentId,
+    env_session: Option<&str>,
+    expected: Option<&str>,
+) -> Result<(String, String), CptError> {
+    let subject = format!("{}->{to}", file.display());
+    // The sender's filters first, whoever decides: what they refuse or hold is not
+    // shown to another compartment, and a rule (and its keys) is not asked about it.
+    let (config, state) = (config_folder()?, state_folder()?);
+    let bytes = if expected.is_some() { cpt::origin::read_for_handoff(root, from, file)? } else { cpt::origin::read_for_share(root, from, file)? };
+    if expected.is_some_and(|sha| sha != audit::sha256_hex(&bytes)) {
+        return Err(CptError::refused("accepted artifact changed before share approval"));
+    }
+    let rel = file.strip_prefix(root).unwrap_or(file).display().to_string();
+    let found = cpt::filter::check(root, &config, &state, from, "send", &bytes, json!({ "share": to, "file": rel }))?;
+    if let Some(why) = cpt::filter::stops(&found) {
+        return Err(CptError::refused(format!(
+            "{} is not shared with '{to}': {why}. Change the file; held content a person may let through (cpt filter pass {from} {})",
+            file.display(),
+            &found.sha256[..12]
+        )));
+    }
+    let a = cpt::autonomy::Ask {
+        decision: "share",
+        compartment: from.as_str(),
+        subject: &subject,
+        what: "share",
+        to: Some(to.as_str()),
+        flags: found.flags(),
+        ..Default::default()
+    };
+    let task = key_task(file, &format!("it is shown to the compartment '{to}'"));
+    let (by, _) = person_or_rule("cpt share", &a, env_session, root, Some((from, task)))?;
+
+    Ok((by, found.sha256))
+}

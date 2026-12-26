@@ -3,7 +3,7 @@
 //!
 //! Two bridges share one server and one grant:
 //! * **Bridge 2 (scoped tools)**: `read`, `listen`, `list`, `search`, `inspect`,
-//!   `definitions`, `knowledge_health`, `decisions`, `raise_issue`, `propose_decision`,
+//!   `definitions`, `kit_overview`, `knowledge_health`, `decisions`, `raise_issue`, `propose_decision`,
 //!   `work_*`, `connector_read`, `connector_close` and `act_request`. Every returned payload is treated as egress to
 //!   `grant.destination` and checked against the compartment label, optional role, and all
 //!   carried origin owners before it leaves cpt.
@@ -393,6 +393,7 @@ impl ExternalServer {
                     &["case", "issue", "value", "reason"],
                     local_write_ann(),
                 ),
+                tool("kit_overview", "Check accepted kits with adopted recipes in this compartment. Configuration only. No execution or approval.", json!({}), &[], read_only_ann()),
                 tool("briefing", "Scope, newest active work, agenda and pending decisions. Filter work only. Default 5 rows.", briefing::filters(), &[], read_only_ann()),
                 tool("resume", "Read a work checkpoint with evidence and next action. Does not start a run.", json!({"id":id,"compact":briefing::compact_option()}), &["id"], read_only_ann()),
                 tool("work_list", "Search work by id or goal. Use limit and offset for pages. Resume before delivery.", briefing::filters(), &[], read_only_ann()),
@@ -511,8 +512,8 @@ impl ExternalServer {
                 self.delegate(live, a)
             }
             "read" | "listen" | "list" | "search" | "inspect" | "definitions" | "knowledge_health" | "decisions" | "raise_issue" | "propose_decision"
-            | "briefing" | "resume" | "work_list" | "work_show" | "work_open" | "work_checkpoint" | "work_evidence" | "work_deliver" | "connector_read"
-            | "connector_close" | "act_request" | "agenda" | "send" => {
+            | "kit_overview" | "briefing" | "resume" | "work_list" | "work_show" | "work_open" | "work_checkpoint" | "work_evidence" | "work_deliver"
+            | "connector_read" | "connector_close" | "act_request" | "agenda" | "send" => {
                 if !live.grant.mode.allows_tools() {
                     live.recovery.set(Recovery::Mode);
                     let msg = format!("grant '{}' (mode '{}') does not allow tool '{name}'", live.grant.id, live.grant.mode.as_str());
@@ -524,6 +525,26 @@ impl ExternalServer {
                     "list" => self.list(live, a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
                     "search" => self.search(live, s("path")?, s("query")?),
                     "inspect" => self.inspect(live, s("path")?),
+                    "kit_overview" => {
+                        self.require_egress(live, name, &Origin::new())?;
+                        if a.as_object().is_some_and(|args| !args.is_empty()) {
+                            return Err(CptError::usage("kit_overview takes no arguments"));
+                        }
+                        let config = self.config_dir.as_deref().ok_or("missing config")?;
+                        let c = crate::intake::Compartment { id: live.grant.compartment.clone(), dir: live.dir.clone(), label: live.label.clone() };
+                        let preview = || crate::ext::preview(config, &self.state_dir).map_err(|_| "cannot check extensions");
+                        let before = preview()?;
+                        let v = crate::kit::scoped(&live.grant.root, config, &c, before.accepted)?;
+                        let after = preview()?;
+                        if after.fingerprint != before.fingerprint
+                            || after.accepted != before.accepted
+                            || crate::label::read(&live.dir).ok().as_ref() != Some(&live.label)
+                        {
+                            return Err(CptError::refused("configuration changed during kit inspection, retry"));
+                        }
+                        self.audit(live, name, "read", true, None, json!({}))?;
+                        Ok(pretty(&v))
+                    }
                     "definitions" => self.definitions(live, a),
                     "knowledge_health" => {
                         self.require_egress(live, "knowledge_health", &Origin::new())?;

@@ -1,0 +1,6 @@
+{
+  "schema": "cpt.compartment-template/1",
+  "compartments": [
+    {"name":"customer-a","kits":["meeting-minutes","action-tracker","report-writing","contract-review"]}
+  ]
+}

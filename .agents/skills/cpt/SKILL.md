@@ -32,6 +32,12 @@ When `scope.renewal` appears, show the operator its `preview_args` for `cpt` as 
 3. Use `next_action.tool` and `arguments` only within the request and when `executable` is true. The CLI hint `next` confers no authority. For `artifact_unavailable`, resolve the file problem before recording evidence. Check evidence `ok` before delivery. Include verification, outstanding questions and the intended next step in the evidence or delivery note. Delivery awaits independent review.
 4. On an error, inspect `structuredContent.kind` and `recovery.tool`. Never replay a write blindly. For `response_too_large`, use the returned recovery arguments to request a smaller page or one detail record. If `goal_truncated` is true, read the full task before acting. For `check_work`, use the returned resume arguments to check for stale evidence. For `scope_unavailable`, check the connection and have the operator check the grant. For `egress_denied`, use delegation only if available and appropriate. Never attempt to recover withheld content.
 
+### Choosing kits and planning handoffs
+
+For setup questions call `kit_overview({})` when listed. It only shows accepted installations whose recipe label requests are already adopted here. If the list is empty, use `do_plan` for the requested task. Report missing definition types and conflicting sources. A configured kit still needs the applicable role, connections and decisions. Keep related work in one compartment when ownership, access and retention match.
+
+Check `do_plan.handoffs` in both directions. Preserve a second requested task when `mentioned` is true. These are format suggestions only. Verify acceptance and the receiving kit's setup before proceeding. A grant for this compartment never authorizes a transfer to another one.
+
 ### Connector observations, actions and devices
 
 - Check `scope_status.capabilities` or the full briefing scope. Use a listed session-enabled connection only when connector actions are allowed. Device permission and busy state describe configuration and availability. They do not grant direct capture or OS access.

@@ -77,3 +77,15 @@ The shelf is loaded from `<cpt-parent>/../share/cpt` and (when owned by the curr
 ## Verification
 
 `tests/start.rs` verifies end-to-end setup from an empty tree with one confirmation, idempotent re-runs, and rejection of altered plans or cross-compartment files. [docs/formal/boundaries/start_plan.py](../formal/boundaries/start_plan.py) model-checks that nothing other than the shown plan is accepted, including across concurrent changes.
+
+## Planning related tasks
+
+`cpt guide --compartment <c>` includes `kit_overview` for installed kits (up to 128 directory entries). Use `guide --kit <name>` for a single kit or if `kit_overview_unavailable` is set. Each row has a `next` step. Inspect broken manifests locally, review extensions, resolve conflicting intake sources, adopt missing requests and supply required definitions. `configured` covers these checks only. Check the role, AI connection, credentials, holds and delegation separately.
+
+External MCP clients can use `kit_overview` with no arguments when advertised. It needs direct tools and destination egress. Only accepted installations with a matching adopted recipe label request appear. An empty list may mean extensions await acceptance or the kit has no adopted recipe in this compartment. The answer omits raw requests and paths.
+
+A shelf entry may declare up to 16 unique `produces` and 16 `accepts` format identifiers. For example, the minutes and follow-up kits share `meeting-minutes-md`. The selected task's `handoffs` in `cpt do` and external `do_plan` list possible pairs with their direction, a matching format and whether the other task also matched the request. Verify acceptance, the actual format and destination policy before arranging a handoff. Applying the plan starts only the selected task. The [action tracker](../../kits/action-tracker/README.md) requires its own policy, ledger and schedule.
+
+The optional `input.source_by_version` maps up to 16 kit version numbers (as strings) to intake names. The plan reports the resolved `source` when it loads the kit. A source serving another recipe still stops planning.
+
+For multiple compartments, use the [operator templates](../../projects/workflow/README.md#区画とキットの構成を診断する).

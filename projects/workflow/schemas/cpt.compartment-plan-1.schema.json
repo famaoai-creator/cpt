@@ -1,0 +1,181 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.compartment-plan/1",
+  "title": "Read-only compartment diagnostics",
+  "x-owner": "projects/workflow",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "compartments",
+    "handoffs",
+    "read_only"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.compartment-plan/1"
+    },
+    "read_only": {
+      "const": true
+    },
+    "compartments": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "next"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "next": {
+            "type": "string"
+          },
+          "kits": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "object",
+              "required": [
+                "kit",
+                "next"
+              ]
+            }
+          },
+          "requested": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string"
+            }
+          },
+          "tracked": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "work",
+                "status"
+              ],
+              "properties": {
+                "work": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "integer"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "handoffs": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "owner",
+          "reader",
+          "agreement",
+          "next"
+        ],
+        "properties": {
+          "owner": {
+            "type": "string"
+          },
+          "reader": {
+            "type": "string"
+          },
+          "agreement": {
+            "type": "string"
+          },
+          "next": {
+            "enum": [
+              "check_compartments",
+              "missing",
+              "ambiguous",
+              "wrong_direction",
+              "inactive",
+              "folder_missing",
+              "check_file",
+              "review_handoff",
+              "track_follow_up",
+              "review_follow_up",
+              "rejected",
+              "check_result",
+              "completed",
+              "check_source"
+            ]
+          },
+          "preview_args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "apply_args": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "follow_up": {
+            "type": "object",
+            "required": [
+              "work",
+              "opened_sha256",
+              "revision",
+              "status"
+            ]
+          },
+          "reason": {
+            "enum": [
+              "preview_unavailable",
+              "scope_mismatch",
+              "opening_mismatch",
+              "invalid_response"
+            ]
+          },
+          "copy_present": {
+            "type": "boolean"
+          },
+          "artifact": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "work",
+              "opened_sha256",
+              "criterion"
+            ],
+            "properties": {
+              "work": {
+                "type": "string"
+              },
+              "opened_sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "criterion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 255
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

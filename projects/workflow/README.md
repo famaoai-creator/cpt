@@ -283,3 +283,36 @@ cpt-work-coverage --corrections company-a --after 812  # 監査ログの 812 行
 - 1回に 200 件までです。それより多ければ `truncated` が true になるので、最後の `audit_line` を `--after` に渡して続きを読みます。監査ログは対象のコンパートメントの行だけを読み、ほかのコンパートメントの行が混じれば終了コード 1 で何も返しません。
 
 知識の工場のキット（`kits/knowledge-factory`）の `correction-flags.py` が、この一覧をキュレーターへの旗にします。
+
+## 区画とキットの構成を診断する
+
+管理ツリーの中で、運用者がテンプレートを渡します。顧客ごとに情報の所有者、許可する接続先、保持期限が同じなら、複数の仕事を同じ区画に置けます。これらが異なる経理や経営は別の区画にし、必要な引き渡しだけを記述します。[顧客のみ](examples/client.json) と [顧客・経理・経営](examples/client-office.json) の例をコピーし、区画名・キット名・契約 ID を自分の環境に合わせてください。
+
+```sh
+# ソースのルートでビルド
+cargo build --locked -p cpt --bin cpt -p cpt-workflow --bin cpt-compartment-plan
+repo=$PWD
+cd /path/to/managed/tree
+"$repo/target/debug/cpt-compartment-plan" < "$repo/projects/workflow/examples/client-office.json"
+```
+
+- [入力](schemas/cpt.compartment-template-1.schema.json)は最大 64 KiB、16 区画、各 32 キットと 64 件の Work、32 経路です。契約 ID は Work の参照と同じ文字集合です。同一契約で複数の成果物を扱うときは、送受信先を揃え、Work ID と条件番号の組ごとに経路を一つ記載します。結果の各行にも指定した `artifact` が出ます。
+- [結果](schemas/cpt.compartment-plan-1.schema.json)の `next` は確認先です。`check_or_create` なら未作成・終了済み・名前違いを確認します。既存区画は `cpt guide` の段階とキットごとの不足条件を表示します。`check_install` はインストールの確認が必要です。`overview_unavailable` は一覧を取得できなかった状態です。Work と経路の診断は継続します。個別に `cpt kit status <kit> --compartment <name>` を確認してください。
+- `handoffs` は契約の ID、向き、有効期間とフォルダーの存在を確認します。`check_file` でも個々のファイルが共有できるとは限りません。`cpt agreement list` で範囲を確認し、受理済みの成果物について運用者または委任規則で `cpt share` を判断します。受け手は `cpt check --as <reader> read <path>` で確認してください。次の区画への転送には元の情報の由来も適用されます。
+- 引き渡し両側の作業を追うには各区画に `"track":[{"work":"w1","opened_sha256":"…"}]` を足します。各区画の `cpt work inventory` の開設ハッシュを指定してください。同じローカル ID でも開設が一致しなければ `unverified` です。作業の状態と版は確認時点の値です。2 件の Work の因果関係やファイルの到達は証明しません。
+
+診断は設定変更、ファイル転送、Work 作成を行いません。終了コード 0 は診断完了、1 は取得・入力エラー、2 は呼び出し方の誤りです。
+
+### 受理済みの成果物を指定して後続 Work を追う
+
+`handoffs` の各経路に、必要な場合だけ次の項目を追加します。`opened_sha256` には送信元の `cpt work inventory` で確認した 64 桁の値を指定します。
+
+```json
+{"owner":"customer-a","reader":"accounting","agreement":"client-billing",
+ "artifact":{"work":"w1","criterion":0,"opened_sha256":"<送信元の開設ハッシュ>"}}
+```
+
+- `review_handoff` なら、送信元の区画で `preview_args` を引数配列として `cpt` に渡し、内容を確認します。運用者または既存の share 規則に任せたプログラムが `apply_args` を同様に渡すと、[引き渡し](../../docs/reference/work.md#handoff) が実行されます。テンプレートの診断自体は共有を行いません。
+- `review_handoff` で `copy_present` が true のときは共有先に同じ内容があり、後続 Work は未開設です。中断から再開するときも共有判断を通します。旧版でこの項目がなければ有無は不明です。
+- `check_source` のときは実行引数を出しません。`reason` が `opening_mismatch` なら送信元の `cpt work inventory` で開設を照合し、`scope_mismatch` なら管理ツリー、送受信先、契約と対象の指定を確認します。`preview_unavailable` なら送信元で `cpt work handoff <work>:<criterion> <reader> <agreement>` を実行して受理状態、共有範囲や hold を確認します。`invalid_response` なら CLI の版と応答を確認します。
+- 実行後に同じテンプレートを診断すると `follow_up` と `track_follow_up`（作業中）、`review_follow_up`（提出済みでレビュー待ち）、`completed`、`check_result`、`rejected` のいずれかが出ます。`check_result` は受理後の確認結果を検証できない状態です。

@@ -53,7 +53,7 @@ class DeliverableLintTest(unittest.TestCase):
 ## Brief
 ## Outline
 ## Draft
-The customer asked for renewal terms. (`inbox/briefs/brief.md`)
+The customer asked for renewal terms. (`inbox/deliverable-briefs/brief.md`)
 ## Evidence
 This evidence section itself does not need a citation.
 ## Review

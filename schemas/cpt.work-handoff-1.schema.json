@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.work-handoff/1",
+  "x-owner": "core",
+  "title": "Accepted artifact handoff and receiving Work",
+  "type": "object",
+  "required": [
+    "schema",
+    "stage",
+    "owner",
+    "reader",
+    "agreement",
+    "artifact",
+    "shared",
+    "reference",
+    "goal",
+    "result",
+    "plan_sha256",
+    "completed",
+    "managed_root",
+    "opened_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.work-handoff/1"
+    },
+    "stage": {
+      "enum": [
+        "planned",
+        "linked"
+      ]
+    },
+    "owner": {
+      "type": "string"
+    },
+    "reader": {
+      "type": "string"
+    },
+    "agreement": {
+      "type": "string"
+    },
+    "artifact": {
+      "type": "object",
+      "required": [
+        "work",
+        "criterion",
+        "acceptance_seq",
+        "path",
+        "sha256"
+      ],
+      "properties": {
+        "work": {
+          "type": "string"
+        },
+        "criterion": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "acceptance_seq": {
+          "type": "integer"
+        },
+        "path": {
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      }
+    },
+    "shared": {
+      "type": "string"
+    },
+    "reference": {
+      "type": "string",
+      "pattern": "^handoff-[0-9a-f]{64}$"
+    },
+    "goal": {
+      "type": "string"
+    },
+    "result": {
+      "type": "string"
+    },
+    "plan_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "follow_up": {
+      "type": "object",
+      "required": [
+        "work",
+        "opened_sha256",
+        "status",
+        "revision"
+      ],
+      "properties": {
+        "work": {
+          "type": "string"
+        },
+        "opened_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "status": {
+          "enum": [
+            "open",
+            "delivered",
+            "accepted",
+            "rejected"
+          ]
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "copy_present": { "type": "boolean" },
+    "completed": {
+      "type": "boolean"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "opened_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "if": {
+    "properties": {
+      "stage": {
+        "const": "linked"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "follow_up"
+    ]
+  },
+  "else": {
+    "not": {
+      "required": [
+        "follow_up"
+      ]
+    }
+  }
+}

@@ -2,6 +2,7 @@
 schema = "cpt.start/1"
 title = { ja = "議事録を作る", en = "Write the minutes of a meeting" }
 gives = { ja = "文字起こしから、時刻の根拠つきの議事録の下書き", en = "Draft minutes from a transcript, citing times" }
+produces = ["meeting-minutes-md"]
 words = ["議事録", "議事メモ", "会議のまとめ", "会議の記録", "打ち合わせの記録", "minutes", "meeting minutes", "meeting notes"]
 
 [input]
