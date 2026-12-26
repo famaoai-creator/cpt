@@ -28,6 +28,6 @@
 
 ## 移行
 
-既存の設定や grant に移行作業はありません。`cpt.proposal/1` を読むプログラムは、`what` に `mcp` が増えたことを受け入れてください。`decision = "external"` の規則には `what = ["revoke"]` が必須です（以前は有効な `external` 規則を書けなかったため、既存の有効な設定を壊しません）。
+既存の設定や grant に移行作業はありません。`cpt.proposal/1` を読むプログラムは、`what` に `mcp` が増えたことと、置き換えられた案を表す `state = "superseded"` がスキーマで明示されたことを受け入れてください。`decision = "external"` の規則には `what = ["revoke"]` が必須です（以前は有効な `external` 規則を書けなかったため、既存の有効な設定を壊しません）。
 
 詳細は [外部 MCP ブリッジ](external-client-mcp-bridge.md) と [判断を任せる規則](../reference/autonomy.md) を参照してください。
