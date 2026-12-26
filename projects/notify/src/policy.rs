@@ -239,6 +239,13 @@ impl Policy {
         }
     }
 
+    /// When the quiet hours `unix` lies in end.
+    pub fn quiet_ends_at(&self, unix: i64) -> i64 {
+        let local = unix + self.utc_offset_minutes as i64 * 60;
+        let left = (self.quiet_end as i64 * 60 - local.rem_euclid(86_400)).rem_euclid(86_400);
+        unix + left
+    }
+
     /// The next batch time strictly after `unix`, as a Unix time.
     pub fn next_batch_at(&self, unix: i64) -> i64 {
         let offset = self.utc_offset_minutes as i64 * 60;
@@ -369,6 +376,8 @@ mod tests {
         assert!(p.in_quiet_hours(at(3)));
         assert!(!p.in_quiet_hours(at(12)));
         assert!(!p.in_quiet_hours(at(7)));
+        assert_eq!(p.quiet_ends_at(at(23)), at(31));
+        assert_eq!(p.quiet_ends_at(at(3) + 5), at(7));
     }
 
     #[test]

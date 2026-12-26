@@ -26,29 +26,29 @@ fn sql(text: &str) -> Sql {
     Sql::numbered(text)
 }
 
+/// A step that has run is never edited, not even its spaces: cpt compares its
+/// sha256 and refuses the ledger when it differs.
 pub fn steps() -> Vec<(i64, Sql)> {
-    vec![
-        (
-            1,
-            Sql::same(
-                "CREATE TABLE fact (key TEXT PRIMARY KEY, rev BIGINT NOT NULL, last_notified_at BIGINT, notify_count BIGINT NOT NULL, updated_at BIGINT NOT NULL);
-                 CREATE TABLE decision (id TEXT PRIMARY KEY, at BIGINT NOT NULL, sent_id TEXT, value TEXT NOT NULL);
-                 CREATE INDEX decision_at ON decision (at);
-                 CREATE TABLE sent (id TEXT PRIMARY KEY, at BIGINT NOT NULL);",
-            ),
-        ),
-        (
-            2,
-            Sql::same(
-                "CREATE TABLE delivery (id TEXT PRIMARY KEY, fact_key TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
-                    candidate TEXT NOT NULL, decision TEXT NOT NULL, channel TEXT, destination TEXT, envelope TEXT,
-                    attempts BIGINT NOT NULL, due_at BIGINT NOT NULL, next_attempt_at BIGINT NOT NULL, claim_until BIGINT,
-                    last_error TEXT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
-                 CREATE INDEX delivery_open ON delivery (state, due_at);",
-            ),
-        ),
-    ]
+    vec![(1, Sql::same(STEP_1)), (2, Sql::same(STEP_2))]
 }
+
+const STEP_1: &str =
+    "CREATE TABLE fact (key TEXT PRIMARY KEY, rev BIGINT NOT NULL, last_notified_at BIGINT, notify_count BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+             CREATE TABLE decision (id TEXT PRIMARY KEY, at BIGINT NOT NULL, sent_id TEXT, value TEXT NOT NULL);
+             CREATE INDEX decision_at ON decision (at);
+             CREATE TABLE sent (id TEXT PRIMARY KEY, at BIGINT NOT NULL);";
+
+/// `fact.live` is 0 while the counts are of shadow decisions, which nobody received.
+const STEP_2: &str = "ALTER TABLE fact ADD COLUMN live BIGINT NOT NULL DEFAULT 0;
+    ALTER TABLE fact ADD COLUMN last_batched_at BIGINT;
+    ALTER TABLE fact ADD COLUMN batch_count BIGINT NOT NULL DEFAULT 0;
+    CREATE TABLE delivery (id TEXT PRIMARY KEY, fact_key TEXT NOT NULL, kind TEXT NOT NULL, state TEXT NOT NULL,
+        candidate TEXT NOT NULL, decision TEXT NOT NULL, channel TEXT, destination TEXT, envelope TEXT,
+        attempts BIGINT NOT NULL, due_at BIGINT NOT NULL, next_attempt_at BIGINT NOT NULL, claim_until BIGINT,
+        last_error TEXT, created_at BIGINT NOT NULL, updated_at BIGINT NOT NULL);
+    CREATE INDEX delivery_state ON delivery (state, next_attempt_at);
+    CREATE INDEX delivery_fact ON delivery (fact_key, state);
+    CREATE INDEX delivery_envelope ON delivery (envelope);";
 
 /// The id of the notification that follows `count` earlier ones of a fact. It
 /// says nothing of the fact, and is the same when a tick that stopped half way
@@ -78,8 +78,8 @@ pub struct Delivery {
     pub fact_key: String,
     /// `notify` (its own envelope) or `batch` (a place in a digest).
     pub kind: String,
-    /// queued | composing | waiting | delivered | closed | failed |
-    /// refused | expired | superseded
+    /// queued | composing | waiting | delivered | closed | unknown | failed |
+    /// refused | expired | superseded (README)
     pub state: String,
     pub candidate: Candidate,
     pub decision: Decision,
@@ -95,17 +95,27 @@ pub struct Delivery {
     pub updated_at: i64,
 }
 
-pub fn facts(db: &dyn Db, keys: &[&str]) -> Result<BTreeMap<String, FactState>, Error> {
+/// What the ledger remembers of `keys`. Judging `live`, the counts of shadow
+/// decisions are left out: nobody received those.
+pub fn facts(db: &dyn Db, keys: &[&str], live: bool) -> Result<BTreeMap<String, FactState>, Error> {
     let mut out = BTreeMap::new();
     for keys in keys.chunks(CHUNK) {
         let places: Vec<String> = (1..=keys.len()).map(|i| format!("?{i}")).collect();
-        let text = format!("SELECT key, rev, last_notified_at, notify_count FROM fact WHERE key IN ({})", places.join(", "));
+        let text =
+            format!("SELECT key, rev, last_notified_at, notify_count, last_batched_at, batch_count, live FROM fact WHERE key IN ({})", places.join(", "));
         let params: Vec<Value> = keys.iter().map(|k| json!(k)).collect();
         for r in db.query(sql(&text), &params)? {
-            let fact = FactState {
-                last_notified_at_unix: r["last_notified_at"].as_i64(),
-                notify_count: r["notify_count"].as_u64().unwrap_or(0) as u32,
-                rev: r["rev"].as_i64().unwrap_or(0),
+            let rev = r["rev"].as_i64().unwrap_or(0);
+            let fact = if live && r["live"].as_i64() != Some(1) {
+                FactState { rev, ..Default::default() }
+            } else {
+                FactState {
+                    last_notified_at_unix: r["last_notified_at"].as_i64(),
+                    notify_count: r["notify_count"].as_u64().unwrap_or(0) as u32,
+                    last_batched_at_unix: r["last_batched_at"].as_i64(),
+                    batch_count: r["batch_count"].as_u64().unwrap_or(0) as u32,
+                    rev,
+                }
             };
             out.insert(r["key"].as_str().unwrap_or_default().to_owned(), fact);
         }
@@ -147,18 +157,35 @@ pub fn reserve(operator: &dyn Db, id: &str, limit: u32, now: i64) -> Result<bool
 /// Record one compartment's decisions with the facts they were made from and
 /// the deliveries they queue, all or none. False when a fact changed since
 /// it was read: nothing was recorded.
-pub fn record(db: &dyn Db, decided: &[(&Decision, &FactState, Option<&DeliverySeed>)], now: i64) -> Result<bool, Error> {
+pub fn record(db: &dyn Db, decided: &[(&Decision, &FactState, Option<&DeliverySeed>)], live: bool, now: i64) -> Result<bool, Error> {
     let mut statements = Vec::new();
+    // A shadow decision that notifies nobody leaves live counts live.
+    let kept = if live { "1" } else { "CASE WHEN notify_count = ?4 THEN live ELSE 0 END" };
+    let update = format!(
+        "UPDATE fact SET rev = rev + 1, last_notified_at = ?3, notify_count = ?4, updated_at = ?5, live = {kept}, \
+         last_batched_at = ?6, batch_count = ?7 WHERE key = ?1 AND rev = ?2"
+    );
+    let insert = format!(
+        "INSERT INTO fact (key, rev, last_notified_at, notify_count, updated_at, live, last_batched_at, batch_count) \
+         VALUES (?1, ?2 + 1, ?3, ?4, ?5, {}, ?6, ?7) ON CONFLICT (key) DO NOTHING",
+        i64::from(live)
+    );
     for (d, fact, seed) in decided {
         let notified = d.verdict == Verdict::Notify;
         let last = if notified { Some(now) } else { fact.last_notified_at_unix };
         let count = fact.notify_count + u32::from(notified);
-        let write = if fact.rev == 0 {
-            sql("INSERT INTO fact (key, rev, last_notified_at, notify_count, updated_at) VALUES (?1, ?2 + 1, ?3, ?4, ?5) ON CONFLICT (key) DO NOTHING")
-        } else {
-            sql("UPDATE fact SET rev = rev + 1, last_notified_at = ?3, notify_count = ?4, updated_at = ?5 WHERE key = ?1 AND rev = ?2")
-        };
-        statements.push(Statement::new(write).param(d.fact_key.as_str()).param(fact.rev).param(json!(last)).param(count).param(now).changed(1));
+        let write = sql(if fact.rev == 0 { &insert } else { &update });
+        statements.push(
+            Statement::new(write)
+                .param(d.fact_key.as_str())
+                .param(fact.rev)
+                .param(json!(last))
+                .param(count)
+                .param(now)
+                .param(json!(fact.last_batched_at_unix))
+                .param(fact.batch_count)
+                .changed(1),
+        );
         let counted = (notified && !d.urgent).then(|| sent_id(&d.fact_key, fact.notify_count));
         let value = serde_json::to_string(d).map_err(|e| e.to_string())?;
         statements.push(
@@ -174,7 +201,11 @@ pub fn record(db: &dyn Db, decided: &[(&Decision, &FactState, Option<&DeliverySe
             statements.push(
                 Statement::new(sql(
                     "INSERT INTO delivery (id, fact_key, kind, state, candidate, decision, attempts, due_at, next_attempt_at, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, 'queued', ?4, ?5, 0, ?6, ?6, ?7, ?7) ON CONFLICT (id) DO NOTHING",
+                     VALUES (?1, ?2, ?3, 'queued', ?4, ?5, 0, ?6, ?6, ?7, ?7) \
+                     ON CONFLICT (id) DO UPDATE SET state = 'queued', candidate = excluded.candidate, decision = excluded.decision, attempts = 0, \
+                     due_at = excluded.due_at, next_attempt_at = excluded.next_attempt_at, last_error = NULL, \
+                     created_at = excluded.created_at, updated_at = excluded.updated_at \
+                     WHERE delivery.kind = 'notify' AND delivery.state IN ('failed', 'expired')",
                 ))
                 .param(seed.id.as_str())
                 .param(d.fact_key.as_str())
@@ -191,8 +222,10 @@ pub fn record(db: &dyn Db, decided: &[(&Decision, &FactState, Option<&DeliverySe
     statements.push(Statement::new(sql("DELETE FROM decision WHERE at < ?1")).param(clock - KEEP_DECISIONS));
     statements.push(Statement::new(sql("DELETE FROM fact WHERE updated_at < ?1")).param(clock - KEEP_FACTS));
     statements.push(
-        Statement::new(sql("DELETE FROM delivery WHERE state IN ('delivered', 'closed', 'failed', 'refused', 'expired', 'superseded') AND updated_at < ?1"))
-            .param(clock - KEEP_DECISIONS),
+        Statement::new(sql(
+            "DELETE FROM delivery WHERE state IN ('delivered', 'closed', 'unknown', 'failed', 'refused', 'expired', 'superseded') AND updated_at < ?1",
+        ))
+        .param(clock - KEEP_DECISIONS),
     );
     Ok(db.tx(&statements)?.committed)
 }
@@ -230,13 +263,42 @@ fn delivery_of(r: &Value) -> Result<Delivery, Error> {
 const DELIVERY_COLUMNS: &str =
     "id, fact_key, kind, state, candidate, decision, channel, destination, envelope, attempts, due_at, next_attempt_at, claim_until, last_error, created_at, updated_at";
 
-/// Deliveries still open (queued, composing or waiting), oldest first.
-pub fn open_deliveries(db: &dyn Db) -> Result<Vec<Delivery>, Error> {
-    let rows = db.query(
-        sql(&format!("SELECT {DELIVERY_COLUMNS} FROM delivery WHERE state IN ('queued', 'composing', 'waiting') ORDER BY due_at, created_at, id LIMIT 1000")),
-        &[],
-    )?;
-    rows.iter().map(delivery_of).collect()
+/// Most deliveries one tick reads of a kind; the rest wait for the next.
+const MAX_OPEN: usize = 1000;
+
+fn deliveries(db: &dyn Db, rest: &str, params: &[Value]) -> Result<Vec<Delivery>, Error> {
+    db.query(sql(&format!("SELECT {DELIVERY_COLUMNS} FROM delivery WHERE {rest}")), params)?.iter().map(delivery_of).collect()
+}
+
+/// Deliveries of `kind` to hand now, oldest first.
+pub fn due(db: &dyn Db, kind: &str, now: i64) -> Result<Vec<Delivery>, Error> {
+    let rest = "state = 'queued' AND kind = ?1 AND next_attempt_at <= ?2 ORDER BY due_at, created_at, id LIMIT ?3";
+    deliveries(db, rest, &[json!(kind), json!(now), json!(MAX_OPEN)])
+}
+
+/// Deliveries whose tick stopped while handing them.
+pub fn abandoned(db: &dyn Db, now: i64) -> Result<Vec<Delivery>, Error> {
+    deliveries(db, "state = 'composing' AND claim_until <= ?1 ORDER BY id LIMIT ?2", &[json!(now), json!(MAX_OPEN)])
+}
+
+/// The envelopes that waited when last looked at.
+pub fn waiting_envelopes(db: &dyn Db) -> Result<BTreeSet<String>, Error> {
+    Ok(ids(db.query(sql("SELECT DISTINCT envelope AS id FROM delivery WHERE state = 'waiting' AND envelope IS NOT NULL"), &[])?))
+}
+
+/// The waiting deliveries `envelope` carries.
+pub fn waiting_in(db: &dyn Db, envelope: &str) -> Result<Vec<Delivery>, Error> {
+    deliveries(db, "state = 'waiting' AND envelope = ?1 ORDER BY id", &[json!(envelope)])
+}
+
+/// Every envelope this ledger knows as the outlet's own.
+pub fn own_envelopes(db: &dyn Db) -> Result<BTreeSet<String>, Error> {
+    Ok(ids(db.query(sql("SELECT DISTINCT envelope AS id FROM delivery WHERE envelope IS NOT NULL"), &[])?))
+}
+
+/// Queue again what had no route: the compartment has one now.
+pub fn requeue_refused(db: &dyn Db, now: i64) -> Result<(), Error> {
+    db.tx(&[Statement::new(sql("UPDATE delivery SET state = 'queued', next_attempt_at = ?1, updated_at = ?1 WHERE state = 'refused'")).param(now)]).map(drop)
 }
 
 /// The newest `limit` deliveries, newest first.
@@ -265,33 +327,72 @@ pub fn claim_many(db: &dyn Db, ids: &[&str], now: i64, claim_until: i64) -> Resu
     Ok(db.tx(&statements)?.committed)
 }
 
-/// Move a delivery from `from` to `state`, recording how the attempt went.
-/// False when it was no longer in `from`.
-#[allow(clippy::too_many_arguments)]
-pub fn finish(
-    db: &dyn Db,
-    id: &str,
-    from: &str,
-    state: &str,
-    channel: Option<&str>,
-    destination: Option<&str>,
-    envelope: Option<&str>,
-    last_error: Option<&str>,
-    next_attempt_at: i64,
-    now: i64,
-) -> Result<bool, Error> {
-    let tx = db.tx(&[Statement::new(sql("UPDATE delivery SET state = ?3, channel = COALESCE(?4, channel), destination = COALESCE(?5, destination), \
+/// Where a delivery goes next, and how that came about.
+#[derive(Debug, Clone, Default)]
+pub struct Step<'a> {
+    pub state: &'a str,
+    pub channel: Option<&'a str>,
+    pub destination: Option<&'a str>,
+    pub envelope: Option<&'a str>,
+    pub error: Option<&'a str>,
+    /// Not tried again before this.
+    pub next_attempt_at: i64,
+}
+
+/// Move a delivery from the state `from`, and set the fact's counts right in
+/// the same transaction: an item handed in a digest counts, one that went
+/// drops the fact's other queued places, and one that never went out gives
+/// its count back. False when it was no longer in `from`.
+pub fn advance(db: &dyn Db, d: &Delivery, from: &str, step: &Step, now: i64) -> Result<bool, Error> {
+    let mut statements =
+        vec![Statement::new(sql("UPDATE delivery SET state = ?3, channel = COALESCE(?4, channel), destination = COALESCE(?5, destination), \
          envelope = COALESCE(?6, envelope), last_error = ?7, next_attempt_at = ?8, claim_until = NULL, updated_at = ?9 \
          WHERE id = ?1 AND state = ?2"))
-    .param(id)
-    .param(from)
-    .param(state)
-    .param(json!(channel))
-    .param(json!(destination))
-    .param(json!(envelope))
-    .param(json!(last_error))
-    .param(next_attempt_at)
-    .param(now)
-    .changed(1)])?;
-    Ok(tx.committed)
+        .param(d.id.as_str())
+        .param(from)
+        .param(step.state)
+        .param(json!(step.channel))
+        .param(json!(step.destination))
+        .param(json!(step.envelope))
+        .param(json!(step.error))
+        .param(step.next_attempt_at)
+        .param(now)
+        .changed(1)];
+    let batch = d.kind == "batch";
+    // It went, or may have: only the step out of `composing` counts it, once.
+    if from == "composing" && ["waiting", "delivered", "unknown"].contains(&step.state) {
+        if batch {
+            // One that quiet hours or the daily limit moved here stands in
+            // for its own notification.
+            let counts = if d.decision.moved_to_batch() {
+                "last_notified_at = ?2, notify_count = notify_count + 1"
+            } else {
+                "last_batched_at = ?2, batch_count = batch_count + 1"
+            };
+            let text = format!("UPDATE fact SET rev = rev + 1, live = 1, {counts} WHERE key = ?1");
+            statements.push(Statement::new(sql(&text)).param(d.fact_key.as_str()).param(now));
+        }
+        statements.push(
+            Statement::new(sql("UPDATE delivery SET state = 'superseded', last_error = 'the same fact went out already', updated_at = ?3 \
+                 WHERE fact_key = ?1 AND id <> ?2 AND state = 'queued'"))
+            .param(d.fact_key.as_str())
+            .param(d.id.as_str())
+            .param(now),
+        );
+    }
+    // After a failure the renotify interval still paces the next try; a
+    // reason that comes back is new.
+    if !batch && ["failed", "expired"].contains(&step.state) {
+        let last = if step.state == "expired" { "CASE WHEN notify_count <= 1 THEN NULL ELSE last_notified_at END" } else { "last_notified_at" };
+        let text = format!("UPDATE fact SET rev = rev + 1, last_notified_at = {last}, notify_count = notify_count - 1 WHERE key = ?1 AND notify_count > 0");
+        statements.push(Statement::new(sql(&text)).param(d.fact_key.as_str()));
+        statements.push(Statement::new(sql("UPDATE decision SET sent_id = NULL WHERE sent_id = ?1")).param(d.id.as_str()));
+    }
+    Ok(db.tx(&statements)?.committed)
+}
+
+/// Give back the place under the daily limit of a notification that never
+/// went out.
+pub fn release(operator: &dyn Db, id: &str) -> Result<(), Error> {
+    operator.tx(&[Statement::new(sql("DELETE FROM sent WHERE id = ?1")).param(id)]).map(drop)
 }

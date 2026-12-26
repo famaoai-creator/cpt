@@ -70,7 +70,7 @@ impl<D: Db> Judging<'_, D> {
     fn facts(&self, compartment: &str, candidates: &[&Candidate]) -> Result<BTreeMap<String, FactState>, Error> {
         let keys: Vec<&str> = candidates.iter().map(|c| c.fact_key.as_str()).collect();
         let db = self.stores.compartments.get(compartment).ok_or_else(|| Error::from(format!("no store for '{compartment}'")))?;
-        ledger::facts(db, &keys)
+        ledger::facts(db, &keys, self.policy.outlet.live)
     }
 }
 
@@ -118,7 +118,7 @@ pub fn run<D: Db>(
                         its.iter().map(|c| decided[c.fact_key.as_str()].delivery_id.clone().map(|id| ledger::DeliverySeed { id, candidate: c })).collect();
                     let rows: Vec<(&Decision, &FactState, Option<&ledger::DeliverySeed>)> =
                         its.iter().map(|c| &decided[c.fact_key.as_str()]).zip(&states).zip(&seeds).map(|((d, f), s)| (d, f, s.as_ref())).collect();
-                    if ledger::record(&stores.compartments[*compartment], &rows, now)? {
+                    if ledger::record(&stores.compartments[*compartment], &rows, policy.outlet.live, now)? {
                         return Ok(());
                     }
                     // Another tick recorded some of these facts: judge from what it left.

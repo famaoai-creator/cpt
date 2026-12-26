@@ -13,7 +13,7 @@
 #![forbid(unsafe_code)]
 
 use cpt_client::Store;
-use cpt_notify::outlet::{Handed, SendError, Sender};
+use cpt_notify::outlet::{Fate, Handed, Processed, SendError, Sender};
 use cpt_notify::round::{self, Round, Stores};
 use cpt_notify::{generate, held, ledger, outlet, Candidate, Policy, Sources, EXT};
 use serde_json::{json, Value};
@@ -195,7 +195,12 @@ fn judge_all(world: &World, now: i64, recording: bool) -> Result<(Vec<Candidate>
     for compartment in &world.compartments {
         agenda.extend(call(&["agenda", "--compartment", compartment], "cpt.agenda/1")?);
     }
-    let (candidates, dropped) = generate(&Sources { queue: &queue, agenda: &agenda, loops: &loops }, &world.compartments, &world.policy, now);
+    let mut own = BTreeSet::new();
+    for compartment in &world.compartments {
+        let envelopes = ledger::own_envelopes(&world.stores.compartments[compartment]).map_err(|e| format!("store: {e}"))?;
+        own.extend(envelopes.iter().map(|e| format!("send:{compartment}:{e}")));
+    }
+    let (candidates, dropped) = generate(&Sources { queue: &queue, agenda: &agenda, loops: &loops, own: &own }, &world.compartments, &world.policy, now);
     let scopes: Vec<String> = holds.iter().filter_map(|h| h["scope"].as_str().map(str::to_owned)).collect();
     let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
     let round = round::run(&candidates, &world.policy, &|c| held(c, &scope_refs), &world.stores, now, recording).map_err(|e| format!("store: {e}"))?;
@@ -210,40 +215,53 @@ struct CptSender<'a> {
     world: &'a World,
 }
 
+/// cpt's own refusal or error says that nothing was composed; anything else
+/// (killed, an answer cut short) leaves it open.
+fn send_error(e: cpt_client::Error) -> SendError {
+    let unknown = matches!(e.kind.as_str(), "protocol" | "timeout") || e.message.starts_with("cpt exited ");
+    SendError { kind: e.kind, message: e.message, unknown }
+}
+
+impl CptSender<'_> {
+    fn within(&self, compartment: &str) -> Result<cpt_client::Cpt, SendError> {
+        let folder = self.world.folders.get(compartment).ok_or_else(|| SendError {
+            kind: "no_folder".into(),
+            message: format!("compartment {compartment:?} has no folder in this tree"),
+            unknown: false,
+        })?;
+        Ok(cpt_client::Cpt::new(self.world.cpt.clone()).in_dir(folder.clone()))
+    }
+}
+
 impl Sender for CptSender<'_> {
     fn send(&self, compartment: &str, channel: &str, to: &str, text: &str) -> Result<Handed, SendError> {
-        let folder = self
-            .world
-            .folders
-            .get(compartment)
-            .ok_or_else(|| SendError { kind: "no_folder".into(), message: format!("compartment {compartment:?} has no folder in this tree") })?;
-        let client = cpt_client::Cpt::new(self.world.cpt.clone()).in_dir(folder.clone());
-        let answer = client
-            .call_bounded(&["send", channel, to, "--text", text], "cpt.send/1", MAX_ANSWER_BYTES)
-            .map_err(|e| SendError { kind: e.kind, message: e.message })?;
-        let envelope = answer.value["envelope"].as_str().unwrap_or_default().to_owned();
+        let answer = self.within(compartment)?.call_bounded(&["send", channel, to, "--text", text], "cpt.send/1", MAX_ANSWER_BYTES).map_err(send_error)?.value;
+        let envelope = answer["envelope"].as_str().unwrap_or_default().to_owned();
         if envelope.is_empty() {
-            return Err(SendError { kind: "bad_answer".into(), message: "cpt send answered without an envelope id".into() });
+            return Err(SendError { kind: "protocol".into(), message: "cpt send answered without an envelope id".into(), unknown: true });
         }
-        Ok(Handed {
-            envelope,
-            delivered: answer.value["sent"] == true,
-            by: answer.value["by"].as_str().map(str::to_owned),
-            waits_for: answer.value["waits_for"].as_str().map(str::to_owned),
-        })
+        Ok(Handed { envelope, delivered: answer["sent"] == true, why: answer["why"].as_str().map(str::to_owned) })
     }
 
     fn pending(&self, compartment: &str) -> Result<BTreeSet<String>, SendError> {
-        let answer = self
-            .world
-            .client
-            .call_bounded(&["send", "list"], "cpt.send-list/1", MAX_ANSWER_BYTES)
-            .map_err(|e| SendError { kind: e.kind, message: e.message })?;
+        let answer = self.world.client.call_bounded(&["send", "list"], "cpt.send-list/1", MAX_ANSWER_BYTES).map_err(send_error)?;
         Ok(items(&answer.value)
             .iter()
             .filter(|i| i["compartment"].as_str() == Some(compartment))
             .filter_map(|i| i["envelope"].as_str().map(str::to_owned))
             .collect())
+    }
+
+    fn fate(&self, compartment: &str, envelope: &str) -> Result<Fate, SendError> {
+        let answer = self.within(compartment)?.call_bounded(&["send", "status", envelope], "cpt.send-status/1", MAX_ANSWER_BYTES).map_err(send_error)?;
+        let fate = &answer.value["fate"];
+        match fate["status"].as_str() {
+            Some("pending") => Ok(Fate::Pending),
+            Some("sending") => Ok(Fate::Sending(fate["at"].as_i64())),
+            Some("sent") => Ok(Fate::Sent),
+            Some("withdrawn") => Ok(Fate::Withdrawn),
+            other => Err(SendError { kind: "protocol".into(), message: format!("cpt send status answered {other:?}"), unknown: true }),
+        }
     }
 }
 
@@ -270,11 +288,11 @@ fn run() -> Result<ExitCode, String> {
         }
         "candidates" | "tick" => {
             let recorded = args.command == "tick";
-            let (candidates, Round { decisions, failed }, dropped, scopes) = judge_all(&world, now, recorded)?;
+            let (candidates, Round { decisions, mut failed }, dropped, scopes) = judge_all(&world, now, recorded)?;
             let cursor = if recorded { advance_cursor(&world) } else { None };
             // Live outlet: hand due deliveries to cpt send. Shadow hands
             // nothing, and a candidates run never hands anything.
-            let deliveries = if recorded && world.policy.outlet.live {
+            let Processed { outcomes: deliveries, failed: outlet_failed } = if recorded && world.policy.outlet.live {
                 let current: BTreeSet<String> = candidates.iter().map(|c| c.fact_key.clone()).collect();
                 let scope_refs: Vec<&str> = scopes.iter().map(String::as_str).collect();
                 outlet::process(
@@ -286,11 +304,11 @@ fn run() -> Result<ExitCode, String> {
                     &|c| held(c, &scope_refs),
                     now,
                 )
-                .map_err(|e| format!("store: {e}"))?
             } else {
-                Vec::new()
+                Processed::default()
             };
-            let delivery_failed = deliveries.iter().any(|d| d.state == "failed" || d.state == "refused");
+            failed.extend(outlet_failed);
+            let delivery_failed = deliveries.iter().any(|d| ["failed", "refused", "unknown"].contains(&d.state.as_str()));
             let counts: BTreeMap<&str, usize> =
                 ["notify", "batch", "silent"].into_iter().map(|v| (v, decisions.iter().filter(|d| d.verdict.as_str() == v).count())).collect();
             print_json(&json!({

@@ -146,3 +146,40 @@ scopes = [\"company-a\", \"operator\"]
     assert_eq!((rows[0]["state"].as_str(), rows[0]["attempts"].as_i64()), (Some("delivered"), Some(1)));
     assert!(rows[0]["envelope"].as_str().is_some_and(|e| !e.is_empty()), "{rows:?}");
 }
+
+#[test]
+fn an_envelope_that_waits_for_the_person_is_not_notified_about() {
+    // No send rule, and queue decisions notify at once: the envelope's own
+    // question in cpt queue would be the next candidate.
+    let settings = "\
+quiet_hours = [\"00:00\", \"00:00\"]
+queue_notify_after_hours = 0
+[deadline]
+notify_within_hours = 100
+[outlet]
+mode = \"live\"
+[[outlet.route]]
+compartment = \"company-a\"
+channel = \"hook\"
+to = \"room\"
+[cpt]
+scopes = [\"company-a\", \"operator\"]
+";
+    let Some(t) = Tree::new(settings) else { return };
+    let until = &cpt_client::rfc3339_unix(cpt_client::now_unix() + 3 * 86_400)[..10];
+    t.write(
+        &format!("tree/company-a/{}", cpt_client::layout::LABEL_FILE),
+        &format!("compartment = \"company-a\"\nallow = []\nuntil = \"{until}\"\n[channel.hook]\nkind = \"program\"\nbackend = \"chan\"\nto = [\"room\"]\n"),
+    );
+    let first = t.notify(&["tick"]);
+    assert_eq!(first["outlet"]["deliveries"][0]["state"], "waiting", "{first}");
+    let envelope = first["outlet"]["deliveries"][0]["envelope"].as_str().unwrap().to_owned();
+    let (_, queue, _) = t.run(&t.cpt, &["queue", "list"]);
+    assert!(queue.contains(&format!("send:company-a:{envelope}")), "{queue}");
+    let second = t.notify(&["tick"]);
+    assert!(second["candidates"].as_array().unwrap().iter().all(|c| c["kind"] != "queue_decision"), "{second}");
+    // Withdrawn: cpt send status says so.
+    assert_eq!(t.run(&t.cpt, &["send", "withdraw", &envelope]).0, Some(0));
+    let third = t.notify(&["tick"]);
+    assert_eq!(third["outlet"]["deliveries"][0]["state"], "closed", "{third}");
+}

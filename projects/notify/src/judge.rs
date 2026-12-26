@@ -10,6 +10,10 @@ use crate::policy::Policy;
 pub struct FactState {
     pub last_notified_at_unix: Option<i64>,
     pub notify_count: u32,
+    /// Digests that listed it as a plain batch item. Counted apart, so that
+    /// being listed early does not silence it once it becomes urgent.
+    pub last_batched_at_unix: Option<i64>,
+    pub batch_count: u32,
     /// How often it was recorded (0: never), so that a write finds it as read.
     pub rev: i64,
 }
@@ -55,6 +59,18 @@ fn decide(
         shadow,
         delivery_id: None,
     }
+}
+
+/// Silence for an item a digest has listed as often, or as lately, as the
+/// renotify settings allow.
+fn listed_already(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Context, shadow: bool) -> Option<Decision> {
+    let last = fact.last_batched_at_unix?;
+    let silent = |reason: String, next| decide(candidate, Verdict::Silent, "already_notified", reason, "notify.toml#renotify", ctx, next, shadow);
+    if fact.batch_count >= policy.renotify_max.max(1) {
+        return Some(silent(format!("already in {} digests (renotify_max)", fact.batch_count), None));
+    }
+    let earliest = last + policy.renotify_interval_hours as i64 * 3600;
+    (ctx.now_unix < earliest).then(|| silent("already in a digest; the renotify interval has not passed".into(), Some(earliest)))
 }
 
 /// Judge one candidate. Pure: the same candidate, policy, ledger state and
@@ -114,6 +130,9 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
                 );
             }
             "batch" => {
+                if let Some(d) = listed_already(candidate, policy, fact, ctx, shadow) {
+                    return d;
+                }
                 return decide(
                     candidate,
                     Verdict::Batch,
@@ -196,6 +215,12 @@ pub fn judge(candidate: &Candidate, policy: &Policy, fact: &FactState, ctx: &Con
         }
     }
 
+    // A digest does not repeat an item either, within the same limits.
+    if verdict == Verdict::Batch {
+        if let Some(d) = listed_already(candidate, policy, fact, ctx, shadow) {
+            return d;
+        }
+    }
     let next_review = if verdict == Verdict::Batch { Some(policy.next_batch_at(now)) } else { None };
     Decision { urgent, ..decide(candidate, verdict, reason_code, reason, policy_ref, ctx, next_review, shadow) }
 }
@@ -213,6 +238,7 @@ mod tests {
             kind,
             subject_ref: "x".into(),
             fact: "fact".into(),
+            outside: None,
             fact_key: "queue:acme:q1".into(),
             deadline_unix,
             overdue: false,
@@ -239,13 +265,13 @@ mod tests {
         let p = Policy::default();
         let c = candidate(Kind::LoopStalled, None, None);
         let ctx = Context { now_unix: NOON, ..Default::default() };
-        let fact = FactState { last_notified_at_unix: Some(NOON - 3600), notify_count: 1, rev: 1 };
+        let fact = FactState { last_notified_at_unix: Some(NOON - 3600), notify_count: 1, rev: 1, ..Default::default() };
         assert_eq!(judge(&c, &p, &fact, &ctx).reason_code, "already_notified");
         // After the interval, a renotify is allowed once more...
         let later = Context { now_unix: NOON + 24 * 3600, ..Default::default() };
         assert_eq!(judge(&c, &p, &fact, &later).verdict, Verdict::Notify);
         // ...but never past renotify_max.
-        let spent = FactState { last_notified_at_unix: Some(NOON - 48 * 3600), notify_count: 2, rev: 2 };
+        let spent = FactState { last_notified_at_unix: Some(NOON - 48 * 3600), notify_count: 2, rev: 2, ..Default::default() };
         assert_eq!(judge(&c, &p, &spent, &ctx).verdict, Verdict::Silent);
     }
 

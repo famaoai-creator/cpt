@@ -91,11 +91,26 @@ to = ["ops"]                    # チャンネル名
 mode = "live"
 ```
 
-- **egress 判定は cpt が行います。** チャネルがその宛先へ送れない、フィルターが文面を拒む、といった場合は封筒が作られず、`egress_refused` として記録します。他の区画の情報を運ぶ封筒は、誰が決めても出ません。経路の無い区画の通知は `no_route` で拒否として記録し、送りません。hold がかかっている間は渡さず、次の試行へ回します。
-- **まとめ（batch）** は `batch_times` の定時を過ぎた最初の `tick` で、区画ごとに1通の digest にして渡します。件数と最も重要なものを先に示します。定時までに理由が消えたものは送らず、`expired` として記録します。
-- **再試行** は封筒を作れなかった場合だけです。`retry_interval_minutes` 間隔で `retry_max` 回まで試し、尽きたら `failed` として記録します。封筒ができた後の配達は cpt の責任で、多くても1回だけ届きます（cpt は送り直しません）。
-- **二重送信の防止**: 通知ごとに安定した delivery id を持ち、決定と同じトランザクションで台帳に積みます。重なった `tick` が同じ通知を二度渡すことはありません（claim で1つだけが渡します）。渡す途中で止まった `tick` の claim は10分で切れ、次の `tick` が試し直します。その間に封筒ができていた場合は重複し得るため、文面に delivery id を入れ、人が重複した封筒を取り下げられるようにしています。
-- 結果は台帳と `tick` の出力（`outlet.deliveries`）、`cpt-notify deliveries` に残ります。状態は `queued`（待ち）/ `composing`（渡し中）/ `waiting`（封筒が人か規則を待つ）/ `delivered`（届いた）/ `closed`（待ち一覧から消えた＝届いたか取り下げられた）/ `failed` / `refused` / `expired` / `superseded` です。`failed` か `refused` があった `tick` は終了コード 2 で終わります。
+- **egress 判定は cpt が行います。** チャネルがその宛先へ送れない、フィルターが文面を拒む、といった場合は封筒が作られず、`egress_refused` として記録します。他の区画の情報を運ぶ封筒は、誰が決めても出ません。経路の無い区画の通知は `no_route` の `refused` として残し、経路を足せば渡します。hold がかかっている間は渡さず、次の試行へ回します。
+- **外に出す文面**: 判断待ちは種類と id だけを書き、題は書きません（題には、まだ承認していない送信文や書き込みの内容が入るため）。期限の題とループの名前は書きます。フィルターが文面を断ったときは、題も名前も含まない文面（種類と理由コードだけ）で渡し直します。
+- **まとめ（batch）** は `batch_times` の定時を過ぎた最初の `tick` で、区画ごとに1通の digest にして渡します。件数と最も重要なものを先に示します。定時までに理由が消えたものは送らず、`expired` として記録します。同じ事実を digest に載せるのも `renotify_max` 回まで、間隔は `renotify_interval_hours` 以上です。この回数は単独の通知とは別に数えるので、先に載った期限も、近づけば改めて知らせます。静穏時間や1日の上限でまとめに回った通知は、digest に載れば知らせた1回と数えます。
+- **再試行** は、cpt が封筒を作らずに断ったと分かるときだけです。`retry_interval_minutes` 間隔で `retry_max` 回まで試し、尽きたら `failed` として記録します。届かなかった通知は、知らせた回数にも1日の上限にも数えず、`renotify_interval_hours` の後にまた試します。静穏時間に当たった再試行は、静穏時間の終わりまで待ちます。
+- **二重送信の防止**: 決定と同じトランザクションで台帳に積み、claim を取った1つの `tick` だけが渡します。渡す途中で止まった `tick` の分や、答えが返らなかった分は、届いたかもしれないので送り直さず、`unknown` として記録します。`cpt send list` とチャネルを見て確かめてください。
+- **自分の封筒は知らせません。** `send` の規則が無いと封筒は `cpt queue` に並びますが、それを新しい判断待ちとして数えません。
+- 結果は台帳と `tick` の出力（`outlet.deliveries`）、`cpt-notify deliveries` に残ります。`failed`、`refused`、`unknown` になったものがある `tick` は終了コード 2 で終わります。
+
+| 状態 | 意味 |
+|---|---|
+| `queued` / `composing` | 渡す時刻を待っている / 渡している途中 |
+| `waiting` | 封筒が人か規則を待っている |
+| `delivered` | cpt が送った |
+| `closed` | 封筒が取り下げられた |
+| `unknown` | 届いたかどうか分からない（送り直さない） |
+| `failed` | 試行を使い切った |
+| `refused` | 経路が無い。経路を足せば次の `tick` で渡す |
+| `expired` / `superseded` | 理由が消えた / 同じ事実をほかの封筒で渡した |
+
+shadow の間の決定は誰にも届いていないので、live にすると知らせた回数を数え直します。
 
 ### 定期実行（cpt loop への登録）
 
@@ -130,4 +145,4 @@ cpt loop status notify                  # 最後の実行と、止まってい�
 - 監査ログのカーソル（どこまで見たか）を operator スコープに記録します。候補の生成は現在の状態から行うため、カーソルは進捗の記録です。
 
 スキーマ: `schemas/cpt.notify-candidate-1.schema.json`、`cpt.notify-decision-1.schema.json`、`cpt.notify-delivery-1.schema.json`、`cpt.notify-tick-1.schema.json`、`cpt.notify-settings-1.schema.json`。
-形式モデル: `docs/formal/projects/notify_judgment.py`（hold 中は決して知らせない、同じ事実は条件なしに二度知らせない、`tick` が重なっても途中で止まっても回数と上限を守る、出口は egress が通らない内容を渡さず、同じ通知を二度渡さない）。
+形式モデル: `docs/formal/projects/notify_judgment.py`（hold 中は決して知らせない、同じ事実は条件なしに二度知らせない、`tick` が重なっても途中で止まっても回数と上限を守る、出口は egress が通らない内容を渡さず、途中で止まっても同じ通知を二度渡さない）。

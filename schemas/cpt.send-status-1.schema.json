@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.send-status/1",
+  "title": "cpt send status result",
+  "description": "What became of one envelope of the compartment (cpt send status <id>, an operator process). Read by projects/notify.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "id",
+    "compartment",
+    "channel",
+    "to",
+    "fate"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.send-status/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "channel": {
+      "type": "string"
+    },
+    "to": {
+      "type": "string"
+    },
+    "thread": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "text_sha256": {
+      "type": "string"
+    },
+    "artifact": {},
+    "fate": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "pending",
+            "sending",
+            "sent",
+            "withdrawn"
+          ],
+          "description": "sending: being posted, or a post whose outcome cpt does not know"
+        },
+        "at": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "posted": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  }
+}
