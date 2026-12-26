@@ -7,6 +7,17 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, IsTerminal};
 use std::time::Duration;
 
+// Include the final newline emitted by --init in the wire limit.
+const TEMPLATE_BYTES: u64 = 512 << 10;
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Boundary {
+    owner: String,
+    access: String,
+    retention: String,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Template {
@@ -22,6 +33,8 @@ struct Scope {
     kits: Vec<String>,
     #[serde(default)]
     track: Vec<Work>,
+    #[serde(default)]
+    boundaries: Vec<Boundary>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -37,6 +50,14 @@ struct Route {
     agreement: String,
     #[serde(default)]
     artifact: Option<Artifact>,
+    #[serde(default)]
+    target: Option<Target>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    kit: String,
+    format: String,
 }
 
 #[derive(Deserialize)]
@@ -48,6 +69,9 @@ struct Artifact {
 }
 
 fn parse(bytes: &[u8]) -> Result<Template, &'static str> {
+    if bytes.len() as u64 > TEMPLATE_BYTES {
+        return Err("template exceeds 512 KiB");
+    }
     let t: Template = serde_json::from_slice(bytes).map_err(|_| "invalid compartment template")?;
     if t.schema != "cpt.compartment-template/1" || !(1..=16).contains(&t.compartments.len()) || t.handoffs.len() > 32 {
         return Err("expected cpt.compartment-template/1 with 1-16 compartments and at most 32 handoffs");
@@ -56,6 +80,9 @@ fn parse(bytes: &[u8]) -> Result<Template, &'static str> {
     for c in &t.compartments {
         if !name::ok(&c.name) || c.name == "common" || !names.insert(&c.name) {
             return Err("use distinct work compartments");
+        }
+        if c.boundaries.len() > 32 || c.boundaries.iter().any(|b| !name::ok(&b.owner) || !name::ok(&b.access) || !name::ok(&b.retention)) {
+            return Err("use up to 32 owner, access and retention identifiers per compartment");
         }
         let mut kits = BTreeSet::new();
         if c.kits.len() > 32 || c.kits.iter().any(|k| !name::dotted_ok(k) || !kits.insert(k)) {
@@ -71,6 +98,9 @@ fn parse(bytes: &[u8]) -> Result<Template, &'static str> {
     for r in &t.handoffs {
         if r.artifact.as_ref().is_some_and(|a| !name::id_ok(&a.work) || !cpt_client::is_sha256(&a.opened_sha256) || a.criterion >= 256) {
             return Err("expected an artifact with Work id, opening hash and criterion index");
+        }
+        if r.target.as_ref().is_some_and(|t| r.artifact.is_none() || !name::dotted_ok(&t.kit) || !name::dotted_ok(&t.format)) {
+            return Err("a kit target needs an artifact, kit and exact format");
         }
         if r.owner == r.reader
             || !names.contains(&r.owner)
@@ -123,12 +153,19 @@ fn track(w: &Work, items: &[Value]) -> Value {
 
 fn preview(cpt: &Cpt, root: &str, r: &Route, a: &Artifact) -> Result<Value, &'static str> {
     let spec = format!("{}:{}", a.work, a.criterion);
-    let args = ["work", "handoff", &spec, &r.reader, &r.agreement];
+    let mut args = vec!["work", "handoff", spec.as_str(), r.reader.as_str(), r.agreement.as_str()];
+    if let Some(t) = &r.target {
+        args.extend(["--kit", &t.kit, "--format", &t.format]);
+    }
     let v = read(cpt, &args, "cpt.work-handoff/1").map_err(|_| "preview_unavailable")?;
     project_preview(&v, root, r, a, &args)
 }
 
 fn project_preview(v: &Value, root: &str, r: &Route, a: &Artifact, args: &[&str]) -> Result<Value, &'static str> {
+    if r.target.as_ref().is_some_and(|t| v["target"]["kit"] != t.kit || v["target"]["format"] != t.format) || (r.target.is_none() && v.get("target").is_some())
+    {
+        return Err("scope_mismatch");
+    }
     if v["managed_root"] != root
         || v["owner"] != r.owner
         || v["reader"] != r.reader
@@ -179,10 +216,69 @@ fn project_preview(v: &Value, root: &str, r: &Route, a: &Artifact, args: &[&str]
     }
 }
 
+// Only explicit operator classifications are comparable. Never infer ownership
+// or permission from installed kits, names or a sharing agreement.
+fn boundary_review(scopes: &[Scope]) -> Vec<Value> {
+    let mut notes = Vec::new();
+    let mut candidates: BTreeMap<(&str, &str, &str), Vec<&str>> = BTreeMap::new();
+    for c in scopes {
+        let Some(first) = c.boundaries.first() else { continue };
+        let mut differences = BTreeSet::new();
+        for b in &c.boundaries {
+            if b.owner != first.owner {
+                differences.insert("owner");
+            }
+            if b.access != first.access {
+                differences.insert("access");
+            }
+            if b.retention != first.retention {
+                differences.insert("retention");
+            }
+        }
+        if differences.is_empty() {
+            candidates.entry((&first.owner, &first.access, &first.retention)).or_default().push(&c.name);
+        } else {
+            notes.push(json!({"next":"review_split","compartments":[c.name],"differences":differences}));
+        }
+    }
+    for group in candidates.values().filter(|g| g.len() > 1) {
+        notes.push(json!({"next":"review_merge","compartments":group}));
+    }
+    notes
+}
+
+fn check_scope(v: &Value, root: &str, c: &str) -> Result<(), &'static str> {
+    if v["managed_root"] != root || v["compartment"] != c {
+        return Err("diagnostic scope changed");
+    }
+    Ok(())
+}
+
+fn guide_for(cpt: &Cpt, root: &str, c: &str) -> Result<Value, &'static str> {
+    let guide = read(cpt, &["guide", "--compartment", c], "cpt.guide/1")?;
+    check_scope(&guide, root, c)?;
+    let overview = &guide["kit_overview"];
+    if guide["kit_overview_unavailable"] != true && (overview["compartment"] != c || overview["schema"] != "cpt.kit-overview/1" || !overview["kits"].is_array())
+    {
+        return Err("unavailable or mismatched kit overview");
+    }
+    Ok(guide)
+}
+
+fn inventory(cpt: &Cpt, root: &str, c: &str, folder: &str) -> Result<Value, &'static str> {
+    let v = read(&cpt.clone().in_dir(folder), &["work", "inventory"], "cpt.work-inventory/1")?;
+    check_scope(&v, root, c)?;
+    if !v["items"].is_array() {
+        return Err("missing Work inventory");
+    }
+    Ok(v)
+}
+
 fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
     let base = read(cpt, &["guide"], "cpt.guide/1")?;
     let root = base["managed_root"].as_str().ok_or("run in a managed tree")?;
     let existing = base["compartments"].as_array().ok_or("missing compartment list")?;
+    let review = boundary_review(&t.compartments);
     let mut scopes = Vec::new();
     let mut folders = BTreeMap::new();
     for c in t.compartments {
@@ -190,15 +286,9 @@ fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
             scopes.push(json!({"name":c.name,"next":"check_or_create","requested":c.kits}));
             continue;
         }
-        let guide = read(cpt, &["guide", "--compartment", &c.name], "cpt.guide/1")?;
+        let guide = guide_for(cpt, root, &c.name)?;
         let overview = &guide["kit_overview"];
         let unavailable = guide["kit_overview_unavailable"] == true;
-        if guide["managed_root"] != root
-            || guide["compartment"] != c.name
-            || (!unavailable && (overview["compartment"] != c.name || overview["schema"] != "cpt.kit-overview/1"))
-        {
-            return Err("unavailable or mismatched kit overview");
-        }
         let installed = if unavailable { None } else { Some(overview["kits"].as_array().ok_or("missing kit list")?) };
         let kits: Vec<_> = c
             .kits
@@ -212,10 +302,7 @@ fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
         let folder = guide["folder"].as_str().ok_or("missing compartment folder")?;
         folders.insert(c.name.clone(), folder.to_owned());
         if !c.track.is_empty() {
-            let v = read(&cpt.clone().in_dir(folder), &["work", "inventory"], "cpt.work-inventory/1")?;
-            if v["managed_root"] != root || v["compartment"] != c.name {
-                return Err("Work inventory scope changed");
-            }
+            let v = inventory(cpt, root, &c.name, folder)?;
             let items = v["items"].as_array().ok_or("missing Work inventory")?;
             tracked.extend(c.track.iter().map(|w| track(w, items)));
         }
@@ -228,6 +315,9 @@ fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
         for r in t.handoffs {
             let next = if [&r.owner, &r.reader].iter().any(|n| !existing.iter().any(|v| v == *n)) { "check_compartments" } else { route(&r, items) };
             let mut row = json!({"owner":r.owner,"reader":r.reader,"agreement":r.agreement,"next":next});
+            if let Some(t) = &r.target {
+                row["target"] = json!({"kit":t.kit,"format":t.format});
+            }
             if let Some(a) = &r.artifact {
                 row["artifact"] = json!({"work":a.work,"criterion":a.criterion,"opened_sha256":a.opened_sha256});
             }
@@ -241,12 +331,16 @@ fn run(t: Template, cpt: &Cpt) -> Result<Value, &'static str> {
             routes.push(row);
         }
     }
-    Ok(json!({"schema":"cpt.compartment-plan/1","compartments":scopes,"handoffs":routes,"read_only":true}))
+    let mut result = json!({"schema":"cpt.compartment-plan/1","compartments":scopes,"handoffs":routes,"read_only":true});
+    if !review.is_empty() {
+        result["boundary_review"] = json!(review);
+    }
+    Ok(result)
 }
 
-fn init(cpt: &Cpt) -> Result<Value, &'static str> {
+fn init(cpt: &Cpt) -> Result<String, &'static str> {
     let base = read(cpt, &["guide"], "cpt.guide/1")?;
-    let _root = base["managed_root"].as_str().ok_or("run in a managed tree")?;
+    let root = base["managed_root"].as_str().ok_or("run in a managed tree")?;
     let existing = base["compartments"].as_array().ok_or("missing compartment list")?;
     let mut names: Vec<String> = existing.iter().filter_map(|v| v.as_str()).filter(|n| *n != "common" && name::ok(n)).map(str::to_owned).collect();
     names.sort();
@@ -261,7 +355,7 @@ fn init(cpt: &Cpt) -> Result<Value, &'static str> {
     let included: BTreeSet<&str> = names.iter().map(String::as_str).collect();
     let mut compartments = Vec::new();
     for c in &names {
-        let guide = read(cpt, &["guide", "--compartment", c], "cpt.guide/1")?;
+        let guide = guide_for(cpt, root, c)?;
         let mut kits = BTreeSet::new();
         if guide["kit_overview_unavailable"] == true {
             cpt_client::diag::note("compartment_plan", format!("kit overview unavailable for compartment {c}; leaving kits empty"));
@@ -275,10 +369,14 @@ fn init(cpt: &Cpt) -> Result<Value, &'static str> {
                 }
             }
         }
+        if kits.len() > 32 {
+            cpt_client::diag::note("compartment_plan", format!("compartment {c} has more than 32 kits; template includes 32"));
+        }
         let kit_list: Vec<String> = kits.into_iter().take(32).collect();
         let mut track = Vec::new();
-        if let Some(folder) = guide["folder"].as_str() {
-            let inv = read(&cpt.clone().in_dir(folder), &["work", "inventory"], "cpt.work-inventory/1")?;
+        {
+            let folder = guide["folder"].as_str().ok_or("missing compartment folder")?;
+            let inv = inventory(cpt, root, c, folder)?;
             if let Some(items) = inv["items"].as_array() {
                 let mut seen = BTreeSet::new();
                 for item in items {
@@ -288,11 +386,11 @@ fn init(cpt: &Cpt) -> Result<Value, &'static str> {
                         continue;
                     };
                     if seen.insert(w.to_owned()) {
-                        track.push(json!({"work": w, "opened_sha256": h}));
                         if track.len() >= 64 {
                             cpt_client::diag::note("compartment_plan", format!("compartment {c} has more than 64 Work items; template includes 64"));
                             break;
                         }
+                        track.push(json!({"work": w, "opened_sha256": h}));
                     }
                 }
             }
@@ -318,11 +416,11 @@ fn init(cpt: &Cpt) -> Result<Value, &'static str> {
                 continue;
             }
             if seen.insert(id.to_owned()) {
-                handoffs.push(json!({"owner": owner, "reader": reader, "agreement": id}));
                 if handoffs.len() >= 32 {
                     cpt_client::diag::note("compartment_plan", "more than 32 active agreements found; template includes 32");
                     break;
                 }
+                handoffs.push(json!({"owner": owner, "reader": reader, "agreement": id}));
             }
         }
     }
@@ -331,9 +429,14 @@ fn init(cpt: &Cpt) -> Result<Value, &'static str> {
         "compartments": compartments,
         "handoffs": handoffs
     });
-    let bytes = serde_json::to_vec_pretty(&template).map_err(|_| "cannot serialize template")?;
-    parse(&bytes)?;
-    Ok(template)
+    encode_template(&template)
+}
+
+fn encode_template(template: &Value) -> Result<String, &'static str> {
+    let mut text = serde_json::to_string_pretty(template).map_err(|_| "cannot serialize template")?;
+    text.push('\n');
+    parse(text.as_bytes())?;
+    Ok(text)
 }
 
 fn main() {
@@ -346,7 +449,7 @@ fn main() {
     if args.len() == 1 && args[0] == "--init" {
         let result = Cpt::installed().map_err(|_| "cpt not found").and_then(|cpt| init(&cpt));
         match result {
-            Ok(v) => println!("{}", serde_json::to_string_pretty(&v).unwrap_or_else(|_| v.to_string())),
+            Ok(v) => print!("{v}"),
             Err(e) => {
                 cpt_client::diag::warn("compartment_plan", e);
                 std::process::exit(1);
@@ -358,8 +461,8 @@ fn main() {
         println!("{HELP}");
         std::process::exit(2);
     }
-    let result = files::read_at_most(io::stdin().lock(), 65536)
-        .map_err(|_| "expected at most 64 KiB")
+    let result = files::read_at_most(io::stdin().lock(), TEMPLATE_BYTES)
+        .map_err(|_| "expected at most 512 KiB")
         .and_then(|b| parse(&b))
         .and_then(|t| run(t, &Cpt::installed().map_err(|_| "cpt not found")?));
     match result {
@@ -374,6 +477,33 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn template_roundtrip_and_scope_guards() {
+        let works: Vec<_> = (1..=64).map(|i| json!({"work":format!("w{i}"),"opened_sha256":"a".repeat(64)})).collect();
+        let compartments: Vec<_> = (0..16).map(|i| json!({"name":format!("c{i}"),"kits":[],"track":works})).collect();
+        let text = encode_template(&json!({"schema":"cpt.compartment-template/1","compartments":compartments})).unwrap();
+        assert!(text.len() > 65536);
+        let readback = files::read_at_most(text.as_bytes(), TEMPLATE_BYTES).unwrap();
+        assert_eq!(parse(&readback).unwrap().compartments[15].track.len(), 64);
+        assert!(parse(&vec![0; TEMPLATE_BYTES as usize + 1]).is_err());
+        let row = json!({"compartment":"a","managed_root":"r"});
+        assert!(check_scope(&row, "r", "a").is_ok());
+        assert!(check_scope(&row, "r", "b").is_err());
+        assert!(check_scope(&row, "other", "a").is_err());
+    }
+    #[test]
+    fn only_compare_explicit_homogeneous_boundaries() {
+        let b = json!({"owner":"sales","access":"team","retention":"year"});
+        let c = json!({"owner":"sales","access":"team","retention":"month"});
+        let input = json!({"schema":"cpt.compartment-template/1","compartments":[
+            {"name":"a","kits":[],"boundaries":[b,c]},{"name":"b","kits":[],"boundaries":[b]},
+            {"name":"c","kits":[],"boundaries":[b]},{"name":"d","kits":[]}]});
+        let t = parse(input.to_string().as_bytes()).unwrap();
+        assert_eq!(
+            json!(boundary_review(&t.compartments)),
+            json!([{"next":"review_split","compartments":["a"],"differences":["retention"]},{"next":"review_merge","compartments":["b","c"]}])
+        );
+    }
     #[test]
     fn require_declared_distinct_endpoints() {
         let template = include_str!("../../examples/client-office.json");
@@ -399,7 +529,7 @@ mod tests {
 
     #[test]
     fn invalid_preview_never_suggests_applying_or_claims_completion() {
-        let r = Route { owner: "a".into(), reader: "b".into(), agreement: "sale".into(), artifact: None };
+        let r = Route { owner: "a".into(), reader: "b".into(), agreement: "sale".into(), target: None, artifact: None };
         let a = Artifact { work: "w1".into(), criterion: 0, opened_sha256: "a".repeat(64) };
         let mut v = json!({"managed_root":"root","owner":"a","reader":"b","agreement":"sale","artifact":{"work":"w1","criterion":0},
             "opened_sha256":a.opened_sha256,"stage":"planned","completed":false,"plan_sha256":"a".repeat(64),"copy_present":true});
@@ -419,8 +549,29 @@ mod tests {
     }
 
     #[test]
+    fn kit_target_requires_exact_preview_and_is_kept_on_apply() {
+        let a = Artifact { work: "w1".into(), criterion: 0, opened_sha256: "c".repeat(64) };
+        let r = Route {
+            owner: "a".into(),
+            reader: "b".into(),
+            agreement: "link".into(),
+            target: Some(Target { kit: "draft".into(), format: "memo.v1".into() }),
+            artifact: None,
+        };
+        let mut v = json!({"managed_root":"root","owner":"a","reader":"b","agreement":"link","artifact":{"work":"w1","criterion":0},
+            "opened_sha256":a.opened_sha256,"stage":"planned","completed":false,"plan_sha256":"a".repeat(64),"copy_present":false});
+        let args = ["work", "handoff", "w1:0", "b", "link", "--kit", "draft", "--format", "memo.v1"];
+        assert_eq!(project_preview(&v, "root", &r, &a, &args), Err("scope_mismatch"));
+        v["target"] = json!({"kit":"draft","format":"memo.v1"});
+        let row = project_preview(&v, "root", &r, &a, &args).unwrap();
+        assert_eq!(row["apply_args"][8], "memo.v1");
+        assert_eq!(row["apply_args"][9], "--apply");
+        v["target"]["format"] = json!("memo.v2");
+        assert_eq!(project_preview(&v, "root", &r, &a, &args), Err("scope_mismatch"));
+    }
+    #[test]
     fn contract_is_only_a_prompt_to_check_the_file() {
-        let r = Route { owner: "a".into(), reader: "b".into(), agreement: "sale".into(), artifact: None };
+        let r = Route { owner: "a".into(), reader: "b".into(), agreement: "sale".into(), target: None, artifact: None };
         let mut a = json!({"owner":"b","reader":"a","id":"sale","in_force":true,"folder_exists":true});
         assert_eq!(route(&r, &[]), "missing");
         assert_eq!(route(&r, &[a.clone()]), "wrong_direction");

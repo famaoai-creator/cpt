@@ -115,7 +115,9 @@
         }
       }
     },
-    "copy_present": { "type": "boolean" },
+    "copy_present": {
+      "type": "boolean"
+    },
     "completed": {
       "type": "boolean"
     },
@@ -125,6 +127,26 @@
     "opened_sha256": {
       "type": "string",
       "pattern": "^[0-9a-f]{64}$"
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "kit",
+        "format"
+      ],
+      "properties": {
+        "kit": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 63
+        },
+        "format": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 63
+        }
+      },
+      "additionalProperties": false
     }
   },
   "if": {

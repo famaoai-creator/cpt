@@ -2,6 +2,8 @@
 schema = "cpt.start/1"
 title = { ja = "報告書や会議資料の下書きを作る", en = "Draft a report or a paper for a meeting" }
 gives = { ja = "依頼とメモから、結論が先の資料の下書き", en = "A draft, conclusion first, from what you ask and your notes" }
+accepts = ["followup-brief-md.v1", "contract-review-md.v1", "business-plan-md.v1", "digest-md.v1"]
+produces = ["report-md.v1"]
 words = ["報告書", "レポート", "資料", "会議資料", "取締役会", "進捗報告", "提案書の下書き", "report", "board paper", "progress report"]
 
 [input]

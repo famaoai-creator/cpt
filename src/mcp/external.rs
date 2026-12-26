@@ -558,6 +558,7 @@ impl ExternalServer {
                     let _ = self.audit(live, "do_plan", "read", false, Some(&msg), json!({ "path": target.path }));
                     return Err(msg);
                 }
+                self.require_egress(live, "do_plan", &d.origin)?;
                 Some(target.path)
             }
         };

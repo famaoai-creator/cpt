@@ -44,7 +44,7 @@ pub use customize::{diff, fork, newer_in_index, upgrade};
 pub(crate) use lifecycle::check_install;
 pub use lifecycle::relocate;
 pub use overview::overview;
-pub(crate) use overview::scoped;
+pub(crate) use overview::{configured, scoped};
 /// The most definition types a kit may require.
 pub const MAX_REQUIRES: usize = 32;
 /// The longest `why` of a requirement.

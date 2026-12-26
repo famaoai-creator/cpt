@@ -26,18 +26,8 @@ impl ExternalServer {
         let w = work::show(&place, work_id)?;
         let origins = self.work_origins(live, "work_handoff_preview", &w, None)?;
         let req = work::transfer::Request { work: work_id, criterion, reader: &reader, agreement };
-        let raw = work::transfer::preview(&place, &self.state_dir, &req)?;
-        let mut out = json!({
-            "owner": raw["owner"],
-            "reader": raw["reader"],
-            "agreement": raw["agreement"],
-            "artifact": raw["artifact"],
-            "shared": raw["shared"],
-            "stage": raw["stage"],
-            "copy_present": raw["copy_present"],
-            "plan_sha256": raw["plan_sha256"],
-        });
-        if raw["stage"] == "planned" {
+        let mut out = work::transfer::preview(&place, &self.state_dir, &req)?;
+        if out["stage"] == "planned" {
             out["operator_preview_args"] = json!(["work", "handoff", format!("{work_id}:{criterion}"), reader.as_str(), agreement]);
             out["executable"] = json!(false);
         }
@@ -52,7 +42,7 @@ impl ExternalServer {
                 "criterion": criterion,
                 "reader": reader,
                 "agreement": agreement,
-                "stage": raw["stage"],
+                "stage": out["stage"],
                 "derived_from": origins,
             }),
         )?;

@@ -421,6 +421,7 @@ fn planning_keeps_the_second_task_visible_without_starting_it() {
         p.answer["handoffs"],
         json!([{"from":"meeting-minutes","to":"action-tracker","format":"meeting-minutes-md","mentioned":true,"requires_acceptance":true}])
     );
+    assert_eq!(p.answer["handoff_chains"][0]["tasks"], json!(["meeting-minutes", "action-tracker", "report-writing"]));
     assert!(p.sha256().is_none());
     let a = start::plan(&env(&t, Some(&t.root)), &ask("宿題を追跡して")).unwrap();
     assert_eq!(a.answer["handoffs"][0]["mentioned"], false);
