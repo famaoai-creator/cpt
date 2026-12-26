@@ -86,9 +86,11 @@ fn tools() -> Value {
         ),
         tool(
             "search",
-            "Find a literal in your own compartment, common, or an active agreement folder without a shell. Returns up to 40 UTF-8 snippets with relative paths and 1-based line numbers. Optional ignore_case and glob (exact, prefix*, or *suffix). Skips hidden, dependency and build directories and files over 1 MiB.",
-            json!({"path":path,"query":note,"ignore_case":{"type":"boolean"},"glob":{"type":"string","maxLength":128}}),
-            &["path","query"]
+            "Find a literal without a shell. Without path, searches everything you may read: your own compartment, common, and the folders active agreements open to you; scope (own, common, agreements, all-readable) narrows that. With path, searches that one folder only (\".\", \"work\", \"../common\", \"../<owner>/<agreement-folder>\"). Returns up to 40 UTF-8 snippets; each match has path (relative to the folder searched), compartment and compartment_path (relative to that compartment's folder), and a 1-based line. Optional ignore_case and glob (exact, prefix*, or *suffix). Skips hidden, dependency and build directories and files over 1 MiB.",
+            json!({"path":{"type":"string","description":"one folder to search, relative to the session folder or absolute; omit to search everything readable"},
+                   "scope":{"type":"string","enum":["own","common","agreements","all-readable"],"description":"which readable folders to search when path is omitted (default all-readable)"},
+                   "query":note,"ignore_case":{"type":"boolean"},"glob":{"type":"string","maxLength":128}}),
+            &["query"]
         ),
         tool(
             "inspect",

@@ -384,14 +384,15 @@ impl ExternalServer {
                 ),
                 tool(
                     "search",
-                    "Bounded literal search within this compartment, common, or an active agreement folder. Optional ignore_case and glob (exact, prefix*, or *suffix). Returns up to 40 snippets if egress to this grant's destination is allowed for the scope and matched files.",
+                    "Bounded literal search. Without path, searches everything this grant may read: this compartment, common, and the folders active agreements open to it; scope (own, common, agreements, all-readable) narrows that. With path, searches that one folder only (\".\", \"work\", \"../common\", \"../<owner>/<agreement-folder>\"). Optional ignore_case and glob (exact, prefix*, or *suffix). Returns up to 40 snippets; each match has path (relative to the folder searched), compartment and compartment_path (relative to that compartment's folder). A hit is returned only if egress to this grant's destination is allowed for its file's origins; hits that may not go there are left out without a name or snippet.",
                     json!({
-                        "path": path,
+                        "path": { "type": "string", "description": "one folder to search, relative to this compartment or absolute; omit to search everything readable" },
+                        "scope": { "type": "string", "enum": ["own", "common", "agreements", "all-readable"], "description": "which readable folders to search when path is omitted (default all-readable)" },
                         "query": { "type": "string" },
                         "ignore_case": { "type": "boolean" },
                         "glob": { "type": "string", "maxLength": 128 }
                     }),
-                    &["path", "query"],
+                    &["query"],
                     read_only_ann(),
                 ),
                 tool(
@@ -622,7 +623,7 @@ impl ExternalServer {
                 match name {
                     "read" | "listen" => return self.perceive(live, name, s("path")?, a),
                     "list" => self.list(live, a["path"].as_str().unwrap_or("."), a["depth"].as_u64().unwrap_or(3)),
-                    "search" => return self.search(live, s("path")?, s("query")?, a),
+                    "search" => return self.search(live, a),
                     "inspect" => self.inspect(live, s("path")?),
                     "kit_overview" => {
                         self.require_egress(live, name, &Origin::new())?;
@@ -1154,29 +1155,31 @@ impl ExternalServer {
         Ok(text)
     }
 
-    fn search(&self, live: &Live, path: &str, query: &str, args: &Value) -> Result<String, CptError> {
-        let ignore_case = match args.get("ignore_case") {
-            None | Some(Value::Null) => false,
-            Some(v) => v.as_bool().ok_or_else(|| CptError::usage("ignore_case must be a boolean"))?,
-        };
-        let glob = match args.get("glob") {
-            None | Some(Value::Null) => None,
-            Some(v) => Some(v.as_str().ok_or_else(|| CptError::usage("glob must be a string"))?),
-        };
+    fn search(&self, live: &Live, args: &Value) -> Result<String, CptError> {
+        let parsed = super::search::arguments(args).map_err(CptError::usage)?;
         let me = &live.grant.compartment;
-        let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &live.dir)?;
-        if d.allowed {
-            let mut top_origins = d.origin;
-            if let (Some(agreement), Some(owner)) = (d.agreement, target.location.compartment()) {
-                top_origins.insert(Source { owner: owner.clone(), agreement });
+        if let Some(path) = &parsed.path {
+            // One named folder: refuse the whole search when its origins may
+            // not go to this destination, before anything is read.
+            let (target, d) = crate::access::judge(Some(me), cpt_adapter::Access::Read, Path::new(path), &live.dir)?;
+            if d.allowed {
+                let mut top_origins = d.origin;
+                if let (Some(agreement), Some(owner)) = (d.agreement, target.location.compartment()) {
+                    top_origins.insert(Source { owner: owner.clone(), agreement });
+                }
+                top_origins.retain(|s| &s.owner != me);
+                self.require_egress(live, "search", &top_origins)?;
+            } else {
+                self.require_egress(live, "search", &Origin::new())?;
             }
-            top_origins.retain(|s| &s.owner != me);
-            self.require_egress(live, "search", &top_origins)?;
         } else {
+            // Every readable folder: the destination must be allowed at all,
+            // then each hit is kept only when its file's origins may go there.
             self.require_egress(live, "search", &Origin::new())?;
         }
-        let opts = super::search::Options { ignore_case, glob };
-        let (text, origins) = super::search::search_in(&live.grant.root, &live.dir, me, None, Some(&live.grant.id), path, query, opts)?;
+        let keep =
+            |origins: &Origin| external::check_destination(&live.grant.root, &live.label, live.grant.role.as_deref(), &live.grant.destination, origins).is_ok();
+        let (text, origins) = super::search::search(&live.grant.root, &live.dir, me, None, Some(&live.grant.id), &parsed, &keep)?;
         self.require_egress(live, "search", &origins)?;
         Ok(text)
     }

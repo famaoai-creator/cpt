@@ -153,7 +153,10 @@ fn search_is_literal_bounded_and_stays_in_the_launch_compartment() {
             .unwrap()
     };
     let result = |v: Value| serde_json::from_str::<Value>(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(result(call(".", "foo()"))["matches"], json!([{"path":"file.rs","line":2,"text":"fn foo() {}"}]));
+    assert_eq!(
+        result(call(".", "foo()"))["matches"],
+        json!([{"path":"file.rs","compartment":"own","compartment_path":"file.rs","line":2,"text":"fn foo() {}"}])
+    );
     for path in ["../other", "..", ".hidden", "nested", "alias"] {
         assert_eq!(call(path, "foo")["result"]["isError"], true, "{path}");
     }
@@ -171,8 +174,34 @@ fn search_is_literal_bounded_and_stays_in_the_launch_compartment() {
                     "params":{"name":"search","arguments":{"path":"../common","query":"shared term","ignore_case":true,"glob":"*.md"}}}))
                 .unwrap()
         )["matches"],
-        json!([{"path":"ref.md","line":1,"text":"Shared Term"}])
+        json!([{"path":"ref.md","compartment":"common","compartment_path":"ref.md","line":1,"text":"Shared Term"}])
     );
+    // Without path: own, common, and the folder an agreement opens, each hit
+    // naming its compartment; the rest of the owner's compartment stays out.
+    w(&root.join(cpt::AGREEMENTS_FILE), "[[agreement]]\nid = \"nda-other\"\nowner = \"other\"\nreader = \"own\"\npath = \"share\"\n");
+    w(&root.join("other/share/note.md"), "Shared Term from other\n");
+    w(&root.join("other/secret.md"), "Shared Term secret\n");
+    let call_args = |args: Value| server.handle(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"search","arguments":args}})).unwrap();
+    let r = result(call_args(json!({ "query": "shared term", "ignore_case": true })));
+    let found: Vec<(&str, &str)> =
+        r["matches"].as_array().unwrap().iter().map(|m| (m["compartment"].as_str().unwrap(), m["compartment_path"].as_str().unwrap())).collect();
+    assert_eq!(found, [("common", "ref.md"), ("other", "share/note.md")], "{r}");
+    assert!(!r.to_string().contains("secret"), "{r}");
+    let r = result(call_args(json!({ "query": "shared term", "ignore_case": true, "scope": "agreements" })));
+    assert_eq!(r["matches"].as_array().unwrap().len(), 1, "{r}");
+    assert_eq!(r["matches"][0]["compartment"], "other", "{r}");
+    let r = result(call_args(json!({ "query": "shared term", "ignore_case": true, "scope": "own" })));
+    assert_eq!(r["matches"], json!([]), "{r}");
+    // A path that is not readable, and path with scope, say how to write one.
+    for args in [
+        json!({ "path": "../other", "query": "foo" }),
+        json!({ "path": ".", "scope": "own", "query": "foo" }),
+        json!({ "scope": "everything", "query": "foo" }),
+    ] {
+        let v = call_args(args);
+        assert_eq!(v["result"]["isError"], true, "{v}");
+        assert!(v["result"]["content"][0]["text"].as_str().unwrap().contains("../common"), "{v}");
+    }
     let log = cpt::audit::read(&root, None, None).unwrap();
     assert!(log.iter().any(|v| v["tool"] == "cpt search" && v["allowed"] == false));
     assert!(log.iter().any(|v| v["tool"] == "cpt search" && v["allowed"] == true && v["run"] == "run-1"));

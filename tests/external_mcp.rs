@@ -2163,6 +2163,46 @@ fn external_read_supports_line_and_byte_slices_and_search_supports_options_and_a
 
     let (ok, text) = call(&s, "search", json!({ "path": "../secret-co/share/dev", "query": "secret" }));
     assert!(!ok && text.contains("secret-co") && !text.contains("confidential.md"), "{text}");
+
+    // Without path: this compartment, common, and agreed folders in one
+    // search, each hit naming its compartment. The agreed folder whose owner
+    // does not allow egress to this destination contributes nothing: no
+    // name, no snippet, and no provenance tag on what is written after.
+    t.write("dev/work/term.md", "readableterm in dev\n");
+    t.write("common/term.md", "readableterm in common\n");
+    t.write("open-co/share/dev/term.md", "readableterm in open-co\n");
+    t.write("secret-co/share/dev/term.md", "readableterm in secret-co\n");
+    let (ok, text) = call(&s, "search", json!({ "query": "readableterm" }));
+    assert!(ok, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let found: Vec<(&str, &str)> =
+        v["matches"].as_array().unwrap().iter().map(|m| (m["compartment"].as_str().unwrap(), m["compartment_path"].as_str().unwrap())).collect();
+    assert_eq!(found, [("dev", "work/term.md"), ("common", "term.md"), ("open-co", "share/dev/term.md")], "{v}");
+    assert!(!text.contains("secret-co") && !text.contains("confidential"), "{text}");
+
+    // scope narrows the readable folders; path with scope is refused with an example.
+    let (ok, text) = call(&s, "search", json!({ "query": "readableterm", "scope": "common" }));
+    assert!(ok, "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["matches"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["matches"][0]["compartment"], "common", "{v}");
+    let (ok, text) = call(&s, "search", json!({ "path": ".", "scope": "own", "query": "readableterm" }));
+    assert!(!ok && text.contains("../common"), "{text}");
+    let (ok, text) = call(&s, "search", json!({ "path": "../secret-co", "query": "readableterm" }));
+    assert!(!ok && text.contains("../common") && !text.contains("confidential.md"), "{text}");
+
+    // Provenance follows the hits returned: open-co, never the withheld secret-co.
+    let (ok, text) = call(&s, "work_write", json!({ "path": "work/after-search.md", "content": "summary\n" }));
+    assert!(ok, "{text}");
+    let derived: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(derived["derived_from"], json!([{ "agreement": "nda-open", "owner": "open-co" }]), "{derived}");
+
+    // A destination the compartment does not allow at all is refused, not
+    // answered with an empty result.
+    let (_gl, ltok) = cpt::external::grant(&t.root, &t.state, &dev, "agy", Some("local"), cpt::external::Mode::Tools, 1, "person:t").unwrap();
+    let ls = server(&t, &ltok);
+    let (ok, text) = call(&ls, "search", json!({ "query": "readableterm" }));
+    assert!(!ok && !text.contains("readableterm in"), "{text}");
 }
 
 #[test]
