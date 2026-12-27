@@ -239,6 +239,15 @@ pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", sha2::Sha256::digest(bytes.as_ref()))
 }
 
+/// HMAC-SHA256 (RFC 2104) of `message` under `key` as lowercase hex: a signature the other side
+/// makes again with the same secret. Compare one in constant time, not with `==`.
+pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {
+    use hmac::Mac;
+    let mut mac = hmac::Hmac::<sha2::Sha256>::new_from_slice(key).expect("HMAC takes a key of any length");
+    mac.update(message);
+    format!("{:x}", mac.finalize().into_bytes())
+}
+
 /// SHA-256 over bytes that arrive in pieces, finishing as [`sha256_hex`] writes it.
 /// Large streams use this instead of reimplementing the hash or its hex form locally.
 #[derive(Default)]
@@ -1138,6 +1147,14 @@ mod atomic_write_tests {
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn an_hmac_is_rfc_4231s() {
+        // Test cases 2 (a short key) and 6 (one longer than the hash's block).
+        assert_eq!(hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        let long = hmac_sha256_hex(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First");
+        assert_eq!(long, "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+    }
 
     /// A stand-in for cpt that fails with `kind`, its `cpt.error/1` only in `CPT_ERROR_FILE`
     /// (as a cpt whose standard error is the person's terminal writes it).

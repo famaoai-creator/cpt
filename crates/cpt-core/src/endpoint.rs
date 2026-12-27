@@ -2,7 +2,7 @@
 //! to this machine (`localhost`, `127.0.0.1`, `[::1]`).
 //!
 //! The chat API LLM (`builtin::api`), image and video generation, http channels, MCP servers
-//! and the pricing of calls to this machine in the host, and the Slack channel adapter (through
+//! and the pricing of calls to this machine in the host, and the channel programs (Slack, webhook; through
 //! `cpt_client::endpoint`, re-exported by the client) all decide with these functions, so a
 //! URL one of them refuses the others refuse too. The host is read whole, as a client connects
 //! to it (the `http` crate's `Uri`, which ureq uses): `http://localhost.example` and

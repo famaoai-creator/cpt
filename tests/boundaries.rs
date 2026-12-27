@@ -580,7 +580,7 @@ fn hashing_randomness_and_bounded_reading_have_one_implementation() {
                 let package = spec.get("package").and_then(|p| p.as_str()).unwrap_or(&name);
                 let allowed = rel == "crates/cpt-client";
                 assert!(
-                    !["sha2", "getrandom"].contains(&package) || allowed,
+                    !["sha2", "hmac", "getrandom"].contains(&package) || allowed,
                     "{rel}: [{section}] {package}: hashing and randomness are cpt_client's one implementation"
                 );
             }

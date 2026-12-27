@@ -1546,9 +1546,10 @@ mod tests {
         assert!(p("asked").exists(), "it was asked before it was killed");
         assert!(p("cleaned").exists(), "its group had the time given, not only its head");
         // A head that ends at once when asked (a wrapper script) leaves a helper that does not
-        // take the request: the helper is killed at the time given, not left.
+        // take the request: the helper is killed at the time given, not left. The helper says
+        // it is ready, not its head: only then does it not take the request.
         let mut wrapper =
-            grouped(format!("(trap '' TERM; sleep 3; : > '{left}') & : > '{ready}'; wait", left = p("left").display(), ready = p("ready").display()));
+            grouped(format!("(trap '' TERM; : > '{ready}'; sleep 3; : > '{left}') & wait", left = p("left").display(), ready = p("ready").display()));
         let t = Instant::now();
         assert!(end(&mut wrapper, Instant::now() + Duration::from_millis(800)).unwrap().code().is_none());
         let took = t.elapsed();

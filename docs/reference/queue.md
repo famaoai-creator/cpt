@@ -69,6 +69,7 @@ converse = "assistant"       # スレッドに答える読み取り専用の役�
   - `kind = "slack"` のチャンネルは、`cpt-channel-slack` が送り、読みます（上の `cargo install`）。入っていなければ、送るときと読むときに入れ方を示して断ります。
   - API の場所は `[backend.slack] env` の `CPT_SLACK_API` に書きます。トークンを送るので、https か、この機械（ホスト名がちょうど `localhost`・`127.0.0.1`・`[::1]`）への http だけで、資格情報（`user@`）・クエリ・フラグメントは書けません。
   - `token` を書かない Slack チャンネルは、ラベルの検査では断らず、送るときと読むときにプログラムが断ります（中核はどのサービスにトークンが要るかを知らないため）。
+- **署名つきの webhook（`kind = "webhook"`）：** `cpt-channel-webhook` が、`to` に書いた URL へ封筒を HTTPS で送ります。`token` の秘密は送らず、署名に使います。送るだけで、読みません。設定と受け手が確かめることは [adapters/channel-webhook/README.md](../../adapters/channel-webhook/README.md) にあります。`kind = "http"` は秘密をそのまま Bearer で送り、`delivery_id` を渡さない簡単な webhook です。
 
 ### 送る
 

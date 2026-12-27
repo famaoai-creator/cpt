@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.webhook/1",
+  "title": "what a webhook channel posts",
+  "description": "The body cpt-channel-webhook posts to a receiver. The headers X-Cpt-Timestamp (unix seconds) and X-Cpt-Signature (sha256=<hex HMAC-SHA256 of \"<timestamp>.<body>\">) sign the exact bytes; X-Cpt-Delivery-Id repeats delivery_id. The receiver may answer {\"id\": \"...\"} to name its own receipt.",
+  "x-owner": "adapters/channel-webhook",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "delivery_id", "to", "thread", "text"],
+  "properties": {
+    "schema": { "const": "cpt.webhook/1" },
+    "delivery_id": { "type": "string", "minLength": 1, "description": "the envelope's id, the same each time it is posted: take each once" },
+    "to": { "type": "string", "description": "the URL it was posted to: a receiver refuses one that is not its own" },
+    "thread": { "type": ["string", "null"], "description": "the message id it answers, if any" },
+    "text": { "type": "string", "minLength": 1, "maxLength": 8000 }
+  }
+}
