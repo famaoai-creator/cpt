@@ -314,7 +314,7 @@ fn run() -> Result<ExitCode, String> {
                 "daily_limit": world.policy.daily_limit,
                 "renotify_max": world.policy.renotify_max,
                 "outlet_mode": if world.policy.outlet.live { "live" } else { "shadow" },
-                "outlet_routes": world.policy.outlet.routes.values().map(|r| json!({ "compartment": r.compartment, "channel": r.channel, "to": r.to })).collect::<Vec<_>>(),
+                "outlet_routes": world.policy.outlet.routes.iter().map(|r| json!({ "compartment": r.compartment, "channel": r.channel, "to": r.to, "carry": r.carry.as_str() })).collect::<Vec<_>>(),
             }));
         }
         "candidates" | "tick" => {
@@ -386,11 +386,13 @@ fn run() -> Result<ExitCode, String> {
                     rows.push(json!({
                         "schema": cpt_notify::DELIVERY_SCHEMA,
                         "id": d.id,
+                        "notice": d.notice,
                         "compartment": compartment,
                         "kind": d.kind,
                         "state": d.state,
                         "fact_key": d.fact_key,
                         "fact": d.candidate.fact,
+                        "evidence_ref": d.candidate.evidence_ref,
                         "reason_code": d.decision.reason_code,
                         "channel": d.channel,
                         "destination": d.destination,

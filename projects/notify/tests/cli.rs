@@ -97,6 +97,11 @@ mode = \"live\"
 compartment = \"company-a\"
 channel = \"hook\"
 to = \"room\"
+carry = \"summary\"
+[[outlet.route]]
+compartment = \"company-a\"
+channel = \"hook\"
+to = \"agent\"
 [cpt]
 scopes = [\"company-a\", \"operator\"]
 ";
@@ -109,7 +114,7 @@ scopes = [\"company-a\", \"operator\"]
     let today = &cpt_client::rfc3339_unix(cpt_client::now_unix())[..10];
     t.write(
         &format!("tree/company-a/{}", cpt_client::layout::LABEL_FILE),
-        &format!("compartment = \"company-a\"\nallow = []\nuntil = \"{today}\"\n[channel.hook]\nkind = \"program\"\nbackend = \"chan\"\nto = [\"room\"]\n"),
+        &format!("compartment = \"company-a\"\nallow = []\nuntil = \"{today}\"\n[channel.hook]\nkind = \"program\"\nbackend = \"chan\"\nto = [\"room\", \"agent\"]\n"),
     );
     t.write(
         "config/bin/chan.py",
@@ -123,26 +128,30 @@ scopes = [\"company-a\", \"operator\"]
 
     let checked = t.notify(&["check-settings"]);
     assert_eq!(checked["outlet_mode"], "live", "{checked}");
-    assert_eq!(checked["outlet_routes"][0]["channel"], "hook", "{checked}");
+    let routes: Vec<_> = checked["outlet_routes"].as_array().unwrap().iter().map(|r| (r["to"].as_str(), r["carry"].as_str())).collect();
+    assert_eq!(routes, [(Some("room"), Some("summary")), (Some("agent"), Some("bell"))], "{checked}");
 
     let first = t.notify(&["tick"]);
     assert_eq!(first["shadow"], false, "{first}");
     let deliveries = first["outlet"]["deliveries"].as_array().unwrap();
-    assert_eq!(deliveries.len(), 1, "{first}");
-    assert_eq!(deliveries[0]["state"], "delivered", "{first}");
+    assert_eq!(deliveries.len(), 2, "{first}");
+    assert!(deliveries.iter().all(|d| d["state"] == "delivered"), "{first}");
     assert_eq!(deliveries[0]["channel"], "hook", "{first}");
     let calls = std::fs::read_to_string(t.base.join("config/bin/calls.jsonl")).unwrap();
     let sent: Vec<Value> = calls.lines().map(|l| serde_json::from_str(l).unwrap()).filter(|r: &Value| r["op"] == "send").collect();
-    assert_eq!(sent.len(), 1, "{calls}");
+    assert_eq!(sent.len(), 2, "{calls}");
     assert_eq!(sent[0]["to"], "room");
     assert!(sent[0]["text"].as_str().unwrap().contains("cpt-notify:"), "{sent:?}");
     assert!(sent[0]["text"].as_str().unwrap().contains("Why now:"), "{sent:?}");
+    assert_eq!(sent[1]["to"], "agent");
+    assert!(sent[1]["text"].as_str().unwrap().contains("deadline") && !sent[1]["text"].as_str().unwrap().contains("Why now:"), "{sent:?}");
 
     // The same fact is not handed again, and the ledger says what happened.
     let second = t.notify(&["tick"]);
     assert!(second["outlet"]["deliveries"].as_array().unwrap().is_empty(), "{second}");
     let rows = t.notify(&["deliveries"])["deliveries"].as_array().unwrap().clone();
-    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0]["notice"], rows[1]["notice"], "one notification: {rows:?}");
     assert_eq!((rows[0]["state"].as_str(), rows[0]["attempts"].as_i64()), (Some("delivered"), Some(1)));
     assert!(rows[0]["envelope"].as_str().is_some_and(|e| !e.is_empty()), "{rows:?}");
 }

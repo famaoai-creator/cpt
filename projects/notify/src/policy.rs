@@ -46,6 +46,25 @@ pub struct Route {
     pub compartment: String,
     pub channel: String,
     pub to: String,
+    pub carry: Carry,
+}
+
+/// How much of a notification a route takes out of the compartment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Carry {
+    /// Only that something waits: compartment, kind, time and delivery id.
+    Bell,
+    /// The fact and why now, in the words that may leave (`Candidate::outside`).
+    Summary,
+}
+
+impl Carry {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Carry::Bell => "bell",
+            Carry::Summary => "summary",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -59,13 +78,13 @@ pub struct Outlet {
     pub retry_max: u32,
     /// Minutes between handing attempts.
     pub retry_interval_minutes: u32,
-    /// Routes by compartment.
-    pub routes: BTreeMap<String, Route>,
+    /// In the order the person wrote them; a compartment may have several.
+    pub routes: Vec<Route>,
 }
 
 impl Default for Outlet {
     fn default() -> Outlet {
-        Outlet { live: false, retry_max: 3, retry_interval_minutes: 30, routes: BTreeMap::new() }
+        Outlet { live: false, retry_max: 3, retry_interval_minutes: 30, routes: Vec::new() }
     }
 }
 
@@ -262,6 +281,11 @@ impl Policy {
 }
 
 impl Outlet {
+    /// The routes of `compartment`, in the order the person wrote them.
+    pub fn routes_of(&self, compartment: &str) -> Vec<&Route> {
+        self.routes.iter().filter(|r| r.compartment == compartment).collect()
+    }
+
     fn from_settings(v: &Value) -> Result<Outlet, String> {
         let table = v.as_object().ok_or("notify settings: outlet is a table")?;
         for key in table.keys() {
@@ -293,21 +317,27 @@ impl Outlet {
             let routes = routes.as_array().filter(|a| a.len() <= 64).ok_or("notify settings: outlet.route is a list of at most 64 tables")?;
             for r in routes {
                 let table = r.as_object().ok_or("notify settings: outlet.route is a list of tables")?;
-                if let Some(key) = table.keys().find(|k| !["compartment", "channel", "to"].contains(&k.as_str())) {
-                    return Err(format!("notify settings: outlet.route.{key} is not a setting (compartment, channel, to)"));
+                if let Some(key) = table.keys().find(|k| !["compartment", "channel", "to", "carry"].contains(&k.as_str())) {
+                    return Err(format!("notify settings: outlet.route.{key} is not a setting (compartment, channel, to, carry)"));
                 }
                 let compartment = r["compartment"].as_str().ok_or("notify settings: outlet.route.compartment is a string")?;
                 let channel = r["channel"].as_str().ok_or("notify settings: outlet.route.channel is a string")?;
                 let to = r["to"].as_str().ok_or("notify settings: outlet.route.to is a string")?;
                 cpt_client::name::check("compartment", compartment).map_err(|e| format!("notify settings: outlet.route: {e}"))?;
                 cpt_client::name::check("channel", channel).map_err(|e| format!("notify settings: outlet.route: {e}"))?;
-                if to.is_empty() || !cpt_client::name::line_ok(to, 128) {
-                    return Err(format!("notify settings: outlet.route.to {to:?}: the place on the channel, one line of at most 128 characters"));
+                // As `cpt send` takes a destination: a room, or a webhook's URL.
+                if to.is_empty() || !cpt_client::name::word_ok(to, 200) {
+                    return Err(format!("notify settings: outlet.route.to {to:?}: the place on the channel, at most 200 characters and no spaces"));
                 }
-                let route = Route { compartment: compartment.to_owned(), channel: channel.to_owned(), to: to.to_owned() };
-                if o.routes.insert(compartment.to_owned(), route).is_some() {
-                    return Err(format!("notify settings: two outlet routes for {compartment}; keep one"));
+                let carry = match table.get("carry").map(Value::as_str) {
+                    None | Some(Some("bell")) => Carry::Bell,
+                    Some(Some("summary")) => Carry::Summary,
+                    _ => return Err("notify settings: outlet.route.carry is \"bell\" (only that something waits) or \"summary\" (the fact and why too)".into()),
+                };
+                if o.routes_of(compartment).iter().any(|r| r.channel == channel && r.to == to) {
+                    return Err(format!("notify settings: two outlet routes for {compartment} to {to:?} on {channel}; keep one"));
                 }
+                o.routes.push(Route { compartment: compartment.to_owned(), channel: channel.to_owned(), to: to.to_owned(), carry });
             }
         }
         if o.live && o.routes.is_empty() {
@@ -354,18 +384,34 @@ mod tests {
         assert!(!p.outlet.live && p.outlet.routes.is_empty());
         let live =
             Policy::from_settings(&json!({ "outlet": { "mode": "live", "route": [{ "compartment": "acme", "channel": "ops", "to": "room" }] } })).unwrap();
-        assert!(live.outlet.live && live.outlet.routes["acme"].channel == "ops");
-        // Live with nowhere to send, a second route for one compartment, and
-        // a typo are all refused rather than silently narrowing the outlet.
+        assert!(live.outlet.live && live.outlet.routes_of("acme")[0].channel == "ops");
+        // Live with nowhere to send, one route twice, and a typo are all
+        // refused rather than silently narrowing the outlet.
         assert!(Policy::from_settings(&json!({ "outlet": { "mode": "live" } })).is_err());
         assert!(Policy::from_settings(&json!({ "outlet": { "mode": "live", "route": [
             { "compartment": "acme", "channel": "ops", "to": "room" },
-            { "compartment": "acme", "channel": "ops", "to": "elsewhere" }] } }))
+            { "compartment": "acme", "channel": "ops", "to": "room", "carry": "summary" }] } }))
         .is_err());
         assert!(Policy::from_settings(&json!({ "outlet": { "mod": "live" } })).is_err());
         assert!(Policy::from_settings(&json!({ "outlet": { "mode": "live", "retry_max": 0,
             "route": [{ "compartment": "acme", "channel": "ops", "to": "room" }] } }))
         .is_err());
+    }
+
+    #[test]
+    fn a_compartment_has_several_routes_and_each_is_a_bell_unless_the_person_says_more() {
+        let url = format!("https://example.com/{}", "a".repeat(180));
+        let routes = |extra: Value| {
+            let mut second = json!({ "compartment": "acme", "channel": "hook", "to": url });
+            second.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            Policy::from_settings(&json!({ "outlet": { "mode": "live", "route": [{ "compartment": "acme", "channel": "ops", "to": "room" }, second] } }))
+        };
+        let carries = |p: Policy| p.outlet.routes_of("acme").iter().map(|r| r.carry).collect::<Vec<_>>();
+        assert_eq!(carries(routes(json!({})).unwrap()), [Carry::Bell, Carry::Bell]);
+        assert_eq!(carries(routes(json!({ "carry": "summary" })).unwrap()), [Carry::Bell, Carry::Summary]);
+        for bad in [json!({ "carry": "all" }), json!({ "carry": true }), json!({ "to": "a room" }), json!({ "to": "x".repeat(201) })] {
+            assert!(routes(bad.clone()).is_err(), "{bad}");
+        }
     }
 
     #[test]

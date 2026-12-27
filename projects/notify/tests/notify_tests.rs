@@ -241,7 +241,7 @@ fn a_ledger_from_before_feedback_keeps_its_decisions_findable() {
     let old = judge(candidate, &Policy::default(), &FactState::default(), &Context { now_unix: NOON, ..Default::default() });
     let insert = Statement::new(Sql::numbered("INSERT INTO decision (id, at, value) VALUES ('d1', ?1, ?2)"));
     db.tx(&[insert.param(NOON).param(serde_json::to_string(&old).unwrap())]).unwrap();
-    assert_eq!(db.migrate(&ledger::steps()).unwrap(), [3]);
+    assert_eq!(db.migrate(&ledger::steps()).unwrap(), [3, 4]);
     for target in [&old.fact_key, &old.candidate_id] {
         assert_eq!(ledger::decision_for(&db, target).unwrap().unwrap(), old);
     }
@@ -269,17 +269,16 @@ fn a_long_history_is_read_whole_and_in_order() {
 // ------------------------------------------------ the outlet
 
 use cpt_notify::outlet::{process, Fate, Handed, Processed, SendError, Sender};
-use cpt_notify::{Outlet, Route};
+use cpt_notify::{Carry, Outlet, Route};
 use std::collections::BTreeSet;
+
+fn route(compartment: &str, channel: &str, to: &str, carry: Carry) -> Route {
+    Route { compartment: compartment.into(), channel: channel.into(), to: to.into(), carry }
+}
 
 fn live_policy() -> Policy {
     Policy {
-        outlet: Outlet {
-            live: true,
-            retry_max: 2,
-            retry_interval_minutes: 30,
-            routes: BTreeMap::from([("acme".to_owned(), Route { compartment: "acme".into(), channel: "ops".into(), to: "room".into() })]),
-        },
+        outlet: Outlet { live: true, retry_max: 2, retry_interval_minutes: 30, routes: vec![route("acme", "ops", "room", Carry::Summary)] },
         ..Policy::default()
     }
 }
@@ -289,6 +288,8 @@ struct FakeSender {
     calls: RefCell<Vec<(String, String, String, String)>>,
     delivered: bool,
     fail: Option<SendError>,
+    /// The one channel `fail` is about; none: every channel.
+    broken: Option<&'static str>,
     /// Words cpt's filter refuses.
     refuses: Option<&'static str>,
     fate: RefCell<Option<Fate>>,
@@ -298,7 +299,7 @@ struct FakeSender {
 impl Sender for FakeSender {
     fn send(&self, compartment: &str, channel: &str, to: &str, text: &str) -> Result<Handed, SendError> {
         self.calls.borrow_mut().push((compartment.into(), channel.into(), to.into(), text.into()));
-        if let Some(e) = &self.fail {
+        if let Some(e) = self.fail.as_ref().filter(|_| self.broken.is_none_or(|b| b == channel)) {
             return Err(e.clone());
         }
         if self.refuses.is_some_and(|w| text.contains(w)) {
@@ -552,7 +553,7 @@ fn a_ledger_of_the_first_version_opens_and_keeps_what_it_knows() {
              CREATE TABLE sent (id TEXT PRIMARY KEY, at BIGINT NOT NULL);";
     let old = Local::new(&[(1, Sql::same(released))]);
     old.exec("INSERT INTO fact VALUES ('k', 1, 5, 2, 5)");
-    assert_eq!(old.migrate(&ledger::steps()).unwrap(), [2, 3]);
+    assert_eq!(old.migrate(&ledger::steps()).unwrap(), [2, 3, 4]);
     assert_eq!(old.value("SELECT notify_count FROM fact"), 2);
 }
 
@@ -706,7 +707,7 @@ fn one_broken_ledger_does_not_stop_the_other_compartments() {
     live_tick(&c, &stores(&good, Some(&operator)), &live_policy(), NOON);
     bad.exec("DROP TABLE delivery");
     let mut policy = live_policy();
-    policy.outlet.routes.insert("zeta".into(), Route { compartment: "zeta".into(), channel: "ops".into(), to: "room".into() });
+    policy.outlet.routes.push(route("zeta", "ops", "room", Carry::Summary));
     let s = Stores { compartments: BTreeMap::from([("acme".to_owned(), Shared::new(&bad)), ("zeta".to_owned(), Shared::new(&good))]), operator: None };
     let sender = FakeSender { delivered: true, ..Default::default() };
     let got = process(&s, &["acme".to_owned(), "zeta".to_owned()], &policy, &sender, None, &|_| false, NOON);
@@ -723,4 +724,148 @@ fn the_outlets_own_envelopes_are_not_news() {
     let (c, _) = generate(&Sources { queue: &queue, own: &own, ..Default::default() }, &[], &Policy::default(), NOON);
     assert_eq!(c.iter().map(|c| c.subject_ref.as_str()).collect::<Vec<_>>(), ["q2"]);
     assert!(!c[0].outside.as_deref().unwrap().contains("draft"));
+}
+
+// ------------------------------------------------ several routes
+
+fn two_routes() -> Policy {
+    let mut policy = live_policy();
+    policy.outlet.routes.push(route("acme", "hook", "https://example.com/in", Carry::Bell));
+    policy
+}
+
+fn states(outcomes: &[cpt_notify::outlet::Outcome]) -> Vec<(&str, &str)> {
+    outcomes.iter().map(|o| (o.channel.as_deref().unwrap_or("-"), o.state.as_str())).collect()
+}
+
+#[test]
+fn each_route_gets_its_own_envelope_and_a_bell_says_nothing_of_the_fact() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = two_routes();
+    let c = stalled(&["merger-digest"]);
+    let decided = live_tick(&c, &s, &policy, NOON);
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    assert_eq!(states(&hand(&s, &policy, &sender, &c, NOON)), [("ops", "delivered"), ("hook", "delivered")]);
+    let calls = sender.calls.borrow().clone();
+    assert!(calls[0].3.contains("merger-digest"), "{}", calls[0].3);
+    let bell = &calls[1].3;
+    assert!(!bell.contains("merger") && !bell.contains("no run") && bell.contains("for acme") && bell.contains("loop_stalled"), "{bell}");
+    assert_eq!(acme.value("SELECT notify_count FROM fact"), 1, "two routes are one notification");
+    assert_eq!(operator.value("SELECT COUNT(*) FROM sent"), 1);
+    assert_eq!(ledger::delivered(&acme).unwrap(), BTreeSet::from([decided[0].delivery_id.clone().unwrap()]), "observed as one");
+    live_tick(&c, &s, &policy, NOON + 60);
+    assert!(hand(&s, &policy, &sender, &c, NOON + 60).is_empty(), "each route had it once");
+}
+
+#[test]
+fn a_digest_goes_to_each_route_and_counts_once() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = two_routes();
+    let c = due_soon(6);
+    let due = live_tick(&c, &s, &policy, NOON)[0].next_review_at_unix.unwrap();
+    let sender = FakeSender::default(); // both wait for the person
+    assert_eq!(states(&hand(&s, &policy, &sender, &c, due)), [("ops", "waiting"), ("hook", "waiting")]);
+    let calls = sender.calls.borrow();
+    assert!(calls[0].3.contains("File") && !calls[1].3.contains("File"), "{calls:?}");
+    assert_eq!(acme.value("SELECT batch_count FROM fact"), 1);
+}
+
+#[test]
+fn one_broken_route_neither_stops_nor_repeats_the_other() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let policy = two_routes(); // retry_max 2, every 30 minutes
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    let sender = FakeSender { delivered: true, fail: Some(refused("no")), broken: Some("ops"), ..Default::default() };
+    assert_eq!(states(&hand(&s, &policy, &sender, &c, NOON)), [("ops", "queued"), ("hook", "delivered")]);
+    assert_eq!(states(&hand(&s, &policy, &sender, &c, NOON + 1800)), [("ops", "failed")]);
+    assert_eq!(sender.calls.borrow().iter().filter(|c| c.1 == "hook").count(), 1);
+    // It reached the person on one route: the count and the place stand.
+    assert_eq!(acme.value("SELECT notify_count FROM fact"), 1);
+    assert_eq!(operator.value("SELECT COUNT(*) FROM sent"), 1);
+}
+
+#[test]
+fn only_when_every_route_failed_is_the_notification_given_back_and_tried_on_all_again() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let mut policy = two_routes();
+    policy.outlet.retry_max = 1;
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &policy, NOON);
+    let broken = FakeSender { fail: Some(refused("no")), ..Default::default() };
+    assert_eq!(states(&hand(&s, &policy, &broken, &c, NOON)), [("ops", "failed"), ("hook", "failed")]);
+    assert_eq!(acme.value("SELECT notify_count FROM fact"), 0, "given back once");
+    assert_eq!(operator.value("SELECT COUNT(*) FROM sent"), 0);
+    let calls = broken.calls.borrow().len();
+    assert_eq!(calls, 3, "a refused bell has nothing less to say");
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    live_tick(&c, &s, &policy, NOON + 86_400);
+    assert_eq!(states(&hand(&s, &policy, &sender, &c, NOON + 86_400)), [("ops", "delivered"), ("hook", "delivered")]);
+    assert_eq!(acme.value("SELECT COUNT(*) FROM delivery"), 2);
+}
+
+#[test]
+fn a_corrected_route_takes_what_the_old_one_could_not_send() {
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    let old = two_routes();
+    let c = stalled(&["digest"]);
+    live_tick(&c, &s, &old, NOON);
+    let sender = FakeSender { delivered: true, fail: Some(refused("no")), broken: Some("ops"), ..Default::default() };
+    hand(&s, &old, &sender, &c, NOON);
+    // The person fixes the channel's name: only it is tried, not the route that has it.
+    let mut fixed = two_routes();
+    fixed.outlet.routes[0].channel = "ops2".into();
+    assert_eq!(states(&hand(&s, &fixed, &sender, &c, NOON + 1800)), [("ops2", "delivered")]);
+
+    // A route only taken out: its try ends, and the other route's delivery stands.
+    let (acme, operator) = (new_db(), new_db());
+    let s = stores(&acme, Some(&operator));
+    live_tick(&c, &s, &old, NOON);
+    hand(&s, &old, &sender, &c, NOON);
+    let mut fewer = two_routes();
+    fewer.outlet.routes.remove(0);
+    assert_eq!(states(&hand(&s, &fewer, &sender, &c, NOON + 1800)), [("ops", "expired")]);
+    assert_eq!(acme.value("SELECT notify_count FROM fact"), 1);
+}
+
+#[test]
+fn a_ledger_from_before_several_routes_goes_on_where_it_was() {
+    // Recorded with one route each: one queued untried, one being retried.
+    let old = Local::new(&ledger::steps()[..3]);
+    let c = stalled(&["a", "b"]);
+    let decision = judge(&c[0], &live_policy(), &FactState::default(), &Context { now_unix: NOON, ..Default::default() });
+    for (id, x, route) in [("n1", &c[0], "NULL, NULL"), ("n2", &c[1], "'ops', 'room'")] {
+        old.exec(&format!(
+            "INSERT INTO delivery (id, fact_key, kind, state, candidate, decision, channel, destination, attempts, due_at, next_attempt_at, created_at, updated_at) \
+             VALUES ('{id}', '{}', 'notify', 'queued', '{}', '{}', {route}, 0, 0, 0, 0, 0)",
+            x.fact_key,
+            serde_json::to_string(x).unwrap().replace('\'', "''"),
+            serde_json::to_string(&decision).unwrap().replace('\'', "''")
+        ));
+    }
+    assert_eq!(old.migrate(&ledger::steps()).unwrap(), [4]);
+    let s = stores(&old, None);
+    let sender = FakeSender { delivered: true, ..Default::default() };
+    let mut got: Vec<(String, String)> = hand(&s, &two_routes(), &sender, &c, NOON).into_iter().map(|o| (o.channel.unwrap(), o.state)).collect();
+    got.sort();
+    let sent = |c: &str| (c.to_owned(), "delivered".to_owned());
+    assert_eq!(got, [sent("hook"), sent("ops"), sent("ops")]);
+}
+
+#[test]
+fn a_tick_that_assigned_the_routes_first_wins() {
+    let acme = new_db();
+    let s = stores(&acme, None);
+    live_tick(&stalled(&["digest"]), &s, &two_routes(), NOON);
+    let d = ledger::due(&acme, "notify", NOON).unwrap().remove(0);
+    let policy = two_routes();
+    let routes = policy.outlet.routes_of("acme");
+    assert_eq!(ledger::assign(&acme, &d, &routes, NOON).unwrap().map(|v| v.len()), Some(2));
+    assert_eq!(ledger::assign(&acme, &d, &routes, NOON + 1).unwrap(), None, "from what it read before");
+    assert_eq!(acme.value("SELECT COUNT(*) FROM delivery"), 2);
 }

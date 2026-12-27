@@ -10,6 +10,7 @@
 use crate::candidate::{Candidate, Decision, Verdict};
 use crate::feedback::Feedback;
 use crate::judge::FactState;
+use crate::policy::Route;
 use cpt_client::{Db, Error, Sql, Statement};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +39,7 @@ fn sql(text: &str) -> Sql {
 /// A step that has run is never edited, not even its spaces: cpt compares its
 /// sha256 and refuses the ledger when it differs.
 pub fn steps() -> Vec<(i64, Sql)> {
-    vec![(1, Sql::same(STEP_1)), (2, Sql::same(STEP_2)), (3, step_3())]
+    vec![(1, Sql::same(STEP_1)), (2, Sql::same(STEP_2)), (3, step_3()), (4, Sql::same(STEP_4))]
 }
 
 const STEP_1: &str =
@@ -80,6 +81,17 @@ fn step_3() -> Sql {
     Sql::per(&step(|f| format!("json_extract(value, '$.{f}')")), &step(|f| format!("value::json->>'{f}'")))
 }
 
+/// A notification goes to each route of its compartment as a delivery of its
+/// own; `notice` says which notification they are, and one route has it once.
+const STEP_4: &str = "ALTER TABLE delivery ADD COLUMN notice TEXT;
+    UPDATE delivery SET notice = id;
+    CREATE UNIQUE INDEX delivery_notice ON delivery (notice, channel, destination);";
+
+/// States of a delivery that went out, or may have.
+const WENT: &str = "('waiting', 'delivered', 'closed', 'unknown')";
+/// States of a delivery that ended without going out.
+const NEVER_WENT: &str = "('failed', 'expired')";
+
 /// The id of the notification that follows `count` earlier ones of a fact. It
 /// says nothing of the fact, and is the same when a tick that stopped half way
 /// is run again, so that one notification never takes two places.
@@ -101,10 +113,12 @@ pub struct DeliverySeed<'a> {
     pub candidate: &'a Candidate,
 }
 
-/// One queued or finished handing of a notification to `cpt send`.
+/// One queued or finished handing of a notification to `cpt send`, on one route.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Delivery {
     pub id: String,
+    /// The notification it hands: `Decision::delivery_id`, the same on every route.
+    pub notice: String,
     pub fact_key: String,
     /// `notify` (its own envelope) or `batch` (a place in a digest).
     pub kind: String,
@@ -113,6 +127,7 @@ pub struct Delivery {
     pub state: String,
     pub candidate: Candidate,
     pub decision: Decision,
+    /// Its route, from the first try on.
     pub channel: Option<String>,
     pub destination: Option<String>,
     pub envelope: Option<String>,
@@ -229,14 +244,20 @@ pub fn record(db: &dyn Db, decided: &[(&Decision, &FactState, Option<&DeliverySe
                 .param(d.verdict.as_str()),
         );
         if let Some(seed) = seed {
+            if notified {
+                // Queued again after no route took it: each route starts over.
+                statements.push(
+                    Statement::new(sql(&format!("DELETE FROM delivery WHERE notice = ?1 AND id <> ?1 AND state IN {NEVER_WENT}"))).param(seed.id.as_str()),
+                );
+            }
             let due = if d.verdict == Verdict::Batch { d.next_review_at_unix.unwrap_or(now) } else { now };
             let candidate = serde_json::to_string(seed.candidate).map_err(|e| e.to_string())?;
             statements.push(
                 Statement::new(sql(
-                    "INSERT INTO delivery (id, fact_key, kind, state, candidate, decision, attempts, due_at, next_attempt_at, created_at, updated_at) \
-                     VALUES (?1, ?2, ?3, 'queued', ?4, ?5, 0, ?6, ?6, ?7, ?7) \
+                    "INSERT INTO delivery (id, notice, fact_key, kind, state, candidate, decision, attempts, due_at, next_attempt_at, created_at, updated_at) \
+                     VALUES (?1, ?1, ?2, ?3, 'queued', ?4, ?5, 0, ?6, ?6, ?7, ?7) \
                      ON CONFLICT (id) DO UPDATE SET state = 'queued', candidate = excluded.candidate, decision = excluded.decision, attempts = 0, \
-                     due_at = excluded.due_at, next_attempt_at = excluded.next_attempt_at, last_error = NULL, \
+                     due_at = excluded.due_at, next_attempt_at = excluded.next_attempt_at, last_error = NULL, channel = NULL, destination = NULL, \
                      created_at = excluded.created_at, updated_at = excluded.updated_at \
                      WHERE delivery.kind = 'notify' AND delivery.state IN ('failed', 'expired')",
                 ))
@@ -275,6 +296,7 @@ fn delivery_of(r: &Value) -> Result<Delivery, Error> {
     }
     Ok(Delivery {
         id: r["id"].as_str().unwrap_or_default().to_owned(),
+        notice: r["notice"].as_str().or(r["id"].as_str()).unwrap_or_default().to_owned(),
         fact_key: r["fact_key"].as_str().unwrap_or_default().to_owned(),
         kind: r["kind"].as_str().unwrap_or_default().to_owned(),
         state: r["state"].as_str().unwrap_or_default().to_owned(),
@@ -294,7 +316,7 @@ fn delivery_of(r: &Value) -> Result<Delivery, Error> {
 }
 
 const DELIVERY_COLUMNS: &str =
-    "id, fact_key, kind, state, candidate, decision, channel, destination, envelope, attempts, due_at, next_attempt_at, claim_until, last_error, created_at, updated_at";
+    "id, notice, fact_key, kind, state, candidate, decision, channel, destination, envelope, attempts, due_at, next_attempt_at, claim_until, last_error, created_at, updated_at";
 
 /// Most deliveries one tick reads of a kind; the rest wait for the next.
 const MAX_OPEN: usize = 1000;
@@ -327,6 +349,55 @@ pub fn waiting_in(db: &dyn Db, envelope: &str) -> Result<Vec<Delivery>, Error> {
 /// Every envelope this ledger knows as the outlet's own.
 pub fn own_envelopes(db: &dyn Db) -> Result<BTreeSet<String>, Error> {
     Ok(ids(db.query(sql("SELECT DISTINCT envelope AS id FROM delivery WHERE envelope IS NOT NULL"), &[])?))
+}
+
+/// Give a queued delivery whose route is not (or no longer) in the policy the
+/// `routes` its notification has not taken yet: the first to itself, each other
+/// to a delivery of its own. Empty when every route has it already; none when
+/// another tick changed the delivery meanwhile.
+pub fn assign(db: &dyn Db, d: &Delivery, routes: &[&Route], now: i64) -> Result<Option<Vec<Delivery>>, Error> {
+    let others = db.query(sql("SELECT channel, destination FROM delivery WHERE notice = ?1 AND id <> ?2"), &[json!(d.notice), json!(d.id)])?;
+    let taken = |r: &Route| others.iter().any(|o| o["channel"] == r.channel.as_str() && o["destination"] == r.to.as_str());
+    let mut statements = Vec::new();
+    let mut out = Vec::new();
+    for r in routes.iter().filter(|r| !taken(r)) {
+        let mut one = Delivery { channel: Some(r.channel.clone()), destination: Some(r.to.clone()), attempts: 0, last_error: None, ..d.clone() };
+        if out.is_empty() {
+            statements.push(
+                Statement::new(sql("UPDATE delivery SET channel = ?2, destination = ?3, attempts = 0, last_error = NULL, updated_at = ?4 \
+                     WHERE id = ?1 AND state = 'queued' AND COALESCE(channel, '') = ?5 AND COALESCE(destination, '') = ?6"))
+                .param(d.id.as_str())
+                .param(r.channel.as_str())
+                .param(r.to.as_str())
+                .param(now)
+                .param(d.channel.as_deref().unwrap_or_default())
+                .param(d.destination.as_deref().unwrap_or_default())
+                .changed(1),
+            );
+        } else {
+            one.id = cpt_client::sha256_hex(format!("{}\nroute\n{}\n{}\n{now}", d.notice, r.channel, r.to));
+            statements.push(
+                Statement::new(sql(
+                    "INSERT INTO delivery (id, notice, fact_key, kind, state, candidate, decision, channel, destination, attempts, due_at, next_attempt_at, created_at, updated_at) \
+                     SELECT ?2, notice, fact_key, kind, 'queued', candidate, decision, ?3, ?4, 0, due_at, next_attempt_at, created_at, ?5 FROM delivery WHERE id = ?1",
+                ))
+                .param(d.id.as_str())
+                .param(one.id.as_str())
+                .param(r.channel.as_str())
+                .param(r.to.as_str())
+                .param(now)
+                .changed(1),
+            );
+        }
+        out.push(one);
+    }
+    Ok((statements.is_empty() || db.tx(&statements)?.committed).then_some(out))
+}
+
+/// Whether a notification ended on every route without going out on any.
+pub fn never_went(db: &dyn Db, notice: &str) -> Result<bool, Error> {
+    let text = format!("SELECT id FROM delivery WHERE notice = ?1 AND state NOT IN {NEVER_WENT} LIMIT 1");
+    Ok(db.query(sql(&text), &[json!(notice)])?.is_empty())
 }
 
 /// Queue again what had no route: the compartment has one now.
@@ -364,8 +435,6 @@ pub fn claim_many(db: &dyn Db, ids: &[&str], now: i64, claim_until: i64) -> Resu
 #[derive(Debug, Clone, Default)]
 pub struct Step<'a> {
     pub state: &'a str,
-    pub channel: Option<&'a str>,
-    pub destination: Option<&'a str>,
     pub envelope: Option<&'a str>,
     pub error: Option<&'a str>,
     /// Not tried again before this.
@@ -375,41 +444,39 @@ pub struct Step<'a> {
 /// Move a delivery from the state `from`, and set the fact's counts right in
 /// the same transaction: an item handed in a digest counts, one that went
 /// drops the fact's other queued places, and one that never went out gives
-/// its count back. False when it was no longer in `from`.
+/// its count back. The routes of one notification count once together. False when it was no longer in `from`.
 pub fn advance(db: &dyn Db, d: &Delivery, from: &str, step: &Step, now: i64) -> Result<bool, Error> {
-    let mut statements =
-        vec![Statement::new(sql("UPDATE delivery SET state = ?3, channel = COALESCE(?4, channel), destination = COALESCE(?5, destination), \
-         envelope = COALESCE(?6, envelope), last_error = ?7, next_attempt_at = ?8, claim_until = NULL, updated_at = ?9 \
+    let mut statements = vec![Statement::new(sql("UPDATE delivery SET state = ?3, \
+         envelope = COALESCE(?4, envelope), last_error = ?5, next_attempt_at = ?6, claim_until = NULL, updated_at = ?7 \
          WHERE id = ?1 AND state = ?2"))
-        .param(d.id.as_str())
-        .param(from)
-        .param(step.state)
-        .param(json!(step.channel))
-        .param(json!(step.destination))
-        .param(json!(step.envelope))
-        .param(json!(step.error))
-        .param(step.next_attempt_at)
-        .param(now)
-        .changed(1)];
+    .param(d.id.as_str())
+    .param(from)
+    .param(step.state)
+    .param(json!(step.envelope))
+    .param(json!(step.error))
+    .param(step.next_attempt_at)
+    .param(now)
+    .changed(1)];
     let batch = d.kind == "batch";
+    let no_other = |states: &str| format!("NOT EXISTS (SELECT 1 FROM delivery WHERE notice = ?2 AND id <> ?3 AND state {states})");
     // It went, or may have: only the step out of `composing` counts it, once.
     if from == "composing" && ["waiting", "delivered", "unknown"].contains(&step.state) {
         if batch {
             // One that quiet hours or the daily limit moved here stands in
             // for its own notification.
             let counts = if d.decision.moved_to_batch() {
-                "last_notified_at = ?2, notify_count = notify_count + 1"
+                "last_notified_at = ?4, notify_count = notify_count + 1"
             } else {
-                "last_batched_at = ?2, batch_count = batch_count + 1"
+                "last_batched_at = ?4, batch_count = batch_count + 1"
             };
-            let text = format!("UPDATE fact SET rev = rev + 1, live = 1, {counts} WHERE key = ?1");
-            statements.push(Statement::new(sql(&text)).param(d.fact_key.as_str()).param(now));
+            let text = format!("UPDATE fact SET rev = rev + 1, live = 1, {counts} WHERE key = ?1 AND {}", no_other(&format!("IN {WENT}")));
+            statements.push(Statement::new(sql(&text)).param(d.fact_key.as_str()).param(d.notice.as_str()).param(d.id.as_str()).param(now));
         }
         statements.push(
             Statement::new(sql("UPDATE delivery SET state = 'superseded', last_error = 'the same fact went out already', updated_at = ?3 \
-                 WHERE fact_key = ?1 AND id <> ?2 AND state = 'queued'"))
+                 WHERE fact_key = ?1 AND notice <> ?2 AND state = 'queued'"))
             .param(d.fact_key.as_str())
-            .param(d.id.as_str())
+            .param(d.notice.as_str())
             .param(now),
         );
     }
@@ -417,9 +484,13 @@ pub fn advance(db: &dyn Db, d: &Delivery, from: &str, step: &Step, now: i64) -> 
     // reason that comes back is new.
     if !batch && ["failed", "expired"].contains(&step.state) {
         let last = if step.state == "expired" { "CASE WHEN notify_count <= 1 THEN NULL ELSE last_notified_at END" } else { "last_notified_at" };
-        let text = format!("UPDATE fact SET rev = rev + 1, last_notified_at = {last}, notify_count = notify_count - 1 WHERE key = ?1 AND notify_count > 0");
-        statements.push(Statement::new(sql(&text)).param(d.fact_key.as_str()));
-        statements.push(Statement::new(sql("UPDATE decision SET sent_id = NULL WHERE sent_id = ?1")).param(d.id.as_str()));
+        let alone = no_other(&format!("NOT IN {NEVER_WENT}"));
+        let text = format!(
+            "UPDATE fact SET rev = rev + 1, last_notified_at = {last}, notify_count = notify_count - 1 WHERE key = ?1 AND notify_count > 0 AND {alone}"
+        );
+        statements.push(Statement::new(sql(&text)).param(d.fact_key.as_str()).param(d.notice.as_str()).param(d.id.as_str()));
+        let text = format!("UPDATE decision SET sent_id = NULL WHERE sent_id = ?1 AND {alone}");
+        statements.push(Statement::new(sql(&text)).param(d.notice.as_str()).param(d.notice.as_str()).param(d.id.as_str()));
     }
     Ok(db.tx(&statements)?.committed)
 }
@@ -463,9 +534,9 @@ pub fn decision_for(db: &dyn Db, target: &str) -> Result<Option<Decision>, Error
     Ok(parse(&db.query(sql(text), &[json!(target)])?, "decision")?.pop())
 }
 
-/// The deliveries cpt sent.
+/// The notifications cpt sent on at least one route.
 pub fn delivered(db: &dyn Db) -> Result<BTreeSet<String>, Error> {
-    Ok(ids(db.query(sql("SELECT id FROM delivery WHERE state = 'delivered'"), &[])?))
+    Ok(ids(db.query(sql("SELECT DISTINCT COALESCE(notice, id) AS id FROM delivery WHERE state = 'delivered'"), &[])?))
 }
 
 /// Record feedback, skipping ids already recorded (observation is
