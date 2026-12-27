@@ -183,3 +183,17 @@ scopes = [\"company-a\", \"operator\"]
     let third = t.notify(&["tick"]);
     assert_eq!(third["outlet"]["deliveries"][0]["state"], "closed", "{third}");
 }
+
+#[test]
+fn feedback_observation_and_the_report_use_the_real_store() {
+    let Some(t) = Tree::new(&readme_settings()) else { return };
+    let tick = t.notify(&["tick"]);
+    let fact = tick["decisions"][0]["fact_key"].as_str().unwrap();
+    // The ledger keeps the reaction with the decision it is about.
+    let said = t.notify(&["feedback", fact, "--verdict", "too-late", "--note", "a week earlier"]);
+    assert_eq!((&said["reaction"], &said["source"]), (&"too_late".into(), &"person".into()), "{said}");
+    assert_eq!(t.notify(&["observe"])["recorded"], 0, "still open, and the person spoke");
+    let report = t.notify(&["report"]);
+    assert_eq!((&report["feedback"]["rated_facts"], &report["truncated"]), (&1.into(), &false.into()), "{report}");
+    assert_eq!(report["proposals"], serde_json::json!([]), "one correction is no pattern");
+}

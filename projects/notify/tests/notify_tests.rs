@@ -193,6 +193,79 @@ fn old_decisions_are_forgotten() {
     assert_eq!(acme.value("SELECT notify_count FROM fact"), 2, "the fact is remembered");
 }
 
+#[test]
+fn feedback_is_recorded_found_and_observed_once() {
+    use cpt_notify::feedback::{self, Feedback, Reaction};
+    let acme = new_db();
+    let s = stores(&acme, None);
+    let c = stalled(&["digest"]);
+    tick(&c, &s, NOON);
+    let store = &s.compartments["acme"];
+    // Found by fact key and by candidate id.
+    let by_fact = ledger::decision_for(store, &c[0].fact_key).unwrap().unwrap();
+    let by_id = ledger::decision_for(store, &c[0].id).unwrap().unwrap();
+    assert_eq!(by_fact.candidate_id, by_id.candidate_id);
+    assert!(ledger::decision_for(store, "queue:acme:nope").unwrap().is_none());
+    // The next tick is silent; a reaction is still to what the person was told.
+    assert_eq!(tick(&c, &s, NOON + 30), ["already_notified"]);
+    assert_eq!(ledger::decision_for(store, &c[0].fact_key).unwrap().unwrap(), by_fact);
+
+    let record = Feedback::from_person(&by_fact, Reaction::Useful, Some("good timing".to_owned()), NOON + 60);
+    validate("cpt.notify-feedback-1.schema.json", &serde_json::to_value(&record).unwrap());
+    assert_eq!(ledger::record_feedback(store, std::slice::from_ref(&record), NOON + 60).unwrap(), 1);
+    assert_eq!(ledger::record_feedback(store, std::slice::from_ref(&record), NOON + 60).unwrap(), 0, "the same record twice is one");
+
+    // The loop recovered: observation derives resolved, once.
+    let decisions = ledger::decisions(store, ledger::LOAD_LIMIT).unwrap();
+    let have = ledger::feedback(store, ledger::LOAD_LIMIT).unwrap();
+    let observed = feedback::observe(&decisions, &have, &Default::default(), &Default::default(), NOON + 3600);
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].reaction, Reaction::Resolved);
+    assert_eq!(ledger::record_feedback(store, &observed, NOON + 3600).unwrap(), 1);
+    let have = ledger::feedback(store, ledger::LOAD_LIMIT).unwrap();
+    assert!(feedback::observe(&decisions, &have, &Default::default(), &Default::default(), NOON + 7200).is_empty());
+
+    let mut report = feedback::summarize(&decisions, &have, &Policy::default());
+    report["schema"] = json!(cpt_notify::REPORT_SCHEMA);
+    report["at_unix"] = json!(NOON);
+    report["shadow"] = json!(true);
+    validate("cpt.notify-report-1.schema.json", &report);
+    assert_eq!(report["feedback"]["useful_rate"], 1.0);
+    assert!(report["proposals"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn a_ledger_from_before_feedback_keeps_its_decisions_findable() {
+    let db = Local::new(&ledger::steps()[..2]);
+    let candidate = &stalled(&["digest"])[0];
+    let old = judge(candidate, &Policy::default(), &FactState::default(), &Context { now_unix: NOON, ..Default::default() });
+    let insert = Statement::new(Sql::numbered("INSERT INTO decision (id, at, value) VALUES ('d1', ?1, ?2)"));
+    db.tx(&[insert.param(NOON).param(serde_json::to_string(&old).unwrap())]).unwrap();
+    assert_eq!(db.migrate(&ledger::steps()).unwrap(), [3]);
+    for target in [&old.fact_key, &old.candidate_id] {
+        assert_eq!(ledger::decision_for(&db, target).unwrap().unwrap(), old);
+    }
+    assert_eq!(db.value("SELECT verdict FROM decision"), "notify");
+}
+
+#[test]
+fn a_long_history_is_read_whole_and_in_order() {
+    let db = new_db();
+    let candidate = &stalled(&["digest"])[0];
+    let one = judge(candidate, &Policy::default(), &FactState::default(), &Context { now_unix: 7, ..Default::default() });
+    // More rows than cpt answers at once, several with one time.
+    db.exec(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 12000)
+         INSERT INTO decision (id, at, value) SELECT 'd' || i, i / 3, json_set('{}', '$.decided_at_unix', i / 3) FROM n",
+        serde_json::to_string(&one).unwrap().replace('\'', "''")
+    ));
+    let all = ledger::decisions(&db, ledger::LOAD_LIMIT).unwrap();
+    assert_eq!(all.len(), 12_000);
+    assert!(all.windows(2).all(|w| w[0].decided_at_unix <= w[1].decided_at_unix));
+    let newest = ledger::decisions(&db, 7_000).unwrap();
+    assert_eq!((newest.len(), newest.last()), (7_000, all.last()));
+}
+
 // ------------------------------------------------ the outlet
 
 use cpt_notify::outlet::{process, Fate, Handed, Processed, SendError, Sender};
@@ -479,7 +552,7 @@ fn a_ledger_of_the_first_version_opens_and_keeps_what_it_knows() {
              CREATE TABLE sent (id TEXT PRIMARY KEY, at BIGINT NOT NULL);";
     let old = Local::new(&[(1, Sql::same(released))]);
     old.exec("INSERT INTO fact VALUES ('k', 1, 5, 2, 5)");
-    assert_eq!(old.migrate(&ledger::steps()).unwrap(), [2]);
+    assert_eq!(old.migrate(&ledger::steps()).unwrap(), [2, 3]);
     assert_eq!(old.value("SELECT notify_count FROM fact"), 2);
 }
 

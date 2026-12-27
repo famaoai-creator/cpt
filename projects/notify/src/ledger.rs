@@ -8,6 +8,7 @@
 //! one transaction, so neither tick undoes what the other recorded.
 
 use crate::candidate::{Candidate, Decision, Verdict};
+use crate::feedback::Feedback;
 use crate::judge::FactState;
 use cpt_client::{Db, Error, Sql, Statement};
 use serde_json::{json, Value};
@@ -21,6 +22,14 @@ pub const KEEP_DECISIONS: i64 = 30 * DAY;
 const KEEP_FACTS: i64 = 90 * DAY;
 /// Keys asked for in one query.
 const CHUNK: usize = 500;
+/// How long feedback is kept. Longer than decisions: a pattern of
+/// corrections takes longer to form than one judgment round.
+const KEEP_FEEDBACK: i64 = 180 * DAY;
+/// Most decisions or reactions of one compartment read for a report or an
+/// observation; the output says `truncated` when there were more.
+pub const LOAD_LIMIT: usize = 100_000;
+/// Rows read at a time: cpt answers at most 10,000 and cuts the rest.
+const PAGE: usize = 5_000;
 
 fn sql(text: &str) -> Sql {
     Sql::numbered(text)
@@ -29,7 +38,7 @@ fn sql(text: &str) -> Sql {
 /// A step that has run is never edited, not even its spaces: cpt compares its
 /// sha256 and refuses the ledger when it differs.
 pub fn steps() -> Vec<(i64, Sql)> {
-    vec![(1, Sql::same(STEP_1)), (2, Sql::same(STEP_2))]
+    vec![(1, Sql::same(STEP_1)), (2, Sql::same(STEP_2)), (3, step_3())]
 }
 
 const STEP_1: &str =
@@ -49,6 +58,27 @@ const STEP_2: &str = "ALTER TABLE fact ADD COLUMN live BIGINT NOT NULL DEFAULT 0
     CREATE INDEX delivery_state ON delivery (state, next_attempt_at);
     CREATE INDEX delivery_fact ON delivery (fact_key, state);
     CREATE INDEX delivery_envelope ON delivery (envelope);";
+
+/// Feedback, and the columns that find the decision it is about. Decisions
+/// recorded before are filled in from their value, so one query finds both.
+fn step_3() -> Sql {
+    let step = |field: fn(&str) -> String| {
+        format!(
+            "ALTER TABLE decision ADD COLUMN candidate_id TEXT;
+    ALTER TABLE decision ADD COLUMN fact_key TEXT;
+    ALTER TABLE decision ADD COLUMN verdict TEXT;
+    UPDATE decision SET candidate_id = {}, fact_key = {}, verdict = {};
+    CREATE INDEX decision_fact ON decision (fact_key);
+    CREATE INDEX decision_candidate ON decision (candidate_id);
+    CREATE TABLE feedback (id TEXT PRIMARY KEY, at BIGINT NOT NULL, fact_key TEXT NOT NULL, value TEXT NOT NULL);
+    CREATE INDEX feedback_at ON feedback (at);",
+            field("candidate_id"),
+            field("fact_key"),
+            field("verdict")
+        )
+    };
+    Sql::per(&step(|f| format!("json_extract(value, '$.{f}')")), &step(|f| format!("value::json->>'{f}'")))
+}
 
 /// The id of the notification that follows `count` earlier ones of a fact. It
 /// says nothing of the fact, and is the same when a tick that stopped half way
@@ -189,11 +219,14 @@ pub fn record(db: &dyn Db, decided: &[(&Decision, &FactState, Option<&DeliverySe
         let counted = (notified && !d.urgent).then(|| sent_id(&d.fact_key, fact.notify_count));
         let value = serde_json::to_string(d).map_err(|e| e.to_string())?;
         statements.push(
-            Statement::new(sql("INSERT INTO decision (id, at, sent_id, value) VALUES (?1, ?2, ?3, ?4)"))
+            Statement::new(sql("INSERT INTO decision (id, at, sent_id, value, candidate_id, fact_key, verdict) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)"))
                 .param(format!("{}:{}", d.candidate_id, fact.rev + 1))
                 .param(now)
                 .param(json!(counted))
-                .param(value.clone()),
+                .param(value.clone())
+                .param(d.candidate_id.as_str())
+                .param(d.fact_key.as_str())
+                .param(d.verdict.as_str()),
         );
         if let Some(seed) = seed {
             let due = if d.verdict == Verdict::Batch { d.next_review_at_unix.unwrap_or(now) } else { now };
@@ -395,4 +428,78 @@ pub fn advance(db: &dyn Db, d: &Delivery, from: &str, step: &Step, now: i64) -> 
 /// went out.
 pub fn release(operator: &dyn Db, id: &str) -> Result<(), Error> {
     operator.tx(&[Statement::new(sql("DELETE FROM sent WHERE id = ?1")).param(id)]).map(drop)
+}
+
+fn parse<T: serde::de::DeserializeOwned>(rows: &[Value], what: &str) -> Result<Vec<T>, Error> {
+    rows.iter().map(|r| serde_json::from_str(r["value"].as_str().unwrap_or_default()).map_err(|e| Error::from(format!("a recorded {what}: {e}")))).collect()
+}
+
+/// The newest `limit` values of `table`, oldest first.
+fn load<T: serde::de::DeserializeOwned>(db: &dyn Db, table: &str, limit: usize) -> Result<Vec<T>, Error> {
+    let text = format!("SELECT id, at, value FROM {table} WHERE at < ?1 OR (at = ?1 AND id > ?2) ORDER BY at DESC, id LIMIT ?3");
+    let (mut out, mut at, mut id) = (Vec::new(), i64::MAX, String::new());
+    while out.len() < limit {
+        let page = PAGE.min(limit - out.len());
+        let rows = db.query(sql(&text), &[json!(at), json!(id), json!(page)])?;
+        out.extend(parse::<T>(&rows, table)?);
+        let Some(last) = rows.last().filter(|_| rows.len() == page) else { break };
+        (at, id) = (last["at"].as_i64().unwrap_or(0), last["id"].as_str().unwrap_or_default().to_owned());
+    }
+    out.reverse();
+    Ok(out)
+}
+
+/// The newest `limit` decisions of a compartment, oldest first.
+pub fn decisions(db: &dyn Db, limit: usize) -> Result<Vec<Decision>, Error> {
+    load(db, "decision", limit)
+}
+
+/// The decision a reaction to a fact key or a candidate id is about: the
+/// newest that told the person, or else the newest. The ticks after a
+/// notification record `already_notified`, which nobody reacts to.
+pub fn decision_for(db: &dyn Db, target: &str) -> Result<Option<Decision>, Error> {
+    let text = "SELECT value FROM decision WHERE fact_key = ?1 OR candidate_id = ?1 \
+                ORDER BY CASE WHEN verdict = 'silent' THEN 1 ELSE 0 END, at DESC, id LIMIT 1";
+    Ok(parse(&db.query(sql(text), &[json!(target)])?, "decision")?.pop())
+}
+
+/// The deliveries cpt sent.
+pub fn delivered(db: &dyn Db) -> Result<BTreeSet<String>, Error> {
+    Ok(ids(db.query(sql("SELECT id FROM delivery WHERE state = 'delivered'"), &[])?))
+}
+
+/// Record feedback, skipping ids already recorded (observation is
+/// idempotent). Returns how many were new.
+pub fn record_feedback(db: &dyn Db, feedback: &[Feedback], now: i64) -> Result<usize, Error> {
+    if feedback.is_empty() {
+        return Ok(0);
+    }
+    let mut have = BTreeSet::new();
+    for chunk in feedback.chunks(CHUNK) {
+        let places: Vec<String> = (1..=chunk.len()).map(|i| format!("?{i}")).collect();
+        let text = format!("SELECT id FROM feedback WHERE id IN ({})", places.join(", "));
+        let params: Vec<Value> = chunk.iter().map(|f| json!(f.id)).collect();
+        have.extend(ids(db.query(sql(&text), &params)?));
+    }
+    let fresh: Vec<&Feedback> = feedback.iter().filter(|f| !have.contains(&f.id)).collect();
+    let mut statements = Vec::new();
+    for f in &fresh {
+        let value = serde_json::to_string(f).map_err(|e| e.to_string())?;
+        statements.push(
+            Statement::new(sql("INSERT INTO feedback (id, at, fact_key, value) VALUES (?1, ?2, ?3, ?4) ON CONFLICT (id) DO NOTHING"))
+                .param(f.id.as_str())
+                .param(f.at_unix)
+                .param(f.fact_key.as_str())
+                .param(value),
+        );
+    }
+    let clock = now.min(cpt_client::now_unix());
+    statements.push(Statement::new(sql("DELETE FROM feedback WHERE at < ?1")).param(clock - KEEP_FEEDBACK));
+    db.tx(&statements)?;
+    Ok(fresh.len())
+}
+
+/// The newest `limit` feedback records of a compartment, oldest first.
+pub fn feedback(db: &dyn Db, limit: usize) -> Result<Vec<Feedback>, Error> {
+    load(db, "feedback", limit)
 }

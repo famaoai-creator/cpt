@@ -8,11 +8,13 @@
 //! notify decisions and due batch digests to the compartment's own channel
 //! through `cpt send`, and records how each handing went. `candidates`
 //! judges without recording; `decisions` and `deliveries` show the recorded
-//! history; `check-settings` validates the policy file.
+//! history; `check-settings` validates the policy file. `feedback`, `observe`
+//! and `report` record what became of the judgments and sum it up.
 
 #![forbid(unsafe_code)]
 
 use cpt_client::Store;
+use cpt_notify::feedback::{self, Feedback, Reaction};
 use cpt_notify::outlet::{Fate, Handed, Processed, SendError, Sender};
 use cpt_notify::round::{self, Round, Stores};
 use cpt_notify::{generate, held, ledger, outlet, Candidate, Policy, Sources, EXT};
@@ -30,11 +32,17 @@ fn usage() -> &'static str {
   cpt-notify tick [--compartment <c>] [--now <unix>] [--cpt <abs>] [--root <dir>]
   cpt-notify candidates [--compartment <c>] [--now <unix>] [--cpt <abs>] [--root <dir>]
   cpt-notify decisions [--compartment <c>] [--cpt <abs>] [--root <dir>]
+  cpt-notify feedback <fact-key|candidate-id> --verdict useful|too-early|too-late|unneeded|acted [--note <text>] [--compartment <c>] [--now <unix>] [--cpt <abs>] [--root <dir>]
+  cpt-notify observe [--compartment <c>] [--now <unix>] [--cpt <abs>] [--root <dir>]
+  cpt-notify report [--compartment <c>] [--now <unix>] [--cpt <abs>] [--root <dir>]
   cpt-notify deliveries [--compartment <c>] [--cpt <abs>] [--root <dir>]
   cpt-notify check-settings [--cpt <abs>] [--root <dir>]
 
 The outlet is shadow unless [outlet] mode = \"live\" with a route per
 compartment: then tick hands notifications to cpt send envelopes.
+feedback records the person's reaction to a judged fact; observe derives
+resolved / no-response reactions from the state; report aggregates both
+and proposes policy changes (never applies them).
 Policy and ledger registration live in <config>/ext/notify.toml, e.g.
   daily_limit = 3
   [cpt]
@@ -43,6 +51,9 @@ Policy and ledger registration live in <config>/ext/notify.toml, e.g.
 
 struct Args {
     command: String,
+    target: Option<String>,
+    verdict: Option<String>,
+    note: Option<String>,
     compartment: Option<String>,
     now: Option<i64>,
     cpt: Option<PathBuf>,
@@ -50,7 +61,7 @@ struct Args {
 }
 
 fn parse_args(args: &[String]) -> Result<Args, String> {
-    let mut out = Args { command: String::new(), compartment: None, now: None, cpt: None, root: None };
+    let mut out = Args { command: String::new(), target: None, verdict: None, note: None, compartment: None, now: None, cpt: None, root: None };
     let mut i = 0;
     while i < args.len() {
         let a = &args[i];
@@ -59,18 +70,38 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             args.get(*i).cloned().ok_or_else(|| format!("missing value for {a}"))
         };
         match a.as_str() {
+            "--verdict" => out.verdict = Some(value(&mut i)?),
+            "--note" => out.note = Some(value(&mut i)?),
             "--compartment" => out.compartment = Some(value(&mut i)?),
             "--now" => out.now = Some(value(&mut i)?.parse().map_err(|_| "--now takes Unix seconds".to_owned())?),
             "--cpt" => out.cpt = Some(PathBuf::from(value(&mut i)?)),
             "--root" => out.root = Some(PathBuf::from(value(&mut i)?)),
             "-h" | "--help" => return Err(usage().to_owned()),
             _ if out.command.is_empty() && !a.starts_with('-') => out.command = a.clone(),
+            _ if out.command == "feedback" && out.target.is_none() && !a.starts_with('-') => out.target = Some(a.clone()),
             _ => return Err(format!("unexpected argument {a:?}\n{}", usage())),
         }
         i += 1;
     }
-    if !["tick", "candidates", "decisions", "deliveries", "check-settings"].contains(&out.command.as_str()) {
+    if !["tick", "candidates", "decisions", "deliveries", "feedback", "observe", "report", "check-settings"].contains(&out.command.as_str()) {
         return Err(usage().to_owned());
+    }
+    if out.command == "feedback" {
+        let target = out.target.as_deref().ok_or_else(|| usage().to_owned())?;
+        if !cpt_client::name::line_ok(target, 512) {
+            return Err("feedback: the fact key or candidate id is one line of at most 512 characters".to_owned());
+        }
+        let verdict = out.verdict.as_deref().ok_or_else(|| usage().to_owned())?;
+        if Reaction::parse(verdict).is_none() {
+            return Err(format!("feedback: --verdict {verdict:?}: useful, too-early, too-late, unneeded or acted"));
+        }
+        if let Some(note) = &out.note {
+            if !cpt_client::name::line_ok(note, 500) {
+                return Err("feedback: --note is one line of at most 500 characters".to_owned());
+            }
+        }
+    } else if out.verdict.is_some() || out.note.is_some() {
+        return Err(format!("--verdict and --note are for feedback\n{}", usage()));
     }
     if let Some(c) = &out.compartment {
         cpt_client::name::check("compartment", c)?;
@@ -382,6 +413,75 @@ fn run() -> Result<ExitCode, String> {
                 "recorded": false,
                 "deliveries": rows,
             }));
+        }
+        "feedback" => {
+            let target = args.target.as_deref().unwrap_or_default();
+            let reaction = Reaction::parse(args.verdict.as_deref().unwrap_or_default()).ok_or_else(|| usage().to_owned())?;
+            let mut found = None;
+            for compartment in &world.compartments {
+                if let Some(decision) = ledger::decision_for(&world.stores.compartments[compartment], target).map_err(|e| format!("store: {e}"))? {
+                    found = Some((compartment.clone(), decision));
+                    break;
+                }
+            }
+            let (compartment, decision) =
+                found.ok_or_else(|| format!("feedback: no recorded decision for {target:?}; run cpt-notify tick first, or check cpt-notify decisions"))?;
+            let record = Feedback::from_person(&decision, reaction, args.note.clone(), now);
+            ledger::record_feedback(&world.stores.compartments[&compartment], std::slice::from_ref(&record), now).map_err(|e| format!("store: {e}"))?;
+            print_json(&serde_json::to_value(&record).map_err(|e| e.to_string())?);
+        }
+        "observe" => {
+            let (candidates, _, dropped, _) = judge_all(&world, now, false)?;
+            if dropped > 0 {
+                return Err(format!(
+                    "observe: {dropped} candidates past the cap were left out, so what is missing cannot be told from what is resolved; nothing was recorded. \
+                     Settle some of cpt queue, cpt agenda or cpt loop, or narrow with --compartment"
+                ));
+            }
+            let mut observed = Vec::new();
+            let mut recorded = 0;
+            let mut truncated = false;
+            for compartment in &world.compartments {
+                let store = &world.stores.compartments[compartment];
+                let decisions = ledger::decisions(store, ledger::LOAD_LIMIT).map_err(|e| format!("store: {e}"))?;
+                let have = ledger::feedback(store, ledger::LOAD_LIMIT).map_err(|e| format!("store: {e}"))?;
+                let current: BTreeSet<String> = candidates.iter().filter(|c| &c.compartment == compartment).map(|c| c.fact_key.clone()).collect();
+                let delivered = ledger::delivered(store).map_err(|e| format!("store: {e}"))?;
+                truncated |= decisions.len() >= ledger::LOAD_LIMIT || have.len() >= ledger::LOAD_LIMIT;
+                let fresh = feedback::observe(&decisions, &have, &current, &delivered, now);
+                recorded += ledger::record_feedback(store, &fresh, now).map_err(|e| format!("store: {e}"))?;
+                observed.extend(fresh);
+            }
+            print_json(&json!({
+                "schema": cpt_notify::REPORT_SCHEMA,
+                "at_unix": now,
+                "shadow": !world.policy.outlet.live,
+                "truncated": truncated,
+                "recorded": recorded,
+                "observed": observed,
+            }));
+        }
+        "report" => {
+            let mut decisions = Vec::new();
+            let mut recorded_feedback = Vec::new();
+            let mut truncated = false;
+            for compartment in &world.compartments {
+                let store = &world.stores.compartments[compartment];
+                let its = ledger::decisions(store, ledger::LOAD_LIMIT).map_err(|e| format!("store: {e}"))?;
+                let reactions = ledger::feedback(store, ledger::LOAD_LIMIT).map_err(|e| format!("store: {e}"))?;
+                truncated |= its.len() >= ledger::LOAD_LIMIT || reactions.len() >= ledger::LOAD_LIMIT;
+                decisions.extend(its);
+                recorded_feedback.extend(reactions);
+            }
+            let mut report = feedback::summarize(&decisions, &recorded_feedback, &world.policy);
+            if let Some(table) = report.as_object_mut() {
+                table.insert("schema".to_owned(), json!(cpt_notify::REPORT_SCHEMA));
+                table.insert("at_unix".to_owned(), json!(now));
+                table.insert("shadow".to_owned(), json!(!world.policy.outlet.live));
+                table.insert("truncated".to_owned(), json!(truncated));
+                table.insert("compartments".to_owned(), json!(world.compartments));
+            }
+            print_json(&report);
         }
         _ => return Err(usage().to_owned()),
     }
