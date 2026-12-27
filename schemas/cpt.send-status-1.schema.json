@@ -54,7 +54,7 @@
             "sent",
             "withdrawn"
           ],
-          "description": "sending: being posted, or a post whose outcome cpt does not know"
+          "description": "sending: being posted, or a post whose outcome cpt does not know (posted again only while resend is there)"
         },
         "at": {
           "type": [
@@ -67,6 +67,27 @@
             "string",
             "null"
           ]
+        },
+        "resend": {
+          "type": "object",
+          "description": "on a channel with resend_by_id, while its outcome is not known: how often it was posted, when first, and when it is due again (unix seconds)",
+          "additionalProperties": true,
+          "required": [
+            "tries",
+            "first",
+            "next"
+          ],
+          "properties": {
+            "tries": {
+              "type": "integer"
+            },
+            "first": {
+              "type": "integer"
+            },
+            "next": {
+              "type": "integer"
+            }
+          }
         },
         "posted": {
           "type": [

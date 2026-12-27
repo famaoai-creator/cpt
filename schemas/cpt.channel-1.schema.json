@@ -15,7 +15,7 @@
         "to": { "type": "string", "description": "the destination, one the label's channel lists" },
         "thread": { "type": ["string", "null"], "description": "the message id to answer in its thread" },
         "text": { "type": "string", "maxLength": 8000 },
-        "delivery_id": { "type": "string", "description": "CPT envelope identifier included on exact-review deliveries for reconciliation" }
+        "delivery_id": { "type": "string", "description": "the envelope's id, on every envelope and the same each time it is posted (absent: cpt's own words, such as a question to the person). On a channel whose label says resend_by_id = true, cpt posts an envelope again with this id when it does not know whether it arrived: the receiver keeps the ids it took for two days, takes each once, and answers a repeated one with the first message's id" }
       },
       "additionalProperties": false
     },

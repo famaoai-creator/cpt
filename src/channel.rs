@@ -101,6 +101,11 @@ pub struct Channel {
     /// Each envelope needs separate terminal confirmation of its exact contents and route.
     #[serde(default)]
     pub exact_review: bool,
+    /// The receiver takes an envelope once however often it comes: it drops a `delivery_id`
+    /// it has seen (it remembers them for two days). Then a post whose outcome is not known is
+    /// posted again with the same id ([`Resend`]); otherwise cpt never posts it twice.
+    #[serde(default)]
+    pub resend_by_id: bool,
     /// The compartment's secret that holds the channel's token.
     #[serde(default)]
     pub token: Option<String>,
@@ -173,6 +178,12 @@ pub fn check(l: &Label) -> Result<(), String> {
         if c.exact_review && c.questions.is_some() {
             return bad("exact_review does not post automatic questions".into());
         }
+        if c.resend_by_id && c.kind == Kind::Http {
+            return bad("resend_by_id needs a channel program: an http channel posts no delivery id".into());
+        }
+        if c.resend_by_id && c.exact_review {
+            return bad("resend_by_id posts again on its own; exact_review confirms each post".into());
+        }
         if let Some(t) = &c.token {
             crate::secrets::valid_name(t).map_err(|e| format!("channel '{name}': token: {e}"))?;
         }
@@ -234,12 +245,9 @@ pub struct Msg {
 }
 
 pub trait Backend {
-    /// Post `text` to `to` (in `thread`); the posted message's id.
-    fn send(&self, to: &str, thread: Option<&str>, text: &str) -> Result<String, String>;
-    /// Correlate an exact-review delivery with its external receipt.
-    fn send_envelope(&self, e: &Envelope) -> Result<String, String> {
-        self.send(&e.to, e.thread.as_deref(), &e.text)
-    }
+    /// Post `text` to `to` (in `thread`); the posted message's id. `delivery_id`: the
+    /// envelope's id, the same each time it is posted (none: cpt's own words, [`say`]).
+    fn send(&self, to: &str, thread: Option<&str>, text: &str, delivery_id: Option<&str>) -> Result<String, String>;
     /// Messages in `from` (or in its `thread`) after `since`, oldest first, and where the
     /// next read continues when the backend says so.
     fn read(&self, from: &str, thread: Option<&str>, since: Option<&str>) -> Result<Page, String>;
@@ -368,7 +376,7 @@ struct Http {
 }
 
 impl Backend for Http {
-    fn send(&self, to: &str, thread: Option<&str>, text: &str) -> Result<String, String> {
+    fn send(&self, to: &str, thread: Option<&str>, text: &str, _delivery_id: Option<&str>) -> Result<String, String> {
         let mut req = agent().post(&self.url).header("Content-Type", "application/json");
         if let Some(t) = &self.token {
             req = req.header("Authorization", &format!("Bearer {t}"));
@@ -451,16 +459,12 @@ impl Prog {
 }
 
 impl Backend for Prog {
-    fn send(&self, to: &str, thread: Option<&str>, text: &str) -> Result<String, String> {
-        let v = self.run(json!({ "schema": "cpt.channel/1", "op": "send", "to": to, "thread": thread, "text": text }))?;
-        v["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned).ok_or_else(|| "channel backend did not return a posted message id".into())
-    }
-
-    fn send_envelope(&self, e: &Envelope) -> Result<String, String> {
-        let v = self.run(json!({
-            "schema": "cpt.channel/1", "op": "send", "to": e.to, "thread": e.thread,
-            "text": e.text, "delivery_id": e.id,
-        }))?;
+    fn send(&self, to: &str, thread: Option<&str>, text: &str, delivery_id: Option<&str>) -> Result<String, String> {
+        let mut req = json!({ "schema": "cpt.channel/1", "op": "send", "to": to, "thread": thread, "text": text });
+        if let Some(id) = delivery_id {
+            req["delivery_id"] = json!(id);
+        }
+        let v = self.run(req)?;
         v["id"].as_str().filter(|id| !id.is_empty()).map(str::to_owned).ok_or_else(|| "channel backend did not return a posted message id".into())
     }
 
@@ -562,11 +566,44 @@ impl Envelope {
 #[serde(rename_all = "lowercase")]
 pub enum Status {
     Pending,
-    /// Being posted, or a post cut short: whether it went is not known, so it is never
-    /// posted again by cpt (a person looks: `cpt send list`, the audit log's "sending").
+    /// Being posted, or a post cut short: whether it went is not known, so it is not posted
+    /// again by cpt (a person looks: `cpt send status`, the audit log's "sending"), unless
+    /// the channel's receiver drops an id it has seen ([`Resend`]).
     Sending,
     Sent,
     Withdrawn,
+}
+
+/// When an envelope whose outcome is not known is posted again (`resend_by_id`). Written
+/// when a post is claimed, before it goes: a post that fails and a cpt that dies in the
+/// middle of one leave the same record, and no other process posts it before `next`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resend {
+    /// How often it was posted.
+    pub tries: u32,
+    /// When it was first posted.
+    pub first: i64,
+    /// Not posted again before this.
+    pub next: i64,
+}
+
+impl Resend {
+    /// Seconds to wait after each post; one per post. All are longer than cpt waits for a
+    /// program's answer ([`crate::runtime::ANSWER_DEADLINE`]), so a post never overlaps the next.
+    const WAITS: [i64; 7] = [120, 480, 1_920, 7_680, 21_600, 21_600, 120];
+    /// No post starts later than this after the first: the receiver remembers ids for two days.
+    const WINDOW: i64 = 24 * 60 * 60;
+
+    /// The record of one more post, claimed at `now`.
+    fn claimed(before: Option<&Resend>, now: i64) -> Self {
+        let (tries, first) = before.map_or((0, now), |r| (r.tries, r.first));
+        let wait = Self::WAITS.get(tries as usize).copied().unwrap_or(Self::WAITS[0]);
+        Self { tries: tries.saturating_add(1), first, next: now.saturating_add(wait) }
+    }
+
+    fn spent(&self, now: i64) -> bool {
+        self.tries as usize >= Self::WAITS.len() || now.saturating_sub(self.first) >= Self::WINDOW
+    }
 }
 
 /// What became of an envelope (`<state>/send/<compartment>.json`).
@@ -587,6 +624,10 @@ pub struct Fate {
     /// write: an envelope changed in out/ since, the person did not see, and it is not sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    /// While it is `Sending` and its receiver drops ids it has seen: when it is posted again.
+    /// Kept only from a post that carried its id for that; none: never posted again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resend: Option<Resend>,
 }
 
 /// The sha256 of an envelope's content (its JSON as cpt writes it, not the file's bytes).
@@ -866,7 +907,7 @@ fn compose_inner(root: &Path, state: &Path, c: &CompartmentId, request: ComposeR
             &json!({ "tool": "cpt send", "access": "write", "allowed": true, "path": path, "compartment": c, "content_sha256": hash,
                      "derived_from": e.derived_from, "event": "envelope", "channel": channel, "to": to, "by": by, "ref": reference }),
         )?;
-        f.insert(id, Fate { status: Status::Pending, at: None, by: None, posted: None, shadowed: false, sha256: Some(written_sha(&e)?) });
+        f.insert(id, Fate { status: Status::Pending, at: None, by: None, posted: None, shadowed: false, sha256: Some(written_sha(&e)?), resend: None });
         Ok(())
     })?;
     Ok(e)
@@ -981,10 +1022,68 @@ pub fn inspect(root: &Path, state: &Path, config: &Path, c: &CompartmentId, id: 
     }))
 }
 
+/// Why sending is stopped for `c`, if it is (`cpt hold`).
+fn send_held(state: &Path, c: &CompartmentId) -> Result<Option<crate::autonomy::Hold>, String> {
+    crate::autonomy::held(state, &[format!("compartment:{c}"), "decision:send".into()])
+}
+
+/// What lets an envelope be posted now.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Because<'a> {
+    /// Someone entitled to decided it.
+    Decided,
+    /// A person confirmed its exact contents and route: the review's digest and expiry.
+    Reviewed(&'a str, i64),
+    /// It was decided and posted before, its outcome is not known, and it is due again.
+    Resent,
+}
+
+/// Post again what is due ([`Resend`]), and tell the person, once, of what is not posted
+/// again any more. The first decision stands: it is the same envelope under the same id. All
+/// that is checked before a first post is checked again, and a hold on sending stops it.
+/// Gives what was posted (or why not) and the notes put in the queue.
+pub fn resend(root: &Path, state: &Path, config: &Path) -> Result<(Vec<Value>, Vec<String>), crate::CptError> {
+    let (mut sent, mut informed) = (Vec::new(), Vec::new());
+    for c in crate::intake::compartments(root)? {
+        for (id, f) in fates(state, &c.id)? {
+            let now = crate::clock::now_unix();
+            let Some(r) = f.resend.filter(|r| f.status == Status::Sending && now >= r.next) else { continue };
+            // The person may take the declaration back: then it is as on any other channel.
+            let envelope = load_envelope(root, &c.id, &id).map(|(_, e)| e);
+            let declared = envelope.as_ref().map_or(true, |e| c.label.channel.get(&e.channel).is_some_and(|ch| ch.resend_by_id));
+            if r.spent(now) || !declared {
+                let title = format!(
+                    "envelope {id} was posted {} time(s) and cpt does not know whether it arrived; it is not posted again. Check with the receiver, then in {}: cpt send reconcile {id} <receipt>",
+                    r.tries, c.id
+                );
+                // Told first: a cpt that dies in between tells it once all the same.
+                informed.extend(crate::queue::inform_once(root, state, &c.id, &crate::queue::unknown_send_subject(&c.id, &id), &title, now)?);
+                with_fates(state, &c.id, |all| {
+                    if let Some(x) = all.get_mut(&id).filter(|x| x.resend.as_ref() == Some(&r)) {
+                        x.resend = None;
+                    }
+                    Ok(())
+                })?;
+                continue;
+            }
+            if send_held(state, &c.id)?.is_some() {
+                continue;
+            }
+            let by = f.by.unwrap_or_default();
+            let posted = envelope.map_err(crate::CptError::from).and_then(|e| deliver_checked(root, state, config, &e, Because::Resent, &by, now));
+            sent.push(match posted {
+                Ok(posted) => json!({ "envelope": id, "by": by, "posted": posted, "attempt": r.tries + 1 }),
+                Err(err) => json!({ "envelope": id, "error": err, "attempt": r.tries + 1 }),
+            });
+        }
+    }
+    Ok((sent, informed))
+}
+
 /// Deliver once someone entitled to has decided. Exact-review channels use the terminal
 /// confirmation entry point, even when a standing policy would normally permit delivery.
 pub fn deliver(root: &Path, state: &Path, config: &Path, e: &Envelope, by: &str, now: i64) -> Result<String, crate::CptError> {
-    deliver_checked(root, state, config, e, None, by, now)
+    deliver_checked(root, state, config, e, Because::Decided, by, now)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -998,10 +1097,10 @@ pub fn deliver_reviewed(
     by: &str,
     now: i64,
 ) -> Result<String, crate::CptError> {
-    deliver_checked(root, state, config, e, Some((digest, expires_at)), by, now)
+    deliver_checked(root, state, config, e, Because::Reviewed(digest, expires_at), by, now)
 }
 
-fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, review: Option<(&str, i64)>, by: &str, now: i64) -> Result<String, crate::CptError> {
+fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, because: Because, by: &str, now: i64) -> Result<String, crate::CptError> {
     // What a filter holds is let through by the person first (cpt filter pass); a delivery,
     // whoever decides it, does not step over it.
     if let Some(why) = e.held(state) {
@@ -1023,10 +1122,9 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
         return Err(crate::CptError::refused(why));
     }
     let (_, ch) = channel_of(root, &e.compartment, &e.channel)?;
-    let transport = match (e.exact_review || ch.exact_review, review) {
-        (true, Some((expected, expires_at))) => {
-            let scopes = [format!("compartment:{}", e.compartment), "decision:send".into()];
-            if let Some(hold) = crate::autonomy::held(state, &scopes)? {
+    let transport = match (e.exact_review || ch.exact_review, because) {
+        (true, Because::Reviewed(expected, expires_at)) => {
+            if let Some(hold) = send_held(state, &e.compartment)? {
                 return Err(crate::CptError::refused(format!(
                     "exact delivery is held by scope {}: {} (cpt unhold {} at the terminal)",
                     hold.scope, hold.reason, hold.scope
@@ -1042,30 +1140,42 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
             let token = ch.token.as_deref().map(|name| crate::secrets::Store::host(config)?.get(&e.compartment, name)).transpose()?;
             Box::new(Prog { program, token }) as Box<dyn Backend>
         }
-        (true, None) => return Err("this channel requires terminal confirmation of the exact envelope and route".into()),
-        (false, Some(_)) => return Err("channel no longer uses exact review".into()),
-        (false, None) => backend(config, &e.compartment, &ch)?,
+        (true, _) => return Err("this channel requires terminal confirmation of the exact envelope and route".into()),
+        (false, Because::Reviewed(..)) => return Err("channel no longer uses exact review".into()),
+        (false, _) => backend(config, &e.compartment, &ch)?,
     };
     let acceptance = lock_bound_artifact(root, e)?;
-    let shadowed = with_fates(state, &e.compartment, |f| {
+    let (shadowed, attempt) = with_fates(state, &e.compartment, |f| {
         let fate = f.get_mut(&e.id).ok_or_else(|| format!("no envelope {}", e.id))?;
-        if fate.status != Status::Pending {
+        // By the clock, not by when the caller began: keys or an agent may have answered since.
+        let claimed_at = now.max(crate::clock::now_unix());
+        if because == Because::Resent {
+            let due = fate.status == Status::Sending && ch.resend_by_id && fate.resend.as_ref().is_some_and(|r| claimed_at >= r.next && !r.spent(claimed_at));
+            if !due {
+                return Err(crate::CptError::refused(format!("envelope {} is not due to be posted again", e.id)));
+            }
+        } else if fate.status != Status::Pending {
             return Err(crate::CptError::refused(format!("envelope {} is {}, not pending", e.id, fate.status.word())));
         }
+        fate.resend = ch.resend_by_id.then(|| Resend::claimed(fate.resend.as_ref(), claimed_at));
         fate.status = Status::Sending;
         fate.at = Some(now);
         fate.by = Some(by.into());
-        Ok(fate.shadowed)
+        Ok((fate.shadowed, fate.resend.as_ref().map_or(1, |r| r.tries)))
     })?;
+    let review = match because {
+        Because::Reviewed(digest, expires_at) => Some((digest, expires_at)),
+        _ => None,
+    };
     // Recorded before it goes: a post that is not in the log never happened.
     audit::append(
         root,
         &json!({ "tool": "cpt send", "access": "send", "allowed": true, "event": "sending", "compartment": e.compartment, "envelope": e.id,
                  "channel": e.channel, "to": e.to, "thread": e.thread, "text_sha256": audit::sha256_hex(e.text.as_bytes()),
-                 "chars": e.text.chars().count(), "by": by, "review_sha256": review.map(|r| r.0), "review_expires_at": review.map(|r| r.1), "artifact": e.artifact }),
+                 "chars": e.text.chars().count(), "by": by, "review_sha256": review.map(|r| r.0), "review_expires_at": review.map(|r| r.1), "attempt": attempt, "artifact": e.artifact }),
     )?;
     drop(acceptance);
-    let posted = if review.is_some() { transport.send_envelope(e) } else { transport.send(&e.to, e.thread.as_deref(), &e.text) };
+    let posted = transport.send(&e.to, e.thread.as_deref(), &e.text, Some(&e.id));
     audit::append(
         root,
         &json!({ "tool": "cpt send", "access": "send", "allowed": true, "event": "sent", "compartment": e.compartment, "envelope": e.id,
@@ -1075,7 +1185,15 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
         with_fates(state, &e.compartment, |f| {
             let fate = f.get_mut(&e.id).ok_or("missing in-flight envelope")?;
             if fate.status == Status::Sending {
-                *fate = Fate { status: Status::Sent, at: Some(now), by: Some(by.into()), posted: Some(id.clone()), shadowed, sha256: fate.sha256.clone() };
+                *fate = Fate {
+                    status: Status::Sent,
+                    at: Some(now),
+                    by: Some(by.into()),
+                    posted: Some(id.clone()),
+                    shadowed,
+                    sha256: fate.sha256.clone(),
+                    resend: None,
+                };
             } else if fate.status != Status::Sent || fate.posted.as_deref() != Some(id) {
                 return Err("the transport receipt conflicts with the recorded outcome".into());
             }
@@ -1084,8 +1202,9 @@ fn deliver_checked(root: &Path, state: &Path, config: &Path, e: &Envelope, revie
         tell_matter(root, e, id)?;
     }
     // Transport errors are ambiguous, including failed/malformed replies after posting.
-    // Keep the durable Sending state rather than issuing another request.
-    Ok(posted?)
+    // Keep the durable Sending state rather than issuing another request here; where the
+    // receiver drops an id it has seen, `resend` does, when it is due.
+    Ok(posted.map_err(|err| if ch.resend_by_id { format!("{err}; it is posted again with the same id when due (cpt send status {})", e.id) } else { err })?)
 }
 
 /// Record the receipt a person independently verified after an ambiguous outcome.
@@ -1118,6 +1237,7 @@ pub fn reconcile(root: &Path, state: &Path, c: &CompartmentId, id: &str, receipt
             posted: Some(receipt.into()),
             shadowed: fate.shadowed,
             sha256: fate.sha256.clone(),
+            resend: None,
         };
         Ok(true)
     })?;
@@ -1212,7 +1332,7 @@ pub fn say(root: &Path, config: &Path, c: &CompartmentId, channel: &str, to: &st
         &json!({ "tool": "cpt channel", "access": "send", "allowed": true, "event": "said", "compartment": c, "channel": channel, "to": to,
                  "thread": thread, "about": about, "text_sha256": audit::sha256_hex(text.as_bytes()), "chars": text.chars().count(), "by": "cpt" }),
     )?;
-    backend(config, c, &ch)?.send(to, thread, text)
+    backend(config, c, &ch)?.send(to, thread, text, None)
 }
 
 // ---- receiving ----

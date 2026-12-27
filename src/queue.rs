@@ -209,6 +209,8 @@ fn standing(root: &Path, state: &Path) -> Result<HashSet<String>, String> {
         for w in work::load(root, &c.id)?.values().filter(|w| w.rounds_spent()) {
             out.insert(rounds_subject(&c.id, &w.id, w.handoffs));
         }
+        let unknown = channel::fates(state, &c.id)?.into_iter().filter(|(_, f)| f.status == channel::Status::Sending);
+        out.extend(unknown.map(|(id, _)| unknown_send_subject(&c.id, &id)));
     }
     Ok(out)
 }
@@ -224,6 +226,8 @@ fn ended(standing: &HashSet<String>, q: &Question) -> Option<String> {
         Some("the hold was lifted".into())
     } else if q.subject.starts_with("rounds:") {
         Some("the work has rounds again, or was decided".into())
+    } else if q.subject.starts_with("send-unknown:") {
+        Some("the outcome was recorded".into())
     } else {
         None
     }
@@ -231,6 +235,11 @@ fn ended(standing: &HashSet<String>, q: &Question) -> Option<String> {
 
 fn hold_subject(h: &crate::autonomy::Hold) -> String {
     format!("hold:{}:{}", h.scope, h.at)
+}
+
+/// The note that cpt does not know whether envelope `id` arrived.
+pub(crate) fn unknown_send_subject(c: &CompartmentId, id: &str) -> String {
+    format!("send-unknown:{c}:{id}")
 }
 
 pub(crate) fn rounds_subject(c: &CompartmentId, id: &str, handoffs: u32) -> String {

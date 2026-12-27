@@ -896,8 +896,12 @@ pub(crate) fn flows_tick(root: &Path, config: &Path, state: &Path, policy: &cpt:
             }
         }
     }
+    // What was decided before and may not have arrived, where the receiver takes an id once.
+    let (again, not_known) = cpt::channel::resend(root, state, config)?;
+    sent.extend(again);
     cpt::queue::sync(root, state, now)?;
     let mut informed = cpt::queue::inform_holds(root, state, now)?;
+    informed.extend(not_known);
     // A loop that stopped: its compartment's queue (and channels) hear of it.
     match cpt::loops::inform_stalled(state, config, now) {
         Ok(q) => informed.extend(q),
