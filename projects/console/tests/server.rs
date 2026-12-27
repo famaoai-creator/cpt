@@ -44,6 +44,13 @@ fn host() -> (&'static str, String) {
     ("Host", format!("127.0.0.1:{PORT}"))
 }
 
+#[cfg(unix)]
+fn write_executable(path: &std::path::Path, body: String) {
+    cpt_client::pinned::write_program(path, &mut body.as_bytes()).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn call(c: &RwLock<Console>, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
     let h = host();
     let r: Response = handle(c, KEY, PORT, &req(method, path, &[(h.0, &h.1), ("X-Cpt-Console", KEY)], body));
@@ -203,9 +210,7 @@ fn a_compartment_is_made_through_cpt_new_as_the_person() {
 
     let log = d.path().join("args");
     let exe = d.path().join("cpt");
-    std::fs::write(&exe, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\nprintf '%s\\n' {}\n", log.display(), d.path().join("company-b").display())).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&exe, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\nprintf '%s\\n' {}\n", log.display(), d.path().join("company-b").display()));
     {
         let mut g = c.write().unwrap();
         g.source.exe = exe;
@@ -225,9 +230,7 @@ fn accepting_extensions_reads_cpts_state_again() {
     let c = console(d.path());
     let log = d.path().join("args");
     let exe = d.path().join("cpt");
-    std::fs::write(&exe, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\nprintf '%s\\n' '{{}}'\n", log.display())).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&exe, format!("#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\nprintf '%s\\n' '{{}}'\n", log.display()));
     {
         let mut g = c.write().unwrap();
         g.source.exe = exe;
@@ -384,9 +387,7 @@ fn an_applied_connector_change_reads_cpts_state_again_and_a_preview_does_not() {
         "#!/bin/sh\nprintf '%s\\n' \"$@\" >> {}\ncase \"$*\" in *--apply*) a=true;; *) a=false;; esac\nprintf '{{\"schema\":\"cpt.connector-setup/1\",\"applied\":%s}}\\n' $a\n",
         log.display()
     );
-    std::fs::write(&exe, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_executable(&exe, script);
     {
         let mut g = c.write().unwrap();
         g.source.exe = exe;
