@@ -151,7 +151,7 @@ impl Grant {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     u64::try_from(crate::clock::now_unix()).unwrap_or(0)
 }
 
@@ -363,6 +363,10 @@ impl Profile {
                     | "propose_decision"
                     | "flag_knowledge"
                     | "propose_knowledge"
+                    | "propose_autonomy"
+                    | "propose_mcp_setup"
+                    | "propose_label_change"
+                    | "propose_extension_grant"
                     | "delegate"
             ),
             Profile::Minimal => matches!(tool, "briefing" | "resume" | "read" | "search" | "list" | "delegate"),
@@ -612,6 +616,19 @@ fn audit_revoke(root: Option<&Path>, stored: Option<&Grant>, id: &str, by: &str)
     Ok(())
 }
 
+/// The grant stored for `id`, whether active or expired. A malformed or unreadable file is
+/// `None` here; revoking it is still the cleanup it was before.
+pub fn stored(state: &Path, id: &str) -> Option<Grant> {
+    if !valid_id(id) {
+        return None;
+    }
+    let p = path(state, id);
+    if !p.is_file() {
+        return None;
+    }
+    cpt_client::files::read_text_at_most(&p, MAX_GRANT_BYTES).ok().and_then(|s| serde_json::from_str(&s).ok()).filter(|g: &Grant| g.id == id)
+}
+
 /// Revoke grant `id`. Returns `true` if a grant file was removed.
 pub fn revoke(root: Option<&Path>, state: &Path, id: &str, by: &str) -> Result<bool, String> {
     if !valid_id(id) {
@@ -635,6 +652,16 @@ pub fn revoke(root: Option<&Path>, state: &Path, id: &str, by: &str) -> Result<b
 /// Revoke every active external grant matching `compartment` (or all grants when `None`).
 /// Returns the revoked grant IDs, sorted.
 pub fn revoke_matching(root: Option<&Path>, state: &Path, compartment: Option<&CompartmentId>, by: &str) -> Result<Vec<String>, String> {
+    revoke_selected(root, state, compartment, by, None)
+}
+
+/// A delegated compartment decision is local to its audit tree, even with shared state.
+pub fn revoke_compartment_in_tree(root: &Path, state: &Path, compartment: &CompartmentId, by: &str) -> Result<Vec<String>, String> {
+    let tree = root.canonicalize().map_err(|_| "cannot resolve the managed tree")?;
+    revoke_selected(Some(&tree), state, Some(compartment), by, Some(&tree))
+}
+
+fn revoke_selected(root: Option<&Path>, state: &Path, compartment: Option<&CompartmentId>, by: &str, tree: Option<&Path>) -> Result<Vec<String>, String> {
     let Ok(rd) = std::fs::read_dir(state.join(DIR)) else { return Ok(Vec::new()) };
     let mut revoked = Vec::new();
     for e in rd.flatten() {
@@ -647,7 +674,7 @@ pub fn revoke_matching(root: Option<&Path>, state: &Path, compartment: Option<&C
         else {
             continue;
         };
-        if compartment.is_some_and(|c| &g.compartment != c) {
+        if compartment.is_some_and(|c| &g.compartment != c) || tree.is_some_and(|t| g.root != t) || !valid_id(&g.id) || path(state, &g.id) != p {
             continue;
         }
         std::fs::remove_file(&p).map_err(|err| format!("{}: {err}", p.display()))?;

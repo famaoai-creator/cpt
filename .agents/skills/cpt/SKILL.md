@@ -10,7 +10,7 @@ description: >-
 
 # Using CPT from an External Agent (External Scope First)
 
-Use **`cpt mcp --external`** (backed by a person-issued `CPT_EXTERNAL_GRANT`) as the primary interface for interacting with a CPT compartment. Reserve bare `cpt` CLI calls for read-only diagnostics (`cpt caller`, `cpt guide`, `cpt check`, `cpt do --json`, `cpt mcp grants`) and for handing exact `people_only` commands to the human.
+Use **`cpt mcp --external`** (backed by a person-issued `CPT_EXTERNAL_GRANT`) as the primary interface for interacting with a CPT compartment. Reserve bare `cpt` CLI calls for read-only diagnostics (`cpt caller`, `cpt guide`, `cpt check`, `cpt do --json`, `cpt mcp grants`), for non-executing setup previews and proposals (`--dry-run`, `--propose`) when you are the operator program outside every session, and for handing exact `people_only` commands to the human.
 
 ## 1. Check Your Context First
 
@@ -22,7 +22,7 @@ Use **`cpt mcp --external`** (backed by a person-issued `CPT_EXTERNAL_GRANT`) as
   - `delegate_allowed`, `delegate_reason`, `delegate_llms`, `channels` (`delegate_allowed` means delegate can run now; when false, `delegate_reason` says why)
 - **Outside `cpt run` without `cpt` MCP connected:** Go to [First-Time Connection](#first-time-connection-human-handoff).
 
-When `scope.renewal` appears, show the operator its `preview_args` for `cpt` as arguments. Have them confirm the original client and storage before renewal. Do not run grant commands. Check again after reconnecting.
+When `scope.renewal` appears, use its `preview_args` only as a dry-run preview (run them yourself only when you are the operator program outside every session; otherwise show them). Confirm the original client and storage, then prefer `propose_mcp_setup` or a `--propose` command for the renewal candidate. Never run a grant command without `--dry-run` or `--propose`; issuing the replacement is the person's decision. Check again after reconnecting.
 
 ### Start, resume and finish work
 
@@ -59,7 +59,7 @@ Check `do_plan.handoffs` in both directions and `handoff_chains` for two success
 
 ## 3. First-Time Connection (Human Handoff)
 
-Issuing and revoking external grants, installing client configs, and uninstalling them are **`people_only`** operations.
+Issuing an external grant, installing a client config, and uninstalling one are **`people_only`** operations. Dry-run previews and inert setup proposals are not: an operator program outside every session may prepare them. Applying a proposal is always the person's one word. Revoking one grant or one compartment's grants is a narrowing operation and may also be performed by a live `external` autonomy rule scoped with `what = ["revoke"]`; `cpt mcp revoke --all` remains person-only.
 
 First, inspect detected clients on the machine:
 
@@ -67,25 +67,37 @@ First, inspect detected clients on the machine:
 cpt mcp clients --installed
 ```
 
-For Codex, have the operator preview the setup in the managed tree, using the destination actually authorized for that client. If the preview matches, the operator runs the same command without `--dry-run`.
+For Codex, preview the setup in the managed tree, using the destination actually authorized for that client. An operator program outside every session may run the dry-run itself; otherwise give the exact command to the human. The dry-run creates no grant and writes no client file:
 
 ```sh
 cpt mcp grant <compartment> --destination codex --mode both --hours 12 --client codex --install-skill --dry-run
 ```
 
-Reconnect and verify `scope_status` before doing work. If the server is missing, check that the installed client entry points to the intended CPT executable and grant file. Never ask for the token.
-
-Then ask the human to run the one-command grant + setup in a terminal inside their managed tree (the folder containing `.cpt-root.toml`):
+Preferred handoff: put the same validated setup in the person's queue. This also creates no grant and writes no client file:
 
 ```sh
-# Preview without creating a grant or writing files (optional --profile full|read|work|minimal narrows exposed tools):
+cpt mcp grant <compartment> --destination codex --mode both --hours 12 --client codex --install-skill --propose --why "connect Codex to this compartment"
+```
+
+Tell the human to run `cpt queue`, review the exact compartment, destination, role scope (or whole compartment), mode, profile, hours, client/server name, token storage, config path, and skill outcome (including force), then answer `cpt queue answer <q> apply` or `reject`. The proposal is pinned to the label, exact client config content, skill state, cpt binary path, server arguments, and client environment it was validated against; if any of those change, make a fresh proposal instead of asking the human to force it.
+
+When `cpt` MCP is already connected, prefer the `propose_mcp_setup` tool for the same flow. It takes `destination`, `client`, optional `role`, `mode`, `profile`, `hours`, `server_name`, `token_storage`, `install_skill`, `force`, and required one-line `why`. Choose the narrowest profile and mode that can do the work. Do not wait for the answer; finish current work and mention what the proposal would unblock.
+
+`propose_autonomy` may likewise queue rule candidates, but only rules scoped to the current compartment: every `[[rule]]` must name that compartment explicitly. Prefer `mode = "shadow"`, one decision, explicit `what`/`to`, hours, daily, and sample limits. The person applies or rejects the exact text.
+
+After the person applies a proposal, reconnect and verify `scope_status` before doing work. If the server is missing, check that the installed client entry points to the intended CPT executable and grant file. Never ask for the token.
+
+If the proposal flow is unavailable, ask the human to run the one-command grant + setup in a terminal inside their managed tree (the folder containing `.cpt-root.toml`):
+
+```sh
+# Optional preview (optional --profile full|read|work|minimal narrows exposed tools):
 cpt mcp grant <compartment> --destination agy --mode both --hours 12 --client agy --install-skill --dry-run
 
 # Issue grant, store token in a private 0600 file (CPT_EXTERNAL_GRANT_FILE), write secret-free client config, and install SKILL.md:
 cpt mcp grant <compartment> --destination agy --mode both --hours 12 --client agy --install-skill
 ```
 
-Manual setup remains available: omit `--client` to print the `mcp_config` block and copy it into the client's MCP configuration yourself (or pass `--inline-token` with `--client` if a client cannot use `CPT_EXTERNAL_GRANT_FILE`).
+Manual setup remains a fallback when no supported `--client` exists or the person chooses it: omit `--client` to print the exact `mcp_config` block for the person to copy into the client's MCP configuration (or pass `--inline-token` with `--client` if a client cannot use `CPT_EXTERNAL_GRANT_FILE`).
 
 Even without a local skill file installed, `cpt mcp --external` serves this exact operating guide with its SHA-256 digest via MCP `resources/read` and `skills/get` at **`skill://cpt/SKILL.md`**, supporting both legacy `2025-06-18` and modern `2026-07-28` (`server/discover` with `_meta["io.modelcontextprotocol/protocolVersion"]`).
 
@@ -110,11 +122,11 @@ cpt mcp revoke --all
 
 ## 4. Hard Boundaries (`people_only`)
 
-`CPT_EXTERNAL_GRANT` **never** grants person authority, and the external MCP bridge never exposes `shell`, `terminal_*`, `talk_*`, hosted connectors, `propose_label_change`, or `propose_extension_grant`.
+`CPT_EXTERNAL_GRANT` **never** grants person authority, and the external MCP bridge never exposes `shell`, `terminal_*`, `talk_*`, or hosted connectors. It may expose `propose_autonomy`, `propose_mcp_setup`, `propose_label_change`, and `propose_extension_grant` when the grant mode, profile, and egress rules allow them; these tools only validate and queue inert proposals. They never change labels, policy, extensions, clients, or grants by themselves.
 
 Never retry `kind: "people_only"` errors. Hand these commands directly to the human's terminal:
-- `cpt mcp grant`, `cpt mcp revoke`
-- `cpt ext accept`, `cpt autonomy init`, `cpt label set`
+- `cpt mcp grant` without `--dry-run` or `--propose`; `cpt mcp revoke --all` (other revokes need either the person or a live scoped `external` rule)
+- `cpt queue answer` (the person's apply/reject); `cpt ext accept`; `cpt autonomy init`, `allow`, `mode` and `check`; `cpt label set`
 - `cpt work review` (without `--auto`), `cpt decisions decide`
 - `cpt filter pass`, `cpt do --apply <plan_sha256>`
 

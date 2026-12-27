@@ -37,7 +37,7 @@
           "created": { "type": "integer" },
           "expires": { "type": "integer" },
           "expires_in_seconds": { "type": "integer" },
-          "renewal": {"type": ["object", "null"], "properties": {"people_only": {"const": true}, "preview_args": {"type": "array", "items": {"type": "string"}}, "confirm_client_and_storage": {"const": true}}},
+          "renewal": {"type": ["object", "null"], "properties": {"people_only": {"const": true, "description": "issuing or applying a replacement needs the person at a terminal or console; the dry-run preview itself may be run by an operator program outside sessions"}, "preview_args": {"type": "array", "items": {"type": "string"}}, "confirm_client_and_storage": {"const": true}}},
           "direct_egress_allowed": { "type": ["boolean", "null"] }
         }
       }

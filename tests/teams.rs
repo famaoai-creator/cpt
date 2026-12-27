@@ -480,7 +480,8 @@ fn a_directing_session_delegates_only_to_its_team_and_only_so_often() {
         terminals: Default::default(),
     };
     let tools = s.handle(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).unwrap();
-    assert!(!tools.to_string().contains("\"delegate\""));
+    let names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert!(!names.contains(&"delegate"), "ordinary session tools: {names:?}");
     assert!(!tree::mcp_call(&s, "delegate", json!({ "role": "writer", "task": "x", "writes": ["work/reports/a.html"] })).0);
 }
 

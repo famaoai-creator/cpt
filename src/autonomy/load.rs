@@ -144,7 +144,7 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ("recipe", r.recipe.is_some(), &["accept", "rework"][..]),
             ("source", r.source.is_some(), &["dispatch", "capture", "record", "answer"][..]),
             ("keys", !r.keys.is_empty(), KEYED),
-            ("to", !r.to.is_empty(), &["share", "handover", "backup", "send", "act"][..]),
+            ("to", !r.to.is_empty(), &["share", "handover", "backup", "send", "act", "external"][..]),
             ("from", !r.from.is_empty(), &["release"][..]),
             ("keep_days", r.keep_days.is_some(), &["prune"][..]),
             ("delete_data", r.delete_data, &["close"][..]),
@@ -218,6 +218,16 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 path.display()
             ));
         }
+        if d == "external" {
+            if r.what != ["revoke"] {
+                return Err(format!("{}: an external rule names what = [\"revoke\"] (external grants are revoked, never issued, by a rule)", path.display()));
+            }
+            for destination in &r.to {
+                if !crate::external::valid_destination(destination) {
+                    return Err(format!("{}: an external rule's to entry {destination:?} is not a destination", path.display()));
+                }
+            }
+        }
         if d == "filter" {
             if r.what.is_empty() {
                 return Err(format!("{}: a filter rule names the kinds of findings it may let through (what = [\"pii\", ...])", path.display()));
@@ -247,6 +257,15 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             cedar.insert(0, (CEDAR_FILE.into(), std::sync::Arc::new(fb)));
         }
         for spec in specs {
+            // External grants are revoked only through the TOML shape that must name
+            // what = ["revoke"]. A Cedar permit never becomes an external rule, even an
+            // unconstrained one whose action expansion includes the decision.
+            if spec.actions.iter().any(|a| a == "external") {
+                return Err(format!(
+                    "{origin}: rule {}: an external rule is written in {POLICY_FILE} (it names what = [\"revoke\"]); Cedar may forbid external",
+                    spec.name
+                ));
+            }
             let id = format!("r-{}", &audit::sha256_hex(spec.text.as_bytes())[..12]);
             let num_u32 = |k: &str| -> Result<Option<u32>, String> {
                 spec.annotations

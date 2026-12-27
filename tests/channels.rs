@@ -816,6 +816,109 @@ fn a_session_proposes_a_wider_label_for_its_own_compartment_and_the_person_appli
 }
 
 #[test]
+fn a_session_proposes_autonomy_rules_and_the_person_applies_them_with_one_word() {
+    let t = T::new(OPS);
+    fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n").unwrap();
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    let server = cpt::mcp::Server {
+        session: Some(b.clone()),
+        run: Some("r-policy".into()),
+        cwd: t.root.join("company-b"),
+        config_dir: Some(t.config.clone()),
+        state_dir: t.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+        terminals: Default::default(),
+    };
+    let rules = "[[rule]]\ndecision = \"external\"\ncompartment = \"company-b\"\nwhat = [\"revoke\"]\nto = [\"agy\"]\nmode = \"shadow\"\n";
+    let (ok, r) = tree::mcp_call(&server, "propose_autonomy", json!({ "rules": rules, "why": "revoke a stale client" }));
+    assert!(ok, "{r}");
+    assert!(r.contains("waits in the person's queue"), "{r}");
+    assert_eq!(fs::read_to_string(t.config.join("autonomy.toml")).unwrap(), "owner = \"P\"\n", "not applied by proposing");
+
+    let (_, out, _) = t.cpt("", &["queue"]);
+    let q: Value = serde_json::from_str(&out).unwrap();
+    let item = q["items"].as_array().unwrap().iter().find(|x| x["decision"] == "policy").expect("waits").clone();
+    assert!(item["title"].as_str().unwrap_or_default().contains("revoke a stale client"), "{item}");
+    let qid = item["id"].as_str().unwrap();
+    assert!(cpt::queue::answer(&t.root, &t.state, &t.config, qid, "apply", "", "policy:r-1 (owner P)", "terminal", 1).is_err());
+    cpt::queue::answer(&t.root, &t.state, &t.config, qid, "apply", "", "person:test", "terminal", 1).unwrap();
+    let written = fs::read_to_string(t.config.join("autonomy.toml")).unwrap();
+    assert!(written.contains("decision = \"external\"") && written.contains("to = [\"agy\"]"), "{written}");
+
+    for rules in [
+        "[[rule]]\ndecision = \"accept\"\ncompartment = \"company-a\"\n",
+        "[[rule]]\ndecision = \"accept\"\ncompartment = \"*\"\n",
+        "[[rule]]\ndecision = \"accept\"\n",
+    ] {
+        let (ok, r) = tree::mcp_call(&server, "propose_autonomy", json!({ "rules": rules, "why": "too wide" }));
+        assert!(!ok && r.contains("alone"), "{rules}: {r}");
+    }
+    let (ok, r) = tree::mcp_call(
+        &server,
+        "propose_autonomy",
+        json!({ "rules": "[[rule]]\ndecision = \"policy\"\ncompartment = \"company-b\"\n", "why": "take over the policy" }),
+    );
+    assert!(!ok && r.contains("never delegated"), "{r}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_session_proposes_an_mcp_setup_for_its_own_compartment_and_nothing_is_written() {
+    let t = T::new(OPS);
+    let home = t.root.parent().unwrap().join("home-mcp-proposal");
+    fs::create_dir_all(home.join(".gemini/config")).unwrap();
+    let mut cmd = tree::cpt();
+    cmd.args(["mcp"])
+        .current_dir(t.root.join("company-b"))
+        .env("CPT_STATE_DIR", &t.state)
+        .env("CPT_CONFIG_DIR", &t.config)
+        .env("CPT_SESSION", "company-b")
+        .env("CPT_RUN", "r-mcp-proposal")
+        .env("HOME", &home)
+        .env("PATH", "/usr/bin:/bin")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd.spawn().unwrap();
+    writeln!(
+        child.stdin.as_mut().unwrap(),
+        "{}",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "propose_mcp_setup",
+                "arguments": {
+                    "destination": "agy",
+                    "client": "agy",
+                    "server_name": "cpt-internal-proposed",
+                    "why": "try the scoped bridge"
+                }
+            }
+        })
+    )
+    .unwrap();
+    drop(child.stdin.take());
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let reply: Value = serde_json::from_str(String::from_utf8_lossy(&out.stdout).trim()).unwrap();
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap_or_default();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    assert!(text.contains("waits in the person's queue"), "{text}");
+
+    assert!(!home.join(".gemini/config/mcp_config.json").exists());
+    let waiting = cpt::proposal::waiting(&t.state).unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0].what, cpt::proposal::What::Mcp);
+    assert_eq!(waiting[0].compartment, "company-b");
+    assert_eq!(waiting[0].by, "agent:r-mcp-proposal");
+    assert!(!waiting[0].text.contains("CPT_EXTERNAL_GRANT"), "no token or client env is in the proposal");
+}
+
+#[test]
 fn a_kind_that_names_a_bundled_program_runs_it_beside_cpt_with_the_backends_settings_and_the_compartments_token() {
     let t = T::new(OPS);
     // No command: the program bundled with cpt (cpt-channel-slack beside cpt); the operator

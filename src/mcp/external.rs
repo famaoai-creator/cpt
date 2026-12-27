@@ -11,9 +11,10 @@
 //!   CPT's hooks and provenance tracking apply) and gates the returned answer with origin
 //!   checks and cpt's `send` filter before anything returns to the external client.
 //!
-//! Always exposed: `scope_status`. Planning depends on the profile. Person authority, shell,
-//! terminals, talk tools, hosted connectors, label proposals and extension proposals are
-//! never offered here.
+//! `scope_status` is always exposed; read-only `do_plan` is exposed where the profile
+//! allows it. Person authority, shell, terminals, talk tools and hosted connectors are
+//! never offered here. Policy, label, extension and MCP setup proposals may be offered
+//! as inert queue writes; applying them remains the person's own act outside this bridge.
 
 mod briefing;
 mod catalog;
@@ -22,6 +23,7 @@ mod delegate;
 mod files;
 mod handoff;
 mod knowledge_actions;
+mod proposals;
 mod work_actions;
 mod write;
 use super::{inspect_bytes, pretty};
@@ -336,10 +338,10 @@ impl ExternalServer {
                 format!(
                     "External client bridge for compartment '{}' (grant '{}', destination '{}', mode '{}'). \
                      {egress} \
-                     Use briefing when listed for a work overview, scope_status to inspect permissions and do_plan to plan work without changing files. \
+                     Use briefing when listed for a work overview, scope_status to inspect permissions and do_plan when listed to plan work without changing files. \
                      When direct egress is refused and mode allows delegation, use delegate to run tasks inside cpt's confined session; \
                      answers carrying disallowed origins or held by the send filter are withheld. \
-                     This bridge never carries person authority (no shell, terminals, talk, label changes, or approvals). \
+                     This bridge never carries person authority (no shell, terminals, talk, direct configuration changes, or approvals). \
                      The operating guide is also served via MCP resources/read and skills/get at {}.",
                     g.compartment,
                     g.id,
@@ -400,6 +402,10 @@ impl ExternalServer {
             | "knowledge_health"
             | "flag_knowledge"
             | "propose_knowledge"
+            | "propose_autonomy"
+            | "propose_mcp_setup"
+            | "propose_label_change"
+            | "propose_extension_grant"
             | "decisions"
             | "raise_issue"
             | "propose_decision"
@@ -452,6 +458,9 @@ impl ExternalServer {
                     }
                     "definitions" => self.definitions(live, a),
                     "knowledge_health" | "flag_knowledge" | "propose_knowledge" => return self.knowledge_actions(live, name, a),
+                    "propose_mcp_setup" | "propose_autonomy" | "propose_label_change" | "propose_extension_grant" => {
+                        return self.proposal_actions(live, name, a)
+                    }
                     "decisions" => self.decisions(live, a),
                     "raise_issue" => {
                         self.require_action(live, "raise_issue", "write")?;
