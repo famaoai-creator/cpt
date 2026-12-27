@@ -1,0 +1,13 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"cpt.ai-capabilities/1",
+  "title":"Local capabilities per language. Omitted operations cannot be routed.",
+  "x-owner":"projects/local-ai",
+  "type":"object","required":["schema","language","execution","capabilities"],
+  "properties":{
+    "schema":{"const":"cpt.ai-capabilities/1"},
+    "language":{"enum":["ja","en"]},
+    "execution":{"const":"local"},
+    "capabilities":{"type":"object","additionalProperties":{"enum":["available","missing","disabled","unsupported","unknown"]}}
+  }
+}

@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.apple-ai-status/1",
+  "x-owner": "adapters/apple-intelligence",
+  "title": "Apple on-device capabilities for the selected language",
+  "type": "object",
+  "required": ["schema", "language", "model", "message", "vision", "speechInstalled",
+    "dictationInstalled", "translationInstalled", "contextualEmbeddingInstalled"],
+  "properties": {
+    "schema": {"const": "cpt.apple-ai-status/1"},
+    "language": {"enum": ["ja", "en"]},
+    "model": {"enum": ["available", "language", "device", "disabled", "preparing", "unavailable"]},
+    "message": {"type": "string"},
+    "computeDevices": {"type": "array", "items": {"enum": ["cpu", "gpu", "neuralEngine", "other"]}},
+    "capabilities": {"type":"object","additionalProperties":{"enum":["available","missing","disabled","unsupported","unknown"]}},
+    "vision": {"type": "boolean"},
+    "speechInstalled": {"type": "boolean"},
+    "dictationInstalled": {"type": "boolean"},
+    "translationInstalled": {"type": "boolean"},
+    "contextualEmbeddingInstalled": {"type": "boolean"}
+  },
+  "additionalProperties": false
+}

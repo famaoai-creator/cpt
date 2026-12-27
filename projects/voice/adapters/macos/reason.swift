@@ -17,7 +17,10 @@ struct Reply: Encodable {
     var answer: String
 }
 
-@main struct Worker {
+#if !CPT_AI_BUNDLE
+@main
+#endif
+struct VoiceReason {
     static func main() async {
         guard #available(macOS 26, *) else { fail("macOS 26 or later is required") }
         let args = CommandLine.arguments

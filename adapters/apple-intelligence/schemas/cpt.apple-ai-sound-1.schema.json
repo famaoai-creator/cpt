@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.apple-ai-sound/1",
+  "title": "Apple on-device sound",
+  "x-owner": "adapters/apple-intelligence",
+  "type": "object",
+  "required": [
+    "schema",
+    "windows"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.apple-ai-sound/1"
+    },
+    "windows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "name",
+          "confidence",
+          "startMs"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "confidence": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1
+          },
+          "startMs": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 31000
+          }
+        },
+        "additionalProperties": false
+      },
+      "maxItems": 128
+    }
+  },
+  "additionalProperties": false
+}

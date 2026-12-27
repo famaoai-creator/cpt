@@ -1,0 +1,10 @@
+[package]
+name = "cpt-local-ai"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+cpt-client = { path = "../../crates/cpt-client" }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "process", "io-std", "io-util", "time", "macros", "signal", "sync"] }

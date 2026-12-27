@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.apple-ai-text/1",
+  "x-owner": "adapters/apple-intelligence",
+  "title": "On-device generated text, summary or image description",
+  "type": "object",
+  "required": ["schema", "text"],
+  "properties": {
+    "schema": {"const": "cpt.apple-ai-text/1"},
+    "text": {"type": "string", "minLength": 1}
+  },
+  "additionalProperties": false
+}

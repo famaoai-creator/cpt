@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.apple-ai-answer/1",
+  "title": "Apple on-device answer",
+  "x-owner": "adapters/apple-intelligence",
+  "type": "object",
+  "required": [
+    "schema",
+    "text",
+    "retrieved"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.apple-ai-answer/1"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "retrieved": {
+      "type": "array",
+      "items": {
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 31
+      },
+      "maxItems": 3
+    }
+  },
+  "additionalProperties": false
+}

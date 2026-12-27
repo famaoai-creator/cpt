@@ -1,7 +1,7 @@
 use super::{workers::Worker, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{ffi::OsStr, path::Path, time::Duration};
 
 #[derive(Serialize)]
 struct Excerpt<'a> {
@@ -60,10 +60,29 @@ fn validate(reply: &Reply, batch: &[Excerpt<'_>]) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn render(config: &Value, captures: &[Value], markdown: &mut String) -> Result<()> {
-    use std::fmt::Write as _;
+/// A legacy worker takes no extra arguments. Only the explicit local
+/// selector receives additional operator-configured provider paths.
+pub(super) fn settings(config: &Value) -> Result<(Worker<'_>, &str, Vec<&OsStr>)> {
     let worker = Worker::new(config)?;
     let language = super::required(config, "language")?;
+    let mut providers = Vec::new();
+    if let Some(list) = config.get("local_providers") {
+        let invalid = "local_providers requires model auto, language ja or en and 1-4 absolute program paths";
+        let list = list.as_array().ok_or(invalid)?;
+        if worker.model != "auto" || !matches!(language, "ja" | "en") || !(1..=4).contains(&list.len()) {
+            return Err(invalid.into());
+        }
+        for value in list {
+            let path = value.as_str().filter(|s| Path::new(s).is_absolute() && cpt_client::name::line_ok(s, 4096)).ok_or(invalid)?;
+            providers.push(OsStr::new(path));
+        }
+    }
+    Ok((worker, language, providers))
+}
+
+pub(super) fn render(config: &Value, captures: &[Value], markdown: &mut String) -> Result<()> {
+    use std::fmt::Write as _;
+    let (worker, language, providers) = settings(config)?;
     let mut inputs = Vec::new();
     for capture in captures {
         let source = super::required(capture, "source_wav")?;
@@ -75,7 +94,9 @@ pub(super) fn render(config: &Value, captures: &[Value], markdown: &mut String) 
                 let end_ms = segment["end_ms"].as_u64().ok_or("missing segment end")?;
                 while !text.is_empty() {
                     let (part, rest) = text.split_at(text.floor_char_boundary(512));
-                    inputs.push(Excerpt { id: 0, text: part, source, track: channel, start_ms, end_ms });
+                    if !part.trim().is_empty() {
+                        inputs.push(Excerpt { id: 0, text: part, source, track: channel, start_ms, end_ms });
+                    }
                     text = rest;
                 }
             }
@@ -93,7 +114,7 @@ pub(super) fn render(config: &Value, captures: &[Value], markdown: &mut String) 
             let mut items = Vec::new();
             for batch in inputs.chunks(8) {
                 let input = serde_json::to_string(&json!({"excerpts":batch}))?;
-                let response = tokio::time::timeout(Duration::from_secs(60), worker.call("cpt.meeting-summary/1", language, &input, &[]))
+                let response = tokio::time::timeout(Duration::from_secs(60), worker.call("cpt.meeting-summary/1", language, &input, &providers))
                     .await
                     .map_err(|_| "meeting summary worker timed out")??;
                 let reply: Reply = serde_json::from_slice(&response)?;

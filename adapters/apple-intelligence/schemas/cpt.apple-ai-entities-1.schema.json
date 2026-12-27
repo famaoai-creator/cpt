@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.apple-ai-entities/1",
+  "title": "Apple on-device entities",
+  "x-owner": "adapters/apple-intelligence",
+  "type": "object",
+  "required": [
+    "schema",
+    "engine",
+    "people",
+    "organizations",
+    "places"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.apple-ai-entities/1"
+    },
+    "engine": {
+      "enum": [
+        "FoundationModels",
+        "NLTagger"
+      ]
+    },
+    "people": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "maxItems": 4096
+    },
+    "organizations": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "maxItems": 4096
+    },
+    "places": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "maxItems": 4096
+    }
+  },
+  "additionalProperties": false
+}
