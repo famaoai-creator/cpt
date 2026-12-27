@@ -1,0 +1,12 @@
+[package]
+name = "cpt-channel-webhook"
+version = "0.1.0"
+edition = "2021"
+description = "cpt's signed webhook channel backend: a program that speaks cpt.channel/1 (kind = \"webhook\" in a label runs it)"
+license = "MIT"
+publish = false
+
+[dependencies]
+cpt-client = { path = "../../crates/cpt-client" }
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }

@@ -1244,3 +1244,129 @@ fn a_post_made_without_the_declaration_never_goes_again_and_taking_it_back_stops
     t.tick();
     assert_eq!(posts(&t).len(), 2);
 }
+
+const HOOK_SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+/// A post as it came: its headers (names in lowercase) and its body.
+type Post = (BTreeMap<String, String>, String);
+
+/// A webhook receiver: one connection a post, answered with the next of `answers` (a status
+/// and a body) and kept.
+fn hook_receiver(answers: Vec<(&'static str, &'static str)>) -> (String, Arc<Mutex<Vec<Post>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/cpt", l.local_addr().unwrap());
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let kept = got.clone();
+    std::thread::spawn(move || {
+        for ((status, answer), conn) in answers.into_iter().zip(l.incoming().flatten()) {
+            let mut r = BufReader::new(conn.try_clone().unwrap());
+            let mut w = conn;
+            let mut headers = BTreeMap::new();
+            loop {
+                let mut line = String::new();
+                r.read_line(&mut line).unwrap();
+                if line.trim().is_empty() {
+                    break;
+                }
+                if let Some((k, v)) = line.trim().split_once(": ") {
+                    headers.insert(k.to_ascii_lowercase(), v.to_owned());
+                }
+            }
+            let mut body = vec![0; headers["content-length"].parse().unwrap()];
+            r.read_exact(&mut body).unwrap();
+            kept.lock().unwrap().push((headers, String::from_utf8(body).unwrap()));
+            write!(w, "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+        }
+    });
+    (url, got)
+}
+
+/// One request to the webhook program, as cpt makes it: cleared environment, request on stdin.
+fn webhook_program(secret: &str, req: Value) -> (bool, Value, String) {
+    let mut c = Command::new(tree::package_exe("cpt-channel-webhook"));
+    c.env_clear().env("CPT_CHANNEL_TOKEN", secret).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = c.spawn().unwrap();
+    child.stdin.take().unwrap().write_all(req.to_string().as_bytes()).unwrap();
+    let o = child.wait_with_output().unwrap();
+    (o.status.success(), serde_json::from_slice(&o.stdout).unwrap_or(Value::Null), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+/// The receiver's check as the program's README shows it, run by Python: another
+/// implementation than the one that signed.
+fn readme_check(headers: &BTreeMap<String, String>, body: &str) -> bool {
+    let readme = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters/channel-webhook/README.md")).unwrap();
+    let code = readme.split("```python").nth(1).unwrap().split("```").next().unwrap();
+    let given = json!({ "X-Cpt-Timestamp": headers["x-cpt-timestamp"], "X-Cpt-Signature": headers["x-cpt-signature"] }).to_string();
+    let run = format!("{code}\nimport json, sys\nprint(signed(sys.argv[1], json.loads(sys.argv[2]), sys.argv[3].encode()))");
+    let python = cpt::platform::Facts::host().find("python3").unwrap();
+    let o = Command::new(python).args(["-c", &run, HOOK_SECRET, &given, body]).output().unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    String::from_utf8_lossy(&o.stdout).trim() == "True"
+}
+
+#[test]
+fn an_envelope_goes_to_a_webhook_signed_and_again_with_its_id_when_the_receiver_was_down() {
+    let (url, got) = hook_receiver(vec![("503 Service Unavailable", ""), ("200 OK", "{\"id\":\"r-1\"}")]);
+    let t = T::new(OPS);
+    let c = cpt::CompartmentId::new("company-b").unwrap();
+    t.w(
+        &t.root.join("company-b/.label.toml"),
+        &format!("{B_LABEL}[channel.agent]\nkind = \"webhook\"\ntoken = \"agent-hook\"\nto = [{url:?}]\nresend_by_id = true\n"),
+    );
+    // No `command`: the program bundled with cpt, found beside it.
+    tree::package_exe("cpt-channel-webhook");
+    t.w(&t.config.join("channels.toml"), "");
+    cpt::secrets::Store::new(&t.config, cpt::secrets::Backend::File).set(&c, "agent-hook", HOOK_SECRET).unwrap();
+    t.policy("[[rule]]\ndecision = \"send\"\ncompartment = \"company-b\"\nto = [\"agent\"]\nmode = \"live\"\n");
+    let now = cpt::clock::now_unix();
+    let e = cpt::channel::compose(&t.root, &t.state, &c, "agent", &url, None, "ループが止まりました", Default::default(), "person:p", now).unwrap();
+    let first = t.tick();
+    assert!(first["flows"]["sent"].to_string().contains("HTTP 503"), "{first}");
+    set_resend(&t, &e.id, "next", 0);
+    t.tick();
+    let fate = cpt::channel::fates(&t.state, &c).unwrap().remove(&e.id).unwrap();
+    assert_eq!((fate.status, fate.posted.as_deref()), (cpt::channel::Status::Sent, Some("r-1")));
+
+    let got = got.lock().unwrap();
+    assert_eq!(got.len(), 2);
+    assert_eq!(got[0].1, got[1].1, "the same body under the same id");
+    let schema = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("adapters/channel-webhook/schemas/cpt.webhook-1.schema.json")).unwrap();
+    let schema = jsonschema::validator_for(&serde_json::from_str(&schema).unwrap()).unwrap();
+    for (headers, body) in got.iter() {
+        let v: Value = serde_json::from_str(body).unwrap();
+        assert!(schema.is_valid(&v), "{v}");
+        assert_eq!(v, json!({ "schema": "cpt.webhook/1", "delivery_id": e.id, "to": url, "thread": null, "text": "ループが止まりました" }));
+        assert_eq!(headers["x-cpt-delivery-id"], e.id);
+        assert!(!format!("{headers:?}{body}").contains(HOOK_SECRET), "the secret is not posted");
+        assert!(readme_check(headers, body));
+        assert!(!readme_check(headers, &body.replace("null", "\"x\"")), "a changed body is not signed");
+    }
+}
+
+#[test]
+fn the_webhook_program_refuses_what_it_should_not_carry_and_takes_a_2xx_as_received() {
+    let send = |to: &str| json!({ "schema": "cpt.channel/1", "op": "send", "to": to, "thread": null, "text": "hi", "delivery_id": "e1" });
+    let (url, got) = hook_receiver(vec![("204 No Content", ""), ("200 OK", "{\"id\":\"two words\"}"), ("302 Found", ""), ("400 Bad Request", "")]);
+    // Received, whatever its answer says: the id is the envelope's own.
+    for _ in 0..2 {
+        assert_eq!(webhook_program(HOOK_SECRET, send(&url)).1, json!({ "id": "e1" }));
+    }
+    for status in ["HTTP 302", "HTTP 400"] {
+        let (ok, _, err) = webhook_program(HOOK_SECRET, send(&url));
+        assert!(!ok && err.contains(status) && !err.contains(HOOK_SECRET), "{err}");
+    }
+    // None of these reaches a receiver.
+    let refused = |secret: &str, req: Value, why: &str| {
+        let (ok, _, err) = webhook_program(secret, req);
+        assert!(!ok && err.contains(why), "{why}: {err}");
+    };
+    refused("short", send(&url), "at least 32");
+    for to in ["http://agent.example/cpt", "https://u:p@agent.example/cpt", "https://agent.example/cpt?key=1"] {
+        refused(HOOK_SECRET, send(to), "use HTTPS");
+    }
+    let mut own_words = send(&url);
+    own_words.as_object_mut().unwrap().remove("delivery_id");
+    refused(HOOK_SECRET, own_words, "envelopes only");
+    refused(HOOK_SECRET, json!({ "schema": "cpt.channel/1", "op": "read", "from": url }), "only sends");
+    assert_eq!(got.lock().unwrap().len(), 4);
+}
