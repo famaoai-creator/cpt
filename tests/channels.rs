@@ -356,6 +356,8 @@ fn a_label_checks_its_channels() {
     assert!(bad("[channel.x]\nkind = \"http\"\nurl = \"http://example.com\"\n").contains("https"));
     assert!(bad("[channel.x]\nkind = \"http\"\nurl = \"http://localhost.evil.example/hook\"\n").contains("https"));
     assert!(bad("[channel.x]\nkind = \"http\"\nurl = \"http://localhost:80@evil.example/hook\"\n").contains("https"));
+    assert!(bad("[channel.x]\nkind = \"http\"\nurl = \"https://example.com/hook\"\nresend_by_id = true\n").contains("posts no delivery id"));
+    assert!(bad("[channel.x]\nkind = \"program\"\nbackend = \"b\"\nexact_review = true\nresend_by_id = true\n").contains("confirms each post"));
     assert!(bad("[role.w]\nshell = false\nwrite = [\"work\"]\n[channel.x]\nkind = \"slack\"\ntoken = \"t\"\nlisten = [\"C\"]\nconverse = \"w\"\n")
         .contains("only reads"));
 }
@@ -486,7 +488,7 @@ fn an_extension_is_listed_with_its_pin_and_a_program_channel_runs_only_while_its
 
     // It runs with a cleared environment: the token, nothing else of the person's.
     let c = cpt::CompartmentId::new("company-c").unwrap();
-    cpt::channel::compose(&t.root, &t.state, &c, "hook", "room", None, "deploy done", Default::default(), "person:p", 1).unwrap();
+    let e = cpt::channel::compose(&t.root, &t.state, &c, "hook", "room", None, "deploy done", Default::default(), "person:p", 1).unwrap();
     let out = tree::cpt()
         .args(["autonomy", "tick"])
         .current_dir(&t.root)
@@ -499,7 +501,7 @@ fn an_extension_is_listed_with_its_pin_and_a_program_channel_runs_only_while_its
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let calls = fs::read_to_string(t.config.join("bin/calls.jsonl")).unwrap();
     let first: Value = serde_json::from_str(calls.lines().next().unwrap()).unwrap();
-    assert_eq!(first["req"], json!({ "schema": "cpt.channel/1", "op": "send", "to": "room", "thread": null, "text": "deploy done" }));
+    assert_eq!(first["req"], json!({ "schema": "cpt.channel/1", "op": "send", "to": "room", "thread": null, "text": "deploy done", "delivery_id": e.id }));
     assert!(first["leaked"].is_null(), "{first}");
 
     // Pinned: a changed program is not run.
@@ -1111,4 +1113,134 @@ fn a_backends_sha256_is_checked_when_channels_toml_is_read() {
     fs::write(d.join("channels.toml"), format!("# {}\n", "x".repeat(cpt::ext::MAX_CONFIG_TEXT))).unwrap();
     assert!(cpt::channel::Programs::load(&d).unwrap_err().contains("longer than the limit of 1048576 bytes"));
     let _ = fs::remove_dir_all(&d);
+}
+
+/// A receiver that takes each id once; while `down` is there its answer is lost after it took it.
+const RECEIVER: &str = r#"
+import json, os, sys
+req = json.load(sys.stdin)
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, "posts.txt"), "a") as f:
+    f.write(str(req.get("delivery_id")) + "\n")
+if os.path.exists(os.path.join(here, "down")):
+    sys.exit(1)
+print(json.dumps({"id": "m-" + req["delivery_id"]}))
+"#;
+
+/// A tree whose company-b sends on `ops` to [`RECEIVER`], by a live rule. `extra`: more of the channel.
+fn receiver(extra: &str) -> (T, cpt::CompartmentId) {
+    let t = T::new(OPS);
+    let prog = t.config.join("bin/receiver.py");
+    t.w(&prog, RECEIVER);
+    t.w(&t.config.join("bin/down"), "");
+    let py = cpt::platform::Facts::host().find("python3").unwrap();
+    t.w(&t.config.join("channels.toml"), &format!("[backend.recv]\ncommand = [{:?}, {:?}]\n", py.display().to_string(), prog.display().to_string()));
+    receiver_label(&t, extra);
+    t.policy("[[rule]]\ndecision = \"send\"\ncompartment = \"company-b\"\nto = [\"ops\"]\nmode = \"live\"\n");
+    (t, cpt::CompartmentId::new("company-b").unwrap())
+}
+
+fn receiver_label(t: &T, extra: &str) {
+    t.w(&t.root.join("company-b/.label.toml"), &format!("{B_LABEL}[channel.ops]\nkind = \"program\"\nbackend = \"recv\"\nto = [\"room\"]\n{extra}"));
+}
+
+fn posts(t: &T) -> Vec<String> {
+    fs::read_to_string(t.config.join("bin/posts.txt")).unwrap_or_default().lines().map(str::to_owned).collect()
+}
+
+fn say_to_room(t: &T, c: &cpt::CompartmentId, text: &str) -> String {
+    let now = cpt::clock::now_unix();
+    cpt::channel::compose(&t.root, &t.state, c, "ops", "room", None, text, Default::default(), "person:p", now).unwrap().id
+}
+
+/// Change what cpt keeps of when `id` is posted again (time passes).
+fn set_resend(t: &T, id: &str, field: &str, value: i64) {
+    let p = t.state.join("send/company-b.json");
+    let mut v: Value = serde_json::from_slice(&fs::read(&p).unwrap()).unwrap();
+    assert!(v[id]["resend"].is_object(), "{v}");
+    v[id]["resend"][field] = json!(value);
+    fs::write(&p, v.to_string()).unwrap();
+}
+
+#[test]
+fn a_post_of_unknown_outcome_goes_again_with_its_id_where_the_receiver_takes_an_id_once() {
+    use cpt::channel::{fates, Status};
+    let (t, c) = receiver("resend_by_id = true\n");
+    let id = say_to_room(&t, &c, "the loop stopped");
+    let before = cpt::clock::now_unix();
+    t.tick();
+    let f = fates(&t.state, &c).unwrap().remove(&id).unwrap();
+    let r = f.resend.expect("kept to be posted again");
+    assert!(f.status == Status::Sending && r.tries == 1, "{r:?}");
+    // Later than cpt waits for a program: the first post is over by then.
+    assert!(r.next > before + cpt::runtime::ANSWER_DEADLINE.as_secs() as i64, "{r:?}");
+    t.tick();
+    assert_eq!(posts(&t).len(), 1, "not before it is due");
+    // Due, but sending is held; then the destination is no longer allowed.
+    set_resend(&t, &id, "next", 0);
+    assert!(cpt::autonomy::hold(&t.root, &t.state, "decision:send", "checking", "person:test").unwrap());
+    t.tick();
+    assert_eq!(posts(&t).len(), 1, "held");
+    assert!(cpt::autonomy::unhold(&t.root, &t.state, "decision:send", "person:test").unwrap());
+    let label = fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap();
+    t.w(&t.root.join("company-b/.label.toml"), &label.replace("\"room\"", "\"other\""));
+    assert!(t.tick()["flows"]["sent"].to_string().contains("no longer sends to"));
+    assert_eq!(posts(&t).len(), 1, "refused");
+    t.w(&t.root.join("company-b/.label.toml"), &label);
+    // The receiver is back: the same id, once more, and it is sent.
+    fs::remove_file(t.config.join("bin/down")).unwrap();
+    let v = t.tick();
+    assert_eq!(v["flows"]["sent"][0]["attempt"], 2, "{v}");
+    assert_eq!(posts(&t), [id.clone(), id.clone()]);
+    let f = fates(&t.state, &c).unwrap().remove(&id).unwrap();
+    assert!(f.status == Status::Sent && f.resend.is_none() && f.by.unwrap().starts_with("policy:"));
+    t.tick();
+    assert_eq!(posts(&t).len(), 2, "a sent one stays sent");
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    let tries: Vec<_> = log.iter().filter(|l| l["event"] == "sending").map(|l| l["attempt"].clone()).collect();
+    assert_eq!(tries, [json!(1), json!(2)]);
+}
+
+#[test]
+fn an_envelope_posted_as_often_as_it_may_be_is_told_once_and_its_note_ends_when_the_outcome_is_recorded() {
+    let (t, c) = receiver("resend_by_id = true\n");
+    let tries = say_to_room(&t, &c, "one");
+    let old = say_to_room(&t, &c, "two");
+    t.tick();
+    let count = posts(&t).len();
+    for id in [&tries, &old] {
+        set_resend(&t, id, "next", 0);
+    }
+    set_resend(&t, &tries, "tries", 7);
+    set_resend(&t, &old, "first", cpt::clock::now_unix() - 24 * 60 * 60);
+    let notes = || {
+        let (_, out, _) = t.cpt("", &["queue"]);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        v["items"].as_array().unwrap().iter().filter(|q| q["title"].as_str().unwrap().contains("not posted again")).count()
+    };
+    t.tick();
+    assert_eq!((posts(&t).len(), notes()), (count, 2));
+    t.tick();
+    assert_eq!((posts(&t).len(), notes()), (count, 2), "told once");
+    cpt::channel::reconcile(&t.root, &t.state, &c, &tries, "m-1", "person:test", cpt::clock::now_unix()).unwrap();
+    t.tick();
+    assert_eq!(notes(), 1, "its outcome is recorded");
+}
+
+#[test]
+fn a_post_made_without_the_declaration_never_goes_again_and_taking_it_back_stops_the_rest() {
+    let (t, c) = receiver("");
+    let plain = say_to_room(&t, &c, "undeclared");
+    t.tick();
+    receiver_label(&t, "resend_by_id = true\n");
+    let declared = say_to_room(&t, &c, "declared");
+    t.tick();
+    assert_eq!(posts(&t), [plain.clone(), declared.clone()], "the first went out before its receiver was said to drop ids");
+    assert!(cpt::channel::fates(&t.state, &c).unwrap()[&plain].resend.is_none());
+    receiver_label(&t, "");
+    set_resend(&t, &declared, "next", 0);
+    t.tick();
+    receiver_label(&t, "resend_by_id = true\n");
+    t.tick();
+    assert_eq!(posts(&t).len(), 2);
 }

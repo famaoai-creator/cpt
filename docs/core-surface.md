@@ -56,7 +56,7 @@ work
 
 `cpt audit show --compartment <compartment> -n N` は対象のコンパートメントに絞ってから直近 N 件を `cpt.audit-show/1` の JSON Lines で返します。
 
-`cpt send status <envelope>` は、封筒がどうなったかを [cpt.send-status/1](../schemas/cpt.send-status-1.schema.json) の `fate.status` で返します。区画のフォルダの中で、セッションの外から呼びます。`sending` は投稿中か、投稿の結果が分からない状態で、cpt は送り直しません。
+`cpt send status <envelope>` は、封筒がどうなったかを [cpt.send-status/1](../schemas/cpt.send-status-1.schema.json) の `fate.status` で返します。区画のフォルダの中で、セッションの外から呼びます。`sending` は投稿中か、投稿の結果が分からない状態です。cpt が送り直すのは、`fate.resend` がある間だけです（ラベルの `resend_by_id`）。
 
 `cpt memory [<compartment>] [--about <text>]` はコンパートメントのエージェントが覚えているもの（記憶のノート、台本、知識）を [cpt.memory/1](../schemas/cpt.memory-1.schema.json) で返します。読むだけです。`cpt memory forget <compartment> --file <unit>... | --about <text>` は記憶の単位を忘れ（[cpt.memory-forget/1](../schemas/cpt.memory-forget-1.schema.json)）、消す前に内容のハッシュを監査ログに残します。台本とスキルは削除対象外です。`--about` で一致した保護対象は `remaining`、検索できなかった単位は `unscanned`、削除に失敗した単位は `kept` で報告します。人または `memory` の規則の操作で、そのコンパートメントのセッションが動いている間は断ります。
 

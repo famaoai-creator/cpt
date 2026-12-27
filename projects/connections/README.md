@@ -47,7 +47,7 @@ cpt-connections "$CPT" "$COMPARTMENT_DIR" status "$ENVELOPE_ID"
 
 `inspect` は本文と宛先、経路を表示し、5分間有効の指紋を返します。端末で実行する `confirm` はその指紋、現在の経路と実行ファイルのピン、由来、停止状態、封筒の状態を照合してから送信します。`exact_review` の封筒の本文は自動で質問チャンネルに転送されません。
 
-接続先は送信時の `delivery_id` を受付側の記録に保存し、応答で `id` を返します。送信後の応答が途絶えた場合、封筒は `sending` のままです。接続先の受付記録で `delivery_id` を照合できた場合に、端末で `reconcile <envelope-id> <receipt-id>` を実行すると、送信リクエストを発行せずに確認した受領 ID を監査に記録します。CPT の既存の配信経路も、実行後の通信エラーからは自動で再試行しません。
+接続先は送信時の `delivery_id` を受付側の記録に保存し、応答で `id` を返します。送信後の応答が途絶えた場合、封筒は `sending` のままです。接続先の受付記録で `delivery_id` を照合できた場合に、端末で `reconcile <envelope-id> <receipt-id>` を実行すると、送信リクエストを発行せずに確認した受領 ID を監査に記録します。`exact_review` の封筒は自動で送り直しません。
 
 ## 受理済み Work の成果物を送る
 
