@@ -4,12 +4,12 @@ Code: src/main.rs `cpt mcp grant`, `cpt mcp revoke`, external_revoker; src/auton
   (an external rule's required `what = ["revoke"]`); src/autonomy/matching.rs matches;
   src/cli/decide.rs person_or_rule
 Property: a program outside sessions may use only a live, valid external rule that matches the
-  grant's compartment and, when the rule names `to`, the one destination of one named grant;
+  grant's managed tree and compartment and, when the rule names `to`, the one destination of one named grant;
   a destination-scoped rule never authorizes compartment-wide revocation; shadow rules,
   invalid external rules, sessions and processes carrying an external grant execute nothing;
   a Cedar permit never becomes an external rule, whether it names external or is unconstrained;
   grant issuance and `revoke --all` remain the person's even with a matching wildcard rule
-Result: holds in all 896 combinations of caller, operation, rule shape, compartment scope and
+Result: holds in all 1792 combinations of caller, operation, rule shape, compartment scope and
   destination scope. Variants that drop the loader's shape check, the session/external-grant
   boundary, the operation boundary, destination matching, or the live/shadow distinction each
   give a counterexample
@@ -37,6 +37,8 @@ def outcome(
     compartment_matches,
     destination_scoped,
     destination_matches,
+    same_tree,
+    tree_check=True,
     loader_check=True,
     outer_boundary=True,
     operation_boundary=True,
@@ -56,7 +58,7 @@ def outcome(
     valid = rule in ("live-valid", "shadow-valid") or (not loader_check and rule in ("live-extra-what", "live-no-what", "cedar-explicit", "cedar-broad"))
     if not valid or rule == "none":
         return "refused"
-    if not compartment_matches:
+    if not compartment_matches or (tree_check and not same_tree):
         return "refused"
     if destination_check and destination_scoped and (operation == "revoke-compartment" or not destination_matches):
         return "refused"
@@ -67,13 +69,13 @@ def outcome(
 
 def check(**variant):
     total = 0
-    for caller, operation, rule, compartment_matches, destination_scoped, destination_matches in itertools.product(
-        CALLERS, OPERATIONS, RULES, (False, True), (False, True), (False, True)
+    for caller, operation, rule, compartment_matches, destination_scoped, destination_matches, same_tree in itertools.product(
+        CALLERS, OPERATIONS, RULES, (False, True), (False, True), (False, True), (False, True)
     ):
         total += 1
-        by = outcome(caller, operation, rule, compartment_matches, destination_scoped, destination_matches, **variant)
+        by = outcome(caller, operation, rule, compartment_matches, destination_scoped, destination_matches, same_tree, **variant)
         case = (
-            f"caller={caller} operation={operation} rule={rule} compartment_matches={compartment_matches} "
+            f"same_tree={same_tree} caller={caller} operation={operation} rule={rule} compartment_matches={compartment_matches} "
             f"destination_scoped={destination_scoped} destination_matches={destination_matches}"
         )
         if by == "rule":
@@ -83,6 +85,8 @@ def check(**variant):
                 return total, f"a rule decided issuance or bulk revocation: {case}"
             if rule != "live-valid":
                 return total, f"a rule that was not live and valid decided: {case}"
+            if not same_tree:
+                return total, f"a rule revoked in another tree: {case}"
             if not compartment_matches:
                 return total, f"a rule outside its compartment decided: {case}"
             if destination_scoped and (operation == "revoke-compartment" or not destination_matches):
@@ -112,6 +116,7 @@ if __name__ == "__main__":
     ok &= report("broken: external rules of any shape load (expect a counterexample)", check(loader_check=False), True)
     ok &= report("broken: sessions and external grants may use the rule (expect a counterexample)", check(outer_boundary=False), True)
     ok &= report("broken: issuance and --all consult the rule (expect a counterexample)", check(operation_boundary=False), True)
+    ok &= report("broken: managed tree ignored (expect a counterexample)", check(tree_check=False), True)
     ok &= report("broken: destination scope ignored (expect a counterexample)", check(destination_check=False), True)
     ok &= report("broken: a shadow rule executes (expect a counterexample)", check(live_required=False), True)
     sys.exit(0 if ok else 1)

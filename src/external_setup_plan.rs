@@ -334,7 +334,17 @@ pub fn execute(prepared: &Prepared, by: &str, proposal: Option<&str>) -> Result<
             }
         };
         let Some(at) = &place else { return Ok((grant_file, None)) };
-        let done = installed.insert(crate::external_setup::install_mcp(at, &prepared.compartment, &prepared.exe.to_string_lossy(), &prepared.mcp_args, &env)?);
+        // Only a reviewed proposal pins the entire config. Independent direct
+        // installs merge their entries under the existing edit lock.
+        let planned = proposal.map(|_| prepared.planned.as_ref().ok_or("missing client configuration snapshot")).transpose()?;
+        let done = installed.insert(crate::external_setup::install_mcp(
+            at,
+            &prepared.compartment,
+            planned,
+            &prepared.exe.to_string_lossy(),
+            &prepared.mcp_args,
+            &env,
+        )?);
         let skill = if req.install_skill { Some(crate::external_setup::install_skill(at.spec, at.host, state, req.force, false)?) } else { None };
         let mut event = json!({
             "tool": "cpt mcp",

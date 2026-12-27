@@ -1478,8 +1478,13 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let state = state_folder()?;
             let id = cpt::CompartmentId::new(c)?;
             let subject = format!("external-mcp-compartment:{id}");
-            let by = external_revoker("cpt mcp revoke --compartment", id.as_str(), &subject, None, env_session.as_deref(), &cwd)?;
-            let ids = cpt::external::revoke_matching(find_root(&cwd).as_deref(), &state, Some(&id), &by)?;
+            let root = find_root(&cwd);
+            let (by, delegated) = external_revoker("cpt mcp revoke --compartment", id.as_str(), &subject, None, env_session.as_deref(), root.as_deref())?;
+            let ids = if delegated {
+                cpt::external::revoke_compartment_in_tree(root.as_deref().ok_or("missing managed tree")?, &state, &id, &by)?
+            } else {
+                cpt::external::revoke_matching(root.as_deref(), &state, Some(&id), &by)?
+            };
             print_json(
                 "cpt.mcp-revoke/1",
                 &json!({ "grant": format!("compartment:{id}"), "revoked": !ids.is_empty(), "revoked_count": ids.len(), "revoked_ids": ids }),
@@ -1492,8 +1497,14 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let compartment = stored.as_ref().map(|g| g.compartment.to_string()).unwrap_or_else(|| "*".to_owned());
             let destination = stored.as_ref().map(|g| g.destination.clone());
             let subject = format!("external-mcp-grant:{id}");
-            let by = external_revoker("cpt mcp revoke", &compartment, &subject, destination.as_deref(), env_session.as_deref(), &cwd)?;
-            let gone = cpt::external::revoke(find_root(&cwd).as_deref(), &state, id, &by)?;
+            let root = find_root(&cwd);
+            let by = if stored.as_ref().is_some_and(|g| root.as_ref().and_then(|r| r.canonicalize().ok()).as_ref() != Some(&g.root)) {
+                people_only("cpt mcp revoke outside the grant's managed tree", env_session.as_deref())?;
+                cpt::work::actor(true, None)
+            } else {
+                external_revoker("cpt mcp revoke", &compartment, &subject, destination.as_deref(), env_session.as_deref(), root.as_deref())?.0
+            };
+            let gone = cpt::external::revoke(root.as_deref(), &state, id, &by)?;
             print_json("cpt.mcp-revoke/1", &json!({ "grant": id, "revoked": gone }));
             Ok(ExitCode::SUCCESS)
         }
@@ -1728,15 +1739,17 @@ fn external_revoker(
     subject: &str,
     destination: Option<&str>,
     env_session: Option<&str>,
-    cwd: &Path,
-) -> Result<String, CptError> {
+    root: Option<&Path>,
+) -> Result<(String, bool), CptError> {
     if cpt::external::has_env() {
         return Err(CptError::people_only(format!("{what} is not for an external MCP grant")));
     }
-    let root = find_root(cwd).unwrap_or_else(|| cwd.to_path_buf());
+    let Some(root) = root else {
+        people_only(what, env_session)?;
+        return Ok((cpt::work::actor(true, None), false));
+    };
     let a = cpt::autonomy::Ask { decision: "external", compartment, subject, what: "revoke", to: destination, ..Default::default() };
-    let (by, _) = person_or_rule(what, &a, env_session, &root, None)?;
-    Ok(by)
+    person_or_rule(what, &a, env_session, root, None)
 }
 
 /// A non-executing preview or proposal an operator program may run: outside every session,

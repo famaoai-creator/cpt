@@ -28,6 +28,10 @@ pub fn input_schema() -> serde_json::Value {
 /// Validate the requested setup without issuing anything, store it as a proposal, and put it
 /// in the person's queue. The answer deliberately names no secret: none exists yet.
 pub fn propose(root: &Path, state: &Path, config: Option<&Path>, compartment: &CompartmentId, actor: &str, args: &Value) -> Result<String, String> {
+    let fields = input_schema();
+    if args.as_object().ok_or("expected MCP setup arguments")?.keys().any(|k| fields.get(k).is_none()) {
+        return Err("unknown MCP setup argument; check the tool schema".into());
+    }
     let s = |k: &str| -> Result<&str, String> {
         match args.get(k) {
             Some(Value::String(v)) if !v.is_empty() => Ok(v.as_str()),
@@ -38,7 +42,7 @@ pub fn propose(root: &Path, state: &Path, config: Option<&Path>, compartment: &C
     };
     let opt = |k: &str| -> Result<Option<&str>, String> {
         match args.get(k) {
-            None | Some(Value::Null) => Ok(None),
+            None => Ok(None),
             Some(Value::String(v)) if !v.is_empty() => Ok(Some(v.as_str())),
             Some(Value::String(_)) => Err(format!("{k} must not be empty")),
             Some(_) => Err(format!("{k} must be text")),
@@ -46,7 +50,7 @@ pub fn propose(root: &Path, state: &Path, config: Option<&Path>, compartment: &C
     };
     let flag = |k: &str| -> Result<bool, String> {
         match args.get(k) {
-            None | Some(Value::Null) => Ok(false),
+            None => Ok(false),
             Some(Value::Bool(v)) => Ok(*v),
             Some(_) => Err(format!("{k} must be true or false")),
         }

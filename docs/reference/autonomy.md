@@ -178,7 +178,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | move | `cpt matter move <c>/<id> --to <状態>` | `what`（行き先の状態）。宣言の人の辺（`cause = { person = true }`）だけ |
   | decisions | `cpt decisions decide/confirm/reopen/withdraw/correct` | `what`（記録の種類：`decided`、`confirmed`、`reopened`、`withdrawn`、`corrected`） |
   | console | `cpt console revoke <id>` | `what = ["revoke"]`。許可を与える `cpt console grant` は人だけ |
-  | external | `cpt mcp revoke <id>`、`cpt mcp revoke --compartment <c>` | `what = ["revoke"]`（必須）。`to` に外部送信先（destination）を書くと、その宛先の grant だけ。発行（`cpt mcp grant`）と `revoke --all` は人だけ。Cedar の permit には書けません（TOML に書きます。Cedar の forbid は使えます） |
+  | external | `cpt mcp revoke <id>`、`cpt mcp revoke --compartment <c>` | `what = ["revoke"]`（必須）。委任した取り消しは現在の管理ツリーの grant に限ります。別ツリーで同名の区画が状態ディレクトリを共用していても対象に含めません。`to` に外部送信先（destination）を書くと、その宛先の grant だけ。発行（`cpt mcp grant`）と `revoke --all` は人だけ。Cedar の permit には書けません（TOML に書きます。Cedar の forbid は使えます） |
   | publish | `cpt kit publish <dir> --to <索引>` | `what`（必須。公開してよい索引）。公開は取り返せない開示なので、索引を名指ししない規則は決めません。`compartment` は `"*"`。この版では鍵は使えません（成果物は機械の置き場にあり、鍵の読むコンパートメントの中に無いため。鍵を名指す規則は委任できず、人が決めます） |
   | update | `cpt update run <名>`、`cpt kit upgrade <名>` | `what`（必須。入れてよい更新の名前、または更新してよいキットの名前）。`decision` だけの規則は何も委任しません。キットの更新では、判断は何も運ばれる前に、索引の答えたハッシュを名指して行われます |
 

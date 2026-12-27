@@ -90,6 +90,16 @@ pub struct Planned {
     pub sha256: Option<String>,
 }
 
+impl Planned {
+    // Repeat under the writer lock, including every retry after an external edit.
+    fn check(&self, file: &Path, text: Option<&str>) -> Result<(), String> {
+        if file != self.path || text.map(|s| crate::audit::sha256_hex(s.as_bytes())) != self.sha256 {
+            return Err("client config changed before installation; review a fresh MCP setup".into());
+        }
+        Ok(())
+    }
+}
+
 /// A written entry, with what [`undo_mcp`] needs to take it back.
 #[derive(Debug, Clone)]
 pub struct Installed {
@@ -517,7 +527,7 @@ impl Place<'_> {
             return Err(format!("{}: '{name}' is a server cpt did not write; choose another name with --server-name", path.display()));
         }
         let grant = entry_grant(self.state, &entry);
-        if let Some(live) = crate::external::list(self.state).into_iter().find(|g| Some(&g.id) == grant.as_ref()) {
+        if let Some(live) = grant.as_deref().and_then(|id| crate::external::stored(self.state, id)).filter(|g| g.expires > crate::external::now()) {
             if &live.compartment != compartment {
                 return Err(format!(
                     "{}: '{name}' connects compartment '{}' (grant {}); choose another name with --server-name, or remove it first: cpt mcp uninstall {}",
@@ -593,11 +603,15 @@ fn run_owner_cli(owner_bin: &Path, args: &[String], what: &str) -> Result<(), St
 
 /// Have the client's own program add the entry `new`. `None`: there is no such program, or an
 /// entry is there already, which those programs refuse to change (and which has settings to keep).
-fn install_by_owner(at: &Place, target: &McpTarget, file: &Path, new: &Value) -> Result<Option<Installed>, String> {
+fn install_by_owner(at: &Place, target: &McpTarget, file: &Path, new: &Value, planned: Option<&Planned>) -> Result<Option<Installed>, String> {
     let Some((cli, bin)) = at.owner(target) else { return Ok(None) };
     let entry = || Config::parse(target.format, file, &read_config(file)?.unwrap_or_default())?.entry(target.key_path, at.server_name, file);
     let lock = locked(at.state)?;
-    if entry()?.is_some() {
+    let before = read_config(file)?;
+    if let Some(plan) = planned {
+        plan.check(file, before.as_deref())?;
+    }
+    if Config::parse(target.format, file, before.as_deref().unwrap_or_default())?.entry(target.key_path, at.server_name, file)?.is_some() {
         return Ok(None);
     }
     // `written` is unknown: undoing takes the entry out.
@@ -619,7 +633,14 @@ fn install_by_owner(at: &Place, target: &McpTarget, file: &Path, new: &Value) ->
 /// Write or update the server entry, keeping everything else in the config, the settings a
 /// person added to the entry included. A new entry is left to the client's own program where it
 /// has one, but never with a token, which others could read among its arguments.
-pub fn install_mcp(at: &Place, compartment: &CompartmentId, command: &str, args: &[String], env: &BTreeMap<String, String>) -> Result<Installed, String> {
+pub fn install_mcp(
+    at: &Place,
+    compartment: &CompartmentId,
+    planned: Option<&Planned>,
+    command: &str,
+    args: &[String],
+    env: &BTreeMap<String, String>,
+) -> Result<Installed, String> {
     let (target, path) = at.target()?;
     let file = real_file(&path)?;
     if file != path && env.contains_key(crate::external::ENV) {
@@ -631,12 +652,15 @@ pub fn install_mcp(at: &Place, compartment: &CompartmentId, command: &str, args:
     }
     let new = target.shape.format_json(command, args, env);
     if !env.contains_key(crate::external::ENV) {
-        if let Some(done) = install_by_owner(at, &target, &file, &new)? {
+        if let Some(done) = install_by_owner(at, &target, &file, &new, planned)? {
             return Ok(done);
         }
     }
     let new = new.as_object().ok_or("the entry is not an object")?;
     edit_config(at.state, &file, |before| {
+        if let Some(plan) = planned {
+            plan.check(&file, before)?;
+        }
         let mut config = Config::parse(target.format, &file, before.unwrap_or_default())?;
         let replaces = at.replaces(&config, &target, &file, compartment)?;
         config.set(target.key_path, at.server_name, new, &file)?;

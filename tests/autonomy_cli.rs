@@ -856,6 +856,36 @@ fn a_console_rule_ends_a_grant_and_grants_none() {
 }
 
 #[test]
+fn delegated_revocation_stays_in_the_deciding_tree_with_shared_state() {
+    let t = T::new();
+    let other = T::new();
+    let c = cpt::CompartmentId::new("company-b").unwrap();
+    let issue = |root: &Path| cpt::external::grant(root, &t.state, &c, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap().0;
+    let local = issue(&t.root);
+    let foreign = issue(&other.root);
+    // A mismatched record must never select another grant's token for cleanup.
+    let mut mismatched = serde_json::to_value(&local).unwrap();
+    mismatched["id"] = serde_json::json!(foreign.id);
+    let stray = t.state.join("external-grants/e-deadbeef.json");
+    t.w(&stray, &mismatched.to_string());
+    t.policy(
+        r#"[[rule]]
+decision = "external"
+compartment = "company-b"
+what = ["revoke"]
+mode = "live"
+"#,
+    );
+    let (ok, _, err) = t.cpt(&["mcp", "revoke", &foreign.id]);
+    assert!(!ok && err.contains("managed tree"), "{err}");
+    let (ok, out, err) = t.cpt(&["mcp", "revoke", "--compartment", "company-b"]);
+    assert!(ok, "{err}");
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&out).unwrap()["revoked_ids"], serde_json::json!([local.id]));
+    assert!(cpt::external::stored(&t.state, &foreign.id).is_some());
+    assert!(stray.exists());
+}
+
+#[test]
 fn an_external_rule_revokes_only_the_grants_it_scopes_and_never_issues_or_revokes_all() {
     let t = T::new();
     let c = cpt::CompartmentId::new("company-b").unwrap();

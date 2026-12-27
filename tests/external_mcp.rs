@@ -1120,6 +1120,34 @@ fn dry_run_previews_do_not_need_a_person_but_sessions_and_external_grants_do_not
 
 #[cfg(unix)]
 #[test]
+fn setup_preview_is_read_only_and_install_rejects_a_concurrent_edit() {
+    use cpt::external_setup::{host_paths_for, install_mcp, validate_mcp_target, Place};
+    let t = setup_tree();
+    let home = t.base.join("setup-race");
+    let host = host_paths_for(home, Default::default());
+    let spec = cpt_adapter::external_clients::find_client("agy").unwrap();
+    let at = Place { spec, host: &host, state: &t.state, server_name: "cpt", path_env: None };
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let absent = validate_mcp_target(&at, &dev).unwrap();
+    let (mut expired, _) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:test").unwrap();
+    expired.expires = 0;
+    let record = t.state.join(format!("external-grants/{}.json", expired.id));
+    fs::write(&record, serde_json::to_vec(&expired).unwrap()).unwrap();
+    fs::create_dir_all(absent.path.parent().unwrap()).unwrap();
+    let config = r#"{"mcpServers":{"cpt":{"command":"cpt","args":["mcp","--external"]}}}"#;
+    fs::write(&absent.path, config).unwrap();
+    let existing = validate_mcp_target(&at, &dev).unwrap();
+    assert!(record.exists(), "validation must not prune unrelated grants");
+    for (plan, fresh) in [(&absent, config), (&existing, "{}")] {
+        fs::write(&plan.path, fresh).unwrap();
+        let err = install_mcp(&at, &dev, Some(plan), "cpt", &[], &Default::default()).unwrap_err();
+        assert!(err.contains("config changed"), "{err}");
+        assert_eq!(fs::read_to_string(&plan.path).unwrap(), fresh);
+    }
+}
+
+#[cfg(unix)]
+#[test]
 fn a_failed_mcp_proposal_application_rolls_back_and_can_be_answered_again() {
     let t = setup_tree();
     let home = t.base.join("mock-home-proposal-rollback");
@@ -3272,6 +3300,11 @@ fn review_regressions_profile_consistency_input_validation_and_briefing_isolatio
     // silently taking defaults.
     let base = json!({ "destination": "agy", "client": "agy", "why": "typed input" });
     for (key, bad, want) in [
+        ("profiel", json!("read"), "unknown MCP setup argument"),
+        ("mode", Value::Null, "mode must be text"),
+        ("role", Value::Null, "role must be text"),
+        ("profile", Value::Null, "profile must be text"),
+        ("force", Value::Null, "force must be true or false"),
         ("destination", json!(1), "destination must be text"),
         ("mode", json!(1), "mode must be text"),
         ("mode", json!(""), "mode must not be empty"),
