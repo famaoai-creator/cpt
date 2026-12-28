@@ -3,7 +3,7 @@
 //!
 //! Two bridges share one server and one grant:
 //! * **Bridge 2 (scoped tools)**: `read`, `listen`, `list`, `search`, `inspect`,
-//!   `definitions`, `kit_overview`, `knowledge_health`, `decisions`, `raise_issue`, `propose_decision`,
+//!   `definitions`, `kit_overview`, `knowledge_health`, `decisions`, `waiting`, `raise_issue`, `propose_decision`,
 //!   `work_*` (including `work_write` and `work_handoff_preview`), `connector_read`, `connector_close` and `act_request`. Every returned payload is treated as egress to
 //!   `grant.destination` and checked against the compartment label, optional role, and all
 //!   carried origin owners before it leaves cpt.
@@ -24,6 +24,7 @@ mod files;
 mod handoff;
 mod knowledge_actions;
 mod proposals;
+mod waiting;
 mod work_actions;
 mod write;
 use super::{inspect_bytes, pretty};
@@ -424,6 +425,7 @@ impl ExternalServer {
             | "connector_close"
             | "act_request"
             | "agenda"
+            | "waiting"
             | "send" => {
                 if !live.grant.mode.allows_tools() {
                     live.recovery.set(Recovery::Mode);
@@ -494,6 +496,7 @@ impl ExternalServer {
                     }
                     "connector_read" | "act_request" => self.connector(live, name, a, lease),
                     "agenda" => self.agenda(live, a),
+                    "waiting" => return self.waiting(live, a),
                     "send" => self.send(live, a),
                     _ => unreachable!(),
                 }
