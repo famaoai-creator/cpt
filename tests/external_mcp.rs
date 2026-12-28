@@ -3399,17 +3399,21 @@ fn waiting_shows_this_compartments_questions_and_stalled_loops_and_withholds_und
         fs::write(t.state.join("loops").join(format!("{name}.json")), record.to_string()).unwrap();
     }
 
+    // cpt's own note about the stalled loop quotes its error.
+    assert_eq!(cpt::loops::inform_stalled(&t.state, &t.config, cpt::clock::now_unix()).unwrap().len(), 2);
+
     let (ok, text) = call(&s, "waiting", json!({}));
     assert!(ok, "{text}");
     for hidden in ["DRAFT-WORDS", "CARRIED-WORDS", "OTHER-WORDS", "ERROR-WORDS", "elsewhere", "open-co"] {
         assert!(!text.contains(hidden), "{hidden}: {text}");
     }
     let v: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(v["open_count"], 4, "{v}");
+    assert_eq!(v["open_count"], 5, "{v}");
     let of = |decision: &str| v["questions"].as_array().unwrap().iter().filter(|q| q["decision"] == decision).cloned().collect::<Vec<_>>();
     assert!(of("accept")[0]["text"].as_str().unwrap().contains("check the totals"), "{v}");
     assert_eq!(of("accept")[0]["details"], json!({ "tool": "resume", "arguments": { "id": wid } }));
     assert!(of("send")[0]["text_withheld"].is_string() && of("send")[0].get("text").is_none(), "{v}");
+    assert!(of("inform")[0]["text_withheld"].as_str().unwrap().contains("note") && of("inform")[0].get("text").is_none(), "{v}");
     let answers = of("answer");
     assert_eq!((answers[0]["text"].as_str(), answers[0]["since"].as_i64()), (Some("which format?"), Some(5)), "the oldest first");
     assert!(answers[1]["text_withheld"].as_str().unwrap().contains("another compartment"), "{v}");
@@ -3419,13 +3423,13 @@ fn waiting_shows_this_compartments_questions_and_stalled_loops_and_withholds_und
     let page = work_reply(&s, "waiting", json!({ "limit": 3 }));
     assert_eq!((page["questions"].as_array().unwrap().len(), &page["next_offset"]), (3, &json!(3)));
     let last = work_reply(&s, "waiting", json!({ "limit": 3, "offset": 3 }));
-    assert_eq!((last["questions"].as_array().unwrap().len(), &last["next_offset"]), (1, &Value::Null));
+    assert_eq!((last["questions"].as_array().unwrap().len(), &last["next_offset"]), (2, &Value::Null));
     for bad in [json!({ "limit": 0 }), json!({ "limit": 51 }), json!({ "offset": -1 })] {
         assert!(!call(&s, "waiting", bad).0);
     }
 
     // Reading it answers nothing, and an unreadable queue names no path.
-    assert_eq!(work_reply(&s, "waiting", json!({}))["open_count"], 4);
+    assert_eq!(work_reply(&s, "waiting", json!({}))["open_count"], 5);
     fs::write(t.state.join("queue/queue.json"), "{ broken").unwrap();
     let (ok, text) = call(&s, "waiting", json!({}));
     assert!(!ok && text.contains("cpt queue") && !text.contains(t.state.to_str().unwrap()), "{text}");

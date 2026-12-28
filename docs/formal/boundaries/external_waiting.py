@@ -5,12 +5,14 @@ profile, phase) and `require_egress`; src/loops.rs `stalled_word`; src/queue.rs 
 Property: W1 a question's text leaves only for a live grant whose mode, profile and phase
   allow the tool, to a destination the compartment allows, and only when the question is of
   the grant's compartment, carries nothing of another, and is of a kind that holds nothing the
-  person has yet to let out or in; W2 that a question or a stalled loop exists is told only
-  under the same grant, destination and compartment; W3 a loop's own error text never leaves;
+  person has yet to let out or in and quotes no error, path or file; W2 that a question or a stalled loop exists is told only
+  under the same grant, destination and compartment; W3 a loop's own error text never leaves,
+  neither with the stalled loop nor in cpt's note (`inform`) about it;
   W4 a question that waits is never dropped silently: the grant that may read is told it
   exists, with its text or that the text is withheld
 Result: holds in all 4096 combinations. Dropping the compartment check, the carried check, the
-  list of kinds or the destination check, telling a kind nobody listed, quoting a loop's error,
+  list of kinds or the destination check, telling a kind nobody listed, telling notes (the code
+before: an end-to-end run read a loop's error in one), quoting a loop's error,
   or leaving out what is withheld each gives a counterexample.
 
 One question (or one stalled loop) and one call. The kinds are the ones `text` lists, those it
@@ -20,9 +22,10 @@ the queue's own concurrency (docs/formal/work/e11_queue_sync.py).
 import sys
 from itertools import product
 
-LISTED = ("accept", "answer", "inform")
+LISTED = ("accept", "answer")
+NOTE = "inform"   # free text of cpt's own: it may quote an error, a path or a file
 UNDECIDED = ("send", "act", "filter")   # their text waits to be let out or in
-KINDS = LISTED + UNDECIDED + ("proposal", "later")
+KINDS = LISTED + UNDECIDED + (NOTE, "proposal", "later")
 GATES = ("grant", "mode", "profile", "phase", "destination")
 
 
@@ -34,14 +37,16 @@ def answer(call, item, broken=None):
         return set()
     if item["loop"]:
         return {"exists", "error"} if broken == "loop_error" else {"exists"}
-    listed = item["kind"] in LISTED or broken == "kinds" or (broken == "new_kind" and item["kind"] not in UNDECIDED)
+    listed = item["kind"] in LISTED or broken == "kinds" or (broken == "new_kind" and item["kind"] not in UNDECIDED) or (broken == "notes" and item["kind"] == NOTE)
     if listed and (not item["carries"] or broken == "carries"):
-        return {"exists", "text"}
+        return {"exists", "text"} | ({"error"} if item["kind"] == NOTE else set())
     return set() if broken == "silent" else {"exists", "withheld"}
 
 
 def violation(call, item, out):
     may = all(call.values()) and item["own"]
+    if "error" in out and may and not item["carries"]:
+        return "W3"
     if "text" in out and not (may and not item["carries"] and item["kind"] in LISTED):
         return "W1"
     if out and not may:
@@ -69,7 +74,7 @@ if __name__ == "__main__":
     n, found = check()
     print(f"as implemented: {found or 'W1-W4 hold'} in {n} combinations")
     ok = found is None
-    for broken, expect in [("compartment", "W"), ("carries", "W1"), ("kinds", "W1"), ("new_kind", "W1"),
+    for broken, expect in [("compartment", "W"), ("carries", "W1"), ("kinds", "W1"), ("new_kind", "W"), ("notes", "W3"),
                            ("destination", "W"), ("loop_error", "W3"), ("silent", "W4")]:
         found = check(broken)[1]
         print(f"broken ({broken}): {found}")
