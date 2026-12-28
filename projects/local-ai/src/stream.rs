@@ -15,6 +15,7 @@ struct Progress {
     frames: u64,
     utterance: u64,
     last_seq: Option<u64>,
+    pending_caption: bool,
     terminal: Option<Value>,
 }
 
@@ -26,6 +27,9 @@ impl Progress {
             return Err(INVALID);
         }
         if op == "listen" && body["end"] == true {
+            if self.pending_caption {
+                return Err(INVALID);
+            }
             self.terminal = Some(frame);
             return Ok(None);
         }
@@ -51,6 +55,7 @@ impl Progress {
                 return Err(INVALID);
             }
             self.last_seq = Some(seq);
+            self.pending_caption = !done;
             if done {
                 self.utterance += 1;
             }
@@ -164,6 +169,18 @@ pub(super) fn run(command: Command, op: &str, prompt: Option<Vec<u8>>) -> Result
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn a_clean_end_requires_no_unfinished_caption() {
+        let end = json!({"result":{"end":true}});
+        let mut silence = Progress::default();
+        assert!(silence.check("listen", end.clone()).unwrap().is_none());
+        let mut state = Progress::default();
+        let caption = |seq, done| json!({"result":{"seq":seq,"utterance":0,"final":done,"startMs":0,"endMs":100}});
+        assert!(state.check("listen", caption(0, false)).is_ok());
+        assert_eq!(state.check("listen", end.clone()), Err(INVALID));
+        assert!(state.check("listen", caption(1, true)).is_ok());
+        assert!(state.check("listen", end).unwrap().is_none());
+    }
     #[test]
     fn no_reordered_partial_or_duplicate_final() {
         let mut state = Progress::default();

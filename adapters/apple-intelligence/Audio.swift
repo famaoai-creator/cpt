@@ -70,6 +70,7 @@ func listen(language: String, framed: Bool = false) async throws {
     async let drain: Void = {
         var events = 0
         var utterance = 0
+        var pending = false
         for try await item in transcriber.results {
             events += 1
             let start = item.range.start.seconds
@@ -83,9 +84,11 @@ func listen(language: String, framed: Bool = false) async throws {
                     try emit(Caption(seq: events - 1, utterance: utterance, startMs: Int(start * 1000),
                                      endMs: Int(end * 1000), text: text, final: item.isFinal))
                 }
+                pending = !item.isFinal
                 if item.isFinal { utterance += 1 }
             }
         }
+        guard !pending else { throw Failure.invalidResult }
     }()
     do {
         _ = try await analyzer.analyzeSequence(stream)

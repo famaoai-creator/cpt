@@ -23,9 +23,13 @@ fn main(){
     std::io::stdin().take(65537).read_to_end(&mut input).unwrap();
     if args[2]=="capabilities" {
         assert!(input.is_empty());
+        if mode=="ambiguous"{
+            println!(r#"{{"schema":"cpt.ai-capabilities/1","execution":"remote","execution":"local","language":"ja","capabilities":{{"generate":"available"}}}}"#);
+            return;
+        }
         let execution=if mode=="remote" {"remote"} else {"local"};
         let state=if mode=="disabled" {"disabled"} else {"available"};
-        println!(r#"{{"schema":"cpt.ai-capabilities/1","execution":"{execution}","language":"ja","capabilities":{{"generate":"{state}","stream":"{state}"}}}}"#);
+        println!(r#"{{"schema":"cpt.ai-capabilities/1","execution":"{execution}","language":"ja","capabilities":{{"generate":"{state}","stream":"{state}","listen":"{state}","search":"{state}"}}}}"#);
         return;
     }
     fs::write(exe.with_extension("called"),b"1").unwrap();
@@ -34,7 +38,12 @@ fn main(){
     if mode=="fail"{eprintln!("PRIVATE");std::process::exit(1);}
     if mode=="large"{println!("{}","X".repeat(32769));return;}
     if mode=="wrong"{println!("{{}}");return;}
-    if args[2]=="stream"{
+    if args[2]=="listen"{
+        if mode=="unfinished"{
+            println!(r#"{{"schema":"cpt.ai-result/1","operation":"listen","result":{{"seq":0,"utterance":0,"startMs":0,"endMs":20,"final":false,"text":"ok"}}}}"#);
+        }
+        println!(r#"{{"schema":"cpt.ai-result/1","operation":"listen","result":{{"end":true}}}}"#);
+    }else if args[2]=="stream"{
         println!(r#"{{"schema":"cpt.ai-result/1","operation":"stream","result":{{"text":"ok","final":true}}}}"#);
         if mode=="late"{std::process::exit(1);}
     }else{
@@ -49,21 +58,33 @@ with tempfile.TemporaryDirectory() as folder:
     exe = root / ("local" + suffix)
     subprocess.run(["rustc", "--edition=2021", src, "-o", exe], cwd=root, timeout=60, check=True)
 
-    def run(op, modes, success):
+    def run(op, modes, success, payload=b"PRIVATE"):
         programs = []
         for mode in modes:
             path = root / (mode + suffix)
             if not path.exists():
                 shutil.copy(exe, path)
             programs.append(path)
-        proc = subprocess.run([client, op, "ja", *programs], input=b"PRIVATE", capture_output=True, timeout=20)
+        proc = subprocess.run([client, op, "ja", *programs], input=payload, capture_output=True, timeout=20)
         assert b"PRIVATE" not in proc.stdout + proc.stderr
         assert (proc.returncode == 0) == success, proc.stderr
-        if success:
+        if op == "listen":
+            result = json.loads(proc.stdout)["result"]
+            if success:
+                assert result == {"end": True}
+            else:
+                assert result["final"] is False and "end" not in result
+                assert json.loads(proc.stderr)["schema"] == "cpt.error/1"
+        elif success:
             assert json.loads(proc.stdout)["result"]["text"] == "ok"
         else:
             assert not proc.stdout and json.loads(proc.stderr)["schema"] == "cpt.error/1"
 
+    run("generate", ["ambiguous"], False)
+    assert not (root / "ambiguous.called").exists()
+    run("search", ["local"], False, b'{"query":" ","query":"ok","documents":[{"id":"a","text":"ok"}]}')
+    run("listen", ["unfinished", "local"], False, b"12")
+    run("listen", ["silence"], True, b"12")
     run("generate", ["remote", "disabled"], False)
     for mode in ("large", "wrong", "fail"):
         run("generate", [mode, "local"], False)

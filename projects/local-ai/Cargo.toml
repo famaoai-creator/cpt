@@ -6,5 +6,6 @@ publish = false
 
 [dependencies]
 cpt-client = { path = "../../crates/cpt-client" }
+serde = "1"
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "process", "io-std", "io-util", "time", "macros", "signal", "sync"] }

@@ -11,6 +11,7 @@ use std::{
 };
 
 mod stream;
+mod wire;
 
 const ABI: &str = "cpt.ai-worker/1";
 const MEETING: &str = "cpt.meeting-summary/1";
@@ -41,7 +42,7 @@ fn call(cmd: &mut Command, data: Option<Vec<u8>>, seconds: u64, stdout: u64) -> 
 }
 
 fn capabilities(data: &[u8], lang: &str) -> Result<Value> {
-    let v: Value = serde_json::from_slice(data).map_err(|_| INVALID)?;
+    let v: Value = wire::parse(data).map_err(|_| INVALID)?;
     if v["schema"] != "cpt.ai-capabilities/1"
         || v["execution"] != "local"
         || v["language"] != lang
@@ -88,7 +89,7 @@ fn input(op: &str, data: &[u8]) -> Result<Value> {
     }
     match op {
         "search" | "rerank" | "ask" | "extract" => {
-            let request: Value = serde_json::from_slice(data).map_err(|_| BAD)?;
+            let request: Value = wire::parse(data).map_err(|_| BAD)?;
             let extraction = op == "extract";
             let key = if extraction { "excerpts" } else { "documents" };
             let rows = request[key].as_array().ok_or(BAD)?;
@@ -118,9 +119,9 @@ fn input(op: &str, data: &[u8]) -> Result<Value> {
 }
 
 fn reply(op: &str, data: &[u8], request: &Value) -> Result<Value> {
-    let v: Value = serde_json::from_slice(data).map_err(|_| INVALID)?;
+    let v: Value = wire::parse(data).map_err(|_| INVALID)?;
     let r = &v["result"];
-    if v["schema"] != "cpt.ai-result/1" || v["operation"] != op || !r.is_object() {
+    if !only(&v, &["schema", "operation", "result"]) || v["schema"] != "cpt.ai-result/1" || v["operation"] != op || !r.is_object() {
         return Err(INVALID);
     }
     if op == "listen" && *r == json!({"end":true}) {
@@ -240,7 +241,7 @@ fn run() -> Result<()> {
     }
     let mut data = read_request(limit)?;
     if meeting {
-        let envelope: Value = serde_json::from_slice(&data).map_err(|_| BAD)?;
+        let envelope: Value = wire::parse(&data).map_err(|_| BAD)?;
         data = envelope["text"].as_str().ok_or(BAD)?.as_bytes().to_vec();
     }
     let request = input(op, &data)?;
@@ -284,6 +285,17 @@ mod tests {
             let c = json!({"schema":"cpt.ai-capabilities/1","language":lang,"execution":execution,"capabilities":{"ask":"available"}});
             assert_eq!(capabilities(c.to_string().as_bytes(), "ja").is_ok(), available);
         }
+    }
+    #[test]
+    fn duplicate_fields_are_never_routed_or_accepted() {
+        let ambiguous = br#"{"query":" ","query":"ok","documents":[{"id":"a","text":"ok"}]}"#;
+        assert_eq!(input("search", ambiguous), Err(BAD));
+        let nested = br#"{"query":"ok","documents":[{"id":"a","\u0069d":"b","text":"ok"}]}"#;
+        assert_eq!(input("ask", nested), Err(BAD));
+        let caps = br#"{"schema":"cpt.ai-capabilities/1","execution":"remote","execution":"local","language":"ja","capabilities":{"ask":"available"}}"#;
+        assert_eq!(capabilities(caps, "ja"), Err(INVALID));
+        let response = br#"{"schema":"cpt.ai-result/1","operation":"stream","result":{"text":"ok","final":false,"final":true}}"#;
+        assert_eq!(reply("stream", response, &Value::Null), Err(INVALID));
     }
     #[test]
     fn ids_and_quotes_are_bound_to_request() {
