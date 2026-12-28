@@ -823,6 +823,7 @@ dependencies = [
  "cpt-core",
  "getrandom 0.4.3",
  "hmac",
+ "image",
  "rusqlite",
  "rustix",
  "serde_json",
@@ -956,6 +957,16 @@ dependencies = [
  "cpt-client",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "cpt-local-ai"
+version = "0.1.0"
+dependencies = [
+ "cpt-client",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

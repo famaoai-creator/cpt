@@ -135,6 +135,29 @@ language = "ja"
 
 ワーカーには `cpt.meeting-summary/1` とモデル・言語を引数で渡します。標準入力の `text` には今回の文字起こしの `excerpts`（`id` と `text`）が入ります。ワーカーは `schema` と `items` を持つ JSON を返します。各候補には `kind`（`decision`・`action`・`open_question`）、引用先の `id`、逐語引用 `quote` を指定し、担当と期限が明記されていれば `assignee` と `due` を引用の部分文字列で返します。Voice は引用、担当、期限を検証し、録音名・時刻・トラックを付けます。分類と文字起こしはレビュー対象です。検証に失敗した応答で Work は提出されません。
 
+Apple Intelligence を使う場合は [端末内ワーカー](../../adapters/apple-intelligence/README.md) をビルドし、上の `command` に実行ファイルの絶対パス、`model` に `"system"` を指定します。
+
+[OS 共通クライアント](../local-ai/README.md) で複数の信頼済みローカル候補から選ぶ場合は、同じテーブルを次のように設定します。モデル名 `auto`、言語 `ja` または `en`、候補は優先順に 1～4 件の絶対パスです。各バッチの本文を送る前に機能を照会します。
+
+```toml
+[meeting_summary]
+command = "/absolute/path/to/target/debug/cpt-local-ai"
+model = "auto"
+language = "ja"
+local_providers = ["/absolute/path/to/target/cpt-apple-ai"]
+```
+
+Apple ワーカーは単体の STT・推論と同じ `cpt.voice-transcribe/1`（モデル `speech` または `dictation`）、`cpt.voice-reason/1`（モデル `system`）にも対応します。既存ワーカー設定も有効です。確定字幕のみを受け取る場合は次のプロファイルを設定し、`replay-duplex` または `live-duplex` を使います。音声の再生はありません。デバイスの許可と入力制御は Voice が担当します。
+
+```toml
+[streams.apple-captions]
+command = "/absolute/path/to/target/cpt-apple-ai"
+model = "speech"
+language = "ja"
+modes = ["duplex"]
+await_ready = true
+```
+
 [MLX アダプター](adapters/meeting-summary-mlx.py) を使う場合は、`mlx_lm` を利用できる Python 環境でこのファイルを実行するラッパーを `command` に指定します。モデルはローカルの既存ディレクトリを指定します。日本語の未決事項は「未定です」「回答待ちで、」など、状態を明示する表現から抽出します。言外の保留や文脈をまたぐ訂正は、元の文字起こしで確認します。
 
 共有画面の文字を確認資料に含める場合は、収録設定で前面ウィンドウの撮影を許可し、Voice に OCR ワーカーを設定します。

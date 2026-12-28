@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.apple-ai-stream/1",
+  "title": "Apple on-device stream",
+  "x-owner": "adapters/apple-intelligence",
+  "type": "object",
+  "required": [
+    "schema",
+    "text",
+    "final"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.apple-ai-stream/1"
+    },
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "final": {
+      "type": "boolean"
+    }
+  },
+  "additionalProperties": false
+}

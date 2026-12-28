@@ -476,7 +476,7 @@ mod tests {
         let dying = |script: &str| {
             let _ = std::fs::remove_file(&mark);
             let mut command = Command::new("/bin/sh");
-            command.args(["-c", &format!("{script}; touch {}; exit 1", mark.display())]);
+            command.args(["-c", &format!(r#"{script}; : > "$1"; exit 1"#), "capture"]).arg(&mark);
             command
         };
         // The flag comes 40 ms after the death: cpt sees the program gone first.
@@ -494,13 +494,23 @@ mod tests {
 
         // Two mono programs: one dies mid-sample, the other ends whole.
         let pair = || {
+            let mut partial = Command::new("/bin/sh");
+            partial.args(["-c", "head -c 6401 /dev/zero; exit 1"]);
             let mut whole = Command::new("/bin/sh");
             whole.args(["-c", "head -c 6400 /dev/zero"]);
-            vec![CapturePipe::start(dying("head -c 6401 /dev/zero")).unwrap(), CapturePipe::start(whole).unwrap()]
+            vec![CapturePipe::start(partial).unwrap(), CapturePipe::start(whole).unwrap()]
         };
-        let mut pcm = Vec::new();
-        let frames = forward_pcm(pair(), &mut pcm, Duration::from_secs(10), 1 << 20, 4, || Ok(()), stop_after(&mark, Duration::from_millis(40))).unwrap();
-        assert_eq!((frames, pcm.len()), (3200, 12800));
+        // Either child can reach EOF first. Delay the stop by one poll after the
+        // last complete stereo frame, independent of child scheduling.
+        let pcm = tempfile::tempfile().unwrap();
+        let mut complete = false;
+        let stop = || {
+            let previous = complete;
+            complete = pcm.metadata().unwrap().len() == 12800;
+            Ok(previous)
+        };
+        let frames = forward_pcm(pair(), &pcm, Duration::from_secs(10), 1 << 20, 4, || Ok(()), stop).unwrap();
+        assert_eq!((frames, pcm.metadata().unwrap().len()), (3200, 12800));
         let error = forward_pcm(pair(), &mut Vec::new(), Duration::from_secs(10), 1 << 20, 4, || Ok(()), || Ok(false)).unwrap_err();
         assert!(error.contains("different PCM frame counts"), "{error}");
     }

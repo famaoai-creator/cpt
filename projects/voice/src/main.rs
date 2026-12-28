@@ -567,6 +567,11 @@ fn check_settings(settings: &Value) -> Vec<Value> {
         }
         Some(_) => check_problem(&mut out, "providers", "a table of named providers".into()),
     }
+    if let Some(summary) = settings.get("meeting_summary") {
+        if let Err(error) = meeting_summary::settings(summary) {
+            check_problem(&mut out, "meeting_summary", error.to_string());
+        }
+    }
     match settings.get("cascade") {
         None => {}
         Some(Value::Object(profiles)) => {
@@ -951,6 +956,21 @@ mod whisper_tests {
         assert!(with_hint(&worker, "w", &dir, &hint("hint.txt")).unwrap_err().to_string().contains("whisper-cpp"));
         assert!(with_hint(&worker, "w", &dir, &hint("../hint.txt")).is_err());
         assert!(with_hint(&worker, "w", &dir, &hint("hint.json")).is_err());
+    }
+
+    #[test]
+    fn meeting_summary_checks_legacy_and_local_selection() {
+        let bin = std::env::current_exe().unwrap();
+        let mut settings = json!({"meeting_summary":{"command":bin,"model":"system","language":"ja"}});
+        assert!(check_settings(&settings).is_empty());
+        settings["meeting_summary"]["local_providers"] = json!([bin]);
+        assert_eq!(check_settings(&settings)[0]["key"], "meeting_summary");
+        settings["meeting_summary"]["model"] = json!("auto");
+        assert!(check_settings(&settings).is_empty());
+        for invalid in [json!([]), json!(["relative"]), json!([bin, bin, bin, bin, bin])] {
+            settings["meeting_summary"]["local_providers"] = invalid;
+            assert!(!check_settings(&settings).is_empty());
+        }
     }
 
     #[cfg(unix)]

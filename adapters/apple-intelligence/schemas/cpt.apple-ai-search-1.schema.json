@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.apple-ai-search/1",
+  "title": "Apple on-device search",
+  "x-owner": "adapters/apple-intelligence",
+  "type": "object",
+  "required": [
+    "schema",
+    "reranked",
+    "matches"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.apple-ai-search/1"
+    },
+    "reranked": {
+      "type": "boolean"
+    },
+    "matches": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "score"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 31
+          },
+          "score": {
+            "type": "number"
+          }
+        },
+        "additionalProperties": false
+      },
+      "maxItems": 32
+    }
+  },
+  "additionalProperties": false
+}

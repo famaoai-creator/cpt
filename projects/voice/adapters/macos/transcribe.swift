@@ -17,7 +17,10 @@ enum RecognitionFailure: String, Error {
     case localeUnavailable, assetsNotInstalled, invalidAudio
 }
 
-@main struct Worker {
+#if !CPT_AI_BUNDLE
+@main
+#endif
+struct VoiceTranscribe {
     static func main() async {
         guard #available(macOS 26, *) else { fail("macOS 26 or later is required") }
         let args = CommandLine.arguments

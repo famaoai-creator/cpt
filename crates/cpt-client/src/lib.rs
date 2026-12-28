@@ -139,6 +139,8 @@ pub mod name;
 pub mod pcm;
 pub mod pinned;
 pub mod platform;
+#[cfg(feature = "raster")]
+pub mod raster;
 pub mod run;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;

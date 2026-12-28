@@ -85,6 +85,31 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo test --locked --workspace
 
+      - name: Test portable local AI dispatch and worker contracts
+        shell: bash
+        run: |
+          cargo test --locked -p cpt-local-ai
+          cargo build --locked -p cpt-local-ai
+          python3 -B eval/local-ai-contract.py
+
+      - name: Compile the macOS provider and check rejection paths without a model
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          if [[ "$(xcrun --sdk macosx --show-sdk-version | cut -d. -f1)" -lt 26 ]]; then
+            for xcode in /Applications/Xcode_2[67]*.app; do
+              if [[ -d "$xcode" ]]; then export DEVELOPER_DIR="$xcode/Contents/Developer"; fi
+            done
+          fi
+          sh adapters/apple-intelligence/build.sh
+          swiftc -parse-as-library -target arm64-apple-macosx26.0 projects/local-ai/swift/*.swift eval/local-ai-swift.swift -o target/test-local-ai
+          if [[ "$(sw_vers -productVersion | cut -d. -f1)" -ge 26 ]]; then
+            target/test-local-ai
+            python3 -B eval/macos-apple-ai.py
+          else
+            echo "::notice::The worker requires macOS 26 to execute. Compile checks only."
+          fi
+
       - name: Test CPAL input and playback without opening an audio device
         run: |
           cargo test --locked -p cpt-cpal

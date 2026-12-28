@@ -15,6 +15,11 @@ def groups(*paths):
 
 
 class DevelopmentChecks(unittest.TestCase):
+    def test_local_ai_consumers(self):
+        for path in ("crates/cpt-client/src/raster.rs", "eval/local_ai_fixture.py", "eval/local-ai-contract.py",
+                     "projects/local-ai/src/main.rs", "adapters/apple-intelligence/Notes.swift", "projects/voice/adapters/macos/transcribe.swift"):
+            self.assertIn("local-ai", groups(path))
+
     def test_corpus_inputs(self):
         for path in ("README.md", "docs/reference/autonomy.md", "kits/one/README.md",
                      "src/main.rs", "src/cli/setup.rs", "schemas/cpt.memory-1.schema.json"):
