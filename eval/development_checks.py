@@ -12,7 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Only fixed commands are executed. Diff paths never become arguments or workflow output.
 RULES = [
-    ("local-ai", ("projects/local-ai/*", "adapters/apple-intelligence/*", "projects/voice/adapters/macos/*", "projects/voice/src/meeting_summary.rs"),
+    ("local-ai", ("crates/cpt-client/src/raster.rs", "eval/local_ai_fixture.py", "eval/local-ai-contract.py",
+                  "projects/local-ai/*", "adapters/apple-intelligence/*", "projects/voice/adapters/macos/*", "projects/voice/src/meeting_summary.rs"),
      ("cargo test --locked -p cpt-local-ai -p cpt-voice", "cargo build --locked -p cpt-local-ai", "python3 -B eval/local-ai-contract.py")),
     ("tooling", ("eval/*", ".github/*", "AGENTS.md", "docs/development*.md"),
      ("python3 -B eval/test_development_checks.py", "python3 -B eval/test_rulesets.py", "python3 -B eval/test_core_churn.py")),

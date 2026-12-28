@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+from local_ai_fixture import red_square
+
 suffix = ".exe" if sys.platform == "win32" else ""
 client = Path(__file__).resolve().parents[1] / "target/debug" / ("cpt-local-ai" + suffix)
 source = r'''
@@ -29,7 +31,7 @@ fn main(){
         }
         let execution=if mode=="remote" {"remote"} else {"local"};
         let state=if mode=="disabled" {"disabled"} else {"available"};
-        println!(r#"{{"schema":"cpt.ai-capabilities/1","execution":"{execution}","language":"ja","capabilities":{{"generate":"{state}","stream":"{state}","listen":"{state}","search":"{state}"}}}}"#);
+        println!(r#"{{"schema":"cpt.ai-capabilities/1","execution":"{execution}","language":"ja","capabilities":{{"generate":"{state}","stream":"{state}","listen":"{state}","search":"{state}","describe":"{state}","inspect":"{state}","illustrate":"{state}"}}}}"#);
         return;
     }
     fs::write(exe.with_extension("called"),b"1").unwrap();
@@ -38,7 +40,10 @@ fn main(){
     if mode=="fail"{eprintln!("PRIVATE");std::process::exit(1);}
     if mode=="large"{println!("{}","X".repeat(32769));return;}
     if mode=="wrong"{println!("{{}}");return;}
-    if args[2]=="listen"{
+    if args[2]=="illustrate"{
+        use std::io::Write;
+        std::io::stdout().write_all(&fs::read(exe.with_extension("png")).unwrap()).unwrap();
+    }else if args[2]=="listen"{
         if mode=="unfinished"{
             println!(r#"{{"schema":"cpt.ai-result/1","operation":"listen","result":{{"seq":0,"utterance":0,"startMs":0,"endMs":20,"final":false,"text":"ok"}}}}"#);
         }
@@ -47,7 +52,7 @@ fn main(){
         println!(r#"{{"schema":"cpt.ai-result/1","operation":"stream","result":{{"text":"ok","final":true}}}}"#);
         if mode=="late"{std::process::exit(1);}
     }else{
-        println!(r#"{{"schema":"cpt.ai-result/1","operation":"generate","result":{{"text":"ok"}}}}"#);
+        println!(r#"{{"schema":"cpt.ai-result/1","operation":"{}","result":{{"text":"ok"}}}}"#,args[2]);
     }
 }
 '''
@@ -75,11 +80,21 @@ with tempfile.TemporaryDirectory() as folder:
             else:
                 assert result["final"] is False and "end" not in result
                 assert json.loads(proc.stderr)["schema"] == "cpt.error/1"
+        elif success and op == "illustrate":
+            assert proc.stdout == png
         elif success:
             assert json.loads(proc.stdout)["result"]["text"] == "ok"
         else:
             assert not proc.stdout and json.loads(proc.stderr)["schema"] == "cpt.error/1"
 
+    png = red_square(128)
+    for bad in (red_square(4097), png[:8], png + b"PRIVATE", png[:33] + png[-12:]):
+        run("inspect", ["local"], False, bad)
+        (root / "broken.png").write_bytes(bad)
+        run("illustrate", ["broken"], False)
+    run("describe", ["picture"], True, png)
+    (root / "picture.png").write_bytes(png)
+    run("illustrate", ["picture"], True)
     run("generate", ["ambiguous"], False)
     assert not (root / "ambiguous.called").exists()
     run("search", ["local"], False, b'{"query":" ","query":"ok","documents":[{"id":"a","text":"ok"}]}')

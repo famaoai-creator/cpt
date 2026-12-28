@@ -10,8 +10,12 @@ use std::{
     time::Duration,
 };
 
+use cpt_client::raster::{decode_image, ImageLimits, Raster};
+
 mod stream;
 mod wire;
+
+const IMAGE_LIMITS: ImageLimits = ImageLimits { max_pixels: 4096 * 4096, max_side: 4096, max_alloc: 128 << 20, require_end: true };
 
 const ABI: &str = "cpt.ai-worker/1";
 const MEETING: &str = "cpt.meeting-summary/1";
@@ -107,7 +111,7 @@ fn input(op: &str, data: &[u8]) -> Result<Value> {
             }
             Ok(request)
         }
-        "inspect" | "describe" => Ok(Value::Null),
+        "inspect" | "describe" => decode_image(data, None, &IMAGE_LIMITS).map(|_| Value::Null).map_err(|_| BAD),
         "sound" if data.len().is_multiple_of(2) => Ok(Value::Null),
         "sound" => Err(BAD),
         _ => {
@@ -251,9 +255,7 @@ fn run() -> Result<()> {
     let png = op == "illustrate";
     let bytes = call(&mut cmd, Some(data), if meeting { 35 } else { 60 }, if png { 8 << 20 } else { MAX })?;
     if png {
-        if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            return Err(INVALID);
-        }
+        decode_image(&bytes, Some(Raster::Png), &IMAGE_LIMITS).map_err(|_| INVALID)?;
         return io::stdout().write_all(&bytes).map_err(|_| FAILED);
     }
     let v = reply(op, &bytes, &request)?;

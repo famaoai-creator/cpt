@@ -38,8 +38,8 @@ echo '{"query":"次の会議はいつ？","documents":[{"id":"team/a:1","text":"
 | embed | UTF-8 512 バイトまで | vector。異なるモデルのベクトルを混用しないこと |
 | search / rerank / ask | JSON の query と documents。各文書は id と改行を含められる text | 順位付き matches または回答 text と retrieved |
 | extract | JSON の excerpts。各抜粋は非負整数 id と text | 原文を引用した items |
-| describe / inspect | PNG または JPEG 8 MiB まで | text または labels と barcodes |
-| illustrate | UTF-8 512 バイトまで | 成功時は生 PNG 8 MiB まで |
+| describe / inspect | PNG または JPEG 8 MiB・各辺 4096 px まで | text または labels と barcodes |
+| illustrate | UTF-8 512 バイトまで | 成功時は生 PNG 8 MiB・各辺 4096 px まで |
 | sound | 30 秒までの 16 kHz S16LE モノラル | windows |
 | stream | UTF-8 32 KiB まで | JSON Lines の全文更新。final=true で完了 |
 | listen | 4 時間までの 16 kHz S16LE モノラル | JSON Lines の字幕。最後の result は `{"end":true}` |

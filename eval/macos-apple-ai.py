@@ -1,11 +1,11 @@
 """Offline protocol checks. Pass --live to exercise the installed system model."""
 import json
 import os
-import struct
 import subprocess
 import sys
-import zlib
 from pathlib import Path
+
+from local_ai_fixture import red_square
 
 binary = Path(__file__).resolve().parents[1] / "target/cpt-apple-ai"
 worker = ["cpt.meeting-summary/1", "system", "ja"]
@@ -30,16 +30,6 @@ def call(args, data=b"", reject=False):
 
 def request(excerpts):
     return json.dumps({"text": json.dumps({"excerpts": excerpts}, ensure_ascii=False)}).encode()
-
-
-def red_square(side):
-    def chunk(name, data):
-        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
-
-    header = struct.pack(">IIBBBBB", side, 128, 8, 2, 0, 0, 0)
-    pixels = (b"\0" + b"\xff\0\0" * side) * 128
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
-            + chunk(b"IDAT", zlib.compress(pixels)) + chunk(b"IEND", b""))
 
 
 for args, data in [

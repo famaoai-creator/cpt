@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import wave
 
+from local_ai_fixture import red_square
+
 target = Path(__file__).resolve().parents[1] / "target"
 client = target / "debug/cpt-local-ai"
 worker = target / "cpt-apple-ai"
@@ -35,6 +37,8 @@ for op in ("search", "rerank"):
     assert request(op, query)[0]["matches"][0]["id"] == "team/a:1"
 assert "team/a:1" in request("ask", query)[0]["retrieved"]
 assert len(request("embed", "会議".encode())[0]["vector"]) > 0
+assert request("describe", red_square(128))[0]["text"]
+assert "labels" in request("inspect", red_square(128))[0]
 assert request("stream", "東京の名所は？".encode())[-1]["final"]
 for op in ("generate", "summarize", "entities"):
     request(op, "田中太郎は東京都で働いています。".encode())
