@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [features]
+raster = ["dep:image"]
 # Cpt::async_command and Cpt::call_async, for programs on tokio.
 tokio = ["dep:tokio"]
 # local::Local, an in-memory SQLite store with cpt's semantics, for programs' tests.
@@ -14,6 +15,7 @@ sqlite = ["dep:rusqlite"]
 local-store = ["sqlite"]
 
 [dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"], optional = true }
 cpt-core = { path = "../cpt-core" }
 getrandom = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"], optional = true }

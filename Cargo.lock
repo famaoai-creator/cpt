@@ -823,6 +823,7 @@ dependencies = [
  "cpt-core",
  "getrandom 0.4.3",
  "hmac",
+ "image",
  "rusqlite",
  "rustix",
  "serde_json",
