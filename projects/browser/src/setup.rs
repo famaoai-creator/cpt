@@ -12,6 +12,7 @@ const ID: &str = "apbglkolopfgkbnffdgjopgcnkpkecaa";
 const CONFIG: &str = "connections.toml";
 const LABEL: &str = "allow = [\"browser-bridge\"]\n[intake.browser]\nkind = \"drop\"\n";
 const LIMIT: usize = 16 << 20;
+const LEGACY_HOST_NAME: &str = "com.kyberion.browser_bridge";
 
 fn assets() -> Vec<(&'static str, Vec<u8>)> {
     let mut manifest: Value = serde_json::from_str(include_str!("../extension/manifest.json")).expect("bundled manifest");
@@ -55,7 +56,7 @@ fn deploy(dir: &Path, write: bool) -> Result<(), String> {
         safe(&file)?;
         if files::read_file_at_most(&file, bytes.len() as u64).ok().as_ref() != Some(&bytes) {
             if !write {
-                return Err(format!("{name} が未配置または更新待ちです。cpt-browser repair を実行してください"));
+                return Err(format!("{name} が未配置または更新待ちです。cpt-browser setup または repair を実行してください"));
             }
             files::replace_private(&file, &bytes).map_err(io)?;
         }
@@ -145,7 +146,7 @@ fn settings(c: &Cpt, exe: &Path, write: bool) -> Result<PathBuf, String> {
     let summary = &item["label"];
     if !contains(&summary["allow"], "browser-bridge") || !contains(&summary["intake"], "browser") {
         if !write {
-            return Err("self の設定が不足しています。cpt-browser repair を実行してください".into());
+            return Err("self の設定が不足しています。cpt-browser setup または repair を実行してください".into());
         }
         let answer = c
             .label_edit("self", &json!({"merge":LABEL,"was":hash}))
@@ -163,6 +164,62 @@ fn check_edit(v: &Value) -> Result<(), String> {
         return Err("CPT 設定が競合しました。設定を確認して再実行してください".into());
     }
     Ok(())
+}
+
+fn legacy_manifest_dirs(home: &Path) -> Vec<PathBuf> {
+    if cfg!(target_os = "macos") {
+        ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium"]
+            .iter()
+            .map(|b| home.join("Library/Application Support").join(b).join("NativeMessagingHosts"))
+            .collect()
+    } else if cfg!(target_os = "linux") {
+        ["google-chrome", "google-chrome-beta", "google-chrome-unstable", "chromium"]
+            .iter()
+            .map(|b| home.join(".config").join(b).join("NativeMessagingHosts"))
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+fn legacy_manifests(home: &Path) -> Vec<PathBuf> {
+    legacy_manifest_dirs(home).iter().map(|dir| dir.join(format!("{LEGACY_HOST_NAME}.json"))).filter(|file| file.is_file()).collect()
+}
+
+fn legacy_registry_keys() -> [String; 3] {
+    [r"Google\Chrome", r"Microsoft\Edge", "Chromium"].map(|browser| format!(r"HKCU\Software\{browser}\NativeMessagingHosts\{LEGACY_HOST_NAME}"))
+}
+
+fn legacy_registrations() -> Result<Vec<String>, String> {
+    if cfg!(windows) {
+        let mut found = Vec::new();
+        for key in legacy_registry_keys() {
+            let status = std::process::Command::new("reg")
+                .args(["query", &key])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .map_err(|e| format!("reg: {e}"))?;
+            if status.success() {
+                found.push(key);
+            }
+        }
+        Ok(found)
+    } else {
+        let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
+        Ok(legacy_manifests(&home).iter().map(|file| file.display().to_string()).collect())
+    }
+}
+
+fn launcher_status(host: &Path, exe: &Path, mailbox: &Path, inbox: &Path) -> Result<(), String> {
+    let (name, content) = bridge::launcher(exe, mailbox, inbox);
+    let script = host.join(name);
+    safe(&script)?;
+    if files::read_text_at_most(&script, 65536).ok().as_ref() == Some(&content) {
+        Ok(())
+    } else {
+        Err("ホストの起動設定が異なります。対象の管理ツリーを確認し、cpt-browser repair を実行してください".into())
+    }
 }
 
 // Refuse to replace a manual installation or a different configuration's launcher.
@@ -190,7 +247,7 @@ fn registrations(host: &Path, cmd: &str) -> Result<(), String> {
             }
         }
         if !registered && matches!(cmd, "status" | "doctor") {
-            return Err("ホスト未登録。cpt-browser repair を実行してください".into());
+            return Err("ホスト未登録。cpt-browser setup または repair を実行してください".into());
         }
     }
     let dirs = if cfg!(windows) {
@@ -216,20 +273,219 @@ fn registrations(host: &Path, cmd: &str) -> Result<(), String> {
         found = true;
     }
     if !found && matches!(cmd, "doctor" | "status") {
-        return Err("ホスト未登録。cpt-browser repair を実行してください".into());
+        return Err("ホスト未登録。cpt-browser setup または repair を実行してください".into());
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckState {
+    Ok,
+    Problem,
+    Warning,
+    Skipped,
+}
+
+#[derive(Debug)]
+struct Check {
+    name: &'static str,
+    state: CheckState,
+    detail: String,
+}
+
+impl Check {
+    fn ok(name: &'static str, detail: impl Into<String>) -> Check {
+        Check { name, state: CheckState::Ok, detail: detail.into() }
+    }
+
+    fn problem(name: &'static str, detail: impl Into<String>) -> Check {
+        Check { name, state: CheckState::Problem, detail: detail.into() }
+    }
+
+    fn warning(name: &'static str, detail: impl Into<String>) -> Check {
+        Check { name, state: CheckState::Warning, detail: detail.into() }
+    }
+
+    fn skipped(name: &'static str, detail: impl Into<String>) -> Check {
+        Check { name, state: CheckState::Skipped, detail: detail.into() }
+    }
+}
+
+#[derive(Debug)]
+struct Diagnosis {
+    checks: Vec<Check>,
+    extension: PathBuf,
+    mailbox: PathBuf,
+    inbox: Option<PathBuf>,
+    ready: bool,
+}
+
+fn render_report(cmd: &str, checks: &[Check], ready: bool) -> String {
+    let mut lines = vec![format!("Browser Bridge {cmd}")];
+    for check in checks {
+        let state = match check.state {
+            CheckState::Ok => "ok",
+            CheckState::Problem => "problem",
+            CheckState::Warning => "warn",
+            CheckState::Skipped => "skip",
+        };
+        lines.push(format!("[{state}] {}: {}", check.name, check.detail));
+    }
+    if !ready {
+        lines.push(
+            "次: 初回は、本人用の self（personal = true）がある管理ツリーで cpt-browser setup を実行し、表示された拡張フォルダをブラウザに読み込んでください。"
+                .into(),
+        );
+        lines.push("    設定済みなら cpt-browser repair で不足を直し、CPT の承認は cpt ext status と cpt ext accept で確認してください。".into());
+    }
+    lines.join("\n")
+}
+
+fn checked(result: Result<(), String>, name: &'static str, ok: &str) -> (Check, bool) {
+    match result {
+        Ok(()) => (Check::ok(name, ok), true),
+        Err(e) => (Check::problem(name, e), false),
+    }
+}
+
+fn diagnose_read(cmd: &str, c: &Cpt, config: &Path, exe: &Path) -> Result<Diagnosis, String> {
+    let base = config.join("browser-bridge");
+    let extension = base.join("extension");
+    let mailbox = config.join("secrets/self/browser-bridge");
+    let host = mailbox.join("host");
+    for p in [config, &base, exe, &config.join("secrets"), &config.join("secrets/self"), &mailbox, &host] {
+        safe(p)?;
+    }
+    safe(&base.join("setup.lock"))?;
+
+    let mut checks = Vec::new();
+    let (inbox, settings_ok) = match settings(c, exe, false) {
+        Ok(inbox) => {
+            checks.push(Check::ok("cpt/self", "browser-bridge の接続と self の受信設定があります"));
+            (Some(inbox), true)
+        }
+        Err(e) => {
+            checks.push(Check::problem("cpt/self", e));
+            (None, false)
+        }
+    };
+
+    let (check, registrations_ok) = checked(registrations(&host, cmd), "native-host", "Native Messaging host の登録があります");
+    checks.push(check);
+
+    match legacy_registrations() {
+        Ok(found) if found.is_empty() => checks.push(Check::ok("legacy-bridge", "旧 Kyberion Browser Bridge のホスト登録はありません")),
+        Ok(found) => checks.push(Check::warning(
+            "legacy-bridge",
+            format!(
+                "旧 Kyberion Browser Bridge のホスト登録があります（{}）。旧拡張は無効化し、移行する場合は表示した登録を削除してください。cpt-browser uninstall は旧登録を解除しません",
+                found.join(", ")
+            ),
+        )),
+        Err(e) => checks.push(Check::warning("legacy-bridge", format!("旧 Kyberion Browser Bridge の登録を確認できません: {e}"))),
+    }
+
+    let launcher_ok = if let Some(inbox) = &inbox {
+        let (check, ok) =
+            checked(launcher_status(&host, exe, &mailbox, inbox), "host-launcher", "ホストの起動設定は現在の cpt-browser と受信先に一致しています");
+        checks.push(check);
+        ok
+    } else {
+        checks.push(Check::skipped("host-launcher", "cpt/self が未確認のため起動設定を照合できません"));
+        false
+    };
+
+    let (check, deploy_ok) = checked(deploy(&extension, false), "extension-files", "同梱した拡張ファイルが配置されています");
+    checks.push(check);
+
+    let inbox_ok = if let Some(inbox) = &inbox {
+        if inbox.is_dir() {
+            checks.push(Check::ok("inbox", "受信フォルダがあります"));
+            true
+        } else {
+            checks.push(Check::problem("inbox", "受信先がありません。cpt-browser repair を実行してください"));
+            false
+        }
+    } else {
+        checks.push(Check::skipped("inbox", "cpt/self が未確認のため受信先を特定できません"));
+        false
+    };
+
+    match c.call_bounded(&["ext", "status"], "cpt.ext-status/1", LIMIT) {
+        Ok(answer) if answer.value["accepted"] == true => checks.push(Check::ok("cpt-acceptance", "CPT に未承認の拡張変更はありません")),
+        Ok(_) => checks.push(Check::warning(
+            "cpt-acceptance",
+            "CPT の承認が保留です。cpt ext status で変更全体を確認し、承認する場合のみ cpt ext accept を実行してください",
+        )),
+        Err(e) => checks.push(Check::warning("cpt-acceptance", format!("cpt ext status を確認できません: {e}"))),
+    }
+
+    let setup_ready = settings_ok && registrations_ok && launcher_ok && deploy_ok && inbox_ok;
+    if !setup_ready {
+        checks.push(Check::skipped("extension-connection", "前提の確認が済んでいないため拡張への問い合わせはしません"));
+    } else {
+        let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(base.join("setup.lock"));
+        match lock {
+            Err(e) => checks.push(Check::problem("extension-connection", format!("setup.lock を開けません: {e}"))),
+            Ok(file) => match files::Locked::take(file) {
+                Err(e) => checks.push(Check::problem("extension-connection", format!("setup.lock を確保できません: {e}"))),
+                Ok(None) => checks.push(Check::problem("extension-connection", "別の Browser Bridge 設定・確認が進行中です")),
+                Ok(Some(_guard)) => match probe(&mailbox, Duration::from_secs(5)) {
+                    Ok(()) => checks.push(Check::ok("extension-connection", "拡張との双方向通信を確認しました")),
+                    Err(e) => checks.push(Check::problem("extension-connection", e)),
+                },
+            },
+        }
+    }
+
+    let ready = checks.iter().all(|check| check.state != CheckState::Problem);
+    Ok(Diagnosis { checks, extension, mailbox, inbox, ready })
+}
+
+fn print_doctor_paths(diagnosis: &Diagnosis) {
+    println!(
+        "拡張 {}
+ID {ID}
+メールボックス {}",
+        diagnosis.extension.display(),
+        diagnosis.mailbox.display()
+    );
+    match &diagnosis.inbox {
+        Some(inbox) => println!("受信先 {}", inbox.display()),
+        None => println!("受信先 未確認"),
+    }
+}
+
+fn run_read(cmd: &str, c: &Cpt, config: &Path, exe: &Path) -> Result<(), String> {
+    let diagnosis = diagnose_read(cmd, c, config, exe)?;
+    println!("{}", render_report(cmd, &diagnosis.checks, diagnosis.ready));
+    if cmd == "doctor" {
+        print_doctor_paths(&diagnosis);
+    }
+    if diagnosis.ready {
+        println!("Browser Bridge 接続済み（拡張との双方向通信を確認）");
+        Ok(())
+    } else {
+        Err("Browser Bridge は未完了です。problem の項目を直して cpt-browser doctor で再確認してください".into())
+    }
 }
 
 pub fn run(cmd: &str) -> Result<(), String> {
     let c = Cpt::installed().map_err(|e| e.to_string())?;
     c.require_operator("Browser Bridge").map_err(|e| e.to_string())?;
     let config = cpt_client::env::config_dir().ok_or("CPT config folder")?;
+    if matches!(cmd, "status" | "doctor") {
+        let exe = std::env::current_exe().map_err(io)?;
+        return run_read(cmd, &c, &config, &exe);
+    }
     let base = config.join("browser-bridge");
     let extension = base.join("extension");
     let mailbox = config.join("secrets/self/browser-bridge");
     let exe = std::env::current_exe().map_err(io)?;
     let write = matches!(cmd, "setup" | "repair");
+    if !write && cmd != "uninstall" {
+        return Err("cpt-browser setup | repair | status | doctor | uninstall".into());
+    }
     for p in [&config, &base, &exe, &config.join("secrets"), &config.join("secrets/self"), &mailbox, &mailbox.join("host")] {
         safe(p)?;
     }
@@ -254,33 +510,23 @@ pub fn run(cmd: &str) -> Result<(), String> {
         println!("拡張はブラウザで削除し、ブラウザを終了してください。CPT の設定・受信データは保持しています。");
         return Ok(());
     }
-    let inbox = settings(&c, &exe, write)?;
+    let inbox = settings(&c, &exe, true)?;
     let (name, content) = bridge::launcher(&exe, &mailbox, &inbox);
     let script = host.join(name);
     let existing = files::read_text_at_most(&script, 65536);
     if existing.as_ref().is_ok_and(|current| current != &content) && cmd == "setup" {
         return Err("既存の起動先が異なります。管理ツリーと実行ファイルを確認し、移行する場合は cpt-browser repair を実行してください".into());
     }
-    if !write && existing.ok().as_ref() != Some(&content) {
-        return Err("ホストの起動設定が異なります。対象の管理ツリーを確認し、cpt-browser repair を実行してください".into());
+    deploy(&extension, true)?;
+    for registration in bridge::install(&host, &exe, &mailbox, &inbox, ID)? {
+        println!("登録 {registration}");
     }
-    deploy(&extension, write)?;
-    if write {
-        for registration in bridge::install(&host, &exe, &mailbox, &inbox, ID)? {
-            println!("登録 {registration}");
-        }
-        println!("chrome://extensions または edge://extensions でデベロッパーモードを有効にし、「パッケージ化されていない拡張機能を読み込む」で次のフォルダを選択してください。導入済みの場合は拡張を再読み込みしてください。\n{}\n接続確認中（120秒）。",extension.display());
-    } else if cmd == "doctor" {
-        println!("拡張 {}\nID {ID}\n受信先 {}", extension.display(), inbox.display());
-        if !inbox.is_dir() {
-            return Err("受信先がありません。cpt-browser repair を実行してください".into());
-        }
-    }
+    println!("chrome://extensions または edge://extensions でデベロッパーモードを有効にし、「パッケージ化されていない拡張機能を読み込む」で次のフォルダを選択してください。導入済みの場合は拡張を再読み込みしてください。\n{}\n接続確認中（120秒）。",extension.display());
     let standing = c.call_bounded(&["ext", "status"], "cpt.ext-status/1", LIMIT);
     if !standing.is_ok_and(|a| a.value["accepted"] == true) {
         println!("CPT の承認を確認できません。cpt ext status で変更全体を確認し、承認する場合のみ cpt ext accept を実行してください。");
     }
-    probe(&mailbox, Duration::from_secs(if write { 120 } else { 5 }))?;
+    probe(&mailbox, Duration::from_secs(120))?;
     println!("Browser Bridge 接続済み（拡張との双方向通信を確認）");
     Ok(())
 }
@@ -319,6 +565,82 @@ mod tests {
         ack(dir, &json!("a".repeat(32)));
         assert!(probe(dir, Duration::ZERO).is_err());
         assert!(!dir.join("setup.challenge").exists() && !dir.join("setup.reply").exists());
+    }
+
+    #[test]
+    fn the_host_launcher_must_match_the_current_target() {
+        let t = tempfile::tempdir().unwrap();
+        let host = t.path().join("host");
+        let mailbox = t.path().join("mailbox");
+        let inbox = t.path().join("inbox");
+        let exe = t.path().join("cpt-browser");
+        fs::create_dir_all(&host).unwrap();
+        assert!(launcher_status(&host, &exe, &mailbox, &inbox).is_err());
+        let (name, content) = bridge::launcher(&exe, &mailbox, &inbox);
+        fs::write(host.join(name), content).unwrap();
+        launcher_status(&host, &exe, &mailbox, &inbox).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preflight_reports_independent_problems_before_setup() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let t = tempfile::tempdir().unwrap();
+        let config = t.path().join("config");
+        fs::create_dir_all(&config).unwrap();
+        let cpt = t.path().join("cpt");
+        fs::write(
+            &cpt,
+            r#"#!/bin/sh
+if [ "$1" = "ext" ]; then
+  printf '%s\n' '{"schema":"cpt.ext-status/1","accepted":false}'
+  exit 0
+fi
+printf '%s\n' '{"schema":"cpt.error/1","error":"no tree","kind":"not_found"}' >&2
+exit 2
+"#,
+        )
+        .unwrap();
+        fs::set_permissions(&cpt, fs::Permissions::from_mode(0o755)).unwrap();
+        let c = Cpt::new(&cpt).in_dir(t.path());
+
+        let diagnosis = diagnose_read("status", &c, &config, &cpt).unwrap();
+        assert!(!diagnosis.ready);
+        let row = |name: &str| diagnosis.checks.iter().find(|check| check.name == name).unwrap_or_else(|| panic!("no {name} row"));
+        assert_eq!(row("cpt/self").state, CheckState::Problem);
+        assert!(row("cpt/self").detail.contains("CPT の管理ツリー"));
+        assert_eq!(row("host-launcher").state, CheckState::Skipped);
+        assert_eq!(row("extension-files").state, CheckState::Problem);
+        assert_eq!(row("inbox").state, CheckState::Skipped);
+        assert_eq!(row("cpt-acceptance").state, CheckState::Warning);
+        assert_eq!(row("extension-connection").state, CheckState::Skipped);
+        assert!(!config.join("secrets/self/browser-bridge/setup.challenge").exists(), "an incomplete setup is not probed");
+
+        let report = render_report("status", &diagnosis.checks, diagnosis.ready);
+        for text in ["cpt/self", "native-host", "extension-files", "cpt-acceptance", "cpt-browser setup", "cpt ext status"] {
+            assert!(report.contains(text), "{text} not in {report}");
+        }
+    }
+
+    #[test]
+    fn legacy_host_registration_is_detected_without_touching_it() {
+        let t = tempfile::tempdir().unwrap();
+        let dirs = legacy_manifest_dirs(t.path());
+        let legacy = dirs[0].join(format!("{LEGACY_HOST_NAME}.json"));
+        fs::create_dir_all(dirs[0].as_path()).unwrap();
+        fs::write(&legacy, "{}").unwrap();
+        assert_eq!(legacy_manifests(t.path()), vec![legacy.clone()]);
+        assert!(legacy.is_file(), "detection never removes the legacy registration");
+    }
+
+    #[test]
+    fn a_ready_report_does_not_keep_setup_instructions() {
+        let checks = vec![Check::ok("extension-connection", "拡張との双方向通信を確認しました"), Check::warning("cpt-acceptance", "CPT の承認が保留です")];
+        let ready = render_report("status", &checks, true);
+        assert!(ready.contains("[ok] extension-connection") && ready.contains("[warn] cpt-acceptance") && !ready.contains("次:"), "{ready}");
+        let incomplete = render_report("status", &checks, false);
+        assert!(incomplete.contains("cpt-browser setup"), "{incomplete}");
     }
 
     #[test]
