@@ -17,12 +17,13 @@ pub(super) fn fields() -> Value {
 /// The text of `q` a client outside may read, or why it may not. A question that carries
 /// another compartment's information is the terminal's. Of the rest only these kinds are
 /// told: the others hold what the person has not let out or in yet (a message, a write's
-/// arguments, held content, an item nobody dispatched), and a new kind is not told until
-/// it is added here.
+/// arguments, held content, an item nobody dispatched), a note to the person may quote an
+/// error, a path or a file's difference, and a new kind is not told until it is added here.
 fn text(q: &Question) -> Result<&str, &'static str> {
     let own = q.title.own().ok_or("carries another compartment's information")?;
     match q.decision.as_str() {
-        "accept" | "answer" | "inform" => Ok(own),
+        "accept" | "answer" => Ok(own),
+        "inform" => Err("a note to the person, which may quote errors, paths or files"),
         _ => Err("holds what the person has not decided on yet"),
     }
 }
