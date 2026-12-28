@@ -27,7 +27,7 @@ pub mod round;
 pub use candidate::{generate, held, Candidate, Decision, Kind, Sources, Verdict};
 pub use feedback::{Feedback, Reaction, Source};
 pub use judge::{judge, Context, FactState};
-pub use policy::{Outlet, Policy, Route};
+pub use policy::{Carry, Outlet, Policy, Route};
 
 pub const CANDIDATE_SCHEMA: &str = "cpt.notify-candidate/1";
 pub const DECISION_SCHEMA: &str = "cpt.notify-decision/1";

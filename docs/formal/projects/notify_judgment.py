@@ -8,6 +8,7 @@ Code: projects/notify/src/judge.rs `judge`, with the ledger state it reads
   and ledger.rs `reserve`, `record` for ticks that overlap or stop half way;
   projects/notify/src/outlet.rs `process` and ledger.rs `claim_many`, `advance`
   for the outlet; projects/notify/src/feedback.rs `proposals` and `observe`
+  ; ledger.rs `assign`, `advance` and `never_went` for several routes
   (the policy file is read through `cpt settings notify` and changed only by
   the person editing it and running `cpt ext accept`)
 Property: P1 a candidate under a hold is never notified (or batched);
@@ -22,7 +23,9 @@ Property: P1 a candidate under a hold is never notified (or batched);
   P7 the policy changes only when the person accepts an edit; P8 a
   policy-change proposal exists only after at least three of the person's
   own corrections of one kind say the same thing (observed reactions,
-  silence above all, never count toward one)
+  silence above all, never count toward one); P9 a notification with
+  several routes goes to each at most once, counts once when it went on any
+  of them, and gives its count back only when every route ended without it
 Result: holds in all 13897 reachable states. Variants that check the hold
   after urgency, that renotify on silence alone (no interval), or that
   ignore the count cap give counterexamples (see the run output). For
@@ -31,7 +34,10 @@ Result: holds in all 13897 reachable states. Variants that check the hold
   on every try give counterexamples too. The outlet holds in all 258 states;
   handing without a claim, without the egress gate, or again after an expired
   claim gives counterexamples. Feedback holds in all 20 states; counting
-  silence, or a proposal that applies itself, gives counterexamples.
+  silence, or a proposal that applies itself, gives counterexamples. Routes
+  hold in all 472 states; assigning them without checking the delivery is as
+  it was read, counting each route, or giving back at the first failure gives
+  counterexamples.
 
 The first model is one fact over discrete hours. The environment may place and
 lift a hold, resolve the reason, and advance time; each hour the judgment
@@ -50,6 +56,12 @@ which egress refuses. Each tick claims a queued delivery (one transaction,
 spending an attempt), asks cpt, and records the answer. It may stop between
 any two steps, also after the envelope exists. A claim may expire while its
 tick still runs; the delivery is then unknown and is never handed again.
+
+The fifth model is one notification for two routes and two ticks. The first
+to come gives the delivery both routes in one transaction (it must still be
+without a route); then each route's delivery is claimed, asked and recorded
+on its own, may fail for good, and may go unknown when its tick stops.
+Every route change in the policy is left to tests.
 
 Limits: urgent notifications take no place and are not in the second model;
 nor is a ledger without the operator's scope, where overlapping ticks may
@@ -296,12 +308,95 @@ def outlet(no_claim=False, no_egress=False, resend=False):
     return check(init, actions, invariant)
 
 
+def routes(blind_assign=False, count_each=False, give_back_first=False):
+    """One notification (counted 1 when it was decided), two routes, two ticks.
+
+    State: (deliveries, ticks, sent per route, count, gave back). A delivery
+    is (route or None, state); a tick is (step, what it holds). `count` stands
+    for a digest's, which is added when the first route goes; `kept` for a
+    notification's, which was added before and is given back."""
+    def put(t, i, v):
+        return t[:i] + (v,) + t[i + 1:]
+
+    went, never = ("sent", "unknown"), ("failed",)
+    init = (((None, "queued"),), (("read", None), ("read", None)), (0, 0), 0, 1)
+
+    def end(ds, i, state, count, kept):
+        ds2 = put(ds, i, (ds[i][0], state))
+        others = [d[1] for j, d in enumerate(ds) if j != i]
+        if state in went and (count_each or not any(o in went for o in others)):
+            count += 1
+        if state in never and (give_back_first or all(o in never for o in others)):
+            kept -= 1
+        return ds2, count, kept
+
+    def actions(s):
+        ds, ticks, sent, count, kept = s
+        out = []
+        for who, (step, i) in enumerate(ticks):
+            idle = put(ticks, who, ("read", None))
+            if step == "read":
+                if ds[0] == (None, "queued"):
+                    out.append((f"tick {who} reads it without a route", (ds, put(ticks, who, ("assign", 0)), sent, count, kept)))
+                for j, (route, state) in enumerate(ds):
+                    if route is not None and state == "queued":
+                        out.append((f"tick {who} claims route {route}",
+                                    (put(ds, j, (route, "composing")), put(ticks, who, ("ask", j)), sent, count, kept)))
+            elif step == "assign":
+                if ds[0] == (None, "queued") or (blind_assign and len(ds) < 4):
+                    ds2 = put(ds, 0, (0, ds[0][1])) + ((1, "queued"),)
+                    out.append((f"tick {who} gives it both routes", (ds2, idle, sent, count, kept)))
+                else:
+                    out.append((f"tick {who} finds it changed", (ds, idle, sent, count, kept)))
+            elif step == "ask":
+                route = ds[i][0]
+                out.append((f"cpt takes route {route} for tick {who}",
+                            (ds, put(ticks, who, ("taken", i)), put(sent, route, sent[route] + 1), count, kept)))
+                out.append((f"cpt refuses route {route} for tick {who}", (ds, put(ticks, who, ("refused", i)), sent, count, kept)))
+                out.append((f"tick {who} stops", (ds, idle, sent, count, kept)))
+            else:
+                if ds[i][1] == "composing":
+                    ds2, count2, kept2 = end(ds, i, "sent" if step == "taken" else "failed", count, kept)
+                    out.append((f"tick {who} records {step} {ds[i][0]}", (ds2, idle, sent, count2, kept2)))
+                else:
+                    out.append((f"tick {who} is late", (ds, idle, sent, count, kept)))
+        for i, (route, state) in enumerate(ds):
+            if state == "composing":
+                ds2, count2, kept2 = end(ds, i, "unknown", count, kept)
+                out.append((f"the claim on route {route} expires", (ds2, ticks, sent, count2, kept2)))
+        return [(n, t) for n, t in out if max(t[2]) <= 2]
+
+    def invariant(s):
+        ds, _, sent, count, kept = s
+        if max(sent) > 1:
+            return "P9: one route got the notification twice"
+        states = [d[1] for d in ds]
+        if count != (1 if any(x in went for x in states) else 0):
+            return f"P9: counted {count} times"
+        if kept != (0 if all(x in never for x in states) else 1):
+            return "P9: its count was given back though a route may have it, or was not"
+        return None
+
+    return check(init, actions, invariant)
+
+
 if __name__ == "__main__":
     ok = report("notify judgment as implemented", model())
     ok = report("outlet handing as implemented", outlet()) and ok
     ok = report("feedback proposals and the policy file", feedback()) and ok
+    ok = report("one notification on two routes", routes()) and ok
     for limit in (1, 2):
         ok = report(f"overlapping ticks, {limit} a day", overlap(limit)) and ok
+    for name, bad in [
+        ("broken: routes given without checking it is as read", {"blind_assign": True}),
+        ("broken: every route counts", {"count_each": True}),
+        ("broken: the first failure gives the count back", {"give_back_first": True}),
+    ]:
+        states, counterexample = routes(**bad)
+        print(f"  {'FAIL' if counterexample else 'OK  '} {name}: "
+              f"{'counterexample ' + str(counterexample[1][-1]) if counterexample else 'no counterexample'}"
+              f" ({states} states)")
+        ok = ok and counterexample is not None
     for name, bad in [
         ("broken: silence counts toward a proposal", {"count_observed": True}),
         ("broken: a proposal applies itself", {"apply_without_accept": True}),

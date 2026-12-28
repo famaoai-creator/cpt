@@ -9,6 +9,11 @@
 //! records the result: delivered, waiting for the person or a rule, refused
 //! (egress), or failed after the policy's retries.
 //!
+//! A compartment may have several routes. Each carries the notification in an
+//! envelope of its own, tried on its own, and together they count once. A
+//! route carries only that something waits (`bell`) unless the person let it
+//! carry the summary too.
+//!
 //! Two ticks cannot compose the same notification: one of them claims it. What
 //! may have gone out is never handed again. A tick that stops between asking
 //! cpt and recording the answer leaves the delivery `composing`, and after the
@@ -16,6 +21,7 @@
 
 use crate::candidate::{Candidate, Kind};
 use crate::ledger::{self, Delivery, Step};
+use crate::policy::{Carry, Route};
 use crate::round::Stores;
 use crate::Policy;
 use cpt_client::{Db, Error};
@@ -111,14 +117,17 @@ pub fn notify_text(d: &Delivery) -> String {
     )
 }
 
-/// The same without any words from titles or names, for when cpt refuses
-/// those: one title a filter refuses does not keep the others from the person.
-pub fn bare_text(compartment: &str, items: &[&Delivery]) -> String {
-    let mut lines = vec![format!("cpt-notify: {} for {compartment}; cpt refused their words, see cpt-notify deliveries", counted(items.len()))];
-    lines.extend(items.iter().take(MAX_DIGEST_LINES).map(|d| format!("- {} ({})", d.candidate.kind.as_str(), d.decision.reason_code)));
+/// Only that something waits: the compartment, and of each item its kind, when
+/// it was judged and its delivery id. No words from titles or names. What a
+/// `bell` route carries, and any route whose words cpt refuses.
+pub fn bell_text(compartment: &str, items: &[&Delivery]) -> String {
+    let mut lines = vec![format!("cpt-notify: {} for {compartment}", counted(items.len()))];
+    let line = |d: &&Delivery| format!("- {} at {}, delivery {}", d.candidate.kind.as_str(), cpt_client::rfc3339_unix(d.decision.decided_at_unix), d.id);
+    lines.extend(items.iter().take(MAX_DIGEST_LINES).map(line));
     if items.len() > MAX_DIGEST_LINES {
         lines.push(format!("- and {} more", items.len() - MAX_DIGEST_LINES));
     }
+    lines.push("Details: cpt queue, cpt-notify deliveries".to_owned());
     lines.join("\n")
 }
 
@@ -197,7 +206,7 @@ struct Pass<'a> {
     outcomes: &'a mut Vec<Outcome>,
 }
 
-impl Pass<'_> {
+impl<'a> Pass<'a> {
     /// The tick's time, moved on by how long it has run: handing may be slow,
     /// and a claim must last from when it is taken.
     fn clock(&self) -> i64 {
@@ -214,17 +223,23 @@ impl Pass<'_> {
             kind: d.kind.clone(),
             state: step.state.to_owned(),
             envelope: step.envelope.map(str::to_owned).or_else(|| d.envelope.clone()),
-            channel: step.channel.map(str::to_owned).or_else(|| d.channel.clone()),
-            destination: step.destination.map(str::to_owned).or_else(|| d.destination.clone()),
+            channel: d.channel.clone(),
+            destination: d.destination.clone(),
             error: step.error.map(str::to_owned),
         });
         // Only a non-urgent notification took a place; for others this finds none.
         if d.kind == "notify" && ["failed", "expired"].contains(&step.state) {
             if let Some(operator) = self.operator {
-                ledger::release(operator, &d.id)?;
+                if ledger::never_went(self.db, &d.notice)? {
+                    ledger::release(operator, &d.notice)?;
+                }
             }
         }
         Ok(true)
+    }
+
+    fn routes(&self) -> Vec<&'a Route> {
+        self.policy.outlet.routes_of(self.compartment)
     }
 
     fn run(&mut self) -> Result<(), Error> {
@@ -233,16 +248,19 @@ impl Pass<'_> {
             let why = "the tick handing it stopped before it recorded the result; look at cpt send list and the channel (it is not sent again)";
             self.step(&d, "composing", &Step { state: "unknown", error: Some(why), ..Default::default() })?;
         }
-        if self.policy.outlet.routes.contains_key(self.compartment) {
+        if !self.routes().is_empty() {
             ledger::requeue_refused(self.db, self.now)?;
         }
         // Notifications first: one that goes takes its fact out of the digest.
-        for d in self.ready("notify")? {
-            self.hand(&[&d])?;
+        for (route, d) in self.ready("notify")? {
+            self.hand(route, &[&d])?;
         }
         let batch = self.ready("batch")?;
-        if !batch.is_empty() {
-            self.hand(&batch.iter().collect::<Vec<_>>())?;
+        for route in self.routes() {
+            let its: Vec<&Delivery> = batch.iter().filter(|(r, _)| *r == route).map(|(_, d)| d).collect();
+            if !its.is_empty() {
+                self.hand(route, &its)?;
+            }
         }
         Ok(())
     }
@@ -276,9 +294,13 @@ impl Pass<'_> {
         Ok(())
     }
 
-    /// The deliveries of `kind` to hand now, after setting aside those whose
-    /// reason resolved, that a hold or quiet hours defer, or with no route.
-    fn ready(&mut self, kind: &str) -> Result<Vec<Delivery>, Error> {
+    /// The deliveries of `kind` to hand now, each with its route, after setting
+    /// aside those whose reason resolved, that a hold or quiet hours defer, or
+    /// with no route. A notification takes its routes here, at its first try.
+    fn ready(&mut self, kind: &str) -> Result<Vec<(&'a Route, Delivery)>, Error> {
+        let routes = self.routes();
+        let route_of =
+            |d: &Delivery| routes.iter().copied().find(|r| d.channel.as_deref() == Some(r.channel.as_str()) && d.destination.as_deref() == Some(r.to.as_str()));
         let mut ready = Vec::new();
         let mut seen = BTreeSet::new();
         for d in ledger::due(self.db, kind, self.now)? {
@@ -286,39 +308,55 @@ impl Pass<'_> {
             let no_route = format!("no_route: no [[outlet.route]] for {}; add one and this goes out", self.compartment);
             let (state, next_attempt_at, why) = if self.current.is_some_and(|keys| !keys.contains(&d.fact_key)) {
                 ("expired", self.now, "the reason no longer stands")
-            } else if !seen.insert(d.fact_key.clone()) {
-                ("superseded", self.now, "the same fact is already in this digest")
             } else if (self.held)(&d.candidate) {
                 ("queued", retry, "hold_active: a hold covers this")
             } else if kind == "notify" && !d.decision.urgent && self.policy.in_quiet_hours(self.now) {
                 // A digest goes at its batch time, which the person chose.
                 ("queued", self.policy.quiet_ends_at(self.now), "quiet_hours: held until they end")
-            } else if !self.policy.outlet.routes.contains_key(self.compartment) {
+            } else if routes.is_empty() {
                 ("refused", self.now, no_route.as_str())
             } else {
-                ready.push(d);
-                continue;
+                let routed = if route_of(&d).is_some() { Some(vec![d.clone()]) } else { ledger::assign(self.db, &d, &routes, self.clock())? };
+                let Some(routed) = routed else { continue }; // another tick has it
+                if !routed.is_empty() {
+                    for d in routed {
+                        let Some(route) = route_of(&d) else { continue };
+                        if seen.insert((d.fact_key.clone(), route.channel.as_str(), route.to.as_str())) {
+                            ready.push((route, d));
+                        } else {
+                            let why = "the same fact already goes out on this route";
+                            self.step(&d, "queued", &Step { state: "superseded", error: Some(why), next_attempt_at: self.now, ..Default::default() })?;
+                        }
+                    }
+                    continue;
+                }
+                ("expired", self.now, "its route is no longer in the policy, and the other routes have it")
             };
             self.step(&d, "queued", &Step { state, error: Some(why), next_attempt_at, ..Default::default() })?;
         }
         Ok(ready)
     }
 
-    /// Hand `group` as one envelope: a notification, or a digest.
-    fn hand(&mut self, group: &[&Delivery]) -> Result<(), Error> {
-        let Some(route) = self.policy.outlet.routes.get(self.compartment) else { return Ok(()) };
+    /// Hand `group` to `route` as one envelope: a notification, or a digest.
+    fn hand(&mut self, route: &Route, group: &[&Delivery]) -> Result<(), Error> {
         let ids: Vec<&str> = group.iter().map(|d| d.id.as_str()).collect();
         let at = self.clock();
         if !ledger::claim_many(self.db, &ids, at, at + CLAIM_SECONDS)? {
             return Ok(()); // another tick holds some of it
         }
-        let text = if group[0].kind == "batch" { digest_text(self.compartment, group) } else { notify_text(group[0]) };
+        let text = match route.carry {
+            Carry::Bell => bell_text(self.compartment, group),
+            Carry::Summary if group[0].kind == "batch" => digest_text(self.compartment, group),
+            Carry::Summary => notify_text(group[0]),
+        };
         let mut result = self.sender.send(self.compartment, &route.channel, &route.to, &text);
         let mut refused = None;
         if let Err(e) = &result {
             if e.kind == "refused" && !e.unknown {
                 refused = Some(format!("egress_refused: {}", e.message));
-                result = self.sender.send(self.compartment, &route.channel, &route.to, &bare_text(self.compartment, group));
+                if route.carry == Carry::Summary {
+                    result = self.sender.send(self.compartment, &route.channel, &route.to, &bell_text(self.compartment, group));
+                }
             }
         }
         let retry = self.clock() + self.policy.outlet.retry_interval_minutes as i64 * 60;
@@ -332,7 +370,7 @@ impl Pass<'_> {
                     (if d.attempts + 1 >= self.policy.outlet.retry_max { "failed" } else { "queued" }, None, Some(why))
                 }
             };
-            let step = Step { state, channel: Some(&route.channel), destination: Some(&route.to), envelope, error: error.as_deref(), next_attempt_at: retry };
+            let step = Step { state, envelope, error: error.as_deref(), next_attempt_at: retry };
             // Slower than its claim, another tick called it unknown: this tick
             // knows, unless nothing was composed (then it stays, never resent).
             if !self.step(d, "composing", &step)? && envelope.is_some() {
