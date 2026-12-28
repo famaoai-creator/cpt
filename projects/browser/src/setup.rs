@@ -625,6 +625,12 @@ exit 2
 
     #[test]
     fn legacy_host_registration_is_detected_without_touching_it() {
+        if cfg!(windows) {
+            let keys = legacy_registry_keys();
+            assert_eq!(keys.len(), 3);
+            assert!(keys.iter().all(|key| key.starts_with(r"HKCU\Software\") && key.ends_with(LEGACY_HOST_NAME)));
+            return;
+        }
         let t = tempfile::tempdir().unwrap();
         let dirs = legacy_manifest_dirs(t.path());
         let legacy = dirs[0].join(format!("{LEGACY_HOST_NAME}.json"));
