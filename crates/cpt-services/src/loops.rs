@@ -41,6 +41,19 @@ pub enum Stall {
     SinceInstall(i64),
 }
 
+impl Stall {
+    /// Which stall it is, without any text of the loop's own (its error may quote paths).
+    pub fn word(&self) -> &'static str {
+        match self {
+            Stall::Failures => "failures",
+            Stall::NeverStarted(_) => "never_started",
+            Stall::Running(_) => "running_too_long",
+            Stall::SinceSuccess(_) => "no_recent_success",
+            Stall::SinceInstall(_) => "no_success_since_install",
+        }
+    }
+}
+
 impl Record {
     pub fn start(&mut self, at: i64) {
         self.started_at = Some(at);

@@ -3364,3 +3364,89 @@ fn review_regressions_profile_consistency_input_validation_and_briefing_isolatio
     let (ok, err_text) = call(&missing_s, "scope_status", json!({}));
     assert!(!ok && !err_text.contains("missing-token.tok") && !err_text.contains(&t.base.to_string_lossy().to_string()), "{err_text}");
 }
+
+#[test]
+fn waiting_shows_this_compartments_questions_and_stalled_loops_and_withholds_undecided_text() {
+    use cpt::queue::Kind;
+    let t = setup_tree();
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let other = cpt::CompartmentId::new("open-co").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Tools, 1, "person:t").unwrap();
+    let s = server(&t, &token);
+    assert_eq!(
+        work_reply(&s, "waiting", json!({})),
+        json!({ "compartment": "dev", "open_count": 0, "questions": [], "next_offset": null, "stalled_loops": [] })
+    );
+
+    // Work delivered for review, and an envelope whose words nobody let out yet.
+    let wid = call(&s, "work_open", json!({ "goal": "check the totals", "asks": ["right?"] })).1.trim_start_matches("opened ").trim().to_owned();
+    assert!(call(&s, "work_deliver", json!({ "id": wid, "note": "ready" })).0);
+    let (ok, text) = call(&s, "send", json!({ "channel": "slack", "to": "general", "text": "DRAFT-WORDS" }));
+    assert!(ok, "{text}");
+    let put = |c, kind, title: &str, carries| cpt::queue::put(&t.root, &t.state, c, kind, title, &[], "run:r-1", carries, 5).unwrap();
+    put(&dev, Kind::Answer, "which format?", false);
+    put(&dev, Kind::Answer, "CARRIED-WORDS", true);
+    put(&other, Kind::Answer, "OTHER-WORDS", false);
+    // One loop of this compartment and one of another, both failing.
+    tree::write(
+        &t.config,
+        "loops.toml",
+        "[loop.digest]\ncompartment = \"dev\"\nprogram = \"/bin/true\"\nevery = \"5m\"\n[loop.elsewhere]\ncompartment = \"open-co\"\nprogram = \"/bin/true\"\nevery = \"5m\"\n",
+    );
+    for name in ["digest", "elsewhere"] {
+        fs::create_dir_all(t.state.join("loops")).unwrap();
+        let record = json!({ "installed_at": 7, "started_at": 8, "finished_at": 9, "runs": 2, "failures": 2, "error": "ERROR-WORDS /private/path" });
+        fs::write(t.state.join("loops").join(format!("{name}.json")), record.to_string()).unwrap();
+    }
+
+    let (ok, text) = call(&s, "waiting", json!({}));
+    assert!(ok, "{text}");
+    for hidden in ["DRAFT-WORDS", "CARRIED-WORDS", "OTHER-WORDS", "ERROR-WORDS", "elsewhere", "open-co"] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(v["open_count"], 4, "{v}");
+    let of = |decision: &str| v["questions"].as_array().unwrap().iter().filter(|q| q["decision"] == decision).cloned().collect::<Vec<_>>();
+    assert!(of("accept")[0]["text"].as_str().unwrap().contains("check the totals"), "{v}");
+    assert_eq!(of("accept")[0]["details"], json!({ "tool": "resume", "arguments": { "id": wid } }));
+    assert!(of("send")[0]["text_withheld"].is_string() && of("send")[0].get("text").is_none(), "{v}");
+    let answers = of("answer");
+    assert_eq!((answers[0]["text"].as_str(), answers[0]["since"].as_i64()), (Some("which format?"), Some(5)), "the oldest first");
+    assert!(answers[1]["text_withheld"].as_str().unwrap().contains("another compartment"), "{v}");
+    assert_eq!(v["stalled_loops"], json!([{ "name": "digest", "reason": "failures", "last_success_or_install": 7, "every_seconds": 300 }]));
+
+    // Pages, and arguments out of range.
+    let page = work_reply(&s, "waiting", json!({ "limit": 3 }));
+    assert_eq!((page["questions"].as_array().unwrap().len(), &page["next_offset"]), (3, &json!(3)));
+    let last = work_reply(&s, "waiting", json!({ "limit": 3, "offset": 3 }));
+    assert_eq!((last["questions"].as_array().unwrap().len(), &last["next_offset"]), (1, &Value::Null));
+    for bad in [json!({ "limit": 0 }), json!({ "limit": 51 }), json!({ "offset": -1 })] {
+        assert!(!call(&s, "waiting", bad).0);
+    }
+
+    // Reading it answers nothing, and an unreadable queue names no path.
+    assert_eq!(work_reply(&s, "waiting", json!({}))["open_count"], 4);
+    fs::write(t.state.join("queue/queue.json"), "{ broken").unwrap();
+    let (ok, text) = call(&s, "waiting", json!({}));
+    assert!(!ok && text.contains("cpt queue") && !text.contains(t.state.to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn waiting_is_egress_and_follows_mode_and_profile() {
+    let t = setup_tree();
+    let grant = |c: &str, destination: &str, mode| {
+        let c = cpt::CompartmentId::new(c).unwrap();
+        cpt::external::grant(&t.root, &t.state, &c, destination, None, mode, 1, "person:t").unwrap().1
+    };
+    use cpt::external::{Mode, Profile};
+    let refused = refusal(&server(&t, &grant("secret-co", "agy", Mode::Both)), "waiting", json!({}));
+    assert_eq!(refused["kind"], "egress_denied", "{refused}");
+    let delegate = server(&t, &grant("dev", "agy", Mode::Delegate));
+    assert!(!tool_names(&delegate).contains(&"waiting".to_owned()) && !call(&delegate, "waiting", json!({})).0);
+    let token = grant("dev", "agy", Mode::Tools);
+    for (profile, listed) in [(Profile::Read, true), (Profile::Work, true), (Profile::Minimal, false)] {
+        let s = cpt::mcp::ExternalServer::new(cpt::external::TokenSource::Inline(token.clone()), Some(t.config.clone()), t.state.clone(), profile);
+        assert_eq!(tool_names(&s).contains(&"waiting".to_owned()), listed, "{profile:?}");
+        assert_eq!(call(&s, "waiting", json!({})).0, listed, "{profile:?}");
+    }
+}

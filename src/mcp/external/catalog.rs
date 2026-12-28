@@ -289,6 +289,13 @@ impl ExternalServer {
                     read_only_ann(),
                 ),
             ]);
+            out.push(tool(
+                "waiting",
+                "What waits on the person in this compartment, oldest first: open questions of cpt queue (kind, decision, since when, and the text where it may be shown) and loops that stalled. Check it when a cpt-notify bell arrives. Nothing here can be answered through this bridge. Gated as egress to this grant's destination.",
+                waiting::fields(),
+                &[],
+                read_only_ann(),
+            ));
             if !live.label.channel.is_empty() && !self.role_read_only(&live).unwrap_or(false) {
                 let names: Vec<String> = live
                     .label

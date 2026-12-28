@@ -216,6 +216,15 @@ pub fn stalled(l: &Loop, r: &Record, now: i64) -> Option<String> {
     })
 }
 
+/// Which stall a loop is in, as a fixed word, and since when it has had no success: for
+/// readers outside, who get no text of the loop's record.
+pub fn stalled_word(state: &Path, l: &Loop, now: i64) -> Option<(&'static str, Option<i64>)> {
+    match record_kept(state, &l.name) {
+        Ok(r) => Some((l.stall(&r, now)?.word(), r.ok_at.or(r.installed_at))),
+        Err(_) => Some(("record_unreadable", None)),
+    }
+}
+
 /// One loop's standing, for `cpt loop status`.
 pub fn status(state: &Path, l: &Loop, now: i64) -> Value {
     // A record that cannot be read is no healthy loop: whether it runs is not known.
