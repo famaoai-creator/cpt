@@ -291,11 +291,11 @@ fn the_settings_kits_and_voice_modules_are_the_pages_own_and_it_asks_only_for_th
     let d = tempfile::tempdir().unwrap();
     let c = console(d.path());
     let h = host();
-    for m in ["/settings.js", "/kits.js", "/voice.js", "/triage.js", "/review.js", "/request.js"] {
+    for m in ["/settings.js", "/kits.js", "/voice.js", "/triage.js", "/review.js", "/request.js", "/gadget.js"] {
         let r = handle(&c, KEY, PORT, &req("GET", m, &[(h.0, &h.1)], None));
         assert_eq!((r.status, r.kind), (200, "text/javascript; charset=utf-8"), "{m}");
         let body = String::from_utf8_lossy(&r.body);
-        assert!(body.contains("export function"), "{m}");
+        assert!(body.contains("export function") || body.contains("export async function"), "{m}");
         // No agent, model or effort is named by the page: they come from cpt.
         assert!(!body.contains("\"claude\"") && !body.contains("\"xhigh\""), "{m}");
         if m == "/settings.js" {

@@ -34,6 +34,7 @@ const MODULES: &[(&str, &str)] = &[
     ("/triage.js", include_str!("../assets/triage.js")),
     ("/review.js", include_str!("../assets/review.js")),
     ("/request.js", include_str!("../assets/request.js")),
+    ("/gadget.js", include_str!("../assets/gadget.js")),
 ];
 
 const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
