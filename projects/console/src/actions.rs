@@ -47,6 +47,8 @@ const TERMINAL: &[(&[&str], usize)] = &[
     (&["decisions", "list"], 0),
     (&["decisions", "show"], 2),
     (&["send", "inspect"], 1),
+    // The values are typed unseen in that terminal: they never pass through the console.
+    (&["secret", "setup"], 1),
 ];
 
 /// Whether `argv` is one of the terminal's commands.
@@ -376,6 +378,22 @@ mod tests {
         assert!(cpt_ok(&v(&["hold", "all", "--reason"])).is_ok());
         assert!(cpt_ok(&v(&["hold", "all", "--stop", "--reason"])).is_err());
         assert!(cpt_ok(&v(&["queue", "answer", "q1", "yes"])).is_err(), "cpt's own decisions are not answered here");
+    }
+
+    #[test]
+    fn secrets_are_only_set_up_at_a_terminal_and_no_value_is_taken_here() {
+        assert!(terminal_ok(&v(&["secret", "setup", "company-a"])).is_ok());
+        for a in [
+            &["secret", "setup"][..],
+            &["secret", "setup", "company-a", "value"],
+            &["secret", "setup", "--help"],
+            &["secret", "set", "company-a", "key"],
+            &["secret", "remove", "company-a", "key"],
+        ] {
+            assert!(terminal_ok(&v(a)).is_err(), "{a:?}");
+        }
+        assert!(person_argv(&v(&["secret", "setup", "company-a"]), &[], &json!({})).is_err(), "never run by the console itself");
+        assert!(cpt_ok(&v(&["secret", "setup", "company-a"])).is_err());
     }
 
     #[test]

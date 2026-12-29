@@ -122,6 +122,49 @@ fn actions_are_checked_again_here() {
 }
 
 #[test]
+fn a_view_only_console_opens_no_secret_window() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    let (s, v) = call(&c, "POST", "/api/secret-setup", Some(json!({ "compartment": "company-a" })));
+    assert_eq!(s, 409, "{v}");
+    assert!(v["error"].as_str().unwrap().contains("acts for no one"), "{v}");
+}
+
+/// The person may take minutes at the window: the console answers and changes meanwhile.
+#[cfg(unix)]
+#[test]
+fn an_open_secret_window_does_not_hold_the_console() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    let (exe, open, go) = (d.path().join("cpt"), d.path().join("open"), d.path().join("go"));
+    let answer = json!({ "schema": "cpt.secret-setup/1", "compartment": "company-a", "stored": [], "missing": [], "cancelled": true });
+    write_executable(
+        &exe,
+        format!(
+            "#!/bin/sh\n: > '{}'\nn=0\nwhile [ ! -e '{}' ] && [ $n -lt 200 ]; do sleep 0.1; n=$((n+1)); done\necho '{answer}'\n",
+            open.display(),
+            go.display()
+        ),
+    );
+    {
+        let mut g = c.write().unwrap();
+        g.source.exe = exe;
+        g.source.person = Some("test-grant".into());
+    }
+    std::thread::scope(|t| {
+        let asked = t.spawn(|| call(&c, "POST", "/api/secret-setup", Some(json!({ "compartment": "company-a" }))));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !open.exists() && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let (opened, free) = (open.exists(), c.try_write().is_ok());
+        std::fs::write(&go, "").unwrap();
+        assert_eq!(asked.join().unwrap(), (200, answer.clone()));
+        assert!(opened && free, "opened {opened}, free {free}");
+    });
+}
+
+#[test]
 fn settings_written_from_the_page_hold_and_keep_comments() {
     let d = tempfile::tempdir().unwrap();
     let c = console(d.path());

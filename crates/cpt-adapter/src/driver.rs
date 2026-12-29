@@ -28,6 +28,7 @@ pub mod devices;
 pub mod media;
 pub mod packages;
 pub mod process;
+pub mod prompts;
 pub mod runtimes;
 pub mod sandboxes;
 pub mod schedulers;

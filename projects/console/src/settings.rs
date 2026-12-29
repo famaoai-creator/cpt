@@ -3,6 +3,7 @@
 //! (written by cpt, `cpt label set`). The console edits the text (keeping the person's
 //! comments), cpt checks it, and only what holds is written.
 
+use crate::source::Source;
 use crate::Console;
 use serde_json::{json, Value};
 use toml_edit::{value, Array, DocumentMut, Item, Table};
@@ -76,6 +77,15 @@ pub fn connector_setup(c: &Console, b: &Value) -> Result<Value, String> {
         .call_bounded(&args, "cpt.connector-setup/1", 4 << 20)
         .map(|a| a.value)
         .map_err(|e| e.message)
+}
+
+/// Ask the person for `{compartment}`'s missing secrets in the OS's own window. cpt starts the
+/// window and keeps what is typed; this console is told only the names. It answers when the
+/// person is done, minutes later: it takes what it needs instead of the console, so that no
+/// one waits for the console meanwhile.
+pub fn secret_setup(source: &Source, lang: &str, b: &Value) -> Result<Value, String> {
+    let id = b["compartment"].as_str().filter(|n| cpt_client::name::ok(n)).ok_or("invalid compartment")?;
+    source.person_run(None, &["secret", "setup", id, "--window", "--lang", lang])
 }
 
 /// Change, add or remove an LLM contract of connections.toml:

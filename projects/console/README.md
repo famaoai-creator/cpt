@@ -17,7 +17,7 @@ cpt-console review <c> <work>        # 成果物のレビューの回の履歴�
 
 ### コネクタ
 
-本人の端末から起動した GUI の「設定 → コネクタ」で、区画ごとの候補、許可、認証情報の不足を確認します。ローカルの診断では MCP サーバーを起動しません。「サインイン先も確認」を選ぶとアプリ一覧を問い合わせます。接続を選択して変更案を確認し、反映します。解除は区画の許可だけを外します。認証情報は端末で登録してください。[診断と再設定](../../docs/reference/connections.md#コネクタの初期設定と診断)
+本人の端末から起動した GUI の「設定 → コネクタ」で、区画ごとの候補、許可、認証情報の不足を確認します。ローカルの診断では MCP サーバーを起動しません。「サインイン先も確認」を選ぶとアプリ一覧を問い合わせます。接続を選択して変更案を確認し、反映します。解除は区画の許可だけを外します。許可済みの接続に認証情報が足りないときは「入力窓で登録」を押すと、この機械に OS の入力窓が1つずつ開きます（`cpt secret setup <区画> --window`）。値は cpt が窓から直接受け取り、Console には登録した名前だけを返します。窓を出せない環境では「端末で登録」を使い、終わったら「再診断」で確かめます。[診断と再設定](../../docs/reference/connections.md#コネクタの初期設定と診断)
 
 ### アドレスの鍵
 
@@ -380,7 +380,7 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 
 許可があるとき、画面が実行するのは `src/actions.rs` の `PERSON` だけです。`cpt queue answer`、`cpt work review`、`cpt ext accept`、`cpt agenda`（add、change、done、reopen、cancel、accept、decline）、`cpt unhold`、`cpt autonomy`（check、mode、init）、`cpt matter abandon`、`cpt act settle`、`cpt knowledge promote`、`cpt mcp revoke`、`cpt hold`、`cpt stop`、`cpt release`、`cpt decisions`（raise、propose、decide、confirm、reopen、withdraw、correct）です。
 
-見るだけの画面はこれらを実行しません。「端末で…」は、`TERMINAL` に書いたコマンドだけを入れた端末を開きます（空の端末、`queue`、`sessions`、`work review`、`ext status`、`ext accept`、`decisions list`、`decisions show`、`send inspect`）。理由を添えた `cpt stop` と `cpt hold` は、許可が無くても画面から実行します（中核の外のプログラムに許されている操作です）。
+見るだけの画面はこれらを実行しません。「端末で…」は、`TERMINAL` に書いたコマンドだけを入れた端末を開きます（空の端末、`queue`、`sessions`、`work review`、`ext status`、`ext accept`、`decisions list`、`decisions show`、`send inspect`、`secret setup`）。理由を添えた `cpt stop` と `cpt hold` は、許可が無くても画面から実行します（中核の外のプログラムに許されている操作です）。
 
 登録した surface が答えてよい拡張の質問は、許可が無くても `cpt dialog` で答えます。ほかのコンパートメントの情報を含む質問は、許可が無い画面では内容を出さずに「待っている」ことだけを示します。
 

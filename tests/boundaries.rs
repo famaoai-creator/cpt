@@ -726,6 +726,11 @@ fn the_core_names_no_tool_it_left_to_an_extension_point() {
         ("osascript", "a window probe's tool"),
         ("xdotool", "a window probe's tool"),
         ("\"grim\"", "a capture tool"),
+        // The window that asks for a secret is the drivers' (driver::prompts).
+        ("zenity", "a window's tool"),
+        ("kdialog", "a window's tool"),
+        ("display dialog", "a window's script"),
+        ("Windows.Forms", "a window's script"),
         ("CopyFromScreen", "a capture tool's script"),
         ("WAYLAND_DISPLAY", "a capture tool's session"),
         // The tool-runtime records cpt ships are the distribution's (driver::runtimes).
@@ -1574,6 +1579,7 @@ fn every_program_the_core_starts_is_resolved_first() {
         ("runtime.rs", "cpt_client::platform::program_exts(&list[0], path, exts)?", "the archive driver's program"),
         ("runtime.rs", "cpt_client::platform::program_exts(&unpack[0], path, exts)?", "the archive driver's program"),
         ("seam/media.rs", "executable", "the media settings' program, taken only as an absolute path to a file"),
+        ("secret_window.rs", "&self.program", "platform::program, when the window is chosen"),
         ("update.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the absolute check program after expanding the update target"),
         ("seam/snapshot.rs", "cpt_client::platform::program_on_path(&argv[0])?", "the capture backend's program"),
     ];

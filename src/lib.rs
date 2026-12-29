@@ -101,6 +101,7 @@ pub mod run;
 pub mod runtime;
 pub mod scout;
 pub mod seam;
+pub mod secret_window;
 pub mod secrets;
 pub mod skills;
 pub mod start;
