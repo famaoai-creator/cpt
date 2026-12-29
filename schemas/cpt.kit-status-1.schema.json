@@ -23,6 +23,8 @@
           "file": { "type": "string" },
           "adopted": { "type": ["boolean", "null"] },
           "text": { "type": "string", "description": "the TOML the kit requests be in that file" },
+          "missing_paths": { "type": "array", "items": { "type": "string" }, "description": "for connections: the places the file has nothing at yet (none: nothing is left to add)" },
+          "differs": { "type": "array", "items": { "type": "object", "additionalProperties": true, "required": ["path", "existing", "requested"] }, "description": "for connections: the places the person set otherwise; a merge keeps theirs (a value that may be a secret is '(hidden)')" },
           "missing": { "type": ["string", "null"], "description": "for autonomy: the requested rules the policy does not say yet, as TOML to propose (null: none); proposing text instead would double the others" }
         }
       }

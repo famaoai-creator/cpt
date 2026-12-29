@@ -13,6 +13,14 @@ use serde_json::{json, Value};
 /// The kinds of step a kit's page has.
 pub const STEPS: &[&str] = &["kit-installed", "ext-accepted", "kit-adopted", "requires-present"];
 
+/// Whether a kit's request (a row of `cpt kit status`) is of one compartment: a label, or a
+/// text that still names none (`<compartment>`, which cpt fills once it is chosen). Adopted as
+/// it is, it would name a compartment that does not exist.
+pub fn needs_compartment(r: &Value) -> bool {
+    let asks = |k: &str| r[k].as_str().is_some_and(|t| t.lines().any(|l| !l.trim_start().starts_with('#') && l.contains("<compartment>")));
+    r["request"].as_str().unwrap_or("label") == "label" || if r["missing"].is_string() { asks("missing") } else { asks("text") }
+}
+
 /// The page of one kit: `list` its row of `cpt kit list`, `status` its `cpt kit status` for
 /// the compartment (or why there is none), `accepted` whether the operator's files are as
 /// accepted (`cpt ext status`).
@@ -48,11 +56,16 @@ pub fn kit_page(list: &Value, status: Result<&Value, &str>, accepted: bool, comp
                     "connections" => t("接続の設定に足す（connections.toml）", "Add to the connections (connections.toml)"),
                     _ => t("任せる規則に足す（autonomy.toml、影モードから）", "Add to the rules (autonomy.toml, in shadow first)"),
                 };
-                let done = r["adopted"] == true;
+                // What the person set otherwise is theirs (a merge never overwrites it): with
+                // nothing left to add, there is nothing left to do.
+                let nothing_missing = r["missing_paths"].as_array().is_some_and(Vec::is_empty);
+                let done = r["adopted"] == true || nothing_missing;
+                let choose = !done && compartment.is_none() && needs_compartment(r);
                 steps.push(json!({
-                    "kind": "kit-adopted", "request": what, "done": done, "required": true, "title": title,
-                    "file": r["file"], "text": text, "summary": summary(what, text, ja),
-                    "fix": if done || (what == "label" && compartment.is_none()) { Value::Null } else { json!({ "kind": "adopt", "request": what }) },
+                    "kind": "kit-adopted", "choose": choose, "request": what, "done": done, "required": true, "title": title,
+                    "file": r["file"], "text": text, "summary": summary(what, r["missing"].as_str().unwrap_or(text), ja),
+                    "differs": r["differs"],
+                    "fix": if done || choose { Value::Null } else { json!({ "kind": "adopt", "request": what }) },
                 }));
             }
             for q in st["requires"].as_array().into_iter().flatten() {
@@ -101,7 +114,10 @@ pub fn entrances_of(label_text: &str) -> (Vec<Value>, Vec<String>) {
 
 /// What a request adds, in words: its tables (a role says where it writes, whether it has a
 /// shell and which connections), so a person sees what it gives before adopting it.
-pub fn summary(what: &str, text: &str, ja: bool) -> Vec<String> {
+pub fn summary(what: &str, text: &str, ja: bool) -> Vec<Value> {
+    if what != "label" {
+        return crate::explain::fragment(&format!("{what}.toml"), text, ja);
+    }
     let v: toml::Table = match toml::from_str(text) {
         Ok(v) => v,
         Err(_) => return vec![],
@@ -109,14 +125,8 @@ pub fn summary(what: &str, text: &str, ja: bool) -> Vec<String> {
     let t = |j: &str, e: &str| if ja { j.to_owned() } else { e.to_owned() };
     let list = |x: Option<&toml::Value>| x.and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|y| y.as_str()).collect::<Vec<_>>().join(", "));
     let mut out = Vec::new();
-    if what != "label" {
-        for (k, x) in &v {
-            match x {
-                toml::Value::Array(a) => out.push(format!("{} {k} × {}", t("＋", "+"), a.len())),
-                _ => out.push(format!("{} [{k}]", t("＋", "+"))),
-            }
-        }
-        return out;
+    if let Some(names) = list(v.get("allow")).filter(|n| !n.is_empty()) {
+        out.push(format!("{}{names}", t("＋ 使ってよい接続：", "+ connections allowed: ")));
     }
     for (k, x) in v.get("intake").and_then(|x| x.as_table()).into_iter().flatten() {
         out.push(format!("{}{k}（{}）", t("＋ 取り込み元 ", "+ intake "), x.get("kind").and_then(|k| k.as_str()).unwrap_or("?")));
@@ -139,7 +149,7 @@ pub fn summary(what: &str, text: &str, ja: bool) -> Vec<String> {
     if v.contains_key("process") {
         out.push(t("＋ プロセスの固定（sha256）", "+ process pins (sha256)"));
     }
-    out
+    out.into_iter().map(Value::from).collect()
 }
 
 /// The kit's Works: the rows of `cpt work list` whose recipe is one of the kit's, newest
@@ -196,6 +206,25 @@ mod tests {
         // Without a compartment, a label request is not adopted from here.
         let p = kit_page(&list, Ok(&status(false, true)), true, None, false);
         assert!(p["steps"].as_array().unwrap().iter().find(|s| s["kind"] == "kit-adopted").unwrap()["fix"].is_null());
+    }
+
+    #[test]
+    fn a_value_the_person_set_otherwise_is_kept_and_leaves_nothing_to_do() {
+        let list = json!({ "kit": "k", "version": 1, "description": "" });
+        let differs = json!([{ "path": "dev.command", "existing": "\"/usr/bin/python3\"", "requested": "\"python3\"" }]);
+        let st = |missing: Value| json!({ "requests": [{ "request": "connections", "adopted": false, "text": "[dev]\nkind = \"connector\"\n", "missing_paths": missing, "differs": differs }], "requires": [] });
+        let p = kit_page(&list, Ok(&st(json!([]))), true, None, true);
+        assert!(p["ready"] == true && p["steps"][2]["fix"].is_null() && p["steps"][2]["differs"] == differs, "{p}");
+        let p = kit_page(&list, Ok(&st(json!(["dev.args"]))), true, None, true);
+        assert!(p["left"] == 1 && p["steps"][2]["fix"]["kind"] == "adopt", "{p}");
+        // A rule of no compartment yet is not proposed: the page asks which first.
+        let bare = |text: &str| json!({ "requests": [{ "request": "autonomy", "adopted": false, "text": text, "missing": text }], "requires": [] });
+        let p = kit_page(&list, Ok(&bare("[[rule]]\ndecision = \"act\"\ncompartment = \"<compartment>\"\n")), true, None, true);
+        assert!(p["steps"][2]["fix"].is_null() && p["steps"][2]["choose"] == true, "{p}");
+        assert_eq!(kit_page(&list, Ok(&bare("# for <compartment>\n[[rule]]\ndecision = \"act\"\n")), true, None, true)["steps"][2]["choose"], false);
+        // Only the rules that are missing are told.
+        let st = json!({ "requests": [{ "request": "autonomy", "adopted": false, "text": "[[rule]]\ndecision = \"act\"\ncompartment = \"a\"\n[[rule]]\ndecision = \"act\"\ncompartment = \"b\"\n", "missing": "[[rule]]\ndecision = \"act\"\ncompartment = \"b\"\n" }], "requires": [] });
+        assert_eq!(kit_page(&list, Ok(&st), true, None, true)["steps"][2]["summary"].as_array().unwrap().len(), 1);
     }
 
     #[test]

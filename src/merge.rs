@@ -127,14 +127,7 @@ fn divergences_at(have: &toml::Value, want: &toml::Value, path: &str) -> Vec<Con
         }
         (toml::Value::Array(h), toml::Value::Array(w)) if w.iter().all(toml::Value::is_table) => {
             for v in w {
-                let covered = h.iter().any(|x| {
-                    divergences_at(x, v, path).is_empty()
-                        && match (x, v) {
-                            (toml::Value::Table(xt), toml::Value::Table(vt)) => xt.keys().all(|k| vt.contains_key(k) || NARROWING.contains(&k.as_str())),
-                            _ => true,
-                        }
-                });
-                if !covered {
+                if !h.iter().any(|x| covers(x, v)) {
                     out.push(Conflict { path: path.to_owned(), existing: render(have), requested: render(want) });
                     break;
                 }
@@ -173,18 +166,32 @@ fn value_eq(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
     }
 }
 
-/// Whether an element of an array of tables already covers what a wanted element asks, as
-/// [`says`] answers it for arrays of tables: nothing of the wanted missing or different,
-/// and nothing added to it but what narrows. Merge dedups by the same rule, so a rule the
+/// Whether the element `have` of an array of tables covers what the element `want` asks:
+/// nothing of the wanted missing or different, and nothing added to it but what narrows. The
+/// tools of a rule are a set: the same ones in another order are the same rule.
+fn covers(have: &toml::Value, want: &toml::Value) -> bool {
+    let (toml::Value::Table(h), toml::Value::Table(w)) = (have, want) else { return divergences_at(have, want, "").is_empty() };
+    let set = |t: &toml::Table| {
+        let mut t = t.clone();
+        if let Some(toml::Value::Array(tools)) = t.get_mut("tools").filter(|_| t_is_rule(h)) {
+            tools.sort_by_key(|x| x.as_str().map(str::to_owned));
+        }
+        toml::Value::Table(t)
+    };
+    divergences_at(&set(h), &set(w), "").is_empty() && h.keys().all(|k| w.contains_key(k) || NARROWING.contains(&k.as_str()))
+}
+
+/// A rule of the policy (`[[rule]]` says which decision it is for).
+fn t_is_rule(t: &toml::Table) -> bool {
+    t.contains_key("decision")
+}
+
+/// [`covers`], for elements of a document being edited. Merge dedups by the same rule, so a rule the
 /// person narrowed is not doubled by a kit asking it bare — and merging never adds what the
 /// document already says.
 fn element_covers(have: &toml_edit::Table, want: &toml_edit::Table) -> bool {
     let (Ok(h), Ok(w)) = (toml_value_of(have), toml_value_of(want)) else { return false };
-    divergences_at(&h, &w, "").is_empty()
-        && match (&h, &w) {
-            (toml::Value::Table(ht), toml::Value::Table(wt)) => ht.keys().all(|k| wt.contains_key(k) || NARROWING.contains(&k.as_str())),
-            _ => false,
-        }
+    covers(&h, &w)
 }
 
 /// A table as a semantic TOML value (for the coverage comparison; rendering loses the
@@ -774,6 +781,22 @@ mod tests {
         assert!(says(&have, &want));
         let have: toml::Value = toml::from_str("on = [\"a\", \"b\", \"c\"]\n").unwrap();
         let want: toml::Value = toml::from_str("on = [\"a\", \"b\"]\n").unwrap();
+        assert!(!says(&have, &want));
+    }
+
+    #[test]
+    fn a_rules_tools_in_another_order_are_the_same_rule_and_other_tools_are_not() {
+        let doc = "[[rule]]\ndecision = \"act\"\ntools = [\"a\", \"b\", \"c\"]\n";
+        let frag = |tools: &str| format!("[[rule]]\ndecision = \"act\"\ntools = [{tools}]\n");
+        let have: toml::Value = toml::from_str(doc).unwrap();
+        for (tools, same) in [("\"c\", \"a\", \"b\"", true), ("\"a\", \"b\"", false), ("\"a\", \"b\", \"d\"", false), ("\"a\", \"b\", \"c\", \"d\"", false)] {
+            let want: toml::Value = toml::from_str(&frag(tools)).unwrap();
+            assert_eq!(says(&have, &want), same, "{tools}");
+            assert_eq!(!merged(doc, &frag(tools)).changed, same, "{tools}: the merge agrees");
+        }
+        // Order still counts where it means something.
+        let have: toml::Value = toml::from_str("[[x]]\ntools = [\"a\", \"b\"]\n").unwrap();
+        let want: toml::Value = toml::from_str("[[x]]\ntools = [\"b\", \"a\"]\n").unwrap();
         assert!(!says(&have, &want));
     }
 

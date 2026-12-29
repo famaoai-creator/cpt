@@ -14,8 +14,8 @@ const m = /[#&]k=([0-9a-f]+)/.exec(location.hash);
 if (m) { sessionStorage.setItem("cpt-console-key", m[1]); history.replaceState(null, "", location.pathname + location.search); }
 const KEY = sessionStorage.getItem("cpt-console-key") || "";
 
-async function api(method, path, body) {
-  const r = await fetch(path, { method, headers: { "X-Cpt-Console": KEY, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store" });
+async function api(method, path, body, signal) {
+  const r = await fetch(path, { method, headers: { "X-Cpt-Console": KEY, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body), cache: "no-store", signal });
   let j; try { j = await r.json(); } catch { j = { error: `HTTP ${r.status}` }; }
   if (!r.ok) {
     const x = new Error(j.error || `HTTP ${r.status}`);
@@ -99,6 +99,18 @@ function field(type, props, onChange) {
   box.get = () => (typeof box.value === "string" ? box.value : box.value);
   return box;
 }
+// A day (`date`) or a time (`time`) field: a press anywhere on it opens the browser's own
+// calendar or clock; typing goes on working.
+function pickField(type, props) {
+  const x = field("ui:text-field", props);
+  if (x.input) {
+    x.input.type = type;
+    // Some browsers tell only `change`, and an emptied date tells nothing else.
+    x.get = () => x.input.value;
+    x.input.addEventListener("click", () => { try { x.input.showPicker(); } catch { /* read-only, or no picker: it is typed */ } });
+  }
+  return x;
+}
 const opts = (values, labels) => values.map((v, i) => ({ value: v, label: labels ? labels[i] : v || "—" }));
 // A button with the kit's look: primary | secondary | danger | ghost.
 function btn(label, variant, onclick, attrs) {
@@ -133,7 +145,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
     ja: { all: "すべて", compartments: "コンパートメント", refresh: "読み直す", pause: "自動更新を止める", resume: "自動更新を再開", paused: "停止中", updated: "更新", live: "ライブ", liveHint: "変わるとすぐ読み直します（cpt の記録を見ています）",
       settings: "設定", theme: "テーマ", palette: "コマンド", help: "キー操作", close: "閉じる", cancel: "やめる", ok: "実行", save: "保存", filter: "絞り込み…",
       nothing: "ありません", actions: "できること", raw: "元のデータ", copied: "コピーしました", opened: "端末を開きました。端末で答えてください。",
-      reason: "理由", answer: "答え", note: "補足（任意）", problems: "設定の問題", look: "表示", layouts: "レイアウト", keys: "キー", file: "ファイル", ext: "拡張",
+      settingsAt: "いま使っている設定", reason: "理由", answer: "答え", note: "補足（任意）", problems: "設定の問題", look: "表示", layouts: "レイアウト", keys: "キー", file: "ファイル", ext: "拡張",
       density: "密度", comfortable: "ゆったり", compact: "詰める", accent: "アクセント色", scale: "文字の大きさ", locale: "言語", seconds: "更新の間隔（秒）", start: "最初に開くレイアウト",
       layout: "レイアウト", title: "見出し", about: "何をするタブか（一行）", columns: "列数", panel: "パネル", span: "幅", rows: "高さ", add: "パネルを足す", newLayout: "新しいレイアウト", standardTitle: "目的別のタブを足せます", standardHint: "任せる・育てる・見守るなどのタブを足します。前の標準のままのタブだけを置き換え、あなたが変えたもの、作ったものは残します。", standardAdd: "足す", keptInShadow: "まだ影のままです。統制パックの条件", ruleOn: "影で試し始めました", ruleQueued: "まだ始まっていません。「あなたを待つこと」に残っています", del: "削除",
       saved: "保存しました", notSaved: "保存できません", name: "名前", up: "上へ", down: "下へ", preview: "配置", surface: "質問に答える拡張",
@@ -180,7 +192,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
     en: { all: "All", compartments: "Compartments", refresh: "Refresh", pause: "Pause updates", resume: "Resume updates", paused: "paused", updated: "updated", live: "live", liveHint: "Panels read again as soon as something changes (cpt's record is followed)",
       settings: "Settings", theme: "Theme", palette: "Commands", help: "Keys", close: "Close", cancel: "Cancel", ok: "Run", save: "Save", filter: "Filter…",
       nothing: "Nothing", actions: "Actions", raw: "Raw data", copied: "Copied", opened: "A terminal opened: answer there.",
-      reason: "Reason", answer: "Answer", note: "Note (optional)", problems: "Settings problems", look: "Look", layouts: "Layouts", keys: "Keys", file: "File", ext: "Extensions",
+      settingsAt: "The settings in use", reason: "Reason", answer: "Answer", note: "Note (optional)", problems: "Settings problems", look: "Look", layouts: "Layouts", keys: "Keys", file: "File", ext: "Extensions",
       density: "Density", comfortable: "Comfortable", compact: "Compact", accent: "Accent", scale: "Text size", locale: "Language", seconds: "Refresh every (s)", start: "Layout shown first",
       layout: "Layout", title: "Title", about: "What it is for (one line)", columns: "Columns", panel: "Panel", span: "Width", rows: "Height", add: "Add a panel", newLayout: "New layout", standardTitle: "Tabs by purpose are available", standardHint: "Adds Delegate, Grow, Watch and the like. Only tabs still as they were shipped are replaced; what you changed or made stays.", standardAdd: "Add them", keptInShadow: "Still in the shadow, by a control pack", ruleOn: "The rule now records in the shadow", ruleQueued: "Not started yet; it is in your queue", del: "Delete",
       saved: "Saved", notSaved: "Not saved", name: "Name", up: "Up", down: "Down", preview: "Arrangement", surface: "Extension that answers questions",
@@ -694,7 +706,10 @@ async function doAction(a, ctx) {
       closeDrawer();
       return openReview(a.compartment, a.work);
     case "person": {
-      const v = await personForm(a, ctx);
+      const accepts = a.argv?.[0] === "ext" && a.argv?.[1] === "accept";
+      if (accepts) a = await (await import("/accept.js")).askAccept(E);
+      if (!a) return;
+      const v = accepts ? {} : await personForm(a, ctx);
       if (!v) return;
       const r = await post(a, v);
       if (r) {
@@ -703,7 +718,7 @@ async function doAction(a, ctx) {
         closeDrawer();
         // ext accept changes what the server itself has loaded (extensions and the problems
         // shown in chrome), not only what panels would read.
-        if (a.argv?.[0] === "ext" && a.argv?.[1] === "accept") await reload(); else refreshAll();
+        if (accepts) await reload(); else refreshAll();
       }
       return;
     }
@@ -776,10 +791,8 @@ function dateTimeField(f, common) {
     if (f.value.length === 10) date = f.value;
     else { const d = new Date(f.value); if (!isNaN(d)) { date = dayKey(d); time = `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; } }
   }
-  const d = field("ui:text-field", { ...common, value: date || undefined });
-  if (d.input) d.input.type = "date";
-  const t = field("ui:text-field", { label: T.timeOptional, value: time || undefined });
-  if (t.input) t.input.type = "time";
+  const d = pickField("date", { ...common, value: date || undefined });
+  const t = pickField("time", { label: T.timeOptional, value: time || undefined });
   const zone = (dt) => { const m = -dt.getTimezoneOffset(); return `${m >= 0 ? "+" : "-"}${pad2(Math.floor(Math.abs(m) / 60))}:${pad2(Math.abs(m) % 60)}`; };
   return {
     el: h("div", { class: "row fields datetime" }, d.el, t.el),
@@ -790,6 +803,14 @@ function dateTimeField(f, common) {
       return hm ? `${day}T${hm}${zone(new Date(`${day}T${hm}`))}` : day;
     },
   };
+}
+
+// A field the person writes or picks (not a choice), by its kind.
+function writtenField(f, common) {
+  if (f.kind === "textarea") return field("ui:textarea", { rows: 4, ...common });
+  if (f.kind === "datetime") return dateTimeField(f, common);
+  if (f.kind === "date" || f.kind === "time") return pickField(f.kind, common);
+  return field("ui:text-field", common);
 }
 
 // The form of a person's command: its fields, then what it does.
@@ -810,13 +831,7 @@ async function personForm(a, ctx) {
       x = field("ui:segmented", { ...common, options: opts(f.options, f.options.map((o) => tm.choiceDisplay(loc, o))) });
     } else if (f.kind === "choice") {
       x = field("ui:select", { ...common, options: opts(f.options, f.options.map((o) => tm.choiceDisplay(loc, o))) });
-    } else if (f.kind === "textarea") x = field("ui:textarea", { ...common, rows: 4 });
-    else if (f.kind === "datetime") x = dateTimeField(f, common);
-    else {
-      x = field("ui:text-field", common);
-      if (f.kind === "date" && x.input) x.input.type = "date";
-      if (f.kind === "time" && x.input) x.input.type = "time";
-    }
+    } else x = writtenField(f, common);
     inputs[f.name] = x;
     body.push(x.el);
     // For work review verdicts, render interactive Yes/No criteria checklist synced to `answer` field.
@@ -899,7 +914,7 @@ function drawChrome() {
     h("div", { class: "side-empty-hint", text: T.noCompartmentsHint }),
     h("button", { type: "button", class: "kb-btn kb-btn--secondary kb-btn--sm", onclick: () => openSettings("compartments") }, T.makeOne)));
   $("compartments").replaceChildren(...compItems);
-  $("side-foot").replaceChildren(h("div", { class: "side-root", text: S.desc.root }), h("div", { class: "side-hint" }, h("kbd", { text: "ctrl+k" }), " ", T.palette));
+  $("side-foot").replaceChildren(h("div", { class: "side-root", text: S.desc.root }), h("div", { class: "side-root", title: T.settingsAt, text: S.desc.settings_file }), h("div", { class: "side-hint" }, h("kbd", { text: "ctrl+k" }), " ", T.palette));
   const p = $("problems");
   if (S.desc.problems.length) {
     p.hidden = false;
@@ -1058,11 +1073,19 @@ function loadLayout() {
   const l = S.desc.config.layout[S.layout];
   const grid = $("grid");
   grid.style.setProperty("--cols", String(l.columns));
+  // What the tab left was still reading is not waited for: the browser keeps only a few
+  // connections to one address, and the new tab needs them.
+  S.reads?.abort();
+  S.reads = new AbortController();
   S.frames = l.panel.map((spec, i) => makeFrame(spec, i));
   grid.replaceChildren(...S.frames.map((f) => f.el));
+  // What was seen last is there at once, dimmed and with its time, until the answer comes.
+  for (const f of S.frames) { const k = kept.get(keptKey(f)); if (k) { f.data = k.data; sayWhen(f, k.at); renderFrame(f); } }
+  refreshId(false, SHARE_TAB);
   S.frames.forEach((f) => loadPanel(f));
   loadPulse();
-  S.frames.forEach((f) => { const sec = f.spec.refresh || S.desc.config.refresh.seconds; S.timers.push(setInterval(() => { if (!S.paused && !document.hidden) loadPanel(f); }, sec * 1000)); });
+  // A panel still reading is not asked again (a slow machine would only fall further behind).
+  S.frames.forEach((f) => { const sec = f.spec.refresh || S.desc.config.refresh.seconds; S.timers.push(setInterval(() => { if (!S.paused && !document.hidden && !f.pending) { refreshId(false, SHARE_TIMER); loadPanel(f); } }, sec * 1000)); });
   const baseSec = S.desc.config.refresh.seconds || 15;
   S.timers.push(setInterval(() => { if (!S.paused && (!document.hidden || gadget())) loadPulse(); }, baseSec * 1000));
 }
@@ -1105,30 +1128,41 @@ function makeFrame(spec, index) {
 // The panels read at the same moment say so (one id a refresh): the server then asks cpt
 // each question once for all of them. `anew`: from here on, nothing read before counts.
 const pageId = crypto.randomUUID?.() || String(Math.random()).slice(2);
-function refreshId(anew) {
+// `within` (ms): how old a refresh may be and still be joined. Reads that follow at once join
+// what the last call settled.
+const SHARE_TAB = 5000, SHARE_TIMER = 2000;
+function refreshId(anew, within = 100) {
   const now = performance.now();
-  if (anew || !S.refresh || now - S.refresh.at > 100) S.refresh = { at: now, n: (S.refresh?.n || 0) + 1 };
+  if (anew || !S.refresh || now - S.refresh.at > within && now - S.refresh.used > 100) S.refresh = { at: now, n: (S.refresh?.n || 0) + 1 };
+  S.refresh.used = now;
   return `${pageId}-${S.refresh.n}`;
 }
+// The last answer of each panel, by what it shows (its spec and the compartment filter).
+const kept = new Map(), KEPT = 60;
+const keptKey = (f) => JSON.stringify([f.spec, S.compartment]);
+const sayWhen = (f, at) => { f.when.textContent = at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }); };
 
 async function loadPanel(f) {
   f.body.classList.add("loading");
   // Reads of one panel can overlap (a first load and the read at `hello`): only the answer
   // to the last one asked is shown, so an older answer that comes later does not replace it.
   const asked = (f.asked = (f.asked || 0) + 1);
+  const key = keptKey(f), signal = S.reads?.signal;
+  f.pending = (f.pending || 0) + 1;
   const q = `refresh=${refreshId()}&layout=${encodeURIComponent(S.layout)}&index=${f.index}${S.compartment ? "&compartment=" + encodeURIComponent(S.compartment) : ""}`;
   try {
-    const r = await api("GET", `/api/panel?${q}`);
+    const r = await api("GET", `/api/panel?${q}`, undefined, signal);
+    kept.delete(key); kept.set(key, { data: r.panel, at: new Date() });
+    if (kept.size > KEPT) kept.delete(kept.keys().next().value);
     if (S.frames[f.index] !== f) return; // the layout changed meanwhile
     if (f.asked !== asked) return;
     f.data = r.panel;
   } catch (e) {
-    if (f.asked !== asked) return;
+    if (signal?.aborted || f.asked !== asked) return;
     f.data = { title: f.title.textContent, view: { type: "error", message: e.message } };
-  }
+  } finally { f.pending--; }
   f.body.classList.remove("loading");
-  S.lastUpdate = new Date(); setStatus();
-  f.when.textContent = S.lastUpdate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  S.lastUpdate = new Date(); setStatus(); sayWhen(f, S.lastUpdate);
   renderFrame(f);
 }
 
@@ -1189,12 +1223,15 @@ function reloadLive(v) {
   if (S.paused || document.hidden) {
     S.missed = true;
     // The panels wait until they are seen; the gadget may be in sight.
-    if (!S.paused && gadget()) { clearTimeout(S.liveTimer); S.liveTimer = setTimeout(() => { refreshId(true); loadPulse(); }, 300); }
+    if (!S.paused && gadget() && !S.liveTimer) S.liveTimer = setTimeout(() => { S.liveTimer = null; refreshId(true); loadPulse(); }, 300);
     return;
   }
   if (S.compartment && !v.all && v.compartments.length && !v.compartments.includes(S.compartment)) return;
-  clearTimeout(S.liveTimer);
+  // While agents work the log grows all the time: read at most every LIVE_EVERY ms, and do
+  // read (a wait begun is not put off by what comes meanwhile).
+  if (S.liveTimer) return;
   S.liveTimer = setTimeout(() => {
+    S.liveTimer = null; S.liveAt = performance.now();
     refreshId(true);
     for (const f of S.frames) {
       if (f.reading) { f.again = true; continue; }
@@ -1202,8 +1239,9 @@ function reloadLive(v) {
       loadPanel(f).finally(() => { f.reading = false; if (f.again) { f.again = false; reloadLive({ all: true, compartments: [] }); } });
     }
     loadPulse();
-  }, 300);
+  }, Math.max(300, (S.liveAt ?? -LIVE_EVERY) + LIVE_EVERY - performance.now()));
 }
+const LIVE_EVERY = 3000;
 async function live() {
   for (let wait = 1000; ; ) {
     try {
@@ -1532,13 +1570,13 @@ async function setValue(key, value) {
     await reload(); toast(T.saved); return true;
   } catch (e) { toast(e.message, "bad"); return false; }
 }
-async function reload() { const loc = S.desc?.config.locale; S.desc = await api("GET", "/api/console"); if (S.desc.config.locale !== loc) await loadMessages(); applyLook(); if (!S.desc.config.layout[S.layout]) S.layout = S.desc.config.start; drawChrome(); loadLayout(); }
+async function reload() { kept.clear(); const loc = S.desc?.config.locale; S.desc = await api("GET", "/api/console"); if (S.desc.config.locale !== loc) await loadMessages(); applyLook(); if (!S.desc.config.layout[S.layout]) S.layout = S.desc.config.start; drawChrome(); loadLayout(); }
 
 // The settings, the kits and push-to-talk are modules of their own (settings.js, kits.js,
 // voice.js), loaded when first used; they get the page's helpers here, nothing global.
 const E = {
   get S() { return S; }, get T() { return T; }, key: () => KEY,
-  $, h, kb, field, btn, opts, callout, toast, modal, modalStack, api, doAction, reload, refreshAll, loadPulse, setValue, saveSetting, fuzz,
+  $, h, kb, field, pickField, writtenField, btn, opts, callout, toast, modal, modalStack, api, doAction, reload, refreshAll, loadPulse, setValue, saveSetting, fuzz,
   emptyEl, badgeEl, keysTable, openReview, openSettings, openRequest: (t, given) => openRequest(t, given), planTask: async (ask) => (await requestMod()).planTask(E, ask), layoutEditor: () => layoutEditor(), operatorEditor: (f) => operatorEditor(f),
   kitPane: (o) => kitsMod.kitPane(E, o), openKits: (k) => openKits(k),
 };
@@ -1606,7 +1644,7 @@ function acceptBar(st, person, again) {
   if (!st || st.accepted !== false) return null;
   const c = callout("warning", `${T.changedFiles}: ${changed.join(", ")}`, T.opHint);
   if (person) c.append(h("div", { class: "row" }, btn(T.accept, "primary", async () => {
-    await doAction({ kind: "person", label: T.accept, argv: ["ext", "accept"], fields: [], confirm: `${T.changedFiles}: ${changed.join(", ")}` });
+    await doAction({ kind: "person", label: T.accept, argv: ["ext", "accept"], fields: [] });
     await reload(); again();
   })));
   return c;

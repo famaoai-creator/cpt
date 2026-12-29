@@ -312,6 +312,8 @@ pub fn rule_may_accept(file: &str) -> Result<(), String> {
     Ok(())
 }
 
+pub mod changes;
+
 const ACCEPTED: &str = "ext/accepted.json";
 const NOTICED: &str = "ext/noticed";
 
@@ -429,7 +431,7 @@ fn compare_files(root: Option<&Path>, config: &Path, state: &Path, record_change
             }
             // A solver controls proof verdicts and must be explicitly accepted by the operator.
             let added = now.remove(crate::analyze::SOLVERS_FILE).map(|_| crate::analyze::SOLVERS_FILE.into()).into_iter().collect::<Vec<_>>();
-            record(root, state, &now, "first use")?;
+            record(root, config, state, &now, "first use")?;
             return Ok(Standing { fingerprint, accepted: added.is_empty(), added, changed: vec![], removed: vec![], by: Some("first use".into()), at: None });
         }
         Err(e) => return Err(format!("{}: {e}", path.display())),
@@ -454,6 +456,10 @@ fn compare_files(root: Option<&Path>, config: &Path, state: &Path, record_change
             crate::platform::create_private_dir(&state.join("ext")).map_err(|e| format!("{}: {e}", state.join("ext").display()))?;
             std::fs::write(&noticed, d).map_err(|e| format!("{}: {e}", noticed.display()))?;
         }
+    }
+    if record_changes && accepted {
+        // Accepted before cpt kept copies: they are what is there now.
+        changes::keep(config, state, &was);
     }
     Ok(Standing { fingerprint, accepted, added, changed, removed, by: v["by"].as_str().map(str::to_owned), at: v["at"].as_str().map(str::to_owned) })
 }
@@ -486,7 +492,7 @@ pub fn files(config: &Path, state: &Path) -> Vec<Value> {
     out
 }
 
-fn record(root: Option<&Path>, state: &Path, files: &std::collections::BTreeMap<String, String>, by: &str) -> Result<(), String> {
+fn record(root: Option<&Path>, config: &Path, state: &Path, files: &std::collections::BTreeMap<String, String>, by: &str) -> Result<(), String> {
     let d = digest(files);
     if let Some(root) = root.filter(|r| r.join(crate::audit::AUDIT_DIR).is_dir() || by != "first use") {
         crate::audit::append(
@@ -497,14 +503,27 @@ fn record(root: Option<&Path>, state: &Path, files: &std::collections::BTreeMap<
     crate::channel::write_json(
         &state.join(ACCEPTED),
         &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }),
-    )
+    )?;
+    changes::keep(config, state, files);
+    Ok(())
 }
 
 /// The person accepts the operator's files as they are now (`cpt ext accept`).
 pub fn accept(root: Option<&Path>, config: &Path, state: &Path, by: &str) -> Result<Standing, String> {
+    accept_shown(root, config, state, None, by).map_err(|e| e.message)
+}
+
+/// [`accept`], of what the person was shown: `shown` is the fingerprint [`changes::changes`]
+/// gave with it. Files that are not that any more are not accepted. What is recorded is what
+/// was compared, not a later read (model: docs/formal/boundaries/c14_accept_what_was_shown.py).
+pub fn accept_shown(root: Option<&Path>, config: &Path, state: &Path, shown: Option<&str>, by: &str) -> Result<Standing, crate::CptError> {
     let _lock = accepted_lock(state)?;
     let before = standing_unlocked(root, config, state)?;
-    record(root, state, &fingerprint(config), by)?;
+    let now = fingerprint(config);
+    if shown.is_some_and(|s| !s.eq_ignore_ascii_case(&digest(&now))) {
+        return Err(crate::CptError::refused("the operator's files changed after they were shown: nothing is accepted; look at them again (cpt ext changes)"));
+    }
+    record(root, config, state, &now, by)?;
     Ok(before)
 }
 
@@ -535,6 +554,7 @@ pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &
         )?;
     }
     crate::channel::write_json(&path, &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))?;
+    changes::keep(config, state, &files);
     Ok(h)
 }
 
@@ -567,6 +587,7 @@ pub fn accept_under(
         )?;
     }
     crate::channel::write_json(&path, &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))?;
+    changes::keep(config, state, &files);
     Ok(now)
 }
 

@@ -61,6 +61,7 @@ const W = {
     replaceExisting: "同じ名前の登録を置き換える", writeRegistration: "登録を書く",
     extCommand: "実行するもの", extSha: "ピン留め", extParseError: "登録ファイルが読めません。直接編集で直すか、ここで置き換えてください。", extReadError: "登録ファイルを読めません",
     voiceRegister: "音声入力の登録", voiceRegisterHint: "押して話す音声入力に使うプログラムです。こちらも登録時には実行せず、sha256 でピン留めします。",
+    noDesk: "窓口のプログラム（cpt-desk）が見つかりません", noDeskHint: (d) => `見つかると「窓口の2つを一度に登録」が出ます。cpt のソースで次を実行し、できた cpt-desk を ${d} に置いて、この画面を開き直してください。別の場所にあるなら、下の「プログラム」に絶対パスを入れます。`,
     presetDesk: "窓口とスレッド（desk）", presetDeskChat: "窓口との会話（desk-chat）", presetDeskPair: "窓口の2つを一度に登録", presetDeskPairHint: "2つの登録を1回の変更として書きます。すでにある同じ名前の登録は、新しいピン留めで置き換えます。", presetVoice: "音声入力（cpt-voice・local）",
     openRawRegistration: "登録ファイルを直接開く",
     advShow: "高度な設定",
@@ -129,6 +130,7 @@ const W = {
     replaceExisting: "Replace a registration of the same name", writeRegistration: "Write the registration",
     extCommand: "What runs", extSha: "Pinned as", extParseError: "The registration file cannot be read. Fix it directly or replace the entry here.", extReadError: "The registration file cannot be read",
     voiceRegister: "Push-to-talk registration", voiceRegisterHint: "The program that turns held-down speech into text. It is not run while registering either; it is pinned by sha256.",
+    noDesk: "The desk's program (cpt-desk) was not found", noDeskHint: (d) => `Once it is, “Register both desk panels” shows here. Build it in cpt's source as below, put cpt-desk in ${d}, and open this page again. If it is elsewhere, give its absolute path as the program below.`,
     presetDesk: "Desk and threads (desk)", presetDeskChat: "Conversation with the desk (desk-chat)", presetDeskPair: "Register both desk panels", presetDeskPairHint: "Write both registrations as one change. Existing registrations of the same names are replaced with the new pins.", presetVoice: "Voice input (cpt-voice, local)",
     openRawRegistration: "Open the registration file directly",
     advShow: "Advanced",
@@ -293,7 +295,7 @@ function acceptCallout(E, st, person, after) {
   c.append(E.h("details", {}, E.h("summary", { text: said(E, { ja: "対象ファイルを確認", en: "Review affected files" }) }),
     E.h("ul", { class: "settings-pending-files" }, files.map((text) => E.h("li", { text })))));
   if (person) c.append(E.h("div", { class: "row" }, E.btn(L.accept, "primary", async () => {
-    await E.doAction({ kind: "person", label: L.accept, argv: ["ext", "accept"], fields: [], confirm: `${L.pending}: ${files.join(", ")}` });
+    await E.doAction({ kind: "person", label: L.accept, argv: ["ext", "accept"], fields: [] });
     if (after) after();
   })));
   return c;
@@ -551,7 +553,7 @@ function scopePicker(E, label, options, current, disabled, words = [L.narrowNot,
 // does not write the managed tree itself.
 function compartmentCreator(E, ro, again, open) {
   const name = E.field("ui:text-field", { label: L.compartmentName, required: true, disabled: ro });
-  const until = E.field("ui:text-field", { label: L.until, placeholder: "YYYY-MM-DD", disabled: ro });
+  const until = E.pickField("date", { label: L.until, disabled: ro });
   const grace = E.field("ui:text-field", { label: L.grace, placeholder: "3d", disabled: ro });
   const end = E.field("ui:select", { label: L.end, value: "", options: [{ value: "", label: L.unset }, { value: "stop", label: L.endStop }, { value: "close", label: L.endClose }], disabled: ro });
   const msg = E.h("div", {});
@@ -1120,6 +1122,7 @@ function ext(E, arg, again) {
         r.read_error ? E.callout("danger", L.extReadError, String(r.read_error)) : null,
         r.parse_error ? E.callout("danger", L.extParseError, String(r.parse_error)) : null,
         ...(r.load_problems || []).map((p) => E.callout("warning", String(p))),
+        (r.not_found || []).includes("cpt-desk") ? E.h("div", {}, E.callout("info", L.noDesk, L.noDeskHint(r.beside || "")), E.kb("ui:code", { code: "cargo build --release -p cpt-desk" })) : null,
       ].filter(Boolean),
       group(E, L.extSetup, L.extSetupHint,
         E.h("div", { class: "cards" }, panelCards),

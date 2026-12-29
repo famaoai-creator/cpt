@@ -77,7 +77,7 @@ which          work
 act            --args --ext --reason --tool
 agenda         --all --at --compartment --from --here --kind --ref --title --to
 ask            --events --ref --role
-audit          --compartment --from --until-now
+audit          --compartment --from --until-now --until-stdin-closes
 autonomy       --advice --compartment --daily --hours --irreversible --key --live --owner --recipe --sample --since --source --template --to --tool --tz --what
 capture-audio  --after-window --authorization --file --invocation --to --track --watch --window
 capture-camera --device --minutes --seconds --video --window
@@ -88,7 +88,7 @@ cost           --by
 def            --type
 do             --apply --compartment --file --json --lang --llm --no-run --task --what
 document       --out --to
-ext            --sha256
+ext            --sha256 --shown
 guide          --compartment --kit
 hold           --reason
 intake         --every --file --name --text

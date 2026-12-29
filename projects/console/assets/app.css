@@ -97,6 +97,9 @@ textarea.mono { font: .86em/1.5 var(--mono); }
 .panel-body::-webkit-scrollbar-track { background: transparent; }
 .panel-body::-webkit-scrollbar-thumb { background: var(--kb-ui-border-strong, var(--line)); border-radius: 4px; }
 .panel-body::-webkit-scrollbar-thumb:hover { background: var(--muted); }
+/* The browser's own parts (a date's calendar mark, scrollbars, menus) follow the look, in
+   dialogs too: the kit sets this only inside its shell. */
+:root { color-scheme: var(--kb-ui-color-scheme); }
 .panel-body.loading { opacity: .7; transition: opacity .2s; }
 .panel-body > .kb-empty-state { padding: var(--kb-ui-space-4); }
 .panel-body > .kb-empty-state .kb-empty-state__title { font-size: var(--kb-ui-font-size-md); font-weight: 500; color: var(--muted); }
@@ -485,3 +488,15 @@ body.gadget { display: flex; flex-direction: column; gap: 10px; padding: 12px; m
 @keyframes gadget-swim { 50% { transform: translateX(6px) rotate(4deg); } }
 @keyframes gadget-hop { 50% { transform: translateY(-6px); } }
 @media (prefers-reduced-motion: reduce) { .gadget-face { animation: none !important; } }
+
+/* What a change allows, item by item (accept.js). */
+.changes { display: flex; flex-direction: column; gap: 10px; }
+.change-file { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; }
+.change-file > summary { cursor: pointer; }
+.change-file > summary > * { margin-right: 8px; }
+.change-items { margin: 6px 0 0; padding-left: 0; list-style: none; }
+.change-items > li { margin: 6px 0; overflow-wrap: anywhere; }
+.change-items > li[data-warn="1"] { border-left: 3px solid var(--warn); padding-left: 8px; }
+.change-items ul { margin: 2px 0 0; padding-left: 1.6em; color: var(--muted); font-size: .92em; }
+.differs table { border-collapse: collapse; font-size: .9em; }
+.differs th, .differs td { border: 1px solid var(--line); padding: 4px 8px; text-align: left; overflow-wrap: anywhere; }

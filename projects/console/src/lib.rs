@@ -16,6 +16,7 @@
 pub mod actions;
 pub mod ask;
 pub mod config;
+pub mod explain;
 pub mod ext_setup;
 pub mod extension;
 pub mod flows;
@@ -56,6 +57,8 @@ pub struct Console {
     pub config: Config,
     pub source: Source,
     pub ext: Extensions,
+    /// Why labels of the tree do not work with this configuration, in cpt's words.
+    pub blocked: Vec<String>,
     /// The last page refreshes, by the page's name for them (see [`source::Refresh`]).
     pub refreshes: std::sync::Mutex<std::collections::VecDeque<(String, std::sync::Arc<source::Refresh>)>>,
 }
@@ -68,15 +71,16 @@ impl Console {
     pub fn open(path: &Path, exe: PathBuf, from: &Path) -> Result<Console, String> {
         let config = Config::load(path)?;
         let root = source::find_root(config.root.as_deref(), from)?;
-        let source = Source::new(exe, root);
+        let (compartments, blocked) = source::labels(&exe, &root);
+        let source = Source { exe, root, compartments, person: None, refresh: None };
         let ext = Extensions::load(&source, config::EXT_NAME);
-        Ok(Console { path: path.to_path_buf(), config, source, ext, refreshes: Default::default() })
+        Ok(Console { path: path.to_path_buf(), config, source, ext, blocked, refreshes: Default::default() })
     }
 
     /// Read the settings file again (after the person changed it).
     pub fn reload(&mut self) -> Result<(), String> {
         self.config = Config::load(&self.path)?;
-        self.source.compartments = source::compartments(&self.source.exe, &self.source.root);
+        (self.source.compartments, self.blocked) = source::labels(&self.source.exe, &self.source.root);
         self.ext = Extensions::load(&self.source, config::EXT_NAME);
         Ok(())
     }
@@ -89,6 +93,16 @@ impl Console {
     pub fn problems(&self) -> Vec<String> {
         let mut p = self.config.problems(&self.panel_names());
         p.extend(self.ext.problems.iter().cloned());
+        if !self.blocked.is_empty() {
+            // Most often the console was started without the tree's own configuration.
+            let (config, state, at) = (cpt_client::env::CONFIG_DIR, cpt_client::env::STATE_DIR, self.path.display());
+            p.push(if self.config.locale == "en" {
+                format!("The tree and the configuration in use do not match. If this tree has a configuration of its own, start the console with its {config} and {state}. In use: {at}")
+            } else {
+                format!("ツリーと、使っている設定が合っていません。このツリーに専用の設定があるなら、{config} と {state} をそれに合わせて Console を起動し直してください。いまの設定: {at}")
+            });
+            p.extend(self.blocked.iter().cloned());
+        }
         if self.config.surface.is_some() && !self.ext.surface {
             p.push("surface is set, but ext/console.toml is not a registered surface ([cpt] surface = true, then cpt ext accept)".into());
         }

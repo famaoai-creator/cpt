@@ -434,7 +434,7 @@ impl fmt::Display for CompartmentId {
 // ---- the person's changes to a label (`cpt label show | set`) ----
 
 /// The labels of tree `root`: each compartment's folder, its file's text and what it says.
-pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
+pub fn show(root: &std::path::Path, blocked: &dyn Fn(&Label) -> Option<String>) -> Result<Vec<serde_json::Value>, String> {
     let mut out = Vec::new();
     for (id, dir) in crate::run::compartments(root)? {
         let file = dir.join(LABEL_FILE);
@@ -453,7 +453,7 @@ pub fn show(root: &std::path::Path) -> Result<Vec<serde_json::Value>, String> {
             Err(_) => serde_json::Value::Null,
         };
         out.push(serde_json::json!({ "compartment": id, "folder": dir, "file": file, "text": text,
-            "sha256": crate::audit::sha256_hex(text.as_bytes()), "label": summary, "error": l.err() }));
+            "sha256": crate::audit::sha256_hex(text.as_bytes()), "label": summary, "blocked": l.as_ref().ok().and_then(blocked), "error": l.err() }));
     }
     Ok(out)
 }

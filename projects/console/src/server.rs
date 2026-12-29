@@ -29,6 +29,7 @@ const JS: &str = include_str!("../assets/app.js");
 /// The page's own modules, loaded when first used.
 const MODULES: &[(&str, &str)] = &[
     ("/settings.js", include_str!("../assets/settings.js")),
+    ("/accept.js", include_str!("../assets/accept.js")),
     ("/kits.js", include_str!("../assets/kits.js")),
     ("/voice.js", include_str!("../assets/voice.js")),
     ("/triage.js", include_str!("../assets/triage.js")),
@@ -425,6 +426,15 @@ pub(crate) fn merge_operator(c: &Console, file: &str, merge: Option<&str>, remov
     merge_answer(file, &v)
 }
 
+/// [`merge_operator`] of what the file does not have: what the person set otherwise stays as
+/// it is, and is told back as `kept` (they saw it before they asked).
+pub(crate) fn merge_missing(c: &Console, file: &str, merge: &str) -> Result<Value, String> {
+    for_the_person(c)?;
+    let v = c.source.client(None).config_merge(file, Some(merge), &json!([]), None, false).map_err(|e| e.message)?;
+    let kept: Vec<&Value> = v["conflicts"].as_array().into_iter().flatten().map(|x| &x["path"]).collect();
+    Ok(json!({ "saved": true, "accept": true, "kept": kept }))
+}
+
 fn merge_answer(file: &str, v: &Value) -> Result<Value, String> {
     let conflicts = v["conflicts"].as_array().ok_or_else(|| {
         format!("cpt config put did not say whether {file} already says something else: look at it with cpt config get {file} before saving again")
@@ -623,7 +633,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             };
             // Of the person's commands, accepting extensions is the one that changes what
             // this console has loaded. Work and decisions are read from cpt when a panel is drawn.
-            let person = matches!(&action, Action::Person { argv, .. } if argv.len() == 2 && argv[0] == "ext" && argv[1] == "accept");
+            let person = matches!(&action, Action::Person { argv, .. } if argv.len() >= 2 && argv[0] == "ext" && argv[1] == "accept");
             let out = match read() {
                 Ok(c) => match crate::actions::act(&c.source, &c.ext, c.config.surface.as_deref(), &action, &b["input"], &c.config.locale) {
                     Ok(v) => ok_json(v),
@@ -690,6 +700,14 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Ok(v) => ok_json(
                     json!({ "files": v["items"], "config": v["config"], "person": c.source.person.is_some(), "status": c.source.json(None, &["ext", "status"], "cpt.ext-status/1").ok() }),
                 ),
+                Err(e) => err(409, e),
+            },
+            Err(r) => r,
+        },
+        // What the person is asked to accept, item by item.
+        ("GET", "/api/operator/changes") => match read() {
+            Ok(c) => match for_the_person(&c).and_then(|()| c.source.json(None, &["ext", "changes"], "cpt.ext-changes/1")) {
+                Ok(v) => ok_json(crate::explain::changes(&v, c.config.locale != "en")),
                 Err(e) => err(409, e),
             },
             Err(r) => r,

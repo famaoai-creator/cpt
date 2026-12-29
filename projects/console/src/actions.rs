@@ -117,6 +117,8 @@ pub const PERSON: &[PersonCmd] = &[
     pc(&["queue", "answer"], 1, &["--remember"], &[], 2, false),
     pc(&["work", "review"], 1, &["--verdict", "--note"], &["--answer"], 0, true),
     pc(&["ext", "accept"], 0, &[], &[], 0, false),
+    // Only what the page showed (`cpt ext changes` gives the fingerprint).
+    pc(&["ext", "accept", "--shown"], 1, &[], &[], 0, false),
     pc(&["agenda", "add"], 0, &["--compartment", "--title", "--at", "--end", "--kind", "--note"], &["--ref"], 0, false),
     pc(&["agenda", "change"], 1, &["--title", "--at", "--end", "--kind", "--note"], &["--ref"], 0, false),
     pc(&["agenda", "done"], 1, &["--reason"], &[], 0, false),

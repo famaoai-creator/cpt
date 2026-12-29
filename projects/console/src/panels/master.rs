@@ -87,23 +87,28 @@ fn place(a: &Ask, compartment: &str) -> String {
     }
 }
 
+/// A decision of the policy in words, if this console has them.
+pub(crate) fn decision_word(d: &str, ja: bool) -> Option<&'static str> {
+    let t = |j: &'static str, e: &'static str| if ja { j } else { e };
+    Some(match d {
+        "accept" => t("成果物を受理する", "Accept works"),
+        "rework" => t("成果物を差し戻す", "Send works back"),
+        "dispatch" => t("届いたものを振り分ける", "Dispatch what came in"),
+        "send" => t("メッセージを送る", "Send messages"),
+        "act" => t("外のサービスに書き込む", "Write to outside services"),
+        "answer" => t("質問に答える", "Answer questions"),
+        "agenda" => t("予定の候補を入れる", "Take agenda proposals"),
+        "knowledge" => t("知識を取り入れる", "Take in knowledge"),
+        "schedule" => t("定期実行を登録する", "Schedule runs"),
+        "unhold" => t("保留を解く", "Lift holds"),
+        "release" => t("成果物を持ち出す", "Release files"),
+        "share" => t("ほかへ共有する", "Share"),
+        _ => return None,
+    })
+}
+
 fn decision_name(a: &Ask, d: &str) -> String {
-    match d {
-        "accept" => a.t("成果物を受理する", "Accept works"),
-        "rework" => a.t("成果物を差し戻す", "Send works back"),
-        "dispatch" => a.t("届いたものを振り分ける", "Dispatch what came in"),
-        "send" => a.t("メッセージを送る", "Send messages"),
-        "act" => a.t("外のサービスに書き込む", "Write to outside services"),
-        "answer" => a.t("質問に答える", "Answer questions"),
-        "agenda" => a.t("予定の候補を入れる", "Take agenda proposals"),
-        "knowledge" => a.t("知識を取り入れる", "Take in knowledge"),
-        "schedule" => a.t("定期実行を登録する", "Schedule runs"),
-        "unhold" => a.t("保留を解く", "Lift holds"),
-        "release" => a.t("成果物を持ち出す", "Release files"),
-        "share" => a.t("ほかへ共有する", "Share"),
-        other => other,
-    }
-    .into()
+    decision_word(d, a.ja()).unwrap_or(d).into()
 }
 
 fn ladder(src: &Source) -> Result<Ladder, String> {

@@ -1,3 +1,5 @@
+import { itemList } from "/accept.js";
+
 // cpt console: the kits. One page per installed kit: what it is for, its steps to ready
 // (each with the act that does it, never one click for all), how to start it (give its
 // drop intake a file), and what its work made (open one to review it). Everything here is
@@ -5,21 +7,21 @@
 
 const W = {
   ja: {
-    kits: "キット", noKits: "入っているキットはありません", noKitsHint: "端末で cpt kit install <フォルダ> で入れます。", compartment: "コンパートメント", choose: "コンパートメントを選んでください（ラベルに足すため）",
+    kits: "キット", noKits: "入っているキットはありません", noKitsHint: "端末で cpt kit install <フォルダ> で入れます。", compartment: "コンパートメント", choose: "コンパートメントを選んでください（どこに足すかを決めるため）",
     steps: "準備", left: (n) => `あと ${n} つ`, ready: "準備OK", optional: "任意", adopt: "内容を見て足す", accept: "承認する", copy: "コマンドを写す",
     adoptTitle: "キットの依頼を足す", adoptHint: "いまの設定に足りないものだけを足します。あなたが決めた値は上書きしません。",
     willAdd: "足すもの", full: "依頼の全文", widen: "この変更は権限を広げます", widenSave: "広げて足す", added: "足しました",
-    waitAccept: "承認を待っています：上の「承認する」か、端末で cpt ext accept", proposed: "キューに提案しました：cpt queue（またはキューの画面）で apply と答えてください", conflict: "いまの設定が違うことを言っています：", start: "始める", startHint: "ファイルを渡すと、取り込みが次に回ったとき（cpt intake poll）に作業が始まります。",
+    waitAccept: "承認を待っています：上の「承認する」か、端末で cpt ext accept", proposed: "キューに提案しました：cpt queue（またはキューの画面）で apply と答えてください", conflict: "いまの設定と食い違うため、足していません", what: "何を許すことになるか", yours: "次の項目は、あなたが決めた値が使われています。キットの案では上書きしません。", item: "項目", yourValue: "あなたの値（使用中）", kitValue: "キットの案", start: "始める", startHint: "ファイルを渡すと、取り込みが次に回ったとき（cpt intake poll）に作業が始まります。",
     opens: (r) => `開くレシピ：${r}`, file: "ファイル", name: "ファイル名", pickFile: "ファイルを選ぶ", dropHint: "ここにファイルをドラッグ＆ドロップ、またはクリックして選択", give: "渡す", given: "渡しました", tooBig: "512 KiB までのテキストです",
     works: "このキットの作業", noWorks: "まだ作業はありません", review: "開く", notReady: "準備が終わると、ここから始められます", back: "← キット一覧", cancel: "やめる",
     by: (s) => ({ delivered: "納品待ち", accepted: "受け入れ済み", open: "作業中", held: "保留", rejected: "差し戻し" }[s] || s),
   },
   en: {
-    kits: "Kits", noKits: "No kit is installed", noKitsHint: "Install one at a terminal: cpt kit install <folder>.", compartment: "Compartment", choose: "Choose a compartment (its label is what is added to)",
+    kits: "Kits", noKits: "No kit is installed", noKitsHint: "Install one at a terminal: cpt kit install <folder>.", compartment: "Compartment", choose: "Choose a compartment (where it is added)",
     steps: "Getting ready", left: (n) => `${n} to go`, ready: "Ready", optional: "optional", adopt: "Look and add", accept: "Accept", copy: "Copy the command",
     adoptTitle: "Add what the kit requests", adoptHint: "Only what is missing is added; a value you set is never overwritten.",
     willAdd: "What is added", full: "The request in full", widen: "This change widens what is allowed", widenSave: "Widen and add", added: "Added",
-    waitAccept: "Waiting for your accept: Accept above, or cpt ext accept at a terminal", proposed: "Proposed into your queue: answer apply in cpt queue (or the queue page)", conflict: "Your settings already say differently: ", start: "Start", startHint: "Give it a file: the work starts the next time the intake is polled (cpt intake poll).",
+    waitAccept: "Waiting for your accept: Accept above, or cpt ext accept at a terminal", proposed: "Proposed into your queue: answer apply in cpt queue (or the queue page)", conflict: "Nothing was added: your settings say differently", what: "What it allows", yours: "For these, the value you set is in use. The kit's does not overwrite it.", item: "Item", yourValue: "Yours (in use)", kitValue: "The kit's", start: "Start", startHint: "Give it a file: the work starts the next time the intake is polled (cpt intake poll).",
     opens: (r) => `Opens: ${r}`, file: "File", name: "File name", pickFile: "Choose a file", dropHint: "Drag & drop a text file here, or click to browse", give: "Give it", given: "Given", tooBig: "A text of at most 512 KiB",
     works: "Its works", noWorks: "No work yet", review: "Open", notReady: "Once ready, start it here", back: "← All kits", cancel: "Cancel",
     by: (s) => ({ delivered: "to review", accepted: "accepted", open: "in progress", held: "held", rejected: "sent back" }[s] || s),
@@ -43,7 +45,7 @@ export function openKitsPage(E, want) {
     const items = r.items || [];
     if (!items.length) return body.replaceChildren(E.kb("ui:empty-state", { title: L.noKits, description: L.noKitsHint }));
     kit = kit && items.some((k) => k.kit === kit) ? kit : items[0].kit;
-    const picker = E.field("ui:select", { label: L.compartment, value: comp || "", options: [{ value: "", label: "—" }, ...(r.compartments || []).map((c) => ({ value: c, label: c }))] }, (v) => { comp = v || null; draw(); });
+    const picker = compartmentPicker(E, r, (v) => { comp = v; draw(); });
     const nav = E.h("nav", { class: "settings-nav" }, picker.el, items.map((k) => E.h("button", { type: "button", "aria-current": k.kit === kit ? "page" : undefined, onclick: () => { kit = k.kit; draw(); } },
       String(k.kit), E.h("span", { class: "chip", "data-tone": k.ready ? "ok" : "warn", text: k.ready ? "✓" : String(k.left) }))));
     body.replaceChildren(E.h("div", { class: "settings" }, nav, E.h("div", { class: "settings-pane" }, page(E, items.find((k) => k.kit === kit), r, draw))));
@@ -52,13 +54,16 @@ export function openKitsPage(E, want) {
   E.modal(L.kits, body, [{ label: E.T.close, result: true }], true);
 }
 
+// Which compartment the kit is added to and used in (cpt's answer says which it read).
+const compartmentPicker = (E, r, chosen) => E.field("ui:select", { label: L.compartment, value: r.compartment || "", options: [{ value: "", label: "—" }, ...(r.compartments || []).map((c) => ({ value: c, label: c }))] }, (v) => chosen(v || null));
+
 // One kit's page, for the settings' pane (it reads cpt itself).
 export function kitPane(E, { kit, compartment }) {
   lang(E);
   const wrap = E.h("div", {}, E.kb("ui:skeleton", { lines: 4, shape: "card" }));
   const draw = () => load(E, compartment).then((r) => {
     const k = (r.items || []).find((x) => x.kit === kit);
-    wrap.replaceChildren(k ? page(E, k, r, draw) : E.kb("ui:empty-state", { title: L.noKits }));
+    wrap.replaceChildren(...(k ? [compartmentPicker(E, r, (v) => { compartment = v; draw(); }).el, page(E, k, r, draw)] : [E.kb("ui:empty-state", { title: L.noKits })]));
   }).catch((e) => wrap.replaceChildren(E.callout("danger", e.message)));
   draw();
   return wrap;
@@ -77,8 +82,9 @@ function page(E, k, r, again) {
       E.h("div", { class: "step-body" },
         E.h("strong", { text: s.title }), s.required ? null : E.h("span", { class: "muted", text: ` (${L.optional})` }),
         s.detail ? E.h("div", { class: "muted", text: String(s.detail) }) : null,
-        s.summary && s.summary.length ? E.h("ul", { class: "step-summary" }, s.summary.map((x) => E.h("li", { text: String(x) }))) : null,
-        !s.done && s.kind === "kit-adopted" && s.request === "label" && !k.compartment ? E.h("div", { class: "muted", text: L.choose }) : null),
+        s.summary && s.summary.length ? E.h("details", { class: "step-summary" }, E.h("summary", { text: L.what }), itemList(E, s.summary)) : null,
+        s.differs?.length ? differs(E, s) : null,
+        s.choose ? E.h("div", { class: "muted", text: L.choose }) : null),
       act);
   }));
   // How to start it: one drop box per drop intake, when ready.
@@ -106,10 +112,18 @@ function fixButton(E, k, s, person, again) {
   return null;
 }
 
+// What the person's file says otherwise than the kit: theirs is used and stays.
+function differs(E, s) {
+  return E.h("div", { class: "differs" }, E.h("p", { class: "muted", text: L.yours }),
+    E.h("table", {}, E.h("thead", {}, E.h("tr", {}, [L.item, L.yourValue, L.kitValue].map((t) => E.h("th", { text: t })))),
+      E.h("tbody", {}, s.differs.map((d) => E.h("tr", {}, E.h("td", { text: d.path }), E.h("td", {}, E.h("code", { text: d.existing || "—" })), E.h("td", {}, E.h("code", { text: d.requested })))))));
+}
+
 // Adopt: what is added, in words and in full; widening is asked again, in red.
 async function adopt(E, k, s, again) {
   const body = [E.kb("ui:text", { text: L.adoptHint, variant: "muted" }),
-    s.summary?.length ? E.kb("ui:settings-group", { title: L.willAdd }, E.h("ul", {}, s.summary.map((x) => E.h("li", { text: String(x) })))) : null,
+    s.summary?.length ? E.kb("ui:settings-group", { title: L.willAdd }, itemList(E, s.summary)) : null,
+    s.differs?.length ? differs(E, s) : null,
     E.kb("ui:disclosure", { summary: L.full }, E.kb("ui:code", { code: s.text || "", language: "toml", title: s.file || "" }))].filter(Boolean);
   const yes = await E.modalStack(L.adoptTitle, E.h("div", {}, ...body), () => true);
   if (!yes) return;
@@ -122,7 +136,7 @@ async function adopt(E, k, s, again) {
       x = await send(true);
     }
     if (x.proposed) { E.toast(L.proposed); again(); return; }
-    if (!x.saved && x.conflicts) return E.toast(L.conflict + x.conflicts.map((cf) => cf.path).join(", "), "bad");
+    if (!x.saved && x.conflicts) return void (await E.modalStack(L.conflict, differs(E, { differs: x.conflicts }), () => true));
     if (!x.saved && !x.already) return E.toast((x.problems || []).join(" / "), "bad");
     E.toast(x.accept ? L.waitAccept : L.added);
     again();

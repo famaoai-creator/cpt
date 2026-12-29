@@ -171,7 +171,10 @@ export function triageBoard(E) {
     busy = true;
     const at = items[idx];
     try {
-      if (act.confirm && act.tone === "bad") {
+      if (act.argv?.[0] === "ext" && act.argv?.[1] === "accept") {
+        act = await (await import("/accept.js")).askAccept(E);
+        if (!act) return;
+      } else if (act.confirm && act.tone === "bad") {
         const ok = await E.modalStack(act.label, E.callout("warning", act.confirm), () => true, { label: act.label, variant: "danger" });
         if (!ok) return;
       }
@@ -399,7 +402,7 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
       pills.append(...pillEls);
       const extraInputs = {};
       for (const ef of optFields) {
-        extraInputs[ef.name] = E.field(ef.kind === "textarea" ? "ui:textarea" : "ui:text-field", { label: ef.label, rows: 2 });
+        extraInputs[ef.name] = E.writtenField({ ...ef, value: "" }, ef.kind === "textarea" ? { label: ef.label, rows: 2 } : { label: ef.label });
       }
       const msg = E.h("div", { class: "fmsg", role: "alert" });
       const submitBtn = E.btn(keyed(E, 0, L.submitNext), "primary", async () => {

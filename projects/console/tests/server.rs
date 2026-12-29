@@ -25,6 +25,7 @@ fn console(dir: &std::path::Path) -> RwLock<Console> {
             refresh: None,
         },
         ext: Extensions::default(),
+        blocked: vec![],
         refreshes: Default::default(),
     })
 }
@@ -291,7 +292,7 @@ fn the_settings_kits_and_voice_modules_are_the_pages_own_and_it_asks_only_for_th
     let d = tempfile::tempdir().unwrap();
     let c = console(d.path());
     let h = host();
-    for m in ["/settings.js", "/kits.js", "/voice.js", "/triage.js", "/review.js", "/request.js", "/gadget.js"] {
+    for m in ["/accept.js", "/settings.js", "/kits.js", "/voice.js", "/triage.js", "/review.js", "/request.js", "/gadget.js"] {
         let r = handle(&c, KEY, PORT, &req("GET", m, &[(h.0, &h.1)], None));
         assert_eq!((r.status, r.kind), (200, "text/javascript; charset=utf-8"), "{m}");
         let body = String::from_utf8_lossy(&r.body);
@@ -445,4 +446,17 @@ fn an_applied_connector_change_reads_cpts_state_again_and_a_preview_does_not() {
     assert_eq!((s, v["applied"].clone()), (200, json!(true)), "{v}");
     let args = std::fs::read_to_string(&log).unwrap();
     assert!(args.lines().skip(10).any(|l| l == "show" || l == "console"), "connections.toml may now wait for accept: {args}");
+}
+
+#[test]
+fn a_tree_that_does_not_match_the_configuration_is_said_with_where_the_configuration_is() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    assert!(c.read().unwrap().problems().is_empty(), "{:?}", c.read().unwrap().problems());
+    let mut g = c.write().unwrap();
+    g.blocked = vec!["compartment 'a' allows 'x', which connections.toml does not define".into()];
+    let p = g.problems();
+    assert_eq!(p.len(), 2, "{p:?}");
+    assert!(p[0].contains(cpt_client::env::CONFIG_DIR) && p[0].contains(&g.path.display().to_string()), "{p:?}");
+    assert_eq!(p[1], g.blocked[0]);
 }

@@ -195,6 +195,9 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
   cpt ext status | accept                  the operator's files (connections, channels, devices, gate,
                                            controls, tool runtimes, store, ext/) against what the person accepted;
                                            changed ones stop what runs on its own until accept  [person]
+  cpt ext changes                          what changed in them since then, item by item (no secret values), and the
+                                           fingerprint of what is shown  [operator's programs, not a session]
+  cpt ext accept --shown <fingerprint>     accept only if they still are what cpt ext changes showed  [person]
   cpt ext files                            the operator's files: each, its sha256, and whether it changed since accepted
   cpt ext propose <file> [--why <reason>] [--name <ext>] [--compartment <c>]
                                            propose <config>/ext/<name>.toml (scopes = [own compartment] only);
@@ -280,7 +283,7 @@ For programs that hand out work (orchestrators; every answer is JSON with a sche
                                            (--stop: its sessions stop too)
   cpt work retract <id> --reason <text>... take back an accepted work: its results leave out/ (and
                                            share/), kept under work/retracted/<id>/; it waits for review
-  cpt audit follow [--from <line> [--after-hash <prev>]] [--until-now] [--compartment <c>] [<dir>]
+  cpt audit follow [--from <line> [--after-hash <prev>]] [--until-now | --until-stdin-closes] [--compartment <c>] [<dir>]
                                            the audit log's lines as they are written, one JSON per line
                                            (--until-now: those there are now, then stop; --compartment:
                                            only that compartment's)

@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ext-changes/1",
+  "title": "cpt ext changes result",
+  "description": "What of the operator's files changed since the person accepted them, item by item; values that may be secrets are never given. Read by projects/console.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "accepted",
+    "fingerprint",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.ext-changes/1"
+    },
+    "accepted": {
+      "type": "boolean"
+    },
+    "fingerprint": {
+      "description": "Of every governed file as shown: cpt ext accept --shown takes it.",
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "file",
+          "change",
+          "sha256",
+          "items",
+          "more",
+          "compared"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "change": {
+            "enum": [
+              "added",
+              "changed",
+              "removed"
+            ]
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "items": {
+            "description": "null: a file without items (a program), told by its sha256 only.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object",
+              "additionalProperties": true,
+              "required": [
+                "path",
+                "was",
+                "now"
+              ],
+              "properties": {
+                "path": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "was": true,
+                "now": true
+              }
+            }
+          },
+          "more": {
+            "description": "Items not told.",
+            "type": "integer"
+          },
+          "compared": {
+            "description": "false: no copy of the accepted text was kept, so every item is told as new.",
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  }
+}

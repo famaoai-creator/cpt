@@ -32,7 +32,7 @@ const W = {
       { label: "文書を作成", text: "次の内容でドラフトを作成してください：\n" },
       { label: "修正を依頼", text: "次の点を修正してください：\n" },
     ],
-    noDeskTitle: "窓口（desk）パネルがまだ利用できません",
+    noDeskIn: (c) => `窓口がまだないコンパートメント：${c}`, addDesk: "窓口を足す", noDeskTitle: "窓口（desk）パネルがまだ利用できません",
     noDeskHint: "設定 › 拡張 から desk / desk-chat を登録・承認すると、ここから直接チャットで依頼できるようになります。",
     openExt: "拡張設定を開く",
     kitEmpty: "ファイルを渡せる準備済みのキットはありません（設定 › キット で準備状態を確認できます）。",
@@ -93,7 +93,7 @@ const W = {
       { label: "Draft doc", text: "Please draft a document covering:\n" },
       { label: "Fix", text: "Please revise the following:\n" },
     ],
-    noDeskTitle: "Desk panel is not available yet",
+    noDeskIn: (c) => `No desk yet in: ${c}`, addDesk: "Add a desk", noDeskTitle: "Desk panel is not available yet",
     noDeskHint: "Register and accept desk / desk-chat in Settings › Extensions to send requests directly from here.",
     openExt: "Open extension settings",
     kitEmpty: "No ready kit with a drop intake was found for this compartment.",
@@ -283,7 +283,7 @@ export async function openRequestModal(E, initialTab = "desk", given = null) {
         role: "tab",
         class: "req-tab",
         "aria-selected": String(t.id === tab),
-        onclick: () => { tab = t.id; drawNav(); drawPane(); },
+        onclick: () => { tab = t.id; renderNav(); drawPane(); },
       }, t.label)));
     return seg;
   };
@@ -412,8 +412,12 @@ export async function openRequestModal(E, initialTab = "desk", given = null) {
     ta.input?.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); submit(); }
     });
+    // The compartments without a desk: what to do to ask there too.
+    const without = compartments.filter((c) => !acts.some((a) => deskLabelFromAction(a.name) === c));
+    const more = without.length ? E.h("div", { class: "row req-more-desks" }, E.kb("ui:text", { text: L.noDeskIn(without.join(", ")), variant: "caption" }),
+      E.btn(L.addDesk, "ghost", () => { E.$("modal").close(); E.openSettings("devices", { file: "ext/desk.toml" }); }, { small: true })) : null;
     el.replaceChildren(
-      compSel.el,
+      ...[compSel.el, more].filter(Boolean),
       E.h("div", { class: "req-chips-wrap" }, E.kb("ui:text", { text: L.chipsLabel, variant: "caption" }), chips),
       ta.el,
       msg,
@@ -521,10 +525,8 @@ export async function openRequestModal(E, initialTab = "desk", given = null) {
     }
     const comp = E.field("ui:select", { label: L.compartment, value: E.S.compartment || compartments[0] || allComps[0], options: allComps.map((c) => ({ value: c, label: c })), required: true });
     const title = E.field("ui:text-field", { label: L.agendaTitle, required: true });
-    const day = E.field("ui:text-field", { label: L.agendaAt, required: true });
-    if (day.input) day.input.type = "date";
-    const hm = E.field("ui:text-field", { label: L.agendaTimeOpt });
-    if (hm.input) hm.input.type = "time";
+    const day = E.pickField("date", { label: L.agendaAt, required: true });
+    const hm = E.pickField("time", { label: L.agendaTimeOpt });
     const kind = E.field("ui:segmented", {
       label: L.agendaKind,
       value: "due",

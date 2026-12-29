@@ -939,8 +939,14 @@ pub fn find(root: &Path, state: &Path, id: &str) -> Result<CompartmentId, String
 
 /// The pending envelopes of every compartment.
 pub fn pending(root: &Path, state: &Path) -> Result<Vec<(Envelope, Fate)>, String> {
+    pending_in(root, state, &crate::intake::compartments(root)?)
+}
+
+/// [`pending`], for a caller that has the active compartments already (finding them walks the
+/// tree).
+pub(crate) fn pending_in(root: &Path, state: &Path, compartments: &[crate::intake::Compartment]) -> Result<Vec<(Envelope, Fate)>, String> {
     let mut out = Vec::new();
-    for c in crate::intake::compartments(root)? {
+    for c in compartments {
         for (id, f) in fates(state, &c.id)? {
             if f.status == Status::Pending {
                 if let Ok((_, e)) = load_envelope(root, &c.id, &id) {
