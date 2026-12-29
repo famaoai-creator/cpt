@@ -84,6 +84,7 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 
 > **For AI agents:** Historical background and implementation plans only. Do not treat these as current CLI, flag, or schema specifications — verify current behavior against `docs/reference/`, [core-surface.md](core-surface.md), and [schemas/](../schemas/).
 
+- [actor-delegation-concept.md](actor-delegation-concept.md) — 人間と AI の相互委任、面談メモの試作評価、正式な割り当ての判断条件
 - [case-draft.md](case-draft.md)
 - [companion-concept.md](companion-concept.md)
 - [compartment-backup-restore-concept.md](compartment-backup-restore-concept.md)
