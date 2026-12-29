@@ -6,6 +6,10 @@
 
 CPT tracks each work item's goal, acceptance criteria, and submitted artifacts per compartment. In this guide you will create a compartment, open a work item, record artifact evidence, review it, and accept it — using dummy text with no AI login or automation required.
 
+## Preview your first task
+
+Ask your assistant or run `cpt guide` in the intended workspace. At `root` or `create`, the guide offers a preview before manual setup. At `allow`, it names the selected compartment in the preview. Try `cpt do --what "write meeting minutes" --json` with a short description. Choose whose work it is and check which AI would receive the input. A preview does not create a folder, issue a grant or test sign-in. Start the task interactively when ready. Connect an external client only if needed.
+
 ## 1. Create Your First Compartment
 
 From the repository root on macOS or Linux (see [Install](../README.md#install) if `cpt` is not installed yet):

@@ -830,10 +830,11 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
     if !words.is_empty() || args.len() != flags.len() * 2 || flags.get("kit").is_some_and(|name| !cpt::process::name_ok(name)) {
         return Err(usage_of(&["guide"]));
     }
+    let first = "cpt do (describe the result you want and review the setup before it starts). Preview only: cpt do --what '<goal>' --json";
     let Some(root) = find_root(cwd) else {
         print_json(
             "cpt.guide/1",
-            &json!({"stage":"root", "next":"cpt do  (say what you want done; it sets up what that takes). To set up by hand: choose an empty folder for your tree, create .cpt-root.toml there, then run cpt guide."}),
+            &json!({"stage":"root", "next":first, "manual":"To set up by hand: choose an empty folder for your tree, create .cpt-root.toml there, then run cpt guide."}),
         );
         return Ok(ExitCode::SUCCESS);
     };
@@ -860,8 +861,12 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
         out["requested_kit"] = json!(name);
     }
     let Some(c) = selected else {
-        let (stage, mut next) =
-            if names.is_empty() { ("create", "At the root: cpt new company-a".to_owned()) } else { ("select", "cpt guide --compartment <name>".to_owned()) };
+        let (stage, mut next) = if names.is_empty() {
+            out["manual"] = json!("At the root: cpt new company-a");
+            ("create", first.to_owned())
+        } else {
+            ("select", "cpt guide --compartment <name>".to_owned())
+        };
         if let Some(name) = flags.get("kit").filter(|_| stage == "select") {
             next.push_str(&format!(" --kit {name}"));
         }
@@ -875,7 +880,8 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
     let accepted = cpt::ext::preview(&config, &state)?.accepted;
     let exe = std::env::current_exe().ok();
     let mut stage = "allow";
-    let mut next = "cpt llms (choose a connection, then add its name to allow in this folder's .label.toml)";
+    let preview = format!("cpt do --compartment {} --what '<goal>' --json (preview the task and which AI would receive your input before allowing it)", c.id);
+    let mut next = preview.as_str();
     let mut ai = Vec::new();
     match cpt::connect::Connections::load(&config).and_then(|defs| defs.resolve(&c.label)) {
         Err(_) => {
