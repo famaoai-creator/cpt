@@ -1154,9 +1154,14 @@ For requested Work delivery, keep one work ID across turns. Ask the writer to op
 and report its ID and path, then record fresh artifact evidence and deliver after the requested \
 review passes. Distinguish queued, drafted, reviewed, delivered and accepted in your replies.\n\
 Return only the next step. Put every action INSIDE the actions array of the same object as reply. \
-Preserve the requested facts, paths and constraints in each goal. Do not duplicate an existing thread.\n\
-Example only for a NEW assignment (replace all placeholders):\n\
+Preserve the requested facts, paths and constraints in each goal. Do not duplicate an existing thread.";
+
+const NEW_ASSIGNMENT: &str = "\nExample only for a NEW assignment (replace all placeholders):\n\
 {\"reply\":\"<reply>\",\"actions\":[{\"open\":{\"title\":\"<title>\",\"role\":\"<role>\",\"goal\":\"<full request>\"}}]}";
+
+const REPORT_STEP: &str = "\nQueue only the next unfinished step the person requested. Once the requested Work is delivered, \
+report its ID and pending acceptance. Do not open another thread or repeat delivery. \
+When nothing remains to do, return {\"reply\":\"<result>\",\"actions\":[]}.";
 
 /// The issue action, for a desk that files issues (`issues` in its settings).
 const ISSUES: &str = "\nAlso:\n  {\"issue\": {\"title\": \"short title\", \"body\": \"what is wrong or missing, how to see it, what would be better\"}}\n\
@@ -1186,14 +1191,18 @@ fn coordinate(db: &Dbs, host: &dyn Host, s: &Settings, heard: Heard, message: &s
          Roles threads may run as (what each may do):\n{}\n\
          Every thread, shell or not, has cpt's tools: read and list (files it may read), inspect (a \
          file's form without its text: bytes, byte order mark, UTF-8, line endings), work_* (work items).\n\
-         Intake sources a thread may watch: {}.\n\nThreads now:\n{}\n\n{hand}{}\n\n{}{}",
+         Intake sources a thread may watch: {}.\n\nThreads now:\n{}\n\n{hand}{}\n\n{}{}{}",
         s.compartment,
         s.reach.iter().map(|r| format!("- {r}")).collect::<Vec<_>>().join("\n"),
         if s.sources.is_empty() { "none".to_owned() } else { s.sources.join(", ") },
         ledger(db)?,
         message,
         CONTRACT,
-        if s.issues.is_some() { ISSUES } else { "" }
+        if s.issues.is_some() { ISSUES } else { "" },
+        match heard {
+            Heard::Person => NEW_ASSIGNMENT,
+            Heard::Reports => REPORT_STEP,
+        }
     );
     let turned = host.turn(&s.coordinator, resume.as_deref(), &prompt)?;
     if let Some(c) = &turned.conversation {
@@ -2445,6 +2454,8 @@ mod tests {
         assert_eq!(status(&db, "t1"), "idle");
         let told = host.told.borrow();
         // The thread got its goal; the coordinator saw the thread's report, in its own conversation.
+        assert!(told[0].2.ends_with(NEW_ASSIGNMENT));
+        assert!(told[2].2.ends_with(REPORT_STEP) && !told[2].2.contains(NEW_ASSIGNMENT));
         assert!(told[1].2.contains("Draft the memo") && told[1].1.is_none());
         assert!(told[2].2.contains("Drafted work/memo.md") && told[2].1.as_deref() == Some("conv-coordinator"));
         drop(told);
