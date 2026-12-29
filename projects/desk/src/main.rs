@@ -1159,9 +1159,10 @@ Preserve the requested facts, paths and constraints in each goal. Do not duplica
 const NEW_ASSIGNMENT: &str = "\nExample only for a NEW assignment (replace all placeholders):\n\
 {\"reply\":\"<reply>\",\"actions\":[{\"open\":{\"title\":\"<title>\",\"role\":\"<role>\",\"goal\":\"<full request>\"}}]}";
 
-const REPORT_STEP: &str = "\nQueue only the next unfinished step the person requested. Once the requested Work is delivered, \
-report its ID and pending acceptance. Do not open another thread or repeat delivery. \
-When nothing remains to do, return {\"reply\":\"<result>\",\"actions\":[]}.";
+const REPORT_STEP: &str = "\nCompare the reports with the person's original request. Queue the next unfinished step only. \
+For a requested review and delivery: draft ready -> open the independent reviewer with the actual path and criteria; \
+review passed -> continue the original writer to record evidence and deliver the same Work; \
+delivery confirmed -> report pending acceptance with empty actions. Never repeat a completed step.";
 
 /// The issue action, for a desk that files issues (`issues` in its settings).
 const ISSUES: &str = "\nAlso:\n  {\"issue\": {\"title\": \"short title\", \"body\": \"what is wrong or missing, how to see it, what would be better\"}}\n\
