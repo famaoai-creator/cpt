@@ -248,6 +248,11 @@ fn proc_stat(pid: u32) -> Option<String> {
     std::fs::read_to_string(answers::proc_stat_path(pid)).ok()
 }
 
+/// A malformed pid cannot count as evidence that a process has exited.
+pub(crate) fn valid_record_pid(pid: u32) -> bool {
+    pid != 0 && (!cfg!(unix) || i32::try_from(pid).is_ok())
+}
+
 /// Whether a POSIX pid exists: an access refusal means it does; only ESRCH means it does not.
 #[cfg(unix)]
 fn unix_process_exists(pid: u32) -> bool {
@@ -656,6 +661,15 @@ pub fn exec_with_cleanup(mut cmd: std::process::Command, _cleanup: impl FnOnce()
 }
 
 // ---- files ----------------------------------------------------------------------------
+
+/// The configured state root may be relocated. A child holding process authority
+/// must itself be a directory, including when it contains no files to check.
+pub(crate) fn check_record_dir(dir: &Path) -> std::io::Result<()> {
+    if !std::fs::symlink_metadata(dir)?.is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "expected a state directory, not a link or file"));
+    }
+    Ok(())
+}
 
 /// Create `dir` (and its parents) readable by its owner only (0700 on POSIX; on Windows a
 /// folder under the user's profile is private already).

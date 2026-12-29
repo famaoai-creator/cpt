@@ -503,3 +503,99 @@ fn a_work_reviewed_outside_the_queue_closes_its_question_with_the_verdict() {
     let a = find(cpt::queue::State::Closed).expect("closed").answer.unwrap();
     assert!(a.word == "rework" && a.by.starts_with("person"), "{a:?}");
 }
+
+#[test]
+fn only_the_named_regular_grant_is_usable_or_listed() {
+    let t = tree();
+    let dir = t.state.join("console-grants");
+    plant(&t, "g-a1", std::process::id(), 3600);
+    let original = dir.join("g-a1.json");
+    let bytes = fs::read(&original).unwrap();
+    let valid: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    fs::write(dir.join("g-a2.json"), &bytes).unwrap();
+    std::os::unix::fs::symlink(&original, dir.join("g-a3.json")).unwrap();
+    let backup = dir.join("saved.backup");
+    let mut old = valid.clone();
+    old["expires"] = json!(0);
+    fs::write(&backup, old.to_string()).unwrap();
+    let list = |id: &str| {
+        let output = cpt(&t, &["console", "list"], Some(&format!("{id}.{SECRET}")));
+        assert!(output.status.success());
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(list("g-a2")["this"], false);
+    assert_eq!(list("g-a3")["this"], false);
+    assert_eq!(list("g-a1")["items"].as_array().unwrap().len(), 1);
+    assert!(backup.exists(), "cleanup must leave unrelated files alone");
+    assert_eq!(list("g-a1")["this"], true);
+    for (field, value) in [
+        ("id", json!("g-a2")),
+        ("created", json!(valid["created"].as_u64().unwrap() + 1800)),
+        ("expires", json!(valid["created"].as_u64().unwrap() + 24 * 3600 + 1)),
+        ("pid_started", json!("wrong-start")),
+    ] {
+        let mut changed = valid.clone();
+        changed[field] = value;
+        fs::write(&original, changed.to_string()).unwrap();
+        let view = list("g-a1");
+        assert_eq!(view["this"], false, "{field}");
+        assert_eq!(view["items"], json!([]), "{field}");
+    }
+    let mut huge = bytes.clone();
+    huge.resize(128 * 1024, b' ');
+    fs::write(&original, huge).unwrap();
+    assert_eq!(list("g-a1")["this"], false);
+    fs::remove_file(&original).unwrap();
+    fs::write(dir.join("record"), bytes).unwrap();
+    std::os::unix::fs::symlink(dir.join("record"), &original).unwrap();
+    assert_eq!(list("g-a1")["this"], false);
+}
+
+#[test]
+fn failed_grant_audit_does_not_leave_a_live_record() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("tree");
+    let state = d.path().join("state");
+    fs::create_dir(&root).unwrap();
+    fs::write(root.join(cpt::audit::AUDIT_DIR), "cannot create the audit directory").unwrap();
+    let pid = cpt::platform::parents(std::process::id(), 1)[0];
+    assert!(cpt::console::grant(&root, &state, pid, 1, "person:test").is_err());
+    assert_eq!(fs::read_dir(state.join("console-grants")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_state_alias_is_ok_but_a_linked_grant_directory_is_not() {
+    let t = tree();
+    plant(&t, "g-a1", std::process::id(), 3600);
+    let alias = t.state.with_file_name("state-alias");
+    std::os::unix::fs::symlink(&t.state, &alias).unwrap();
+    assert_eq!(cpt::console::list(&alias).len(), 1);
+    let dir = t.state.join("console-grants");
+    let elsewhere = t.state.join("elsewhere");
+    fs::rename(&dir, &elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+    assert!(cpt::console::list(&t.state).is_empty());
+    assert!(cpt::console::revoke(Some(&t.root), &t.state, "g-a1", "person:t").is_err());
+    let pid = cpt::platform::parents(std::process::id(), 1)[0];
+    assert!(cpt::console::grant(&t.root, &t.state, pid, 1, "person:t").is_err());
+    assert!(elsewhere.join("g-a1.json").is_file());
+    assert_eq!(fs::read_dir(elsewhere).unwrap().count(), 1);
+}
+
+#[test]
+fn concurrent_revocations_end_the_grant_once() {
+    let t = tree();
+    plant(&t, "g-a1", std::process::id(), 3600);
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|s| {
+        let revoke = || {
+            start.wait();
+            cpt::console::revoke(Some(&t.root), &t.state, "g-a1", "person:t").unwrap()
+        };
+        let other = s.spawn(revoke);
+        assert_ne!(revoke(), other.join().unwrap());
+    });
+    assert!(cpt::console::list(&t.state).is_empty());
+    let log = fs::read_to_string(cpt::audit::log_path(&t.root)).unwrap();
+    assert_eq!(log.matches("console-revoke").count(), 1);
+}

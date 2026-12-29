@@ -333,6 +333,21 @@ pub fn start(root: &Path, id: &CompartmentId, run: &str, llm: &str, pid: u32) ->
 }
 
 const ACTIVE_LAUNCHES_DIR: &str = "active-launches";
+const MAX_LAUNCH_RECORD: u64 = 65_536;
+
+#[derive(serde::Deserialize)]
+struct ActiveLaunch {
+    run: String,
+    pid: u32,
+    pid_started: Option<String>,
+}
+
+fn validate_launch_process(pid: u32, started: Option<&str>) -> Result<(), String> {
+    if !crate::platform::valid_record_pid(pid) || started.is_some_and(|s| s.trim().is_empty()) {
+        return Err("invalid active launch process".into());
+    }
+    Ok(())
+}
 
 fn active_launch_file(state: &Path, run: &str) -> Option<PathBuf> {
     if !cpt_client::name::id_ok(run) {
@@ -347,17 +362,22 @@ fn active_launch_file(state: &Path, run: &str) -> Option<PathBuf> {
 }
 
 pub fn record_active_launch(state: &Path, root: &Path, run: &str, pid: u32, pid_started: Option<&str>) -> Result<(), String> {
-    let Some(file) = active_launch_file(state, run) else { return Ok(()) };
-    if let Some(dir) = file.parent() {
-        crate::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = active_launch_file(state, run).ok_or("invalid active launch id")?;
+    validate_launch_process(pid, pid_started)?;
+    let dir = state.join(ACTIVE_LAUNCHES_DIR);
+    crate::platform::create_private_dir(&dir).and_then(|()| crate::platform::check_record_dir(&dir)).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let body = json!({ "run": run, "pid": pid, "pid_started": pid_started, "root": root }).to_string();
+    if body.len() as u64 > MAX_LAUNCH_RECORD {
+        return Err("active launch record exceeds 64 KiB".into());
     }
-    let body = json!({ "run": run, "pid": pid, "pid_started": pid_started, "root": root });
-    cpt_client::files::replace_private(&file, body.to_string().as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
+    cpt_client::files::replace_private(&file, body.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 pub fn clear_active_launch(state: &Path, run: &str) {
     if let Some(file) = active_launch_file(state, run) {
-        let _ = fs::remove_file(file);
+        if crate::platform::check_record_dir(&state.join(ACTIVE_LAUNCHES_DIR)).is_ok() {
+            let _ = fs::remove_file(file);
+        }
     }
 }
 
@@ -365,11 +385,12 @@ pub fn clear_active_launch(state: &Path, run: &str) {
 /// failing closed on unreadable or malformed marker files.
 pub fn active_launch_pids(state: &Path) -> Result<Vec<u32>, String> {
     let dir = state.join(ACTIVE_LAUNCHES_DIR);
-    let rd = match fs::read_dir(&dir) {
-        Ok(rd) => rd,
+    let rd = match crate::platform::check_record_dir(&dir) {
+        Ok(()) => fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{}: {e}", dir.display())),
     };
+    let canonical = state.canonicalize().map_err(|e| format!("{}: {e}", state.display()))?.join(ACTIVE_LAUNCHES_DIR);
     let mut pids = Vec::new();
     for entry in rd {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -378,12 +399,18 @@ pub fn active_launch_pids(state: &Path) -> Result<Vec<u32>, String> {
         if !name.ends_with(".json") {
             continue;
         }
-        let path = entry.path();
-        let text = cpt_client::files::read_text_at_most(&path, 65_536).map_err(|e| format!("{}: {e}", path.display()))?;
-        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let pid = v["pid"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("{}: missing pid", path.display()))?;
-        let pid_started = v["pid_started"].as_str();
-        if crate::platform::pid_definitely_gone(pid) || !same_process(pid_started, || process_started(pid)) {
+        let path = canonical.join(entry.file_name());
+        if !entry.file_type().map_err(|e| format!("{}: {e}", path.display()))?.is_file() {
+            return Err(format!("{}: expected an ordinary launch record", path.display()));
+        }
+        let bytes = crate::access::read_judged(&path, MAX_LAUNCH_RECORD).map_err(|e| format!("cannot read active launch record: {e}"))?;
+        let marker: ActiveLaunch = serde_json::from_slice(&bytes).map_err(|_| format!("{}: invalid launch record", path.display()))?;
+        if active_launch_file(state, &marker.run).as_deref() != Some(entry.path().as_path()) {
+            return Err(format!("{}: launch id does not match filename", path.display()));
+        }
+        let pid = marker.pid;
+        validate_launch_process(pid, marker.pid_started.as_deref()).map_err(|e| format!("{}: {e}", path.display()))?;
+        if crate::platform::pid_definitely_gone(pid) || !same_process(marker.pid_started.as_deref(), || process_started(pid)) {
             let _ = fs::remove_file(&path);
             continue;
         }
