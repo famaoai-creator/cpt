@@ -1001,7 +1001,107 @@ fn a_later_meeting_memo_opens_one_draft_without_a_live_conversation() {
     assert_eq!(role, "reply-writer");
     assert!(resume.is_none() && task.contains("inbox/meeting-notes/renewal.md"), "{task}");
     assert!(!task.contains("4月1日"));
+    intake::put(&t.root, &t.state, &t.place().compartment, "reviews", "feedback.md", "確認済み", "person:test").unwrap();
     poll();
+    assert_eq!(work::load(&t.root, &t.place().compartment).unwrap().len(), 1);
     assert!(t.run(Pick::Due(3), &a).is_empty());
     assert_eq!(t.work("w1").handoffs, 1);
+}
+
+#[test]
+fn input_comparisons_survive_a_later_restore_and_do_not_change_verdict_policy() {
+    let t = tree(LABEL);
+    t.drop_doc("renewal.md", "April 1");
+    let item = t.place().dir.join("inbox/docs/renewal.md");
+    struct EditDuringTurn(Fake);
+    impl Agent for EditDuringTurn {
+        fn ask(&self, dir: &Path, role: &str, resume: Option<&str>, task: &str, ext: &str) -> Handed {
+            fs::write(dir.join("inbox/docs/renewal.md"), "April 2").unwrap();
+            self.0.ask(dir, role, resume, task, ext)
+        }
+    }
+    let ran = t.run(Pick::Due(3), &EditDuringTurn(Fake::new(true)));
+    assert_eq!(ran[0].status, Status::Delivered);
+    fs::remove_file(&item).unwrap();
+    work::verdict(&t.place(), "w1", Verdict::Accept, "reviewed snapshot", "person:test").unwrap();
+    fs::write(&item, "April 1").unwrap();
+    let w = t.work("w1");
+    assert_eq!(w.status, Status::Accepted);
+    assert_eq!(json!(w.input_history), json!({"start":"same","delivery":"changed","acceptance":"missing"}));
+    assert_eq!(work::input::observe(&t.place(), &w), Some(work::InputState::Same));
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(!json!(log).to_string().contains("April 2"));
+}
+
+#[test]
+fn corrected_intake_marks_both_works_even_when_the_list_is_filtered() {
+    let t = tree(LABEL);
+    t.drop_doc("renewal.md", "April 1");
+    t.run(Pick::Due(3), &Fake::new(true));
+    t.drop_doc("renewal.md", "April 2");
+    let cli = |args: &[&str]| {
+        let o = t.cpt("company-b").args(args).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<Value>(&o.stdout).unwrap()
+    };
+    let list = cli(&["work", "list", "--status", "delivered"]);
+    assert_eq!(list["items"].as_array().unwrap().len(), 1);
+    let old = &list["items"][0];
+    assert_eq!(old["input_state"], "changed");
+    assert_eq!(old["input_history"]["delivery"], "same");
+    assert_eq!(old["artifact_conflict"], true);
+    let new = cli(&["work", "show", "w2"]);
+    assert_eq!(new["input_state"], "same");
+    assert_eq!(new["artifact_conflict"], true);
+    work::verdict(&t.place(), "w1", Verdict::Reject, "updated", "person:test").unwrap();
+    assert!(cli(&["work", "show", "w2"])["artifact_conflict"].is_null());
+}
+
+#[test]
+fn safe_and_bounded_input_inspection_distinguishes_missing_unknown_and_unchecked() {
+    use work::InputState::*;
+    let t = tree(LABEL);
+    t.drop_doc("renewal.md", "April 1");
+    let p = t.place();
+    let mut w = t.work("w1");
+    let path = p.dir.join("inbox/docs/renewal.md");
+    fs::File::create(&path).unwrap().set_len((8 << 20) + 1).unwrap();
+    assert_eq!(work::input::Budget::list().check(&p, &w), Some(Unchecked));
+    assert_eq!(work::input::observe(&p, &w), Some(Changed));
+    fs::File::create(&path).unwrap().set_len(intake::DROP_BYTES + 1).unwrap();
+    assert_eq!(work::input::observe(&p, &w), Some(Unknown));
+    fs::remove_file(&path).unwrap();
+    assert_eq!(work::input::observe(&p, &w), Some(Missing));
+    fs::create_dir(&path).unwrap();
+    assert_eq!(work::input::observe(&p, &w), Some(Unknown));
+    fs::remove_dir(&path).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(t.root.join(".cpt-root.toml"), &path).unwrap();
+        assert_eq!(work::input::observe(&p, &w), Some(Unknown));
+        fs::remove_file(&path).unwrap();
+    }
+    fs::write(&path, "April 1").unwrap();
+    w.from.as_mut().unwrap().item_sha256 = None;
+    assert_eq!(work::input::observe(&p, &w), Some(Unknown));
+    t.label("company-b/inbox/docs", "nested", "allow = [\"claude\"]\n");
+    assert_eq!(work::input::observe(&p, &t.work("w1")), Some(Unknown));
+}
+
+#[test]
+fn two_revisions_record_different_start_states_and_keep_the_output_check() {
+    let t = tree(LABEL);
+    t.drop_doc("renewal.md", "April 1");
+    t.drop_doc("renewal.md", "April 2");
+    let agent = Fake::new(true);
+    let runs = t.run(Pick::Due(3), &agent);
+    assert_eq!(runs.len(), 2);
+    let old = t.work("w1");
+    let new = t.work("w2");
+    assert_eq!(old.input_history["start"], work::InputState::Changed);
+    assert_eq!(new.input_history["start"], work::InputState::Same);
+    assert!(t.run(Pick::Due(3), &agent).is_empty());
+    assert!(work::verdict(&t.place(), "w1", Verdict::Accept, "", "person:test").unwrap_err().contains("changed since"));
+    assert_eq!(old.status, Status::Delivered);
+    assert!(!t.work("w1").input_history.contains_key("acceptance"));
 }

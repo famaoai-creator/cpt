@@ -673,3 +673,40 @@ fn the_settings_guide_uses_the_selected_compartment_even_in_view_only_mode() {
     assert_eq!(guide["compartment"], "example-co");
     assert_eq!(call(&c, "GET", "/api/guide?compartment=missing", None).0, 409);
 }
+
+#[test]
+fn review_reports_input_drift_without_including_the_new_memo() {
+    let _s = serial();
+    let t = T::new(true);
+    let label = r#"compartment = "example-co"
+[intake.reviews]
+kind = "drop"
+[intake.notes]
+kind = "drop"
+[recipe.reply]
+on = ["notes"]
+goal = "Reply to {path}"
+artifact = ["work/minutes/reply.md"]
+"#;
+    fs::write(t.root.join("b").join(cpt_client::layout::LABEL_FILE), label).unwrap();
+    fs::create_dir_all(t.root.join("b/inbox/notes")).unwrap();
+    let memo = t.root.join("b/inbox/notes/memo.md");
+    fs::write(&memo, "first").unwrap();
+    let poll = || {
+        let (ok, out) = t.cpt(None, &["intake", "poll", "--now", "--no-run"]);
+        assert!(ok, "{out}");
+    };
+    poll();
+    fs::write(t.root.join("b/work/minutes/reply.md"), MINUTES).unwrap();
+    let c = t.console(false);
+    assert!(view_of(&c, "w2")["input_notice"].is_null());
+    fs::write(&memo, "private-updated-memo").unwrap();
+    poll();
+    let v = view_of(&c, "w2");
+    let notice = v["input_notice"].as_str().unwrap();
+    assert!(notice.contains("変更") && notice.contains("重複"), "{notice}");
+    assert!(!v.to_string().contains("private-updated-memo"));
+    let new = view_of(&c, "w3");
+    let notice = new["input_notice"].as_str().unwrap();
+    assert!(notice.contains("一致") && notice.contains("重複") && !notice.contains("変更"), "{notice}");
+}

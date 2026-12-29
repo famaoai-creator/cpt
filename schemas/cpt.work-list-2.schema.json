@@ -30,6 +30,13 @@
           "next"
         ],
         "properties": {
+          "input_state": {"enum": ["same", "changed", "missing", "unknown", "unchecked"], "description": "Comparison at inspection time with the intake bytes. Unchecked means list budget exhausted."},
+          "input_history": {"type": "object", "properties": {
+            "start": {"enum": ["same", "changed", "missing", "unknown", "unchecked"]},
+            "delivery": {"enum": ["same", "changed", "missing", "unknown", "unchecked"]},
+            "acceptance": {"enum": ["same", "changed", "missing", "unknown", "unchecked"]}
+          }},
+          "artifact_conflict": {"type": "boolean", "description": "Another outstanding Work names the same artifact in this compartment."},
           "id": {
             "type": "string",
             "description": "<compartment>:<work>"

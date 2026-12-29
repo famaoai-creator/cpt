@@ -120,6 +120,13 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
                 work::load(&p.root, &p.compartment)?.values().map(|w| json!({ "id": w.id, "status": w.status, "goal": w.goal })).collect();
             print_json("cpt.work-list/1", &json!(items));
         }
+        ["show", id] if env_session.is_none() && !under_a_session() => {
+            let works = work::load(&p.root, &p.compartment)?;
+            let w = works.get(*id).ok_or_else(|| CptError::not_found(format!("no work {id} in compartment '{}'", p.compartment)))?;
+            let mut row = serde_json::to_value(w).map_err(|e| format!("cannot serialize work {id}: {e}"))?;
+            observations(&mut row, &p, w, &mut work::input::Budget::single(), work::input::conflicts(&works).contains(id));
+            print_json("cpt.work/1", &row);
+        }
         ["show", id] => print_json("cpt.work/1", &serde_json::to_value(work::show(&p, id)?).map_err(|e| e.to_string())?),
         ["scope"] => {
             operator_program("cpt work scope", env_session)?;
@@ -255,6 +262,18 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
     Ok(ExitCode::SUCCESS)
 }
 
+fn observations(row: &mut serde_json::Value, p: &cpt::work::Place, w: &cpt::work::Work, budget: &mut cpt::work::input::Budget, conflict: bool) {
+    if let Some(state) = budget.check(p, w) {
+        row["input_state"] = json!(state);
+    }
+    if !w.input_history.is_empty() {
+        row["input_history"] = json!(w.input_history);
+    }
+    if conflict {
+        row["artifact_conflict"] = json!(true);
+    }
+}
+
 /// `cpt work list` outside sessions: the works of every compartment (or one), with where
 /// each stands: what waits for the person, for an agent, or for nobody.
 pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError> {
@@ -283,11 +302,14 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
     // names the day) stops the handoffs and says so there: the list still shows the works.
     let waiting = state_dir().and_then(|s| cpt::handoff::waiting(&root, &s, compartment.as_ref()).ok());
     let mut items = Vec::new();
-    for (c, _) in cpt::run::compartments(&root)? {
+    let mut budget = cpt::work::input::Budget::list();
+    for (c, dir) in cpt::run::compartments(&root)? {
         if compartment.as_ref().is_some_and(|o| o != &c) {
             continue;
         }
         let works = cpt::work::load(&root, &c)?;
+        let conflicts = cpt::work::input::conflicts(&works);
+        let place = cpt::work::Place { root: root.clone(), compartment: c.clone(), dir };
         let matters = if planning && works.values().any(|w| w.opened_by.starts_with("matter:")) { cpt::matter::load(&root, &c)? } else { Default::default() };
         // A usage limit of the compartment's agent: until then nothing is handed on by itself.
         let limited = cpt::handoff::limited_until(&works, cpt::clock::now_unix());
@@ -297,6 +319,11 @@ pub(crate) fn work_list(args: &[&str], cwd: &Path) -> Result<ExitCode, CptError>
                 continue;
             }
             let mut row = cpt::handoff::work_summary(w, waiting.as_deref().unwrap_or_default(), limited.as_deref());
+            if matches!(w.status, cpt::work::Status::Open | cpt::work::Status::Delivered) {
+                observations(&mut row, &place, w, &mut budget, conflicts.contains(w.id.as_str()));
+            } else if !w.input_history.is_empty() {
+                row["input_history"] = json!(w.input_history);
+            }
             if planning {
                 row["daily_wait_known"] = json!(waiting.is_some());
                 row["checkpoint"] = json!(w.checkpoint);
@@ -422,9 +449,21 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
         return Err(CptError::people_only("cpt work review is for a person at a terminal, outside cpt run"));
     }
     let by = work::actor(true, None);
-    let w = work::show(p, id)?;
+    let works = work::load(&p.root, &p.compartment)?;
+    let w = works.get(id).ok_or_else(|| CptError::not_found(format!("no work {id} in compartment '{}'", p.compartment)))?;
     if w.status != Status::Delivered {
         return Err(format!("{id} is {:?}; only delivered work is reviewed", w.status).into());
+    }
+    if work::input::conflicts(&works).contains(id) {
+        cpt::diag::note("work.input", "another outstanding work targets the same output (advisory)");
+    }
+    for (stage, state) in &w.input_history {
+        if *state != work::InputState::Same {
+            cpt::diag::note("work.input", format!("input at {stage} compared with intake: {state:?} (advisory)"));
+        }
+    }
+    if let Some(state) = work::input::observe(p, w) {
+        cpt::diag::note("work.input", format!("input compared with intake: {state:?} (advisory)"));
     }
     eprintln!("{id} ({}) opened by {}\ngoal: {}", w.compartment, w.opened_by, w.goal);
     if let Some(f) = &w.from {

@@ -28,6 +28,7 @@
     "work": {
       "type": "string"
     },
+    "input_notice": {"type": ["string", "null"]},
     "artifact": {
       "type": "string"
     },

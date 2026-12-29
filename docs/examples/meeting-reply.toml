@@ -2,6 +2,10 @@
 [intake.meeting-notes]
 kind = "drop"
 
+# Console review comments. No recipe opens a Work for these files.
+[intake.reviews]
+kind = "drop"
+
 [role.reply-writer]
 llms = ["claude"]
 write = ["work/replies"]
