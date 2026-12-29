@@ -681,7 +681,8 @@ function kvEl(pairs) {
   return el;
 }
 // The full sample list can be large. Render one page and keep raw text out of the drawer.
-function gradeEditor(s, labels, en) {
+function gradeEditor(s, labels, en, drafts, onSaved) {
+  if (drafts.has(s)) return drafts.get(s);
   const a = s.assessment;
   if (!S.desc.person || !a?.revision || s.outcome === "failed") return null;
   const fields = {};
@@ -698,24 +699,33 @@ function gradeEditor(s, labels, en) {
     input("rubric",en ? "Rubric ID" : "基準 ID",a.check_rubric || s.rubric),
     input("evidence",en ? "Evidence ID" : "根拠 ID"), input("reviewer",en ? "Reviewer ID" : "評価者 ID"),
     h("label",{},en ? "Grade" : "判定",grade),message,save);
+  const editor = h("details",{},h("summary",{},(en ? "Grade " : "採点する ") + s.id), form);
+  // Keep only edited forms, scoped to this drawer. Never store review IDs in the browser.
+  const remember = () => drafts.set(s, editor);
+  form.addEventListener("input", remember);
+  form.addEventListener("change", remember);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     if (save.disabled) return;
-    save.disabled = true;
+    remember();
+    for (const field of form.elements) field.disabled = true;
+    message.textContent = en ? "Saving…" : "保存中…";
     const review = {sample:s.sample, grade:grade.value};
     for (const [name, field] of Object.entries(fields)) review[name] = field.value;
     try {
       const reply = await api("POST","/api/queue/grade",{revision:a.revision,review});
       if (!reply.saved) throw new Error(en ? "Save failed" : "保存できませんでした");
-      if (form.isConnected) closeDrawer();
+      drafts.delete(s);
+      onSaved(s,review.grade);
       toast(en ? "Grade saved" : "採点を保存しました","ok");
       refreshAll();
     } catch (e) {
       message.textContent = (en ? "Not saved. " : "未保存です。") + e.message;
-      save.disabled = false;
+      for (const field of form.elements) field.disabled = false;
+      if (!form.isConnected) toast(s.id + " " + message.textContent, "bad");
     }
   });
-  return h("details",{},h("summary",{},(en ? "Grade " : "採点する ") + s.id), form);
+  return editor;
 }
 
 function answerSamples(detail) {
@@ -729,6 +739,14 @@ function answerSamples(detail) {
   const size = 20;
   let start = 0;
   let rows = detail.samples;
+  const drafts = new Map(), saved = new Map();
+  const notice = h("p",{"aria-live":"polite"});
+  const onSaved = (s, grade) => {
+    saved.set(s,grade);
+    notice.textContent = en ? "Reopen these results to refresh totals and priority." :
+      "集計と優先確認は表示時点の内容です。最新の結果は詳細を開き直して確認できます。";
+    draw();
+  };
   const prev = btn(en ? "Previous" : "前へ", "ghost", () => { start -= size; draw(); });
   const next = btn(en ? "Next" : "次へ", "ghost", () => { start += size; draw(); });
   const draw = () => {
@@ -740,6 +758,7 @@ function answerSamples(detail) {
       return;
     }
     list.replaceChildren(...rows.slice(start, start + size).map(s => {
+      if (saved.has(s)) return h("div",{},h("strong",{},s.id + (en ? " · Saved · " : " · 保存済み · ") + labels[saved.get(s)]));
       const status = s.outcome === "failed" ? "" : labels[s.grade] || (en ? "Ungraded" : "未採点");
       const price = s.cost == null ? (en ? "Cost unknown" : "費用不明") : `${s.cost.toFixed(6)} ${detail.currency}`;
       const a = s.assessment || {};
@@ -763,7 +782,7 @@ function answerSamples(detail) {
       return h("div", {}, h("strong", {}, title), h("p", {}, info),
         replace && h("p", {}, en ? "Replace the existing entry for this sample in queue-grades.json." :
           "queue-grades.json の同じ sample の記録を置き換えてください。"),
-        gradeEditor(s, labels, en),
+        gradeEditor(s, labels, en, drafts, onSaved),
         (replace || !s.grade || a.source === "program") && s.outcome !== "failed" && btn(label, "secondary", copy, {small:true, "aria-label":label+" "+s.id}));
     }));
   };
@@ -787,7 +806,7 @@ function answerSamples(detail) {
     h("p", {}, S.desc.person ? (en ? "Check the evidence before saving. Saving replaces any existing grade for this answer." :
       "根拠を確認して採点してください。保存すると同じ回答の採点を置き換えます。") :
       (en ? "Check the evidence before adding a grade to queue-grades.json." : "根拠を確認し、採点結果を queue-grades.json に追加してください。")),
-    h("label", {}, priority, en ? "Priority only" : "優先確認のみ"), search, h("div", {class:"row"}, prev, count, next), list);
+    notice, h("label", {}, priority, en ? "Priority only" : "優先確認のみ"), search, h("div", {class:"row"}, prev, count, next), list);
 }
 async function openDetail(r, columns, ctx) {
   if (ctx.frame?.spec.use === "answer_metrics" && Array.isArray(r.detail?.samples)) {

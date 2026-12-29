@@ -70,12 +70,29 @@ def metrics(samples):
                 escalation_rate=(good + excess) / len(samples))
 
 
+def complete_total(sample):
+    """A missing price for a linked review must never become a free review."""
+    total = sample.get("combined_cost")
+    linked = sample.get("review_linked")
+    review = sample.get("review_cost")
+    if type(total) not in (int, float) or not math.isfinite(total) or total < sample["cost"]:
+        return False
+    if linked is False:
+        return review is None and total == sample["cost"]
+    return (linked is True and type(review) in (int, float) and math.isfinite(review)
+            and review >= 0 and math.isclose(total, sample["cost"] + review, rel_tol=1e-12))
+
+
 def compare(before, after):
     left, excluded_before, seen_before, priority_before = cases(before)
     right, excluded_after, seen_after, priority_after = cases(after)
-    keys = sorted(left.keys() & right.keys())
+    shared = left.keys() & right.keys()
+    keys = sorted(k for k in shared if isinstance(left[k].get("basis"), str)
+                  and re.fullmatch("[0-9a-f]{64}", left[k]["basis"])
+                  and left[k]["basis"] == right[k].get("basis"))
+    basis_mismatch = len(shared) - len(keys)
     if not keys:
-        raise ValueError("no common graded cases")
+        raise ValueError("no common graded cases with matching evidence; regenerate legacy panels")
     pairs = [(left[k], right[k]) for k in keys]
     if seen_before & seen_after:
         raise ValueError("same observation on both sides")
@@ -90,13 +107,14 @@ def compare(before, after):
     priced = [(a, b) for a, b in pairs if a["currency"] and a["currency"] == b["currency"]
               and all(type(s["cost"]) in (int, float) and math.isfinite(s["cost"])
                       and s["cost"] >= 0 for s in (a, b))]
-    combined = [(a["combined_cost"], b["combined_cost"]) for a,b in priced
-                if all(type(s.get("combined_cost")) in (int,float) and math.isfinite(s["combined_cost"])
-                       and s["combined_cost"] >= s["cost"] for s in (a,b))]
+    combined = [(a["combined_cost"], b["combined_cost"]) for a, b in priced
+                if complete_total(a) and complete_total(b)]
     currencies = {a["currency"] for a, _ in priced}
     if len(currencies) > 1:
         raise ValueError("cannot pool currencies")
     advice = []
+    if basis_mismatch:
+        advice.append("check_grading_basis")
     if priority_before or priority_after:
         advice.append("review_priority_samples")
     if any(excluded_before.values()) or any(excluded_after.values()) or left.keys() != right.keys():
@@ -112,7 +130,7 @@ def compare(before, after):
             advice.append("validate_lower_cost_route_on_holdout")
     if not advice:
         advice.append("repeat_on_independent_cases")
-    return dict(priority_before=priority_before, priority_after=priority_after,
+    return dict(basis_mismatch=basis_mismatch, priority_before=priority_before, priority_after=priority_after,
                 excluded_before=excluded_before, excluded_after=excluded_after, regressed_cases=worse,
                 paired=len(keys), unmatched_before=len(left)-len(keys), unmatched_after=len(right)-len(keys),
                 before=first, after=second, regressions=regressions, priced_pairs=len(priced),
@@ -132,4 +150,4 @@ if __name__ == "__main__":
     try:
         print(json.dumps(compare(load(args.before), load(args.after)), indent=2, allow_nan=False))
     except (OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError):
-        parser.error("need two distinct answer_metrics snapshots with unique, common graded cases and comparable units")
+        parser.error("need two distinct answer_metrics snapshots with common graded cases, matching evidence and comparable units; regenerate old snapshots")

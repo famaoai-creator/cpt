@@ -365,6 +365,7 @@ fn report(a: &Ask, queue: &Value, events: &[Value], costs: &Value, grades: &Book
             return Err("answer cost overflow".into());
         }
         stats.samples.push(json!({"id":id,"sample":digest,"assessment":assessment,"outcome":outcome,"grade":grade.map(|r|r.grade),
+            "basis":grade.map(|r|cpt_client::sha256_hex(json!([c,&r.case,&r.rubric,&r.evidence]).to_string())),
             "case":grade.map(|r|&r.case),"created":created,"rubric":grade.map(|r|&r.rubric),"roles":roles,"models":models,
             "review_linked":linked,"review_cost":review_cost,"combined_cost":combined_cost,"observed_runs":runs.len(),"cost":cost,"reply_seconds":elapsed}));
     }

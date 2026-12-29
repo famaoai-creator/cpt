@@ -26,6 +26,7 @@ try {
   Object.assign(samples[13], {grade:"uncertain", case:"hold", rubric:"v1", assessment:{source:"manual", review:"verify", priority:true}});
   Object.assign(samples[499], {review_linked:true, cost:0.02, combined_cost:0.05, assessment:{revision:"b".repeat(64)}});
   let saves = 0, sent;
+  samples[1].assessment = {revision:"c".repeat(64)};
   const rows = ["100.0% (1/1)", "9.0% (9/100)", null].map((accuracy,i)=>({
     compartment:"c"+i, key:"c"+i, cells:{compartment:"c"+i,accuracy}, detail:{samples,currency:"USD",review_agreement:{agent:{agreed:1,compared:2,false_pass:1}}}
   }));
@@ -59,6 +60,8 @@ try {
   await drawer.getByText("1–20 / 500").waitFor();
   assert.equal(await drawer.locator("strong").count(),20);
   assert.equal(await page.locator("#drawer").getAttribute("aria-hidden"), "false");
+  await drawer.getByText("採点する q1",{exact:true}).click();
+  await drawer.getByLabel("設問 ID",{exact:true}).fill("draft-1");
   await drawer.getByRole("button",{name:"次へ"}).click();
   await drawer.getByText("21–40 / 500").waitFor();
   await drawer.getByText(/AI .*手動採点との一致 1\/2 件 .*見逃し 1 件/).waitFor();
@@ -91,11 +94,19 @@ try {
     await drawer.getByLabel(field,{exact:true}).fill(value);
   }
   await drawer.getByLabel("判定",{exact:true}).selectOption("incorrect");
+  await input.fill("not-found");
+  await input.fill("q499");
+  assert.equal(await drawer.getByLabel("評価者 ID",{exact:true}).inputValue(),"op");
+  assert.equal(await drawer.getByLabel("判定",{exact:true}).inputValue(),"incorrect");
   const save = drawer.getByRole("button",{name:"採点を保存"});
   await save.click();
   await drawer.getByText(/未保存.*stale/).waitFor();
   await save.click();
   await page.getByText("採点を保存しました").waitFor();
+  await input.fill("");
+  assert.equal(await drawer.getByLabel("設問 ID",{exact:true}).inputValue(),"draft-1");
+  await input.fill("q499");
+  await drawer.getByText(/保存済み.*誤答/).waitFor();
   assert.equal(saves,2);
   assert.equal(sent.review.grade,"incorrect");
   assert.equal(sent.revision,"b".repeat(64));

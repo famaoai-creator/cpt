@@ -753,6 +753,7 @@ fi
     c.write().unwrap().source.person = Some(format!("g-0a1b.{secret}"));
     fs::create_dir_all(t.base.join("config")).unwrap();
     assert_eq!(post(&body).0, 409);
+    assert!(!t.base.join("config/queue-grades.lock").exists());
     plant_console_grant(&t, "g-0a1b", secret);
     body["review"]["grade"] = json!("correct");
     assert_eq!(post(&body).0, 409);
@@ -769,6 +770,12 @@ fi
     assert_eq!(next["grade"], "appropriate");
     body["revision"] = next["assessment"]["revision"].clone();
     body["review"]["grade"] = json!("uncertain");
+    let grades = t.base.join("config/queue-grades.json");
+    let before = fs::read(&grades).unwrap();
+    fs::remove_file(t.base.join("state/console-grants/g-0a1b.json")).unwrap();
+    assert_eq!(post(&body).0, 409);
+    assert_eq!(fs::read(&grades).unwrap(), before);
+    plant_console_grant(&t, "g-0a1b", secret);
     assert_eq!(post(&body).0, 200);
     assert_eq!(panel()["view"]["rows"][0]["detail"]["samples"][0]["grade"], "uncertain");
 }

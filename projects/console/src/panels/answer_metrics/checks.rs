@@ -283,18 +283,40 @@ pub fn review_one(src: &Source, c: &str, id: &str, digest: &str, role: &str) -> 
     Ok(json!(Advice { sample: digest.into(), check: pin, role: role.into(), run: run.into(), grade }))
 }
 
+fn check_grant(src: &Source, token: &str) -> Result<(), String> {
+    let grant = src
+        .client(None)
+        .env(cpt_client::env::CONSOLE_GRANT, token)
+        .call_within(&["console", "list"], "cpt.console-grants/1", 1 << 20, std::time::Duration::from_secs(5))
+        .map_err(|_| "cannot verify Console grant")?;
+    if !grant.held || grant.value["this"] != true {
+        return Err("Console grant expired or revoked".into());
+    }
+    Ok(())
+}
+
 /// Store only an explicit operator review. Refreshes and model advice cannot write.
 pub(crate) fn save_grade(src: &Source, body: &Value) -> Result<(), String> {
     let token = src.person.as_deref().ok_or("start Console from a terminal to grade answers")?;
     let revision = body["revision"].as_str().filter(|s| cpt_client::is_sha256(s)).ok_or("missing grade revision")?;
     let mut input = reviews(json!([body["review"]]).to_string().as_bytes())?;
     let (digest, review) = input.pop_first().ok_or("missing review")?;
-    let queue = src.json(None, &["queue", "list", "--all"], "cpt.queue/1")?;
+    // Check before running Queue sync or creating a directory or lock file.
+    check_grant(src, token)?;
+    let snapshot = src
+        .client(None)
+        .call_within(&["queue", "list", "--all"], "cpt.queue/1", 8 << 20, std::time::Duration::from_secs(10))
+        .map_err(|_| "cannot refresh Queue; retry")?;
+    if !snapshot.held {
+        return Err("cannot refresh Queue; retry".into());
+    }
+    let queue = snapshot.value;
+    let scope = Ask::default();
     let (q, outcome) = queue["items"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|q| in_scope(q, &Ask::default()))
+        .filter(|q| in_scope(q, &scope))
         .find_map(|q| {
             let outcome = if q["answer_source"] == "agent" {
                 "answer"
@@ -335,13 +357,7 @@ pub(crate) fn save_grade(src: &Source, body: &Value) -> Result<(), String> {
     if bytes.len() > 1 << 20 {
         return Err("queue-grades.json exceeds 1 MiB".into());
     }
-    let grant = src
-        .client(None)
-        .env(cpt_client::env::CONSOLE_GRANT, token)
-        .call_within(&["console", "list"], "cpt.console-grants/1", 1 << 20, std::time::Duration::from_secs(5))
-        .map_err(|_| "cannot verify Console grant")?;
-    if !grant.held || grant.value["this"] != true {
-        return Err("Console grant expired or revoked".into());
-    }
+    // A grant can be revoked while waiting for another writer.
+    check_grant(src, token)?;
     cpt_client::files::replace_private(&dir.join("queue-grades.json"), &bytes).map_err(|_| "cannot save queue-grades.json".into())
 }

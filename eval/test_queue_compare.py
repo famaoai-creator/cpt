@@ -130,6 +130,22 @@ class QueueComparison(unittest.TestCase):
                 self.assertNotIn("validate_lower_cost_route_on_holdout", check["review"])
                 if excluded:
                     self.assertEqual(check["excluded_after"][excluded], 1)
+            for token in (None, "f"*64):
+                changed = deepcopy(c)
+                changed["view"]["rows"][0]["detail"]["samples"][0]["basis"] = token
+                check = compare(a, changed)
+                self.assertEqual(check["paired"], 3)
+                self.assertEqual(check["basis_mismatch"], 1)
+                self.assertIn("check_grading_basis", check["review"])
+            for patch in (dict(review_linked=True, review_cost=None),
+                          dict(review_linked=True, review_cost=0.10),
+                          dict(combined_cost=0.1), dict(review_linked=None)):
+                invalid = deepcopy(c)
+                invalid["view"]["rows"][0]["detail"]["samples"][0].update(patch)
+                check = compare(a, invalid)
+                self.assertEqual(check["combined_priced_pairs"], 3)
+                self.assertIn("complete_usage_records", check["review"])
+                self.assertNotIn("validate_lower_cost_route_on_holdout", check["review"])
             reused = deepcopy(c)
             reused["view"]["rows"][0]["detail"]["samples"][0].update(
                 sample=a["view"]["rows"][0]["detail"]["samples"][1]["sample"])

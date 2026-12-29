@@ -155,7 +155,7 @@ class Assessment(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             after = experiment(Path(tmp), "new", KEY, 0.01)
         first = after["view"]["rows"][0]["detail"]["samples"][0]
-        first["combined_cost"] = 0.20
+        first.update(review_linked=True, review_cost=0.19, combined_cost=0.20)
         result = compare(self.before, after)
         self.assertGreater(result["mean_combined_cost_change"], 0)
         self.assertNotIn("validate_lower_cost_route_on_holdout", result["review"])
