@@ -1,5 +1,6 @@
 """Real Console and one-shot reviewer, local synthetic CLI responses only."""
 import json
+from itertools import product
 import os
 from pathlib import Path
 import subprocess
@@ -57,6 +58,53 @@ class Assessment(unittest.TestCase):
     def ask(self, role="judge"):
         return subprocess.run([ASSESS, "--send-for-review", self.exe, "test", "q3", self.samples[3]["sample"], role],
                               cwd=self.base, capture_output=True)
+
+    def test_grade_and_priority_matrix(self):
+        # Vary automatic result, operator review, critical flag and sampling
+        # independently, using the real Console for both reads and grading.
+        routes = [
+            ({"exact": ["yes"]}, "yes", "correct"),
+            ({"exact": ["yes"]}, "no", "incorrect"),
+            ("defer", "yes", "incorrect"),
+            ("defer", None, "appropriate"),
+            ({"exact": ["yes"]}, None, None),
+            ({"review": "Check completeness"}, "yes", None),
+        ]
+        cases = list(product(routes, [None, "pass", "fail", "uncertain", "stale"],
+                             [False, True], [0, 100]))
+        items = []
+        for i, ((_, answer, _), _, _, _) in enumerate(cases):
+            item = dict(self.q["items"][2 if answer is None else 0], id=f"q{i}", title=f"private-{i}")
+            if answer is not None:
+                item["answer"] = dict(item["answer"], note=answer)
+            items.append(item)
+        self.put("queue", dict(self.q, items=items))
+        self.put("queue-checks.json", [])
+        checks, grades, expected = [], [], {}
+        for sample in self.panel()["samples"]:
+            key = sample["id"]
+            (test, answer, automatic), manual, critical, percent = cases[int(key[1:])]
+            ids = dict(case=key, rubric="v1", evidence="ref")
+            checks.append(dict(ids, question_key=sample["assessment"]["question_key"], test=test,
+                               since=10, until=16, critical=critical, sample_percent=percent))
+            success, error = ("appropriate", "unnecessary") if answer is None else ("correct", "incorrect")
+            if manual:
+                grade = {"stale": success, "uncertain": "uncertain", "pass": success, "fail": error}[manual]
+                grades.append(dict(ids, sample=sample["sample"], reviewer="op", grade=grade))
+                if manual == "stale":
+                    grades[-1]["evidence"] = "old"
+                expected[key] = (None if manual == "stale" else grade, manual in ("stale", "uncertain"))
+            else:
+                urgent = critical or percent == 100 or automatic == "incorrect" or (answer is None and not automatic)
+                expected[key] = (automatic, urgent)
+        self.assertEqual(len(expected), len(cases))
+        self.put("queue-checks.json", checks)
+        self.put("queue-grades.json", grades)
+        result = self.panel()
+        self.assertEqual({s["id"]: (s["grade"], s["assessment"]["priority"])
+                          for s in result["samples"]}, expected)
+        self.assertEqual(result["priority"], sum(priority for _, priority in expected.values()))
+        self.assertFalse((self.base / "asked").exists())
 
     def test_program_and_override(self):
         d = self.panel()
