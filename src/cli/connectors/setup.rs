@@ -476,6 +476,8 @@ fn execute(req: &Request, compartment: &str, cwd: &Path) -> Result<Value, CptErr
             inv.apps.keys().filter(|app| !inv.label.allow.iter().any(|a| a != *app && a.contains(':') && cpt::label::covers(a, app))).map(String::as_str),
         );
         all.extend(inv.label.allow.iter().filter(|n| cpt::hosted::of_allow(n).is_some() || inv.defined.kind(n).is_none()).map(String::as_str));
+        // Every secret the compartment still needs, its LLMs' and channels' too: what a setup asks.
+        report["missing_secrets"] = json!(secrets_missing(&config, &id, cwd)?);
         report["items"] = all.into_iter().filter(|n| cpt::name::line_ok(n, 128)).map(|name| inv.row(name, req.action == Action::Doctor)).collect();
     } else {
         let fragment = if remove { String::new() } else { inv.fragment(names)? };

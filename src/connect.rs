@@ -209,6 +209,8 @@ pub struct Connections {
     /// answering for the person (see [`crate::hook`]). It only narrows: a call the rules
     /// refuse stays refused.
     pub confirm: BTreeMap<String, Vec<String>>,
+    /// Where the person gets each secret (`[secret_help.<name>]`, see [`crate::secret_help`]).
+    pub secret_help: BTreeMap<String, crate::secret_help::SecretHelp>,
 }
 
 /// A table of tool patterns per connection at the top of connections.toml (`reads`,
@@ -395,6 +397,7 @@ impl Connections {
         if let Some(k) = confirm.keys().find(|k| hosted_kind(k).is_none()) {
             return Err(format!("confirm.{k}: {what}").into());
         }
+        let secret_help = crate::secret_help::take(&mut table)?;
         for (name, v) in table {
             if !crate::name::ok(&name) || reserved(&name) {
                 return Err(format!(
@@ -533,7 +536,7 @@ impl Connections {
                 engine.generation_model = Some(Box::new(model));
             }
         }
-        Ok(Self { defs, personal, reads, effects, confirm, external_session })
+        Ok(Self { defs, personal, reads, effects, confirm, external_session, secret_help })
     }
 
     /// What `name` is, or `None` if nobody defines it.
@@ -642,7 +645,7 @@ impl Connections {
     pub fn secret_uses(raw: &str) -> BTreeMap<String, Vec<String>> {
         let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let Ok(table) = toml::from_str::<toml::Table>(raw) else { return out };
-        for (name, v) in table {
+        for (name, v) in table.into_iter().filter(|(n, v)| !crate::secret_help::is_help(n, v)) {
             let text = serde_json::to_string(&v).unwrap_or_default();
             let mut names = crate::secrets::references(&text);
             // An LLM's key_secret is a setting (settings = { ..., key_secret = "<name>" }).

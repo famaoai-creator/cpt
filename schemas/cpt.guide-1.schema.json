@@ -141,6 +141,19 @@
           },
           "set_with": {
             "type": "string"
+          },
+          "help": {
+            "type": "object",
+            "description": "Where the person gets it (connections.toml [secret_help.<name>]), once that change is accepted.",
+            "properties": {
+              "url": { "type": ["string", "null"], "pattern": "^https://" },
+              "host": { "type": ["string", "null"] },
+              "note": { "type": ["string", "null"] }
+            }
+          },
+          "help_waits": {
+            "type": "boolean",
+            "description": "There is help, shown once cpt ext accept accepts the change that wrote it."
           }
         }
       }

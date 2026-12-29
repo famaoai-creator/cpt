@@ -16,6 +16,30 @@
     "register": { "$ref": "#/$defs/names" },
     "allow": { "$ref": "#/$defs/names" },
     "revoke": { "$ref": "#/$defs/names" },
+    "missing_secrets": {
+      "type": "array",
+      "description": "status and doctor: every secret the compartment's allowed connections and channels need but it has not stored.",
+      "items": {
+        "type": "object",
+        "required": ["compartment", "name", "used_by", "set_with"],
+        "properties": {
+          "compartment": { "type": "string" },
+          "name": { "type": "string" },
+          "used_by": { "$ref": "#/$defs/names" },
+          "set_with": { "type": "string" },
+          "help": {
+            "type": "object",
+            "description": "Where the person gets it (connections.toml [secret_help.<name>]), once that change is accepted.",
+            "properties": {
+              "url": { "type": ["string", "null"], "pattern": "^https://" },
+              "host": { "type": ["string", "null"] },
+              "note": { "type": ["string", "null"] }
+            }
+          },
+          "help_waits": { "type": "boolean", "description": "There is help, shown once cpt ext accept accepts the change that wrote it." }
+        }
+      }
+    },
     "items": {
       "type": "array",
       "items": {
