@@ -16,6 +16,10 @@ cpt do "weekly status draft for leadership"    # some tasks only need words
 - **No extra authority**: every step calls the same functions, checks, decisions, and audit logging as its standalone command.
 - **Idempotent retries**: already-completed steps are skipped; submitting identical content twice creates one intake item and one work item.
 
+### When a file and task keywords point to different workflows
+
+If the highest scoring tasks cannot take the supplied file, the planner also offers the best keyword matches that accept input. For example, a request for minutes focused on decisions may also match a decision compliance check. At `choose`, select the intended outcome. An external assistant can repeat `do_plan` with the same request and file plus the selected `task`. An explicit task takes precedence. If no keywords match, the list is the full shelf.
+
 ## Plan Steps
 
 | `step` | What it does | Underlying command & autonomy `decision` |
@@ -35,6 +39,8 @@ Other unapproved config changes are reported in `notes` and are never auto-accep
 UTF-8 text (`.txt`, `.md`, `.vtt`, `.srt`, etc.), PDF, Word, PowerPoint, Excel, and HTML. Limits: `32 MiB` raw file size and `256 KiB` extracted text. Only text is extracted; unreadable sections (such as image-only pages) are noted in `notes`. Transcribe audio and video first.
 
 For file-centric tasks (minutes, replies, contracts), only the file contents are passed to the AI — your prompt selects the task, and specific edits happen during review (`rework`). For reports or proposals (`words = true`), your prompt and file are combined.
+
+If a compartment already uses a default AI, `--llm` must match that destination. A different allowed connection cannot override the default in this workflow. Check the destination before retrying. Choosing a different AI during first setup is still supported.
 
 ## Programmatic Usage
 

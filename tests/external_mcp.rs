@@ -175,6 +175,14 @@ fn bridge2_tools_enforce_egress_provenance_and_role_and_audit() {
     let plan: Value = serde_json::from_str(&text).unwrap();
     assert!(plan.get("stage").is_some(), "{plan}");
 
+    let (ok, text) = call(&s, "do_plan", json!({"what":"議事録に決定事項だけを英語でまとめて","file":"work/notes.md"}));
+    assert!(ok, "{text}");
+    let choices: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(choices["stage"], "choose");
+    assert_eq!(choices["tasks"][0]["task"], "meeting-minutes");
+    assert!(choices.get("plan_sha256").is_none());
+    assert!(!text.contains("hello external bridge"));
+
     // Own files succeed.
     let (ok, text) = call(&s, "read", json!({ "path": "work/notes.md" }));
     assert!(ok && text.contains("hello external bridge"), "{text}");

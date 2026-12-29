@@ -894,6 +894,7 @@ version = "0.1.0"
 dependencies = [
  "cpt-client",
  "petgraph",
+ "serde",
  "serde_json",
 ]
 
