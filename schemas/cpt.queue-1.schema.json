@@ -65,6 +65,7 @@
             "type": "string"
           },
           "answer": {},
+          "answer_source": {"enum": ["agent", "operator", "channel", "extension", "unknown"], "description": "Recorded reply route, not proof of identity or approval."},
           "posted": {
             "type": "array"
           },

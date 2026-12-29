@@ -6,7 +6,7 @@
 //!   [`sync`] reads them from where they live (works, envelopes, proposals) and gives
 //!   each a stable id; answering one does what `cpt work review`, `cpt send deliver` or
 //!   `cpt intake dispatch` would.
-//! * `answer`: a question a session asked the person (the cpt tool `ask_person`).
+//! * `answer`: a session question for the operator or a delegated agent (the cpt tool `ask_person`).
 //! * `inform`: something the person should know; nothing to answer.
 //!
 //! Questions are answered at the terminal (`cpt queue answer`), or on a channel of the
@@ -529,9 +529,32 @@ pub fn at_terminal(q: &Question) -> Value {
     json!(q.at_terminal(Terminal::person()))
 }
 
-/// The questions a run asked, with their answers.
-pub fn of_run(tree: &str, state: &Path, run: &str) -> Result<Vec<Question>, String> {
-    Ok(load(state)?.questions.into_iter().filter(|q| q.in_tree(tree) && q.kind == Kind::Answer && q.from == format!("run:{run}")).collect())
+/// Classify the recorded route, never the reply text or a claimed identity.
+/// Display only. This is not evidence of a grant or of a person's identity.
+pub fn answer_source(a: &Answer) -> &'static str {
+    if a.by.starts_with("policy:") && a.via.starts_with("rule:") {
+        "agent"
+    } else if a.by.starts_with("person:") && a.via == "terminal" {
+        "operator"
+    } else if a.by.starts_with("person:") && a.via.contains('/') {
+        "channel"
+    } else if a.via.starts_with("ext:") {
+        "extension"
+    } else {
+        "unknown"
+    }
+}
+
+/// Shared by the MCP inbox and Work history. Never match a run across compartments.
+pub(crate) fn session_questions(tree: &str, state: &Path, compartment: &CompartmentId, include: impl Fn(&str) -> bool) -> Result<Vec<Question>, String> {
+    Ok(all(state)?
+        .into_iter()
+        .filter(|q| q.in_tree(tree) && &q.compartment == compartment && q.kind == Kind::Answer && q.from.strip_prefix("run:").is_some_and(&include))
+        .collect())
+}
+
+pub(crate) fn of_run(tree: &str, state: &Path, compartment: &CompartmentId, run: &str) -> Result<Vec<Question>, String> {
+    session_questions(tree, state, compartment, |id| id == run)
 }
 
 /// Answer question `id` with `word` (and a note): do what the answer means. `by` and `via`

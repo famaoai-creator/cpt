@@ -257,7 +257,10 @@ fn a_question_that_decides_an_issue_is_the_persons_and_its_answer_is_recorded_as
     let (ok, out) = call("work_show", json!({ "id": "w9" }));
     assert!(!ok && !out.contains("2027-03-31"), "{out}");
     let (ok, out) = call("work_list", json!({}));
-    assert!(ok && out.contains("q1 (person:t, ") && out.contains("2027-03-31 (recorded as decision E-0002 of req/I-0001)"), "{out}");
+    assert!(
+        ok && out.contains("q1 (person:t, ") && out.contains(", operator):") && out.contains("2027-03-31 (recorded as decision E-0002 of req/I-0001)"),
+        "{out}"
+    );
     assert!(!call("work_list", json!({})).1.contains("q1"), "told once");
     // The next question shows the decision it would replace; an answer that is not the
     // person's at the terminal is kept, decides nothing, and the session is told so.
@@ -269,6 +272,7 @@ fn a_question_that_decides_an_issue_is_the_persons_and_its_answer_is_recorded_as
     assert!(v["done"]["decision"].as_str().unwrap().contains("was not decided: only the person decides it"), "{v}");
     assert_eq!(current().event, "E-0002", "nothing was recorded");
     let answers = call("ask_answers", json!({})).1;
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&answers).unwrap()[1]["answer_source"], "unknown");
     assert!(answers.contains("2027-04-30 (req/I-0001 was not decided"), "{answers}");
 }
 
@@ -303,6 +307,7 @@ fn a_session_is_told_a_deciding_answer_only_with_whether_it_decided() {
     assert!(ok && !out.contains("2027-03-31"), "{out}");
     let answers = call("ask_answers", json!({})).1;
     assert!(!answers.contains("2027-03-31"), "{answers}");
+    assert!(serde_json::from_str::<serde_json::Value>(&answers).unwrap()[0]["answer_source"].is_null());
     // Once what came of it is saved, it is told, with it, once.
     queue["questions"][0]["decides"]["not_decided"] = json!("the ledger refused it");
     fs::write(&path, serde_json::to_vec(&queue).unwrap()).unwrap();

@@ -1,6 +1,6 @@
 //! What is on record about a work: what a person wrote when deciding about it (a verdict's
 //! note, the reason for more rounds, the reason they moved its matter), and the questions its
-//! sessions asked the person with the answers, each with who and when. The agent that works
+//! sessions asked with the answers, each with who and when. The agent that works
 //! on it next and those that judge it (its reviewer, a rule's keys) are given the same, kept
 //! apart from the agent's own report, so that "nothing on record" means there is nothing.
 //!
@@ -20,7 +20,7 @@ const ENTRIES: usize = 40;
 /// The most characters of one note, question or answer.
 const CHARS: usize = 1500;
 /// Said in place of the questions when the queue could not be read.
-const UNREAD: &str = "The questions its sessions asked the person could not be read (cpt's queue is unreadable), so they and their answers are not told here: the person sees them at the terminal (cpt queue).";
+const UNREAD: &str = "The questions its sessions asked could not be read (cpt's queue is unreadable), so they and their answers are not told here: the person sees them at the terminal (cpt queue).";
 
 /// What is on record about one work or matter: one entry per note or question, each starting
 /// with its time (RFC 3339, UTC), so sorted they are oldest first.
@@ -40,7 +40,7 @@ impl Record {
     pub fn text(&self, what: &str) -> String {
         match (self.entries.is_empty(), self.unread) {
             (true, false) => {
-                return format!("On record about {what}: nothing. No session asked the person about it, and the person wrote no note about it.\n");
+                return format!("On record about {what}: nothing. No session asked about it, and the person wrote no note about it.\n");
             }
             (true, true) => return format!("On record about {what}: no note by the person. {UNREAD}\n"),
             _ => {}
@@ -56,9 +56,9 @@ impl Record {
 }
 
 /// The session questions of the tree's queue: read once for all the works told of.
-fn questions(root: &Path, state: &Path) -> Result<Vec<Question>, String> {
+fn questions(root: &Path, state: &Path, c: &CompartmentId) -> Result<Vec<Question>, String> {
     let tree = crate::store::tree_identity(root)?;
-    Ok(queue::all(state)?.into_iter().filter(|q| q.in_tree(&tree) && q.kind == queue::Kind::Answer && q.from.starts_with("run:")).collect())
+    queue::session_questions(&tree, state, c, |_| true)
 }
 
 /// What is on record about `w` for the agent that works on it or reviews it: the person's
@@ -66,7 +66,7 @@ fn questions(root: &Path, state: &Path) -> Result<Vec<Question>, String> {
 /// of the matter that opened it. A queue that cannot be read does not stop the work: the
 /// record says so (only a rule's keys refuse, [`of_matter`]).
 pub fn of_work(root: &Path, state: &Path, w: &Work) -> Result<Record, String> {
-    let (qs, unread) = match questions(root, state) {
+    let (qs, unread) = match questions(root, state, &w.compartment) {
         Ok(qs) => (qs, false),
         Err(_) => (Vec::new(), true),
     };
@@ -89,7 +89,7 @@ pub fn for_next_task(root: &Path, state: &Path, w: &Work) -> Result<String, Stri
 /// for a rule's keys that judge what the matter asks for. A queue that cannot be read is an
 /// error: keys may be outside programs, and do not judge without the record.
 pub fn of_matter(root: &Path, state: &Path, c: &CompartmentId, m: &str) -> Result<Record, String> {
-    let qs = questions(root, state)?;
+    let qs = questions(root, state, c)?;
     let opened_by = format!("matter:{m}");
     let mut r = Record::default();
     for w in crate::work::load(root, c)?.values().filter(|w| w.opened_by == opened_by) {
@@ -118,10 +118,10 @@ fn entries(w: &Work, qs: &[Question]) -> Vec<String> {
             ));
             continue;
         };
-        let asked = format!("- {at} {} asked the person ({}, work {id}): {}", q.from, q.id, line(title));
+        let asked = format!("- {at} {} asked ({}, work {id}): {}", q.from, q.id, line(title));
         let answer = match (&q.answer, queue::answer_text(q).as_ref().and_then(Said::own)) {
             (Some(a), Some(text)) if q.state == State::Answered => {
-                format!("answered {} by {} via {}: {}", crate::clock::rfc3339(a.at), a.by, a.via, line(text))
+                format!("answered {} ({}) by {} via {}: {}", crate::clock::rfc3339(a.at), queue::answer_source(a), a.by, a.via, line(text))
             }
             (Some(_), None) => "answered; whether it decided its issue is not recorded yet".to_owned(),
             _ if q.state == State::Open => "not answered yet".to_owned(),

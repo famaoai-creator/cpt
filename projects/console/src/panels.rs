@@ -7,6 +7,9 @@ use crate::source::Source;
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
+mod answer_metrics;
+pub use answer_metrics::review_one;
+pub(crate) use answer_metrics::save_grade;
 mod day;
 pub(crate) mod master;
 
@@ -51,6 +54,14 @@ pub const BUILTIN: &[Builtin] = &[
         en: "Matters",
         hint_ja: "決まった手順で進む仕事が、いまどこにあり、何を待っているか",
         hint_en: "Work that follows a process: where each stands and what it waits for",
+        filters: &["compartment"],
+    },
+    Builtin {
+        name: "answer_metrics",
+        ja: "回答の品質と費用",
+        en: "Reply quality and cost",
+        hint_ja: "保管中の質問。正答率は採点済みの AI 回答のみ。費用は記録のある質問の推定定価。",
+        hint_en: "Retained questions. Accuracy covers graded agent replies only. Cost is estimated list price for priced questions.",
         filters: &["compartment"],
     },
     Builtin {
@@ -286,6 +297,7 @@ pub fn build(src: &Source, ask: &Ask) -> Panel {
         "loops" => day::loops(src, ask),
         "budget" => day::budget(src, ask),
         "queue" => queue(src, ask),
+        "answer_metrics" => answer_metrics::build(src, ask),
         "questions" => questions(src, ask),
         "works" => works(src, ask),
         "sessions" => sessions(src, ask),
@@ -406,6 +418,9 @@ fn automation_why(reason: Option<&str>, ja: bool) -> Option<String> {
         Some("no_matching_rule") => Some(t("autonomy.toml に一致する自動判断の規則がありません", "No matching rule in autonomy.toml")),
         Some("shadow") => {
             Some(t("一致する規則が影モード（shadow）のため、実行は人待ちです", "Matching rule is in shadow mode, waiting for human confirmation"))
+        }
+        Some("escalate") => {
+            Some(t("回答役の AI が人に確認を求めています。この質問に回答してください", "The answering agent deferred to you. Reply to this question."))
         }
         Some("empty_answer") | Some("no_verdict") => {
             Some(t("自動回答が答えを出せなかったため、確認を待っています", "Automation produced no verdict and held for review"))
@@ -588,6 +603,7 @@ fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
                         Some("cross_compartment") => json!(a.t("区画をまたぐ情報", "Cross-compartment")),
                         Some("human_choice") => json!(a.t("本人の選択", "Your choice")),
                         Some("no_matching_rule") => json!(a.t("委任なし", "No delegation")),
+                        Some("escalate") => json!(a.t("AI からの引き継ぎ", "Agent deferred")),
                         Some("empty_answer") => json!(a.t("空回答のため保留", "Empty reply")),
                         Some("no_verdict") => json!(a.t("回答の行が無いため保留", "No reply line")),
                         Some("policy_changed" | "authority_changed") => json!(a.t("権限が変更されました", "Authority changed")),
@@ -652,6 +668,19 @@ fn session_replies_keep_line_breaks_and_distinguish_ledger_decisions() {
     }
     let view = queue_panel(&questions, &Ask::default());
     assert!(!view.all_actions().iter().any(|a| matches!(a, Action::Person { .. } | Action::Answer { .. })));
+}
+
+#[test]
+fn queue_marks_a_deferred_question_and_keeps_its_original_reply_action() {
+    let q = json!({"id":"q7","kind":"answer","from":"run:r1","title":"Date?","automation":{"reason":"escalate","retryable":false}});
+    for (locale, badge, why) in [("ja", "AI からの引き継ぎ", "この質問に回答"), ("en", "Agent deferred", "Reply to this question")] {
+        let panel = queue_panel(std::slice::from_ref(&q), &Ask { person: true, locale: locale.into(), ..Default::default() });
+        let rendered = serde_json::to_string(&panel).unwrap();
+        assert!(rendered.contains(badge) && rendered.contains(why), "{rendered}");
+        let View::Table { rows, .. } = panel.view else { panic!() };
+        let Action::Person { argv, .. } = &rows[0].actions[0] else { panic!() };
+        assert!(argv.iter().any(|x| x == "q7"));
+    }
 }
 
 #[test]

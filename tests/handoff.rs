@@ -793,12 +793,19 @@ fn the_persons_answers_and_notes_about_a_work_come_with_its_next_task_with_who_a
     // run's question is not this work's.
     let (q1, _) = (ask(&t, "Formal or casual?", "r1"), ask(&t, "Which date?", "r1"));
     ask(&t, "Unrelated?", "r-other");
+    let other = CompartmentId::new("company-c").unwrap();
+    let foreign = cpt::queue::put(&t.root, &t.state, &other, cpt::queue::Kind::Answer, "Other compartment?", &[], "run:r1", false, 1000).unwrap();
+    answer(&t, &foreign, "unrelated reply");
+    let delegated = ask(&t, "Minutes?", "r1");
+    cpt::queue::answer(&t.root, &t.state, &t.config, &delegated, "", "inbox/notes", "policy:test", "rule:checker", 1001).unwrap();
     answer(&t, &q1, "formal");
     work::verdict(&p, "w1", Verdict::Rework, "Be shorter", "person:test").unwrap();
     t.run(Pick::Due(3), &a);
     let task = a.seen.lock().unwrap()[1].2.clone();
     assert!(task.contains("On record about work w1"), "{task}");
-    assert!(task.contains("run:r1 asked the person (q1, work w1): Formal or casual?") && task.contains("by person:test via terminal: formal"), "{task}");
+    assert!(task.contains("run:r1 asked (q1, work w1): Formal or casual?") && task.contains("by person:test via terminal: formal"), "{task}");
+    assert!(!task.contains("Other compartment?") && !task.contains("unrelated reply"), "{task}");
+    assert!(task.contains("(agent) by policy:test via rule:checker: inbox/notes"), "{task}");
     assert!(task.contains("Which date?") && task.contains("not answered yet") && !task.contains("Unrelated?"), "{task}");
     assert!(task.contains("person:test (verdict of work w1): Be shorter"), "{task}");
     // The reason the person gave for more rounds is told to the next task too.

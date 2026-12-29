@@ -721,3 +721,61 @@ artifact = ["work/minutes/reply.md"]
     let notice = new["input_notice"].as_str().unwrap();
     assert!(notice.contains("一致") && notice.contains("重複") && !notice.contains("変更"), "{notice}");
 }
+
+#[cfg(unix)]
+#[test]
+fn queue_grading_checks_the_live_grant_and_serializes_competing_reviews() {
+    use cpt_console::panels::{build, Ask};
+    use std::os::unix::fs::PermissionsExt;
+    let _s = serial();
+    let t = T::new(true);
+    let c = t.console(false);
+    let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let wrapper = t.base.join("fixture");
+    // Only Queue is synthetic. The actual cpt verifies the grant and locates config.
+    std::os::unix::fs::symlink(cpt_exe(), t.base.join("real")).unwrap();
+    fs::write(&wrapper,r#"#!/bin/sh
+if [ "$1" = queue ]; then
+  echo '{"schema":"cpt.queue/1","items":[{"tree":"demo","compartment":"example-co","id":"q1","created":10,"kind":"answer","from":"run:r1","answer_attempt":"escalate"}]}'
+else
+  exec "$(dirname "$0")/real" "$@"
+fi
+"#).unwrap();
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700)).unwrap();
+    c.write().unwrap().source.exe = wrapper;
+    let panel = || json!(build(&c.read().unwrap().source, &Ask { kind: "answer_metrics".into(), ..Default::default() }));
+    let first = panel();
+    let sample = &first["view"]["rows"][0]["detail"]["samples"][0];
+    assert_eq!(sample["outcome"], "escalate", "{first}");
+    let mut body = json!({"revision":sample["assessment"]["revision"],"review":{"sample":sample["sample"],"case":"c1","rubric":"rule1","reviewer":"op","evidence":"ref","grade":"appropriate"}});
+    let post = |b: &Value| call(&c, "POST", "/api/queue/grade", Some(b));
+    assert_eq!(post(&body).0, 409);
+    c.write().unwrap().source.person = Some(format!("g-0a1b.{secret}"));
+    fs::create_dir_all(t.base.join("config")).unwrap();
+    assert_eq!(post(&body).0, 409);
+    assert!(!t.base.join("config/queue-grades.lock").exists());
+    plant_console_grant(&t, "g-0a1b", secret);
+    body["review"]["grade"] = json!("correct");
+    assert_eq!(post(&body).0, 409);
+    body["review"]["grade"] = json!("appropriate");
+    let responses = std::thread::scope(|s| {
+        let one = s.spawn(|| post(&body));
+        [post(&body), one.join().unwrap()]
+    });
+    let mut codes = responses.each_ref().map(|r| r.0);
+    codes.sort();
+    assert_eq!(codes, [200, 409], "{responses:?}");
+    let saved = panel();
+    let next = &saved["view"]["rows"][0]["detail"]["samples"][0];
+    assert_eq!(next["grade"], "appropriate");
+    body["revision"] = next["assessment"]["revision"].clone();
+    body["review"]["grade"] = json!("uncertain");
+    let grades = t.base.join("config/queue-grades.json");
+    let before = fs::read(&grades).unwrap();
+    fs::remove_file(t.base.join("state/console-grants/g-0a1b.json")).unwrap();
+    assert_eq!(post(&body).0, 409);
+    assert_eq!(fs::read(&grades).unwrap(), before);
+    plant_console_grant(&t, "g-0a1b", secret);
+    assert_eq!(post(&body).0, 200);
+    assert_eq!(panel()["view"]["rows"][0]["detail"]["samples"][0]["grade"], "uncertain");
+}

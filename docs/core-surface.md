@@ -117,6 +117,8 @@ work           --apply --auto --artifact --ask --compartment --format --goal --j
 - `secret` で頼ってよいのは `cpt secret setup <compartment>` だけです。人の端末で開くか、`--window [--lang ja|en]` で OS の入力窓を開きます。どちらも値は cpt が直接受け取り、呼んだプログラムには渡しません。`--window` は人（端末か、許可したコンソール）だけが使え、[cpt.secret-setup/1](../schemas/cpt.secret-setup-1.schema.json) で名前だけを返します。`--window` なしは JSON を出しません。`secret` のほかの操作は、この表面に含みません。
 - 一覧にないコマンド（`new` 以外のセットアップ、`policy` など）は人の操作用です。プログラムから使うなら、まずこの一覧に足し、そのコマンドの出力にスキーマを書きます（同じ変更で）。
 
+`cpt console list` の [cpt.console-grants/1](../schemas/cpt.console-grants-1.schema.json) の `this` は呼び出し元が現在のツリーで有効な操作許可を保持しているかを示します。Console は手動採点の保存直前に確認します。
+
 ## 変え方
 
 - **足すのは自由です。** 出力の項目、コマンドの任意の引数、MCP ツールの任意の引数は、同じ版のまま足せます。読む側は知らない項目を無視します（スキーマは `additionalProperties: true`）。
