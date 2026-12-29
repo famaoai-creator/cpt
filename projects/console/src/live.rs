@@ -110,6 +110,8 @@ impl Live {
 
     /// Follow the audit log in the background, from its end, for as long as the console runs
     /// (cpt audit follow; started again a few seconds after it ends).
+    /// The follower ends when its input closes: this process holds the other end (in
+    /// `child`), so a console that is killed leaves none behind.
     /// The end is found here, before this returns: the server answers no page until then,
     /// so every line written after a page read its panels is followed (found in the
     /// thread, lines written before it got there would never be told).
@@ -118,7 +120,12 @@ impl Live {
         let mut from: u64 = client.call(&["audit", "show", "-n", "1"], "cpt.audit-show/1").ok().and_then(|a| a.value["line"].as_u64()).unwrap_or(0);
         std::thread::spawn(move || loop {
             let at = from.to_string();
-            let child = client.command(&["audit", "follow", "--from", &at]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+            let child = client
+                .command(&["audit", "follow", "--until-stdin-closes", "--from", &at])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn();
             if let Ok(mut child) = child {
                 live.set_following(true);
                 if let Some(out) = child.stdout.take() {

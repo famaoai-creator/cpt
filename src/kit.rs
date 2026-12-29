@@ -610,6 +610,13 @@ pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate
             let want: toml::Value = toml::Value::Table(toml::from_str(t).map_err(|e| e.to_string())?);
             let have = file_value(&path);
             let mut r = json!({ "request": what, "file": path.display().to_string(), "adopted": says(&have, &want), "text": t });
+            if what == "connections" {
+                // Apart: what the file does not have, and what the person set otherwise (kept
+                // by a merge, so not something still to add).
+                let (missing, differs): (Vec<_>, Vec<_>) = crate::merge::divergences(&have, &want).into_iter().partition(|c| c.existing.is_empty());
+                r["missing_paths"] = json!(missing.into_iter().map(|c| c.path).collect::<Vec<_>>());
+                r["differs"] = json!(differs.into_iter().map(crate::ext::changes::without_secrets).collect::<Vec<_>>());
+            }
             if what == "autonomy" {
                 // What is left to propose: the whole text would double the rules it has.
                 r["missing"] = json!(missing_rules(&have, &want));

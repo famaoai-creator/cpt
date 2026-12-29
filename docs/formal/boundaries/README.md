@@ -20,6 +20,7 @@ python3 c10_python_client_timeout.py
 python3 c11_discovery.py
 python3 c12_driver_rounds.py
 python3 c13_session_review.py
+python3 c14_accept_what_was_shown.py
 uv run --no-project --with z3-solver python c8_expiry_z3.py   # Z3 を使います
 ```
 

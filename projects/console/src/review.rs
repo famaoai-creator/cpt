@@ -122,7 +122,7 @@ pub fn target(src: &Source, compartment: &str, work: &str) -> Result<Target, Str
         .compartments
         .iter()
         .cloned()
-        .chain(crate::source::compartments(&src.exe, &src.root))
+        .chain(crate::source::labels(&src.exe, &src.root).0)
         .filter(|(c, _)| c != compartment)
         .filter_map(|(_, d)| d.canonicalize().ok())
         .filter(|d| d != &folder && d.starts_with(&folder))

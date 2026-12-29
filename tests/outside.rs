@@ -210,6 +210,62 @@ fn a_program_that_ends_reads_the_log_up_to_now_and_only_its_compartments_lines()
     assert!(follow(&["--until-now"]).is_empty());
 }
 
+/// A program that keeps a follower running holds its input: when the program ends, however it
+/// ends, the input closes and the follower goes too.
+#[test]
+fn a_follower_ends_when_the_program_that_keeps_it_is_gone() {
+    use std::io::BufRead;
+    let t = Tree::new();
+    audit::append(&t.root, &json!({ "tool": "test", "access": "note", "note": "a" })).unwrap();
+    let mut child = tree::cpt()
+        .args(["audit", "follow", "--until-stdin-closes", "--from", "1"])
+        .current_dir(&t.root)
+        .env("CPT_STATE_DIR", t.tmp.join("state"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.as_mut().unwrap()).read_line(&mut line).unwrap();
+    assert!(line.contains("\"note\":\"a\""), "{line}");
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    assert!(child.try_wait().unwrap().is_none(), "it follows while its input is open");
+    drop(child.stdin.take());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    let ended = loop {
+        if let Some(s) = child.try_wait().unwrap() {
+            break s;
+        }
+        if std::time::Instant::now() > until {
+            child.kill().unwrap();
+            panic!("the follower goes on without the program that kept it");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert!(ended.success());
+}
+
+/// The labels say which of them do not work with the configuration in use, in the words the
+/// launch would refuse with.
+#[test]
+fn the_labels_say_what_the_configuration_in_use_does_not_define() {
+    let t = Tree::new();
+    t.w("a/.label.toml", "compartment = \"company-a\"\nallow = [\"claude\", \"factory-llm\"]\n");
+    let config = t.tmp.join("other-config");
+    std::fs::create_dir_all(&config).unwrap();
+    let blocked = || {
+        let o =
+            tree::cpt().args(["label", "show"]).current_dir(&t.root).env("CPT_CONFIG_DIR", &config).env("CPT_STATE_DIR", t.tmp.join("state")).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        v["items"].as_array().unwrap().iter().find(|i| i["compartment"] == "company-a").unwrap()["blocked"].clone()
+    };
+    let why = blocked();
+    assert!(why.as_str().is_some_and(|w| w.contains("'factory-llm'") && !w.contains("'claude'")), "{why}");
+    std::fs::write(config.join("connections.toml"), "[factory-llm]\nkind = \"external\"\n").unwrap();
+    assert_eq!(blocked(), Value::Null);
+}
+
 #[test]
 fn a_gate_in_cedar_refuses_in_the_hook_from_the_launchs_record() {
     let t = Tree::new();

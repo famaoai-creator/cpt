@@ -1980,9 +1980,10 @@ fn reach_of(name: &str, role: &Value) -> String {
 }
 
 /// The desks the settings list: (compartment, folder, settings). One desk is the settings
-/// themselves; several are `[desks.<compartment>]` tables.
+/// themselves; several are `[desks.<compartment>]` tables. A desk written as the settings
+/// themselves stays one when others are added as tables (a table of its compartment wins).
 fn desks_of(v: &Value) -> Result<Vec<(String, String, Value)>> {
-    let list: Vec<Value> = match v.get("desks") {
+    let mut list: Vec<Value> = match v.get("desks") {
         None => vec![v.clone()],
         Some(Value::Object(m)) if !m.is_empty() => m
             .iter()
@@ -1998,6 +1999,11 @@ fn desks_of(v: &Value) -> Result<Vec<(String, String, Value)>> {
             .collect::<Result<_>>()?,
         Some(_) => return Err("desk settings: desks is a table of desks, one per compartment".into()),
     };
+    if v.get("desks").is_some() && v["folder"].is_string() && v["compartment"].is_string() && !list.iter().any(|t| t["compartment"] == v["compartment"]) {
+        let mut first = v.clone();
+        first.as_object_mut().map(|m| m.remove("desks"));
+        list.insert(0, first);
+    }
     list.into_iter()
         .map(|t| {
             let folder = cpt_client::Cpt::path_setting(&t, "folder")?.to_owned();
@@ -2373,6 +2379,12 @@ mod tests {
         let many =
             desks_of(&json!({"desks": {"acme": {"folder": abs("/t/acme"), "roles": ["w"]}, "beta": {"folder": abs("/t/beta"), "roles": ["w"]}}})).unwrap();
         assert_eq!(many.iter().map(|d| d.0.as_str()).collect::<Vec<_>>(), ["acme", "beta"]);
+        // The first desk stays when another is added beside it; its own table wins over it.
+        let names = |v: Value| desks_of(&v).unwrap().into_iter().map(|(c, f, _)| format!("{c}={f}")).collect::<Vec<_>>();
+        let first = json!({"folder": abs("/t/acme"), "compartment": "acme", "roles": ["w"], "desks": {"beta": {"folder": abs("/t/beta"), "roles": ["w"]}}});
+        assert_eq!(names(first), [format!("acme={}", abs("/t/acme")), format!("beta={}", abs("/t/beta"))]);
+        let own = json!({"folder": abs("/t/old"), "compartment": "acme", "desks": {"acme": {"folder": abs("/t/acme"), "roles": ["w"]}}});
+        assert_eq!(names(own), [format!("acme={}", abs("/t/acme"))]);
         assert!(desks_of(&json!({"desks": {"acme": {"folder": abs("/t/acme"), "compartment": "beta"}}})).is_err());
         assert!(desks_of(&json!({"desks": {"acme": {"folder": "rel"}}})).is_err());
     }

@@ -111,7 +111,7 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
         }
         ["audit", "follow", rest @ ..] => {
             let mut previous = None;
-            let (mut from, mut dir, mut until_now, mut only) = (None, None, false, None);
+            let (mut from, mut dir, mut until_now, mut only, mut with_stdin) = (None, None, false, None, false);
             let mut it = rest.iter();
             while let Some(arg) = it.next() {
                 match *arg {
@@ -122,13 +122,25 @@ pub(crate) fn audit_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
                     // A program that runs and ends (a tick): the lines there are now, then stop.
                     "--after-hash" => previous = Some(*it.next().ok_or("--after-hash needs the preceding hash")?),
                     "--until-now" => until_now = true,
+                    // A program that keeps this running: it holds the other end, so that this
+                    // ends with it however it ends (killed too).
+                    "--until-stdin-closes" => with_stdin = true,
                     "--compartment" => only = Some(cpt::CompartmentId::new(it.next().ok_or("--compartment needs a name")?)?),
                     d if dir.is_none() => dir = Some(d),
                     other => return Err(CptError::usage(format!("unexpected argument {other:?}"))),
                 }
             }
             let root = root_of(dir, &cwd)?;
-            cpt::audit::follow_checked(&root, from, previous, only.as_ref(), &mut std::io::stdout(), &mut |_| !until_now)?;
+            let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            if with_stdin {
+                let closed = closed.clone();
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+                    closed.store(true, std::sync::atomic::Ordering::Release);
+                });
+            }
+            let go_on = &mut |_| !until_now && !closed.load(std::sync::atomic::Ordering::Acquire);
+            cpt::audit::follow_checked(&root, from, previous, only.as_ref(), &mut std::io::stdout(), go_on)?;
             Ok(ExitCode::SUCCESS)
         }
         ["audit", "show", rest @ ..] => {

@@ -36,6 +36,12 @@ fn accepted(c: &Console) -> bool {
 
 /// The installed kits, each as its page for `compartment`, with the Works its recipes opened.
 pub fn kits(c: &Console, compartment: Option<&str>) -> Result<Value, String> {
+    // With one compartment to add to, there is nothing to choose.
+    let own: Vec<&str> = c.source.compartments.iter().map(|(n, _)| n.as_str()).filter(|n| *n != "common").collect();
+    let compartment = compartment.or(match own[..] {
+        [only] => Some(only),
+        _ => None,
+    });
     let list = items(&c.source.json(None, &["kit", "list"], "cpt.kit-list/1")?);
     let accepted = accepted(c);
     let works = compartment
@@ -99,6 +105,9 @@ pub fn adopt(c: &Console, b: &Value) -> Result<Value, String> {
         return Ok(json!({ "saved": false, "already": true }));
     }
     let text = r["text"].as_str().unwrap_or_default();
+    if compartment.is_none() && guide::needs_compartment(r) {
+        return Err("this request is of one compartment: choose which first".into());
+    }
     match request {
         "label" => {
             // cpt computes the merged text (the edit form of cpt label check): what the
@@ -126,7 +135,8 @@ pub fn adopt(c: &Console, b: &Value) -> Result<Value, String> {
         "connections" => {
             // Merged by cpt under the file's lock (cpt config put of the edit form): the
             // person's comments and the rest of the file stay exactly as they are.
-            crate::server::merge_operator(c, "connections.toml", Some(text), &json!([]), None)
+            // What they set otherwise stays (the page showed it side by side).
+            crate::server::merge_missing(c, "connections.toml", text)
         }
         "autonomy" => {
             // autonomy.toml is no file cpt config put writes: a rule of the policy is the

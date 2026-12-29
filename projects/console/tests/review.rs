@@ -111,6 +111,7 @@ impl T {
                 refresh: None,
             },
             ext: Extensions::default(),
+            blocked: vec![],
             refreshes: Default::default(),
         })
     }
@@ -419,7 +420,17 @@ fn an_extension_program_is_registered_from_the_page_but_waits_for_accept() {
     let (_, v) = call(&c, "POST", "/api/extensions/voice", Some(&voice));
     assert_eq!(v["saved"], true, "{v}");
     assert!(fs::read_to_string(&registration).unwrap().contains("[voice]"));
-    let (st, v) = call(&c, "POST", "/api/act", Some(&json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept"] }, "input": {} })));
+    // What is asked is said item by item, and only what was shown is accepted.
+    assert_eq!(call(&nobody, "GET", "/api/operator/changes", None).0, 409);
+    let (st, shown) = call(&c, "GET", "/api/operator/changes", None);
+    assert!(st == 200 && shown["files"][0]["file"] == "ext/console.toml", "{shown}");
+    let said = shown["files"][0]["items"].to_string();
+    assert!(said.contains("画面の部品：窓口とスレッド（desk）") && said.contains(program.to_str().unwrap()) && said.contains("voice"), "{said}");
+    let accept =
+        |fingerprint: &Value| json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept", "--shown", fingerprint] }, "input": {} });
+    let (st, v) = call(&c, "POST", "/api/act", Some(&accept(&json!("0".repeat(64)))));
+    assert!(st == 409 && v["error"].as_str().unwrap().contains("changed after they were shown"), "{v}");
+    let (st, v) = call(&c, "POST", "/api/act", Some(&accept(&shown["fingerprint"])));
     assert_eq!(st, 200, "{v}");
     let (ok, settings) = t.cpt(None, &["settings", "console"]);
     assert!(ok, "{settings}");

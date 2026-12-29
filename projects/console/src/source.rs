@@ -70,30 +70,21 @@ pub fn config_folder(exe: &Path) -> Result<PathBuf, String> {
 }
 
 /// The compartments of the tree, as cpt reads its labels (`cpt label show`): every labeled
-/// folder of the tree, by name. Empty when cpt cannot say (the console shows no compartment
-/// rather than one it guessed).
-pub fn compartments(exe: &Path, root: &Path) -> Vec<(String, PathBuf)> {
-    labeled(exe, root).unwrap_or_default()
-}
-
-fn labeled(exe: &Path, root: &Path) -> Result<Vec<(String, PathBuf)>, cpt_client::Error> {
-    let answer = cpt_client::Cpt::new(exe).in_dir(root).call_bounded(&["label", "show"], "cpt.labels/1", 16 << 20)?;
-    let mut out: Vec<(String, PathBuf)> = answer.value["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|l| Some((l["compartment"].as_str()?.to_owned(), PathBuf::from(l["folder"].as_str()?))))
-        .collect();
+/// folder of the tree, by name; and why labels do not work with this configuration, in cpt's
+/// words. Empty when cpt cannot say (the console shows no compartment rather than one it
+/// guessed).
+pub fn labels(exe: &Path, root: &Path) -> (Vec<(String, PathBuf)>, Vec<String>) {
+    let Ok(answer) = cpt_client::Cpt::new(exe).in_dir(root).call_bounded(&["label", "show"], "cpt.labels/1", 16 << 20) else {
+        return Default::default();
+    };
+    let items = answer.value["items"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut out: Vec<(String, PathBuf)> =
+        items.iter().filter_map(|l| Some((l["compartment"].as_str()?.to_owned(), PathBuf::from(l["folder"].as_str()?)))).collect();
     out.sort();
-    Ok(out)
+    (out, items.iter().filter_map(|l| l["blocked"].as_str().map(str::to_owned)).collect())
 }
 
 impl Source {
-    pub fn new(exe: PathBuf, root: PathBuf) -> Source {
-        let compartments = compartments(&exe, &root);
-        Source { exe, root, compartments, person: None, refresh: None }
-    }
-
     pub fn folder(&self, compartment: &str) -> Option<&Path> {
         self.compartments.iter().find(|(c, _)| c == compartment).map(|(_, d)| d.as_path())
     }

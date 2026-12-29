@@ -70,10 +70,18 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                     let h = cpt::ext::accept_file(root.as_deref(), &config, &state, file, sha, &by, "")?;
                     print_json("cpt.ext-accept/1", &json!({ "accepted": true, "file": file, "sha256": h, "by": by }));
                 }
-                ["accept"] => {
+                ["changes"] => {
+                    operator_program("cpt ext changes", env_session.as_deref())?;
+                    print_json("cpt.ext-changes/1", &cpt::ext::changes::changes(find_root(&cwd).as_deref(), &config, &state_folder()?)?);
+                }
+                ["accept"] | ["accept", "--shown", _] => {
                     people_only("cpt ext accept", env_session.as_deref())?;
+                    let shown = match rest.get(2) {
+                        Some(s) => Some(cpt_client::sha256_pin(s).ok_or_else(|| CptError::usage("--shown takes the fingerprint cpt ext changes gave"))?),
+                        None => None,
+                    };
                     let state = state_folder()?;
-                    let before = cpt::ext::accept(find_root(&cwd).as_deref(), &config, &state, &caller())?;
+                    let before = cpt::ext::accept_shown(find_root(&cwd).as_deref(), &config, &state, shown.as_deref(), &caller())?;
                     let (wrong, unpinned) = cpt::ext::check(&config)?;
                     print_json("cpt.ext-accept/1", &json!({ "accepted": true, "was": before, "wrong": wrong, "unpinned": unpinned }));
                 }
@@ -296,7 +304,10 @@ pub(crate) fn label_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
     match a.as_slice() {
         ["label", "show"] => {
             let root = root_of(None, &cwd)?;
-            print_json("cpt.labels/1", &json!({ "items": cpt::label::show(&root)? }));
+            // The labels are shown also while connections.toml cannot be read (other commands
+            // say why it cannot).
+            let c = config_folder().ok().and_then(|d| cpt::connect::Connections::load(&d).ok());
+            print_json("cpt.labels/1", &json!({ "items": cpt::label::show(&root, &|l| c.as_ref().and_then(|c| c.blocked(l)))? }));
             Ok(ExitCode::SUCCESS)
         }
         // Read only: would this text hold as the compartment's label, and what would it

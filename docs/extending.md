@@ -362,7 +362,7 @@ match cpt.dialog("workflow").ask("company-a", &Question::confirm("w1 を今実�
 | `cpt ask` / `cpt talk` の報告 | 答えと、`facts.derived_from`（そのセッションが取り込んだ他のコンパートメントの情報）。答えの文章にも、それが入りうる |
 | `--ref <id>` | 外部ツール側の ID（Kyberion の task など）を、起動の記録・報告・拒否の口への問い合わせに残す |
 | `--carries <owner>:<agreement>` | 頼む文章が運ぶ他のコンパートメントの情報を宣言する。セッションはそれを取り込んだものとして扱われる |
-| `cpt audit follow [--from <行> [--after-hash <直前のハッシュ>]] [--until-now] [--compartment <c>]` | 改行まで揃い、連番とハッシュを検証した行だけを受け取る。再開するには最後の `line` に1を足して `--from` に、同じ行の `event.hash` を `--after-hash` に渡す。履歴が合わなければ停止する。`--until-now` は今ある行までで終わる（タイマーで動くプログラム用）。`--compartment` は、そのコンパートメントの行だけを渡す |
+| `cpt audit follow [--from <行> [--after-hash <直前のハッシュ>]] [--until-now \| --until-stdin-closes] [--compartment <c>]` | 改行まで揃い、連番とハッシュを検証した行だけを受け取る。再開するには最後の `line` に1を足して `--from` に、同じ行の `event.hash` を `--after-hash` に渡す。履歴が合わなければ停止する。`--until-now` は今ある行までで終わる（タイマーで動くプログラム用）。`--until-stdin-closes` は標準入力が閉じるまで続ける（動かし続けるプログラム用。相手が強制終了しても残らない）。`--compartment` は、そのコンパートメントの行だけを渡す |
 | `cpt stop <run> --reason <理由>` | 動いているセッションを外から止める |
 | `cpt tell <run> (--carries … \| --carries-nothing) <文章>` | 動いているセッションに、印付きで伝える |
 | `<config>/gate.toml`（拒否の口） | 起動の前とツールの前に、外部のプログラムに問い合わせる。断ることしかできない |

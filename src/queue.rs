@@ -95,23 +95,25 @@ fn work_version(w: &work::Work) -> Result<String, String> {
 }
 
 /// What waits on the person now, read from where it lives.
-fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
+/// `compartments`: the active ones, found once for the whole read (finding them walks the tree).
+fn waiting(root: &Path, state: &Path, compartments: &[crate::intake::Compartment]) -> Result<Vec<Waiting>, String> {
     let tree = crate::store::tree_identity(root)?;
     let mut out = Vec::new();
-    for c in crate::intake::compartments(root)? {
+    for c in compartments {
         for w in work::load(root, &c.id)?.values().filter(|w| w.status == WorkStatus::Delivered) {
             let question = Decision::Work { id: &w.id, goal: clip(&w.goal, 160), ended: w.matter_ended.as_deref() };
             out.push(question.waiting(c.id.clone(), work_version(w)?));
         }
     }
-    for (e, _) in channel::pending(root, state)? {
+    let sends = channel::pending_in(root, state, compartments)?;
+    for (e, _) in &sends {
         if e.exact_review || channel::channel_of(root, &e.compartment, &e.channel).map(|(_, ch)| ch.exact_review).unwrap_or(true) {
             continue;
         }
         // The whole text: the person approves what goes out, not a part of it.
-        let carries = channel::refusal(root, &e).map(|r| r.is_some()).unwrap_or(true);
+        let carries = channel::refusal(root, e).map(|r| r.is_some()).unwrap_or(true);
         let question = Decision::Send { id: &e.id, channel: &e.channel, to: &e.to, thread: e.thread.as_deref(), text: &e.text, carries };
-        out.push(question.waiting(e.compartment.clone(), digest(&e)?));
+        out.push(question.waiting(e.compartment.clone(), digest(e)?));
     }
     // Writes that wait on the person (or a rule): deliver or withdraw. One a filter holds
     // is asked about as the filter's question first.
@@ -138,7 +140,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         };
         out.push(question.waiting(e.compartment.clone(), crate::act::pin(&e)?));
     }
-    for (e, _) in channel::pending(root, state)? {
+    for (e, _) in &sends {
         if let Some(_why) = e.held(state) {
             held_shas.extend(
                 crate::filter::now(state, &e.compartment, &e.filtered)
@@ -150,7 +152,7 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
     }
     // What a filter holds: what came in (an agent does not read it yet), and what a write or
     // a message waits on. Only the person lets it through, at the terminal.
-    for c in crate::intake::compartments(root)? {
+    for c in compartments {
         let shas: Vec<String> = held_shas.iter().filter(|(x, _)| x == &c.id).map(|(_, s)| s.clone()).collect();
         for o in crate::filter::held(&tree, state, &c.id, &["intake"], &shas) {
             let findings = o
@@ -174,8 +176,8 @@ fn waiting(root: &Path, state: &Path) -> Result<Vec<Waiting>, String> {
         let question = Decision::Proposal { id: &p.id, decision: p.decision(), title: crate::proposal::title(root, &config, &p) };
         out.push(question.waiting(c, digest(&p)?));
     }
-    let compartments: Vec<CompartmentId> = crate::intake::compartments(root)?.into_iter().map(|c| c.id).collect();
-    for p in crate::agenda_in::waiting(state, &compartments)?.into_iter().filter(|p| p.tree == tree) {
+    let ids: Vec<CompartmentId> = compartments.iter().map(|c| c.id.clone()).collect();
+    for p in crate::agenda_in::waiting(state, &ids)?.into_iter().filter(|p| p.tree == tree) {
         let Ok(c) = CompartmentId::new(&p.compartment) else { continue };
         let question = Decision::Agenda { id: &p.id, action: p.action, source: &p.source, title: &p.title, start: &p.start, end: p.end.as_deref() };
         out.push(question.waiting(c, digest(&p)?));
@@ -251,9 +253,9 @@ pub(crate) fn rounds_subject(c: &CompartmentId, id: &str, handoffs: u32) -> Stri
 /// cause is gone (a hold lifted, rounds given) is closed, with why.
 pub fn sync(root: &Path, state: &Path, now: i64) -> Result<Vec<Question>, crate::CptError> {
     let tree = crate::store::tree_identity(root)?;
-    let w = waiting(root, state)?;
-    let keep: std::collections::HashMap<CompartmentId, i64> =
-        crate::intake::compartments(root)?.into_iter().map(|c| (c.id, crate::keep::queue_secs(&c.label))).collect();
+    let compartments = crate::intake::compartments(root)?;
+    let w = waiting(root, state, &compartments)?;
+    let keep: std::collections::HashMap<CompartmentId, i64> = compartments.into_iter().map(|c| (c.id, crate::keep::queue_secs(&c.label))).collect();
     locked(state, |s| {
         s.sync(&tree, w, &keep, now);
         // Read under the queue's lock: a note put after a read outside it would be ended
@@ -616,7 +618,7 @@ fn decide(root: &Path, state: &Path, config: &Path, q: &Question, word: &str, no
     let mut parts = q.subject.splitn(3, ':');
     let (kind, rest) = (parts.next().unwrap_or_default(), q.subject.split_once(':').map(|x| x.1).unwrap_or_default());
     if kind != "work"
-        && !waiting(root, state)?.iter().any(|(c, d, s, _, _, carries, hash)| {
+        && !waiting(root, state, &crate::intake::compartments(root)?)?.iter().any(|(c, d, s, _, _, carries, hash)| {
             c == &q.compartment && d == &q.decision && s == &q.subject && *carries == q.carries && Some(hash) == q.target_sha256.as_ref()
         })
     {

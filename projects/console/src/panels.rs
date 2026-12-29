@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
 mod day;
-mod master;
+pub(crate) mod master;
 
 /// A built-in panel: its name (what a layout's `use` says), titles and the filters it takes.
 pub struct Builtin {
@@ -1100,7 +1100,7 @@ fn decisions(src: &Source, a: &Ask) -> Result<Panel, String> {
     let mut head = Vec::new();
     let today = crate::clock_today();
     let at = || {
-        Field::new("at", a.t("いつ（決まった時。YYYY-MM-DD か時刻とゾーン）", "When it was decided (YYYY-MM-DD, or a time with its zone)"), "text")
+        Field::new("at", a.t("いつ決まったか（時刻は省略できます）", "When it was decided (the time may be left out)"), "datetime")
             .flag("--at")
             .value(today.clone())
             .required()

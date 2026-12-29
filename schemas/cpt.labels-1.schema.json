@@ -50,6 +50,13 @@
               "null"
             ]
           },
+          "blocked": {
+            "description": "Why the label's allow does not resolve with the connections of this configuration (null: it does, or the label or connections.toml cannot be read).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "error": {
             "type": [
               "string",

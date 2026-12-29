@@ -292,7 +292,7 @@ fn executable_name(base: &str) -> String {
     format!("{base}{}", std::env::consts::EXE_SUFFIX)
 }
 
-/// A first-party program beside the console or beside cpt. This is discovery for a setup
+/// A first-party program beside the console, beside cpt, or on PATH. This is discovery for a setup
 /// preset only: nothing is run, and a program of another name can still be typed manually.
 fn sibling_program(c: &Console, base: &str) -> Option<PathBuf> {
     let mut dirs = Vec::new();
@@ -312,7 +312,10 @@ fn sibling_program(c: &Console, base: &str) -> Option<PathBuf> {
     dirs.sort();
     dirs.dedup();
     let name = executable_name(base);
-    dirs.into_iter().map(|d| d.join(&name)).find(|p| p.is_file())
+    dirs.into_iter()
+        .map(|d| d.join(&name))
+        .find(|p| p.is_file())
+        .or_else(|| std::env::var_os("PATH").and_then(|path| cpt_client::platform::find_on(&name, &path)))
 }
 
 fn path_text(p: &Path) -> Option<String> {
@@ -440,6 +443,12 @@ pub fn inventory(c: &Console) -> Result<Value, String> {
     voice["active"] = json!(c.ext.voice.is_some());
     attach_pin_state(&mut voice);
     let load_problems: Vec<&str> = c.ext.problems.iter().map(String::as_str).filter(|p| !(waiting && crate::extension::pending_accept_problem(p))).collect();
+    let presets = presets(c);
+    let not_found: Vec<&str> = [("desk", "cpt-desk"), ("voice", "cpt-voice")]
+        .into_iter()
+        .filter(|(id, _)| !presets.iter().any(|p| p["id"] == *id))
+        .map(|(_, program)| program)
+        .collect();
     Ok(json!({
         "schema": "cpt.console-extension-inventory/1",
         "person": person,
@@ -451,7 +460,10 @@ pub fn inventory(c: &Console) -> Result<Value, String> {
         "load_problems": load_problems,
         "panels": panels,
         "voice": voice,
-        "presets": presets(c),
+        "presets": presets,
+        // Programs a preset is for, not found: the page says how to put them in.
+        "not_found": not_found,
+        "beside": c.source.exe.parent(),
     }))
 }
 
