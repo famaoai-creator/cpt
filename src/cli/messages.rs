@@ -249,6 +249,9 @@ pub(crate) fn queue_cmd(args: &[&str], env_session: Option<&str>, cwd: &Path) ->
                     let mut row = cpt::queue::at_terminal(q);
                     if q.kind == cpt::queue::Kind::Answer {
                         row["automation"] = cpt::queue::automation(batch.as_mut(), q, now);
+                        if let Some(answer) = &q.answer {
+                            row["answer_source"] = json!(cpt::queue::answer_source(answer));
+                        }
                     }
                     row
                 })

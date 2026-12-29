@@ -358,14 +358,14 @@ impl Server {
         if self.run.is_some() {
             list.push(tool(
                 "ask_person",
-                "Ask a question you cannot answer from the files you can read. It waits in the person's queue (and on this compartment's channels, if any take questions); where the person's policy lets an agent of this compartment answer from the compartment's files, that usually comes within minutes. Then call ask_answers with wait_seconds to wait for it (again, if none yet), and go on; if no answer comes, finish with what you have and say what is missing.",
+                "Ask a question you cannot answer from the files you can read. Queue it once. A read-only agent may reply under a matching policy. Otherwise the operator can answer the same question. Then call ask_answers with wait_seconds to wait for it (again, if none yet), and go on; if no answer comes, finish with what you have and say what is missing.",
                 json!({ "question": { "type": "string" }, "options": { "type": "array", "items": { "type": "string" }, "description": "possible answers (optional)" },
                         "decides": { "type": "string", "description": "optional: <case>/<issue> of this compartment's decisions ledger. The person's answer is then recorded there as its decision (replacing the one that stands); only the person answers such a question, at the terminal, and you are told whether it was recorded. Leave it out for questions that decide nothing." } }),
                 &["question"],
             ));
             list.push(tool(
                 "ask_answers",
-                "Your questions to the person in this session, and the answers so far. wait_seconds (up to 50): wait that long for an open question to be answered before returning.",
+                "This run's questions and replies. answer_source identifies the reply route, not approval. If automation reports escalate, await an operator on the same question. Do not reissue it. wait_seconds (up to 50): wait that long for an open question to be answered before returning.",
                 json!({ "wait_seconds": { "type": "integer" } }),
                 &[],
             ));

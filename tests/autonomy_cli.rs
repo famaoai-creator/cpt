@@ -1381,3 +1381,83 @@ fn accepted_handoff_uses_share_keys_and_keeps_the_result_in_the_owners_share() {
     }
     assert_eq!(t.log().iter().filter(|l| l["event"] == "key" && l["word"] == "ok").count(), 2);
 }
+
+#[test]
+fn a_run_can_get_a_delegated_reply_and_a_human_followup_on_the_original_questions() {
+    use serde_json::{json, Value};
+    let t = T::new();
+    t.policy("[[rule]]\ndecision='answer'\ncompartment='company-b'\nkeys=['checker']\nmode='live'\n");
+    let server = |c: &str| cpt::mcp::Server {
+        session: Some(cpt::CompartmentId::new(c).unwrap()),
+        run: Some("r-ask".into()),
+        cwd: t.root.join(c),
+        config_dir: Some(t.config.clone()),
+        state_dir: t.state.clone(),
+        peer_of: None,
+        role: None,
+        talks: Default::default(),
+        terminals: Default::default(),
+    };
+    let requester = server("company-b");
+    let answers = |s| {
+        let (ok, out) = support::mcp_call(s, "ask_answers", json!({}));
+        assert!(ok, "{out}");
+        serde_json::from_str::<Value>(&out).unwrap()
+    };
+    for question in ["Where are the minutes?", "Should I approve the release?"] {
+        let (ok, out) = support::mcp_call(&requester, "ask_person", json!({"question":question}));
+        assert!(ok, "{out}");
+    }
+    let before = answers(&requester);
+    assert_eq!(before[0]["automation"]["eligible"], true);
+    for _ in 0..2 {
+        let (ok, _, err) = t.cpt(&["queue", "auto"]);
+        assert!(ok, "{err}");
+    }
+    let pending = answers(&requester);
+    assert_eq!(pending[0]["answer_source"], "agent");
+    assert!(pending[1]["answer_source"].is_null());
+    assert_eq!(pending[0]["answer"], "the minutes are in inbox/minutes.md");
+    assert_eq!(pending[1]["automation"]["reason"], "escalate");
+    assert_eq!(pending[1]["automation"]["retryable"], false);
+    let id = before[1]["id"].as_str().unwrap();
+    let grant = support::console_grant(&t.state, &t.root);
+    let reply = || {
+        support::cpt()
+            .current_dir(&t.root)
+            .env("CPT_STATE_DIR", &t.state)
+            .env("CPT_CONFIG_DIR", &t.config)
+            .env("CPT_CONSOLE_GRANT", &grant)
+            .args(["queue", "answer", id, "Check with finance first"])
+            .output()
+            .unwrap()
+    };
+    let result = reply();
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(!reply().status.success());
+    let after = answers(&requester);
+    assert_eq!(after[1]["answer_source"], "operator");
+    let (ok, out, err) = t.cpt(&["queue", "list", "--all"]);
+    assert!(ok, "{err}");
+    let history = serde_json::from_str::<Value>(&out).unwrap();
+    for i in 0..2 {
+        let row = &history["items"][i];
+        assert_eq!(row["id"], before[i]["id"]);
+        assert_eq!(row["from"], "run:r-ask");
+        assert_eq!(row["answer_source"], after[i]["answer_source"]);
+    }
+    assert_eq!(after[1]["id"], id);
+    assert_eq!(after[1]["answer"], "Check with finance first");
+    assert_eq!(t.log().iter().filter(|l| l["event"] == "key").count(), 2);
+    for e in t.log().iter().filter(|e| e["event"] == "key") {
+        assert_eq!(e["compartment"], "company-b");
+        assert_eq!(e["attempt_index"], 0);
+        assert_eq!(e["turns"], 1);
+        let row = history["items"].as_array().unwrap().iter().find(|r| r["id"] == e["subject"]).unwrap();
+        assert_eq!(e["question_created"], row["created"]);
+        if e["word"] == "escalate" {
+            assert_eq!(row["answer_attempt"], "escalate");
+        }
+    }
+    assert_eq!(answers(&server("company-c")), json!([]));
+}

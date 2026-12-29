@@ -1441,14 +1441,15 @@ impl Server {
                 Ok(format!("asked as {id}{told}; the answer is not here yet (ask_answers shows it when it comes)"))
             }
             "ask_answers" => {
+                let me = self.me()?;
                 let run = self.run.as_deref().ok_or("ask_answers needs a cpt run launch")?;
                 let until = Instant::now() + Duration::from_secs(a["wait_seconds"].as_u64().unwrap_or(0).min(MAX_WAIT_S));
                 // Back as soon as one more question is answered (or none is open).
                 let settled = |qs: &[crate::queue::Question]| qs.iter().filter(|q| q.state != crate::queue::State::Open).count();
                 let tree = crate::store::tree_identity(&self.root()?)?;
-                let before = settled(&crate::queue::of_run(&tree, &self.state_dir, run)?);
+                let before = settled(&crate::queue::of_run(&tree, &self.state_dir, me, run)?);
                 while Instant::now() < until {
-                    let qs = crate::queue::of_run(&tree, &self.state_dir, run)?;
+                    let qs = crate::queue::of_run(&tree, &self.state_dir, me, run)?;
                     if settled(&qs) > before || !qs.iter().any(|q| q.state == crate::queue::State::Open) {
                         break;
                     }
@@ -1456,15 +1457,22 @@ impl Server {
                 }
                 let root = self.root()?;
                 let mut batch = self.config_dir.as_deref().and_then(|cfg| crate::queue::AnswerBatch::load(&root, &self.state_dir, cfg).ok());
-                let qs = crate::queue::of_run(&tree, &self.state_dir, run)?;
+                let qs = crate::queue::of_run(&tree, &self.state_dir, me, run)?;
                 // What is shown here is told: no call's result repeats it.
                 let told = |id: &String| qs.iter().any(|q| &q.id == id && crate::queue::answer_text(q).is_some());
                 self.talks.untold.lock().unwrap_or_else(|e| e.into_inner()).retain(|id| !told(id));
-                let me = self.session.as_ref().ok_or("ask_answers needs a session of a compartment")?;
                 let read = |s: &crate::queue::Said| crate::carried::read_by(&root, me, run, run, "ask_answers", s).unwrap_or_else(|why| format!("({why})"));
                 let rows: Vec<Value> = qs
                     .iter()
-                    .map(|q| json!({ "id": q.id, "question": read(&q.title), "state": q.state, "automation": crate::queue::automation(batch.as_mut(),q,crate::clock::now_unix()), "answer": crate::queue::answer_text(q).map(|a| read(&a)) }))
+                    .map(|q| {
+                        let answer = crate::queue::answer_text(q);
+                        json!({
+                            "id": q.id, "question": read(&q.title), "state": q.state,
+                            "automation": crate::queue::automation(batch.as_mut(), q, crate::clock::now_unix()),
+                            "answer_source": answer.as_ref().and(q.answer.as_ref()).map(crate::queue::answer_source),
+                            "answer": answer.as_ref().map(read)
+                        })
+                    })
                     .collect();
                 Ok(pretty(&rows))
             }
@@ -1582,7 +1590,7 @@ impl Server {
             return None;
         }
         let tree = crate::store::tree_identity(&self.root().ok()?).ok()?;
-        let qs = crate::queue::of_run(&tree, &self.state_dir, self.run.as_deref()?).ok()?;
+        let qs = crate::queue::of_run(&tree, &self.state_dir, self.session.as_ref()?, self.run.as_deref()?).ok()?;
         let answered: Vec<&crate::queue::Question> = qs.iter().filter(|q| untold.contains(&q.id) && crate::queue::answer_text(q).is_some()).collect();
         if answered.is_empty() {
             return None;
@@ -1594,7 +1602,7 @@ impl Server {
             .filter_map(|q| {
                 let a = q.answer.as_ref()?;
                 let text = crate::carried::read_by(&root, me, run, run, "ask_answers", &crate::queue::answer_text(q)?).unwrap_or_else(|why| format!("({why})"));
-                Some(format!("- {} ({}, {}): {}", q.id, a.by, crate::clock::rfc3339(a.at), text))
+                Some(format!("- {} ({}, {}, {}): {}", q.id, a.by, crate::clock::rfc3339(a.at), crate::queue::answer_source(a), text))
             })
             .collect();
         Some(format!("[cpt] Answers to your questions (ask_person) came:\n{}", lines.join("\n")))

@@ -455,7 +455,13 @@ views.set("table", (el, v, ctx) => {
   let rows = filtered(v.rows.slice(), ctx.query, (r) => Object.values(r.cells).map(plain).join(" "));
   if (ctx.sort) {
     const { key, dir } = ctx.sort;
-    rows.sort((a, b) => { const x = a.cells[key], y = b.cells[key]; const c = typeof x === "number" && typeof y === "number" ? x - y : plain(x).localeCompare(plain(y)); return dir * c; });
+    const numeric = ctx.frame?.spec.use === "answer_metrics" && key !== "compartment";
+    rows.sort((a, b) => {
+      const x = a.cells[key], y = b.cells[key];
+      if (numeric && (x == null || y == null)) return Number(x == null) - Number(y == null);
+      if (numeric) return dir * (parseFloat(x) - parseFloat(y));
+      return dir * (typeof x === "number" && typeof y === "number" ? x - y : plain(x).localeCompare(plain(y)));
+    });
   }
   if (!rows.length) return el.append(emptyEl());
   if (ctx.frame?.spec.use === "queue" && ctx.cardMode !== false) {
@@ -483,7 +489,7 @@ views.set("table", (el, v, ctx) => {
     tr.tabIndex = 0;
     tr.classList.add("clickable");
     tr.addEventListener("click", (e) => { if (!e.target.closest("button, a")) openDetail(r, v.columns, ctx); });
-    tr.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === tr) openDetail(r, v.columns, ctx); });
+    tr.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === tr) { e.preventDefault(); openDetail(r, v.columns, ctx); } });
     remember(tr, r.actions, ctx);
     tr.querySelectorAll("td").forEach((td, j) => {
       const c = v.columns[j];
@@ -674,7 +680,79 @@ function kvEl(pairs) {
   pairs.forEach(([, node], i) => dds[i] && dds[i].replaceChildren(node));
   return el;
 }
+// The full sample list can be large. Render one page and keep raw text out of the drawer.
+function answerSamples(detail) {
+  const en = S.desc.config.locale === "en";
+  const labels = en
+    ? { answer: "Agent reply", escalate: "Escalated", failed: "Failed", correct: "Correct", incorrect: "Incorrect", appropriate: "Appropriate", unnecessary: "Unnecessary", uncertain: "Uncertain" }
+    : { answer: "AI 回答", escalate: "引き継ぎ", failed: "実行失敗", correct: "正答", incorrect: "誤答", appropriate: "妥当", unnecessary: "不要", uncertain: "判定保留" };
+  const title = en ? "Find a question or case" : "質問 ID・設問 ID で検索";
+  const search = h("input", { type: "search", placeholder: title, "aria-label": title });
+  const list = h("div"), count = h("span", { "aria-live": "polite" });
+  const size = 20;
+  let start = 0;
+  let rows = detail.samples;
+  const prev = btn(en ? "Previous" : "前へ", "ghost", () => { start -= size; draw(); });
+  const next = btn(en ? "Next" : "次へ", "ghost", () => { start += size; draw(); });
+  const draw = () => {
+    prev.disabled = start === 0;
+    next.disabled = start + size >= rows.length;
+    count.textContent = rows.length ? `${start+1}–${Math.min(start+size, rows.length)} / ${rows.length}` : "0";
+    if (!rows.length) {
+      list.replaceChildren(h("p", {}, en ? "No matches. Change the search or priority filter." : "該当なし。検索語や優先確認の絞り込みを変更してください。"));
+      return;
+    }
+    list.replaceChildren(...rows.slice(start, start + size).map(s => {
+      const status = s.outcome === "failed" ? "" : labels[s.grade] || (en ? "Ungraded" : "未採点");
+      const price = s.cost == null ? (en ? "Cost unknown" : "費用不明") : `${s.cost.toFixed(6)} ${detail.currency}`;
+      const a = s.assessment || {};
+      const reason = (en ? {stale:"Grading criteria changed", critical:"Critical", verify:"Verify", sample:"Spot check", handoff:"Check handoff"} :
+        {stale:"採点条件が変更されました", critical:"重要", verify:"要確認", sample:"抜き取り", handoff:"引き継ぎ確認"})[a.review];
+      const source = a.source === "program" ? (en ? "Automatic" : "自動採点") : a.source === "manual" ? (en ? "Manual" : "手動採点") : "";
+      const proposal = a.proposed_by === "agent" ? (en ? "AI suggestion " : "AI 一次評価 ") + labels[a.proposed] :
+        a.source === "manual" && a.proposed_by === "program" ? (en ? "Program " : "自動判定 ") + labels[a.proposed] : "";
+      const title = [s.id, s.case || a.check_case, labels[s.outcome], status, source, proposal, reason].filter(Boolean).join(" · ");
+      const reviewer = a.review_role && (en ? "Reviewer " : "一次評価役 ") + a.review_role;
+      const info = [...s.roles, ...s.models, reviewer, price].filter(Boolean).join(" / ");
+      const replace = a.review === "stale" || s.grade === "uncertain";
+      const label = replace ? (en ? "Copy replacement template" : "再採点用ひな形をコピー") :
+        (en ? "Copy grading template" : "採点用ひな形をコピー");
+      const copy = () => {
+        const text = JSON.stringify({sample:s.sample, case:a.check_case || s.case || "", rubric:a.check_rubric || s.rubric || "", reviewer:"", evidence:"", grade:"uncertain"}, null, 2);
+        doAction({kind:"copy", label, text});
+      };
+      return h("div", {}, h("strong", {}, title), h("p", {}, info),
+        replace && h("p", {}, en ? "Replace the existing entry for this sample in queue-grades.json." :
+          "queue-grades.json の同じ sample の記録を置き換えてください。"),
+        (replace || !s.grade || a.source === "program") && s.outcome !== "failed" && btn(label, "secondary", copy, {small:true, "aria-label":label+" "+s.id}));
+    }));
+  };
+  const priority = h("input", {type:"checkbox"});
+  const filter = () => {
+    const query = search.value.trim().toLowerCase();
+    rows = detail.samples.filter(s => (!priority.checked || s.assessment?.priority) &&
+      (!query || [s.id, s.case, s.assessment?.check_case].some(v => v?.toLowerCase().includes(query))));
+    start = 0;
+    draw();
+  };
+  priority.addEventListener("change", filter);
+  search.addEventListener("input", filter);
+  draw();
+  const agreement = Object.entries(detail.review_agreement || {}).map(([route, result]) => {
+    const who = route === "agent" ? "AI" : (en ? "Program" : "プログラム");
+    return h("p", {}, en ? `${who} · Agreement with manual review ${result.agreed}/${result.compared} · False passes ${result.false_pass}` :
+      `${who} · 手動採点との一致 ${result.agreed}/${result.compared} 件 · 見逃し ${result.false_pass} 件`);
+  });
+  return h("section", {}, h("h3", {}, en ? "Questions" : "質問別の結果"), ...agreement,
+    h("p", {}, en ? "Check the evidence before adding a grade to queue-grades.json." : "根拠を確認し、採点結果を queue-grades.json に追加してください。"),
+    h("label", {}, priority, en ? "Priority only" : "優先確認のみ"), search, h("div", {class:"row"}, prev, count, next), list);
+}
 async function openDetail(r, columns, ctx) {
+  if (ctx.frame?.spec.use === "answer_metrics" && Array.isArray(r.detail?.samples)) {
+    const {samples, ...summary} = r.detail;
+    return openDrawer(r.compartment, kvEl(columns.map(c => [c.label, cell(c.kind, r.cells[c.key], r)])),
+      samples.length ? answerSamples(r.detail) : null, rawBlock(summary));
+  }
   const actBrief = (r.actions || []).find((a) => a.brief)?.brief;
   const briefEl = actBrief ? (await triageMod()).renderDecisionBrief(E, actBrief) : null;
   openDrawer(String(r.cells[columns.find((c) => c.kind === "text")?.key] ?? r.key),

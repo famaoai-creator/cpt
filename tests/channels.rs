@@ -409,6 +409,7 @@ fn a_sessions_question_waits_in_the_queue_and_the_answer_comes_back_to_it() {
     t.tick();
     let answers = call("ask_answers", json!({}));
     assert!(answers.contains("Company X, the Osaka office"), "{answers}");
+    assert_eq!(serde_json::from_str::<Value>(&answers).unwrap()[0]["answer_source"], "channel");
     // Accepting the work is not among what that channel answers: it still waits.
     let (_, out, _) = t.cpt("", &["queue"]);
     assert!(out.contains("\"accept\""), "{out}");

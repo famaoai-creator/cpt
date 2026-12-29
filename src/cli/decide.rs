@@ -529,7 +529,7 @@ pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>, ex
         let mut started = false;
         let mut reason = "launch_failed";
         let mut answered = None;
-        for role in &ready.keys {
+        for (index, role) in ready.keys.iter().enumerate() {
             // A previous question or key may have taken minutes since batch selection.
             if !authority_current() || !cpt::autonomy::still_live(&state, &batch.policy, &a, &ready, cpt::clock::now_unix()).unwrap_or(false) {
                 reason = "authority_changed";
@@ -578,6 +578,7 @@ pub(crate) fn answer_by_rules(root: &Path, only: Option<&cpt::CompartmentId>, ex
             audit::append(
                 root,
                 &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "key", "decision": "answer", "subject": q.id,
+                         "compartment": q.compartment, "question_created": q.created, "attempt_index": index, "turns": runs.len(),
                          "rule": ready.rule, "role": role, "word": word, "run": h.run, "verdict_run": verdict_run, "error": error,
                          "by": format!("policy:{}", ready.rule) }),
             )?;
