@@ -390,6 +390,63 @@ fn setup_is_for_a_person_or_a_secret_set_rule_never_a_session() {
     assert_eq!(Store::new(&t.config, Backend::File).get(&id("company-b"), "linear-token").unwrap(), "tok-by-rule");
 }
 
+/// A window must never open for anyone but the person, so none of these may reach one.
+#[cfg(unix)]
+#[test]
+fn the_window_is_for_the_person_and_never_a_rule_or_a_session() {
+    let t = onboarding_tree();
+    fs::write(t.config.join("autonomy.toml"), "owner = \"P\"\n\n[[rule]]\ndecision = \"secret-set\"\ncompartment = \"company-b\"\nmode = \"live\"\n").unwrap();
+    let args = ["secret", "setup", "company-b", "--window"];
+    let granted = grant(&t.state, &t.root);
+    for env in [
+        &[][..],
+        &[("CPT_SESSION", "company-b")],
+        &[("CPT_SESSION", "company-b"), ("CPT_CONSOLE_GRANT", granted.as_str())],
+        &[("CPT_CONSOLE_GRANT", "g-0a1b.ffff")],
+    ] {
+        let o = cpt_input(&t.config, &t.state, &t.root, &args, env, "linear-token=x\n");
+        let err = String::from_utf8_lossy(&o.stderr);
+        assert!(!o.status.success() && err.contains("for the person"), "{env:?}: {err}");
+    }
+    assert!(Store::new(&t.config, Backend::File).list(&id("company-b")).unwrap().is_empty());
+    // Nothing missing: the person is asked nothing, and the answer says so.
+    let o = cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-a", "--window"], &[("CPT_CONSOLE_GRANT", &granted)], "");
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v, json!({ "schema": "cpt.secret-setup/1", "compartment": "company-a", "stored": [], "missing": [], "cancelled": false }));
+}
+
+/// Linux finds its window's program on PATH, so a stand-in can answer for the person.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_window_stores_what_is_typed_and_tells_only_the_names() {
+    let t = onboarding_tree();
+    let bin = t.root.parent().unwrap().join("window-bin");
+    fs::create_dir_all(&bin).unwrap();
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let granted = grant(&t.state, &t.root);
+    let env = [("CPT_CONSOLE_GRANT", granted.as_str()), ("PATH", path.as_str()), ("DISPLAY", ":0")];
+    let run = |script: &str| {
+        tree::program(&bin.join("zenity"), &format!("#!/bin/sh\n{script}\n"));
+        cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-b", "--window"], &env, "")
+    };
+    // The first is typed, the second cancelled.
+    let o = run("case \"$*\" in *anthropic-api*) echo tok-win-1;; *) exit 1;; esac");
+    let (out, err) = (String::from_utf8_lossy(&o.stdout).into_owned(), String::from_utf8_lossy(&o.stderr).into_owned());
+    assert!(o.status.success(), "{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((&v["stored"], &v["missing"], &v["cancelled"]), (&json!(["anthropic-api"]), &json!(["linear-token"]), &json!(true)));
+    let store = Store::new(&t.config, Backend::File);
+    assert_eq!(store.get(&id("company-b"), "anthropic-api").unwrap(), "tok-win-1");
+    let audit = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    assert!(audit.contains("anthropic-api") && ![&out, &err, &audit].iter().any(|s| s.contains("tok-win-1")));
+    // The grant goes while the window is open: what was typed is not stored.
+    let gone = format!("rm -f '{}'; echo tok-win-2", t.state.join("console-grants/g-0a1b.json").display());
+    let o = run(&gone);
+    assert!(!o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("tok-win-2"));
+    assert!(store.get(&id("company-b"), "linear-token").is_err());
+}
+
 #[test]
 fn guide_names_the_missing_secrets_and_hands_out_setup_next() {
     let t = onboarding_tree();

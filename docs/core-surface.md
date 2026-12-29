@@ -32,9 +32,9 @@ decisions      def            dialog         do             document       engin
 ext            filter         gate           guide          help           hold
 intake         kit            knowledge      label          llms           loop
 matter         mcp            memory         models         new            queue
-read           release        run            send           sessions       settings
-status         stop           store          tools          unhold         which
-work
+read           release        run            secret         send           sessions
+settings       status         stop           store          tools          unhold
+which          work
 ```
 <!-- core-surface:end -->
 
@@ -101,6 +101,7 @@ mcp            --client --destination --dry-run --force --hours --inline-token -
 queue          --all --remember
 read           --into --json --local
 run            --print --role --llm
+secret         --lang --window
 send           --text --thread
 sessions       --ref
 stop           --reason
@@ -111,7 +112,8 @@ work           --apply --auto --artifact --ask --compartment --format --goal --j
 - `tests/boundaries.rs` が、中核の外が `["<コマンド>", ...]` の形で渡す `--` の引数がこの一覧にあること、この一覧の引数を中核（`src/`）がいまも受け付けること（`"--<名前>"` を扱うコードがあるか、引数の名前を扱うコードがあってコマンドの使い方に `--<名前>` があること）を確かめます。別に組み立てた引数（`args.extend(["--since-line", ..])` など）は確かめられないので、一覧に手で書きます。
 
 - `unhold`、`label set`、`ext accept` のように人の操作であるものも、人が端末で使う画面（console など）からは呼ばれます。呼べることと、許されることは別です。cpt が呼び手（人、規則、セッション）を確かめて断ります。
-- 一覧にないコマンド（`new` 以外のセットアップ、`secret`、`policy` など）は人の操作用です。プログラムから使うなら、まずこの一覧に足し、そのコマンドの出力にスキーマを書きます（同じ変更で）。
+- `secret` で頼ってよいのは `cpt secret setup <compartment>` だけです。人の端末で開くか、`--window [--lang ja|en]` で OS の入力窓を開きます。どちらも値は cpt が直接受け取り、呼んだプログラムには渡しません。`--window` は人（端末か、許可したコンソール）だけが使え、[cpt.secret-setup/1](../schemas/cpt.secret-setup-1.schema.json) で名前だけを返します。`--window` なしは JSON を出しません。`secret` のほかの操作は、この表面に含みません。
+- 一覧にないコマンド（`new` 以外のセットアップ、`policy` など）は人の操作用です。プログラムから使うなら、まずこの一覧に足し、そのコマンドの出力にスキーマを書きます（同じ変更で）。
 
 ## 変え方
 

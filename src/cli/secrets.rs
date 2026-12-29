@@ -83,6 +83,78 @@ fn set_checked(
     Ok(())
 }
 
+/// `cpt secret setup <compartment> --window`: each missing secret typed into the OS's own
+/// window, which cpt itself starts and reads. For the person only (at a terminal, or through
+/// the console they granted): a program with a secret-set rule gives its values on stdin.
+fn setup_in_window(
+    store: &cpt::secrets::Store,
+    config: &Path,
+    cwd: &Path,
+    env_session: Option<&str>,
+    id: &cpt::CompartmentId,
+    ja: bool,
+) -> Result<(), CptError> {
+    use cpt_adapter::driver::prompts::PromptText;
+    let ours = || match person(env_session) {
+        true => Ok(()),
+        false => Err(CptError::people_only(
+            "cpt secret setup --window is for the person: at a terminal, or through a console they granted (cpt console grant). \
+             A program with a secret-set rule gives name=value lines on stdin, without --window",
+        )),
+    };
+    ours()?;
+    let missing = secrets_missing(config, id, cwd)?;
+    let mut stored: Vec<String> = Vec::new();
+    let mut cancelled = false;
+    let walk = |stored: &mut Vec<String>, cancelled: &mut bool| -> Result<(), CptError> {
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let window = cpt::secret_window::open(&state_folder()?)?;
+        for (n, row) in missing.iter().enumerate() {
+            let name = row["name"].as_str().ok_or("a missing secret row without a name")?;
+            let used_by: Vec<&str> = row["used_by"].as_array().map(|u| u.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            let (at, of, used_by) = (n + 1, missing.len(), used_by.join(", "));
+            let title = format!("cpt: {id} / {name}");
+            let (body, ok, cancel) = if ja {
+                (
+                    format!("{at}/{of}  区画「{id}」の秘密「{name}」を入力してください。\n使う接続: {used_by}\n空のまま進むと飛ばします。値はこの機械に保存し、AI には渡しません。"),
+                    "登録",
+                    "中止",
+                )
+            } else {
+                (
+                    format!("{at}/{of}  Type the secret {name} of compartment {id}.\nUsed by: {used_by}\nLeave it empty to skip. It is stored on this machine and given to no AI."),
+                    "Store",
+                    "Cancel",
+                )
+            };
+            let Some(value) = window.ask(&PromptText { title: &title, body: &body, ok, cancel })? else {
+                *cancelled = true;
+                return Ok(());
+            };
+            if value.is_empty() {
+                continue;
+            }
+            // The window may have been open for minutes: the grant may be gone by now.
+            ours()?;
+            set_checked(store, cwd, env_session, id, name, || Ok(value))?;
+            stored.push(name.to_owned());
+        }
+        Ok(())
+    };
+    // What was stored before a failure stays stored: the error says so.
+    walk(&mut stored, &mut cancelled).map_err(|e| {
+        e.context(|m| match stored.as_slice() {
+            [] => format!("{m}; nothing was stored. At a terminal: cpt secret setup {id}"),
+            s => format!("{m}; already stored: {}. For the rest, at a terminal: cpt secret setup {id}", s.join(", ")),
+        })
+    })?;
+    let left: Vec<&str> = missing.iter().filter_map(|r| r["name"].as_str()).filter(|n| !stored.iter().any(|s| s == n)).collect();
+    print_json("cpt.secret-setup/1", &json!({ "compartment": id, "stored": stored, "missing": left, "cancelled": cancelled }));
+    Ok(())
+}
+
 // Only direct set takes an arbitrary name. Setup already knows its users.
 fn warn_unused(config: &Path, cwd: &Path, id: &cpt::CompartmentId, name: &str) -> Result<(), CptError> {
     if channel_uses(id, cwd).contains_key(name) {
@@ -181,6 +253,14 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 None => rpassword::prompt_password(format!("value of {name} for '{id}' (not shown): ")).map_err(|e| e.to_string().into()),
             })?;
             warn_unused(&config, cwd, &id, name)?;
+        }
+        ["setup", c, "--window", options @ ..] => {
+            let ja = match options {
+                [] | ["--lang", "en"] => false,
+                ["--lang", "ja"] => true,
+                _ => return Err(usage_of(&[["secret"].as_slice(), rest].concat())),
+            };
+            setup_in_window(&store, &config, cwd, env_session, &compartment(c)?, ja)?;
         }
         ["setup", c] => {
             let id = compartment(c)?;

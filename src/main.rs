@@ -580,6 +580,9 @@ Connections and secrets (what a label's allow can name; connections.toml in cpt'
   cpt secret setup <compartment>           walk through the secrets its allowed connections still
                                            need, one at a time (typed, not shown; piped as
                                            name=value lines)
+  cpt secret setup <compartment> --window [--lang ja|en]
+                                           the same, each typed into a window of the OS's own
+                                           (cpt.secret-setup/1: names, never values) [person]
   (secret list also names the secrets the connections a compartment's label allows still need: missing)
 
 Low-level:

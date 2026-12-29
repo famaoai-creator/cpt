@@ -602,6 +602,21 @@ function connectors(E, arg, again, go) {
     const api = (action, data = {}) => E.api("POST", "/api/connector-setup", { action, compartment: id, ...data });
     const list = E.h("div");
     let serial = 0;
+    let asking = false;
+    const secretWindow = () => E.btn(tx("入力窓で登録", "Open the entry window"), "primary", async () => {
+      if (asking) return E.toast(tx("入力窓はすでに開いています", "The entry window is already open"));
+      asking = true;
+      E.toast(tx("この機械に入力窓を開きます", "Opening a window on this machine"));
+      try {
+        const r = await E.api("POST", "/api/secret-setup", { compartment: id });
+        const said = [r.cancelled ? tx("中止しました", "Cancelled") : null,
+          r.stored.length ? tx("登録", "Stored") + ": " + r.stored.join(", ") : null,
+          r.missing.length ? tx("未登録", "Still missing") + ": " + r.missing.join(", ") : null].filter(Boolean);
+        E.toast(said.join(" · ") || L.saved, r.missing.length ? "bad" : undefined);
+      } catch (e) { E.toast(e.message, "bad"); }
+      asking = false;
+      load(false);
+    });
     const load = async (hosted) => {
       const current = ++serial;
       list.replaceChildren(loading(E));
@@ -645,7 +660,12 @@ function connectors(E, arg, again, go) {
         const notes = Object.entries(report.providers).map(([provider, status]) => E.h("p", { text: provider + " · " +
           ({ sign_in: tx("サインインが必要", "Sign in"), listed: tx("一覧を取得", "Listed"), unavailable: tx("取得できません", "Unavailable") })[status] }));
         if (report.items.some(item => item.allowed && item.missing_secrets.length))
-          notes.push(E.callout("info", tx("端末で不足分を登録してください", "Set missing credentials at a terminal"), "cpt secret setup " + id));
+          notes.push(E.callout("info", tx("認証情報が不足しています", "Credentials are missing"),
+            tx(`値はこの機械の入力窓か端末にだけ入力します（この画面にもAIにも渡りません）。端末で登録したときは「再診断」を押してください。手で実行する場合: cpt secret setup ${id}`,
+              `Type the values only in this machine's window or a terminal: neither this page nor an AI receives them. After the terminal, choose Refresh. By hand: cpt secret setup ${id}`)),
+            E.h("div", { class: "row" }, secretWindow(),
+              E.btn(tx("端末で登録", "Use the terminal"), "secondary",
+                () => E.doAction({ kind: "terminal", label: tx("端末で認証情報を登録", "Set credentials at the terminal"), argv: ["secret", "setup", id] }))));
         list.replaceChildren(...notes, ...(rows.length ? rows : [E.emptyEl()]),
           E.btn(tx("選択した接続を確認", "Review selection"), "primary", () => change("setup", [...chosen])));
       } catch (e) { if (current === serial) list.replaceChildren(E.callout("danger", e.message)); }
