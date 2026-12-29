@@ -175,7 +175,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       relNow: "たった今", relMin: (m) => `${m}分前`, relHour: (h) => `${h}時間前`, relDay: (d) => `${d}日前`,
       holdsBtn: (n) => `⏸ 保留 ${n}`, laneIdle: "なし",
       viewAsTable: "表", viewAsCards: "カード", triageShort: "⚡ 順番に判断",
-      quickReplyPh: "そのまま入力して Enter で送信…", quickSend: "送信", withNote: "補足つき…",
+      memoHint: "回答やメモを入力", memoKeys: "（Ctrl / ⌘ + Enter で回答）", quickReplyPh: "そのまま入力して Enter で送信…", quickSend: "送信", withNote: "補足つき…",
       whyLabel: "理由:", impactLabel: "影響:", waitingChip: (t) => `${t}待ち`, },
     en: { all: "All", compartments: "Compartments", refresh: "Refresh", pause: "Pause updates", resume: "Resume updates", paused: "paused", updated: "updated", live: "live", liveHint: "Panels read again as soon as something changes (cpt's record is followed)",
       settings: "Settings", theme: "Theme", palette: "Commands", help: "Keys", close: "Close", cancel: "Cancel", ok: "Run", save: "Save", filter: "Filter…",
@@ -222,7 +222,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       relNow: "just now", relMin: (m) => `${m}m ago`, relHour: (h) => `${h}h ago`, relDay: (d) => `${d}d ago`,
       holdsBtn: (n) => `⏸ ${n} held`, laneIdle: "None",
       viewAsTable: "Table", viewAsCards: "Cards", triageShort: "⚡ Triage",
-      quickReplyPh: "Type a quick reply and press Enter…", quickSend: "Send", withNote: "With note…",
+      memoHint: "Reply or paste notes", memoKeys: " (Ctrl / ⌘ + Enter)", quickReplyPh: "Type a quick reply and press Enter…", quickSend: "Send", withNote: "With note…",
       whyLabel: "Why:", impactLabel: "Effect:", waitingChip: (t) => `waiting ${t}`, },
   };
 let T = WORDS.ja;
@@ -301,12 +301,48 @@ function waitToneOf(s) {
   return { text: T.waitingChip(label), tone: mins >= 120 ? "danger" : mins >= 30 ? "warning" : "neutral", title: fmtTime(s) };
 }
 
+// A free reply to a session is input, not a disposition of a Work or ledger issue.
+// `keys`: whether Ctrl/⌘+Enter sends it (not in the gadget, where a stray key must not).
+function memoReply(item, act, submit, drafts, keys = true) {
+  const q = item.detail;
+  if (q?.kind !== "answer" || !q.from?.startsWith("run:") || q.person_only || q.decides ||
+      act?.kind !== "person" || act.confirm || act.argv?.[0] !== "queue" || act.argv[1] !== "answer" ||
+      act.argv[2] !== q.id || act.fields?.length !== 1 || act.fields[0].name !== "word" ||
+      act.fields[0].kind !== "textarea") return null;
+  // Keep only mounted questions in the panel or the current triage dialog.
+  const key = JSON.stringify([q.compartment, q.id, q.created, q.from, q.title, q.carries, act.argv, act.fields]);
+  if (drafts.has(key)) return drafts.get(key);
+  const input = h("textarea", { class: "kb-input q-card-quick", rows: 3, "aria-label": act.label,
+    placeholder: T.memoHint + (keys ? T.memoKeys : ""), autocomplete: "off" });
+  const send = btn(act.label, "primary", async () => {
+    const word = input.value.trim();
+    if (!word) { input.focus(); return; }
+    send.disabled = input.readOnly = true;
+    const answered = await submit(act, { word });
+    if (answered) {
+      input.value = "";
+      drafts.delete(key);
+    } else {
+      send.disabled = input.readOnly = false;
+    }
+  }, { small: true });
+  if (keys) input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing && !e.repeat) {
+      e.preventDefault(); e.stopPropagation(); send.click();
+    }
+  });
+  const row = h("div", { class: "q-card-acts memo-reply" }, input, send);
+  drafts.set(key, row);
+  return row;
+}
+
 function drawDecisionCards(el, rows, columns, ctx) {
   const sendInline = async (act, input, btnEl) => {
     if (btnEl) btnEl.disabled = true;
     const r = await post(act, input);
     if (btnEl) btnEl.disabled = false;
     if (r) { toast(`${T.done}: ${r.done || act.label}`); closeDrawer(); refreshAll(); }
+    return !!r;
   };
   const cards = rows.map((r) => {
     const acts = r.actions || [];
@@ -339,7 +375,12 @@ function drawDecisionCards(el, rows, columns, ctx) {
       if (nextAct) actRow.append(btn(nextAct.label, "secondary", () => doAction(nextAct, { ...ctx, detail: r.detail }), { small: true }));
     } else if (usable.length) {
       const primary = usable[0];
-      if (primary.kind === "answer" && (primary.options || []).length && primary.options.length <= 4) {
+      const memo = memoReply(r, primary, sendInline, ctx.drafts ??= new Map());
+      if (memo) {
+        actRow.append(memo);
+      } else if (r.detail?.decides) {
+        actRow.append(btn(primary.label, "primary", () => doAction(primary, { ...ctx, detail: r.detail }), { small: true }));
+      } else if (primary.kind === "answer" && (primary.options || []).length && primary.options.length <= 4) {
         primary.options.forEach((o, i) => {
           const b = btn(inlineChoiceLabel(o), i === 0 ? "primary" : "secondary", () => sendInline(primary, { word: o, note: "" }, b), { small: true });
           actRow.append(b);
@@ -389,7 +430,7 @@ function drawDecisionCards(el, rows, columns, ctx) {
       h("div", { class: "q-card-title", text: summary }),
       reasons.length ? h("div", { class: "q-card-reasons" }, reasons) : null,
       actRow.childNodes.length ? actRow : null);
-    card.addEventListener("click", (e) => { if (!e.target.closest("button, a, input")) openDetail(r, columns, ctx); });
+    card.addEventListener("click", (e) => { if (!e.target.closest("button, a, input, textarea")) openDetail(r, columns, ctx); });
     card.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target === card) openDetail(r, columns, ctx); });
     remember(card, r.actions, { ...ctx, detail: r.detail });
     return card;
@@ -1121,6 +1162,11 @@ async function loadPanel(f) {
     const r = await api("GET", `/api/panel?${q}`);
     if (S.frames[f.index] !== f) return; // the layout changed meanwhile
     if (f.asked !== asked) return;
+    // Avoid interrupting an IME composition when the queue has not changed.
+    if (f.body.contains(document.activeElement) && f.ctx.drafts?.size && JSON.stringify(f.data) === JSON.stringify(r.panel)) {
+      f.body.classList.remove("loading");
+      return;
+    }
     f.data = r.panel;
   } catch (e) {
     if (f.asked !== asked) return;
@@ -1156,6 +1202,7 @@ function renderFrame(f) {
   const auto = filterable && countOf(p.view) >= 8;
   f.filterWrap.hidden = !filterable || !(auto || f.filterForced);
   if (f.filterWrap.hidden && f.filter.value) { f.filter.value = ""; f.ctx.query = ""; }
+  const focused = f.body.contains(document.activeElement) ? document.activeElement : null;
   const scroll = f.body.scrollTop;
   f.body.replaceChildren();
   const draw = views.get(t);
@@ -1169,6 +1216,10 @@ function renderFrame(f) {
     f.filterCount.hidden = false;
     f.filterCount.textContent = T.filterRows(shown, countOf(p.view));
   } else f.filterCount.hidden = true;
+  if (f.ctx.drafts) {
+    for (const [key, node] of f.ctx.drafts) if (!f.body.contains(node)) f.ctx.drafts.delete(key);
+    if (focused && f.body.contains(focused)) focused.focus({ preventScroll: true });
+  }
   f.body.scrollTop = scroll;
   if ((p.actions || []).some((a) => a.kind === "program" && typeof a.name === "string" && a.name.startsWith("say:"))) {
     requestMod().then((m) => m.attachInlineComposer(E, f)).catch(() => {});
@@ -1538,7 +1589,7 @@ async function reload() { const loc = S.desc?.config.locale; S.desc = await api(
 // voice.js), loaded when first used; they get the page's helpers here, nothing global.
 const E = {
   get S() { return S; }, get T() { return T; }, key: () => KEY,
-  $, h, kb, field, btn, opts, callout, toast, modal, modalStack, api, doAction, reload, refreshAll, loadPulse, setValue, saveSetting, fuzz,
+  $, h, kb, field, btn, memoReply, opts, callout, toast, modal, modalStack, api, doAction, reload, refreshAll, loadPulse, setValue, saveSetting, fuzz,
   emptyEl, badgeEl, keysTable, openReview, openSettings, openRequest: (t, given) => openRequest(t, given), planTask: async (ask) => (await requestMod()).planTask(E, ask), layoutEditor: () => layoutEditor(), operatorEditor: (f) => operatorEditor(f),
   kitPane: (o) => kitsMod.kitPane(E, o), openKits: (k) => openKits(k),
 };

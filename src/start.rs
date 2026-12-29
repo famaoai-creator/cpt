@@ -245,10 +245,18 @@ fn names(text: &str, word: &str) -> bool {
 
 /// The tasks `what` names: those that share the most of its words, best first alone.
 pub fn matching<'a>(tasks: &'a [Task], what: &str) -> Vec<&'a Task> {
+    candidates(tasks, what, false)
+}
+
+fn candidates<'a>(tasks: &'a [Task], what: &str, file: bool) -> Vec<&'a Task> {
     let what = what.to_lowercase();
     let scored: Vec<(usize, &Task)> = tasks.iter().map(|t| (score(t, &what), t)).filter(|(n, _)| *n > 0).collect();
     let best = scored.iter().map(|(n, _)| *n).max().unwrap_or(0);
-    scored.into_iter().filter(|(n, _)| *n == best).map(|(_, t)| t).collect()
+    // An instruction about the output may name another workflow. A setup-only
+    // winner cannot consume the supplied file. Include the best matching input
+    // tasks so the person can decide, without inspecting the file or starting it.
+    let input_best = if file { scored.iter().filter(|(_, t)| t.entry.input.is_some()).map(|(n, _)| *n).max() } else { None };
+    scored.into_iter().filter(|(n, t)| *n == best || (Some(*n) == input_best && t.entry.input.is_some())).map(|(_, t)| t).collect()
 }
 
 fn score(t: &Task, what: &str) -> usize {
@@ -491,21 +499,31 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
     // Which task.
     let found: Vec<&Task> = match &ask.task {
         Some(id) => vec![tasks.iter().find(|t| &t.id == id).ok_or_else(|| CptError::not_found(format!("no task '{id}' on the shelf: cpt do lists them")))?],
-        None => matching(&tasks, &ask.what),
+        None => candidates(&tasks, &ask.what, ask.file.is_some()),
     };
     let task = match found[..] {
         [one] => one,
         _ => {
             let none = found.is_empty();
             // What starts at once comes first.
-            let mut list: Vec<Value> = if none { tasks.iter().collect() } else { found.clone() }.into_iter().map(|t| task_json(t, ja)).collect();
-            list.sort_by_key(|t| t["starts_here"] != true);
+            let choices: Vec<_> = if none { tasks.iter().collect() } else { found };
+            let mut list: Vec<Value> = choices.iter().map(|t| task_json(t, ja)).collect();
+            let has_file = ask.file.is_some();
+            list.sort_by_key(|t| (has_file && t["words_enough"].is_null(), t["starts_here"] != true));
             let message = match (list.is_empty(), none) {
                 (true, _) => t(
                     "できることの一覧が見つかりません。cpt のソースのフォルダを CPT_SHELF に指定してください。",
                     "Nothing is on the shelf: set CPT_SHELF to the folder of cpt's source.",
                 ),
+                (_, true) if !ask.what.trim().is_empty() => t(
+                    "依頼に合う仕事を特定できませんでした。近いものを選ぶか、作りたいものを言い換えてください。",
+                    "No matching task found. Choose a similar task or describe the result another way.",
+                ),
                 (_, true) => t("どれをしますか？", "What would you like to do?"),
+                _ if has_file && choices.iter().any(|t| t.entry.input.is_some()) && choices.iter().any(|t| t.entry.input.is_none()) => t(
+                    "ファイルを使う仕事と、ここではファイルを受け取らない仕事があります。どれを始めますか？",
+                    "Only some tasks take your file here. Which task should start?",
+                ),
                 _ => t("いくつか当てはまります。どれですか？", "More than one fits. Which one?"),
             };
             return stop(answer, "choose", message, json!({ "tasks": list }));
@@ -671,8 +689,12 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
     let llms = llms_of(env, &comp.label)?;
     let llm = match llms.first() {
         Some((name, true)) => {
-            if let Some(asked) = ask.llm.as_ref().filter(|a| !llms.iter().any(|(n, _)| n == *a)) {
-                return Err(CptError::refused(format!("'{id}' works with {name}; {asked} is added to its label by you: cpt label edit {id}")));
+            // Work uses the configured default. Never silently substitute it for an explicit destination.
+            if let Some(asked) = ask.llm.as_ref().filter(|a| *a != name) {
+                return Err(CptError::refused(t(
+                    &format!("「{id}」の既定の AI は {name} です。指定した {asked:?} とは異なるため、接続先を確認してください。"),
+                    &format!("'{id}' uses {name} by default. Check the destination before proceeding with a different AI ({asked:?})."),
+                )));
             }
             name.clone()
         }

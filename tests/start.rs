@@ -132,8 +132,33 @@ fn words_choose_a_task_and_what_is_unclear_is_asked() {
     assert_eq!((p.stage(), p.sha256()), ("choose", None));
     assert_eq!(p.answer["tasks"].as_array().unwrap().len(), tasks.len());
     assert_eq!(p.answer["tasks"][0]["starts_here"], true);
+    assert!(p.answer["message"].as_str().unwrap().contains("特定できません"));
     // Planning wrote nothing.
     assert_eq!(fs::read_dir(&t.root).unwrap().count(), 1);
+}
+
+#[test]
+fn an_output_detail_must_not_silently_route_a_file_to_setup() {
+    let t = Tree::new();
+    let e = env(&t, None);
+    let mut a = ask("議事録に決定事項だけを英語でまとめて");
+    assert_eq!(start::plan(&e, &a).unwrap().answer["task"]["task"], "decision-conformance");
+    a.file = Some(t.base.join("unread.txt"));
+    let p = start::plan(&e, &a).unwrap();
+    assert_eq!((p.stage(), p.sha256()), ("choose", None));
+    assert_eq!(p.answer["tasks"][0]["task"], "meeting-minutes");
+    assert_eq!(p.answer["tasks"][1]["task"], "decision-conformance");
+    assert!(p.answer["message"].as_str().unwrap().contains("ファイル"));
+    a.task = Some("decision-conformance".into());
+    assert_eq!(start::plan(&e, &a).unwrap().stage(), "setup");
+    a.task = None;
+    // A launchable program can start immediately but cannot take the attachment.
+    a.what = "console 議事録".into();
+    let p = start::plan(&e, &a).unwrap();
+    assert_eq!(p.answer["tasks"][0]["task"], "meeting-minutes");
+    assert_eq!(p.answer["tasks"][1]["task"], "console");
+    a.what = "決定事項を確かめたい".into();
+    assert_eq!(start::plan(&e, &a).unwrap().stage(), "setup");
 }
 
 #[test]
@@ -257,6 +282,19 @@ fn reports_and_deliverables_share_a_compartment_and_keep_distinct_intakes() {
     let (_, p, _) = cpt_do(&t, true, &["会議資料を作って", "--compartment", "my-work"]);
     assert_eq!(p["stage"], "ready", "{p}");
     assert!(p["will"].as_array().unwrap().iter().all(|s| s["step"] != "label"), "{p}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_explicit_ai_must_match_the_planned_destination() {
+    let t = Tree::new();
+    t.label("common", "common", "").label("b", "b", r#"allow = ["claude", "codex"]"#);
+    let (code, p, err) = cpt_do(&t, false, &["進捗報告の資料を作って", "--llm", "codex"]);
+    assert_eq!(code, Some(1), "{p} {err}");
+    assert!(p.get("plan_sha256").is_none());
+    assert!(err.contains("claude") && err.contains("codex"), "{err}");
+    let (_, p, err) = cpt_do(&t, false, &["進捗報告の資料を作って", "--llm", "claude"]);
+    assert_eq!(p["llm"], "claude", "{p} {err}");
 }
 
 #[cfg(unix)]

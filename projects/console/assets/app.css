@@ -456,6 +456,8 @@ input.color { width: 48px; height: 32px; padding: 0; border: 1px solid var(--kb-
 .q-card-note { display: flex; gap: 6px; }
 .q-card-k { font-weight: 600; flex: none; }
 .q-card-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 2px; }
+.memo-reply { width: 100%; }
+.memo-reply textarea { resize: vertical; font: inherit; }
 .q-card-quick { flex: 1; min-width: 160px; padding: 4px 8px; font-size: .88em; }
 
 /* empty board lane & inline review verdict */

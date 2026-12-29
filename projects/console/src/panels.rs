@@ -427,6 +427,10 @@ fn queue(src: &Source, a: &Ask) -> Result<Panel, String> {
     Ok(queue_panel(&qs, a))
 }
 
+fn session_question(q: &Value) -> bool {
+    q["kind"] == "answer" && q["from"].as_str().is_some_and(|s| s.starts_with("run:")) && q["decides"].is_null() && q["person_only"] != true
+}
+
 fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
     let mut rows = Vec::new();
     for q in qs {
@@ -468,8 +472,18 @@ fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
                     a.t("確認済みとしてキューから消します", "Marks as seen and clears from the queue")
                 } else if kind == "decide" {
                     a.t("選んだ判断が記録され、待っていた処理が進みます", "Records your decision and unblocks waiting work")
+                } else if !q["decides"].is_null() {
+                    a.t(
+                        "回答を論点の決定として記録します。記録の成否を確認してください",
+                        "Attempts to record your reply as an issue decision. Check the outcome.",
+                    )
+                } else if session_question(q) {
+                    a.t(
+                        "質問した実行が回答を読めます。終了した実行は再開しません。成果物の受理や送信の承認は別です",
+                        "The asking run can read your reply. This does not restart a finished run, accept work or authorize sending.",
+                    )
                 } else {
-                    a.t("あなたの回答を依頼元へ返し、作業を再開します", "Sends your answer back and resumes the requester")
+                    a.t("依頼元が回答を取得できます", "The requester can retrieve your reply")
                 }
                 .to_owned(),
             ),
@@ -532,7 +546,8 @@ fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
                     fields.push(r.flag("--remember").value("once"));
                     fields.extend(note);
                 }
-                actions.push(person(a.t("答える", "Answer"), &["queue", "answer", &id], None, fields, None, "ok").with_brief(brief.clone()));
+                let label = if session_question(q) { a.t("回答を返す", "Reply") } else { a.t("答える", "Answer") };
+                actions.push(person(label, &["queue", "answer", &id], None, fields, None, "ok").with_brief(brief.clone()));
             } else {
                 actions.push(person(a.t("確認した", "Seen"), &["queue", "answer", &id], None, vec![], None, "ok").with_brief(brief.clone()));
             }
@@ -612,6 +627,31 @@ fn queue_panel(qs: &[Value], a: &Ask) -> Panel {
         col("from", a.t("から", "From"), "code"),
     ];
     panel(table(cols, rows, a.t("待っていることはありません", "Nothing waits on you")), Some(n))
+}
+
+#[test]
+fn session_replies_keep_line_breaks_and_distinguish_ledger_decisions() {
+    let questions = [
+        json!({"id":"q1","kind":"answer","from":"run:r1","title":"Date and terms?"}),
+        json!({"id":"q2","kind":"answer","from":"run:r1","title":"Decide?","person_only":true,"decides":{"issue":"I-1"}}),
+    ];
+    for (locale, reply, warning, decision) in [("ja", "回答を返す", "再開しません", "論点の決定"), ("en", "Reply", "does not restart", "issue decision")]
+    {
+        let panel = queue_panel(&questions, &Ask { person: true, locale: locale.into(), ..Default::default() });
+        let View::Table { rows, .. } = panel.view else { panic!() };
+        let Action::Person { label, argv, fields, brief: Some(brief), .. } = &rows[0].actions[0] else { panic!() };
+        assert_eq!(label, reply);
+        assert!(brief.impact.as_deref().unwrap().contains(warning));
+        let memo = "4月1日\n変更なし";
+        let (args, _) = crate::actions::person_argv(argv, fields, &json!({"word":memo})).unwrap();
+        assert_eq!(args, ["queue", "answer", "q1", memo]);
+        assert!(crate::actions::person_argv(argv, fields, &json!({"word":" "})).is_err());
+        let Action::Person { label, brief: Some(brief), .. } = &rows[1].actions[0] else { panic!() };
+        assert_ne!(label, reply);
+        assert!(brief.impact.as_deref().unwrap().contains(decision));
+    }
+    let view = queue_panel(&questions, &Ask::default());
+    assert!(!view.all_actions().iter().any(|a| matches!(a, Action::Person { .. } | Action::Answer { .. })));
 }
 
 #[test]

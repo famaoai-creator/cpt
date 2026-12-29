@@ -979,3 +979,29 @@ fn the_person_sees_every_compartments_works_and_what_to_run_next() {
     assert!(o.status.success() && String::from_utf8_lossy(&o.stdout).contains("cpt work run"));
     assert!(String::from_utf8_lossy(&cpt(&["work"]).stderr).contains("usage:"));
 }
+
+#[test]
+fn a_later_meeting_memo_opens_one_draft_without_a_live_conversation() {
+    let fragment = include_str!("../docs/examples/meeting-reply.toml");
+    let t = tree(&format!("compartment = \"company-b\"\nallow = [\"claude\"]\n{fragment}"));
+    let a = Fake::new(true);
+    let ctx = Ctx { root: &t.root, state: &t.state, now: 1000, force: true };
+    let poll = || intake::poll(&ctx, None, &NoReads).unwrap();
+    poll();
+    assert!(t.run(Pick::Due(3), &a).is_empty());
+    let put = |text| intake::put(&t.root, &t.state, &t.place().compartment, "meeting-notes", "renewal.md", text, "person:test");
+    put("更新日 4月1日\n条件 変更なし").unwrap();
+    assert!(put("overwrite").is_err());
+    poll();
+    poll();
+    let ran = t.run(Pick::Due(3), &a);
+    assert_eq!(ran.len(), 1);
+    assert_eq!(ran[0].status, Status::Delivered);
+    let (role, resume, task) = a.seen.lock().unwrap()[0].clone();
+    assert_eq!(role, "reply-writer");
+    assert!(resume.is_none() && task.contains("inbox/meeting-notes/renewal.md"), "{task}");
+    assert!(!task.contains("4月1日"));
+    poll();
+    assert!(t.run(Pick::Due(3), &a).is_empty());
+    assert_eq!(t.work("w1").handoffs, 1);
+}
