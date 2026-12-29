@@ -14,13 +14,20 @@ fn guide(t: &Tree, dir: &str, args: &[&str]) -> Value {
 #[test]
 fn first_steps_are_scoped_and_never_accept_changes() {
     let t = Tree::new();
-    assert_eq!(guide(&t, "..", &[])["stage"], "root");
+    let first = guide(&t, "..", &[]);
+    assert_eq!(first["stage"], "root");
+    assert!(first["next"].as_str().unwrap().contains("--json"));
+    assert!(first["manual"].as_str().unwrap().contains(".cpt-root.toml"));
     t.label("common", "common", "");
-    assert_eq!(guide(&t, "", &[])["stage"], "create");
+    let empty = guide(&t, "", &[]);
+    assert_eq!(empty["stage"], "create");
+    assert_eq!(empty["next"], first["next"]);
+    assert!(empty["manual"].as_str().unwrap().contains("cpt new"));
     t.label("client", "a", "").label("other", "b", "allow = [\"codex\"]");
     assert_eq!(guide(&t, "", &[])["stage"], "select");
     let a = guide(&t, "client", &[]);
     assert_eq!(a["stage"], "allow");
+    assert!(a["next"].as_str().unwrap().contains("cpt do --compartment a --what '<goal>' --json"));
     assert_eq!(a["compartment"], "a");
     assert!(a["manual"].as_str().unwrap().contains("work open"));
     let b = guide(&t, "", &["--compartment", "b"]);

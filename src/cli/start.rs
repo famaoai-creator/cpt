@@ -41,7 +41,13 @@ fn say(plan: &Plan, ja: bool) {
     }
     eprintln!("{}", v["message"].as_str().unwrap_or_default());
     for (i, t) in list("tasks").iter().enumerate() {
-        let later = if t["starts_here"] == true {
+        let later = if t["words_enough"] == false {
+            if ja {
+                "（ファイルの内容だけを渡します）"
+            } else {
+                " (file contents only)"
+            }
+        } else if t["starts_here"] == true {
             ""
         } else if ja {
             "（準備が要ります）"
