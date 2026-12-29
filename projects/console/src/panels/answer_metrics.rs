@@ -1,8 +1,9 @@
-//! Read-only Queue evaluation. A reply, an escalation and a correct result
+//! Queue evaluation. Panel reads never write grades. A reply, an escalation and a correct result
 //! are separate observations. Grades have no effect on authorization.
 use super::*;
 mod checks;
 pub use checks::review_one;
+pub(crate) use checks::save_grade;
 use checks::Book;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -17,7 +18,7 @@ enum Grade {
     Uncertain,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Review {
     sample: String,
@@ -135,6 +136,11 @@ struct Stats {
     times: Vec<i64>,
     priced: usize,
     sum: f64,
+    reviewed: usize,
+    review_priced: usize,
+    review_sum: f64,
+    combined_sum: f64,
+    combined_priced: usize,
     samples: Vec<Value>,
 }
 
@@ -170,6 +176,7 @@ impl Stats {
         let attempted = self.answered + self.escalated + self.failed;
         let graded = self.correct + self.incorrect;
         let judged = self.appropriate + self.unnecessary;
+        let combined_mean = (self.combined_priced > 0).then_some(self.combined_sum / self.combined_priced as f64);
         let mean = (self.priced > 0).then_some(self.sum / self.priced as f64);
         Row {
             key: c.clone(),
@@ -189,6 +196,8 @@ impl Stats {
                 ("median", json!(median)),
                 ("cost", json!(mean.map(|m| format!("{m:.6} {}", s(currency))))),
                 ("priced", ratio(self.priced, attempted)),
+                ("combined", json!(combined_mean.map(|m| format!("{m:.6} {}", s(currency))))),
+                ("combined_priced", ratio(self.combined_priced, attempted)),
             ]),
             tone: if self.incorrect + self.failed > 0 {
                 Some("bad".into())
@@ -203,7 +212,8 @@ impl Stats {
                 "correct":self.correct,"incorrect":self.incorrect,"ungraded_answers":self.answered-graded,
                 "appropriate":self.appropriate,"unnecessary":self.unnecessary,"ungraded_escalations":self.escalated-judged,
                 "timed_replies":n,"priced_questions":self.priced,"unknown_cost":attempted-self.priced,
-                "mean_known_cost":mean,"currency":currency,"samples":self.samples}),
+                "reviewed":self.reviewed,"review_priced":self.review_priced,"known_review_cost":(self.review_priced>0).then_some(self.review_sum),
+                "combined_priced":self.combined_priced,"mean_combined_cost":combined_mean,"mean_known_cost":mean,"currency":currency,"samples":self.samples}),
         }
     }
 }
@@ -228,10 +238,23 @@ fn report(a: &Ask, queue: &Value, events: &[Value], costs: &Value, grades: &Book
             }
         }
     }
+    // Reserve each linked evaluation run once. A collision must not alter the
+    // answering cost or charge the same reviewer twice.
+    let mut review_usage = BTreeMap::<(&str, &str), Usage>::new();
+    if !grades.advice.is_empty() {
+        for q in queue["items"].as_array().into_iter().flatten().filter(|q| in_scope(q, a) && q["answer_source"] == "agent") {
+            if let (Some(c), Some(advice)) = (q["compartment"].as_str(), grades.advice.get(&sample(q, "answer"))) {
+                let k = (c, advice.run.as_str());
+                if !usage.contains_key(&k) {
+                    review_usage.entry(k).and_modify(|u| u.incomplete = true).or_default();
+                }
+            }
+        }
+    }
     for r in costs["rows"].as_array().into_iter().flatten() {
         let k = &r["key"];
         let (Some(c), Some(run)) = (k["compartment"].as_str(), k["run"].as_str()) else { continue };
-        let Some(u) = usage.get_mut(&(c, run)) else { continue };
+        let Some(u) = usage.get_mut(&(c, run)).or_else(|| review_usage.get_mut(&(c, run))) else { continue };
         u.attributed = true;
         if let Some(m) = k["model"].as_str().filter(|m| cpt_client::name::word_ok(m, 128)) {
             if !u.models.insert(m.into()) {
@@ -320,12 +343,30 @@ fn report(a: &Ask, queue: &Value, events: &[Value], costs: &Value, grades: &Book
             stats.priced += 1;
             stats.sum += value;
         }
-        if !stats.sum.is_finite() {
+        let linked = grades.advice.contains_key(&digest);
+        let review_cost = assessment["review_run"]
+            .as_str()
+            .and_then(|run| review_usage.get(&(c, run)))
+            .filter(|u| u.attributed && !u.incomplete && u.amount.is_finite() && costs["currency"].is_string())
+            .map(|u| u.amount);
+        if linked {
+            stats.reviewed += 1;
+        }
+        if let Some(value) = review_cost {
+            stats.review_priced += 1;
+            stats.review_sum += value;
+        }
+        let combined_cost = if linked { cost.zip(review_cost).map(|(x, y)| x + y) } else { cost };
+        if let Some(value) = combined_cost {
+            stats.combined_sum += value;
+            stats.combined_priced += 1;
+        }
+        if !stats.sum.is_finite() || !stats.review_sum.is_finite() || !stats.combined_sum.is_finite() {
             return Err("answer cost overflow".into());
         }
         stats.samples.push(json!({"id":id,"sample":digest,"assessment":assessment,"outcome":outcome,"grade":grade.map(|r|r.grade),
             "case":grade.map(|r|&r.case),"created":created,"rubric":grade.map(|r|&r.rubric),"roles":roles,"models":models,
-            "observed_runs":runs.len(),"cost":cost,"reply_seconds":elapsed}));
+            "review_linked":linked,"review_cost":review_cost,"combined_cost":combined_cost,"observed_runs":runs.len(),"cost":cost,"reply_seconds":elapsed}));
     }
     let rows = groups.into_iter().map(|(c, g)| g.row(c, &costs["currency"])).collect();
     let columns = [
@@ -344,6 +385,8 @@ fn report(a: &Ask, queue: &Value, events: &[Value], costs: &Value, grades: &Book
         ("median", "回答秒数の中央値", "Median reply (s)"),
         ("cost", "質問単価", "Cost per question"),
         ("priced", "費用判明率", "Priced"),
+        ("combined", "評価込み単価", "With review"),
+        ("combined_priced", "評価込み判明率", "Priced incl. review"),
     ]
     .map(|(k, j, e)| {
         col(k, a.t(j, e), if matches!(k, "priority" | "automatic" | "total" | "attempted" | "median" | "pending_grade" | "failed") { "number" } else { "text" })

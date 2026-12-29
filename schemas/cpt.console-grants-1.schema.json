@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.console-grants/1",
+  "title": "Console grants",
+  "description": "cpt console list. The this field describes the calling console in the current tree.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "items", "this"],
+  "properties": {
+    "schema": {"const": "cpt.console-grants/1"},
+    "items": {"type": "array", "items": {"type": "object", "additionalProperties": true}},
+    "this": {"type": "boolean"}
+  }
+}

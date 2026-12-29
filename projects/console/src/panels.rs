@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 mod answer_metrics;
 pub use answer_metrics::review_one;
+pub(crate) use answer_metrics::save_grade;
 mod day;
 pub(crate) mod master;
 

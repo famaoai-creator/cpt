@@ -24,8 +24,10 @@ try {
   samples[10].assessment.review_role = "judge";
   samples[11].assessment = {review:"stale", priority:true, check_case:"renewal", check_rubric:"v2"};
   Object.assign(samples[13], {grade:"uncertain", case:"hold", rubric:"v1", assessment:{source:"manual", review:"verify", priority:true}});
+  Object.assign(samples[499], {review_linked:true, cost:0.02, combined_cost:0.05, assessment:{revision:"b".repeat(64)}});
+  let saves = 0, sent;
   const rows = ["100.0% (1/1)", "9.0% (9/100)", null].map((accuracy,i)=>({
-    compartment:"c"+i, key:"c"+i, cells:{compartment:"c"+i,accuracy}, detail:{samples,review_agreement:{agent:{agreed:1,compared:2,false_pass:1}}}
+    compartment:"c"+i, key:"c"+i, cells:{compartment:"c"+i,accuracy}, detail:{samples,currency:"USD",review_agreement:{agent:{agreed:1,compared:2,false_pass:1}}}
   }));
   const panel = {title:"回答の品質と費用", view:{type:"table",columns:[
     {key:"compartment",kind:"text",label:"区画"}, {key:"accuracy",kind:"text",label:"正答率"}
@@ -36,6 +38,11 @@ try {
     if (!u.pathname.startsWith("/api/")) {
       const file = u.pathname === "/" ? "index.html" : u.pathname.slice(1).replace(/^ui\//, "kyberion-ui/");
       return route.fulfill({path:fileURLToPath(new URL(file,assets))});
+    }
+    if (u.pathname === "/api/queue/grade") {
+      sent = route.request().postDataJSON();
+      if (++saves === 1) return route.fulfill({status:409,json:{error:"stale"}});
+      return route.fulfill({json:{saved:true}});
     }
     const api = {
       "/api/console":{config, person:true, compartments:["c0","c1","c2"],panels:[],views:[],problems:[]},
@@ -78,6 +85,20 @@ try {
   await input.fill("q499");
   await drawer.getByRole("button",{name:"採点用ひな形をコピー q499"}).click();
   assert.deepEqual(await page.evaluate(()=>window.copied),{sample:"a".repeat(64),case:"",rubric:"",reviewer:"",evidence:"",grade:"uncertain"});
+  await drawer.getByText(/評価込み 0.050000 USD/).waitFor();
+  await drawer.getByText("採点する q499").click();
+  for (const [field,value] of [["設問 ID","test-case"],["基準 ID","v1"],["根拠 ID","ref"],["評価者 ID","op"]]) {
+    await drawer.getByLabel(field,{exact:true}).fill(value);
+  }
+  await drawer.getByLabel("判定",{exact:true}).selectOption("incorrect");
+  const save = drawer.getByRole("button",{name:"採点を保存"});
+  await save.click();
+  await drawer.getByText(/未保存.*stale/).waitFor();
+  await save.click();
+  await page.getByText("採点を保存しました").waitFor();
+  assert.equal(saves,2);
+  assert.equal(sent.review.grade,"incorrect");
+  assert.equal(sent.revision,"b".repeat(64));
   assert.deepEqual(errors,[]);
   console.log("OK numeric order, keyboard, 500 samples, pagination, search, grading template");
 } finally {await browser.close();}

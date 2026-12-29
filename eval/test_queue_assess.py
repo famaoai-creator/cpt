@@ -114,6 +114,17 @@ class Assessment(unittest.TestCase):
         s = self.panel()["samples"][3]
         self.assertIsNone(s["grade"])
         self.assertEqual(s["assessment"]["proposed"], "correct")
+        self.assertIsNone(s["combined_cost"])
+        costs = json.loads((self.base / "cost").read_text())
+        costs["rows"].append(dict(key=dict(compartment="other", run="judge1", model="test"), cost=50))
+        self.put("cost", costs)
+        self.assertIsNone(self.panel()["samples"][3]["review_cost"])
+        costs["rows"].append(dict(key=dict(compartment="test", run="judge1", model="test"), cost=0.03))
+        self.put("cost", costs)
+        d = self.panel()
+        self.assertAlmostEqual(d["samples"][3]["combined_cost"], 0.05)
+        self.assertAlmostEqual(d["mean_combined_cost"], 0.0275)
+        self.assertEqual(d["known_review_cost"], 0.03)
         self.put("queue-grades.json", [dict(sample=s["sample"], case="case-3", rubric="v1",
                                             reviewer="reviewer", evidence="record-3", grade="incorrect")])
         self.assertEqual(self.panel()["review_agreement"]["agent"], dict(compared=1, agreed=0, false_pass=1))
@@ -143,7 +154,12 @@ class Assessment(unittest.TestCase):
     def test_comparison_waits_for_spot_check(self):
         with tempfile.TemporaryDirectory() as tmp:
             after = experiment(Path(tmp), "new", KEY, 0.01)
-        after["view"]["rows"][0]["detail"]["samples"][0]["assessment"]["priority"] = True
+        first = after["view"]["rows"][0]["detail"]["samples"][0]
+        first["combined_cost"] = 0.20
+        result = compare(self.before, after)
+        self.assertGreater(result["mean_combined_cost_change"], 0)
+        self.assertNotIn("validate_lower_cost_route_on_holdout", result["review"])
+        first["assessment"]["priority"] = True
         self.assertEqual(compare(self.before, after)["review"], ["review_priority_samples"])
         sample = after["view"]["rows"][0]["detail"]["samples"][0]
         sample["grade"] = None

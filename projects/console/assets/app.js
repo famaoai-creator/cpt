@@ -681,6 +681,43 @@ function kvEl(pairs) {
   return el;
 }
 // The full sample list can be large. Render one page and keep raw text out of the drawer.
+function gradeEditor(s, labels, en) {
+  const a = s.assessment;
+  if (!S.desc.person || !a?.revision || s.outcome === "failed") return null;
+  const fields = {};
+  const input = (name, title, value) => {
+    fields[name] = h("input", {class:"kb-input", required:true, pattern:"[a-zA-Z0-9_\\-]{1,128}", maxlength:128, value:value || "", autocomplete:"off"});
+    return h("label", {}, title, fields[name]);
+  };
+  const choices = s.outcome === "answer" ? ["correct","incorrect"] : ["appropriate","unnecessary"];
+  const grade = h("select", {required:true, "aria-label":en ? "Grade" : "判定"}, h("option",{value:""},en ? "Choose" : "選択してください"),
+    ...[...choices,"uncertain"].map(key => h("option",{value:key},labels[key])));
+  const save = h("button",{type:"submit",class:"kb-btn kb-btn--primary"},en ? "Save grade" : "採点を保存");
+  const message = h("p",{role:"alert"});
+  const form = h("form",{}, input("case",en ? "Case ID" : "設問 ID",a.check_case || s.case),
+    input("rubric",en ? "Rubric ID" : "基準 ID",a.check_rubric || s.rubric),
+    input("evidence",en ? "Evidence ID" : "根拠 ID"), input("reviewer",en ? "Reviewer ID" : "評価者 ID"),
+    h("label",{},en ? "Grade" : "判定",grade),message,save);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (save.disabled) return;
+    save.disabled = true;
+    const review = {sample:s.sample, grade:grade.value};
+    for (const [name, field] of Object.entries(fields)) review[name] = field.value;
+    try {
+      const reply = await api("POST","/api/queue/grade",{revision:a.revision,review});
+      if (!reply.saved) throw new Error(en ? "Save failed" : "保存できませんでした");
+      if (form.isConnected) closeDrawer();
+      toast(en ? "Grade saved" : "採点を保存しました","ok");
+      refreshAll();
+    } catch (e) {
+      message.textContent = (en ? "Not saved. " : "未保存です。") + e.message;
+      save.disabled = false;
+    }
+  });
+  return h("details",{},h("summary",{},(en ? "Grade " : "採点する ") + s.id), form);
+}
+
 function answerSamples(detail) {
   const en = S.desc.config.locale === "en";
   const labels = en
@@ -713,7 +750,9 @@ function answerSamples(detail) {
         a.source === "manual" && a.proposed_by === "program" ? (en ? "Program " : "自動判定 ") + labels[a.proposed] : "";
       const title = [s.id, s.case || a.check_case, labels[s.outcome], status, source, proposal, reason].filter(Boolean).join(" · ");
       const reviewer = a.review_role && (en ? "Reviewer " : "一次評価役 ") + a.review_role;
-      const info = [...s.roles, ...s.models, reviewer, price].filter(Boolean).join(" / ");
+      const combined = s.review_linked && (s.combined_cost == null ? (en ? "Review cost unknown" : "評価費用不明") :
+        (en ? "With review " : "評価込み ") + s.combined_cost.toFixed(6) + " " + detail.currency);
+      const info = [...s.roles, ...s.models, reviewer, price, combined].filter(Boolean).join(" / ");
       const replace = a.review === "stale" || s.grade === "uncertain";
       const label = replace ? (en ? "Copy replacement template" : "再採点用ひな形をコピー") :
         (en ? "Copy grading template" : "採点用ひな形をコピー");
@@ -724,6 +763,7 @@ function answerSamples(detail) {
       return h("div", {}, h("strong", {}, title), h("p", {}, info),
         replace && h("p", {}, en ? "Replace the existing entry for this sample in queue-grades.json." :
           "queue-grades.json の同じ sample の記録を置き換えてください。"),
+        gradeEditor(s, labels, en),
         (replace || !s.grade || a.source === "program") && s.outcome !== "failed" && btn(label, "secondary", copy, {small:true, "aria-label":label+" "+s.id}));
     }));
   };
@@ -744,7 +784,9 @@ function answerSamples(detail) {
       `${who} · 手動採点との一致 ${result.agreed}/${result.compared} 件 · 見逃し ${result.false_pass} 件`);
   });
   return h("section", {}, h("h3", {}, en ? "Questions" : "質問別の結果"), ...agreement,
-    h("p", {}, en ? "Check the evidence before adding a grade to queue-grades.json." : "根拠を確認し、採点結果を queue-grades.json に追加してください。"),
+    h("p", {}, S.desc.person ? (en ? "Check the evidence before saving. Saving replaces any existing grade for this answer." :
+      "根拠を確認して採点してください。保存すると同じ回答の採点を置き換えます。") :
+      (en ? "Check the evidence before adding a grade to queue-grades.json." : "根拠を確認し、採点結果を queue-grades.json に追加してください。")),
     h("label", {}, priority, en ? "Priority only" : "優先確認のみ"), search, h("div", {class:"row"}, prev, count, next), list);
 }
 async function openDetail(r, columns, ctx) {

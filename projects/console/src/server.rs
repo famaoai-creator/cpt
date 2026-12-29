@@ -622,6 +622,19 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Err(r) => r,
             }
         }
+        ("POST", "/api/queue/grade") => {
+            let body = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            match read() {
+                Ok(c) => match crate::panels::save_grade(&c.source, &body) {
+                    Ok(()) => ok_json(json!({"saved":true})),
+                    Err(e) => err(409, e),
+                },
+                Err(r) => r,
+            }
+        }
         ("POST", "/api/act") => {
             let b = match body_json(req) {
                 Ok(b) => b,

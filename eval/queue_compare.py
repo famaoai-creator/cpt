@@ -90,6 +90,9 @@ def compare(before, after):
     priced = [(a, b) for a, b in pairs if a["currency"] and a["currency"] == b["currency"]
               and all(type(s["cost"]) in (int, float) and math.isfinite(s["cost"])
                       and s["cost"] >= 0 for s in (a, b))]
+    combined = [(a["combined_cost"], b["combined_cost"]) for a,b in priced
+                if all(type(s.get("combined_cost")) in (int,float) and math.isfinite(s["combined_cost"])
+                       and s["combined_cost"] >= s["cost"] for s in (a,b))]
     currencies = {a["currency"] for a, _ in priced}
     if len(currencies) > 1:
         raise ValueError("cannot pool currencies")
@@ -102,10 +105,10 @@ def compare(before, after):
         advice.append("review_incorrect_or_regressed_cases")
     if second["unnecessary"]:
         advice.append("check_access_to_reference_material")
-    if len(priced) < len(pairs):
+    if len(combined) < len(pairs):
         advice.append("complete_usage_records")
     if not advice:
-        if sum(b["cost"] - a["cost"] for a, b in priced) < 0:
+        if sum(b - a for a, b in combined) < 0:
             advice.append("validate_lower_cost_route_on_holdout")
     if not advice:
         advice.append("repeat_on_independent_cases")
@@ -115,6 +118,8 @@ def compare(before, after):
                 before=first, after=second, regressions=regressions, priced_pairs=len(priced),
                 both_answered=len(direct), accuracy_on_both_before_after=comparable,
                 currency=next(iter(currencies), None),
+                combined_priced_pairs=len(combined),
+                mean_combined_cost_change=mean(b-a for a,b in combined) if combined else None,
                 mean_cost_change=mean(b["cost"]-a["cost"] for a, b in priced) if priced else None,
                 review=advice)
 
