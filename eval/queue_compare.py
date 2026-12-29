@@ -83,6 +83,14 @@ def complete_total(sample):
             and review >= 0 and math.isclose(total, sample["cost"] + review, rel_tol=1e-12))
 
 
+def mean_change(pairs):
+    """Use the same relative tolerance as cost reconciliation, including for display."""
+    if not pairs:
+        return None
+    before, after = (mean(values) for values in zip(*pairs))
+    return 0.0 if math.isclose(before, after, rel_tol=1e-12) else after - before
+
+
 def compare(before, after):
     left, excluded_before, seen_before, priority_before = cases(before)
     right, excluded_after, seen_after, priority_after = cases(after)
@@ -109,6 +117,7 @@ def compare(before, after):
                       and s["cost"] >= 0 for s in (a, b))]
     combined = [(a["combined_cost"], b["combined_cost"]) for a, b in priced
                 if complete_total(a) and complete_total(b)]
+    combined_change = mean_change(combined)
     currencies = {a["currency"] for a, _ in priced}
     if len(currencies) > 1:
         raise ValueError("cannot pool currencies")
@@ -125,9 +134,8 @@ def compare(before, after):
         advice.append("check_access_to_reference_material")
     if len(combined) < len(pairs):
         advice.append("complete_usage_records")
-    if not advice:
-        if sum(b - a for a, b in combined) < 0:
-            advice.append("validate_lower_cost_route_on_holdout")
+    if not advice and combined_change is not None and combined_change < 0:
+        advice.append("validate_lower_cost_route_on_holdout")
     if not advice:
         advice.append("repeat_on_independent_cases")
     return dict(basis_mismatch=basis_mismatch, priority_before=priority_before, priority_after=priority_after,
@@ -137,8 +145,8 @@ def compare(before, after):
                 both_answered=len(direct), accuracy_on_both_before_after=comparable,
                 currency=next(iter(currencies), None),
                 combined_priced_pairs=len(combined),
-                mean_combined_cost_change=mean(b-a for a,b in combined) if combined else None,
-                mean_cost_change=mean(b["cost"]-a["cost"] for a, b in priced) if priced else None,
+                mean_combined_cost_change=combined_change,
+                mean_cost_change=mean_change([(a["cost"], b["cost"]) for a, b in priced]),
                 review=advice)
 
 
