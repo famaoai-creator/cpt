@@ -996,3 +996,48 @@ fn pdf_overlays_reject_ignored_flags_and_extra_inputs_before_reading() {
 
 #[path = "support/hook.rs"]
 mod test_hook;
+
+#[test]
+fn interrupted_publication_retries_without_losing_origins_or_duplicating_outputs() {
+    let t = Tree::new();
+    let p = t.place();
+    let by = "person:t";
+    let criteria = ["one", "second/two"].map(|name| work::Criterion::Artifact(name.into()));
+    let id = work::open(&p, "two files", criteria.to_vec(), by).unwrap();
+    for (i, path) in ["b/one", "b/second/two"].iter().enumerate() {
+        t.w(path, "same bytes");
+        work::evidence(&p, &id, i, "", by).unwrap();
+    }
+    work::deliver(&p, &id, "", by).unwrap();
+    t.w("b/out/second", "blocked");
+    assert!(work::verdict(&p, &id, Verdict::Accept, "", by).is_err());
+    let w = work::show(&p, &id).unwrap();
+    assert_eq!(w.status, Status::Delivered);
+    assert!(w.out.is_empty());
+    // A later write of identical bytes may have acquired new source tags.
+    let from = t.p("b/one");
+    audit::append(
+        &t.root,
+        &json!({"tool":"write","allowed":true,"access":"write","path":from,"compartment":"company-b",
+        "derived_from":[{"owner":"company-a","agreement":"nda-ab"}]}),
+    )
+    .unwrap();
+    let tags = origin::of_path(&t.root, &from).unwrap();
+    assert_eq!(tags.len(), 1);
+    fs::remove_file(t.p("b/out/second")).unwrap();
+    let out = work::verdict(&p, &id, Verdict::Accept, "", by).unwrap();
+    assert_eq!(out.len(), 2);
+    assert_eq!(origin::of_path(&t.root, &out[0]).unwrap(), tags);
+    assert!(!t.p("b/out/one.v2").exists());
+    assert_eq!(work::show(&p, &id).unwrap().status, Status::Accepted);
+    // Repeat a partial withdrawal without moving the first file twice.
+    t.w(&format!("b/work/retracted/{id}/out/second"), "blocked");
+    assert!(work::retract(&p, &id, "retry", by).is_err());
+    assert_eq!(work::show(&p, &id).unwrap().status, Status::Accepted);
+    fs::remove_file(t.p(&format!("b/work/retracted/{id}/out/second"))).unwrap();
+    work::retract(&p, &id, "retry", by).unwrap();
+    assert_eq!(work::show(&p, &id).unwrap().status, Status::Delivered);
+    assert!(out.iter().all(|path| !path.exists()));
+    assert_eq!(origin::of_path(&t.root, &t.p(&format!("b/work/retracted/{id}/out/one"))).unwrap(), tags);
+    audit::verify(&t.root).unwrap();
+}

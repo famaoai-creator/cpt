@@ -39,7 +39,7 @@ ROWS = [
     ("crates/cpt-work/src/work.rs", "InputState", "Same Changed Missing Unknown Unchecked",
      "-", "", "", "tests/handoff.rs"),
     ("crates/cpt-services/src/queue.rs", "State", "Open Answered Closed",
-     "Open/answer/Answered Open/close/Closed Answered/failed_decision/Open",
+     "Open/answer/Answered Open/close/Closed Answered/failed_decision/Open Answered/replaced/Closed",
      "Answered Closed", "Closed", "docs/formal/work/transition_replay.py"),
     ("crates/cpt-services/src/act.rs", "Status", "Pending Executing Done Withdrawn Refused Closed",
      "Pending/execute/Executing Pending/withdraw/Withdrawn Pending/refuse/Refused Pending/end/Closed Executing/return/Done Executing/settle/Done",

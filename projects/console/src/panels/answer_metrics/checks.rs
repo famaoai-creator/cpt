@@ -361,3 +361,23 @@ pub(crate) fn save_grade(src: &Source, body: &Value) -> Result<(), String> {
     check_grant(src, token)?;
     cpt_client::files::replace_private(&dir.join("queue-grades.json"), &bytes).map_err(|_| "cannot save queue-grades.json".into())
 }
+
+#[cfg(test)]
+mod independence_tests {
+    use super::*;
+
+    #[test]
+    fn reviewer_is_distinct_from_requester_and_every_turn_in_complete_history() {
+        let q = json!({"from":"run:requester","answer":{"via":"rule:writer"}});
+        let first = json!({"attempt_index":0,"role":"reader","run":"read","turns":2,"verdict_run":"retry","word":"escalate"});
+        let second = json!({"attempt_index":1,"role":"writer","run":"answer","turns":1,"word":"answer"});
+        for role in ["reader", "writer", "judge"] {
+            for run in ["requester", "read", "retry", "answer", "review"] {
+                for attempts in [vec![&first, &second], vec![&second], vec![&first], vec![&second, &first], vec![]] {
+                    let expected = role == "judge" && run == "review" && attempts == [&first, &second];
+                    assert_eq!(independent(&q, &attempts, role, Some(run)), expected, "{role} {run} {attempts:?}");
+                }
+            }
+        }
+    }
+}

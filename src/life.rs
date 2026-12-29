@@ -979,11 +979,14 @@ fn place(
         return Err(format!("{} changed since its evidence was recorded: nothing is copied; record its evidence again", src.display()));
     }
     let (dest, new) = version_for(dest, &bytes);
+    if new {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+    }
+    reserve_origin(root, compartment, &dest, tags, by)?;
     if !new {
         return Ok(dest);
-    }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
     }
     fs::write(&dest, &bytes).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
     event(
@@ -992,6 +995,19 @@ fn place(
                 "content_sha256": audit::sha256_hex(&bytes), "derived_from": tags, "by": by }),
     )?;
     Ok(dest)
+}
+
+// As in restore, persist provenance before exposing the copy. A failed write
+// may leave a conservative tag. Equal bytes can have acquired new origins.
+fn reserve_origin(root: &Path, compartment: &CompartmentId, dest: &Path, tags: &Origin, by: &str) -> Result<(), String> {
+    if tags.is_empty() || tags.is_subset(&origin::of_path(root, dest)?) {
+        return Ok(());
+    }
+    event(
+        root,
+        json!({"tool":"cpt origin","access":"write","event":"origin-reserved",
+        "compartment":compartment,"files":[dest],"derived_from":tags,"by":by}),
+    )
 }
 
 /// Move a file within a compartment, keeping its tags (they follow the path in the log).
@@ -1080,6 +1096,7 @@ pub(crate) fn share_as(
             return Err("handoff destination changed".into());
         }
         fs::create_dir_all(&folder).map_err(|_| "cannot prepare handoff folder")?;
+        reserve_origin(root, &label.compartment, &dest, &tags, by)?;
         if let Err(e) = cpt_client::files::create_new_private(&dest, &bytes) {
             if e.kind() != std::io::ErrorKind::AlreadyExists
                 || !crate::work::fingerprint_with_limit(&dest, crate::filter::MAX_CONTENT as u64).is_ok_and(|(h, _)| h == hash)

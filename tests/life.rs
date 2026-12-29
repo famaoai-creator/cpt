@@ -489,3 +489,26 @@ fn an_empty_linked_launch_directory_is_not_proof_of_no_sessions() {
     assert!(life::record_active_launch(&t.state, &t.root, "r1", std::process::id(), None).is_err());
     assert_eq!(fs::read_dir(elsewhere).unwrap().count(), 0);
 }
+
+#[test]
+fn a_repeated_delivery_restores_the_source_restriction_after_release() {
+    let t = T::new();
+    let source = "company-b/work/retry.md";
+    t.w("company-a/share/company-b/source.md", "source");
+    assert!(t.tool("company-b", "read-a", "Read", "company-a/share/company-b/source.md").is_none());
+    assert!(t.tool("company-b", "read-a", "Write", source).is_none());
+    t.w(source, "reviewed text");
+    let dest = accept(&t, "company-b", source).pop().unwrap();
+    let a = T::id("company-a");
+    let b = T::id("company-b");
+    let c = T::id("company-c");
+    let tags = origin::of_path(&t.root, &dest).unwrap();
+    assert_eq!(tags.len(), 1);
+    origin::release(&t.root, &dest, &b, "person:t", "reviewed").unwrap();
+    assert!(origin::of_path(&t.root, &dest).unwrap().is_empty());
+    assert_eq!(accept(&t, "company-b", source), std::slice::from_ref(&dest));
+    assert_eq!(origin::of_path(&t.root, &dest).unwrap(), tags);
+    assert!(life::share(&dest, &c, &t.root, "person:t", None).is_err());
+    let returned = life::share(&dest, &a, &t.root, "person:t", None).unwrap();
+    assert_eq!(origin::of_path(&t.root, &returned).unwrap(), tags);
+}
