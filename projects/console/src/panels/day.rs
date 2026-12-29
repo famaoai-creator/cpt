@@ -1032,7 +1032,7 @@ pub fn triage(src: &Source, a: &Ask) -> Value {
                 out.push(json!({
                     "id": format!("queue:{}", r.key),
                     "category": "queue",
-                    "category_label": a.t("判断待ち", "Queue"),
+                    "category_label": if session_question(&r.detail) { a.t("セッションからの質問", "Session question") } else { a.t("判断待ち", "Queue") },
                     "tone": r.tone.unwrap_or_else(|| "warn".into()),
                     "title": r.cells.get("title").cloned().unwrap_or(Value::Null),
                     "subtitle": r.cells.get("automation").cloned().unwrap_or(Value::Null),

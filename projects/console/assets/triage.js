@@ -6,7 +6,7 @@ const W = {
     title: "判断待ちトリアージ",
     emptyTitle: "すべて判断済みです",
     emptyDesc: "現在、あなたの判断を待っている項目はありません。",
-    briefHead: "判断してほしいこと",
+    briefHead: "確認する内容",
     why: "なぜ人の判断が必要か",
     impact: "実行するとどうなるか",
     target: "対象",
@@ -37,7 +37,7 @@ const W = {
     title: "Fast-Triage Queue",
     emptyTitle: "All caught up",
     emptyDesc: "Nothing is currently waiting for your decision.",
-    briefHead: "What needs your decision",
+    briefHead: "Request details",
     why: "Why human judgment is needed",
     impact: "What happens next",
     target: "Target",
@@ -156,8 +156,10 @@ export async function openTriage(E) {
   let idx = 0;
   const wrap = E.h("div", { class: "triage" });
   const keyHandlers = [];
+  const drafts = new Map();
 
   const runAct = async (act, input) => {
+    const submitted = items[idx];
     if (act.confirm && act.tone === "bad") {
       const ok = await E.modalStack(act.label, E.callout("warning", act.confirm), () => true, { label: act.label, variant: "danger" });
       if (!ok) return;
@@ -165,7 +167,11 @@ export async function openTriage(E) {
     try {
       const r = await E.api("POST", "/api/act", { action: act, input: input || {} });
       E.toast(`${L.done}: ${r.done || act.label}`);
-      items.splice(idx, 1);
+      // The operator may have moved to a different request during the POST.
+      const pos = items.indexOf(submitted);
+      if (pos < 0) return;
+      items.splice(pos, 1);
+      if (pos < idx) idx--;
       if (idx >= items.length) idx = Math.max(0, items.length - 1);
       if (act.argv?.[0] === "ext" && act.argv?.[1] === "accept") {
         await E.reload();
@@ -174,8 +180,10 @@ export async function openTriage(E) {
         if (E.loadPulse) E.loadPulse();
       }
       draw();
+      return true;
     } catch (e) {
       E.toast(e.message, "bad");
+      return false;
     }
   };
 
@@ -200,13 +208,15 @@ export async function openTriage(E) {
 
     const brief = item.brief || { summary: item.title || "", compartment: item.compartment || undefined, since: item.since || undefined };
     const briefEl = renderDecisionBrief(E, brief);
-    const controls = buildControls(E, L, loc, item, data.person, runAct, keyHandlers);
+    const controls = buildControls(E, L, loc, item, data.person, runAct, keyHandlers, drafts);
     const raw = item.detail != null
       ? E.kb("ui:disclosure", { summary: L.raw }, E.kb("ui:code", { code: JSON.stringify(item.detail, null, 2), language: "json" }))
       : null;
     const footerHint = E.h("div", { class: "triage-foot-hint", text: L.hintKeys });
 
+    const focused = wrap.contains(document.activeElement) ? document.activeElement : null;
     wrap.replaceChildren(header, briefEl, controls, raw, footerHint);
+    if (focused && wrap.contains(focused)) focused.focus({ preventScroll: true });
   };
 
   draw();
@@ -214,6 +224,7 @@ export async function openTriage(E) {
   const onKey = (e) => {
     const d = E.$("modal");
     if (!d.open) { document.removeEventListener("keydown", onKey); return; }
+    if (e.isComposing || (e.key === "Enter" && e.repeat)) return;
     if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
       const submit = wrap.querySelector("[data-triage-submit]");
       if (submit) { e.preventDefault(); submit.click(); }
@@ -239,7 +250,7 @@ export async function openTriage(E) {
   document.removeEventListener("keydown", onKey);
 }
 
-function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
+function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers, drafts) {
   const actions = (item.actions || []).filter((a) => a.kind !== "copy");
   const box = E.h("div", { class: "triage-controls" });
 
@@ -306,6 +317,16 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
   // Single primary action (person or answer)
   const primary = actions[0];
   if (!primary) return box;
+
+  if (item.detail?.decides && primary.kind === "person") {
+    box.append(E.btn(primary.label, "primary", () => E.doAction(primary, { detail: item.detail })));
+    return box;
+  }
+  const memo = canPerson && E.memoReply(item, primary, runAct, drafts);
+  if (memo) {
+    box.append(memo);
+    return box;
+  }
 
   if (primary.kind === "answer") {
     const opts = primary.options || [];
