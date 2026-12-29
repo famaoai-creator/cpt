@@ -67,11 +67,11 @@ return text returned of r
 end run";
 
 const WINDOWS: &str = "[Console]::OutputEncoding=New-Object Text.UTF8Encoding $false; Add-Type -AssemblyName System.Windows.Forms,System.Drawing; \
-$f=New-Object Windows.Forms.Form; $f.Text={title}; $f.ClientSize=New-Object Drawing.Size 440,190; $f.FormBorderStyle='FixedDialog'; $f.MaximizeBox=$false; $f.MinimizeBox=$false; $f.StartPosition='CenterScreen'; $f.TopMost=$true; \
-$l=New-Object Windows.Forms.Label; $l.UseMnemonic=$false; $l.Text={body}; $l.SetBounds(12,12,416,92); \
-$t=New-Object Windows.Forms.TextBox; $t.UseSystemPasswordChar=$true; $t.MaxLength=65536; $t.SetBounds(12,110,416,24); \
-$o=New-Object Windows.Forms.Button; $o.Text={ok}; $o.DialogResult='OK'; $o.SetBounds(232,148,94,28); \
-$c=New-Object Windows.Forms.Button; $c.Text={cancel}; $c.DialogResult='Cancel'; $c.SetBounds(334,148,94,28); \
+$f=New-Object Windows.Forms.Form; $f.Text={title}; $f.ClientSize=New-Object Drawing.Size 440,250; $f.FormBorderStyle='FixedDialog'; $f.MaximizeBox=$false; $f.MinimizeBox=$false; $f.StartPosition='CenterScreen'; $f.TopMost=$true; \
+$l=New-Object Windows.Forms.Label; $l.UseMnemonic=$false; $l.Text={body}; $l.SetBounds(12,12,416,152); \
+$t=New-Object Windows.Forms.TextBox; $t.UseSystemPasswordChar=$true; $t.MaxLength=65536; $t.SetBounds(12,170,416,24); \
+$o=New-Object Windows.Forms.Button; $o.Text={ok}; $o.DialogResult='OK'; $o.SetBounds(232,208,94,28); \
+$c=New-Object Windows.Forms.Button; $c.Text={cancel}; $c.DialogResult='Cancel'; $c.SetBounds(334,208,94,28); \
 $f.Controls.AddRange(@($l,$t,$o,$c)); $f.AcceptButton=$o; $f.CancelButton=$c; $f.Add_Shown({$f.Activate();$t.Focus()}); \
 if($f.ShowDialog() -ne 'OK'){exit 3}; [Console]::Out.Write($t.Text)";
 

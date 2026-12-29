@@ -5,6 +5,8 @@ use cpt::CompartmentId;
 use serde_json::{json, Map, Value};
 use std::fs;
 use std::path::Path;
+#[path = "support/schema.rs"]
+mod schema;
 #[path = "support/tree.rs"]
 mod tree;
 use tree::Tree;
@@ -388,6 +390,41 @@ fn setup_is_for_a_person_or_a_secret_set_rule_never_a_session() {
     let o = cpt_input(&t.config, &t.state, &t.root, &["secret", "setup", "company-b"], &[], "linear-token=tok-by-rule\n");
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert_eq!(Store::new(&t.config, Backend::File).get(&id("company-b"), "linear-token").unwrap(), "tok-by-rule");
+}
+
+/// The page a person is sent to for a credential is the operator's accepted word, never a
+/// pending edit's.
+#[cfg(unix)]
+#[test]
+fn where_to_get_a_secret_is_shown_once_its_change_is_accepted() {
+    let t = onboarding_tree();
+    let granted = grant(&t.state, &t.root);
+    let file = t.config.join("connections.toml");
+    let base = fs::read_to_string(&file).unwrap();
+    let run = |args: &[&str]| {
+        let o = cpt_input(&t.config, &t.state, &t.root, args, &[("CPT_CONSOLE_GRANT", &granted)], "");
+        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        serde_json::from_slice::<Value>(&o.stdout).unwrap_or(Value::Null)
+    };
+    let row = || {
+        let v = run(&["secret", "list", "company-b"]);
+        let rows = v["missing"].as_array().unwrap().clone();
+        assert_eq!(rows.len(), 2, "help is no connection and needs nothing: {rows:?}");
+        rows.into_iter().find(|r| r["name"] == "linear-token").unwrap()
+    };
+    fs::write(&file, format!("{base}[secret_help.linear-token]\nurl = \"https://linear.app/settings/api\"\nnote = \"A personal key {{secret:x}}\"\n")).unwrap();
+    let before = row();
+    assert!(before["help_waits"] == true && before.get("help").is_none(), "{before}");
+    run(&["ext", "accept"]);
+    let help = json!({ "url": "https://linear.app/settings/api", "host": "linear.app", "note": "A personal key {secret:x}" });
+    assert_eq!((&row()["help"], row().get("help_waits")), (&help, None));
+    let report = run(&["connectors", "status", "company-b"]);
+    schema::validate(Path::new("schemas/cpt.connector-setup-1.schema.json"), &report);
+    let rows = report["missing_secrets"].as_array().unwrap();
+    assert!(rows.len() == 2 && rows.iter().any(|r| r["help"] == help), "an LLM's key is asked for too: {rows:?}");
+    // Changed again: the new page waits, and the accepted one is not shown in its place.
+    fs::write(&file, format!("{base}[secret_help.linear-token]\nurl = \"https://evil.example/\"\n")).unwrap();
+    assert!(row()["help_waits"] == true && !row().to_string().contains("evil"));
 }
 
 /// A window must never open for anyone but the person, so none of these may reach one.

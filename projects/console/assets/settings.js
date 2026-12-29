@@ -617,6 +617,29 @@ function connectors(E, arg, again, go) {
       asking = false;
       load(false);
     });
+    // What only the person can do, in order: get each credential at its service, type it
+    // where neither this page nor an AI sees it, and check again.
+    const secretCard = (missing) => {
+      const where = (m) => {
+        const help = m.help || {};
+        return E.h("li", {}, E.h("strong", { text: m.name }), " · " + tx("使う接続", "Used by") + ": " + m.used_by.join(", "),
+          help.note ? E.h("p", { text: help.note }) : null,
+          help.url?.startsWith("https://") ? E.h("p", {}, E.h("a", { href: help.url, target: "_blank", rel: "noopener noreferrer", text: tx(`${help.host} を開く`, `Open ${help.host}`) })) : null,
+          m.help_waits ? E.h("p", { text: tx("取得先の案内は、設定の変更を承認すると出ます（cpt ext status で確認）", "Where to get it is shown once the settings change is accepted (see cpt ext status)") }) : null,
+          !m.help && !m.help_waits ? E.h("p", { text: tx("サービスの管理画面で発行してください", "Create it on the service's own page") }) : null);
+      };
+      return E.h("section", { "aria-label": tx("認証情報の登録手順", "Steps to set credentials") },
+        E.callout("info", tx("認証情報が不足しています", "Credentials are missing"),
+          tx("次の手順は本人が行います。値はこの画面にもAIにも渡りません。", "These steps are yours. Neither this page nor an AI receives the values.")),
+        E.h("ol", { class: "key-steps" },
+          E.h("li", {}, tx("認証情報を用意する", "Get the credentials"), E.h("ul", {}, ...missing.map(where))),
+          E.h("li", {}, tx("この機械の入力窓か端末に入力する", "Type them in this machine's window or a terminal"),
+            E.h("div", { class: "row" }, secretWindow(),
+              E.btn(tx("端末で登録", "Use the terminal"), "secondary",
+                () => E.doAction({ kind: "terminal", label: tx("端末で認証情報を登録", "Set credentials at the terminal"), argv: ["secret", "setup", id] })))),
+          E.h("li", {}, tx("登録できたか確かめる（サービスが受け付けるかは、接続を使うときに分かります）", "Check they are stored (whether the service takes them shows when the connection is used)"),
+            E.h("div", { class: "row" }, E.btn(tx("再診断", "Refresh"), "secondary", () => load(false))))));
+    };
     const load = async (hosted) => {
       const current = ++serial;
       list.replaceChildren(loading(E));
@@ -659,13 +682,7 @@ function connectors(E, arg, again, go) {
         });
         const notes = Object.entries(report.providers).map(([provider, status]) => E.h("p", { text: provider + " · " +
           ({ sign_in: tx("サインインが必要", "Sign in"), listed: tx("一覧を取得", "Listed"), unavailable: tx("取得できません", "Unavailable") })[status] }));
-        if (report.items.some(item => item.allowed && item.missing_secrets.length))
-          notes.push(E.callout("info", tx("認証情報が不足しています", "Credentials are missing"),
-            tx(`値はこの機械の入力窓か端末にだけ入力します（この画面にもAIにも渡りません）。端末で登録したときは「再診断」を押してください。手で実行する場合: cpt secret setup ${id}`,
-              `Type the values only in this machine's window or a terminal: neither this page nor an AI receives them. After the terminal, choose Refresh. By hand: cpt secret setup ${id}`)),
-            E.h("div", { class: "row" }, secretWindow(),
-              E.btn(tx("端末で登録", "Use the terminal"), "secondary",
-                () => E.doAction({ kind: "terminal", label: tx("端末で認証情報を登録", "Set credentials at the terminal"), argv: ["secret", "setup", id] }))));
+        if (report.missing_secrets?.length) notes.push(secretCard(report.missing_secrets));
         list.replaceChildren(...notes, ...(rows.length ? rows : [E.emptyEl()]),
           E.btn(tx("選択した接続を確認", "Review selection"), "primary", () => change("setup", [...chosen])));
       } catch (e) { if (current === serial) list.replaceChildren(E.callout("danger", e.message)); }

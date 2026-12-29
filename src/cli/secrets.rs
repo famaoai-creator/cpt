@@ -38,7 +38,29 @@ pub(crate) fn secrets_missing(config: &Path, id: &cpt::CompartmentId, cwd: &Path
             needed.entry(token).or_default().extend(channels);
         }
     }
-    Ok(needed.into_iter().map(|(name, users)| json!({"compartment":id,"name":name,"used_by":users,"set_with":format!("cpt secret set {id} {name}")})).collect())
+    let help = cpt::connect::Connections::load(config).map(|c| c.secret_help).unwrap_or_default();
+    // Help sends the person to a page: not before the change that wrote it is accepted.
+    let accepted = needed.keys().any(|n| help.contains_key(n)) && cpt::ext::preview(config, &state_folder()?)?.accepted;
+    Ok(needed
+        .into_iter()
+        .map(|(name, users)| {
+            let mut row = json!({"compartment":id,"name":name,"used_by":users,"set_with":format!("cpt secret set {id} {name}")});
+            match help.get(&name) {
+                Some(h) if accepted => row["help"] = json!({ "url": h.url, "host": h.host(), "note": h.note }),
+                Some(_) => row["help_waits"] = json!(true),
+                None => {}
+            }
+            row
+        })
+        .collect())
+}
+
+/// What a missing secret's row says of where to get it, for a prompt: the page by its `key`
+/// (`url`, or `host` where an address may be shown changed), then the note.
+fn help_lines(row: &serde_json::Value, key: &str, get: &str) -> String {
+    let help = &row["help"];
+    let page = help[key].as_str().map(|p| format!("{get}{p}\n"));
+    page.into_iter().chain(help["note"].as_str().map(|n| format!("{n}\n"))).collect()
 }
 
 fn channel_uses(id: &cpt::CompartmentId, cwd: &Path) -> std::collections::BTreeMap<String, Vec<String>> {
@@ -118,13 +140,13 @@ fn setup_in_window(
             let title = format!("cpt: {id} / {name}");
             let (body, ok, cancel) = if ja {
                 (
-                    format!("{at}/{of}  区画「{id}」の秘密「{name}」を入力してください。\n使う接続: {used_by}\n空のまま進むと飛ばします。値はこの機械に保存し、AI には渡しません。"),
+                    format!("{at}/{of}  区画「{id}」の秘密「{name}」を入力してください。\n使う接続: {used_by}\n{}空のまま進むと飛ばします。値はこの機械に保存し、AI には渡しません。", help_lines(row, "host", "取得先: ")),
                     "登録",
                     "中止",
                 )
             } else {
                 (
-                    format!("{at}/{of}  Type the secret {name} of compartment {id}.\nUsed by: {used_by}\nLeave it empty to skip. It is stored on this machine and given to no AI."),
+                    format!("{at}/{of}  Type the secret {name} of compartment {id}.\nUsed by: {used_by}\n{}Leave it empty to skip. It is stored on this machine and given to no AI.", help_lines(row, "host", "Get it at: ")),
                     "Store",
                     "Cancel",
                 )
@@ -307,8 +329,12 @@ pub(crate) fn secret_cmd(rest: &[&str], env_session: Option<&str>, cwd: &Path) -
                 let name = row["name"].as_str().ok_or("a missing secret row without a name")?;
                 let used_by: Vec<&str> = row["used_by"].as_array().map(|u| u.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
                 let value = if interactive {
-                    let v = rpassword::prompt_password(format!("value of {name} for '{id}' (used by {}; empty to skip): ", used_by.join(", ")))
-                        .map_err(|e| e.to_string())?;
+                    let v = rpassword::prompt_password(format!(
+                        "{}value of {name} for '{id}' (used by {}; empty to skip): ",
+                        help_lines(row, "url", "get it at: "),
+                        used_by.join(", ")
+                    ))
+                    .map_err(|e| e.to_string())?;
                     if v.trim_end_matches(['\r', '\n']).is_empty() {
                         None
                     } else {
