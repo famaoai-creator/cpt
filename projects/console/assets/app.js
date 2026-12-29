@@ -165,7 +165,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       when: "いつ", ends: "終わり", noteWord: "メモ", timeOptional: "時刻（任意）", style: "デザイン", styleHint: "Kyberion のデザインスタイル（KDS）", accentHint: "既定（#2f6fed）ならスタイルの色のまま", behaviour: "動き",
       allowMore: "そのほか（ホスト名など、カンマ区切り）", allowHint: "このコンパートメントの作業が使ってよい LLM・接続・ホスト", rolesHint: "役割ごとに、使えるものと書ける場所を allow より狭めます",
       triageBtn: (n) => `⚡ 判断待ち ${n}`, runningBtn: (n) => `実行中 ${n}`, requestBtn: "＋ 依頼",
-      triageCmd: "判断待ちを順番に処理（トリアージ）", requestCmd: "新しい依頼・予定・課題を作る",
+      gadget: "小窓（手前に置ける小さな窓）", triageCmd: "判断待ちを順番に処理（トリアージ）", requestCmd: "新しい依頼・予定・課題を作る",
       notifyOn: "デスクトップ通知: ON（判断待ちが増えたときに通知）", notifyOff: "デスクトップ通知: OFF",
       notifyBlocked: "ブラウザ設定で通知がブロックされています", notifyNew: (n) => `判断待ちが ${n} 件あります`,
       notifyBody: "クリックしてトリアージを開きます",
@@ -212,7 +212,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       when: "When", ends: "Ends", noteWord: "Note", timeOptional: "Time (optional)", style: "Design", styleHint: "Kyberion's design style (KDS)", accentHint: "The default (#2f6fed) keeps the style's color", behaviour: "Behaviour",
       allowMore: "Others (hosts, ..., comma separated)", allowHint: "The LLMs, connections and hosts this compartment's work may use", rolesHint: "Each role narrows what it may use and write, within allow",
       triageBtn: (n) => `⚡ ${n} waiting`, runningBtn: (n) => `${n} running`, requestBtn: "+ Request",
-      triageCmd: "Fast-Triage waiting decisions", requestCmd: "New request / drop / agenda / issue",
+      gadget: "Gadget (a small window that stays in front)", triageCmd: "Fast-Triage waiting decisions", requestCmd: "New request / drop / agenda / issue",
       notifyOn: "Desktop notifications: ON (alerts when waiting items arrive)", notifyOff: "Desktop notifications: OFF",
       notifyBlocked: "Notifications are blocked by your browser", notifyNew: (n) => `${n} items waiting for your decision`,
       notifyBody: "Click to open Fast-Triage",
@@ -229,6 +229,8 @@ let T = WORDS.ja;
 
 // ---------------------------------------------------------------- state
 const S = { desc: null, layout: null, compartment: null, paused: false, frames: [], focus: -1, timers: [], themeOverride: null, pulse: null, lastWaiting: null };
+let gadgetMod = null;
+const gadget = () => gadgetMod?.gadget();
 let triageModP = null, reviewModP = null, requestModP = null;
 const triageMod = () => (triageModP = triageModP || import("/triage.js"));
 const reviewMod = () => (reviewModP = reviewModP || import("/review.js"));
@@ -952,14 +954,15 @@ async function loadPulse() {
     const q = S.compartment ? `&compartment=${encodeURIComponent(S.compartment)}` : "";
     const p = await api("GET", `/api/pulse?refresh=${refreshId()}${q}`);
     const prev = S.lastWaiting;
-    S.pulse = p;
+    S.pulse = p; S.pulseError = false;
     S.lastWaiting = p.waiting;
     renderPulse();
     if (prev !== null && p.waiting > prev && document.hidden && localStorage.getItem("cpt-console-notify") === "1" && typeof Notification !== "undefined" && Notification.permission === "granted") {
       const n = new Notification(T.notifyNew(p.waiting), { body: T.notifyBody });
       n.onclick = () => { window.focus(); openTriage(); n.close(); };
     }
-  } catch { /* pulse is best-effort */ }
+  } catch { S.pulseError = true; /* pulse is best-effort; the gadget says it is old */ }
+  gadget()?.changed();
 }
 
 function renderPulse() {
@@ -1061,7 +1064,7 @@ function loadLayout() {
   loadPulse();
   S.frames.forEach((f) => { const sec = f.spec.refresh || S.desc.config.refresh.seconds; S.timers.push(setInterval(() => { if (!S.paused && !document.hidden) loadPanel(f); }, sec * 1000)); });
   const baseSec = S.desc.config.refresh.seconds || 15;
-  S.timers.push(setInterval(() => { if (!S.paused && !document.hidden) loadPulse(); }, baseSec * 1000));
+  S.timers.push(setInterval(() => { if (!S.paused && (!document.hidden || gadget())) loadPulse(); }, baseSec * 1000));
 }
 
 function makeFrame(spec, index) {
@@ -1183,7 +1186,12 @@ function refreshAll() { refreshId(true); for (const f of S.frames) loadPanel(f);
 // again at once, as on a refresh: the stream carries no content. Bursts are folded into one
 // read; a panel still reading is read once more after it.
 function reloadLive(v) {
-  if (S.paused || document.hidden) { S.missed = true; return; }
+  if (S.paused || document.hidden) {
+    S.missed = true;
+    // The panels wait until they are seen; the gadget may be in sight.
+    if (!S.paused && gadget()) { clearTimeout(S.liveTimer); S.liveTimer = setTimeout(() => { refreshId(true); loadPulse(); }, 300); }
+    return;
+  }
   if (S.compartment && !v.all && v.compartments.length && !v.compartments.includes(S.compartment)) return;
   clearTimeout(S.liveTimer);
   S.liveTimer = setTimeout(() => {
@@ -1335,6 +1343,7 @@ function commands() {
   push("kit", { label: T.kits, run: () => openKits(), cmd: "kits", keywords: "kit" });
   push("action", { label: T.triageCmd, run: openTriage, cmd: "triage", keywords: "queue review accept triage" });
   push("action", { label: T.requestCmd, run: openRequest, cmd: "request", keywords: "ask desk kit agenda decision request" });
+  push("action", { label: T.gadget, run: openGadget, cmd: "gadget", keywords: "gadget pip window 小窓 ガジェット" });
   push("action", { label: T.refresh, run: refreshAll, cmd: "refresh" });
   push("action", { label: S.paused ? T.resume : T.pause, run: togglePause, cmd: "pause" });
   push("action", { label: T.theme, run: cycleTheme, cmd: "theme" });
@@ -1402,6 +1411,7 @@ function run(cmd) {
     case "kits": return openKits(arg);
     case "triage": return openTriage();
     case "request": return openRequest(arg);
+    case "gadget": return openGadget();
     case "voice": return voice ? voice.start(new Event("keydown")) : toast(T.noVoice);
     case "theme": return cycleTheme();
     case "compartment": S.compartment = arg || null; drawChrome(); return loadLayout();
@@ -1417,7 +1427,7 @@ function run(cmd) {
     }
   }
 }
-function togglePause() { S.paused = !S.paused; drawChrome(); if (!S.paused) refreshAll(); }
+function togglePause() { S.paused = !S.paused; drawChrome(); gadget()?.show(); if (!S.paused) refreshAll(); }
 
 function openPalette() {
   let all = commands(), extras = [];
@@ -1529,7 +1539,7 @@ async function reload() { const loc = S.desc?.config.locale; S.desc = await api(
 const E = {
   get S() { return S; }, get T() { return T; }, key: () => KEY,
   $, h, kb, field, btn, opts, callout, toast, modal, modalStack, api, doAction, reload, refreshAll, loadPulse, setValue, saveSetting, fuzz,
-  emptyEl, badgeEl, keysTable, openReview, openSettings, layoutEditor: () => layoutEditor(), operatorEditor: (f) => operatorEditor(f),
+  emptyEl, badgeEl, keysTable, openReview, openSettings, openRequest: (t, given) => openRequest(t, given), planTask: async (ask) => (await requestMod()).planTask(E, ask), layoutEditor: () => layoutEditor(), operatorEditor: (f) => operatorEditor(f),
   kitPane: (o) => kitsMod.kitPane(E, o), openKits: (k) => openKits(k),
 };
 async function openTriage() {
@@ -1539,11 +1549,17 @@ async function openTriage() {
     await m.openTriage(E);
   } catch (e) { toast(e.message, "bad"); }
 }
-async function openRequest(tab) {
+// The small window that stays in front (gadget.js). Asked for by a press or a key, as the
+// browser wants it: so the module is loaded as the page starts, not then.
+function openGadget() {
+  if (!gadgetMod) return toast(T.working);
+  gadgetMod.openGadget(E).catch((e) => toast(e.message, "bad"));
+}
+async function openRequest(tab, given) {
   try {
     if ($("modal").open) $("modal").close();
     const m = await requestMod();
-    await m.openRequestModal(E, tab || "desk");
+    await m.openRequestModal(E, tab || "desk", given);
   } catch (e) { toast(e.message, "bad"); }
 }
 let kitsMod = null;
@@ -1698,6 +1714,7 @@ async function start() {
   };
   if ($("btn-request")) $("btn-request").onclick = () => openRequest("do");
   $("btn-palette").onclick = openPalette;
+  $("btn-gadget").onclick = openGadget;
   $("btn-theme").onclick = cycleTheme;
   $("btn-settings").onclick = () => openSettings();
   $("drawer-close").onclick = closeDrawer;
@@ -1718,6 +1735,7 @@ async function start() {
   const want = p.get("layout");
   S.layout = want && S.desc.config.layout[want] ? want : S.desc.config.start;
   drawChrome(); loadLayout();
+  import("/gadget.js").then((m) => { gadgetMod = m; }).catch((e) => toast(e.message, "bad"));
   live();
 }
 start();

@@ -140,33 +140,47 @@ export function renderDecisionBrief(E, brief) {
     details.length ? E.h("div", { class: "decision-brief-rows" }, details) : null);
 }
 
-export async function openTriage(E) {
+/// What waits, one at a time, with the controls that decide it. `load` reads it again: an
+/// item the person is at stays as it is on the screen while it is still waiting unchanged.
+export function triageBoard(E) {
   const loc = E.S.desc?.config.locale === "en" ? "en" : "ja";
   const L = W[loc];
-  const comp = E.S.compartment ? `?compartment=${encodeURIComponent(E.S.compartment)}` : "";
-  let data;
-  try {
-    data = await E.api("GET", `/api/triage${comp}`);
-  } catch (e) {
-    E.toast(e.message, "bad");
-    return;
-  }
-
-  let items = data.items || [];
-  let idx = 0;
+  let data = {}, items = [], idx = 0, drawn = null, asked = 0, busy = false;
   const wrap = E.h("div", { class: "triage" });
   const keyHandlers = [];
 
+  const load = async () => {
+    const mine = ++asked;
+    const comp = E.S.compartment ? `?compartment=${encodeURIComponent(E.S.compartment)}` : "";
+    let next;
+    try { next = await E.api("GET", `/api/triage${comp}`); } catch (e) { if (mine === asked) E.toast(e.message, "bad"); return false; }
+    // Read before a later question or a decision: it may still list what was decided.
+    if (mine !== asked || busy) return true;
+    const at = items[idx];
+    data = next;
+    items = next.items || [];
+    const still = at ? items.findIndex((x) => x.id === at.id) : -1;
+    idx = still >= 0 ? still : Math.min(idx, Math.max(0, items.length - 1));
+    if (still >= 0 && drawn === JSON.stringify(items[idx])) progress();
+    else draw();
+    return true;
+  };
+
   const runAct = async (act, input) => {
-    if (act.confirm && act.tone === "bad") {
-      const ok = await E.modalStack(act.label, E.callout("warning", act.confirm), () => true, { label: act.label, variant: "danger" });
-      if (!ok) return;
-    }
+    if (busy) return;
+    busy = true;
+    const at = items[idx];
     try {
+      if (act.confirm && act.tone === "bad") {
+        const ok = await E.modalStack(act.label, E.callout("warning", act.confirm), () => true, { label: act.label, variant: "danger" });
+        if (!ok) return;
+      }
       const r = await E.api("POST", "/api/act", { action: act, input: input || {} });
       E.toast(`${L.done}: ${r.done || act.label}`);
-      items.splice(idx, 1);
+      asked++;
+      items = items.filter((x) => x !== at);
       if (idx >= items.length) idx = Math.max(0, items.length - 1);
+      busy = false;
       if (act.argv?.[0] === "ext" && act.argv?.[1] === "accept") {
         await E.reload();
       } else {
@@ -176,11 +190,14 @@ export async function openTriage(E) {
       draw();
     } catch (e) {
       E.toast(e.message, "bad");
-    }
+    } finally { busy = false; }
   };
+  const progress = () => { const p = wrap.querySelector(".triage-progress"); if (p) p.textContent = L.progress(idx + 1, items.length); };
+  const step = (by) => { if (items.length > 1) { idx = (idx + by + items.length) % items.length; draw(); } };
 
   const draw = () => {
     keyHandlers.length = 0;
+    drawn = items.length ? JSON.stringify(items[idx]) : null;
     if (!items.length) {
       wrap.replaceChildren(
         E.h("div", { class: "triage-empty" },
@@ -195,8 +212,8 @@ export async function openTriage(E) {
       item.compartment ? E.kb("ui:badge", { label: item.compartment, tone: "neutral" }) : null,
       age ? E.h("span", { class: "wait-chip", "data-tone": age.tone }, `⏱ ${age.label}`) : null,
       E.h("div", { class: "triage-nav" },
-        E.btn(L.prev, "ghost", () => { idx = (idx - 1 + items.length) % items.length; draw(); }, { small: true, disabled: items.length <= 1 }),
-        E.btn(L.skip, "ghost", () => { idx = (idx + 1) % items.length; draw(); }, { small: true, disabled: items.length <= 1 })));
+        E.btn(L.prev, "ghost", () => step(-1), { small: true }),
+        E.btn(keyed(E, 0, L.skip), "ghost", () => step(1), { small: true })));
 
     const brief = item.brief || { summary: item.title || "", compartment: item.compartment || undefined, since: item.since || undefined };
     const briefEl = renderDecisionBrief(E, brief);
@@ -209,7 +226,14 @@ export async function openTriage(E) {
     wrap.replaceChildren(header, briefEl, controls, raw, footerHint);
   };
 
-  draw();
+  return { el: wrap, load, step, count: () => items.length, keys: () => keyHandlers.length, press: (n) => keyHandlers[n] && (keyHandlers[n](), true) };
+}
+
+export async function openTriage(E) {
+  const L = W[E.S.desc?.config.locale === "en" ? "en" : "ja"];
+  const board = triageBoard(E);
+  if (!(await board.load())) return;
+  const wrap = board.el;
 
   const onKey = (e) => {
     const d = E.$("modal");
@@ -221,22 +245,29 @@ export async function openTriage(E) {
     }
     if (e.target.closest("input, textarea, select")) return;
     if (e.key === "s" || e.key === "ArrowRight") {
-      if (items.length > 1) { e.preventDefault(); idx = (idx + 1) % items.length; draw(); }
+      if (board.count() > 1) { e.preventDefault(); board.step(1); }
       return;
     }
     if (e.key === "ArrowLeft") {
-      if (items.length > 1) { e.preventDefault(); idx = (idx - 1 + items.length) % items.length; draw(); }
+      if (board.count() > 1) { e.preventDefault(); board.step(-1); }
       return;
     }
     const num = Number(e.key);
-    if (num >= 1 && num <= 5 && keyHandlers[num - 1]) {
-      e.preventDefault();
-      keyHandlers[num - 1]();
-    }
+    if (num >= 1 && num <= 5 && board.press(num - 1)) e.preventDefault();
   };
   document.addEventListener("keydown", onKey);
-  await E.modal(L.title, wrap, [{ label: E.T.close, result: true, variant: "ghost" }], true);
+  const closed = E.modal(L.title, wrap, [{ label: E.T.close, result: true, variant: "ghost" }], true);
+  // The dialog puts the person in its first field, where the keys it names are typed text.
+  if (board.keys()) { wrap.tabIndex = -1; wrap.focus({ preventScroll: true }); }
+  await closed;
   document.removeEventListener("keydown", onKey);
+}
+
+// A button's label with its key, where the board has the keys (the gadget has none: a stray
+// key in a window that lies over other programs would decide).
+function keyed(E, n, label) {
+  if (E.noKeys) return label.replace(/ \((⌘⏎|s)\)$/, "");
+  return n ? `[${n}] ${label}` : label;
 }
 
 function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
@@ -247,14 +278,14 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
   const reviewAct = actions.find((a) => a.kind === "review");
   if (reviewAct) {
     const verdictAct = actions.find((a) => a.kind === "person" || a.kind === "terminal");
-    const openBtn = E.btn(`[1] ${L.openReview}`, "primary", () => {
+    const openBtn = E.btn(keyed(E, 1, L.openReview), "primary", () => {
       E.$("modal").close();
       E.openReview(reviewAct.compartment, reviewAct.work);
     });
     keyHandlers.push(() => openBtn.click());
     const row = E.h("div", { class: "row" }, openBtn);
     if (verdictAct) {
-      const vBtn = E.btn(`[2] ${verdictAct.label || L.openVerdict}`, "secondary", () => {
+      const vBtn = E.btn(keyed(E, 2, verdictAct.label || L.openVerdict), "secondary", () => {
         E.$("modal").close();
         E.doAction(verdictAct, { detail: item.detail });
       });
@@ -268,7 +299,7 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
   if (!canPerson && !actions.some((a) => a.kind === "answer")) {
     box.append(E.callout("info", L.viewOnlyTitle, L.viewOnlyDesc));
     const btns = (item.actions || []).map((a, i) => {
-      const b = E.btn(i < 5 ? `[${i + 1}] ${a.label}` : a.label, a.kind === "terminal" ? "primary" : "secondary", () => E.doAction(a));
+      const b = E.btn(i < 5 ? keyed(E, i + 1, a.label) : a.label, a.kind === "terminal" ? "primary" : "secondary", () => E.doAction(a));
       if (i < 5) keyHandlers.push(() => b.click());
       return b;
     });
@@ -285,7 +316,7 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
     const btnRow = E.h("div", { class: "row triage-pair" });
     actions.forEach((act, i) => {
       const variant = act.tone === "bad" ? "danger" : act.tone === "ok" || i === 0 ? "primary" : "secondary";
-      const label = i < 5 ? `[${i + 1}] ${act.label}` : act.label;
+      const label = i < 5 ? keyed(E, i + 1, act.label) : act.label;
       const b = E.btn(label, variant, async () => {
         const input = {};
         if (noteField) {
@@ -313,7 +344,7 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
     const note = E.field("ui:text-field", { label: L.noteOpt });
     const text = !opts.length ? E.field("ui:textarea", { label: primary.label, rows: 4, required: true }) : null;
     const msg = E.h("div", { class: "fmsg", role: "alert" });
-    const submitBtn = E.btn(L.submitNext, "primary", async () => {
+    const submitBtn = E.btn(keyed(E, 0, L.submitNext), "primary", async () => {
       if (opts.length) {
         if (!chosen) { msg.replaceChildren(E.callout("danger", L.required)); return; }
         await runAct(primary, { word: chosen, note: note.get().trim() });
@@ -327,7 +358,7 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
     if (opts.length && opts.length <= 5) {
       const pills = E.h("div", { class: "triage-choices" });
       const pillEls = opts.map((o, i) => {
-        const pb = E.btn(`[${i + 1}] ${choiceDisplay(loc, o)}`, "secondary", () => {
+        const pb = E.btn(keyed(E, i + 1, choiceDisplay(loc, o)), "secondary", () => {
           chosen = o;
           pillEls.forEach((el, j) => el.classList.toggle("kb-btn--primary", j === i));
           pillEls.forEach((el, j) => el.classList.toggle("kb-btn--secondary", j !== i));
@@ -357,7 +388,7 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
       let chosen = "";
       const pills = E.h("div", { class: "triage-choices" });
       const pillEls = (cf.options || []).map((o, i) => {
-        const pb = E.btn(`[${i + 1}] ${choiceDisplay(loc, o)}`, "secondary", () => {
+        const pb = E.btn(keyed(E, i + 1, choiceDisplay(loc, o)), "secondary", () => {
           chosen = o;
           pillEls.forEach((el, j) => el.classList.toggle("kb-btn--primary", j === i));
           pillEls.forEach((el, j) => el.classList.toggle("kb-btn--secondary", j !== i));
@@ -371,7 +402,7 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
         extraInputs[ef.name] = E.field(ef.kind === "textarea" ? "ui:textarea" : "ui:text-field", { label: ef.label, rows: 2 });
       }
       const msg = E.h("div", { class: "fmsg", role: "alert" });
-      const submitBtn = E.btn(L.submitNext, "primary", async () => {
+      const submitBtn = E.btn(keyed(E, 0, L.submitNext), "primary", async () => {
         if (!chosen) { msg.replaceChildren(E.callout("danger", `${cf.label}: ${L.required}`)); return; }
         const input = { [cf.name]: chosen };
         for (const ef of optFields) {
@@ -386,7 +417,7 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
     }
 
     if (!reqFields.length) {
-      const b = E.btn(`[1] ${primary.label} (⌘⏎)`, primary.tone === "bad" ? "danger" : "primary", () => runAct(primary, {}));
+      const b = E.btn(keyed(E, 1, `${primary.label} (⌘⏎)`), primary.tone === "bad" ? "danger" : "primary", () => runAct(primary, {}));
       b.dataset.triageSubmit = "1";
       keyHandlers.push(() => b.click());
       box.append(E.h("div", { class: "row" }, b));
@@ -394,14 +425,14 @@ function buildControls(E, L, loc, item, canPerson, runAct, keyHandlers) {
     }
 
     // Fallback: open full action form for complex multi-field actions
-    const openFormBtn = E.btn(`[1] ${primary.label}`, "primary", () => E.doAction(primary, { detail: item.detail }));
+    const openFormBtn = E.btn(keyed(E, 1, primary.label), "primary", () => E.doAction(primary, { detail: item.detail }));
     openFormBtn.dataset.triageSubmit = "1";
     keyHandlers.push(() => openFormBtn.click());
     box.append(E.h("div", { class: "row" }, openFormBtn));
     return box;
   }
 
-  const fb = E.btn(`[1] ${primary.label}`, "secondary", () => E.doAction(primary, { detail: item.detail }));
+  const fb = E.btn(keyed(E, 1, primary.label), "secondary", () => E.doAction(primary, { detail: item.detail }));
   keyHandlers.push(() => fb.click());
   box.append(E.h("div", { class: "row" }, fb));
   return box;

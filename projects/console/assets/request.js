@@ -250,7 +250,17 @@ async function discoverSayActions(E) {
   return [];
 }
 
-export async function openRequestModal(E, initialTab = "desk") {
+/// Ask cpt what doing `ask` takes (POST /api/do): the request, then the file's bytes.
+export async function planTask(E, ask, file) {
+  const head = new TextEncoder().encode(`${JSON.stringify({ ...ask, file: file?.name })}\n`);
+  const r = await fetch("/api/do", { method: "POST", headers: { "X-Cpt-Console": E.key(), "Content-Type": "application/octet-stream" }, body: new Blob(file ? [head, file] : [head]) });
+  const v = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
+  if (!r.ok) throw new Error(v.error || `HTTP ${r.status}`);
+  return v;
+}
+
+/// `given`: a task of cpt's list ({task, what}) whose plan is asked for at once.
+export async function openRequestModal(E, initialTab = "desk", given = null) {
   const loc = E.S.desc?.config.locale === "en" ? "en" : "ja";
   const L = W[loc];
   const compartments = (E.S.desc?.compartments || []).filter((c) => c !== "common");
@@ -294,14 +304,8 @@ export async function openRequestModal(E, initialTab = "desk") {
   function drawDo(el) {
     const ask = { locale: loc };
     let file = null;
-    const send = async (extra) => {
-      const head = new TextEncoder().encode(`${JSON.stringify({ ...ask, ...extra, file: file?.name })}\n`);
-      const r = await fetch("/api/do", { method: "POST", headers: { "X-Cpt-Console": E.key(), "Content-Type": "application/octet-stream" }, body: new Blob(file ? [head, file] : [head]) });
-      const v = await r.json().catch(() => ({ error: `HTTP ${r.status}` }));
-      if (!r.ok) throw new Error(v.error || `HTTP ${r.status}`);
-      return v;
-    };
-    const what = E.field("ui:textarea", { label: L.doWhat, rows: 3, placeholder: L.doPlaceholder });
+    const send = (extra) => planTask(E, { ...ask, ...extra }, file);
+    const what = E.field("ui:textarea", { label: L.doWhat, rows: 3, placeholder: L.doPlaceholder, value: given?.what });
     const label = E.h("div", { class: "drop-zone-label", text: L.doFile });
     const take = (f) => {
       if (!f) return;
@@ -359,9 +363,11 @@ export async function openRequestModal(E, initialTab = "desk") {
       out.replaceChildren(...kids);
     };
     // Asked anew: what was chosen for the last question does not stay.
-    const fresh = () => step({ task: undefined, compartment: E.S.compartment && E.S.compartment !== "common" ? E.S.compartment : undefined, llm: undefined });
+    const here = () => (E.S.compartment && E.S.compartment !== "common" ? E.S.compartment : undefined);
+    const fresh = () => step({ task: undefined, compartment: here(), llm: undefined });
     what.input?.addEventListener("keydown", (e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); fresh(); } });
     el.replaceChildren(what.el, zone, E.h("div", { class: "row end" }, E.btn(L.doNext, "primary", fresh)), out);
+    if (given?.task) { step({ task: given.task, compartment: here() }); given = null; }
     setTimeout(() => what.input?.focus(), 0);
   }
 

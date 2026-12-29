@@ -267,6 +267,7 @@ pub const COMMANDS: &[&str] = &[
     "kits",
     "voice",
     "triage",
+    "gadget",
     "request",
 ];
 
@@ -593,7 +594,7 @@ mod tests {
         let c = Config::defaults();
         assert!(c.problems(&builtin()).is_empty(), "{:?}", c.problems(&builtin()));
         assert!(c.layout.contains_key(&c.start));
-        assert!(COMMANDS.contains(&"triage") && COMMANDS.contains(&"request"));
+        assert!(COMMANDS.contains(&"triage") && COMMANDS.contains(&"gadget") && COMMANDS.contains(&"request"));
     }
 
     #[test]

@@ -388,6 +388,7 @@ input.color { width: 48px; height: 32px; padding: 0; border: 1px solid var(--kb-
 
 /* fast-triage modal */
 .triage { display: flex; flex-direction: column; gap: 12px; }
+.triage:focus { outline: none; }
 .triage-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .triage-progress { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--fg); margin-right: 4px; }
 .triage-nav { margin-left: auto; display: flex; gap: 4px; }
@@ -461,3 +462,22 @@ input.color { width: 48px; height: 32px; padding: 0; border: 1px solid var(--kb-
 .lane-idle { padding: 12px 6px; text-align: center; font-size: .84em; color: var(--kb-ui-text-subtle, var(--muted)); border: 1px dashed var(--line); border-radius: var(--kb-ui-radius-md, 8px); }
 .rv-verdict-box { display: flex; flex-direction: column; gap: 10px; }
 .rv-verdict-btns { flex-wrap: wrap; gap: 8px; }
+
+/* The gadget: a small window of its own (gadget.js). */
+body.gadget { display: flex; flex-direction: column; gap: 10px; padding: 12px; margin: 0; height: auto; min-height: 100vh; box-sizing: border-box; overflow: auto; background: var(--bg); color: var(--fg); }
+.gadget-head { display: flex; align-items: center; gap: 10px; }
+.gadget-face { font-size: 2.6em; line-height: 1; flex: none; }
+.gadget-face[data-mood="off"] { filter: grayscale(1); opacity: .6; }
+.gadget-face[data-mood="busy"] { animation: gadget-swim 2.4s ease-in-out infinite; }
+.gadget-face[data-mood="wait"] { animation: gadget-hop 1.2s ease-in-out 3; }
+.gadget-bubble { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.gadget-words { margin: 0; font-weight: 600; }
+.gadget-comp { font-size: .82em; color: var(--muted); }
+.gadget-acts, .gadget-tasks { display: flex; flex-wrap: wrap; gap: 6px; }
+.gadget-note:empty { display: none; }
+.gadget-note { font-size: .88em; color: var(--muted); }
+.gadget-note[data-tone="bad"] { color: var(--bad); }
+.gadget .triage-foot-hint { display: none; }
+@keyframes gadget-swim { 50% { transform: translateX(6px) rotate(4deg); } }
+@keyframes gadget-hop { 50% { transform: translateY(-6px); } }
+@media (prefers-reduced-motion: reduce) { .gadget-face { animation: none !important; } }
