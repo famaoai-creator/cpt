@@ -4,11 +4,11 @@ Code: projects/browser/src/setup.rs `diagnose_read`, `run_read`, `probe`
 Property: I1: no probe starts unless settings, host registration, launcher, extension
 files and inbox are all present. I2: two status/doctor processes never probe at once.
 I3: acceptance and legacy warnings neither block nor authorize a probe.
-Result: holds in all 298 reachable states across all 32 combinations of the five
-prerequisites. Variants that probe before the checks, probe without the lock, or treat a
+Result: holds in all 153 reachable states across all 32 combinations of the five
+prerequisites. Variants that probe before the checks, lock after checking, probe without the lock, or treat a
 warning as a blocking prerequisite each have a counterexample.
 
-The model has two status/doctor processes over the same fixed installation state. The
+The model has two status/doctor processes and one possible uninstall. The
 file lock is non-blocking, as in `files::Locked::take`: a process that finds it held ends
 with a busy diagnostic. Challenge tokens, timeout and extension replies are covered by
 unit/integration tests, not by this model. Warning rows are deliberately outside the
@@ -32,40 +32,44 @@ def put(procs, index, value):
     return tuple(value if i == index else p for i, p in enumerate(procs))
 
 
-def model(prerequisites, warning=False, gate_warning=False, probe_first=False, use_lock=True):
-    init = (("start", "start"), None)
-    ready = all(prerequisites)
+def model(prerequisites, warning=False, gate_warning=False, probe_first=False, use_lock=True, late_lock=False):
+    init = (("start", "start"), None, all(prerequisites))
 
     def actions(state):
-        procs, owner = state
+        procs, owner, ready = state
         out = []
+        if owner is None and ready and use_lock:  # isolate overlapping probes in the no-lock variant
+            out.append(("uninstall removes registration", (procs, None, False)))
         for i, proc in enumerate(procs):
             if proc in TERMINAL:
                 continue
+
+            def step(action, phase, lock):
+                out.append((f"{i}: {action}", (put(procs, i, phase), lock, ready)))
+
             if proc == "start":
-                if probe_first:
-                    if owner is None or not use_lock:
-                        out.append((f"{i}: probe before the checks", (put(procs, i, "probing"), None if not use_lock else i)))
-                    else:
-                        out.append((f"{i}: probe before the checks but the lock is held", (put(procs, i, BUSY), owner)))
-                else:
-                    out.append((f"{i}: finish the prerequisite checks", (put(procs, i, "checked"), owner)))
-            elif proc == "checked":
-                if not ready:
-                    out.append((f"{i}: stop for a missing prerequisite", (put(procs, i, MISSING), owner)))
+                if use_lock and not late_lock and owner is not None:
+                    step("report busy", BUSY, owner)
+                elif probe_first:
+                    step("probe before the checks", "probing", i)
+                elif not ready:
+                    step("stop for a missing prerequisite", MISSING, owner)
                 elif gate_warning and warning:
-                    out.append((f"{i}: stop for a warning", (put(procs, i, WARNING), owner)))
-                elif owner is None or not use_lock:
-                    out.append((f"{i}: take the probe lock" if use_lock else f"{i}: probe without the lock", (put(procs, i, "probing"), None if not use_lock else i)))
+                    step("stop for a warning", WARNING, owner)
                 else:
-                    out.append((f"{i}: report another probe", (put(procs, i, BUSY), owner)))
+                    step("check prerequisites", "checked", i if use_lock and not late_lock else owner)
+            elif proc == "checked":
+                if use_lock and owner not in (None, i):
+                    step("report busy", BUSY, owner)
+                else:
+                    step("start probe", "probing", i if use_lock else None)
             elif proc == "probing":
-                out.append((f"{i}: finish probing and release the lock", (put(procs, i, PROBED), None if owner == i else owner)))
+                step("finish probing and release the lock", PROBED, None)
         return out
 
     def invariant(state):
-        procs, _ = state
-        if any(p in ("probing", PROBED) for p in procs) and not ready:
+        procs, _, ready = state
+        if "probing" in procs and not ready:
             return "I1: a probe started with a missing prerequisite"
         if sum(p == "probing" for p in procs) > 1:
             return "I2: two probes overlap"
@@ -99,6 +103,7 @@ def main():
     print(f"  OK   browser bridge preflight: invariant holds in all {total} reachable states across {len(combinations)} prerequisite combinations")
 
     ok = expect_counterexample("probe before the checks", prerequisites=(False, True, True, True, True), probe_first=True)
+    ok &= expect_counterexample("uninstall between checks and lock", late_lock=True)
     ok &= expect_counterexample("probe without the lock", use_lock=False)
     ok &= expect_counterexample("a warning blocks the probe", gate_warning=True)
     return 0 if ok else 1

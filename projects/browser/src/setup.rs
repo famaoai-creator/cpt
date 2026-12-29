@@ -167,23 +167,29 @@ fn check_edit(v: &Value) -> Result<(), String> {
 }
 
 fn legacy_manifest_dirs(home: &Path) -> Vec<PathBuf> {
-    if cfg!(target_os = "macos") {
-        ["Google/Chrome", "Google/Chrome Beta", "Google/Chrome Canary", "Chromium"]
-            .iter()
-            .map(|b| home.join("Library/Application Support").join(b).join("NativeMessagingHosts"))
-            .collect()
-    } else if cfg!(target_os = "linux") {
-        ["google-chrome", "google-chrome-beta", "google-chrome-unstable", "chromium"]
-            .iter()
-            .map(|b| home.join(".config").join(b).join("NativeMessagingHosts"))
-            .collect()
+    let mut dirs = bridge::manifest_dirs(home);
+    let (root, channels) = if cfg!(target_os = "macos") {
+        (home.join("Library/Application Support"), ["Google/Chrome Beta", "Google/Chrome Canary"])
     } else {
-        Vec::new()
-    }
+        (home.join(".config"), ["google-chrome-beta", "google-chrome-unstable"])
+    };
+    dirs.extend(channels.map(|browser| root.join(browser).join("NativeMessagingHosts")));
+    dirs
 }
 
-fn legacy_manifests(home: &Path) -> Vec<PathBuf> {
-    legacy_manifest_dirs(home).iter().map(|dir| dir.join(format!("{LEGACY_HOST_NAME}.json"))).filter(|file| file.is_file()).collect()
+fn legacy_manifests(home: &Path) -> Result<Vec<PathBuf>, String> {
+    safe(home)?;
+    let mut found = Vec::new();
+    for dir in legacy_manifest_dirs(home) {
+        let file = dir.join(format!("{LEGACY_HOST_NAME}.json"));
+        match fs::metadata(&file) {
+            Ok(meta) if meta.is_file() => found.push(file),
+            Ok(_) => return Err("旧ホストの登録先が通常ファイルではありません".into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io(e)),
+        }
+    }
+    Ok(found)
 }
 
 fn legacy_registry_keys() -> [String; 3] {
@@ -206,8 +212,8 @@ fn legacy_registrations() -> Result<Vec<String>, String> {
         }
         Ok(found)
     } else {
-        let home = std::env::var_os("HOME").map(PathBuf::from).ok_or("HOME is not set")?;
-        Ok(legacy_manifests(&home).iter().map(|file| file.display().to_string()).collect())
+        let home = cpt_client::env::home().ok_or("HOME is not set")?;
+        Ok(legacy_manifests(&home)?.iter().map(|file| file.display().to_string()).collect())
     }
 }
 
@@ -348,6 +354,13 @@ fn checked(result: Result<(), String>, name: &'static str, ok: &str) -> (Check, 
     }
 }
 
+fn setup_lock(base: &Path) -> Result<files::Locked, String> {
+    let path = base.join("setup.lock");
+    safe(&path)?;
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).map_err(|e| format!("setup.lock を開けません: {e}"))?;
+    files::Locked::take(file).map_err(io)?.ok_or_else(|| "別の Browser Bridge 設定・確認が進行中です。終了後に再実行してください".into())
+}
+
 fn diagnose_read(cmd: &str, c: &Cpt, config: &Path, exe: &Path) -> Result<Diagnosis, String> {
     let base = config.join("browser-bridge");
     let extension = base.join("extension");
@@ -356,7 +369,9 @@ fn diagnose_read(cmd: &str, c: &Cpt, config: &Path, exe: &Path) -> Result<Diagno
     for p in [config, &base, exe, &config.join("secrets"), &config.join("secrets/self"), &mailbox, &host] {
         safe(p)?;
     }
-    safe(&base.join("setup.lock"))?;
+    // Keep the snapshot stable through the reply. A missing base may appear
+    // during diagnosis, but this unlocked pass must never send a challenge.
+    let guard = base.try_exists().map_err(io)?.then(|| setup_lock(&base)).transpose()?;
 
     let mut checks = Vec::new();
     let (inbox, settings_ok) = match settings(c, exe, false) {
@@ -423,19 +438,10 @@ fn diagnose_read(cmd: &str, c: &Cpt, config: &Path, exe: &Path) -> Result<Diagno
     let setup_ready = settings_ok && registrations_ok && launcher_ok && deploy_ok && inbox_ok;
     if !setup_ready {
         checks.push(Check::skipped("extension-connection", "前提の確認が済んでいないため拡張への問い合わせはしません"));
+    } else if guard.is_none() {
+        checks.push(Check::problem("extension-connection", "診断中に設定が作成されました。再実行してください"));
     } else {
-        let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(base.join("setup.lock"));
-        match lock {
-            Err(e) => checks.push(Check::problem("extension-connection", format!("setup.lock を開けません: {e}"))),
-            Ok(file) => match files::Locked::take(file) {
-                Err(e) => checks.push(Check::problem("extension-connection", format!("setup.lock を確保できません: {e}"))),
-                Ok(None) => checks.push(Check::problem("extension-connection", "別の Browser Bridge 設定・確認が進行中です")),
-                Ok(Some(_guard)) => match probe(&mailbox, Duration::from_secs(5)) {
-                    Ok(()) => checks.push(Check::ok("extension-connection", "拡張との双方向通信を確認しました")),
-                    Err(e) => checks.push(Check::problem("extension-connection", e)),
-                },
-            },
-        }
+        checks.push(checked(probe(&mailbox, Duration::from_secs(5)), "extension-connection", "拡張との双方向通信を確認しました").0);
     }
 
     let ready = checks.iter().all(|check| check.state != CheckState::Problem);
@@ -492,15 +498,7 @@ pub fn run(cmd: &str) -> Result<(), String> {
     if write {
         bridge::private_dir(&base)?;
     }
-    safe(&base.join("setup.lock"))?;
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(base.join("setup.lock"))
-        .map_err(|_| "cpt-browser setup を先に実行してください")?;
-    let _guard = files::Locked::take(lock).map_err(io)?.ok_or("別の Browser Bridge 設定・確認が進行中です")?;
+    let _guard = setup_lock(&base)?;
     let host = mailbox.join("host");
     registrations(&host, cmd)?;
     if cmd == "uninstall" {
@@ -617,6 +615,14 @@ exit 2
         assert_eq!(row("extension-connection").state, CheckState::Skipped);
         assert!(!config.join("secrets/self/browser-bridge/setup.challenge").exists(), "an incomplete setup is not probed");
 
+        let base = config.join("browser-bridge");
+        assert!(!base.exists());
+        fs::create_dir(&base).unwrap();
+        let _guard = setup_lock(&base).unwrap();
+        for cmd in ["status", "doctor"] {
+            assert!(diagnose_read(cmd, &c, &config, &cpt).unwrap_err().contains("進行中"));
+        }
+
         let report = render_report("status", &diagnosis.checks, diagnosis.ready);
         for text in ["cpt/self", "native-host", "extension-files", "cpt-acceptance", "cpt-browser setup", "cpt ext status"] {
             assert!(report.contains(text), "{text} not in {report}");
@@ -636,8 +642,14 @@ exit 2
         let legacy = dirs[0].join(format!("{LEGACY_HOST_NAME}.json"));
         fs::create_dir_all(dirs[0].as_path()).unwrap();
         fs::write(&legacy, "{}").unwrap();
-        assert_eq!(legacy_manifests(t.path()), vec![legacy.clone()]);
+        let edge = dirs.iter().find(|dir| dir.parent().is_some_and(|p| p.ends_with("Microsoft Edge") || p.ends_with("microsoft-edge"))).unwrap();
+        fs::create_dir_all(edge).unwrap();
+        let edge_file = edge.join(format!("{LEGACY_HOST_NAME}.json"));
+        fs::write(&edge_file, "{}").unwrap();
+        assert_eq!(legacy_manifests(t.path()).unwrap(), vec![legacy.clone(), edge_file]);
         assert!(legacy.is_file(), "detection never removes the legacy registration");
+        fs::create_dir_all(dirs[2].join(format!("{LEGACY_HOST_NAME}.json"))).unwrap();
+        assert!(legacy_manifests(t.path()).is_err());
     }
 
     #[test]
