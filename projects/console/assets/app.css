@@ -340,6 +340,7 @@ input.color { width: 48px; height: 32px; padding: 0; border: 1px solid var(--kb-
 .key-card h1 { margin: 0; font-size: 1.3em; font-family: var(--kb-ui-font-heading, var(--font)); }
 .key-why { margin: 0; color: var(--muted); line-height: 1.6; }
 .key-steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 6px; line-height: 1.6; }
+.key-steps a { color: var(--accent); }
 .key-paste-label { margin: 6px 0 0; font-size: .88em; color: var(--muted); }
 .key-row { margin: 0; flex-wrap: nowrap; }
 .key-input { flex: 1; min-width: 0; padding: 7px 10px; border: 1px solid var(--kb-ui-border-strong); border-radius: var(--kb-ui-radius-sm, 6px); background: var(--bg); font-family: var(--mono); font-size: .85em; }
