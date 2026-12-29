@@ -12,6 +12,7 @@
 //! Every step is a line in the audit log of the managed tree, so the hash chain covers the
 //! work history too. Works belong to one compartment and are seen only from it.
 
+pub mod input;
 pub mod transfer;
 use crate::audit;
 use crate::label::CompartmentId;
@@ -21,7 +22,9 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use cpt_work::work::{more_rounds_refused, reply_of, verdict_of, Criterion, Evidence, FromRecipe, Said, SourceReference, Standing, Status, Verdict};
+pub use cpt_work::work::{
+    more_rounds_refused, reply_of, verdict_of, Criterion, Evidence, FromRecipe, InputState, Said, SourceReference, Standing, Status, Verdict,
+};
 pub type Work = cpt_work::work::Work<CompartmentId>;
 
 /// Who acts: a person at a terminal, or an agent (named by its run).
@@ -230,6 +233,8 @@ fn open_record(
 /// What handing a work to an agent did.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Handed {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_state: Option<InputState>,
     pub role: String,
     pub llm: String,
     pub conversation: Option<String>,
@@ -405,8 +410,12 @@ pub fn fingerprint_artifact(path: &Path) -> Result<(String, u64), String> {
 }
 
 pub(crate) fn fingerprint_with_limit(path: &Path, limit: u64) -> Result<(String, u64), String> {
+    fingerprint_open_file(&open_artifact(path)?, path, limit)
+}
+
+fn fingerprint_open_file(file: &std::fs::File, path: &Path, limit: u64) -> Result<(String, u64), String> {
     use std::io::Read;
-    let mut file = open_artifact(path)?.take(limit.saturating_add(1));
+    let mut file = file.take(limit.saturating_add(1));
     let mut hash = cpt_client::Sha256::new();
     let size = std::io::copy(&mut file, &mut hash).map_err(|e| format!("{}: {e}", path.display()))?;
     if size > limit {
@@ -496,7 +505,11 @@ pub(crate) fn deliver_checked(p: &Place, id: &str, note: &str, by: &str, check: 
     if !gaps.is_empty() {
         return Err(format!("{id} cannot be delivered: {}", gaps.join("; ")));
     }
-    append(&p.root, &p.compartment, id, "deliver", by, json!({ "note": note }))
+    let mut row = json!({ "note": note });
+    if let Some(state) = input::observe(p, &w) {
+        row["input_state"] = json!(state);
+    }
+    append(&p.root, &p.compartment, id, "deliver", by, row)
 }
 
 /// Artifacts without evidence, or changed since.
@@ -591,8 +604,12 @@ pub(crate) fn verdict_locked(p: &Place, id: &str, v: Verdict, note: &str, by: &s
             return Err(format!("cannot accept {id}: {}", gaps.join("; ")));
         }
     }
+    let mut row = json!({ "verdict": v, "note": note });
     let mut out = Vec::new();
     if v == Verdict::Accept {
+        if let Some(state) = input::observe(p, &w) {
+            row["input_state"] = json!(state);
+        }
         for (i, c) in w.criteria.iter().enumerate() {
             if let Criterion::Artifact(path) = c {
                 // The bytes the gaps were checked on: a write since is not accepted with them.
@@ -601,7 +618,8 @@ pub(crate) fn verdict_locked(p: &Place, id: &str, v: Verdict, note: &str, by: &s
             }
         }
     }
-    append(&p.root, &p.compartment, id, "verdict", by, json!({ "verdict": v, "note": note, "out": out }))?;
+    row["out"] = json!(out);
+    append(&p.root, &p.compartment, id, "verdict", by, row)?;
     Ok(out)
 }
 

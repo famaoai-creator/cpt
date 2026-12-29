@@ -659,6 +659,7 @@ fn hand_one(
         Some((o.to_owned(), r.team.clone(), r.steps))
     });
     let mut stopped = false;
+    let input_state = work::input::observe(place, &w);
     let mut h = match orchestrated {
         Some((o, team, steps)) => match crate::orchestrate::run(place, c, state, &w, &o, &team, steps, agent, by) {
             Ok(x) => {
@@ -681,6 +682,7 @@ fn hand_one(
         }
     };
     h.role = role.to_owned();
+    h.input_state = input_state;
     note_limit(&mut h, place, state, policy);
     work::handoff(place, id, &h, by)?;
     // What counts is what is there, even after an error (a timeout after the files were

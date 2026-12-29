@@ -830,6 +830,35 @@ fn questions(src: &Source, a: &Ask) -> Result<Panel, String> {
     Ok(panel(table(cols, rows, a.t("質問はありません", "No questions")), Some(n)))
 }
 
+/// Summarize comparisons supplied by the host. Never open a source in Console.
+pub(crate) fn input_notice(w: &Value, ja: bool) -> Option<String> {
+    let mut warnings = Vec::new();
+    let text = |j: &'static str, e: &'static str| if ja { j } else { e };
+    if w["artifact_conflict"] == true {
+        warnings.push(text("別の作業と成果物の保存先が重複", "Another work targets the same output").to_owned());
+    }
+    let history = &w["input_history"];
+    for (stage, state) in [
+        (text("現在", "Now"), &w["input_state"]),
+        (text("起動前", "Before run"), &history["start"]),
+        (text("提出時", "At delivery"), &history["delivery"]),
+        (text("受理時", "At acceptance"), &history["acceptance"]),
+    ] {
+        let label = match state.as_str() {
+            None | Some("same") => continue,
+            Some("changed") => text("取り込み後に資料が変更", "Input differs from intake"),
+            Some("missing") => text("資料なし", "Input missing"),
+            Some("unchecked") => text("照合上限のため未確認。詳細は work show", "List limit reached. Check work show"),
+            _ => text("資料を照合できません", "Cannot verify input"),
+        };
+        warnings.push(format!("{stage} · {label}"));
+    }
+    if !warnings.is_empty() && w["input_state"] == "same" {
+        warnings.insert(0, text("現在 · 取り込み時と一致", "Now · Matches intake").to_owned());
+    }
+    (!warnings.is_empty()).then(|| warnings.join(" / "))
+}
+
 fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
     let mut args = vec!["work", "list"];
     let compartment = a.compartment().map(str::to_owned);
@@ -847,7 +876,11 @@ fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
             let c = s(&w["compartment"]);
             let id = s(&w["work"]);
             let st = s(&w["status"]);
-            let goal_full = s(&w["goal"]);
+            let mut goal_full = s(&w["goal"]);
+            let notice = input_notice(w, a.ja());
+            if let Some(n) = &notice {
+                goal_full = format!("{n} — {goal_full}");
+            }
             let mut actions = Vec::new();
             if st == "delivered" {
                 actions.push(Action::Review { label: a.t("レビューする", "Review the artifact").into(), compartment: c.clone(), work: id.clone() });
@@ -862,6 +895,8 @@ fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
             actions.push(copy(a.t("ID をコピー", "Copy id"), s(&w["id"])));
             let tone = if !w["last_error"].is_null() {
                 "bad"
+            } else if notice.is_some() {
+                "warn"
             } else {
                 match st.as_str() {
                     "delivered" => "warn",
@@ -876,6 +911,7 @@ fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
                     ("compartment", json!(c)),
                     ("work", json!(id)),
                     ("status", json!(st)),
+                    ("input", json!(notice.as_deref().or_else(|| (w["input_state"] == "same").then(|| a.t("取り込み時と一致", "Matches intake"))))),
                     ("goal", json!(short(&w["goal"], 120))),
                     ("next", w["next"].clone()),
                     ("round", w["round"].clone()),
@@ -892,6 +928,7 @@ fn works(src: &Source, a: &Ask) -> Result<Panel, String> {
         col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("work", "ID", "code"),
         col("status", a.t("状態", "Status"), "badge"),
+        col("input", a.t("資料・保存先", "Input / output"), "text"),
         col("goal", a.t("目的", "Goal"), "text"),
         col("next", a.t("次", "Next"), "text"),
         col("round", a.t("回", "Round"), "number"),
@@ -1819,4 +1856,17 @@ fn summary(src: &Source, a: &Ask) -> Result<Panel, String> {
         tile(a.t("承認待ちの設定変更", "Settings to accept"), "extensions", &[], "bad", a.go(&["extensions"], a.t("統制へ", "Controls"))),
     ];
     Ok(panel(View::Tiles { tiles }, None))
+}
+
+#[test]
+fn input_warning_keeps_the_observed_stage_and_conflict_visible_after_restore() {
+    let w = json!({"input_state":"same","input_history":{"start":"changed","delivery":"missing","acceptance":"unknown"},"artifact_conflict":true});
+    let notice = input_notice(&w, true).unwrap();
+    for msg in ["保存先が重複", "起動前", "提出時", "受理時", "資料を照合できません"] {
+        assert!(notice.contains(msg), "{notice}");
+    }
+    assert!(notice.contains("現在 · 取り込み時と一致"));
+    assert!(input_notice(&json!({"input_state":"unchecked"}), false).unwrap().contains("work show"));
+    assert!(input_notice(&json!({"input_state":"same"}), true).is_none());
+    assert!(input_notice(&json!({}), false).is_none());
 }

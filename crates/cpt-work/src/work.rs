@@ -80,6 +80,16 @@ pub struct Checkpoint {
     pub depends_on: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InputState {
+    Same,
+    Changed,
+    Missing,
+    Unknown,
+    Unchecked,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Work<C> {
     pub id: String,
@@ -88,6 +98,9 @@ pub struct Work<C> {
     #[serde(skip)]
     opened_seq: u64,
     pub opened_sha256: String,
+    /// Most recent observation per stage, not a guarantee about what an agent read.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub input_history: BTreeMap<&'static str, InputState>,
     /// The delivery or retraction being reviewed, even if the same bytes are delivered again.
     #[serde(skip)]
     pub delivery_hash: Option<String>,
@@ -341,6 +354,7 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                     id.clone(),
                     Work {
                         id,
+                        input_history: BTreeMap::new(),
                         opened_seq: l["seq"].as_u64().ok_or("work event has no sequence")?,
                         delivery_hash: None,
                         opened_sha256: l["hash"].as_str().ok_or("work event has no hash")?.to_owned(),
@@ -402,6 +416,19 @@ pub fn fold<C: Clone + std::fmt::Display>(compartment: &C, events: impl IntoIter
                 // Whether an agent may still be started for it by itself: a recipe's work
                 // with a round left.
                 let goes = |w: &Work<C>| w.from.as_ref().is_some_and(|f| (f.run.is_some() || f.orchestrate.is_some()) && w.handoffs < f.rounds);
+                let stage = match ev {
+                    "handoff" => Some("start"),
+                    "deliver" => Some("delivery"),
+                    "verdict" if l["verdict"] == "accept" => Some("acceptance"),
+                    _ => None,
+                };
+                if let Some(stage) = stage {
+                    if let Some(state) = l.get("input_state") {
+                        w.input_history.insert(stage, serde_json::from_value(state.clone()).unwrap_or(InputState::Unknown));
+                    } else {
+                        w.input_history.remove(stage);
+                    }
+                }
                 let limited = l["limited_until"].as_str().map(str::to_owned);
                 match ev {
                     "checkpoint" => w.checkpoint = Some(serde_json::from_value(l["checkpoint"].clone()).map_err(|e| e.to_string())?),

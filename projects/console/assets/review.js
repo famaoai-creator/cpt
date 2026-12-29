@@ -399,6 +399,7 @@ export async function openReview(E, c, w) {
     root.replaceChildren(...[
       metaHeader,
       goalBanner,
+      v.input_notice ? E.callout("warning", v.input_notice) : null,
       v.can_save ? E.kb("ui:text", { text: R.hint, variant: "caption" }) : E.callout("info", R.viewOnly),
       postSaveBanner,
       stickyBar,
