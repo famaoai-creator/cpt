@@ -77,6 +77,16 @@ enum JobState {
     Cancelled,
 }
 
+impl JobState {
+    // finish_delegate may still be computing when a poll or cancel marks
+    // the job cancelled. Publish only under the same mutex as cancellation.
+    fn publish(&mut self, result: Self) {
+        if matches!(self, Self::Running) {
+            *self = result;
+        }
+    }
+}
+
 struct Job {
     grant_id: String,
     compartment: CompartmentId,
@@ -481,7 +491,7 @@ impl ExternalServer {
                     }
                 };
                 let mut guard = worker_state.0.lock().unwrap_or_else(|e| e.into_inner());
-                *guard = next;
+                guard.publish(next);
                 worker_state.1.notify_all();
             })
             .map_err(|e| format!("cannot start delegate worker thread: {e}"))?;
@@ -606,5 +616,22 @@ impl ExternalServer {
         };
         let _ = self.audit(live, "delegate", "delegate", true, None, json!({ "job": id, "status": status }));
         Ok(pretty(&json!({ "job": id, "status": status })))
+    }
+}
+
+#[cfg(test)]
+mod publication_tests {
+    use super::*;
+
+    #[test]
+    fn late_worker_cannot_resurrect_cancelled_job() {
+        for next in [JobState::Completed(Value::Null), JobState::Failed("failed".into()), JobState::Cancelled] {
+            let mut job = JobState::Cancelled;
+            job.publish(next.clone());
+            assert!(matches!(job, JobState::Cancelled));
+            let mut running = JobState::Running;
+            running.publish(next.clone());
+            assert_eq!(std::mem::discriminant(&running), std::mem::discriminant(&next));
+        }
     }
 }

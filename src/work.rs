@@ -536,6 +536,33 @@ pub(crate) fn indexed_artifact_gaps(w: &Work) -> Vec<(usize, String)> {
 
 /// Record the reviewer's result for a check (its output) or a question (the answer).
 pub fn check_result(p: &Place, id: &str, criterion: usize, ok: bool, output: &str, by: &str) -> Result<(), String> {
+    let seen = get(p, id)?;
+    review_result(p, &seen, criterion, ok, output, by)
+}
+
+// A reviewer may spend minutes answering or running a check. Do not hold
+// the lock across that interaction. Bind each write to the displayed delivery.
+fn review_lock(p: &Place, seen: &Work) -> Result<(crate::platform::Locked, Work), String> {
+    let guard = lock_acceptance(p, &seen.id)?;
+    let current = get(p, &seen.id)?;
+    if seen.status != Status::Delivered
+        || current.status != Status::Delivered
+        || seen.compartment != p.compartment
+        || seen.opened_sha256 != current.opened_sha256
+        || seen.delivery_hash.is_none()
+        || current.delivery_hash != seen.delivery_hash
+    {
+        return Err("delivery changed or unavailable; refresh the work before reviewing".into());
+    }
+    Ok((guard, current))
+}
+
+pub fn review_result(p: &Place, seen: &Work, criterion: usize, ok: bool, output: &str, by: &str) -> Result<(), String> {
+    let (_guard, current) = review_lock(p, seen)?;
+    if !matches!(current.criteria.get(criterion), Some(Criterion::Check(_) | Criterion::Ask(_))) {
+        return Err("review requires a check or question".into());
+    }
+    let id = &seen.id;
     let ev = Evidence { ok, sha256: Some(audit::sha256_hex(output.as_bytes())), detail: output.chars().take(2000).collect() };
     append(&p.root, &p.compartment, id, "evidence", by, json!({ "criterion": criterion, "result": ev }))
 }
@@ -592,8 +619,17 @@ pub fn verdict(p: &Place, id: &str, v: Verdict, note: &str, by: &str) -> Result<
     verdict_locked(p, id, v, note, by, &acceptance)
 }
 
+pub fn review_verdict(p: &Place, seen: &Work, v: Verdict, note: &str, by: &str) -> Result<Vec<PathBuf>, String> {
+    let (guard, current) = review_lock(p, seen)?;
+    verdict_current(p, current, v, note, by, &guard)
+}
+
 pub(crate) fn verdict_locked(p: &Place, id: &str, v: Verdict, note: &str, by: &str, _acceptance: &crate::platform::Locked) -> Result<Vec<PathBuf>, String> {
-    let w = get(p, id)?;
+    verdict_current(p, get(p, id)?, v, note, by, _acceptance)
+}
+
+fn verdict_current(p: &Place, w: Work, v: Verdict, note: &str, by: &str, _acceptance: &crate::platform::Locked) -> Result<Vec<PathBuf>, String> {
+    let id = &w.id;
     if w.status != Status::Delivered {
         return Err(format!("{id} is {:?}; only delivered work gets a verdict", w.status).to_lowercase());
     }

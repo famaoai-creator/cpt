@@ -410,17 +410,17 @@ pub(crate) fn review_given(p: &cpt::work::Place, id: &str, flags: &[&str], env_s
         Some("reject") => Verdict::Reject,
         _ => return Err("--verdict accept, rework or reject".into()),
     };
-    let w = work::show(p, id)?;
+    let w = &work::show(p, id)?;
     if w.status != Status::Delivered {
         return Err(format!("{id} is {:?}; only delivered work is reviewed", w.status).into());
     }
     for (i, yes) in answers {
         match w.criteria.get(i) {
-            Some(Criterion::Ask(_)) => work::check_result(p, id, i, yes, &format!("answer: {}", if yes { "y" } else { "n" }), &by)?,
+            Some(Criterion::Ask(_)) => work::review_result(p, w, i, yes, &format!("answer: {}", if yes { "y" } else { "n" }), &by)?,
             _ => return Err(format!("--answer {i}: criterion {i} is not a question").into()),
         }
     }
-    let out = work::verdict(p, id, v, &note, &by)?;
+    let out = work::review_verdict(p, w, v, &note, &by)?;
     let what = match v {
         Verdict::Accept => "accept",
         Verdict::Rework => "rework",
@@ -543,13 +543,13 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
                     }?;
                     let text = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
                     eprintln!("{}      -> {}", text, if o.status.success() { "passed" } else { "failed" });
-                    work::check_result(p, id, i, o.status.success(), &text, &by)?;
+                    work::review_result(p, w, i, o.status.success(), &text, &by)?;
                 }
             }
             Criterion::Ask(q) => {
                 eprintln!("[{i}] question: {}", cpt::name::shown(q).replace('\n', "\n      | "));
                 let a = ask("      satisfied? [y/N] ")?;
-                work::check_result(p, id, i, a == "y", &format!("answer: {a}"), &by)?;
+                work::review_result(p, w, i, a == "y", &format!("answer: {a}"), &by)?;
             }
         }
     }
@@ -566,7 +566,7 @@ pub(crate) fn review(p: &cpt::work::Place, id: &str, env_session: Option<&str>) 
         }
     };
     let note = ask("note: ")?;
-    let out = work::verdict(p, id, v, &note, &by)?;
+    let out = work::review_verdict(p, w, v, &note, &by)?;
     // What a rule in the shadow would have decided is now agreed with, or not.
     if let Some(state) = state_dir() {
         let what = match v {

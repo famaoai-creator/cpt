@@ -599,3 +599,37 @@ fn concurrent_revocations_end_the_grant_once() {
     let log = fs::read_to_string(cpt::audit::log_path(&t.root)).unwrap();
     assert_eq!(log.matches("console-revoke").count(), 1);
 }
+
+#[test]
+fn a_live_grant_cannot_outvote_session_evidence_and_recovers_after_exit() {
+    let t = tree();
+    let pid = std::process::id();
+    let c = cpt::CompartmentId::new("company-a").unwrap();
+    plant(&t, "g-99", pid, 3600);
+    let token = format!("g-99.{SECRET}");
+    let admitted = || {
+        let output = cpt(&t, &["console", "list"], Some(&token));
+        output.status.success() && serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()["this"] == true
+    };
+    assert!(admitted());
+    cpt::life::start(&t.root, &c, "r-test", "test", pid).unwrap();
+    cpt::life::record_active_launch(&t.state, &t.root, "r-test", pid, None).unwrap();
+    assert!(!admitted());
+    cpt::life::end(&t.root, "r-test", "hook").unwrap();
+    assert!(!admitted(), "early end leaves a live marker");
+    let path = t.state.join("active-launches/r-test.json");
+    fs::write(&path, b"{").unwrap();
+    assert!(!admitted(), "unreadable session evidence");
+    // A mismatched start identifies a different process now using that pid.
+    cpt::life::record_active_launch(&t.state, &t.root, "r-test", pid, Some("old-start")).unwrap();
+    if cpt::life::process_started(pid).is_some() {
+        assert!(admitted());
+        assert!(!path.exists());
+    } else {
+        assert!(!admitted());
+        cpt::life::clear_active_launch(&t.state, "r-test");
+    }
+    assert!(cpt::console::revoke(Some(&t.root), &t.state, "g-99", "person:test").unwrap());
+    assert!(!admitted());
+    cpt::audit::verify(&t.root).unwrap();
+}
