@@ -474,6 +474,10 @@ body.gadget { display: flex; flex-direction: column; gap: 10px; padding: 12px; m
 .gadget-words { margin: 0; font-weight: 600; }
 .gadget-comp { font-size: .82em; color: var(--muted); }
 .gadget-acts, .gadget-tasks { display: flex; flex-wrap: wrap; gap: 6px; }
+.gadget-how { display: flex; align-items: center; gap: 8px; font-size: .85em; color: var(--muted); margin-bottom: 8px; }
+.gadget-how span { flex: 1; }
+.gadget-how .kb-btn { flex: none; }
+.gadget-how[data-practice] { color: var(--info); font-weight: 600; }
 .gadget-note:empty { display: none; }
 .gadget-note { font-size: .88em; color: var(--muted); }
 .gadget-note[data-tone="bad"] { color: var(--bad); }

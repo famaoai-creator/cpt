@@ -11,6 +11,9 @@ const W = {
   ja: {
     title: "cpt 小窓", waiting: (n) => `${n} 件の判断が待っています`, holds: (n) => `${n} 件を止めています`, running: (n) => `${n} 件が動いています`,
     quiet: "待っているものはありません", stale: "つながっていません。Console を確かめてください", paused: "自動更新を止めています",
+    how: "内容を読んで答えを選びます。「決定して次へ」が出る件は、それを押すと確定します。",
+    practice: "練習する", practiceOn: "練習中です。何を押しても、どこにも送りません。", practiceEnd: "練習を終える", practiceDone: "練習はここまでです",
+    sample: { category: "練習", title: "見積書を取引先に送ってよいですか", why: "社外に出すものは、人が確かめます", impact: "「はい」なら送り、「いいえ」なら送らずに残します" },
     decide: "判断する", fold: "たたむ", ask: "頼む", tasks: "よくある仕事", noTasks: "一覧がありません", reading: "読んでいます…", more: (n) => `ほか ${n} 件は「頼む」から`, secrets: "認証情報", home: "Console を開く",
     plain: "このブラウザでは、ほかの画面の手前に固定できません（Chrome か Edge なら固定できます）", blocked: "小窓を開けませんでした。ポップアップを許可してください",
     cancel: "やめる", helper: "案内役", shown: "表示中の区画",
@@ -18,6 +21,9 @@ const W = {
   en: {
     title: "cpt gadget", waiting: (n) => `${n} waiting for your decision`, holds: (n) => `${n} on hold`, running: (n) => `${n} running`,
     quiet: "Nothing is waiting", stale: "Not connected: check the console", paused: "Updates are paused",
+    how: "Read it and choose an answer. Where there is “Confirm & next”, pressing that settles it.",
+    practice: "Practice", practiceOn: "Practice: nothing you press is sent anywhere.", practiceEnd: "End practice", practiceDone: "That was the practice",
+    sample: { category: "Practice", title: "May the quote go to the client?", why: "What leaves the company is checked by a person", impact: "Yes sends it, no keeps it here" },
     decide: "Decide", fold: "Fold", ask: "Ask", tasks: "Common tasks", noTasks: "No list", reading: "Reading…", more: (n) => `${n} more: use Ask`, secrets: "Credentials", home: "Open the console",
     plain: "This browser cannot keep it in front of other windows (Chrome and Edge can)", blocked: "The window was not opened: allow pop-ups",
     cancel: "Cancel", helper: "Helper", shown: "Compartment shown",
@@ -82,6 +88,16 @@ function build(E, L, win) {
   const face = E.h("div", { class: "gadget-face", role: "img", "aria-label": L.helper, text: "🐬" });
   const decide = E.btn(L.decide, "primary", () => unfold(!board));
   const place = E.h("div", { class: "gadget-board", hidden: true });
+  // The same controls on a made-up question: nothing of it reaches the console.
+  const rehearsal = () => {
+    let left = [{ id: "practice", category_label: L.sample.category, tone: "info", title: L.sample.title,
+      brief: { summary: L.sample.title, why: L.sample.why, impact: L.sample.impact }, actions: [{ kind: "answer", label: L.practice, options: ["yes", "no"] }] }];
+    const nothing = { value: () => {} };
+    return triageBoard(Object.create(G, {
+      api: { value: async (method) => { if (method === "GET") return { person: true, items: left }; left = []; return { done: L.practiceDone }; } },
+      refreshAll: nothing, loadPulse: nothing, reload: nothing, doAction: nothing, openReview: nothing,
+    }));
+  };
   const shelf = E.h("div", { class: "gadget-tasks", hidden: true });
   let board = null;
 
@@ -92,10 +108,13 @@ function build(E, L, win) {
     const want = frame + (board || !shelf.hidden ? UNFOLDED : SIZE.height);
     try { win.resizeTo(win.outerWidth, Math.min(want, most)); } catch { /* it scrolls */ }
   };
-  const unfold = (on) => {
-    board = on ? triageBoard(G) : null;
+  const unfold = (on, practice = false) => {
+    board = !on ? null : practice ? rehearsal() : triageBoard(G);
     place.hidden = !on;
-    place.replaceChildren(...(on ? [board.el] : []));
+    place.replaceChildren(...(on ? [
+      E.h("div", { class: "gadget-how", "data-practice": practice ? "" : undefined }, E.h("span", { text: practice ? L.practiceOn : L.how }),
+        E.btn(practice ? L.practiceEnd : L.practice, "ghost", () => unfold(true, !practice), { small: true })),
+      board.el] : []));
     if (on) { shelf.hidden = true; board.load(); }
     fit();
     show();
@@ -124,8 +143,10 @@ function build(E, L, win) {
     shown.textContent = E.S.compartment || "";
     shown.title = L.shown;
     shown.hidden = !E.S.compartment;
-    decide.textContent = board ? L.fold : L.decide;
-    decide.hidden = !board && !p?.waiting;
+    // Always there, so that it is found before anything waits.
+    decide.textContent = board ? L.fold : p?.waiting ? `${L.decide} (${p.waiting})` : L.decide;
+    decide.classList.toggle("kb-btn--primary", !!board || !!p?.waiting);
+    decide.classList.toggle("kb-btn--secondary", !board && !p?.waiting);
     // The look the person chose, as the page has it now.
     for (const k of Object.keys(doc.documentElement.dataset)) delete doc.documentElement.dataset[k];
     Object.assign(doc.documentElement.dataset, document.documentElement.dataset);
