@@ -49,6 +49,17 @@ Check `do_plan.handoffs` in both directions and `handoff_chains` for two success
 - Check `succeeded`, `outcome`, `answer_withheld` and `next_action.kind`. A completed request can have an unknown outcome. Never repeat it to find out. Inspect the target and settle the existing action. Track deferred actions by `act`. Session writes cannot be queued.
 - Verify the result by observation and use `connector_close` with the session id when finished. Re-observe after expiry or disconnect. Keep durable evidence in Work instead of relying on temporary element references.
 
+### Browser and GUI connector choice
+
+| Target | Use | Avoid |
+|---|---|---|
+| Web work in a compartment-owned browser profile | `browser_*` tools from the `browser` connector (`cpt-browser`) | Generic screen control |
+| The person's everyday signed-in browser | `bridge_*` tools from `browser-bridge` (self only; one site per control session) | Reading or copying the person's browser profile |
+| Native desktop application windows | A scoped GUI connector such as `cpt-gui`, locked to one PID | Browser automation through OS key or mouse events |
+| Text input in Chromium/Electron | `browser_type` or `bridge_step` with `fill_ref` | `cpt-gui` text input |
+
+`cpt-gui` is the wrong layer for browser form input: browser commit cannot always be proven, and text insertion may go through OS events or an IME, so partial text can be delivered. Use browser connectors for web forms. If the needed connector is not listed in scope, do not improvise with generic computer control: delegate the task or hand the person the setup command.
+
 ## 2. Choose Bridge 2 (Direct Tools) vs. Bridge 1 (`delegate` / `do_plan`)
 
 | Situation | Action |
