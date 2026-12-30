@@ -194,3 +194,52 @@ fn an_adapter_panic_is_a_refusal_not_a_crash() {
 
 #[path = "support/hook.rs"]
 mod test_hook;
+
+/// A path written as a URL (`file:///x`) names a file outside the session's folder to an
+/// agent that opens URLs, and a file inside it to a check that joins it to the folder: every
+/// agent's call is refused, whoever opens it how.
+#[test]
+fn a_path_written_as_a_url_is_refused_for_every_agent() {
+    let t = tree::Tree::new();
+    t.write("a/.label.toml", "compartment = \"a\"\n").write("a/x.txt", "A's");
+    t.write("b/.label.toml", "compartment = \"b\"\n").write("b/in.txt", "B's").write("b/note:1.txt", "B's");
+    let cwd = t.root.join("b");
+    let env = HookEnv { session: Some("b"), root: Some(&t.root), ..HookEnv::default() };
+    let call = |agent: &str, tool: &str, input: serde_json::Value| {
+        let payload = if agent == "agy" {
+            json!({ "hookEventName": "PreToolUse", "cwd": cwd, "conversationId": "c", "toolCall": { "name": tool, "args": input } })
+        } else {
+            let event = if agent == "cursor" { "preToolUse" } else { "PreToolUse" };
+            json!({ "hook_event_name": event, "cwd": cwd, "session_id": "c", "tool_name": tool, "tool_input": input })
+        };
+        let out = hook::run(by_name(agent).unwrap(), &payload.to_string(), &env, &cwd);
+        format!("{} {}", out.stdout.unwrap_or_default(), out.stderr.unwrap_or_default())
+    };
+    let a = t.root.join("a/x.txt").display().to_string();
+    let urls =
+        [format!("file://{a}"), format!("file:{a}"), format!("FILE://{a}"), format!(" file://{a}"), "file:x.txt".to_owned(), format!("vscode-remote://h{a}")];
+    let key = |agent: &str| match agent {
+        "agy" => "AbsolutePath",
+        "claude" | "devin" => "file_path",
+        _ => "path",
+    };
+    for (agent, tool) in
+        [("claude", "Read"), ("claude", "Write"), ("devin", "read"), ("grok", "Read"), ("grok", "StrReplace"), ("cursor", "Read"), ("agy", "view_file")]
+    {
+        for url in &urls {
+            let said = call(agent, tool, json!({ key(agent): url }));
+            assert!(said.contains("is a URL, not a path"), "{agent} {tool} {url}: {said}");
+        }
+        // A name with a colon in it is a file's.
+        for own in ["in.txt", "note:1.txt"] {
+            let said = call(agent, tool, json!({ key(agent): own }));
+            assert!(!said.contains("is a URL"), "{agent} {tool} {own}: {said}");
+        }
+    }
+    let said = call("codex", "apply_patch", json!({ "command": format!("*** Begin Patch\n*** Add File: file://{a}\n+x\n*** End Patch") }));
+    assert!(said.contains("is a URL, not a path"), "codex: {said}");
+    // The folder a search starts in, too.
+    let said = call("grok", "Grep", json!({ "pattern": "x", "path": format!("file://{}", t.root.join("a").display()) }));
+    assert!(said.contains("is a URL, not a path"), "{said}");
+    assert_eq!(call("grok", "Read", json!({ "path": "in.txt" })).trim(), "", "its own file is read");
+}

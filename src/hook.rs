@@ -543,6 +543,18 @@ fn reach_summary(reach: &Reach, cwd: &Path) -> Value {
     }
 }
 
+/// Whether `p` is a URL (`file:///x`). An agent may open the path a URL names; joined to the
+/// session's folder, as a relative path is, it would be judged as a file inside it. One
+/// letter before the colon is a Windows drive.
+fn written_as_url(p: &Path) -> bool {
+    let p = p.to_string_lossy();
+    let Some((scheme, rest)) = p.trim_start().split_once(':') else { return false };
+    scheme.len() > 1
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+        && (rest.starts_with(['/', '\\']) || scheme.eq_ignore_ascii_case("file"))
+}
+
 /// The compartment's rules for one tool call. `Ok(Some(reason))` means deny.
 fn tool_call(
     reach: &Reach,
@@ -560,6 +572,9 @@ fn tool_call(
             let tilde = |p: &Path| p.components().next().is_some_and(|c| c.as_os_str().to_string_lossy().starts_with('~'));
             if let Some((_, p)) = files.iter().find(|(_, p)| tilde(p)) {
                 return Ok(Some(format!("{} starts with ~; give the path in full (absolute, or relative to your folder)", p.display())));
+            }
+            if let Some((_, p)) = files.iter().find(|(_, p)| written_as_url(p)) {
+                return Ok(Some(format!("{} is a URL, not a path; give the path itself (absolute, or relative to your folder)", p.display())));
             }
             files.iter().map(|(a, p)| (*a, cwd.join(p))).collect()
         }

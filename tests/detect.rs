@@ -87,12 +87,13 @@ fn the_programs_looked_for_and_the_variables_left_out_are_the_adapters() {
         "CODEIUM_",
         "CURSOR_",
         "AGY_",
+        "GROK_",
     ];
     let mut now = inherited.clone();
     now.sort();
     let mut was: Vec<String> = was.map(String::from).to_vec();
     was.sort();
-    assert_eq!(now, was, "the same variables as when core listed them");
+    assert_eq!(now, was, "the same variables as when core listed them, and Grok Build's");
     assert!(!inherited.iter().any(|p| "PATH".starts_with(p.as_str()) || "HOME".starts_with(p.as_str())));
 }
 
