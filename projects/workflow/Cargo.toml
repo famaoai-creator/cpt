@@ -5,7 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
-cpt-client = { path = "../../crates/cpt-client" }
+cpt-client = { path = "../../crates/cpt-client", features = ["extension-contracts"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"

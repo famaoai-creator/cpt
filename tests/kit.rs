@@ -465,7 +465,7 @@ fn a_session_cannot_read_another_compartments_definitions_through_kit_status() {
 #[test]
 fn kit_status_takes_a_kit_name_not_a_path() {
     let tmp = tempfile::tempdir().unwrap();
-    let err = cpt::kit::status(tmp.path(), &tmp.path().join("config"), "../outside", None).unwrap_err();
+    let err = cpt::kit::status(tmp.path(), &tmp.path().join("config"), None, "../outside", None).unwrap_err();
     assert!(err.contains("not a kit name"), "{err}");
 }
 
@@ -1101,4 +1101,160 @@ fn a_drift_where_upstream_moved_too_is_a_real_three_way_merge() {
     assert_eq!(gh["action"], "drift");
     assert_eq!(gh["merge"], true, "{gh:?}");
     assert!(v["next"].as_str().unwrap().contains("merge what upstream moved"), "{v}");
+}
+
+const KIT3: &str = r#"schema = "cpt.kit/3"
+name = "flags"
+version = 1
+
+[uses.coverage]
+contract = "cpt.read-work/1"
+need = "required"
+why = "corrections as flags"
+
+[uses.extra]
+contract = "cpt.extra/1"
+need = "optional"
+"#;
+
+#[test]
+fn a_kit_3_says_what_its_programs_use_and_a_bad_or_older_one_is_refused() {
+    let t = T::new();
+    let (ok, v, all) = t.cpt(&["kit", "check", &t.kit2(KIT3)], None);
+    assert!(ok && v["uses"][0]["contract"] == "cpt.read-work/1" && v["uses"][0]["need"] == "required" && v["uses"][1]["use"] == "extra", "{all}");
+    for (bad, says) in [
+        (KIT3.replace("cpt.kit/3", "cpt.kit/2"), "[uses] is cpt.kit/3"),
+        (KIT3.replace("cpt.read-work/1", "voice"), "is not a contract"),
+        (KIT3.replace("need = \"optional\"", "need = \"optional\"\nprovider = \"voice\""), "unknown field"),
+        (KIT3.replace("uses.extra", "uses.Extra"), "use"),
+        (KIT3.replace("corrections as flags", "two\\nlines"), "one line"),
+        (KIT3.replace("\"flags\"", "\"flags.v2\""), "kit with [uses]"),
+        (format!("{KIT3}{}", (0..40).map(|i| format!("[uses.u{i}]\ncontract = \"cpt.t/1\"\nneed = \"optional\"\n")).collect::<String>()), "at most 32"),
+    ] {
+        let (ok, _, all) = t.cpt(&["kit", "check", &t.kit2(&bad)], None);
+        assert!(!ok && all.contains(says), "{says}: {all}");
+    }
+}
+
+#[test]
+fn a_kits_uses_are_shown_and_only_the_persons_file_lets_them() {
+    let t = T::new();
+    let (ok, v, all) = t.cpt(&["kit", "install", &t.kit2(KIT3)], None);
+    assert!(ok && v["next"].as_str().unwrap().contains("ext/flags.toml"), "{all}");
+    let file = t.config.join("ext/flags.toml");
+    let accept = || cpt::ext::accept(None, &t.config, &t.state, "test").unwrap();
+    let status = || t.cpt(&["kit", "status", "flags", "--compartment", "company-b"], None);
+    accept();
+
+    // Without a compartment it is not known; with one, it is not let yet, and nobody provides it.
+    let (ok, v, all) = t.cpt(&["kit", "status", "flags"], None);
+    assert!(!ok && v["uses_satisfied"] == false && v["uses"][0]["state"].is_null() && v["uses_hint"].is_string(), "{all}");
+    let (ok, v, all) = status();
+    assert!(!ok && v["ready"] == false && v["missing_uses"] == serde_json::json!(["coverage"]), "{all}");
+    assert!(v["uses"][0]["state"] == "not-declared" && v["uses"][0]["once_declared"] == "absent", "{v}");
+    assert!(v["uses"][0]["fix"].as_str().unwrap().contains("provides cpt.read-work/1"), "{v}");
+    // The definitions are apart: none is missing.
+    assert!(v["requires_satisfied"] == true && v["missing_required"] == serde_json::json!([]), "{v}");
+
+    // Adopting says what to write, and writes nothing.
+    let (ok, v, all) = t.cpt(&["kit", "adopt", "flags", "--compartment", "company-b"], None);
+    assert!(ok && v["uses_satisfied"] == false && !file.exists(), "{all}");
+    assert!(v["next"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().contains("the person adds")), "{v}");
+
+    // What it says, written as it is, is a registration; with a provider and accepted, it is ready.
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, v["uses_request"]["text"].as_str().unwrap()).unwrap();
+    let program = t.base.join("coverage");
+    tree::program(&program, "#!/bin/sh\nexit 0\n");
+    let sha256 = cpt_client::sha256_file(&program).unwrap();
+    let provides = format!("[cpt]\nscopes = [\"company-b\"]\n[cpt.provides.\"cpt.read-work/1\"]\ncommand = ['{}']\nsha256 = '{sha256}'\n", program.display());
+    fs::write(t.config.join("ext/coverage.toml"), provides).unwrap();
+    let (ok, v, all) = status();
+    assert!(!ok && v["uses"][0]["state"] == "not-accepted" && v["uses_request"].is_null(), "{all}");
+    accept();
+    let (ok, v, all) = status();
+    assert!(ok && v["ready"] == true && v["uses"][0]["state"] == "ready" && v["uses"][0]["provider"] == "coverage", "{all}");
+    assert!(v["uses"][0]["command"].is_null() && v["uses"][1]["state"] == "absent", "an optional one may be absent: {v}");
+    // It is what cpt ext resolve answers.
+    let (ok, r, all) = t.cpt(&["ext", "resolve", "flags", "coverage", "--compartment", "company-b"], None);
+    assert!(ok && r["state"] == "ready" && r["provider"] == "coverage", "{all}");
+
+    // A subsequent overview checks the pin again, even when nothing in ext/ changed.
+    let c = &cpt::intake::compartments(&t.root).unwrap()[0];
+    let overview = || cpt::kit::overview(&t.root, &t.config, &t.state, c, true).unwrap();
+    assert_eq!(overview()["kits"][0]["next"], "configured");
+    tree::program(&program, "#!/bin/sh\nexit 1\n");
+    assert_eq!(overview()["kits"][0]["next"], "uses");
+    tree::program(&program, "#!/bin/sh\nexit 0\n");
+
+    // Adding a use to a registration never expands its scopes.
+    let text = fs::read_to_string(&file).unwrap();
+    let limited = "[cpt]\nscopes = ['company-a']\n";
+    fs::write(&file, limited).unwrap();
+    accept();
+    let (ok, preview, all) = status();
+    assert!(!ok && preview["uses"][0]["once_declared"] == "out-of-scope", "{all}");
+    let addition = preview["uses_request"]["text"].as_str().unwrap();
+    assert!(!addition.contains("scopes"));
+    fs::write(&file, format!("{limited}{addition}")).unwrap();
+    accept();
+    let (ok, actual, all) = status();
+    assert!(!ok && actual["uses"][0]["state"] == preview["uses"][0]["once_declared"], "{all}");
+
+    // Changing the contract in place preserves a provider chosen for this compartment.
+    fs::write(
+        &file,
+        text.replace("cpt.read-work/1", "cpt.other/1").replace("[cpt.uses.coverage]", "[cpt.uses.coverage]\nprovider_for = {company-b='missing'}"),
+    )
+    .unwrap();
+    accept();
+    let (ok, v, all) = status();
+    assert!(!ok && v["uses"][0]["state"] == "not-declared" && v["uses"][0]["fix"].as_str().unwrap().contains("uses cpt.other/1"), "{all}");
+    assert_eq!(v["uses"][0]["once_declared"], "absent");
+    assert!(v["uses_request"].is_null(), "a second table of that name would not be TOML: {v}");
+}
+
+#[test]
+#[ignore = "synthetic kit overview benchmark, run with --ignored --nocapture"]
+fn measure_kit_uses() {
+    for (kits, providers) in [(10, 10), (100, 50), (128, 100), (500, 100)] {
+        let t = T::new();
+        let ext = t.config.join("ext");
+        fs::create_dir_all(&ext).unwrap();
+        let program = t.base.join("provider");
+        tree::program(&program, &"x".repeat(1024 * 1024));
+        let hash = cpt_client::sha256_file(&program).unwrap();
+        for i in 0..providers {
+            let contract = if i == 0 { "cpt.read-work/1".into() } else { format!("cpt.other{i}/1") };
+            fs::write(
+                ext.join(format!("p{i}.toml")),
+                format!("[cpt]\nscopes=['*']\n[cpt.provides.'{contract}']\ncommand=['{}']\nsha256='{hash}'\n", program.display()),
+            )
+            .unwrap();
+        }
+        for i in 0..kits {
+            let name = format!("flags{i}");
+            let dir = t.kit2(&KIT3.replace("\"flags\"", &format!("\"{name}\"")));
+            cpt::kit::install(None, &t.config, std::path::Path::new(&dir), "test").unwrap();
+            fs::write(ext.join(format!("{name}.toml")), "[cpt]\nscopes=['*']\n[cpt.uses.coverage]\ncontract='cpt.read-work/1'\nneed='required'\n").unwrap();
+        }
+        cpt::ext::accept(None, &t.config, &t.state, "test").unwrap();
+        let c = &cpt::intake::compartments(&t.root).unwrap()[0];
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let one = cpt::kit::status(&t.root, &t.config, Some(&t.state), "flags0", Some(c)).unwrap();
+            let single = start.elapsed();
+            assert_eq!(one["uses"][0]["state"], "ready", "{one}");
+            let start = std::time::Instant::now();
+            let result = cpt::kit::overview(&t.root, &t.config, &t.state, c, true);
+            times.push((single, start.elapsed()));
+            if kits > 128 {
+                assert!(result.unwrap_err().contains("too many"));
+            } else {
+                assert_eq!(result.unwrap()["kits"].as_array().unwrap().len(), kits);
+            }
+        }
+        eprintln!("{kits} kits, {providers} providers (status, overview) {times:?}");
+    }
 }

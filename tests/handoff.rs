@@ -977,7 +977,7 @@ fn the_person_sees_every_compartments_works_and_what_to_run_next() {
     let items = v["items"].as_array().or(v.as_array()).cloned().unwrap_or_else(|| v["data"].as_array().unwrap().clone());
     let by = |id: &str| items.iter().find(|i| i["id"] == id).unwrap().clone();
     assert_eq!((by("company-b:w1")["stands"].clone(), by("company-b:w2")["stands"].clone()), (json!("delivered"), json!("due")));
-    assert!(by("company-b:w1")["next"].as_str().unwrap().contains("cpt work review w1"));
+    assert!(by("company-b:w1")["next"].as_str().unwrap().contains("cpt work review --compartment company-b w1"));
     assert_eq!((by("company-b:w1")["round"].clone(), by("company-b:w1")["rounds"].clone()), (json!(1), json!(2)));
     let o = cpt(&["work", "list", "--status", "due"]);
     assert!(String::from_utf8_lossy(&o.stdout).contains("company-b:w2") && !String::from_utf8_lossy(&o.stdout).contains("company-b:w1"));

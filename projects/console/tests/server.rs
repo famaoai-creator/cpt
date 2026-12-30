@@ -266,6 +266,9 @@ fn a_compartment_is_made_through_cpt_new_as_the_person() {
     let args = std::fs::read_to_string(&log).unwrap();
     assert_eq!(args.lines().take(8).collect::<Vec<_>>(), ["new", "company-b", "--until", "2027-01-01", "--grace", "3d", "--end", "close"], "{args}");
     assert!(args.lines().skip(8).any(|l| l == "show" || l == "console"), "the console reads its state again: {args}");
+    let (_, v) = call(&c, "POST", "/api/compartments", Some(json!({"name":"self","personal":true})));
+    assert_eq!(v["saved"], true);
+    assert!(std::fs::read_to_string(&log).unwrap().contains("new\nself\n--personal\n"));
 }
 
 #[test]

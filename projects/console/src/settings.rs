@@ -134,6 +134,9 @@ pub fn new_compartment(c: &Console, b: &Value) -> Result<Value, String> {
         return Err("name: the compartment's name".into());
     }
     let mut args = vec!["new".to_owned(), name.to_owned()];
+    if b["personal"] == true {
+        args.push("--personal".to_owned());
+    }
     for (key, flag) in [("until", "--until"), ("grace", "--grace"), ("end", "--end")] {
         let v = b[key].as_str().unwrap_or_default().trim();
         if !v.is_empty() {

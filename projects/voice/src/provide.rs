@@ -10,9 +10,9 @@ use serde_json::{json, Value};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-pub(super) const TRANSCRIBE: &str = "cpt.meeting-transcribe/1";
+pub(super) const TRANSCRIBE: &str = cpt_client::contracts::TRANSCRIBE;
 pub(super) const EXPIRE: &str = "cpt.meeting-transcripts-expire/1";
-pub(super) const DICTATE: &str = "cpt.voice-dictate/1";
+pub(super) const DICTATE: &str = cpt_client::contracts::DICTATE;
 const MAX_REQUEST: u64 = 64 * 1024;
 /// The longest utterance's WAV in base64, and the rest of its request.
 const MAX_DICTATION: u64 = (UTTERANCE_MAX_BYTES as u64).div_ceil(3) * 4 + 4096;

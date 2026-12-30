@@ -35,6 +35,8 @@ use std::path::{Component, Path, PathBuf};
 pub const SCHEMA: &str = "cpt.kit/1";
 /// `cpt.kit/1` with `[requires]`.
 pub const SCHEMA_2: &str = "cpt.kit/2";
+/// `cpt.kit/2` with `[uses]`.
+pub const SCHEMA_3: &str = "cpt.kit/3";
 pub const DIR: &str = "kits";
 mod customize;
 pub mod index;
@@ -48,6 +50,7 @@ pub(crate) use overview::{configured, scoped};
 /// The most definition types a kit may require.
 pub const MAX_REQUIRES: usize = 32;
 pub use cpt_services::uses::{Need, MAX_WHY};
+use cpt_services::uses::{Use, MAX_DECLARED};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -73,9 +76,23 @@ pub struct Kit {
     /// not run them as fact programs.
     #[serde(default)]
     pub programs: Vec<String>,
-    /// `cpt.kit/2` only: the definition types the kit needs in a compartment.
+    /// From `cpt.kit/2` on: the definition types the kit needs in a compartment.
     #[serde(default)]
     pub requires: Option<BTreeMap<String, Requirement>>,
+    /// From `cpt.kit/3` on: the contracts the kit's programs use of other extensions. Shown
+    /// only; what lets them is `[cpt.uses]` in `<config>/ext/<kit>.toml`, which the person writes.
+    #[serde(default)]
+    pub uses: Option<BTreeMap<String, KitUse>>,
+}
+
+/// One `[uses.<name>]`: no provider, which is the person's to name.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KitUse {
+    pub contract: String,
+    pub need: Need,
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 /// One entry of `[requires]`: `"cpt.<type>/<n>" = { need = "required", why = "..." }`.
@@ -87,17 +104,20 @@ pub struct Requirement {
     pub why: Option<String>,
 }
 
-/// `kit.toml`'s text as a kit: a known schema, and `[requires]` (in `cpt.kit/2` only) well
-/// formed.
+/// `kit.toml`'s text as a kit: a known schema, and `[requires]` (from `cpt.kit/2` on) and
+/// `[uses]` (from `cpt.kit/3` on) well formed.
 pub fn parse(text: &str) -> Result<Kit, String> {
     let k: Kit = toml::from_str(text).map_err(|e| format!("kit.toml: {e}"))?;
+    if k.uses.is_some() && matches!(k.schema.as_str(), SCHEMA | SCHEMA_2) {
+        return Err(format!("kit.toml: [uses] is {SCHEMA_3}; this kit says schema = {:?}", k.schema));
+    }
     match k.schema.as_str() {
         SCHEMA => {
             if k.requires.is_some() {
                 return Err(format!("kit.toml: [requires] is {SCHEMA_2}; this kit says schema = {SCHEMA:?}"));
             }
         }
-        SCHEMA_2 => {
+        SCHEMA_2 | SCHEMA_3 => {
             let rs = k.requires.as_ref().map(BTreeMap::len).unwrap_or(0);
             if rs > MAX_REQUIRES {
                 return Err(format!("kit.toml: [requires] lists at most {MAX_REQUIRES} definition types; this one lists {rs}"));
@@ -113,7 +133,18 @@ pub fn parse(text: &str) -> Result<Kit, String> {
                 }
             }
         }
-        other => return Err(format!("kit.toml: schema is {SCHEMA:?} or {SCHEMA_2:?}, not {other:?}")),
+        other => return Err(format!("kit.toml: schema is {SCHEMA:?}, {SCHEMA_2:?} or {SCHEMA_3:?}, not {other:?}")),
+    }
+    let us = k.uses.as_ref().map_or(0, BTreeMap::len);
+    if us > MAX_DECLARED {
+        return Err(format!("kit.toml: [uses] lists at most {MAX_DECLARED}; this one lists {us}"));
+    }
+    if us > 0 {
+        // Its uses are let by ext/<kit>.toml, so the kit's name has to be an extension's.
+        crate::name::check("kit with [uses]", &k.name).map_err(|e| format!("kit.toml: {e}"))?;
+    }
+    for (name, u) in k.uses.iter().flatten() {
+        crate::store::use_ok(name, &u.contract, u.why.as_deref()).map_err(|e| format!("kit.toml: {e}"))?;
     }
     Ok(k)
 }
@@ -121,6 +152,11 @@ pub fn parse(text: &str) -> Result<Kit, String> {
 /// The requirements of `k`, as JSON (empty for a `cpt.kit/1` kit).
 fn requires_json(k: &Kit) -> Value {
     json!(k.requires.iter().flatten().map(|(kind, r)| json!({ "type": kind, "need": r.need, "why": r.why })).collect::<Vec<_>>())
+}
+
+/// The uses of `k`, as JSON (empty before `cpt.kit/3`).
+fn uses_json(k: &Kit) -> Value {
+    json!(k.uses.iter().flatten().map(|(name, u)| json!({ "use": name, "contract": u.contract, "need": u.need, "why": u.why })).collect::<Vec<_>>())
 }
 
 /// What the kit asks the person to grant, as the text of each file.
@@ -306,7 +342,7 @@ pub fn load(dir: &Path) -> Result<(Kit, Value), String> {
         let (files, sha) = crate::skills::fingerprint(&dir.join(f)).map_err(|e| format!("skill {f}: {e}"))?;
         skills.push(json!({ "skill": f, "files": files.len(), "sha256": sha }));
     }
-    let info = json!({ "kit": k.name, "version": k.version, "description": k.description, "processes": processes, "sources": sources, "skills": skills, "programs": programs, "requires": requires_json(&k) });
+    let info = json!({ "kit": k.name, "version": k.version, "description": k.description, "processes": processes, "sources": sources, "skills": skills, "programs": programs, "requires": requires_json(&k), "uses": uses_json(&k) });
     Ok((k, info))
 }
 
@@ -511,11 +547,17 @@ pub fn install(root: Option<&Path>, config: &Path, dir: &Path, by: &str) -> Resu
     }
     // Definitions are each compartment's own: the kit installs none, and its requirements are
     // kept with its manifest; status says per compartment which are there.
-    let next = if k.requires.as_ref().is_some_and(|r| !r.is_empty()) {
+    let mut next = if k.requires.as_ref().is_some_and(|r| !r.is_empty()) {
         format!("cpt ext accept (a person), then adopt the requests and add the definitions it needs to each compartment that uses it (cpt def add): cpt kit status {} --compartment <c>", k.name)
     } else {
         "cpt ext accept (a person), then adopt the requests: cpt kit status".to_owned()
     };
+    if k.uses.as_ref().is_some_and(|u| !u.is_empty()) {
+        next += &format!(
+            "; its programs use other extensions, which the person lets in ext/{0}.toml: cpt kit status {0} --compartment <c> says what to write",
+            k.name
+        );
+    }
     Ok(json!({ "installed": info, "wrote": wrote, "next": next }))
 }
 
@@ -582,7 +624,18 @@ fn missing_rules(have: &toml::Value, want: &toml::Value) -> Option<String> {
     (!missing.is_empty()).then(|| toml::to_string(&toml::Table::from_iter([("rule".to_owned(), toml::Value::Array(missing))])).unwrap_or_default())
 }
 
-pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate::intake::Compartment>) -> Result<Value, String> {
+/// `state` is where what the person accepted is kept: asked only for a kit with `[uses]`.
+pub fn status(root: &Path, config: &Path, state: Option<&Path>, name: &str, compartment: Option<&crate::intake::Compartment>) -> Result<Value, String> {
+    status_with(root, config, &mut crate::ext::uses::Inspection::new(state), name, compartment)
+}
+
+fn status_with(
+    root: &Path,
+    config: &Path,
+    inspection: &mut crate::ext::uses::Inspection<'_>,
+    name: &str,
+    compartment: Option<&crate::intake::Compartment>,
+) -> Result<Value, String> {
     if !crate::process::name_ok(name) {
         return Err(format!("{name:?} is not a kit name (names of lowercase letters, digits, '-' and '_' joined by '.', at most 63)"));
     }
@@ -632,6 +685,26 @@ pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate
         requires.push(json!({ "type": kind, "need": r.need, "why": r.why, "present": names.as_ref().map(|n| !n.is_empty()), "names": names }));
     }
     let missing: Vec<&str> = requires.iter().filter(|r| r["need"] == "required" && r["present"] != true).filter_map(|r| r["type"].as_str()).collect();
+    // What its programs use of other extensions, apart from the definitions: one lacks data,
+    // the other a program, and they are set right differently.
+    let (uses, uses_text) = match (k.uses.as_ref().filter(|u| !u.is_empty()), compartment) {
+        (None, _) => (json!([]), None),
+        (Some(_), None) => (uses_json(&k), None),
+        (Some(us), Some(c)) => {
+            let of = |(name, u): (&String, &KitUse)| {
+                let KitUse { contract, need, why } = u.clone();
+                (name.clone(), Use { contract, need, why, provider: None, provider_for: BTreeMap::new() })
+            };
+            let w = inspection.wanted(config, &k.name, &us.iter().map(of).collect(), &c.id)?;
+            (json!(w.items), w.text)
+        }
+    };
+    let missing_uses: Vec<&str> =
+        uses.as_array().into_iter().flatten().filter(|u| u["need"] == "required" && u["state"] != "ready").filter_map(|u| u["use"].as_str()).collect();
+    let uses_satisfied = missing_uses.is_empty();
+    let uses_request =
+        uses_text.map(|t| json!({ "file": config.join(crate::store::EXT_DIR).join(format!("{}.toml", k.name)).display().to_string(), "text": t }));
+    let uses_hint = (compartment.is_none() && !uses_satisfied).then_some("give --compartment <c> to see which it can use");
     let all = out.iter().all(|r| r["adopted"] == true);
     let satisfied = missing.is_empty();
     let hint = match (compartment, satisfied) {
@@ -644,7 +717,9 @@ pub fn status(root: &Path, config: &Path, name: &str, compartment: Option<&crate
     let hint_all = (compartment.is_none() && out.iter().any(|r| r["adopted"].is_null()))
         .then_some("the label request is compared with a compartment's label: give --compartment <c>");
     Ok(json!({ "kit": k.name, "version": k.version, "installed": info, "requests": out, "all_adopted": all, "hint": hint_all,
-               "requires": requires, "requires_satisfied": satisfied, "missing_required": missing, "requires_hint": hint }))
+               "requires": requires, "requires_satisfied": satisfied, "missing_required": missing, "requires_hint": hint,
+               "uses": uses, "uses_satisfied": uses_satisfied, "missing_uses": missing_uses, "uses_request": uses_request, "uses_hint": uses_hint,
+               "ready": all && satisfied && uses_satisfied }))
 }
 
 /// Adopt the kit's requests into the person's files, each by the mechanism already its own:
@@ -790,7 +865,7 @@ pub fn adopt(
     }
 
     // The truth after it all, as status answers it, and what adopting still waits on.
-    let post = status(root, config, name, Some(compartment))?;
+    let post = status(root, config, Some(state), name, Some(compartment))?;
     let mut next: Vec<String> = Vec::new();
     for r in &results {
         let what = r["request"].as_str().unwrap_or_default();
@@ -813,12 +888,22 @@ pub fn adopt(
             next.push(h.to_owned());
         }
     }
+    if let Some(file) = post["uses_request"]["file"].as_str() {
+        next.push(format!("the person adds uses_request.text to {file}, if the kit's programs may use these, then cpt ext accept"));
+    }
+    for u in post["uses"].as_array().into_iter().flatten().filter(|u| u["need"] == "required") {
+        if let Some(fix) = u["fix"].as_str() {
+            next.push(format!("uses.{} ({}): {fix}", u["use"].as_str().unwrap_or_default(), u["contract"].as_str().unwrap_or_default()));
+        }
+    }
     Ok(json!({
         "kit": k.name,
         "compartment": compartment.id.as_str(),
         "requests": results,
         "all_adopted": post["all_adopted"],
         "requires_satisfied": post["requires_satisfied"],
+        "uses_satisfied": post["uses_satisfied"],
+        "uses_request": post["uses_request"],
         "next": next,
     }))
 }
@@ -837,7 +922,7 @@ pub(crate) fn load_installed(home: &Path) -> Result<(Kit, Value), crate::CptErro
         let r = crate::process::check(&t, None)?;
         processes.push(json!({ "file": f, "process": r.process, "version": r.version, "sha256": r.sha256 }));
     }
-    Ok((k.clone(), json!({ "kit": k.name, "version": k.version, "processes": processes, "requires": requires_json(&k) })))
+    Ok((k.clone(), json!({ "kit": k.name, "version": k.version, "processes": processes, "requires": requires_json(&k), "uses": uses_json(&k) })))
 }
 
 /// The kits installed.
@@ -863,7 +948,7 @@ fn list_in(dir: &Path) -> Vec<Value> {
             }
             let text = fs::read_to_string(path).ok()?;
             let k = parse(&text).ok()?;
-            Some(json!({ "kit": k.name, "version": k.version, "description": k.description, "requires": requires_json(&k), "sha256": audit::sha256_hex(text.as_bytes()) }))
+            Some(json!({ "kit": k.name, "version": k.version, "description": k.description, "requires": requires_json(&k), "uses": uses_json(&k), "sha256": audit::sha256_hex(text.as_bytes()) }))
         })
         .collect();
     v.sort_by(|a, b| a["kit"].as_str().cmp(&b["kit"].as_str()));

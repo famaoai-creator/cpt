@@ -8,23 +8,7 @@ use std::path::{Path, PathBuf};
 
 const MAX_ANSWER_BYTES: usize = 8 << 20;
 
-/// Find the `cpt` binary: explicit path, beside this executable, or on `PATH` via `cpt_client::platform::find_on`.
-pub fn find_cpt(named: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(p) = named {
-        return if p.is_absolute() && p.is_file() {
-            Ok(p.to_path_buf())
-        } else {
-            Err(format!("--cpt {}: must be an absolute path to an existing cpt binary", p.display()))
-        };
-    }
-    let exe = if cfg!(windows) { "cpt.exe" } else { "cpt" };
-    if let Some(beside) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(exe))).filter(|p| p.is_file()) {
-        return Ok(beside);
-    }
-    std::env::var_os("PATH")
-        .and_then(|p| cpt_client::platform::find_on(exe, &p))
-        .ok_or_else(|| format!("cpt was not found: pass --cpt /absolute/path/cpt or put it on PATH ({})", cpt_client::platform::SEARCHED))
-}
+pub use cpt_client::platform::find_cpt;
 
 /// Find the managed tree root using `cpt_client::layout::managed_root`.
 pub fn find_root(named: Option<&Path>, from: &Path) -> Result<PathBuf, String> {

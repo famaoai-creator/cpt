@@ -225,7 +225,7 @@ match cpt.uses("meeting", "transcribe", compartment).call(CONTRACT, &request, &b
 
 キットのプログラムにも、キットの外のプログラムを呼ぶものがあります。例えば `knowledge-factory` の `correction-flags.py` は `cpt-work-coverage` （引数、無ければ `cpt` の隣）を、`meeting-minutes` の `minutes-relay.py` はマシンのアダプター（引数で渡したときだけ）を呼びます。今は、キットを入れた人が README を読むまで、何が要るか分かりません。
 
-段階4では、キットにも `[uses]` を足します（`cpt.kit/3`。`cpt.kit/2` に足すだけ）。
+キットにも `[uses]` を書けます（`cpt.kit/3`。`cpt.kit/2` に足すだけ。**実装済み**）。
 
 ```toml
 # kit.toml
@@ -254,7 +254,9 @@ why = "本人の訂正を旗にする（correction-flags）"
 
 ## Voice での移行
 
-最初は `transcribe-progress` と、それが書いたファイルを片付ける `transcripts-expire` を移します。片付けは別の約束 `cpt.meeting-transcripts-expire/1` です。文字起こしだけを移すと、Playground に Voice のパスが残るためです。Playground と `cpt-meeting` が同じことを頼んでいて、引数の組み立てと答えの検査が2か所にあるためです。移すと、この重複が無くなります。
+Meeting と Playground は `cpt.meeting-transcribe/1`、Console と Companion は `cpt.voice-dictate/1`、Voice と Workflow は `cpt.knowledge-read/1` の要求作成と応答検査を [cpt-client の任意機能](../crates/cpt-client/src/contracts.rs)で共有します。用途名、時間や容量の上限、提供元不在時の扱いは各利用側が決めます。従来の直接起動経路にも必要な検査を残します。Playground の片付けは別の約束 `cpt.meeting-transcripts-expire/1` です。
+
+[重複候補の調べ方とキット一覧の計測](../eval/project-duplicates.md)に再現手順を記載しました。
 
 今の設定は使えるままにします。
 
@@ -277,7 +279,8 @@ Playground の `[meeting_tick.transcribe]` の `command`・`provider` も同じ�
 | 3. Voice（**実装済み**） | `cpt-voice … provide`、`cpt.meeting-transcribe/1`、`cpt.meeting-transcripts-expire/1`、`cpt-meeting` と Playground の移行 | 2つの使う側が同じ関数を呼び、`ext/voice.toml` の1か所を直すだけで両方の相手が替わる |
 | 4a. 一言の文字起こし（**実装済み**） | `cpt.voice-dictate/1`（Console・Companion の「押して話す」） | 段階3と同じ通し試験で、`ext/voice.toml` の1か所を直すと両方の相手が替わる |
 | 4b. 知識の参照（**実装済み**） | `cpt.knowledge-find/1`、`cpt.knowledge-read/1`（Voice の会議メモ、Workflow の `--knowledge`） | 同じ通し試験で、両方がノートを読める |
-| 4. 広げる（残り） | キットの `[uses]`（`cpt.kit/3`）、提供者の順番、その場での選択（`choices`） | 3で使いにくい所が無かったときだけ進む |
+| 4c. キットの `[uses]`（**実装済み**） | `cpt.kit/3`、`cpt kit status`・`adopt`、Console の手順 | 示された文面をそのまま書いて受け入れると `ready` になる |
+| 4. 広げる（残り） | 提供者の順番、その場での選択（`choices`） | 3で使いにくい所が無かったときだけ進む |
 
 段階1のモデル（[capability_use.py](formal/boundaries/capability_use.py)）で確かめたこと。最後の1つは呼び出しの性質なので、段階2の [capability_call.py](formal/projects/capability_call.py) で確かめました：
 

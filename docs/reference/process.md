@@ -431,4 +431,23 @@ version = 1
 - **満たしているかを見る**：`cpt kit status <名前> --compartment <c>` が、型ごとに `<c>` 自身の定義があるか（`present`、あればその名前 `names`）を示します。読むだけで、コンパートメントには何も書きません。common の定義は数えません。必須の型が欠けていれば `missing_required` に並べ、`cpt def add` の案内を出し、終了コードは1です（`--compartment` を付けないときは分からないので、満たしていない扱いです。ラベルの要求も比べられないので `all_adopted` は false で、`hint` に `--compartment` を付けるよう出します）。`cpt kit status` は運用者のコマンドなので、セッションからはほかのコンパートメントの定義を含めて何も聞けません。`cpt kit list` も各キットの要件を示します。
 - **まだしないこと**：必須の定義が欠けているコンパートメントで、そのキットの工程やプログラムを止めることはまだしません。今は status で示すだけです。
 
+#### ほかの拡張の機能を使うことを示す（`cpt.kit/3` の `[uses]`）
+
+キットのプログラムが、ほかの拡張の機能（[ほかの拡張の機能を使う](../extending.md)）を使うなら、約束の名前で示せます。`schema = "cpt.kit/3"` にして `[uses.<用途>]` を書きます（`cpt.kit/2` に足しただけで、ほかは同じです）。
+
+```toml
+schema = "cpt.kit/3"
+name = "correction-flags"
+version = 1
+
+[uses.coverage]
+contract = "cpt.work-corrections-read/1"   # 名前は例
+need = "required"
+why = "本人の訂正を旗にする"
+```
+
+- **書けること**：用途ごとに `contract`、`need`（`required` か `optional`）、任意で1行の `why`。32個までです。提供する拡張の名前は書けません（だれを使うかは人が決めます）。登録ファイル `ext/<キット名>.toml` と対応させるため、`[uses]` を書くキットの名前は拡張の名前の形（`.` なし）にします。
+- **示すだけで、許しません。** `cpt kit install` は控えに残すだけです。`cpt kit status <名前> --compartment <c>` が用途ごとの `state`（`cpt ext resolve` と同じ判定）、直し方（`fix`）、人の `ext/<キット名>.toml` に足す文面（`uses_request`）を出し、`cpt kit adopt` も同じ文面を示します。`once_declared` は追記または契約の修正後に受け入れた場合の見込みです。既存の `scopes` と提供元の指定は維持します。登録がないときだけ追記案に対象区画を入れます。書き込んで `cpt ext accept` した後に、提供元も含めて条件が揃えば利用できます。
+- **定義とは別に数えます**：足りない定義は `missing_required`、使えない機能は `missing_uses` です。必須のどちらかが欠けていれば、`ready` は false、終了コードは1です。
+
 - **コンパートメントをまたぐ案件**：1つの案件は1つのコンパートメントの中だけで進みます。ほかのコンパートメントの案件の状態を原因にすると、そのコンパートメントの情報が流れることになるためです。合意のもとで受け渡す形（v2）として設計します（[docs/case-draft.md](../../docs/case-draft.md) の「今後」）。

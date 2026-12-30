@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [features]
+extension-contracts = []
 raster = ["dep:image"]
 # Cpt::async_command and Cpt::call_async, for programs on tokio.
 tokio = ["dep:tokio"]

@@ -1,18 +1,20 @@
 //! Compact setup diagnostics. Never serialize a request, path, parser error or definition name.
 use super::*;
+use crate::ext::uses::Inspection;
 use crate::intake::Compartment;
 
 const LIMIT: usize = 128;
 
-pub fn overview(root: &Path, config: &Path, c: &Compartment, accepted: bool) -> Result<Value, String> {
-    collect(root, config, c, accepted, false)
+pub fn overview(root: &Path, config: &Path, state: &Path, c: &Compartment, accepted: bool) -> Result<Value, String> {
+    collect(root, config, state, c, accepted, false)
 }
 
-pub(crate) fn scoped(root: &Path, config: &Path, c: &Compartment, accepted: bool) -> Result<Value, String> {
-    collect(root, config, c, accepted, true)
+pub(crate) fn scoped(root: &Path, config: &Path, state: &Path, c: &Compartment, accepted: bool) -> Result<Value, String> {
+    collect(root, config, state, c, accepted, true)
 }
 
-fn collect(root: &Path, config: &Path, c: &Compartment, accepted: bool, scoped: bool) -> Result<Value, String> {
+fn collect(root: &Path, config: &Path, state: &Path, c: &Compartment, accepted: bool, scoped: bool) -> Result<Value, String> {
+    let mut inspection = Inspection::new(Some(state));
     let mut kits = Vec::new();
     let mut has_unadopted = false;
     let dir = config.join(DIR);
@@ -20,16 +22,17 @@ fn collect(root: &Path, config: &Path, c: &Compartment, accepted: bool, scoped: 
         if !fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir()) {
             return Err("invalid kit directory".into());
         }
-        for (i, entry) in fs::read_dir(dir).map_err(|_| "cannot list kits")?.enumerate() {
-            if i >= LIMIT {
-                return Err("too many kit entries for overview".into());
-            }
+        let entries: Vec<_> = fs::read_dir(dir).map_err(|_| "cannot list kits")?.take(LIMIT + 1).collect();
+        if entries.len() > LIMIT {
+            return Err("too many kit entries for overview".into());
+        }
+        for entry in entries {
             let entry = entry.map_err(|_| "cannot inspect kit entry")?;
             let Some(name) = entry.file_name().to_str().filter(|n| crate::process::name_ok(n)).map(str::to_owned) else { continue };
             if !entry.file_type().is_ok_and(|m| m.is_dir()) || !fs::symlink_metadata(entry.path().join("kit.toml")).is_ok_and(|m| m.is_file()) {
                 continue;
             }
-            match row(root, config, c, &name, accepted, scoped) {
+            match row(root, config, &mut inspection, c, &name, accepted, scoped) {
                 Ok(Some(v)) => kits.push(v),
                 Ok(None) => {
                     if scoped && accepted {
@@ -50,7 +53,7 @@ fn collect(root: &Path, config: &Path, c: &Compartment, accepted: bool, scoped: 
 }
 
 /// Inspect only the requested installation during the locked handoff.
-pub(crate) fn configured(root: &Path, config: &Path, c: &Compartment, name: &str, version: u32) -> Result<bool, String> {
+pub(crate) fn configured(root: &Path, config: &Path, state: &Path, c: &Compartment, name: &str, version: u32) -> Result<bool, String> {
     let home = installed_dir(config, name);
     if !fs::symlink_metadata(config.join(DIR)).is_ok_and(|m| m.is_dir())
         || !fs::symlink_metadata(&home).is_ok_and(|m| m.is_dir())
@@ -58,11 +61,19 @@ pub(crate) fn configured(root: &Path, config: &Path, c: &Compartment, name: &str
     {
         return Ok(false);
     }
-    Ok(row(root, config, c, name, true, false)?.is_some_and(|v| v["version"] == version && v["next"] == "configured"))
+    Ok(row(root, config, &mut Inspection::new(Some(state)), c, name, true, false)?.is_some_and(|v| v["version"] == version && v["next"] == "configured"))
 }
 
-fn row(root: &Path, config: &Path, c: &Compartment, name: &str, accepted: bool, scoped: bool) -> Result<Option<Value>, String> {
-    let st = status(root, config, name, Some(c))?;
+fn row(
+    root: &Path,
+    config: &Path,
+    inspection: &mut Inspection<'_>,
+    c: &Compartment,
+    name: &str,
+    accepted: bool,
+    scoped: bool,
+) -> Result<Option<Value>, String> {
+    let st = status_with(root, config, inspection, name, Some(c))?;
     if st["kit"] != name {
         return Err("wrong kit name".into());
     }
@@ -93,6 +104,8 @@ fn row(root: &Path, config: &Path, c: &Compartment, name: &str, accepted: bool, 
         "adopt"
     } else if st["requires_satisfied"] != true {
         "define"
+    } else if st["ready"] != true {
+        "uses"
     } else {
         "configured"
     };

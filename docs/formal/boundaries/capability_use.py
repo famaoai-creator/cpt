@@ -1,6 +1,6 @@
 """Which extension a program uses for a contract (`cpt ext resolve`), or the one reason it uses none.
 
-Code: crates/cpt-services/src/uses.rs `resolve`; src/ext/uses.rs `resolve`, `check` (what the
+Code: crates/cpt-services/src/uses.rs `resolve`; src/ext/uses.rs `resolve`, `check`, `wanted` (what the
   person accepted, and whether a program is the one pinned)
 Property: G (granted) ready only when both registrations are accepted, both are for the
   compartment, the program is the pinned one and exactly one provider is meant; Q (quiet)

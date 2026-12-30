@@ -2,6 +2,25 @@
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
+/// Find cpt for an interactive client. An explicit path is authoritative. Only
+/// when omitted do we try beside this program and finally the system PATH.
+pub fn find_cpt(named: Option<&Path>) -> Result<PathBuf, String> {
+    if let Some(p) = named {
+        return if p.is_absolute() && p.is_file() {
+            Ok(p.to_path_buf())
+        } else {
+            Err(format!("--cpt {}: must be an absolute path to an existing cpt binary", p.display()))
+        };
+    }
+    let exe = if cfg!(windows) { "cpt.exe" } else { "cpt" };
+    if let Some(beside) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(exe))).filter(|p| p.is_file()) {
+        return Ok(beside);
+    }
+    std::env::var_os("PATH")
+        .and_then(|p| find_on(exe, &p))
+        .ok_or_else(|| format!("cpt was not found: pass --cpt /absolute/path/cpt or put it on PATH ({})", SEARCHED))
+}
+
 /// Minimal environment for a restricted worker. Never inherit a search path.
 pub fn restricted_env(scratch: &Path) -> Vec<(String, std::ffi::OsString)> {
     let mut vars = vec![("HOME".into(), scratch.into()), ("TMPDIR".into(), scratch.into()), ("LANG".into(), "C.UTF-8".into())];
@@ -166,6 +185,15 @@ pub(crate) fn system_program(_: &std::path::Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_cpt_never_falls_back() {
+        let exe = std::env::current_exe().unwrap();
+        assert_eq!(find_cpt(Some(&exe)).unwrap(), exe);
+        assert!(find_cpt(Some(Path::new("cpt"))).is_err());
+        assert!(find_cpt(exe.parent()).is_err());
+        assert!(find_cpt(Some(&exe.join("missing"))).is_err());
+    }
 
     #[test]
     fn restricted_workers_only_get_scratch_and_system_paths() {

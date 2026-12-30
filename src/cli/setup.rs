@@ -859,7 +859,7 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
         );
         return Ok(ExitCode::SUCCESS);
     };
-    let all = cpt::intake::compartments(&root)?;
+    let (all, inactive_personal) = cpt::intake::active_inventory(&root)?;
     let names: Vec<_> = all.iter().filter(|c| !c.id.is_common()).map(|c| c.id.as_str()).collect();
     let selected = match flags.get("compartment") {
         Some(name) => Some(
@@ -877,7 +877,7 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
             }
         }
     };
-    let mut out = json!({"managed_root":root,"compartments":names,"common":all.iter().any(|c| c.id.is_common())});
+    let mut out = json!({"managed_root":root,"compartments":names,"common":all.iter().any(|c| c.id.is_common()),"input_flow":input_flow(&root,&all,selected,inactive_personal)});
     if let Some(name) = flags.get("kit") {
         out["requested_kit"] = json!(name);
     }
@@ -935,13 +935,15 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
             kit_command = format!("cpt kit check <path-to-{name}> (then review and install it with cpt kit install <path-to-{name}>)");
             next = &kit_command;
         } else {
-            let st =
-                cpt::kit::status(&root, &config, name, Some(c)).map_err(|_| CptError::refused("Cannot inspect this kit. Check cpt kit status locally."))?;
-            out["kit"] = json!({"name":name,"all_adopted":st["all_adopted"],"missing_required":st["missing_required"]});
-            if st["all_adopted"] != true || st["requires_satisfied"] != true {
+            let st = cpt::kit::status(&root, &config, Some(&state), name, Some(c))
+                .map_err(|_| CptError::refused("Cannot inspect this kit. Check cpt kit status locally."))?;
+            out["kit"] = json!({"name":name,"all_adopted":st["all_adopted"],"missing_required":st["missing_required"],"missing_uses":st["missing_uses"]});
+            if st["ready"] != true {
                 stage = "kit";
                 kit_command = if st["all_adopted"] != true {
                     format!("cpt kit adopt {name} --compartment {} (then cpt queue for what is proposed; cpt kit status {name} --compartment {} shows what is missing)", c.id, c.id)
+                } else if st["requires_satisfied"] == true {
+                    format!("cpt kit status {name} --compartment {} (other extensions' programs it needs cannot be used yet)", c.id)
                 } else {
                     format!("cpt kit status {name} --compartment {} (definitions it requires are missing)", c.id)
                 };
@@ -966,7 +968,7 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
     out["compartment"] = json!(c.id);
     out["extensions_accepted"] = json!(accepted);
     if !flags.contains_key("kit") {
-        match cpt::kit::overview(&root, &config, c, accepted) {
+        match cpt::kit::overview(&root, &config, &state, c, accepted) {
             Ok(v) => out["kit_overview"] = v,
             Err(_) => out["kit_overview_unavailable"] = json!(true),
         }

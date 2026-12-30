@@ -17,7 +17,6 @@ use std::time::Duration;
 const MAX_TRANSCRIPT: u64 = 256 << 10;
 /// The use the person declares (`[cpt.uses.transcribe]`), and the contract it is by.
 pub const USE: &str = "transcribe";
-const CONTRACT: &str = "cpt.meeting-transcribe/1";
 const BOUNDS: Bounds = Bounds { within: Duration::from_secs(900), answer: 1 << 20 };
 const VOICE: Limits = Limits { within: Some(BOUNDS.within), stdout: BOUNDS.answer, stderr: 512, own_group: false };
 
@@ -56,26 +55,20 @@ pub fn progress(client: &Cpt, cpt: &str, by: &Transcripts, meeting: &Meeting, co
     }
     let hint = by.prompt_file.as_deref();
     let out = match &by.by {
-        By::Use => {
-            let mut request = json!({ "event": meeting.id, "start_unix": evidence.span.start, "end_unix": evidence.span.end });
-            if let Some(hint) = hint {
-                request["hint"] = json!(hint);
+        By::Use => match client.uses("meeting", USE, compartment).transcribe(&meeting.id, evidence.span, hint, &BOUNDS)? {
+            Called::Answer(answer) => answer,
+            Called::Without(why) => {
+                let status = if why.quiet { "no-provider" } else { "not-transcribed" };
+                return Ok(Progress {
+                    status: status.into(),
+                    without: Some(why.to_string()),
+                    complete: false,
+                    files: json!({}),
+                    compartment: evidence.compartment,
+                    folder,
+                });
             }
-            match client.uses("meeting", USE, compartment).call(CONTRACT, &request, &BOUNDS)? {
-                Called::Answer(answer) => answer,
-                Called::Without(why) => {
-                    let status = if why.quiet { "no-provider" } else { "not-transcribed" };
-                    return Ok(Progress {
-                        status: status.into(),
-                        without: Some(why.to_string()),
-                        complete: false,
-                        files: json!({}),
-                        compartment: evidence.compartment,
-                        folder,
-                    });
-                }
-            }
-        }
+        },
         By::Voice { command, provider } => voice(cpt, command, provider, hint, &folder, meeting, evidence.span)?,
     };
     if out["event"] != meeting.id.as_str() || out["start_unix"] != evidence.span.start {
@@ -114,7 +107,7 @@ fn voice(cpt: &str, command: &Path, provider: &str, hint: Option<&str>, folder: 
 fn first_clean(files: &Value) -> Option<(&str, &str, &Value)> {
     // The keys of a JSON object here are in order.
     files.as_object()?.iter().find_map(|(language, item)| {
-        let name = item["clean"].as_str().filter(|n| !n.is_empty() && !n.contains(['/', '\\']) && !n.starts_with('.') && n.ends_with(".md"))?;
+        let name = item["clean"].as_str().filter(|n| cpt_client::contracts::transcript_name(n) && !n.starts_with('.') && n.ends_with(".md"))?;
         Some((language.as_str(), name, &item["clean_sha256"]))
     })
 }

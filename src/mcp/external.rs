@@ -447,7 +447,7 @@ impl ExternalServer {
                         let c = crate::intake::Compartment { id: live.grant.compartment.clone(), dir: live.dir.clone(), label: live.label.clone() };
                         let preview = || crate::ext::preview(config, &self.state_dir).map_err(|_| "cannot check extensions");
                         let before = preview()?;
-                        let v = crate::kit::scoped(&live.grant.root, config, &c, before.accepted)?;
+                        let v = crate::kit::scoped(&live.grant.root, config, &self.state_dir, &c, before.accepted)?;
                         let after = preview()?;
                         if after.fingerprint != before.fingerprint
                             || after.accepted != before.accepted

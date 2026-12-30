@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.kit/3",
+  "title": "kit.toml (cpt.kit/3)",
+  "description": "A kit's manifest (input, TOML): cpt.kit/2 plus [uses], what its programs use of other extensions, by contract. cpt refuses unknown keys (serde deny_unknown_fields); this schema stays open.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "name",
+    "version"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.kit/3"
+    },
+    "name": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer"
+    },
+    "description": {
+      "type": "string"
+    },
+    "processes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "source": {
+      "type": "object"
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "connections": {
+          "type": "string"
+        },
+        "autonomy": {
+          "type": "string"
+        }
+      }
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "programs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "requires": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "need"
+        ],
+        "properties": {
+          "need": {
+            "enum": [
+              "required",
+              "optional"
+            ]
+          },
+          "why": {
+            "type": "string"
+          }
+        }
+      },
+      "description": "definition type (cpt.<type>/<n>) -> requirement"
+    },
+    "uses": {
+      "type": "object",
+      "maxProperties": 32,
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "contract",
+          "need"
+        ],
+        "properties": {
+          "contract": {
+            "type": "string",
+            "description": "cpt.<name>/<version>"
+          },
+          "need": {
+            "enum": [
+              "required",
+              "optional"
+            ]
+          },
+          "why": {
+            "type": "string",
+            "maxLength": 200
+          }
+        }
+      },
+      "description": "name of the use -> what is used. It lets nothing: the person writes [cpt.uses.<name>] in <config>/ext/<kit>.toml"
+    }
+  }
+}

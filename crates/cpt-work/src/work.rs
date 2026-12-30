@@ -304,7 +304,7 @@ impl<C> Work<C> {
     {
         let (c, id) = (&self.compartment, &self.id);
         match self.standing() {
-            Standing::Delivered => format!("cpt work review {id} (in {c}'s folder)"),
+            Standing::Delivered => format!("cpt work review --compartment {c} {id}"),
             Standing::Due => format!("cpt work run --compartment {c} {id}"),
             // Sent back or not: cpt work run refuses a work with no round left.
             Standing::Stuck if self.no_round_left() => {
@@ -316,6 +316,12 @@ impl<C> Work<C> {
                 None if self.reworks > 0 => format!("cpt work show {id} (in {c}'s folder: refresh changed evidence, then cpt work deliver {id})"),
                 None => format!("cpt work deliver {id} (in {c}'s folder)"),
             },
+            Standing::Open
+                if self.matter_ended.is_none()
+                    && self.from.as_ref().is_some_and(|f| f.run.is_none() && f.orchestrate.is_none() && self.handoffs < f.rounds) =>
+            {
+                format!("cpt work run --compartment {c} --role <role> {id} (optional)")
+            }
             Standing::Open | Standing::Accepted | Standing::Rejected => String::new(),
         }
     }
@@ -801,7 +807,7 @@ mod tests {
         rows.push(event("deliver", json!({})));
         let delivery = read(&rows);
         assert!(!delivery.standing().matches("open"));
-        assert_eq!(delivery.next_action(), "cpt work review w1 (in b's folder)");
+        assert_eq!(delivery.next_action(), "cpt work review --compartment b w1");
         for (verdict, standing) in [("accept", Standing::Accepted), ("reject", Standing::Rejected)] {
             rows.push(event("verdict", json!({"verdict":verdict})));
             let done = read(&rows);
@@ -827,6 +833,8 @@ mod tests {
 
     #[test]
     fn manual_work_points_at_the_first_missing_artifact_then_delivery() {
+        let manual = event("open", json!({"seq":1,"hash":"h","criteria":[],"recipe":"notes@1","rounds":2}));
+        assert!(fold(&"b", vec![manual]).unwrap()["w1"].next_action().contains("--role <role> w1"));
         let mut rows = vec![event("open", json!({"seq":1,"hash":"h","criteria":[{"kind":"ask","spec":"ok?"},{"kind":"artifact","spec":"a"}]}))];
         let next = |rows: &[Value]| fold(&"b", rows.to_vec()).unwrap()["w1"].next_action();
         assert!(next(&rows).starts_with("cpt work evidence w1 1 "));
