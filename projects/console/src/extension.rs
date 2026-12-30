@@ -111,7 +111,7 @@ pub struct VoiceExt {
     pub timeout: u64,
 }
 /// The use the person declares for push-to-talk (`[cpt.uses.dictate]`), and its contract.
-pub const DICTATE: (&str, &str) = ("dictate", "cpt.voice-dictate/1");
+pub const DICTATE: (&str, &str) = ("dictate", cpt_client::contracts::DICTATE);
 fn voice_timeout_default() -> u64 {
     60
 }
@@ -543,11 +543,10 @@ impl Extensions {
             if !src.compartments.iter().any(|(name, _)| name == c) {
                 return Err(format!("no compartment {c}"));
             }
-            let request = json!({ "wav_base64": base64::engine::general_purpose::STANDARD.encode(wav) });
+            let encoded = base64::engine::general_purpose::STANDARD.encode(wav);
             let bounds = Bounds { within: Duration::from_secs(voice_timeout_default()), answer: 64 << 10 };
-            return match src.client(None).uses(crate::config::EXT_NAME, DICTATE.0, c).call(DICTATE.1, &request, &bounds) {
-                Ok(Called::Answer(answer)) if answer["text"].is_string() => Ok(answer),
-                Ok(Called::Answer(_)) => Err(format!("voice: the answer has no text ({})", DICTATE.1)),
+            return match src.client(None).uses(crate::config::EXT_NAME, DICTATE.0, c).dictate(encoded, &bounds) {
+                Ok(Called::Answer(answer)) => Ok(answer),
                 Ok(Called::Without(why)) => Err(why.to_string()),
                 Err(e) => Err(e.to_string()),
             };

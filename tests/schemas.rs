@@ -386,3 +386,22 @@ fn names_in_finds_quoted_schema_names() {
     names_in(r#"print_json("cpt.work-list/2", x); "cpt.gate/1#answer" "cpt.a/b/1" "cpt.x/1""#, &mut out);
     assert_eq!(out.into_iter().collect::<Vec<_>>(), ["cpt.work-list/2", "cpt.x/1"]);
 }
+
+#[test]
+fn meeting_progress_rejects_contradictory_completion_and_invalid_counts() {
+    use serde_json::json;
+    let doc = include_str!("../projects/voice/schemas/cpt.meeting-transcribe-1.schema.json");
+    let schema: Value = serde_json::from_str(doc).unwrap();
+    let validator = jsonschema::validator_for(&schema).unwrap();
+    let answer = json!({"schema":"cpt.meeting-transcribe/1","compartment":"a","event":"demo","start_unix":1,"status":"up-to-date","complete":true});
+    assert!(validator.is_valid(&answer));
+    for (field, value) in [("ended", json!(false)), ("status", json!("busy")), ("added", json!(-1)), ("segments", json!(-1)), ("files", json!({"ja":null}))] {
+        let mut invalid = answer.clone();
+        invalid[field] = value;
+        assert!(!validator.is_valid(&invalid), "{field}");
+    }
+    let mut busy = answer;
+    busy["status"] = json!("busy");
+    busy.as_object_mut().unwrap().remove("complete");
+    assert!(validator.is_valid(&busy));
+}

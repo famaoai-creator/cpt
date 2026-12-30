@@ -9,7 +9,7 @@ pub const SETTINGS_FILE: &str = "ext/companion.toml";
 pub const SETTINGS_CHECK_REQUEST_SCHEMA: &str = "cpt.settings-check-request/1";
 pub const SETTINGS_CHECK_SCHEMA: &str = "cpt.settings-check/1";
 /// The use the person declares for push-to-talk (`[cpt.uses.dictate]`), and its contract.
-pub const DICTATE: (&str, &str) = ("dictate", "cpt.voice-dictate/1");
+pub const DICTATE: (&str, &str) = ("dictate", cpt_client::contracts::DICTATE);
 pub const MAX_SETTINGS_CHECK_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

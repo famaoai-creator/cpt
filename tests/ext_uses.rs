@@ -295,3 +295,33 @@ fn only_an_operators_program_asks_and_only_the_person_declares() {
     }
     assert!(propose("new", scoped).is_ok());
 }
+
+#[test]
+fn a_matching_entry_in_an_oversized_manifest_does_not_grant_access() {
+    let state = tempfile::tempdir().unwrap();
+    let manifest = state.path().join("ext/accepted.json");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    let mut text = r#"{"files":{"ext/demo.toml":"expected"}}"#.to_owned();
+    std::fs::write(&manifest, &text).unwrap();
+    assert!(cpt::ext::require_accepted_file(state.path(), "ext/demo.toml", "expected").is_ok());
+    text.push_str(&" ".repeat(cpt::ext::MAX_CONFIG_TEXT));
+    std::fs::write(manifest, text).unwrap();
+    assert!(cpt::ext::require_accepted_file(state.path(), "ext/demo.toml", "expected").is_err());
+}
+
+#[test]
+fn an_oversized_approval_preserves_the_previous_manifest() {
+    let t = T::new();
+    t.consumer("need = \"optional\"");
+    t.accept();
+    let path = t.t.state.join("ext/accepted.json");
+    let before = std::fs::read(&path).unwrap();
+    let by = "x".repeat(cpt::ext::MAX_CONFIG_TEXT);
+    let result = cpt::ext::accept(None, &t.t.config, &t.t.state, &by);
+    assert!(result.unwrap_err().contains("exceeds"));
+    let relative = "ext/meeting.toml";
+    let hash = cpt_client::sha256_file(&t.t.config.join(relative)).unwrap();
+    assert!(cpt::ext::accept_file(None, &t.t.config, &t.t.state, relative, &hash, &by, "test").unwrap_err().contains("exceeds"));
+    assert!(cpt::ext::accept_under(None, &t.t.config, &t.t.state, "ext", &by, "test").unwrap_err().contains("exceeds"));
+    assert!(before == std::fs::read(path).unwrap());
+}

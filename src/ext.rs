@@ -360,13 +360,20 @@ pub fn registration_accepted(state: &Path, reg: &crate::store::Registered, perso
     if person {
         return Ok(());
     }
-    require_accepted_file(state, &format!("{}/{}.toml", crate::store::EXT_DIR, reg.name), &reg.sha256)
+    check_registration(&accepted_manifest(state), reg)
+}
+
+fn check_registration(manifest: &Value, reg: &crate::store::Registered) -> Result<(), crate::CptError> {
+    check_accepted_file(manifest, &format!("{}/{}.toml", crate::store::EXT_DIR, reg.name), &reg.sha256)
 }
 
 /// A registered extension may run only with the exact manifest the operator accepted.
 pub fn require_accepted_file(state: &Path, relative: &str, expected: &str) -> Result<(), crate::CptError> {
-    let accepted = std::fs::read(state.join(ACCEPTED)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    if accepted.as_ref().and_then(|value| value["files"][relative].as_str()) != Some(expected) {
+    check_accepted_file(&accepted_manifest(state), relative, expected)
+}
+
+fn check_accepted_file(manifest: &Value, relative: &str, expected: &str) -> Result<(), crate::CptError> {
+    if manifest["files"][relative].as_str() != Some(expected) {
         return Err(crate::CptError::refused(format!("{relative}: manifest is pending approval; run cpt ext accept from an operator terminal")));
     }
     Ok(())
@@ -465,15 +472,18 @@ fn compare_files(root: Option<&Path>, config: &Path, state: &Path, record_change
     Ok(Standing { fingerprint, accepted, added, changed, removed, by: v["by"].as_str().map(str::to_owned), at: v["at"].as_str().map(str::to_owned) })
 }
 
+fn accepted_manifest(state: &Path) -> Value {
+    cpt_client::files::read_file_at_most(&state.join(ACCEPTED), MAX_CONFIG_TEXT as u64)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or_default()
+}
+
 /// The operator's files one by one: each that is there, and the single files that are not
 /// (so a person may write one), with whether it changed since the person accepted them.
 pub fn files(config: &Path, state: &Path) -> Vec<Value> {
     let now = fingerprint(config);
-    let was: std::collections::BTreeMap<String, String> = cpt_client::files::read_file_at_most(&state.join(ACCEPTED), MAX_CONFIG_TEXT as u64)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| serde_json::from_value(v["files"].clone()).ok())
-        .unwrap_or_default();
+    let was: std::collections::BTreeMap<String, String> = serde_json::from_value(accepted_manifest(state)["files"].clone()).unwrap_or_default();
     let mut out = Vec::new();
     for (k, h) in &now {
         let st = match was.get(k) {
@@ -493,18 +503,27 @@ pub fn files(config: &Path, state: &Path) -> Vec<Value> {
     out
 }
 
+/// Prepare the exact bytes before logging acceptance. All three writers hold
+/// accepted_lock, which also creates the private parent directory.
+fn approval_bytes(files: &std::collections::BTreeMap<String, String>, hash: &str, by: &str) -> Result<Vec<u8>, String> {
+    let bytes =
+        cpt_adapter::pretty(&json!({ "files": files, "files_sha256": hash, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) })).into_bytes();
+    if bytes.len() > MAX_CONFIG_TEXT {
+        return Err(format!("extension approval exceeds {MAX_CONFIG_TEXT} bytes; reduce the registered files before accepting"));
+    }
+    Ok(bytes)
+}
+
 fn record(root: Option<&Path>, config: &Path, state: &Path, files: &std::collections::BTreeMap<String, String>, by: &str) -> Result<(), String> {
     let d = digest(files);
+    let bytes = approval_bytes(files, &d, by)?;
     if let Some(root) = root.filter(|r| r.join(crate::audit::AUDIT_DIR).is_dir() || by != "first use") {
         crate::audit::append(
             root,
             &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": files, "files_sha256": d, "by": by }),
         )?;
     }
-    crate::channel::write_json(
-        &state.join(ACCEPTED),
-        &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }),
-    )?;
+    crate::intake::write_whole(&state.join(ACCEPTED), &bytes)?;
     changes::keep(config, state, files);
     Ok(())
 }
@@ -548,13 +567,14 @@ pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &
     }
     files.insert(relative.to_owned(), h.clone());
     let d = digest(&files);
+    let bytes = approval_bytes(&files, &d, by)?;
     if let Some(root) = root {
         crate::audit::append(
             root,
             &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": { relative: &h }, "files_sha256": d, "proposal": proposal, "by": by }),
         )?;
     }
-    crate::channel::write_json(&path, &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))?;
+    crate::intake::write_whole(&path, &bytes)?;
     changes::keep(config, state, &files);
     Ok(h)
 }
@@ -581,13 +601,14 @@ pub fn accept_under(
     let now: std::collections::BTreeMap<String, String> = fingerprint(config).into_iter().filter(|(k, _)| under(k)).collect();
     files.extend(now.clone());
     let d = digest(&files);
+    let bytes = approval_bytes(&files, &d, by)?;
     if let Some(root) = root {
         crate::audit::append(
             root,
             &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": now, "under": prefix, "files_sha256": d, "proposal": proposal, "by": by }),
         )?;
     }
-    crate::channel::write_json(&path, &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))?;
+    crate::intake::write_whole(&path, &bytes)?;
     changes::keep(config, state, &files);
     Ok(now)
 }

@@ -185,9 +185,9 @@ fn spoken(state: &SharedState, exe: &Path, args: &[String], wav: &[u8]) -> Resul
 /// status and words of why not: 501 when there is none.
 fn dictated(state: &SharedState, compartment: &str, wav: &[u8]) -> Result<Value, (u16, String)> {
     let (Some(cpt), Some(root)) = (&state.cfg.cpt_exe, &state.cfg.root) else { return Err((501, "voice transcription needs cpt".into())) };
-    let request = json!({ "wav_base64": base64::engine::general_purpose::STANDARD.encode(wav) });
+    let encoded = base64::engine::general_purpose::STANDARD.encode(wav);
     let bounds = Bounds { within: Duration::from_secs(60), answer: MAX_JSON_BODY as u64 };
-    match cpt_client::Cpt::new(cpt).in_dir(root).uses("companion", DICTATE.0, compartment).call(DICTATE.1, &request, &bounds) {
+    match cpt_client::Cpt::new(cpt).in_dir(root).uses("companion", DICTATE.0, compartment).dictate(encoded, &bounds) {
         Ok(Called::Answer(answer)) => Ok(answer),
         Ok(Called::Without(why)) => Err((501, why.to_string())),
         Err(e) => Err((500, e.to_string())),

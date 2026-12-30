@@ -21,6 +21,25 @@ pub fn needs_compartment(r: &Value) -> bool {
     r["request"].as_str().unwrap_or("label") == "label" || if r["missing"].is_string() { asks("missing") } else { asks("text") }
 }
 
+/// The CLI gives one combined suggestion. A per-use button must never copy
+/// another optional grant or offer an unrelated fix for a conflicting declaration.
+fn use_copy(request: &Value, table: Option<&toml::Table>, item: &Value) -> Option<Value> {
+    let file = request["file"].as_str().filter(|p| !p.chars().any(char::is_control))?;
+    let name = item["use"].as_str()?;
+    let cpt = table?.get("cpt")?.as_table()?;
+    let entry = cpt.get("uses")?.get(name)?;
+    if entry.get("contract")?.as_str()? != item["contract"].as_str()? {
+        return None;
+    }
+    let uses = toml::Table::from_iter([(name.to_owned(), entry.clone())]);
+    let mut single = toml::Table::from_iter([("uses".to_owned(), toml::Value::Table(uses))]);
+    if let Some(scopes) = cpt.get("scopes") {
+        single.insert("scopes".into(), scopes.clone());
+    }
+    let text = toml::to_string(&toml::Table::from_iter([("cpt".to_owned(), toml::Value::Table(single))])).ok()?;
+    Some(json!({"kind":"copy","text":format!("# {file}\n{text}")}))
+}
+
 /// The page of one kit: `list` its row of `cpt kit list`, `status` its `cpt kit status` for
 /// the compartment (or why there is none), `accepted` whether the operator's files are as
 /// accepted (`cpt ext status`).
@@ -83,17 +102,29 @@ pub fn kit_page(list: &Value, status: Result<&Value, &str>, accepted: bool, comp
             // What the kit's programs use of other extensions. The file that lets them is the
             // person's: the page shows what to add, and writes nothing.
             let request = &st["uses_request"];
+            let table = request["text"].as_str().and_then(|text| toml::from_str::<toml::Table>(text).ok());
             for u in st["uses"].as_array().into_iter().flatten() {
                 let (required, done, contract) = (u["need"] == "required", u["state"] == "ready", u["contract"].as_str().unwrap_or_default());
-                let detail = [&u["why"], &u["fix"]].iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" — ");
+                let state = u["once_declared"].as_str().or_else(|| u["state"].as_str());
+                let hint = match state {
+                    Some("out-of-scope") => t(
+                        "対象区画が利用範囲外です。追記だけでは利用できません。",
+                        "Outside the allowed scope. Adding the declaration alone will not enable it.",
+                    ),
+                    Some("ambiguous") => t("提供元を一つ選んでください。", "Choose one provider."),
+                    Some("absent") => t("利用できる提供元がありません。", "No matching provider."),
+                    Some("changed") => t("提供元のプログラムを確認してください。", "Verify the provider's program."),
+                    Some("not-accepted") => t("登録内容の確認と承認が必要です。", "Review and accept the registration."),
+                    _ => String::new(),
+                };
+                let detail =
+                    [u["why"].as_str(), Some(hint.as_str()), u["fix"].as_str()].into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" — ");
+                let name = u["use"].as_str().unwrap_or_default();
                 steps.push(json!({
                     "kind": "uses-ready", "done": done, "required": required,
-                    "title": format!("{}{contract}", if required { t("使えるようにする機能：", "Another extension's program to let: ") } else { t("あれば使う機能：", "Used if there: ") }),
+                    "title": format!("{}{name} ({contract})", if required { t("使えるようにする機能：", "Another extension's program to let: ") } else { t("あれば使う機能：", "Used if there: ") }),
                     "detail": detail,
-                    "fix": match (done, request["file"].as_str(), request["text"].as_str()) {
-                        (false, Some(file), Some(text)) if u["once_declared"].is_string() => json!({ "kind": "copy", "text": format!("# {file}\n{text}") }),
-                        _ => Value::Null,
-                    },
+                    "fix": if !done && u["once_declared"].is_string() { use_copy(request,table.as_ref(),u) } else { None },
                 }));
             }
         }
@@ -216,11 +247,14 @@ mod tests {
         let mut using = status(true, true);
         using["uses"] = json!([{ "use": "coverage", "contract": "another.read/1", "need": "required", "why": "flags", "state": "not-declared", "once_declared": "ready", "fix": "add it" },
                                { "use": "extra", "contract": "another.extra/1", "need": "optional", "why": null, "state": "absent", "fix": "register it" }]);
-        using["uses_request"] = json!({ "file": "/c/ext/m.toml", "text": "[cpt.uses.coverage]\n" });
+        using["uses_request"] = json!({ "file": "/c/ext/m.toml", "text": "[cpt.uses.coverage]\ncontract = \"another.read/1\"\n" });
         let p = kit_page(&list, Ok(&using), true, Some("company-a"), true);
         let steps: Vec<&Value> = p["steps"].as_array().unwrap().iter().filter(|s| s["kind"] == "uses-ready").collect();
         assert_eq!((&p["left"], steps.len()), (&json!(1), 2));
-        assert_eq!((&steps[0]["fix"]["text"], &steps[0]["detail"]), (&json!("# /c/ext/m.toml\n[cpt.uses.coverage]\n"), &json!("flags — add it")));
+        assert_eq!(
+            (&steps[0]["fix"]["text"], &steps[0]["detail"]),
+            (&json!("# /c/ext/m.toml\n[cpt.uses.coverage]\ncontract = \"another.read/1\"\n"), &json!("flags — add it"))
+        );
         assert!(steps[1]["fix"].is_null() && steps[1]["required"] == false);
         // Done only when cpt reads it done.
         let p = kit_page(&list, Ok(&status(true, true)), true, Some("company-a"), true);
@@ -232,6 +266,27 @@ mod tests {
         // Without a compartment, a label request is not adopted from here.
         let p = kit_page(&list, Ok(&status(false, true)), true, None, false);
         assert!(p["steps"].as_array().unwrap().iter().find(|s| s["kind"] == "kit-adopted").unwrap()["fix"].is_null());
+    }
+
+    #[test]
+    fn copy_only_the_use_named_on_the_step() {
+        let mut st = status(true, true);
+        st["uses"] = json!([
+            {"use":"read","contract":"another.read/1","need":"required","state":"not-declared","once_declared":"ready"},
+            {"use":"send","contract":"another.send/1","need":"optional","state":"not-declared","once_declared":"out-of-scope"},
+            {"use":"edit","contract":"another.edit/1","need":"required","state":"not-declared","once_declared":"ready"}
+        ]);
+        st["uses_request"] = json!({"file":"ext/m.toml","text":"[cpt]\nscopes=['company-a']\n[cpt.uses.read]\ncontract='another.read/1'\n[cpt.uses.send]\ncontract='another.send/1'\n"});
+        let page = kit_page(&json!({}), Ok(&st), true, Some("company-a"), true);
+        let steps: Vec<_> = page["steps"].as_array().unwrap().iter().filter(|s| s["kind"] == "uses-ready").collect();
+        for (step, name) in steps.iter().zip(["read", "send"]) {
+            let doc: toml::Table = toml::from_str(step["fix"]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(doc["cpt"]["uses"].as_table().unwrap().len(), 1);
+            assert_eq!(doc["cpt"]["uses"][name]["contract"].as_str(), Some(format!("another.{name}/1").as_str()));
+            assert_eq!(doc["cpt"]["scopes"][0].as_str(), Some("company-a"));
+        }
+        assert!(steps[1]["detail"].as_str().unwrap().contains("範囲外"));
+        assert!(steps[2]["fix"].is_null(), "a conflicting use needs an edit, not an unrelated addition");
     }
 
     #[test]

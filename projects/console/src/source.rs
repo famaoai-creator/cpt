@@ -39,19 +39,7 @@ pub struct Source {
     pub refresh: Option<Arc<Refresh>>,
 }
 
-/// The cpt to run: the one named, else beside this program, else on PATH.
-pub fn find_cpt(named: Option<&Path>) -> Result<PathBuf, String> {
-    if let Some(p) = named {
-        return if p.is_absolute() && p.is_file() { Ok(p.to_path_buf()) } else { Err(format!("--cpt {}: an absolute path to the cpt program", p.display())) };
-    }
-    let exe = if cfg!(windows) { "cpt.exe" } else { "cpt" };
-    if let Some(beside) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join(exe))).filter(|p| p.is_file()) {
-        return Ok(beside);
-    }
-    std::env::var_os("PATH").and_then(|p| cpt_client::platform::find_on(exe, &p)).ok_or_else(|| {
-        format!("cpt was not found: give it (--cpt /absolute/path/cpt), or put it beside cpt-console or on PATH ({})", cpt_client::platform::SEARCHED)
-    })
-}
+pub use cpt_client::platform::find_cpt;
 
 /// The managed tree: the one named, else the one `from` is in (cpt's rule, `cpt_client::layout`).
 pub fn find_root(named: Option<&Path>, from: &Path) -> Result<PathBuf, String> {

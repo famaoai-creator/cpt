@@ -11,7 +11,7 @@
 | 種類 | どこにあるか | 守られ方 |
 |---|---|---|
 | コマンドと JSON 出力 | 下の「安定したコマンド」。中核の envelope のスキーマは `schemas/`。`results[].payload` のような拡張所有の payload スキーマは、その拡張の `schemas/`（例：`crates/cpt-document/schemas/`） | `tests/schemas.rs`（中核の外が読む名前にはスキーマのファイルがある）、`tests/boundaries.rs`（中核の外が呼ぶコマンドは下の一覧にある） |
-| クライアントライブラリ | `crates/cpt-client`（`Cpt`、`Store`・`Dialog`、`layout`、`env`、`http`、`run_bounded`、`files`、任意機能 `raster` の `inspect_image`・`decode_image`） | `tests/boundaries.rs`（中核の外は cpt-client だけに依存する） |
+| クライアントライブラリ | `crates/cpt-client`（`Cpt`、`Store`・`Dialog`、`layout`、`env`、`http`、`run_bounded`、`files`、`platform::find_cpt`、任意機能 `extension-contracts` の `Uses::transcribe`・`dictate`・`read_note` と `contracts::transcript_name`・`check_note_revision`、任意機能 `raster` の `inspect_image`・`decode_image`） | `tests/boundaries.rs`（中核の外は cpt-client だけに依存する） |
 | 拡張の状態・人との対話・設定 | `cpt store`（`cpt.store/1`）、`cpt dialog`、`cpt settings`・`cpt ext accept` | 同上。どれもコンパートメントごとに分かれ、監査ログに残る |
 | 外部 MCP の接続 | [connector_read、act_request、connector_close](changes/external-connector-sessions.md) | 継続利用は明示設定したコネクタに限定 |
 | 外部 MCP のキット診断 | `kit_overview`（引数なし）、[cpt.kit-overview/1](../schemas/cpt.kit-overview-1.schema.json) | Grant の区画でラベル要求を採用済みのレシピに限定。未採用有無の任意項目 `has_unadopted_kits`。外部送信の許可が必要 |

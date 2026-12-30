@@ -626,6 +626,16 @@ fn missing_rules(have: &toml::Value, want: &toml::Value) -> Option<String> {
 
 /// `state` is where what the person accepted is kept: asked only for a kit with `[uses]`.
 pub fn status(root: &Path, config: &Path, state: Option<&Path>, name: &str, compartment: Option<&crate::intake::Compartment>) -> Result<Value, String> {
+    status_with(root, config, &mut crate::ext::uses::Inspection::new(state), name, compartment)
+}
+
+fn status_with(
+    root: &Path,
+    config: &Path,
+    inspection: &mut crate::ext::uses::Inspection<'_>,
+    name: &str,
+    compartment: Option<&crate::intake::Compartment>,
+) -> Result<Value, String> {
     if !crate::process::name_ok(name) {
         return Err(format!("{name:?} is not a kit name (names of lowercase letters, digits, '-' and '_' joined by '.', at most 63)"));
     }
@@ -681,12 +691,11 @@ pub fn status(root: &Path, config: &Path, state: Option<&Path>, name: &str, comp
         (None, _) => (json!([]), None),
         (Some(_), None) => (uses_json(&k), None),
         (Some(us), Some(c)) => {
-            let state = state.ok_or("cannot tell what the person accepted: no state folder")?;
             let of = |(name, u): (&String, &KitUse)| {
                 let KitUse { contract, need, why } = u.clone();
                 (name.clone(), Use { contract, need, why, provider: None, provider_for: BTreeMap::new() })
             };
-            let w = crate::ext::uses::wanted(config, state, &k.name, &us.iter().map(of).collect(), &c.id)?;
+            let w = inspection.wanted(config, &k.name, &us.iter().map(of).collect(), &c.id)?;
             (json!(w.items), w.text)
         }
     };

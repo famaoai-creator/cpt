@@ -50,6 +50,16 @@
         "start_unix",
         "status"
       ],
+      "if": {
+        "required": ["complete"],
+        "properties": { "complete": { "const": true } }
+      },
+      "then": {
+        "properties": {
+          "status": { "enum": ["transcribed", "up-to-date"] },
+          "ended": { "const": true }
+        }
+      },
       "properties": {
         "schema": {
           "const": "cpt.meeting-transcribe/1"
@@ -75,10 +85,12 @@
           "description": "the meeting is over and all of it is transcribed; absent when busy"
         },
         "added": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         },
         "segments": {
-          "type": "integer"
+          "type": "integer",
+          "minimum": 0
         },
         "ended": {
           "type": "boolean"
@@ -88,6 +100,7 @@
         },
         "files": {
           "type": "object",
+          "additionalProperties": { "type": "object" },
           "description": "per language: raw and clean (plain file names), raw_sha256, clean_sha256, segments"
         }
       }
