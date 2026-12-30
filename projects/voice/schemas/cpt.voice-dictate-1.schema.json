@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.voice-dictate/1",
+  "title": "Turn one short utterance into text",
+  "description": "A contract between extensions ([cpt.provides] and [cpt.uses]): the text of what a person just said for the compartment. The provider keeps no audio. Read by projects/console and projects/companion (push-to-talk).",
+  "x-owner": "projects/voice",
+  "oneOf": [
+    {
+      "title": "Request",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "compartment",
+        "wav_base64"
+      ],
+      "properties": {
+        "schema": {
+          "const": "cpt.voice-dictate/1"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "wav_base64": {
+          "type": "string",
+          "description": "a 16 kHz mono PCM16 WAV of at most 60 seconds, in standard base64"
+        }
+      }
+    },
+    {
+      "title": "Answer",
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "schema",
+        "compartment",
+        "text"
+      ],
+      "properties": {
+        "schema": {
+          "const": "cpt.voice-dictate/1"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "pcm_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "provider": {
+          "type": "string",
+          "description": "what the provider calls the part of it that heard this"
+        },
+        "model": {
+          "type": "string"
+        },
+        "language": {
+          "type": "string"
+        }
+      }
+    }
+  ]
+}

@@ -2,10 +2,13 @@
 //! and bounded subprocess execution with sanitized environment variables.
 
 use super::http::{err_json, ok_json, Request, Response, CSP, MAX_JSON_BODY, MAX_WAV_BODY, SVG_CSP};
-use super::{PackEntry, SharedState};
+use super::{PackEntry, SharedState, Stt};
 use crate::bridge::CueInput;
 use crate::pack::{builtin_asset_svg, read_verified_asset};
+use crate::settings::DICTATE;
 use crate::state::{Expression, Phase};
+use base64::Engine;
+use cpt_client::uses::{Bounds, Called};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
@@ -108,17 +111,17 @@ pub fn handle_voice(req: &Request, state: &SharedState) -> Response {
         Ok(g) => g,
         Err(resp) => return resp,
     };
-    let Some((stt_exe, stt_args)) = state.cfg.voice_stt.as_ref() else {
-        return err_json(501, "voice transcription is not configured (pass --voice-stt <abs-exe>)");
+    let Some(stt) = state.cfg.voice_stt.as_ref() else {
+        return err_json(501, "voice transcription is not configured (declare [cpt.uses.dictate] in ext/companion.toml, or pass --voice-stt <abs-exe>)");
     };
     if req.body.len() < 44 {
         return err_json(400, "empty or invalid WAV audio");
     }
 
-    let (is_held, loc) = {
+    let (is_held, loc, compartment) = {
         let eng = state.engine.lock().unwrap_or_else(|e| e.into_inner());
         let loc = *state.locale.lock().unwrap_or_else(|e| e.into_inner());
-        (eng.base().phase == Phase::Held, loc)
+        (eng.base().phase == Phase::Held, loc, eng.base().compartment.clone())
     };
     if is_held {
         return err_json(
@@ -147,19 +150,15 @@ pub fn handle_voice(req: &Request, state: &SharedState) -> Response {
         state.broadcast(&lv);
     }
 
-    let out = run_bounded_command(stt_exe, stt_args, state.cfg.root.as_deref(), Some(&req.body), MAX_JSON_BODY as u64, Duration::from_secs(60));
+    let heard = match stt {
+        Stt::Use => dictated(state, &compartment, &req.body),
+        Stt::Program(exe, args) => spoken(state, exe, args, &req.body).map_err(|e| (500, e)),
+    };
     emit_recovery_snapshot(state);
-
-    let raw = match out {
-        Ok(b) => b,
-        Err(e) => return err_json(500, e),
+    let v = match heard {
+        Ok(v) => v,
+        Err((status, e)) => return err_json(status, e),
     };
-    let Ok(v) = serde_json::from_slice::<Value>(&raw) else {
-        return err_json(500, "voice-stt did not return valid JSON");
-    };
-    if v["schema"].as_str() != Some("cpt.voice-utterance/1") {
-        return err_json(500, "voice-stt did not return cpt.voice-utterance/1");
-    }
     let cleaned: String = v["text"].as_str().unwrap_or("").chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
     let text = cleaned.trim();
     if !cpt_client::name::line_ok(text, MAX_SAY_CHARS) {
@@ -170,6 +169,29 @@ pub fn handle_voice(req: &Request, state: &SharedState) -> Response {
         "provider": v["provider"],
         "duration_ms": v["duration_ms"],
     }))
+}
+
+/// What the program of `--voice-stt` heard (`cpt.voice-utterance/1`).
+fn spoken(state: &SharedState, exe: &Path, args: &[String], wav: &[u8]) -> Result<Value, String> {
+    let raw = run_bounded_command(exe, args, state.cfg.root.as_deref(), Some(wav), MAX_JSON_BODY as u64, Duration::from_secs(60))?;
+    let v: Value = serde_json::from_slice(&raw).map_err(|_| "voice-stt did not return valid JSON")?;
+    if v["schema"].as_str() != Some("cpt.voice-utterance/1") {
+        return Err("voice-stt did not return cpt.voice-utterance/1".into());
+    }
+    Ok(v)
+}
+
+/// What the provider the person lets hear `compartment` heard (`[cpt.uses.dictate]`), or the
+/// status and words of why not: 501 when there is none.
+fn dictated(state: &SharedState, compartment: &str, wav: &[u8]) -> Result<Value, (u16, String)> {
+    let (Some(cpt), Some(root)) = (&state.cfg.cpt_exe, &state.cfg.root) else { return Err((501, "voice transcription needs cpt".into())) };
+    let request = json!({ "wav_base64": base64::engine::general_purpose::STANDARD.encode(wav) });
+    let bounds = Bounds { within: Duration::from_secs(60), answer: MAX_JSON_BODY as u64 };
+    match cpt_client::Cpt::new(cpt).in_dir(root).uses("companion", DICTATE.0, compartment).call(DICTATE.1, &request, &bounds) {
+        Ok(Called::Answer(answer)) => Ok(answer),
+        Ok(Called::Without(why)) => Err((501, why.to_string())),
+        Err(e) => Err((500, e.to_string())),
+    }
 }
 
 /// Extract human-readable reply text from `cpt-desk` stdout (JSON or plain text).

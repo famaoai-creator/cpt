@@ -109,8 +109,8 @@
             "en": "Speech-to-text program (STT)"
           },
           "description": {
-            "ja": "16 kHz モノラル WAV を受け取り cpt.voice-utterance/1 を返すプログラムの絶対パス",
-            "en": "Absolute path to a program reading 16 kHz mono WAV and returning cpt.voice-utterance/1"
+            "ja": "16 kHz モノラル WAV を受け取り cpt.voice-utterance/1 を返すプログラムの絶対パス。ext/companion.toml に [cpt.uses.dictate] を書けば要りません（両方は書けません）",
+            "en": "Absolute path to a program reading 16 kHz mono WAV and returning cpt.voice-utterance/1. Not needed with [cpt.uses.dictate] in ext/companion.toml (not both)"
           }
         },
         "voice_stt_args": {

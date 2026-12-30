@@ -133,7 +133,7 @@ cpt ext resolve meeting transcribe --compartment company-a      # cpt.ext-resolv
 
 ```toml
 [cpt.uses.dictate]
-contract = "cpt.voice-dictate/1"          # 名前は例
+contract = "cpt.voice-dictate/1"
 need = "optional"
 provider = "voice"                        # いつもの相手
 choices = ["voice", "cloud-stt"]          # その場で選んでよい相手
@@ -275,7 +275,8 @@ Playground の `[meeting_tick.transcribe]` の `command`・`provider` も同じ�
 | 1. 突き合わせ（**実装済み**） | 宣言、`cpt.ext-resolve/1`、`cpt ext resolve`・`check`、案の検査 | 下のモデルが通り、7つの `state` を実バイナリで1つずつ試す |
 | 2. 呼び出し（**実装済み**） | `cpt_client` の `uses(…).call`、適合テスト用の小さな提供プログラム | 差し替え、時間切れ、大きすぎる答え、違う `schema` を断る |
 | 3. Voice（**実装済み**） | `cpt-voice … provide`、`cpt.meeting-transcribe/1`、`cpt.meeting-transcripts-expire/1`、`cpt-meeting` と Playground の移行 | 2つの使う側が同じ関数を呼び、`ext/voice.toml` の1か所を直すだけで両方の相手が替わる |
-| 4. 広げる | `transcribe-utterance`（Console・Companion）、Knowledge の `resolve`（Workflow・Voice）、キットの `[uses]`（`cpt.kit/3`）、提供者の順番、その場での選択（`choices`） | 3で使いにくい所が無かったときだけ進む |
+| 4a. 一言の文字起こし（**実装済み**） | `cpt.voice-dictate/1`（Console・Companion の「押して話す」） | 段階3と同じ通し試験で、`ext/voice.toml` の1か所を直すと両方の相手が替わる |
+| 4. 広げる（残り） | Knowledge の `resolve`（Workflow・Voice）、キットの `[uses]`（`cpt.kit/3`）、提供者の順番、その場での選択（`choices`） | 3で使いにくい所が無かったときだけ進む |
 
 段階1のモデル（[capability_use.py](formal/boundaries/capability_use.py)）で確かめたこと。最後の1つは呼び出しの性質なので、段階2の [capability_call.py](formal/projects/capability_call.py) で確かめました：
 

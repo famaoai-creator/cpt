@@ -2,6 +2,7 @@
 //! answers as the real one does.
 #![cfg(unix)]
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -9,6 +10,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 const TRANSCRIBE: &str = "cpt.meeting-transcribe/1";
+const DICTATE: &str = "cpt.voice-dictate/1";
 const EXPIRE: &str = "cpt.meeting-transcripts-expire/1";
 
 struct World {
@@ -23,8 +25,12 @@ impl World {
         let base = dir.path().canonicalize().unwrap();
         let (folder, cpt) = (base.join("recordings"), base.join("cpt"));
         std::fs::create_dir(&folder).unwrap();
+        let stt = base.join("stt");
+        let heard = json!({ "schema": "cpt.voice-transcript/1", "segments": [{ "start_ms": 0, "end_ms": 10, "text": "hello" }] });
+        std::fs::write(&stt, format!("#!/bin/sh\necho '{heard}'\n")).unwrap();
+        std::fs::set_permissions(&stt, PermissionsExt::from_mode(0o755)).unwrap();
         let settings = json!({ "schema": "cpt.settings/1", "ext": "voice", "settings": { "folder": folder,
-            "providers": { "local": { "adapter": "command", "language": "ja" } }, "meeting_transcript": { "utc_offset_minutes": 540 } } });
+            "providers": { "local": { "adapter": "command", "command": stt, "model": "none", "language": "ja" } }, "meeting_transcript": { "utc_offset_minutes": 540 } } });
         let evidence = json!({ "schema": "cpt.capture-audio/1", "event": "m1", "start_unix": 100, "end_unix": 200, "ended": true,
             "compartment": "company-a", "folder": folder, "artifacts": [] });
         let body = format!(
@@ -53,6 +59,22 @@ impl World {
             Err(serde_json::from_slice(&out.stderr).unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&out.stderr))))
         }
     }
+}
+
+/// A 16 kHz mono PCM16 WAV of `samples` silent samples.
+fn wav(samples: u32) -> Vec<u8> {
+    let bytes = samples * 2;
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + bytes).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend([1u16, 1].map(u16::to_le_bytes).concat());
+    out.extend([16_000u32, 32_000].map(u32::to_le_bytes).concat());
+    out.extend([2u16, 16].map(u16::to_le_bytes).concat());
+    out.extend(b"data");
+    out.extend(bytes.to_le_bytes());
+    out.resize(44 + bytes as usize, 0);
+    out
 }
 
 // One test: a script written while another test starts a program could not be run (ETXTBSY).
@@ -87,6 +109,15 @@ fn voice_answers_what_was_asked_of_the_compartments_own_recording() {
     }
     assert_eq!(w.provide(TRANSCRIBE, &with("event", json!("m2"))).unwrap_err()["kind"], "not_found", "cpt's kind is kept");
     assert!(w.provide("cpt.voice-utterance/1", &ask).unwrap_err()["error"].as_str().unwrap().contains("does not provide"));
+
+    // One spoken instruction: its text, and nothing of the audio but its hash.
+    let say = |wav: &[u8], c: &str| w.provide(DICTATE, &json!({ "schema": DICTATE, "compartment": c, "wav_base64": STANDARD.encode(wav) }));
+    let v = say(&wav(160), "company-a").unwrap();
+    assert_eq!((&v["schema"], &v["compartment"], &v["text"], &v["duration_ms"]), (&json!(DICTATE), &json!("company-a"), &json!("hello"), &json!(10)));
+    say(&wav(16_000 * 60), "company-a").expect("the longest one fits");
+    for (bad, said) in [(wav(0), "nonempty"), (wav(16_000 * 60 + 1), "60 seconds"), (b"no".to_vec(), "WAV")] {
+        assert!(say(&bad, "company-a").unwrap_err()["error"].as_str().unwrap().contains(said), "{said}");
+    }
 
     // What is older than the days goes, in the compartment's own folder only.
     let old = w.folder.join("m0-1-transcript.ja.md");

@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 pub const SETTINGS_FILE: &str = "ext/companion.toml";
 pub const SETTINGS_CHECK_REQUEST_SCHEMA: &str = "cpt.settings-check-request/1";
 pub const SETTINGS_CHECK_SCHEMA: &str = "cpt.settings-check/1";
+/// The use the person declares for push-to-talk (`[cpt.uses.dictate]`), and its contract.
+pub const DICTATE: (&str, &str) = ("dictate", "cpt.voice-dictate/1");
 pub const MAX_SETTINGS_CHECK_BYTES: u64 = 256 * 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -19,6 +21,8 @@ pub struct CompanionSettings {
     pub desk: Option<PathBuf>,
     pub voice_stt: Option<PathBuf>,
     pub voice_stt_args: Vec<String>,
+    /// The person declared [`DICTATE`].
+    pub dictate: bool,
     pub tts: Option<PathBuf>,
     pub tts_args: Vec<String>,
     pub renderer_plugin: Option<PathBuf>,
@@ -218,11 +222,18 @@ pub fn handle_check_settings(req_raw: &str) -> Result<Value, String> {
 /// Returns `CompanionSettings::default()` if the extension config does not exist yet.
 pub fn load_governed_settings(cpt_exe: &Path, root: &Path) -> Result<CompanionSettings, String> {
     let client = cpt_client::Cpt::new(cpt_exe).in_dir(root);
-    match client.extension_settings("companion") {
-        Ok(val) => validate_and_parse(&val).map_err(|probs| {
-            let msgs: Vec<String> = probs.into_iter().map(|(k, m)| if k.is_empty() { m } else { format!("{k}: {m}") }).collect();
-            format!("ext/companion.toml: {}", msgs.join("; "))
-        }),
+    match client.extension("companion") {
+        Ok(val) => {
+            let mut parsed = validate_and_parse(&val["settings"]).map_err(|probs| {
+                let msgs: Vec<String> = probs.into_iter().map(|(k, m)| if k.is_empty() { m } else { format!("{k}: {m}") }).collect();
+                format!("ext/companion.toml: {}", msgs.join("; "))
+            })?;
+            parsed.dictate = cpt_client::uses::declared(&val, DICTATE.0);
+            if parsed.dictate && (parsed.voice_stt.is_some() || !parsed.voice_stt_args.is_empty()) {
+                return Err("ext/companion.toml has both voice_stt and [cpt.uses.dictate]: remove voice_stt and voice_stt_args".into());
+            }
+            Ok(parsed)
+        }
         Err(err) if err.kind == "not_found" => Ok(CompanionSettings::default()),
         Err(err) => Err(format!("ext/companion.toml: {err}")),
     }
