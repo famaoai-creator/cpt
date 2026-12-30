@@ -13,6 +13,7 @@
 //! work history too. Works belong to one compartment and are seen only from it.
 
 pub mod input;
+pub(crate) mod publication;
 pub mod transfer;
 use crate::audit;
 use crate::label::CompartmentId;
@@ -596,6 +597,7 @@ fn verify_artifact(p: &Place, work: &Work, criterion: usize, limit: u64) -> Resu
         return Err("an accepted Work artifact criterion is required".into());
     }
     let index = work.criteria[..criterion].iter().filter(|c| matches!(c, Criterion::Artifact(_))).count();
+    publication::ready(&p.root, &p.compartment)?;
     let output = work.out.get(index).ok_or("missing accepted output reference")?;
     let path = output.strip_prefix(p.dir.join(crate::life::OUT)).map_err(|_| "artifact is outside accepted outputs")?;
     let (hash, _) = fingerprint_with_limit(output, limit)?;
@@ -641,22 +643,12 @@ fn verdict_current(p: &Place, w: Work, v: Verdict, note: &str, by: &str, _accept
         }
     }
     let mut row = json!({ "verdict": v, "note": note });
-    let mut out = Vec::new();
     if v == Verdict::Accept {
         if let Some(state) = input::observe(p, &w) {
             row["input_state"] = json!(state);
         }
-        for (i, c) in w.criteria.iter().enumerate() {
-            if let Criterion::Artifact(path) = c {
-                // The bytes the gaps were checked on: a write since is not accepted with them.
-                let reviewed = w.evidence.get(&i).and_then(|e| e.sha256.as_deref());
-                out.push(crate::life::promote(&p.root, &p.dir, &p.compartment, path, by, reviewed)?);
-            }
-        }
     }
-    row["out"] = json!(out);
-    append(&p.root, &p.compartment, id, "verdict", by, row)?;
-    Ok(out)
+    publication::verdict(p, &w, v, by, row)
 }
 
 /// Take back an accepted work: its results leave `out/` (and the copies shared from
@@ -671,6 +663,8 @@ pub fn retract(p: &Place, id: &str, reason: &str, by: &str) -> Result<Vec<PathBu
     if reason.trim().is_empty() {
         return Err("give a reason".into());
     }
+    let _label = crate::label::lock(&p.root, p.compartment.as_str())?;
+    publication::start_retract(p, &w)?;
     let keep = p.dir.join(crate::life::WORK).join("retracted").join(id);
     let mut moved = Vec::new();
     for (slot, o) in w.out.iter().enumerate() {
@@ -712,6 +706,7 @@ pub fn retract(p: &Place, id: &str, reason: &str, by: &str) -> Result<Vec<PathBu
         }
     }
     append(&p.root, &p.compartment, id, "retract", by, json!({ "note": reason, "moved": moved }))?;
+    publication::finish(p);
     Ok(moved)
 }
 
