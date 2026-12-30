@@ -67,13 +67,19 @@ fn a_launch_keeps_grok_to_the_compartment() {
     assert_eq!(env["GROK_CLAUDE_HOOKS_ENABLED"], "false");
     assert_eq!(env["GROK_MEMORY"], "0");
     assert_eq!(env["GROK_FOLDER_TRUST"], "0", "cpt's hooks run in every mode");
+    // A workflow's script runs commands; a goal starts turns without a limit.
+    for (table, var) in [("workflows", "GROK_WORKFLOWS"), ("goal", "GROK_GOAL")] {
+        assert_eq!(config[table]["enabled"].as_bool(), Some(false), "{table}");
+        assert_eq!(env[var], "0");
+    }
+    assert_eq!(config["skills"]["paths"], toml::Value::from(vec!["/s/agents/b.grok/skills"]), "where cpt puts the session's skills");
     assert_eq!(l.args, ["--no-memory", "--no-subagents", "--model", "grok-4.7-build", "--reasoning-effort", "high"]);
 }
 
 #[test]
 fn a_contract_may_not_set_what_cpt_sets() {
     let reserved = Grok.describe().reserved_settings;
-    for k in ["hooks", "mcp_servers", "permission", "sandbox", "compat", "ui"] {
+    for k in ["hooks", "mcp_servers", "permission", "sandbox", "compat", "ui", "skills", "workflows", "goal"] {
         assert!(reserved.iter().any(|r| r == k), "{k}");
     }
     let mut r = rules();
@@ -108,6 +114,102 @@ fn each_tool_reaches_what_it_names() {
     assert_eq!(c("todo_write", json!({})), Reach::Inside);
     assert_eq!(c("something_new", json!({})), Reach::Unknown, "a tool cpt does not know is refused by the hook");
     assert!(Grok.classify("read_file", &json!({}), cwd).is_err());
+}
+
+#[test]
+fn the_tools_of_grok_2_reach_what_they_name_or_are_refused_with_another_way() {
+    let c = |tool: &str, input: Value| Grok.classify(tool, &input, Path::new("/t/b")).unwrap();
+    assert_eq!(c("GetMcpTools", json!({})), Reach::Inside, "the servers cpt configured, listed");
+    assert_eq!(c("GetMcpTools", json!({ "server": "gmail", "toolName": "send" })), Reach::Inside);
+    for tool in ["ListMcpResources", "FetchMcpResource"] {
+        assert_eq!(c(tool, json!({ "server": "gmail", "uri": "x" })), Reach::McpServer(Some("gmail".into())), "{tool}");
+        assert_eq!(c(tool, json!({ "server": "cpt", "uri": "x" })), Reach::Inside, "{tool}");
+        for unnamed in [json!({}), json!({ "server": "" }), json!({ "server": 1 })] {
+            assert_eq!(c(tool, unnamed), Reach::McpServer(None), "{tool}: every server at once is no server the label allows");
+        }
+        // Saved where the model says: refused for cpt's server too, whatever the value is.
+        for to in [json!("w/x"), json!(""), json!(1)] {
+            let r = c(tool, json!({ "server": "cpt", "uri": "x", "downloadPath": to }));
+            assert!(matches!(&r, Reach::Refuse(why) if why.contains("downloadPath")), "{tool}: {r:?}");
+        }
+        assert_eq!(c(tool, json!({ "server": "cpt", "uri": "x", "downloadPath": null })), Reach::Inside);
+    }
+    for (tool, instead) in [
+        ("Delete", "rm in the cpt shell tool"),
+        ("Execute", "workflows are off"),
+        ("workflow", "workflows are off"),
+        ("CreateGoal", "goals are off"),
+        ("UpdateGoal", "goals are off"),
+        ("update_goal", "goals are off"),
+        ("Await", "the cpt shell tool"),
+        ("get_command_or_subagent_output", "the cpt shell tool"),
+        ("wait_commands_or_subagents", "the cpt shell tool"),
+        ("kill_command_or_subagent", "the cpt shell tool"),
+    ] {
+        let r = c(tool, json!({ "path": "/t/b/x" }));
+        assert!(matches!(&r, Reach::Refuse(why) if why.contains(instead)), "{tool}: {r:?}");
+    }
+}
+
+/// Grok's own rules close cpt's state but for the session's skills: no rule reopens a place
+/// inside a closed one, so the state is closed part by part.
+#[test]
+fn the_sessions_skills_are_the_one_part_of_cpts_state_groks_rules_leave_readable() {
+    let mut r = rules();
+    // `/s` is a link to `/real/s`: both forms, as cpt gives them.
+    r.hidden = vec!["/real/s".into(), "/s".into(), "/t/a".into()];
+    r.agent_home_forms = vec!["/s/agents/b.grok".into(), "/real/s/agents/b.grok".into()];
+    r.tool_closed_dirs = vec!["/home/.codex".into(), "/s/agents/a".into(), "/real/s/agents/a".into(), "/s/run".into()];
+    r.tool_closed_files = vec!["/s/one.json".into(), "/home/.claude.json".into()];
+    let config: toml::Table = toml::from_str(&Grok.launch(&r).unwrap().files[0].1).unwrap();
+    let deny: Vec<&str> = config["permission"]["deny"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    for d in ["Read(/t/a/**)", "Read(/s/agents/a/**)", "Read(/real/s/agents/a/**)", "Read(/s/run/**)", "Read(/s/one.json)"] {
+        assert!(deny.contains(&d), "{d} in {deny:?}");
+    }
+    for home in &r.agent_home_forms {
+        for own in [".*", ".*/**", "Library/**"] {
+            assert!(deny.contains(&format!("Read({home}/{own})").as_str()), "{home}/{own}: the sign-in, the launch's key and the records");
+        }
+    }
+    for open in ["Read(/s/**)", "Read(/real/s/**)"] {
+        assert!(!deny.contains(&open), "{open} would close the skills");
+    }
+    // A character class makes Grok close the whole folder the rule stands in (2.0.31).
+    assert!(!deny.iter().any(|d| d.contains('[')), "{deny:?}");
+    // Nothing in the state is written, the skills included.
+    for d in ["Edit(/s/**)", "Edit(/real/s/**)"] {
+        assert!(deny.contains(&d), "{d}");
+    }
+    // A home whose name another only starts with is not inside it.
+    r.hidden = vec!["/s/agents/b".into()];
+    let config = Grok.launch(&r).unwrap().files[0].1.clone();
+    assert!(config.contains("Read(/s/agents/b/**)"), "{config}");
+}
+
+#[test]
+fn groks_own_places_settings_and_keys_are_named() {
+    let d = Grok.describe();
+    assert_eq!(d.home_private, [".grok/"], "its sign-in and sessions in the person's home");
+    assert_eq!(d.own_env, ["GROK_"], "not inherited from the shell that starts cpt");
+    assert_eq!(d.credentials, ["XAI_"]);
+    assert_eq!(d.skills, ["skills/"]);
+    assert_eq!(d.headless_args("do it").unwrap(), ["-p", "do it", "--output-format", "json"]);
+}
+
+#[test]
+fn a_failure_says_where_to_sign_in_and_a_used_up_plan_is_a_usage_limit() {
+    for e in ["Not signed in. Run `grok login`.", "Authentication required", "use /login"] {
+        let why = Grok.explain_failure(e).unwrap();
+        assert!(why.starts_with(e) && why.contains("cpt run --llm grok"), "{why}");
+    }
+    assert_eq!(Grok.explain_failure("connection reset"), None);
+    for e in ["You hit your free usage limit.", "You hit your weekly limit.", "You've hit the credit limit for your plan.", "You've hit your spending cap."] {
+        let u = Grok.usage_limit(e).expect(e);
+        assert_eq!(u, cpt::adapter::UsageLimit::default(), "no message names when it ends");
+    }
+    for e in ["Rate limit exceeded, retry in 2 s", "context limit reached", "connection reset"] {
+        assert_eq!(Grok.usage_limit(e), None, "{e}: a later call works");
+    }
 }
 
 #[test]

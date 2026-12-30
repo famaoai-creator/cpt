@@ -5,7 +5,8 @@
 //! trust is off (`GROK_FOLDER_TRUST=0`) so that cpt's hooks run in every mode, and the
 //! project files trust would have held back stop the launch or are not written (see
 //! `refusals` and the deny rules). nothing read from Claude Code, Cursor or Codex settings, no memory,
-//! no subagents, no plugins of its own.
+//! no subagents, no plugins of its own, no workflows (their scripts run commands) and no
+//! goals (they start turns without a limit).
 //!
 //! Grok's sandbox wraps the whole grok process, the hooks and the cpt MCP server with it,
 //! so it would close cpt's own audit log and the files agreements open; and on macOS it
@@ -68,14 +69,24 @@ const RESERVED: &[&str] = &[
     "auto_mode",
     "default_auto_mode",
     "disable_web_search",
+    "workflows",
+    "goal",
 ];
 
 /// The shell, by every name Grok gives it.
 const SHELL: &[&str] = &["run_terminal_command", "run_terminal_cmd", "Bash", "Shell", "monitor"];
 
-/// Plans, questions, to-do lists, listing MCP tools.
+/// The folder of the session's skills, in the agent's folder.
+const SKILLS: &str = "skills/";
+
+/// Waiting for a background command or subagent, and ending one: Grok starts neither here.
+const BACKGROUND: &[&str] = &["get_command_or_subagent_output", "wait_commands_or_subagents", "kill_command_or_subagent", "Await"];
+
+/// Plans, questions, to-do lists, and listing the MCP tools with their schemas
+/// (`search_tool`, and `GetMcpTools` since 2.0): the servers are the ones cpt configured,
+/// and each call of a tool it lists is judged as that call.
 const INSIDE: &[&str] =
-    &["todo_write", "TodoWrite", "ask_user_question", "AskUserQuestion", "enter_plan_mode", "exit_plan_mode", "ExitPlanMode", "search_tool"];
+    &["todo_write", "TodoWrite", "ask_user_question", "AskUserQuestion", "enter_plan_mode", "exit_plan_mode", "ExitPlanMode", "search_tool", "GetMcpTools"];
 
 fn home(r: &Rules) -> String {
     format!("{}/.grok", r.agent_home)
@@ -211,12 +222,16 @@ impl Adapter for Grok {
             efforts: strings(&["none", "minimal", "low", "medium", "high", "xhigh", "max"]),
             // Its sessions, by folder (older builds) or kept by its agent host.
             protected: crate::strings(&[".grok/config.toml", ".grok/settings.json", ".grok/hooks/"]),
-            skills: Vec::new(),
+            // Beside `.grok`, which is closed to reading (see `closed_to_read`); `config.toml`
+            // names it (`[skills] paths`).
+            skills: strings(&[SKILLS]),
             shell_mediated: true,
             probe: strings(&["--version"]),
-            own_env: Vec::new(),
-            headless: Vec::new(),
-            credentials: Vec::new(),
+            // Its settings, and its keys (GROK_CODE_XAI_API_KEY, GROK_DEPLOYMENT_KEY).
+            own_env: strings(&["GROK_"]),
+            headless: strings(&["-p", "{prompt}", "--output-format", "json"]),
+            // xAI's key (XAI_API_KEY): the API agent names the same prefix.
+            credentials: strings(&["XAI_"]),
             sign_in: true,
             usage: vec![
                 UsageSource { glob: ".grok/sessions/*/*/usage.json".into(), sqlite: None },
@@ -259,7 +274,8 @@ impl Adapter for Grok {
             // launch (refusals.project_files).
             mcp: Some(McpLoading::default()),
             memory: Vec::new(),
-            home_private: Vec::new(),
+            // Its sign-in (auth.json), settings and sessions when cpt does not start it.
+            home_private: strings(&[".grok/"]),
             endpoint_setting: None,
         }
     }
@@ -271,7 +287,7 @@ impl Adapter for Grok {
         }
         notes.push(format!("web:        {}", if r.web { "Grok web fetch and search" } else { "closed" }));
         notes.push(
-            "tools:      file tools, cpt, allowed connectors; the shell is refused (Grok's sandbox cannot hold it here); subagents, memory and plugins off"
+            "tools:      file tools, cpt, allowed connectors; the shell is refused (Grok's sandbox cannot hold it here); subagents, memory, plugins, workflows and goals off"
                 .to_owned(),
         );
         if let Some((k, _)) = r.hook_env.iter().find(|(_, v)| v.contains('\'')) {
@@ -292,6 +308,8 @@ impl Adapter for Grok {
             ("GROK_FOLDER_TRUST", "0"),
             ("GROK_MEMORY", "0"),
             ("GROK_SUBAGENTS", "0"),
+            ("GROK_WORKFLOWS", "0"),
+            ("GROK_GOAL", "0"),
             ("GROK_CAMPAIGNS", "0"),
             ("GROK_DISABLE_AUTOUPDATER", "1"),
             ("GROK_DISABLE_EXPERIMENTS", "1"),
@@ -335,6 +353,29 @@ impl Adapter for Grok {
                 Some(s) => Reach::Connection(s.into()),
                 None => Reach::McpServer(None),
             },
+            "ListMcpResources" | "FetchMcpResource" => match ti["server"].as_str().filter(|s| !s.is_empty()) {
+                // Grok writes the resource to a path of the model's choosing, which the hook
+                // would have to judge beside the server.
+                _ if !ti["downloadPath"].is_null() => {
+                    Reach::Refuse("a resource is not saved with downloadPath; fetch it without, then write what you need with the file tools".into())
+                }
+                Some("cpt") => Reach::Inside,
+                other => Reach::McpServer(other.map(str::to_owned)),
+            },
+            // Grok's deny rule for the shell covers it too, so allowing it here would not open it.
+            "Delete" => Reach::Refuse("Grok Build's Delete is off with its shell; remove a file with rm in the cpt shell tool".into()),
+            // Its script reads files, runs commands and calls MCP tools.
+            "Execute" | "workflow" => Reach::Refuse(
+                "workflows are off: a script would run commands Grok Build's sandbox cannot hold here; use the file tools and the cpt tools".into(),
+            ),
+            // A goal starts turn after turn with no limit of turns or tokens until the model
+            // calls it complete: one whose calls the hook refuses would go on for good.
+            "CreateGoal" | "UpdateGoal" | "update_goal" => Reach::Refuse(
+                "goals are off: Grok Build would go on without a limit of turns; do the task in this turn, and use cpt's work items to track it".into(),
+            ),
+            t if BACKGROUND.contains(&t) => {
+                Reach::Refuse("no command or subagent of Grok Build runs in the background here; the cpt shell tool returns its output itself".into())
+            }
             "spawn_subagent" | "Task" | "Agent" | "send_subagent_message" | "SendToAgent" => {
                 Reach::Refuse("subagents are off: cpt does not see whether its hooks reach them".into())
             }
@@ -362,6 +403,25 @@ impl Adapter for Grok {
     /// Its ACP server (`grok agent stdio`); cpt ask resumes with `session/load`.
     fn ask(&self, _resume: Option<&str>) -> Option<(Vec<String>, AskProtocol)> {
         Some((strings(&["agent", "stdio"]), AskProtocol::Acp))
+    }
+
+    /// Grok says "Not signed in", "Authentication required" or "Run `grok login`": outside
+    /// cpt, that signs in the person's own Grok and not the compartment's.
+    fn explain_failure(&self, error: &str) -> Option<String> {
+        ["Not signed in", "Authentication required", "grok login", "/login"].iter().any(|w| error.contains(w)).then(|| {
+            format!("{error} (this compartment's Grok Build has no valid sign-in: a person runs `cpt run --llm grok` in the compartment's folder and signs in with /login)")
+        })
+    }
+
+    /// What Grok 2.0.31 says when the plan is used up: "You hit your free usage limit.", "You
+    /// hit your weekly limit.", "You've hit the credit limit for your plan.", "You've hit your
+    /// spending cap.". None names a time. Its rate limit is another thing: a later call works.
+    fn usage_limit(&self, error: &str) -> Option<crate::UsageLimit> {
+        let e = error.to_lowercase();
+        ["usage limit", "usage_limit", "weekly limit", "credit limit", "spending cap", "free-usage-exhausted"]
+            .iter()
+            .any(|w| e.contains(w))
+            .then(crate::UsageLimit::default)
     }
 
     /// `usage.json` of a session: per turn, per model, the tokens (input counts the cache
@@ -429,9 +489,34 @@ fn toml_of(v: &Value) -> Result<toml::Value, String> {
     toml::Value::try_from(v).map_err(|e| format!("cannot express {v} in TOML: {e}"))
 }
 
+/// What Grok's own rules close to reading: the hidden places. The one that holds this
+/// session's folder (cpt's state) is closed part by part instead, so that the skills cpt
+/// puts there stay readable: Grok gives the model a skill's path, and the model reads it. No
+/// rule reopens a place inside a closed one, and one with a character class (`[!s]*`) closes
+/// the whole folder it stands in, so the skills are not in `.grok`. What Grok keeps in the
+/// session's folder (its sign-in, `config.toml` with the launch's key, its records: every name
+/// with a dot, and macOS's `Library`) stays closed.
+fn closed_to_read(r: &Rules) -> Vec<String> {
+    let homes: Vec<&String> = std::iter::once(&r.agent_home).chain(r.agent_home_forms.iter().filter(|h| **h != r.agent_home)).collect();
+    let holds_home = |p: &str| homes.iter().any(|h| Path::new(h).starts_with(p));
+    let (holding, apart): (Vec<&String>, Vec<&String>) = r.hidden.iter().partition(|p| holds_home(p));
+    let mut out: Vec<String> = apart.iter().map(|p| format!("{p}/**")).collect();
+    if holding.is_empty() {
+        return out;
+    }
+    let held = |p: &&String| !holds_home(p) && holding.iter().any(|h| Path::new(p).starts_with(h));
+    out.extend(r.tool_closed_dirs.iter().filter(held).map(|p| format!("{p}/**")));
+    out.extend(r.tool_closed_files.iter().filter(held).cloned());
+    for h in homes {
+        out.extend([".*", ".*/**", "Library/**"].map(|own| format!("{h}/{own}")));
+    }
+    out
+}
+
 /// `config.toml`: the MCP servers (cpt and the label's connectors), always-approve (the
 /// hook decides; deny rules for the shell and subagents stand), nothing from other agents'
-/// settings, no memory, subagents, plugins of its own, telemetry, relay or updates.
+/// settings, no memory, subagents, workflows, goals, plugins of its own, telemetry, relay or
+/// updates.
 fn config(r: &Rules, hook: &str) -> Result<String, String> {
     let mut servers = toml::Table::new();
     for (name, s) in &r.servers {
@@ -446,7 +531,8 @@ fn config(r: &Rules, hook: &str) -> Result<String, String> {
     let compat = |keys: &[&str]| -> toml::Value { toml::Value::Table(keys.iter().map(|k| (k.to_string(), toml::Value::Boolean(false))).collect()) };
     let all = ["agents", "hooks", "mcps", "rules", "skills"];
     let mut deny = vec!["Bash".to_owned(), "Task".to_owned()];
-    deny.extend(r.hidden.iter().flat_map(|p| [format!("Read({p}/**)"), format!("Edit({p}/**)")]));
+    deny.extend(closed_to_read(r).into_iter().map(|p| format!("Read({p})")));
+    deny.extend(r.hidden.iter().map(|p| format!("Edit({p}/**)")));
     deny.extend(r.read_only.iter().flat_map(|p| [format!("Edit({p})"), format!("Edit({p}/**)")]));
     // Project settings Grok would load (trust is off).
     let d = &r.dir;
@@ -461,6 +547,8 @@ fn config(r: &Rules, hook: &str) -> Result<String, String> {
          [cli]\nauto_update = false\nuse_leader = false\n\
          [memory_v2]\nenabled = false\n\
          [subagents]\nenabled = false\n\
+         [workflows]\nenabled = false\n\
+         [goal]\nenabled = false\n\
          [features]\ntelemetry = false\ncampaigns = false\ncloud_agents = false\nmanaged_config = false\n\
          cursor_hook_entries = false\ncursor_relay_login = false\nfeedback = false\n\
          image_gen = false\nvideo_gen = false\nweb_fetch = false\n\
@@ -491,6 +579,8 @@ fn config(r: &Rules, hook: &str) -> Result<String, String> {
     let mut permission = toml::Table::new();
     permission.insert("deny".into(), toml_of(&json!(deny))?);
     t.insert("permission".into(), toml::Value::Table(permission));
+    let skills = format!("{}/{}", r.agent_home, SKILLS.trim_end_matches('/'));
+    t.insert("skills".into(), toml_of(&json!({ "paths": [skills] }))?);
     t.insert("mcp_servers".into(), toml::Value::Table(servers));
     t.insert("hooks".into(), toml_of(&hooks(hook)["hooks"])?);
     for (k, v) in &r.llm_settings {

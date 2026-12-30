@@ -18,7 +18,7 @@ struct Tree {
 fn tree() -> Tree {
     let t = tree::Tree::named("work");
     t.label("common", "common", "").label("a", "company-a", "").write("a/to-b/price.md", "A's prices");
-    t.label("b", "company-b", "allow = [\"claude\", \"codex\", \"grok\"]\n")
+    t.label("b", "company-b", "allow = [\"claude\", \"codex\", \"grok\", \"cursor\"]\n")
         .write(AGREEMENTS_FILE, "[[agreement]]\nid = \"nda-ab\"\nowner = \"company-a\"\nreader = \"company-b\"\npath = \"to-b\"\n");
     let t = Tree { root: t.root.clone(), agents: t.state.join("agents"), _t: t };
     t.skill("common/knowledge/skills/fix-ci", "Fix CI (common).");
@@ -72,7 +72,7 @@ impl Tree {
 #[test]
 fn a_common_skill_reaches_every_agent_that_loads_skills_with_its_scripts_runnable() {
     let t = tree();
-    for llm in ["claude", "codex"] {
+    for llm in ["claude", "codex", "grok"] {
         let p = t.placed(llm);
         assert_eq!(p.skill_dirs, ["skills/"], "{llm}");
         assert!(p.notes.iter().any(|n| n.contains("common/fix-ci")), "{:?}", p.notes);
@@ -100,10 +100,10 @@ fn the_nearer_level_replaces_a_skill_and_an_agents_own_folder_is_only_its() {
 #[test]
 fn an_agent_that_loads_no_skills_gets_none_and_is_told() {
     let t = tree();
-    let grok = t.placed("grok");
-    assert!(grok.skills.is_empty() && grok.skill_dirs.is_empty());
-    assert!(grok.notes.iter().any(|n| n.contains("loads no skills cpt can give")), "{:?}", grok.notes);
-    assert!(!grok.agent_home.join("skills").exists());
+    let cursor = t.placed("cursor");
+    assert!(cursor.skills.is_empty() && cursor.skill_dirs.is_empty());
+    assert!(cursor.notes.iter().any(|n| n.contains("loads no skills cpt can give")), "{:?}", cursor.notes);
+    assert!(!cursor.agent_home.join("skills").exists());
 }
 
 #[test]
