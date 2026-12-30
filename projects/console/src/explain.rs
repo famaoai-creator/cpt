@@ -65,6 +65,28 @@ pub fn fragment(file: &str, text: &str, ja: bool) -> Vec<Value> {
     explain(file, &items, ja)
 }
 
+/// What a rule of `cpt autonomy show` covers beyond its decision and compartment, in words.
+pub fn rule_bounds(rule: &Value, ja: bool) -> Vec<String> {
+    // What cpt says of the rule beside what is written in it, and what is told elsewhere.
+    const BESIDE: &[&str] = &[
+        "id",
+        "decision",
+        "decisions",
+        "compartment",
+        "mode",
+        "written_in",
+        "windows",
+        "shadowed_by",
+        "shadow_agreed_min",
+        "keys_short",
+        "proposed_by",
+        "why",
+    ];
+    let mut m = rule.as_object().cloned().unwrap_or_default();
+    m.retain(|k, v| !(BESIDE.contains(&k.as_str()) || v.is_null() || v == &json!(0.0) || v == &json!(false) || v.as_array().is_some_and(Vec::is_empty)));
+    Say { ja }.bounds(m).0
+}
+
 /// Items (`{path, was, now}`) of `file`, each in words.
 pub fn explain(file: &str, items: &[Value], ja: bool) -> Vec<Value> {
     let s = Say { ja };
@@ -208,16 +230,28 @@ impl Say {
         let decision = take(&mut m, "decision").and_then(|d| d.as_str().map(str::to_owned)).unwrap_or_default();
         let compartment = take(&mut m, "compartment").map(|c| names(&c)).unwrap_or_default();
         let live = take(&mut m, "mode").is_some_and(|x| x == "live");
-        let mut details = Vec::new();
-        if let Some(tools) = take(&mut m, "tools") {
-            details.push(self.pair(self.t("対象の操作", "Operations"), &names(&tools)));
-        }
-        details.push(if live {
+        let mut details = vec![if live {
             self.t("すぐ働きます：当てはまるものは、あなたに聞かずに進みます", "Live: what matches goes on without asking you").to_owned()
         } else {
             self.t("影モード：判断を記録するだけで、いまはあなたに聞きます", "In the shadow: it only records what it would decide; you are still asked")
                 .to_owned()
-        });
+        }];
+        let (bounds, forever) = self.bounds(m);
+        details.extend(bounds);
+        let text = format!(
+            "{} — {compartment}",
+            self.pair(self.t("任せること", "Delegates"), crate::panels::master::decision_word(&decision, self.ja).unwrap_or(&decision))
+        );
+        item(mark, text, details, live && forever && mark == "+")
+    }
+
+    /// What a rule covers beyond its decision and compartment, and whether that includes what
+    /// cannot be undone.
+    fn bounds(&self, mut m: Map<String, Value>) -> (Vec<String>, bool) {
+        let mut details = Vec::new();
+        if let Some(tools) = take(&mut m, "tools") {
+            details.push(self.pair(self.t("対象の操作", "Operations"), &names(&tools)));
+        }
         let forever = take(&mut m, "irreversible").is_some_and(|x| x == true);
         if forever {
             details.push(self.t("元に戻せない操作も含みます", "It covers operations that cannot be undone").to_owned());
@@ -226,11 +260,7 @@ impl Say {
             details.push(self.pair(self.t("先に OK が必要な確認役", "Reviewers that must say OK first"), &names(&keys)));
         }
         details.extend(self.rest(&m));
-        let text = format!(
-            "{} — {compartment}",
-            self.pair(self.t("任せること", "Delegates"), crate::panels::master::decision_word(&decision, self.ja).unwrap_or(&decision))
-        );
-        item(mark, text, details, live && forever && mark == "+")
+        (details, forever)
     }
 
     fn view(&self, mark: &str, kind: &str, mut m: Map<String, Value>) -> Value {

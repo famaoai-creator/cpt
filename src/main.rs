@@ -369,6 +369,7 @@ Outside sessions (sessions cannot grant themselves authority):
                                            breaker, which holds the rule)
   cpt autonomy mode <rule> live|shadow     let a rule decide (after its shadow agreed with you), or put it
                                            back to only recording; its id changes, its record starts anew
+  cpt autonomy remove <rule>               take a rule out of autonomy.toml
   cpt agreement dispose <id>               delete what an ended agreement left (files, memory, records)
   cpt audit prune --before <date> [<dir>]  remove sealed segments of the audit log older than the date
 
@@ -1312,11 +1313,31 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             }
             let compartment = stored.as_ref().map_or("*", |g| g.compartment.as_str());
             let subject = format!("external-client:{}/{server_name}", spec.id);
-            if remove_skill_flag && force {
-                external_by(WHAT, "replace-skill", "*", &format!("external-skill:{}", spec.id), None, env_session.as_deref(), root.as_deref())?;
-            }
             let destination = stored.as_ref().map(|g| g.destination.as_str());
-            let (by, delegated) = external_by(WHAT, "uninstall", compartment, &subject, destination, env_session.as_deref(), root.as_deref())?;
+            let take_out = || external_by(WHAT, "uninstall", compartment, &subject, destination, env_session.as_deref(), root.as_deref());
+            // A skill is for the whole machine, so removing it is a decision of its own.
+            let skill = format!("external-skill:{}", spec.id);
+            let op = if force { "replace-skill" } else { "remove-skill" };
+            if let (true, false, Some(root)) = (remove_skill_flag, is_person, root.as_deref()) {
+                let ask = |compartment, subject, what, to| cpt::autonomy::Ask {
+                    decision: "external",
+                    compartment,
+                    subject,
+                    what,
+                    to,
+                    actor: Some("program"),
+                    ..Default::default()
+                };
+                // Refused before the other is recorded as done.
+                if !would_decide(WHAT, &ask(compartment, subject.as_str(), "uninstall", destination), root)? {
+                    take_out()?;
+                }
+                would_decide(WHAT, &ask("*", skill.as_str(), op, None), root)?;
+            }
+            if remove_skill_flag {
+                external_by(WHAT, op, "*", &skill, None, env_session.as_deref(), root.as_deref())?;
+            }
+            let (by, delegated) = take_out()?;
             if remove_skill_flag {
                 cpt::external_setup::check_skill_target(spec, &host)?;
             }

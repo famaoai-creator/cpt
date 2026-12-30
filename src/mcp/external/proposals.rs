@@ -27,11 +27,16 @@ impl ExternalServer {
                 let config = self.config_dir.as_deref().ok_or("missing config")?;
                 let (g, by, now) = (&live.grant, Self::actor(&live.grant), crate::clock::now_unix());
                 let not_saved = match crate::proposal::save_shadow(&g.root, config, &self.state_dir, &g.compartment, &g.destination, rules, why, &by, now)? {
-                    Ok(ids) => {
+                    Ok(saved) => {
+                        let ids: Vec<&str> = saved.iter().map(|s| s.id.as_str()).collect();
+                        let behind: String = saved
+                            .iter()
+                            .filter_map(|s| s.behind.as_ref().map(|b| format!("\n{b} is asked before {}: this one records only what {b} does not take", s.id)))
+                            .collect();
                         return Ok(format!(
-                            "saved in the shadow as {}: it decides nothing. What it would decide is recorded beside what the person decides; only the person makes it live (cpt autonomy mode <id> live, or the console)",
+                            "saved in the shadow as {}: it decides nothing. What it would decide is recorded beside what the person decides; only the person makes it live (cpt autonomy mode <id> live, or the console){behind}",
                             ids.join(", ")
-                        ))
+                        ));
                     }
                     Err(why) => why,
                 };

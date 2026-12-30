@@ -3484,7 +3484,7 @@ fn shadow_rules_of_an_external_client_are_saved_only_where_a_rule_lets_it_and_de
     let (ok, text) = ask(&rule(""));
     assert!(ok && text.contains("saved in the shadow as r-"), "{text}");
     let now = fs::read_to_string(&policy).unwrap();
-    assert!(now.starts_with(may) && now.contains(": sort the mail\n[[rule]]"), "{now}");
+    assert!(now.starts_with(may) && now.contains("proposed_by = \"") && now.contains("why = \"sort the mail\""), "{now}");
     let p = cpt::autonomy::load(&t.config).unwrap();
     let saved = p.rules.iter().find(|r| r.rule.decision == "dispatch").unwrap();
     assert_eq!((saved.rule.mode, saved.rule.compartment.as_str()), (cpt::autonomy::Mode::Shadow, "dev"));
@@ -3498,7 +3498,25 @@ fn shadow_rules_of_an_external_client_are_saved_only_where_a_rule_lets_it_and_de
     cpt::proposal::set_rule_mode(&t.root, &t.config, &t.state, &saved.id, cpt::autonomy::Mode::Live, "person:P").unwrap();
     // Behind a live rule it changes nothing either: the first match still answers.
     let (_, text) = ask(&rule("daily = 3\n"));
-    assert!(text.contains("saved in the shadow as"), "{text}");
+    assert!(text.contains("saved in the shadow as") && text.contains("is asked before"), "{text}");
+    // cpt's own live rule for a decision stands only while no other rule covers it.
+    fresh(may);
+    let live = |p: &cpt::autonomy::Policy| p.rules.iter().filter(|r| r.rule.mode == cpt::autonomy::Mode::Live).map(|r| r.id.clone()).collect::<Vec<_>>();
+    let own = live(&cpt::autonomy::load(&t.config).unwrap());
+    let (_, text) = ask("[[rule]]\ndecision = \"knowledge\"\ncompartment = \"dev\"\n");
+    assert!(text.contains("proposed as p") && text.contains("take the place of the live rule"), "{text}");
+    assert_eq!(live(&cpt::autonomy::load(&t.config).unwrap()), own);
+    // All of them or none, and never as if someone else had written them.
+    fresh(may);
+    for (rules, why) in [
+        (rule("") + &rule(""), "this very rule"),
+        (rule("proposed_by = \"person:P\"\n"), "leave proposed_by"),
+        (rule(&format!("to = [\"{}\"]\n", "x".repeat(cpt::proposal::MAX_RULES_BYTES))), "propose fewer"),
+    ] {
+        let (ok, text) = ask(&rules);
+        assert!(!ok && text.contains(why), "{why}: {text}");
+        assert_eq!(fs::read_to_string(&policy).unwrap(), may, "{why}");
+    }
     // Before one (those of autonomy.cedar come last) it would stop it: the person looks first.
     fresh(may);
     let cedar = t.config.join("autonomy.cedar");
@@ -3592,7 +3610,14 @@ fn a_program_installs_skills_and_takes_entries_out_only_by_a_rule_that_names_it(
         assert!(!ok && err.contains("no rule delegates it"), "{err}");
         assert_eq!(p.live(), vec![granted["grant"].as_str().unwrap().to_owned()]);
     }
+    // The skill is the whole machine's: a rule of one compartment does not remove it, and
+    // nothing is recorded as decided when only part of it may be done.
     policy(&rule("dev", "uninstall"));
+    let (ok, _, err) = program(&uninstall);
+    assert!(!ok && err.contains("no rule delegates it") && skill.exists() && p.live().len() == 1, "{err}");
+    let ledger = |id: &str| fs::read_to_string(p.t.root.join(".cpt/audit.jsonl")).unwrap().contains(id);
+    assert!(!ledger("external-client:agy/cpt"));
+    policy(&(rule("dev", "uninstall") + &rule("*", "remove-skill")));
     let out = p.cmd(&uninstall).env_remove("CPT_CONSOLE_GRANT").env("CPT_SESSION", "dev").output().unwrap();
     assert!(!out.status.success() && p.live().len() == 1, "a session never does it");
     let (ok, out, err) = program(&uninstall);

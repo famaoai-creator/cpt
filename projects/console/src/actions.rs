@@ -132,6 +132,7 @@ pub const PERSON: &[PersonCmd] = &[
     // A rule made live from the shadow, or put back; the first policy; what the panels for
     // making full use of cpt offer (`src/panels/master.rs`).
     pc(&["autonomy", "mode"], 2, &[], &[], 0, false),
+    pc(&["autonomy", "remove"], 1, &[], &[], 0, false),
     pc(&["autonomy", "init"], 0, &["--owner", "--template", "--tz"], &[], 0, false),
     pc(&["matter", "abandon"], 1, &["--reason"], &[], 0, false),
     pc(&["act", "settle"], 2, &["--reason"], &[], 0, false),

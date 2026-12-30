@@ -245,6 +245,11 @@ pub(crate) fn autonomy_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>)
             let root = root_of(None, cwd)?;
             print_json("cpt.autonomy-mode/1", &cpt::proposal::set_rule_mode(&root, &config, &state, id, mode, &cpt::work::actor(true, None))?);
         }
+        ["remove", id] => {
+            people_only("cpt autonomy remove", env_session)?;
+            let root = root_of(None, cwd)?;
+            print_json("cpt.autonomy-remove/1", &cpt::proposal::remove_rule(&root, &config, &state, id, &cpt::work::actor(true, None))?);
+        }
         ["check", n, verdict, rest @ ..] => {
             people_only("cpt autonomy check", env_session)?;
             let n: u64 = n.parse().map_err(|_| "the decision's number, from cpt autonomy samples")?;
@@ -343,8 +348,13 @@ pub(crate) fn autonomy_tick(root: &Path) -> Result<serde_json::Value, CptError> 
             }
         }
         // A close rule that may delete the data says so; without one the data stays.
-        let delete_data =
-            policy.rules.iter().any(|r| r.covers("close") && r.rule.delete_data && (r.rule.compartment == "*" || r.rule.compartment == id.as_str()));
+        // One in the shadow asks for nothing: it would keep a live rule from closing.
+        let delete_data = policy.rules.iter().any(|r| {
+            r.covers("close")
+                && r.rule.mode == cpt::autonomy::Mode::Live
+                && r.rule.delete_data
+                && (r.rule.compartment == "*" || r.rule.compartment == id.as_str())
+        });
         // The person may have extended its until since the tick read it: read it again under
         // the lock cpt label set takes, and decide and close only what is still past its grace
         // (and, for a handover, still handed over: out/ as the last bundle holds it).

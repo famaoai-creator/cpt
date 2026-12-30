@@ -62,6 +62,8 @@ pub fn base_for(decision: &str, compartment: &str) -> Rule {
         compartment: compartment.into(),
         recipe: None,
         review_delivered: false,
+        proposed_by: None,
+        why: None,
         review_waiting: false,
         source: None,
         mode: Mode::Live,

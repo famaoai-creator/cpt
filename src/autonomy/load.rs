@@ -9,6 +9,9 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+/// The longest `proposed_by` or `why` of a rule (characters).
+pub const MAX_SAID: usize = 500;
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
@@ -218,6 +221,11 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 path.display()
             ));
         }
+        for (key, said) in [("proposed_by", &r.proposed_by), ("why", &r.why)] {
+            if said.as_ref().is_some_and(|x| !crate::name::line_ok(x, MAX_SAID)) {
+                return Err(format!("{}: a rule's {key} is one line of at most {MAX_SAID} characters", path.display()));
+            }
+        }
         if d == "external" {
             let known = |w: &String| OPT_IN.contains(&(d, w.as_str()));
             let once = r.what.iter().enumerate().all(|(i, w)| !r.what[..i].contains(w));
@@ -231,7 +239,10 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             }
             // A client's skills are read in every compartment it is used in.
             if r.compartment != "*" && r.what.iter().any(|w| w.ends_with("-skill")) {
-                return Err(format!("{}: an external rule for install-skill or replace-skill is for the whole machine (compartment = \"*\")", path.display()));
+                return Err(format!(
+                    "{}: an external rule for a skill (install-skill, replace-skill, remove-skill) is for the whole machine (compartment = \"*\")",
+                    path.display()
+                ));
             }
             for destination in &r.to {
                 if !crate::external::valid_destination(destination) {
@@ -302,6 +313,8 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
                 compartment: spec.compartment.clone(),
                 recipe: None,
                 review_delivered: false,
+                proposed_by: None,
+                why: None,
                 review_waiting: false,
                 source: None,
                 mode,

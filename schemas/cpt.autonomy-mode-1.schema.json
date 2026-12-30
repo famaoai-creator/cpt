@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.autonomy-mode/1",
   "title": "cpt autonomy mode result",
-  "description": "A rule of autonomy.toml made live or put back in the shadow (cpt autonomy mode <rule> live|shadow). A rule's id is a hash of what it says: rule is its id now, was the one it had. kept_in_shadow_by: why a rule made live still only records (a control pack). People only. Read by projects/console.",
+  "description": "A rule of autonomy.toml made live or put back in the shadow (cpt autonomy mode <rule> live|shadow). A rule's id is a hash of what it says: rule is its id now, was the one it had. kept_in_shadow_by: why a rule made live does not decide yet (a control pack, or a shadow rule asked before it). People only. Read by projects/console.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,

@@ -141,6 +141,7 @@ pub const OPT_IN: &[(&str, &str)] = &[
     ("external", "revoke"),
     ("external", "install-skill"),
     ("external", "replace-skill"),
+    ("external", "remove-skill"),
     ("external", "uninstall"),
     ("external", SAVE_SHADOW),
 ];

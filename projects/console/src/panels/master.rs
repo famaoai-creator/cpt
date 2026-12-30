@@ -49,6 +49,27 @@ impl Rung {
     fn title(&self, a: &Ask) -> String {
         format!("{} · {}", decision_name(a, &self.decision), place(a, &self.compartment))
     }
+    /// What it covers, and who proposed it and why: what tells two rules of one decision
+    /// apart, and what the person reads before it decides in their name.
+    fn says(&self, a: &Ask) -> Vec<String> {
+        let rule = &self.detail["rule"];
+        // The reason first: a card shows only the first lines.
+        let mut out: Vec<String> = rule["why"].as_str().map(str::to_owned).into_iter().collect();
+        out.extend(crate::explain::rule_bounds(rule, a.ja()));
+        out.extend(self.proposed_by().map(|by| format!("{}{by}", a.t("提案：", "Proposed by: "))));
+        out
+    }
+    /// Its title and what it says, a line each: what a confirmation starts with.
+    fn described(&self, a: &Ask) -> String {
+        std::iter::once(format!("{}\n", self.title(a))).chain(self.says(a).into_iter().map(|l| format!("・{l}\n"))).collect()
+    }
+    fn proposed_by(&self) -> Option<&str> {
+        self.detail["rule"]["proposed_by"].as_str()
+    }
+    /// A rule a program wrote that was compared with nothing yet: the person may not have seen it.
+    fn new_to_the_person(&self) -> bool {
+        self.proposed_by().is_some() && !self.written_live && self.held.is_none() && self.agreed + self.disagreed == 0
+    }
 }
 
 /// Who decides what: the policy's rules with their record, and what the person decided by
@@ -259,8 +280,8 @@ fn go_live(a: &Ask, r: &Rung) -> Action {
         None,
         vec![],
         Some(format!(
-            "{}\n{}{pack}{early}",
-            r.title(a),
+            "{}{}{pack}{early}",
+            r.described(a),
             a.t(
                 "この規則があなたの名前で決めるようになります。抜き取りの確認や保留で、いつでも止められます。規則の番号は変わり、記録は新しく数え始めます。",
                 "This rule will decide in your name. You can stop it at any time with a hold. Its id changes and its record starts anew.",
@@ -366,7 +387,7 @@ fn delegation_of(l: &Ladder, a: &Ask) -> Panel {
         })
         .collect();
     let (mut shadow, mut live, mut stopped) = (vec![], vec![], vec![]);
-    for r in &l.rungs {
+    for (at, r) in l.rungs.iter().enumerate() {
         let mut actions = vec![];
         let mode =
             |word: &str, label: &str, tone: &str, confirm: &str| person(label, &["autonomy", "mode", &r.id, word], None, vec![], Some(confirm.into()), tone);
@@ -380,6 +401,31 @@ fn delegation_of(l: &Ladder, a: &Ask) -> Panel {
                 ));
             } else if r.kept.is_none() {
                 actions.push(go_live(a, r));
+                // The first rule that takes a request answers: without this one, the next does.
+                let next = l.rungs[at + 1..].iter().find(|x| {
+                    x.live && x.held.is_none() && (x.compartment == "*" || r.compartment == "*" || x.compartment == r.compartment) && {
+                        let theirs = decisions_of(&x.detail["rule"]);
+                        decisions_of(&r.detail["rule"]).iter().any(|d| theirs.contains(d))
+                    }
+                });
+                let then = match next {
+                    Some(x) => format!(
+                        "{} {}",
+                        a.t("消すと、後ろにある次の規則があなたの名前で決め始めます：", "Without it, the rule behind it starts to decide in your name:"),
+                        x.id
+                    ),
+                    None => a
+                        .t("まだ何も決めていない規則なので、いまの判断は変わりません。", "It decides nothing yet, so what is decided now stays as it is.")
+                        .into(),
+                };
+                actions.push(person(
+                    a.t("消す", "Remove"),
+                    &["autonomy", "remove", &r.id],
+                    None,
+                    vec![],
+                    Some(format!("{}{}\n{then}", r.described(a), a.t("この規則を autonomy.toml から消します。", "Takes this rule out of autonomy.toml."))),
+                    "warn",
+                ));
             }
         }
         // What cpt decides itself (a built-in rule) has no hold of its own.
@@ -405,13 +451,14 @@ fn delegation_of(l: &Ladder, a: &Ask) -> Panel {
         } else if r.ready() {
             (format!("{} {} {}", a.t("続けて", "Agreed"), r.in_a_row, a.t("回一致。任せられます", "times in a row: ready to decide")), "ok", &mut shadow)
         } else {
-            (format!("{} {}/{READY} · {record}", a.t("続けて一致", "Agreed in a row"), r.in_a_row), "info", &mut shadow)
+            let compared = if r.agreed + r.disagreed == 0 { String::new() } else { format!(" · {record}") };
+            (format!("{} {}/{READY}{compared}", a.t("続けて一致", "Agreed in a row"), r.in_a_row), "info", &mut shadow)
         };
         lane.push(Item {
             title: r.title(a),
-            subtitle: Some(subtitle),
+            subtitle: Some(std::iter::once(subtitle).chain(r.says(a)).collect::<Vec<_>>().join(" · ")),
             tone: Some(tone.into()),
-            badges: vec![],
+            badges: r.proposed_by().map(|_| a.t("AI の提案", "Proposed by an AI").to_owned()).into_iter().collect(),
             compartment: Some(r.compartment.clone()).filter(|c| c != "*"),
             actions,
             detail: r.detail.clone(),
@@ -887,6 +934,18 @@ fn next_of(x: &Seen, compartments: bool, a: &Ask) -> Panel {
             );
         }
     }
+    if let Some(l) = &x.ladder {
+        let new = l.rungs.iter().filter(|r| r.new_to_the_person() && a.compartment().is_none_or(|c| r.compartment == "*" || r.compartment == c)).count();
+        if new > 0 {
+            add(
+                "info",
+                format!("{} {new}", a.t("AI が書いた規則を見る:", "Look at rules an AI wrote:")),
+                a.t("まだ記録するだけです。よければ任せ、要らなければ消せます", "They only record so far: let the good ones decide, remove the others").into(),
+                None,
+                a.go(&["delegation"], a.t("見る", "Open")),
+            );
+        }
+    }
     // 2. What the person can clear now.
     let waiting = list(&x.queue).iter().filter(|q| a.compartment().is_none_or(|c| q["compartment"] == c)).count();
     if waiting >= 3 {
@@ -1109,7 +1168,7 @@ mod tests {
         assert_eq!(p.badge, Some(1));
         assert!(matches!(&lane(&p, "hand")[0].actions[0], Action::Rule { decision, compartment, .. } if decision == "rework" && compartment == "b"));
         let shadow = lane(&p, "shadow");
-        assert_eq!(argvs(&shadow[0]), ["autonomy mode r-ready live"]);
+        assert_eq!(argvs(&shadow[0]), ["autonomy mode r-ready live", "autonomy remove r-ready"]);
         // A pack keeps it: it is not offered as if the person could let it decide.
         assert_eq!(argvs(&shadow[2]), ["autonomy mode r-pack shadow"]);
         assert_eq!(argvs(&lane(&p, "live")[0]), ["autonomy mode r-live shadow"]);
@@ -1118,6 +1177,37 @@ mod tests {
         // Nobody's console offers none of it.
         let seen = delegation_of(&l, &Ask { person: false, ..ask() });
         assert!(seen.all_actions().iter().all(|x| !matches!(x, Action::Person { .. } | Action::Rule { .. })));
+    }
+
+    #[test]
+    fn a_rule_an_ai_wrote_says_what_it_covers_and_who_wrote_it_before_it_goes_live() {
+        let mut r = rule("r-ai", "act", "a", "shadow");
+        r.as_object_mut().unwrap().extend(
+            json!({ "irreversible": true, "tools": ["merge"], "sample": 0.0, "keys": [], "windows": [], "proposed_by": "external:x", "why": "merges are routine" }).as_object().unwrap().clone(),
+        );
+        let l = ladder_of(&json!({ "exists": true, "policy": { "owner": "t", "rules": [r] } }), &Value::Null, &[], &[]);
+        let p = delegation_of(&l, &ask());
+        let i = &lane(&p, "shadow")[0];
+        assert_eq!(i.badges, ["Proposed by an AI"]);
+        assert_eq!(argvs(i), ["autonomy mode r-ai live", "autonomy remove r-ai"]);
+        for x in &i.actions {
+            let Action::Person { confirm: Some(c), .. } = x else { continue };
+            for w in ["merges are routine", "Operations: merge", "cannot be undone", "Proposed by: external:x"] {
+                assert!(c.contains(w) && i.subtitle.as_deref().unwrap().contains(w), "{w}: {c}");
+            }
+            assert!(!c.contains("windows") && !c.contains("sample"), "{c}");
+        }
+        // Taking out one that a live rule stands behind lets that one decide: said before it is done.
+        let behind = json!({ "exists": true, "policy": { "owner": "t", "rules": [rule("r-1", "send", "a", "shadow"), rule("r-2", "send", "*", "live")] } });
+        let p = delegation_of(&ladder_of(&behind, &Value::Null, &[], &[]), &ask());
+        assert!(lane(&p, "shadow")[0]
+            .actions
+            .iter()
+            .any(|x| matches!(x, Action::Person { argv, confirm: Some(c), .. } if argv[1] == "remove" && c.contains("starts to decide") && c.contains("r-2"))));
+        // Told once in what to do next, until it was compared with the person's own answers.
+        let told = |l: Ladder| next_of(&Seen { ladder: Some(l), ..Seen::default() }, true, &ask());
+        assert!(serde_json::to_string(&told(l)).unwrap().contains("rules an AI wrote"));
+        assert!(!serde_json::to_string(&told(a_ladder())).unwrap().contains("rules an AI wrote"));
     }
 
     #[test]
