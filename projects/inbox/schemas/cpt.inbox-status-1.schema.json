@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.inbox-status/1",
+  "title": "cpt-inbox status result",
+  "description": "Personal drop sources and downstream routed receivers summarized by projects/inbox.",
+  "x-owner": "projects/inbox",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "personal", "drops", "receivers", "label_errors"],
+  "properties": {
+    "schema": { "const": "cpt.inbox-status/1" },
+    "personal": { "type": "string" },
+    "drops": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "receivers": { "type": "array", "items": { "type": "object", "additionalProperties": true } },
+    "label_errors": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+  }
+}

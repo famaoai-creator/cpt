@@ -178,7 +178,13 @@ fn body_of(c: &Compartment, p: &Pending) -> Result<Vec<u8>, String> {
 
 /// Where `p` lands in `x`.
 fn rel_in(x: &Candidate, p: &Pending) -> String {
-    format!("{}/{}/{}.json", crate::life::INBOX, x.source, intake::sid(&p.id))
+    intake::routed_rel(&x.source, &p.id, &p.path)
+}
+
+/// Whether `id` is still tracked in `c`'s classifier book for `source` (waiting, proposed,
+/// or held by a receiver filter).
+pub(crate) fn is_pending(root: &Path, state: &Path, c: &CompartmentId, source: &str, id: &str) -> Result<bool, String> {
+    Ok(load(root, state, c, source)?.items.iter().any(|p| p.id == id))
 }
 
 /// Why a filter of `x` keeps `p` from going there now, if one does. The item is then noted

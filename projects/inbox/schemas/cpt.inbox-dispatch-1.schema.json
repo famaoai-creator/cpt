@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.inbox-dispatch/1",
+  "title": "cpt-inbox dispatch result",
+  "description": "Result of dispatching or keeping a pending item through projects/inbox.",
+  "x-owner": "projects/inbox",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "item"],
+  "properties": {
+    "schema": { "const": "cpt.inbox-dispatch/1" },
+    "item": { "type": "string" },
+    "sent": { "type": "string" },
+    "kept": { "type": "string" }
+  }
+}

@@ -94,6 +94,10 @@ pub fn apply(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String> 
                     if ledger.seen_hash(&rel) != Some(crate::audit::sha256_hex(&bytes).as_str()) {
                         continue;
                     }
+                    // Never expire a drop file waiting for classification, dispatch, or filter release.
+                    if crate::classify::is_pending(root, state, &co.id, name, &rel)? {
+                        continue;
+                    }
                     removed(root, &co.id, "inbox", &p, &bytes)?;
                     fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
                     out.push(json!({ "compartment": co.id, "inbox": p }));

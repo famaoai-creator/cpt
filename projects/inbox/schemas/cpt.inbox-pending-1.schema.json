@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.inbox-pending/1",
+  "title": "cpt-inbox pending result",
+  "description": "Pending dispatch, classification, and filter-held items listed by projects/inbox.",
+  "x-owner": "projects/inbox",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "items"],
+  "properties": {
+    "schema": { "const": "cpt.inbox-pending/1" },
+    "items": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+  }
+}

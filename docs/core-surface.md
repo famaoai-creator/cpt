@@ -93,7 +93,7 @@ document       --out --to
 ext            --compartment --sha256 --shown
 guide          --compartment --kit
 hold           --reason
-intake         --every --file --name --text
+intake         --compartment --every --file --keep --name --no-run --now --text
 kit            --as --compartment --hash --publisher --to
 knowledge      --as
 label          --in

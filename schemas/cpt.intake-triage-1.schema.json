@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.intake-triage/1",
+  "title": "cpt intake triage result",
+  "description": "Triaged inbox items (wrapped as {schema, items}) or completion confirmation ({schema, done}).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.intake-triage/1"
+    },
+    "items": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "done": {
+      "type": "string"
+    }
+  }
+}
