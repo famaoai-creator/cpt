@@ -188,7 +188,7 @@ match cpt.used("meeting", "transcribe", compartment)? {
 |---|---|---|
 | 宣言の読み取り（`provides`・`uses`） | `src/store.rs` の登録の読み取り | `[cpt]` を読む場所はすでにここ1つ |
 | 突き合わせ（宣言と事実から `state` を決める） | `crates/cpt-services` の純粋な関数 | どの用途でも同じ。入出力が無いので、モデルと並べて試せる |
-| 受け入れ・範囲・ハッシュの事実集め、`cpt ext resolve`・`check` | ホスト（`src/ext.rs`） | ファイルと権限に触れる |
+| 受け入れ・範囲・ハッシュの事実集め、`cpt ext resolve`・`check` | ホスト（`src/ext/uses.rs`） | ファイルと権限に触れる |
 | 起動、上限、答えの検査 | `cpt_client` | 使う側のプログラムがすべて通る |
 | 約束の中身、無いときの振る舞い | `projects/*` | 業務の知識。コアは名前としてしか扱わない |
 
@@ -218,7 +218,7 @@ match cpt.used("meeting", "transcribe", compartment)? {
 
 そろえるものは、言葉と実装です。
 
-- `need`（`required`・`optional`）と `why` は、同じ言葉、同じ意味、同じ上限にし、`src/kit.rs` の `Need` と `Requirement` を共用します。`[cpt.uses.*]` にも任意の `why` を書けます。
+- `need`（`required`・`optional`）と `why` は、同じ言葉、同じ意味にし、`cpt_services::uses` の `Need` と `MAX_WHY` を `src/kit.rs` と共用します。`[cpt.uses.*]` にも任意の `why` を書けます。
 - キットは今と同じく、**示すだけで許可しません**。要る機能を示すのがキット、使ってよいと決めるのが人です。
 
 ### キットが機能を要るとき
@@ -248,7 +248,7 @@ why = "本人の訂正を旗にする（correction-flags）"
 - **これは箱ではありません。** 使う側も提供する側も、今と同じく人の権限で動きます。悪意のある拡張を止める仕組みではなく、人が受け入れたものだけを、受け入れた範囲で、固定したまま使うための仕組みです。
 - **権限は増えません。** 提供する側は、録音の証拠を読むときなど、cpt のいつもの許可を自分で通ります。使う側の許可は引き継ぎません。
 - **セッションからは使えません。** `cpt ext resolve` は `cpt settings` と同じく運用者のプログラムだけです。
-- **セッションの案には書けません。** `cpt ext propose` の案に `provides` か `uses` があれば断ります。案の検査がプログラムのパスを断るとき、今は `[cpt]` の中を見ていません（`src/proposal.rs` の `propose_ext` は、`[cpt]` を除いた設定を調べる）。何もせずに `provides` を足すと、この検査を通り抜けます。
+- **セッションの案には書けません。** `cpt ext propose` の案に `provides` か `uses` があれば断ります。案の検査がプログラムのパスを断るときは `[cpt]` の中を見ないので（`src/proposal.rs` の `propose_ext`）、通すとその検査を抜けてしまうためです。
 - **記録：** 呼び出しごとの記録は足しません。どちらの登録も受け入れの記録があり、録音・取り込みなど結果のある操作はすでに監査ログに残ります。
 - **輪：** A が B を、B が A を使う宣言は、`cpt ext check` が警告します。呼び出しは時間の上限で止まります。
 
@@ -270,12 +270,12 @@ why = "本人の訂正を旗にする（correction-flags）"
 
 | 段階 | 入れるもの | 済んだと言える条件 |
 |---|---|---|
-| 1. 突き合わせ | 宣言、`cpt.ext-resolve/1`、`cpt ext resolve`・`check`、案の検査 | 下のモデルが通り、7つの `state` を実バイナリで1つずつ試す |
+| 1. 突き合わせ（**実装済み**） | 宣言、`cpt.ext-resolve/1`、`cpt ext resolve`・`check`、案の検査 | 下のモデルが通り、7つの `state` を実バイナリで1つずつ試す |
 | 2. 呼び出し | `cpt_client` の `used`・`call`、適合テスト用の小さな提供プログラム | 差し替え、時間切れ、大きすぎる答え、違う `schema` を断る |
 | 3. Voice | `cpt-voice … provide`、`cpt.meeting-transcribe/1`、`cpt-meeting` と Playground の移行 | 2つの使う側が同じ関数を呼び、`ext/voice.toml` の1か所を直すだけで両方の相手が替わる |
 | 4. 広げる | `transcribe-utterance`（Console・Companion）、Knowledge の `resolve`（Workflow・Voice）、キットの `[uses]`（`cpt.kit/3`）、提供者の順番、その場での選択（`choices`） | 3で使いにくい所が無かったときだけ進む |
 
-段階1のモデル（`docs/formal/`）で確かめること：
+段階1のモデル（[capability_use.py](formal/boundaries/capability_use.py)）で確かめたこと。最後の1つは呼び出しの性質なので、段階2で足します：
 
 - `ready` になるのは、両方の登録が受け入れられ、両方の範囲に入り、固定が合い、相手が1つに決まるときだけ。
 - 使えない理由が「宣言していない」「無い」と答えられるのは、実際にその宣言が無いときだけ。

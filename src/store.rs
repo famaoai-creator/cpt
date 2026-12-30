@@ -16,7 +16,13 @@
 //! [cpt]
 //! scopes = ["company-a", "operator"]   # compartments, "operator", or "*" (every compartment)
 //! surface = false                      # may it answer the person's questions (cpt dialog)?
+//!
+//! [cpt.uses.transcribe]                # another extension's program it may use, by contract
+//! contract = "cpt.transcribe/1"
+//! need = "optional"
 //! ```
+//!
+//! `[cpt.provides."<contract>"]` is the other side ([`cpt_services::uses`], `cpt ext resolve`).
 //!
 //! **A scope is a database of its own.** Each (extension, scope) is a separate database: a
 //! compartment's state is never in the same database as another's, so no query of the
@@ -48,6 +54,7 @@
 //! (before the session runs; a one-time approval is consumed there), never `migrate`. The
 //! grant ends when the gate answers, or at its timeout.
 
+use cpt_services::uses::{self, Provide, Use};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -74,6 +81,9 @@ pub struct Registered {
     pub settings: Value,
     pub scopes: Vec<String>,
     pub surface: bool,
+    /// The contracts its programs keep, and those of others it may use.
+    pub provides: BTreeMap<String, Provide>,
+    pub uses: BTreeMap<String, Use>,
     pub file: PathBuf,
     pub sha256: String,
 }
@@ -85,6 +95,49 @@ struct CptPart {
     scopes: Vec<String>,
     #[serde(default)]
     surface: bool,
+    #[serde(default)]
+    provides: BTreeMap<String, Provide>,
+    #[serde(default)]
+    uses: BTreeMap<String, Use>,
+}
+
+impl CptPart {
+    /// What it provides and uses, checked once, here (a pin is kept in lower case).
+    fn check_uses(&mut self) -> Result<(), String> {
+        if self.provides.len() > uses::MAX_DECLARED || self.uses.len() > uses::MAX_DECLARED {
+            return Err(format!("provides and uses list at most {} each", uses::MAX_DECLARED));
+        }
+        let contract_ok = |contract: &str| match crate::defs::type_ok(contract) {
+            true => Ok(()),
+            false => Err(format!("{contract:?} is not a contract: cpt.<name>/<version> (e.g. cpt.transcribe/1)")),
+        };
+        for (contract, p) in &mut self.provides {
+            contract_ok(contract)?;
+            let at = format!("provides {contract:?}");
+            if p.command.len() > uses::MAX_COMMAND || !p.command.iter().all(|w| crate::name::line_ok(w, uses::MAX_WORD)) {
+                return Err(format!("{at}: command is at most {} words of at most {} characters", uses::MAX_COMMAND, uses::MAX_WORD));
+            }
+            if !p.command.first().is_some_and(|c| Path::new(c).is_absolute()) {
+                return Err(format!("{at}: command is a list: the absolute path of a program, and its arguments"));
+            }
+            p.sha256 = cpt_client::sha256_pin(&p.sha256).ok_or_else(|| format!("{at}: sha256 is the program's sha256 (64 hex digits)"))?;
+        }
+        for (name, u) in &self.uses {
+            let at = format!("uses.{name}");
+            crate::name::check("use", name)?;
+            contract_ok(&u.contract).map_err(|e| format!("{at}: {e}"))?;
+            if u.why.as_ref().is_some_and(|w| !crate::name::line_ok(w, uses::MAX_WHY)) {
+                return Err(format!("{at}: why is one line of at most {} characters", uses::MAX_WHY));
+            }
+            for provider in u.provider.iter().chain(u.provider_for.values()) {
+                crate::name::check("provider", provider).map_err(|e| format!("{at}: {e}"))?;
+            }
+            for c in u.provider_for.keys() {
+                crate::label::CompartmentId::new(c).map_err(|e| format!("{at}: provider_for: {e}"))?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The registration of extension `name`, from `<config>/ext/<name>.toml`.
@@ -114,7 +167,7 @@ pub fn parse_registration(name: &str, bytes: &[u8], file: PathBuf) -> Result<Reg
     }
     let text = String::from_utf8(bytes.to_vec()).map_err(|_| format!("{}: not UTF-8", file.display()))?;
     let mut table: toml::Table = toml::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    let cpt: CptPart = match table.remove("cpt") {
+    let mut cpt: CptPart = match table.remove("cpt") {
         Some(v) => v.try_into().map_err(|e| format!("{}: [cpt]: {e}", file.display()))?,
         None => CptPart::default(),
     };
@@ -123,8 +176,18 @@ pub fn parse_registration(name: &str, bytes: &[u8], file: PathBuf) -> Result<Reg
             crate::label::CompartmentId::new(s).map_err(|e| format!("{}: [cpt] scopes: {e}", file.display()))?;
         }
     }
+    cpt.check_uses().map_err(|e| format!("{}: [cpt] {e}", file.display()))?;
     let settings = serde_json::to_value(&table).map_err(|e| e.to_string())?;
-    Ok(Registered { name: name.into(), settings, scopes: cpt.scopes, surface: cpt.surface, file, sha256: crate::audit::sha256_hex(bytes) })
+    Ok(Registered {
+        name: name.into(),
+        settings,
+        scopes: cpt.scopes,
+        surface: cpt.surface,
+        provides: cpt.provides,
+        uses: cpt.uses,
+        file,
+        sha256: crate::audit::sha256_hex(bytes),
+    })
 }
 
 /// Every registered extension (a file that does not parse is an error, named).
