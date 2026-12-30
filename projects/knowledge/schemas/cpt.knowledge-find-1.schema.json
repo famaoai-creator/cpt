@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.knowledge-find/1",
+  "title": "Find notes",
+  "description": "A contract between extensions ([cpt.provides] and [cpt.uses]): the current notes that match a query, without their text. The provider is started in a folder of the compartment, and asks cpt for the notes that compartment may see (its own and the common ones).",
+  "x-owner": "projects/knowledge",
+  "oneOf": [
+    {
+      "title": "Request",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "compartment",
+        "query"
+      ],
+      "properties": {
+        "schema": {
+          "const": "cpt.knowledge-find/1"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "query": {
+          "type": "string",
+          "description": "1 to 256 bytes"
+        }
+      }
+    },
+    {
+      "title": "Answer",
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "schema",
+        "compartment",
+        "matches"
+      ],
+      "properties": {
+        "schema": {
+          "const": "cpt.knowledge-find/1"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "matches": {
+          "type": "array",
+          "description": "best first, at most a fixed number",
+          "items": {
+            "type": "object",
+            "required": [
+              "compartment",
+              "note",
+              "sha256"
+            ],
+            "properties": {
+              "compartment": {
+                "type": "string"
+              },
+              "note": {
+                "type": "string"
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "derived_from": {
+                "type": "array"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

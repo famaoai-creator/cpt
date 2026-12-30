@@ -3,6 +3,7 @@
 mod artifact_check;
 mod checker;
 
+use cpt_client::uses::{Bounds, Called};
 use cpt_client::{Db, Sql, Statement, Tx};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -10,7 +11,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 type Fingerprints = BTreeMap<usize, Option<String>>;
 
@@ -19,7 +20,8 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 struct Cpt {
     executable: PathBuf,
     compartment: PathBuf,
-    workflow_settings: Option<Value>,
+    /// What cpt said of ext/workflow.toml, when it was asked already (`cpt.settings/1`).
+    registered: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -115,6 +117,19 @@ fn verified_note_bytes(folder: &Path, note: &str, hash: &str) -> Result<Vec<u8>>
     Ok(data)
 }
 
+/// The use the person declares for the note a run is given (`[cpt.uses.read-note]`), and its
+/// contract.
+const READ_NOTE: (&str, &str) = ("read-note", "cpt.knowledge-read/1");
+
+/// Who reads the note a run is given.
+#[derive(Debug, PartialEq)]
+enum Reader {
+    /// Whoever the person lets ([`READ_NOTE`]).
+    Use,
+    /// cpt-knowledge: where `knowledge_cli` says, or beside cpt.
+    Program(PathBuf),
+}
+
 struct Attempt {
     reference: String,
     phase: String,
@@ -139,25 +154,33 @@ impl Cpt {
         Ok(answer.value)
     }
 
-    fn knowledge_executable(&self, cpt: &Path) -> Result<PathBuf> {
+    /// Who reads the note a run is given.
+    fn reader(&self, cpt: &Path) -> Result<Reader> {
         let loaded;
-        let settings = if let Some(settings) = &self.workflow_settings {
-            Some(settings)
+        let registered = if let Some(registered) = &self.registered {
+            Some(registered)
         } else {
             let client = cpt_client::Cpt::new(cpt).in_dir(&self.compartment);
-            match client.extension_settings("workflow") {
-                Ok(settings) => {
-                    loaded = settings;
+            match client.extension(EXT) {
+                Ok(registered) => {
+                    loaded = registered;
                     Some(&loaded)
                 }
                 Err(error) if error.kind == "not_found" && error.message.starts_with("extension 'workflow' is not registered:") => None,
                 Err(error) => return Err(format!("cannot load Workflow settings: {error}").into()),
             }
         };
-        if let Some(settings) = settings.filter(|settings| settings.get("knowledge_cli").is_some()) {
-            return Ok(cpt_client::Cpt::path_setting(settings, "knowledge_cli")?.into());
+        let named = registered.is_some_and(|r| r["settings"].get("knowledge_cli").is_some());
+        match registered {
+            Some(r) if cpt_client::uses::declared(r, READ_NOTE.0) => {
+                if named {
+                    return Err(format!("ext/workflow.toml has both knowledge_cli and [cpt.uses.{}]: remove knowledge_cli", READ_NOTE.0).into());
+                }
+                Ok(Reader::Use)
+            }
+            Some(r) if named => Ok(Reader::Program(cpt_client::Cpt::path_setting(&r["settings"], "knowledge_cli")?.into())),
+            _ => Ok(Reader::Program(cpt.with_file_name(format!("cpt-knowledge{}", std::env::consts::EXE_SUFFIX)))),
         }
-        Ok(cpt.with_file_name(format!("cpt-knowledge{}", std::env::consts::EXE_SUFFIX)))
     }
 
     fn knowledge_ref(&self, work: &Work, selector: &[String]) -> Result<Option<KnowledgeRef>> {
@@ -168,29 +191,41 @@ impl Cpt {
             return Err("invalid knowledge selection".into());
         }
         let executable = self.executable.canonicalize()?;
-        let knowledge = self.knowledge_executable(&executable)?;
+        let reader = self.reader(&executable)?;
         let reference = format!("{}:{}:{}", work.id, work.reworks, work.opened_sha256);
         let cpt_path = executable.to_str().ok_or("CPT executable path must be UTF-8")?;
         let scope = self.compartment.to_str().ok_or("compartment path must be UTF-8")?;
-        let client = cpt_client::Cpt::new(&knowledge).in_dir(&self.compartment);
-        let answer =
-            client.call_bounded(&[cpt_path, scope, "resolve", owner, note, hash, &reference], "cpt.knowledge-retrieval/1", 16 << 20).map_err(|error| {
-                match error.kind.as_str() {
-                    "spawn" => format!(
-                        "cannot execute or read Knowledge CLI at {}. Set knowledge_cli in ext/workflow.toml or install cpt-knowledge beside cpt",
-                        knowledge.display()
-                    ),
-                    "protocol" => {
-                        "Knowledge CLI returned an invalid retrieval response; check that knowledge_cli points to a compatible cpt-knowledge".to_owned()
-                    }
-                    _ => "Knowledge CLI could not resolve the selected note; check its current SHA-256 and access from the Work compartment".to_owned(),
+        let retrieved = match &reader {
+            Reader::Use => {
+                let request = json!({ "owner": owner, "note": note, "sha256": hash, "ref": reference });
+                let bounds = Bounds { within: Duration::from_secs(60), answer: 16 << 20 };
+                match self.client().uses(EXT, READ_NOTE.0, &work.compartment).call(READ_NOTE.1, &request, &bounds)? {
+                    Called::Answer(answer) => answer,
+                    Called::Without(why) => return Err(format!("a run with --knowledge needs the note: {why}").into()),
                 }
-            })?;
-        if !answer.held {
-            return Err("Knowledge CLI could not resolve the selected note; check its current SHA-256 and access from the Work compartment".into());
-        }
+            }
+            Reader::Program(knowledge) => {
+                let client = cpt_client::Cpt::new(knowledge).in_dir(&self.compartment);
+                let answer = client.call_bounded(&[cpt_path, scope, "resolve", owner, note, hash, &reference], "cpt.knowledge-retrieval/1", 16 << 20).map_err(
+                    |error| match error.kind.as_str() {
+                        "spawn" => format!(
+                            "cannot execute or read Knowledge CLI at {}. Set knowledge_cli in ext/workflow.toml or install cpt-knowledge beside cpt",
+                            knowledge.display()
+                        ),
+                        "protocol" => {
+                            "Knowledge CLI returned an invalid retrieval response; check that knowledge_cli points to a compatible cpt-knowledge".to_owned()
+                        }
+                        _ => "Knowledge CLI could not resolve the selected note; check its current SHA-256 and access from the Work compartment".to_owned(),
+                    },
+                )?;
+                if !answer.held {
+                    return Err("Knowledge CLI could not resolve the selected note; check its current SHA-256 and access from the Work compartment".into());
+                }
+                answer.value
+            }
+        };
         let resolve = || -> Result<Vec<Value>> {
-            let row = &answer.value;
+            let row = &retrieved;
             let source = &row["source"];
             if row["compartment"] != work.compartment
                 || row["ref"] != reference
@@ -204,7 +239,7 @@ impl Cpt {
             source["derived_from"].as_array().cloned().ok_or_else(|| "missing knowledge origin".into())
         };
         let derived_from =
-            resolve().map_err(|_| "Knowledge CLI returned an invalid retrieval response; check that knowledge_cli points to a compatible cpt-knowledge")?;
+            resolve().map_err(|_| "the note was not read as asked: an invalid retrieval response; check that a compatible cpt-knowledge answers")?;
         let row = self.output(&["knowledge", "list"], "cpt.knowledge/1")?;
         let folder = row["notes"]
             .as_array()
@@ -883,16 +918,17 @@ fn main() -> Result<()> {
             return read_note(Path::new(cpt), Path::new(scope), Path::new(root), owner, note, hash, Path::new(folder));
         }
     }
-    let mut workflow_settings = None;
+    let mut registered = None;
     let args = match args.as_slice() {
         [flag, cpt, rest @ ..] if flag == "--settings" => {
-            let settings = cpt_client::Cpt::new(cpt).extension_settings(EXT)?;
+            let answer = cpt_client::Cpt::new(cpt).extension(EXT)?;
+            let settings = &answer["settings"];
             if settings.get("journal").is_some() {
                 return Err(format!("{JOURNAL_GONE}: remove journal from the workflow settings").into());
             }
-            let mut configured = vec![cpt.clone(), cpt_client::Cpt::path_setting(&settings, "folder")?.into()];
+            let mut configured = vec![cpt.clone(), cpt_client::Cpt::path_setting(settings, "folder")?.into()];
             configured.extend_from_slice(rest);
-            workflow_settings = Some(settings);
+            registered = Some(answer);
             configured
         }
         _ => args,
@@ -907,7 +943,7 @@ fn main() -> Result<()> {
         return Err("CPT executable must be an absolute path".into());
     }
     cpt_client::Cpt::new(executable).in_dir(folder).require_operator("workflow")?;
-    let cpt = Cpt { executable: PathBuf::from(executable), compartment: Path::new(folder).canonicalize()?, workflow_settings };
+    let cpt = Cpt { executable: PathBuf::from(executable), compartment: Path::new(folder).canonicalize()?, registered };
     if action == "request-review" && tail.is_empty() {
         let work = cpt.work(id)?;
         if work.status != "delivered" {
@@ -1082,16 +1118,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path().canonicalize().unwrap();
         let executable = dir.join("cpt");
-        let mut cpt = Cpt { executable: executable.clone(), compartment: dir.clone(), workflow_settings: Some(json!({})) };
+        let mut cpt = Cpt { executable: executable.clone(), compartment: dir.clone(), registered: Some(json!({ "settings": {} })) };
         let fallback = dir.join(format!("cpt-knowledge{}", std::env::consts::EXE_SUFFIX));
-        assert_eq!(cpt.knowledge_executable(&executable).unwrap(), fallback);
+        assert_eq!(cpt.reader(&executable).unwrap(), Reader::Program(fallback));
         let configured = dir.join("separate tools").join("knowledge");
-        cpt.workflow_settings = Some(json!({"knowledge_cli": configured}));
-        assert_eq!(cpt.knowledge_executable(&executable).unwrap(), configured);
+        cpt.registered = Some(json!({ "settings": { "knowledge_cli": configured } }));
+        assert_eq!(cpt.reader(&executable).unwrap(), Reader::Program(configured.clone()));
         for invalid in [json!("relative"), json!(7)] {
-            cpt.workflow_settings = Some(json!({"knowledge_cli": invalid}));
-            assert!(cpt.knowledge_executable(&executable).is_err());
+            cpt.registered = Some(json!({ "settings": { "knowledge_cli": invalid } }));
+            assert!(cpt.reader(&executable).is_err());
         }
+        cpt.registered = Some(json!({ "settings": {}, "uses": ["read-note"] }));
+        assert_eq!(cpt.reader(&executable).unwrap(), Reader::Use);
+        cpt.registered = Some(json!({ "settings": { "knowledge_cli": configured }, "uses": ["read-note"] }));
+        assert!(cpt.reader(&executable).unwrap_err().to_string().contains("remove knowledge_cli"));
     }
 
     #[test]

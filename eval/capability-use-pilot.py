@@ -3,7 +3,8 @@
 cpt-meeting and the Playground's meeting-tick both ask for cpt.meeting-transcribe/1 of a
 meeting that is over. First Voice provides it; then ext/voice.toml alone names another
 program, and both get that one's answer. The console and the companion page, started for
-real, ask for cpt.voice-dictate/1 of a spoken WAV the same way. No microphone, model or
+real, ask for cpt.voice-dictate/1 of a spoken WAV the same way. Voice's own memo and
+cpt-workflow refer to a note through cpt-knowledge (cpt.knowledge-find/1, -read/1). No microphone, model or
 recording is used.
 
     python3 -B eval/capability-use-pilot.py target/debug
@@ -26,6 +27,7 @@ import urllib.request
 import wave
 
 CONTRACT, EXPIRE, DICTATE = "cpt.meeting-transcribe/1", "cpt.meeting-transcripts-expire/1", "cpt.voice-dictate/1"
+FIND, READ = "cpt.knowledge-find/1", "cpt.knowledge-read/1"
 accept = runpy.run_path(str(Path(__file__).with_name("playground-pilot.py")))["terminal_accept"]
 
 
@@ -93,11 +95,14 @@ print(json.dumps({{"schema": "cpt.voice-transcript/1", "segments": [{{"start_ms"
         def write(name, text):
             (config / "ext" / f"{name}.toml").write_text(text)
 
-        def provide(command):
+        def provides(command, *contracts):
             pin = hashlib.sha256(Path(command[0]).read_bytes()).hexdigest()
+            return "".join(f'[cpt.provides."{c}"]\ncommand = {q([str(w) for w in command])}\nsha256 = "{pin}"\n' for c in contracts)
+
+        def provide(command):
             write("voice", scopes + f'folder = {q(str(clips))}\n[providers.local]\nadapter = "command"\nlanguage = "ja"\n'
                   f'command = {q(str(stt))}\nmodel = "none"\n[meeting_transcript]\nutc_offset_minutes = 540\n'
-                  + "".join(f'[cpt.provides."{c}"]\ncommand = {q([str(w) for w in command])}\nsha256 = "{pin}"\n' for c in (CONTRACT, EXPIRE, DICTATE)))
+                  + provides(command, CONTRACT, EXPIRE, DICTATE) + use("find-notes", FIND) + use("read-note", READ))
 
         def use(name, contract):
             return f'[cpt.uses.{name}]\ncontract = "{contract}"\nneed = "optional"\n'
@@ -111,6 +116,12 @@ print(json.dumps({{"schema": "cpt.voice-transcript/1", "segments": [{{"start_ms"
 
         for name in ("console", "companion"):
             write(name, 'cpt.scopes = ["company-a"]\n' + use("dictate", DICTATE))
+
+        note = folder / "knowledge/schedule.md"
+        note.parent.mkdir()
+        note.write_text("会議の日程は毎週火曜です。\n")
+        write("knowledge", scopes + provides([bins / "cpt-knowledge", cpt, ".", "provide"], FIND, READ))
+        write("workflow", scopes + f'folder = {q(str(folder))}\n' + use("read-note", READ))
 
         def dictated():
             """What each page answers to the same words, and the console without a compartment."""
@@ -141,6 +152,22 @@ print(json.dumps({{"schema": "cpt.voice-transcript/1", "segments": [{{"start_ms"
 
         for status, answer in dictated():
             assert status == 200 and answer["text"] == "議事録を作って", answer
+
+        # A memo and a run refer to the note, by whoever the person lets read it.
+        sha = hashlib.sha256(note.read_bytes()).hexdigest()
+        memo = run(voice, "--settings", cpt, "meeting-memo", "m1", "local", "会議の日程")
+        assert [(n["note"], n["sha256"]) for n in memo["history"]] == [("schedule.md", sha)], memo
+        work = run(cpt, "work", "open", "--goal", "report", "--artifact", "report.md")["work"]
+
+        def planned(version):
+            out = subprocess.run([str(w) for w in (bins / "cpt-workflow", cpt, folder, "plan", work, "writer", "--knowledge", "company-a", "schedule.md", version)],
+                                 cwd=folder, env=env, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+            assert out.returncode != 0, out
+            return out.stderr
+
+        # The note is read; what is missing after it is the role's agent, which this tree has none of.
+        assert "launch plan" in planned(sha), planned(sha)
+        assert "revision is unavailable" in planned("0" * 64), planned("0" * 64)
 
         # One edit, of ext/voice.toml only: another program for all.
         other = base / "other-stt"
@@ -176,7 +203,7 @@ print(json.dumps(r))
             assert transcript["status"] == "not-transcribed" and "changed" in transcript["error"], transcript
         for status, answer in dictated():
             assert status in (409, 501) and "changed" in answer["error"], (status, answer)
-        return {"voice": "used by all", "one edit": "another program for all", "unaccepted": "refused", "replaced": "said, not started"}
+        return {"voice": "used by all", "one edit": "another program for all", "notes": "read by contract", "unaccepted": "refused", "replaced": "said, not started"}
 
 
 if __name__ == "__main__":

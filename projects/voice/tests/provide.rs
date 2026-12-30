@@ -101,7 +101,8 @@ fn voice_answers_what_was_asked_of_the_compartments_own_recording() {
         (with("folder", json!("/x")), "unknown field"),
         (with("schema", json!(EXPIRE)), "not a cpt.meeting-transcribe/1"),
         (with("hint", json!("../x.txt")), "filename"),
-        (json!({}), "missing field"),
+        (json!({}), "its schema is not the contract"),
+        (json!({ "schema": TRANSCRIBE, "compartment": "company-a", "event": "m1" }), "missing field"),
         (with("event", json!("m".repeat(70_000))), ""),
     ] {
         let e = w.provide(TRANSCRIBE, &bad).unwrap_err();

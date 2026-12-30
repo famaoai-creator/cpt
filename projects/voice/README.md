@@ -143,7 +143,19 @@ sha256 = "…"
 
 ### 過去の記録を参照して会議メモを提出
 
-Voice の設定ファイル `ext/voice.toml` のトップレベルに `knowledge = "/absolute/path/to/cpt-knowledge"` を設定します。
+過去の記録を探して読むプログラムを、`ext/voice.toml` で許します。提供する側の設定は [projects/knowledge](../knowledge/README.md) の「ほかのプログラムに提供する」にあります。
+
+```toml
+[cpt.uses.find-notes]
+contract = "cpt.knowledge-find/1"
+need = "optional"
+
+[cpt.uses.read-note]
+contract = "cpt.knowledge-read/1"
+need = "optional"
+```
+
+会議メモには両方が要ります。使えないときはメモを作らず、理由を出します（過去の記録を見ていないメモを、見たものと取り違えないためです）。ほかのコマンドには影響しません。今までの書き方（トップレベルの `knowledge = "/absolute/path/to/cpt-knowledge"`）もそのまま使えますが、両方あるとエラーです。
 
 ```sh
 cpt-voice --settings "$CPT" meeting-memo <event-id> <provider> '会議 日程'

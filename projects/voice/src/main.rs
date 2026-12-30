@@ -291,15 +291,7 @@ fn main() -> Result<()> {
         }
         [flag, exe, verb, provider, contract] if flag == "--settings" && verb == "provide" => {
             // For another extension's program, as [cpt.provides] of voice.toml lets it.
-            match provide::answer(exe, provider, contract, std::io::stdin()) {
-                Ok(answer) => println!("{answer}"),
-                Err(error) => {
-                    let error = error.downcast::<cpt_client::Error>().map_or_else(|other| other.to_string().into(), |e| *e);
-                    eprintln!("{}", error.to_json());
-                    std::process::exit(error.exit_code().into());
-                }
-            }
-            return Ok(());
+            cpt_client::uses::end(provide::answer(exe, provider, contract, std::io::stdin()));
         }
         [flag, exe, verb, days] if flag == "--settings" && verb == "transcripts-expire" => {
             let settings = Cpt::new(exe).extension_settings("voice")?;

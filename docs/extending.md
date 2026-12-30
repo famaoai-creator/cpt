@@ -364,7 +364,8 @@ match cpt.uses("meeting", "transcribe", compartment).call("cpt.meeting-transcrib
 - `required` の用途が使えないときは、種類 `unavailable` のエラーです。仕事を始める前に確かめるには `missing()` を使います。
 - 相手が動いたあとの失敗はエラーです。要求を渡し済みなので、別の相手では試しません。
 - `cpt settings <名前>` の答えの `uses` に、宣言した用途の名前が並びます。同じことを指す古い設定も読むプログラムは、`cpt_client::uses::declared` で確かめ、両方あればエラーにします。
-- 今あるもの：Voice（[projects/voice](../projects/voice/README.md)）が `cpt.meeting-transcribe/1` と `cpt.meeting-transcripts-expire/1`（`cpt-meeting` と Playground の `meeting-tick` が使う）、`cpt.voice-dictate/1`（Console と Companion の「押して話す」が使う）を提供します。
+- **提供する側のプログラム**は `cpt_client::uses::provide(約束, 標準入力, 上限, 処理)` で要求を読み、`uses::end` で答えかエラーを出します。約束の名前・コンパートメントの検査と、答えへの記入はここが行います。頼まれたコンパートメントの情報だけを返しているかは、提供する側が cpt に尋ねて確かめます。
+- 今あるもの：Voice（[projects/voice](../projects/voice/README.md)）が `cpt.meeting-transcribe/1` と `cpt.meeting-transcripts-expire/1`（`cpt-meeting` と Playground の `meeting-tick` が使う）、`cpt.voice-dictate/1`（Console と Companion の「押して話す」が使う）を提供します。Knowledge（[projects/knowledge](../projects/knowledge/README.md)）が `cpt.knowledge-find/1`（Voice の会議メモが使う）と `cpt.knowledge-read/1`（会議メモと Workflow の `--knowledge` が使う）を提供します。
 
 ### 状態（`cpt store`、`cpt.store/1`）
 
