@@ -284,6 +284,22 @@ projects/console/tools/sync-kyberion-ui.py /path/to/kyberion
 - **知識（`knowledge`）**：`cpt knowledge list` と `health`。提案を共通に取り入れる、問題の報告があるメモを見つける。
 - **外とのつながり（`outside`）**：届いたか分からない書き込み（`cpt act settle`）、送る前のメッセージ（本文は出しません。全文の確認が要るチャンネルの分は、端末で使う `cpt send inspect` のコマンドを渡します）、外のプログラムへの許可（`cpt mcp revoke`。この管理ツリーの分だけ）。
 
+- **使った分（`cost`）**：`cpt cost`。直近30日の実行ごとの費用です（`options = { days = 90 }` で1〜366日）。合計と、高い実行への偏りを1文で出し、下に日ごとの費用、1件ごとの費用の分布、役割・モデル・仕事・区画ごとの内訳を並べます。棒や行を押すと、該当する実行だけが一覧に残ります。条件は重ねられ、もう一度押すか条件の「×」で外れます。料金の分からない分は0円とせず「不明」とします。`cpt-console panel cost` は文と、費用の高い20件を出します。
+
+### 表をグラフで絞り込む（`explore`）
+
+`cpt.panel/1` の表に `explore` を書くと、GUI は行を足し合わせてグラフにし、押した部分の行だけを残します。組み込みの `cost` と同じ部品で、パネルのプログラムやファイルからも使えます。グラフを描かない顔は、文と表を出します。
+
+```json
+{ "type": "table",
+  "columns": [{ "key": "cost", "label": "費用", "kind": "money" }, { "key": "day", "label": "日付" }, { "key": "team", "label": "チーム" }],
+  "rows": [{ "key": "1", "cells": { "cost": 12.3, "day": "2026-12-20", "team": "A" } }],
+  "explore": { "lead": "今月は$12.30", "note": "補足（省略可）", "measure": "cost", "unit": "USD",
+               "days": { "key": "day", "since": "2026-12-01", "until": "2026-12-30" }, "groups": ["team"] } }
+```
+
+`measure`・`days.key`・`groups` は列の `key` です。`days`（366日まで）と `groups` は省けます。列の種類 `money` は金額（小数2桁）で、`null` は「不明」と出し、合計に入れません。
+
 ### 前の `console.toml` を使っているとき
 
 書いてあるレイアウトは変えません。設定 › レイアウトの「目的別のタブを足せます」で「足す」を押すと、新しい標準のタブとキーが入ります。置き換えたり外したりするのは、前の標準から一度も変えていないレイアウトだけです。レイアウトを書いていないファイルは新しいタブになり、`start` や `tabs`、キーにある `overview`・`decisions`・`sessions`・`audit` は、それぞれ今日・育てる・見守る・見守るとして読みます。

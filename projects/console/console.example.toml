@@ -234,11 +234,11 @@ rows = 2
 
 [[layout.watch.panel]]
 use = "cost"
-span = 7
+span = 12
 
 [[layout.watch.panel]]
 use = "budget"
-span = 5
+span = 12
 
 [[layout.watch.panel]]
 use = "outside"

@@ -54,6 +54,7 @@ pub fn cell(v: &Value, kind: &str) -> String {
     match (v, kind) {
         (Value::Null, _) => "—".into(),
         (Value::Number(n), "ratio" | "rate") => n.as_f64().map(|r| format!("{:.0}%", r * 100.0)).unwrap_or_default(),
+        (Value::Number(n), "money") => n.as_f64().map(amount).unwrap_or_default(),
         (Value::Number(n), "tokens") => n.as_f64().map(tokens).unwrap_or_default(),
         (Value::String(s), "time") => s.replace('T', " ").trim_end_matches('Z').chars().take(16).collect(),
         (Value::String(s), _) => s.clone(),
@@ -62,6 +63,27 @@ pub fn cell(v: &Value, kind: &str) -> String {
         (other, _) => other.to_string(),
     }
 }
+
+/// An amount to the cent, finer when it is less than one (`explore.js` writes the same).
+fn amount(n: f64) -> String {
+    if n > 0.0 && n < 0.01 {
+        format!("{n:.4}")
+    } else {
+        format!("{n:.2}")
+    }
+}
+
+/// An amount with its currency: `$12.30`, `12.30 EUR`.
+pub fn money(n: f64, currency: &str) -> String {
+    match currency {
+        "USD" => format!("${}", amount(n)),
+        "" => amount(n),
+        c => format!("{} {c}", amount(n)),
+    }
+}
+
+/// How many rows of a table that has a sentence for its sum are written out.
+const EXPLORED: usize = 20;
 
 fn tokens(n: f64) -> String {
     if n >= 1e6 {
@@ -98,7 +120,12 @@ pub fn render(p: &Panel, w: usize, unicode: bool) -> Vec<String> {
         out.push(format!("  {}", fit(hint, w.saturating_sub(2)).trim_end()));
     }
     match &p.view {
-        View::Table { columns, rows, empty } => {
+        View::Table { columns, rows, empty, explore } => {
+            let all = rows.len();
+            let rows = if explore.is_some() { &rows[..all.min(EXPLORED)] } else { &rows[..] };
+            for line in explore.iter().flat_map(|x| std::iter::once(&x.lead).chain(&x.note)) {
+                out.push(format!("  {}", fit(line, w.saturating_sub(2)).trim_end()));
+            }
             if rows.is_empty() {
                 out.push(format!("  {}", empty.as_deref().unwrap_or("—")));
             } else {
@@ -122,6 +149,9 @@ pub fn render(p: &Panel, w: usize, unicode: bool) -> Vec<String> {
                             .trim_end()
                             .to_owned(),
                     );
+                }
+                if rows.len() < all {
+                    out.push(format!("  … +{}", all - rows.len()));
                 }
             }
         }
@@ -218,6 +248,9 @@ mod tests {
         assert_eq!(cell(&serde_json::json!(0.81), "ratio"), "81%");
         assert_eq!(cell(&serde_json::json!(0.33), "rate"), "33%");
         assert_eq!(cell(&serde_json::json!(152000), "tokens"), "152k");
+        assert_eq!(cell(&serde_json::json!(1.5), "money"), "1.50");
+        assert_eq!(cell(&serde_json::json!(0.0042), "money"), "0.0042");
+        assert_eq!((money(12.3, "USD"), money(12.3, "EUR")), ("$12.30".into(), "12.30 EUR".into()));
     }
 
     #[test]

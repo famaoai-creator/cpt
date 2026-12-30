@@ -7,6 +7,7 @@
 //   CptConsole.kb(type, props, ...children)                   one kit component (ui:table, ui:metric, ...)
 //   CptConsole.renderA2UI(el, components, {onAction})         a flat A2UI component list
 // A panel may also give a view {type: "a2ui", components: [...]} without any script.
+import { amount, drawExplore } from "/explore.js";
 import { renderComponent, renderA2UI, KB_STATUS_MESSAGE_KEYS } from "/ui/kyberion-ui.js";
 
 // ---------------------------------------------------------------- key & API
@@ -144,7 +145,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
   const WORDS = {
     ja: { all: "すべて", compartments: "コンパートメント", refresh: "読み直す", pause: "自動更新を止める", resume: "自動更新を再開", paused: "停止中", updated: "更新", live: "ライブ", liveHint: "変わるとすぐ読み直します（cpt の記録を見ています）",
       settings: "設定", theme: "テーマ", palette: "コマンド", help: "キー操作", close: "閉じる", cancel: "やめる", ok: "実行", save: "保存", filter: "絞り込み…",
-      nothing: "ありません", actions: "できること", raw: "元のデータ", copied: "コピーしました", opened: "端末を開きました。端末で答えてください。",
+      nothing: "ありません", unknown: "不明", actions: "できること", raw: "元のデータ", copied: "コピーしました", opened: "端末を開きました。端末で答えてください。",
       settingsAt: "いま使っている設定", reason: "理由", answer: "答え", note: "補足（任意）", problems: "設定の問題", look: "表示", layouts: "レイアウト", keys: "キー", file: "ファイル", ext: "拡張",
       density: "密度", comfortable: "ゆったり", compact: "詰める", accent: "アクセント色", scale: "文字の大きさ", locale: "言語", seconds: "更新の間隔（秒）", start: "最初に開くレイアウト",
       layout: "レイアウト", title: "見出し", about: "何をするタブか（一行）", columns: "列数", panel: "パネル", span: "幅", rows: "高さ", add: "パネルを足す", newLayout: "新しいレイアウト", standardTitle: "目的別のタブを足せます", standardHint: "任せる・育てる・見守るなどのタブを足します。前の標準のままのタブだけを置き換え、あなたが変えたもの、作ったものは残します。", standardAdd: "足す", keptInShadow: "まだ影のままです。統制パックの条件", ruleOn: "影で試し始めました", ruleQueued: "まだ始まっていません。「あなたを待つこと」に残っています", del: "削除",
@@ -191,7 +192,7 @@ const isKitStatus = (v) => typeof v === "string" && Object.prototype.hasOwnPrope
       whyLabel: "理由:", impactLabel: "影響:", waitingChip: (t) => `${t}待ち`, },
     en: { all: "All", compartments: "Compartments", refresh: "Refresh", pause: "Pause updates", resume: "Resume updates", paused: "paused", updated: "updated", live: "live", liveHint: "Panels read again as soon as something changes (cpt's record is followed)",
       settings: "Settings", theme: "Theme", palette: "Commands", help: "Keys", close: "Close", cancel: "Cancel", ok: "Run", save: "Save", filter: "Filter…",
-      nothing: "Nothing", actions: "Actions", raw: "Raw data", copied: "Copied", opened: "A terminal opened: answer there.",
+      nothing: "Nothing", unknown: "Unknown", actions: "Actions", raw: "Raw data", copied: "Copied", opened: "A terminal opened: answer there.",
       settingsAt: "The settings in use", reason: "Reason", answer: "Answer", note: "Note (optional)", problems: "Settings problems", look: "Look", layouts: "Layouts", keys: "Keys", file: "File", ext: "Extensions",
       density: "Density", comfortable: "Comfortable", compact: "Compact", accent: "Accent", scale: "Text size", locale: "Language", seconds: "Refresh every (s)", start: "Layout shown first",
       layout: "Layout", title: "Title", about: "What it is for (one line)", columns: "Columns", panel: "Panel", span: "Width", rows: "Height", add: "Add a panel", newLayout: "New layout", standardTitle: "Tabs by purpose are available", standardHint: "Adds Delegate, Grow, Watch and the like. Only tabs still as they were shipped are replaced; what you changed or made stays.", standardAdd: "Add them", keptInShadow: "Still in the shadow, by a control pack", ruleOn: "The rule now records in the shadow", ruleQueued: "Not started yet; it is in your queue", del: "Delete",
@@ -279,6 +280,7 @@ cells.set("code", (v) => v == null || v === "" ? "—" : h("code", { class: "mon
 cells.set("badge", (v, _r, colKey) => v == null || v === "" ? "—" : badgeEl(v, undefined, colKey === "compartment"));
 cells.set("time", (v) => h("time", { datetime: v || undefined, title: fmtTime(v), text: fmtRelative(v) }));
 cells.set("number", (v) => v == null ? "—" : typeof v === "number" ? v.toLocaleString() : String(v));
+cells.set("money", (v) => typeof v === "number" ? amount(v) : T.unknown);
 cells.set("tokens", (v) => fmtTokens(v));
 const meter = (v, tone) => h("span", { class: "meter" }, h("i", {}, h("b", { "data-tone": tone, style: { width: Math.min(100, v * 100).toFixed(0) + "%" } })), `${Math.round(v * 100)}%`);
 cells.set("ratio", (v) => {
@@ -453,11 +455,16 @@ function drawDecisionCards(el, rows, columns, ctx) {
 }
 
 views.set("table", (el, v, ctx) => {
+  if (v.explore && v.rows.length) return drawExplore({ h, en: S.desc?.config.locale === "en", keep: (rows) => queried(rows, ctx), drawTable }, el, v, ctx);
+  drawTable(el, v, ctx);
+});
+const queried = (rows, ctx) => filtered(rows, ctx.query, (r) => Object.values(r.cells).map(plain).join(" "));
+function drawTable(el, v, ctx, most = Infinity) {
   if (!v.rows.length) return el.append(emptyEl(v.empty));
-  let rows = filtered(v.rows.slice(), ctx.query, (r) => Object.values(r.cells).map(plain).join(" "));
+  let rows = queried(v.rows.slice(), ctx);
   if (ctx.sort) {
     const { key, dir } = ctx.sort;
-    const numeric = ctx.frame?.spec.use === "answer_metrics" && key !== "compartment";
+    const numeric = (ctx.frame?.spec.use === "answer_metrics" && key !== "compartment") || v.columns.some((c) => c.key === key && c.kind === "money");
     rows.sort((a, b) => {
       const x = a.cells[key], y = b.cells[key];
       if (numeric && (x == null || y == null)) return Number(x == null) - Number(y == null);
@@ -465,12 +472,13 @@ views.set("table", (el, v, ctx) => {
       return dir * (typeof x === "number" && typeof y === "number" ? x - y : plain(x).localeCompare(plain(y)));
     });
   }
+  rows = rows.slice(0, most);
   if (!rows.length) return el.append(emptyEl());
   if (ctx.frame?.spec.use === "queue" && ctx.cardMode !== false) {
     return drawDecisionCards(el, rows, v.columns, ctx);
   }
   const hasActs = rows.some((r) => r.actions && r.actions.length);
-  const right = (c) => ["number", "tokens", "ratio", "rate"].includes(c.kind);
+  const right = (c) => ["number", "money", "tokens", "ratio", "rate"].includes(c.kind);
   const cols = v.columns.map((c) => ({ key: c.key, label: c.label, align: right(c) ? "end" : "start", mono: c.kind === "code" }));
   if (hasActs) cols.push({ key: "__acts", label: "", align: "end" });
   // The kit draws the table; cpt's cells, sorting, rows and actions are put in after.
@@ -504,7 +512,7 @@ views.set("table", (el, v, ctx) => {
     });
   });
   el.append(table);
-});
+}
 
 views.set("tiles", (el, v) => {
   el.append(h("div", { class: "tiles" }, v.tiles.map((t) => {
@@ -1387,7 +1395,7 @@ function renderFrame(f) {
     else f.body.append(kb("ui:code", { code: JSON.stringify(p.view, null, 2), language: "json" }));
   } catch (e) { f.body.replaceChildren(callout("danger", `view ${t}: ${e.message}`)); }
   // While filtering, how many rows of the whole the filter keeps (tables and lists).
-  if (f.ctx.query && !f.filterWrap.hidden) {
+  if (f.ctx.query && !f.filterWrap.hidden && !p.view.explore) { // explore counts its own
     const shown = f.body.querySelectorAll("tbody tr, .q-card, .kb-list__item, .card, .cal-chip").length;
     f.filterCount.hidden = false;
     f.filterCount.textContent = T.filterRows(shown, countOf(p.view));
@@ -1396,6 +1404,8 @@ function renderFrame(f) {
     for (const [key, node] of f.ctx.drafts) if (!f.body.contains(node)) f.ctx.drafts.delete(key);
     if (focused && f.body.contains(focused)) focused.focus({ preventScroll: true });
   }
+  // What is drawn anew keeps the keyboard's place by its name.
+  if (focused?.dataset.part) [...f.body.querySelectorAll("[data-part]")].find((x) => x.dataset.part === focused.dataset.part)?.focus({ preventScroll: true });
   f.body.scrollTop = scroll;
   if ((p.actions || []).some((a) => a.kind === "program" && typeof a.name === "string" && a.name.startsWith("say:"))) {
     requestMod().then((m) => m.attachInlineComposer(E, f)).catch(() => {});

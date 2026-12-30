@@ -86,7 +86,7 @@ capture-camera --device --minutes --seconds --video --window
 capture-window --window
 connectors     --apply --hosted
 console        --hours --pid
-cost           --by
+cost           --by --since
 def            --type
 do             --apply --compartment --file --json --lang --llm --no-run --task --what
 document       --out --to

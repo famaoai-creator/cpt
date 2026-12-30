@@ -32,6 +32,7 @@ const MODULES: &[(&str, &str)] = &[
     ("/accept.js", include_str!("../assets/accept.js")),
     ("/kits.js", include_str!("../assets/kits.js")),
     ("/voice.js", include_str!("../assets/voice.js")),
+    ("/explore.js", include_str!("../assets/explore.js")),
     ("/triage.js", include_str!("../assets/triage.js")),
     ("/review.js", include_str!("../assets/review.js")),
     ("/request.js", include_str!("../assets/request.js")),

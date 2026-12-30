@@ -188,6 +188,11 @@ pub fn now_unix() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
+/// Days since 1970-01-01 (UTC) of a `YYYY-MM-DD` that exists.
+pub fn days_of(date: &str) -> Option<i64> {
+    cpt_core::clock::days_of(date)
+}
+
 /// `YYYY-MM-DDThh:mm:ssZ` (UTC) for a unix time. The conversion is cpt-core's one
 /// implementation; programs outside the core use it through this client.
 pub fn rfc3339_unix(unix: i64) -> String {
