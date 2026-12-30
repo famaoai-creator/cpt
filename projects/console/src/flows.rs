@@ -110,27 +110,8 @@ pub fn adopt(c: &Console, b: &Value) -> Result<Value, String> {
     }
     match request {
         "label" => {
-            // cpt computes the merged text (the edit form of cpt label check): what the
-            // person is shown is what cpt would write, comments and all. Conflicts — what
-            // the label already says differently — are the person's to reconcile first.
             let comp = compartment.ok_or("a label request is adopted into one compartment: choose it")?;
-            let check = c.source.send(&["label", "check", comp], &json!({ "merge": text }), "cpt.label-check/1")?;
-            if check["ok"] != true {
-                return Err(check["error"].as_str().unwrap_or("cpt does not take it").to_owned());
-            }
-            if check["conflicts"].as_array().is_some_and(|x| !x.is_empty()) {
-                return Ok(json!({ "saved": false, "conflicts": check["conflicts"] }));
-            }
-            if let Some(w) = check["widens"].as_str() {
-                if b["widen"] != true {
-                    return Ok(json!({ "saved": false, "widens": w, "text": check["text"] }));
-                }
-            }
-            // Written only into the label that was checked: what it widens and what conflicts
-            // was said of that one, and a change made meanwhile is looked at again.
-            let was = check["before_sha256"].as_str().ok_or("cpt label check did not say which label it checked: update cpt")?;
-            let v = c.source.person_send(None, &["label", "edit", comp], &json!({ "merge": text, "was": was }))?;
-            Ok(json!({ "saved": true, "answer": v, "widens": check["widens"] }))
+            merge_label(c, comp, text, b["widen"] == true)
         }
         "connections" => {
             // Merged by cpt under the file's lock (cpt config put of the edit form): the
@@ -149,6 +130,49 @@ pub fn adopt(c: &Console, b: &Value) -> Result<Value, String> {
             Ok(json!({ "saved": false, "proposed": true, "proposal": v["id"], "queue": true }))
         }
         other => Err(format!("{other}: label, connections or autonomy")),
+    }
+}
+
+/// Merge `text` into one compartment's label: conflicts and what it widens are answered
+/// instead of written, until the person has seen the widening (`widen`).
+fn merge_label(c: &Console, comp: &str, text: &str, widen: bool) -> Result<Value, String> {
+    // cpt computes the merged text (the edit form of cpt label check): what the
+    // person is shown is what cpt would write, comments and all. Conflicts — what
+    // the label already says differently — are the person's to reconcile first.
+    let check = c.source.send(&["label", "check", comp], &json!({ "merge": text }), "cpt.label-check/1")?;
+    if check["ok"] != true {
+        return Err(check["error"].as_str().unwrap_or("cpt does not take it").to_owned());
+    }
+    if check["conflicts"].as_array().is_some_and(|x| !x.is_empty()) {
+        return Ok(json!({ "saved": false, "conflicts": check["conflicts"] }));
+    }
+    if let Some(w) = check["widens"].as_str() {
+        if !widen {
+            return Ok(json!({ "saved": false, "widens": w, "text": check["text"] }));
+        }
+    }
+    // Written only into the label that was checked: what it widens and what conflicts
+    // was said of that one, and a change made meanwhile is looked at again.
+    let was = check["before_sha256"].as_str().ok_or("cpt label check did not say which label it checked: update cpt")?;
+    let v = c.source.person_send(None, &["label", "edit", comp], &json!({ "merge": text, "was": was }))?;
+    Ok(json!({ "saved": true, "answer": v, "widens": check["widens"] }))
+}
+
+/// Add the roles an accepted form needs to one compartment's label (`{compartment, widen?}`).
+/// A role the label already has is the person's and stays as it is.
+pub fn form_roles(c: &Console, name: &str, b: &Value) -> Result<Value, String> {
+    need_person(c)?;
+    let comp = b["compartment"].as_str().ok_or("compartment")?;
+    let form = accepted_form(c, name)?;
+    let labels = c.source.json(None, &["label", "show"], "cpt.labels/1")?;
+    let label = items(&labels).into_iter().find(|l| l["compartment"] == comp).ok_or(format!("no compartment {comp}"))?;
+    if let Some(e) = label["error"].as_str() {
+        return Err(e.to_owned());
+    }
+    let have: Vec<&str> = label["label"]["roles"].as_array().into_iter().flatten().filter_map(|r| r["name"].as_str()).collect();
+    match form.missing_roles(&have) {
+        Some(text) => merge_label(c, comp, &text, b["widen"] == true),
+        None => Ok(json!({ "saved": false, "already": true })),
     }
 }
 
@@ -245,14 +269,19 @@ pub fn forms(c: &Console) -> Value {
     json!({ "items": out, "problems": problems, "person": c.source.person.is_some(), "accepted": accepted })
 }
 
-/// Save a form: `{values, if_sha256}` set in its file's current text, written through cpt.
-pub fn put_form(c: &Console, name: &str, b: &Value) -> Result<Value, String> {
-    need_person(c)?;
+/// A registered form, only while nothing waits for accept.
+fn accepted_form(c: &Console, name: &str) -> Result<crate::form::Form, String> {
     // Other consoles and the CLI can change the approval state without reloading us.
     if !accepted(c) {
         return Err(format!("form {name} waits for cpt ext accept: accept the pending registration before changing it again"));
     }
-    let form = c.ext.forms().into_iter().flatten().find(|(n, _)| n == name).map(|(_, f)| f).ok_or(format!("no form {name}"))?;
+    c.ext.forms().into_iter().flatten().find(|(n, _)| n == name).map(|(_, f)| f).ok_or(format!("no form {name}"))
+}
+
+/// Save a form: `{values, if_sha256}` set in its file's current text, written through cpt.
+pub fn put_form(c: &Console, name: &str, b: &Value) -> Result<Value, String> {
+    need_person(c)?;
+    let form = accepted_form(c, name)?;
     let now = crate::server::read_operator(c, &form.file)?;
     let was = now["sha256"].as_str().unwrap_or_default();
     if b["if_sha256"].as_str().is_some_and(|w| w != was) {

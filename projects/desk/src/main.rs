@@ -3083,6 +3083,10 @@ mod tests {
         }
     }
 
+    fn desk_default(props: &Value, key: &str) -> Value {
+        props["desks"]["additionalProperties"]["properties"][key]["default"].clone()
+    }
+
     #[test]
     fn the_console_form_sets_the_state_scopes_desk_needs() {
         let form: Value = serde_json::from_str(include_str!("../console.form.json")).unwrap();
@@ -3092,7 +3096,14 @@ mod tests {
         assert_eq!(props["desks"]["additionalProperties"]["properties"]["roles"]["x-choices-from"], "roles");
         assert_eq!(props["desks"]["additionalProperties"]["properties"]["folder"]["x-choices-from"], "compartment-folders");
         let order = |field: &Value| field["x-order"].as_f64().expect("explicit numeric form order");
-        assert!(order(&props["cpt"]) < order(&props["desks"]), "choose state scopes before adding desks");
+        assert!(order(&props["desks"]) < order(&props["cpt"]), "the page fills the state scopes from the desks");
+        // The roles the form offers to make are ones desk takes: a coordinator that only
+        // answers, and a thread role that is not the coordinator.
+        let roles = form["form"]["roles"].as_array().unwrap();
+        let of = |field: &str| roles.iter().find(|r| r["field"] == field).unwrap();
+        assert_eq!((&of("coordinator")["write"], &of("coordinator")["shell"]), (&json!([]), &json!(false)));
+        assert_eq!(of("coordinator")["name"], desk_default(props, "coordinator"));
+        assert_eq!((&of("roles")["write"], &of("roles")["shell"]), (&json!(["work"]), &json!(false)));
         assert_eq!(props["desks"]["x-entry-choices-from"], "compartments");
         let desk = &props["desks"]["additionalProperties"]["properties"];
         for (before, after) in [("folder", "roles"), ("roles", "coordinator"), ("coordinator", "channels")] {

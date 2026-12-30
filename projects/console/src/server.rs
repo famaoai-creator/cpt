@@ -34,6 +34,7 @@ const MODULES: &[(&str, &str)] = &[
     ("/voice.js", include_str!("../assets/voice.js")),
     ("/explore.js", include_str!("../assets/explore.js")),
     ("/grade.js", include_str!("../assets/grade.js")),
+    ("/setup.js", include_str!("../assets/setup.js")),
     ("/triage.js", include_str!("../assets/triage.js")),
     ("/review.js", include_str!("../assets/review.js")),
     ("/request.js", include_str!("../assets/request.js")),
@@ -481,6 +482,7 @@ fn available_forms(c: &Console) -> Result<Value, String> {
                     "project": contribution.project,
                     "title": form.title,
                     "description": form.description,
+                    "roles": form.roles,
                     "settings_file": form.file,
                     "path": path,
                     "state": installation.state.word(),
@@ -940,6 +942,14 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
             Ok(c) => ok_json(crate::flows::forms(&c)),
             Err(r) => r,
         },
+        ("POST", p) if p.starts_with("/api/forms/") && p.ends_with("/roles") => {
+            let name = &p["/api/forms/".len()..p.len() - "/roles".len()];
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            mutate_setting(console, |c| crate::flows::form_roles(c, name, &b))
+        }
         ("PUT", p) if p.starts_with("/api/forms/") => {
             let name = &p["/api/forms/".len()..];
             let b = match body_json(req) {

@@ -20,7 +20,7 @@ RULES = [
     ("browser", ("projects/browser/*", ".github/workflows/ci.yml"),
      ("node --test projects/browser/tests/sidepanel.test.mjs projects/browser/tests/worker.test.mjs",)),
     ("browser-host", ("projects/browser/*",), ("cargo test --locked -p cpt-browser",)),
-    ("console", ("projects/console/*",), ("cargo test --locked -p cpt-console", "node --test projects/console/tests/explore.test.mjs projects/console/tests/grade.test.mjs")),
+    ("console", ("projects/console/*",), ("cargo test --locked -p cpt-console", "node --test projects/console/tests/explore.test.mjs projects/console/tests/grade.test.mjs projects/console/tests/setup.test.mjs")),
     ("contracts", ("src/*", "crates/*", "schemas/*", "projects/*/schemas/*", "docs/core-surface.md"),
      ("cargo test --locked -p cpt --test boundaries --test schemas",)),
     ("onboarding", ("src/*secrets.rs", "src/cli/setup.rs", "tests/secrets.rs", "tests/guide.rs"),

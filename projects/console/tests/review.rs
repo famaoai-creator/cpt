@@ -498,6 +498,33 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
     // The form then writes desk's own settings as values: the compartment's folder, the
     // thread roles and the state scopes. An object the page drew but the person did not use
     // does not become an empty TOML table.
+    let label = || {
+        let (ok, out) = t.cpt(None, &["label", "show"]);
+        assert!(ok, "{out}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        v["items"].as_array().unwrap().iter().find(|l| l["compartment"] == "example-co").unwrap().clone()
+    };
+    let before = label();
+    let ask = |c, body: Value| call(c, "POST", "/api/forms/project-desk/roles", Some(&body)).1;
+    // The roles the form needs: nothing is written until the person has seen what widens,
+    // and a console that acts for no one writes nothing.
+    let v = ask(&nobody, json!({ "compartment": "example-co", "widen": true }));
+    assert_eq!(v["saved"], false, "{v}");
+    let v = ask(&c, json!({ "compartment": "example-co" }));
+    assert!(v["saved"] == false && v["widens"].as_str().is_some_and(|w| w.contains("role")), "{v}");
+    let v = ask(&c, json!({ "compartment": "no-such" }));
+    assert!(v["saved"] == false && v["problems"][0].as_str().unwrap().contains("no compartment"), "{v}");
+    assert_eq!(label(), before);
+    let v = ask(&c, json!({ "compartment": "example-co", "widen": true }));
+    assert_eq!(v["saved"], true, "{v}");
+    let made = label();
+    let coordinator = made["label"]["roles"].as_array().unwrap().iter().find(|r| r["name"] == "coordinator").unwrap_or_else(|| panic!("{made}"));
+    assert_eq!((&coordinator["write"], &coordinator["shell"]), (&json!([]), &json!(false)), "{made}");
+    // Made already: left as they are.
+    let v = ask(&c, json!({ "compartment": "example-co", "widen": true }));
+    assert_eq!((v["saved"].as_bool(), v["already"].as_bool()), (Some(false), Some(true)), "{v}");
+    assert_eq!(label(), made);
+
     let sha = form["sha256"].as_str().unwrap_or_default().to_owned();
     let folder = t.root.join("b").canonicalize().unwrap().to_string_lossy().into_owned();
     let values = json!({
@@ -529,6 +556,8 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
 
     // Even an already loaded form must stop when an external edit needs approval.
     fs::write(&registration, format!("{text}\n# changed outside the console\n")).unwrap();
+    let v = ask(&c, json!({ "compartment": "example-co", "widen": true }));
+    assert!(v["saved"] == false && v["problems"][0].as_str().unwrap().contains("waits for cpt ext accept"), "{v}");
     let (_, stale) = call(&c, "PUT", "/api/forms/project-desk", Some(&json!({ "values": values, "if_sha256": active["sha256"] })));
     assert!(stale["saved"] == false && stale["problems"][0].as_str().unwrap().contains("waits for cpt ext accept"), "{stale}");
     assert_eq!(fs::read_to_string(t.base.join("config/ext/desk.toml")).unwrap(), settings);

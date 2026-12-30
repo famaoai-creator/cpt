@@ -44,6 +44,40 @@
         },
         "title": {},
         "description": {},
+        "roles": {
+          "type": "array",
+          "maxItems": 10,
+          "description": "the roles the form's program needs in a compartment's label; the console offers to add the ones it lacks, after showing what they widen. Needs a table of compartments (x-entry-choices-from: compartments).",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "write"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "title": {},
+              "write": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "the folders it may write; [] is none"
+              },
+              "shell": {
+                "type": "boolean",
+                "default": false
+              },
+              "field": {
+                "type": "string",
+                "description": "the text or list of a compartment's entry the role goes into"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
         "schema": {
           "type": "object"
         }

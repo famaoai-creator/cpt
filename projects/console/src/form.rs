@@ -27,6 +27,10 @@
 //! fields), `x-collapsed` (an object first drawn closed), `x-entry-choices-from` (choices for a table entry's name), `x-choices-from` (choices cpt lists:
 //! [`CHOICES_FROM`]). Anything else is refused, so a form never means more than the console
 //! draws.
+//!
+//! A form may also say which roles of a compartment's label its program runs as (`roles`,
+//! [`FormRole`]): the page offers to add the ones the label does not have, through cpt's own
+//! label check, after showing what they widen.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -55,6 +59,23 @@ const KEYWORDS: &[&str] = &[
 ];
 const MAX_FIELDS: usize = 200;
 const MAX_DEPTH: usize = 4;
+const MAX_ROLES: usize = 10;
+
+/// A role the form's program needs in a compartment's label. What it may write is always
+/// said (`[]` is nowhere) and it has no connection; it never says more than that.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct FormRole {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Value>,
+    pub write: Vec<String>,
+    #[serde(default)]
+    pub shell: bool,
+    /// The field of a compartment's entry the role goes into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -66,6 +87,8 @@ pub struct Form {
     #[serde(default)]
     pub description: Option<Value>,
     pub schema: Value,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<FormRole>,
 }
 
 impl Form {
@@ -83,7 +106,61 @@ impl Form {
             return Err("schema: an object with properties".into());
         }
         let mut n = 0;
-        check_schema(&self.schema, "schema", 0, &mut n)
+        check_schema(&self.schema, "schema", 0, &mut n)?;
+        self.check_roles()
+    }
+
+    fn check_roles(&self) -> Result<(), String> {
+        if self.roles.is_empty() {
+            return Ok(());
+        }
+        if self.roles.len() > MAX_ROLES {
+            return Err(format!("roles: at most {MAX_ROLES}"));
+        }
+        let entries: Vec<&Value> = self.schema["properties"]
+            .as_object()
+            .into_iter()
+            .flat_map(|p| p.values())
+            .filter(|s| s["x-entry-choices-from"] == "compartments")
+            .map(|s| &s["additionalProperties"]["properties"])
+            .collect();
+        if entries.is_empty() {
+            return Err("roles: a form with roles has a table of compartments (x-entry-choices-from: compartments)".into());
+        }
+        for (i, r) in self.roles.iter().enumerate() {
+            cpt_client::name::check("a role", &r.name)?;
+            if self.roles[..i].iter().any(|x| x.name == r.name) {
+                return Err(format!("roles: {} is there twice", r.name));
+            }
+            if r.title.as_ref().is_some_and(|v| !(v.is_string() || v.is_object())) {
+                return Err(format!("roles.{}.title: a text, or {{\"ja\": ..., \"en\": ...}}", r.name));
+            }
+            if let Some(f) = &r.field {
+                if !entries.iter().any(|e| matches!(e[f]["type"].as_str(), Some("string" | "array"))) {
+                    return Err(format!("roles.{}.field: {f:?} is no text or list of a compartment's entry", r.name));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The label text that adds the form's roles `have` does not name; none when it has all.
+    pub fn missing_roles(&self, have: &[&str]) -> Option<String> {
+        let mut roles = Table::new();
+        roles.set_implicit(true);
+        for r in self.roles.iter().filter(|r| !have.contains(&r.name.as_str())) {
+            let mut t = Table::new();
+            t.insert("connections", value(Array::new()));
+            t.insert("write", value(r.write.iter().map(String::as_str).collect::<Array>()));
+            t.insert("shell", value(r.shell));
+            roles.insert(&r.name, Item::Table(t));
+        }
+        if roles.is_empty() {
+            return None;
+        }
+        let mut d = DocumentMut::new();
+        d.insert("role", Item::Table(roles));
+        Some(d.to_string())
     }
 }
 
@@ -366,6 +443,36 @@ fn in_range(s: &Value, x: f64, at: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_form_adds_only_the_roles_a_label_lacks_and_says_all_they_may_do() {
+        let with = |roles: Value| -> Result<Form, String> {
+            let f: Form = serde_json::from_value(json!({ "file": "ext/x.toml", "title": "X", "roles": roles, "schema": { "type": "object", "properties": {
+                "at": { "type": "object", "x-entry-choices-from": "compartments", "additionalProperties": { "type": "object", "properties": {
+                    "lead": { "type": "string" }, "limit": { "type": "integer" } } } } } } }))
+            .map_err(|e| e.to_string())?;
+            f.check().map(|()| f)
+        };
+        let f = with(json!([{ "name": "lead", "write": [], "field": "lead" }, { "name": "hand", "write": ["work"] }])).unwrap();
+        let t: toml::Table = toml::from_str(&f.missing_roles(&["lead"]).unwrap()).unwrap();
+        let roles = t["role"].as_table().unwrap();
+        assert_eq!(roles.keys().collect::<Vec<_>>(), ["hand"]);
+        assert_eq!(roles["hand"], toml::from_str::<toml::Value>("connections = []\nwrite = [\"work\"]\nshell = false").unwrap());
+        assert_eq!(f.missing_roles(&["hand", "lead"]), None);
+        for bad in [
+            json!([{ "name": "lead" }]),
+            json!([{ "name": "a b", "write": [] }]),
+            json!([{ "name": "a", "write": [] }, { "name": "a", "write": [] }]),
+            json!([{ "name": "a", "write": [], "field": "limit" }]),
+            json!([{ "name": "a", "write": [], "llms": ["x"] }]),
+        ] {
+            assert!(with(bad.clone()).is_err(), "{bad}");
+        }
+        // Roles are of a compartment: a form without a table of them has nowhere to put them.
+        let mut plain = voice();
+        plain.roles = f.roles;
+        assert!(plain.check().unwrap_err().contains("table of compartments"));
+    }
 
     fn voice() -> Form {
         serde_json::from_value(json!({
