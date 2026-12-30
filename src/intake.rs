@@ -781,10 +781,19 @@ pub struct Compartment {
 
 /// The active compartments of the tree, with their labels.
 pub fn compartments(root: &Path) -> Result<Vec<Compartment>, String> {
-    Ok(crate::run::discover_compartments(root, |label| (label.status == Status::Active).then_some(label))?
-        .into_iter()
-        .filter_map(|(id, (dir, label))| Some(Compartment { id, dir, label: label? }))
-        .collect())
+    Ok(active_inventory(root)?.0)
+}
+
+/// The guide must also know if an inactive label reserves the personal designation.
+/// Discard inactive label contents during the same traversal used for intake.
+pub fn active_inventory(root: &Path) -> Result<(Vec<Compartment>, bool), String> {
+    let labels = crate::run::discover_compartments(root, |label| {
+        let active = label.status == Status::Active;
+        (!active && label.personal, active.then_some(label))
+    })?;
+    let inactive_personal = labels.values().any(|(_, (reserved, _))| *reserved);
+    let active = labels.into_iter().filter_map(|(id, (dir, (_, label)))| Some(Compartment { id, dir, label: label? })).collect();
+    Ok((active, inactive_personal))
 }
 
 /// What a poll runs against.
@@ -813,7 +822,7 @@ pub fn manual_device(device: &str) -> bool {
     !matches!(device, "screen" | "window")
 }
 
-fn device_uses_focus(source: &Source) -> bool {
+pub fn device_uses_focus(source: &Source) -> bool {
     match source.device.as_deref() {
         Some("screen") | None => false,
         Some("window" | "microphone" | "camera") => source.focus != Some(false),
@@ -844,7 +853,7 @@ fn focus_path(state: &Path, root: &Path) -> PathBuf {
 
 /// The focus, while it lasts.
 pub fn focus(state: &Path, root: &Path, now: i64) -> Option<Focus> {
-    let f: Focus = serde_json::from_slice(&fs::read(focus_path(state, root)).ok()?).ok()?;
+    let f: Focus = serde_json::from_slice(&cpt_client::files::read_file_at_most(&focus_path(state, root), 64 << 10).ok()?).ok()?;
     (now < f.until).then_some(f)
 }
 
@@ -1279,6 +1288,13 @@ fn pull(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source,
     o
 }
 
+/// Only a routed source in an active destination can accept this input.
+pub fn receiver<'a>(all: &'a [Compartment], target: &CompartmentId, owner: &CompartmentId, source: &str) -> Option<(&'a Compartment, &'a str)> {
+    let to = all.iter().find(|x| &x.id == target)?;
+    let from = format!("{owner}/{source}");
+    to.label.intake.iter().find(|(_, s)| s.kind == Kind::Routed && s.from.as_deref() == Some(from.as_str())).map(|(name, _)| (to, name.as_str()))
+}
+
 /// Where an item goes, given what its routes say: the receiver must accept it (a routed
 /// source of its label names this one), else it stays with its source.
 fn destination<'a>(
@@ -1295,16 +1311,8 @@ fn destination<'a>(
             (c, name.to_owned())
         }
         Ok(Some(t)) => {
-            let accepting = all.iter().find(|x| x.id == t).and_then(|x| {
-                x.label
-                    .intake
-                    .iter()
-                    .find(|(_, xs)| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.to_owned())))
-                    .map(|(n, _)| (x, n.clone()))
-            });
-            match accepting {
-                // Counted as routed by the caller, once it goes there.
-                Some((x, n)) => (x, n),
+            match receiver(all, &t, &c.id, name) {
+                Some((x, n)) => (x, n.to_owned()),
                 None => {
                     // Not accepted (or not active): it stays with its source.
                     *o.refused_routes.entry(t.to_string()).or_default() += 1;
@@ -1355,7 +1363,9 @@ fn device_poll(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &
         o.new = 1;
         let hash = sha256_hex(&cap.bytes);
         // Two captures in one second are two items.
-        let id = format!("{name}-{}-{}", ctx.now, &hash[..6]);
+        // Keep short names recognizable and reserve room for the nonce in sid().
+        let nonce = cpt_client::random_hex(12)?;
+        let id = if name.len() <= 5 { format!("{name}-{}-{nonce}", ctx.now) } else { format!("{nonce}-{}-{name}", ctx.now) };
         let focus = device_uses_focus(s).then(|| focus(ctx.state, ctx.root, ctx.now)).flatten();
         let meta = json!({
             "device": device, "at": ctx.now, "sha256": hash,
@@ -1746,6 +1756,24 @@ pub fn pulled_as(root: &Path, c: &CompartmentId, sha256s: &[&str]) -> Result<std
     Ok(out)
 }
 
+/// A source can accept input even when a person must start the resulting work.
+pub fn recipe_modes<'a>(c: &'a Compartment, source: &str, limit: usize) -> (Vec<&'a str>, Vec<&'a str>, bool) {
+    let mut recipes = Vec::new();
+    let mut manual = Vec::new();
+    for (name, recipe) in &c.label.recipe {
+        if recipe.on.iter().any(|n| n == source) {
+            if recipes.len() == limit {
+                return (recipes, manual, true);
+            }
+            recipes.push(name.as_str());
+            if recipe.run.is_none() && recipe.orchestrate.is_none() {
+                manual.push(name.as_str());
+            }
+        }
+    }
+    (recipes, manual, false)
+}
+
 /// Where each source of the tree stands: armed (it can run now) or what it misses, when it
 /// ran, whether it is stalled.
 pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String> {
@@ -1781,10 +1809,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                         }
                     }
                     for r in &s.route {
-                        let accepts = all.iter().any(|x| {
-                            x.id == r.to && x.label.intake.values().any(|xs| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.clone())))
-                        });
-                        if !accepts {
+                        if receiver(&all, &r.to, &c.id, name).is_none() {
                             missing.push(format!(
                                 "'{}' to accept its items: its label needs an [intake.<name>] with kind = \"routed\", from = \"{}/{name}\"",
                                 r.to, c.id
@@ -1799,10 +1824,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                         Err(e) => missing.push(e),
                     }
                     for r in &s.route {
-                        let accepts = all.iter().any(|x| {
-                            x.id == r.to && x.label.intake.values().any(|xs| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.clone())))
-                        });
-                        if !accepts {
+                        if receiver(&all, &r.to, &c.id, name).is_none() {
                             missing.push(format!("'{}' to accept its captures: kind = \"routed\", from = \"{}/{name}\"", r.to, c.id));
                         }
                     }
@@ -1826,10 +1848,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                 }
                 Kind::Drop => {
                     for r in &s.route {
-                        let accepts = all.iter().any(|x| {
-                            x.id == r.to && x.label.intake.values().any(|xs| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.clone())))
-                        });
-                        if !accepts {
+                        if receiver(&all, &r.to, &c.id, name).is_none() {
                             missing.push(format!(
                                 "'{}' to accept its items: its label needs an [intake.<name>] with kind = \"routed\", from = \"{}/{name}\"",
                                 r.to, c.id
@@ -1841,7 +1860,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
             if let Some(e) = &ledger_error {
                 missing.push(format!("a readable record of the source (remove it to start over): {e}"));
             }
-            let recipes: Vec<&String> = c.label.recipe.iter().filter(|(_, r)| r.on.contains(name)).map(|(n, _)| n).collect();
+            let (recipes, manual, _) = recipe_modes(c, name, usize::MAX);
             let timed = s.kind == Kind::Pull || (s.kind == Kind::Device && s.every.is_some());
             let read = match (s.kind, timed) {
                 (Kind::Pull, _) | (Kind::Device, true) => format!("every {}", s.every.as_deref().unwrap_or("15m")),
@@ -1851,7 +1870,13 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
             };
             let mut notes: Vec<String> = Vec::new();
             if recipes.is_empty() {
-                notes.push("no recipe: items land in inbox/ and open no work".into());
+                notes.push("no local recipe: items kept here stay in inbox/; routed items use the receiver’s recipes".into());
+            } else if !manual.is_empty() {
+                notes.push(format!(
+                    "{}: manual work; set run or orchestrate for future items, or use cpt work run --compartment {} --role <role> <id>",
+                    manual.join(", "),
+                    c.id
+                ));
             }
             let next = timed.then(|| ledger.next_due(every));
             let (classifying, proposed) = match &s.classify {
@@ -1870,7 +1895,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                 "compartment": c.id, "source": name, "kind": s.kind, "from": s.from, "read": read,
                 "every_seconds": timed.then_some(every), "first": s.first(),
                 "drop_into": (s.kind == Kind::Drop).then(|| format!("{}/{}/{name}/", c.dir.display(), crate::life::INBOX)),
-                "armed": missing.is_empty(), "missing": missing, "notes": notes, "recipes": recipes,
+                "armed": missing.is_empty(), "missing": missing, "notes": notes, "recipes": recipes, "manual_recipes": manual,
                 "routes": s.route.iter().map(|r| r.to.to_string()).collect::<Vec<_>>(),
                 "last_poll": ledger.last_poll, "last_poll_at": at(ledger.last_poll),
                 "last_success": ledger.last_success, "last_success_at": at(ledger.last_success), "failures": ledger.failures,

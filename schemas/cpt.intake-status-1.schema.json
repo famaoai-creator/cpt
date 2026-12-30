@@ -27,6 +27,11 @@
           "compartment": {
             "type": "string"
           },
+          "manual_recipes": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": "Recipes without run or orchestrate. An armed source can still require a manual start."
+          },
           "armed": {
             "type": "boolean"
           },

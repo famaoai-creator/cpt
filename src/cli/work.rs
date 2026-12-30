@@ -34,8 +34,31 @@ pub(crate) fn work_cmd(rest: &[&str], cwd: &Path, env_session: Option<&str>) -> 
         }
         _ => {}
     }
+    // Resolve an explicit review target only for operators. Use the same review
+    // paths (including automatic rules and interactive checks) as a local review.
+    let normalized;
+    let target;
+    let mut expected = None;
+    let (rest, cwd) = match rest {
+        ["review", "--compartment", name, id, tail @ ..] | ["review", id, "--compartment", name, tail @ ..] => {
+            operator_program("cpt work review --compartment", env_session)?;
+            let id_of = cpt::CompartmentId::new(name)?;
+            let root = root_of(None, cwd)?;
+            target = cpt::intake::compartments(&root)?
+                .into_iter()
+                .find(|c| c.id == id_of)
+                .ok_or_else(|| CptError::not_found(format!("no active compartment '{id_of}'")))?;
+            expected = Some((root, id_of));
+            normalized = [&["review", *id][..], tail].concat();
+            (normalized.as_slice(), target.dir.as_path())
+        }
+        _ => (rest, cwd),
+    };
     let session = hook::session_for(env_session, cwd)?;
     let p = work::place(session.as_ref(), cwd)?;
+    if expected.is_some_and(|(root, id)| p.root != root || p.compartment != id) {
+        return Err(CptError::refused("review target changed; check the compartment"));
+    }
     if let ["handoff", spec, reader, agreement, tail @ ..] = rest {
         operator_program("cpt work handoff", env_session)?;
         let config = config_folder()?;

@@ -132,6 +132,7 @@ pub const NEVER: &[&str] = &["policy", "ratify", "admin", "ext"];
 /// For `rework`: giving a work whose rounds ran out more of them ([`crate::work::more_rounds`]);
 /// a rule that sends work back does not also lift the bound on how often.
 pub const OPT_IN: &[(&str, &str)] = &[
+    ("new", "personal"),
     ("label", "widen"),
     ("restore", "replace"),
     ("send", "reconcile"),
@@ -143,7 +144,7 @@ pub const OPT_IN: &[(&str, &str)] = &[
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
 pub const WITH_WHAT: &[&str] =
-    &["unhold", "secret-set", "filter", "move", "decisions", "console", "external", "label", "restore", "send", "act", "rework", "update", "publish"];
+    &["new", "unhold", "secret-set", "filter", "move", "decisions", "console", "external", "label", "restore", "send", "act", "rework", "update", "publish"];
 
 /// The decisions cpt queue the person on a channel (`[[via]]`): what the question queue holds.
 pub const ASKED: &[&str] = &["accept", "send", "dispatch", "answer"];

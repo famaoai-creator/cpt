@@ -163,7 +163,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | prune | `cpt audit prune`、`cpt autonomy tick` | `keep_days`（必須、全体の規則） |
   | tools | `cpt tools install/pin/remove` | `tools`（id）。install はハッシュで固定したダウンロードだけで、管理者権限の要る pkg は人だけ |
   | schedule | `cpt intake schedule install/remove` | |
-  | new | `cpt new` | （新しいコンパートメントのラベルは何も許さない）。`until_max_days`（期限が何日先までのものだけ。書くと期限の無いものは作らない）、`grace_max_days` |
+  | new | `cpt new` | 通常の作成は `what = ["new"]` です。本人用の新規作成（`--personal`）には `new` の規則で `what = ["personal"]` を明示し、別途 `label` の規則で `what = ["widen"]` を指定します。省略や `*` で本人用の作成は委任されません。新しいラベルの allow は空です。`until_max_days`（期限が何日先までのものだけ。書くと期限の無いものは作らない）、`grace_max_days` |
   | close | `cpt close`、`cpt autonomy tick`（`end = "close"` か `"handover"` で期限と猶予が過ぎたもの） | `delete_data = true` のときだけ `--delete-data` も（パックの `close_requires_handover` があれば引き渡しの後だけ、`close_requires_backup` があれば今の中身のバックアップの後だけ） |
   | secret-remove | `cpt secret remove` | |
   | capture | `cpt device capture`、`cpt device doctor`、`cpt capture-audio/capture-camera/capture-window select` | `source`。マイクとカメラは周りの人も写すので、その源を名指しした規則（`source = "self/mic"`）だけが決めます（すべての源に向けた規則や Cedar の規則では開きません） |

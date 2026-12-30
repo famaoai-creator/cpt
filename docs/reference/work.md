@@ -20,6 +20,7 @@ cpt work open --goal "削減額の要約" --artifact summary.md --check "grep -q
 printf '%s\n' '前月500円、今月400円、削減額100円。' > summary.md
 cpt work evidence w1 0        # 成果物のハッシュを cpt が取って記録
 cpt work deliver w1           # 証跡がそろい、その後に変わっていなければ提出できる
+cpt work review --compartment company-b w1  # 管理ルートから指定した区画の提出物を確認（セッション外）
 cpt work review w1            # 人だけ：check を確認して実行、ask に答え、accept / rework / reject
 cpt work list
 cpt work show w1

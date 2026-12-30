@@ -119,6 +119,19 @@ pub struct Ends {
 /// [`new_compartment`], with its until, grace and end written into its new label. A
 /// compartment that exists already keeps its label: the ends apply only to a new one.
 pub fn new_compartment_ending(parent: &Path, id: &CompartmentId, by: &str, ends: &Ends) -> Result<PathBuf, String> {
+    create_compartment(parent, id, by, ends, None)
+}
+
+/// The caller checks both creation and explicit label widening. Existing
+/// compartments never acquire personal status by retrying creation.
+pub fn new_personal(parent: &Path, id: &CompartmentId, by: &str, ends: &Ends, authorized_by: &str) -> Result<PathBuf, String> {
+    if id.is_common() {
+        return Err("common cannot be personal".into());
+    }
+    create_compartment(parent, id, by, ends, Some(authorized_by))
+}
+
+fn create_compartment(parent: &Path, id: &CompartmentId, by: &str, ends: &Ends, personal_by: Option<&str>) -> Result<PathBuf, String> {
     let here = locate(parent, parent)?;
     let root = match here.location {
         Location::Unlabeled { root } => root,
@@ -133,9 +146,23 @@ pub fn new_compartment_ending(parent: &Path, id: &CompartmentId, by: &str, ends:
         }
     };
     let dir = here.path.join(id.as_str());
-    if let Some((_, other)) = crate::run::compartments(&root)?.into_iter().find(|(c, _)| c == id) {
-        if other != dir {
+    // Serialize the unique personal designation across names, including simultaneous retries.
+    let _personal = personal_by.map(|_| crate::label::lock(&root, "self")).transpose()?;
+    let labels = crate::run::discover_compartments(&root, |label| label.personal)?;
+    if let Some((other, personal)) = labels.get(id) {
+        if *other != dir {
             return Err(format!("compartment '{id}' already exists at {}", other.display()));
+        }
+        if personal_by.is_some() && !personal {
+            return Err(format!("'{id}' already exists. Review its .label.toml before setting personal = true at the top level."));
+        }
+    }
+    if personal_by.is_some() {
+        if let Some((other, _)) = labels.iter().find(|(other, (_, personal))| **other != *id && *personal) {
+            return Err(format!("'{other}' is already personal; run cpt device status"));
+        }
+        if !labels.contains_key(id) {
+            fs::create_dir(&dir).map_err(|e| format!("personal setup needs a new folder: {e}"))?;
         }
     }
     for area in [INBOX, WORK, OUT, SHARE, crate::knowledge::DIR] {
@@ -149,6 +176,9 @@ pub fn new_compartment_ending(parent: &Path, id: &CompartmentId, by: &str, ends:
              # see `cpt llms` for the others), connectors, \"web\", hosts. Nothing until you add it.\n\
              allow = []\n"
         );
+        if personal_by.is_some() {
+            text.push_str("personal = true\n");
+        }
         if let Some(u) = &ends.until {
             text.push_str(&format!("# Its last day: then its sessions only read (grace), then nothing uses it.\nuntil = \"{u}\"\n"));
         }
@@ -161,14 +191,17 @@ pub fn new_compartment_ending(parent: &Path, id: &CompartmentId, by: &str, ends:
         Label::parse(&text)?;
         match cpt_client::files::create_new(&label, text.as_bytes()) {
             Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && personal_by.is_none() => return Ok(dir),
             Err(e) => return Err(format!("cannot write {}: {e}", label.display())),
         }
         event(
             &root,
             json!({ "tool": "cpt new", "access": "compartment", "event": "new", "compartment": id, "by": by,
-                    "until": ends.until, "grace": ends.grace, "end": ends.end }),
+                    "until": ends.until, "grace": ends.grace, "end": ends.end, "personal_by": personal_by }),
         )?;
+    }
+    if personal_by.is_some() && !crate::label::read(&dir)?.personal {
+        return Err("personal designation changed during creation; inspect the label".into());
     }
     Ok(dir)
 }

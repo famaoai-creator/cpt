@@ -46,7 +46,7 @@ Start here:
                                            loops and their watch, labels, the audit log and its index, intake,
                                            backups; each with what to run next (cpt.status/1; exit 1 if one is
                                            not well; it changes nothing)
-  cpt new <compartment> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]
+  cpt new <compartment> [--personal] [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]
                                            make a compartment here (label, inbox/ work/ out/ share/
                                            knowledge/); --until: its last day, then its sessions only
                                            read for --grace days, then nothing uses it  [person or new rule]
@@ -338,9 +338,9 @@ Outside sessions (sessions cannot grant themselves authority):
   cpt release <file> --reason <text>       clear the tags of a file you have read and found clean
   cpt work accepted-artifacts <id>:<criterion>...  verify multiple accepted artifacts
   cpt work fingerprint <id>                current artifact hashes for an operator integration
-  cpt work review <id>                     run the checks, answer the questions, give the verdict
-  cpt work review <id> --auto              apply an opted-in rule to a reviewed recipe delivery
-  cpt work review <id> --verdict accept|rework|reject [--note T] [--answer <i>=yes|no ...]
+  cpt work review [--compartment <name>] <id>                     run the checks, answer the questions, give the verdict
+  cpt work review [--compartment <name>] <id> --auto              apply an opted-in rule to a reviewed recipe delivery
+  cpt work review [--compartment <name>] <id> --verdict accept|rework|reject [--note T] [--answer <i>=yes|no ...]
                                            the same without questions (the person's console): checks are
                                            not run here, questions are answered by --answer  [person]
   cpt work rounds <id> --more <n> --reason <text>
@@ -1573,14 +1573,20 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             // A new compartment's label allows nothing: a rule may make one.
             let root = root_of(None, &cwd)?;
             let mut ends = cpt::life::Ends::default();
+            let mut personal = false;
             let mut it = opts.iter();
             while let Some(o) = it.next() {
-                let v = it.next().ok_or_else(|| CptError::usage("usage: cpt new <name> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]"))?;
+                if *o == "--personal" && !personal {
+                    personal = true;
+                    continue;
+                }
+                let v =
+                    it.next().ok_or_else(|| CptError::usage("usage: cpt new <name> [--personal] [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]"))?;
                 match *o {
                     "--until" => ends.until = Some((*v).to_owned()),
                     "--grace" => ends.grace = Some((*v).to_owned()),
                     "--end" => ends.end = serde_json::from_value(serde_json::json!(v)).map_err(|_| CptError::usage("--end is stop or close"))?,
-                    _ => return Err(CptError::usage("usage: cpt new <name> [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]")),
+                    _ => return Err(CptError::usage("usage: cpt new <name> [--personal] [--until YYYY-MM-DD] [--grace <n>d] [--end stop|close]")),
                 }
             }
             let today = cpt::clock::today(&root)?;
@@ -1601,15 +1607,23 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 decision: "new",
                 compartment: id.as_str(),
                 subject: id.as_str(),
-                what: "new",
+                what: if personal { "personal" } else { "new" },
                 until_days,
                 grace_days,
                 ..Default::default()
             };
             let (by, _) = person_or_rule("cpt new", &a, env_session.as_deref(), &root, None)?;
-            let dir = cpt::life::new_compartment_ending(&cwd, &id, &by, &ends)?;
+            let dir = if personal {
+                let widen = cpt::autonomy::Ask { decision: "label", compartment: id.as_str(), subject: id.as_str(), what: "widen", ..Default::default() };
+                let (label_by, _) = person_or_rule("cpt new --personal", &widen, env_session.as_deref(), &root, None)?;
+                cpt::life::new_personal(&cwd, &id, &by, &ends, &label_by)?
+            } else {
+                cpt::life::new_compartment_ending(&cwd, &id, &by, &ends)?
+            };
             println!("{}", dir.display());
-            let next = if id.is_common() {
+            let next = if personal {
+                format!("Run cpt guide --compartment {id}, then cpt device list. No device has been enabled by this command.")
+            } else if id.is_common() {
                 "common is shared. Use a separate work compartment for private files. Run cpt guide.".to_owned()
             } else {
                 format!(

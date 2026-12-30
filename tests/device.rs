@@ -510,3 +510,29 @@ fn a_declared_input_lands_only_after_a_person_captures_it() {
     assert!(!rejected.status.success());
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("only when asked for"));
 }
+
+#[test]
+fn identical_captures_in_the_same_second_have_distinct_files_and_work() {
+    let t = tree(&[("self", SELF), ("company-b", ACCEPTS)]);
+    t.focus(Some("company-b"));
+    let a = t.capture("win", 100, "Mail");
+    let b = t.capture("win", 100, "Mail");
+    assert!(a.ok && b.ok && a.landed == 1 && b.landed == 1);
+    let files = t.pngs("company-b");
+    assert_eq!(files.len(), 2);
+    assert_ne!(a.works, b.works);
+    for f in files {
+        assert!(t.root.join("company-b/inbox").join(f).with_extension("json").is_file());
+    }
+}
+
+#[test]
+fn intake_distinguishes_a_manual_recipe_from_a_role_and_a_plain_inbox() {
+    let t = tree(&[("self", SELF), ("company-a", ACCEPTS)]);
+    let rows = intake::status(&t.root, &t.state, 100).unwrap();
+    let item = rows.iter().find(|s| s["source"] == "screen-in").unwrap();
+    assert_eq!(item["armed"], true);
+    assert_eq!(item["manual_recipes"], json!(["notes"]));
+    assert!(item["notes"].to_string().contains("--role"));
+    assert_eq!(rows.iter().find(|s| s["source"] == "win").unwrap()["manual_recipes"], json!([]));
+}
