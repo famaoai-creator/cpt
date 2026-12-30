@@ -5,7 +5,9 @@ Code: projects/resume/src/store.rs `claim_for_dispatch`, `reset_for_retry`;
 Property: at most one continuation dispatches per wait; held, carried, or expired waits never dispatch;
   retry resets only after the lease expires and no audit session is running;
   retrying a partially failed OpenWork reuses the already-opened Work instead of opening a second one
-Result: holds across all reachable states; dropping any guard yields a counterexample.
+Result: two workers, with holds allowed between observation and the final
+  pre-claim check. The check and claim are one model step. Later holds do
+  not interrupt a dispatch. Dropping a guard yields a counterexample.
 """
 import os
 import sys
@@ -22,7 +24,7 @@ def check_guards():
     def make(
         claim_tx=True,
         check_lease=True,
-        check_hold=True,
+        recheck_hold=True,
         check_carries=True,
         check_audit=True,
         check_expiry=True,
@@ -31,9 +33,9 @@ def check_guards():
         def actions(s):
             status, held, carries, expired, lease, audit, disp, opened, w1, w2, bad_retry = s
             acts = []
+            if status == "waiting" and not held:
+                acts.append(("hold on", (status, True, carries, expired, lease, audit, disp, opened, w1, w2, bad_retry)))
             if status == "waiting" and w1 == "idle" and w2 == "idle":
-                if not held:
-                    acts.append(("hold on", (status, True, carries, expired, lease, audit, disp, opened, w1, w2, bad_retry)))
                 if not carries:
                     acts.append(("mark carries", (status, held, True, expired, lease, audit, disp, opened, w1, w2, bad_retry)))
                 if not expired:
@@ -44,7 +46,7 @@ def check_guards():
                 other = w2 if idx == 1 else w1
                 if ws != "idle" or status != "waiting":
                     continue
-                if check_hold and held:
+                if held:
                     continue
                 if check_expiry and expired:
                     acts.append((f"w{idx} cancels expired", ("cancelled", held, carries, expired, lease, audit, disp, opened, w1, w2, bad_retry)))
@@ -60,6 +62,8 @@ def check_guards():
             for idx, ws in ((1, w1), (2, w2)):
                 other = w2 if idx == 1 else w1
                 if ws != "observed":
+                    continue
+                if recheck_hold and held:
                     continue
                 if claim_tx and status != "waiting":
                     continue
@@ -120,7 +124,7 @@ def check_guards():
     ok &= report("all guards active", check(*make()))
     ok &= not report("without atomic claim tx (expect counterexample)", check(*make(claim_tx=False)))
     ok &= not report("without lease check on retry (expect counterexample)", check(*make(check_lease=False)))
-    ok &= not report("without hold check (expect counterexample)", check(*make(check_hold=False)))
+    ok &= not report("without final hold check (expect counterexample)", check(*make(recheck_hold=False)))
     ok &= not report("without carries check (expect counterexample)", check(*make(check_carries=False)))
     ok &= not report("without expiry check (expect counterexample)", check(*make(check_expiry=False)))
     ok &= not report("without audit check on retry (expect counterexample)", check(*make(check_audit=False)))

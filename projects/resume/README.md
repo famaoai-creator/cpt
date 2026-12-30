@@ -10,7 +10,7 @@
 - 登録時に前提を検査し、存在しない・他区画由来（`carries = true`）・未回答クローズ済みの質問や、却下済み／案件終了済みの前段 Work はその場で拒否します。
 - `wait-queue` で後から `carries = true` になった場合は **`blocked`** にしてエージェントへ渡しません。回答が 8,000 文字を超える場合は切り詰め通知を付け、衝突しないランダムフェンスで囲みます。
 - `wait-drop` はシンボリックリンク・隠しパス・`..`・上限（8 MiB）超過を拒否し、`cpt which` と Unix の `(dev, ino)` 照合で検証してから SHA-256 を取得します。検査中のファイル変更は一時エラーとして `waiting` を保ちます。
-- 起動前に `cpt hold list`（`all`、`compartment:<c>`、`ext:resume/<c>`、`ext:resume/<c>/<wait-id>`）と有効期限（`--expires-in`）を照合します。保留中は `waiting` のまま飛ばし、期限切れは `cancelled`（`wait_expired`）にします。
+- 待ちの走査開始時と起動権の取得直前に `cpt hold list`（`all`、`compartment:<c>`、`ext:resume/<c>`、`ext:resume/<c>/<wait-id>`）を確認します。最後の確認後に追加された保留は進行中の処理を中断しません。有効期限（`--expires-in`）は tick の基準時刻で判定します。保留中は `waiting` のまま飛ばし、期限切れは `cancelled`（`wait_expired`）にします。
 - 二重起動を防ぐため、**バックグラウンド更新つき CAS リース + `waiting -> dispatching` の原子的更新** の両方が通った 1 回だけを起動します。`open-work` の後段 `ask` だけが失敗した場合は `opened_work` / `opened_sha256` を保持し、`retry` 時に同じ Work を再利用します。`open-work` には由来（`--ref`・`--source-sha256`）を紐付けます。
 
 ## セットアップ

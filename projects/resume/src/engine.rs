@@ -470,6 +470,14 @@ pub fn tick_compartment<L: LeaseStore + Clone + Send + 'static>(
                     _ => None,
                 };
 
+                // Trigger and target checks can take time. Honor a hold added
+                // since the tick began, before acquiring the dispatch lease.
+                if backend.holds()?.iter().any(|h| hold_matches(h, &loc.compartment, Some(&rec.id))) {
+                    report.skipped_held.push(format!("{}/{}", loc.compartment, rec.id));
+                    report.waiting += 1;
+                    continue;
+                }
+
                 let dispatch_ref = format!("resume:{}:{}", rec.id, cpt_client::random_hex(8).map_err(|e| e.to_string())?);
                 let Some(_lease) = store::claim_for_dispatch(lease_store, db, &rec.id, &dispatch_ref, &summary, now_unix, settings.lease_seconds)? else {
                     report.waiting += 1;

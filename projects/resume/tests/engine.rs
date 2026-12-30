@@ -46,6 +46,7 @@ struct FakeBackend {
     queue: Mutex<Vec<QueueItem>>,
     works: Mutex<BTreeMap<String, WorkInfo>>,
     accepted: Mutex<Vec<ArtifactRef>>,
+    hold_during_drop: Mutex<Option<String>>,
     drop_file: Mutex<Option<DropObservation>>,
     drop_error: Mutex<Option<String>>,
     sessions: Mutex<Vec<SessionLaunch>>,
@@ -63,6 +64,7 @@ impl FakeBackend {
             queue: Mutex::new(Vec::new()),
             works: Mutex::new(BTreeMap::new()),
             accepted: Mutex::new(Vec::new()),
+            hold_during_drop: Mutex::new(None),
             drop_file: Mutex::new(None),
             drop_error: Mutex::new(None),
             sessions: Mutex::new(Vec::new()),
@@ -125,6 +127,9 @@ impl Backend for FakeBackend {
     fn check_drop(&self, _source: &str, _name: &str) -> Result<Option<DropObservation>, String> {
         if let Some(err) = self.drop_error.lock().unwrap().clone() {
             return Err(err);
+        }
+        if let Some(scope) = self.hold_during_drop.lock().unwrap().take() {
+            self.holds.lock().unwrap().push(scope);
         }
         Ok(self.drop_file.lock().unwrap().clone())
     }
@@ -507,6 +512,15 @@ fn holds_suppress_dispatch_and_active_limit_is_enforced() {
         assert!(backend.opened.lock().unwrap().is_empty(), "scope {scope} must not dispatch");
         assert_eq!(store::get_wait(&db, &rec.id).unwrap().unwrap().status, WaitStatus::Waiting);
     }
+
+    backend.holds.lock().unwrap().clear();
+    *backend.hold_during_drop.lock().unwrap() = Some(format!("ext:resume/company-a/{}", rec.id));
+    let held = engine::tick_compartment(&backend, &lease, &db, &Settings::default(), false, 16, 115).unwrap();
+    assert_eq!(held.skipped_held, vec![format!("company-a/{}", rec.id)]);
+    assert_eq!(held.waiting, 1);
+    assert!(held.dispatched.is_empty());
+    assert!(backend.opened.lock().unwrap().is_empty());
+    assert_eq!(store::get_wait(&db, &rec.id).unwrap().unwrap().status, WaitStatus::Waiting);
 
     *backend.holds.lock().unwrap() = vec!["compartment:company-a-2".to_owned(), "ext:resume/company-a-2".to_owned()];
     let r = engine::tick_compartment(&backend, &lease, &db, &Settings::default(), false, 16, 120).unwrap();
