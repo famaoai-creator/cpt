@@ -15,3 +15,32 @@ test("the operator sees the receiver, manual role and review path without captur
   E.S.desc.config.locale = "en";
   assert.match(JSON.stringify(inputFlow(E, flow, assert.fail)), /notes \(manual\), task/);
 });
+
+test("the focus distinguishes declarations from missing or expired receivers and can be refreshed", () => {
+  const node = (type, props, ...children) => ({ type, props, children });
+  let refresh;
+  const E = { S: { compartment: "project" }, h: node, kb: node, btn: (label, _, click) => {
+    if (label === "経路を再確認") refresh = click;
+    return label;
+  } };
+  const mic = { device: "microphone", compartment: "mine", source: "mic", uses_focus: true,
+    recipes: ["task"], manual_recipes: [], recipes_truncated: true, focus_receiver: null };
+  const flow = { personal: ["mine"], stage: "inspect", focus: "project", focus_until: 4102444800, sources: [mic] };
+  let refreshed = 0;
+  const render = () => JSON.stringify(inputFlow(E, flow, assert.fail, () => refreshed++));
+  assert.match(render(), /受け取り設定なし　project/);
+  refresh();
+  assert.equal(refreshed, 1);
+  mic.focus_receiver = "voice";
+  const page = render();
+  assert.match(page, /受け取り設定あり　project\/voice/);
+  assert.match(page, /最大16件/);
+  assert.match(page, /cpt work review --compartment project/);
+  assert.doesNotMatch(page, /cpt intake status\\ncpt device capture/);
+  flow.focus_until = 1;
+  assert.doesNotMatch(render(), /受け取り設定あり/);
+  for (const stage of ["conflict", "inactive-personal", "review-personal"]) {
+    flow.stage = stage;
+    assert.doesNotMatch(render(), /cpt device capture/);
+  }
+});

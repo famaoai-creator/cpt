@@ -1607,7 +1607,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 decision: "new",
                 compartment: id.as_str(),
                 subject: id.as_str(),
-                what: "new",
+                what: if personal { "personal" } else { "new" },
                 until_days,
                 grace_days,
                 ..Default::default()

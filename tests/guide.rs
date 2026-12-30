@@ -220,3 +220,75 @@ fn root_review_requires_an_active_explicit_target_outside_sessions() {
         assert_eq!(v["items"][0]["status"], expected, "{v}");
     }
 }
+
+#[test]
+fn legacy_creation_rules_do_not_designate_the_operators_personal_compartment() {
+    let t = Tree::new();
+    let make = || t.cpt("").args(["new", "mine", "--personal"]).output().unwrap();
+    tree::write(&t.config, "autonomy.toml", "owner='P'\n[[rule]]\ndecision='new'\nmode='live'\nwhat=['personal']\n");
+    assert!(!make().status.success());
+    assert!(!t.root.join("mine").exists());
+    for what in ["", "what=['*']", "what=['personal']"] {
+        tree::write(
+            &t.config,
+            "autonomy.toml",
+            &format!("owner='P'\n[[rule]]\ndecision='new'\nmode='live'\n{what}\n[[rule]]\ndecision='label'\nmode='live'\nwhat=['widen']\n"),
+        );
+        let result = make();
+        assert_eq!(result.status.success(), what.contains("personal"), "{what} {result:?}");
+        assert_eq!(t.root.join("mine").exists(), result.status.success());
+    }
+}
+
+#[test]
+fn a_focus_needs_an_active_matching_receiver_even_beyond_the_display_limit() {
+    let t = Tree::new();
+    let many = (0..70).map(|n| format!("[intake.mail{n}]\nkind='drop'\n")).collect::<String>();
+    t.label("a", "a", &many);
+    t.label("self", "self", "personal=true\n[intake.mic]\nkind='device'\ndevice='microphone'\nseconds=5");
+    t.label("team", "team", "[intake.other]\nkind='drop'");
+    let id = cpt::CompartmentId::new("team").unwrap();
+    cpt::intake::set_focus(&t.root, &t.state, Some(&id), cpt::clock::now_unix(), 600, "private-author").unwrap();
+    let flow = || guide(&t, "", &["--compartment", "team"])["input_flow"].clone();
+    let missing = flow();
+    assert_eq!(missing["truncated"], true);
+    assert_eq!(missing["sources"].as_array().unwrap().len(), 64);
+    assert_eq!(missing["sources"][0]["source"], "mic");
+    assert_eq!(missing["sources"][0]["focus_receiver"], Value::Null);
+    assert!(!missing.to_string().contains("private-author"));
+    t.label("team", "team", "[intake.voice]\nkind='routed'\nfrom='self/mic'");
+    let ready = flow();
+    assert_eq!(ready["sources"][0]["focus_receiver"], "voice");
+    assert_eq!(ready["sources"][1]["from"], "self/mic");
+    t.label("team", "team", "status='closed'\n[intake.voice]\nkind='routed'\nfrom='self/mic'");
+    assert_eq!(guide(&t, "", &[])["input_flow"]["sources"][0]["focus_receiver"], Value::Null);
+}
+
+#[test]
+fn inactive_personal_labels_block_setup_without_becoming_input_sources() {
+    let t = Tree::new();
+    t.label("mine", "mine", "personal=true\nstatus='closed'\n[intake.private]\nkind='drop'");
+    let v = guide(&t, "", &[]);
+    assert_eq!(v["input_flow"]["stage"], "inactive-personal", "{v}");
+    assert!(!v["input_flow"].to_string().contains("private"));
+}
+
+#[test]
+fn guide_limits_each_recipe_list_and_signals_omissions() {
+    let t = Tree::new();
+    let recipes = (0..25).map(|i| format!("[recipe.run{i}]\non=['in']\ngoal='Read {{path}}'\nartifact=['work/{i}/{{sid}}.md']\n")).collect::<String>();
+    t.label("team", "team", &format!("[intake.in]\nkind='drop'\n{recipes}"));
+    let v = guide(&t, "", &[]);
+    let row = &v["input_flow"]["sources"][0];
+    assert_eq!(row["recipes_truncated"], true, "{v}");
+    assert_eq!(row["recipes"].as_array().unwrap().len(), 16);
+    assert_eq!(row["manual_recipes"], row["recipes"]);
+}
+
+#[test]
+fn invalid_upstream_text_is_not_a_display_identifier() {
+    let t = Tree::new();
+    t.label("team", "team", "[intake.rx]\nkind='routed'\nfrom='self/PRIVATE path'");
+    let v = guide(&t, "", &[]);
+    assert!(!v["input_flow"].to_string().contains("PRIVATE"));
+}

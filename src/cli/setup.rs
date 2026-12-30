@@ -859,7 +859,7 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
         );
         return Ok(ExitCode::SUCCESS);
     };
-    let all = cpt::intake::compartments(&root)?;
+    let (all, inactive_personal) = cpt::intake::active_inventory(&root)?;
     let names: Vec<_> = all.iter().filter(|c| !c.id.is_common()).map(|c| c.id.as_str()).collect();
     let selected = match flags.get("compartment") {
         Some(name) => Some(
@@ -877,7 +877,7 @@ pub(crate) fn guide_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) ->
             }
         }
     };
-    let mut out = json!({"managed_root":root,"compartments":names,"common":all.iter().any(|c| c.id.is_common()),"input_flow":input_flow(&root,&all)});
+    let mut out = json!({"managed_root":root,"compartments":names,"common":all.iter().any(|c| c.id.is_common()),"input_flow":input_flow(&root,&all,selected,inactive_personal)});
     if let Some(name) = flags.get("kit") {
         out["requested_kit"] = json!(name);
     }

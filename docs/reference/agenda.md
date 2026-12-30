@@ -204,7 +204,7 @@ means = "山田"
 
 1. `cpt guide` の `input_flow` または Console の設定ホームで本人用の区画を確認し、`cpt device list` で利用候補を調べます。OS の許可は実際に使う機器ごとに確認します。
 2. 下の例から必要な入力元と受け手だけを設定します。受け手で仕事を開く場合は受信側の入力元をレシピの `on` に指定します。`cpt intake status` の `armed` は入力の準備状況です。`manual_recipes` の仕事は手動で進め、AI に渡す場合は `cpt work run --compartment company-b --role <役割> <id>` とします。
-3. `cpt device status` で作業先を確認します。撮影できるテスト用の内容で1件試し、保存先と `cpt work list --compartment company-b` を確認します。終わったら `cpt focus --clear` で作業先を解除します。提出後は `cpt work review --compartment company-b <id>` で内容を確認し、`cpt audit verify` で履歴の整合性を検証します。
+3. `cpt device status` で作業先を確認します。設定ホームの「経路を再確認」または `cpt guide` で、作業先の受け取り設定と期限も確認します。作業先を参照する機器で `focus_receiver` が空なら、その作業先には届きません。受け取り設定があっても振り分け規則との不一致や期限切れで本人用に残る場合があります。撮影できるテスト用の内容で1件試し、保存先と `cpt work list --compartment company-b` を確認します。終わったら `cpt focus --clear` で作業先を解除します。提出後は `cpt work review --compartment company-b <id>` で内容を確認し、`cpt audit verify` で履歴の整合性を検証します。
 
 画面・マイク・カメラは、本人のものです。どのコンパートメントの情報も映るので、コンパートメントのセッションには直接触らせません。cpt が撮って、本人のコンパートメント（ラベルに `personal = true`）にいったん集め、人が書いた規則と「今の作業先」でコンパートメントに振り分けます。混ざった受信箱と同じ形です。
 

@@ -781,10 +781,19 @@ pub struct Compartment {
 
 /// The active compartments of the tree, with their labels.
 pub fn compartments(root: &Path) -> Result<Vec<Compartment>, String> {
-    Ok(crate::run::discover_compartments(root, |label| (label.status == Status::Active).then_some(label))?
-        .into_iter()
-        .filter_map(|(id, (dir, label))| Some(Compartment { id, dir, label: label? }))
-        .collect())
+    Ok(active_inventory(root)?.0)
+}
+
+/// The guide must also know if an inactive label reserves the personal designation.
+/// Discard inactive label contents during the same traversal used for intake.
+pub fn active_inventory(root: &Path) -> Result<(Vec<Compartment>, bool), String> {
+    let labels = crate::run::discover_compartments(root, |label| {
+        let active = label.status == Status::Active;
+        (!active && label.personal, active.then_some(label))
+    })?;
+    let inactive_personal = labels.values().any(|(_, (reserved, _))| *reserved);
+    let active = labels.into_iter().filter_map(|(id, (dir, (_, label)))| Some(Compartment { id, dir, label: label? })).collect();
+    Ok((active, inactive_personal))
 }
 
 /// What a poll runs against.
@@ -1279,6 +1288,13 @@ fn pull(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source,
     o
 }
 
+/// Only a routed source in an active destination can accept this input.
+pub fn receiver<'a>(all: &'a [Compartment], target: &CompartmentId, owner: &CompartmentId, source: &str) -> Option<(&'a Compartment, &'a str)> {
+    let to = all.iter().find(|x| &x.id == target)?;
+    let from = format!("{owner}/{source}");
+    to.label.intake.iter().find(|(_, s)| s.kind == Kind::Routed && s.from.as_deref() == Some(from.as_str())).map(|(name, _)| (to, name.as_str()))
+}
+
 /// Where an item goes, given what its routes say: the receiver must accept it (a routed
 /// source of its label names this one), else it stays with its source.
 fn destination<'a>(
@@ -1295,16 +1311,8 @@ fn destination<'a>(
             (c, name.to_owned())
         }
         Ok(Some(t)) => {
-            let accepting = all.iter().find(|x| x.id == t).and_then(|x| {
-                x.label
-                    .intake
-                    .iter()
-                    .find(|(_, xs)| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.to_owned())))
-                    .map(|(n, _)| (x, n.clone()))
-            });
-            match accepting {
-                // Counted as routed by the caller, once it goes there.
-                Some((x, n)) => (x, n),
+            match receiver(all, &t, &c.id, name) {
+                Some((x, n)) => (x, n.to_owned()),
                 None => {
                     // Not accepted (or not active): it stays with its source.
                     *o.refused_routes.entry(t.to_string()).or_default() += 1;
@@ -1749,18 +1757,21 @@ pub fn pulled_as(root: &Path, c: &CompartmentId, sha256s: &[&str]) -> Result<std
 }
 
 /// A source can accept input even when a person must start the resulting work.
-pub fn recipe_modes<'a>(c: &'a Compartment, source: &str) -> (Vec<&'a str>, Vec<&'a str>) {
+pub fn recipe_modes<'a>(c: &'a Compartment, source: &str, limit: usize) -> (Vec<&'a str>, Vec<&'a str>, bool) {
     let mut recipes = Vec::new();
     let mut manual = Vec::new();
     for (name, recipe) in &c.label.recipe {
         if recipe.on.iter().any(|n| n == source) {
+            if recipes.len() == limit {
+                return (recipes, manual, true);
+            }
             recipes.push(name.as_str());
             if recipe.run.is_none() && recipe.orchestrate.is_none() {
                 manual.push(name.as_str());
             }
         }
     }
-    (recipes, manual)
+    (recipes, manual, false)
 }
 
 /// Where each source of the tree stands: armed (it can run now) or what it misses, when it
@@ -1798,10 +1809,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                         }
                     }
                     for r in &s.route {
-                        let accepts = all.iter().any(|x| {
-                            x.id == r.to && x.label.intake.values().any(|xs| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.clone())))
-                        });
-                        if !accepts {
+                        if receiver(&all, &r.to, &c.id, name).is_none() {
                             missing.push(format!(
                                 "'{}' to accept its items: its label needs an [intake.<name>] with kind = \"routed\", from = \"{}/{name}\"",
                                 r.to, c.id
@@ -1816,10 +1824,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                         Err(e) => missing.push(e),
                     }
                     for r in &s.route {
-                        let accepts = all.iter().any(|x| {
-                            x.id == r.to && x.label.intake.values().any(|xs| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.clone())))
-                        });
-                        if !accepts {
+                        if receiver(&all, &r.to, &c.id, name).is_none() {
                             missing.push(format!("'{}' to accept its captures: kind = \"routed\", from = \"{}/{name}\"", r.to, c.id));
                         }
                     }
@@ -1843,10 +1848,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                 }
                 Kind::Drop => {
                     for r in &s.route {
-                        let accepts = all.iter().any(|x| {
-                            x.id == r.to && x.label.intake.values().any(|xs| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.clone())))
-                        });
-                        if !accepts {
+                        if receiver(&all, &r.to, &c.id, name).is_none() {
                             missing.push(format!(
                                 "'{}' to accept its items: its label needs an [intake.<name>] with kind = \"routed\", from = \"{}/{name}\"",
                                 r.to, c.id
@@ -1858,7 +1860,7 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
             if let Some(e) = &ledger_error {
                 missing.push(format!("a readable record of the source (remove it to start over): {e}"));
             }
-            let (recipes, manual) = recipe_modes(c, name);
+            let (recipes, manual, _) = recipe_modes(c, name, usize::MAX);
             let timed = s.kind == Kind::Pull || (s.kind == Kind::Device && s.every.is_some());
             let read = match (s.kind, timed) {
                 (Kind::Pull, _) | (Kind::Device, true) => format!("every {}", s.every.as_deref().unwrap_or("15m")),

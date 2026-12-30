@@ -778,10 +778,16 @@ fn terminal_watch_warns_again_on_a_new_edit_or_after_acceptance() {
 }
 
 /// Show declared routes, never the contents, connector arguments or focus author.
-pub(crate) fn input_flow(root: &Path, all: &[cpt::intake::Compartment]) -> serde_json::Value {
+pub(crate) fn input_flow(
+    root: &Path,
+    all: &[cpt::intake::Compartment],
+    selected: Option<&cpt::intake::Compartment>,
+    inactive_personal: bool,
+) -> serde_json::Value {
     let personal: Vec<_> = all.iter().filter(|c| c.label.personal).map(|c| c.id.as_str()).collect();
     let focus = state_folder().ok().and_then(|state| cpt::intake::focus(&state, root, cpt::clock::now_unix()));
     let (stage, next) = match personal.as_slice() {
+        _ if inactive_personal => ("inactive-personal", "An inactive label reserves the personal designation. Review its status before creating another."),
         [] if root.join("self").exists() || all.iter().any(|c| c.id.as_str() == "self") => {
             ("review-personal", "Review self/.label.toml before setting personal = true at the top level.")
         }
@@ -792,15 +798,33 @@ pub(crate) fn input_flow(root: &Path, all: &[cpt::intake::Compartment]) -> serde
         [_] => ("inspect", "Check cpt device status and cpt intake status before capturing."),
         _ => ("conflict", "Review personal labels. Only one compartment should be personal."),
     };
-    let mut rows = all.iter().flat_map(|c| {
+    let focused = focus.as_ref().map(|f| &f.compartment);
+    // Keep personal, focused and selected sources visible before unrelated inputs.
+    let priority = |c: &cpt::intake::Compartment| {
+        if c.label.personal {
+            0
+        } else if Some(&c.id) == focused {
+            1
+        } else if selected.is_some_and(|s| s.id == c.id) {
+            2
+        } else {
+            3
+        }
+    };
+    let mut rows = (0..4).flat_map(|i| all.iter().filter(move |c| priority(c) == i)).flat_map(|c| {
         c.label.intake.iter().map(move |(name, s)| {
-            let (recipes, manual) = cpt::intake::recipe_modes(c, name);
-            let upstream = (s.kind == cpt::intake::Kind::Routed).then(|| s.upstream()).flatten().map(|(id, n)| format!("{id}/{n}"));
+            let (recipes, manual, recipes_truncated) = cpt::intake::recipe_modes(c, name, 16);
+            let uses_focus = cpt::intake::device_uses_focus(s);
+            let receiver = focused.filter(|_| uses_focus).and_then(|id| cpt::intake::receiver(all, id, &c.id, name)).map(|(_, n)| n);
+            // Older labels can name an invalid or arbitrarily long source after the slash.
+            // Only expose identifiers, never pull endpoints or malformed values.
+            let upstream =
+                s.from.as_deref().filter(|raw| s.kind == cpt::intake::Kind::Routed && raw.split_once('/').is_some_and(|(_, source)| cpt::name::ok(source)));
             json!({"compartment":c.id,"source":name,"kind":s.kind,"from":upstream,"device":s.device,
-            "uses_focus":cpt::intake::device_uses_focus(s),"recipes":recipes,"manual_recipes":manual})
+            "uses_focus":uses_focus,"focus_receiver":receiver,"recipes_truncated":recipes_truncated,"recipes":recipes,"manual_recipes":manual})
         })
     });
     let sources: Vec<_> = rows.by_ref().take(64).collect();
-    json!({"stage":stage,"next":next,"personal":personal,"focus":focus.map(|f|f.compartment),
+    json!({"stage":stage,"next":next,"personal":personal,"focus":focused,"focus_until":focus.as_ref().map(|f|f.until),
         "sources":sources,"truncated":rows.next().is_some()})
 }

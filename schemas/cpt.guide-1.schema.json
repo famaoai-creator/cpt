@@ -58,10 +58,11 @@
       "description": "Active declarations across the tree. No probes or claims of delivery.",
       "required": ["stage", "next", "personal", "focus", "sources", "truncated"],
       "properties": {
-        "stage": {"enum": ["create-personal", "review-personal", "conflict", "add-device", "inspect"]},
+        "stage": {"enum": ["create-personal", "review-personal", "inactive-personal", "conflict", "add-device", "inspect"]},
         "next": {"type": "string"},
         "personal": {"type": "array", "items": {"type": "string"}},
         "focus": {"type": ["string", "null"]},
+        "focus_until": {"type": ["integer", "null"], "description": "Unix seconds when the observed focus expires."},
         "truncated": {"type": "boolean"},
         "sources": {
           "type": "array",
@@ -76,8 +77,10 @@
               "from": {"type": ["string", "null"]},
               "device": {"type": ["string", "null"]},
               "uses_focus": {"type": "boolean"},
-              "recipes": {"type": "array", "items": {"type": "string"}},
-              "manual_recipes": {"type": "array", "items": {"type": "string"}}
+              "focus_receiver": {"type": ["string", "null"], "description": "Matching routed source at the observed focus, if any. Routing rules may still prevent delivery."},
+              "recipes_truncated": {"type": "boolean"},
+              "recipes": {"type": "array", "maxItems": 16, "items": {"type": "string"}},
+              "manual_recipes": {"type": "array", "maxItems": 16, "items": {"type": "string"}}
             }
           }
         }
