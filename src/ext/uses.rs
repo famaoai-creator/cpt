@@ -11,7 +11,11 @@ use std::path::Path;
 /// `accepted` says of a registration whether the person accepted it: asked of the bytes that
 /// were parsed ([`Registered::sha256`]), so a file changed since is not taken for them.
 fn registrations<'a>(all: &'a [Registered], accepted: impl Fn(&Registered) -> bool) -> Vec<Registration<'a>> {
-    all.iter().map(|r| Registration { name: &r.name, scopes: &r.scopes, accepted: accepted(r), provides: &r.provides, uses: &r.uses }).collect()
+    all.iter().map(|r| registration(r, accepted(r))).collect()
+}
+
+fn registration(r: &Registered, accepted: bool) -> Registration<'_> {
+    Registration { name: &r.name, scopes: &r.scopes, accepted, provides: &r.provides, uses: &r.uses }
 }
 
 /// Whether the person accepted `r` as it is. Also asked for the person at a terminal: what is
@@ -150,62 +154,101 @@ pub struct Wanted {
     pub text: Option<String>,
 }
 
-pub fn wanted(config: &Path, state: &Path, ext: &str, wanted: &BTreeMap<String, Use>, c: &crate::CompartmentId) -> Result<Wanted, String> {
-    let all = all_registered(config)?;
-    let regs = registrations(&all, |r| accepted(state, r));
-    let own = regs.iter().find(|r| r.name == ext);
-    let unwritten = |e: toml::ser::Error| format!("cannot write [cpt.uses] of ext/{ext}.toml: {e}");
-    let here = [c.to_string()];
-    let none = BTreeMap::new();
-    // As it would be once the person wrote and accepted it.
-    let once = Registration { name: ext, scopes: &here, accepted: true, provides: &none, uses: wanted };
-    let mut items = Vec::new();
-    let mut add = toml::Table::new();
-    for (name, u) in wanted {
-        let declared = own.filter(|r| r.uses.contains_key(name));
-        let other = declared.map(|r| &r.uses[name].contract).filter(|x| **x != u.contract);
-        let mut item = match declared.filter(|_| other.is_none()) {
-            Some(own) => {
-                let mut answer = uses::resolve(&regs, own, name, c.as_str(), pinned);
-                answer.run = None;
-                let mut item = json!(answer);
-                item["fix"] = json!(fix(&answer, u, ext, c.as_str()));
-                item
-            }
-            None => {
-                let then = uses::resolve(&regs, &once, name, c.as_str(), pinned);
-                let mut steps = vec![match other {
-                    Some(other) => format!("ext/{ext}.toml uses {other} as {name}: change it to {}", u.contract),
-                    None => format!("add [cpt.uses.{name}] to ext/{ext}.toml"),
-                }];
-                steps.extend(fix(&then, u, ext, c.as_str()));
-                steps.push("then cpt ext accept".into());
-                json!({ "state": State::NotDeclared, "once_declared": then.state, "fix": steps.join("; ") })
-            }
-        };
-        if declared.is_none() {
-            let mut entry = toml::Table::from_iter([
-                ("contract".to_owned(), toml::Value::from(u.contract.as_str())),
-                ("need".to_owned(), toml::Value::try_from(u.need).map_err(unwritten)?),
-            ]);
-            entry.extend(u.why.as_deref().map(|w| ("why".to_owned(), toml::Value::from(w))));
-            add.insert(name.clone(), entry.into());
-        }
-        // The kit's own words, also where the person's file has others.
-        item["use"] = json!(name);
-        item["contract"] = json!(u.contract);
-        item["need"] = json!(u.need);
-        item["why"] = json!(u.why);
-        items.push(item);
+/// One read-only kit report. Never retained for a later report, handoff or execution.
+pub(crate) struct Inspection<'a> {
+    state: Option<&'a Path>,
+    registrations: Option<Result<Vec<(Registered, bool)>, String>>,
+    pins: BTreeMap<(String, String), Result<(), String>>,
+}
+
+impl<'a> Inspection<'a> {
+    pub(crate) fn new(state: Option<&'a Path>) -> Self {
+        Self { state, registrations: None, pins: BTreeMap::new() }
     }
-    let text = (!add.is_empty()).then(|| {
-        let mut cpt = toml::Table::from_iter([("uses".to_owned(), toml::Value::Table(add))]);
-        if own.is_none() {
-            cpt.insert("scopes".into(), vec![c.to_string()].into());
+
+    pub(crate) fn wanted(&mut self, config: &Path, ext: &str, wanted: &BTreeMap<String, Use>, c: &crate::CompartmentId) -> Result<Wanted, String> {
+        let state = self.state.ok_or("cannot tell what the person accepted: no state folder")?;
+        let all = self
+            .registrations
+            .get_or_insert_with(|| {
+                let manifest = super::accepted_manifest(state);
+                Ok(all_registered(config)?
+                    .into_iter()
+                    .map(|r| {
+                        let ok = super::check_registration(&manifest, &r).is_ok();
+                        (r, ok)
+                    })
+                    .collect())
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let regs: Vec<_> = all.iter().map(|(r, ok)| registration(r, *ok)).collect();
+        let mut pin = |p: &uses::Provide| self.pins.entry((p.command[0].clone(), p.sha256.clone())).or_insert_with(|| pinned(p)).clone();
+        let own = regs.iter().find(|r| r.name == ext);
+        let unwritten = |e: toml::ser::Error| format!("cannot write [cpt.uses] of ext/{ext}.toml: {e}");
+        let here = [c.to_string()];
+        let none = BTreeMap::new();
+        // As it would be once the person wrote and accepted it.
+        let scopes = own.map_or(here.as_slice(), |r| r.scopes);
+        let mut proposed = wanted.clone();
+        // Correcting a contract does not remove the person's explicit provider selection.
+        if let Some(r) = own {
+            for (key, value) in &mut proposed {
+                if let Some(existing) = r.uses.get(key) {
+                    value.provider.clone_from(&existing.provider);
+                    value.provider_for.clone_from(&existing.provider_for);
+                }
+            }
         }
-        toml::to_string(&toml::Table::from_iter([("cpt".to_owned(), toml::Value::Table(cpt))])).map_err(unwritten)
-    });
-    Ok(Wanted { items, text: text.transpose()? })
+        let once = Registration { name: ext, scopes, accepted: true, provides: &none, uses: &proposed };
+        let mut items = Vec::new();
+        let mut add = toml::Table::new();
+        for (name, u) in wanted {
+            let declared = own.filter(|r| r.uses.contains_key(name));
+            let other = declared.map(|r| &r.uses[name].contract).filter(|x| **x != u.contract);
+            let mut item = match declared.filter(|_| other.is_none()) {
+                Some(own) => {
+                    let mut answer = uses::resolve(&regs, own, name, c.as_str(), &mut pin);
+                    answer.run = None;
+                    let mut item = json!(answer);
+                    item["fix"] = json!(fix(&answer, u, ext, c.as_str()));
+                    item
+                }
+                None => {
+                    let then = uses::resolve(&regs, &once, name, c.as_str(), &mut pin);
+                    let mut steps = vec![match other {
+                        Some(other) => format!("ext/{ext}.toml uses {other} as {name}: change it to {}", u.contract),
+                        None => format!("add [cpt.uses.{name}] to ext/{ext}.toml"),
+                    }];
+                    steps.extend(fix(&then, u, ext, c.as_str()));
+                    steps.push("then cpt ext accept".into());
+                    json!({ "state": State::NotDeclared, "once_declared": then.state, "fix": steps.join("; ") })
+                }
+            };
+            if declared.is_none() {
+                let mut entry = toml::Table::from_iter([
+                    ("contract".to_owned(), toml::Value::from(u.contract.as_str())),
+                    ("need".to_owned(), toml::Value::try_from(u.need).map_err(unwritten)?),
+                ]);
+                entry.extend(u.why.as_deref().map(|w| ("why".to_owned(), toml::Value::from(w))));
+                add.insert(name.clone(), entry.into());
+            }
+            // The kit's own words, also where the person's file has others.
+            item["use"] = json!(name);
+            item["contract"] = json!(u.contract);
+            item["need"] = json!(u.need);
+            item["why"] = json!(u.why);
+            items.push(item);
+        }
+        let text = (!add.is_empty()).then(|| {
+            let mut cpt = toml::Table::from_iter([("uses".to_owned(), toml::Value::Table(add))]);
+            if own.is_none() {
+                cpt.insert("scopes".into(), vec![c.to_string()].into());
+            }
+            toml::to_string(&toml::Table::from_iter([("cpt".to_owned(), toml::Value::Table(cpt))])).map_err(unwritten)
+        });
+        Ok(Wanted { items, text: text.transpose()? })
+    }
 }
 
 /// What the person does about `answer`, or nothing when it is ready.
@@ -216,7 +259,7 @@ fn fix(answer: &Answer, u: &Use, ext: &str, c: &str) -> Option<String> {
         State::NotAccepted => format!("cpt ext status, then cpt ext accept ({} waits)", answer.pending.join(", ")),
         State::NotDeclared => format!("add it to ext/{ext}.toml"),
         State::Absent => format!("register an extension that provides {}", u.contract),
-        State::OutOfScope => format!("add {c} to [cpt] scopes of ext/{ext}.toml and of the extension that provides {}", u.contract),
+        State::OutOfScope => format!("check [cpt] scopes for {c} in ext/{ext}.toml and the provider of {} before granting access", u.contract),
         State::Ambiguous => format!("name one of {} as its provider in ext/{ext}.toml", answer.candidates.join(", ")),
         State::Changed => format!("check the program of {provider}, then its sha256 in ext/{provider}.toml"),
     })

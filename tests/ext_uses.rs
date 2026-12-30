@@ -295,3 +295,16 @@ fn only_an_operators_program_asks_and_only_the_person_declares() {
     }
     assert!(propose("new", scoped).is_ok());
 }
+
+#[test]
+fn a_matching_entry_in_an_oversized_manifest_does_not_grant_access() {
+    let state = tempfile::tempdir().unwrap();
+    let manifest = state.path().join("ext/accepted.json");
+    std::fs::create_dir_all(manifest.parent().unwrap()).unwrap();
+    let mut text = r#"{"files":{"ext/demo.toml":"expected"}}"#.to_owned();
+    std::fs::write(&manifest, &text).unwrap();
+    assert!(cpt::ext::require_accepted_file(state.path(), "ext/demo.toml", "expected").is_ok());
+    text.push_str(&" ".repeat(cpt::ext::MAX_CONFIG_TEXT));
+    std::fs::write(manifest, text).unwrap();
+    assert!(cpt::ext::require_accepted_file(state.path(), "ext/demo.toml", "expected").is_err());
+}

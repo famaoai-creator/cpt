@@ -1164,7 +1164,8 @@ fn a_kits_uses_are_shown_and_only_the_persons_file_lets_them() {
     // What it says, written as it is, is a registration; with a provider and accepted, it is ready.
     fs::create_dir_all(file.parent().unwrap()).unwrap();
     fs::write(&file, v["uses_request"]["text"].as_str().unwrap()).unwrap();
-    let program = std::env::current_exe().unwrap().canonicalize().unwrap();
+    let program = t.base.join("coverage");
+    tree::program(&program, "#!/bin/sh\nexit 0\n");
     let sha256 = cpt_client::sha256_file(&program).unwrap();
     let provides = format!("[cpt]\nscopes = [\"company-b\"]\n[cpt.provides.\"cpt.read-work/1\"]\ncommand = ['{}']\nsha256 = '{sha256}'\n", program.display());
     fs::write(t.config.join("ext/coverage.toml"), provides).unwrap();
@@ -1178,11 +1179,82 @@ fn a_kits_uses_are_shown_and_only_the_persons_file_lets_them() {
     let (ok, r, all) = t.cpt(&["ext", "resolve", "flags", "coverage", "--compartment", "company-b"], None);
     assert!(ok && r["state"] == "ready" && r["provider"] == "coverage", "{all}");
 
-    // The person's file says another contract under that name: not taken for the kit's.
+    // A subsequent overview checks the pin again, even when nothing in ext/ changed.
+    let c = &cpt::intake::compartments(&t.root).unwrap()[0];
+    let overview = || cpt::kit::overview(&t.root, &t.config, &t.state, c, true).unwrap();
+    assert_eq!(overview()["kits"][0]["next"], "configured");
+    tree::program(&program, "#!/bin/sh\nexit 1\n");
+    assert_eq!(overview()["kits"][0]["next"], "uses");
+    tree::program(&program, "#!/bin/sh\nexit 0\n");
+
+    // Adding a use to a registration never expands its scopes.
     let text = fs::read_to_string(&file).unwrap();
-    fs::write(&file, text.replace("cpt.read-work/1", "cpt.other/1")).unwrap();
+    let limited = "[cpt]\nscopes = ['company-a']\n";
+    fs::write(&file, limited).unwrap();
+    accept();
+    let (ok, preview, all) = status();
+    assert!(!ok && preview["uses"][0]["once_declared"] == "out-of-scope", "{all}");
+    let addition = preview["uses_request"]["text"].as_str().unwrap();
+    assert!(!addition.contains("scopes"));
+    fs::write(&file, format!("{limited}{addition}")).unwrap();
+    accept();
+    let (ok, actual, all) = status();
+    assert!(!ok && actual["uses"][0]["state"] == preview["uses"][0]["once_declared"], "{all}");
+
+    // Changing the contract in place preserves a provider chosen for this compartment.
+    fs::write(
+        &file,
+        text.replace("cpt.read-work/1", "cpt.other/1").replace("[cpt.uses.coverage]", "[cpt.uses.coverage]\nprovider_for = {company-b='missing'}"),
+    )
+    .unwrap();
     accept();
     let (ok, v, all) = status();
     assert!(!ok && v["uses"][0]["state"] == "not-declared" && v["uses"][0]["fix"].as_str().unwrap().contains("uses cpt.other/1"), "{all}");
+    assert_eq!(v["uses"][0]["once_declared"], "absent");
     assert!(v["uses_request"].is_null(), "a second table of that name would not be TOML: {v}");
+}
+
+#[test]
+#[ignore = "synthetic kit overview benchmark, run with --ignored --nocapture"]
+fn measure_kit_uses() {
+    for (kits, providers) in [(10, 10), (100, 50), (128, 100), (500, 100)] {
+        let t = T::new();
+        let ext = t.config.join("ext");
+        fs::create_dir_all(&ext).unwrap();
+        let program = t.base.join("provider");
+        tree::program(&program, &"x".repeat(1024 * 1024));
+        let hash = cpt_client::sha256_file(&program).unwrap();
+        for i in 0..providers {
+            let contract = if i == 0 { "cpt.read-work/1".into() } else { format!("cpt.other{i}/1") };
+            fs::write(
+                ext.join(format!("p{i}.toml")),
+                format!("[cpt]\nscopes=['*']\n[cpt.provides.'{contract}']\ncommand=['{}']\nsha256='{hash}'\n", program.display()),
+            )
+            .unwrap();
+        }
+        for i in 0..kits {
+            let name = format!("flags{i}");
+            let dir = t.kit2(&KIT3.replace("\"flags\"", &format!("\"{name}\"")));
+            cpt::kit::install(None, &t.config, std::path::Path::new(&dir), "test").unwrap();
+            fs::write(ext.join(format!("{name}.toml")), "[cpt]\nscopes=['*']\n[cpt.uses.coverage]\ncontract='cpt.read-work/1'\nneed='required'\n").unwrap();
+        }
+        cpt::ext::accept(None, &t.config, &t.state, "test").unwrap();
+        let c = &cpt::intake::compartments(&t.root).unwrap()[0];
+        let mut times = Vec::new();
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let one = cpt::kit::status(&t.root, &t.config, Some(&t.state), "flags0", Some(c)).unwrap();
+            let single = start.elapsed();
+            assert_eq!(one["uses"][0]["state"], "ready", "{one}");
+            let start = std::time::Instant::now();
+            let result = cpt::kit::overview(&t.root, &t.config, &t.state, c, true);
+            times.push((single, start.elapsed()));
+            if kits > 128 {
+                assert!(result.unwrap_err().contains("too many"));
+            } else {
+                assert_eq!(result.unwrap()["kits"].as_array().unwrap().len(), kits);
+            }
+        }
+        eprintln!("{kits} kits, {providers} providers (status, overview) {times:?}");
+    }
 }

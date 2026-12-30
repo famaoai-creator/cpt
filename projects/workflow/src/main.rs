@@ -119,7 +119,7 @@ fn verified_note_bytes(folder: &Path, note: &str, hash: &str) -> Result<Vec<u8>>
 
 /// The use the person declares for the note a run is given (`[cpt.uses.read-note]`), and its
 /// contract.
-const READ_NOTE: (&str, &str) = ("read-note", "cpt.knowledge-read/1");
+const READ_NOTE: &str = "read-note";
 
 /// Who reads the note a run is given.
 #[derive(Debug, PartialEq)]
@@ -172,9 +172,9 @@ impl Cpt {
         };
         let named = registered.is_some_and(|r| r["settings"].get("knowledge_cli").is_some());
         match registered {
-            Some(r) if cpt_client::uses::declared(r, READ_NOTE.0) => {
+            Some(r) if cpt_client::uses::declared(r, READ_NOTE) => {
                 if named {
-                    return Err(format!("ext/workflow.toml has both knowledge_cli and [cpt.uses.{}]: remove knowledge_cli", READ_NOTE.0).into());
+                    return Err(format!("ext/workflow.toml has both knowledge_cli and [cpt.uses.{}]: remove knowledge_cli", READ_NOTE).into());
                 }
                 Ok(Reader::Use)
             }
@@ -197,9 +197,8 @@ impl Cpt {
         let scope = self.compartment.to_str().ok_or("compartment path must be UTF-8")?;
         let retrieved = match &reader {
             Reader::Use => {
-                let request = json!({ "owner": owner, "note": note, "sha256": hash, "ref": reference });
                 let bounds = Bounds { within: Duration::from_secs(60), answer: 16 << 20 };
-                match self.client().uses(EXT, READ_NOTE.0, &work.compartment).call(READ_NOTE.1, &request, &bounds)? {
+                match self.client().uses(EXT, READ_NOTE, &work.compartment).read_note(owner, note, hash, &reference, &bounds)? {
                     Called::Answer(answer) => answer,
                     Called::Without(why) => return Err(format!("a run with --knowledge needs the note: {why}").into()),
                 }
@@ -227,14 +226,12 @@ impl Cpt {
         let resolve = || -> Result<Vec<Value>> {
             let row = &retrieved;
             let source = &row["source"];
-            if row["compartment"] != work.compartment
-                || row["ref"] != reference
-                || source["compartment"] != *owner
-                || source["note"] != *note
-                || source["sha256"] != *hash
-                || !row["text"].as_str().is_some_and(|text| text.len() as u64 <= MAX_NOTE_BYTES && cpt_client::sha256_hex(text.as_bytes()) == *hash)
-            {
+            if row["compartment"] != work.compartment || row["text"].as_str().is_none_or(|text| text.len() as u64 > MAX_NOTE_BYTES) {
                 return Err("unexpected knowledge retrieval".into());
+            }
+            // Uses::read_note already checked the reference, source and body.
+            if matches!(reader, Reader::Program(_)) {
+                cpt_client::contracts::check_note_revision(row, owner, note, hash, &reference)?;
             }
             source["derived_from"].as_array().cloned().ok_or_else(|| "missing knowledge origin".into())
         };

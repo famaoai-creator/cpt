@@ -254,7 +254,9 @@ why = "本人の訂正を旗にする（correction-flags）"
 
 ## Voice での移行
 
-最初は `transcribe-progress` と、それが書いたファイルを片付ける `transcripts-expire` を移します。片付けは別の約束 `cpt.meeting-transcripts-expire/1` です。文字起こしだけを移すと、Playground に Voice のパスが残るためです。Playground と `cpt-meeting` が同じことを頼んでいて、引数の組み立てと答えの検査が2か所にあるためです。移すと、この重複が無くなります。
+Meeting と Playground は `cpt.meeting-transcribe/1`、Console と Companion は `cpt.voice-dictate/1`、Voice と Workflow は `cpt.knowledge-read/1` の要求作成と応答検査を [cpt-client の任意機能](../crates/cpt-client/src/contracts.rs)で共有します。用途名、時間や容量の上限、提供元不在時の扱いは各利用側が決めます。従来の直接起動経路にも必要な検査を残します。Playground の片付けは別の約束 `cpt.meeting-transcripts-expire/1` です。
+
+[重複候補の調べ方とキット一覧の計測](../eval/project-duplicates.md)に再現手順を記載しました。
 
 今の設定は使えるままにします。
 

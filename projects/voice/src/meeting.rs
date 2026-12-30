@@ -239,11 +239,11 @@ enum Records<'a> {
 
 impl<'a> Records<'a> {
     const FIND: (&'static str, &'static str) = ("find-notes", "cpt.knowledge-find/1");
-    const READ: (&'static str, &'static str) = ("read-note", "cpt.knowledge-read/1");
+    const READ: &'static str = "read-note";
 
     fn of(settings: &'a Value, registered: &Value) -> Result<Records<'a>> {
         let declared = |name| cpt_client::uses::declared(registered, name);
-        match (declared(Self::FIND.0), declared(Self::READ.0), settings.get("knowledge")) {
+        match (declared(Self::FIND.0), declared(Self::READ), settings.get("knowledge")) {
             (false, false, _) => Ok(Records::Program(Cpt::path_setting(settings, "knowledge")?)),
             (true, true, None) => Ok(Records::Use),
             (true, true, Some(_)) => Err("ext/voice.toml has both knowledge and [cpt.uses.find-notes]: remove knowledge".into()),
@@ -251,9 +251,10 @@ impl<'a> Records<'a> {
         }
     }
 
-    fn ask(cpt: &Cpt, scope: &str, (name, contract): (&str, &str), request: Value) -> Result<Value> {
-        let bounds = Bounds { within: std::time::Duration::from_secs(30), answer: MAX_RESPONSE as u64 };
-        match cpt.uses("voice", name, scope).call(contract, &request, &bounds)? {
+    const BOUNDS: Bounds = Bounds { within: std::time::Duration::from_secs(30), answer: MAX_RESPONSE as u64 };
+
+    fn answer(called: Called) -> Result<Value> {
+        match called {
             Called::Answer(answer) => Ok(answer),
             Called::Without(why) => Err(format!("a memo refers to past records: {why}").into()),
         }
@@ -261,14 +262,14 @@ impl<'a> Records<'a> {
 
     fn find(&self, cpt: &Cpt, exe: &str, folder: &Path, scope: &str, query: &str) -> Result<Value> {
         match self {
-            Records::Use => Self::ask(cpt, scope, Self::FIND, json!({ "query": query })),
+            Records::Use => Self::answer(cpt.uses("voice", Self::FIND.0, scope).call(Self::FIND.1, &json!({ "query": query }), &Self::BOUNDS)?),
             Records::Program(program) => knowledge(program, exe, folder, &["search", query], "cpt.knowledge-search/1"),
         }
     }
 
     fn read(&self, cpt: &Cpt, exe: &str, folder: &Path, scope: &str, [note, hash, reference]: [&str; 3]) -> Result<Value> {
         match self {
-            Records::Use => Self::ask(cpt, scope, Self::READ, json!({ "owner": scope, "note": note, "sha256": hash, "ref": reference })),
+            Records::Use => Self::answer(cpt.uses("voice", Self::READ, scope).read_note(scope, note, hash, reference, &Self::BOUNDS)?),
             Records::Program(program) => knowledge(program, exe, folder, &["resolve", scope, note, hash, reference], "cpt.knowledge-retrieval/1"),
         }
     }

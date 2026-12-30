@@ -360,13 +360,20 @@ pub fn registration_accepted(state: &Path, reg: &crate::store::Registered, perso
     if person {
         return Ok(());
     }
-    require_accepted_file(state, &format!("{}/{}.toml", crate::store::EXT_DIR, reg.name), &reg.sha256)
+    check_registration(&accepted_manifest(state), reg)
+}
+
+fn check_registration(manifest: &Value, reg: &crate::store::Registered) -> Result<(), crate::CptError> {
+    check_accepted_file(manifest, &format!("{}/{}.toml", crate::store::EXT_DIR, reg.name), &reg.sha256)
 }
 
 /// A registered extension may run only with the exact manifest the operator accepted.
 pub fn require_accepted_file(state: &Path, relative: &str, expected: &str) -> Result<(), crate::CptError> {
-    let accepted = std::fs::read(state.join(ACCEPTED)).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    if accepted.as_ref().and_then(|value| value["files"][relative].as_str()) != Some(expected) {
+    check_accepted_file(&accepted_manifest(state), relative, expected)
+}
+
+fn check_accepted_file(manifest: &Value, relative: &str, expected: &str) -> Result<(), crate::CptError> {
+    if manifest["files"][relative].as_str() != Some(expected) {
         return Err(crate::CptError::refused(format!("{relative}: manifest is pending approval; run cpt ext accept from an operator terminal")));
     }
     Ok(())
@@ -465,15 +472,18 @@ fn compare_files(root: Option<&Path>, config: &Path, state: &Path, record_change
     Ok(Standing { fingerprint, accepted, added, changed, removed, by: v["by"].as_str().map(str::to_owned), at: v["at"].as_str().map(str::to_owned) })
 }
 
+fn accepted_manifest(state: &Path) -> Value {
+    cpt_client::files::read_file_at_most(&state.join(ACCEPTED), MAX_CONFIG_TEXT as u64)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .unwrap_or_default()
+}
+
 /// The operator's files one by one: each that is there, and the single files that are not
 /// (so a person may write one), with whether it changed since the person accepted them.
 pub fn files(config: &Path, state: &Path) -> Vec<Value> {
     let now = fingerprint(config);
-    let was: std::collections::BTreeMap<String, String> = cpt_client::files::read_file_at_most(&state.join(ACCEPTED), MAX_CONFIG_TEXT as u64)
-        .ok()
-        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| serde_json::from_value(v["files"].clone()).ok())
-        .unwrap_or_default();
+    let was: std::collections::BTreeMap<String, String> = serde_json::from_value(accepted_manifest(state)["files"].clone()).unwrap_or_default();
     let mut out = Vec::new();
     for (k, h) in &now {
         let st = match was.get(k) {

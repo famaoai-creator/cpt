@@ -232,7 +232,7 @@ enum By {
 }
 
 /// The uses the person declares in ext/playground.toml, and their contracts.
-const TRANSCRIBE: (&str, &str) = ("transcribe", "cpt.meeting-transcribe/1");
+const TRANSCRIBE: &str = "transcribe";
 const EXPIRE: (&str, &str) = ("expire-transcripts", "cpt.meeting-transcripts-expire/1");
 
 impl Transcribe {
@@ -301,18 +301,11 @@ impl Transcribe {
         }
         let bounds = Bounds { within: Duration::from_secs(900), answer: 1024 * 1024 };
         let out = match &self.by {
-            By::Use => {
-                let mut request = json!({ "event": event.id, "start_unix": span.start, "end_unix": span.end });
-                if let Some(hint) = &self.prompt_file {
-                    request["hint"] = json!(hint);
-                }
-                match client.uses("playground", TRANSCRIBE.0, compartment).call(TRANSCRIBE.1, &request, &bounds)? {
-                    Called::Answer(answer) if answer["start_unix"] == span.start => answer,
-                    Called::Answer(_) => return Err("the transcript returned is of another occurrence".into()),
-                    Called::Without(why) if why.quiet => return Ok(json!({ "status": "no-provider", "error": why.to_string() })),
-                    Called::Without(why) => return Err(why.to_string().into()),
-                }
-            }
+            By::Use => match client.uses("playground", TRANSCRIBE, compartment).transcribe(&event.id, span, self.prompt_file.as_deref(), &bounds)? {
+                Called::Answer(answer) => answer,
+                Called::Without(why) if why.quiet => return Ok(json!({ "status": "no-provider", "error": why.to_string() })),
+                Called::Without(why) => return Err(why.to_string().into()),
+            },
             By::Voice { command, provider } => {
                 let (start, end) = (span.start.to_string(), span.end.to_string());
                 let mut args = vec!["--settings", exe, "transcribe-progress", &event.id, provider];
@@ -333,6 +326,9 @@ impl Transcribe {
             return Err("the transcript returned is of another meeting".into());
         }
         if out["complete"] == true {
+            if !transcript_kept(evidence.folder()?, &out["files"]) {
+                return Err("completed transcript is missing its raw or clean files".into());
+            }
             let receipt = json!({"status":"transcribed","files":out["files"]});
             if store.cas(&key, &receipt, 0)?.is_none() && store.get(&key)?.value != Some(receipt.clone()) {
                 return Err("meeting transcript receipt changed concurrently".into());
@@ -354,7 +350,7 @@ fn transcript_kept(folder: &std::path::Path, files: &Value) -> bool {
     let Some(langs) = files.as_object().filter(|l| !l.is_empty()) else { return false };
     langs.values().all(|f| {
         ["raw", "clean"].iter().all(|k| {
-            f[*k].as_str().is_some_and(|name| !name.is_empty() && !name.contains('/') && folder.join(name).symlink_metadata().is_ok_and(|m| m.is_file()))
+            f[*k].as_str().is_some_and(|name| cpt_client::contracts::transcript_name(name) && folder.join(name).symlink_metadata().is_ok_and(|m| m.is_file()))
         })
     })
 }
@@ -444,7 +440,7 @@ use crate::compartments::{check_aligned_folders, resolve_media_slice};
 
 pub(super) fn run(exe: &str, cpt: &Cpt, compartment: Option<&str>, live: bool) -> Result<Value> {
     let mut registered = cpt.extension("playground")?;
-    let uses = declared(&registered, TRANSCRIBE.0);
+    let uses = declared(&registered, TRANSCRIBE);
     let playground = registered["settings"].take();
     let media_raw = cpt.extension_settings("media")?;
     if let Some(comps) = playground.get("compartments").and_then(Value::as_object) {
@@ -521,7 +517,7 @@ fn run_one(exe: &str, cpt: &Cpt, tick: &Value, settings: &Value, uses: bool, liv
     let client = cpt.clone().in_dir(folder);
     // A use the person requires and cannot be had stops the tick before anything is recorded.
     if transcribe.as_ref().is_some_and(|t| matches!(t.by, By::Use)) {
-        client.uses("playground", TRANSCRIBE.0, &compartment_of(&client)?).missing()?;
+        client.uses("playground", TRANSCRIBE, &compartment_of(&client)?).missing()?;
     }
     let no_grants = Vec::new();
     let grants = match settings.get("grants") {
