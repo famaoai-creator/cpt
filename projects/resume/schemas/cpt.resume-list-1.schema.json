@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.resume-list/1",
+  "title": "cpt-resume list result",
+  "description": "Wait records for a compartment.",
+  "x-owner": "projects/resume",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "compartment",
+    "items"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.resume-list/1"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "compartment",
+          "trigger",
+          "action",
+          "status",
+          "created_unix",
+          "updated_unix"
+        ],
+        "additionalProperties": true
+      }
+    }
+  }
+}
