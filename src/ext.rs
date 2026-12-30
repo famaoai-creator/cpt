@@ -503,18 +503,27 @@ pub fn files(config: &Path, state: &Path) -> Vec<Value> {
     out
 }
 
+/// Prepare the exact bytes before logging acceptance. All three writers hold
+/// accepted_lock, which also creates the private parent directory.
+fn approval_bytes(files: &std::collections::BTreeMap<String, String>, hash: &str, by: &str) -> Result<Vec<u8>, String> {
+    let bytes =
+        cpt_adapter::pretty(&json!({ "files": files, "files_sha256": hash, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) })).into_bytes();
+    if bytes.len() > MAX_CONFIG_TEXT {
+        return Err(format!("extension approval exceeds {MAX_CONFIG_TEXT} bytes; reduce the registered files before accepting"));
+    }
+    Ok(bytes)
+}
+
 fn record(root: Option<&Path>, config: &Path, state: &Path, files: &std::collections::BTreeMap<String, String>, by: &str) -> Result<(), String> {
     let d = digest(files);
+    let bytes = approval_bytes(files, &d, by)?;
     if let Some(root) = root.filter(|r| r.join(crate::audit::AUDIT_DIR).is_dir() || by != "first use") {
         crate::audit::append(
             root,
             &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": files, "files_sha256": d, "by": by }),
         )?;
     }
-    crate::channel::write_json(
-        &state.join(ACCEPTED),
-        &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }),
-    )?;
+    crate::intake::write_whole(&state.join(ACCEPTED), &bytes)?;
     changes::keep(config, state, files);
     Ok(())
 }
@@ -558,13 +567,14 @@ pub fn accept_file(root: Option<&Path>, config: &Path, state: &Path, relative: &
     }
     files.insert(relative.to_owned(), h.clone());
     let d = digest(&files);
+    let bytes = approval_bytes(&files, &d, by)?;
     if let Some(root) = root {
         crate::audit::append(
             root,
             &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": { relative: &h }, "files_sha256": d, "proposal": proposal, "by": by }),
         )?;
     }
-    crate::channel::write_json(&path, &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))?;
+    crate::intake::write_whole(&path, &bytes)?;
     changes::keep(config, state, &files);
     Ok(h)
 }
@@ -591,13 +601,14 @@ pub fn accept_under(
     let now: std::collections::BTreeMap<String, String> = fingerprint(config).into_iter().filter(|(k, _)| under(k)).collect();
     files.extend(now.clone());
     let d = digest(&files);
+    let bytes = approval_bytes(&files, &d, by)?;
     if let Some(root) = root {
         crate::audit::append(
             root,
             &json!({ "tool": "cpt ext", "access": "ext", "allowed": true, "event": "extensions-accepted", "files": now, "under": prefix, "files_sha256": d, "proposal": proposal, "by": by }),
         )?;
     }
-    crate::channel::write_json(&path, &json!({ "files": files, "files_sha256": d, "by": by, "at": crate::clock::rfc3339(crate::clock::now_unix()) }))?;
+    crate::intake::write_whole(&path, &bytes)?;
     changes::keep(config, state, &files);
     Ok(now)
 }

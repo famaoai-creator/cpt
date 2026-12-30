@@ -18,10 +18,11 @@ fn registration(r: &Registered, accepted: bool) -> Registration<'_> {
     Registration { name: &r.name, scopes: &r.scopes, accepted, provides: &r.provides, uses: &r.uses }
 }
 
-/// Whether the person accepted `r` as it is. Also asked for the person at a terminal: what is
-/// answered here is run by programs on their own.
-fn accepted(state: &Path, r: &Registered) -> bool {
-    super::registration_accepted(state, r, false).is_ok()
+/// Read one approval record per resolution or diagnostic pass. Never mix
+/// registrations from different approvals within one decision.
+fn approved<'a>(state: &Path, all: &'a [Registered]) -> Vec<Registration<'a>> {
+    let manifest = super::accepted_manifest(state);
+    registrations(all, |r| super::check_registration(&manifest, r).is_ok())
 }
 
 fn pinned(p: &uses::Provide) -> Result<(), String> {
@@ -37,7 +38,7 @@ pub fn resolve(root: &Path, config: &Path, state: &Path, ext: &str, name: &str, 
     // An extension that is not registered is its own error, with how to register it.
     crate::store::registered(config, ext)?;
     let all = all_registered(config)?;
-    let regs = registrations(&all, |r| accepted(state, r));
+    let regs = approved(state, &all);
     let consumer = regs.iter().find(|r| r.name == ext).ok_or_else(|| crate::CptError::not_found(format!("extension '{ext}' is not registered")))?;
     let answer = uses::resolve(&regs, consumer, name, c.as_str(), pinned);
     Ok((described(ext, name, c.as_str(), &answer), answer.state == State::Ready))
@@ -82,7 +83,7 @@ pub fn check(root: Option<&Path>, config: &Path, state: &Path) -> Result<Checked
         // No tree to list: what holds for every compartment.
         None => vec!["*".into()],
     };
-    let regs = registrations(&all, |r| accepted(state, r));
+    let regs = approved(state, &all);
     let once_accepted = registrations(&all, |_| true);
     let mut edges: BTreeMap<&str, BTreeSet<(&str, &str)>> = BTreeMap::new();
     for (i, reg) in regs.iter().enumerate() {

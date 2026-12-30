@@ -43,6 +43,12 @@ fn dictation(v: &Value) -> Result<(), Error> {
     if !v["text"].is_string() {
         return Err(err("protocol", "the answer has no text (cpt.voice-dictate/1)"));
     }
+    if v.get("duration_ms").is_some_and(|d| d.as_u64().is_none_or(|ms| ms == 0))
+        || v.get("pcm_sha256").is_some_and(|h| !h.as_str().is_some_and(crate::is_sha256))
+        || ["provider", "model", "language"].iter().any(|k| v.get(k).is_some_and(|s| !s.is_string()))
+    {
+        return Err(err("protocol", "invalid dictation metadata (cpt.voice-dictate/1)"));
+    }
     Ok(())
 }
 
@@ -53,7 +59,10 @@ fn transcript(v: &Value, event: &str, start: i64) -> Result<(), Error> {
     let status = v["status"].as_str();
     if !matches!(status, Some("busy" | "transcribed" | "up-to-date"))
         || v.get("complete").is_some_and(|x| !x.is_boolean())
-        || (status == Some("busy") && v["complete"] == true)
+        || v.get("ended").is_some_and(|x| !x.is_boolean())
+        || v.get("record").is_some_and(|x| !x.is_string())
+        || ["added", "segments"].iter().any(|k| v.get(k).is_some_and(|x| !x.is_u64()))
+        || ((status == Some("busy") || v["ended"] == false) && v["complete"] == true)
         || v.get("files").is_some_and(|x| !x.is_object())
     {
         return Err(err("protocol", "invalid transcript progress"));
@@ -86,6 +95,7 @@ pub fn check_note_revision(v: &Value, owner: &str, note: &str, hash: &str, refer
         || source["compartment"] != owner
         || source["note"] != note
         || source["sha256"] != hash
+        || !source["derived_from"].is_array()
         || !v["text"].as_str().is_some_and(|s| crate::sha256_hex(s) == hash)
     {
         return Err(err("protocol", "unexpected knowledge retrieval"));
@@ -96,6 +106,24 @@ pub fn check_note_revision(v: &Value, owner: &str, note: &str, hash: &str, refer
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn malformed_metadata_never_becomes_a_successful_answer() {
+        for field in [json!({"duration_ms":0}), json!({"pcm_sha256":"bad"}), json!({"provider":false}), json!({"model":null}), json!({"language":[]})] {
+            let mut v = field;
+            v["text"] = json!("private");
+            let error = dictation(&v).unwrap_err();
+            assert_eq!(error.kind, "protocol");
+            assert!(!error.message.contains("private"));
+        }
+        let v = json!({"event":"e","start_unix":1,"status":"transcribed","ended":true,"complete":true});
+        assert!(transcript(&v, "e", 1).is_ok());
+        for (key, value) in [("ended", json!(false)), ("added", json!(-1)), ("segments", json!("1")), ("record", json!([]))] {
+            let mut bad = v.clone();
+            bad[key] = value;
+            assert!(transcript(&bad, "e", 1).is_err());
+        }
+    }
 
     #[test]
     fn answers_are_bound_to_the_request() {
@@ -114,10 +142,13 @@ mod tests {
             assert!(!transcript_name(invalid));
         }
         let hash = crate::sha256_hex("memo");
-        let mut record = json!({"ref":"r","source":{"compartment":"a","note":"n","sha256":hash},"text":"memo"});
+        let mut record = json!({"ref":"r","source":{"compartment":"a","note":"n","sha256":hash,"derived_from":[]},"text":"memo"});
         assert!(check_note_revision(&record, "a", "n", &hash, "r").is_ok());
         assert!(check_note_revision(&record, "a", "n", &hash, "other").is_err());
         assert!(check_note_revision(&record, "b", "n", &hash, "r").is_err());
+        let mut missing_origin = record.clone();
+        missing_origin["source"].as_object_mut().unwrap().remove("derived_from");
+        assert!(check_note_revision(&missing_origin, "a", "n", &hash, "r").is_err());
         record["text"] = json!("changed");
         assert!(check_note_revision(&record, "a", "n", &hash, "r").is_err());
     }
