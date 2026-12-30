@@ -371,7 +371,7 @@ def year(w, report, only_start, real):
     now = int(time.time())
     w.busy([{"id": "today", "calendar_id": "primary", "title": "打ち合わせ", "start_unix": now - 30, "end_unix": now + 1800, "join_url": "https://meet.google.com/abc-defg-hij"}])
     w.program([sys.executable, "-B", REPO / "projects/calendar/bin/cpt-calendar-snapshot.py", w.cpt, w.folder])
-    ticks = [json.loads(w.program([sys.executable, "-B", REPO / "projects/meeting/bin/cpt-meeting.py", w.cpt, "tick", "--live"]))["items"][0] for _ in range(2)]
+    ticks = [json.loads(w.program([Path(w.cpt).with_name("cpt-meeting"), w.cpt, "tick", "--live"]))["items"][0] for _ in range(2)]
     check("the meeting's link is opened once, and not recorded without leave",
           [t["join"]["status"] for t in ticks] == ["opened", "already-opened"] and w.opened.read_text() == "https://meet.google.com/abc-defg-hij\n" and all(t["status"] in ("not-authorized", "capture-failed") for t in ticks), ticks)
 
