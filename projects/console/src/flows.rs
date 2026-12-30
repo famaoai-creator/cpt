@@ -251,9 +251,11 @@ pub fn forms(c: &Console) -> Value {
     for f in registered.forms() {
         match f {
             Ok((name, form)) => {
+                let mut others = false;
                 let (values, sha256, error) = match crate::server::read_operator(c, &form.file) {
                     Ok(v) => {
                         let text = v["text"].as_str().unwrap_or_default();
+                        others = crate::form::has_others(&form, text);
                         match crate::form::values(&form, text) {
                             Ok(x) => (x, v["sha256"].clone(), Value::Null),
                             Err(e) => (Value::Null, v["sha256"].clone(), json!(e)),
@@ -261,7 +263,7 @@ pub fn forms(c: &Console) -> Value {
                     }
                     Err(e) => (Value::Null, Value::Null, json!(e)),
                 };
-                out.push(json!({ "name": name, "form": form, "values": values, "sha256": sha256, "error": error }));
+                out.push(json!({ "name": name, "form": form, "values": values, "sha256": sha256, "others": others, "error": error }));
             }
             Err(e) => problems.push(e),
         }

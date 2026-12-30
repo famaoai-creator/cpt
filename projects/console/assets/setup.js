@@ -74,15 +74,44 @@ export function missing(schema, values, title, at = []) {
   return out;
 }
 
-// Where a form stands. `pending` are the operator's files waiting for accept.
-export function setupSteps({ installed, set, draft, file, pending }) {
+// Where a form stands. `pending` are the operator's files waiting for accept; `outdated`: the
+// form that is in is not the one its project now gives (settings already made stay in effect).
+export function setupSteps({ installed, set, draft, file, pending, outdated = false }) {
   const done = {
-    install: installed,
-    allow: installed && !pending.includes("ext/console.toml"),
+    install: installed && (set || !outdated),
+    allow: installed && (set || !outdated) && !pending.includes("ext/console.toml"),
     fill: installed && set && !draft,
     accept: installed && set && !draft && !pending.includes(file),
   };
   const ids = ["install", "allow", "fill", "accept"];
   const now = ids.find((id) => !done[id]) || null;
   return ids.map((id) => ({ id, done: done[id], now: id === now }));
+}
+
+// Compartments given a place to keep state while the table that says what to do in each is
+// empty: the program has nothing to start with. `others`: the file has keys the form does not
+// name (an older way to write it), so an empty table says nothing.
+export function entryless(schema, values, others) {
+  const scopes = scopesField(schema) ? values?.cpt?.scopes || [] : [];
+  const tables = compartmentTables(schema);
+  return !others && scopes.length && tables.length && !usedCompartments(schema, values || {}).length ? { table: tables[0], compartments: scopes } : null;
+}
+
+export const isSet = (f) => !!f.sha256 && Object.keys(f.values || {}).length > 0 && !entryless(f.form.schema, f.values, f.others);
+const programOf = (p) => String(p.program || p.command?.[0] || "").split(/[\\/]/).pop().replace(/\.exe$/i, "");
+
+// The settings that were begun and are not in effect: a form that is in, or one whose program
+// (`cpt-<project>`) already gives a registered panel. Each with the step that is next. What
+// only waits for accept is left out: the page says that at the top already.
+export function unfinished({ forms, available, panels, pending, drafts = [] }) {
+  const given = new Map((available || []).filter((a) => !a.error).map((a) => [a.settings_file, a]));
+  const out = (forms || []).map((f) => ({ file: f.form.file, title: f.form.title, installed: true,
+    steps: setupSteps({ installed: true, set: isSet(f), draft: drafts.includes(f.name), file: f.form.file, pending, outdated: given.get(f.form.file)?.state === "update-available" }) }));
+  const programs = new Set((panels || []).filter((p) => p.state !== "missing").map(programOf));
+  for (const [file, a] of given) {
+    if (out.some((x) => x.file === file) || !programs.has(`cpt-${a.project}`)) continue;
+    out.push({ file, title: a.title || a.project, steps: setupSteps({ installed: false, file, pending }) });
+  }
+  return out.map(({ steps, ...x }) => ({ ...x, step: steps.find((s) => s.now)?.id, left: steps.filter((s) => !s.done).length }))
+    .filter((x) => x.step === "install" || x.step === "fill");
 }

@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fillEntry, followScopes, formRoles, missing, scopedChoices, setupSteps } from "../assets/setup.js";
+import { entryless, fillEntry, followScopes, formRoles, isSet, missing, scopedChoices, setupSteps, unfinished } from "../assets/setup.js";
 
 const formOf = (project) => JSON.parse(readFileSync(new URL(`../../${project}/console.form.json`, import.meta.url))).form;
 const choices = {
@@ -63,4 +63,34 @@ test("the steps say what is next, and a draft is not done", () => {
   assert.equal(now({ set: true, draft: true }), "fill");
   assert.equal(now({ set: true, pending: ["ext/x.toml"] }), "accept");
   assert.equal(now({ set: true, pending: ["connections.toml"] }), undefined);
+});
+
+test("what was begun and is not in effect is named with its next step, whichever project it is", () => {
+  const form = (file) => ({ name: `project-${file}`, form: { file, title: file }, values: {}, sha256: "" });
+  const given = (project, state) => ({ project, settings_file: `ext/${project}.toml`, title: project, state });
+  const of = (x) => unfinished({ pending: [], ...x }).map(({ file, step, left }) => [file, step, left]);
+  // An old form that was never filled in is updated first; one in effect is left alone.
+  const old = { forms: [form("ext/a.toml")], available: [given("a", "update-available")] };
+  assert.deepEqual(of(old), [["ext/a.toml", "install", 4]]);
+  assert.deepEqual(of({ ...old, forms: [{ ...form("ext/a.toml"), values: { x: 1 }, sha256: "s" }] }), []);
+  assert.deepEqual(of({ forms: [form("ext/a.toml")], available: [given("a", "current")] }), [["ext/a.toml", "fill", 2]]);
+  // A registered panel of a project whose form is not in; a project nobody began is not named.
+  const panels = [{ state: "active", command: ["/bin/cpt-b", "panel"] }, { state: "missing", program: "/bin/cpt-c" }];
+  assert.deepEqual(of({ available: [given("b", "not-installed"), given("c", "not-installed")], panels }), [["ext/b.toml", "install", 4]]);
+  // Waiting for accept is said by the approval bar, not twice.
+  assert.deepEqual(of({ ...old, available: [], pending: ["ext/console.toml"] }), []);
+});
+
+test("scopes without one entry are not settings in effect, unless the file is written another way", () => {
+  const form = formOf("desk");
+  const f = (values, others = false) => ({ name: "d", form: { ...form, file: "ext/desk.toml" }, values, sha256: "s", others });
+  const bare = { cpt: { scopes: ["a", "b"] } };
+  assert.deepEqual(entryless(form.schema, bare, false), { table: "desks", compartments: ["a", "b"] });
+  assert.equal(isSet(f(bare)), false);
+  assert.equal(isSet(f({ ...bare, desks: { a: null } })), false);
+  assert.equal(isSet(f(bare, true)), true);
+  assert.equal(isSet(f({ ...bare, desks: { a: {} } })), true);
+  assert.equal(unfinished({ forms: [f(bare)], pending: [] })[0].step, "fill");
+  const media = formOf("playground");
+  assert.equal(isSet({ form: media, values: { folder: "/x" }, sha256: "s" }), true);
 });

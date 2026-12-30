@@ -1984,6 +1984,10 @@ fn reach_of(name: &str, role: &Value) -> String {
 /// themselves stays one when others are added as tables (a table of its compartment wins).
 fn desks_of(v: &Value) -> Result<Vec<(String, String, Value)>> {
     let mut list: Vec<Value> = match v.get("desks") {
+        // Names the file, so the console can open its form at the entry that is missing.
+        None if v.get("folder").is_none() && v.get("compartment").is_none() => {
+            return Err("ext/desk.toml has no desk: add [desks.<compartment>] with its folder and roles".into());
+        }
         None => vec![v.clone()],
         Some(Value::Object(m)) if !m.is_empty() => m
             .iter()
@@ -2374,6 +2378,8 @@ mod tests {
         // Settings: one desk, or a table of them.
         // (an absolute folder: with a drive on Windows)
         let abs = |x: &str| if cfg!(windows) { format!("C:{x}") } else { x.to_owned() };
+        let none = desks_of(&json!({"cpt": {"scopes": ["acme"]}})).unwrap_err().to_string();
+        assert!(none.contains("ext/desk.toml has no desk"), "{none}");
         let one = desks_of(&json!({"folder": abs("/t/acme"), "compartment": "acme", "roles": ["w"]})).unwrap();
         assert_eq!(one.len(), 1);
         let many =

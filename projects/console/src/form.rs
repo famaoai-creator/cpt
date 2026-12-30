@@ -259,6 +259,13 @@ pub fn values(form: &Form, text: &str) -> Result<Value, String> {
     Ok(pick(&form.schema, &toml::Value::Table(t)))
 }
 
+/// Whether the file's text has a top-level key the form does not name: written another way,
+/// so what the form shows is not all there is.
+pub fn has_others(form: &Form, text: &str) -> bool {
+    let known = &form.schema["properties"];
+    toml::from_str::<toml::Table>(text).is_ok_and(|t| t.keys().any(|k| known.get(k).is_none()))
+}
+
 fn pick(schema: &Value, v: &toml::Value) -> Value {
     match schema["type"].as_str() {
         Some("object") => {
@@ -443,6 +450,16 @@ fn in_range(s: &Value, x: f64, at: &str) -> Result<(), String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_file_with_keys_the_form_does_not_name_is_told_apart() {
+        let f: Form = serde_json::from_value(json!({ "file": "ext/x.toml", "title": "X", "schema": { "type": "object", "properties": {
+            "at": { "type": "object" }, "cpt": { "type": "object" } } } }))
+        .unwrap();
+        assert!(!has_others(&f, "[cpt]\nscopes = [\"a\"]\n"));
+        assert!(has_others(&f, "folder = \"/t/a\"\n[cpt]\nscopes = [\"a\"]\n"));
+        assert!(!has_others(&f, ""));
+    }
 
     #[test]
     fn a_form_adds_only_the_roles_a_label_lacks_and_says_all_they_may_do() {
