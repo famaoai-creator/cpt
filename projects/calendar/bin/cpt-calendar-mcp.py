@@ -7,10 +7,12 @@ in the person's own calendar, with an online meeting if asked: it names no atten
 is told, and it refuses a time that is taken. It never changes, deletes or answers an event.
 
 Configuration (usually through cpt connections.toml env):
-  CALENDAR_TRANSPORT   fixture | google | microsoft
-  CALENDAR_FIXTURE     JSON file for fixture, with an events array
-  CALENDAR_TOKEN       bearer token for google/microsoft (never printed)
-  CALENDAR_WRITE       create: offer create_event (default: not offered)
+  CALENDAR_TRANSPORT       fixture | google | microsoft
+  CALENDAR_FIXTURE         JSON file for fixture, with an events array
+  CALENDAR_TOKEN           bearer token for google/microsoft (never printed)
+  CALENDAR_WRITE           create: offer create_event (default: not offered)
+  CALENDAR_MODE            freebusy: offer find_free only (default: empty)
+  CALENDAR_MAX_AGE_SECONDS 1–86400: reject stale/future fixtures (default: empty)
 """
 import hashlib
 import datetime as dt
@@ -35,6 +37,8 @@ TRANSPORT = os.environ.get("CALENDAR_TRANSPORT", "fixture")
 FIXTURE = os.environ.get("CALENDAR_FIXTURE", "")
 TOKEN = os.environ.get("CALENDAR_TOKEN", "")
 WRITE = os.environ.get("CALENDAR_WRITE", "")
+MODE = os.environ.get("CALENDAR_MODE", "")
+MAX_AGE_SECONDS = os.environ.get("CALENDAR_MAX_AGE_SECONDS", "")
 # Where online meetings are joined. A link found in an event's words counts only on these.
 MEETING_LINK = re.compile(r"https://(?:meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|(?:[a-z0-9-]+\.)?zoom\.us|[a-z0-9-]+\.webex\.com)/[^\s<>\"'\\]{1,900}")
 
@@ -268,14 +272,41 @@ def microsoft_events(calendar_id, time_min, time_max, limit, whole=False):
     data = http_json(base + "?" + query)
     return page_of(data, "value", "@odata.nextLink", whole)
 
+def validate_mode(raw=None):
+    mode = MODE if raw is None else raw
+    if mode not in ("", "freebusy"):
+        raise ValueError("CALENDAR_MODE must be empty or 'freebusy'")
+    return mode
+
+def parse_max_age(raw):
+    if raw == "":
+        return None
+    if not isinstance(raw, str) or not re.fullmatch(r"[0-9]+", raw):
+        raise ValueError("CALENDAR_MAX_AGE_SECONDS must be 1\u201386400")
+    value = int(raw)
+    if not 1 <= value <= 86400:
+        raise ValueError("CALENDAR_MAX_AGE_SECONDS must be 1\u201386400")
+    return value
+
 def fixture_events():
     if not FIXTURE:
         raise ValueError("CALENDAR_FIXTURE is not configured")
     if os.path.islink(FIXTURE):
         raise ValueError("CALENDAR_FIXTURE must not be a link")
+    max_age = parse_max_age(MAX_AGE_SECONDS)
     with open(FIXTURE, "rb") as stream:
         data = bounded_read(stream)
     value = json.loads(data.decode("utf-8"))
+    if max_age is not None:
+        if not isinstance(value, dict) or not isinstance(value.get("events"), list):
+            raise ValueError("the fixture is a JSON object with an events array and generated_at_unix")
+        generated = value.get("generated_at_unix")
+        if isinstance(generated, bool) or not isinstance(generated, int):
+            raise ValueError("calendar fixture is stale or future-dated")
+        now = int(dt.datetime.now(dt.timezone.utc).timestamp())
+        if generated > now or now - generated > max_age:
+            raise ValueError("calendar fixture is stale or future-dated")
+        return value["events"]
     if isinstance(value, dict) and isinstance(value.get("events"), list):
         return value["events"]
     if isinstance(value, list):
@@ -511,43 +542,57 @@ def write_fixture(events):
         os.unlink(temp)
         raise
 
-TOOLS = [
-    {
-        "name": "list_events",
-        "description": "List calendar events overlapping a Unix-time window. Read-only; returns cpt.calendar-events/1 structured content.",
-        "inputSchema": {"type": "object", "properties": {
-            "calendar_id": {"type": "string"}, "time_min": {"type": "integer"},
-            "time_max": {"type": "integer"}, "limit": {"type": "integer"}},
-        },
+LIST_EVENTS_TOOL = {
+    "name": "list_events",
+    "description": "List calendar events overlapping a Unix-time window. Read-only; returns cpt.calendar-events/1 structured content.",
+    "inputSchema": {"type": "object", "properties": {
+        "calendar_id": {"type": "string"}, "time_min": {"type": "integer"},
+        "time_max": {"type": "integer"}, "limit": {"type": "integer"}},
     },
-    {
-        "name": "get_event",
-        "description": "Fetch one calendar event by id. Read-only; returns cpt.calendar-events/1 structured content.",
-        "inputSchema": {"type": "object", "properties": {"calendar_id": {"type": "string"}, "event_id": {"type": "string"}}, "required": ["event_id"]},
-    },
-    {
-        "name": "find_free",
-        "description": "Find free times to offer for a meeting, in the working hours of a time zone. Read-only; returns cpt.calendar-free/1 structured content.",
-        "inputSchema": {"type": "object", "properties": {
-            "calendar_id": {"type": "string"}, "time_min": {"type": "integer"}, "time_max": {"type": "integer"}, "time_zone": {"type": "string"},
-            "minutes": {"type": "integer"}, "buffer_minutes": {"type": "integer"}, "from_hour": {"type": "integer"}, "to_hour": {"type": "integer"},
-            "per_day": {"type": "integer"}, "limit": {"type": "integer"}, "weekends": {"type": "boolean"}, "skip_dates": {"type": "array", "items": {"type": "string"}}},
-            "required": ["time_min", "time_max", "time_zone"]},
-    },
-]
-if WRITE == "create":
-    TOOLS.append({
-        "name": "create_event",
-        "description": "Put one event in the person's own calendar, with an online meeting link if online is true. Invites nobody; refuses a time that is taken.",
-        "inputSchema": {"type": "object", "properties": {
-            "calendar_id": {"type": "string"}, "title": {"type": "string"}, "start_unix": {"type": "integer"}, "end_unix": {"type": "integer"},
-            "time_zone": {"type": "string"}, "online": {"type": "boolean"}, "description": {"type": "string"}},
-            "required": ["title", "start_unix", "end_unix", "time_zone"]},
-    })
+}
+GET_EVENT_TOOL = {
+    "name": "get_event",
+    "description": "Fetch one calendar event by id. Read-only; returns cpt.calendar-events/1 structured content.",
+    "inputSchema": {"type": "object", "properties": {"calendar_id": {"type": "string"}, "event_id": {"type": "string"}}, "required": ["event_id"]},
+}
+FIND_FREE_TOOL = {
+    "name": "find_free",
+    "description": "Find free times to offer for a meeting, in the working hours of a time zone. Read-only; returns cpt.calendar-free/1 structured content.",
+    "inputSchema": {"type": "object", "properties": {
+        "calendar_id": {"type": "string"}, "time_min": {"type": "integer"}, "time_max": {"type": "integer"}, "time_zone": {"type": "string"},
+        "minutes": {"type": "integer"}, "buffer_minutes": {"type": "integer"}, "from_hour": {"type": "integer"}, "to_hour": {"type": "integer"},
+        "per_day": {"type": "integer"}, "limit": {"type": "integer"}, "weekends": {"type": "boolean"}, "skip_dates": {"type": "array", "items": {"type": "string"}}},
+        "required": ["time_min", "time_max", "time_zone"]},
+}
+CREATE_EVENT_TOOL = {
+    "name": "create_event",
+    "description": "Put one event in the person's own calendar, with an online meeting link if online is true. Invites nobody; refuses a time that is taken.",
+    "inputSchema": {"type": "object", "properties": {
+        "calendar_id": {"type": "string"}, "title": {"type": "string"}, "start_unix": {"type": "integer"}, "end_unix": {"type": "integer"},
+        "time_zone": {"type": "string"}, "online": {"type": "boolean"}, "description": {"type": "string"}},
+        "required": ["title", "start_unix", "end_unix", "time_zone"]},
+}
+TOOL_HANDLERS = {
+    "list_events": list_events,
+    "get_event": get_event,
+    "find_free": find_free,
+    "create_event": create_event,
+}
+
+def advertised_tools():
+    if validate_mode() == "freebusy":
+        return [FIND_FREE_TOOL]
+    tools = [LIST_EVENTS_TOOL, GET_EVENT_TOOL, FIND_FREE_TOOL]
+    if WRITE == "create":
+        tools.append(CREATE_EVENT_TOOL)
+    return tools
+
+TOOLS = advertised_tools()
 
 def call(rid, params):
     name = params.get("name") if isinstance(params, dict) else None
-    tool = {"list_events": list_events, "get_event": get_event, "find_free": find_free, "create_event": create_event}.get(name if isinstance(name, str) else "")
+    enabled = {tool["name"] for tool in advertised_tools()}
+    tool = TOOL_HANDLERS.get(name) if isinstance(name, str) and name in enabled else None
     if tool is None:
         error(rid, -32602, "unknown tool")
         return
@@ -571,7 +616,7 @@ def handle(msg):
     elif method == "ping":
         result(rid, {})
     elif method == "tools/list":
-        result(rid, {"tools": TOOLS})
+        result(rid, {"tools": advertised_tools()})
     elif method == "tools/call":
         call(rid, msg.get("params") if isinstance(msg.get("params"), dict) else {})
     elif rid is not None:

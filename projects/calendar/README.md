@@ -90,4 +90,45 @@ Run it outside sessions, for example from cron/launchd/systemd before the meetin
 python3 projects/calendar/bin/cpt-calendar-snapshot.py /absolute/bin/cpt /absolute/tree/company-a
 ```
 
+## Cross-compartment Free/Busy (`self` + companies)
+
+`bin/cpt-calendar-freebusy.py` aggregates open `event` entries from `cpt agenda` across `self` and company compartments (plus optional unaccepted `add`/`change` event proposals), strips all titles, compartments, notes, and references, merges overlapping spans (with optional buffer and rounding), and writes an anonymized `cpt.calendar-events/1` fixture containing only `"Busy"` blocks. It runs only as an operator outside CPT sessions and prints counts (`cpt.calendar-freebusy/1`).
+
+Operator settings in `<config>/ext/calendar-freebusy.toml` (accepted via `cpt ext accept`):
+
+```toml
+cpt.scopes = ["*"] # or e.g. ["self", "company-a", "company-b"]
+
+output = "/absolute/operator/freebusy.json"
+calendar_id = "primary"
+seconds_before = 3600
+seconds_after = 2592000
+# compartments = ["self", "company-a", "company-b"]
+include_proposals = true
+include_all_day = true
+default_duration_minutes = 60
+extra_busy_buffer_minutes = 0
+round_minutes = 0 # 0 | 5 | 15 | 30 | 60
+```
+
+Run manually or periodically from `<config>/loops.toml`:
+
+```sh
+python3 projects/calendar/bin/cpt-calendar-freebusy.py /absolute/bin/cpt /absolute/tree
+```
+
+Expose the generated fixture through `connections.toml` using `CALENDAR_MODE = "freebusy"` (exposes `find_free` only; blocks `list_events`, `get_event`, and `create_event` even if `CALENDAR_WRITE = "create"`) and `CALENDAR_MAX_AGE_SECONDS = "900"` (fails closed if the snapshot is stale or future-dated):
+
+```toml
+[freebusy]
+kind = "connector"
+command = "python3"
+args = ["/absolute/path/to/projects/calendar/bin/cpt-calendar-mcp.py"]
+reads = ["find_free"]
+env = { CALENDAR_TRANSPORT = "fixture", CALENDAR_FIXTURE = "/absolute/operator/freebusy.json", CALENDAR_MODE = "freebusy", CALENDAR_MAX_AGE_SECONDS = "900" }
+```
+
+- **Strict mode**: allow `freebusy` only in `self` (personal compartment). Company sessions never see cross-company busy times.
+- **Delegated mode**: allow `freebusy` in company roles that propose meeting dates so each company can offer slots that avoid `self` and other companies' schedules without seeing any titles or compartment names.
+
 Its result is `cpt.calendar-snapshot/1`. A read filtered by cpt is reported as `status = "not-read"` and an existing snapshot is not replaced. A platform exporter such as EventKit can instead write the same snapshot file directly when the operator intentionally uses that local export path.

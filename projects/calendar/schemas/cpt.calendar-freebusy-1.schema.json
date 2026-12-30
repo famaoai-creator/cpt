@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.calendar-freebusy/1",
+  "title": "Cross-compartment Free/Busy projection result",
+  "description": "Anonymized busy-block projection written atomically from CPT agendas by projects/calendar.",
+  "x-owner": "projects/calendar",
+  "type": "object",
+  "required": [
+    "schema",
+    "status",
+    "calendar_id",
+    "output",
+    "generated_at_unix",
+    "from_unix",
+    "to_unix",
+    "compartments_count",
+    "source_events",
+    "source_proposals",
+    "busy_blocks",
+    "sha256"
+  ],
+  "properties": {
+    "schema": { "const": "cpt.calendar-freebusy/1" },
+    "status": { "const": "written" },
+    "calendar_id": { "type": "string" },
+    "output": { "type": "string" },
+    "generated_at_unix": { "type": "integer" },
+    "from_unix": { "type": "integer" },
+    "to_unix": { "type": "integer" },
+    "compartments_count": { "type": "integer" },
+    "source_events": { "type": "integer" },
+    "source_proposals": { "type": "integer" },
+    "busy_blocks": { "type": "integer" },
+    "sha256": { "type": "string" }
+  },
+  "additionalProperties": true
+}
