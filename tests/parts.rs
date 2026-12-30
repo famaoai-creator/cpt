@@ -996,3 +996,168 @@ fn pdf_overlays_reject_ignored_flags_and_extra_inputs_before_reading() {
 
 #[path = "support/hook.rs"]
 mod test_hook;
+
+#[test]
+fn interrupted_publication_retries_without_losing_origins_or_duplicating_outputs() {
+    let t = Tree::new();
+    let p = t.place();
+    let by = "person:t";
+    let criteria = ["one", "second/two"].map(|name| work::Criterion::Artifact(name.into()));
+    let id = work::open(&p, "two files", criteria.to_vec(), by).unwrap();
+    for (i, path) in ["b/one", "b/second/two"].iter().enumerate() {
+        t.w(path, "same bytes");
+        work::evidence(&p, &id, i, "", by).unwrap();
+    }
+    work::deliver(&p, &id, "", by).unwrap();
+    t.w("b/out/second", "blocked");
+    assert!(work::verdict(&p, &id, Verdict::Accept, "", by).is_err());
+    let w = work::show(&p, &id).unwrap();
+    assert_eq!(w.status, Status::Delivered);
+    assert!(w.out.is_empty());
+    assert!(!t.p("b/out/one").exists());
+    assert!(work::accepted_artifact_proof(&p, &id, 0).is_err());
+    // The failed batch left no output. Another publication can occupy the
+    // same name with identical bytes before retry, without the new source tags.
+    t.w("b/out/one", "same bytes");
+    assert!(origin::of_path(&t.root, &t.p("b/out/one")).unwrap().is_empty());
+    let from = t.p("b/one");
+    audit::append(
+        &t.root,
+        &json!({"tool":"write","allowed":true,"access":"write","path":from,"compartment":"company-b",
+        "derived_from":[{"owner":"company-a","agreement":"nda-ab"}]}),
+    )
+    .unwrap();
+    let tags = origin::of_path(&t.root, &from).unwrap();
+    assert_eq!(tags.len(), 1);
+    fs::remove_file(t.p("b/out/second")).unwrap();
+    let out = work::verdict(&p, &id, Verdict::Accept, "", by).unwrap();
+    assert_eq!(out.len(), 2);
+    assert_eq!(origin::of_path(&t.root, &out[0]).unwrap(), tags);
+    assert!(!t.p("b/out/one.v2").exists());
+    assert_eq!(work::show(&p, &id).unwrap().status, Status::Accepted);
+    // Reuse a matching archive too. Withdrawal must propagate the tags
+    // even when it can skip copying the bytes.
+    let archived = format!("b/work/retracted/{id}/out/one");
+    t.w(&archived, "same bytes");
+    assert!(origin::of_path(&t.root, &t.p(&archived)).unwrap().is_empty());
+    t.w(&format!("b/work/retracted/{id}/out/second"), "blocked");
+    assert!(work::retract(&p, &id, "retry", by).is_err());
+    assert_eq!(work::show(&p, &id).unwrap().status, Status::Accepted);
+    assert_eq!(origin::of_path(&t.root, &t.p(&archived)).unwrap(), tags);
+    assert!(out[1].exists());
+    assert!(work::accepted_artifact_proof(&p, &id, 1).unwrap_err().contains("pending"));
+    let to = CompartmentId::new("company-a").unwrap();
+    assert!(life::share(&out[1], &to, &p.dir, by, None).unwrap_err().to_string().contains("pending"));
+    assert!(!access::judge(Some(&Tree::b()), access::Access::Read, &out[1], &p.dir).unwrap().1.allowed);
+    fs::remove_file(t.p(&format!("b/work/retracted/{id}/out/second"))).unwrap();
+    work::retract(&p, &id, "retry", by).unwrap();
+    assert_eq!(work::show(&p, &id).unwrap().status, Status::Delivered);
+    assert!(out.iter().all(|path| !path.exists()));
+    assert_eq!(origin::of_path(&t.root, &t.p(&archived)).unwrap(), tags);
+    audit::verify(&t.root).unwrap();
+}
+
+#[test]
+fn publication_restart_preserves_reused_and_committed_outputs() {
+    let t = Tree::new();
+    let p = t.place();
+    let by = "person:t";
+    let marker = t.root.join(audit::AUDIT_DIR).join("acceptance/company-b.pending");
+    let to = CompartmentId::new("company-a").unwrap();
+    t.w("b/out/existing", "shared");
+    for commit in [false, true] {
+        let criteria = ["existing", "first", "last"].map(|n| work::Criterion::Artifact(n.into()));
+        let id = work::open(&p, "batch", criteria.to_vec(), by).unwrap();
+        for (i, (name, body)) in [("existing", "shared"), ("first", "new"), ("last", "last")].iter().enumerate() {
+            t.w(&format!("b/{name}"), body);
+            work::evidence(&p, &id, i, "", by).unwrap();
+        }
+        work::deliver(&p, &id, "", by).unwrap();
+        let first = t.p("b/out/first");
+        let last = t.p("b/out/last");
+        let opening = work::show(&p, &id).unwrap().opened_sha256;
+        // Durable state after a crash before or just after the verdict.
+        let tx = json!({"work":id,"opening":opening,"retract":false,"files":{
+            (first.to_str().unwrap()):audit::sha256_hex(b"new"),
+            (last.to_str().unwrap()):audit::sha256_hex(b"last")}});
+        if commit {
+            work::verdict(&p, &id, Verdict::Accept, "", by).unwrap();
+        } else {
+            t.w("b/out/first", "new");
+        }
+        fs::write(&marker, tx.to_string()).unwrap();
+        if commit {
+            work::accepted_artifact_proof(&p, &id, 1).unwrap();
+            life::share(&first, &to, &p.dir, by, None).unwrap();
+            work::retract(&p, &id, "done", by).unwrap();
+        } else {
+            assert!(life::share(&first, &to, &p.dir, by, None).unwrap_err().to_string().contains("pending"));
+            assert!(!t.p("b/share/company-a/first").exists());
+            assert!(!access::judge(Some(&Tree::b()), access::Access::Read, &first, &p.dir).unwrap().1.allowed);
+            t.w("b/out/first", "externally replaced");
+            assert!(work::verdict(&p, &id, Verdict::Reject, "stop", by).is_err());
+            assert_eq!(fs::read(&first).unwrap(), b"externally replaced");
+            t.w("b/out/first", "new");
+            work::verdict(&p, &id, Verdict::Reject, "stop", by).unwrap();
+            assert_eq!(fs::read(t.p("b/out/existing")).unwrap(), b"shared");
+        }
+        assert!(!first.exists() && !last.exists() && !marker.exists());
+    }
+    audit::verify(&t.root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn late_publication_failure_rolls_back_only_the_new_version() {
+    let t = Tree::new();
+    let p = t.place();
+    let by = "person:t";
+    t.w("b/out/one", "old");
+    t.w("b/out/same", "same");
+    // A parent that exists but cannot be traversed for publication.
+    std::os::unix::fs::symlink(t.p("a"), t.p("b/out/second")).unwrap();
+    let names = ["same", "one", "second/two"];
+    let id = work::open(&p, "batch", names.map(|n| Criterion::Artifact(n.into())).to_vec(), by).unwrap();
+    for (i, n) in names.iter().enumerate() {
+        t.w(&format!("b/{n}"), n);
+        work::evidence(&p, &id, i, "", by).unwrap();
+    }
+    work::deliver(&p, &id, "", by).unwrap();
+    let err = work::verdict(&p, &id, Verdict::Accept, "", by).unwrap_err();
+    assert!(err.contains("publish"), "{err}");
+    assert!(!t.p("a/two").exists());
+    assert!(!t.p("b/out/one.v2").exists());
+    assert_eq!(fs::read(t.p("b/out/one")).unwrap(), b"old");
+    assert_eq!(fs::read(t.p("b/out/same")).unwrap(), b"same");
+    work::verdict(&p, &id, Verdict::Reject, "stop", by).unwrap();
+}
+
+#[test]
+fn concurrent_publications_choose_distinct_versions_under_one_label() {
+    let t = Tree::new();
+    let p = t.place();
+    let by = "person:t";
+    let ids = ["one", "work/one"].map(|name| {
+        t.w(&format!("b/{name}"), name);
+        let id = work::open(&p, "publish", vec![Criterion::Artifact(name.into())], by).unwrap();
+        work::evidence(&p, &id, 0, "", by).unwrap();
+        work::deliver(&p, &id, "", by).unwrap();
+        id
+    });
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let jobs = ids.each_ref().map(|id| {
+            scope.spawn(|| {
+                start.wait();
+                work::verdict(&p, id, Verdict::Accept, "", by).unwrap()
+            })
+        });
+        let [first, second] = jobs.map(|j| j.join().unwrap());
+        assert_ne!(first, second);
+        assert_eq!(fs::read(&first[0]).unwrap(), b"one");
+        assert_eq!(fs::read(&second[0]).unwrap(), b"work/one");
+    });
+    for id in ids {
+        work::accepted_artifact_proof(&p, &id, 0).unwrap();
+    }
+}

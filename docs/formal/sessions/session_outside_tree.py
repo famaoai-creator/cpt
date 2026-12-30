@@ -2,14 +2,15 @@
 
 Code: src/main.rs `session_evidence_for`, `evidence_of`, src/life.rs `active_launch_pids`, src/console.rs `held`
 Property: a running agent session cannot pass as the operator by changing cwd outside every managed tree, and a console grant for one tree cannot act outside any tree.
-Result: All 30 session states and 3 console bindings hold. A SessionEnd event can precede process exit. The marker is evidence until exit.
+Result: All 48 session states and 3 console bindings hold. A SessionEnd event can precede process exit. The marker is evidence until exit.
 """
 import sys
 
 
 LOCATIONS = ("in_tree", "outside_tree")
 LIVE = ("active_same_tree", "active_other_tree", "end_reported_still_running")
-LAUNCH_STATES = ("none", *LIVE, "corrupt_state")
+INVALID = ("corrupt_state", "linked_record", "wrong_run", "invalid_pid")
+LAUNCH_STATES = ("none", *LIVE, *INVALID)
 CHAIN_STATES = ("match", "clean", "cut")
 CONSOLE_ROOTS = ("same_tree", "outside_tree", "other_tree")
 
@@ -17,7 +18,7 @@ CONSOLE_ROOTS = ("same_tree", "outside_tree", "other_tree")
 def session_is_outside(loc, launch, chain, cwd_only=False, clear_on_hook=False):
     if cwd_only and loc == "outside_tree":
         return True
-    if launch == "corrupt_state":
+    if launch in INVALID:
         return False
     marker = launch in LIVE and not (clear_on_hook and launch == "end_reported_still_running")
     unfinished = loc == "in_tree" and launch == "active_same_tree"
@@ -44,7 +45,7 @@ def check(cwd_only=False, require_root=True, clear_on_hook=False):
                 running = launch in LIVE
                 if running and chain in ("match", "cut") and outside:
                     bad.append(("session_escaped", loc, launch, chain))
-                if launch == "corrupt_state" and outside:
+                if launch in INVALID and outside:
                     bad.append(("corrupt_state_swallowed", loc, launch, chain))
     for caller_root in CONSOLE_ROOTS:
         allowed = console_allowed("same_tree", caller_root, require_root=require_root)

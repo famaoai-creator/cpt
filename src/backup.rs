@@ -338,6 +338,7 @@ fn memory_of(root: &Path, folders: Folders, c: &CompartmentId, today: &str) -> R
 }
 
 fn plan_of(root: &Path, folders: Folders, c: &CompartmentId, to: &str, today: &str, claims: bool, any_status: bool) -> Result<Plan, crate::CptError> {
+    crate::work::publication::ready(root, c)?;
     let dir = crate::life::folder_of(root, c)?;
     let label = crate::life::read_label(&dir)?;
     let place = label.backup.get(to).ok_or_else(|| {
@@ -536,6 +537,7 @@ pub fn pack(root: &Path, p: &Plan, by: &str) -> Result<Packed, crate::CptError> 
 /// backing up what it replaces, whatever the compartment's status; it removes no older
 /// generation (the one being restored among them): the next backup does.
 pub(crate) fn pack_held(root: &Path, p: &Plan, by: &str, for_restore: bool) -> Result<Packed, crate::CptError> {
+    crate::work::publication::ready(root, &p.compartment)?;
     let dir = crate::life::folder_of(root, &p.compartment)?;
     let label = crate::life::read_label(&dir)?;
     let place = label.backup.get(&p.to).filter(|d| d.path == p.path && d.put == p.put && (for_restore || label.status == crate::label::Status::Active));

@@ -568,6 +568,7 @@ pub fn restore(root: &Path, folders: crate::backup::Folders, p: &Plan, by: &str)
         _ => Mode::Replace,
     };
     let _lock = crate::label::lock(root, p.into.as_str())?;
+    crate::work::publication::ready(root, &p.into)?;
     let today = crate::clock::today(root)?;
     let again = plan(root, folders, &p.generation, &mode, &today)?;
     if again.digest != p.digest {
