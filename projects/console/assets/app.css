@@ -537,3 +537,24 @@ button.xp-line:hover { background: var(--raised); }
 .xp button:focus-visible { outline-offset: -2px; }
 @media (pointer: coarse) { .xp-seg button, .xp-line, .xp-chip, .xp-more { min-height: 44px; } }
 @media (max-width: 560px) { .xp-line { grid-template-columns: minmax(0, 1fr) 84px 44px 64px; } .xp-track { display: none; } }
+
+/* grading one reply at a time (grade.js) */
+.gr { padding: 14px 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+.gr-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.gr h3 { margin: 0; font-size: 1.05em; }
+.gr h4 { margin: 14px 0 2px; color: var(--muted); font-size: .84em; font-weight: 600; }
+.gr p { margin: 0; }
+.gr-count, .gr-hint, .gr-said { color: var(--muted); font-size: .88em; }
+.gr-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.gr-q { font-weight: 600; }
+.gr-q:focus { outline: none; }
+.gr-body > .gr-hint { margin-top: 14px; }
+.gr-choices { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.gr-choices .kb-btn { min-height: 40px; }
+.gr details { margin: 8px 0; }
+.gr summary { color: var(--muted); font-size: .88em; cursor: pointer; }
+.gr label { display: block; margin-top: 8px; font-size: .88em; }
+.gr label input { display: block; width: 100%; }
+.gr-link { padding: 4px 0; border: 0; background: none; color: var(--kb-ui-accent-text, var(--accent)); text-decoration: underline; cursor: pointer; }
+.gr-all > div:last-child > div { padding: 10px 0; border-top: 1px solid var(--line); }
+.gr-all > div:last-child p { margin: 2px 0 6px; }

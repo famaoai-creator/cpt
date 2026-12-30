@@ -8,6 +8,7 @@
 //   CptConsole.renderA2UI(el, components, {onAction})         a flat A2UI component list
 // A panel may also give a view {type: "a2ui", components: [...]} without any script.
 import { amount, drawExplore } from "/explore.js";
+import { gradeCard } from "/grade.js";
 import { renderComponent, renderA2UI, KB_STATUS_MESSAGE_KEYS } from "/ui/kyberion-ui.js";
 
 // ---------------------------------------------------------------- key & API
@@ -691,53 +692,6 @@ function kvEl(pairs) {
   return el;
 }
 // The full sample list can be large. Render one page and keep raw text out of the drawer.
-function gradeEditor(s, labels, en, drafts, onSaved) {
-  if (drafts.has(s)) return drafts.get(s);
-  const a = s.assessment;
-  if (!S.desc.person || !a?.revision || s.outcome === "failed") return null;
-  const fields = {};
-  const input = (name, title, value) => {
-    fields[name] = h("input", {class:"kb-input", required:true, pattern:"[a-zA-Z0-9_\\-]{1,128}", maxlength:128, value:value || "", autocomplete:"off"});
-    return h("label", {}, title, fields[name]);
-  };
-  const choices = s.outcome === "answer" ? ["correct","incorrect"] : ["appropriate","unnecessary"];
-  const grade = h("select", {required:true, "aria-label":en ? "Grade" : "判定"}, h("option",{value:""},en ? "Choose" : "選択してください"),
-    ...[...choices,"uncertain"].map(key => h("option",{value:key},labels[key])));
-  const save = h("button",{type:"submit",class:"kb-btn kb-btn--primary"},en ? "Save grade" : "採点を保存");
-  const message = h("p",{role:"alert"});
-  const form = h("form",{}, input("case",en ? "Case ID" : "設問 ID",a.check_case || s.case),
-    input("rubric",en ? "Rubric ID" : "基準 ID",a.check_rubric || s.rubric),
-    input("evidence",en ? "Evidence ID" : "根拠 ID"), input("reviewer",en ? "Reviewer ID" : "評価者 ID"),
-    h("label",{},en ? "Grade" : "判定",grade),message,save);
-  const editor = h("details",{},h("summary",{},(en ? "Grade " : "採点する ") + s.id), form);
-  // Keep only edited forms, scoped to this drawer. Never store review IDs in the browser.
-  const remember = () => drafts.set(s, editor);
-  form.addEventListener("input", remember);
-  form.addEventListener("change", remember);
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (save.disabled) return;
-    remember();
-    for (const field of form.elements) field.disabled = true;
-    message.textContent = en ? "Saving…" : "保存中…";
-    const review = {sample:s.sample, grade:grade.value};
-    for (const [name, field] of Object.entries(fields)) review[name] = field.value;
-    try {
-      const reply = await api("POST","/api/queue/grade",{revision:a.revision,review});
-      if (!reply.saved) throw new Error(en ? "Save failed" : "保存できませんでした");
-      drafts.delete(s);
-      onSaved(s,review.grade);
-      toast(en ? "Grade saved" : "採点を保存しました","ok");
-      refreshAll();
-    } catch (e) {
-      message.textContent = (en ? "Not saved. " : "未保存です。") + e.message;
-      for (const field of form.elements) field.disabled = false;
-      if (!form.isConnected) toast(s.id + " " + message.textContent, "bad");
-    }
-  });
-  return editor;
-}
-
 function answerSamples(detail) {
   const en = S.desc.config.locale === "en";
   const labels = en
@@ -749,14 +703,17 @@ function answerSamples(detail) {
   const size = 20;
   let start = 0;
   let rows = detail.samples;
-  const drafts = new Map(), saved = new Map();
+  const saved = new Map();
   const notice = h("p",{"aria-live":"polite"});
   const onSaved = (s, grade) => {
     saved.set(s,grade);
     notice.textContent = en ? "Reopen these results to refresh totals and priority." :
       "集計と優先確認は表示時点の内容です。最新の結果は詳細を開き直して確認できます。";
     draw();
+    refreshAll();
   };
+  const card = S.desc.person ? gradeCard({ h, api, en }, detail.samples, onSaved) : null;
+  const regrade = (s) => card && s.outcome !== "failed" && btn(s.grade || saved.has(s) ? (en ? "Grade again" : "採点し直す") : (en ? "Grade" : "採点する"), "secondary", () => card.open(s), {small:true, "aria-label":(en ? "Grade " : "採点する ")+s.id});
   const prev = btn(en ? "Previous" : "前へ", "ghost", () => { start -= size; draw(); });
   const next = btn(en ? "Next" : "次へ", "ghost", () => { start += size; draw(); });
   const draw = () => {
@@ -768,7 +725,7 @@ function answerSamples(detail) {
       return;
     }
     list.replaceChildren(...rows.slice(start, start + size).map(s => {
-      if (saved.has(s)) return h("div",{},h("strong",{},s.id + (en ? " · Saved · " : " · 保存済み · ") + labels[saved.get(s)]));
+      if (saved.has(s)) return h("div",{},h("strong",{},s.id + (en ? " · Saved · " : " · 保存済み · ") + labels[saved.get(s)]), regrade(s));
       const status = s.outcome === "failed" ? "" : labels[s.grade] || (en ? "Ungraded" : "未採点");
       const price = s.cost == null ? (en ? "Cost unknown" : "費用不明") : `${s.cost.toFixed(6)} ${detail.currency}`;
       const a = s.assessment || {};
@@ -790,10 +747,10 @@ function answerSamples(detail) {
         doAction({kind:"copy", label, text});
       };
       return h("div", {}, h("strong", {}, title), h("p", {}, info),
-        replace && h("p", {}, en ? "Replace the existing entry for this sample in queue-grades.json." :
+        !card && replace && h("p", {}, en ? "Replace the existing entry for this sample in queue-grades.json." :
           "queue-grades.json の同じ sample の記録を置き換えてください。"),
-        gradeEditor(s, labels, en, drafts, onSaved),
-        (replace || !s.grade || a.source === "program") && s.outcome !== "failed" && btn(label, "secondary", copy, {small:true, "aria-label":label+" "+s.id}));
+        regrade(s),
+        !card && (replace || !s.grade || a.source === "program") && s.outcome !== "failed" && btn(label, "secondary", copy, {small:true, "aria-label":label+" "+s.id}));
     }));
   };
   const priority = h("input", {type:"checkbox"});
@@ -812,17 +769,17 @@ function answerSamples(detail) {
     return h("p", {}, en ? `${who} · Agreement with manual review ${result.agreed}/${result.compared} · False passes ${result.false_pass}` :
       `${who} · 手動採点との一致 ${result.agreed}/${result.compared} 件 · 見逃し ${result.false_pass} 件`);
   });
-  return h("section", {}, h("h3", {}, en ? "Questions" : "質問別の結果"), ...agreement,
-    h("p", {}, S.desc.person ? (en ? "Check the evidence before saving. Saving replaces any existing grade for this answer." :
-      "根拠を確認して採点してください。保存すると同じ回答の採点を置き換えます。") :
-      (en ? "Check the evidence before adding a grade to queue-grades.json." : "根拠を確認し、採点結果を queue-grades.json に追加してください。")),
+  const all = h("section", { class: "gr-all" }, !card && h("h3", {}, en ? "Questions" : "質問別の結果"), ...agreement,
+    !card && callout("info", en ? "This console only shows" : "この画面は見るだけです", en ? "To read each question and grade it here, start cpt-console gui from a terminal and open the address it prints." :
+      "質問と回答を読みながら採点するには、端末で cpt-console gui を起動し、表示されたアドレスを開いてください。"),
     notice, h("label", {}, priority, en ? "Priority only" : "優先確認のみ"), search, h("div", {class:"row"}, prev, count, next), list);
+  return card ? [card.el, kb("ui:disclosure", { summary: `${en ? "Every question" : "質問別の結果"} (${detail.samples.length})` }, all)] : [all];
 }
 async function openDetail(r, columns, ctx) {
   if (ctx.frame?.spec.use === "answer_metrics" && Array.isArray(r.detail?.samples)) {
     const {samples, ...summary} = r.detail;
-    return openDrawer(r.compartment, kvEl(columns.map(c => [c.label, cell(c.kind, r.cells[c.key], r)])),
-      samples.length ? answerSamples(r.detail) : null, rawBlock(summary));
+    return openDrawer(r.compartment, ...(samples.length ? answerSamples(r.detail) : []),
+      kb("ui:disclosure", { summary: S.desc.config.locale === "en" ? "Totals" : "集計" }, kvEl(columns.map(c => [c.label, cell(c.kind, r.cells[c.key], r)]))), rawBlock(summary));
   }
   const actBrief = (r.actions || []).find((a) => a.brief)?.brief;
   const briefEl = actBrief ? (await triageMod()).renderDecisionBrief(E, actBrief) : null;

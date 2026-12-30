@@ -3,8 +3,8 @@
 use super::*;
 mod checks;
 pub use checks::review_one;
-pub(crate) use checks::save_grade;
 use checks::Book;
+pub(crate) use checks::{question, save_grade};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 

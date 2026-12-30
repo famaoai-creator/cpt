@@ -33,6 +33,7 @@ const MODULES: &[(&str, &str)] = &[
     ("/kits.js", include_str!("../assets/kits.js")),
     ("/voice.js", include_str!("../assets/voice.js")),
     ("/explore.js", include_str!("../assets/explore.js")),
+    ("/grade.js", include_str!("../assets/grade.js")),
     ("/triage.js", include_str!("../assets/triage.js")),
     ("/review.js", include_str!("../assets/review.js")),
     ("/request.js", include_str!("../assets/request.js")),
@@ -619,6 +620,19 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Ok(c) => match c.config.layout.get(layout).and_then(|l| l.panel.get(i)) {
                     Some(spec) => ok_json(json!({ "spec": spec, "panel": c.panel_from(&c.reading(req.q("refresh")), spec, req.q("compartment")) })),
                     None => err(404, format!("no panel {i} in layout {layout}")),
+                },
+                Err(r) => r,
+            }
+        }
+        ("POST", "/api/queue/question") => {
+            let body = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            match read() {
+                Ok(c) => match crate::panels::graded_question(&c.source, &body) {
+                    Ok(v) => ok_json(v),
+                    Err(e) => err(409, e),
                 },
                 Err(r) => r,
             }
