@@ -1,8 +1,8 @@
 """A meeting's link is opened at most once, whatever ticks run together or die.
 
-Code: projects/meeting/bin/cpt-meeting.py `join_meeting`
+Code: projects/meeting/src/join.rs `open`
 Property: over any interleaving of two ticks, each of which may die between any two steps, and a program that may fail to start, the link is opened at most once; and when no tick dies and one of them can start the program, a later tick alone still opens it
-Result: holds in every reachable state. Opening before the mark is made opens it twice, and looking for the mark before making it (two steps instead of O_EXCL) does too
+Result: holds in every reachable state. Opening before the mark is made opens it twice, and looking for the mark before making it (two steps instead of one) does too
 
 A tick that dies after its mark and before the program starts leaves the meeting unopened:
 that is the price of never opening twice, and the person still has the link in the calendar.
@@ -20,7 +20,7 @@ def steps(order, state):
 
         yield go("end")  # it dies here
         if at == "begin":
-            if order == "mark":  # O_CREAT | O_EXCL: looking and making are one step
+            if order == "mark":  # files::create_new_private: looking and making are one step
                 yield go("end") if marked else go("open", marked=True)
             elif order == "look":
                 yield go("end") if marked else go("make")

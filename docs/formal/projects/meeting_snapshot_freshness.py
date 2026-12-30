@@ -1,6 +1,6 @@
 """Meeting orchestration uses only a fresh calendar snapshot and only a live tick acts.
 
-Code: projects/meeting/bin/cpt-meeting.py `read_calendar`, `tick`
+Code: crates/cpt-core/src/recording.rs `fresh`, `Span::widest`; projects/meeting/src/main.rs `one`
 Property: a snapshot is accepted exactly when `now - max_age <= generated_at_unix <= now`; a calendar-rule capture is possible only for a confirmed event inside the rule lead/overrun window on a live tick, while transcription may continue after the end only on a live tick
 Result: holds for all 81 snapshot times in the bounded model and all 14,404 event-clock combinations. Variants with strict freshness bounds, no future check, or no live check each fail
 
