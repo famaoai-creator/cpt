@@ -590,3 +590,29 @@ fn local_and_cli_follow_the_same_store_contract() {
     let t = T::new();
     check(&t.cpt().store("workflow", "company-a"));
 }
+
+#[test]
+fn store_recovers_ordered_backlog_only_for_the_current_tree() {
+    let t = T::new();
+    let c = t.cpt();
+    let store = c.store("workflow", OPERATOR);
+    store.dialect().unwrap();
+    let db = rusqlite::Connection::open(t.state.join("store/workflow/operator.sqlite")).unwrap();
+    let tree = cpt::store::tree_identity(&t.root).unwrap();
+    let before = cpt::audit::verify(&t.root).unwrap().lines;
+    // Persisted cut points either side of marking a delivery attempted.
+    for (owner, id, attempted) in [("other", "foreign", 0), (&*tree, "first", 1), (&*tree, "second", 0)] {
+        let event = json!({"tool":"cpt store","access":"store","allowed":true,"delivery_id":id});
+        db.execute("INSERT INTO cpt_outbox(tree,id,event,attempted) VALUES(?,?,?,?)", rusqlite::params![owner, id, event.to_string(), attempted]).unwrap();
+    }
+    drop(db);
+    for _ in 0..2 {
+        t.cpt().store("workflow", OPERATOR).dialect().unwrap();
+    }
+    let events = cpt::audit::read(&t.root, None, None).unwrap();
+    let delivered = events.iter().filter_map(|row| row["delivery_id"].as_str()).collect::<Vec<_>>();
+    assert_eq!(delivered, ["first", "second"]);
+    assert_eq!(cpt::audit::verify(&t.root).unwrap().lines, before + 2);
+    let db = rusqlite::Connection::open(t.state.join("store/workflow/operator.sqlite")).unwrap();
+    assert_eq!(db.query_row("SELECT group_concat(id) FROM cpt_outbox", [], |r| r.get::<_, String>(0)).unwrap(), "foreign");
+}

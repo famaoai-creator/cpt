@@ -215,6 +215,13 @@ pub fn session_open(root: &std::path::Path, s: &CompartmentId, today: &str) -> R
 pub fn decide(session: Option<&CompartmentId>, access: Access, target: &Resolved, ctx: &Context) -> Decision {
     let mut d = rule(session, access, target, ctx);
     if d.allowed && access == Access::Read {
+        if let Location::Compartment { label, label_dir, root } = &target.location {
+            if matches!(crate::life::fixed_area(label_dir, &target.path), Some((crate::life::OUT | crate::life::SHARE, _))) {
+                if let Err(why) = crate::work::publication::ready(root, &label.compartment) {
+                    return Decision::deny(why);
+                }
+            }
+        }
         d.origin = ctx.origin.clone();
     }
     d

@@ -1,5 +1,6 @@
 """Scripted experiment with real cpt-console and synthetic Queue, cost and audit responses."""
 from copy import deepcopy
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -77,6 +78,28 @@ def experiment(base, model, replies, unit_price):
     result = base / f"{model}.json"
     result.write_text(json.dumps(panel()))
     return load(result)
+
+
+class CostOrdering(unittest.TestCase):
+    def test_same_total_never_suggests_a_lower_cost_route(self):
+        def panel(start, costs):
+            samples = [dict(sample=f"{start+i:064x}", case=f"c{i}", rubric="v1", basis=f"{i:064x}",
+                            grade="correct", outcome="answer", cost=x/100, combined_cost=x/100,
+                            review_linked=False, review_cost=None) for i, x in enumerate(costs)]
+            row = dict(compartment="co", detail=dict(currency="USD", samples=samples))
+            return dict(schema="cpt.panel/1", view=dict(type="table", rows=[row]))
+
+        # The oracle counts cents. The panel stores fractional currency units.
+        for a, b, c, d in product(range(6), repeat=4):
+            result = compare(panel(1, [a, b]), panel(3, [c, d]))
+            expected = (c + d - a - b) / 200
+            self.assertEqual("validate_lower_cost_route_on_holdout" in result["review"],
+                             expected < 0, (a, b, c, d))
+            for field in ("mean_cost_change", "mean_combined_cost_change"):
+                if expected == 0:
+                    self.assertEqual(result[field], 0, (a, b, c, d))
+                else:
+                    self.assertAlmostEqual(result[field], expected, places=14)
 
 
 @unittest.skipUnless(CONSOLE.is_file() and os.name == "posix", "build cpt-console on a POSIX host")

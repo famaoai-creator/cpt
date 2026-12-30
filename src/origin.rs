@@ -145,14 +145,21 @@ pub fn check_disclosure(root: &Path, owner: &CompartmentId) -> Result<(), String
 
 /// Capture bytes before a share filter sees them. The final copy checks their digest again.
 pub fn read_for_share(root: &Path, owner: &CompartmentId, path: &Path) -> Result<Vec<u8>, crate::CptError> {
-    capture_share(root, owner, path, false)
+    capture_share(root, owner, path, false, &crate::label::lock(root, owner.as_str())?)
 }
 
 pub fn read_for_handoff(root: &Path, owner: &CompartmentId, path: &Path) -> Result<Vec<u8>, crate::CptError> {
-    capture_share(root, owner, path, true)
+    capture_share(root, owner, path, true, &crate::label::lock(root, owner.as_str())?)
 }
 
-fn capture_share(root: &Path, owner: &CompartmentId, path: &Path, bounded: bool) -> Result<Vec<u8>, crate::CptError> {
+pub(crate) fn capture_share(
+    root: &Path,
+    owner: &CompartmentId,
+    path: &Path,
+    bounded: bool,
+    _label: &crate::platform::Locked,
+) -> Result<Vec<u8>, crate::CptError> {
+    crate::work::publication::ready(root, owner).map_err(crate::CptError::refused)?;
     let _capture = disclosure_lock(root, owner)?;
     check_disclosure(root, owner).map_err(crate::CptError::refused)?;
     let bytes = if bounded {

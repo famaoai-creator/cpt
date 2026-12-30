@@ -13,6 +13,7 @@
 //! work history too. Works belong to one compartment and are seen only from it.
 
 pub mod input;
+pub(crate) mod publication;
 pub mod transfer;
 use crate::audit;
 use crate::label::CompartmentId;
@@ -536,6 +537,33 @@ pub(crate) fn indexed_artifact_gaps(w: &Work) -> Vec<(usize, String)> {
 
 /// Record the reviewer's result for a check (its output) or a question (the answer).
 pub fn check_result(p: &Place, id: &str, criterion: usize, ok: bool, output: &str, by: &str) -> Result<(), String> {
+    let seen = get(p, id)?;
+    review_result(p, &seen, criterion, ok, output, by)
+}
+
+// A reviewer may spend minutes answering or running a check. Do not hold
+// the lock across that interaction. Bind each write to the displayed delivery.
+fn review_lock(p: &Place, seen: &Work) -> Result<(crate::platform::Locked, Work), String> {
+    let guard = lock_acceptance(p, &seen.id)?;
+    let current = get(p, &seen.id)?;
+    if seen.status != Status::Delivered
+        || current.status != Status::Delivered
+        || seen.compartment != p.compartment
+        || seen.opened_sha256 != current.opened_sha256
+        || seen.delivery_hash.is_none()
+        || current.delivery_hash != seen.delivery_hash
+    {
+        return Err("delivery changed or unavailable; refresh the work before reviewing".into());
+    }
+    Ok((guard, current))
+}
+
+pub fn review_result(p: &Place, seen: &Work, criterion: usize, ok: bool, output: &str, by: &str) -> Result<(), String> {
+    let (_guard, current) = review_lock(p, seen)?;
+    if !matches!(current.criteria.get(criterion), Some(Criterion::Check(_) | Criterion::Ask(_))) {
+        return Err("review requires a check or question".into());
+    }
+    let id = &seen.id;
     let ev = Evidence { ok, sha256: Some(audit::sha256_hex(output.as_bytes())), detail: output.chars().take(2000).collect() };
     append(&p.root, &p.compartment, id, "evidence", by, json!({ "criterion": criterion, "result": ev }))
 }
@@ -569,6 +597,7 @@ fn verify_artifact(p: &Place, work: &Work, criterion: usize, limit: u64) -> Resu
         return Err("an accepted Work artifact criterion is required".into());
     }
     let index = work.criteria[..criterion].iter().filter(|c| matches!(c, Criterion::Artifact(_))).count();
+    publication::ready(&p.root, &p.compartment)?;
     let output = work.out.get(index).ok_or("missing accepted output reference")?;
     let path = output.strip_prefix(p.dir.join(crate::life::OUT)).map_err(|_| "artifact is outside accepted outputs")?;
     let (hash, _) = fingerprint_with_limit(output, limit)?;
@@ -592,8 +621,17 @@ pub fn verdict(p: &Place, id: &str, v: Verdict, note: &str, by: &str) -> Result<
     verdict_locked(p, id, v, note, by, &acceptance)
 }
 
+pub fn review_verdict(p: &Place, seen: &Work, v: Verdict, note: &str, by: &str) -> Result<Vec<PathBuf>, String> {
+    let (guard, current) = review_lock(p, seen)?;
+    verdict_current(p, current, v, note, by, &guard)
+}
+
 pub(crate) fn verdict_locked(p: &Place, id: &str, v: Verdict, note: &str, by: &str, _acceptance: &crate::platform::Locked) -> Result<Vec<PathBuf>, String> {
-    let w = get(p, id)?;
+    verdict_current(p, get(p, id)?, v, note, by, _acceptance)
+}
+
+fn verdict_current(p: &Place, w: Work, v: Verdict, note: &str, by: &str, _acceptance: &crate::platform::Locked) -> Result<Vec<PathBuf>, String> {
+    let id = &w.id;
     if w.status != Status::Delivered {
         return Err(format!("{id} is {:?}; only delivered work gets a verdict", w.status).to_lowercase());
     }
@@ -605,22 +643,12 @@ pub(crate) fn verdict_locked(p: &Place, id: &str, v: Verdict, note: &str, by: &s
         }
     }
     let mut row = json!({ "verdict": v, "note": note });
-    let mut out = Vec::new();
     if v == Verdict::Accept {
         if let Some(state) = input::observe(p, &w) {
             row["input_state"] = json!(state);
         }
-        for (i, c) in w.criteria.iter().enumerate() {
-            if let Criterion::Artifact(path) = c {
-                // The bytes the gaps were checked on: a write since is not accepted with them.
-                let reviewed = w.evidence.get(&i).and_then(|e| e.sha256.as_deref());
-                out.push(crate::life::promote(&p.root, &p.dir, &p.compartment, path, by, reviewed)?);
-            }
-        }
     }
-    row["out"] = json!(out);
-    append(&p.root, &p.compartment, id, "verdict", by, row)?;
-    Ok(out)
+    publication::verdict(p, &w, v, by, row)
 }
 
 /// Take back an accepted work: its results leave `out/` (and the copies shared from
@@ -635,6 +663,8 @@ pub fn retract(p: &Place, id: &str, reason: &str, by: &str) -> Result<Vec<PathBu
     if reason.trim().is_empty() {
         return Err("give a reason".into());
     }
+    let _label = crate::label::lock(&p.root, p.compartment.as_str())?;
+    publication::start_retract(p, &w)?;
     let keep = p.dir.join(crate::life::WORK).join("retracted").join(id);
     let mut moved = Vec::new();
     for (slot, o) in w.out.iter().enumerate() {
@@ -676,6 +706,7 @@ pub fn retract(p: &Place, id: &str, reason: &str, by: &str) -> Result<Vec<PathBu
         }
     }
     append(&p.root, &p.compartment, id, "retract", by, json!({ "note": reason, "moved": moved }))?;
+    publication::finish(p);
     Ok(moved)
 }
 

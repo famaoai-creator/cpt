@@ -588,8 +588,14 @@ pub fn answer(root: &Path, state: &Path, config: &Path, id: &str, word: &str, no
         Err(e) => {
             // Not done: the question waits again.
             locked(state, |s| {
-                if let Some(x) = s.questions.iter_mut().find(|x| x.id == id) {
-                    x.state = State::Open;
+                // Sync may already have reissued the pending decision while
+                // its first claimant was outside the lock. Keep the newer id.
+                if let Some(i) = s.questions.iter().position(|x| x.id == id && x.in_tree(&tree)) {
+                    let replaced = s.questions[i + 1..]
+                        .iter()
+                        .any(|next| next.in_tree(&tree) && next.kind == Kind::Decide && next.compartment == q.compartment && next.subject == q.subject);
+                    let x = &mut s.questions[i];
+                    x.state = if replaced { State::Closed } else { State::Open };
                     x.answer = None;
                 }
                 Ok(())

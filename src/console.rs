@@ -19,6 +19,37 @@ use std::path::{Path, PathBuf};
 
 pub const ENV: &str = "CPT_CONSOLE_GRANT";
 const DIR: &str = "console-grants";
+const MAX_RECORD: u64 = 64 * 1024;
+
+fn grant_id(id: &str) -> bool {
+    id.strip_prefix("g-").is_some_and(|suffix| !suffix.is_empty() && suffix.bytes().all(|c| c.is_ascii_hexdigit())) && cpt_client::name::id_ok(id)
+}
+
+// The configured state root may itself be a link. Below it only ordinary
+// records named for their own grant are eligible, including during cleanup.
+fn load(state: &Path, id: &str) -> Option<Grant> {
+    if !grant_id(id) {
+        return None;
+    }
+    let p = path(state, id);
+    if !std::fs::symlink_metadata(&p).ok()?.is_file() {
+        return None;
+    }
+    let bytes = crate::access::read_judged(&p, MAX_RECORD).ok()?;
+    let g: Grant = serde_json::from_slice(&bytes).ok()?;
+    (g.id == id
+        && crate::platform::valid_record_pid(g.pid)
+        && cpt_client::is_sha256(&g.sha256)
+        && g.root.is_absolute()
+        && g.expires > g.created
+        && g.expires - g.created <= MAX_HOURS * 3600)
+        .then_some(g)
+}
+
+fn current_process(g: &Grant) -> bool {
+    crate::life::alive(g.pid) && (g.pid_started.is_none() || crate::life::process_started(g.pid) == g.pid_started)
+}
+
 /// The longest a grant may last (hours).
 pub const MAX_HOURS: u64 = 24;
 
@@ -68,27 +99,50 @@ pub fn grant(root: &Path, state: &Path, pid: u32, hours: u64, by: &str) -> Resul
         expires: t + hours * 3600,
     };
     let dir = state.join(DIR);
-    crate::platform::create_private_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    crate::platform::create_private_dir(&dir).and_then(|()| crate::platform::check_record_dir(&dir)).map_err(|e| format!("{}: {e}", dir.display()))?;
     let p = path(state, &id);
-    cpt_client::files::create_new_private(&p, serde_json::to_string_pretty(&g).map_err(|e| e.to_string())?.as_bytes())
-        .map_err(|e| format!("{}: {e}", p.display()))?;
-    crate::audit::append(
+    let bytes = serde_json::to_vec_pretty(&g).map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_RECORD {
+        return Err("console grant exceeds 64 KiB".into());
+    }
+    cpt_client::files::create_new_private(&p, &bytes).map_err(|e| format!("{}: {e}", p.display()))?;
+    if let Err(e) = crate::audit::append(
         &root,
         &json!({ "tool": "cpt console", "access": "person", "event": "console-grant", "grant": id, "pid": pid, "by": by, "hours": hours, "allowed": true }),
-    )?;
+    ) {
+        // Never return a token when the audit failed. Only undo this issuance.
+        if let Err(cleanup) = std::fs::remove_file(&p) {
+            if cleanup.kind() != std::io::ErrorKind::NotFound {
+                return Err(format!("{e}; cannot remove unissued console grant {id}: {cleanup}"));
+            }
+        }
+        return Err(e.to_string());
+    }
     Ok((g, format!("{id}.{secret}")))
 }
 
 /// End grant `id` (the console ends, or the person ends it).
 pub fn revoke(root: Option<&Path>, state: &Path, id: &str, by: &str) -> Result<bool, String> {
-    if !id.starts_with("g-") || !id[2..].chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!("{id:?} is not a grant"));
+    if !grant_id(id) {
+        return Err("the supplied identifier is not a grant".into());
     }
+    if let Err(e) = crate::platform::check_record_dir(&state.join(DIR)) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return Ok(false);
+        }
+        return Err(format!("cannot access console grants: {e}"));
+    }
+    // Concurrent removals can both report success on some filesystems.
+    // Serialize just the removal so only one caller records the revocation.
+    let guard = crate::platform::lock_file(&state.join("console-revoke.lock"))?;
     let p = path(state, id);
-    if !p.is_file() {
-        return Ok(false);
+    if let Err(e) = std::fs::remove_file(&p) {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            return Ok(false);
+        }
+        return Err(format!("{}: {e}", p.display()));
     }
-    std::fs::remove_file(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+    drop(guard);
     if let Some(r) = root {
         crate::audit::append(r, &json!({ "tool": "cpt console", "access": "person", "event": "console-revoke", "grant": id, "by": by, "allowed": true }))?;
     }
@@ -98,15 +152,19 @@ pub fn revoke(root: Option<&Path>, state: &Path, id: &str, by: &str) -> Result<b
 /// The grants there are (expired ones are removed).
 pub fn list(state: &Path) -> Vec<Grant> {
     let mut out = Vec::new();
-    let Ok(rd) = std::fs::read_dir(state.join(DIR)) else { return out };
+    let Ok(state) = state.canonicalize() else { return out };
+    let dir = state.join(DIR);
+    let Ok(rd) = crate::platform::check_record_dir(&dir).and_then(|()| std::fs::read_dir(&dir)) else { return out };
     let t = now();
     for e in rd.flatten() {
-        let Ok(g) = std::fs::read_to_string(e.path()).map_err(|_| ()).and_then(|s| serde_json::from_str::<Grant>(&s).map_err(|_| ())) else { continue };
-        if g.expires <= t || !crate::life::alive(g.pid) {
+        let name = e.file_name();
+        let Some(id) = name.to_str().and_then(|s| s.strip_suffix(".json")) else { continue };
+        let Some(g) = load(&state, id) else { continue };
+        if g.expires <= t || crate::platform::pid_definitely_gone(g.pid) {
             let _ = std::fs::remove_file(e.path());
-            continue;
+        } else if g.created <= t && current_process(&g) {
+            out.push(g);
         }
-        out.push(g);
     }
     out.sort_by_key(|g| g.created);
     out
@@ -117,18 +175,14 @@ pub fn list(state: &Path) -> Vec<Grant> {
 pub fn held(state: &Path, root: Option<&Path>) -> Option<Grant> {
     let v = std::env::var(ENV).ok()?;
     let (id, secret) = v.split_once('.')?;
-    if !id.starts_with("g-") || !id[2..].chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let g: Grant = serde_json::from_str(&std::fs::read_to_string(path(state, id)).ok()?).ok()?;
+    crate::platform::check_record_dir(&state.join(DIR)).ok()?;
+    let g = load(&state.canonicalize().ok()?, id)?;
     let given = crate::audit::sha256_hex(secret.as_bytes());
     if !cpt_client::same_bytes(&given, &g.sha256) {
         return None;
     }
-    if g.expires <= now() || !crate::life::alive(g.pid) {
-        return None;
-    }
-    if g.pid_started.is_some() && crate::life::process_started(g.pid) != g.pid_started {
+    let t = now();
+    if t < g.created || t >= g.expires || !current_process(&g) {
         return None;
     }
     // The console runs cpt itself: it is this process's parent.

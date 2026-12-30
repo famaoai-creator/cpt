@@ -113,6 +113,7 @@ pub fn out_digest(dir: &Path) -> Result<String, String> {
 /// What a bundle of compartment `c` to its place `to` would hold now. `filters`: the
 /// operator's folder and cpt's state, when the filters' `send` stage is to look.
 pub fn plan(root: &Path, filters: Option<(&Path, &Path)>, c: &CompartmentId, to: &str) -> Result<Plan, crate::CptError> {
+    crate::work::publication::ready(root, c)?;
     let dir = crate::life::folder_of(root, c)?;
     let label = crate::life::read_label(&dir)?;
     let dest = label.handover.get(to).ok_or_else(|| {
@@ -227,6 +228,7 @@ pub struct Packed {
 /// be as planned. Holds the compartment's label lock, so a close waits for it.
 pub fn pack(root: &Path, p: &Plan, by: &str) -> Result<Packed, crate::CptError> {
     let _lock = crate::label::lock(root, p.compartment.as_str())?;
+    crate::work::publication::ready(root, &p.compartment)?;
     let dir = crate::life::folder_of(root, &p.compartment)?;
     let label = crate::life::read_label(&dir)?;
     if label.status != crate::label::Status::Active || label.handover.get(&p.to).map(|d| &d.path) != Some(&p.path) {

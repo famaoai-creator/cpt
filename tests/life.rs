@@ -434,3 +434,81 @@ fn a_delivery_waits_while_a_verdict_holds_the_work_and_an_accepted_work_is_not_d
 
 #[path = "support/hook.rs"]
 mod test_hook;
+
+#[cfg(unix)]
+#[test]
+fn a_link_cannot_stand_in_for_a_launch_marker() {
+    let t = T::new();
+    let pid = std::process::id();
+    life::record_active_launch(&t.state, &t.root, "r1", pid, None).unwrap();
+    let marker = t.state.join("active-launches/r1.json");
+    let saved = t.state.join("saved");
+    fs::rename(&marker, &saved).unwrap();
+    std::os::unix::fs::symlink(saved, &marker).unwrap();
+    assert!(life::active_launch_pids(&t.state).is_err());
+    assert!(marker.is_symlink());
+}
+
+#[test]
+fn a_damaged_launch_is_not_mistaken_for_a_finished_session() {
+    let t = T::new();
+    let pid = std::process::id();
+    life::record_active_launch(&t.state, &t.root, "r1", pid, None).unwrap();
+    let marker = t.state.join("active-launches/r1.json");
+    let valid: serde_json::Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+    for (name, value) in [
+        ("pid", json!(0)),
+        ("run", json!("r2")),
+        ("pid_started", json!(42)),
+        ("pid_started", json!("")),
+        #[cfg(unix)]
+        ("pid", json!(u32::MAX)),
+    ] {
+        let mut bad = valid.clone();
+        bad[name] = value;
+        fs::write(&marker, bad.to_string()).unwrap();
+        assert!(life::active_launch_pids(&t.state).is_err(), "{name}");
+        assert!(marker.is_file(), "damaged evidence must survive cleanup");
+    }
+    fs::write(&marker, valid.to_string()).unwrap();
+    assert_eq!(life::active_launch_pids(&t.state).unwrap(), [pid]);
+    life::clear_active_launch(&t.state, "r1");
+    life::record_active_launch(&t.state, &t.root, "MixedCase", pid, None).unwrap();
+    assert_eq!(life::active_launch_pids(&t.state).unwrap(), [pid]);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_linked_launch_directory_is_not_proof_of_no_sessions() {
+    let t = T::new();
+    fs::create_dir_all(&t.state).unwrap();
+    let elsewhere = t.state.join("empty");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, t.state.join("active-launches")).unwrap();
+    assert!(life::active_launch_pids(&t.state).is_err());
+    assert!(life::record_active_launch(&t.state, &t.root, "r1", std::process::id(), None).is_err());
+    assert_eq!(fs::read_dir(elsewhere).unwrap().count(), 0);
+}
+
+#[test]
+fn a_repeated_delivery_restores_the_source_restriction_after_release() {
+    let t = T::new();
+    let source = "company-b/work/retry.md";
+    t.w("company-a/share/company-b/source.md", "source");
+    assert!(t.tool("company-b", "read-a", "Read", "company-a/share/company-b/source.md").is_none());
+    assert!(t.tool("company-b", "read-a", "Write", source).is_none());
+    t.w(source, "reviewed text");
+    let dest = accept(&t, "company-b", source).pop().unwrap();
+    let a = T::id("company-a");
+    let b = T::id("company-b");
+    let c = T::id("company-c");
+    let tags = origin::of_path(&t.root, &dest).unwrap();
+    assert_eq!(tags.len(), 1);
+    origin::release(&t.root, &dest, &b, "person:t", "reviewed").unwrap();
+    assert!(origin::of_path(&t.root, &dest).unwrap().is_empty());
+    assert_eq!(accept(&t, "company-b", source), std::slice::from_ref(&dest));
+    assert_eq!(origin::of_path(&t.root, &dest).unwrap(), tags);
+    assert!(life::share(&dest, &c, &t.root, "person:t", None).is_err());
+    let returned = life::share(&dest, &a, &t.root, "person:t", None).unwrap();
+    assert_eq!(origin::of_path(&t.root, &returned).unwrap(), tags);
+}

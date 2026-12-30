@@ -156,6 +156,11 @@ jobs:
           python3 -B -m unittest discover -s kits/compliance-evidence/tests -v
           python3 -B -m unittest discover -s kits/decision-conformance/tests -v
 
+      - name: Detect regressions in selected core guards
+        if: runner.os == 'Linux'
+        timeout-minutes: 20
+        run: python3 -B eval/core_mutations.py
+
       # Some integration fixtures require Unix shell scripts and filesystem APIs.
       - name: Clippy (Windows)
         if: runner.os == 'Windows'
@@ -278,6 +283,9 @@ jobs:
 
       - name: Check every model
         run: '"$RUNNER_TEMP/formal/bin/python" docs/formal/check_all.py --require-all'
+
+      - name: Summarize core transition and recovery coverage
+        run: python3 -B eval/core_quality.py
 
   advisories:
     # Known vulnerabilities of the dependencies Cargo.lock pins (the RustSec advisory

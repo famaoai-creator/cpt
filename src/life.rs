@@ -333,6 +333,21 @@ pub fn start(root: &Path, id: &CompartmentId, run: &str, llm: &str, pid: u32) ->
 }
 
 const ACTIVE_LAUNCHES_DIR: &str = "active-launches";
+const MAX_LAUNCH_RECORD: u64 = 65_536;
+
+#[derive(serde::Deserialize)]
+struct ActiveLaunch {
+    run: String,
+    pid: u32,
+    pid_started: Option<String>,
+}
+
+fn validate_launch_process(pid: u32, started: Option<&str>) -> Result<(), String> {
+    if !crate::platform::valid_record_pid(pid) || started.is_some_and(|s| s.trim().is_empty()) {
+        return Err("invalid active launch process".into());
+    }
+    Ok(())
+}
 
 fn active_launch_file(state: &Path, run: &str) -> Option<PathBuf> {
     if !cpt_client::name::id_ok(run) {
@@ -347,17 +362,22 @@ fn active_launch_file(state: &Path, run: &str) -> Option<PathBuf> {
 }
 
 pub fn record_active_launch(state: &Path, root: &Path, run: &str, pid: u32, pid_started: Option<&str>) -> Result<(), String> {
-    let Some(file) = active_launch_file(state, run) else { return Ok(()) };
-    if let Some(dir) = file.parent() {
-        crate::platform::create_private_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let file = active_launch_file(state, run).ok_or("invalid active launch id")?;
+    validate_launch_process(pid, pid_started)?;
+    let dir = state.join(ACTIVE_LAUNCHES_DIR);
+    crate::platform::create_private_dir(&dir).and_then(|()| crate::platform::check_record_dir(&dir)).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let body = json!({ "run": run, "pid": pid, "pid_started": pid_started, "root": root }).to_string();
+    if body.len() as u64 > MAX_LAUNCH_RECORD {
+        return Err("active launch record exceeds 64 KiB".into());
     }
-    let body = json!({ "run": run, "pid": pid, "pid_started": pid_started, "root": root });
-    cpt_client::files::replace_private(&file, body.to_string().as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
+    cpt_client::files::replace_private(&file, body.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))
 }
 
 pub fn clear_active_launch(state: &Path, run: &str) {
     if let Some(file) = active_launch_file(state, run) {
-        let _ = fs::remove_file(file);
+        if crate::platform::check_record_dir(&state.join(ACTIVE_LAUNCHES_DIR)).is_ok() {
+            let _ = fs::remove_file(file);
+        }
     }
 }
 
@@ -365,11 +385,12 @@ pub fn clear_active_launch(state: &Path, run: &str) {
 /// failing closed on unreadable or malformed marker files.
 pub fn active_launch_pids(state: &Path) -> Result<Vec<u32>, String> {
     let dir = state.join(ACTIVE_LAUNCHES_DIR);
-    let rd = match fs::read_dir(&dir) {
-        Ok(rd) => rd,
+    let rd = match crate::platform::check_record_dir(&dir) {
+        Ok(()) => fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{}: {e}", dir.display())),
     };
+    let canonical = state.canonicalize().map_err(|e| format!("{}: {e}", state.display()))?.join(ACTIVE_LAUNCHES_DIR);
     let mut pids = Vec::new();
     for entry in rd {
         let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -378,12 +399,18 @@ pub fn active_launch_pids(state: &Path) -> Result<Vec<u32>, String> {
         if !name.ends_with(".json") {
             continue;
         }
-        let path = entry.path();
-        let text = cpt_client::files::read_text_at_most(&path, 65_536).map_err(|e| format!("{}: {e}", path.display()))?;
-        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-        let pid = v["pid"].as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| format!("{}: missing pid", path.display()))?;
-        let pid_started = v["pid_started"].as_str();
-        if crate::platform::pid_definitely_gone(pid) || !same_process(pid_started, || process_started(pid)) {
+        let path = canonical.join(entry.file_name());
+        if !entry.file_type().map_err(|e| format!("{}: {e}", path.display()))?.is_file() {
+            return Err(format!("{}: expected an ordinary launch record", path.display()));
+        }
+        let bytes = crate::access::read_judged(&path, MAX_LAUNCH_RECORD).map_err(|e| format!("cannot read active launch record: {e}"))?;
+        let marker: ActiveLaunch = serde_json::from_slice(&bytes).map_err(|_| format!("{}: invalid launch record", path.display()))?;
+        if active_launch_file(state, &marker.run).as_deref() != Some(entry.path().as_path()) {
+            return Err(format!("{}: launch id does not match filename", path.display()));
+        }
+        let pid = marker.pid;
+        validate_launch_process(pid, marker.pid_started.as_deref()).map_err(|e| format!("{}: {e}", path.display()))?;
+        if crate::platform::pid_definitely_gone(pid) || !same_process(marker.pid_started.as_deref(), || process_started(pid)) {
             let _ = fs::remove_file(&path);
             continue;
         }
@@ -916,22 +943,26 @@ pub fn tidy(root: &Path, state_dir: &Path, days: i64) -> Result<usize, String> {
 
 // ---- results ---------------------------------------------------------------------------
 
-/// Where `bytes` goes: the latest of `dest`, `name.v2.ext`, `name.v3.ext`... when it holds
+/// Where the reviewed content goes: the latest of `dest`, `name.v2.ext`, `name.v3.ext`... when it holds
 /// the same content (nothing to write), otherwise the next free version.
-fn version_for(dest: &Path, bytes: &[u8]) -> (PathBuf, bool) {
+pub(crate) fn version_for(dest: &Path, hash: &str, planned: &std::collections::BTreeMap<PathBuf, String>) -> Result<(PathBuf, bool), String> {
     let stem = dest.file_stem().and_then(|s| s.to_str()).unwrap_or("result").to_owned();
     let ext = dest.extension().and_then(|s| s.to_str()).map(|e| format!(".{e}")).unwrap_or_default();
     let nth = |n: u32| if n == 1 { dest.to_path_buf() } else { dest.with_file_name(format!("{stem}.v{n}{ext}")) };
     let mut n = 1;
-    while nth(n + 1).exists() {
+    let exists = |p: &Path| -> Result<bool, String> { Ok(planned.contains_key(p) || p.try_exists().map_err(cpt_client::files::failed("inspect", p))?) };
+    while exists(&nth(n + 1))? {
         n += 1;
     }
     let latest = nth(n);
-    match fs::read(&latest) {
-        Ok(b) if b == bytes => (latest, false),
-        Ok(_) => (nth(n + 1), true),
-        Err(_) => (latest, true),
+    if !exists(&latest)? {
+        return Ok((latest, true));
     }
+    let same = match planned.get(&latest) {
+        Some(h) => h == hash,
+        None => crate::work::fingerprint_artifact(&latest)?.0 == hash,
+    };
+    Ok(if same { (latest, false) } else { (nth(n + 1), true) })
 }
 
 /// Copy `src` to `dest` (or its next version) and record the write with `tags`. `expect`:
@@ -951,20 +982,36 @@ fn place(
     if expect.is_some_and(|h| h != audit::sha256_hex(&bytes)) {
         return Err(format!("{} changed since its evidence was recorded: nothing is copied; record its evidence again", src.display()));
     }
-    let (dest, new) = version_for(dest, &bytes);
+    let (dest, new) = version_for(dest, &audit::sha256_hex(&bytes), &Default::default())?;
+    if new {
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+        }
+    }
+    reserve_origin(root, compartment, &dest, tags, by)?;
     if !new {
         return Ok(dest);
     }
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
-    }
-    fs::write(&dest, &bytes).map_err(|e| format!("cannot write {}: {e}", dest.display()))?;
+    cpt_client::files::create_new(&dest, &bytes).map_err(cpt_client::files::failed("write", &dest))?;
     event(
         root,
         json!({ "tool": tool, "access": "write", "path": dest, "compartment": compartment, "from": src,
                 "content_sha256": audit::sha256_hex(&bytes), "derived_from": tags, "by": by }),
     )?;
     Ok(dest)
+}
+
+// As in restore, persist provenance before exposing the copy. A failed write
+// may leave a conservative tag. Equal bytes can have acquired new origins.
+fn reserve_origin(root: &Path, compartment: &CompartmentId, dest: &Path, tags: &Origin, by: &str) -> Result<(), String> {
+    if tags.is_empty() || tags.is_subset(&origin::of_path(root, dest)?) {
+        return Ok(());
+    }
+    event(
+        root,
+        json!({"tool":"cpt origin","access":"write","event":"origin-reserved",
+        "compartment":compartment,"files":[dest],"derived_from":tags,"by":by}),
+    )
 }
 
 /// Move a file within a compartment, keeping its tags (they follow the path in the log).
@@ -976,20 +1023,49 @@ pub fn move_tagged(root: &Path, compartment: &CompartmentId, src: &Path, dest: &
     Ok(to)
 }
 
-/// Copy an accepted artifact into `out/`, keeping its path below `work/` (or below the
-/// compartment) and its tags. A different result under the same name becomes a new version.
-/// `expect`: the sha256 the acceptance was about (its evidence): the copy is those bytes, or none.
-pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path, by: &str, expect: Option<&str>) -> Result<PathBuf, String> {
+pub(crate) fn output_path(dir: &Path, src: &Path) -> Result<Option<PathBuf>, String> {
     if fixed_area(dir, src).is_some_and(|a| a.0 == OUT) {
-        return Ok(src.to_path_buf());
+        return Ok(None);
     }
-    let rel =
-        src.strip_prefix(dir.join(WORK)).or_else(|_| src.strip_prefix(dir)).map_err(|_| format!("{} is outside compartment '{compartment}'", src.display()))?;
-    let tags = origin::of_path(root, src)?;
-    // Under the label's lock: a close that has just found out/ handed over (see
-    // crate::handover::handed_over) deletes nothing that lands meanwhile.
+    let rel = src.strip_prefix(dir.join(WORK)).or_else(|_| src.strip_prefix(dir)).map_err(|_| format!("{} is outside compartment", src.display()))?;
+    Ok(Some(dir.join(OUT).join(rel)))
+}
+
+// Caller holds the label lock from version selection through the verdict.
+pub(crate) fn publish(p: &crate::work::Place, src: &Path, dest: &Path, sha: &str, new: bool, by: &str) -> Result<(), String> {
+    let bytes = crate::work::read_artifact(src)?;
+    if audit::sha256_hex(&bytes) != sha {
+        return Err(format!("{} changed since its evidence was recorded: record its evidence again", src.display()));
+    }
+    let tags = origin::of_path(&p.root, src)?;
+    reserve_origin(&p.root, &p.compartment, dest, &tags, by)?;
+    if !new {
+        if crate::work::fingerprint_artifact(dest)?.0 != sha {
+            return Err("reused result changed".into());
+        }
+        return Ok(());
+    }
+    crate::platform::write_work_file(&p.root, &p.dir.join(OUT), dest, &bytes, false).map_err(cpt_client::files::failed("publish", dest))?;
+    event(
+        &p.root,
+        json!({"tool":"cpt work accept","access":"write","path":dest,"compartment":p.compartment,"from":src,
+        "content_sha256":sha,"derived_from":tags,"by":by}),
+    )
+}
+
+/// Copy a single result under the same publication lock as batch acceptance.
+pub fn promote(root: &Path, dir: &Path, compartment: &CompartmentId, src: &Path, by: &str, expect: Option<&str>) -> Result<PathBuf, String> {
     let _lock = crate::label::lock(root, compartment.as_str())?;
-    place(root, compartment, src, &dir.join(OUT).join(rel), &tags, "cpt work accept", by, expect)
+    crate::work::publication::ready(root, compartment)?;
+    let Some(base) = output_path(dir, src)? else { return Ok(src.to_owned()) };
+    let sha = match expect {
+        Some(h) => h.to_owned(),
+        None => crate::work::fingerprint_artifact(src)?.0,
+    };
+    let (dest, new) = version_for(&base, &sha, &Default::default())?;
+    let p = crate::work::Place { root: root.into(), dir: dir.into(), compartment: compartment.clone() };
+    publish(&p, src, &dest, &sha, new, by)?;
+    Ok(dest)
 }
 
 /// Show an accepted result to compartment `to`: copy it from `out/` to `share/<to>/`.
@@ -1013,6 +1089,7 @@ pub(crate) fn share_as(
     let Location::Compartment { label, label_dir, root } = &r.location else {
         return Err(crate::CptError::not_found(format!("{} is in no compartment", r.path.display())));
     };
+    let _label = crate::label::lock(root, label.compartment.as_str())?;
     if fixed_area(label_dir, &r.path).is_none_or(|a| a.0 != OUT) || !r.path.is_file() {
         return Err(format!("only accepted results are shared: {} is not a file in out/", r.path.display()).into());
     }
@@ -1022,11 +1099,7 @@ pub(crate) fn share_as(
     let to_dir = folder_of(root, to)?;
     let to_label = read_label(&to_dir)?;
     crate::expiry::allows_now(root, &to_label, crate::expiry::Use::Any).map_err(|why| format!("compartment '{to}' is not active: {why}"))?;
-    let bytes = if handoff.is_some() {
-        origin::read_for_handoff(root, &label.compartment, &r.path)?
-    } else {
-        origin::read_for_share(root, &label.compartment, &r.path)?
-    };
+    let bytes = origin::capture_share(root, &label.compartment, &r.path, handoff.is_some(), &_label)?;
     let hash = audit::sha256_hex(&bytes);
     let tags = origin::of_content(root, &r.path, &hash)?;
     let foreign: Vec<String> = tags.iter().filter(|s| &s.owner != to).map(|s| format!("{} ({})", s.owner, s.agreement)).collect();
@@ -1053,6 +1126,7 @@ pub(crate) fn share_as(
             return Err("handoff destination changed".into());
         }
         fs::create_dir_all(&folder).map_err(|_| "cannot prepare handoff folder")?;
+        reserve_origin(root, &label.compartment, &dest, &tags, by)?;
         if let Err(e) = cpt_client::files::create_new_private(&dest, &bytes) {
             if e.kind() != std::io::ErrorKind::AlreadyExists
                 || !crate::work::fingerprint_with_limit(&dest, crate::filter::MAX_CONTENT as u64).is_ok_and(|(h, _)| h == hash)
