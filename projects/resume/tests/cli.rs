@@ -51,9 +51,7 @@ impl Tree {
         for (k, v) in extra_env {
             cmd.env(k, v);
         }
-        if stdin_bytes.is_some() {
-            cmd.stdin(Stdio::piped());
-        }
+        cmd.stdin(if stdin_bytes.is_some() { Stdio::piped() } else { Stdio::null() });
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().unwrap();
         if let Some(bytes) = stdin_bytes {
@@ -62,6 +60,20 @@ impl Tree {
         }
         let out = child.wait_with_output().unwrap();
         (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap())
+    }
+
+    // Only the operator has a terminal. The extension and its children
+    // must never inherit the developer's terminal when running locally.
+    fn operator(&self, args: &[&str]) {
+        let (code, out, err) = self.run(&self.bin, &self.comp_dir(), args, &[], None);
+        assert_eq!(code, Some(1), "noninteractive {args:?}: {out}{err}");
+        assert!(err.contains("people_only"), "unexpected refusal: {out}{err}");
+
+        let wrapper = "import pty, subprocess, sys; master, terminal = pty.openpty(); sys.exit(subprocess.call(sys.argv[1:], stdin=terminal, timeout=30))";
+        let mut command = vec!["-c", wrapper, self.bin.to_str().unwrap()];
+        command.extend_from_slice(args);
+        let (code, out, err) = self.run(Path::new("python3"), &self.comp_dir(), &command, &[], None);
+        assert_eq!(code, Some(0), "operator {args:?}: {out}{err}");
     }
 
     fn resume(&self, cwd: &Path, args: &[&str]) -> Value {
@@ -140,8 +152,7 @@ fn wait_queue_resumes_after_operator_answers_and_records_source() {
     assert_eq!(t1["waiting"], 1);
     assert!(t1["dispatched"].as_array().unwrap().is_empty());
 
-    let (code, out, err) = t.run(&t.bin, &t.comp_dir(), &["queue", "answer", &qid, "更新日は4月1日"], &[], None);
-    assert_eq!(code, Some(0), "queue answer failed: {out}{err}");
+    t.operator(&["queue", "answer", &qid, "更新日は4月1日"]);
 
     let t2 = t.resume(&t.base.join("tree"), &["tick"]);
     assert_eq!(t2["dispatched"].as_array().unwrap().len(), 1, "{t2}");
@@ -244,8 +255,7 @@ fn wait_work_accepted_triggers_follow_up_work() {
     let t1 = t.resume(&t.base.join("tree"), &["tick"]);
     assert_eq!(t1["waiting"], 1, "{t1}");
 
-    let (code, aout, aerr) = t.run(&t.bin, &t.comp_dir(), &["work", "review", &w1, "--answer", "0=yes", "--verdict", "accept"], &[], None);
-    assert_eq!(code, Some(0), "accept failed: {aout}{aerr}");
+    t.operator(&["work", "review", &w1, "--answer", "0=yes", "--verdict", "accept"]);
 
     let t2 = t.resume(&t.base.join("tree"), &["tick"]);
     assert_eq!(t2["dispatched"].as_array().unwrap().len(), 1, "{t2}");
