@@ -3,7 +3,7 @@
 //! [`cpt_services::uses::resolve`].
 
 use crate::store::{all_registered, Registered};
-use cpt_services::uses::{self, Answer, Need, Registration, State};
+use cpt_services::uses::{self, Answer, Need, Registration, State, Use};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -139,4 +139,85 @@ pub fn check(root: Option<&Path>, config: &Path, state: &Path) -> Result<Checked
         }
     }
     Ok(out)
+}
+
+/// The uses `wanted` (a kit's `[uses]`) in compartment `c`, for the programs registered as
+/// `ext`: each as [`resolve`] answers it, whether or not the person wrote it in `ext/<ext>.toml`
+/// yet. Shown only: what lets the programs is that file, which the person writes and accepts.
+pub struct Wanted {
+    pub items: Vec<Value>,
+    /// What `ext/<ext>.toml` does not say yet, as the TOML to add to it.
+    pub text: Option<String>,
+}
+
+pub fn wanted(config: &Path, state: &Path, ext: &str, wanted: &BTreeMap<String, Use>, c: &crate::CompartmentId) -> Result<Wanted, String> {
+    let all = all_registered(config)?;
+    let regs = registrations(&all, |r| accepted(state, r));
+    let own = regs.iter().find(|r| r.name == ext);
+    let unwritten = |e: toml::ser::Error| format!("cannot write [cpt.uses] of ext/{ext}.toml: {e}");
+    let here = [c.to_string()];
+    let none = BTreeMap::new();
+    // As it would be once the person wrote and accepted it.
+    let once = Registration { name: ext, scopes: &here, accepted: true, provides: &none, uses: wanted };
+    let mut items = Vec::new();
+    let mut add = toml::Table::new();
+    for (name, u) in wanted {
+        let declared = own.filter(|r| r.uses.contains_key(name));
+        let other = declared.map(|r| &r.uses[name].contract).filter(|x| **x != u.contract);
+        let mut item = match declared.filter(|_| other.is_none()) {
+            Some(own) => {
+                let mut answer = uses::resolve(&regs, own, name, c.as_str(), pinned);
+                answer.run = None;
+                let mut item = json!(answer);
+                item["fix"] = json!(fix(&answer, u, ext, c.as_str()));
+                item
+            }
+            None => {
+                let then = uses::resolve(&regs, &once, name, c.as_str(), pinned);
+                let mut steps = vec![match other {
+                    Some(other) => format!("ext/{ext}.toml uses {other} as {name}: change it to {}", u.contract),
+                    None => format!("add [cpt.uses.{name}] to ext/{ext}.toml"),
+                }];
+                steps.extend(fix(&then, u, ext, c.as_str()));
+                steps.push("then cpt ext accept".into());
+                json!({ "state": State::NotDeclared, "once_declared": then.state, "fix": steps.join("; ") })
+            }
+        };
+        if declared.is_none() {
+            let mut entry = toml::Table::from_iter([
+                ("contract".to_owned(), toml::Value::from(u.contract.as_str())),
+                ("need".to_owned(), toml::Value::try_from(u.need).map_err(unwritten)?),
+            ]);
+            entry.extend(u.why.as_deref().map(|w| ("why".to_owned(), toml::Value::from(w))));
+            add.insert(name.clone(), entry.into());
+        }
+        // The kit's own words, also where the person's file has others.
+        item["use"] = json!(name);
+        item["contract"] = json!(u.contract);
+        item["need"] = json!(u.need);
+        item["why"] = json!(u.why);
+        items.push(item);
+    }
+    let text = (!add.is_empty()).then(|| {
+        let mut cpt = toml::Table::from_iter([("uses".to_owned(), toml::Value::Table(add))]);
+        if own.is_none() {
+            cpt.insert("scopes".into(), vec![c.to_string()].into());
+        }
+        toml::to_string(&toml::Table::from_iter([("cpt".to_owned(), toml::Value::Table(cpt))])).map_err(unwritten)
+    });
+    Ok(Wanted { items, text: text.transpose()? })
+}
+
+/// What the person does about `answer`, or nothing when it is ready.
+fn fix(answer: &Answer, u: &Use, ext: &str, c: &str) -> Option<String> {
+    let provider = answer.provider.unwrap_or("the provider");
+    Some(match answer.state {
+        State::Ready => return None,
+        State::NotAccepted => format!("cpt ext status, then cpt ext accept ({} waits)", answer.pending.join(", ")),
+        State::NotDeclared => format!("add it to ext/{ext}.toml"),
+        State::Absent => format!("register an extension that provides {}", u.contract),
+        State::OutOfScope => format!("add {c} to [cpt] scopes of ext/{ext}.toml and of the extension that provides {}", u.contract),
+        State::Ambiguous => format!("name one of {} as its provider in ext/{ext}.toml", answer.candidates.join(", ")),
+        State::Changed => format!("check the program of {provider}, then its sha256 in ext/{provider}.toml"),
+    })
 }

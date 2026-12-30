@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "cpt.kit-status/1",
   "title": "cpt kit status <kit> [--compartment <c>] result",
-  "description": "Whether what an installed kit requests is in the person's files (a compartment's label, connections.toml, autonomy.toml), read only, and whether the compartment has the definitions it requires. It exits 1 while not all is adopted and satisfied, with this answer on its standard output. A label request is compared only with --compartment (adopted is null without it). Read by projects/console to build a kit's steps.",
+  "description": "Whether what an installed kit requests is in the person's files (a compartment's label, connections.toml, autonomy.toml), read only, and whether the compartment has the definitions it requires and its programs can use what they need of other extensions. It exits 1 while not all is adopted and satisfied, with this answer on its standard output. A label request is compared only with --compartment (adopted is null without it). Read by projects/console to build a kit's steps.",
   "x-owner": "core",
   "type": "object",
   "additionalProperties": true,
@@ -49,6 +49,38 @@
     },
     "requires_satisfied": { "type": "boolean" },
     "missing_required": { "type": "array", "items": { "type": "string" } },
-    "requires_hint": { "type": ["string", "null"] }
+    "requires_hint": { "type": ["string", "null"] },
+    "uses": {
+      "type": "array",
+      "description": "what the kit's programs use of other extensions ([uses] of cpt.kit/3; empty for others)",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["use", "contract", "need"],
+        "properties": {
+          "use": { "type": "string" },
+          "contract": { "type": "string" },
+          "need": { "enum": ["required", "optional"] },
+          "why": { "type": ["string", "null"] },
+          "state": { "enum": ["not-accepted", "not-declared", "absent", "out-of-scope", "ambiguous", "changed", "ready"], "description": "as cpt ext resolve answers it (cpt.ext-resolve/1); absent without --compartment" },
+          "once_declared": { "type": "string", "description": "while the person's file does not say it: the state once it does and is accepted" },
+          "provider": { "type": "string" },
+          "candidates": { "type": "array", "items": { "type": "string" } },
+          "pending": { "type": "array", "items": { "type": "string" } },
+          "reason": { "type": "string" },
+          "fix": { "type": ["string", "null"], "description": "what the person does about it" }
+        }
+      }
+    },
+    "uses_satisfied": { "type": "boolean" },
+    "missing_uses": { "type": "array", "items": { "type": "string" }, "description": "the required uses that are not ready" },
+    "uses_request": {
+      "type": ["object", "null"],
+      "description": "what the person's file does not say yet: shown, never written by cpt",
+      "required": ["file", "text"],
+      "properties": { "file": { "type": "string" }, "text": { "type": "string", "description": "the TOML to add" } }
+    },
+    "uses_hint": { "type": ["string", "null"] },
+    "ready": { "type": "boolean", "description": "all adopted, and every required definition and use is there: the exit code" }
   }
 }

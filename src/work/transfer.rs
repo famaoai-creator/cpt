@@ -24,8 +24,8 @@ impl KitTarget<'_> {
         if c.id != c.label.compartment || !crate::ext::preview(self.config, state)?.accepted {
             return Err(CptError::refused("check the receiving kit and extension acceptance"));
         }
-        if !crate::kit::configured(&receiver.root, self.config, &c, self.kit, version)? {
-            return Err(CptError::refused("check the receiving kit version, adoption, conflicts and required definitions"));
+        if !crate::kit::configured(&receiver.root, self.config, state, &c, self.kit, version)? {
+            return Err(CptError::refused("check the receiving kit version, adoption, conflicts, required definitions and required uses"));
         }
         Ok(version)
     }

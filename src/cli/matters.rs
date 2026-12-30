@@ -534,14 +534,15 @@ pub(crate) fn kit_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> R
                 ),
                 None => None,
             };
-            let mut v = cpt::kit::status(&root, &config, name, compartment.as_ref())?;
+            let state = state_dir();
+            let mut v = cpt::kit::status(&root, &config, state.as_deref(), name, compartment.as_ref())?;
             // Keep the historical exit code for adoption. Automation also depends on acceptance.
-            let accepted = state_dir().and_then(|state| cpt::ext::preview(&config, &state).ok()).map(|s| s.accepted);
+            let accepted = state.and_then(|state| cpt::ext::preview(&config, &state).ok()).map(|s| s.accepted);
             v["extensions_accepted"] = json!(accepted);
             if accepted != Some(true) {
                 v["extension_hint"] = json!("cpt ext status: review operator files before cpt ext accept");
             }
-            let all = v["all_adopted"] == true && v["requires_satisfied"] == true;
+            let all = v["ready"] == true;
             print_json("cpt.kit-status/1", &v);
             Ok(if all { ExitCode::SUCCESS } else { ExitCode::from(1) })
         }

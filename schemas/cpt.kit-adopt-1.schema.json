@@ -30,6 +30,13 @@
     },
     "all_adopted": { "type": ["boolean", "null"], "description": "as cpt kit status answers it after the adoption; false while proposals wait" },
     "requires_satisfied": { "type": "boolean" },
+    "uses_satisfied": { "type": "boolean" },
+    "uses_request": {
+      "type": ["object", "null"],
+      "description": "what the person's file does not say yet: shown, never written by cpt",
+      "required": ["file", "text"],
+      "properties": { "file": { "type": "string" }, "text": { "type": "string", "description": "the TOML to add" } }
+    },
     "next": { "type": "array", "items": { "type": "string" }, "description": "what adopting still waits on, as steps: conflicts and errors first" }
   }
 }

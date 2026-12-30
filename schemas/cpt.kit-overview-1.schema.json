@@ -24,7 +24,7 @@
           "all_adopted": {"type": "boolean"},
           "missing_required": {"type": "array", "items": {"type": "string"}},
           "conflicting_sources": {"type": "array", "items": {"type": "string"}},
-          "next": {"enum": ["inspect", "extensions", "conflict", "adopt", "define", "configured"]}
+          "next": {"enum": ["inspect", "extensions", "conflict", "adopt", "define", "uses", "configured"]}
         }
       }
     }
