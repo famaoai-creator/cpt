@@ -47,8 +47,7 @@ pub use overview::overview;
 pub(crate) use overview::{configured, scoped};
 /// The most definition types a kit may require.
 pub const MAX_REQUIRES: usize = 32;
-/// The longest `why` of a requirement.
-pub const MAX_WHY: usize = 200;
+pub use cpt_services::uses::{Need, MAX_WHY};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -77,14 +76,6 @@ pub struct Kit {
     /// `cpt.kit/2` only: the definition types the kit needs in a compartment.
     #[serde(default)]
     pub requires: Option<BTreeMap<String, Requirement>>,
-}
-
-/// How much a kit needs a definition type.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Need {
-    Required,
-    Optional,
 }
 
 /// One entry of `[requires]`: `"cpt.<type>/<n>" = { need = "required", why = "..." }`.

@@ -46,6 +46,8 @@ ROWS = [
      "Done Withdrawn Refused Closed", "Done Withdrawn Refused Closed", "docs/formal/work/act_left_behind.py"),
     ("crates/cpt-core/src/expiry.rs", "Phase", "Open Grace Ended Closing Closed",
      "-", "", "", "tests/formal_models.rs"),
+    ("crates/cpt-services/src/uses.rs", "State", "NotAccepted NotDeclared Absent OutOfScope Ambiguous Changed Ready",
+     "-", "", "", "docs/formal/boundaries/capability_use.py"),
 ]
 
 

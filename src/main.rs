@@ -190,6 +190,9 @@ Extensions (one catalog; an extension may narrow, observe, carry, compute or tra
   cpt ext points | list | check            points: every extension point, its class, contract and trust;
                                            list: what <config> installs; check: pins hold (exit 1 if not),
                                            and which programs are not pinned
+  cpt ext resolve <ext> <use> --compartment <c>
+                                           the program another extension provides for [cpt.uses.<use>] of <ext>,
+                                           or why there is none (exit 1)  [operator's programs, not a session]
   cpt ext generation list | check <manifest> | register <manifest> <sha256>
                                            register generation engine extensions
   cpt ext status | accept                  the operator's files (connections, channels, devices, gate,
