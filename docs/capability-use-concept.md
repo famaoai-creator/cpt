@@ -60,7 +60,7 @@ scopes = ["company-a"]
 
 [cpt.uses.transcribe]
 contract = "cpt.meeting-transcribe/1"
-need = "optional"            # required なら、使えないときは始めない
+need = "optional"            # required なら、使えないときは始めない（キットの [requires] と同じ言葉）
 # provider = "voice"         # 提供する拡張が2つ以上あるときだけ書く
 ```
 
@@ -157,6 +157,45 @@ match cpt.used("meeting", "transcribe", compartment)? {
 | 1台の中の AI を、言語と操作で選ぶ | `cpt-local-ai` |
 | **運用者のプログラムが、別の拡張の機能を使う** | **この設計** |
 
+## キットの依存との関係
+
+キットにも「要るもの」を書く欄がありますが、指しているものが違います。今ある2つに、この設計が3つ目として加わります。
+
+| | 何が要るか | 書く場所 | 名前 | 誰が満たすか | 足りないとき（今） |
+|---|---|---|---|---|---|
+| キットの `[requires]` | **データ**：コンパートメントの定義（議事録の書式、用語集） | `kit.toml`（`cpt.kit/2`） | 定義の型 `cpt.glossary/1` | 人が `cpt def add` | `cpt kit status` が示す。止めはしない |
+| 棚の `produces`・`accepts` | **成果物の形式**：議事録 → 課題管理のように渡せる組 | `start.toml` | 形式 `meeting-minutes-md` | 前の仕事の成果物 | 候補を出すだけ |
+| この設計の `uses`・`provides` | **動くプログラム**：文字起こしなどの機能 | `ext/<名前>.toml` の `[cpt]` | 約束 `cpt.meeting-transcribe/1` | 人が拡張を登録 | 7つの `state` で答える |
+
+**`[requires]` に約束の名前を書いて兼ねることはしません。** 定義の型と約束は名前の形が同じなので、`"cpt.meeting-transcribe/1"` を書いても `cpt kit check` は通ります。しかし cpt はそれを定義として探すので、Voice が入っていてもずっと「足りない」と答え、`cpt def add` を案内します。
+
+そろえるものは、言葉と実装です。
+
+- `need`（`required`・`optional`）と `why` は、同じ言葉、同じ意味、同じ上限にし、`src/kit.rs` の `Need` と `Requirement` を共用します。`[cpt.uses.*]` にも任意の `why` を書けます。
+- キットは今と同じく、**示すだけで許可しません**。要る機能を示すのがキット、使ってよいと決めるのが人です。
+
+### キットが機能を要るとき
+
+キットのプログラムにも、キットの外のプログラムを呼ぶものがあります。例えば `knowledge-factory` の `correction-flags.py` は `cpt-work-coverage` （引数、無ければ `cpt` の隣）を、`meeting-minutes` の `minutes-relay.py` はマシンのアダプター（引数で渡したときだけ）を呼びます。今は、キットを入れた人が README を読むまで、何が要るか分かりません。
+
+段階4では、キットにも `[uses]` を足します（`cpt.kit/3`。`cpt.kit/2` に足すだけ）。
+
+```toml
+# kit.toml
+[uses.coverage]
+contract = "cpt.work-corrections-read/1"   # 名前は例
+need = "required"
+why = "本人の訂正を旗にする（correction-flags）"
+```
+
+1. `cpt kit install` は控えに残すだけです。キットを入れても、何も使い始めません。
+2. `cpt kit status --compartment <c>` が、`[requires]` と並べて `[uses]` の `state` を出します。突き合わせの関数は `cpt ext resolve` と同じです。
+3. `cpt kit adopt` は、`ext/<キット名>.toml` に書く `[cpt.uses]` を示します。書いて受け入れるのは人です。
+
+[キットの構想](kit-sharing-concept.md) の「キットがキットに依存する仕組みは入れない」は変えません。指すのは約束だけで、相手のキットや拡張の名前は書かず、足りないものを自動で入れることもしないためです。キットは今までどおり1つで入れられます。
+
+「データが無い」と「機能が無い」は直し方が違うので、`cpt kit status` でも1つの「足りない」にまとめません。前者は `cpt def add`、後者は拡張の登録を案内します。
+
 ## 安全について
 
 - **これは箱ではありません。** 使う側も提供する側も、今と同じく人の権限で動きます。悪意のある拡張を止める仕組みではなく、人が受け入れたものだけを、受け入れた範囲で、固定したまま使うための仕組みです。
@@ -187,7 +226,7 @@ match cpt.used("meeting", "transcribe", compartment)? {
 | 1. 突き合わせ | 宣言、`cpt.ext-resolve/1`、`cpt ext resolve`・`check`、案の検査 | 下のモデルが通り、7つの `state` を実バイナリで1つずつ試す |
 | 2. 呼び出し | `cpt_client` の `used`・`call`、適合テスト用の小さな提供プログラム | 差し替え、時間切れ、大きすぎる答え、違う `schema` を断る |
 | 3. Voice | `cpt-voice … provide`、`cpt.meeting-transcribe/1`、`cpt-meeting` と Playground の移行 | 2つの使う側が同じ関数を呼び、`ext/voice.toml` の1か所を直すだけで両方の相手が替わる |
-| 4. 広げる | `transcribe-utterance`（Console・Companion）、Knowledge の `resolve`（Workflow・Voice） | 3で使いにくい所が無かったときだけ進む |
+| 4. 広げる | `transcribe-utterance`（Console・Companion）、Knowledge の `resolve`（Workflow・Voice）、キットの `[uses]`（`cpt.kit/3`） | 3で使いにくい所が無かったときだけ進む |
 
 段階1のモデル（`docs/formal/`）で確かめること：
 
