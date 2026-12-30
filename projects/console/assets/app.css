@@ -134,7 +134,7 @@ textarea.mono { font: .86em/1.5 var(--mono); }
 .meter { display: inline-flex; align-items: center; gap: 6px; }
 .meter i { display: inline-block; width: 60px; height: 6px; border-radius: 3px; background: var(--raised); overflow: hidden; }
 .meter b { display: block; height: 100%; background: var(--ok); }
-.meter b[data-tone="warning"] { background: var(--warn); } .meter b[data-tone="danger"] { background: var(--bad); }
+.meter b[data-tone="warning"] { background: var(--warn); } .meter b[data-tone="danger"] { background: var(--bad); } .meter b[data-tone="neutral"] { background: var(--info); }
 
 /* the kit's list, with cpt's tones */
 .panel-body > .kb-list { margin: 0; }

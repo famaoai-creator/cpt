@@ -53,7 +53,7 @@ pub fn fit(s: &str, w: usize) -> String {
 pub fn cell(v: &Value, kind: &str) -> String {
     match (v, kind) {
         (Value::Null, _) => "—".into(),
-        (Value::Number(n), "ratio") => n.as_f64().map(|r| format!("{:.0}%", r * 100.0)).unwrap_or_default(),
+        (Value::Number(n), "ratio" | "rate") => n.as_f64().map(|r| format!("{:.0}%", r * 100.0)).unwrap_or_default(),
         (Value::Number(n), "tokens") => n.as_f64().map(tokens).unwrap_or_default(),
         (Value::String(s), "time") => s.replace('T', " ").trim_end_matches('Z').chars().take(16).collect(),
         (Value::String(s), _) => s.clone(),
@@ -216,6 +216,7 @@ mod tests {
         assert_eq!(width(&fit("会社の作業", 6)), 6);
         assert_eq!(fit("ab", 4), "ab  ");
         assert_eq!(cell(&serde_json::json!(0.81), "ratio"), "81%");
+        assert_eq!(cell(&serde_json::json!(0.33), "rate"), "33%");
         assert_eq!(cell(&serde_json::json!(152000), "tokens"), "152k");
     }
 

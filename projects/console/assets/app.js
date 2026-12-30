@@ -280,11 +280,13 @@ cells.set("badge", (v, _r, colKey) => v == null || v === "" ? "—" : badgeEl(v,
 cells.set("time", (v) => h("time", { datetime: v || undefined, title: fmtTime(v), text: fmtRelative(v) }));
 cells.set("number", (v) => v == null ? "—" : typeof v === "number" ? v.toLocaleString() : String(v));
 cells.set("tokens", (v) => fmtTokens(v));
+const meter = (v, tone) => h("span", { class: "meter" }, h("i", {}, h("b", { "data-tone": tone, style: { width: Math.min(100, v * 100).toFixed(0) + "%" } })), `${Math.round(v * 100)}%`);
 cells.set("ratio", (v) => {
   if (typeof v !== "number") return "—";
-  const tone = v >= 0.9 ? "danger" : v >= 0.75 ? "warning" : "success";
-  return h("span", { class: "meter" }, h("i", {}, h("b", { "data-tone": tone, style: { width: Math.min(100, v * 100).toFixed(0) + "%" } })), `${Math.round(v * 100)}%`);
+  return meter(v, v >= 0.9 ? "danger" : v >= 0.75 ? "warning" : "success");
 });
+// A share the row judges (high may be good): the bar never colors it by its height.
+cells.set("rate", (v, row) => typeof v !== "number" ? "—" : meter(v, { bad: "danger", warn: "warning" }[row?.tone] || "neutral"));
 const cell = (kind, v, row, colKey) => (cells.get(kind) || cells.get("text"))(v, row, colKey);
 
 // ---------------------------------------------------------------- views
@@ -468,7 +470,7 @@ views.set("table", (el, v, ctx) => {
     return drawDecisionCards(el, rows, v.columns, ctx);
   }
   const hasActs = rows.some((r) => r.actions && r.actions.length);
-  const right = (c) => ["number", "tokens", "ratio"].includes(c.kind);
+  const right = (c) => ["number", "tokens", "ratio", "rate"].includes(c.kind);
   const cols = v.columns.map((c) => ({ key: c.key, label: c.label, align: right(c) ? "end" : "start", mono: c.kind === "code" }));
   if (hasActs) cols.push({ key: "__acts", label: "", align: "end" });
   // The kit draws the table; cpt's cells, sorting, rows and actions are put in after.

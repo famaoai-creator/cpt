@@ -17,8 +17,9 @@ pub const SCHEMA: &str = "cpt.panel/1";
 
 /// How a row or a tile reads at a glance.
 pub const TONES: &[&str] = &["ok", "warn", "bad", "info", "muted"];
-/// How a column's cells are shown.
-pub const KINDS: &[&str] = &["text", "badge", "time", "number", "ratio", "code", "tokens"];
+/// How a column's cells are shown. `ratio` is a share of a limit (the higher, the worse);
+/// `rate` is a share the row judges: its bar takes the row's warn or bad tone, else none.
+pub const KINDS: &[&str] = &["text", "badge", "time", "number", "ratio", "rate", "code", "tokens"];
 /// View types the console draws itself.
 pub const VIEWS: &[&str] = &["table", "tiles", "list", "timeline", "calendar", "board", "text", "error", "a2ui"];
 

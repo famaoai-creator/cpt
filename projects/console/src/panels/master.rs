@@ -548,7 +548,7 @@ fn recipes_of(list: &[Value], a: &Ask) -> Panel {
         col("recipe", a.t("型", "Recipe"), "text"),
         col("compartment", a.t("コンパートメント", "Compartment"), "badge"),
         col("opened", a.t("作業", "Works"), "number"),
-        col("first", a.t("一回で受理", "Accepted first time"), "ratio"),
+        col("first", a.t("一回で受理", "Accepted first time"), "rate"),
         col("reworks", a.t("差し戻し", "Sent back"), "number"),
         col("stuck", a.t("行き詰まり", "Stuck"), "number"),
         col("note", a.t("最近の指摘", "Last review note"), "text"),
@@ -1062,6 +1062,17 @@ mod tests {
             ..Ask::default()
         }
     }
+    #[test]
+    fn the_first_time_rate_is_judged_by_the_row_not_by_its_height() {
+        let stat =
+            |r: &str, accepted: u64, first: f64| json!({ "compartment": "a", "recipe": r, "accepted": accepted, "rejected": 0, "accepted_first_time": first });
+        let p = recipes_of(&[stat("good@1", 9, 0.95), stat("weak@1", 3, 0.33), stat("new@1", 1, 0.0)], &ask());
+        let View::Table { columns, rows, .. } = p.view else { panic!() };
+        assert_eq!(columns.iter().find(|c| c.key == "first").unwrap().kind, "rate");
+        let tones: BTreeMap<_, _> = rows.iter().map(|r| (r.key.as_str(), r.tone.as_deref().unwrap())).collect();
+        assert_eq!(tones, BTreeMap::from([("a:good@1", "ok"), ("a:weak@1", "warn"), ("a:new@1", "ok")]));
+    }
+
     fn answered(d: &str, c: &str, word: &str, by: &str) -> Value {
         json!({ "state": "answered", "kind": "decide", "decision": d, "compartment": c, "answer": { "word": word, "by": by } })
     }
