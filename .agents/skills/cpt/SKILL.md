@@ -100,7 +100,7 @@ Tell the human to run `cpt queue`, review the exact compartment, destination, ro
 
 When `cpt` MCP is already connected, prefer the `propose_mcp_setup` tool for the same flow. It takes `destination`, `client`, optional `role`, `mode`, `profile`, `hours`, `server_name`, `token_storage`, `install_skill`, `force`, and required one-line `why`. Choose the narrowest profile and mode that can do the work. Do not wait for the answer; finish current work and mention what the proposal would unblock.
 
-`propose_autonomy` may likewise queue rule candidates, but only rules scoped to the current compartment: every `[[rule]]` must name that compartment explicitly. Prefer `mode = "shadow"`, one decision, explicit `what`/`to`, hours, daily, and sample limits. The person applies or rejects the exact text.
+`propose_autonomy` may likewise queue rule candidates, but only rules scoped to the current compartment: every `[[rule]]` must name that compartment explicitly. Prefer `mode = "shadow"`, one decision, explicit `what`/`to`, hours, daily, and sample limits. The person applies or rejects the exact text. Where the person has let external clients save shadow rules (a live `external` rule with `what = ["save-shadow"]`), shadow rules are saved at once and the answer says `saved in the shadow as r-…`: they decide nothing, and only the person makes them live or removes them. The person reads your `why` beside the rule before letting it decide, so say in it what they gain. Leave `proposed_by` and `why` out of the rule text. If the answer says `proposed as p…` instead, it gives the reason; do not reword the rule to get around it. When the person asks to delegate more, you may propose that `save-shadow` rule itself, for this compartment, with a small `daily`.
 
 After the person applies a proposal, reconnect and verify `scope_status` before doing work. If the server is missing, check that the installed client entry points to the intended CPT executable and grant file. Never ask for the token.
 
@@ -139,7 +139,7 @@ cpt mcp revoke --all
 
 ## 4. Hard Boundaries (`people_only`)
 
-`CPT_EXTERNAL_GRANT` **never** grants person authority, and the external MCP bridge never exposes `shell`, `terminal_*`, `talk_*`, or hosted connectors. It may expose `propose_autonomy`, `propose_mcp_setup`, `propose_label_change`, and `propose_extension_grant` when the grant mode, profile, and egress rules allow them; these tools only validate and queue inert proposals. They never change labels, policy, extensions, clients, or grants by themselves.
+`CPT_EXTERNAL_GRANT` **never** grants person authority, and the external MCP bridge never exposes `shell`, `terminal_*`, `talk_*`, or hosted connectors. It may expose `propose_autonomy`, `propose_mcp_setup`, `propose_label_change`, and `propose_extension_grant` when the grant mode, profile, and egress rules allow them; these tools only validate and queue inert proposals. The one exception is `propose_autonomy` where the person's `save-shadow` rule lets it add shadow rules, which decide nothing. They never change labels, live rules, extensions, clients, or grants by themselves.
 
 Never retry `kind: "people_only"` errors. Hand these commands directly to the human's terminal:
 - `cpt mcp grant` without `--dry-run` or `--propose`; `cpt mcp revoke --all` (other revokes need either the person or a live scoped `external` rule)

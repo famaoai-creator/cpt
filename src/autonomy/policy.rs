@@ -19,6 +19,12 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rule {
+    /// Who proposed it and why, where cpt saved a rule a program wrote: told to the person
+    /// beside it. It decides nothing, and the rule's id does not depend on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed_by: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
     pub decision: String,
     #[serde(default = "any")]
     pub compartment: String,
@@ -415,7 +421,7 @@ pub fn builtin_rules() -> Vec<(&'static str, Rule)> {
 }
 
 pub fn rule_id(r: &Rule) -> String {
-    let text = serde_json::to_string(r).unwrap_or_default();
+    let text = serde_json::to_string(&Rule { proposed_by: None, why: None, ..r.clone() }).unwrap_or_default();
     format!("r-{}", &audit::sha256_hex(text.as_bytes())[..12])
 }
 

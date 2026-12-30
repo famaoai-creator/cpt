@@ -132,16 +132,20 @@ fn proposal_lock(state: &Path) -> Result<crate::platform::Locked, String> {
     crate::platform::lock_file(&state.join(".proposals.lock"))
 }
 
+fn stored(state: &Path) -> Result<Store, String> {
+    let p = state.join("proposals.json");
+    match fs::read_to_string(&p) {
+        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Store::default()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
 fn locked<T>(state: &Path, f: impl FnOnce(&mut Store) -> Result<T, String>) -> Result<T, String> {
     let _lock = proposal_lock(state)?;
-    let p = state.join("proposals.json");
-    let mut s: Store = match fs::read_to_string(&p) {
-        Ok(t) => serde_json::from_str(&t).map_err(|e| format!("{}: {e}", p.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::default(),
-        Err(e) => return Err(format!("{}: {e}", p.display())),
-    };
+    let mut s = stored(state)?;
     let out = f(&mut s)?;
-    crate::channel::write_json(&p, &serde_json::to_value(&s).map_err(|e| e.to_string())?)?;
+    crate::channel::write_json(&state.join("proposals.json"), &serde_json::to_value(&s).map_err(|e| e.to_string())?)?;
     Ok(out)
 }
 
@@ -163,7 +167,7 @@ fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptErr
 
 use cpt_services::proposal::shown_in_full;
 pub use cpt_services::proposal::{changes, MAX_SHOWN};
-pub use rules::{rule_text, rules_fit, write_rule};
+pub use rules::{remove_rule, rule_text, rules_fit, save_shadow, set_rule_mode, write_rule, Saved, MAX_SAVED, MAX_SHADOW_RULES};
 
 /// Add a proposal; reuse only a waiting proposal for the same audited version.
 #[allow(clippy::too_many_arguments)]
@@ -246,16 +250,34 @@ pub fn propose_label(root: &Path, state: &Path, id: &str, text: &str, why: &str,
 }
 
 /// The policy with `rules` added at its end, checked as cpt loads it.
-fn policy_with(config: &Path, rules: &str) -> Result<(String, String), String> {
+fn policy_with(config: &Path, rules: &str) -> Result<(String, String, crate::autonomy::Policy), String> {
     let before = policy_text(config)?;
     // The same rule twice decides nothing more, and hides that the first did nothing.
-    let there: Vec<String> = rules_of(&before)?.iter().map(crate::autonomy::rule_id).collect();
-    if let Some(id) = rules_of(rules)?.iter().map(crate::autonomy::rule_id).find(|id| there.contains(id)) {
-        return Err(format!("the policy has this very rule already ({id}): cpt autonomy show says how it applies"));
+    let mut there: Vec<String> = rules_of(&before)?.iter().map(crate::autonomy::rule_id).collect();
+    for id in rules_of(rules)?.iter().map(crate::autonomy::rule_id) {
+        if there.contains(&id) {
+            return Err(format!("the policy has this very rule already ({id}): cpt autonomy show says how it applies"));
+        }
+        there.push(id);
     }
     let after = format!("{}\n{}\n", before.trim_end(), rules.trim());
-    policy_loads(config, &after).map_err(|e| format!("the policy with these rules does not load: {e}"))?;
-    Ok((before, after))
+    let policy = policy_loads(config, &after).map_err(|e| format!("the policy with these rules does not load: {e}"))?;
+    Ok((before, after, policy))
+}
+
+/// The most text the rules of one proposal may be (bytes).
+pub const MAX_RULES_BYTES: usize = 16 << 10;
+
+/// The rules a program proposes. Who proposed them and why is cpt's to write, not theirs.
+fn proposed_rules(rules: &str) -> Result<Vec<crate::autonomy::Rule>, String> {
+    if rules.len() > MAX_RULES_BYTES {
+        return Err(format!("the proposed rules are {} bytes, more than {MAX_RULES_BYTES}: propose fewer", rules.len()));
+    }
+    let parsed = rules_of(rules)?;
+    if parsed.iter().any(|r| r.proposed_by.is_some() || r.why.is_some()) {
+        return Err("leave proposed_by and why out of the rules: cpt writes who proposed them, with the reason given beside them".into());
+    }
+    Ok(parsed)
 }
 
 /// The rules `text` (a policy, or a proposal's part of one) writes.
@@ -295,79 +317,8 @@ fn policy_loads(config: &Path, text: &str) -> Result<crate::autonomy::Policy, St
     loaded
 }
 
-/// Set the mode of rule `id` of `autonomy.toml` (`cpt autonomy mode`, the person's): the one
-/// key is written, the rest of the file and its comments stay. A rule's id is a hash of what
-/// it says, so the rule it becomes has another id, and its record starts anew (also when the
-/// id is one it had before: `restart_record`); a rule that is
-/// held is not made live, since the new id would leave its hold behind (checked under the
-/// lock holds are written with, docs/formal/autonomy/rule_mode.py).
-pub fn set_rule_mode(root: &Path, config: &Path, state: &Path, id: &str, mode: crate::autonomy::Mode, by: &str) -> Result<Value, crate::CptError> {
-    let word = if mode == crate::autonomy::Mode::Live { "live" } else { "shadow" };
-    // The proposals' lock: applying a proposed rule writes the same file.
-    let done: Value = locked(state, |_| {
-        let _config = crate::ext::config_lock(state)?;
-        crate::autonomy::unless_rule_held(state, id, mode == crate::autonomy::Mode::Live, || {
-            let before = policy_text(config)?;
-            let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e: toml_edit::TomlError| format!("{}: {e}", crate::autonomy::POLICY_FILE))?;
-            let rules = doc.get_mut("rule").and_then(|r| r.as_array_of_tables_mut());
-            let mut found = None;
-            for t in rules.into_iter().flat_map(|r| r.iter_mut()) {
-                let mut rule: crate::autonomy::Rule = toml::from_str(&t.to_string()).map_err(|e| format!("{}: {e}", crate::autonomy::POLICY_FILE))?;
-                if crate::autonomy::rule_id(&rule) != id {
-                    continue;
-                }
-                if rule.mode == mode {
-                    return Ok(json!({ "rule": id, "was": id, "mode": word, "changed": false }));
-                }
-                rule.mode = mode;
-                match t.get_mut("mode").and_then(|m| m.as_value_mut()) {
-                    // The comment beside it stays.
-                    Some(v) => {
-                        let decor = v.decor().clone();
-                        *v = word.into();
-                        *v.decor_mut() = decor;
-                    }
-                    None => t["mode"] = toml_edit::value(word),
-                }
-                found = Some(crate::autonomy::rule_id(&rule));
-            }
-            let Some(new) = found else {
-                return Ok(Value::Null);
-            };
-            let mut after = doc.to_string();
-            // toml_edit writes "\n"; a file of "\r\n" lines stays one.
-            if before.contains("\r\n") && !after.contains("\r\n") {
-                after = after.replace('\n', "\r\n");
-            }
-            let policy = policy_loads(config, &after).map_err(|e| format!("the policy with this change does not load: {e}"))?;
-            // Before the policy is written: a crash between leaves a shorter record, never a
-            // rule that goes on (or is recommended) by a record from before the change.
-            crate::autonomy::restart_record(state, &new)?;
-            let path = config.join(crate::autonomy::POLICY_FILE);
-            cpt_client::files::replace(&path, after.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
-            crate::audit::append(
-                root,
-                &json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "allowed": true, "before_sha256": sha(&before),
-                         "sha256": sha(&after), "rule": new, "was": id, "mode": word, "by": by }),
-            )?;
-            // A pack may keep it in the shadow still: say so, not that it decides now.
-            let kept = policy
-                .rules
-                .iter()
-                .find(|r| r.id == new)
-                .and_then(|r| r.shadowed_by.clone().or(r.shadow_agreed_min.map(|n| format!("{n} agreed shadow decisions in a row first"))));
-            Ok(json!({ "rule": new, "was": id, "mode": word, "changed": true, "kept_in_shadow_by": kept.filter(|_| word == "live") }))
-        })
-    })?;
-    if done.is_null() {
-        return Err(crate::CptError::not_found(format!(
-            "no rule {id} in {} (cpt autonomy show names them; one written as rule = [{{...}}], of autonomy.cedar or built in is not changed here)",
-            crate::autonomy::POLICY_FILE
-        )));
-    }
-    Ok(done)
-}
-
+/// The one line of reason the person reads beside a proposal that creates or delegates
+/// authority. Bounded and free of line breaks so the queue shows exactly what was asked.
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for e in fs::read_dir(from)?.flatten() {
@@ -378,8 +329,6 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The one line of reason the person reads beside a proposal that creates or delegates
-/// authority. Bounded and free of line breaks so the queue shows exactly what was asked.
 fn check_why(why: &str) -> Result<(), String> {
     crate::name::text_check("why", why, 500)?;
     if why.contains('\n') {
@@ -423,7 +372,8 @@ pub fn propose_policy(
     }
     check_why(why)?;
     shown_in_full(rules.trim().lines().count())?;
-    let (before, _) = policy_with(config, rules)?;
+    proposed_rules(rules)?;
+    let (before, ..) = policy_with(config, rules)?;
     let base = sha(&before);
     add(root, state, What::Policy, shown_under.as_str(), None, rules, base, why, by, now)
 }
@@ -849,7 +799,7 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
                     json!({ "proposal": id, "label": v })
                 }
                 What::Policy => {
-                    let (before, after) = policy_with(config, &p.text)?;
+                    let (before, after, _) = policy_with(config, &p.text)?;
                     if sha(&before) != p.base_sha256 {
                         return Err(format!("the policy changed since {id} was written: ask for it again"));
                     }
@@ -894,6 +844,12 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
             },
             _ => return Err("apply or reject".into()),
         };
+        // What a `save-shadow` rule in the shadow would have done is compared with this.
+        if p.what == What::Policy && by.starts_with("person:") {
+            let said = if word == "apply" { crate::autonomy::SAVE_SHADOW } else { "reject" };
+            // The change is made: a record that cannot be written does not undo it.
+            let _ = crate::autonomy::person_decided(state, &["external"], &rules::shadow_subject(&p.text), said, by);
+        }
         if let Some(x) = s.items.iter_mut().find(|x| x.id == id) {
             x.state = if word == "apply" { State::Applied } else { State::Rejected };
             x.decided_by = Some(by.into());

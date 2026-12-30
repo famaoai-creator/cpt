@@ -1,7 +1,8 @@
 //! One rule written into the person's policy without a proposal (`cpt autonomy allow`, an
 //! answer remembered).
 
-use super::{policy_loads, policy_text, policy_with, proposal_lock, sha};
+use super::{policy_text, policy_with, proposal_lock, sha};
+use crate::autonomy::{Effective, Mode, Policy};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -43,20 +44,256 @@ pub fn write_rule(root: &Path, config: &Path, state: &Path, rule: &crate::autono
     }
     let text = rule_text(rule).map_err(crate::CptError::refused)?;
     let id = crate::autonomy::rule_id(rule);
-    let (before, after) = policy_with(config, &text).map_err(crate::CptError::refused)?;
-    let policy = policy_loads(config, &after).map_err(|e| crate::CptError::refused(format!("the policy with this rule does not load: {e}")))?;
-    let path = config.join(crate::autonomy::POLICY_FILE);
+    let (before, after, policy) = policy_with(config, &text).map_err(crate::CptError::refused)?;
+    let live = rule.mode == crate::autonomy::Mode::Live;
+    let mode = if live { "live" } else { "shadow" };
     let record = json!({ "tool":"cpt autonomy", "access":"autonomy", "allowed":true,
-            "before_sha256":sha(&before), "sha256":sha(&after), "rule":id,
-            "mode": if rule.mode == crate::autonomy::Mode::Live { "live" } else { "shadow" }, "by":by });
-    commit_rule(&path, &before, &after, record, |event| crate::audit::append(root, event).map(|_| ()))?;
-    let kept = policy
-        .rules
-        .iter()
-        .find(|r| r.id == id)
-        .and_then(|r| r.shadowed_by.clone().or(r.shadow_agreed_min.map(|n| format!("{n} agreed shadow decisions in a row first"))));
-    Ok(json!({ "rule": id, "mode": if rule.mode == crate::autonomy::Mode::Live { "live" } else { "shadow" },
-                   "kept_in_shadow_by": kept.filter(|_| rule.mode == crate::autonomy::Mode::Live) }))
+            "before_sha256":sha(&before), "sha256":sha(&after), "rule":id, "mode": mode, "by":by });
+    commit_rule(&config.join(crate::autonomy::POLICY_FILE), &before, &after, record, |event| crate::audit::append(root, event).map(|_| ()))?;
+    Ok(json!({ "rule": id, "mode": mode, "kept_in_shadow_by": if live { kept_in_shadow(&policy, &id) } else { None } }))
+}
+
+/// Set the mode of rule `id` of `autonomy.toml` (`cpt autonomy mode`, the person's): the one
+/// key is written, the rest of the file and its comments stay. A rule's id is a hash of what
+/// it says, so the rule it becomes has another id, and its record starts anew (also when the
+/// id is one it had before: `restart_record`); a rule that is
+/// held is not made live, since the new id would leave its hold behind (checked under the
+/// lock holds are written with, docs/formal/autonomy/rule_mode.py).
+pub fn set_rule_mode(root: &Path, config: &Path, state: &Path, id: &str, mode: Mode, by: &str) -> Result<Value, crate::CptError> {
+    change_rule(root, config, state, id, Some(mode), by)
+}
+
+/// Take rule `id` out of `autonomy.toml` (`cpt autonomy remove`, the person's). Not while it is
+/// held: a later rule could take its decisions at once, under no hold.
+pub fn remove_rule(root: &Path, config: &Path, state: &Path, id: &str, by: &str) -> Result<Value, crate::CptError> {
+    change_rule(root, config, state, id, None, by)
+}
+
+/// `mode`: the mode rule `id` gets; `None`: it goes.
+fn change_rule(root: &Path, config: &Path, state: &Path, id: &str, mode: Option<Mode>, by: &str) -> Result<Value, crate::CptError> {
+    use crate::autonomy::{rule_id, POLICY_FILE};
+    let word = mode.map(|m| if m == Mode::Live { "live" } else { "shadow" });
+    // The proposals' lock: applying a proposed rule writes the same file.
+    let done: Value = super::locked(state, |_| {
+        let _config = crate::ext::config_lock(state)?;
+        crate::autonomy::unless_rule_held(state, id, mode != Some(Mode::Shadow), || {
+            let before = policy_text(config)?;
+            let mut doc: toml_edit::DocumentMut = before.parse().map_err(|e: toml_edit::TomlError| format!("{POLICY_FILE}: {e}"))?;
+            let Some(rules) = doc.get_mut("rule").and_then(|r| r.as_array_of_tables_mut()) else { return Ok(Value::Null) };
+            let mut found = None;
+            for (i, t) in rules.iter().enumerate() {
+                let rule: crate::autonomy::Rule = toml::from_str(&t.to_string()).map_err(|e| format!("{POLICY_FILE}: {e}"))?;
+                if rule_id(&rule) == id {
+                    found = Some((i, rule));
+                    break;
+                }
+            }
+            let Some((at, mut rule)) = found else { return Ok(Value::Null) };
+            let new = match mode {
+                None => {
+                    rules.remove(at);
+                    None
+                }
+                Some(m) if rule.mode == m => return Ok(json!({ "rule": id, "was": id, "mode": word, "changed": false })),
+                Some(m) => {
+                    rule.mode = m;
+                    let t = rules.get_mut(at).ok_or("the rule is gone")?;
+                    match t.get_mut("mode").and_then(|m| m.as_value_mut()) {
+                        // The comment beside it stays.
+                        Some(v) => {
+                            let decor = v.decor().clone();
+                            *v = word.unwrap_or_default().into();
+                            *v.decor_mut() = decor;
+                        }
+                        None => t["mode"] = toml_edit::value(word.unwrap_or_default()),
+                    }
+                    Some(rule_id(&rule))
+                }
+            };
+            let mut after = doc.to_string();
+            // toml_edit writes "\n"; a file of "\r\n" lines stays one.
+            if before.contains("\r\n") && !after.contains("\r\n") {
+                after = after.replace('\n', "\r\n");
+            }
+            let policy = super::policy_loads(config, &after).map_err(|e| format!("the policy with this change does not load: {e}"))?;
+            if let Some(new) = &new {
+                // Before the policy is written: a crash between leaves a shorter record, never a
+                // rule that goes on (or is recommended) by a record from before the change.
+                crate::autonomy::restart_record(state, new)?;
+            }
+            let path = config.join(POLICY_FILE);
+            cpt_client::files::replace(&path, after.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+            let mut event = json!({ "tool": "cpt autonomy", "access": "autonomy", "event": "policy-changed", "allowed": true, "before_sha256": sha(&before),
+                                    "sha256": sha(&after), "rule": new.as_deref().unwrap_or(id), "was": id, "by": by });
+            let answer = match &new {
+                None => {
+                    event["removed"] = json!(true);
+                    json!({ "rule": id, "removed": true })
+                }
+                Some(new) => {
+                    event["mode"] = json!(word);
+                    // Something may keep it from deciding still: say so, not that it decides now.
+                    let kept = if mode == Some(Mode::Live) { kept_in_shadow(&policy, new) } else { None };
+                    json!({ "rule": new, "was": id, "mode": word, "changed": true, "kept_in_shadow_by": kept })
+                }
+            };
+            crate::audit::append(root, &event)?;
+            Ok(answer)
+        })
+    })?;
+    if done.is_null() {
+        return Err(crate::CptError::not_found(format!(
+            "no rule {id} in {POLICY_FILE} (cpt autonomy show names them; one written as rule = [{{...}}], of autonomy.cedar or built in is not changed here)"
+        )));
+    }
+    Ok(done)
+}
+
+/// Why rule `id`, written live, does not decide yet: a pack, or a rule in the shadow that is
+/// asked before it (the first rule that takes a request answers for it).
+pub(super) fn kept_in_shadow(p: &Policy, id: &str) -> Option<String> {
+    let at = p.rules.iter().position(|r| r.id == id)?;
+    let r = &p.rules[at];
+    r.shadowed_by.clone().or(r.shadow_agreed_min.map(|n| format!("{n} agreed shadow decisions in a row first"))).or_else(|| {
+        let first = before(p, at).find(|e| e.rule.mode == Mode::Shadow)?;
+        Some(format!("{0} comes first, in the shadow, and leaves to you what it covers: cpt autonomy remove {0}, or make it live", first.id))
+    })
+}
+
+/// The rules asked before the one at `at` for what it takes: of its decision and its
+/// compartment, and not only of other operations.
+fn before(p: &Policy, at: usize) -> impl Iterator<Item = &Effective> {
+    let r = &p.rules[at];
+    p.rules[..at].iter().filter(move |e| {
+        let apart = !e.rule.what.is_empty() && !r.rule.what.is_empty() && !e.rule.what.iter().any(|w| r.rule.what.contains(w));
+        r.decisions.iter().any(|d| e.covers(d)) && (e.rule.compartment == "*" || e.rule.compartment == r.rule.compartment) && !apart
+    })
+}
+
+/// Most rules one proposal saves at once, and most shadow rules a compartment has when one
+/// is added so: beyond them the person looks first.
+pub const MAX_SAVED: usize = 5;
+pub const MAX_SHADOW_RULES: usize = 20;
+
+/// What a `save-shadow` decision on these rules is about.
+pub(super) fn shadow_subject(rules: &str) -> String {
+    format!("rules:{}", &sha(rules)[..12])
+}
+
+/// Why rule `r` is not saved in the shadow without the person, if it is not.
+fn not_in_shadow_alone(r: &crate::autonomy::Rule) -> Option<&'static str> {
+    if r.mode == crate::autonomy::Mode::Live {
+        return Some("a live rule is the person's to put in effect");
+    }
+    // Its keys are asked in the shadow too: agents would run on a rule nobody looked at.
+    r.key_record.is_some().then_some("a rule with key_record runs its keys in the shadow too")
+}
+
+/// Whether the new shadow rule `id` leaves what is decided as it was (`was`: the policy
+/// without it). The first rule that takes a request answers for it, so a shadow rule before a
+/// live one would stop that one; and any rule for a decision takes the place of cpt's own.
+fn leaves_decisions(was: &Policy, p: &Policy, id: &str) -> Result<(), String> {
+    let at = p.rules.iter().position(|e| e.id == id).ok_or("a control pack drops this rule")?;
+    let new = &p.rules[at];
+    let c = &new.rule.compartment;
+    let live = |e: &&Effective| e.rule.mode == Mode::Live;
+    if let Some(e) = was.rules.iter().filter(live).find(|e| !p.rules.iter().any(|x| x.id == e.id)) {
+        return Err(format!("it would take the place of the live rule {}", e.id));
+    }
+    if let Some(e) = p.rules[at + 1..].iter().filter(live).find(|e| e.covers(&new.rule.decision) && (e.rule.compartment == "*" || e.rule.compartment == *c)) {
+        return Err(format!("it would come before the live rule {} and stop it", e.id));
+    }
+    let n = p.rules.iter().filter(|e| e.rule.mode == Mode::Shadow && e.rule.compartment == *c).count();
+    if n > MAX_SHADOW_RULES {
+        return Err(format!("{c} has {MAX_SHADOW_RULES} shadow rules already"));
+    }
+    Ok(())
+}
+
+/// A rule saved in the shadow; `behind`: the rule asked first for the same decision, so this
+/// one records only what that one does not take.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saved {
+    pub id: String,
+    pub behind: Option<String>,
+}
+
+/// Save the shadow rules an external client proposes for its own compartment, when a live
+/// `external` rule of the person's lets it (`what = ["save-shadow"]`). A shadow rule decides
+/// nothing: what it would decide is recorded beside what the person decided, and only the
+/// person makes it live. `Ok(Err(why))`: not saved, and nothing was written; it is proposed
+/// to the person as before. All of them are written, or none.
+#[allow(clippy::too_many_arguments)]
+pub fn save_shadow(
+    root: &Path,
+    config: &Path,
+    state: &Path,
+    c: &crate::label::CompartmentId,
+    destination: &str,
+    rules: &str,
+    why: &str,
+    by: &str,
+    now: i64,
+) -> Result<Result<Vec<Saved>, String>, crate::CptError> {
+    use crate::autonomy::{consider, load, record, rule_id, Ask, Considered, Outcome, POLICY_FILE, SAVE_SHADOW};
+    super::check_why(why)?;
+    let mut parsed = super::proposed_rules(rules)?;
+    super::rules_scoped_to(rules, c)?;
+    if let Some(no) = parsed.iter().find_map(not_in_shadow_alone) {
+        return Ok(Err(no.into()));
+    }
+    super::shown_in_full(rules.trim().lines().count())?;
+    if parsed.len() > MAX_SAVED {
+        return Ok(Err(format!("more than {MAX_SAVED} rules at once")));
+    }
+    // From here to the write nothing else changes the policy or proposes a change to it.
+    let _lock = proposal_lock(state)?;
+    let _config = crate::ext::config_lock(state)?;
+    // The person's answer to a policy proposal holds only for the policy it was written
+    // against: saving under it would lose the answer.
+    if super::stored(state)?.items.iter().any(|p| p.what == super::What::Policy && p.state == super::State::Proposed) {
+        return Ok(Err("another proposal for the policy waits for the person".into()));
+    }
+    let policy = load(config)?;
+    let mut text = String::new();
+    for r in &mut parsed {
+        (r.proposed_by, r.why) = (Some(by.into()), Some(why.trim().into()).filter(|w: &String| !w.is_empty()));
+        text = format!("{text}\n{}", rule_text(r)?);
+    }
+    let ids: Vec<String> = parsed.iter().map(rule_id).collect();
+    let (before_text, after, with) = policy_with(config, &text)?;
+    if let Some(no) = ids.iter().find_map(|id| leaves_decisions(&policy, &with, id).err()) {
+        return Ok(Err(no));
+    }
+    let subject = shadow_subject(rules);
+    let ask = Ask {
+        decision: "external",
+        compartment: c.as_str(),
+        subject: &subject,
+        what: SAVE_SHADOW,
+        to: Some(destination),
+        actor: Some("program"),
+        ..Default::default()
+    };
+    let ready = match consider(state, &policy, &ask, now)? {
+        Considered::Person(no) => {
+            // The way there, for the AI to take: the person answers once.
+            let ruled = policy.rules.iter().any(|r| r.covers("external") && r.rule.what.iter().any(|w| w == SAVE_SHADOW));
+            let way =
+                format!("; to have them saved at once, propose a live external rule with what = [\"{SAVE_SHADOW}\"] for {c}, which the person applies once");
+            return Ok(Err(if ruled { no } else { no + &way }));
+        }
+        Considered::Rule(r) => r,
+    };
+    let rule_by = match record(root, state, &policy, &ask, &ready, now)? {
+        Outcome::Live { by, .. } => by,
+        Outcome::Shadow { why, .. } | Outcome::Person { why } => return Ok(Err(why)),
+    };
+    let event = json!({ "tool":"cpt autonomy", "access":"autonomy", "allowed":true, "before_sha256":sha(&before_text), "sha256":sha(&after),
+        "rule":ids.join(", "), "mode":"shadow", "by":rule_by, "proposed_by":by });
+    commit_rule(&config.join(POLICY_FILE), &before_text, &after, event, |event| crate::audit::append(root, event).map(|_| ()))?;
+    let behind = |id: &String| with.rules.iter().position(|r| r.id == *id).and_then(|at| before(&with, at).next().map(|r| r.id.clone()));
+    Ok(Ok(ids.iter().map(|id| Saved { id: id.clone(), behind: behind(id) }).collect()))
 }
 
 // Never install a rule without a durable intent. Undo an unconfirmed write

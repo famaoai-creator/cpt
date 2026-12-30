@@ -72,7 +72,7 @@ textarea.mono { font: .86em/1.5 var(--mono); }
 .main { padding: 16px; min-width: 0; }
 @media (max-width: 760px) { .shell { grid-template-columns: 1fr; } .side { display: none; } }
 .problems { margin-bottom: 14px; }
-.problems .kb-callout__body, .panel-body .kb-callout__body { white-space: pre-line; overflow-wrap: anywhere; }
+dialog .kb-callout__title, .problems .kb-callout__body, .panel-body .kb-callout__body { white-space: pre-line; overflow-wrap: anywhere; }
 
 /* what is hidden takes no place, whatever display a class gives it */
 [hidden] { display: none !important; }

@@ -283,6 +283,28 @@ fn by_rule_again(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(
     }
 }
 
+/// The rule that takes `a`, with nothing recorded yet; an error where only the person decides.
+fn considered(what: &str, a: &cpt::autonomy::Ask, state: &Path, now: i64) -> Result<(cpt::autonomy::Policy, cpt::autonomy::Ready), CptError> {
+    let config = config_folder()?;
+    let policy = cpt::autonomy::load(&config)?;
+    match cpt::autonomy::consider(state, &policy, a, now)? {
+        cpt::autonomy::Considered::Rule(r) => Ok((policy, r)),
+        cpt::autonomy::Considered::Person(why) => Err(CptError::people_only(format!(
+            "{what} is for a person at a terminal, or for a rule of {} ({why})",
+            config.join(cpt::autonomy::POLICY_FILE).display()
+        ))),
+    }
+}
+
+/// Whether a live rule would decide `a` now, with nothing recorded: for an act of several
+/// decisions, each looked at before the first is recorded. `false`: one in the shadow would.
+pub(crate) fn would_decide(what: &str, a: &cpt::autonomy::Ask, root: &Path) -> Result<bool, CptError> {
+    if !root.join(ROOT_FILE).is_file() {
+        return Err(CptError::people_only(format!("{what} is for a person at a terminal (outside a managed tree no rule decides)")));
+    }
+    Ok(considered(what, a, &state_folder()?, cpt::clock::now_unix())?.1.mode == cpt::autonomy::Mode::Live)
+}
+
 /// What a live rule and its keys made of a decision.
 pub(crate) enum Keyed {
     /// The rule decided it (by whom), and whether that was taken already.
@@ -294,24 +316,14 @@ pub(crate) enum Keyed {
 
 /// [`by_rule_again`], with a key's no told apart from every other reason it was not done.
 pub(crate) fn by_rule_keyed(what: &str, a: &cpt::autonomy::Ask, root: &Path, keys: Option<(&cpt::CompartmentId, String)>) -> Result<Keyed, CptError> {
-    use cpt::autonomy::{Considered, Mode, Outcome};
+    use cpt::autonomy::{Mode, Outcome};
     // The decision goes into a tree's audit log: outside one, only the person decides.
     if !root.join(ROOT_FILE).is_file() {
         return Err(CptError::people_only(format!("{what} is for a person at a terminal (outside a managed tree no rule decides)")));
     }
-    let config = config_folder()?;
     let state = state_folder()?;
-    let policy = cpt::autonomy::load(&config)?;
     let now = cpt::clock::now_unix();
-    let ready = match cpt::autonomy::consider(&state, &policy, a, now)? {
-        Considered::Person(why) => {
-            return Err(CptError::people_only(format!(
-                "{what} is for a person at a terminal, or for a rule of {} ({why})",
-                config.join(cpt::autonomy::POLICY_FILE).display()
-            )))
-        }
-        Considered::Rule(r) => r,
-    };
+    let (policy, ready) = considered(what, a, &state, now)?;
     if ready.mode == Mode::Live && !ready.keys.is_empty() {
         let (compartment, task) = keys.ok_or_else(|| format!("rule {} names keys, but nothing here is for them to read", ready.rule))?;
         if let Some((no, person_decides)) = turn_keys(root, compartment, &ready, &task, a, false)? {

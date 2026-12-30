@@ -1,15 +1,18 @@
-"""Delegation of external MCP grant revocation stays narrow and never becomes issuance.
+"""Delegation of external MCP cleanup and skills stays narrow and never becomes issuance.
 
-Code: src/main.rs `cpt mcp grant`, `cpt mcp revoke`, external_revoker; src/autonomy/load.rs
-  (an external rule's required `what = ["revoke"]`); src/autonomy/matching.rs matches;
+Code: src/main.rs `cpt mcp grant`, `cpt mcp revoke`, `cpt mcp uninstall`,
+  `cpt mcp install-skill`, external_by; src/autonomy/load.rs
+  (an external rule names
+  each operation it takes in `what`); src/autonomy/matching.rs matches;
   src/cli/decide.rs person_or_rule
 Property: a program outside sessions may use only a live, valid external rule that matches the
   grant's managed tree and compartment and, when the rule names `to`, the one destination of one named grant;
-  a destination-scoped rule never authorizes compartment-wide revocation; shadow rules,
+  a destination-scoped rule never authorizes compartment-wide revocation, nor a skill (which has
+  no destination and is for the whole machine, so its rule is too: compartment_matches); shadow rules,
   invalid external rules, sessions and processes carrying an external grant execute nothing;
   a Cedar permit never becomes an external rule, whether it names external or is unconstrained;
   grant issuance and `revoke --all` remain the person's even with a matching wildcard rule
-Result: holds in all 1792 combinations of caller, operation, rule shape, compartment scope and
+Result: holds in all 2688 combinations of caller, operation, rule shape, compartment scope and
   destination scope. Variants that drop the loader's shape check, the session/external-grant
   boundary, the operation boundary, destination matching, or the live/shadow distinction each
   give a counterexample
@@ -26,7 +29,8 @@ import itertools
 import sys
 
 CALLERS = ("person", "program", "session", "external-grant-process")
-OPERATIONS = ("revoke-one", "revoke-compartment", "revoke-all", "grant")
+DELEGATED = ("revoke-one", "revoke-compartment", "uninstall", "install-skill")
+OPERATIONS = DELEGATED + ("revoke-all", "grant")
 RULES = ("none", "live-valid", "shadow-valid", "live-extra-what", "live-no-what", "cedar-explicit", "cedar-broad")
 
 
@@ -58,9 +62,9 @@ def outcome(
     valid = rule in ("live-valid", "shadow-valid") or (not loader_check and rule in ("live-extra-what", "live-no-what", "cedar-explicit", "cedar-broad"))
     if not valid or rule == "none":
         return "refused"
-    if not compartment_matches or (tree_check and not same_tree):
+    if not compartment_matches or (tree_check and not same_tree and operation != "install-skill"):
         return "refused"
-    if destination_check and destination_scoped and (operation == "revoke-compartment" or not destination_matches):
+    if destination_check and destination_scoped and (operation in ("revoke-compartment", "install-skill") or not destination_matches):
         return "refused"
     if live_required and rule == "shadow-valid":
         return "shadow"
@@ -81,15 +85,15 @@ def check(**variant):
         if by == "rule":
             if caller != "program":
                 return total, f"a non-program used a rule: {case}"
-            if operation not in ("revoke-one", "revoke-compartment"):
+            if operation not in DELEGATED:
                 return total, f"a rule decided issuance or bulk revocation: {case}"
             if rule != "live-valid":
                 return total, f"a rule that was not live and valid decided: {case}"
-            if not same_tree:
+            if not same_tree and operation != "install-skill":
                 return total, f"a rule revoked in another tree: {case}"
             if not compartment_matches:
                 return total, f"a rule outside its compartment decided: {case}"
-            if destination_scoped and (operation == "revoke-compartment" or not destination_matches):
+            if destination_scoped and (operation in ("revoke-compartment", "install-skill") or not destination_matches):
                 return total, f"a destination-scoped rule decided outside that one destination: {case}"
         if caller in ("session", "external-grant-process") and by in ("person", "rule"):
             return total, f"a session or external-grant process executed: {case}"
@@ -110,7 +114,7 @@ def report(name, result, expect_bad):
 
 
 if __name__ == "__main__":
-    print("external MCP revoke delegation: narrow, live, and never issuance")
+    print("external MCP delegation: narrow, live, and never issuance")
     ok = True
     ok &= report("as implemented", check(), False)
     ok &= report("broken: external rules of any shape load (expect a counterexample)", check(loader_check=False), True)

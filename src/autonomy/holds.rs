@@ -102,7 +102,7 @@ pub fn unless_rule_held<T>(state: &Path, id: &str, check: bool, f: impl FnOnce()
     let _l = lock(state)?;
     let own = format!("rule:{id}");
     if let Some(h) = holds(state)?.into_iter().find(|h| check && h.scope == own) {
-        return Err(format!("rule {id} is held ({}): look at why, lift it (cpt unhold {own}), then make it live", h.reason));
+        return Err(format!("rule {id} is held ({}): look at why and lift it first (cpt unhold {own})", h.reason));
     }
     f()
 }

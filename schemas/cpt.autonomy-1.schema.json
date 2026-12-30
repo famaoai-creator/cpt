@@ -68,6 +68,14 @@
               "written_in": {
                 "type": "string"
               },
+              "proposed_by": {
+                "type": "string",
+                "description": "who proposed it, where cpt saved a rule a program wrote"
+              },
+              "why": {
+                "type": "string",
+                "description": "the reason given with it"
+              },
               "shadowed_by": {
                 "type": "string",
                 "description": "written live, kept in the shadow by this pack"

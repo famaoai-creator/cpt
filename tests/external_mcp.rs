@@ -3462,3 +3462,173 @@ fn waiting_is_egress_and_follows_mode_and_profile() {
         assert_eq!(call(&s, "waiting", json!({})).0, listed, "{profile:?}");
     }
 }
+
+/// Rules as a client proposes them, and what the policy says after.
+#[test]
+fn shadow_rules_of_an_external_client_are_saved_only_where_a_rule_lets_it_and_decide_nothing() {
+    let t = setup_tree();
+    let policy = t.config.join("autonomy.toml");
+    let dev = cpt::CompartmentId::new("dev").unwrap();
+    let (_g, token) = cpt::external::grant(&t.root, &t.state, &dev, "agy", None, cpt::external::Mode::Both, 1, "person:test").unwrap();
+    let s = server(&t, &token);
+    let may = "owner = \"P\"\n\n[[rule]]\ndecision = \"external\"\ncompartment = \"dev\"\nwhat = [\"save-shadow\"]\nto = [\"agy\"]\nmode = \"live\"\n";
+    let rule = |more: &str| format!("[[rule]]\ndecision = \"dispatch\"\ncompartment = \"dev\"\n{more}");
+    let ask = |rules: &str| call(&s, "propose_autonomy", json!({ "rules": rules, "why": "sort the mail" }));
+    let fresh = |text: &str| {
+        fs::write(&policy, text).unwrap();
+        let _ = fs::remove_file(t.state.join("proposals.json"));
+    };
+
+    // Let: saved, in the shadow, with who and why beside it; nothing waits for the person.
+    fresh(may);
+    let (ok, text) = ask(&rule(""));
+    assert!(ok && text.contains("saved in the shadow as r-"), "{text}");
+    let now = fs::read_to_string(&policy).unwrap();
+    assert!(now.starts_with(may) && now.contains("proposed_by = \"") && now.contains("why = \"sort the mail\""), "{now}");
+    let p = cpt::autonomy::load(&t.config).unwrap();
+    let saved = p.rules.iter().find(|r| r.rule.decision == "dispatch").unwrap();
+    assert_eq!((saved.rule.mode, saved.rule.compartment.as_str()), (cpt::autonomy::Mode::Shadow, "dev"));
+    assert!(text.contains(&saved.id));
+    assert!(cpt::proposal::waiting(&t.state).unwrap().is_empty());
+    let log = fs::read_to_string(t.root.join(".cpt/audit.jsonl")).unwrap();
+    let row = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).find(|l| l["event"] == "policy-changed").unwrap();
+    assert!(row["by"].as_str().unwrap().starts_with("policy:r-") && row["proposed_by"].as_str().unwrap().contains("external"), "{row}");
+    assert_eq!(row["mode"], "shadow");
+    // Making it live is the person's one step.
+    cpt::proposal::set_rule_mode(&t.root, &t.config, &t.state, &saved.id, cpt::autonomy::Mode::Live, "person:P").unwrap();
+    // Behind a live rule it changes nothing either: the first match still answers.
+    let (_, text) = ask(&rule("daily = 3\n"));
+    assert!(text.contains("saved in the shadow as") && text.contains("is asked before"), "{text}");
+    // cpt's own live rule for a decision stands only while no other rule covers it.
+    fresh(may);
+    let live = |p: &cpt::autonomy::Policy| p.rules.iter().filter(|r| r.rule.mode == cpt::autonomy::Mode::Live).map(|r| r.id.clone()).collect::<Vec<_>>();
+    let own = live(&cpt::autonomy::load(&t.config).unwrap());
+    let (_, text) = ask("[[rule]]\ndecision = \"knowledge\"\ncompartment = \"dev\"\n");
+    assert!(text.contains("proposed as p") && text.contains("take the place of the live rule"), "{text}");
+    assert_eq!(live(&cpt::autonomy::load(&t.config).unwrap()), own);
+    // All of them or none, and never as if someone else had written them.
+    fresh(may);
+    for (rules, why) in [
+        (rule("") + &rule(""), "this very rule"),
+        (rule("proposed_by = \"person:P\"\n"), "leave proposed_by"),
+        (rule(&format!("to = [\"{}\"]\n", "x".repeat(cpt::proposal::MAX_RULES_BYTES))), "propose fewer"),
+    ] {
+        let (ok, text) = ask(&rules);
+        assert!(!ok && text.contains(why), "{why}: {text}");
+        assert_eq!(fs::read_to_string(&policy).unwrap(), may, "{why}");
+    }
+    // Before one (those of autonomy.cedar come last) it would stop it: the person looks first.
+    fresh(may);
+    let cedar = t.config.join("autonomy.cedar");
+    fs::write(&cedar, "@id(\"sorts\") @mode(\"live\")\npermit (principal, action == Cpt::Action::\"dispatch\", resource);\n").unwrap();
+    let (ok, text) = ask(&rule(""));
+    assert!(ok && text.contains("proposed as p") && text.contains("and stop it"), "{text}");
+    assert_eq!(fs::read_to_string(&policy).unwrap(), may);
+    fs::remove_file(&cedar).unwrap();
+
+    // What is not saved is proposed as before, and the policy stays as it was.
+    let shadow_only = may.replace("mode = \"live\"", "mode = \"shadow\"");
+    let other = may.replace("\"agy\"", "\"other\"");
+    let general = "owner = \"P\"\n\n[[rule]]\ndecision = \"external\"\ncompartment = \"dev\"\nwhat = [\"revoke\"]\nmode = \"live\"\n";
+    let six: String = (1..=6).map(|n| rule(&format!("daily = {n}\n"))).collect();
+    let keyed = "[[rule]]\ndecision = \"send\"\ncompartment = \"dev\"\nkeys = [\"judge:x\"]\nkey_record = { settled = 5, agreement = 0.9 }\n".to_owned();
+    for (now, rules, why) in [
+        ("owner = \"P\"\n", rule(""), "no rule delegates it"),
+        (general, rule(""), "no rule delegates it"),
+        (other.as_str(), rule(""), "no rule delegates it"),
+        (shadow_only.as_str(), rule(""), "shadow"),
+        (may, rule("mode = \"live\"\n"), "the person's to put in effect"),
+        (may, six, "more than 5"),
+        (may, keyed, "key_record"),
+    ] {
+        fresh(now);
+        let (ok, text) = ask(&rules);
+        assert!(ok && text.contains("proposed as p") && text.contains(why), "{why}: {text}");
+        assert_eq!(fs::read_to_string(&policy).unwrap(), now, "{why}");
+        assert_eq!(cpt::proposal::waiting(&t.state).unwrap().len(), 1, "{why}");
+    }
+    // A proposal the person has not answered stays answerable: nothing is saved under it.
+    let (_, text) = ask(&rule(""));
+    assert!(text.contains("waits for the person"), "{text}");
+    // Another compartment's rules, or everyone's, are refused whatever the rule says.
+    fresh(may);
+    for rules in [rule("").replace("dev", "open-co"), rule("").replace("dev", "*")] {
+        let (ok, text) = ask(&rules);
+        assert!(!ok && text.contains("alone"), "{text}");
+    }
+    assert_eq!(fs::read_to_string(&policy).unwrap(), may);
+    // Not more than the person can look over.
+    let full: String = (1..=cpt::proposal::MAX_SHADOW_RULES).map(|n| rule(&format!("daily = {n}\n"))).collect();
+    fresh(&format!("{may}\n{full}"));
+    let (_, text) = ask(&rule("daily = 99\n"));
+    assert!(text.contains("shadow rules already"), "{text}");
+    // A hold stops it, as any rule.
+    fresh(may);
+    cpt::autonomy::hold(&t.root, &t.state, "decision:external", "look first", "person:P").unwrap();
+    let (_, text) = ask(&rule(""));
+    assert!(text.contains("held"), "{text}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_installs_skills_and_takes_entries_out_only_by_a_rule_that_names_it() {
+    let p = Person::new();
+    let program = |args: &[&str]| {
+        let out = p.cmd(args).env_remove("CPT_CONSOLE_GRANT").output().unwrap();
+        (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    let policy = |rules: &str| fs::write(p.t.config.join("autonomy.toml"), format!("owner = \"P\"\n{rules}")).unwrap();
+    let rule = |c: &str, what: &str| format!("[[rule]]\ndecision = \"external\"\ncompartment = \"{c}\"\nwhat = [\"{what}\"]\nmode = \"live\"\n");
+    let skill = p.home.join(".gemini/config/skills/cpt/SKILL.md");
+    let install = ["mcp", "install-skill", "agy"];
+    let uninstall = ["mcp", "uninstall", "agy", "--remove-skill"];
+
+    policy(&rule("*", "revoke"));
+    let (ok, _, err) = program(&install);
+    assert!(!ok && err.contains("no rule delegates it") && !skill.exists(), "{err}");
+    policy(&rule("dev", "install-skill"));
+    let (ok, _, err) = program(&install);
+    assert!(!ok && err.contains("whole machine"), "{err}");
+    policy(&rule("*", "install-skill"));
+    let (ok, _, err) = program(&install);
+    assert!(ok && skill.is_file(), "{err}");
+    // A copy someone edited is written over only by a rule that says so.
+    fs::write(&skill, "mine\n").unwrap();
+    let force = ["mcp", "install-skill", "agy", "--force"];
+    let (ok, _, err) = program(&force);
+    assert!(!ok && err.contains("no rule delegates it"), "{err}");
+    assert_eq!(fs::read_to_string(&skill).unwrap(), "mine\n");
+    policy(&rule("*", "replace-skill"));
+    assert!(program(&force).0);
+    assert_ne!(fs::read_to_string(&skill).unwrap(), "mine\n");
+
+    // Taking the entry out ends its grant: the grant's compartment is what the rule is asked.
+    let granted = p.ok(&GRANT_AGY);
+    for rules in [rule("*", "revoke"), rule("other", "uninstall")] {
+        policy(&rules);
+        let (ok, _, err) = program(&uninstall);
+        assert!(!ok && err.contains("no rule delegates it"), "{err}");
+        assert_eq!(p.live(), vec![granted["grant"].as_str().unwrap().to_owned()]);
+    }
+    // The skill is the whole machine's: a rule of one compartment does not remove it, and
+    // nothing is recorded as decided when only part of it may be done.
+    policy(&rule("dev", "uninstall"));
+    let (ok, _, err) = program(&uninstall);
+    assert!(!ok && err.contains("no rule delegates it") && skill.exists() && p.live().len() == 1, "{err}");
+    let ledger = |id: &str| fs::read_to_string(p.t.root.join(".cpt/audit.jsonl")).unwrap().contains(id);
+    assert!(!ledger("external-client:agy/cpt"));
+    policy(&(rule("dev", "uninstall") + &rule("*", "remove-skill")));
+    let out = p.cmd(&uninstall).env_remove("CPT_CONSOLE_GRANT").env("CPT_SESSION", "dev").output().unwrap();
+    assert!(!out.status.success() && p.live().len() == 1, "a session never does it");
+    let (ok, out, err) = program(&uninstall);
+    assert!(ok, "{err}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    validate_schema("cpt.mcp-uninstall-1.schema.json", &v);
+    assert_eq!((&v["removed_config"], &v["revoked_grant"]), (&json!(true), &granted["grant"]));
+    assert!(p.live().is_empty() && !skill.exists());
+    let log = fs::read_to_string(p.t.root.join(".cpt/audit.jsonl")).unwrap();
+    for event in ["external-skill-install", "external-client-uninstall", "external-revoke"] {
+        let row = log.lines().filter_map(|l| serde_json::from_str::<Value>(l).ok()).rfind(|l| l["event"] == event).unwrap();
+        assert!(row["by"].as_str().unwrap().starts_with("policy:r-"), "{row}");
+    }
+}

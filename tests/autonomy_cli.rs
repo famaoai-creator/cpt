@@ -548,6 +548,20 @@ fn a_tick_hands_over_an_ended_compartment_then_closes_it() {
     assert!(fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap().contains("status = \"closed\""), "{out}");
 }
 
+/// A shadow rule that would delete the data asks for nothing: the live one still closes.
+#[test]
+fn a_shadow_rule_that_deletes_data_does_not_keep_a_live_one_from_closing() {
+    let t = T::new();
+    let ended = support::day(-3);
+    t.w(&t.root.join("company-b/.label.toml"), &format!("compartment = \"company-b\"\nallow = [\"claude\"]\nuntil = \"{ended}\"\nend = \"close\"\n"));
+    t.w(&t.root.join("company-b/out/clean.md"), "the agreed summary\n");
+    t.policy("[[rule]]\ndecision = \"close\"\nmode = \"live\"\n[[rule]]\ndecision = \"close\"\ncompartment = \"company-b\"\ndelete_data = true\n");
+    let (ok, out, err) = t.cpt(&["autonomy", "tick"]);
+    assert!(ok, "{err}");
+    assert!(fs::read_to_string(t.root.join("company-b/.label.toml")).unwrap().contains("status = \"closed\""), "{out}");
+    assert!(t.root.join("company-b/out/clean.md").is_file(), "the data stays");
+}
+
 /// company-b, with a place outside the tree for its backups.
 fn with_backup(t: &T, extra: &str) -> PathBuf {
     let place = t.root.parent().unwrap().join("backup/nas");

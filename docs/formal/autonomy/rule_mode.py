@@ -1,6 +1,6 @@
 """A rule made live from the shadow by the person, while a hold is placed on it and a proposal is applied.
 
-Code: src/proposal.rs `set_rule_mode`, `locked` (the proposals' lock), `decide` (applying a proposed rule); src/autonomy/holds.rs `unless_rule_held`, `hold`; src/cli/autonomy.rs `mode`
+Code: src/proposal/rules.rs `set_rule_mode`; src/proposal.rs `locked` (the proposals' lock), `decide` (applying a proposed rule); src/autonomy/holds.rs `unless_rule_held`, `hold`; src/cli/autonomy.rs `mode`
 Property: E (no hold is escaped) a rule that was held when the policy was written is not made live under its new id; R (the record starts anew) a rule whose mode was changed is not ready by agreements from before the change, also after a crash between the two writes; L (nothing lost) a rule applied from the queue is still in the policy after the mode changed, and the other way round
 Result: holds in every reachable state, as the run prints them. Mutations give counterexamples: the hold read before the lock (E), the policy written outside the proposals' lock (L), the policy written before the record is restarted (R)
 

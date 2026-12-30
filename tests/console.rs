@@ -435,6 +435,22 @@ fn a_shadow_rule_is_made_live_by_the_person_alone_and_not_while_held() {
     assert_eq!(json(&cpt(&t, &["autonomy", "mode", &id, "shadow"], Some(&token)))["changed"], false);
     let o = cpt(&t, &["autonomy", "mode", "r-000000000000", "live"], Some(&token));
     assert!(!o.status.success() && String::from_utf8_lossy(&o.stderr).contains("no rule r-000000000000"));
+    // A live rule behind a shadow one of the same decision is told so; the shadow one can be
+    // taken out, by the person alone and not while held, and the rest stays as it was.
+    let whole = fs::read_to_string(&policy).unwrap();
+    let v = json(&cpt(&t, &["autonomy", "allow", "schedule", "--compartment", "company-a", "--live"], Some(&token)));
+    let first = rule("schedule").0;
+    assert!(v["kept_in_shadow_by"].as_str().is_some_and(|k| k.contains(&first)), "{v}");
+    let added = v["rule"].as_str().unwrap().to_owned();
+    assert!(!cpt(&t, &["autonomy", "remove", &added], None).status.success());
+    let scope = format!("rule:{added}");
+    assert!(cpt(&t, &["hold", &scope, "--reason", "looking"], None).status.success());
+    assert!(!cpt(&t, &["autonomy", "remove", &added], Some(&token)).status.success());
+    assert!(cpt(&t, &["unhold", &scope], Some(&token)).status.success());
+    let v = json(&cpt(&t, &["autonomy", "remove", &added], Some(&token)));
+    assert_eq!((v["schema"].as_str(), v["removed"].as_bool()), (Some("cpt.autonomy-remove/1"), Some(true)), "{v}");
+    assert_eq!(fs::read_to_string(&policy).unwrap().trim_end(), whole.trim_end());
+    assert!(!cpt(&t, &["autonomy", "remove", &added], Some(&token)).status.success());
     // The same rule again is not proposed: it would change nothing, twice.
     let config = t.config.clone();
     let again = cpt::proposal::propose_policy(
@@ -463,6 +479,7 @@ fn the_grant_reaches_what_the_console_offers_and_nothing_does_without_it() {
     let token = format!("g-0a1b.{SECRET}");
     for args in [
         &["autonomy", "mode", "r-000000000000", "live"][..],
+        &["autonomy", "remove", "r-000000000000"],
         &["matter", "abandon", "company-a/m1", "--reason", "x"],
         &["knowledge", "promote", "company-a", "n.md"],
         &["mcp", "revoke", "x-0a1b"],
