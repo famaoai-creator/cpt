@@ -38,6 +38,25 @@ class CalendarConnectorTest(unittest.TestCase):
         self.addCleanup(setattr, self.mod, "TRANSPORT", old_transport)
         self.addCleanup(setattr, self.mod, "FIXTURE", old_fixture)
 
+    def test_freebusy_projection_requires_covered_calendar_and_buffered_window(self):
+        self.fixture([])
+        self.mod.MODE = "freebusy"
+        start = self.tokyo("2026-10-13T09:00")
+        end = self.tokyo("2026-10-20T00:00")
+        data = {"provider": "agenda-freebusy", "calendar_id": "primary",
+                "from_unix": start - 900, "to_unix": end + 900, "events": []}
+        path = Path(self.mod.FIXTURE)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertTrue(self.free())
+        for args in ({"calendar_id": "other"}, {"time_min": start - 1},
+                     {"time_max": end + 1}, {"buffer_minutes": 16}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.free(**args)
+        del data["from_unix"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.free()
+
     def test_fixture_normalizes_google_shape_and_windows(self):
         start = 1765962000  # 2025-12-17T09:00:00Z
         end = 1765965600    # 2025-12-17T10:00:00Z
@@ -216,6 +235,82 @@ class CalendarConnectorTest(unittest.TestCase):
         self.assertEqual(names, ["list_events", "get_event", "find_free"])
         forbidden = ("create", "update", "delete", "send", "rsvp", "respond", "move")
         self.assertFalse([name for name in names for verb in forbidden if verb in name])
+
+    def test_freebusy_mode_exposes_and_allows_only_find_free(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        now = int(__import__("time").time())
+        path = Path(tmp.name) / "events.json"
+        path.write_text(json.dumps({
+            "generated_at_unix": now,
+            "events": [{"id": "a", "calendar_id": "primary", "start_unix": self.tokyo("2026-10-13T10:00"), "end_unix": self.tokyo("2026-10-13T11:00"), "confirmed": True, "title": "Busy"}],
+        }), encoding="utf-8")
+        env = dict(
+            **{k: v for k, v in __import__("os").environ.items()},
+            CALENDAR_TRANSPORT="fixture",
+            CALENDAR_FIXTURE=str(path),
+            CALENDAR_MODE="freebusy",
+            CALENDAR_WRITE="create",
+            CALENDAR_MAX_AGE_SECONDS="900",
+        )
+        proc = subprocess.Popen(
+            [sys.executable, str(Path(__file__).parents[1] / "bin" / "cpt-calendar-mcp.py")],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+        )
+        requests = "\n".join([
+            json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+            json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "list_events", "arguments": {}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "get_event", "arguments": {"event_id": "a"}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "create_event", "arguments": {"title": "X", "start_unix": 1, "end_unix": 2, "time_zone": "Asia/Tokyo"}}}),
+            json.dumps({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "find_free", "arguments": {"time_min": self.tokyo("2026-10-13T09:00"), "time_max": self.tokyo("2026-10-14T00:00"), "time_zone": "Asia/Tokyo", "limit": 1}}}),
+        ]) + "\n"
+        out, err = proc.communicate(requests.encode(), timeout=10)
+        self.assertEqual(proc.returncode, 0, err.decode())
+        rows = {row["id"]: row for row in (json.loads(line) for line in out.decode().splitlines())}
+        self.assertEqual([t["name"] for t in rows[1]["result"]["tools"]], ["find_free"])
+        for rid in (2, 3, 4):
+            self.assertEqual(rows[rid]["error"]["code"], -32602, rows[rid])
+        self.assertFalse(rows[5]["result"]["isError"], rows[5])
+        self.assertEqual(rows[5]["result"]["structuredContent"]["slots"][0]["start"][:16], "2026-10-13T11:30")
+
+    def test_invalid_calendar_mode_is_rejected(self):
+        with unittest.mock.patch.dict("os.environ", {"CALENDAR_MODE": "restricted"}):
+            with self.assertRaisesRegex(ValueError, "CALENDAR_MODE"):
+                load()
+
+    def test_max_age_enforces_fixture_freshness(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "events.json"
+        now = int(__import__("time").time())
+        old_transport, old_fixture, old_max_age = self.mod.TRANSPORT, self.mod.FIXTURE, self.mod.MAX_AGE_SECONDS
+        self.addCleanup(setattr, self.mod, "TRANSPORT", old_transport)
+        self.addCleanup(setattr, self.mod, "FIXTURE", old_fixture)
+        self.addCleanup(setattr, self.mod, "MAX_AGE_SECONDS", old_max_age)
+        self.mod.TRANSPORT = "fixture"
+        self.mod.FIXTURE = str(path)
+        self.mod.MAX_AGE_SECONDS = "300"
+
+        path.write_text(json.dumps({"generated_at_unix": now - 60, "events": [{"id": "ok", "start_unix": 1, "end_unix": 2, "confirmed": True}]}), encoding="utf-8")
+        self.assertEqual(len(self.mod.fixture_events()), 1)
+
+        for label, payload in [
+            ("missing_ts", {"events": []}),
+            ("bare_array", []),
+            ("stale", {"generated_at_unix": now - 600, "events": []}),
+            ("future", {"generated_at_unix": now + 60, "events": []}),
+            ("bool_ts", {"generated_at_unix": True, "events": []}),
+        ]:
+            with self.subTest(label=label):
+                path.write_text(json.dumps(payload), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "stale or future|generated_at_unix"):
+                    self.mod.fixture_events()
+
+        for bad in ("0", "-10", "86401", "abc", " 60", "+60", "60s"):
+            with self.subTest(bad=bad):
+                self.mod.MAX_AGE_SECONDS = bad
+                with self.assertRaisesRegex(ValueError, "CALENDAR_MAX_AGE_SECONDS"):
+                    self.mod.fixture_events()
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ pub mod clock;
 pub mod endpoint;
 pub mod expiry;
 pub mod pattern;
+pub mod recording;
 pub use pattern::matches_operation;
 
 /// Unmanaged inputs add no restriction. A managed label with no destinations denies all.

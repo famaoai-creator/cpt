@@ -171,7 +171,7 @@ cpt は決まった拡張点からだけ広げます。どの拡張点も、何�
 | `filter` | narrow（狭める） | 入ってくるもの・出ていくものを中身で見る | フィルタ（秘密、カード番号、仕込まれた指示、運用者のプログラム） | `<config>/filters.toml` `[filter.<id>]`（`builtin` は cpt 自身の検査） | `cpt.filter/1` | sha256 で固定、cpt の箱、ネットワークなし。印を付ける・人に回す・拒むだけで、中身は書き換えない |
 | `judge` | narrow（狭める） | 規則が決める前の型付きの判断（bool・score・choice） | 判定プログラム | `<config>/judges.toml` `[judge.<id>]`、規則の `keys = ["judge:<id>"]` | `cpt.judgment/1` | sha256 で固定、cpt の箱、ネットワークなし。「まだ」と言えるだけ。判断はすべて記録し、あとの人の決定と照らす |
 | `kit` | narrow（束ねる） | 仕事のやり方をまとめて入れる | キット（software factory など） | `<dir>/kit.toml`（`cpt kit install`）、`kits/<名前>/` | `cpt.kit/1`、`cpt.kit/2`（`[requires]`） | 入れるのは工程と固定した源だけ（必要な定義の型は宣言するだけで、定義は入れない）。許可にあたるもの（ラベル、`effects`、規則）は要求として示し、人が採る（`cpt kit status`） |
-| `client` | grant（人の登録） | cpt の上のプログラムを登録する | クライアント（`projects/*`） | `ext/<名前>.toml` の `[cpt]` | cpt の CLI と `cpt.*/1`（`crates/cpt-client`） | 人が登録する。動くのは cpt のコマンド経由 |
+| `client` | grant（人の登録） | cpt の上のプログラムを登録する | クライアント（`projects/*`） | `ext/<名前>.toml` の `[cpt]`（ほかの拡張の機能を使う `uses` と、提供する `provides` も） | cpt の CLI と `cpt.*/1`（`crates/cpt-client`） | 人が登録する。動くのは cpt のコマンド経由 |
 | `observer` | observe | 記録を読む | 外のプログラム（Kyberion など） | — | `cpt audit follow`、`cpt.*/1` の答え | 読むだけ。動くのは cpt のコマンド経由 |
 | `models` `loop` `update` | observe | モデル情報・定期実行・更新候補を調べる | モデル、ループ、更新 | `models.toml`、`loops.toml`、`updates.toml` | モデル設定、定期起動、`cpt.update-candidate/1` | ループの固定は任意、更新候補の取得は固定必須 |
 | `connector` `channel` `device` `intake` | carry | cpt が渡したものを運ぶ | コネクタ、チャンネル、機器、取り込み元 | `connections.toml`（`reads`、`effects`）、`[channel.*]` + `channels.toml`、`devices.toml`、`[intake.*]` | MCP、`cpt.channel/1`、コマンド雛形 | ラベルが許す。コネクタの `reads` は自由に、`effects` の書き込みは cpt の1つの判断を通り（`cpt act`）、どちらでもない道具は bridge が断る。プログラムは環境を消して実行、チャンネルは sha256 で固定可 |
@@ -296,6 +296,76 @@ retries = 2
 scopes = ["company-a", "operator"]   # 状態を置いてよい範囲：コンパートメント、operator、"*"（すべてのコンパートメント）
 surface = false                      # 人への問いを表示し、答えを運ぶ表示面か
 ```
+
+### ほかの拡張の機能を使う（`cpt ext resolve`、`cpt.ext-resolve/1`）
+
+プログラムが、別の拡張の機能（文字起こしなど）を「あれば使う」ための宣言です。相手は製品名ではなく、約束の名前（`cpt.<名前>/<版>`）で指します。宣言は両方の登録ファイルの `[cpt]` に書き、どちらも人が受け入れるまで効きません。拡張を入れただけでは、どのプログラムもそれを使いません。設計の理由は[設計の文書](capability-use-concept.md)にあります。
+
+```toml
+# <config>/ext/voice.toml：提供する
+[cpt]
+scopes = ["company-a"]                # 提供するコンパートメント
+
+[cpt.provides."cpt.meeting-transcribe/1"]
+command = ["/opt/cpt/cpt-voice", "--settings", "/opt/cpt/cpt", "provide", "local"]
+sha256 = "…"                          # プログラムの sha256（必須）
+
+# <config>/ext/meeting.toml：使う
+[cpt]
+scopes = ["company-a"]
+
+[cpt.uses.transcribe]                 # 用途の名前は、使うプログラムが決める
+contract = "cpt.meeting-transcribe/1"
+need = "optional"                     # または required
+why = "議事録のもとにする"            # 任意。1行、200文字まで
+provider = "voice"                    # 提供する拡張が2つ以上あるときに名指す
+provider_for = { company-b = "cloud-stt" }   # コンパートメントごとに変えるとき
+```
+
+`cpt ext resolve meeting transcribe --compartment company-a` が、`state` を1つ返します。`ready` のときだけ `command` と `sha256` が付き、終了コードは 0 です。ほかの `state` は 1 です。
+
+| `state` | 意味 |
+|---|---|
+| `ready` | 使える |
+| `not-declared` | 使う側が、この用途を宣言していない |
+| `absent` | この約束を提供する拡張（名指した拡張）が無い。受け入れ待ちの登録があれば `pending` に出す |
+| `not-accepted` | 使う側か、相手の登録が、人の受け入れを待っている（`pending`） |
+| `out-of-scope` | 使う側か、提供する拡張が、このコンパートメントを含まない |
+| `ambiguous` | 提供する拡張が2つ以上あり、どれも名指していない（`candidates`） |
+| `changed` | 相手のプログラムが固定と違う、または無い（`reason`） |
+
+- **黙って先へ進んでよいのは、`not-declared` と、`pending` の無い `absent` だけです。** ほかは不調なので、プログラムは結果に出します。
+- **cpt は相手を選びません。** 決まった相手が使えなくても、別の拡張に替えません。
+- `cpt ext check` は、すべての用途を `uses` に出します。`required` で使えないものは `wrong`（終了コード 1）、`optional` の不調は `warnings` です。受け入れ待ちのものには、受け入れたあとの `state` を `once_accepted` に出します。互いに使い合う拡張（輪）も `warnings` に出します。
+- 人の登録なので、セッションの案（`cpt ext propose`）には書けません。これらを持つ登録を案で置き換えることもできません。セッションからは `cpt ext resolve` を呼べません。
+- 上限：提供と用途はそれぞれ32個まで、`command` は32語まで、1語1000字までです。
+- 使う側の登録が受け入れ待ちのときも、`need` と `contract` は返します。
+
+**呼び出しは `cpt_client` の `uses` を通します。** 相手のコマンドは、使う側のプログラムに渡りません。
+
+```rust
+use cpt_client::uses::{Bounds, Called};
+
+let bounds = Bounds { within: Duration::from_secs(900), answer: 1 << 20 };
+match cpt.uses("meeting", "transcribe", compartment).call("cpt.meeting-transcribe/1", &request, &bounds)? {
+    Called::Answer(answer) => …,
+    Called::Without(why) if why.quiet => …,   // 無いだけ
+    Called::Without(why) => …,                // 不調。why を結果に出す
+}
+```
+
+提供するプログラムは `<command> <約束の名前>` で起動されます。要求の JSON を標準入力から読み、答えの JSON を1つ標準出力に書いて、0 で終わります。失敗は 0 以外で終わり、標準エラーの最後に `cpt.error/1` を書けば、その種類が使う側に届きます。
+
+- 要求と答えには、`schema`（約束の名前）と `compartment` が必ず入ります。要求の2つは `cpt_client` が入れます。答えのどちらかが違えばエラーです。
+- `cpt ext resolve` は呼ぶたびに確かめ直します。人が取り消した相手は、次の呼び出しから使いません。
+- 動くのは、`sha256` を確かめた写しです。スクリプトが自分の隣のファイルを探すと、写しの隣を見ます。隣のファイルは絶対パスで指してください。
+- 時間と答えの大きさの上限は必須です。時間を過ぎると、相手が起動したプロセスも止めます（Unix。Windows では相手のプログラムだけ）。
+- 渡す環境変数は、基本のもの（`PATH`、`HOME` など）と cpt のフォルダーだけです。セッションや Console の許可は渡しません。
+- `required` の用途が使えないときは、種類 `unavailable` のエラーです。仕事を始める前に確かめるには `missing()` を使います。
+- 相手が動いたあとの失敗はエラーです。要求を渡し済みなので、別の相手では試しません。
+- `cpt settings <名前>` の答えの `uses` に、宣言した用途の名前が並びます。同じことを指す古い設定も読むプログラムは、`cpt_client::uses::declared` で確かめ、両方あればエラーにします。
+- **提供する側のプログラム**は `cpt_client::uses::provide(約束, 標準入力, 上限, 処理)` で要求を読み、`uses::end` で答えかエラーを出します。約束の名前・コンパートメントの検査と、答えへの記入はここが行います。頼まれたコンパートメントの情報だけを返しているかは、提供する側が cpt に尋ねて確かめます。
+- 今あるもの：Voice（[projects/voice](../projects/voice/README.md)）が `cpt.meeting-transcribe/1` と `cpt.meeting-transcripts-expire/1`（`cpt-meeting` と Playground の `meeting-tick` が使う）、`cpt.voice-dictate/1`（Console と Companion の「押して話す」が使う）を提供します。Knowledge（[projects/knowledge](../projects/knowledge/README.md)）が `cpt.knowledge-find/1`（Voice の会議メモが使う）と `cpt.knowledge-read/1`（会議メモと Workflow の `--knowledge` が使う）を提供します。
 
 ### 状態（`cpt store`、`cpt.store/1`）
 

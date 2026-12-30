@@ -186,8 +186,9 @@ pub(super) fn compartment_fillers(cpt: &Cpt, folder: &Path, compartment: &str) -
 }
 
 /// Transcribe the closed segments of `event` not yet transcribed, and write its transcripts.
-/// With `window`, cpt's evidence must be of that occurrence (start and end).
-pub(super) fn progress(exe: &str, settings: &Value, folder: &Path, event: &str, provider: &str, window: Option<(u64, u64)>) -> Result<Value> {
+/// With `window`, cpt's evidence must be of that occurrence (start and end), and with `of`,
+/// of that compartment.
+pub(super) fn progress(exe: &str, settings: &Value, folder: &Path, event: &str, provider: &str, window: Option<(u64, u64)>, of: Option<&str>) -> Result<Value> {
     // Checked before cpt is asked: a misconfiguration says so before anything is read.
     config(settings, provider)?;
     let cpt = Cpt::new(exe);
@@ -198,6 +199,9 @@ pub(super) fn progress(exe: &str, settings: &Value, folder: &Path, event: &str, 
         }
     }
     let compartment = evidence["compartment"].as_str().ok_or("missing meeting compartment")?;
+    if of.is_some_and(|c| c != compartment) {
+        return Err("meeting evidence is for another compartment".into());
+    }
     let fillers = compartment_fillers(&cpt, folder, compartment)?;
     progress_with(settings, folder, &evidence, provider, &fillers)
 }
@@ -960,21 +964,21 @@ mod tests {
         fn only_evidence_cpt_authorizes_is_transcribed() {
             let m = meeting();
             let refused = cpt(&m, 1);
-            let error = progress(refused.to_str().unwrap(), &m.settings, &m.dir, "m", "local", None).unwrap_err();
+            let error = progress(refused.to_str().unwrap(), &m.settings, &m.dir, "m", "local", None, None).unwrap_err();
             assert!(error.to_string().contains("did not authorize"), "{error}");
             assert!(m.calls().is_empty() && !m.dir.join("m-1000-transcript.json").exists());
             let held = cpt(&m, 0);
             let exe = held.to_str().unwrap();
             // Another occurrence's window is refused too.
-            assert!(progress(exe, &m.settings, &m.dir, "m", "local", Some((1000, 1300))).is_err());
+            assert!(progress(exe, &m.settings, &m.dir, "m", "local", Some((1000, 1300)), None).is_err());
             assert!(m.calls().is_empty());
-            let out = progress(exe, &m.settings, &m.dir, "m", "local", Some((1000, 1200))).unwrap();
+            let out = progress(exe, &m.settings, &m.dir, "m", "local", Some((1000, 1200)), None).unwrap();
             assert_eq!(out["complete"], true, "{out}");
             // The glossary's filler reached the clean pass.
             assert!(!m.read("m-1000-transcript.ja.clean.md").contains("mic:"));
             // Evidence of another folder is refused.
             let other = tempfile::tempdir().unwrap();
-            assert!(progress(exe, &m.settings, &other.path().canonicalize().unwrap(), "m", "local", None).is_err());
+            assert!(progress(exe, &m.settings, &other.path().canonicalize().unwrap(), "m", "local", None, None).is_err());
         }
     }
 }

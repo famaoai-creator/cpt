@@ -82,6 +82,14 @@ impl PackEntry {
     }
 }
 
+/// Who turns what the person says into text.
+pub enum Stt {
+    /// Whoever the person lets hear the compartment (`[cpt.uses.dictate]` of ext/companion.toml).
+    Use,
+    /// A program that takes the WAV and answers `cpt.voice-utterance/1`, and its arguments.
+    Program(PathBuf, Vec<String>),
+}
+
 pub struct ServerConfig {
     pub compartment: String,
     pub locale: Locale,
@@ -92,7 +100,7 @@ pub struct ServerConfig {
     pub cpt_exe: Option<PathBuf>,
     pub root: Option<PathBuf>,
     pub desk_exe: Option<PathBuf>,
-    pub voice_stt: Option<(PathBuf, Vec<String>)>,
+    pub voice_stt: Option<Stt>,
     pub tts: Option<(PathBuf, Vec<String>)>,
     pub renderer_plugin: Option<PathBuf>,
     pub offline: bool,

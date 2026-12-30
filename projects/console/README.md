@@ -141,6 +141,11 @@ command = ["/abs/cpt-voice", "--settings", "/abs/cpt", "transcribe-utterance", "
 sha256 = "…"                  # cpt-voice の sha256
 timeout = 60
 
+# [voice] の代わりに、提供する拡張（Voice など）に頼む。両方あるとどちらも使いません
+[cpt.uses.dictate]
+contract = "cpt.voice-dictate/1"
+need = "optional"
+
 [cpt]
 surface = true                # 拡張からの質問に GUI で答える（console.toml に surface = "console"）
 scopes = ["company-a"]
@@ -419,10 +424,11 @@ CPT_CONFIG_DIR=/abs/config CPT_STATE_DIR=/abs/state cpt-console gui
 
 ## 声で入力する（押して話す）
 
-`ext/console.toml` に `[voice]` を登録すると、上の欄に 🎙 が出ます。押している間（またはキーを押している間）だけ録音し、離すと文字にして、直前にいた入力欄に入れます。入力欄がなければ、聞き取った文を見せます。**自動では送りません**：確かめて、送るのは人です。
+`ext/console.toml` に `[cpt.uses.dictate]`（または、プログラムを直接書く `[voice]`）を書くと、上の欄に 🎙 が出ます。押している間（またはキーを押している間）だけ録音し、離すと文字にして、直前にいた入力欄に入れます。入力欄がなければ、聞き取った文を見せます。**自動では送りません**：確かめて、送るのは人です。
 
 - ブラウザーの音声認識（外部のサービスに音声を送るもの）は使いません。ページが録音を 16 kHz モノラルの WAV にし、自分のコンソール（`POST /api/voice`、60 秒まで）に送ります。コンソールは登録したプログラムだけを固定した sha256 で動かし、音声は保存しません。返すのは文字だけです。
-- `cpt-voice transcribe-utterance <provider>` は会議の文字起こしと同じ `ext/voice.toml` のプロバイダーを使います（[projects/voice/README.md](../voice/README.md)）。プロバイダーは「設定 › 音声・機器」のフォームで設定できます。
+- **`[cpt.uses.dictate]`** なら、どのプログラムが聞くかは提供する側（`ext/voice.toml` の `[cpt.provides."cpt.voice-dictate/1"]`）に1か所だけ書きます。だれに聞かせてよいかはコンパートメントごとに決まるので、先にコンパートメントを選んでから話します。選んでいなければ録音しません。使えないときは理由を出します（`cpt ext resolve console dictate --compartment <c>` と同じ）。`ext/console.toml` の `[cpt] scopes` に、使うコンパートメントを入れます。
+- **`[voice]`** は今までどおり使えます。`cpt-voice transcribe-utterance <provider>` は会議の文字起こしと同じ `ext/voice.toml` のプロバイダーを使います（[projects/voice/README.md](../voice/README.md)）。プロバイダーは「設定 › 音声・機器」のフォームで設定できます。
 - ページがブラウザーに求めてよいのはマイクだけです（`Permissions-Policy: microphone=(self)`。カメラ・位置・画面の取り込みは求めません）。
 
 ## 人の判断は、許可がある画面で

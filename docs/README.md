@@ -54,8 +54,8 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 
 | Category | Programs |
 |---|---|
-| **User interfaces & assistants** | [console](../projects/console/README.md) · [desk](../projects/desk/README.md) · [companion](../projects/companion/README.md) · [cpt-ai](../projects/cpt-ai/README.md) · [playground](../projects/playground/README.md) |
-| **Workflow & operations** | [workflow](../projects/workflow/README.md) · [ops](../projects/ops/README.md) · [operator](../projects/operator/README.md) · [control](../projects/control/README.md) · [box](../projects/box/README.md) |
+| **User interfaces & assistants** | [console](../projects/console/README.md) · [desk](../projects/desk/README.md) · [inbox](../projects/inbox/README.md) · [companion](../projects/companion/README.md) · [cpt-ai](../projects/cpt-ai/README.md) · [playground](../projects/playground/README.md) |
+| **Workflow & operations** | [workflow](../projects/workflow/README.md) · [resume](../projects/resume/README.md) · [ops](../projects/ops/README.md) · [operator](../projects/operator/README.md) · [control](../projects/control/README.md) · [box](../projects/box/README.md) |
 | **Domain & media services** | [meeting](../projects/meeting/README.md) · [voice](../projects/voice/README.md) · [documents](../projects/documents/README.md) · [knowledge](../projects/knowledge/README.md) · [calendar](../projects/calendar/README.md) · [mail](../projects/mail/README.md) · [browser](../projects/browser/README.md) · [connections](../projects/connections/README.md) |
 
 ## Release & Migration Notes
@@ -85,6 +85,7 @@ Central index for AI agents, operators, and contributors. Route directly to the 
 > **For AI agents:** Historical background and implementation plans only. Do not treat these as current CLI, flag, or schema specifications — verify current behavior against `docs/reference/`, [core-surface.md](core-surface.md), and [schemas/](../schemas/).
 
 - [actor-delegation-concept.md](actor-delegation-concept.md) — 人間と AI の相互委任、面談メモの試作評価、正式な割り当ての判断条件
+- [capability-use-concept.md](capability-use-concept.md) — ある拡張を、複数のプログラムが「あれば使う」ための宣言と突き合わせ
 - [case-draft.md](case-draft.md)
 - [companion-concept.md](companion-concept.md)
 - [compartment-backup-restore-concept.md](compartment-backup-restore-concept.md)

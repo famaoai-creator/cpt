@@ -31,6 +31,10 @@
 //! command = ["/opt/cpt/cpt-voice", "--settings", "/opt/cpt/cpt", "transcribe-utterance", "local"]
 //! sha256 = "…"                  # of command[0]; it answers cpt.voice-utterance/1
 //! timeout = 60
+//!                               # or, in place of [voice], whoever provides it:
+//! [cpt.uses.dictate]
+//! contract = "cpt.voice-dictate/1"
+//! need = "optional"
 //!
 //! [terminal]                    # how a terminal is opened (else the OS's own)
 //! command = ["/usr/bin/open", "-a", "iTerm", "{script}"]
@@ -46,6 +50,8 @@
 
 use crate::model::{Action, Panel, View};
 use crate::source::Source;
+use base64::Engine;
+use cpt_client::uses::{Bounds, Called};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::{Component, Path, PathBuf};
@@ -104,6 +110,8 @@ pub struct VoiceExt {
     #[serde(default = "voice_timeout_default")]
     pub timeout: u64,
 }
+/// The use the person declares for push-to-talk (`[cpt.uses.dictate]`), and its contract.
+pub const DICTATE: (&str, &str) = ("dictate", "cpt.voice-dictate/1");
 fn voice_timeout_default() -> u64 {
     60
 }
@@ -123,6 +131,8 @@ pub struct Extensions {
     pub views: Vec<ViewExt>,
     pub forms: Vec<FormExt>,
     pub voice: Option<VoiceExt>,
+    /// Push-to-talk by whoever the person lets ([`DICTATE`]), in place of `voice`.
+    pub dictate: bool,
     pub terminal: Option<TerminalExt>,
     /// Why some of it is not used.
     pub problems: Vec<String>,
@@ -371,7 +381,8 @@ impl Extensions {
         let cpt = table.remove("cpt");
         let surface = cpt.as_ref().and_then(|c| c.get("surface")).and_then(|v| v.as_bool()).unwrap_or(false);
         let settings = serde_json::to_value(table).map_err(|e| format!("{}: {e}", file.display()))?;
-        let v = json!({ "settings": settings, "surface": surface });
+        let uses: Vec<&String> = cpt.as_ref().and_then(|c| c.get("uses")?.as_table()).into_iter().flat_map(|t| t.keys()).collect();
+        let v = json!({ "settings": settings, "surface": surface, "uses": uses });
         Ok(Self::from_settings_at(&v, file.parent()))
     }
 
@@ -467,6 +478,11 @@ impl Extensions {
             },
             None => None,
         };
+        x.dictate = cpt_client::uses::declared(v, DICTATE.0);
+        if x.dictate && x.voice.take().is_some() {
+            x.dictate = false;
+            x.problems.push("ext/console.toml has both [voice] and [cpt.uses.dictate]: remove [voice]".into());
+        }
         x.terminal = s.terminal.filter(|t| t.command.first().is_some_and(|c| Path::new(c).is_absolute()));
         x
     }
@@ -524,10 +540,25 @@ impl Extensions {
         Ok(if answer["ok"] == true { vec![] } else { problems })
     }
 
-    /// Push-to-talk: the text of a spoken WAV, by the registered program (`[voice]`).
-    pub fn transcribe(&self, src: &Source, wav: &[u8]) -> Result<Value, String> {
+    /// Push-to-talk: the text of a spoken WAV, by the registered program (`[voice]`), or by
+    /// whoever the person lets hear what is said for `compartment` (`[cpt.uses.dictate]`).
+    pub fn transcribe(&self, src: &Source, wav: &[u8], compartment: Option<&str>) -> Result<Value, String> {
+        if self.dictate {
+            let c = compartment.ok_or("choose a compartment first: who may hear it is decided for each")?;
+            if !src.compartments.iter().any(|(name, _)| name == c) {
+                return Err(format!("no compartment {c}"));
+            }
+            let request = json!({ "wav_base64": base64::engine::general_purpose::STANDARD.encode(wav) });
+            let bounds = Bounds { within: Duration::from_secs(voice_timeout_default()), answer: 64 << 10 };
+            return match src.client(None).uses(crate::config::EXT_NAME, DICTATE.0, c).call(DICTATE.1, &request, &bounds) {
+                Ok(Called::Answer(answer)) if answer["text"].is_string() => Ok(answer),
+                Ok(Called::Answer(_)) => Err(format!("voice: the answer has no text ({})", DICTATE.1)),
+                Ok(Called::Without(why)) => Err(why.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+        }
         let v = self.voice.as_ref().ok_or(
-            "no voice program: register it in <config>/ext/console.toml ([voice] command = [\"/abs/cpt-voice\", \"--settings\", \"/abs/cpt\", \"transcribe-utterance\", \"<provider>\"], sha256 of cpt-voice), then cpt ext accept",
+            "no voice program: in <config>/ext/console.toml, let the console use one ([cpt.uses.dictate], contract cpt.voice-dictate/1) or register it ([voice] command = [\"/abs/cpt-voice\", \"--settings\", \"/abs/cpt\", \"transcribe-utterance\", \"<provider>\"], sha256 of cpt-voice), then cpt ext accept",
         )?;
         let out = run_pinned(src, "voice", &v.command, &v.sha256, v.timeout.clamp(5, 180), wav, 64 << 10)?;
         let answer: Value = serde_json::from_slice(&out).map_err(|e| format!("voice: not JSON: {e}"))?;

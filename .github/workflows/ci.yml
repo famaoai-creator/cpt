@@ -139,7 +139,10 @@ jobs:
           export CPT_TEST_BIN="$PWD/target/debug/cpt"
           python3 -B -m unittest discover -s tests/kit_cli/scheduled-intake -v
           python3 -B -m unittest discover -s tests/kit_cli/meeting-minutes -v
+          cargo build --locked -p cpt-meeting
           python3 -B eval/solo-business-pilot.py target/debug
+          cargo build --locked -p cpt-voice -p cpt-playground -p cpt-console -p cpt-companion -p cpt-knowledge -p cpt-workflow --bins
+          python3 -B eval/capability-use-pilot.py target/debug
           python3 -B -m unittest eval/test_desk_pilot.py
 
       - name: Test connector and business-kit Python programs
@@ -147,8 +150,8 @@ jobs:
         shell: bash
         run: |
           python3 -B -m unittest discover -s projects/calendar/tests -v
+          python3 -B -m unittest discover -s projects/inbox/tests -v
           python3 -B -m unittest discover -s projects/mail/tests -v
-          python3 -B -m unittest discover -s projects/meeting/tests -v
           python3 -B -m unittest discover -s kits/inbox-triage/tests -v
           python3 -B -m unittest discover -s kits/solo-office/tests -v
           python3 -B -m unittest discover -s kits/business-plan/tests -v

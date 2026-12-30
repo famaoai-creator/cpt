@@ -221,6 +221,13 @@ pub fn put_panels(c: &Console, b: &Value) -> Result<Value, String> {
 pub fn put_voice(c: &Console, b: &Value) -> Result<Value, String> {
     let command = command_spec(b, 60, 180)?;
     let (old, sha) = registration(c)?;
+    let declared = toml::from_str::<toml::Value>(&old).ok().and_then(|t| Some(t.get("cpt")?.get("uses")?.get(crate::extension::DICTATE.0).is_some()));
+    if declared == Some(true) {
+        return Err(format!(
+            "{REGISTRATION_FILE} lets the console use a provider ([cpt.uses.{}]): remove that before registering a program",
+            crate::extension::DICTATE.0
+        ));
+    }
     let new = voice_registration_text(&old, &command, b["replace"] == true).map_err(|e| format!("{REGISTRATION_FILE}: {e}"))?;
     let (path, sha256) = write_registration(c, &new, &sha)?;
     Ok(json!({ "saved": true, "accept": true, "file": REGISTRATION_FILE, "path": path, "sha256": sha256, "voice": true, "program_sha256": command.sha256 }))
@@ -427,7 +434,8 @@ pub fn inventory(c: &Console) -> Result<Value, String> {
             v
         })
         .collect();
-    let voice_state = if c.ext.voice.is_some() {
+    let voice_active = c.ext.voice.is_some() || c.ext.dictate;
+    let voice_state = if voice_active {
         "active"
     } else if raw.voice.is_some() {
         if waiting {
@@ -440,7 +448,7 @@ pub fn inventory(c: &Console) -> Result<Value, String> {
     };
     let mut voice = raw.voice.clone().unwrap_or_else(|| json!({ "command": [], "args": [] }));
     voice["state"] = json!(voice_state);
-    voice["active"] = json!(c.ext.voice.is_some());
+    voice["active"] = json!(voice_active);
     attach_pin_state(&mut voice);
     let load_problems: Vec<&str> = c.ext.problems.iter().map(String::as_str).filter(|p| !(waiting && crate::extension::pending_accept_problem(p))).collect();
     let presets = presets(c);

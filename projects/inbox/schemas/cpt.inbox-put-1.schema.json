@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.inbox-put/1",
+  "title": "cpt-inbox put result",
+  "description": "Outcome of submitting a request through the personal single-window CLI and optionally polling it.",
+  "x-owner": "projects/inbox",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "put",
+    "compartment",
+    "source",
+    "name",
+    "path",
+    "sha256",
+    "poll",
+    "fate",
+    "routed_to",
+    "held_for",
+    "works"
+  ],
+  "properties": {
+    "schema": { "const": "cpt.inbox-put/1" },
+    "put": { "const": "ok" },
+    "compartment": { "type": "string" },
+    "source": { "type": "string" },
+    "name": { "type": "string" },
+    "path": { "type": "string" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "poll": { "enum": ["skipped", "ok", "failed"] },
+    "fate": { "enum": ["queued", "routed", "held", "proposed", "waiting_classifier", "kept_local", "poll_failed"] },
+    "routed_to": { "type": "array", "items": { "type": "string" } },
+    "held_for": { "type": "array", "items": { "type": "string" } },
+    "proposed_to": { "type": ["string", "null"] },
+    "works": { "type": "array", "items": { "type": "string" } },
+    "next": { "type": ["string", "null"] },
+    "error": { "type": ["string", "null"] }
+  }
+}

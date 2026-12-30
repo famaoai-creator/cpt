@@ -161,16 +161,26 @@ history_query = "会議 日程"
 
 スナップショットには提出が確認できるまで、終了済みの確定イベントも残します。終了時刻と許可が一致したイベントを `meeting-tick` は `memo-eligible` と表示し、`--live` は確認用メモを Work へ提出します。提出済みの Work ID はコンパートメントの CPT Store に記録され、次回は `already-submitted` が返ります。エラーはそのイベントの `memo-failed` として返り、次回の実行で再試行できます。OS タイマーの登録と、カレンダーからスナップショットを更新する処理は実行環境で設定します。
 
-録音しながら文字起こしも進める場合は、以下を追加します（Voice 側に `[meeting_transcript]` を設定します。`projects/voice/README.md`「録音しながらの文字起こし」）。
+録音しながら文字起こしも進める場合は、以下を追加します（Voice 側に `[meeting_transcript]` と、提供の宣言を設定します。`projects/voice/README.md`「録音しながらの文字起こし」「ほかのプログラムに提供する」）。
 
 ```toml
-[meeting_tick.transcribe]
-command = "/absolute/path/to/cpt-voice"
-provider = "local"
-prompt_file = "hint-release-weekly.txt"   # 任意：Voice の folder の .txt（会議のヒント）
+[cpt.uses.transcribe]
+contract = "cpt.meeting-transcribe/1"
+need = "optional"                         # required なら、使えないときは録音も始めない
+
+[cpt.uses.expire-transcripts]             # media.toml に keep_days があるときだけ
+contract = "cpt.meeting-transcripts-expire/1"
+need = "optional"
+
+[meeting_tick.transcribe]                 # 任意
+prompt_file = "hint-release-weekly.txt"   # 録音の folder の .txt（会議のヒント）
 ```
 
-- `--live` で cpt が録音を許した回（`capture` の答えがあった回）ごとに、`cpt capture-audio evidence` の範囲がその回のもの（メモと同じ照合）であることを確かめてから、`cpt-voice transcribe-progress <イベント> <provider> --window <開始> <終了>` を呼び、閉じた区間を文字起こしします。結果は項目の `transcript` です。失敗は `not-transcribed`（理由つき）で、録音は止めません。音声は残るので、次の回か後で続きから文字起こしします。
+- どのプログラムがどのモデルで文字起こしするかは、提供する側（`ext/voice.toml`）に書きます。提供する拡張が無ければ `transcript` は `no-provider`、あるのに使えなければ `not-transcribed`（理由つき）です。どちらでも録音は続けます。
+- `[cpt.uses]` はファイル全体のもので、`[compartments.<名前>]` を並べたときはどのコンパートメントでも文字起こしを頼みます。相手をコンパートメントごとに変えるには `provider_for` を使います。
+- 今までの書き方（`[meeting_tick.transcribe]` に `command` と `provider`）もそのまま使えます。`[cpt.uses.transcribe]` と両方あるとエラーです。
+
+- `--live` で cpt が録音を許した回（`capture` の答えがあった回）ごとに、`cpt capture-audio evidence` の範囲がその回のもの（メモと同じ照合）であることを確かめてから、閉じた区間の文字起こしを頼みます（今までの書き方では `cpt-voice transcribe-progress`）。結果は項目の `transcript` です。失敗は `not-transcribed`（理由つき）で、録音は止めません。音声は残るので、次の回か後で続きから文字起こしします。
 - 会議が終わると（`memo-eligible`、メモの設定が無ければ `transcribe-eligible`）、最後の区間までを文字起こししてから、メモを提出します。全部を文字起こしし終えると、コンパートメントの CPT Store に記録し、次からは `already-transcribed` です。その文字起こしのファイルが保存期間（`keep_days`）を過ぎて Voice の folder から消えていれば、`transcript-expired` と答え、ファイル名は示しません。
 
 #### cpt の予定（`cpt agenda`）から読む
@@ -347,7 +357,7 @@ command = ["/absolute/path/to/cpt-macos-front-window", "--capture", "{window_id}
 
 人が別のウィンドウで作業している間も会議のウィンドウを撮るには、[macos-app-window.swift](screen/macos-app-window.swift)（macOS 14 以降、ScreenCaptureKit の1ウィンドウだけのフィルター）をビルドし、`devices.toml` に `app-window` の backend として登録します。許可は `media.toml` の `[screen]`（撮ってよいアプリ、間隔、同じ画像の判定、規則の録音で撮るか）です（本体 README「会議の画面を撮る」）。`[screen]` があると、`meeting-tick` は録音のたびに `cpt capture-audio screen <イベント>` も頼み、結果を項目の `screen` に入れます。間隔は cpt が守るので、ポーリング周期は今のままで構いません。
 
-`media.toml` に `keep_days` があると、`meeting-tick --live` は毎回の終わりに `cpt capture-audio expire`（日数より前に cpt が書いた録音と画面を消す）と、Voice の `transcripts-expire`（同じ日数より前の文字起こしを消す）を呼び、結果を `expired` と `transcripts_expired` に入れます。消したものは監査ログ（`capture-artifact-expired`）に残ります。
+`media.toml` に `keep_days` があると、`meeting-tick --live` は毎回の終わりに `cpt capture-audio expire`（日数より前に cpt が書いた録音と画面を消す）と、文字起こしの片付け（同じ日数より前のものを消す。`[cpt.uses.expire-transcripts]`、今までの書き方では Voice の `transcripts-expire`）を頼み、結果を `expired` と `transcripts_expired` に入れます。消したものは監査ログ（`capture-artifact-expired`）に残ります。
 
 ```sh
 swiftc -target "$(uname -m)-apple-macosx14.0" projects/playground/screen/macos-app-window.swift -o target/cpt-macos-app-window

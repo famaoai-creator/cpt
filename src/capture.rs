@@ -958,11 +958,11 @@ fn find_grant<'a>(
                 .into());
             }
             let start = (hook.start)(event, &calendared)?;
-            let ceiling = calendared.after_start.map_or(i64::MAX, |next| next.max(calendared.end_unix));
+            let scheduled = cpt_core::recording::Span { start: calendared.start_unix, end: calendared.end_unix };
             let synthesized = Grant {
                 event: event.into(),
                 start_unix: (calendared.start_unix - start.lead).max(floor),
-                end_unix: (calendared.end_unix + start.overrun).min(ceiling),
+                end_unix: scheduled.until(start.overrun, calendared.after_start),
                 camera: false,
                 camera_video: false,
                 window_video: false,

@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.knowledge-read/1",
+  "title": "Read one revision of a note",
+  "description": "A contract between extensions ([cpt.provides] and [cpt.uses]): the text of a note, only while its current revision has the hash asked for. The provider is started in a folder of the compartment, and asks cpt for the notes that compartment may see (its own and the common ones).",
+  "x-owner": "projects/knowledge",
+  "oneOf": [
+    {
+      "title": "Request",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "compartment",
+        "owner",
+        "note",
+        "sha256",
+        "ref"
+      ],
+      "properties": {
+        "schema": {
+          "const": "cpt.knowledge-read/1"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "owner": {
+          "type": "string",
+          "description": "the compartment that has the note, or common"
+        },
+        "note": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "ref": {
+          "type": "string",
+          "description": "what it is read for, 1 to 128 bytes"
+        }
+      }
+    },
+    {
+      "title": "Answer",
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "schema",
+        "compartment",
+        "ref",
+        "source",
+        "text"
+      ],
+      "properties": {
+        "schema": {
+          "const": "cpt.knowledge-read/1"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "source": {
+          "type": "object",
+          "required": [
+            "compartment",
+            "note",
+            "sha256",
+            "derived_from"
+          ],
+          "properties": {
+            "compartment": {
+              "type": "string"
+            },
+            "note": {
+              "type": "string"
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "derived_from": {
+              "type": "array"
+            }
+          }
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    }
+  ]
+}

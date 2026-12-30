@@ -170,12 +170,73 @@ fn query(snapshot: impl Iterator<Item = std::result::Result<Value, cpt_client::E
     }
 }
 
+/// What this program does for another extension's (`[cpt.provides]` in ext/knowledge.toml).
+const FIND: &str = "cpt.knowledge-find/1";
+const READ: &str = "cpt.knowledge-read/1";
+const MAX_REQUEST: u64 = 64 * 1024;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Find {
+    query: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Read {
+    owner: String,
+    note: String,
+    sha256: String,
+    #[serde(rename = "ref")]
+    reference: String,
+}
+
+/// Search the notes `folder`'s compartment may see.
+fn find(cpt: &str, folder: &str, text: &str) -> Result<Value> {
+    if text.trim().is_empty() || text.len() > 256 {
+        return Err("a query is 1 to 256 bytes".into());
+    }
+    snapshot(cpt, folder, &[], Request::Search(text.trim()))
+}
+
+/// Read one revision of a note `folder`'s compartment may see.
+fn read(cpt: &str, folder: &str, owner: &str, note: &str, hash: &str, reference: &str) -> Result<Value> {
+    if hash.len() != 64 || reference.is_empty() || reference.len() > 128 {
+        return Err("a note's revision is its owner, name, sha256 and a reference of at most 128 bytes".into());
+    }
+    snapshot(cpt, folder, &["--note", owner, note], Request::Resolve { owner, note, hash, reference })
+}
+
+fn snapshot(cpt: &str, folder: &str, only: &[&str], request: Request<'_>) -> Result<Value> {
+    // Each line is checked as it comes; leaving early (an error) stops CPT.
+    let lines = cpt_client::Cpt::new(cpt).in_dir(folder).lines(&[&["knowledge", "snapshot"], only].concat(), "cpt.knowledge-snapshot/1", MAX_SNAPSHOT_LINE)?;
+    query(lines, request)
+}
+
+/// Answer another extension's request, of the compartment `folder` is in: cpt says which.
+fn answer(cpt: &str, folder: &str, contract: &str, input: impl std::io::Read) -> std::result::Result<Value, cpt_client::Error> {
+    let of = |c: &str, answer: Value| -> Result<Value> {
+        if answer["compartment"] != c {
+            return Err(format!("this folder is not of compartment {c}").into());
+        }
+        Ok(answer)
+    };
+    match contract {
+        FIND => cpt_client::uses::provide(contract, input, MAX_REQUEST, |c, asked: Find| of(c, find(cpt, folder, &asked.query)?)),
+        READ => cpt_client::uses::provide(contract, input, MAX_REQUEST, |c, asked: Read| {
+            of(c, read(cpt, folder, &asked.owner, &asked.note, &asked.sha256, &asked.reference)?)
+        }),
+        _ => Err(format!("cpt-knowledge does not provide {contract}: {FIND} or {READ}").into()),
+    }
+}
+
 const USAGE: &str = "Usage: cpt-knowledge <absolute-cpt> <compartment-folder> <command> [arguments]
        cpt-knowledge --settings <absolute-cpt> <command> [arguments]
 
 Commands:
   search <query>
   resolve <owner> <note> <sha256> <ref>
+  provide <cpt.knowledge-find/1|cpt.knowledge-read/1>   (the request on stdin)
   used <work> <criterion> <owner> <note> <sha256>
   compare | compare-save <baseline@version> <candidate@version> <start-seq> <split-seq>
   comparison | adopt-saved <scope> <comparison-sha256>
@@ -214,21 +275,15 @@ fn main() -> Result<()> {
         println!("{}", receipt.value);
         return Ok(());
     }
-    let request = match (action.as_str(), rest) {
-        ("search", [query]) if !query.trim().is_empty() && query.len() <= 256 => Request::Search(query.trim()),
-        ("resolve", [owner, note, hash, reference]) if hash.len() == 64 && !reference.is_empty() && reference.len() <= 128 => {
-            Request::Resolve { owner, note, hash, reference }
-        }
+    if let ("provide", [contract]) = (action.as_str(), rest) {
+        cpt_client::uses::end(answer(cpt, folder, contract, std::io::stdin()));
+    }
+    let start = Instant::now();
+    let mut output = match (action.as_str(), rest) {
+        ("search", [query]) => find(cpt, folder, query)?,
+        ("resolve", [owner, note, hash, reference]) => read(cpt, folder, owner, note, hash, reference)?,
         _ => return Err("invalid knowledge command or arguments".into()),
     };
-    let start = Instant::now();
-    let mut args = vec!["knowledge", "snapshot"];
-    if let Request::Resolve { owner, note, .. } = request {
-        args.extend(["--note", owner, note]);
-    }
-    // Each line is checked as it comes; leaving early (an error) stops CPT.
-    let snapshot = cpt_client::Cpt::new(cpt).in_dir(folder).lines(&args, "cpt.knowledge-snapshot/1", MAX_SNAPSHOT_LINE)?;
-    let mut output = query(snapshot, request)?;
     output["elapsed_ms"] = json!(start.elapsed().as_millis());
     println!("{output}");
     Ok(())

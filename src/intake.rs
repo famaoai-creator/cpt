@@ -436,14 +436,20 @@ pub fn check(l: &Label) -> Result<(), String> {
                     }
                 }
             }
-            Kind::Drop if !s.route.is_empty() => {
-                return bad("a drop source is not routed: put the file in the compartment's own inbox/<source>/ (routes: pull and device sources)".into());
+            Kind::Drop if !s.route.is_empty() && !l.personal => {
+                return bad(
+                    "a drop source is not routed outside the personal compartment (personal = true): put the file in the compartment's own inbox/<source>/"
+                        .into(),
+                );
+            }
+            Kind::Drop if !s.route.is_empty() && s.handover => {
+                return bad("a handover drop source is not routed".into());
             }
             Kind::Drop | Kind::Routed => {
                 if s.device.is_some() || s.focus.is_some() || s.input.is_some() || s.seconds.is_some() {
                     return bad("device and focus belong to device sources".into());
                 }
-                if s.tool.is_some() || s.items.is_some() || !s.route.is_empty() || !s.args.0.is_empty() {
+                if s.tool.is_some() || s.items.is_some() || (s.kind == Kind::Routed && !s.route.is_empty()) || !s.args.0.is_empty() {
                     return bad("tool, args, items and route belong to pull sources".into());
                 }
                 if s.kind == Kind::Routed {
@@ -451,8 +457,15 @@ pub fn check(l: &Label) -> Result<(), String> {
                         Some((c, _)) if c != l.compartment => {}
                         _ => return bad("a routed source names its upstream: from = \"<compartment>/<source>\"".into()),
                     }
-                } else if s.from.is_some() {
-                    return bad("a drop source has no from: a person puts files in its inbox folder".into());
+                } else {
+                    if s.from.is_some() {
+                        return bad("a drop source has no from: a person puts files in its inbox folder".into());
+                    }
+                    for r in &s.route {
+                        if r.to == l.compartment || r.any.iter().chain(&r.domains).all(|a| a.trim().is_empty()) {
+                            return bad(format!("route to '{}': another compartment, and at least one text in any or domain in domains", r.to));
+                        }
+                    }
                 }
             }
         }
@@ -460,8 +473,14 @@ pub fn check(l: &Label) -> Result<(), String> {
     for (name, s) in &l.intake {
         let bad = |why: String| Err(format!("intake '{name}': {why}"));
         if let Some(role) = &s.classify {
-            if s.kind != Kind::Pull {
-                return bad("classify is for a pull source (a mixed inbox)".into());
+            match s.kind {
+                Kind::Pull => {}
+                Kind::Drop if l.personal && !s.handover => {}
+                Kind::Drop if s.handover => return bad("classify is not for a handover drop source".into()),
+                Kind::Drop => {
+                    return bad("classify on a drop source is for the personal compartment (personal = true); elsewhere, classify is for a pull source".into())
+                }
+                _ => return bad("classify is for a pull source or a personal drop source (a mixed inbox)".into()),
             }
             match l.role.get(role) {
                 None => return bad(format!("classify names a role of this label ([role.{role}] is missing)")),
@@ -726,6 +745,31 @@ pub(crate) fn write_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
 pub fn sid(id: &str) -> String {
     let clean: String = id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(40).collect();
     format!("{}-{}", clean.trim_matches('_'), &sha256_hex(id.as_bytes())[..8])
+}
+
+/// Relative path where an item routed into `to_source` lands, preserving a safe ASCII
+/// extension from `src_path` (for example `.json` for pull, `.md` / `.ics` for drop).
+pub(crate) fn routed_rel(to_source: &str, id: &str, src_path: &str) -> String {
+    let ext =
+        Path::new(src_path).extension().and_then(|e| e.to_str()).filter(|e| !e.is_empty() && e.len() <= 16 && e.bytes().all(|b| b.is_ascii_alphanumeric()));
+    match ext {
+        Some(e) => format!("{}/{to_source}/{}.{e}", crate::life::INBOX, sid(id)),
+        None => format!("{}/{to_source}/{}", crate::life::INBOX, sid(id)),
+    }
+}
+
+/// Route-matching view of a dropped file: a JSON object directly, else UTF-8 `{name, text}`,
+/// else `{name}` for binary bytes.
+fn drop_route_value(rel: &str, bytes: &[u8]) -> Value {
+    if let Ok(v) = serde_json::from_slice::<Value>(bytes) {
+        if v.is_object() {
+            return v;
+        }
+    }
+    match std::str::from_utf8(bytes) {
+        Ok(text) => json!({ "name": rel, "text": text }),
+        Err(_) => json!({ "name": rel }),
+    }
 }
 
 /// A compartment as intake sees it.
@@ -1088,7 +1132,7 @@ pub(crate) fn poll_drop(ctx: &Ctx, id: &CompartmentId, source: &str) -> Result<O
     let all = compartments(ctx.root)?;
     let c = all.iter().find(|c| &c.id == id && c.label.phase(&today).open()).ok_or_else(|| format!("no active compartment '{id}' to poll"))?;
     let s = c.label.intake.get(source).filter(|s| s.kind == Kind::Drop).ok_or_else(|| format!("'{id}' has no drop source {source}"))?;
-    let o = drop_scan(ctx, c, source, s);
+    let o = drop_scan(ctx, &all, c, source, s);
     match &o.error {
         Some(e) => Err(e.clone()),
         None => Ok(o),
@@ -1111,7 +1155,7 @@ pub fn poll(ctx: &Ctx, only: Option<&CompartmentId>, reader: &dyn Reader) -> Res
         for (name, s) in &c.label.intake {
             let o = match s.kind {
                 Kind::Pull => pull(ctx, &all, c, name, s, reader),
-                Kind::Drop => drop_scan(ctx, c, name, s),
+                Kind::Drop => drop_scan(ctx, &all, c, name, s),
                 // Captured on a poll only when the label says how often; else when asked
                 // for (cpt device capture).
                 Kind::Device if s.every.is_none() => continue,
@@ -1388,12 +1432,19 @@ pub fn drop_name_ok(rel: &str) -> bool {
     !rel.is_empty() && rel.chars().count() <= DROP_NAME_CHARS && !rel.chars().any(crate::name::control)
 }
 
-fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
+fn drop_scan(ctx: &Ctx, all: &[Compartment], c: &Compartment, name: &str, s: &Source) -> Outcome {
     let mut o = Outcome { compartment: c.id.to_string(), source: name.to_owned(), kind: Some(Kind::Drop), ran: true, ..Outcome::default() };
     let folder = c.dir.join(crate::life::INBOX).join(name);
+    let routing = !s.route.is_empty() || s.classify.is_some();
     let mut landed = Vec::new();
     let mut item_error: Option<String> = None;
     let r = (|| -> Result<(), String> {
+        if routing {
+            let personal = all.iter().filter(|x| x.label.personal).count();
+            if personal > 1 {
+                return Err(format!("{personal} compartments say personal = true: the personal inbox is one person's, so one compartment collects it"));
+            }
+        }
         let mut ledger = Ledger::load(ctx.state, &c.id, name)?;
         // The folder the person drops into: there from the first poll on.
         if !folder.exists() && fs::symlink_metadata(c.dir.join(crate::life::INBOX)).map_or(true, |m| m.is_dir()) {
@@ -1497,12 +1548,66 @@ fn drop_scan(ctx: &Ctx, c: &Compartment, name: &str, s: &Source) -> Outcome {
             }
             let rel_path = format!("{}/{name}/{rel}", crate::life::INBOX);
             let by = from_bundle.unwrap_or_else(|| format!("intake:{}/{name}", c.id));
-            match land(ctx, c, name, &rel, &hash, None, &rel_path, &by) {
+            if !routing {
+                match land(ctx, c, name, &rel, &hash, None, &rel_path, &by) {
+                    Ok(l) => {
+                        o.landed += 1;
+                        o.works.extend(l.works.iter().map(|w| format!("{}:{w}", c.id)));
+                        landed.push((format!("{}/{name}", c.id), l));
+                        present.push((rel, hash));
+                    }
+                    Err(e) => {
+                        o.failed += 1;
+                        if ledger.failed(&rel, &hash) {
+                            o.set_aside += 1;
+                            present.push((rel, hash));
+                        }
+                        item_error.get_or_insert(e);
+                    }
+                }
+                continue;
+            }
+            let item_val = drop_route_value(&rel, &bytes);
+            let routed = route_of(&s.route, &item_val);
+            let classify = matches!(routed, Ok(None)) && s.classify.is_some() && !crate::classify::candidates(all, &c.id, name).is_empty();
+            let (mut to, mut to_source) = destination(all, c, name, routed, &mut o);
+            let mut held_for = None;
+            let mut dest_rel = rel_path.clone();
+            if to.id != c.id {
+                dest_rel = routed_rel(&to_source, &rel, &rel_path);
+                if stops_at(ctx.root, ctx.state, &to.id, &bytes, &dest_rel)?.is_some() {
+                    *o.held_routes.entry(to.id.to_string()).or_default() += 1;
+                    held_for = Some(to.id.clone());
+                    (to, to_source) = (c, name.to_owned());
+                    dest_rel = rel_path.clone();
+                } else {
+                    *o.routed.entry(to.id.to_string()).or_default() += 1;
+                }
+            }
+            let landed_bytes = (to.id != c.id).then_some(bytes.as_slice());
+            let landed_now = land_with(ctx, to, &to_source, &rel, &hash, landed_bytes, &dest_rel, &by, !classify && held_for.is_none());
+            if landed_now.is_ok() && to.id == c.id {
+                if let Some(for_) = &held_for {
+                    crate::classify::hold(ctx.root, ctx.state, &c.id, name, &rel, &hash, &rel_path, for_, &by, ctx.now)?;
+                } else if classify {
+                    crate::classify::wait(ctx.root, ctx.state, &c.id, name, &rel, &hash, &rel_path, ctx.now)?;
+                    o.to_classify += 1;
+                }
+            }
+            match landed_now {
                 Ok(l) => {
                     o.landed += 1;
-                    o.works.extend(l.works.iter().map(|w| format!("{}:{w}", c.id)));
-                    landed.push((format!("{}/{name}", c.id), l));
-                    present.push((rel, hash));
+                    o.works.extend(l.works.iter().map(|w| format!("{}:{w}", to.id)));
+                    landed.push((format!("{}/{to_source}", to.id), l));
+                    if to.id != c.id {
+                        if let Err(e) = fs::remove_file(&p) {
+                            o.failed += 1;
+                            item_error.get_or_insert(format!("{}: {e}", p.display()));
+                            present.push((rel, hash));
+                        }
+                    } else {
+                        present.push((rel, hash));
+                    }
                 }
                 Err(e) => {
                     o.failed += 1;
@@ -1719,7 +1824,19 @@ pub fn status(root: &Path, state: &Path, now: i64) -> Result<Vec<Value>, String>
                         missing.push(format!("'{uc}' to route items here: its [intake.{us}] needs a route with to = \"{}\" (or classify = \"<role>\")", c.id));
                     }
                 }
-                Kind::Drop => {}
+                Kind::Drop => {
+                    for r in &s.route {
+                        let accepts = all.iter().any(|x| {
+                            x.id == r.to && x.label.intake.values().any(|xs| xs.kind == Kind::Routed && xs.upstream() == Some((c.id.clone(), name.clone())))
+                        });
+                        if !accepts {
+                            missing.push(format!(
+                                "'{}' to accept its items: its label needs an [intake.<name>] with kind = \"routed\", from = \"{}/{name}\"",
+                                r.to, c.id
+                            ));
+                        }
+                    }
+                }
             }
             if let Some(e) = &ledger_error {
                 missing.push(format!("a readable record of the source (remove it to start over): {e}"));

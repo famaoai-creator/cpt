@@ -138,18 +138,28 @@ pub(crate) fn ext_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
                         format!("proposed as {}. The person answers at the terminal: cpt queue answer {q} apply | reject; nothing is active until then", p.id),
                     );
                 }
+                ["resolve", ext, name, "--compartment", c] => {
+                    operator_program("cpt ext resolve", env_session.as_deref())?;
+                    let (answer, ready) = cpt::ext::uses::resolve(&root_of(None, &cwd)?, &config, &state_folder()?, ext, name, &cpt::CompartmentId::new(c)?)?;
+                    print_json("cpt.ext-resolve/1", &answer);
+                    return Ok(ExitCode::from(u8::from(!ready)));
+                }
+                ["resolve", ..] => return Err(usage_of(&["ext", "resolve"])),
                 ["files"] => {
                     let state = state_folder()?;
                     print_json("cpt.ext-files/1", &json!({ "config": config, "items": cpt::ext::files(&config, &state) }));
                 }
                 ["check"] => {
-                    let (wrong, unpinned) = cpt::ext::check(&config)?;
+                    let (mut wrong, unpinned) = cpt::ext::check(&config)?;
                     // Worth knowing, not wrong: accepted grants that name a program by bare name.
                     let mut warnings = cpt::proposal::bare_programs(&config)?;
                     // And what a loaded adapter publishes that only built-in adapters are asked for.
                     warnings.extend(cpt::ext::adapter_notes(&config)?);
+                    let uses = cpt::ext::uses::check(find_root(&cwd).as_deref(), &config, &state_folder()?)?;
+                    wrong.extend(uses.wrong);
+                    warnings.extend(uses.warnings);
                     let ok = wrong.is_empty();
-                    print_json("cpt.ext-check/1", &json!({ "ok": ok, "wrong": wrong, "unpinned": unpinned, "warnings": warnings }));
+                    print_json("cpt.ext-check/1", &json!({ "ok": ok, "wrong": wrong, "unpinned": unpinned, "warnings": warnings, "uses": uses.items }));
                     if !ok {
                         return Ok(ExitCode::from(1));
                     }

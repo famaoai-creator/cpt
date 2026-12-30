@@ -47,6 +47,22 @@ cpt-workflow "$CPT" "$COMPARTMENT_DIR" run w1 writer --knowledge team note.md "$
 
 `--knowledge` を省略した場合は従来の実行です。指定する場合は検索結果の `compartment`、`note`、`sha256` をそのまま渡します。対応する実行環境は Unix の CPT 管理下で、Claude Code のサンドボックス付きシェルを利用できる役割です。担当セッションから `cpt-workflow` を実行できるようにします。承認付き起動では、設定したゲートでも担当セッションのシェル操作が許可されている必要があります。
 
+ノートを読むプログラムは、提供する側（[projects/knowledge](../knowledge/README.md)「ほかのプログラムに提供する」）に任せられます。sha256 で固定したものだけが動きます。
+
+```toml
+# ext/workflow.toml
+folder = "/absolute/tree/company-a"
+
+[cpt]
+scopes = ["company-a"]
+
+[cpt.uses.read-note]
+contract = "cpt.knowledge-read/1"
+need = "optional"          # --knowledge を付けた実行には要る。付けない実行はそのまま動く
+```
+
+この宣言が無ければ、今までどおり次の設定で決まります。`knowledge_cli` と両方あるとエラーです。
+
 `cpt-knowledge` を別の場所に置く場合は、CPT 設定ディレクトリの `ext/workflow.toml` に絶対パスを設定します。ファイルを変更した場合は、運用者端末で `cpt ext accept` を実行します。
 
 ```toml

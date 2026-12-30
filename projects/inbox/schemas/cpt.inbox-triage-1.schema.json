@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.inbox-triage/1",
+  "title": "cpt-inbox triage result",
+  "description": "Triage action view returned by projects/inbox.",
+  "x-owner": "projects/inbox",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schema", "filter", "items"],
+  "properties": {
+    "schema": { "const": "cpt.inbox-triage/1" },
+    "filter": { "enum": ["me", "others", "info", "all"] },
+    "compartment": { "type": ["string", "null"] },
+    "items": { "type": "array", "items": { "type": "object", "additionalProperties": true } }
+  }
+}

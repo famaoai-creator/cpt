@@ -236,12 +236,20 @@ fn push_to_talk_runs_only_the_pinned_voice_program_and_takes_only_its_answer() {
         Extensions::from_settings(&json!({ "schema": "cpt.settings/1", "settings": { "voice": { "command": [command], "sha256": sha256 } } }))
     };
     let x = with(&ok, &sha256_file(Path::new(&ok)).unwrap());
-    assert_eq!(x.transcribe(&src, b"RIFF1234").unwrap()["text"], "heard 8");
+    assert_eq!(x.transcribe(&src, b"RIFF1234", None).unwrap()["text"], "heard 8");
     // Another program than the pinned one does not run.
-    assert!(with(&ok, &"0".repeat(64)).transcribe(&src, b"x").unwrap_err().contains("not the program that was pinned"));
+    assert!(with(&ok, &"0".repeat(64)).transcribe(&src, b"x", None).unwrap_err().contains("not the program that was pinned"));
     // An answer that is not an utterance is refused.
     let other = program(d.path(), "other", r#"cat >/dev/null; printf '{"schema":"cpt.panel/1"}'"#);
-    assert!(with(&other, &sha256_file(Path::new(&other)).unwrap()).transcribe(&src, b"x").unwrap_err().contains("cpt.voice-utterance/1"));
+    assert!(with(&other, &sha256_file(Path::new(&other)).unwrap()).transcribe(&src, b"x", None).unwrap_err().contains("cpt.voice-utterance/1"));
+    // By whoever the person lets: for a compartment of the tree, and not together with [voice].
+    let used = |settings: serde_json::Value| Extensions::from_settings(&json!({ "schema": "cpt.settings/1", "settings": settings, "uses": ["dictate"] }));
+    let x = used(json!({}));
+    assert!(x.dictate && x.problems.is_empty());
+    assert!(x.transcribe(&src, b"x", None).unwrap_err().contains("choose a compartment"));
+    assert!(x.transcribe(&src, b"x", Some("company-z")).unwrap_err().contains("no compartment"));
+    let x = used(json!({ "voice": { "command": [ok], "sha256": sha256_file(Path::new(&ok)).unwrap() } }));
+    assert!(!x.dictate && x.voice.is_none() && x.problems[0].contains("remove [voice]"), "{:?}", x.problems);
     // A relative program is a settings problem, not a program run.
     let x = with("voice", &"0".repeat(64));
     assert!(x.voice.is_none() && x.problems.iter().any(|p| p.contains("voice")));
