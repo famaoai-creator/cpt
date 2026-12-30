@@ -124,13 +124,15 @@ pub fn resolve<'a>(
 ) -> Answer<'a> {
     let mut answer =
         Answer { state: State::NotAccepted, contract: None, need: None, provider: None, candidates: Vec::new(), pending: Vec::new(), reason: None, run: None };
+    let wanted = consumer.uses.get(name);
+    // Said also of a file that waits: a required use is not taken for one there is no word of.
+    answer.contract = wanted.map(|w| w.contract.as_str());
+    answer.need = wanted.map(|w| w.need);
     if !consumer.accepted {
         answer.pending.push(consumer.name);
         return answer;
     }
-    let Some(wanted) = consumer.uses.get(name) else { return Answer { state: State::NotDeclared, ..answer } };
-    answer.contract = Some(&wanted.contract);
-    answer.need = Some(wanted.need);
+    let Some(wanted) = wanted else { return Answer { state: State::NotDeclared, ..answer } };
     let named = wanted.provider_for.get(compartment).or(wanted.provider.as_ref());
     let declared: Vec<(&Registration<'a>, &'a Provide)> = all
         .iter()
@@ -272,5 +274,9 @@ mod tests {
         let all: Vec<_> = exts.iter().map(Ext::as_registration).collect();
         let a = resolve(&all, &all[0], "transcribe", "a", |_| Ok(()));
         assert_eq!((a.state, a.pending), (State::Absent, vec!["voice"]));
+        let exts = [Ext { accepted: false, ..Ext::consumer(None) }];
+        let all: Vec<_> = exts.iter().map(Ext::as_registration).collect();
+        let a = resolve(&all, &all[0], "transcribe", "a", |_| Ok(()));
+        assert_eq!((a.state, a.need), (State::NotAccepted, Some(Need::Optional)), "the need is told all the same");
     }
 }

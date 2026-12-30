@@ -156,16 +156,16 @@ choices = ["voice", "cloud-stt"]          # その場で選んでよい相手
 /opt/cpt/cpt-voice --settings /opt/cpt/cpt provide local cpt.meeting-transcribe/1
 ```
 
-使う側は `cpt_client` の1つの関数を通します（名前は仮）。
+使う側は `cpt_client` の1つの関数を通します。
 
 ```rust
-match cpt.used("meeting", "transcribe", compartment)? {
-    Use::Ready(provider) => provider.call(&request, &limits)?,   // 固定した写しを動かし、schema を確かめる
-    Use::Without(why) => …                                       // 無い、または不調
+match cpt.uses("meeting", "transcribe", compartment).call(CONTRACT, &request, &bounds)? {
+    Called::Answer(answer) => …   // 固定した写しが答え、schema と区画が合ったもの
+    Called::Without(why) => …     // 無い、または不調。何も渡していない
 }
 ```
 
-`call` は既存のものを組み合わせるだけです。固定は `cpt_client::pinned`、時間と大きさの上限は `run_bounded` が受け持ちます。環境は絞り込み、答えの `schema` が約束と違えば断ります。突き合わせは**呼ぶたびに直前で**行い、答えを次の回に持ち越しません。取り消しは次の呼び出しから効きます。
+`call` は既存のものを組み合わせるだけです。固定は `cpt_client::pinned`、時間と大きさの上限は `run_bounded` が受け持ちます。環境は絞り込み、答えの `schema` が約束と違えば断ります。突き合わせは `call` の中で**呼ぶたびに直前で**行います。相手のコマンドを使う側に渡さないので、古い答えは持ち越せません。取り消しは次の呼び出しから効きます。
 
 ### 約束の決め方
 
@@ -271,11 +271,11 @@ why = "本人の訂正を旗にする（correction-flags）"
 | 段階 | 入れるもの | 済んだと言える条件 |
 |---|---|---|
 | 1. 突き合わせ（**実装済み**） | 宣言、`cpt.ext-resolve/1`、`cpt ext resolve`・`check`、案の検査 | 下のモデルが通り、7つの `state` を実バイナリで1つずつ試す |
-| 2. 呼び出し | `cpt_client` の `used`・`call`、適合テスト用の小さな提供プログラム | 差し替え、時間切れ、大きすぎる答え、違う `schema` を断る |
+| 2. 呼び出し（**実装済み**） | `cpt_client` の `uses(…).call`、適合テスト用の小さな提供プログラム | 差し替え、時間切れ、大きすぎる答え、違う `schema` を断る |
 | 3. Voice | `cpt-voice … provide`、`cpt.meeting-transcribe/1`、`cpt-meeting` と Playground の移行 | 2つの使う側が同じ関数を呼び、`ext/voice.toml` の1か所を直すだけで両方の相手が替わる |
 | 4. 広げる | `transcribe-utterance`（Console・Companion）、Knowledge の `resolve`（Workflow・Voice）、キットの `[uses]`（`cpt.kit/3`）、提供者の順番、その場での選択（`choices`） | 3で使いにくい所が無かったときだけ進む |
 
-段階1のモデル（[capability_use.py](formal/boundaries/capability_use.py)）で確かめたこと。最後の1つは呼び出しの性質なので、段階2で足します：
+段階1のモデル（[capability_use.py](formal/boundaries/capability_use.py)）で確かめたこと。最後の1つは呼び出しの性質なので、段階2の [capability_call.py](formal/projects/capability_call.py) で確かめました：
 
 - `ready` になるのは、両方の登録が受け入れられ、両方の範囲に入り、固定が合い、相手が1つに決まるときだけ。
 - 使えない理由が「宣言していない」「無い」と答えられるのは、実際にその宣言が無いときだけ。

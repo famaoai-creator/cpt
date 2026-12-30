@@ -99,6 +99,87 @@ fn a_use_is_ready_or_says_which_one_reason_it_is_not() {
     assert!(v["reason"].is_string(), "{v}");
 }
 
+/// A small provider, run by the client as `cpt-voice` would be: what it gets, and each way it
+/// may answer that is not taken for an answer.
+#[cfg(unix)]
+#[test]
+fn a_program_calls_the_pinned_provider_and_takes_only_an_answer_to_what_it_asked() {
+    use cpt_client::uses::{Bounds, Called};
+    let t = T::new();
+    let program = t.t.base.join("voice.sh");
+    let provider = |body: &str| {
+        tree::program(&program, &format!("#!/bin/sh\nrequest=$(cat)\n{body}\n"));
+        let sha256 = cpt_client::sha256_file(&program).unwrap();
+        let text =
+            format!("[cpt]\nscopes = [\"company-a\"]\n[cpt.provides.\"{CONTRACT}\"]\ncommand = ['{}', 'local']\nsha256 = '{sha256}'\n", program.display());
+        t.ext("voice", &text);
+        t.accept();
+    };
+    let cpt = cpt_client::Cpt::new(env!("CARGO_BIN_EXE_cpt"))
+        .apart()
+        .in_dir(&t.t.root)
+        .env("CPT_CONFIG_DIR", &t.t.config)
+        .env("CPT_STATE_DIR", &t.t.state)
+        .env("CPT_CONSOLE_GRANT", "s3cret");
+    let within = |ms: u64| Bounds { within: std::time::Duration::from_millis(ms), answer: 4096 };
+    let call_in = |c: &str, ms: u64| cpt.uses("meeting", "transcribe", c).call(CONTRACT, &json!({ "event": "e-1", "compartment": "company-b" }), &within(ms));
+    let call = || call_in("company-a", 20_000);
+    let without = |r: Result<Called, cpt_client::Error>| match r.unwrap() {
+        Called::Without(why) => (why.state.clone(), why.quiet),
+        Called::Answer(v) => panic!("answered {v}"),
+    };
+
+    t.consumer("need = \"optional\"");
+    t.accept();
+    assert_eq!(without(call()), ("absent".into(), true));
+
+    // What it is given: its arguments and the contract, the request, cpt's folders; no grant.
+    let good = r#"printf '{"schema":"%s","compartment":"company-a","args":"%s","config":"%s","grant":"%s","request":%s}' "$2" "$*" "$CPT_CONFIG_DIR" "$CPT_CONSOLE_GRANT" "$request""#;
+    provider(good);
+    let Called::Answer(v) = call().unwrap() else { panic!("not called") };
+    assert_eq!((&v["args"], &v["config"], &v["grant"]), (&json!(format!("local {CONTRACT}")), &json!(t.t.config), &json!("")));
+    assert_eq!(v["request"], json!({ "schema": CONTRACT, "compartment": "company-a", "event": "e-1" }), "the compartment is the one asked for");
+    assert!(cpt.uses("meeting", "transcribe", "company-a").missing().unwrap().is_none());
+    assert_eq!(without(call_in("company-b", 20_000)), ("out-of-scope".into(), false));
+    let e = cpt.uses("meeting", "transcribe", "company-a").call("cpt.back/1", &json!({}), &within(20_000)).unwrap_err();
+    assert!(e.kind == "usage" && e.message.contains(CONTRACT), "{e}");
+
+    // Another program at its path: not run, and said. A required use is then an error.
+    let ran = t.t.base.join("ran");
+    tree::program(&program, &format!("#!/bin/sh\ntouch '{}'\n", ran.display()));
+    assert_eq!(without(call()), ("changed".into(), false));
+    t.consumer("need = \"required\"");
+    assert_eq!(call().unwrap_err().kind, "unavailable", "also while its own file waits");
+    t.accept();
+    assert_eq!(call().unwrap_err().kind, "unavailable");
+    assert!(!ran.exists());
+
+    for (body, kind, said) in [
+        ("echo '{\"schema\":\"cpt.back/1\",\"compartment\":\"company-a\"}'", "protocol", CONTRACT),
+        (r#"echo "{\"schema\":\"$2\",\"compartment\":\"company-b\"}""#, "protocol", "company-a"),
+        ("echo hello", "protocol", "JSON"),
+        ("head -c 5000 /dev/zero", "protocol", "4096"),
+        ("printf 'no\\033[31m model' >&2; exit 3", "error", "no [31m model"),
+        ("echo '{\"schema\":\"cpt.error/1\",\"kind\":\"refused\",\"error\":\"not granted\"}' >&2; exit 1", "refused", "not granted"),
+    ] {
+        provider(body);
+        let e = call().unwrap_err();
+        assert!(e.kind == kind && e.message.contains(said) && e.message.contains("'voice'"), "{body}: {e}");
+    }
+    provider("sleep 30");
+    let start = std::time::Instant::now();
+    assert_eq!(call_in("company-a", 300).unwrap_err().kind, "timeout");
+    assert!(start.elapsed().as_secs() < 20);
+
+    // What the person withdraws is not used by the next call.
+    provider(good);
+    t.consumer("need = \"optional\"");
+    t.accept();
+    assert!(matches!(call().unwrap(), Called::Answer(_)));
+    std::fs::remove_file(t.t.config.join("ext/voice.toml")).unwrap();
+    assert_eq!(without(call()).0, "absent");
+}
+
 #[test]
 fn check_tells_what_is_wrong_from_what_is_only_not_there() {
     let t = T::new();
