@@ -55,15 +55,15 @@ fn read(dir: &Path, file: &str) -> Result<Vec<u8>, String> {
 }
 
 fn question_key(q: &Value) -> String {
-    cpt_client::sha256_hex(json!([q["tree"], q["compartment"], q["title"], q["options"]]).to_string())
+    super::digest(&json!([q["tree"], q["compartment"], q["title"], q["options"]]))
 }
 
 fn pin(check: &Check) -> String {
-    cpt_client::sha256_hex(json!(check).to_string())
+    super::digest(&json!(check))
 }
 
 fn sampled(q: &Value, percent: u8) -> bool {
-    let hash = cpt_client::sha256_hex(json!([q["tree"], q["compartment"], q["id"], q["created"]]).to_string());
+    let hash = super::digest(&json!([q["tree"], q["compartment"], q["id"], q["created"]]));
     u32::from_str_radix(&hash[..8], 16).expect("sha256 hex") % 100 < u32::from(percent)
 }
 
@@ -120,7 +120,7 @@ impl Book {
     }
 
     fn revision(&self, digest: &str, check: Option<&Check>) -> String {
-        cpt_client::sha256_hex(json!([digest, check, self.manual.get(digest), self.advice.get(digest)]).to_string())
+        super::digest(&json!([digest, check, self.manual.get(digest), self.advice.get(digest)]))
     }
 
     pub(super) fn assess(&self, q: &Value, outcome: &str, digest: &str, attempts: &[&Value], stats: &mut Stats) -> (Option<Review>, Value) {

@@ -241,6 +241,23 @@ pub fn sha256_hex(bytes: impl AsRef<[u8]>) -> String {
     format!("{:x}", sha2::Sha256::digest(bytes.as_ref()))
 }
 
+/// JSON with keys sorted at every level: the text to hash. `Value::to_string` keeps the order
+/// keys came in when any crate of the build turns on serde_json's `preserve_order`, and sorts
+/// them when none does: a digest of it that is kept would change with how a program was built.
+pub fn canonical_json(v: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match v {
+        Value::Object(m) => {
+            let mut fields: Vec<(&String, &Value)> = m.iter().collect();
+            fields.sort_by_key(|(k, _)| *k);
+            let parts: Vec<String> = fields.into_iter().map(|(k, v)| format!("{}:{}", Value::String(k.clone()), canonical_json(v))).collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(a) => format!("[{}]", a.iter().map(canonical_json).collect::<Vec<_>>().join(",")),
+        other => other.to_string(),
+    }
+}
+
 /// HMAC-SHA256 (RFC 2104) of `message` under `key` as lowercase hex: a signature the other side
 /// makes again with the same secret. Compare one in constant time, not with `==`.
 pub fn hmac_sha256_hex(key: &[u8], message: &[u8]) -> String {

@@ -43,20 +43,6 @@ pub const STEP_OPS: [&str; 10] =
 /// Risky steps a session may ask for (no file uploads and no credentials from a session).
 pub const COMMIT_OPS: [&str; 5] = ["submit_form", "delete", "purchase", "settings_change", "download_file"];
 
-/// JSON with keys sorted at every level: the text both sides hash.
-pub fn canonical(v: &Value) -> String {
-    match v {
-        Value::Object(m) => {
-            let mut keys: Vec<&String> = m.keys().collect();
-            keys.sort();
-            let parts: Vec<String> = keys.into_iter().map(|k| format!("{}:{}", Value::String(k.clone()), canonical(&m[k]))).collect();
-            format!("{{{}}}", parts.join(","))
-        }
-        Value::Array(a) => format!("[{}]", a.iter().map(canonical).collect::<Vec<_>>().join(",")),
-        other => other.to_string(),
-    }
-}
-
 /// The hash the extension checks before a risky step (`actionHash` in background.js).
 pub fn action_hash(a: &Value) -> String {
     let mut o = serde_json::Map::new();
@@ -65,7 +51,7 @@ pub fn action_hash(a: &Value) -> String {
             o.insert(k.into(), v.clone());
         }
     }
-    cpt_client::sha256_hex(canonical(&Value::Object(o)).as_bytes())
+    cpt_client::sha256_hex(cpt_client::canonical_json(&Value::Object(o)))
 }
 
 fn plain_id(s: &str, prefix: &str) -> bool {
