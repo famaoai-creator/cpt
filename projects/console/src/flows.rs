@@ -136,13 +136,7 @@ pub fn adopt(c: &Console, b: &Value) -> Result<Value, String> {
 /// Merge `text` into one compartment's label: conflicts and what it widens are answered
 /// instead of written, until the person has seen the widening (`widen`).
 fn merge_label(c: &Console, comp: &str, text: &str, widen: bool) -> Result<Value, String> {
-    // cpt computes the merged text (the edit form of cpt label check): what the
-    // person is shown is what cpt would write, comments and all. Conflicts — what
-    // the label already says differently — are the person's to reconcile first.
-    let check = c.source.send(&["label", "check", comp], &json!({ "merge": text }), "cpt.label-check/1")?;
-    if check["ok"] != true {
-        return Err(check["error"].as_str().unwrap_or("cpt does not take it").to_owned());
-    }
+    let check = check_merge(c, comp, text)?;
     if check["conflicts"].as_array().is_some_and(|x| !x.is_empty()) {
         return Ok(json!({ "saved": false, "conflicts": check["conflicts"] }));
     }
@@ -158,22 +152,83 @@ fn merge_label(c: &Console, comp: &str, text: &str, widen: bool) -> Result<Value
     Ok(json!({ "saved": true, "answer": v, "widens": check["widens"] }))
 }
 
+fn check_merge(c: &Console, comp: &str, text: &str) -> Result<Value, String> {
+    // cpt computes the merged text (the edit form of cpt label check): what the
+    // person is shown is what cpt would write, comments and all. Conflicts — what
+    // the label already says differently — are the person's to reconcile first.
+    let check = c.source.send(&["label", "check", comp], &json!({ "merge": text }), "cpt.label-check/1")?;
+    if check["ok"] != true {
+        return Err(check["error"].as_str().unwrap_or("cpt does not take it").to_owned());
+    }
+    Ok(check)
+}
+
 /// Add the roles an accepted form needs to one compartment's label (`{compartment, widen?}`).
 /// A role the label already has is the person's and stays as it is.
 pub fn form_roles(c: &Console, name: &str, b: &Value) -> Result<Value, String> {
     need_person(c)?;
     let comp = b["compartment"].as_str().ok_or("compartment")?;
     let form = accepted_form(c, name)?;
+    match lacking_roles(c, &form, comp)? {
+        Some(text) => merge_label(c, comp, &text, b["widen"] == true),
+        None => Ok(json!({ "saved": false, "already": true })),
+    }
+}
+
+/// The roles of the form this compartment's label does not have, as label text.
+fn lacking_roles(c: &Console, form: &crate::form::Form, comp: &str) -> Result<Option<String>, String> {
     let labels = c.source.json(None, &["label", "show"], "cpt.labels/1")?;
     let label = items(&labels).into_iter().find(|l| l["compartment"] == comp).ok_or(format!("no compartment {comp}"))?;
     if let Some(e) = label["error"].as_str() {
         return Err(e.to_owned());
     }
     let have: Vec<&str> = label["label"]["roles"].as_array().into_iter().flatten().filter_map(|r| r["name"].as_str()).collect();
-    match form.missing_roles(&have) {
-        Some(text) => merge_label(c, comp, &text, b["widen"] == true),
-        None => Ok(json!({ "saved": false, "already": true })),
+    Ok(form.missing_roles(&have))
+}
+
+/// Set an extension up in one go, from the form its project gives now: `{project, sha256,
+/// compartments, values, if_sha256, panels?, widen?}`. The roles and the settings are checked before anything
+/// is written; then the roles each compartment lacks, the settings, the form and the panels
+/// not registered yet are written, and one accept of the person puts them in effect. `check`:
+/// only what each compartment's label would widen.
+pub fn setup_form(c: &Console, b: &Value) -> Result<Value, String> {
+    need_person(c)?;
+    if !accepted(c) {
+        return Err("changes wait for cpt ext accept: accept them first".into());
     }
+    let contribution = crate::server::available_contribution(c, b)?;
+    let crate::project_panel::Body::Form(form) = &contribution.body else { return Err("not a settings form".into()) };
+    let mut roles = Vec::new();
+    let mut said = Vec::new();
+    for comp in b["compartments"].as_array().into_iter().flatten() {
+        let comp = comp.as_str().ok_or("compartments: names")?;
+        let Some(text) = lacking_roles(c, form, comp)? else { continue };
+        let check = check_merge(c, comp, &text)?;
+        if check["conflicts"].as_array().is_some_and(|x| !x.is_empty()) {
+            return Err(format!("{comp}: its label already says something else: {}", check["conflicts"]));
+        }
+        said.push(json!({ "compartment": comp, "widens": check["widens"] }));
+        roles.push((comp, text));
+    }
+    if b["check"] == true {
+        return Ok(json!({ "saved": false, "roles": said }));
+    }
+    if b["widen"] != true && said.iter().any(|r| r["widens"].is_string()) {
+        return Ok(json!({ "saved": false, "roles": said, "problems": ["roles would be added: look at what they may do first"] }));
+    }
+    let (text, was) = form_text(c, &format!("project-{}", contribution.project), form, b)?;
+    for (comp, text) in roles {
+        let v = merge_label(c, comp, &text, true)?;
+        if v["saved"] != true {
+            return Err(format!("{comp}: its label changed meanwhile: look at it again"));
+        }
+    }
+    crate::server::write_operator(c, &form.file, &text, Some(&was))?;
+    crate::project_panel::install_contribution_with_layout(&contribution, &c.path, &c.source.client(None), false)?;
+    if b["panels"].as_array().is_some_and(|p| !p.is_empty()) {
+        crate::ext_setup::put_panels(c, &json!({ "panels": b["panels"], "replace": false }))?;
+    }
+    Ok(json!({ "saved": true, "accept": true, "file": form.file }))
 }
 
 /// The most a dropped file may weigh: a transcript or a document, not a recording.
@@ -251,24 +306,31 @@ pub fn forms(c: &Console) -> Value {
     for f in registered.forms() {
         match f {
             Ok((name, form)) => {
-                let mut others = false;
-                let (values, sha256, error) = match crate::server::read_operator(c, &form.file) {
-                    Ok(v) => {
-                        let text = v["text"].as_str().unwrap_or_default();
-                        others = crate::form::has_others(&form, text);
-                        match crate::form::values(&form, text) {
-                            Ok(x) => (x, v["sha256"].clone(), Value::Null),
-                            Err(e) => (Value::Null, v["sha256"].clone(), json!(e)),
-                        }
-                    }
-                    Err(e) => (Value::Null, Value::Null, json!(e)),
-                };
-                out.push(json!({ "name": name, "form": form, "values": values, "sha256": sha256, "others": others, "error": error }));
+                let mut item = form_settings(c, &form);
+                item["name"] = json!(name);
+                item["form"] = json!(form);
+                out.push(item);
             }
             Err(e) => problems.push(e),
         }
     }
     json!({ "items": out, "problems": problems, "person": c.source.person.is_some(), "accepted": accepted })
+}
+
+/// What a form's file says now: the form's values, the file's sha256, whether it has keys the
+/// form does not name, and why it could not be read.
+pub(crate) fn form_settings(c: &Console, form: &crate::form::Form) -> Value {
+    match crate::server::read_operator(c, &form.file) {
+        Ok(v) => {
+            let text = v["text"].as_str().unwrap_or_default();
+            let (values, error) = match crate::form::values(form, text) {
+                Ok(x) => (x, Value::Null),
+                Err(e) => (Value::Null, json!(e)),
+            };
+            json!({ "values": values, "sha256": v["sha256"], "others": crate::form::has_others(form, text), "error": error })
+        }
+        Err(e) => json!({ "values": null, "sha256": null, "others": false, "error": e }),
+    }
 }
 
 /// A registered form, only while nothing waits for accept.
@@ -284,18 +346,26 @@ fn accepted_form(c: &Console, name: &str) -> Result<crate::form::Form, String> {
 pub fn put_form(c: &Console, name: &str, b: &Value) -> Result<Value, String> {
     need_person(c)?;
     let form = accepted_form(c, name)?;
+    let (text, was) = form_text(c, name, &form, b)?;
+    let (_, sha256) = crate::server::write_operator(c, &form.file, &text, Some(&was))?;
+    Ok(json!({ "saved": true, "accept": true, "sha256": sha256 }))
+}
+
+/// The file's text with `{values, if_sha256}` set, checked and not written, and the sha256 of
+/// the text it was made from.
+fn form_text(c: &Console, name: &str, form: &crate::form::Form, b: &Value) -> Result<(String, String), String> {
     let now = crate::server::read_operator(c, &form.file)?;
     let was = now["sha256"].as_str().unwrap_or_default();
     if b["if_sha256"].as_str().is_some_and(|w| w != was) {
         return Err(format!("{} changed since it was read: read it again", form.file));
     }
-    let text = crate::form::apply(&form, now["text"].as_str().unwrap_or_default(), &b["values"])?;
+    let text = crate::form::apply(form, now["text"].as_str().unwrap_or_default(), &b["values"])?;
     // The project that reads the file says whether it holds, when it registered a check.
     let settings: Value = toml::from_str::<toml::Table>(&text).map_err(|e| e.to_string()).and_then(|t| serde_json::to_value(t).map_err(|e| e.to_string()))?;
-    let problems = c.ext.check_form(&c.source, name, &form.file, &settings, &text)?;
+    // One being set up for the first time has no registration, so no check either.
+    let problems = if c.ext.has_form(name) { c.ext.check_form(&c.source, name, &form.file, &settings, &text)? } else { Vec::new() };
     if !problems.is_empty() {
         return Err(problems.join(" / "));
     }
-    let (_, sha256) = crate::server::write_operator(c, &form.file, &text, Some(was))?;
-    Ok(json!({ "saved": true, "accept": true, "sha256": sha256 }))
+    Ok((text, was.to_owned()))
 }

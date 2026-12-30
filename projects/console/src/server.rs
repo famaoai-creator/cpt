@@ -487,6 +487,8 @@ fn available_forms(c: &Console) -> Result<Value, String> {
                     "path": path,
                     "state": installation.state.word(),
                     "sha256": installation.sha256,
+                    "form": form,
+                    "settings": crate::flows::form_settings(c, form),
                 }));
             }
             Err(e) => items.push(json!({ "path": path, "error": e })),
@@ -499,6 +501,13 @@ fn available_forms(c: &Console) -> Result<Value, String> {
 /// disk just now; the copy and its registration go through cpt as governed operator files.
 fn install_available_form(c: &Console, b: &Value) -> Result<Value, String> {
     for_the_person(c)?;
+    let contribution = available_contribution(c, b)?;
+    let done = crate::project_panel::install_contribution_with_layout(&contribution, &c.path, &c.source.client(None), false)?;
+    Ok(json!({ "saved": true, "accept": true, "project": contribution.project, "sha256": done.sha256, "path": done.registration }))
+}
+
+/// The discovered form `{project, sha256}` names, read and checked again from disk.
+pub(crate) fn available_contribution(c: &Console, b: &Value) -> Result<crate::project_panel::Contribution, String> {
     let project = b["project"].as_str().ok_or("project")?;
     let client = c.source.client(None);
     let (registration, _) = crate::project_panel::registration_of(&client)?;
@@ -514,9 +523,7 @@ fn install_available_form(c: &Console, b: &Value) -> Result<Value, String> {
             break;
         }
     }
-    let contribution = found.ok_or_else(|| format!("settings form for {project:?} changed or disappeared: refresh the list"))?;
-    let done = crate::project_panel::install_contribution_with_layout(&contribution, &c.path, &client, false)?;
-    Ok(json!({ "saved": true, "accept": true, "project": project, "sha256": done.sha256, "path": done.registration }))
+    found.ok_or_else(|| format!("settings form for {project:?} changed or disappeared: refresh the list"))
 }
 
 /// Read cpt's state again after a change the console asked it to make. Extensions are part
@@ -937,6 +944,13 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 Err(r) => return r,
             };
             mutate_setting(console, |c| install_available_form(c, &b))
+        }
+        ("POST", "/api/forms/setup") => {
+            let b = match body_json(req) {
+                Ok(b) => b,
+                Err(r) => return r,
+            };
+            mutate_setting(console, |c| crate::flows::setup_form(c, &b))
         }
         ("GET", "/api/forms") => match read() {
             Ok(c) => ok_json(crate::flows::forms(&c)),

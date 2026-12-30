@@ -564,6 +564,69 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
 }
 
 #[test]
+fn an_extension_is_set_up_in_one_go_and_waits_for_one_accept() {
+    let _s = serial();
+    let t = T::new(true);
+    let c = t.console(true);
+    let secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    plant_console_grant(&t, "g-f013", secret);
+    c.write().unwrap().source.person = Some(format!("g-f013.{secret}"));
+    let (ok, out) = t.cpt(None, &["ext", "status"]);
+    assert!(ok, "{out}");
+    let (_, avail) = call(&c, "GET", "/api/forms/available", None);
+    let desk = avail["items"].as_array().unwrap().iter().find(|f| f["project"] == "desk").unwrap();
+    assert!(desk["form"]["schema"].is_object() && desk["settings"]["others"] == false, "{desk}");
+    let roles = || {
+        let (_, out) = t.cpt(None, &["label", "show"]);
+        let v: Value = serde_json::from_str(&out).unwrap();
+        v["items"].as_array().unwrap().iter().find(|l| l["compartment"] == "example-co").unwrap()["label"]["roles"].to_string()
+    };
+    let file = t.base.join("config/ext/desk.toml");
+    let folder = t.root.join("b").canonicalize().unwrap().to_string_lossy().into_owned();
+    let program = std::env::current_exe().unwrap();
+    let ask = |c, more: Value| {
+        let mut b = json!({ "project": "desk", "sha256": desk["sha256"], "compartments": ["example-co"], "if_sha256": desk["settings"]["sha256"],
+            "values": { "desks": { "example-co": { "folder": folder, "roles": ["writer"] } }, "cpt": { "scopes": ["example-co"] } },
+            "panels": [{ "name": "desk-x", "title": "Desk", "program": program, "args": ["panel"], "timeout": 60 }] });
+        b.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        call(c, "POST", "/api/forms/setup", Some(&b)).1
+    };
+    let before = roles();
+
+    // Nothing is written by looking, for no one, before the widening is seen, or when any
+    // part does not hold.
+    let v = ask(&c, json!({ "check": true }));
+    assert!(v["saved"] == false && v["roles"][0]["widens"].as_str().is_some_and(|w| w.contains("role")), "{v}");
+    let nobody = t.console(false);
+    for (who, more) in [
+        (&nobody, json!({ "widen": true })),
+        (&c, json!({})),
+        (&c, json!({ "widen": true, "sha256": "0".repeat(64) })),
+        (&c, json!({ "widen": true, "compartments": ["example-co", "no-such"] })),
+        (&c, json!({ "widen": true, "values": { "desks": { "example-co": { "max_open": 0 } } } })),
+        (&c, json!({ "widen": true, "if_sha256": "f".repeat(64) })),
+    ] {
+        let v = ask(who, more.clone());
+        assert_eq!(v["saved"], false, "{more}: {v}");
+        assert_eq!((roles(), file.exists()), (before.clone(), false), "{more}");
+    }
+
+    let v = ask(&c, json!({ "widen": true }));
+    assert_eq!(v["saved"], true, "{v}");
+    assert!(roles().contains("coordinator") && fs::read_to_string(&file).unwrap().contains("[desks.example-co]"));
+    let registration = fs::read_to_string(t.base.join("config/ext/console.toml")).unwrap();
+    assert!(registration.contains("project-desk") && registration.contains("desk-x"), "{registration}");
+    // Still the person's to put in effect: until then nothing more is set up over it.
+    let v = ask(&c, json!({ "widen": true }));
+    assert!(v["problems"][0].as_str().unwrap().contains("accept"), "{v}");
+    let (st, v) = call(&c, "POST", "/api/act", Some(&json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept"] }, "input": {} })));
+    assert_eq!(st, 200, "{v}");
+    let (_, forms) = call(&c, "GET", "/api/forms", None);
+    let f = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
+    assert_eq!((forms["accepted"].as_bool(), f["values"]["desks"]["example-co"]["roles"][0].as_str()), (Some(true), Some("writer")), "{forms}");
+}
+
+#[test]
 fn two_artifacts_with_one_file_name_keep_their_own_review_rounds() {
     let _s = serial();
     let t = T::new(true);

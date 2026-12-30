@@ -471,12 +471,17 @@ impl Extensions {
         x
     }
 
-    /// The forms, each as pinned: `(name, form)`, or why one is not used.
+    /// Whether a form is registered under this name, readable or not.
+    pub fn has_form(&self, name: &str) -> bool {
+        self.forms.iter().any(|f| f.name == name)
+    }
+
     /// Whether one of the registered forms sets this extension file.
     pub fn has_form_for(&self, file: &str) -> bool {
         self.forms().into_iter().flatten().any(|(_, f)| f.file == file)
     }
 
+    /// The forms, each as pinned: `(name, form)`, or why one is not used.
     pub fn forms(&self) -> Vec<Result<(String, crate::form::Form), String>> {
         self.forms
             .iter()

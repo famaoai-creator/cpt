@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { entryless, fillEntry, followScopes, formRoles, isSet, missing, scopedChoices, setupSteps, unfinished } from "../assets/setup.js";
+import { entryless, fillEntry, followScopes, formRoles, isSet, missing, quickValues, scopedChoices, setupSteps, unfinished } from "../assets/setup.js";
 
 const formOf = (project) => JSON.parse(readFileSync(new URL(`../../${project}/console.form.json`, import.meta.url))).form;
 const choices = {
@@ -93,4 +93,19 @@ test("scopes without one entry are not settings in effect, unless the file is wr
   assert.equal(unfinished({ forms: [f(bare)], pending: [] })[0].step, "fill");
   const media = formOf("playground");
   assert.equal(isSet({ form: media, values: { folder: "/x" }, sha256: "s" }), true);
+});
+
+test("choosing compartments is enough for the whole settings, and only when it really is", () => {
+  const form = formOf("desk");
+  const bare = { values: { cpt: { scopes: ["a", "b"] } } };
+  // Only the chosen one is written: a scope that never had an entry goes with the others.
+  assert.deepEqual(quickValues(form, bare, ["a"], choices), { cpt: { scopes: ["a"] }, desks: { a: { folder: "/t/a", roles: ["writer"] } } });
+  const mine = { values: { desks: { b: { folder: "/t/b", roles: ["mine"] } }, cpt: { scopes: ["b"] } } };
+  assert.deepEqual(quickValues(form, mine, ["a"], choices).desks.b, { folder: "/t/b", roles: ["mine"] });
+  assert.deepEqual(quickValues(form, mine, ["a"], choices).cpt.scopes, ["b", "a"]);
+  // No folder to choose, a file written another way or not read, a form that needs more.
+  assert.equal(quickValues(form, bare, ["c"], choices), null);
+  assert.equal(quickValues(form, { ...bare, others: true }, ["a"], choices), null);
+  assert.equal(quickValues(form, { error: "x" }, ["a"], choices), null);
+  assert.equal(quickValues(formOf("playground"), {}, ["a"], choices), null);
 });

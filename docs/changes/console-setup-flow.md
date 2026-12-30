@@ -11,6 +11,7 @@ Every settings form (`console.form.json`) now goes the same way: install the for
 - A long folder path no longer squeezes its field's name into a column of single letters.
 - Accept appears once, at the top of the settings.
 - Settings that were begun and are not usable yet are named at the top of every other settings page, with the next step and a button to it. This covers installed forms, and forms whose program a registered panel already runs.
+- **Set it all up** does the whole way in one go, when choosing the compartments is all a person has to decide (the desk's form today). It shows what it will do: the roles it adds, the settings it writes and the panels it registers. One accept then puts it in effect. The roles and settings are checked first, and nothing is written if they do not hold.
 - A form that was never filled in and has a newer version asks to be updated first, inside the form.
 - Settings that only name where state is kept, with no compartment's entry, are no longer shown as "in effect" and cannot be saved from the form. **Add these entries** adds the missing ones. The desk now says that `ext/desk.toml` has no desk, instead of asking for a folder. Files written another way, such as a single desk at the top level, are not affected.
 

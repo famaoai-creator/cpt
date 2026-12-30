@@ -98,7 +98,26 @@ export function entryless(schema, values, others) {
 }
 
 export const isSet = (f) => !!f.sha256 && Object.keys(f.values || {}).length > 0 && !entryless(f.form.schema, f.values, f.others);
-const programOf = (p) => String(p.program || p.command?.[0] || "").split(/[\\/]/).pop().replace(/\.exe$/i, "");
+// The settings with an entry for each of `chosen`, filled with what has one answer, taking the
+// roles the form names as there (setting it up adds them). Null when a person has to decide
+// more than which compartments. A scope without any entry was never in use and is dropped.
+export function quickValues(form, settings, chosen, choices) {
+  const tables = compartmentTables(form.schema);
+  if (tables.length !== 1 || !form.roles?.length || settings?.error || settings?.others) return null;
+  const values = JSON.parse(JSON.stringify(settings?.values || {}));
+  const s = form.schema.properties[tables[0]];
+  if (entryless(form.schema, values, false)) values.cpt = { ...values.cpt, scopes: [] };
+  const table = (values[tables[0]] ||= {});
+  const roles = formRoles(form);
+  for (const c of chosen) {
+    table[c] ||= {};
+    fillEntry(s.additionalProperties, table[c], c, { ...choices, roles: [] }, roles, roles.map((r) => r.name));
+  }
+  followScopes(form.schema, values, new Set());
+  return missing(form.schema, values, (_s, k) => k).length ? null : values;
+}
+
+export const programOf = (p) => String(p.program || p.command?.[0] || "").split(/[\\/]/).pop().replace(/\.exe$/i, "");
 
 // The settings that were begun and are not in effect: a form that is in, or one whose program
 // (`cpt-<project>`) already gives a registered panel. Each with the step that is next. What

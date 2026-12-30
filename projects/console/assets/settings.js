@@ -6,7 +6,7 @@
 //
 // The page's helpers come in `E` (from app.js): nothing here is global.
 
-import { compartmentTables, entryless, fillEntry, followScopes, formRoles, missing, scopedChoices, isSet, setupSteps, unfinished, usedCompartments } from "/setup.js";
+import { compartmentTables, entryless, fillEntry, followScopes, formRoles, missing, programOf, quickValues, scopedChoices, isSet, setupSteps, unfinished, usedCompartments } from "/setup.js";
 
 const W = {
   ja: {
@@ -49,7 +49,7 @@ const W = {
     installForm: "このフォームを入れる", formNow: "状態", formConflict: "登録が別のものを指しています。直接開いて確かめてください。",
     formNotInstalled: "未インストール", formCurrent: "インストール済み", formUpdate: "更新あり", formAssetMissing: "本体なし",
     setupInstall: "フォームを入れる", setupAllow: "フォームを承認", setupFill: "項目を決めて保存", setupAccept: "設定を承認", setupDone: "設定は有効です",
-    leftTitle: (t, n) => `${t} はまだ使えません（残り ${n} 手順）`, leftNext: (s) => `次は「${s}」です。`, leftGo: "続きを設定する", noEntries: (t) => `「${t}」が空なので、まだ動きません`, noEntriesHint: (c) => `状態を持つ範囲に選んだ ${c} の項目を足してください。使わないなら、範囲から外します。`, addThese: "この項目を足す", formOld: "このフォームには新しい版があります", formOldHint: "更新して承認すると、新しい項目と案内が使えます。いまの設定は変わりません。", updateForm: "フォームを更新する",
+    leftTitle: (t, n) => `${t} はまだ使えません（残り ${n} 手順）`, leftNext: (s) => `次は「${s}」です。`, leftGo: "続きを設定する", quick: "まとめて有効にする", quickHint: "使うコンパートメントを選ぶと、必要な役割と設定を一度に用意します。最後に1回承認すると使えます。", quickIn: "使うコンパートメント", quickNoAI: "使える AI がまだありません", quickWill: "行うこと", quickForm: "設定フォームを入れる（または新しい版にする）", quickSettings: (f) => `${f} に設定を書く`, quickPanels: (n) => `画面のパネルを登録する：${n}`, quickRole: (c) => `${c} のラベルに役割を足す`, quickRun: "用意して承認へ進む", quickPick: "コンパートメントを1つ以上選んでください", quickNone: "選べるコンパートメントがありません。コンパートメントの設定で、使ってよい AI を選んでください。", quickDone: (t) => `${t} を使えるようになりました`, noEntries: (t) => `「${t}」が空なので、まだ動きません`, noEntriesHint: (c) => `状態を持つ範囲に選んだ ${c} の項目を足してください。使わないなら、範囲から外します。`, addThese: "この項目を足す", formOld: "このフォームには新しい版があります", formOldHint: "更新して承認すると、新しい項目と案内が使えます。いまの設定は変わりません。", updateForm: "フォームを更新する",
     setupBlocked: "承認待ちの変更があるあいだは編集できません。この画面の上の「承認する」を押すと続けられます。",
     backTo: (t) => `← ${t} に戻る`, required: "必須", notSet: "未設定", fillFirst: "まだ入っていない必須の項目があります", discard: "下書きを捨てる",
     draftKept: "保存していない下書きです。ほかの設定を開いても、この画面を閉じるまで残ります。",
@@ -127,7 +127,7 @@ const W = {
     installForm: "Install this form", formNow: "State", formConflict: "The registration points at something else. Open it directly and check it first.",
     formNotInstalled: "Not installed", formCurrent: "Installed", formUpdate: "Update available", formAssetMissing: "Asset missing",
     setupInstall: "Install the form", setupAllow: "Accept the form", setupFill: "Fill it in and save", setupAccept: "Accept the settings", setupDone: "These settings are in effect",
-    leftTitle: (t, n) => `${t} is not usable yet (${n} step${n === 1 ? "" : "s"} left)`, leftNext: (s) => `Next: ${s}.`, leftGo: "Continue setting it up", noEntries: (t) => `“${t}” is empty, so it cannot run yet`, noEntriesHint: (c) => `Add the entries of ${c}, chosen as where it keeps state, or take them off there.`, addThese: "Add these entries", formOld: "There is a newer version of this form", formOldHint: "Update and accept it to use its new fields and guidance. The settings you have do not change.", updateForm: "Update the form",
+    leftTitle: (t, n) => `${t} is not usable yet (${n} step${n === 1 ? "" : "s"} left)`, leftNext: (s) => `Next: ${s}.`, leftGo: "Continue setting it up", quick: "Set it all up", quickHint: "Choose the compartments; the roles and settings they need are prepared together. Accept once at the end to use it.", quickIn: "Compartments to use it in", quickNoAI: "may use no AI yet", quickWill: "What this does", quickForm: "Installs the settings form, or its newer version", quickSettings: (f) => `Writes the settings in ${f}`, quickPanels: (n) => `Registers the panels: ${n}`, quickRole: (c) => `Adds roles to the label of ${c}`, quickRun: "Prepare and go to accept", quickPick: "Choose at least one compartment", quickNone: "There is no compartment to choose. Allow an AI in a compartment's settings first.", quickDone: (t) => `${t} is ready to use`, noEntries: (t) => `“${t}” is empty, so it cannot run yet`, noEntriesHint: (c) => `Add the entries of ${c}, chosen as where it keeps state, or take them off there.`, addThese: "Add these entries", formOld: "There is a newer version of this form", formOldHint: "Update and accept it to use its new fields and guidance. The settings you have do not change.", updateForm: "Update the form",
     setupBlocked: "A change waits for accept, so this cannot be edited yet. Press Accept at the top of this page to go on.",
     backTo: (t) => `← Back to ${t}`, required: "required", notSet: "Not set", fillFirst: "Some required fields are empty", discard: "Discard the draft",
     draftKept: "This draft is not saved. It stays while you open other settings, until this window closes.",
@@ -228,19 +228,25 @@ export function openSettingsPage(E, want = "home", arg) {
       stickyBar.replaceChildren();
     });
   };
-  // On every page but the forms' own (each form says its steps there): what was begun and is
-  // not usable yet, and the way to its next step.
+  // What was begun and is not usable yet: set up in one go, or the way to its next step. On
+  // the forms' own page each form says its steps, so only the first is offered there.
   const drawLeft = async () => {
     const at = section;
     const none = () => ({});
-    const [forms, available, exts] = at === "devices" ? [{}, {}, {}]
-      : await Promise.all([read("/api/forms").catch(none), read("/api/forms/available").catch(none), read("/api/extensions").catch(none)]);
+    const [forms, available, exts] = await Promise.all([read("/api/forms").catch(none), read("/api/forms/available").catch(none), read("/api/extensions").catch(none)]);
     if (at !== section) return;
     const items = unfinished({ forms: forms.items, available: available.items, panels: exts.panels, pending: [...pendingFiles(pendingStatus)], drafts: [...drafts.keys()] });
-    leftBar.hidden = !items.length;
-    leftBar.replaceChildren(...items.map((x) => {
-      const c = E.callout("info", L.leftTitle(said(E, x.title), x.left), L.leftNext(x.installed && x.step === "install" ? L.updateForm : L[STEP_WORDS[x.step]]));
-      c.append(E.h("div", { class: "row" }, E.btn(L.leftGo, "primary", () => go("devices", { file: x.file }), { small: true })));
+    const ready = pendingPerson && pendingStatus?.accepted !== false;
+    const quickOf = (x) => (ready && !(forms.items || []).some((f) => f.form.file === x.file && drafts.has(f.name))
+      ? (available.items || []).find((a) => a.settings_file === x.file && canQuick(a)) : null);
+    const shown = items.filter((x) => at !== "devices" || quickOf(x));
+    leftBar.hidden = !shown.length;
+    leftBar.replaceChildren(...shown.map((x) => {
+      const quick = quickOf(x);
+      const c = E.callout("info", L.leftTitle(said(E, x.title), x.left), quick ? L.quickHint : L.leftNext(x.installed && x.step === "install" ? L.updateForm : L[STEP_WORDS[x.step]]));
+      c.append(E.h("div", { class: "row" },
+        quick ? E.btn(L.quick, "primary", () => quickSetup(E, quick, () => { refreshSticky(); draw(section, arg); }), { small: true }) : null,
+        at === "devices" ? null : E.btn(L.leftGo, quick ? "ghost" : "primary", () => go("devices", { file: x.file }), { small: true })));
       return c;
     }));
   };
@@ -838,20 +844,15 @@ function devices(E, arg, again, go) {
   ]).then(([r, llms, labels, available, op]) => {
     const ro = !r.person;
     const choices = {
+      ...labelChoices(labels),
       agents: (llms.agents?.items || []).map((a) => a.name),
       llms: (llms.connections || []).filter((c) => c.kind === "llm").map((c) => c.name),
       connections: (llms.connections || []).map((c) => c.name),
       compartments: E.S.desc.compartments || [],
-      "compartment-folders": (labels.items || []).filter((l) => l.compartment !== "common" && l.folder).map((l) => ({ value: l.folder, label: `${l.compartment}: ${l.folder}`, compartment: l.compartment })),
       efforts: [...new Set((llms.agents?.items || []).flatMap((a) => a.efforts || []))],
       models: [...new Set((llms.agents?.items || []).flatMap((a) => (a.models || []).map((m) => m.model)))],
-      roles: (labels.items || []).flatMap((l) => (l.label?.roles || []).filter((x) => x.name).map((x) => ({ value: x.name, label: `${x.name} — ${l.compartment}`, compartment: l.compartment }))),
-      channels: (labels.items || []).flatMap((l) => (l.label?.channel || []).filter(Boolean).map((x) => ({ value: x, label: `${x} — ${l.compartment}`, compartment: l.compartment }))),
-      intakes: (labels.items || []).flatMap((l) => (l.label?.intake || []).filter(Boolean).map((x) => ({ value: x, label: `${x} — ${l.compartment}`, compartment: l.compartment }))),
     };
-    const kinds = Object.fromEntries((labels.names || []).map((n) => [n.name, n.kind]));
-    // The compartments whose label allows no AI (nothing is said when cpt did not answer).
-    const noAI = labels.names ? (labels.items || []).filter((l) => l.label && !(l.label.allow || []).some((n) => kinds[n] === "llm")).map((l) => l.compartment) : [];
+    const noAI = withoutAI(labels);
     const updates = new Map((available.items || []).filter((f) => f.state === "update-available").map((f) => [f.settings_file, f]));
     const install = (f) => E.saveSetting("POST", "/api/forms/install", { project: f.project, sha256: f.sha256 }, again);
     const ctx = { updates, install, choices, noAI, pending: [...pendingFiles(op.status)], accepted: r.accepted !== false, person: !ro, again, go };
@@ -871,7 +872,8 @@ function devices(E, arg, again, go) {
       const blocked = f.state === "current" || f.state === "registration-conflict";
       return E.h("div", { class: "expander" },
         E.h("div", { class: "row" }, E.h("strong", { text: title }), E.kb("ui:badge", { label: stateWord[f.state] || f.state, tone: f.state === "current" ? "success" : "neutral" }),
-          E.h("span", { style: { "margin-left": "auto" } }, E.btn(L.installForm, "secondary", () => install(f), { small: true, disabled: ro || blocked }))),
+          E.h("span", { style: { "margin-left": "auto" } }, canQuick(f) && ctx.accepted ? E.btn(L.quick, "primary", () => quickSetup(E, f, again), { small: true, disabled: ro || blocked }) : null,
+            E.btn(L.installForm, "secondary", () => install(f), { small: true, disabled: ro || blocked }))),
         f.state === "not-installed" ? stepsBar(E, setupSteps({ installed: false, file: f.settings_file, pending: ctx.pending })) : null,
         E.kb("ui:text", { text: `${f.settings_file} — ${f.path}`, variant: "caption" }),
         f.description ? E.kb("ui:text", { text: said(E, f.description), variant: "caption" }) : null);
@@ -888,6 +890,70 @@ function devices(E, arg, again, go) {
 }
 
 const said = (E, v) => (v && typeof v === "object" ? v[E.S.desc?.config.locale === "en" ? "en" : "ja"] || v.ja || v.en || "" : v || "");
+
+// What a form's fields may choose from the labels, each with its compartment.
+function labelChoices(labels) {
+  const items = labels.items || [];
+  const named = (names) => items.flatMap((l) => (names(l) || []).filter(Boolean).map((x) => ({ value: x, label: `${x} — ${l.compartment}`, compartment: l.compartment })));
+  return {
+    "compartment-folders": items.filter((l) => l.compartment !== "common" && l.folder).map((l) => ({ value: l.folder, label: `${l.compartment}: ${l.folder}`, compartment: l.compartment })),
+    roles: named((l) => (l.label?.roles || []).map((x) => x.name)),
+    channels: named((l) => l.label?.channel),
+    intakes: named((l) => l.label?.intake),
+  };
+}
+// The compartments whose label allows no AI (nothing is said when cpt did not answer).
+function withoutAI(labels) {
+  const kinds = Object.fromEntries((labels.names || []).map((n) => [n.name, n.kind]));
+  return labels.names ? (labels.items || []).filter((l) => l.label && !(l.label.allow || []).some((n) => kinds[n] === "llm")).map((l) => l.compartment) : [];
+}
+
+// A form that needs nothing decided but the compartments it is used in.
+const canQuick = (a) => !a.error && a.state !== "registration-conflict" && a.form && quickValues(a.form, a.settings, [], {}) !== null;
+
+// An extension set up in one go: choose the compartments, see what is written, and accept.
+async function quickSetup(E, a, after) {
+  const title = said(E, a.title) || a.project;
+  const fail = (e) => E.toast(`${L.notSaved}: ${e}`, "bad");
+  try {
+    const [labels, exts] = await Promise.all([E.api("GET", "/api/labels"), E.api("GET", "/api/extensions").catch(() => ({}))]);
+    const choices = labelChoices(labels), noAI = withoutAI(labels);
+    const all = (labels.items || []).filter((l) => l.compartment !== "common" && !l.error).map((l) => l.compartment);
+    const usable = all.filter((c) => !noAI.includes(c) && quickValues(a.form, a.settings, [c], choices));
+    if (!usable.length) return E.toast(L.quickNone, "bad");
+    const ask = { project: a.project, sha256: a.sha256 };
+    const plan = await E.api("POST", "/api/forms/setup", { ...ask, compartments: usable, check: true });
+    if (!plan.roles) return fail((plan.problems || []).join(" / "));
+    const scopes = a.settings?.values?.cpt?.scopes || [];
+    const before = [scopes.filter((c) => usable.includes(c)), usable.filter((c) => c === E.S.compartment), usable.slice(0, 1)].find((x) => x.length);
+    const chosen = new Set(before);
+    const there = new Set((exts.panels || []).filter((p) => p.state !== "missing").map((p) => p.name));
+    const panels = (exts.presets || []).filter((p) => p.kind === "panel" && programOf(p) === `cpt-${a.project}` && !there.has(p.name))
+      .map((p) => ({ name: p.name, title: panelTitle(p), program: p.program, args: p.args || [], timeout: p.timeout || 120 }));
+    const roleLine = (r) => `${r.name} — ${[said(E, r.title), L.roleWrites(r.write), r.shell ? L.roleShellOn : L.roleShellOff].filter(Boolean).join(" · ")}`;
+    const will = E.h("ul", { "aria-live": "polite" });
+    const draw = () => will.replaceChildren(...[
+      ...plan.roles.filter((r) => chosen.has(r.compartment)).map((r) => E.h("li", {}, L.quickRole(r.compartment), r.widens ? E.h("div", { class: "muted", text: `${L.widens}: ${r.widens}` }) : null,
+        E.h("ul", {}, a.form.roles.map((x) => E.h("li", { text: roleLine(x) }))))),
+      a.state === "current" ? null : E.h("li", { text: L.quickForm }),
+      E.h("li", { text: L.quickSettings(a.settings_file) }),
+      panels.length ? E.h("li", { text: L.quickPanels(panels.map((p) => p.title).join(", ")) }) : null].filter(Boolean));
+    draw();
+    const checks = E.h("div", { class: "checks" }, all.map((c) => E.field("ui:checkbox", { label: noAI.includes(c) ? `${c}（${L.quickNoAI}）` : c, value: chosen.has(c), disabled: !usable.includes(c) },
+      (on) => { on ? chosen.add(c) : chosen.delete(c); draw(); }).el));
+    const yes = await E.modalStack(`${L.quick}: ${title}`, [E.kb("ui:text", { text: L.quickHint, variant: "caption" }), E.h("strong", { text: L.quickIn }), checks, E.h("strong", { text: L.quickWill }), will],
+      () => (chosen.size ? true : (E.toast(L.quickPick, "bad"), undefined)), { label: L.quickRun, variant: "primary" });
+    if (!yes) return;
+    const compartments = [...chosen];
+    const r = await E.api("POST", "/api/forms/setup", { ...ask, compartments, values: quickValues(a.form, a.settings, compartments, choices), if_sha256: a.settings?.sha256 || "", panels, widen: true });
+    if (!r.saved) { fail((r.problems || []).join(" / ")); return after(); }
+    await E.doAction({ kind: "person", label: L.accept, argv: ["ext", "accept"], fields: [] });
+    await E.reload();
+    const op = await E.api("GET", "/api/operator").catch(() => ({}));
+    if (op.status?.accepted === true) { E.toast(L.quickDone(title)); E.refreshAll(); }
+    after();
+  } catch (e) { fail(e.message); after(); }
+}
 
 const STEP_WORDS = { install: "setupInstall", allow: "setupAllow", fill: "setupFill", accept: "setupAccept" };
 // The way from a form to settings in effect, the same for every project's form.
@@ -1149,6 +1215,8 @@ function file(E) {
 }
 
 // ---------------------------------------------------------------- extension registration
+const presetTitle = (p) => ({ desk: L.presetDesk, "desk-chat": L.presetDeskChat }[p.id] || p.name || p.id);
+const panelTitle = (p) => presetTitle(p).replace(/（.*）|\(.*\)/, "");
 // The form writes a governed operator file through the server. It never runs the program
 // it registers: cpt pins the bytes, then the person's explicit accept makes them usable.
 function ext(E, arg, again, go) {
@@ -1192,8 +1260,7 @@ function ext(E, arg, again, go) {
       setField(replace, !!replacing);
       msg.replaceChildren();
     };
-    const presetTitle = (p) => ({ desk: L.presetDesk, "desk-chat": L.presetDeskChat }[p.id] || p.name || p.id);
-    const presetButtons = panelPresets.map((p) => E.btn(presetTitle(p), "secondary", () => fillPanel({ ...p, title: presetTitle(p).replace(/（.*）|\(.*\)/, "") }, panels.some((x) => x.name === p.name && x.state !== "missing")), { small: true, disabled: ro }));
+    const presetButtons = panelPresets.map((p) => E.btn(presetTitle(p), "secondary", () => fillPanel({ ...p, title: panelTitle(p) }, panels.some((x) => x.name === p.name && x.state !== "missing")), { small: true, disabled: ro }));
     const deskPreset = panelPresets.find((p) => p.id === "desk");
     const deskChatPreset = panelPresets.find((p) => p.id === "desk-chat");
     if (deskPreset && deskChatPreset) {
@@ -1208,7 +1275,7 @@ function ext(E, arg, again, go) {
           { label: L.writeRegistration, variant: "primary" }
         );
         if (!yes) return;
-        const panelsBody = pair.map((p) => ({ name: p.name, title: presetTitle(p).replace(/（.*）|\(.*\)/, ""), program: p.program, args: p.args || [], timeout: p.timeout || 120 }));
+        const panelsBody = pair.map((p) => ({ name: p.name, title: panelTitle(p), program: p.program, args: p.args || [], timeout: p.timeout || 120 }));
         await E.saveSetting("POST", "/api/extensions/panels", { panels: panelsBody, replace: replacing }, () => again());
       }, { small: true, disabled: ro }));
     }
