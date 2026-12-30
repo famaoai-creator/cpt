@@ -6,8 +6,8 @@ use cpt_companion::pack::{
     StarterPreset,
 };
 use cpt_companion::panel::{handle_panel_request, MAX_PANEL_REQUEST_BYTES};
-use cpt_companion::server::{build_server, run_server, validate_renderer_plugin_path, ServerConfig};
-use cpt_companion::settings::{handle_check_settings, load_governed_settings, CompanionSettings, MAX_SETTINGS_CHECK_BYTES};
+use cpt_companion::server::{build_server, run_server, validate_renderer_plugin_path, ServerConfig, Stt};
+use cpt_companion::settings::{handle_check_settings, load_governed_settings, CompanionSettings, DICTATE, MAX_SETTINGS_CHECK_BYTES};
 use cpt_companion::source::{fetch_compartment_snapshot, find_cpt, find_root};
 use cpt_companion::state::{reduce_snapshot, CompanionState, Locale, SnapshotInput, STATE_SCHEMA};
 use serde_json::{json, Value};
@@ -535,7 +535,14 @@ fn cmd_serve(args: &[String]) -> Result<(), String> {
         Some(exe) => {
             check_abs_exe("--voice-stt", &exe)?;
             let args = if opts.voice_stt_args.is_empty() { governed.voice_stt_args } else { opts.voice_stt_args };
-            Some((exe, args))
+            Some(Stt::Program(exe, args))
+        }
+        None if governed.dictate => {
+            if let (Some(cpt), Some(root)) = (&cpt_exe, &root) {
+                // A use the person requires and cannot be had stops it before the page is there.
+                cpt_client::Cpt::new(cpt).in_dir(root).uses("companion", DICTATE.0, &comp).missing().map_err(|e| e.to_string())?;
+            }
+            Some(Stt::Use)
         }
         None => None,
     };

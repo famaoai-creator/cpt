@@ -139,8 +139,10 @@ impl Console {
             "builtin_views": model::VIEWS,
             "colors": config::COLORS,
             "commands": config::COMMANDS,
-            // Push-to-talk is there when its program is registered (ext/console.toml [voice]).
-            "voice": self.ext.voice.is_some(),
+            // Push-to-talk is there when its program is registered (ext/console.toml [voice]),
+            // or let ([cpt.uses.dictate]): then who hears it is decided for each compartment.
+            "voice": self.ext.voice.is_some() || self.ext.dictate,
+            "voice_by_compartment": self.ext.dictate,
             "forms": self.ext.forms.len(),
         })
     }

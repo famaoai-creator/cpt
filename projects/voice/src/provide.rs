@@ -2,7 +2,8 @@
 //! (`[cpt.provides]` in ext/voice.toml), one JSON request in and one answer out. Which
 //! provider transcribes is in that command, never in the request.
 
-use super::{meeting_transcript, with_hint, Cpt, Result};
+use super::{meeting_transcript, utterance, with_hint, Cpt, Result, UTTERANCE_MAX_BYTES};
+use base64::Engine;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::io::Read;
@@ -10,7 +11,18 @@ use std::path::Path;
 
 pub(super) const TRANSCRIBE: &str = "cpt.meeting-transcribe/1";
 pub(super) const EXPIRE: &str = "cpt.meeting-transcripts-expire/1";
+pub(super) const DICTATE: &str = "cpt.voice-dictate/1";
 const MAX_REQUEST: u64 = 64 * 1024;
+/// The longest utterance's WAV in base64, and the rest of its request.
+const MAX_DICTATION: u64 = (UTTERANCE_MAX_BYTES as u64).div_ceil(3) * 4 + 4096;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dictate {
+    schema: String,
+    compartment: String,
+    wav_base64: String,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,12 +53,20 @@ fn request<T: serde::de::DeserializeOwned>(bytes: &[u8], contract: &str, schema:
 }
 
 pub(super) fn answer(exe: &str, provider: &str, contract: &str, input: impl Read) -> Result<Value> {
-    if ![TRANSCRIBE, EXPIRE].contains(&contract) {
-        return Err(format!("Voice does not provide {contract}: {TRANSCRIBE} or {EXPIRE}").into());
+    if ![TRANSCRIBE, EXPIRE, DICTATE].contains(&contract) {
+        return Err(format!("Voice does not provide {contract}: {TRANSCRIBE}, {EXPIRE} or {DICTATE}").into());
     }
-    let bytes = cpt_client::files::read_at_most(input, MAX_REQUEST)?;
+    let bytes = cpt_client::files::read_at_most(input, if contract == DICTATE { MAX_DICTATION } else { MAX_REQUEST })?;
     let cpt = Cpt::new(exe);
     let settings = cpt.extension_settings("voice")?;
+    if contract == DICTATE {
+        let asked = request::<Dictate>(&bytes, contract, |r| &r.schema)?;
+        let wav = base64::engine::general_purpose::STANDARD.decode(&asked.wav_base64).map_err(|_| "wav_base64 is not base64")?;
+        let mut heard = utterance(&settings, provider, &wav)?;
+        heard["schema"] = json!(contract);
+        heard["compartment"] = json!(asked.compartment);
+        return Ok(heard);
+    }
     let folder = Path::new(Cpt::path_setting(&settings, "folder")?).canonicalize()?;
     if contract == EXPIRE {
         let asked = request::<Expire>(&bytes, contract, |r| &r.schema)?;

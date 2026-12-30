@@ -6,8 +6,8 @@
 // program the person registered.
 
 const W = {
-  ja: { hold: "押している間だけ録音します（離すと文字にします）", listening: "聞いています…", working: "文字にしています…", empty: "聞き取れませんでした", denied: "マイクを使えません", heard: "聞き取った指示", insert: "入れる", tooLong: "60 秒までです" },
-  en: { hold: "Records only while held (released, it becomes text)", listening: "Listening…", working: "Transcribing…", empty: "Nothing was heard", denied: "The microphone is not available", heard: "What was heard", insert: "Insert", tooLong: "At most 60 seconds" },
+  ja: { hold: "押している間だけ録音します（離すと文字にします）", listening: "聞いています…", working: "文字にしています…", empty: "聞き取れませんでした", denied: "マイクを使えません", heard: "聞き取った指示", insert: "入れる", tooLong: "60 秒までです", choose: "先にコンパートメントを選んでください（だれに聞かせてよいかは、コンパートメントごとに決まっています）" },
+  en: { hold: "Records only while held (released, it becomes text)", listening: "Listening…", working: "Transcribing…", empty: "Nothing was heard", denied: "The microphone is not available", heard: "What was heard", insert: "Insert", tooLong: "At most 60 seconds", choose: "Choose a compartment first: who may hear it is decided for each" },
 };
 const RATE = 16000;
 const MAX_MS = 60000;
@@ -19,10 +19,13 @@ document.addEventListener("focusin", (e) => { if (e.target.matches("input[type=t
 export function voiceButton(E) {
   const L = W[E.S.desc?.config.locale === "en" ? "en" : "ja"];
   const b = E.h("button", { class: "icon mic", type: "button", "aria-label": L.hold, title: L.hold, "aria-pressed": "false" }, "🎙");
-  let rec = null;
+  let rec = null, where = null;
   const start = async (e) => {
     e.preventDefault();
     if (rec) return;
+    // What is said is for the compartment shown when it began, wherever the page goes meanwhile.
+    where = E.S.compartment || null;
+    if (E.S.desc.voice_by_compartment && !where) return E.toast(L.choose, "bad");
     rec = await record(L, E).catch((err) => { E.toast(`${L.denied}: ${err.message}`, "bad"); return null; });
     if (rec) { b.setAttribute("aria-pressed", "true"); b.classList.add("on"); }
   };
@@ -30,13 +33,13 @@ export function voiceButton(E) {
     if (!rec) return;
     const r = rec; rec = null;
     b.setAttribute("aria-pressed", "false"); b.classList.remove("on");
-    const target = lastField;
+    const target = lastField, c = where;
     const wav = await r.stop();
     if (!wav) return;
     const tip = E.h("div", { class: "toast", "data-tone": "info", role: "status", text: L.working });
     E.$("toasts").append(tip);
     try {
-      const x = await fetch("/api/voice", { method: "POST", headers: { "Content-Type": "audio/wav", "X-Cpt-Console": E.key() }, body: wav });
+      const x = await fetch(`/api/voice${c ? `?compartment=${encodeURIComponent(c)}` : ""}`, { method: "POST", headers: { "Content-Type": "audio/wav", "X-Cpt-Console": E.key() }, body: wav });
       const v = await x.json();
       if (!x.ok) throw new Error(v.error || x.statusText);
       const text = String(v.text || "").trim();

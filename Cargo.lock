@@ -836,6 +836,7 @@ dependencies = [
 name = "cpt-companion"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cpt-client",
  "jsonschema",
  "serde",
@@ -856,6 +857,7 @@ dependencies = [
 name = "cpt-console"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "cpt-client",
  "serde",
  "serde_json",

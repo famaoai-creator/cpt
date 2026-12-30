@@ -342,11 +342,11 @@ python3 eval/desk-soak.py --ticks 24 --keep /tmp/day-demo   # ツリー・設定
 ## ほかの拡張の機能を使う通し試験
 
 ```sh
-cargo build --locked -p cpt -p cpt-voice -p cpt-meeting -p cpt-playground --bins
+cargo build --locked -p cpt -p cpt-voice -p cpt-meeting -p cpt-playground -p cpt-console -p cpt-companion --bins
 python3 eval/capability-use-pilot.py target/debug
 ```
 
-終わった会議の文字起こしを、`cpt-meeting` と Playground の `meeting-tick` が `cpt.meeting-transcribe/1` で頼みます。`ext/voice.toml` の1か所を直すだけで両方の相手が替わること、受け入れ前は動かないこと、受け入れ後に差し替わったプログラムは起動せずにそう伝えることを、実バイナリで確かめます。録音もモデルも使いません。
+終わった会議の文字起こしを、`cpt-meeting` と Playground の `meeting-tick` が `cpt.meeting-transcribe/1` で頼みます。Console と Companion も実際に起動し、話した一言を `cpt.voice-dictate/1` で頼みます。`ext/voice.toml` の1か所を直すだけで全部の相手が替わること、受け入れ前は動かないこと、受け入れ後に差し替わったプログラムは起動せずにそう伝えることを、実バイナリで確かめます。録音もモデルも使いません。
 
 ## 一人事業の一年の通し試験
 

@@ -364,7 +364,7 @@ match cpt.uses("meeting", "transcribe", compartment).call("cpt.meeting-transcrib
 - `required` の用途が使えないときは、種類 `unavailable` のエラーです。仕事を始める前に確かめるには `missing()` を使います。
 - 相手が動いたあとの失敗はエラーです。要求を渡し済みなので、別の相手では試しません。
 - `cpt settings <名前>` の答えの `uses` に、宣言した用途の名前が並びます。同じことを指す古い設定も読むプログラムは、`cpt_client::uses::declared` で確かめ、両方あればエラーにします。
-- 今あるもの：Voice が `cpt.meeting-transcribe/1` と `cpt.meeting-transcripts-expire/1` を提供し（[projects/voice](../projects/voice/README.md)）、`cpt-meeting` と Playground の `meeting-tick` が使います。
+- 今あるもの：Voice（[projects/voice](../projects/voice/README.md)）が `cpt.meeting-transcribe/1` と `cpt.meeting-transcripts-expire/1`（`cpt-meeting` と Playground の `meeting-tick` が使う）、`cpt.voice-dictate/1`（Console と Companion の「押して話す」が使う）を提供します。
 
 ### 状態（`cpt store`、`cpt.store/1`）
 

@@ -958,7 +958,7 @@ pub fn handle(console: &RwLock<Console>, key: &str, port: u16, req: &Request) ->
                 return err(400, "a spoken instruction is at most 60 seconds");
             }
             match read() {
-                Ok(c) => match c.ext.transcribe(&c.source, &req.body) {
+                Ok(c) => match c.ext.transcribe(&c.source, &req.body, req.q("compartment")) {
                     Ok(v) => ok_json(json!({ "text": v["text"], "duration_ms": v["duration_ms"], "provider": v["provider"] })),
                     Err(e) => err(409, e),
                 },
