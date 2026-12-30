@@ -1,4 +1,6 @@
-//! Operator-side handoff ledger. No browser, network, or card credentials.
+//! Operator-side handoff ledger. Optional scoped tab request, no card credentials.
+mod browser;
+mod photo;
 use chrono::{DateTime, FixedOffset, Timelike, Utc};
 use cpt_client::{files, hold, is_sha256, name, sha256_hex, Cpt};
 use serde::{Deserialize, Serialize};
@@ -19,10 +21,12 @@ struct Bill {
 
 impl Bill {
     fn key(&self) -> Result<String> {
-        for (s, len) in [(&self.agency, 5), (&self.number, 11), (&self.category, 3)] {
-            if s.len() != len || !s.bytes().all(|b| b.is_ascii_digit()) {
-                return Err("invalid_bill_format");
-            }
+        if self.agency.len() != 5
+            || !matches!(self.number.len(), 11 | 12)
+            || self.category.len() != 3
+            || ![&self.agency, &self.number, &self.category].iter().all(|s| s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err("invalid_bill_format");
         }
         Ok(sha256_hex(format!("el-card-v1/{}/{}/{}", self.agency, self.number, self.category)))
     }
@@ -50,16 +54,18 @@ impl Quote {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Plan { quote: Quote, due: String, expires: String },
+    Scan {},
     Status {},
     Cancel { version: i64 },
-    Handoff { version: i64, quote: Quote, occurrence: String, unpaid_confirmed: bool, service_available: bool },
+    Handoff { version: i64, quote: Quote, occurrence: String, unpaid_confirmed: bool, service_available: bool, bridge_session: Option<String> },
     Reconcile { version: i64, quote: Quote, receipt_sha256: String },
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    bill: Bill,
+    bill: Option<Bill>,
+    photo: Option<std::path::PathBuf>,
     request: Request,
 }
 
@@ -134,7 +140,7 @@ fn transition(old: Option<Plan>, version: i64, req: Request, key: &str, now: i64
     p.phase = match req {
         Request::Status {} => return Ok(p),
         Request::Cancel { version: v } if v == version && p.phase == Phase::Planned => Phase::Cancelled,
-        Request::Handoff { version: v, quote, occurrence, unpaid_confirmed, service_available } if v == version && p.phase == Phase::Planned => {
+        Request::Handoff { version: v, quote, occurrence, unpaid_confirmed, service_available, .. } if v == version && p.phase == Phase::Planned => {
             if now < p.due || now >= p.expires || occurrence != p.schedule(key).0 {
                 return Err("wrong_occurrence_or_window");
             }
@@ -172,9 +178,27 @@ fn allowed(cpt: &Cpt, scope: &str) -> Result<()> {
 fn run() -> Result<Value> {
     let bytes = files::read_at_most(std::io::stdin().lock(), 8192).map_err(|_| "input_limit")?;
     let input: Input = serde_json::from_slice(&bytes).map_err(|_| "invalid_request")?;
-    let key = input.bill.key()?;
+
     let cpt = Cpt::installed().map_err(|_| "missing_cpt")?;
     cpt.require_operator("payment").map_err(|_| "operator_context_required")?;
+    let bill = match (input.bill, input.photo) {
+        (Some(bill), None) if !matches!(input.request, Request::Scan {}) => bill,
+        (None, Some(path)) => {
+            let (scan, digest) = photo::read(&path)?;
+            let tax = scan.tax_yen;
+            let bill = scan.check(&digest, &input.request)?;
+            if matches!(input.request, Request::Scan {}) {
+                return Ok(json!({"schema":"payment.result/1","phase":"scanned","tax_yen":tax,"document_sha256":digest,"submitted":false}));
+            }
+            bill
+        }
+        _ => return Err("choose_one_bill_or_photo"),
+    };
+    let key = bill.key()?;
+    let tab = match &input.request {
+        Request::Handoff { bridge_session: Some(session), .. } => Some(browser::tab(session)?),
+        _ => None,
+    };
     let a = cpt.call_within(&["which", "."], "cpt.which/1", 65536, Duration::from_secs(10)).map_err(|_| "missing_scope")?;
     let scope = a.value["compartment"].as_str().filter(|s| a.held && name::ok(s)).ok_or("missing_scope")?;
     let store = cpt.store("payment", scope);
@@ -210,7 +234,11 @@ fn run() -> Result<Value> {
         if !(p.due..p.expires).contains(&now()?) {
             return Err(UNCERTAIN);
         }
-        out["open_manually"] = json!(SITE);
+        if let Some(tab) = tab {
+            out["browser"] = browser::request(&cpt, scope, tab);
+        } else {
+            out["open_manually"] = json!(SITE);
+        }
     }
     Ok(out)
 }
@@ -252,7 +280,13 @@ mod tests {
         assert!(id.ends_with("-20270103T2330Z"));
         assert!(def.contains("30 08 04 01 *"));
         let claim = |now, occurrence, quote, service_available| {
-            transition(Some(planned()), 1, Request::Handoff { version: 1, quote, occurrence, unpaid_confirmed: true, service_available }, &key, now)
+            transition(
+                Some(planned()),
+                1,
+                Request::Handoff { version: 1, quote, occurrence, unpaid_confirmed: true, service_available, bridge_session: None },
+                &key,
+                now,
+            )
         };
         for t in [p.due - 1, p.expires, p.due + 365 * 86400] {
             assert!(claim(t, id.clone(), quote(), true).is_err());
