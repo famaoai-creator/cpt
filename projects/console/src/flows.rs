@@ -149,6 +149,7 @@ fn merge_label(c: &Console, comp: &str, text: &str, widen: bool) -> Result<Value
     // was said of that one, and a change made meanwhile is looked at again.
     let was = check["before_sha256"].as_str().ok_or("cpt label check did not say which label it checked: update cpt")?;
     let v = c.source.person_send(None, &["label", "edit", comp], &json!({ "merge": text, "was": was }))?;
+    crate::own::wrote_label(comp);
     Ok(json!({ "saved": true, "answer": v, "widens": check["widens"] }))
 }
 
@@ -169,16 +170,19 @@ pub fn form_roles(c: &Console, name: &str, b: &Value) -> Result<Value, String> {
     need_person(c)?;
     let comp = b["compartment"].as_str().ok_or("compartment")?;
     let form = accepted_form(c, name)?;
-    match lacking_roles(c, &form, comp)? {
+    match lacking_roles(&labels(c)?, &form, comp)? {
         Some(text) => merge_label(c, comp, &text, b["widen"] == true),
         None => Ok(json!({ "saved": false, "already": true })),
     }
 }
 
+fn labels(c: &Console) -> Result<Vec<Value>, String> {
+    Ok(items(&c.source.json(None, &["label", "show"], "cpt.labels/1")?))
+}
+
 /// The roles of the form this compartment's label does not have, as label text.
-fn lacking_roles(c: &Console, form: &crate::form::Form, comp: &str) -> Result<Option<String>, String> {
-    let labels = c.source.json(None, &["label", "show"], "cpt.labels/1")?;
-    let label = items(&labels).into_iter().find(|l| l["compartment"] == comp).ok_or(format!("no compartment {comp}"))?;
+fn lacking_roles(labels: &[Value], form: &crate::form::Form, comp: &str) -> Result<Option<String>, String> {
+    let label = labels.iter().find(|l| l["compartment"] == comp).ok_or(format!("no compartment {comp}"))?;
     if let Some(e) = label["error"].as_str() {
         return Err(e.to_owned());
     }
@@ -187,8 +191,8 @@ fn lacking_roles(c: &Console, form: &crate::form::Form, comp: &str) -> Result<Op
 }
 
 /// Set an extension up in one go, from the form its project gives now: `{project, sha256,
-/// compartments, values, if_sha256, panels?, widen?}`. The roles and the settings are checked before anything
-/// is written; then the roles each compartment lacks, the settings, the form and the panels
+/// compartments, values, if_sha256, panels?, widen?}`. The roles, the settings and the panels
+/// are checked before anything is written; then the roles each compartment lacks, the settings, the form and the panels
 /// not registered yet are written, and one accept of the person puts them in effect. `check`:
 /// only what each compartment's label would widen.
 pub fn setup_form(c: &Console, b: &Value) -> Result<Value, String> {
@@ -198,11 +202,12 @@ pub fn setup_form(c: &Console, b: &Value) -> Result<Value, String> {
     }
     let contribution = crate::server::available_contribution(c, b)?;
     let crate::project_panel::Body::Form(form) = &contribution.body else { return Err("not a settings form".into()) };
+    let labels = labels(c)?;
     let mut roles = Vec::new();
     let mut said = Vec::new();
     for comp in b["compartments"].as_array().into_iter().flatten() {
         let comp = comp.as_str().ok_or("compartments: names")?;
-        let Some(text) = lacking_roles(c, form, comp)? else { continue };
+        let Some(text) = lacking_roles(&labels, form, comp)? else { continue };
         let check = check_merge(c, comp, &text)?;
         if check["conflicts"].as_array().is_some_and(|x| !x.is_empty()) {
             return Err(format!("{comp}: its label already says something else: {}", check["conflicts"]));
@@ -217,6 +222,11 @@ pub fn setup_form(c: &Console, b: &Value) -> Result<Value, String> {
         return Ok(json!({ "saved": false, "roles": said, "problems": ["roles would be added: look at what they may do first"] }));
     }
     let (text, was) = form_text(c, &format!("project-{}", contribution.project), form, b)?;
+    let panels = json!({ "panels": b["panels"], "replace": false });
+    let has_panels = b["panels"].as_array().is_some_and(|p| !p.is_empty());
+    if has_panels {
+        crate::ext_setup::check_panels(c, &panels)?;
+    }
     for (comp, text) in roles {
         let v = merge_label(c, comp, &text, true)?;
         if v["saved"] != true {
@@ -225,8 +235,8 @@ pub fn setup_form(c: &Console, b: &Value) -> Result<Value, String> {
     }
     crate::server::write_operator(c, &form.file, &text, Some(&was))?;
     crate::project_panel::install_contribution_with_layout(&contribution, &c.path, &crate::server::OnPage(c), false)?;
-    if b["panels"].as_array().is_some_and(|p| !p.is_empty()) {
-        crate::ext_setup::put_panels(c, &json!({ "panels": b["panels"], "replace": false }))?;
+    if has_panels {
+        crate::ext_setup::put_panels(c, &panels)?;
     }
     Ok(json!({ "saved": true, "accept": true, "file": form.file }))
 }

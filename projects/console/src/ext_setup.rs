@@ -192,6 +192,26 @@ pub fn put_panel(c: &Console, b: &Value) -> Result<Value, String> {
 /// desk and desk-chat) then waits for one accept, rather than teaching the person to write
 /// one registration before accepting and then the other.
 pub fn put_panels(c: &Console, b: &Value) -> Result<Value, String> {
+    let specs = panel_specs(b)?;
+    let (old, sha) = registration(c)?;
+    let new = with_panels(&old, &specs, b["replace"] == true)?;
+    let (path, sha256) = write_registration(c, &new, &sha)?;
+    Ok(json!({ "saved": true, "accept": true, "file": REGISTRATION_FILE, "path": path, "sha256": sha256,
+        "panels": specs.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+        "program_sha256": specs.iter().map(|p| p.command.sha256.clone()).collect::<Vec<_>>() }))
+}
+
+/// Whether [`put_panels`] would take these now, with nothing written: for a caller that
+/// writes other files first.
+pub fn check_panels(c: &Console, b: &Value) -> Result<(), String> {
+    with_panels(&registration(c)?.0, &panel_specs(b)?, b["replace"] == true).map(|_| ())
+}
+
+fn with_panels(old: &str, specs: &[PanelSpec], replace: bool) -> Result<String, String> {
+    specs.iter().try_fold(old.to_owned(), |text, p| panel_registration_text(&text, p, replace)).map_err(|e| format!("{REGISTRATION_FILE}: {e}"))
+}
+
+fn panel_specs(b: &Value) -> Result<Vec<PanelSpec>, String> {
     let items = b["panels"].as_array().ok_or("panels: a list")?;
     if items.is_empty() || items.len() > 8 {
         return Err("panels: 1 to 8".into());
@@ -205,16 +225,7 @@ pub fn put_panels(c: &Console, b: &Value) -> Result<Value, String> {
         }
         specs.push(p);
     }
-    let replace = b["replace"] == true;
-    let (old, sha) = registration(c)?;
-    let mut new = old;
-    for p in &specs {
-        new = panel_registration_text(&new, p, replace).map_err(|e| format!("{REGISTRATION_FILE}: {e}"))?;
-    }
-    let (path, sha256) = write_registration(c, &new, &sha)?;
-    Ok(json!({ "saved": true, "accept": true, "file": REGISTRATION_FILE, "path": path, "sha256": sha256,
-        "panels": specs.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
-        "program_sha256": specs.iter().map(|p| p.command.sha256.clone()).collect::<Vec<_>>() }))
+    Ok(specs)
 }
 
 /// Register or replace the push-to-talk transcription program.

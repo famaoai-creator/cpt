@@ -127,11 +127,13 @@ export const programOf = (p) => String(p.program || p.command?.[0] || "").split(
 // only waits for accept is left out: the page says that at the top already.
 export function unfinished({ forms, available, panels, pending, drafts = [] }) {
   const given = new Map((available || []).filter((a) => !a.error).map((a) => [a.settings_file, a]));
-  const out = (forms || []).map((f) => ({ file: f.form.file, title: f.form.title, installed: true,
+  // A file that could not be read (a page that only shows) says nothing about where it stands.
+  const unread = new Set((forms || []).filter((f) => f.error).map((f) => f.form.file));
+  const out = (forms || []).filter((f) => !f.error).map((f) => ({ file: f.form.file, title: f.form.title, installed: true,
     steps: setupSteps({ installed: true, set: isSet(f), draft: drafts.includes(f.name), file: f.form.file, pending, outdated: given.get(f.form.file)?.state === "update-available" }) }));
   const programs = new Set((panels || []).filter((p) => p.state !== "missing").map(programOf));
   for (const [file, a] of given) {
-    if (out.some((x) => x.file === file) || !programs.has(`cpt-${a.project}`)) continue;
+    if (unread.has(file) || out.some((x) => x.file === file) || !programs.has(`cpt-${a.project}`)) continue;
     out.push({ file, title: a.title || a.project, steps: setupSteps({ installed: false, file, pending }) });
   }
   return out.map(({ steps, ...x }) => ({ ...x, step: steps.find((s) => s.now)?.id, left: steps.filter((s) => !s.done).length }))

@@ -81,6 +81,9 @@ test("what was begun and is not in effect is named with its next step, whichever
   // A registered panel of a project whose form is not in; a project nobody began is not named.
   const panels = [{ state: "active", command: ["/bin/cpt-b", "panel"] }, { state: "missing", program: "/bin/cpt-c" }];
   assert.deepEqual(of({ available: [given("b", "not-installed"), given("c", "not-installed")], panels }), [["ext/b.toml", "install", 2]]);
+  // A page that only shows cannot read the settings: nothing is said of them.
+  const unread = { ...form("ext/b.toml"), values: null, sha256: null, error: "the person's" };
+  assert.deepEqual(of({ forms: [unread], available: [given("b", "update-available")], panels }), []);
   // Waiting for accept is said by the approval bar, not twice.
   assert.deepEqual(of({ ...old, available: [], pending: ["ext/console.toml"] }), []);
 });

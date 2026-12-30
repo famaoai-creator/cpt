@@ -614,11 +614,19 @@ fn an_extension_is_set_up_and_in_effect_in_one_go() {
         (&c, json!({ "widen": true, "compartments": ["example-co", "no-such"] })),
         (&c, json!({ "widen": true, "values": { "desks": { "example-co": { "max_open": 0 } } } })),
         (&c, json!({ "widen": true, "if_sha256": "f".repeat(64) })),
+        (&c, json!({ "widen": true, "panels": [{ "name": "desk-x", "program": file, "args": [] }] })),
     ] {
         let v = ask(who, more.clone());
         assert_eq!(v["saved"], false, "{more}: {v}");
         assert_eq!((roles(), file.exists()), (before.clone(), false), "{more}");
     }
+
+    // The operator's own editor: a file that sets limits is looked at first, whoever writes it,
+    // and the page is told why.
+    let put = |file: &str, text: &str| call(&c, "PUT", "/api/operator/file", Some(&json!({ "file": file, "text": text, "if_sha256": "" }))).1;
+    let v = put("filters.toml", "");
+    assert_eq!((v["saved"].as_bool(), v["accept"].as_bool(), v["waits"].as_str()), (Some(true), Some(true), Some("guards")), "{v}");
+    fs::remove_file(t.base.join("config/filters.toml")).unwrap();
 
     let v = ask(&c, json!({ "widen": true }));
     assert_eq!((v["saved"].as_bool(), v["accept"].as_bool()), (Some(true), Some(false)), "{v}");

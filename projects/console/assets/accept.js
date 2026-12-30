@@ -42,19 +42,19 @@ function fileBlock(E, L, f) {
     f.items && !f.compared && f.change === "changed" ? E.h("p", { class: "muted", text: L.whole }) : null,
     f.items ? itemList(E, f.items) : E.h("p", { class: "muted", text: f.change === "removed" ? L.gone : L.program(String(f.sha256 || "").slice(0, 12)) }),
     f.more ? E.h("p", { class: "muted", text: L.more(f.more) }) : null,
-    f.items && f.change !== "removed" ? showRaw : null, raw);
+    f.change !== "removed" ? showRaw : null, raw);
 }
 
-/// Show what waits and ask. The action to run (accepting exactly what was shown), or null.
-export async function askAccept(E) {
+/// Show what waits and ask; `note`: why it did not take effect with the save. The action to run (accepting exactly what was shown), or null.
+export async function askAccept(E, note) {
   const L = W[E.S.desc?.config.locale === "en" ? "en" : "ja"];
   let v;
   try { v = await E.api("GET", "/api/operator/changes"); } catch (e) { E.toast(e.message, "bad"); return null; }
   if (v.accepted) { E.toast(L.nothing); return null; }
   // What deserves a look first, then settings, then the files that have no items.
-  const rank = (f) => ((f.items || []).some((x) => x.warn) ? 0 : f.items ? 1 : 2);
+  const rank = (f) => ((f.items || []).some((x) => x.warn) || f.guards ? 0 : f.items ? 1 : 2);
   const files = [...v.files].sort((a, b) => rank(a) - rank(b));
-  const body = E.h("div", { class: "changes" }, E.callout("info", L.lead), files.map((f) => fileBlock(E, L, f)));
+  const body = E.h("div", { class: "changes" }, note ? E.callout("warning", note) : null, E.callout("info", L.lead), files.map((f) => fileBlock(E, L, f)));
   const ok = await E.modalStack(L.title, body, () => true, { label: L.accept, variant: "primary" });
   return ok ? { kind: "person", label: L.accept, argv: ["ext", "accept", "--shown", v.fingerprint], fields: [] } : null;
 }

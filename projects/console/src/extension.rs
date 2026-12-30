@@ -230,25 +230,25 @@ pub fn failure_panel(title: &str, name: &str, error: &str, locale: &str, ext_pro
     );
     let lead = if pin_changed {
         if ja {
-            "プログラムは sha256 で固定されているため、変わったものは実行していません。アップデートしたものなら、設定 › 拡張で登録を書き直してピン留めを更新し、承認してください。アップデートの覚えがなければ、登録を更新する前にプログラムの変更元を確かめてください。"
+            "プログラムは sha256 で固定されているため、変わったものは実行していません。アップデートしたものなら、設定 › 拡張で登録を書き直してピン留めを更新してください。保存と同時に有効になります。アップデートの覚えがなければ、登録を更新する前にプログラムの変更元を確かめてください。"
         } else {
-            "The program is pinned by sha256, so the changed program did not run. If this was your update, write the registration again in Settings › Extensions to update the pin, then accept it. If you did not update it, find out why the program changed before re-registering it."
+            "The program is pinned by sha256, so the changed program did not run. If this was your update, write the registration again in Settings › Extensions to update the pin, which puts it in effect. If you did not update it, find out why the program changed before re-registering it."
         }
         .to_owned()
     } else {
         match (ja, missing) {
         (true, true) => format!(
-            "右上の「登録する」を押すと、設定 › 拡張で登録できます。sha256 を計算して固定し、この時点ではプログラムを実行しません。書いたあと、設定に出る承認待ちで「承認する」を押すと使えます（端末では cpt ext accept）。\n\n手で書く場合は <config>/ext/console.toml に次の形です。コマンドの実際の引数は、その拡張の README と console.toml の use = \"ext:{name}\" のそばのコメントにあります。\n{template}"
+            "右上の「登録する」を押すと、設定 › 拡張で登録できます。sha256 を計算して固定し、この時点ではプログラムを実行しません。書くと同時に有効になります。設定の上に承認待ちが出たときだけ「承認する」を押してください（端末では cpt ext accept）。\n\n手で書く場合は <config>/ext/console.toml に次の形です。コマンドの実際の引数は、その拡張の README と console.toml の use = \"ext:{name}\" のそばのコメントにあります。\n{template}"
         ),
-        (true, false) if missing_settings && has_form => "「フォームで設定する」を開き、コンパートメントの項目を足して保存し、承認待ちから承認してください。フォームには選べるコンパートメント・フォルダー・役割が出ます。".to_owned(),
-        (true, false) if missing_settings && installable_form => "この拡張には設定フォームがあります。「フォームを見る」で音声・機器を開き、フォームを入れてからコンパートメントの項目を足してください。保存後は承認待ちから承認します。".to_owned(),
+        (true, false) if missing_settings && has_form => "「フォームで設定する」を開き、コンパートメントの項目を足して「保存して有効にする」を押してください。フォームには選べるコンパートメント・フォルダー・役割が出ます。".to_owned(),
+        (true, false) if missing_settings && installable_form => "この拡張には設定フォームがあります。「フォームを見る」で音声・機器を開き、フォームを入れてからコンパートメントの項目を足して「保存して有効にする」を押してください。".to_owned(),
         (true, false) if has_form => "プログラムの診断を下に示します。設定 › 音声・機器のフォームで拡張自身の設定を確かめてください。raw の TOML も開けます。".to_owned(),
         (true, false) => "プログラムの診断を下に示します。まず診断が示す拡張自身の設定ファイルと、ext/console.toml の登録を確かめてください。".to_owned(),
         (false, true) => format!(
-            "Use Register at the top right to register it in Settings › Extensions. It computes and pins the sha256 and does not execute the program yet. Then use Accept in the pending changes in Settings (or cpt ext accept at a terminal).\n\nTo write it by hand, use this shape in <config>/ext/console.toml. The command's real arguments are in the extension's README and in the comment beside use = \"ext:{name}\" in console.toml.\n{template}"
+            "Use Register at the top right to register it in Settings › Extensions. It computes and pins the sha256 and does not execute the program yet. Writing it puts it in effect; press Accept only if Settings says something waits (at a terminal: cpt ext accept).\n\nTo write it by hand, use this shape in <config>/ext/console.toml. The command's real arguments are in the extension's README and in the comment beside use = \"ext:{name}\" in console.toml.\n{template}"
         ),
-        (false, false) if missing_settings && has_form => "Open Set it in the form, add the compartment's entry, save it, then accept the pending change. The form offers the compartments, folders and roles it can choose.".to_owned(),
-        (false, false) if missing_settings && installable_form => "This extension has a settings form. Open Find the form, install it in Voice & devices, then add the compartment's entry. Accept the pending change after saving.".to_owned(),
+        (false, false) if missing_settings && has_form => "Open Set it in the form, add the compartment's entry, then Save and apply. The form offers the compartments, folders and roles it can choose.".to_owned(),
+        (false, false) if missing_settings && installable_form => "This extension has a settings form. Open Find the form, install it in Voice & devices, then add the compartment's entry and Save and apply.".to_owned(),
         (false, false) if has_form => "The program's diagnostics are below. Check the extension's own settings in the form in Settings › Voice & devices; the raw TOML can be opened too.".to_owned(),
         (false, false) => "The program's diagnostics are below. Check the extension settings file they name, and its registration in ext/console.toml, first.".to_owned(),
         }

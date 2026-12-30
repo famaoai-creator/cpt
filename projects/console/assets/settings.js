@@ -49,7 +49,7 @@ const W = {
     installForm: "このフォームを入れる", formNow: "状態", formConflict: "登録が別のものを指しています。直接開いて確かめてください。",
     formNotInstalled: "未インストール", formCurrent: "インストール済み", formUpdate: "更新あり", formAssetMissing: "本体なし",
     setupInstall: "フォームを入れる", setupAllow: "フォームを承認", setupFill: "項目を決めて有効にする", setupAccept: "設定を承認", setupDone: "設定は有効です",
-    leftTitle: (t, n) => `${t} はまだ使えません（残り ${n} 手順）`, leftNext: (s) => `次は「${s}」です。`, leftGo: "続きを設定する", quick: "まとめて有効にする", quickHint: "使うコンパートメントを選ぶと、必要な役割と設定を一度に用意し、有効にします。", quickIn: "使うコンパートメント", quickNoAI: "使える AI がまだありません", quickWill: "行うこと", quickForm: "設定フォームを入れる（または新しい版にする）", quickSettings: (f) => `${f} に設定を書く`, quickPanels: (n) => `画面のパネルを登録する：${n}`, quickRole: (c) => `${c} のラベルに役割を足す`, quickRun: "この内容で有効にする", quickPick: "コンパートメントを1つ以上選んでください", quickNone: "選べるコンパートメントがありません。コンパートメントの設定で、使ってよい AI を選んでください。", quickDone: (t) => `${t} を使えるようになりました`, noEntries: (t) => `「${t}」が空なので、まだ動きません`, noEntriesHint: (c) => `状態を持つ範囲に選んだ ${c} の項目を足してください。使わないなら、範囲から外します。`, addThese: "この項目を足す", formOld: "このフォームには新しい版があります", formOldHint: "更新すると、新しい項目と案内が使えます。いまの設定は変わりません。", updateForm: "フォームを更新する",
+    leftTitle: (t, n) => `${t} はまだ使えません（残り ${n} 手順）`, leftNext: (s) => `次は「${s}」です。`, leftGo: "続きを設定する", quick: "まとめて有効にする", quickHint: "使うコンパートメントを選ぶと、必要な役割と設定を一度に用意し、有効にします。", quickIn: "使うコンパートメント", quickNoAI: "使える AI がまだありません", quickWill: "行うこと", quickForm: "設定フォームを入れる（または新しい版にする）", quickSettings: (f) => `${f} に設定を書く`, quickPanels: (n) => `画面のパネルを登録する：${n}`, quickRole: (c) => `${c} のラベルに役割を足す`, quickRun: "この内容で有効にする", quickPick: "コンパートメントを1つ以上選んでください", quickNone: "選べるコンパートメントがありません。コンパートメントの設定で、使ってよい AI を選んでください。", quickDone: (t) => `${t} を使えるようになりました`, quickAbsent: (p) => `画面を出すプログラム ${p} が見つかりません。設定はできますが、${p} を cpt と同じ場所に入れるまで使えません`, unread: "読めません", unreadHint: "見るだけの画面なので、いまの設定を読めません。操作できる画面を開くと表示します。", noEntries: (t) => `「${t}」が空なので、まだ動きません`, noEntriesHint: (c) => `状態を持つ範囲に選んだ ${c} の項目を足してください。使わないなら、範囲から外します。`, addThese: "この項目を足す", formOld: "このフォームには新しい版があります", formOldHint: "更新すると、新しい項目と案内が使えます。いまの設定は変わりません。", updateForm: "フォームを更新する",
     setupBlocked: "承認待ちの変更があるあいだは編集できません。この画面の上の「承認する」を押すと続けられます。",
     backTo: (t) => `← ${t} に戻る`, required: "必須", notSet: "未設定", fillFirst: "まだ入っていない必須の項目があります", discard: "下書きを捨てる",
     draftKept: "保存していない下書きです。ほかの設定を開いても、この画面を閉じるまで残ります。",
@@ -127,7 +127,7 @@ const W = {
     installForm: "Install this form", formNow: "State", formConflict: "The registration points at something else. Open it directly and check it first.",
     formNotInstalled: "Not installed", formCurrent: "Installed", formUpdate: "Update available", formAssetMissing: "Asset missing",
     setupInstall: "Install the form", setupAllow: "Accept the form", setupFill: "Fill it in and apply", setupAccept: "Accept the settings", setupDone: "These settings are in effect",
-    leftTitle: (t, n) => `${t} is not usable yet (${n} step${n === 1 ? "" : "s"} left)`, leftNext: (s) => `Next: ${s}.`, leftGo: "Continue setting it up", quick: "Set it all up", quickHint: "Choose the compartments; the roles and settings they need are prepared together and put in effect.", quickIn: "Compartments to use it in", quickNoAI: "may use no AI yet", quickWill: "What this does", quickForm: "Installs the settings form, or its newer version", quickSettings: (f) => `Writes the settings in ${f}`, quickPanels: (n) => `Registers the panels: ${n}`, quickRole: (c) => `Adds roles to the label of ${c}`, quickRun: "Set up as shown", quickPick: "Choose at least one compartment", quickNone: "There is no compartment to choose. Allow an AI in a compartment's settings first.", quickDone: (t) => `${t} is ready to use`, noEntries: (t) => `“${t}” is empty, so it cannot run yet`, noEntriesHint: (c) => `Add the entries of ${c}, chosen as where it keeps state, or take them off there.`, addThese: "Add these entries", formOld: "There is a newer version of this form", formOldHint: "Update and accept it to use its new fields and guidance. The settings you have do not change.", updateForm: "Update the form",
+    leftTitle: (t, n) => `${t} is not usable yet (${n} step${n === 1 ? "" : "s"} left)`, leftNext: (s) => `Next: ${s}.`, leftGo: "Continue setting it up", quick: "Set it all up", quickHint: "Choose the compartments; the roles and settings they need are prepared together and put in effect.", quickIn: "Compartments to use it in", quickNoAI: "may use no AI yet", quickWill: "What this does", quickForm: "Installs the settings form, or its newer version", quickSettings: (f) => `Writes the settings in ${f}`, quickPanels: (n) => `Registers the panels: ${n}`, quickRole: (c) => `Adds roles to the label of ${c}`, quickRun: "Set up as shown", quickPick: "Choose at least one compartment", quickNone: "There is no compartment to choose. Allow an AI in a compartment's settings first.", quickDone: (t) => `${t} is ready to use`, quickAbsent: (p) => `The program that draws it, ${p}, was not found. The settings can be made, but it is not usable until ${p} is installed beside cpt`, unread: "Cannot be read", unreadHint: "This page only shows, so it cannot read the settings as they are. Open a console that can act to see them.", noEntries: (t) => `“${t}” is empty, so it cannot run yet`, noEntriesHint: (c) => `Add the entries of ${c}, chosen as where it keeps state, or take them off there.`, addThese: "Add these entries", formOld: "There is a newer version of this form", formOldHint: "Update and accept it to use its new fields and guidance. The settings you have do not change.", updateForm: "Update the form",
     setupBlocked: "A change waits for accept, so this cannot be edited yet. Press Accept at the top of this page to go on.",
     backTo: (t) => `← Back to ${t}`, required: "required", notSet: "Not set", fillFirst: "Some required fields are empty", discard: "Discard the draft",
     draftKept: "This draft is not saved. It stays while you open other settings, until this window closes.",
@@ -186,7 +186,8 @@ export const SETTINGS_SEARCH = FIND;
 
 const TIER_ORDER = ["fast", "balanced", "deep"];
 
-export function openSettingsPage(E, want = "home", arg) {
+// `keep`: opened from a settings page, so what was typed there stays.
+export function openSettingsPage(E, want = "home", arg, keep = false) {
   L = W[E.S.desc?.config.locale === "en" ? "en" : "ja"];
   // The navigation, approval bar and home request the same data in one draw.
   // Share only synchronous reads. Later navigation and edits always recheck.
@@ -212,9 +213,11 @@ export function openSettingsPage(E, want = "home", arg) {
   const q = E.h("input", { type: "search", class: "kb-input settings-search", placeholder: L.search, "aria-label": L.search });
   // `back` ({section, arg, title}) is where a step on the way was opened from.
   let back = null;
-  drafts.clear(); opened.clear();
-  const go = (s, a, from = null) => { section = s; arg = a; back = from; if (ADV_IDS.has(s)) showAdv = true; drawNav(); draw(s, a); refreshSticky(); };
-  const refreshSticky = () => {
+  if (!keep) { drafts.clear(); opened.clear(); }
+  const go = (s, a, from = null) => { section = s; arg = a; back = from; if (ADV_IDS.has(s)) showAdv = true; drawNav(); draw(s, a); refreshSticky(false); };
+  // `changed`: something was saved or accepted, so what stands is asked again.
+  const refreshSticky = (changed = true) => {
+    if (changed) standing = null;
     read("/api/operator").then((op) => {
       pendingStatus = op.status;
       pendingPerson = !!op.person;
@@ -230,10 +233,14 @@ export function openSettingsPage(E, want = "home", arg) {
   };
   // What was begun and is not usable yet: set up in one go, or the way to its next step. On
   // the forms' own page each form says its steps, so only the first is offered there.
+  // Each answer takes cpt several processes: asked once, and again after a change.
+  let standing = null;
   const drawLeft = async () => {
     const at = section;
     const none = () => ({});
-    const [forms, available, exts] = await Promise.all([read("/api/forms").catch(none), read("/api/forms/available").catch(none), read("/api/extensions").catch(none)]);
+    const of = JSON.stringify(pendingStatus);
+    if (standing?.of !== of) standing = { of, got: Promise.all([read("/api/forms").catch(none), read("/api/forms/available").catch(none), read("/api/extensions").catch(none)]) };
+    const [forms, available, exts] = await standing.got;
     if (at !== section) return;
     const items = unfinished({ forms: forms.items, available: available.items, panels: exts.panels, pending: [...pendingFiles(pendingStatus)], drafts: [...drafts.keys()] });
     const ready = pendingPerson && pendingStatus?.accepted !== false;
@@ -404,7 +411,7 @@ function home(E, _a, again, go, read) {
     const kitGroup = group(E, L.kitsTitle, comp ? `${L.compartment}: ${comp}` : null,
       kits.error ? E.callout("warning", L.kitsTitle, said(E, { ja: "キット一覧を取得できません。", en: "Kit list unavailable." })) : items.length ? E.h("div", { class: "home-cards" }, cards, items.length > 4 ? E.btn(L.openKits, "ghost", () => { E.$("modal").close(); E.openKits(); }) : null)
         : E.kb("ui:empty-state", { title: L.noKits, description: L.noKitsHint }));
-    const pending = op.error ? E.callout("warning", L.pending, said(E, { ja: "承認状況を取得できません。", en: "Approval status unavailable." })) : acceptCallout(E, op.status, op.person, again);
+    const pending = op.error ? E.callout("warning", L.pending, said(E, { ja: "承認状況を取得できません。", en: "Approval status unavailable." })) : null;
     const checks = [];
     if (llms.error || exts.error || guide.error || guide.problem || op.error || kits.error) {
       checks.push({ title: said(E, { ja: "一部の確認が完了していません。設定を確認して再度開いてください。", en: "Some checks failed. Review your settings and reopen this page." }), tone: "warning" });
@@ -438,11 +445,12 @@ function home(E, _a, again, go, read) {
         step(hasUsableAI, L.stepAI, L.stepAIHint, "ai"),
         step(hasExtensions, L.stepExtension, L.stepExtensionHint, "ext")));
     rest.replaceChildren(
-      ...[startGroup].filter(Boolean),
+      ...[startGroup,
       kitGroup,
-      group(E, L.pending, null, pending || E.kb("ui:text", { text: L.nothingPending, variant: "muted" })),
+      // What waits is said once, at the top of the settings.
+      pending || op.status?.accepted !== false ? group(E, L.pending, null, pending || E.kb("ui:text", { text: L.nothingPending, variant: "muted" })) : null,
       group(E, L.checks, null, checks.length ? E.h("ul", { class: "checks-list" }, checks.map((c) => E.h("li", { "data-tone": c.tone }, E.h("strong", { text: c.title }), c.meta ? E.h("span", { text: c.meta }) : null,
-        c.meta ? E.btn(L.ai, "ghost", () => go("ai"), { small: true }) : null))) : E.kb("ui:text", { text: L.allGood, variant: "muted" })));
+        c.meta ? E.btn(L.ai, "ghost", () => go("ai"), { small: true }) : null))) : E.kb("ui:text", { text: L.allGood, variant: "muted" }))].filter(Boolean));
   });
   return wrap;
 }
@@ -916,7 +924,7 @@ async function quickSetup(E, a, after) {
   const title = said(E, a.title) || a.project;
   const fail = (e) => E.toast(`${L.notSaved}: ${e}`, "bad");
   try {
-    const [labels, exts] = await Promise.all([E.api("GET", "/api/labels"), E.api("GET", "/api/extensions").catch(() => ({}))]);
+    const [labels, exts] = await Promise.all([E.api("GET", "/api/labels"), E.api("GET", "/api/extensions")]);
     const choices = labelChoices(labels), noAI = withoutAI(labels);
     const all = (labels.items || []).filter((l) => l.compartment !== "common" && !l.error).map((l) => l.compartment);
     const usable = all.filter((c) => !noAI.includes(c) && quickValues(a.form, a.settings, [c], choices));
@@ -930,6 +938,8 @@ async function quickSetup(E, a, after) {
     const there = new Set((exts.panels || []).filter((p) => p.state !== "missing").map((p) => p.name));
     const panels = (exts.presets || []).filter((p) => p.kind === "panel" && programOf(p) === `cpt-${a.project}` && !there.has(p.name))
       .map((p) => ({ name: p.name, title: panelTitle(p), program: p.program, args: p.args || [], timeout: p.timeout || 120 }));
+    // The program that draws its panels is not on this machine: settings alone show nothing.
+    const absent = (exts.not_found || []).includes(`cpt-${a.project}`) && !(exts.panels || []).some((p) => p.state !== "missing" && programOf(p) === `cpt-${a.project}`);
     const roleLine = (r) => `${r.name} — ${[said(E, r.title), L.roleWrites(r.write), r.shell ? L.roleShellOn : L.roleShellOff].filter(Boolean).join(" · ")}`;
     const will = E.h("ul", { "aria-live": "polite" });
     const draw = () => will.replaceChildren(...[
@@ -937,7 +947,9 @@ async function quickSetup(E, a, after) {
         E.h("ul", {}, a.form.roles.map((x) => E.h("li", { text: roleLine(x) }))))),
       a.state === "current" ? null : E.h("li", { text: L.quickForm }),
       E.h("li", { text: L.quickSettings(a.settings_file) }),
-      panels.length ? E.h("li", { text: L.quickPanels(panels.map((p) => p.title).join(", ")) }) : null].filter(Boolean));
+      panels.length ? E.h("li", { text: L.quickPanels(panels.map((p) => p.title).join(", ")) },
+        E.h("ul", {}, panels.map((p) => E.h("li", { class: "mono", text: [p.program, ...p.args].join(" ") })))) : null,
+      absent ? E.h("li", { text: L.quickAbsent(`cpt-${a.project}`) }) : null].filter(Boolean));
     draw();
     const checks = E.h("div", { class: "checks" }, all.map((c) => E.field("ui:checkbox", { label: noAI.includes(c) ? `${c}（${L.quickNoAI}）` : c, value: chosen.has(c), disabled: !usable.includes(c) },
       (on) => { on ? chosen.add(c) : chosen.delete(c); draw(); }).el));
@@ -946,11 +958,9 @@ async function quickSetup(E, a, after) {
     if (!yes) return;
     const compartments = [...chosen];
     const r = await E.api("POST", "/api/forms/setup", { ...ask, compartments, values: quickValues(a.form, a.settings, compartments, choices), if_sha256: a.settings?.sha256 || "", panels, widen: true });
-    if (!r.saved) { fail((r.problems || []).join(" / ")); return after(); }
-    if (r.accept) await E.doAction({ kind: "person", label: L.accept, argv: ["ext", "accept"], fields: [] });
+    const saved = await E.settled(r, absent ? L.quickAbsent(`cpt-${a.project}`) : L.quickDone(title));
     await E.reload();
-    const op = await E.api("GET", "/api/operator").catch(() => ({}));
-    if (op.status?.accepted === true) { E.toast(L.quickDone(title)); E.refreshAll(); }
+    if (saved) E.refreshAll();
     after();
   } catch (e) { fail(e.message); after(); }
 }
@@ -988,6 +998,12 @@ function formCard(E, f, ctx, open = false) {
   const drawState = () => {
     const changed = drafts.has(f.name);
     const set = isSet(f);
+    if (f.error) {
+      chip.replaceChildren(E.kb("ui:badge", { label: L.unread, tone: "neutral" }));
+      steps.replaceChildren(...(ctx.person ? [] : [E.kb("ui:text", { text: L.unreadHint, variant: "caption" })]));
+      dropDraft.hidden = !changed;
+      return;
+    }
     const now = setupSteps({ installed: true, set, draft: changed, file: f.form.file, pending: ctx.pending, outdated: !!newer });
     chip.replaceChildren(changed || set ? stateChip(E, changed ? "draft" : ctx.pending.includes(f.form.file) ? "waiting" : "effective") : E.kb("ui:badge", { label: L.notSet, tone: "neutral" }));
     steps.replaceChildren(now.some((x) => x.now) ? stepsBar(E, now) : E.kb("ui:text", { text: `✓ ${L.setupDone}`, variant: "caption" }));
@@ -1115,10 +1131,8 @@ function formCard(E, f, ctx, open = false) {
     if (none) { drawBody(); return refuse(L.noEntries(said(E, schema.properties[none.table].title) || none.table), [L.noEntriesHint(none.compartments.join(", "))]); }
     try {
       const r = await E.api("PUT", `/api/forms/${encodeURIComponent(f.name)}`, { values, if_sha256: draft.sha256 });
-      if (!r.saved) return refuse(L.notSaved, r.problems || []);
-      drafts.delete(f.name);
-      E.toast(r.accept ? L.savedWaiting : L.savedOn);
-      if (r.accept) await E.doAction({ kind: "person", label: L.accept, argv: ["ext", "accept"], fields: [] });
+      if (!r.saved && !r.written) return refuse(L.notSaved, r.problems || []);
+      if (await E.settled(r)) drafts.delete(f.name);
       await E.reload();
       again();
     } catch (e) { refuse(L.notSaved, [e.message]); }
@@ -1131,9 +1145,9 @@ function formCard(E, f, ctx, open = false) {
     roleHelp.append(E.h("div", { class: "row" }, E.btn(L.openCompartments, "secondary", () => go("compartments", undefined, back), { small: true })));
   }
   drawState(); drawBody();
-  return E.h("div", { class: "expander" }, E.kb("ui:disclosure", { summary: `${title} — ${f.form.file}`, open: opened.has(f.name) || Object.keys(f.values || {}).length === 0 },
+  return E.h("div", { class: "expander" }, E.kb("ui:disclosure", { summary: `${title} — ${f.form.file}`, open: opened.has(f.name) || (!f.error && Object.keys(f.values || {}).length === 0) },
     steps, update,
-    f.error ? E.callout("warning", String(f.error)) : null,
+    f.error && ctx.person ? E.callout("warning", String(f.error)) : null,
     ctx.person && !ctx.accepted ? E.callout("info", L.setupBlocked) : null,
     f.form.description ? E.kb("ui:text", { text: said(E, f.form.description), variant: "caption" }) : null,
     roleHelp,

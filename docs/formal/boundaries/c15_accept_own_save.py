@@ -7,6 +7,8 @@ operator may write the file at any moment (U: content the person has not seen).
 
 Invariant: nothing the person has not seen is in what is accepted. Content is the set of what
 is in the file: writing P over U keeps U in it.
+What else makes a save wait (a file that holds limits, an item that deserves a look, a change
+not shown whole) only takes accepts away, so it is left out here (own.rs tests it).
 Before: `cpt ext accept` of everything, by the person, in a second step. Accepting on save
 without comparing the base, or accepting the file as it then is, is not enough.
 """
