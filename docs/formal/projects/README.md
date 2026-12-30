@@ -16,6 +16,7 @@ python3 f7_operator_tick_lease.py
 python3 f8_desk_threads.py
 python3 f9_desk_wakes.py
 python3 f10_desk_front.py
+python3 capability_call.py
 python3 store_migration_lock.py
 python3 meeting_snapshot_freshness.py
 ```

@@ -41,7 +41,7 @@
     },
     "contract": {
       "type": "string",
-      "description": "cpt.<name>/<version>; absent when the use is not declared or its file not accepted"
+      "description": "cpt.<name>/<version>; absent when the use is not declared"
     },
     "need": {
       "enum": [

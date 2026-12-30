@@ -22,6 +22,7 @@
 //!   (SQLite, PostgreSQL) is the person's choice.
 //! * [`Dialog`] — questions to the person (`cpt.dialog/1`): asked at the terminal when the
 //!   person is there, else queued.
+//! * [`uses`] — another extension's program, where the person let this one use it.
 //! * [`Cpt::extension_settings`] — the program's settings as the person wrote them (read only).
 //!
 //! ```no_run
@@ -147,6 +148,7 @@ pub mod run;
 pub mod sqlite;
 mod store;
 pub mod timeline;
+pub mod uses;
 
 pub use self::dialog::{Asked, Dialog, Question};
 pub use self::run::{run_bounded, Limits, Ran, Stopped};

@@ -339,7 +339,31 @@ provider_for = { company-b = "cloud-stt" }   # コンパートメントごとに
 - `cpt ext check` は、すべての用途を `uses` に出します。`required` で使えないものは `wrong`（終了コード 1）、`optional` の不調は `warnings` です。受け入れ待ちのものには、受け入れたあとの `state` を `once_accepted` に出します。互いに使い合う拡張（輪）も `warnings` に出します。
 - 人の登録なので、セッションの案（`cpt ext propose`）には書けません。これらを持つ登録を案で置き換えることもできません。セッションからは `cpt ext resolve` を呼べません。
 - 上限：提供と用途はそれぞれ32個まで、`command` は32語まで、1語1000字までです。
-- **まだ無いもの**：相手を呼び出す `cpt_client` の関数と、これを使うプログラム。いまは宣言と確認だけです。
+- 使う側の登録が受け入れ待ちのときも、`need` と `contract` は返します。
+
+**呼び出しは `cpt_client` の `uses` を通します。** 相手のコマンドは、使う側のプログラムに渡りません。
+
+```rust
+use cpt_client::uses::{Bounds, Called};
+
+let bounds = Bounds { within: Duration::from_secs(900), answer: 1 << 20 };
+match cpt.uses("meeting", "transcribe", compartment).call("cpt.meeting-transcribe/1", &request, &bounds)? {
+    Called::Answer(answer) => …,
+    Called::Without(why) if why.quiet => …,   // 無いだけ
+    Called::Without(why) => …,                // 不調。why を結果に出す
+}
+```
+
+提供するプログラムは `<command> <約束の名前>` で起動されます。要求の JSON を標準入力から読み、答えの JSON を1つ標準出力に書いて、0 で終わります。失敗は 0 以外で終わり、標準エラーの最後に `cpt.error/1` を書けば、その種類が使う側に届きます。
+
+- 要求と答えには、`schema`（約束の名前）と `compartment` が必ず入ります。要求の2つは `cpt_client` が入れます。答えのどちらかが違えばエラーです。
+- `cpt ext resolve` は呼ぶたびに確かめ直します。人が取り消した相手は、次の呼び出しから使いません。
+- 動くのは、`sha256` を確かめた写しです。スクリプトが自分の隣のファイルを探すと、写しの隣を見ます。隣のファイルは絶対パスで指してください。
+- 時間と答えの大きさの上限は必須です。時間を過ぎると、相手が起動したプロセスも止めます（Unix。Windows では相手のプログラムだけ）。
+- 渡す環境変数は、基本のもの（`PATH`、`HOME` など）と cpt のフォルダーだけです。セッションや Console の許可は渡しません。
+- `required` の用途が使えないときは、種類 `unavailable` のエラーです。仕事を始める前に確かめるには `missing()` を使います。
+- 相手が動いたあとの失敗はエラーです。要求を渡し済みなので、別の相手では試しません。
+- **まだ無いもの**：これを使うプログラム。Voice と会議の移行は次の段階です。
 
 ### 状態（`cpt store`、`cpt.store/1`）
 

@@ -101,8 +101,6 @@ pub fn check(root: Option<&Path>, config: &Path, state: &Path) -> Result<Checked
                 }
                 let then = (answer.state == State::NotAccepted).then_some(planned.state);
                 let mut item = described(reg.name, name, c, &answer);
-                item["need"] = json!(wanted.need);
-                item["contract"] = json!(wanted.contract);
                 if let Some(then) = then {
                     item["once_accepted"] = json!(then);
                 }
