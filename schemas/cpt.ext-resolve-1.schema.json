@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.ext-resolve/1",
+  "title": "cpt ext resolve result",
+  "description": "Which extension keeps the contract of [cpt.uses.<use>] of <config>/ext/<ext>.toml in one compartment, or the one reason none does (exit 1). command and sha256 are there only when state is ready.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "ext",
+    "use",
+    "compartment",
+    "state"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.ext-resolve/1"
+    },
+    "ext": {
+      "type": "string",
+      "description": "the extension that asks"
+    },
+    "use": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "ready",
+        "not-declared",
+        "absent",
+        "not-accepted",
+        "out-of-scope",
+        "ambiguous",
+        "changed"
+      ],
+      "description": "only not-declared and absent (without pending) may pass without a word; the others are something the matter"
+    },
+    "contract": {
+      "type": "string",
+      "description": "cpt.<name>/<version>; absent when the use is not declared"
+    },
+    "need": {
+      "enum": [
+        "required",
+        "optional"
+      ]
+    },
+    "provider": {
+      "type": "string",
+      "description": "the extension settled on, ready or not"
+    },
+    "candidates": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "ambiguous: the providers to name one of"
+    },
+    "pending": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "registrations that wait for cpt ext accept: the one meant, or with absent every one"
+    },
+    "reason": {
+      "type": "string",
+      "description": "changed: what is wrong with the program"
+    },
+    "command": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "description": "an absolute program and its fixed arguments"
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "the program's pin"
+    }
+  },
+  "if": {
+    "properties": {
+      "state": {
+        "const": "ready"
+      }
+    }
+  },
+  "then": {
+    "required": [
+      "provider",
+      "contract",
+      "need",
+      "command",
+      "sha256"
+    ]
+  }
+}

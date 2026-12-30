@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.resume-settings/1",
+  "title": "cpt-resume settings check result",
+  "description": "Validated configuration from <config>/ext/resume.toml.",
+  "x-owner": "projects/resume",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "ok",
+    "max_per_tick",
+    "lease_seconds",
+    "scopes"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.resume-settings/1"
+    },
+    "ok": {
+      "type": "boolean"
+    },
+    "max_per_tick": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "lease_seconds": {
+      "type": "integer",
+      "minimum": 60
+    },
+    "scopes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

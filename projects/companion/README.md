@@ -57,7 +57,6 @@ cpt-voice live-cascade ... --events | cpt-companion serve \
   --compartment acme \
   --packs-dir ./packs \
   --desk /abs/path/cpt-desk \
-  --voice-stt /abs/path/cpt-voice --voice-stt-arg transcribe-utterance --voice-stt-arg local \
   --tts /abs/path/local-tts \
   --voice-stdin
 ```
@@ -99,12 +98,19 @@ default_pack = "cpt-fox"
 packs_dir = "/abs/path/packs"
 locale = "ja"
 desk = "/abs/path/cpt-desk"
-voice_stt = "/abs/path/cpt-voice"
-voice_stt_args = ["transcribe-utterance", "local"]
 
 [compartments.company-a]
 pack = "cpt-fox"
 
 [compartments.company-b]
 pack = "cpt-owl"
+
+[cpt]
+scopes = ["company-a", "company-b"]
+
+[cpt.uses.dictate]                    # 押して話す：提供する拡張（Voice など）が文字にする
+contract = "cpt.voice-dictate/1"
+need = "optional"                     # required なら、使えないときは画面を開かない
 ```
+
+**押して話す**：`[cpt.uses.dictate]` があれば、画面のコンパートメントのために話した一言を、提供する側（[projects/voice](../voice/README.md)「ほかのプログラムに提供する」）が文字にします。使えないときは理由を返します。プログラムを直接指す `voice_stt`・`voice_stt_args`（起動引数は `--voice-stt`・`--voice-stt-arg`）も今までどおり使えますが、設定ファイルに `voice_stt` と `[cpt.uses.dictate]` の両方があるとエラーです。起動引数の `--voice-stt` は、その起動だけ設定より優先します。`--offline` では `[cpt.uses.dictate]` は使いません。

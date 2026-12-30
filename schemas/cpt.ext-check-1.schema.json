@@ -26,7 +26,7 @@
       "items": {
         "type": "string"
       },
-      "description": "what is not used as it is: a pin that does not match, a module that does not load, an optional request a module lists and fails"
+      "description": "what is not used as it is: a pin that does not match, a module that does not load, an optional request a module lists and fails, a required use that cannot be had"
     },
     "unpinned": {
       "type": "array",
@@ -40,7 +40,14 @@
       "items": {
         "type": "string"
       },
-      "description": "worth knowing, not wrong: a grant that names a program by bare name, what a loaded adapter publishes that only built-in adapters are asked for"
+      "description": "worth knowing, not wrong: a grant that names a program by bare name, what a loaded adapter publishes that only built-in adapters are asked for, an optional use there is something the matter with"
+    },
+    "uses": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "description": "every [cpt.uses.<use>], per compartment of its extension, as cpt.ext-resolve/1 without the command; once_accepted: the state it would have if the person accepted the files as they are"
     }
   }
 }

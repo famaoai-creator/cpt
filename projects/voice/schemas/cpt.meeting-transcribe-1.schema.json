@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-transcribe/1",
+  "title": "Transcribe a recorded meeting as it goes",
+  "description": "A contract between extensions ([cpt.provides] and [cpt.uses]): transcribe the closed segments of a meeting cpt recorded that are not transcribed yet, once each. The provider reads cpt's evidence itself, under its own permission; the request names no path. The files are in the folder of that evidence.",
+  "x-owner": "projects/voice",
+  "oneOf": [
+    {
+      "title": "Request",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "compartment",
+        "event",
+        "start_unix",
+        "end_unix"
+      ],
+      "properties": {
+        "schema": {
+          "const": "cpt.meeting-transcribe/1"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
+        "start_unix": {
+          "type": "integer",
+          "description": "the times cpt's evidence gives this occurrence"
+        },
+        "end_unix": {
+          "type": "integer"
+        },
+        "hint": {
+          "type": "string",
+          "description": "a plain .txt file name in that folder: how names and terms are written"
+        }
+      }
+    },
+    {
+      "title": "Answer",
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "schema",
+        "compartment",
+        "event",
+        "start_unix",
+        "status"
+      ],
+      "properties": {
+        "schema": {
+          "const": "cpt.meeting-transcribe/1"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
+        "start_unix": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "busy",
+            "transcribed",
+            "up-to-date"
+          ]
+        },
+        "complete": {
+          "type": "boolean",
+          "description": "the meeting is over and all of it is transcribed; absent when busy"
+        },
+        "added": {
+          "type": "integer"
+        },
+        "segments": {
+          "type": "integer"
+        },
+        "ended": {
+          "type": "boolean"
+        },
+        "record": {
+          "type": "string"
+        },
+        "files": {
+          "type": "object",
+          "description": "per language: raw and clean (plain file names), raw_sha256, clean_sha256, segments"
+        }
+      }
+    }
+  ]
+}

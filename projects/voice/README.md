@@ -52,7 +52,7 @@ cpt-voice --settings "$CPT" transcribe-event <イベント> local --prompt-file 
 cpt-voice --settings "$CPT" transcribe-utterance local < instruction.wav
 ```
 
-標準入力の 16 kHz モノラル PCM16 WAV（60秒まで）を、`voice.toml` のプロバイダーで文字起こしし、`cpt.voice-utterance/1`（`text`、プロバイダー・モデル・言語、長さ、標本の SHA-256）を返します。音声は権限 700 の一時フォルダーに置き、終わると消します。音声そのものは返しも残しもしません。会議と同じプロバイダー設定を使うので、コンソールに別の文字起こしの設定はありません。コンソールへの登録は [projects/console/README.md](../console/README.md) の「声で入力する」にあります。
+標準入力の 16 kHz モノラル PCM16 WAV（60秒まで）を、`voice.toml` のプロバイダーで文字起こしし、`cpt.voice-utterance/1`（`text`、プロバイダー・モデル・言語、長さ、標本の SHA-256）を返します。音声は権限 700 の一時フォルダーに置き、終わると消します。音声そのものは返しも残しもしません。会議と同じプロバイダー設定を使うので、コンソールに別の文字起こしの設定はありません。コンソールで使う設定は [projects/console/README.md](../console/README.md) の「声で入力する」にあります。
 
 ## 設定の検査（コンソールのフォーム）
 
@@ -112,7 +112,34 @@ languages = ["ja", "en"]        # 省略時はプロバイダーの language だ
 - **整形版**：原本の行から機械的に作ります。消すのは、句読点で区切られた句がまるごと言いよどみのもの（えー、えーと、えっと、あのー、まあ、なんか、うーん、んー、あー など。英語の um、uh、erm、hmm は語ごと、you know は句がまるごとのとき）、続けて繰り返した同じ句（「はい、はい、はい」は「はい」）、2文字以上の同じ語を3回以上続けたもの（「はいはいはい」は「はい」。「いろいろ」は残す）、英語の同じ語の3回以上の繰り返し、同じトラックで3行以上続いた同じ行（2行目から）、無音で Whisper が書く定型文（「ご視聴ありがとうございました」など）と、括弧だけの行（`[音楽]`）です。「はい、承知しました」や1つだけの「はい」（返事）は残し、「あの件」のように句の一部のものは消しません。コンパートメントの `cpt.glossary/1` と `cpt.minutes-format/1` の定義に `fillers = ["…"]` を書くと、既定の一覧に足します（`cpt def list` / `show` で読みます。1語32文字まで、合わせて256まで）。
 - 結果は `cpt.meeting-transcript-progress/1`（`added`：今回足した区間×言語の数、`complete`：会議が終わり、閉じた区間をすべての言語で文字起こしした、`files`：言語ごとのファイル名と SHA-256）。
 
-Playground の `meeting-tick` に `[meeting_tick.transcribe]` を書くと、録音のたびに呼びます（`projects/playground/README.md`）。
+`cpt-meeting` と Playground の `meeting-tick` が、録音のたびに呼びます。次の「ほかのプログラムに提供する」の形で呼ぶのが新しい道です。
+
+### ほかのプログラムに提供する（`provide`）
+
+`cpt-meeting`・Playground・Console・Companion は、Voice の場所もプロバイダーも知らずに、約束の名前で頼めます（[ほかの拡張の機能を使う](../../docs/extending.md)）。`ext/voice.toml` に、提供するものを書きます。
+
+```toml
+[cpt]
+scopes = ["company-a"]
+
+[cpt.provides."cpt.meeting-transcribe/1"]
+command = ["/opt/cpt/cpt-voice", "--settings", "/opt/cpt/cpt", "provide", "local"]   # 最後の local がプロバイダー
+sha256 = "…"                    # shasum -a 256 /opt/cpt/cpt-voice
+
+[cpt.provides."cpt.meeting-transcripts-expire/1"]   # 保存期間（keep_days）で片付けさせるときだけ
+command = ["/opt/cpt/cpt-voice", "--settings", "/opt/cpt/cpt", "provide", "local"]
+sha256 = "…"
+
+[cpt.provides."cpt.voice-dictate/1"]                # Console・Companion の「押して話す」
+command = ["/opt/cpt/cpt-voice", "--settings", "/opt/cpt/cpt", "provide", "local"]
+sha256 = "…"
+```
+
+- `cpt.meeting-transcribe/1` は `transcribe-progress` と同じ処理です。コンパートメント、イベント、その回の開始と終了、任意のヒント（`folder` の `.txt` の名前）を受け取り、cpt の証拠がどれか1つでも違えば断ります。
+- `cpt.meeting-transcripts-expire/1` は `transcripts-expire` と同じ処理です。`folder` が、頼まれたコンパートメントの中でなければ断ります。
+- `cpt.voice-dictate/1` は `transcribe-utterance` と同じ処理です。60秒までの WAV を base64 で受け取り、文字を返します。
+- プロバイダーを替えるのも、Voice をビルドし直したときに `sha256` を直すのも、このファイルだけです。直したら `cpt ext accept` で受け入れます。
+- 失敗は `cpt.error/1` で標準エラーに出し、cpt の `kind` をそのまま伝えます。
 
 ### 過去の記録を参照して会議メモを提出
 

@@ -313,6 +313,7 @@ pub fn rule_may_accept(file: &str) -> Result<(), String> {
 }
 
 pub mod changes;
+pub mod uses;
 
 const ACCEPTED: &str = "ext/accepted.json";
 const NOTICED: &str = "ext/noticed";

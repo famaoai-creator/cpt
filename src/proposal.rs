@@ -460,6 +460,11 @@ fn scoped_to(r: &crate::store::Registered, c: &str) -> Result<(), String> {
     if r.surface {
         return Err("is a surface (it would answer the person's questions): the person registers a surface themselves".into());
     }
+    // A provider's program runs as the person, for other programs; a use hands them the
+    // compartment's information. Neither is the grant for its own settings a proposal gives.
+    if !r.provides.is_empty() || !r.uses.is_empty() {
+        return Err("declares [cpt.provides] or [cpt.uses] (whose program another extension runs): the person writes those themselves".into());
+    }
     Ok(())
 }
 

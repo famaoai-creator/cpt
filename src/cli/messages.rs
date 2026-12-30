@@ -465,7 +465,7 @@ pub(crate) fn settings_cmd(args: &[&str], env_session: Option<&str>, _cwd: &Path
             print_json(
                 "cpt.settings/1",
                 &json!({ "ext": r.name, "settings": r.settings, "scopes": r.scopes, "surface": r.surface, "file": r.file, "sha256": r.sha256,
-                                                   "backend": cpt::store::dialect(&config)?.word() }),
+                                                   "uses": r.uses.keys().collect::<Vec<_>>(), "backend": cpt::store::dialect(&config)?.word() }),
             );
         }
         _ => return Err(usage_of(&["settings"])),

@@ -51,6 +51,13 @@
     },
     "sha256": {
       "type": "string"
+    },
+    "uses": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "one extension: the names of its [cpt.uses.<use>] (whether each can be had: cpt ext resolve)"
     }
   }
 }

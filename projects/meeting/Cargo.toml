@@ -1,0 +1,12 @@
+[package]
+name = "cpt-meeting"
+version = "0.1.0"
+edition = "2021"
+description = "Scheduled meetings from the calendar to the transcript: asks cpt to record, Voice to transcribe, and puts the transcript in the compartment's intake"
+license = "MIT"
+publish = false
+
+[dependencies]
+cpt-client = { path = "../../crates/cpt-client" }
+serde_json = "1"
+tempfile = "3"

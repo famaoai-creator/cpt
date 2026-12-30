@@ -20,6 +20,7 @@ mod meeting_screen;
 mod meeting_summary;
 mod meeting_transcript;
 mod persistent_worker;
+mod provide;
 mod stream;
 mod translation_live;
 mod turn;
@@ -288,6 +289,18 @@ fn main() -> Result<()> {
             println!("{}", utterance(&settings, provider, &wav)?);
             return Ok(());
         }
+        [flag, exe, verb, provider, contract] if flag == "--settings" && verb == "provide" => {
+            // For another extension's program, as [cpt.provides] of voice.toml lets it.
+            match provide::answer(exe, provider, contract, std::io::stdin()) {
+                Ok(answer) => println!("{answer}"),
+                Err(error) => {
+                    let error = error.downcast::<cpt_client::Error>().map_or_else(|other| other.to_string().into(), |e| *e);
+                    eprintln!("{}", error.to_json());
+                    std::process::exit(error.exit_code().into());
+                }
+            }
+            return Ok(());
+        }
         [flag, exe, verb, days] if flag == "--settings" && verb == "transcripts-expire" => {
             let settings = Cpt::new(exe).extension_settings("voice")?;
             let folder = Path::new(Cpt::path_setting(&settings, "folder")?).canonicalize()?;
@@ -298,7 +311,7 @@ fn main() -> Result<()> {
         _ => {}
     }
     let [flag, exe, verb, input, provider, rest @ ..] = args.as_slice() else {
-        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play] [--status for live commands] [--events for presentation JSONL] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>\n       cpt-voice --settings <absolute-cpt> transcribe-utterance <provider>   (a 16 kHz mono WAV of at most 60 s on stdin)\n       cpt-voice check-settings   (cpt.settings-check-request/1 on stdin)".into());
+        return Err("usage: cpt-voice --settings <absolute-cpt> <transcribe-meeting|transcribe-timeline|transcribe-event|replay-half-duplex|replay-cascade|replay-duplex|replay-translation|live-cascade|live-duplex|live-translation> <relative-input-or-event> <provider> [--event <id>] [--output <relative-wav>] [--play] [--status for live commands] [--events for presentation JSONL] [--prompt-file <txt in the folder> for transcribe-meeting|transcribe-event]\n       cpt-voice --settings <absolute-cpt> transcribe-progress <event-id> <provider> [--prompt-file <txt>] [--window <start> <end>]\n       cpt-voice --settings <absolute-cpt> meeting-memo <event-id> <provider> <history-query>\n       cpt-voice --settings <absolute-cpt> transcripts-expire <days>\n       cpt-voice --settings <absolute-cpt> provide <provider> <cpt.meeting-transcribe/1|cpt.meeting-transcripts-expire/1|cpt.voice-dictate/1>   (the request on stdin)\n       cpt-voice --settings <absolute-cpt> transcribe-utterance <provider>   (a 16 kHz mono WAV of at most 60 s on stdin)\n       cpt-voice check-settings   (cpt.settings-check-request/1 on stdin)".into());
     };
     if flag != "--settings" {
         return Err("expected --settings".into());
@@ -329,7 +342,7 @@ fn main() -> Result<()> {
                     _ => return Err("transcribe-progress takes --prompt-file <txt> and --window <start> <end>".into()),
                 }
             }
-            meeting_transcript::progress(exe, &with_hint(&settings, provider, &folder, hint)?, &folder, input, provider, window)?
+            meeting_transcript::progress(exe, &with_hint(&settings, provider, &folder, hint)?, &folder, input, provider, window, None)?
         }
         ("transcribe-timeline", []) => meeting::timeline(&settings, &folder, &meeting::recording(&folder, input)?, provider)?,
         ("transcribe-event", hint @ ([] | [_, _])) => {

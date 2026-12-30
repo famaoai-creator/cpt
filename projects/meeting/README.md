@@ -3,7 +3,7 @@
 `projects/meeting` turns a fresh calendar snapshot into the CPT meeting chain:
 
 1. ask cpt to record a due meeting (`cpt capture-audio capture`);
-2. after recording, resume Voice transcription (`cpt-voice transcribe-progress`) in the recording folder named by cpt's own capture evidence;
+2. after recording, have what closed since the last tick transcribed (by Voice, or whoever provides `cpt.meeting-transcribe/1`), in the recording folder named by cpt's own capture evidence;
 3. when transcription is complete, publish the clean transcript through `cpt intake put` into the compartment's `transcripts` drop source;
 4. let ordinary CPT intake/recipes (for example `kits/meeting-minutes`) open the minutes Work.
 
@@ -25,12 +25,20 @@ source = "transcripts"
 # Optional exact-window grants, as in the Playground's armed events:
 events = ["manual-event-id"]
 
-[voice]
-command = "/absolute/path/to/cpt-voice"
-provider = "local"
-publish = true
-# prompt_file = "meeting-hint.txt"
+# Optional: transcribe with whoever provides it (Voice: projects/voice/README.md).
+[cpt.uses.transcribe]
+contract = "cpt.meeting-transcribe/1"
+need = "optional"                       # "required": no tick at all without it
+
+# Optional, with the above:
+[transcript]
+publish = true                          # the default
+# prompt_file = "meeting-hint.txt"      # a .txt in the folder of the recordings
 ```
+
+Which program transcribes, and with which model, is in the provider's own registration, not here. When it cannot be used, the meeting is still recorded and the item's `transcript` says why: `no-provider` when nobody provides it, `not-transcribed` with an `error` when someone does and something is wrong (not accepted, another build, two providers). `cpt ext resolve meeting transcribe --compartment <c>` answers the same without a tick. With `need = "required"` the tick stops before it records anything.
+
+The older `[voice]` table (`command`, `provider`, `publish`, `prompt_file`) still works as before, unpinned. Having both it and `[cpt.uses.transcribe]` is an error.
 
 `folder` is only where the orchestrator asks cpt which compartment it is serving; it must be inside the compartment. Voice files are read from the folder in cpt's capture evidence, so `media.toml` / `voice.toml` remain the authority for where recordings and transcripts live. The calendar snapshot must be fresh and either `cpt.meeting-calendar/1` (the existing Playground shape) or `cpt.calendar-events/1` (`projects/calendar`). Event ids that will be published must also be safe intake file names (`A–Z`, `a–z`, `0–9`, `.`, `_`, `-`); otherwise transcription still happens but publication reports why it did not.
 
@@ -50,14 +58,17 @@ It only opens the page: you join, as yourself. No bot enters the meeting, and no
 ## Run
 
 ```sh
-python3 projects/meeting/bin/cpt-meeting.py /absolute/bin/cpt tick          # dry report
-python3 projects/meeting/bin/cpt-meeting.py /absolute/bin/cpt tick --live   # record/transcribe/publish
+cargo install --locked --path projects/meeting
+cpt-meeting /absolute/bin/cpt tick          # dry report
+cpt-meeting /absolute/bin/cpt tick --live   # record/transcribe/publish
 ```
 
 Use an operator timer (cron, launchd, systemd timer) for the tick and regenerate the calendar snapshot first (normally with `projects/calendar/bin/cpt-calendar-snapshot.py`, which reaches the connector through `cpt act read`). `--live` is deliberately explicit: without it the tick only validates configuration and reports what the calendar contains. In a dry run, `capture-due` means the schedule window is open. CPT checks recording authorization at capture time.
 
-The output is `cpt.meeting-orchestration-tick/1`. Per event it includes capture status, transcript progress, and intake publication. Voice transcription itself is resumable and keeps per-segment state; cpt decides whether recording is authorized. This project does not widen recording permission.
+The output is `cpt.meeting-orchestration-tick/1`. Per event it includes capture status, transcript progress, and intake publication. The transcription itself is resumable and keeps per-segment state; cpt decides whether recording is authorized. This project does not widen recording permission.
 
 ## Relationship to Playground
 
 `projects/playground` remains the experimental harness. This project is the narrower production path: no ad hoc transcription expiry, screenshots, memos or agenda-source discovery yet. Those should be added as stable, tested features here rather than by depending on Playground internals.
+
+The two share one rule, not each other: how far a recording may reach around its event, where an overrun stops, how old a schedule may be, and whether cpt's evidence is of the event are `cpt_client::recording`, over `cpt_core::recording`, which cpt itself decides with. What only a meeting has (its link, Voice, the transcript) stays in the projects.

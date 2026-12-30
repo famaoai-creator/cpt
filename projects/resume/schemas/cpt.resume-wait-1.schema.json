@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.resume-wait/1",
+  "title": "cpt-resume wait record",
+  "description": "One persistent wait-and-resume entry stored in cpt store (extension resume). Holds IDs, hashes, paths, statuses, and bounded metadata only — never answer or file body contents.",
+  "x-owner": "projects/resume",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "id",
+    "compartment",
+    "managed_root",
+    "trigger",
+    "action",
+    "status",
+    "created_unix",
+    "updated_unix",
+    "retired_refs"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.resume-wait/1"
+    },
+    "id": {
+      "type": "string"
+    },
+    "compartment": {
+      "type": "string"
+    },
+    "managed_root": {
+      "type": "string"
+    },
+    "trigger": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "enum": ["queue", "drop", "work_accepted"]
+        }
+      },
+      "additionalProperties": true
+    },
+    "action": {
+      "type": "object",
+      "required": ["kind"],
+      "properties": {
+        "kind": {
+          "enum": ["work_run", "ask", "open_work"]
+        }
+      },
+      "additionalProperties": true
+    },
+    "status": {
+      "enum": ["waiting", "dispatching", "done", "failed", "cancelled", "blocked"]
+    },
+    "note": {
+      "type": ["string", "null"]
+    },
+    "created_unix": {
+      "type": "integer"
+    },
+    "updated_unix": {
+      "type": "integer"
+    },
+    "expires_unix": {
+      "type": ["integer", "null"]
+    },
+    "dispatch_ref": {
+      "type": ["string", "null"]
+    },
+    "trigger_summary": {
+      "type": ["object", "null"],
+      "additionalProperties": true
+    },
+    "result": {
+      "type": ["object", "null"],
+      "additionalProperties": true
+    },
+    "blocked_reason": {
+      "type": ["string", "null"]
+    },
+    "cancel_reason": {
+      "type": ["string", "null"]
+    },
+    "retired_refs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

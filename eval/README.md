@@ -339,6 +339,15 @@ python3 eval/desk-soak.py --ticks 24 --keep /tmp/day-demo   # ツリー・設定
 
 **実運用の1週間**は、同じ数字を次で読みます：`cpt loop status`（実行・失敗・止まったか、ループの監視）、`cpt queue`（人を待つもの）、`cpt-desk threads`（スレッドの状態）、`cpt cost`（費用）、`python3 eval/core-churn.py`（そのあいだのコアの変更）。合格の線は上の表と同じで、事前に決めておきます（例：人の介入が1日1回以下、コアの変更 0 行）。
 
+## ほかの拡張の機能を使う通し試験
+
+```sh
+cargo build --locked -p cpt -p cpt-voice -p cpt-meeting -p cpt-playground -p cpt-console -p cpt-companion --bins
+python3 eval/capability-use-pilot.py target/debug
+```
+
+終わった会議の文字起こしを、`cpt-meeting` と Playground の `meeting-tick` が `cpt.meeting-transcribe/1` で頼みます。Console と Companion も実際に起動し、話した一言を `cpt.voice-dictate/1` で頼みます。`ext/voice.toml` の1か所を直すだけで全部の相手が替わること、受け入れ前は動かないこと、受け入れ後に差し替わったプログラムは起動せずにそう伝えることを、実バイナリで確かめます。録音もモデルも使いません。
+
 ## 一人事業の一年の通し試験
 
 ```sh

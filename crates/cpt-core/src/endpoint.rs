@@ -84,6 +84,16 @@ pub fn api_base(url: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// The host of `url` when it is a link a person can be sent to as it reads: HTTPS on its usual
+/// port, without credentials. What it is compared with is the caller's.
+pub fn https_host(url: &str) -> Option<&str> {
+    let (https, host) = origin(url)?;
+    let rest = url.split_once("://")?.1;
+    let authority = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    // What follows the host: nothing, or the usual port. Credentials come before it.
+    (https && matches!(authority.strip_prefix(host)?, "" | ":" | ":443")).then_some(host)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,5 +226,26 @@ mod tests {
             assert!(on_this_machine(url), "{url}");
         }
         assert!(!on_this_machine("https://api.openai.com/v1"));
+    }
+
+    #[test]
+    fn a_link_names_its_host_only_when_it_is_plain_https() {
+        for url in ["https://a.example/x?y#z", "https://a.example", "https://a.example:443/x", "https://a.example:/x"] {
+            assert_eq!(https_host(url), Some("a.example"), "{url}");
+        }
+        for url in [
+            "http://a.example/",
+            "https://b.example@a.example/",
+            "https://a.example@b.example/",
+            "https://a@a/",
+            "https://a.example:8443/",
+            "https://b.example\\.a.example/",
+            "https://a.example/x y",
+            "file:///etc/passwd",
+            "-a",
+            "",
+        ] {
+            assert_eq!(https_host(url), None, "{url}");
+        }
     }
 }
