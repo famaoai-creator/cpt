@@ -1,0 +1,16 @@
+schema = "cpt.kit/2"
+name = "tax-payment"
+version = 1
+description = "Open a review for a scheduled tax card handoff. No card data or payment submission."
+
+[request]
+label = """
+[intake.tax-review]
+kind = "drop"
+first = "emit"
+
+[recipe.tax-review]
+on = ["tax-review"]
+goal = "Review the scheduled tax reminder {path}. Check the matching cpt-payment plan and prior payments outside the session. Never collect credentials or submit a payment."
+artifact = ["work/tax-review/{sid}.md"]
+"""
