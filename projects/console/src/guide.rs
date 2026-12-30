@@ -11,7 +11,7 @@
 use serde_json::{json, Value};
 
 /// The kinds of step a kit's page has.
-pub const STEPS: &[&str] = &["kit-installed", "ext-accepted", "kit-adopted", "requires-present"];
+pub const STEPS: &[&str] = &["kit-installed", "ext-accepted", "kit-adopted", "requires-present", "uses-ready"];
 
 /// Whether a kit's request (a row of `cpt kit status`) is of one compartment: a label, or a
 /// text that still names none (`<compartment>`, which cpt fills once it is chosen). Adopted as
@@ -77,6 +77,22 @@ pub fn kit_page(list: &Value, status: Result<&Value, &str>, accepted: bool, comp
                     "detail": q["why"], "names": q["names"],
                     "fix": if q["present"] == true { Value::Null } else {
                         json!({ "kind": "copy", "text": format!("cpt def add {} <file.toml>   # schema = \"{ty}\"", compartment.unwrap_or("<compartment>")) })
+                    },
+                }));
+            }
+            // What the kit's programs use of other extensions. The file that lets them is the
+            // person's: the page shows what to add, and writes nothing.
+            let request = &st["uses_request"];
+            for u in st["uses"].as_array().into_iter().flatten() {
+                let (required, done, contract) = (u["need"] == "required", u["state"] == "ready", u["contract"].as_str().unwrap_or_default());
+                let detail = [&u["why"], &u["fix"]].iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" — ");
+                steps.push(json!({
+                    "kind": "uses-ready", "done": done, "required": required,
+                    "title": format!("{}{contract}", if required { t("使えるようにする機能：", "Another extension's program to let: ") } else { t("あれば使う機能：", "Used if there: ") }),
+                    "detail": detail,
+                    "fix": match (done, request["file"].as_str(), request["text"].as_str()) {
+                        (false, Some(file), Some(text)) if u["once_declared"].is_string() => json!({ "kind": "copy", "text": format!("# {file}\n{text}") }),
+                        _ => Value::Null,
                     },
                 }));
             }
@@ -196,6 +212,16 @@ mod tests {
             .iter()
             .any(|l| l.as_str().unwrap().contains("work/minutes") && l.as_str().unwrap().contains("シェルなし")));
         assert_eq!(adopt["fix"]["kind"], "adopt");
+        // What its programs use of other extensions: shown with what to write, never written.
+        let mut using = status(true, true);
+        using["uses"] = json!([{ "use": "coverage", "contract": "another.read/1", "need": "required", "why": "flags", "state": "not-declared", "once_declared": "ready", "fix": "add it" },
+                               { "use": "extra", "contract": "another.extra/1", "need": "optional", "why": null, "state": "absent", "fix": "register it" }]);
+        using["uses_request"] = json!({ "file": "/c/ext/m.toml", "text": "[cpt.uses.coverage]\n" });
+        let p = kit_page(&list, Ok(&using), true, Some("company-a"), true);
+        let steps: Vec<&Value> = p["steps"].as_array().unwrap().iter().filter(|s| s["kind"] == "uses-ready").collect();
+        assert_eq!((&p["left"], steps.len()), (&json!(1), 2));
+        assert_eq!((&steps[0]["fix"]["text"], &steps[0]["detail"]), (&json!("# /c/ext/m.toml\n[cpt.uses.coverage]\n"), &json!("flags — add it")));
+        assert!(steps[1]["fix"].is_null() && steps[1]["required"] == false);
         // Done only when cpt reads it done.
         let p = kit_page(&list, Ok(&status(true, true)), true, Some("company-a"), true);
         assert_eq!((p["left"].as_u64(), p["ready"].as_bool()), (Some(0), Some(true)));

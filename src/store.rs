@@ -101,16 +101,29 @@ struct CptPart {
     uses: BTreeMap<String, Use>,
 }
 
+fn contract_ok(contract: &str) -> Result<(), String> {
+    match crate::defs::type_ok(contract) {
+        true => Ok(()),
+        false => Err(format!("{contract:?} is not a contract: cpt.<name>/<version> (e.g. cpt.transcribe/1)")),
+    }
+}
+
+/// What a use says of itself, wherever it is written: `[cpt.uses.<name>]`, or a kit's `[uses.<name>]`.
+pub(crate) fn use_ok(name: &str, contract: &str, why: Option<&str>) -> Result<(), String> {
+    crate::name::check("use", name)?;
+    contract_ok(contract).map_err(|e| format!("uses.{name}: {e}"))?;
+    if why.is_some_and(|w| !crate::name::line_ok(w, uses::MAX_WHY)) {
+        return Err(format!("uses.{name}: why is one line of at most {} characters", uses::MAX_WHY));
+    }
+    Ok(())
+}
+
 impl CptPart {
     /// What it provides and uses, checked once, here (a pin is kept in lower case).
     fn check_uses(&mut self) -> Result<(), String> {
         if self.provides.len() > uses::MAX_DECLARED || self.uses.len() > uses::MAX_DECLARED {
             return Err(format!("provides and uses list at most {} each", uses::MAX_DECLARED));
         }
-        let contract_ok = |contract: &str| match crate::defs::type_ok(contract) {
-            true => Ok(()),
-            false => Err(format!("{contract:?} is not a contract: cpt.<name>/<version> (e.g. cpt.transcribe/1)")),
-        };
         for (contract, p) in &mut self.provides {
             contract_ok(contract)?;
             let at = format!("provides {contract:?}");
@@ -123,12 +136,8 @@ impl CptPart {
             p.sha256 = cpt_client::sha256_pin(&p.sha256).ok_or_else(|| format!("{at}: sha256 is the program's sha256 (64 hex digits)"))?;
         }
         for (name, u) in &self.uses {
+            use_ok(name, &u.contract, u.why.as_deref())?;
             let at = format!("uses.{name}");
-            crate::name::check("use", name)?;
-            contract_ok(&u.contract).map_err(|e| format!("{at}: {e}"))?;
-            if u.why.as_ref().is_some_and(|w| !crate::name::line_ok(w, uses::MAX_WHY)) {
-                return Err(format!("{at}: why is one line of at most {} characters", uses::MAX_WHY));
-            }
             for provider in u.provider.iter().chain(u.provider_for.values()) {
                 crate::name::check("provider", provider).map_err(|e| format!("{at}: {e}"))?;
             }

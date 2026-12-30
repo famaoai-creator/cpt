@@ -98,10 +98,11 @@ Matters (案件: one run of a declared process; cpt passes its edges on recorded
   cpt process check <file> [--compartment <c>]  a declaration's shape: no choice left, loops bounded,
                                            requirements kept; prints its sha256 for the label's pin
   cpt process list                         which compartment uses which declaration, and whether it holds
-  cpt kit check <dir> | install <dir>      a packaged way of working (cpt.kit/1, /2): installs its processes and
+  cpt kit check <dir> | install <dir>      a packaged way of working (cpt.kit/1 to /3): installs its processes and
                                            pinned sources; what would grant it only requests
   cpt kit status <name> [--compartment <c>]    each request, whether the person's files say it, and its text;
-                                           for cpt.kit/2, which required/optional definitions <c> has
+                                           which required/optional definitions <c> has, and which
+                                           other extensions' programs the kit may use there
   cpt kit adopt <name> --compartment <c>   adopt a kit's requests: connections and the label merged in
                                            (never overwritten; conflicts are listed), the policy's rules
                                            proposed; what may not be written waits in the queue

@@ -27,6 +27,14 @@
               "properties": { "type": { "type": "string" }, "need": { "enum": ["required", "optional"] }, "why": { "type": ["string", "null"] } }
             }
           },
+          "uses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["use", "contract", "need"],
+              "properties": { "use": { "type": "string" }, "contract": { "type": "string" }, "need": { "enum": ["required", "optional"] }, "why": { "type": ["string", "null"] } }
+            }
+          },
           "sha256": { "type": "string" }
         }
       }
