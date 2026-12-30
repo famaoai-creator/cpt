@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.resume-tick/1",
+  "title": "cpt-resume tick result",
+  "description": "Outcome summary from one tick pass over one or more compartments.",
+  "x-owner": "projects/resume",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "at_unix",
+    "dry_run",
+    "compartments",
+    "dispatched",
+    "waiting",
+    "blocked",
+    "cancelled",
+    "failed",
+    "skipped_held"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.resume-tick/1"
+    },
+    "at_unix": {
+      "type": "integer"
+    },
+    "dry_run": {
+      "type": "boolean"
+    },
+    "compartments": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "dispatched": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true
+      }
+    },
+    "waiting": {
+      "type": "integer"
+    },
+    "blocked": {
+      "type": "integer"
+    },
+    "cancelled": {
+      "type": "integer"
+    },
+    "expired": {
+      "type": "integer"
+    },
+    "failed": {
+      "type": "integer"
+    },
+    "warnings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "skipped_held": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "errors": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["compartment", "error"],
+        "properties": {
+          "compartment": { "type": "string" },
+          "error": { "type": "string" }
+        },
+        "additionalProperties": true
+      }
+    }
+  }
+}
