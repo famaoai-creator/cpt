@@ -76,18 +76,56 @@ for line in sys.stdin:
     (script, seen)
 }
 
-/// Run the bridge of a command connector over the input lines; the answer's stdout.
+/// Run the bridge of a command connector over the input lines, each answered before the
+/// next is written; the answer's stdout.
 fn run_bridge(t: &Tree, connector_env: &[(&str, &str)], input: &str) -> (std::process::Output, String) {
-    let (child, mut stdin) = spawn_bridge(t, connector_env);
-    for line in input.lines() {
+    let (child, stdin) = spawn_bridge(t, connector_env);
+    answer_each(child, stdin, input)
+}
+
+/// How long one answer of the bridge is waited for: only a hang reaches it.
+const ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Write each input line to a started bridge and wait for its answer (an object with a
+/// result or an error: a request of the connector is no answer) before the next, then close
+/// the agent's side, as an agent does once it has its answers. A bridge that stops by itself
+/// ends the waiting. What it did, and its stdout.
+fn answer_each(mut child: std::process::Child, mut stdin: std::process::ChildStdin, input: &str) -> (std::process::Output, String) {
+    use std::io::{BufRead, Read};
+    use std::sync::mpsc::RecvTimeoutError;
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    let mut stdout = std::io::BufReader::new(child.stdout.take().unwrap());
+    let reader = std::thread::spawn(move || {
+        let (mut all, mut line) = (Vec::new(), Vec::new());
+        while stdout.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            all.extend_from_slice(&line);
+            let _ = tx.send(std::mem::take(&mut line));
+        }
+        all
+    });
+    let mut stderr = child.stderr.take().unwrap();
+    let errors = std::thread::spawn(move || {
+        let mut all = Vec::new();
+        let _ = stderr.read_to_end(&mut all);
+        all
+    });
+    let answer = |line: &[u8]| serde_json::from_slice::<Value>(line).is_ok_and(|v| v.get("result").is_some() || v.get("error").is_some());
+    'lines: for (n, line) in input.lines().enumerate() {
         let _ = writeln!(stdin, "{line}");
-        std::thread::sleep(std::time::Duration::from_millis(120));
+        loop {
+            match rx.recv_timeout(ANSWER_LIMIT) {
+                Ok(l) if answer(&l) => break,
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => break 'lines,
+                Err(RecvTimeoutError::Timeout) => panic!("the bridge did not answer line {} in {ANSWER_LIMIT:?}: {line}", n + 1),
+            }
+        }
     }
-    std::thread::sleep(std::time::Duration::from_millis(400));
     drop(stdin);
-    let o = child.wait_with_output().unwrap();
-    let out = String::from_utf8_lossy(&o.stdout).into_owned();
-    (o, out)
+    let status = child.wait().unwrap();
+    let (stdout, stderr) = (reader.join().unwrap(), errors.join().unwrap());
+    let out = String::from_utf8_lossy(&stdout).into_owned();
+    (std::process::Output { status, stdout, stderr }, out)
 }
 
 fn spawn_bridge(t: &Tree, connector_env: &[(&str, &str)]) -> (std::process::Child, std::process::ChildStdin) {
@@ -497,21 +535,16 @@ fn a_connector_with_hosts_reaches_them_through_cpts_door_and_never_this_machines
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let mut child = c.spawn().unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    for line in [
+    let stdin = child.stdin.take().unwrap();
+    let input = [
         INIT.to_owned(),
         call_open(2, "file:///etc/passwd"),
         call_open(3, " view-source:https://allowed.invalid/"),
         call_open(4, "https://other.invalid/x"),
         call_open(5, "sneak"),
-    ] {
-        writeln!(stdin, "{line}").unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(300));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(1500));
-    drop(stdin);
-    let o = child.wait_with_output().unwrap();
-    let out = String::from_utf8_lossy(&o.stdout).into_owned();
+    ]
+    .join("\n");
+    let (o, out) = answer_each(child, stdin, &input);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     let answers: Vec<Value> = out.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
     let answer = |id: u32| answers.iter().find(|a| a["id"] == id).cloned().unwrap_or_else(|| panic!("no answer {id} in {out}"));
@@ -616,11 +649,8 @@ fn started_with(t: &Tree, env: &[(&str, Option<&str>)]) -> (bool, String, bool) 
     }
     c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = c.spawn().unwrap();
-    let mut stdin = child.stdin.take().unwrap();
-    let _ = writeln!(stdin, "{INIT}");
-    std::thread::sleep(std::time::Duration::from_millis(400));
-    drop(stdin);
-    let o = child.wait_with_output().unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let (o, _) = answer_each(child, stdin, INIT);
     let all = format!("{}{}", String::from_utf8_lossy(&o.stdout), String::from_utf8_lossy(&o.stderr));
     assert!(!all.contains("tok-B"), "no secret in what the bridge says: {all}");
     (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned(), seen.exists())

@@ -386,7 +386,7 @@ pub fn summarize(decisions: &[Decision], feedback: &[Feedback], policy: &Policy)
                     "decisions": decisions.iter().filter(|d| d.kind == kind).count(),
                     "rated_facts": of_kind.len(),
                     "useful": kind_useful,
-                    "useful_rate": (!of_kind.is_empty()).then(|| kind_useful as f64 / of_kind.len() as f64),
+                    "useful_rate": (!of_kind.is_empty()).then_some(kind_useful as f64 / of_kind.len() as f64),
                     "reactions": counts_by(feedback.iter().filter(|f| f.kind == kind).map(|f| f.reaction.as_str())),
                 }),
             )
@@ -433,7 +433,7 @@ pub fn summarize(decisions: &[Decision], feedback: &[Feedback], policy: &Policy)
             "by_reaction": by_reaction,
             "by_source": counts_by(feedback.iter().map(|f| f.source.as_str())),
             "rated_facts": rated,
-            "useful_rate": (rated > 0).then(|| useful as f64 / rated as f64),
+            "useful_rate": (rated > 0).then_some(useful as f64 / rated as f64),
             "by_kind": by_kind,
         },
         "silent_review": {
