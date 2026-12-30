@@ -396,9 +396,9 @@ pub fn view(src: &Source, compartment: &str, work: &str, ja: bool) -> Result<Val
     });
     let rendered =
         t.rendered.as_ref().and_then(|p| read_inside(&t, p, MAX_RENDERED).ok().map(|b| json!({ "path": t.rel(p), "sha256": cpt_client::sha256_hex(&b) })));
-    let ask = crate::panels::Ask { locale: if ja { "ja" } else { "en" }.into(), person: src.person.is_some(), ..Default::default() };
+    let ask = crate::panels::Ask { locale: if ja { "ja" } else { "en" }.into(), person: src.acts(), ..Default::default() };
     let mut actions: Vec<Action> = Vec::new();
-    if src.person.is_some() {
+    if src.acts() {
         actions.push(crate::panels::review_action_with_goal(&ask, work, compartment, note.clone(), Some(&t.goal)));
     } else {
         actions.push(Action::Terminal {
@@ -424,7 +424,7 @@ pub fn view(src: &Source, compartment: &str, work: &str, ja: bool) -> Result<Val
         "blocks": bs,
         "history": h,
         "rework_note": note,
-        "can_save": src.person.is_some(),
+        "can_save": src.acts(),
         "actions": actions,
     }))
 }
@@ -432,7 +432,7 @@ pub fn view(src: &Source, compartment: &str, work: &str, ja: bool) -> Result<Val
 /// Save one review round from the page's `input`:
 /// `{artifact_sha256, comments: [{line, quote, note}], edits: [{line, text}]}`.
 pub fn save(src: &Source, compartment: &str, work: &str, input: &Value, now: &str, ja: bool) -> Result<Value, String> {
-    if src.person.is_none() {
+    if !src.acts() {
         return Err("this console acts for no one: a review is the person's; start cpt-console gui at a terminal to save one".into());
     }
     let t = target(src, compartment, work)?;

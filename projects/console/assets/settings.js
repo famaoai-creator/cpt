@@ -30,26 +30,26 @@ const W = {
     modelNeeds: "エージェントを選ぶか、コンテクストを入れてください",
     compartment: "コンパートメント", newCompartment: "新しいコンパートメント", newCompartmentHint: "cpt new と同じ作成です。allow が空の安全な状態で作られ、監査ログに残ります。作ったあと、この画面で使ってよい AI・接続と役割を設定します。",
     compartmentName: "名前（例: company-a）", until: "終わる日（任意）", grace: "猶予（任意）", end: "終わったとき", endStop: "止める", endClose: "畳む", create: "作る", created: "コンパートメントを作りました",
-    startHere: "AI と拡張の設定", startHereHint: "手動の仕事には AI の設定は不要です。1. コンパートメントを作る 2. コンパートメントで AI を許す 3. 選んだ AI のプログラムを確認する 4. 画面が使う拡張を登録して承認する。権限を広げる保存だけ、もう一度確認が出ます。",
+    startHere: "AI と拡張の設定", startHereHint: "手動の仕事には AI の設定は不要です。1. コンパートメントを作る 2. コンパートメントで AI を許す 3. 選んだ AI のプログラムを確認する 4. 画面が使う拡張を登録する。権限を広げる保存だけ、もう一度確認が出ます。",
     stepCompartment: "作業の領域（コンパートメント）を作る", stepCompartmentHint: "会社・案件・用途ごとに分けると、権限と成果物を混ぜずに済みます。",
     stepAI: "選んだ AI のプログラムを確認する", stepAIHint: "サインイン済みか、契約があるかを見ます。モデルが出ないエージェントは、モデル ID を登録して選べるようにします。",
     stepAllow: "コンパートメントで AI を許す", stepAllowHint: "allow は広い許可、roles はその中で役割ごとに狭める設定です。既定の接続先は allow の先頭の LLM です。",
-    stepExtension: "窓口などの拡張パネルを登録する", stepExtensionHint: "レイアウトが使う拡張を登録し、内容を確かめて承認します。登録時にプログラムは実行されません。",
+    stepExtension: "窓口などの拡張パネルを登録する", stepExtensionHint: "レイアウトが使う拡張を登録します。登録すると有効になります。登録時にプログラムは実行されません。",
     openStep: "開く",
     allow: "使ってよいもの（allow）", allowHint: "このコンパートメントの作業が使ってよい LLM・接続。最初は使う LLM を1つ許せば十分です。役割（roles）はあとで狭めるものです。", allowMore: "そのほか（ホスト名など、カンマ区切り）",
     roles: "役割", rolesHint: "役割は allow の中から、使えるもの・書ける場所を狭めます。", addRole: "役割を足す", roleName: "役割の名前",
     narrowNot: "狭めない（allow のまま）", pick: "選ぶ", noneAtAll: "何も使わない", llms: "使う LLM", conns: "使う接続", write: "書けるフォルダ", writeAny: "制限しない", writeNone: "書かない",
     writeMore: "そのほかのフォルダ（カンマ区切り）", shell: "シェルを使う", instr: "最初に渡す指示のファイル", raw: "ラベルを直接編集",
     widens: "この変更は権限を広げます", widensHint: "広げる変更は人の判断です。規則やセッションからはできません。保存すると監査ログに残ります。", widenSave: "広げて保存する",
-    narrows: "狭めるだけの変更です", saved: "保存しました", savedWaiting: "保存しました。承認すると有効になります", notSaved: "保存できません", labelSaved: "ラベルを書きました（監査ログに残ります）",
+    narrows: "狭めるだけの変更です", saved: "保存しました", savedOn: "保存しました。有効になりました", saveOn: "保存して有効にする", savedWaiting: "保存しました。承認すると有効になります", notSaved: "保存できません", labelSaved: "ラベルを書きました（監査ログに残ります）",
     voice: "声で入力する（押して話す）", voiceOn: "使えます：上の 🎙 を押している間だけ録音し、文字にして入力欄に入れます（自動では送りません）。",
-    voiceOff: "まだ使えません：設定 › 拡張で文字起こしのプログラムを登録し、承認待ちから承認します。",
-    voiceHow: "登録の例", forms: "拡張の設定", noForms: "入っている設定フォームはありません", formsHint: "拡張自身の設定を、生の TOML ではなく項目で決めます。保存すると承認待ちになります。",
-    availableForms: "入れられる設定フォーム", availableFormsHint: "この機械に入っているプロジェクトが出している console.form.json です。フォームはデータとして読むだけで、プログラムは実行しません。入れると ext/console.toml とフォーム本体が承認待ちになります。",
+    voiceOff: "まだ使えません：設定 › 拡張で文字起こしのプログラムを登録してください。",
+    voiceHow: "登録の例", forms: "拡張の設定", noForms: "入っている設定フォームはありません", formsHint: "拡張自身の設定を、生の TOML ではなく項目で決めます。「保存して有効にする」で使えるようになります。",
+    availableForms: "入れられる設定フォーム", availableFormsHint: "この機械に入っているプロジェクトが出している console.form.json です。フォームはデータとして読むだけで、プログラムは実行しません。入れると、そのまま設定を始められます。",
     installForm: "このフォームを入れる", formNow: "状態", formConflict: "登録が別のものを指しています。直接開いて確かめてください。",
     formNotInstalled: "未インストール", formCurrent: "インストール済み", formUpdate: "更新あり", formAssetMissing: "本体なし",
-    setupInstall: "フォームを入れる", setupAllow: "フォームを承認", setupFill: "項目を決めて保存", setupAccept: "設定を承認", setupDone: "設定は有効です",
-    leftTitle: (t, n) => `${t} はまだ使えません（残り ${n} 手順）`, leftNext: (s) => `次は「${s}」です。`, leftGo: "続きを設定する", quick: "まとめて有効にする", quickHint: "使うコンパートメントを選ぶと、必要な役割と設定を一度に用意します。最後に1回承認すると使えます。", quickIn: "使うコンパートメント", quickNoAI: "使える AI がまだありません", quickWill: "行うこと", quickForm: "設定フォームを入れる（または新しい版にする）", quickSettings: (f) => `${f} に設定を書く`, quickPanels: (n) => `画面のパネルを登録する：${n}`, quickRole: (c) => `${c} のラベルに役割を足す`, quickRun: "用意して承認へ進む", quickPick: "コンパートメントを1つ以上選んでください", quickNone: "選べるコンパートメントがありません。コンパートメントの設定で、使ってよい AI を選んでください。", quickDone: (t) => `${t} を使えるようになりました`, noEntries: (t) => `「${t}」が空なので、まだ動きません`, noEntriesHint: (c) => `状態を持つ範囲に選んだ ${c} の項目を足してください。使わないなら、範囲から外します。`, addThese: "この項目を足す", formOld: "このフォームには新しい版があります", formOldHint: "更新して承認すると、新しい項目と案内が使えます。いまの設定は変わりません。", updateForm: "フォームを更新する",
+    setupInstall: "フォームを入れる", setupAllow: "フォームを承認", setupFill: "項目を決めて有効にする", setupAccept: "設定を承認", setupDone: "設定は有効です",
+    leftTitle: (t, n) => `${t} はまだ使えません（残り ${n} 手順）`, leftNext: (s) => `次は「${s}」です。`, leftGo: "続きを設定する", quick: "まとめて有効にする", quickHint: "使うコンパートメントを選ぶと、必要な役割と設定を一度に用意し、有効にします。", quickIn: "使うコンパートメント", quickNoAI: "使える AI がまだありません", quickWill: "行うこと", quickForm: "設定フォームを入れる（または新しい版にする）", quickSettings: (f) => `${f} に設定を書く`, quickPanels: (n) => `画面のパネルを登録する：${n}`, quickRole: (c) => `${c} のラベルに役割を足す`, quickRun: "この内容で有効にする", quickPick: "コンパートメントを1つ以上選んでください", quickNone: "選べるコンパートメントがありません。コンパートメントの設定で、使ってよい AI を選んでください。", quickDone: (t) => `${t} を使えるようになりました`, noEntries: (t) => `「${t}」が空なので、まだ動きません`, noEntriesHint: (c) => `状態を持つ範囲に選んだ ${c} の項目を足してください。使わないなら、範囲から外します。`, addThese: "この項目を足す", formOld: "このフォームには新しい版があります", formOldHint: "更新すると、新しい項目と案内が使えます。いまの設定は変わりません。", updateForm: "フォームを更新する",
     setupBlocked: "承認待ちの変更があるあいだは編集できません。この画面の上の「承認する」を押すと続けられます。",
     backTo: (t) => `← ${t} に戻る`, required: "必須", notSet: "未設定", fillFirst: "まだ入っていない必須の項目があります", discard: "下書きを捨てる",
     draftKept: "保存していない下書きです。ほかの設定を開いても、この画面を閉じるまで残ります。",
@@ -64,7 +64,7 @@ const W = {
     behaviour: "動き", locale: "言語", seconds: "更新の間隔（秒）", start: "最初に開くレイアウト", surface: "質問に答える拡張", noSurface: "（なし：拡張の質問は端末で答えます）",
     styleHint: "Kyberion のデザインスタイル（KDS）", accentHint: "既定（#2f6fed）ならスタイルの色のまま",
     extPanels: "拡張のパネル", extViews: "表示スクリプト", fileHint: "コメントは残ります。保存の前に検査します。",
-    extSetup: "拡張の登録", extSetupHint: "レイアウトが使うパネルをここで登録できます。書き込むのは ext/console.toml だけで、プログラムは登録時に実行しません。保存後に内容を確かめて承認すると有効になります。",
+    extSetup: "拡張の登録", extSetupHint: "レイアウトが使うパネルをここで登録できます。書き込むのは ext/console.toml だけで、プログラムは登録時に実行しません。登録すると有効になります。ほかの変更が待っているときは、内容を確かめて承認します。",
     extUsedIn: "使っている画面", extNoUse: "画面では未使用", extMissing: "未登録", extWritten: "書き込み済み", extActive: "有効", extStatic: "静的パネル", extProgram: "プログラム", pinChanged: "プログラム変更", pinMissing: "プログラムなし",
     editRegistration: "この内容を編集", registerThis: "このパネルを登録", noExtPanels: "レイアウトが使う拡張パネルはまだありません",
     panelPresets: "見つかったプログラムから入れる", usePreset: "この内容にする", manualPreset: "手で入力する",
@@ -108,26 +108,26 @@ const W = {
     modelNeeds: "Choose an agent or give a context",
     compartment: "Compartment", newCompartment: "New compartment", newCompartmentHint: "The same creation as cpt new. It starts with an empty allow and is recorded in the audit log. Then use this page to allow AI/connections and narrow roles.",
     compartmentName: "Name (for example: company-a)", until: "Ends on (optional)", grace: "Grace (optional)", end: "When it ends", endStop: "Stop", endClose: "Close", create: "Create", created: "Compartment created",
-    startHere: "AI and extension setup", startHereHint: "Manual work needs no AI setup. 1. make a compartment 2. allow an AI in the compartment 3. check its program 4. register and accept the extensions the layouts use. Only a widening save asks again.",
+    startHere: "AI and extension setup", startHereHint: "Manual work needs no AI setup. 1. make a compartment 2. allow an AI in the compartment 3. check its program 4. register the extensions the layouts use. Only a widening save asks again.",
     stepCompartment: "Make a compartment", stepCompartmentHint: "Separate companies, projects or kinds of work so permissions and artifacts do not mix.",
     stepAI: "Check the selected agent program", stepAIHint: "See whether it is signed in or has a contract. For an agent that lists no models, register a model id to make it selectable.",
     stepAllow: "Allow the AI in the compartment", stepAllowHint: "allow is the broad permission; roles narrow it per role. The first LLM in allow is the default.",
-    stepExtension: "Register extension panels such as the desk", stepExtensionHint: "Register the extensions the layouts use, look at the change, and accept it. Nothing is run while registering.",
+    stepExtension: "Register extension panels such as the desk", stepExtensionHint: "Register the extensions the layouts use; registering puts them in effect. Nothing is run while registering.",
     openStep: "Open",
     allow: "What it may use (allow)", allowHint: "The LLMs and connections this compartment's work may use. Allowing one LLM is enough to start; roles narrow it later.", allowMore: "Others (hosts, ..., comma separated)",
     roles: "Roles", rolesHint: "A role narrows what it may use and write, within allow.", addRole: "Add a role", roleName: "Role name",
     narrowNot: "Do not narrow (as allow)", pick: "Pick", noneAtAll: "None", llms: "LLMs", conns: "Connections", write: "Folders it writes", writeAny: "No limit", writeNone: "Writes nothing",
     writeMore: "Other folders (comma separated)", shell: "Uses a shell", instr: "Instructions file", raw: "Edit the label directly",
     widens: "This change widens what is allowed", widensHint: "Widening is the person's decision: no rule or session can do it. Saving it is recorded in the audit log.", widenSave: "Widen and save",
-    narrows: "It only narrows", saved: "Saved", savedWaiting: "Saved. It takes effect when accepted", notSaved: "Not saved", labelSaved: "The label is written (recorded in the audit log)",
+    narrows: "It only narrows", saved: "Saved", savedOn: "Saved, and in effect", saveOn: "Save and apply", savedWaiting: "Saved. It takes effect when accepted", notSaved: "Not saved", labelSaved: "The label is written (recorded in the audit log)",
     voice: "Speak instead of typing (push to talk)", voiceOn: "Ready: hold 🎙 at the top to record; the text goes into the field you were in (never sent by itself).",
-    voiceOff: "Not yet: register the transcription program in Settings › Extensions, then accept it from the pending changes.",
-    voiceHow: "How it is registered", forms: "Extensions' settings", noForms: "No settings form is installed", formsHint: "Set an extension's own settings as fields rather than raw TOML. Saving waits for accept.",
-    availableForms: "Settings forms you can install", availableFormsHint: "console.form.json files given by the projects on this machine. A form is read as data only; no program runs. Installing makes the registration and the form wait for accept.",
+    voiceOff: "Not yet: register the transcription program in Settings › Extensions.",
+    voiceHow: "How it is registered", forms: "Extensions' settings", noForms: "No settings form is installed", formsHint: "Set an extension's own settings as fields rather than raw TOML. Save and apply puts them in effect.",
+    availableForms: "Settings forms you can install", availableFormsHint: "console.form.json files given by the projects on this machine. A form is read as data only; no program runs. Once installed, you can fill it in at once.",
     installForm: "Install this form", formNow: "State", formConflict: "The registration points at something else. Open it directly and check it first.",
     formNotInstalled: "Not installed", formCurrent: "Installed", formUpdate: "Update available", formAssetMissing: "Asset missing",
-    setupInstall: "Install the form", setupAllow: "Accept the form", setupFill: "Fill it in and save", setupAccept: "Accept the settings", setupDone: "These settings are in effect",
-    leftTitle: (t, n) => `${t} is not usable yet (${n} step${n === 1 ? "" : "s"} left)`, leftNext: (s) => `Next: ${s}.`, leftGo: "Continue setting it up", quick: "Set it all up", quickHint: "Choose the compartments; the roles and settings they need are prepared together. Accept once at the end to use it.", quickIn: "Compartments to use it in", quickNoAI: "may use no AI yet", quickWill: "What this does", quickForm: "Installs the settings form, or its newer version", quickSettings: (f) => `Writes the settings in ${f}`, quickPanels: (n) => `Registers the panels: ${n}`, quickRole: (c) => `Adds roles to the label of ${c}`, quickRun: "Prepare and go to accept", quickPick: "Choose at least one compartment", quickNone: "There is no compartment to choose. Allow an AI in a compartment's settings first.", quickDone: (t) => `${t} is ready to use`, noEntries: (t) => `“${t}” is empty, so it cannot run yet`, noEntriesHint: (c) => `Add the entries of ${c}, chosen as where it keeps state, or take them off there.`, addThese: "Add these entries", formOld: "There is a newer version of this form", formOldHint: "Update and accept it to use its new fields and guidance. The settings you have do not change.", updateForm: "Update the form",
+    setupInstall: "Install the form", setupAllow: "Accept the form", setupFill: "Fill it in and apply", setupAccept: "Accept the settings", setupDone: "These settings are in effect",
+    leftTitle: (t, n) => `${t} is not usable yet (${n} step${n === 1 ? "" : "s"} left)`, leftNext: (s) => `Next: ${s}.`, leftGo: "Continue setting it up", quick: "Set it all up", quickHint: "Choose the compartments; the roles and settings they need are prepared together and put in effect.", quickIn: "Compartments to use it in", quickNoAI: "may use no AI yet", quickWill: "What this does", quickForm: "Installs the settings form, or its newer version", quickSettings: (f) => `Writes the settings in ${f}`, quickPanels: (n) => `Registers the panels: ${n}`, quickRole: (c) => `Adds roles to the label of ${c}`, quickRun: "Set up as shown", quickPick: "Choose at least one compartment", quickNone: "There is no compartment to choose. Allow an AI in a compartment's settings first.", quickDone: (t) => `${t} is ready to use`, noEntries: (t) => `“${t}” is empty, so it cannot run yet`, noEntriesHint: (c) => `Add the entries of ${c}, chosen as where it keeps state, or take them off there.`, addThese: "Add these entries", formOld: "There is a newer version of this form", formOldHint: "Update and accept it to use its new fields and guidance. The settings you have do not change.", updateForm: "Update the form",
     setupBlocked: "A change waits for accept, so this cannot be edited yet. Press Accept at the top of this page to go on.",
     backTo: (t) => `← Back to ${t}`, required: "required", notSet: "Not set", fillFirst: "Some required fields are empty", discard: "Discard the draft",
     draftKept: "This draft is not saved. It stays while you open other settings, until this window closes.",
@@ -142,7 +142,7 @@ const W = {
     behaviour: "Behaviour", locale: "Language", seconds: "Refresh every (s)", start: "Layout shown first", surface: "Extension that answers questions", noSurface: "(none: extensions' questions are answered at the terminal)",
     styleHint: "Kyberion's design style (KDS)", accentHint: "The default (#2f6fed) keeps the style's color",
     extPanels: "Extension panels", extViews: "View scripts", fileHint: "Comments are kept. Checked before it is saved.",
-    extSetup: "Extension registration", extSetupHint: "Register the panels your layouts use here. This writes only ext/console.toml; the program is not run while registering. Look at the change and accept it to make it effective.",
+    extSetup: "Extension registration", extSetupHint: "Register the panels your layouts use here. This writes only ext/console.toml; the program is not run while registering. Registering puts it in effect. If another change waits, you are shown it and accept it.",
     extUsedIn: "Used in", extNoUse: "Not used by a layout", extMissing: "Not registered", extWritten: "Written", extActive: "Active", extStatic: "Static panel", extProgram: "Program", pinChanged: "Program changed", pinMissing: "Program missing",
     editRegistration: "Edit this registration", registerThis: "Register this panel", noExtPanels: "No layout uses an extension panel yet",
     panelPresets: "Fill from a program found here", usePreset: "Use these values", manualPreset: "Type it manually",
@@ -947,7 +947,7 @@ async function quickSetup(E, a, after) {
     const compartments = [...chosen];
     const r = await E.api("POST", "/api/forms/setup", { ...ask, compartments, values: quickValues(a.form, a.settings, compartments, choices), if_sha256: a.settings?.sha256 || "", panels, widen: true });
     if (!r.saved) { fail((r.problems || []).join(" / ")); return after(); }
-    await E.doAction({ kind: "person", label: L.accept, argv: ["ext", "accept"], fields: [] });
+    if (r.accept) await E.doAction({ kind: "person", label: L.accept, argv: ["ext", "accept"], fields: [] });
     await E.reload();
     const op = await E.api("GET", "/api/operator").catch(() => ({}));
     if (op.status?.accepted === true) { E.toast(L.quickDone(title)); E.refreshAll(); }
@@ -1117,7 +1117,8 @@ function formCard(E, f, ctx, open = false) {
       const r = await E.api("PUT", `/api/forms/${encodeURIComponent(f.name)}`, { values, if_sha256: draft.sha256 });
       if (!r.saved) return refuse(L.notSaved, r.problems || []);
       drafts.delete(f.name);
-      E.toast(r.accept ? L.savedWaiting : L.saved);
+      E.toast(r.accept ? L.savedWaiting : L.savedOn);
+      if (r.accept) await E.doAction({ kind: "person", label: L.accept, argv: ["ext", "accept"], fields: [] });
       await E.reload();
       again();
     } catch (e) { refuse(L.notSaved, [e.message]); }
@@ -1137,7 +1138,7 @@ function formCard(E, f, ctx, open = false) {
     f.form.description ? E.kb("ui:text", { text: said(E, f.form.description), variant: "caption" }) : null,
     roleHelp,
     body, note,
-    E.h("div", { class: "row end" }, chip, dropDraft, E.btn(L.save, "primary", save, { disabled: ro }))));
+    E.h("div", { class: "row end" }, chip, dropDraft, E.btn(L.saveOn, "primary", save, { disabled: ro }))));
 }
 const isUnset = (v) => v == null || v === "" || (Array.isArray(v) && !v.length);
 
@@ -1218,7 +1219,7 @@ function file(E) {
 const presetTitle = (p) => ({ desk: L.presetDesk, "desk-chat": L.presetDeskChat }[p.id] || p.name || p.id);
 const panelTitle = (p) => presetTitle(p).replace(/（.*）|\(.*\)/, "");
 // The form writes a governed operator file through the server. It never runs the program
-// it registers: cpt pins the bytes, then the person's explicit accept makes them usable.
+// it registers: cpt pins the bytes, and the person's own save puts them in effect (src/own.rs).
 function ext(E, arg, again, go) {
   const wrap = E.h("div", {}, loading(E));
   const setField = (f, v) => {
@@ -1302,7 +1303,7 @@ function ext(E, arg, again, go) {
       if (!ok) msg.replaceChildren(E.callout("danger", L.notSaved));
     }, { disabled: ro });
 
-    // Voice uses the same registration file and the same explicit accept, but has no name:
+    // Voice uses the same registration file and the same save, but has no name:
     // ext/console.toml has one [voice] table.
     const vProgram = E.field("ui:text-field", { label: L.programPath, required: true, disabled: ro });
     const vArgs = E.field("ui:textarea", { label: L.argsLines, rows: 4, disabled: ro });

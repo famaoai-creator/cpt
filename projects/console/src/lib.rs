@@ -24,6 +24,7 @@ pub mod form;
 pub mod guide;
 pub mod live;
 pub mod model;
+mod own;
 pub mod panels;
 pub mod project_panel;
 pub mod review;
@@ -72,7 +73,7 @@ impl Console {
         let config = Config::load(path)?;
         let root = source::find_root(config.root.as_deref(), from)?;
         let (compartments, blocked) = source::labels(&exe, &root);
-        let source = Source { exe, root, compartments, person: None, refresh: None };
+        let source = Source { exe, root, compartments, person: None, person_until: None, refresh: None };
         let ext = Extensions::load(&source, config::EXT_NAME);
         Ok(Console { path: path.to_path_buf(), config, source, ext, blocked, refreshes: Default::default() })
     }
@@ -132,7 +133,9 @@ impl Console {
             "cpt": self.source.exe,
             "settings_file": self.path,
             "surface": self.surface(),
-            "person": self.source.person.is_some(),
+            "person": self.source.acts(),
+            "person_until": self.source.person_until,
+            "person_ended": self.source.person.is_some() && self.source.ended(),
             "problems": self.problems(),
             // Standard layouts this file does not have (the settings page offers them).
             "layouts_behind": self.config.layouts_behind(),
@@ -203,7 +206,7 @@ impl Console {
                 compartment: compartment.map(str::to_owned),
                 surface: self.surface(),
                 layouts,
-                person: self.source.person.is_some(),
+                person: self.source.acts(),
             },
         )
     }

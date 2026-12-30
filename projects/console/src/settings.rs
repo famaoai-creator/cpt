@@ -37,7 +37,7 @@ fn set_or_remove(t: &mut Table, key: &str, v: &Value) {
 }
 
 fn need_person(c: &Console) -> Result<(), String> {
-    if c.source.person.is_none() {
+    if !c.source.acts() {
         return Err("this console acts for no one: start it at a terminal to change cpt's settings".into());
     }
     Ok(())

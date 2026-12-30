@@ -63,6 +63,10 @@ test("the steps say what is next, and a draft is not done", () => {
   assert.equal(now({ set: true, draft: true }), "fill");
   assert.equal(now({ set: true, pending: ["ext/x.toml"] }), "accept");
   assert.equal(now({ set: true, pending: ["connections.toml"] }), undefined);
+  // Accepting is a step only while something of the form waits.
+  const ids = (x) => setupSteps({ installed: true, set: true, draft: false, file: "ext/x.toml", pending: [], ...x }).map((s) => s.id);
+  assert.deepEqual(ids({}), ["install", "fill"]);
+  assert.deepEqual(ids({ pending: ["ext/console.toml", "ext/x.toml"] }), ["install", "allow", "fill", "accept"]);
 });
 
 test("what was begun and is not in effect is named with its next step, whichever project it is", () => {
@@ -71,12 +75,12 @@ test("what was begun and is not in effect is named with its next step, whichever
   const of = (x) => unfinished({ pending: [], ...x }).map(({ file, step, left }) => [file, step, left]);
   // An old form that was never filled in is updated first; one in effect is left alone.
   const old = { forms: [form("ext/a.toml")], available: [given("a", "update-available")] };
-  assert.deepEqual(of(old), [["ext/a.toml", "install", 4]]);
+  assert.deepEqual(of(old), [["ext/a.toml", "install", 2]]);
   assert.deepEqual(of({ ...old, forms: [{ ...form("ext/a.toml"), values: { x: 1 }, sha256: "s" }] }), []);
-  assert.deepEqual(of({ forms: [form("ext/a.toml")], available: [given("a", "current")] }), [["ext/a.toml", "fill", 2]]);
+  assert.deepEqual(of({ forms: [form("ext/a.toml")], available: [given("a", "current")] }), [["ext/a.toml", "fill", 1]]);
   // A registered panel of a project whose form is not in; a project nobody began is not named.
   const panels = [{ state: "active", command: ["/bin/cpt-b", "panel"] }, { state: "missing", program: "/bin/cpt-c" }];
-  assert.deepEqual(of({ available: [given("b", "not-installed"), given("c", "not-installed")], panels }), [["ext/b.toml", "install", 4]]);
+  assert.deepEqual(of({ available: [given("b", "not-installed"), given("c", "not-installed")], panels }), [["ext/b.toml", "install", 2]]);
   // Waiting for accept is said by the approval bar, not twice.
   assert.deepEqual(of({ ...old, available: [], pending: ["ext/console.toml"] }), []);
 });

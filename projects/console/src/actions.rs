@@ -480,6 +480,7 @@ mod tests {
             root: "/t".into(),
             compartments: vec![("company-a".into(), "/t/it's a".into())],
             person: None,
+            person_until: None,
             refresh: None,
         };
         let s = script(&src, &v(&["work", "review", "w1"]), Some("company-a")).unwrap();

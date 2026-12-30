@@ -44,7 +44,7 @@ fn activity_panel(src: &Source, locale: &str) -> Value {
 fn the_feed_lane_shows_what_the_agents_do_newest_first() {
     let d = tempfile::tempdir().unwrap();
     let exe = fake_cpt(d.path());
-    let src = Source { exe, root: d.path().to_path_buf(), compartments: vec![], person: None, refresh: None };
+    let src = Source { exe, root: d.path().to_path_buf(), compartments: vec![], person: None, person_until: None, refresh: None };
     let v = activity_panel(&src, "en");
     let lanes = v["view"]["lanes"].as_array().unwrap_or_else(|| panic!("no lanes: {v}"));
     let feed = lanes.iter().find(|l| l["key"] == "feed").unwrap_or_else(|| panic!("no feed lane: {v}"));
@@ -66,7 +66,7 @@ fn the_feed_lane_shows_what_the_agents_do_newest_first() {
 #[test]
 fn scoped_feed_failure_preserves_the_other_lanes() {
     let d = tempfile::tempdir().unwrap();
-    let src = Source { exe: fake_cpt(d.path()), root: d.path().to_owned(), compartments: vec![], person: None, refresh: None };
+    let src = Source { exe: fake_cpt(d.path()), root: d.path().to_owned(), compartments: vec![], person: None, person_until: None, refresh: None };
     let ask = panels::Ask { kind: "activity".into(), locale: "en".into(), compartment: Some("company-b".into()), ..Default::default() };
     let v = serde_json::to_value(panels::build(&src, &ask)).unwrap();
     assert!(v.to_string().contains("Audit log unavailable"), "{v}");

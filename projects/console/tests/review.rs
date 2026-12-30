@@ -108,6 +108,7 @@ impl T {
                 root: self.root.clone(),
                 compartments: vec![("example-co".into(), self.root.join("b"))],
                 person: person.then(|| "g1.secret".into()),
+                person_until: None,
                 refresh: None,
             },
             ext: Extensions::default(),
@@ -322,7 +323,7 @@ fn a_review_round_is_new_numbered_the_person_s_and_reworks_the_one_work() {
 }
 
 #[test]
-fn an_extension_program_is_registered_from_the_page_but_waits_for_accept() {
+fn an_extension_program_is_registered_and_in_effect_from_the_page() {
     let _s = serial();
     let t = T::new(true);
     let c = t.console(true);
@@ -349,15 +350,14 @@ fn an_extension_program_is_registered_from_the_page_but_waits_for_accept() {
 
     // A console that has started once has already established cpt's extension baseline
     // (`cpt settings console` does that even when the registration itself is absent). Do
-    // the same here, so this write is a change the person must accept rather than cpt's
+    // the same here, so this write is a change over accepted files rather than cpt's
     // first-use baseline.
     let (ok, out) = t.cpt(None, &["ext", "status"]);
     assert!(ok, "{out}");
 
-    // The person's console writes it through cpt. Before accept, the written file is shown
-    // as waiting rather than active; cpt still refuses to load it as settings.
+    // The person's console writes it through cpt, and their own save is in effect at once.
     let (st, v) = call(&c, "POST", "/api/extensions/panel", Some(&body));
-    assert_eq!((st, v["saved"].as_bool()), (200, Some(true)), "{v}");
+    assert_eq!((st, v["saved"].as_bool(), v["accept"].as_bool()), (200, Some(true), Some(false)), "{v}");
     let registration = t.base.join("config/ext/console.toml");
     let first = fs::read_to_string(&registration).unwrap();
     assert!(first.contains("[[panel]]") && first.contains("name = \"desk\"") && first.contains("timeout = 120"), "{first}");
@@ -366,10 +366,10 @@ fn an_extension_program_is_registered_from_the_page_but_waits_for_accept() {
     let (st, inv) = call(&c, "GET", "/api/extensions", None);
     assert_eq!(st, 200, "{inv}");
     let desk = inv["panels"].as_array().unwrap().iter().find(|p| p["name"] == "desk").unwrap();
-    assert_eq!(desk["state"], "waiting", "{inv}");
+    assert_eq!(desk["state"], "active", "{inv}");
     assert_eq!(desk["program_state"], "matches", "{inv}");
     let (ok, settings) = t.cpt(None, &["settings", "console"]);
-    assert!(!ok && settings.contains("accept"), "{settings}");
+    assert!(ok && settings.contains("desk"), "{settings}");
 
     // The same name is not overwritten silently; an explicit replace is. Bad names,
     // relative programs and non-numeric timeouts are refused before anything is written.
@@ -396,7 +396,7 @@ fn an_extension_program_is_registered_from_the_page_but_waits_for_accept() {
     assert!(text.contains("title = \"窓口とスレッド\""), "{text}");
     assert_eq!(text.matches("name = \"desk\"").count(), 1, "{text}");
 
-    // The two panels a layout needs can be written in one governed change, so one accept
+    // The two panels a layout needs can be written in one governed change, so one save
     // makes the pair usable. A repeated name inside that change is refused before writing.
     let pair = json!({
         "panels": [
@@ -415,17 +415,23 @@ fn an_extension_program_is_registered_from_the_page_but_waits_for_accept() {
     let text = fs::read_to_string(&registration).unwrap();
     assert!(text.contains("name = \"desk-chat\"") && text.contains("name = \"desk-extra\""), "{text}");
 
-    // Voice is the same governed registration, and accept then makes the settings readable.
+    // Voice is the same governed registration. Saved over what a program wrote meanwhile, it
+    // waits: the person is shown both, and cpt does not load them before the accept.
+    let theirs = text.replace("title = \"補助\"", "title = \"差し替え\"");
+    assert_ne!(theirs, text);
+    fs::write(&registration, theirs).unwrap();
     let voice = json!({ "program": program, "args": ["--settings", cpt_exe(), "transcribe-utterance", "local"], "timeout": 60 });
     let (_, v) = call(&c, "POST", "/api/extensions/voice", Some(&voice));
-    assert_eq!(v["saved"], true, "{v}");
+    assert_eq!((v["saved"].as_bool(), v["accept"].as_bool()), (Some(true), Some(true)), "{v}");
     assert!(fs::read_to_string(&registration).unwrap().contains("[voice]"));
+    let (ok, settings) = t.cpt(None, &["settings", "console"]);
+    assert!(!ok && settings.contains("accept"), "{settings}");
     // What is asked is said item by item, and only what was shown is accepted.
     assert_eq!(call(&nobody, "GET", "/api/operator/changes", None).0, 409);
     let (st, shown) = call(&c, "GET", "/api/operator/changes", None);
     assert!(st == 200 && shown["files"][0]["file"] == "ext/console.toml", "{shown}");
     let said = shown["files"][0]["items"].to_string();
-    assert!(said.contains("画面の部品：窓口とスレッド（desk）") && said.contains(program.to_str().unwrap()) && said.contains("voice"), "{said}");
+    assert!(said.contains("差し替え") && said.contains(program.to_str().unwrap()) && said.contains("voice"), "{said}");
     let accept =
         |fingerprint: &Value| json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept", "--shown", fingerprint] }, "input": {} });
     let (st, v) = call(&c, "POST", "/api/act", Some(&accept(&json!("0".repeat(64)))));
@@ -467,7 +473,7 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
     assert!(!t.base.join("config/ext/console/forms/desk.json").exists());
 
     let (st, v) = call(&c, "POST", "/api/forms/install", Some(&json!({ "project": "desk", "sha256": desk["sha256"] })));
-    assert_eq!((st, v["saved"].as_bool(), v["accept"].as_bool()), (200, Some(true), Some(true)), "{v}");
+    assert_eq!((st, v["saved"].as_bool(), v["accept"].as_bool()), (200, Some(true), Some(false)), "the person's own save is in effect: {v}");
     let registration = t.base.join("config/ext/console.toml");
     let text = fs::read_to_string(&registration).unwrap();
     assert!(text.contains("[[form]]") && text.contains("name = \"project-desk\"") && text.contains("console/forms/desk.json"), "{text}");
@@ -476,16 +482,6 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
     let sha = cpt_client::sha256_file(&asset).unwrap();
     assert!(text.contains(&format!("sha256 = \"{sha}\"")), "{text}");
 
-    // Before the explicit accept, cpt still refuses to load the changed registration as settings.
-    let (ok, settings) = t.cpt(None, &["settings", "console"]);
-    assert!(!ok && settings.contains("accept"), "{settings}");
-    let (st, forms) = call(&c, "GET", "/api/forms", None);
-    assert_eq!(st, 200, "{forms}");
-    let pending = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
-    assert_eq!((forms["accepted"].as_bool(), pending["form"]["file"].as_str()), (Some(false), Some("ext/desk.toml")), "{forms}");
-
-    let (st, v) = call(&c, "POST", "/api/act", Some(&json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept"] }, "input": {} })));
-    assert_eq!(st, 200, "{v}");
     let (st, forms) = call(&c, "GET", "/api/forms", None);
     assert_eq!(st, 200, "{forms}");
     let form = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
@@ -532,13 +528,26 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
         "cpt": { "scopes": ["example-co"] },
     });
     let (st, v) = call(&c, "PUT", "/api/forms/project-desk", Some(&json!({ "values": values, "if_sha256": sha })));
-    assert_eq!((st, v["saved"].as_bool(), v["accept"].as_bool()), (200, Some(true), Some(true)), "{v}");
+    assert_eq!((st, v["saved"].as_bool(), v["accept"].as_bool()), (200, Some(true), Some(false)), "{v}");
     let settings = fs::read_to_string(t.base.join("config/ext/desk.toml")).unwrap();
     assert!(settings.contains("[desks.example-co]") && settings.contains("roles = [\"writer\"]"), "{settings}");
     assert!(settings.contains("[cpt]") && settings.contains("scopes = [\"example-co\"]"), "{settings}");
     assert!(!settings.contains("[improve]"), "{settings}");
 
-    // While that save waits for accept, the form stays visible for review (disabled in the
+    // Only what the person wrote: a change of someone else's to another file still waits,
+    // is shown and not taken along by the next save.
+    let models = t.base.join("config/models.toml");
+    fs::write(&models, "[model.\"x\"]\ncontext = 1000\n").unwrap();
+    let edit = |text: &str, was: &str| call(&c, "PUT", "/api/operator/file", Some(&json!({ "file": "budgets.toml", "text": text, "if_sha256": was }))).1;
+    let v = edit("", "");
+    assert_eq!((v["saved"].as_bool(), v["accept"].as_bool()), (Some(true), Some(false)), "{v}");
+    // Nor is a save over bytes nobody accepted: that file is looked at whole.
+    let was = cpt_client::sha256_file(&models).unwrap();
+    let (_, v) = call(&c, "PUT", "/api/operator/file", Some(&json!({ "file": "models.toml", "text": "[model.\"x\"]\ncontext = 2000\n", "if_sha256": was })));
+    assert_eq!((v["saved"].as_bool(), v["accept"].as_bool()), (Some(true), Some(true)), "{v}");
+    let (_, st) = t.cpt(None, &["ext", "status"]);
+    assert!(st.contains("models.toml") && !st.contains("budgets.toml"), "{st}");
+    // While a change waits for accept, the form stays visible for review (disabled in the
     // page), rather than turning into "no forms". Accepting makes the same values active.
     let (st, forms) = call(&c, "GET", "/api/forms", None);
     assert_eq!(st, 200, "{forms}");
@@ -564,7 +573,7 @@ fn a_project_settings_form_is_discovered_installed_and_accepted_from_the_page() 
 }
 
 #[test]
-fn an_extension_is_set_up_in_one_go_and_waits_for_one_accept() {
+fn an_extension_is_set_up_and_in_effect_in_one_go() {
     let _s = serial();
     let t = T::new(true);
     let c = t.console(true);
@@ -612,15 +621,10 @@ fn an_extension_is_set_up_in_one_go_and_waits_for_one_accept() {
     }
 
     let v = ask(&c, json!({ "widen": true }));
-    assert_eq!(v["saved"], true, "{v}");
+    assert_eq!((v["saved"].as_bool(), v["accept"].as_bool()), (Some(true), Some(false)), "{v}");
     assert!(roles().contains("coordinator") && fs::read_to_string(&file).unwrap().contains("[desks.example-co]"));
     let registration = fs::read_to_string(t.base.join("config/ext/console.toml")).unwrap();
     assert!(registration.contains("project-desk") && registration.contains("desk-x"), "{registration}");
-    // Still the person's to put in effect: until then nothing more is set up over it.
-    let v = ask(&c, json!({ "widen": true }));
-    assert!(v["problems"][0].as_str().unwrap().contains("accept"), "{v}");
-    let (st, v) = call(&c, "POST", "/api/act", Some(&json!({ "action": { "kind": "person", "label": "承認", "argv": ["ext", "accept"] }, "input": {} })));
-    assert_eq!(st, 200, "{v}");
     let (_, forms) = call(&c, "GET", "/api/forms", None);
     let f = forms["items"].as_array().unwrap().iter().find(|f| f["name"] == "project-desk").unwrap_or_else(|| panic!("{forms}"));
     assert_eq!((forms["accepted"].as_bool(), f["values"]["desks"]["example-co"]["roles"][0].as_str()), (Some(true), Some("writer")), "{forms}");

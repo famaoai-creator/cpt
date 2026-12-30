@@ -9,8 +9,8 @@
       "en": "Voice (transcription)"
     },
     "description": {
-      "ja": "会議の録音と、コンソールの「押して話す」が使う文字起こしの設定です。保存すると承認待ちになり、cpt ext accept で有効になります。",
-      "en": "The transcription used for meeting recordings and the console's push-to-talk. Saved, it waits for cpt ext accept."
+      "ja": "会議の録音と、コンソールの「押して話す」が使う文字起こしの設定です。「保存して有効にする」で使えるようになります。",
+      "en": "The transcription used for meeting recordings and the console's push-to-talk. Save and apply puts it in effect."
     },
     "schema": {
       "type": "object",

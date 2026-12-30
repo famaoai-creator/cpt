@@ -381,7 +381,7 @@ fn attach_pin_state(v: &mut Value) {
 /// and in the accepted settings, the voice registration, pending accept state, and safe
 /// first-party presets. Read-only; writing is `put_panel` / `put_voice`.
 pub fn inventory(c: &Console) -> Result<Value, String> {
-    let person = c.source.person.is_some();
+    let person = c.source.acts();
     let (text, read_error) = if person {
         match read_operator(c, REGISTRATION_FILE) {
             Ok(v) => (v["text"].as_str().unwrap_or_default().to_owned(), Value::Null),

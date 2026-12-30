@@ -19,7 +19,7 @@ fn ja(c: &Console) -> bool {
 }
 
 fn need_person(c: &Console) -> Result<(), String> {
-    if c.source.person.is_none() {
+    if !c.source.acts() {
         return Err("this console acts for no one: start it at a terminal (cpt-console gui) to do this from here".into());
     }
     Ok(())
@@ -60,7 +60,7 @@ pub fn kits(c: &Console, compartment: Option<&str>) -> Result<Value, String> {
         page["works"] = json!(guide::works_of(&works, &recipes).into_iter().take(50).collect::<Vec<_>>());
         out.push(page);
     }
-    Ok(json!({ "items": out, "compartment": compartment, "accepted": accepted, "person": c.source.person.is_some(),
+    Ok(json!({ "items": out, "compartment": compartment, "accepted": accepted, "person": c.source.acts(),
                "compartments": c.source.compartments.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>() }))
 }
 
@@ -224,7 +224,7 @@ pub fn setup_form(c: &Console, b: &Value) -> Result<Value, String> {
         }
     }
     crate::server::write_operator(c, &form.file, &text, Some(&was))?;
-    crate::project_panel::install_contribution_with_layout(&contribution, &c.path, &c.source.client(None), false)?;
+    crate::project_panel::install_contribution_with_layout(&contribution, &c.path, &crate::server::OnPage(c), false)?;
     if b["panels"].as_array().is_some_and(|p| !p.is_empty()) {
         crate::ext_setup::put_panels(c, &json!({ "panels": b["panels"], "replace": false }))?;
     }
@@ -285,7 +285,7 @@ pub fn forms(c: &Console) -> Value {
     // While any operator file waits for accept, cpt refuses to hand the extension
     // registration to programs. The page may still show that registration as data (it
     // runs nothing): parse the same file text through the same checks.
-    if c.ext.forms.is_empty() && !accepted && c.source.person.is_some() {
+    if c.ext.forms.is_empty() && !accepted && c.source.acts() {
         match crate::server::read_operator(c, "ext/console.toml") {
             Ok(v) if v["exists"] == true => {
                 let text = v["text"].as_str().unwrap_or_default();
@@ -314,7 +314,7 @@ pub fn forms(c: &Console) -> Value {
             Err(e) => problems.push(e),
         }
     }
-    json!({ "items": out, "problems": problems, "person": c.source.person.is_some(), "accepted": accepted })
+    json!({ "items": out, "problems": problems, "person": c.source.acts(), "accepted": accepted })
 }
 
 /// What a form's file says now: the form's values, the file's sha256, whether it has keys the

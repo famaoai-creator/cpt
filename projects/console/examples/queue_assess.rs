@@ -11,7 +11,7 @@ fn main() -> Result<(), String> {
     let exe = source::find_cpt(Some(exe.as_ref()))?;
     let root = source::find_root(None, &std::env::current_dir().map_err(|_| "missing working directory")?)?;
     let (compartments, _) = source::labels(&exe, &root);
-    let src = source::Source { exe, root, compartments, person: None, refresh: None };
+    let src = source::Source { exe, root, compartments, person: None, person_until: None, refresh: None };
     println!("{}", panels::review_one(&src, c, id, sample, role)?);
     Ok(())
 }

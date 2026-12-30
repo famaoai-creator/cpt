@@ -9,8 +9,8 @@
       "en": "Meeting audio, screen and camera (media)"
     },
     "description": {
-      "ja": "cpt capture-audio / capture-camera の録り方です。会議ごとの許可（[[grants]]）と [cpt] はここでは変えず、そのまま残します。単一フォルダー（folder）か複数コンパートメント（compartments）のどちらか一方を使います。保存すると承認待ちになり、cpt ext accept で有効になります。",
-      "en": "How cpt capture-audio and capture-camera record. Per-meeting grants ([[grants]]) and [cpt] are kept as they are. Use either top-level folder or compartments, not both. Saved, it waits for cpt ext accept."
+      "ja": "cpt capture-audio / capture-camera の録り方です。会議ごとの許可（[[grants]]）と [cpt] はここでは変えず、そのまま残します。単一フォルダー（folder）か複数コンパートメント（compartments）のどちらか一方を使います。「保存して有効にする」で使えるようになります。",
+      "en": "How cpt capture-audio and capture-camera record. Per-meeting grants ([[grants]]) and [cpt] are kept as they are. Use either top-level folder or compartments, not both. Save and apply puts it in effect."
     },
     "schema": {
       "type": "object",

@@ -83,7 +83,10 @@ export function setupSteps({ installed, set, draft, file, pending, outdated = fa
     fill: installed && set && !draft,
     accept: installed && set && !draft && !pending.includes(file),
   };
-  const ids = ["install", "allow", "fill", "accept"];
+  // What the person sets here is in effect with the save; accepting is a step only while
+  // something of it does wait.
+  const waits = { allow: installed && !done.allow && pending.includes("ext/console.toml"), accept: done.fill && !done.accept };
+  const ids = ["install", "allow", "fill", "accept"].filter((id) => waits[id] !== false);
   const now = ids.find((id) => !done[id]) || null;
   return ids.map((id) => ({ id, done: done[id], now: id === now }));
 }

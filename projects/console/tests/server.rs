@@ -22,6 +22,7 @@ fn console(dir: &std::path::Path) -> RwLock<Console> {
             root: dir.to_path_buf(),
             compartments: vec![("company-a".into(), dir.join("a"))],
             person: None,
+            person_until: None,
             refresh: None,
         },
         ext: Extensions::default(),
@@ -265,6 +266,28 @@ fn a_compartment_is_made_through_cpt_new_as_the_person() {
     let args = std::fs::read_to_string(&log).unwrap();
     assert_eq!(args.lines().take(8).collect::<Vec<_>>(), ["new", "company-b", "--until", "2027-01-01", "--grace", "3d", "--end", "close"], "{args}");
     assert!(args.lines().skip(8).any(|l| l == "show" || l == "console"), "the console reads its state again: {args}");
+}
+
+#[test]
+fn a_grant_that_ended_is_said_and_nothing_is_offered_on_it() {
+    let d = tempfile::tempdir().unwrap();
+    let c = console(d.path());
+    let now = cpt_client::now_unix() as u64;
+    let who = |until: Option<u64>| {
+        {
+            let mut g = c.write().unwrap();
+            g.source.person = Some("test-grant".into());
+            g.source.person_until = until;
+        }
+        let (_, v) = call(&c, "GET", "/api/console", None);
+        (v["person"].clone(), v["person_ended"].clone(), v["person_until"].clone())
+    };
+    assert_eq!(who(Some(now + 600)), (json!(true), json!(false), json!(now + 600)));
+    assert_eq!(who(Some(now - 1)), (json!(false), json!(true), json!(now - 1)));
+    let (_, v) = call(&c, "PUT", "/api/operator/file", Some(json!({ "file": "models.toml", "text": "" })));
+    assert_eq!(v["saved"], false, "{v}");
+    // A cpt that did not say when it ends: cpt itself refuses once it has.
+    assert_eq!(who(None), (json!(true), json!(false), Value::Null));
 }
 
 #[cfg(unix)]

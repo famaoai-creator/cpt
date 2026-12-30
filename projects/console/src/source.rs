@@ -35,6 +35,8 @@ pub struct Source {
     /// The grant the person gave this console at the terminal (`<id>.<secret>`): cpt takes
     /// the person's commands run with it as the person's.
     pub person: Option<String>,
+    /// When that grant ends (Unix seconds), as cpt said.
+    pub person_until: Option<u64>,
     /// The page refresh this reads for, if it reads for one: only what is read is shared.
     pub refresh: Option<Arc<Refresh>>,
 }
@@ -115,7 +117,19 @@ impl Source {
         }
         let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("cpt console grant: {e}"))?;
         self.person = Some(v["token"].as_str().ok_or("cpt console grant gave no token")?.to_owned());
+        self.person_until = v["expires"].as_u64();
         Ok(())
+    }
+
+    /// Whether this console acts for the person now: they gave it a grant, and it has not
+    /// ended. cpt decides at each command; this is what the page says and offers.
+    pub fn acts(&self) -> bool {
+        self.person.is_some() && !self.ended()
+    }
+
+    /// Whether the grant it had is over.
+    pub fn ended(&self) -> bool {
+        self.person_until.is_some_and(|t| u64::try_from(cpt_client::now_unix()).unwrap_or(u64::MAX) >= t)
     }
 
     /// End this console's grant (when it ends).
