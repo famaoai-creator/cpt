@@ -17,6 +17,15 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// A script at `p`, runnable: a stand-in for a tool. Written as cpt writes a program it runs
+/// next, so that a test starting one on another thread cannot leave it busy.
+#[cfg(unix)]
+fn program(p: &std::path::Path, text: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    cpt_client::pinned::write_program(p, &mut text.as_bytes()).unwrap();
+    fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
 fn schema_validator(file: &str) -> jsonschema::Validator {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("schemas").join(file);
     let schema: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -524,8 +533,6 @@ fn server_enforces_auth_origin_toctou_safety_and_serves_interactive_apis() {
 #[cfg(unix)]
 #[test]
 fn server_supports_packs_dir_human_copy_stt_tts_and_hold_blocking() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let packs_dir = dir.path().join("packs");
     fs::create_dir_all(&packs_dir).unwrap();
@@ -559,20 +566,14 @@ fn server_supports_packs_dir_human_copy_stt_tts_and_hold_blocking() {
 
     // Mock STT script emitting cpt.voice-utterance/1
     let stt_script = dir.path().join("mock-stt.sh");
-    fs::write(
-        &stt_script,
-        "#!/bin/sh\ncat >/dev/null\nprintf '{\"schema\":\"cpt.voice-utterance/1\",\"provider\":\"mock\",\"model\":\"m1\",\"language\":\"ja\",\"duration_ms\":500,\"pcm_sha256\":\"%064d\",\"text\":\"こんにちは世界\"}\\n' 0\n",
-    )
-    .unwrap();
-    fs::set_permissions(&stt_script, fs::Permissions::from_mode(0o755)).unwrap();
+    program(&stt_script, "#!/bin/sh\ncat >/dev/null\nprintf '{\"schema\":\"cpt.voice-utterance/1\",\"provider\":\"mock\",\"model\":\"m1\",\"language\":\"ja\",\"duration_ms\":500,\"pcm_sha256\":\"%064d\",\"text\":\"こんにちは世界\"}\\n' 0\n");
 
     // Mock TTS script writing a valid 16 kHz PCM16 WAV on stdout
     let tts_wav = build_pcm16_wav(16_000, &[10_000i16; 640]);
     let tts_wav_path = dir.path().join("tts-out.wav");
     fs::write(&tts_wav_path, &tts_wav).unwrap();
     let tts_script = dir.path().join("mock-tts.sh");
-    fs::write(&tts_script, format!("#!/bin/sh\ncat >/dev/null\ncat \"{}\"\n", tts_wav_path.display())).unwrap();
-    fs::set_permissions(&tts_script, fs::Permissions::from_mode(0o755)).unwrap();
+    program(&tts_script, &format!("#!/bin/sh\ncat >/dev/null\ncat \"{}\"\n", tts_wav_path.display()));
 
     let state = build_shared_state(ServerConfig {
         compartment: "acme".into(),
@@ -809,14 +810,12 @@ fn compartment_switch_auto_selects_configured_pack_and_advances_generation() {
 #[cfg(unix)]
 #[test]
 fn desk_failure_emits_recovery_snapshot_and_sanitizes_child_env() {
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::mpsc::sync_channel;
 
     let dir = tempfile::tempdir().unwrap();
     let env_dump = dir.path().join("env.txt");
     let desk_script = dir.path().join("fail-desk.sh");
-    fs::write(&desk_script, format!("#!/bin/sh\ncat >/dev/null\nenv > \"{}\"\necho 'desk error' >&2\nexit 1\n", env_dump.display())).unwrap();
-    fs::set_permissions(&desk_script, fs::Permissions::from_mode(0o755)).unwrap();
+    program(&desk_script, &format!("#!/bin/sh\ncat >/dev/null\nenv > \"{}\"\necho 'desk error' >&2\nexit 1\n", env_dump.display()));
 
     let state = build_shared_state(ServerConfig {
         compartment: "acme".into(),
@@ -865,19 +864,15 @@ fn parse_desk_reply_extracts_json_reply_and_report_and_handles_plain_text() {
 #[cfg(unix)]
 #[test]
 fn desk_json_output_is_parsed_cleanly_in_say_and_sent_to_tts() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     let tts_seen = dir.path().join("tts-input.txt");
     let desk_script = dir.path().join("mock-desk.sh");
-    fs::write(&desk_script, "#!/bin/sh\nprintf '{\"compartment\":\"acme\",\"reply\":\"調査を開始します\",\"report\":\"完了しました\"}\\n'\n").unwrap();
-    fs::set_permissions(&desk_script, fs::Permissions::from_mode(0o755)).unwrap();
+    program(&desk_script, "#!/bin/sh\nprintf '{\"compartment\":\"acme\",\"reply\":\"調査を開始します\",\"report\":\"完了しました\"}\\n'\n");
 
     let wav_path = dir.path().join("reply.wav");
     fs::write(&wav_path, build_pcm16_wav(16_000, &[8_000i16; 640])).unwrap();
     let tts_script = dir.path().join("mock-tts.sh");
-    fs::write(&tts_script, format!("#!/bin/sh\ncat > \"{}\"\ncat \"{}\"\n", tts_seen.display(), wav_path.display())).unwrap();
-    fs::set_permissions(&tts_script, fs::Permissions::from_mode(0o755)).unwrap();
+    program(&tts_script, &format!("#!/bin/sh\ncat > \"{}\"\ncat \"{}\"\n", tts_seen.display(), wav_path.display()));
 
     let state = build_shared_state(ServerConfig {
         compartment: "acme".into(),
@@ -1126,12 +1121,10 @@ fn builtin_renderers_and_optional_renderer_plugin_are_served_safely() {
 #[cfg(unix)]
 #[test]
 fn failed_compartment_switch_rolls_back_active_pack() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join(cpt_client::layout::ROOT_FILE), "").unwrap();
     let cpt_mock = dir.path().join("cpt");
-    fs::write(
+    program(
         &cpt_mock,
         r#"#!/bin/sh
 case "$1 $2" in
@@ -1143,9 +1136,7 @@ case "$1 $2" in
   *) exit 1 ;;
 esac
 "#,
-    )
-    .unwrap();
-    fs::set_permissions(&cpt_mock, fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let mut comp_packs = BTreeMap::new();
     comp_packs.insert("company-a".into(), "cpt-fox".into());
@@ -1225,13 +1216,11 @@ fn renderer_asset_requirements_enforce_vrm_model_and_video_reference() {
 #[cfg(unix)]
 #[test]
 fn concurrent_turn_guard_returns_429_for_say_and_voice() {
-    use std::os::unix::fs::PermissionsExt;
     use std::sync::atomic::Ordering;
 
     let dir = tempfile::tempdir().unwrap();
     let stt = dir.path().join("stt.sh");
-    fs::write(&stt, "#!/bin/sh\necho '{}'\n").unwrap();
-    fs::set_permissions(&stt, fs::Permissions::from_mode(0o755)).unwrap();
+    program(&stt, "#!/bin/sh\necho '{}'\n");
 
     let state = build_shared_state(ServerConfig {
         compartment: "acme".into(),
@@ -1268,8 +1257,6 @@ fn concurrent_turn_guard_returns_429_for_say_and_voice() {
 #[cfg(unix)]
 #[test]
 fn doctor_subcommand_checks_tree_settings_and_packs() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join(cpt_client::layout::ROOT_FILE), "").unwrap();
     let packs_dir = dir.path().join("packs");
@@ -1278,17 +1265,12 @@ fn doctor_subcommand_checks_tree_settings_and_packs() {
     let cpt_mock = dir.path().join("cpt");
     let mode_file = dir.path().join("mode.txt");
     fs::write(&mode_file, "ok").unwrap();
-    fs::write(
-        &cpt_mock,
-        format!(
+    program(&cpt_mock, &format!(
             "#!/bin/sh\nif [ \"$1\" = \"settings\" ] && [ \"$2\" = \"companion\" ]; then\n  mode=$(cat \"{}\")\n  if [ \"$mode\" = \"ok\" ]; then\n    printf '{{\"schema\":\"cpt.settings/1\",\"ext\":\"companion\",\"settings\":{{\"packs_dir\":\"{}\"}}}}\\n'\n  elif [ \"$mode\" = \"typo\" ]; then\n    printf '{{\"schema\":\"cpt.settings/1\",\"ext\":\"companion\",\"settings\":{{\"packs_dir\":\"{}\",\"default_pack\":\"nonexistent-pack\"}}}}\\n'\n  else\n    printf '{{\"schema\":\"cpt.settings/1\",\"ext\":\"companion\",\"settings\":{{\"packs_dir\":\"../relative-bad\"}}}}\\n'\n  fi\n  exit 0\nfi\nexit 1\n",
             mode_file.display(),
             packs_dir.display(),
             packs_dir.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&cpt_mock, fs::Permissions::from_mode(0o755)).unwrap();
+        ));
 
     let bin = env!("CARGO_BIN_EXE_cpt-companion");
     let out = Command::new(bin).args(["doctor", "--cpt", cpt_mock.to_str().unwrap(), "--root", dir.path().to_str().unwrap(), "--json"]).output().unwrap();
@@ -1348,26 +1330,18 @@ fn reload_packs_endpoint_picks_up_newly_added_pack_live() {
 #[cfg(unix)]
 #[test]
 fn live_say_refreshes_compartment_state_immediately_after_desk_creates_hold() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join(cpt_client::layout::ROOT_FILE), "").unwrap();
     let hold_flag = dir.path().join("hold-active.txt");
 
     let cpt_mock = dir.path().join("cpt");
-    fs::write(
-        &cpt_mock,
-        format!(
+    program(&cpt_mock, &format!(
             "#!/bin/sh\ncase \"$1 $2\" in\n  \"label show\") echo '{{\"schema\":\"cpt.labels/1\",\"items\":[{{\"compartment\":\"acme\"}}]}}' ;;\n  \"queue list\") echo '{{\"schema\":\"cpt.queue/1\",\"items\":[]}}' ;;\n  \"hold list\") if [ -f \"{}\" ]; then echo '{{\"schema\":\"cpt.holds/1\",\"items\":[{{\"scope\":\"compartment:acme\"}}]}}'; else echo '{{\"schema\":\"cpt.holds/1\",\"items\":[]}}'; fi ;;\n  \"work list\") echo '{{\"schema\":\"cpt.work-list/2\",\"items\":[]}}' ;;\n  \"sessions \") echo '{{\"schema\":\"cpt.sessions/1\",\"items\":[]}}' ;;\n  *) exit 1 ;;\nesac\n",
             hold_flag.display()
-        ),
-    )
-    .unwrap();
-    fs::set_permissions(&cpt_mock, fs::Permissions::from_mode(0o755)).unwrap();
+        ));
 
     let desk_mock = dir.path().join("desk");
-    fs::write(&desk_mock, format!("#!/bin/sh\ntouch \"{}\"\nprintf '{{\"reply\":\"保留に移行しました\"}}\\n'\n", hold_flag.display())).unwrap();
-    fs::set_permissions(&desk_mock, fs::Permissions::from_mode(0o755)).unwrap();
+    program(&desk_mock, &format!("#!/bin/sh\ntouch \"{}\"\nprintf '{{\"reply\":\"保留に移行しました\"}}\\n'\n", hold_flag.display()));
 
     let state = build_shared_state(ServerConfig {
         compartment: "acme".into(),

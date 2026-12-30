@@ -1,5 +1,6 @@
 use super::{Cpt, Result};
 use cpt_client::recording::{self, Span};
+use cpt_client::uses::{declared, Bounds, Called};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
@@ -207,27 +208,79 @@ impl Memo {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Transcribe {
-    command: String,
-    provider: String,
+struct TranscribeSettings {
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    provider: Option<String>,
     /// A `.txt` in the Voice folder: the meeting's hint for whisper (Voice `--prompt-file`).
     #[serde(default)]
     prompt_file: Option<String>,
 }
 
+struct Transcribe {
+    by: By,
+    prompt_file: Option<String>,
+}
+
+/// Who transcribes.
+enum By {
+    /// Whoever the person lets: `[cpt.uses.transcribe]` (and `expire-transcripts`).
+    Use,
+    /// Voice, as `[meeting_tick.transcribe]` names it (the older setting).
+    Voice { command: String, provider: String },
+}
+
+/// The uses the person declares in ext/playground.toml, and their contracts.
+const TRANSCRIBE: (&str, &str) = ("transcribe", "cpt.meeting-transcribe/1");
+const EXPIRE: (&str, &str) = ("expire-transcripts", "cpt.meeting-transcripts-expire/1");
+
 impl Transcribe {
-    /// Have Voice transcribe the segments of `event` that closed since the last tick (it keeps
-    /// what it did, so each is transcribed once). Asked only for evidence cpt authorizes, of
+    /// Whether the tick transcribes, and by whom. `declared`: the person wrote
+    /// `[cpt.uses.transcribe]`; with Voice's command too, nobody can say which is meant.
+    fn read(settings: Option<&Value>, declared: bool) -> Result<Option<Transcribe>> {
+        let Some(value) = settings else {
+            return Ok(declared.then_some(Transcribe { by: By::Use, prompt_file: None }));
+        };
+        let TranscribeSettings { command, provider, prompt_file } = serde_json::from_value(value.clone())?;
+        let by = match (command, provider, declared) {
+            (None, None, true) => By::Use,
+            (Some(command), Some(provider), false) => {
+                Cpt::path_setting(value, "command")?;
+                By::Voice { command, provider }
+            }
+            (_, _, true) => {
+                return Err("ext/playground.toml has both [cpt.uses.transcribe] and a command or provider in [meeting_tick.transcribe]: remove those two".into())
+            }
+            (_, _, false) => return Err("[meeting_tick.transcribe] needs command and provider, or [cpt.uses.transcribe]".into()),
+        };
+        Ok(Some(Transcribe { by, prompt_file }))
+    }
+
+    /// Have the segments of `event` that closed since the last tick transcribed (what was done
+    /// is kept, so each is transcribed once). Asked only for evidence cpt authorizes, of
     /// this occurrence; once the meeting is over and all of it is transcribed, the receipt in
-    /// the compartment's Store says so and Voice is not asked again.
+    /// the compartment's Store says so and nobody is asked again.
     fn run(&self, exe: &str, client: &Cpt, event: &Event) -> Value {
         self.progress(exe, client, event).unwrap_or_else(|error| json!({"status":"not-transcribed","error":error.to_string()}))
     }
 
-    /// Have Voice remove the transcripts older than `days` from its folder.
-    fn expire(&self, exe: &str, days: u64) -> Result<Value> {
+    /// Have the transcripts older than `days` removed from the folder of the recordings, that
+    /// of `client`.
+    fn expire(&self, exe: &str, client: &Cpt, days: u64) -> Result<Value> {
+        let By::Voice { command, .. } = &self.by else {
+            let compartment = compartment_of(client)?;
+            let bounds = Bounds { within: Duration::from_secs(60), answer: 1024 * 1024 };
+            return match client.uses("playground", EXPIRE.0, &compartment).call(EXPIRE.1, &json!({ "keep_days": days }), &bounds)? {
+                Called::Answer(answer) => Ok(answer),
+                // Never quiet: the person set keep_days, and the transcripts stay.
+                Called::Without(why) => {
+                    Err(format!("{why}: transcripts older than keep_days stay until [cpt.uses.{}] of ext/playground.toml is there", EXPIRE.0).into())
+                }
+            };
+        };
         let days = days.to_string();
-        let mut command = tokio::process::Command::new(&self.command);
+        let mut command = tokio::process::Command::new(command);
         command.args(["--settings", exe, "transcripts-expire", &days]);
         Ok(serde_json::from_slice(&read_worker(command, Duration::from_secs(60), 1024 * 1024)?)?)
     }
@@ -246,17 +299,38 @@ impl Transcribe {
                 json!({"status":"transcript-expired","note":"it was transcribed, and its files have since been removed from Voice's folder (keep_days)"})
             });
         }
-        let (start, end) = (span.start.to_string(), span.end.to_string());
-        let mut args = vec!["--settings", exe, "transcribe-progress", &event.id, &self.provider];
-        if let Some(file) = &self.prompt_file {
-            args.extend(["--prompt-file", file]);
-        }
-        args.extend(["--window", &start, &end]);
-        let mut command = tokio::process::Command::new(&self.command);
-        command.args(args).current_dir(evidence.folder()?);
-        let out: Value = serde_json::from_slice(&read_worker(command, Duration::from_secs(900), 1024 * 1024)?)?;
-        if out["schema"] != "cpt.meeting-transcript-progress/1" || out["event"] != event.id {
-            return Err("Voice did not confirm the transcript".into());
+        let bounds = Bounds { within: Duration::from_secs(900), answer: 1024 * 1024 };
+        let out = match &self.by {
+            By::Use => {
+                let mut request = json!({ "event": event.id, "start_unix": span.start, "end_unix": span.end });
+                if let Some(hint) = &self.prompt_file {
+                    request["hint"] = json!(hint);
+                }
+                match client.uses("playground", TRANSCRIBE.0, compartment).call(TRANSCRIBE.1, &request, &bounds)? {
+                    Called::Answer(answer) if answer["start_unix"] == span.start => answer,
+                    Called::Answer(_) => return Err("the transcript returned is of another occurrence".into()),
+                    Called::Without(why) if why.quiet => return Ok(json!({ "status": "no-provider", "error": why.to_string() })),
+                    Called::Without(why) => return Err(why.to_string().into()),
+                }
+            }
+            By::Voice { command, provider } => {
+                let (start, end) = (span.start.to_string(), span.end.to_string());
+                let mut args = vec!["--settings", exe, "transcribe-progress", &event.id, provider];
+                if let Some(file) = &self.prompt_file {
+                    args.extend(["--prompt-file", file]);
+                }
+                args.extend(["--window", &start, &end]);
+                let mut command = tokio::process::Command::new(command);
+                command.args(args).current_dir(evidence.folder()?);
+                let out: Value = serde_json::from_slice(&read_worker(command, bounds.within, bounds.answer)?)?;
+                if out["schema"] != "cpt.meeting-transcript-progress/1" {
+                    return Err("Voice did not confirm the transcript".into());
+                }
+                out
+            }
+        };
+        if out["event"] != event.id {
+            return Err("the transcript returned is of another meeting".into());
         }
         if out["complete"] == true {
             let receipt = json!({"status":"transcribed","files":out["files"]});
@@ -266,6 +340,12 @@ impl Transcribe {
         }
         Ok(out)
     }
+}
+
+/// The compartment of the folder `client` runs in.
+fn compartment_of(client: &Cpt) -> Result<String> {
+    let place = client.call_bounded(&["which", "."], "cpt.which/1", 1024 * 1024)?.value;
+    Ok(place["compartment"].as_str().ok_or("the folder of the recordings is in no compartment")?.to_owned())
 }
 
 /// Whether the transcript files a receipt names (`{<lang>: {raw, clean, ...}}`, names in
@@ -363,7 +443,9 @@ fn next_starts(events: &[Event]) -> Vec<Option<i64>> {
 use crate::compartments::{check_aligned_folders, resolve_media_slice};
 
 pub(super) fn run(exe: &str, cpt: &Cpt, compartment: Option<&str>, live: bool) -> Result<Value> {
-    let playground = cpt.extension_settings("playground")?;
+    let mut registered = cpt.extension("playground")?;
+    let uses = declared(&registered, TRANSCRIBE.0);
+    let playground = registered["settings"].take();
     let media_raw = cpt.extension_settings("media")?;
     if let Some(comps) = playground.get("compartments").and_then(Value::as_object) {
         if let Some(comp) = compartment {
@@ -371,7 +453,7 @@ pub(super) fn run(exe: &str, cpt: &Cpt, compartment: Option<&str>, live: bool) -
             let tick = &slice["meeting_tick"];
             let media = resolve_media_slice(&media_raw, comp)?;
             check_aligned_folders(slice, &media, comp)?;
-            return run_one(exe, cpt, tick, &media, Some(comp), live);
+            return run_one(exe, cpt, tick, &media, uses, live);
         }
         let mut all_items = Vec::new();
         let mut per_comp = serde_json::Map::new();
@@ -384,7 +466,7 @@ pub(super) fn run(exe: &str, cpt: &Cpt, compartment: Option<&str>, live: bool) -
             }
             let media = resolve_media_slice(&media_raw, comp)?;
             check_aligned_folders(slice, &media, comp)?;
-            let mut report = run_one(exe, cpt, &slice["meeting_tick"], &media, Some(comp), live)?;
+            let mut report = run_one(exe, cpt, &slice["meeting_tick"], &media, uses, live)?;
             let count = report["items"].as_array().map_or(0, Vec::len);
             if let Some(arr) = report["items"].as_array_mut() {
                 for item in arr {
@@ -413,10 +495,10 @@ pub(super) fn run(exe: &str, cpt: &Cpt, compartment: Option<&str>, live: bool) -
     } else {
         media_raw
     };
-    run_one(exe, cpt, &playground["meeting_tick"], &media, compartment, live)
+    run_one(exe, cpt, &playground["meeting_tick"], &media, uses, live)
 }
 
-fn run_one(exe: &str, cpt: &Cpt, tick: &Value, settings: &Value, _compartment: Option<&str>, live: bool) -> Result<Value> {
+fn run_one(exe: &str, cpt: &Cpt, tick: &Value, settings: &Value, uses: bool, live: bool) -> Result<Value> {
     let camera_enabled =
         tick.get("camera").and_then(|c| c.get("enabled")).and_then(Value::as_bool).unwrap_or(false) && settings.get("camera_snapshot").is_some();
     let memo = tick
@@ -426,13 +508,7 @@ fn run_one(exe: &str, cpt: &Cpt, tick: &Value, settings: &Value, _compartment: O
             Ok::<_, Box<dyn std::error::Error>>(serde_json::from_value::<Memo>(value.clone())?)
         })
         .transpose()?;
-    let transcribe = tick
-        .get("transcribe")
-        .map(|value| {
-            Cpt::path_setting(value, "command")?;
-            Ok::<_, Box<dyn std::error::Error>>(serde_json::from_value::<Transcribe>(value.clone())?)
-        })
-        .transpose()?;
+    let transcribe = Transcribe::read(tick.get("transcribe"), uses)?;
     // Something to do once a meeting is over: its memo, or the rest of its transcript.
     let after = memo.is_some() || transcribe.is_some();
     let ended_status = ended_status(memo.is_some());
@@ -443,6 +519,10 @@ fn run_one(exe: &str, cpt: &Cpt, tick: &Value, settings: &Value, _compartment: O
         .ok_or("max_snapshot_age_seconds must be between 1 and 3600")?;
     let folder = Cpt::path_setting(settings, "folder")?;
     let client = cpt.clone().in_dir(folder);
+    // A use the person requires and cannot be had stops the tick before anything is recorded.
+    if transcribe.as_ref().is_some_and(|t| matches!(t.by, By::Use)) {
+        client.uses("playground", TRANSCRIBE.0, &compartment_of(&client)?).missing()?;
+    }
     let no_grants = Vec::new();
     let grants = match settings.get("grants") {
         Some(grants) => grants.as_array().ok_or("meeting audio grants must be a list")?,
@@ -675,7 +755,7 @@ fn run_one(exe: &str, cpt: &Cpt, tick: &Value, settings: &Value, _compartment: O
             Err(error) => json!({"status":"not-expired","error":error.to_string()}),
         };
         if let Some(t) = &transcribe {
-            tick_report["transcripts_expired"] = t.expire(exe, days).unwrap_or_else(|error| json!({"status":"not-expired","error":error.to_string()}));
+            tick_report["transcripts_expired"] = t.expire(exe, &client, days).unwrap_or_else(|error| json!({"status":"not-expired","error":error.to_string()}));
         }
     }
     Ok(tick_report)
@@ -696,6 +776,27 @@ mod tests {
     fn item(id: &str, refs: &[&str], state: &str, start: i64) -> Value {
         json!({"id": id, "kind": "event", "all_day": false, "refs": refs, "state": state,
             "start_unix": start, "end_unix": start + 3600})
+    }
+
+    #[test]
+    fn who_transcribes_is_said_in_one_place() {
+        let command = if cfg!(windows) { "C:\\v" } else { "/v" };
+        let voice = json!({ "command": command, "provider": "local", "prompt_file": "x.txt" });
+        assert!(Transcribe::read(None, false).unwrap().is_none());
+        assert!(matches!(Transcribe::read(None, true).unwrap().unwrap().by, By::Use));
+        assert!(matches!(Transcribe::read(Some(&voice), false).unwrap().unwrap().by, By::Voice { .. }));
+        let hint = Transcribe::read(Some(&json!({ "prompt_file": "x.txt" })), true).unwrap().unwrap();
+        assert!(matches!(hint.by, By::Use) && hint.prompt_file.as_deref() == Some("x.txt"));
+        for (settings, declared) in [
+            (voice.clone(), true),
+            (json!({ "provider": "local" }), true),
+            (json!({ "prompt_file": "x.txt" }), false),
+            (json!({ "command": command }), false),
+            (json!({ "command": "v", "provider": "local" }), false),
+            (json!({ "other": 1 }), true),
+        ] {
+            assert!(Transcribe::read(Some(&settings), declared).is_err(), "{settings} {declared}");
+        }
     }
 
     #[test]

@@ -141,6 +141,8 @@ jobs:
           python3 -B -m unittest discover -s tests/kit_cli/meeting-minutes -v
           cargo build --locked -p cpt-meeting
           python3 -B eval/solo-business-pilot.py target/debug
+          cargo build --locked -p cpt-voice -p cpt-playground --bins
+          python3 -B eval/capability-use-pilot.py target/debug
           python3 -B -m unittest eval/test_desk_pilot.py
 
       - name: Test connector and business-kit Python programs

@@ -738,6 +738,12 @@ impl Cpt {
     /// The program `ext`'s settings, as the person wrote them in `<config>/ext/<ext>.toml`,
     /// for an operator process with an absolute cpt: checked to be `ext`'s and a table.
     pub fn extension_settings(&self, ext: &str) -> Result<Value, Error> {
+        Ok(self.extension(ext)?["settings"].take())
+    }
+
+    /// The whole `cpt.settings/1` answer of [`Cpt::extension_settings`], with the `uses` the
+    /// person declared ([`uses::declared`]).
+    pub fn extension(&self, ext: &str) -> Result<Value, Error> {
         if !self.exe.is_absolute() {
             return Err(err("usage", "CPT executable must be an absolute path"));
         }
@@ -748,7 +754,7 @@ impl Cpt {
         if answer["ext"] != ext || !answer["settings"].is_object() {
             return Err(err("protocol", "settings response does not match the extension"));
         }
-        Ok(answer["settings"].clone())
+        Ok(answer)
     }
 
     /// Read an absolute path setting required by a command.

@@ -174,7 +174,7 @@ match cpt.uses("meeting", "transcribe", compartment).call(CONTRACT, &request, &b
 - 版は名前の一部で、完全一致だけです。`/1` と `/2` を両方提供できるので、移行のあいだは並べて宣言します。
 - 要求と答えには、必ずコンパートメントを入れます。使う側は、答えのコンパートメントが頼んだものと同じかを確かめます。
 
-最初の約束 `cpt.meeting-transcribe/1` の要求の案：
+最初の約束 `cpt.meeting-transcribe/1` の要求：
 
 ```json
 {"schema":"cpt.meeting-transcribe/1","compartment":"company-a","event":"standup-1203","start_unix":1764723600,"end_unix":1764727200,"hint":"standup.txt"}
@@ -254,15 +254,17 @@ why = "本人の訂正を旗にする（correction-flags）"
 
 ## Voice での移行
 
-最初は `transcribe-progress` だけを移します。Playground と `cpt-meeting` が同じことを頼んでいて、引数の組み立てと答えの検査が2か所にあるためです。移すと、この重複が無くなります。
+最初は `transcribe-progress` と、それが書いたファイルを片付ける `transcripts-expire` を移します。片付けは別の約束 `cpt.meeting-transcripts-expire/1` です。文字起こしだけを移すと、Playground に Voice のパスが残るためです。Playground と `cpt-meeting` が同じことを頼んでいて、引数の組み立てと答えの検査が2か所にあるためです。移すと、この重複が無くなります。
 
 今の設定は使えるままにします。
 
 | `ext/meeting.toml` | 動き |
 |---|---|
-| 今の `[voice]` だけ | 今までどおり。`cpt ext check` が移し方を示す |
+| 今の `[voice]` だけ | 今までどおり。移し方は[変更記録](changes/meeting-transcribe-use.md)にある |
 | `[cpt.uses.transcribe]` だけ | 新しい道 |
 | 両方 | エラー。どちらを使うか推測しない |
+
+Playground の `[meeting_tick.transcribe]` の `command`・`provider` も同じです。`cpt ext check` は移し方を示しません。どの設定が何の用途に当たるかは業務の知識で、コアは知らないためです。
 
 1つだけ、新しい設定から戻れなくなる向きがあります。`[cpt]` は知らない項目を断るので、`provides`・`uses` を書いたファイルは**古い cpt では読めません**。cpt を先に更新し、戻すときは項目を消します。変更記録とエラーにそう書きます。
 
@@ -272,7 +274,7 @@ why = "本人の訂正を旗にする（correction-flags）"
 |---|---|---|
 | 1. 突き合わせ（**実装済み**） | 宣言、`cpt.ext-resolve/1`、`cpt ext resolve`・`check`、案の検査 | 下のモデルが通り、7つの `state` を実バイナリで1つずつ試す |
 | 2. 呼び出し（**実装済み**） | `cpt_client` の `uses(…).call`、適合テスト用の小さな提供プログラム | 差し替え、時間切れ、大きすぎる答え、違う `schema` を断る |
-| 3. Voice | `cpt-voice … provide`、`cpt.meeting-transcribe/1`、`cpt-meeting` と Playground の移行 | 2つの使う側が同じ関数を呼び、`ext/voice.toml` の1か所を直すだけで両方の相手が替わる |
+| 3. Voice（**実装済み**） | `cpt-voice … provide`、`cpt.meeting-transcribe/1`、`cpt.meeting-transcripts-expire/1`、`cpt-meeting` と Playground の移行 | 2つの使う側が同じ関数を呼び、`ext/voice.toml` の1か所を直すだけで両方の相手が替わる |
 | 4. 広げる | `transcribe-utterance`（Console・Companion）、Knowledge の `resolve`（Workflow・Voice）、キットの `[uses]`（`cpt.kit/3`）、提供者の順番、その場での選択（`choices`） | 3で使いにくい所が無かったときだけ進む |
 
 段階1のモデル（[capability_use.py](formal/boundaries/capability_use.py)）で確かめたこと。最後の1つは呼び出しの性質なので、段階2の [capability_call.py](formal/projects/capability_call.py) で確かめました：

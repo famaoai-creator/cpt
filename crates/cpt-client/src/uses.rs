@@ -43,6 +43,13 @@ pub struct Bounds {
     pub answer: u64,
 }
 
+/// Whether the person declared use `name` in the registration `settings` answers for (a
+/// `cpt.settings/1`; a cpt that knows no uses names none): for a program that still takes an
+/// older setting for the same thing, and refuses both at once.
+pub fn declared(settings: &Value, name: &str) -> bool {
+    settings["uses"].as_array().is_some_and(|uses| uses.iter().any(|u| u == name))
+}
+
 /// One use, in one compartment ([`Cpt::uses`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Uses<'a> {

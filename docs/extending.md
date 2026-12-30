@@ -363,7 +363,8 @@ match cpt.uses("meeting", "transcribe", compartment).call("cpt.meeting-transcrib
 - 渡す環境変数は、基本のもの（`PATH`、`HOME` など）と cpt のフォルダーだけです。セッションや Console の許可は渡しません。
 - `required` の用途が使えないときは、種類 `unavailable` のエラーです。仕事を始める前に確かめるには `missing()` を使います。
 - 相手が動いたあとの失敗はエラーです。要求を渡し済みなので、別の相手では試しません。
-- **まだ無いもの**：これを使うプログラム。Voice と会議の移行は次の段階です。
+- `cpt settings <名前>` の答えの `uses` に、宣言した用途の名前が並びます。同じことを指す古い設定も読むプログラムは、`cpt_client::uses::declared` で確かめ、両方あればエラーにします。
+- 今あるもの：Voice が `cpt.meeting-transcribe/1` と `cpt.meeting-transcripts-expire/1` を提供し（[projects/voice](../projects/voice/README.md)）、`cpt-meeting` と Playground の `meeting-tick` が使います。
 
 ### 状態（`cpt store`、`cpt.store/1`）
 
