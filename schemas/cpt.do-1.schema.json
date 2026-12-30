@@ -177,6 +177,8 @@
     "llm": {
       "type": "string"
     },
+    "pin_llm": {"type":"boolean"},
+    "adopt_llms": {"type": "array", "items": {"type": "string"}},
     "llms": {
       "type": "array",
       "items": {

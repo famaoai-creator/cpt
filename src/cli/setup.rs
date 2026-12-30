@@ -1,4 +1,4 @@
-//! `cpt ext`, `cpt engines`, `cpt connections`, `cpt llms`, `cpt label`, `cpt console`, `cpt cost` and `cpt close`: what the operator sets up and looks at.
+//! `cpt ext`, `cpt engines`, `cpt connections`, `cpt label`, `cpt console`, `cpt cost` and `cpt close`: what the operator sets up and looks at.
 
 use crate::*;
 
@@ -255,51 +255,6 @@ pub(crate) fn connections_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>)
             let v: serde_json::Value = serde_json::from_str(&input).map_err(|e| format!("cpt connections check reads {{\"text\": ...}}: {e}"))?;
             let r = cpt::connect::Connections::parse(v["text"].as_str().unwrap_or_default());
             print_json("cpt.connections-check/1", &json!({ "ok": r.is_ok(), "error": r.err() }));
-            Ok(ExitCode::SUCCESS)
-        }
-        _ => Err(usage_of(&a)),
-    }
-}
-
-/// `cpt llms ...`.
-pub(crate) fn llms_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Result<ExitCode, CptError> {
-    // As `run` holds them, so the arms read as they did there.
-    #[allow(unused_variables)]
-    let (a, cwd, env_session): (Vec<&str>, PathBuf, Option<String>) = (a.to_vec(), cwd.to_path_buf(), env_session.map(str::to_owned));
-    match a.as_slice() {
-        ["llms"] => {
-            let home = cpt_client::env::home().ok_or("HOME is not set")?;
-            let config = config_folder()?;
-            let defined = cpt::connect::Connections::load(&config)?;
-            for error in cpt::adapter::inventory(Some(&config)).errors {
-                cpt::diag::Diag::new("cpt llms").warn("llms.adapter", &error);
-            }
-            let found = cpt::detect::detect(&home);
-            let mut missing = String::new();
-            let rows: Vec<_> = found
-                .iter()
-                .map(|f| {
-                    let known = f.allow_name.as_deref().is_some_and(|n| defined.kind(n).is_some());
-                    if let (false, Some(c)) = (known, &f.connection) {
-                        missing.push_str(c);
-                        missing.push('\n');
-                    }
-                    let has_adapter = cpt::adapter::by_name(&f.name).is_some();
-                    let generation: Vec<_> =
-                        ["image", "video"].into_iter().filter(|kind| cpt::adapter::by_name(&f.name).is_some_and(|a| a.media_job(kind).is_some())).collect();
-                    if !f.advertised_generation.is_empty() {
-                        json!({ "found": f, "defined_in_connections": known, "generation": f.advertised_generation, "generation_source": "model-list" })
-                    } else if has_adapter {
-                        json!({ "found": f, "defined_in_connections": known, "generation": generation, "generation_source": "adapter" })
-                    } else {
-                        json!({ "found": f, "defined_in_connections": known, "generation": generation })
-                    }
-                })
-                .collect();
-            print_json("cpt.llms/1", &json!(rows));
-            if !missing.is_empty() {
-                super::connectors::missing_note(&config, &missing);
-            }
             Ok(ExitCode::SUCCESS)
         }
         _ => Err(usage_of(&a)),

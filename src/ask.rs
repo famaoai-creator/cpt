@@ -756,6 +756,17 @@ pub fn agent_for(
     llm: Option<&str>,
     role: Option<&str>,
 ) -> Result<(String, std::sync::Arc<dyn crate::adapter::Adapter>), crate::CptError> {
+    agent_for_request(cwd, config, llm, role, None, None)
+}
+
+pub fn agent_for_request(
+    cwd: &Path,
+    config: &Path,
+    llm: Option<&str>,
+    role: Option<&str>,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(String, crate::adapter::Handle), crate::CptError> {
     // The agent that runs the LLM: from the label's allow list and connections.toml.
     let connections = crate::connect::Connections::load(config)?;
     let here = crate::locate::locate(cwd, cwd)?;
@@ -767,6 +778,25 @@ pub fn agent_for(
         Some(r) => Some(label.role(label.launch_role_name(r)?)?.clone()),
         None => None,
     };
+    if label.llms.selection == crate::label::Selection::Auto && llm.is_none() {
+        let exe = exe()?;
+        let selected = crate::run::select(
+            &allowed,
+            crate::run::Criteria {
+                compartment: &label.compartment,
+                config_dir: config,
+                exe: Some(&exe),
+                role_name: role,
+                role: by_role.as_ref(),
+                llm,
+                model,
+                effort,
+                auto: true,
+                ask: true,
+            },
+        )?;
+        return Ok((selected.name, selected.adapter));
+    }
     let chosen = allowed
         .iter()
         .find(|(n, k)| matches!(k, crate::connect::Kind::Llm { .. }) && llm.is_none_or(|w| w == n) && by_role.as_ref().is_none_or(|r| r.allows(n, true)))
@@ -796,6 +826,8 @@ pub fn agent_for(
 /// Hands tasks to agents through `cpt ask`: what `cpt work run`, the classifier and a
 /// directing session's `delegate` use.
 pub struct Launcher {
+    /// A destination already shown by the setup plan. Role checks still apply.
+    pub planned_llm: Option<String>,
     pub config: Option<PathBuf>,
     pub state: Option<PathBuf>,
     /// Set for a member started by a directing session.
@@ -815,7 +847,7 @@ impl Launcher {
         let mut h = crate::work::Handed { role: role.to_owned(), ..Default::default() };
         let mut go = || -> Result<(Asked, Option<cpt_adapter::UsageLimit>), String> {
             let config = self.config.as_deref().ok_or("cpt's config folder is not set (HOME)")?;
-            let (name, adapter) = agent_for(dir, config, None, Some(role))?;
+            let (name, adapter) = agent_for(dir, config, self.planned_llm.as_deref(), Some(role))?;
             let exe = exe()?;
             let asked = ask_streaming(
                 &Request {

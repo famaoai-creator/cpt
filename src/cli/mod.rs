@@ -37,6 +37,8 @@ mod knowledge;
 pub(crate) use knowledge::*;
 mod start;
 pub(crate) use start::*;
+mod llms;
+pub(crate) use llms::llms_cmd;
 mod setup;
 pub(crate) use setup::*;
 mod status;

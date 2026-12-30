@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.llm-adoption/1",
+  "title": "Compartment LLM adoption preview or result",
+  "x-owner": "core",
+  "type": "object",
+  "required": ["schema", "compartment", "policy", "add", "skipped", "plan_sha256", "changed", "applied"],
+  "properties": {
+    "schema": {"const": "cpt.llm-adoption/1"},
+    "compartment": {"type": "string"},
+    "policy": {
+      "type": "object",
+      "required": ["discovery", "adoption", "selection", "names"],
+      "properties": {
+        "discovery": {"const": "auto"},
+        "adoption": {"enum": ["manual", "all-eligible", "local-only"]},
+        "selection": {"enum": ["first", "auto"]},
+        "names": {"type": ["array", "null"], "items": {"type": "string"}}
+      }
+    },
+    "add": {"type": "array", "items": {"type": "string"}},
+    "skipped": {"type": "array", "items": {
+      "type": "array", "minItems": 2, "maxItems": 2,
+      "prefixItems": [{"type": "string"}, {"type": "string"}]
+    }},
+    "plan_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "changed": {"type": "boolean"},
+    "applied": {"type": "boolean"}
+  }
+}

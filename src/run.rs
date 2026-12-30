@@ -284,6 +284,114 @@ pub fn inherited_prefixes(config: Option<&Path>) -> Vec<String> {
 }
 pub const AGENT_HOME_ENV: &str = "CPT_AGENT_HOME";
 
+pub(crate) struct Criteria<'a> {
+    pub compartment: &'a crate::label::CompartmentId,
+    pub config_dir: &'a Path,
+    pub exe: Option<&'a Path>,
+    pub role_name: Option<&'a str>,
+    pub role: Option<&'a crate::label::Role>,
+    pub llm: Option<&'a str>,
+    pub model: Option<&'a str>,
+    pub effort: Option<&'a str>,
+    pub auto: bool,
+    pub ask: bool,
+}
+
+pub(crate) struct Selected {
+    pub name: String,
+    kind: Kind,
+    pub adapter: crate::adapter::Handle,
+    described: crate::adapter::Describe,
+    model: Option<String>,
+    effort: Option<String>,
+    skipped: Vec<String>,
+}
+
+pub(crate) fn select(allowed: &[(String, Kind)], i: Criteria<'_>) -> Result<Selected, crate::CptError> {
+    let me = i.compartment;
+    let llms: Vec<&(String, Kind)> = allowed.iter().filter(|(n, k)| matches!(k, Kind::Llm { .. }) && i.role.is_none_or(|r| r.allows(n, true))).collect();
+    let first = match i.llm {
+        Some(want) => llms.iter().find(|(n, _)| n == want).ok_or_else(|| {
+            let names: Vec<&str> = llms.iter().map(|(n, _)| n.as_str()).collect();
+            let as_role = i.role_name.map(|r| format!(" as the role '{r}'")).unwrap_or_default();
+            crate::CptError::refused(format!("compartment '{me}' does not allow the LLM '{want}'{as_role} (it allows: {})", names.join(", ")))
+        })?,
+        None => llms.first().ok_or_else(|| {
+            crate::CptError::refused(format!(
+                "compartment '{me}' allows no LLM: add '{}' (this compartment's own sign-in) or an llm connection to allow",
+                cpt_adapter::builtin::DEFAULT
+            ))
+        })?,
+    };
+    let defaults = i.role;
+    let tier = defaults.and_then(|r| r.model_tier.as_deref()).filter(|_| i.model.is_none());
+    let minimum = defaults.and_then(|r| r.min_context);
+    let limits = if tier.is_some() || minimum.is_some() { crate::context::Limits::load(Some(i.config_dir))? } else { Default::default() };
+    let auto = i.llm.is_none() && i.auto;
+    let compatible = |(llm_name, kind): &(String, Kind)| -> Result<_, crate::CptError> {
+        let Kind::Llm { choice, .. } = kind else { unreachable!("filtered") };
+        let adapter = crate::adapter::resolve(kind, i.config_dir)?;
+        if i.ask && adapter.ask(None).is_none() {
+            return Err(format!("cpt ask does not drive {} yet; use cpt run --llm {} -- <its own arguments>", adapter.describe().display, llm_name).into());
+        }
+        if auto {
+            crate::adapter::program_to_run(&*adapter, i.exe)?;
+        }
+        let described = adapter.describe();
+        let resolved = tier.map(|t| limits.for_tier(&described, choice, t, minimum)).transpose().map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
+        let (model, mut effort) = choice
+            .pick(i.model.or_else(|| defaults?.model.as_deref()).or(resolved.as_deref()), i.effort.or_else(|| defaults?.effort.as_deref()))
+            .map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
+        if let Some(min) = minimum {
+            if model.as_deref().and_then(|m| limits.window_for(&described, m)).is_none_or(|n| n < min) {
+                return Err(format!("the LLM '{llm_name}' needs a known context window of at least {min} tokens for this role").into());
+            }
+        }
+        if defaults.is_some_and(|r| r.subagents == Some(false)) && !described.can_disable_subagents {
+            return Err(format!("{} cannot guarantee subagents = false", described.display).into());
+        }
+        if effort.is_none() && !described.explicit_effort_only {
+            effort = defaults.and_then(|r| r.reasoning.clone()).filter(|hint| described.efforts.contains(hint));
+        }
+        if let Some(e) = &effort {
+            if described.efforts.is_empty() {
+                return Err(format!("{} takes no effort", described.display).into());
+            }
+            if !described.efforts.contains(e) {
+                return Err(format!("{} takes the efforts {}, not '{e}'", described.display, described.efforts.join(", ")).into());
+            }
+        }
+        if let Some(m) = &model {
+            let ok = !m.is_empty() && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:/@[]".contains(c));
+            if !ok {
+                return Err(format!("'{m}' is no model name").into());
+            }
+        }
+        Ok((adapter, described, model, effort))
+    };
+    // Try only static capability checks, before any launch or disclosure.
+    let mut chosen = *first;
+    let mut result = compatible(chosen);
+    let mut skipped = Vec::new();
+    if auto {
+        for candidate in llms.iter().skip(1) {
+            let Err(error) = &result else { break };
+            skipped.push(format!("{}: {error}", chosen.0));
+            chosen = candidate;
+            result = compatible(chosen);
+        }
+    }
+    let (adapter, described, model, effort) = result.map_err(|error| {
+        if skipped.is_empty() {
+            error
+        } else {
+            crate::CptError::refused(format!("no compatible LLM ({}; {}: {error})", skipped.join("; "), chosen.0))
+        }
+    })?;
+    let (llm_name, kind) = chosen.clone();
+    Ok(Selected { name: llm_name, kind, adapter, described, model, effort, skipped })
+}
+
 /// Plan a session for the compartment that contains `cwd`.
 pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     let (cwd, cpt_exe, home, today) = (i.cwd, i.cpt_exe, i.home, i.today);
@@ -312,57 +420,23 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
     if let Some(r) = &role {
         allowed.retain(|(n, k)| r.allows(n, matches!(k, Kind::Llm { .. })));
     }
-    let llms: Vec<&(String, Kind)> = allowed.iter().filter(|(_, k)| matches!(k, Kind::Llm { .. })).collect();
-    let chosen = match i.llm {
-        Some(want) => llms.iter().find(|(n, _)| n == want).ok_or_else(|| {
-            let names: Vec<&str> = llms.iter().map(|(n, _)| n.as_str()).collect();
-            let as_role = i.role.map(|r| format!(" as the role '{r}'")).unwrap_or_default();
-            crate::CptError::refused(format!("compartment '{me}' does not allow the LLM '{want}'{as_role} (it allows: {})", names.join(", ")))
-        })?,
-        None => llms.first().ok_or_else(|| {
-            crate::CptError::refused(format!(
-                "compartment '{me}' allows no LLM: add '{}' (this compartment's own sign-in) or an llm connection to allow",
-                cpt_adapter::builtin::DEFAULT
-            ))
-        })?,
-    };
-    let (llm_name, kind) = (*chosen).clone();
-    let Kind::Llm { agent, env: llm_env, settings: llm_settings, choice, contract, .. } = kind.clone() else { unreachable!("filtered") };
-    let adapter = crate::adapter::resolve(&kind, i.config_dir)?;
-    let described = adapter.describe();
-    let defaults = role.as_ref();
-    let tier = defaults.and_then(|r| r.model_tier.as_deref()).filter(|_| i.model.is_none());
-    let minimum = defaults.and_then(|r| r.min_context);
-    let limits = if tier.is_some() || minimum.is_some() { crate::context::Limits::load(Some(i.config_dir))? } else { Default::default() };
-    let resolved = tier.map(|t| limits.for_tier(&described, &choice, t, minimum)).transpose().map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
-    let (model, mut effort) = choice
-        .pick(i.model.or_else(|| defaults?.model.as_deref()).or(resolved.as_deref()), i.effort.or_else(|| defaults?.effort.as_deref()))
-        .map_err(|e| format!("the LLM '{llm_name}': {e}"))?;
-    if let Some(min) = minimum {
-        if model.as_deref().and_then(|m| limits.window_for(&described, m)).is_none_or(|n| n < min) {
-            return Err(format!("the LLM '{llm_name}' needs a known context window of at least {min} tokens for this role").into());
-        }
-    }
-    if defaults.is_some_and(|r| r.subagents == Some(false)) && !described.can_disable_subagents {
-        return Err(format!("{} cannot guarantee subagents = false", described.display).into());
-    }
-    if effort.is_none() && !described.explicit_effort_only {
-        effort = defaults.and_then(|r| r.reasoning.clone()).filter(|hint| described.efforts.contains(hint));
-    }
-    if let Some(e) = &effort {
-        if described.efforts.is_empty() {
-            return Err(format!("{} takes no effort", described.display).into());
-        }
-        if !described.efforts.contains(e) {
-            return Err(format!("{} takes the efforts {}, not '{e}'", described.display, described.efforts.join(", ")).into());
-        }
-    }
-    if let Some(m) = &model {
-        let ok = !m.is_empty() && !m.starts_with('-') && m.chars().all(|c| c.is_ascii_alphanumeric() || "-_.:/@[]".contains(c));
-        if !ok {
-            return Err(format!("'{m}' is no model name").into());
-        }
-    }
+    let tier = role.as_ref().and_then(|r| r.model_tier.as_deref()).filter(|_| i.model.is_none());
+    let Selected { name: llm_name, kind, adapter, described, model, effort, skipped } = select(
+        &allowed,
+        Criteria {
+            compartment: &me,
+            config_dir: i.config_dir,
+            exe: Some(cpt_exe),
+            role_name: i.role,
+            role: role.as_ref(),
+            llm: i.llm,
+            model: i.model,
+            effort: i.effort,
+            auto: label.llms.selection == crate::label::Selection::Auto,
+            ask: false,
+        },
+    )?;
+    let Kind::Llm { agent, env: llm_env, settings: llm_settings, contract, .. } = kind else { unreachable!("filtered") };
     // The compartment's key, when the contract names one: stored before anything starts.
     if let Some(name) = llm_settings.get("key_secret").and_then(serde_json::Value::as_str) {
         crate::secrets::valid_name(name).map_err(|e| format!("{llm_name}: key_secret: {e}"))?;
@@ -545,6 +619,7 @@ pub fn plan(i: &Input) -> Result<Plan, crate::CptError> {
             }
         }
     }
+    notes.extend(skipped.into_iter().map(|why| format!("skipped:    {why}")));
     notes.push(format!("llm:        {llm_name} ({display})"));
     if let Some(r) = contract.retention {
         notes.push(format!("retention:  {r} (what is sent to {llm_name})"));

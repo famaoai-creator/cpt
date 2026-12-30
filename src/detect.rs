@@ -290,6 +290,65 @@ pub fn detect(home: &Path) -> Vec<Found> {
     all
 }
 
+/// Local-only discovery need not execute any program or inspect a cloud profile.
+pub fn discover_for(home: &Path, label: &crate::label::Label, connections: &crate::connect::Connections) -> AdoptionPlan {
+    let found = if label.llms.adoption == crate::label::Adoption::LocalOnly { local_servers(&local_get) } else { detect(home) };
+    adoption(label, connections, &found)
+}
+
+/// An inventory is evidence, never a grant. Only adopt a defined connection
+/// matching the adapter's entire suggestion, never an unrelated namesake.
+#[derive(Debug, serde::Serialize)]
+pub struct AdoptionPlan {
+    pub add: Vec<String>,
+    pub skipped: Vec<(String, &'static str)>,
+}
+
+pub fn adoption(label: &crate::label::Label, connections: &crate::connect::Connections, found: &[Found]) -> AdoptionPlan {
+    use crate::connect::{Connections, Kind as Connection};
+    use crate::label::Adoption;
+    let mut plan = AdoptionPlan { add: Vec::new(), skipped: Vec::new() };
+    let mut counts = std::collections::BTreeMap::new();
+    for name in found.iter().filter_map(|f| f.allow_name.as_deref()) {
+        *counts.entry(name).or_insert(0usize) += 1;
+    }
+    let builtins = crate::connect::built_in_llms();
+    let allowed: std::collections::BTreeSet<_> = label.allow.iter().collect();
+    let names = label.llms.names.as_ref().map(|ns| ns.iter().collect::<std::collections::BTreeSet<_>>());
+    for f in found {
+        let Some(n) = &f.allow_name else {
+            plan.skipped.push((f.name.clone(), "information_only"));
+            continue;
+        };
+        let reason = if allowed.contains(n) {
+            "already_allowed"
+        } else if label.llms.adoption == Adoption::Manual {
+            "manual"
+        } else if label.llms.adoption == Adoption::LocalOnly && f.kind != Kind::LocalServer {
+            "not_local"
+        } else if names.as_ref().is_some_and(|ns| !ns.contains(n)) {
+            "outside_names"
+        } else if counts[n.as_str()] != 1 {
+            "ambiguous"
+        } else if !label.personal && connections.personal.contains(n) {
+            "personal"
+        } else if f.kind == Kind::AgentCli && f.connection.is_none() && builtins.contains(&n.as_str()) {
+            plan.add.push(n.clone());
+            continue;
+        } else if let Some(actual @ Connection::Llm { .. }) = connections.defs.get(n) {
+            if f.connection.as_deref().is_some_and(|t| Connections::parse(t).is_ok_and(|c| c.defs.len() == 1 && c.defs.get(n) == Some(actual))) {
+                plan.add.push(n.clone());
+                continue;
+            }
+            "definition_mismatch"
+        } else {
+            "needs_llm_definition"
+        };
+        plan.skipped.push((n.clone(), reason));
+    }
+    plan
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

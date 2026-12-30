@@ -52,6 +52,40 @@ pub fn read(dir: &std::path::Path) -> Result<Label, String> {
 /// The one compartment every session may read but none may write into from outside.
 pub const COMMON: &str = "common";
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Adoption {
+    #[default]
+    Manual,
+    AllEligible,
+    LocalOnly,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Selection {
+    #[default]
+    First,
+    Auto,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Discovery {
+    #[default]
+    Auto,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LlmPolicy {
+    pub discovery: Discovery,
+    pub adoption: Adoption,
+    pub selection: Selection,
+    /// Optional ceiling for new grants. An empty list grants nothing.
+    pub names: Option<Vec<String>>,
+}
+
 /// Contents of `.label.toml`.
 ///
 /// ```toml
@@ -74,6 +108,8 @@ pub struct Label {
     pub compartment: CompartmentId,
     #[serde(default)]
     pub allow: Vec<String>,
+    #[serde(default)]
+    pub llms: LlmPolicy,
     /// The person's own compartment (`self`): the devices (screen, microphone, camera)
     /// are the person's, so what they capture is collected here and routed on to the
     /// compartments. One per tree.
@@ -314,6 +350,9 @@ impl Label {
 
     fn parse_with(text: &str, check_scout: fn(&Self) -> Result<(), String>) -> Result<Self, String> {
         let mut l: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        if l.llms.names.iter().flatten().any(|n| !crate::name::ok(n)) {
+            return Err("llms.names must contain connection names".into());
+        }
         if let Some(bad) = l.allow.iter().find(|n| !crate::name::word_ok(n, 253)) {
             return Err(format!("allow has an invalid name {bad:?}"));
         }
@@ -442,7 +481,7 @@ pub fn show(root: &std::path::Path, blocked: &dyn Fn(&Label) -> Option<String>) 
         let l = Label::parse(&text);
         let summary = match &l {
             Ok(l) => serde_json::json!({
-                "allow": l.allow, "personal": l.personal, "devices": l.devices, "status": l.status, "inner": l.inner,
+                "allow": l.allow, "llms": l.llms, "personal": l.personal, "devices": l.devices, "status": l.status, "inner": l.inner,
                 "roles": l.role.iter().map(|(n, r)| serde_json::json!({ "name": n, "llms": r.llms, "connections": r.connections, "write": r.write,
                     "model":r.model, "model_tier":r.model_tier, "min_context":r.min_context, "reasoning":r.reasoning,
                     "effort":r.effort, "subagents":r.subagents, "shell": r.shell, "instructions": r.instructions, "devices": r.devices, "skills": r.skills })).collect::<Vec<_>>(),
@@ -538,6 +577,14 @@ fn wider(old: &Label, new: &Label) -> Option<String> {
     let say = |s: &str| Some(s.to_owned());
     if !subset(&new.allow, &old.allow) {
         return say("allow");
+    }
+    if (new.llms.adoption != Adoption::Manual
+        && (old.llms.adoption == Adoption::Manual
+            || (old.llms.adoption == Adoption::LocalOnly && new.llms.adoption == Adoption::AllEligible)
+            || !within(&new.llms.names, &old.llms.names)))
+        || new.llms.selection != old.llms.selection
+    {
+        return say("llms");
     }
     if new.personal != old.personal || new.inner != old.inner || new.status != old.status {
         return say("personal, inner or status");

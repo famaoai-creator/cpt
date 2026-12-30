@@ -371,7 +371,7 @@ pub(crate) fn ask_cmd(a: &[&str], cwd: &Path, env_session: Option<&str>) -> Resu
             // A signal from here on ends the turn, stops the agent and records the end (exit 130).
             cpt::interrupt::listen();
             let tasks: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
-            let (chosen_name, adapter) = agent_for(&cwd, llm, role)?;
+            let (chosen_name, adapter) = cpt::ask::agent_for_request(&cwd, &config_folder()?, llm, role, model, effort)?;
             let exe = cpt::ask::exe()?;
             // While the session works, its questions that an answer rule takes are answered
             // (the session waits for them with ask_answers). Nothing without such a rule.

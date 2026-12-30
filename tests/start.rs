@@ -491,3 +491,56 @@ fn old_installed_kit_keeps_its_source_and_still_refuses_a_collision() {
     let v: Value = serde_json::from_slice(&t.cpt("a").arg("guide").output().unwrap().stdout).unwrap();
     assert_eq!(v["kit_overview"]["kits"][0]["conflicting_sources"], json!(["briefs"]));
 }
+
+#[cfg(unix)]
+#[test]
+fn llm_preview_do_and_guarded_apply_agree() {
+    let t = Tree::new();
+    let policy = "allow=['web']\n[llms]\ndiscovery='auto'\nadoption='all-eligible'\nselection='auto'\nnames=['claude']\n";
+    t.label("common", "common", "").label("b", "b", policy);
+    let path = only_agent(&t.base);
+    let call = |hash: Option<&str>, person: bool| {
+        let mut cmd = t.cpt("");
+        cmd.args(["llms", "--compartment", "b"]).env("PATH", &path).env("HOME", &t.base).stdin(Stdio::null());
+        if let Some(h) = hash {
+            cmd.args(["--apply", h]);
+        }
+        if person {
+            cmd.env("CPT_CONSOLE_GRANT", tree::console_grant(&t.state, &t.root));
+        }
+        let o = cmd.output().unwrap();
+        if !o.status.success() {
+            return Err(String::from_utf8_lossy(&o.stderr).into_owned());
+        }
+        let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+        schema::validate(&repo().join("schemas/cpt.llm-adoption-1.schema.json"), &v);
+        Ok(v)
+    };
+    let preview = call(None, false).unwrap();
+    assert_eq!(preview["add"], json!(["claude"]), "{preview}");
+    let (_, do_plan, err) = cpt_do(&t, false, &["進捗報告の資料を作って"]);
+    assert_eq!(do_plan["pin_llm"], true);
+    assert_eq!(do_plan["adopt_llms"], preview["add"], "{do_plan} {err}");
+    let hash = preview["plan_sha256"].as_str();
+    assert!(call(hash, false).is_err());
+    assert_eq!(cpt::label::read(&t.root.join("b")).unwrap().allow, ["web"]);
+    t.label("b", "b", &format!("{policy}# concurrent edit\n"));
+    assert!(call(hash, true).unwrap_err().contains("changed"));
+    let fresh = call(None, false).unwrap();
+    tree::w(&t.config.join("autonomy.toml"), "owner='person:t'\n[[rule]]\ndecision='label'\ncompartment='b'\nwhat=['widen']\nmode='live'\n");
+    assert_eq!(call(fresh["plan_sha256"].as_str(), false).unwrap()["changed"], true);
+    assert_eq!(cpt::label::read(&t.root.join("b")).unwrap().allow, ["web", "claude"]);
+    assert_eq!(call(None, false).unwrap()["add"], json!([]));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_empty_adoption_ceiling_never_falls_back_to_the_only_agent() {
+    let t = Tree::new();
+    t.label("common", "common", "").label("b", "b", "[llms]\nadoption='local-only'\nnames=[]\n");
+    let (_, plan, err) = cpt_do(&t, false, &["進捗報告の資料を作って", "--llm", "claude"]);
+    assert_eq!(plan["stage"], "llm", "{plan} {err}");
+    assert_eq!(plan["llms"], json!([]));
+    assert!(plan["message"].as_str().unwrap().contains("cpt llms --compartment b"));
+    assert!(plan.get("plan_sha256").is_none());
+}

@@ -200,3 +200,37 @@ fn a_local_model_list_over_its_limits_is_refused_or_cut_and_says_so() {
     let note = found.iter().find(|f| f.connection.is_none()).expect("the cap is said");
     assert!(note.detail.contains("lists 2 more models than the 256 read"), "{}", note.detail);
 }
+
+#[test]
+fn adoption_requires_an_exact_unambiguous_definition_and_policy() {
+    use cpt::{
+        connect::Connections,
+        label::{widens, Label},
+    };
+    let manual = "compartment='a'\n";
+    let local = "compartment='a'\n[llms]\nadoption='local-only'\n";
+    let all = local.replace("local-only", "all-eligible");
+    assert!(widens(manual, local).is_some());
+    assert!(widens(local, &all).is_some());
+    assert!(widens(&all, local).is_none());
+    assert!(widens(&format!("{local}names=[]"), local).is_some());
+    assert!(Label::parse(&format!("{local}selection='typo'")).is_err());
+    let found = detect::local_servers(&|port, _| (port == 1234).then(|| Ok(r#"{"data":[{"id":"a"},{"id":"b"}]}"#.into())));
+    let text = found.iter().map(|f| f.connection.as_deref().unwrap()).collect::<Vec<_>>().join("\n");
+    let c = Connections::parse(&text).unwrap();
+    let label = Label::parse(local).unwrap();
+    let plan = detect::adoption(&label, &c, &found);
+    assert_eq!(plan.add.len(), 2, "{plan:?}");
+    assert!(detect::adoption(&Label::parse(manual).unwrap(), &c, &found).add.is_empty());
+    assert!(detect::adoption(&label, &Connections::default(), &found).add.is_empty());
+    let mut changed = c.clone();
+    changed.defs.insert(plan.add[0].clone(), c.defs[&plan.add[1]].clone());
+    changed.personal.insert(plan.add[1].clone());
+    assert!(detect::adoption(&label, &changed, &found).add.is_empty());
+    let mut duplicate = found.clone();
+    duplicate.push(found[0].clone());
+    assert_eq!(detect::adoption(&label, &c, &duplicate).add, plan.add[1..]);
+    let mut cloud = found;
+    cloud[0].kind = detect::Kind::Cloud;
+    assert_eq!(detect::adoption(&label, &c, &cloud).add, plan.add[1..]);
+}
