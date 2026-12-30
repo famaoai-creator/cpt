@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.intake-poll/1",
+  "title": "cpt intake poll result",
+  "description": "Outcome of one cpt intake poll round across sources, classification, handoffs, waiting items, scouts, and autonomy.",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "at",
+    "sources",
+    "classified",
+    "handed",
+    "waiting",
+    "scouted",
+    "autonomy"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.intake-poll/1"
+    },
+    "at": {
+      "type": "string",
+      "description": "RFC 3339"
+    },
+    "sources": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "classified": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "handed": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "waiting": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "scouted": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "autonomy": {
+      "description": "Autonomy round result object or null when skipped"
+    }
+  }
+}

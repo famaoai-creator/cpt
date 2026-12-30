@@ -208,3 +208,32 @@ fn a_rule_is_not_asked_about_a_proposal_a_filter_keeps_back() {
     assert_eq!((out[0].outcome, out[0].to.as_deref(), asked.get()), ("sent", Some("company-b"), 1));
     assert_eq!(files(&root.join("company-b/inbox/from-me")), 1);
 }
+
+#[test]
+fn a_personal_drop_route_held_by_a_receiver_filter_waits_until_passed() {
+    let _one = CONFIG.lock().unwrap_or_else(|e| e.into_inner());
+    let personal = "personal = true\n[intake.mail]\nkind = \"drop\"\n[[intake.mail.route]]\nto = \"company-b\"\nfield = \"/text\"\nany = [\"secret\"]\n[recipe.local]\non = [\"mail\"]\ngoal = \"Handle {path}\"\nartifact = [\"work/{sid}.md\"]\n";
+    let (_t, root, state, _config) = tree(personal);
+    let self_id = cpt::CompartmentId::new("self").unwrap();
+    let b = cpt::CompartmentId::new("company-b").unwrap();
+    intake::put(&root, &state, &self_id, "mail", "memo.md", "secret plan", "program").unwrap();
+    let out = intake::poll(&Ctx { root: &root, state: &state, now: 1000, force: true }, None, &Mail).unwrap();
+    let o = out.iter().find(|o| o.compartment == "self" && o.source == "mail").unwrap();
+    assert!(o.ok && o.held_routes.get("company-b") == Some(&1) && o.routed.is_empty(), "{o:?}");
+    assert!(root.join("self/inbox/mail/memo.md").exists());
+    assert_eq!(files(&root.join("company-b/inbox/from-me")), 0);
+    assert!(cpt::work::load(&root, &self_id).unwrap().is_empty() && cpt::work::load(&root, &b).unwrap().is_empty());
+
+    let waiting = classify::proposals(&root, &state).unwrap();
+    assert_eq!((waiting.len(), waiting[0]["state"].as_str(), waiting[0]["held_for"].as_str()), (1, Some("held by a filter"), Some("company-b")));
+
+    let held = cpt::filter::list(&state, &b);
+    cpt::filter::pass(&root, &state, &b, &held[0].sha256, "person:test", "ok").unwrap();
+    let went = classify::release_held(&root, &state).unwrap();
+    assert_eq!((went.len(), went[0].outcome, went[0].to.as_deref()), (1, "sent", Some("company-b")));
+    assert!(!root.join("self/inbox/mail/memo.md").exists());
+    let b_files: Vec<String> =
+        fs::read_dir(root.join("company-b/inbox/from-me")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(b_files.len(), 1);
+    assert!(b_files[0].ends_with(".md"), "{b_files:?}");
+}

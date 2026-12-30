@@ -147,6 +147,7 @@ jobs:
         shell: bash
         run: |
           python3 -B -m unittest discover -s projects/calendar/tests -v
+          python3 -B -m unittest discover -s projects/inbox/tests -v
           python3 -B -m unittest discover -s projects/mail/tests -v
           python3 -B -m unittest discover -s projects/meeting/tests -v
           python3 -B -m unittest discover -s kits/inbox-triage/tests -v

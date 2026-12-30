@@ -502,12 +502,23 @@ fn a_drop_folder_takes_plain_names_remembers_what_is_there_and_is_made_for_the_p
     fs::rename(t.root.join("b.txt"), dir.join("b.txt")).unwrap();
     assert_eq!(t.poll(1003, false, &r)[0].landed, 1);
     assert_eq!(t.poll(1004, false, &r)[0].landed, 0);
-    // A drop source routes nothing: the label says so.
+    // A non-personal drop source routes nothing, and handover drop sources never route or classify.
+    let e = Label::parse("compartment = \"company-b\"\n[intake.d]\nkind = \"drop\"\n[[intake.d.route]]\nto = \"company-a\"\nfield = \"/x\"\nany = [\"1\"]\n")
+        .unwrap_err();
+    assert!(e.contains("not routed") && e.contains("personal"), "{e}");
+    let e = Label::parse("compartment = \"company-b\"\n[role.s]\nwrite = []\nshell = false\nconnections = []\n[intake.d]\nkind = \"drop\"\nclassify = \"s\"\n")
+        .unwrap_err();
+    assert!(e.contains("personal"), "{e}");
     let e = Label::parse(
-        "compartment = \"self\"\npersonal = true\n[intake.d]\nkind = \"drop\"\n[[intake.d.route]]\nto = \"company-a\"\nfield = \"/x\"\nany = [\"1\"]\n",
+        "compartment = \"self\"\npersonal = true\n[intake.d]\nkind = \"drop\"\nhandover = true\n[[intake.d.route]]\nto = \"company-a\"\nfield = \"/x\"\nany = [\"1\"]\n",
     )
     .unwrap_err();
-    assert!(e.contains("not routed"), "{e}");
+    assert!(e.contains("handover"), "{e}");
+    let e = Label::parse(
+        "compartment = \"self\"\npersonal = true\n[role.s]\nwrite = []\nshell = false\nconnections = []\n[intake.d]\nkind = \"drop\"\nhandover = true\nclassify = \"s\"\n",
+    )
+    .unwrap_err();
+    assert!(e.contains("handover"), "{e}");
 }
 
 #[test]
@@ -766,4 +777,172 @@ fn a_watch_told_to_end_ends_within_its_wait_with_exit_130() {
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(130), "ended by itself, not by the signal: {status:?}");
     assert!(began.elapsed() < std::time::Duration::from_secs(10), "{:?}", began.elapsed());
+}
+
+#[test]
+fn a_personal_drop_source_routes_json_and_text_items_and_checks_status() {
+    let personal = r#"personal = true
+[intake.inbox]
+kind = "drop"
+[[intake.inbox.route]]
+to = "company-a"
+field = "/from"
+domains = ["a.example"]
+[[intake.inbox.route]]
+to = "company-b"
+field = "/text"
+any = ["beta project"]
+[[intake.inbox.route]]
+to = "company-c"
+field = "/text"
+any = ["gamma"]
+[recipe.local]
+on = ["inbox"]
+goal = "Handle {path}"
+artifact = ["work/{sid}.md"]
+"#;
+    let recv_a = r#"[intake.from-me]
+kind = "routed"
+from = "self/inbox"
+[recipe.work_a]
+on = ["from-me"]
+goal = "Read {path}"
+artifact = ["work/{sid}.md"]
+"#;
+    let recv_b = r#"[intake.from-me]
+kind = "routed"
+from = "self/inbox"
+[recipe.work_b]
+on = ["from-me"]
+goal = "Read {path}"
+artifact = ["work/{sid}.md"]
+"#;
+    let t = tree(&[("self", personal), ("company-a", recv_a), ("company-b", recv_b), ("company-c", "allow = []\n")]);
+    let self_id = cpt::CompartmentId::new("self").unwrap();
+
+    // Status reports company-c missing a routed receiver, while self/inbox is otherwise configured.
+    let st = intake::status(&t.root, &t.state, 1000).unwrap();
+    let src_status = st.iter().find(|r| r["compartment"] == "self" && r["source"] == "inbox").unwrap();
+    assert_eq!(src_status["armed"], json!(false), "{src_status}");
+    assert!(src_status["missing"].as_array().unwrap().iter().any(|m| m.as_str().unwrap().contains("company-c")), "{src_status}");
+
+    // 1. JSON drop routed by domain -> lands as .json in company-a and leaves self.
+    let msg_json = r#"{"from":"alice@a.example","subject":"Invoice"}"#;
+    intake::put(&t.root, &t.state, &self_id, "inbox", "inv.json", msg_json, "program").unwrap();
+    // 2. Markdown drop routed by /text -> preserves .md in company-b and leaves self.
+    intake::put(&t.root, &t.state, &self_id, "inbox", "note.md", "Please check beta project timeline", "program").unwrap();
+    // 3. Unmatched drop -> stays in self and opens self's recipe work.
+    intake::put(&t.root, &t.state, &self_id, "inbox", "misc.md", "Personal errand", "program").unwrap();
+    // 4. Non-accepting receiver (company-c) -> stays in self and opens self's recipe work.
+    intake::put(&t.root, &t.state, &self_id, "inbox", "gamma.md", "gamma note", "program").unwrap();
+
+    let o = t.poll(1001, false, &Fake::new(json!({}))).into_iter().find(|o| o.compartment == "self" && o.source == "inbox").unwrap();
+    assert!(o.ok, "{o:?}");
+    assert_eq!(o.routed.get("company-a"), Some(&1), "{o:?}");
+    assert_eq!(o.routed.get("company-b"), Some(&1), "{o:?}");
+    assert_eq!(o.refused_routes.get("company-c"), Some(&1), "{o:?}");
+
+    let a_files: Vec<String> =
+        fs::read_dir(t.root.join("company-a/inbox/from-me")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    let b_files: Vec<String> =
+        fs::read_dir(t.root.join("company-b/inbox/from-me")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(a_files.len(), 1);
+    assert!(a_files[0].ends_with(".json"), "{a_files:?}");
+    assert_eq!(b_files.len(), 1);
+    assert!(b_files[0].ends_with(".md"), "{b_files:?}");
+    assert!(!t.root.join("self/inbox/inbox/inv.json").exists());
+    assert!(!t.root.join("self/inbox/inbox/note.md").exists());
+    assert!(t.root.join("self/inbox/inbox/misc.md").exists());
+    assert!(t.root.join("self/inbox/inbox/gamma.md").exists());
+    assert_eq!(t.works("company-a").len(), 1);
+    assert_eq!(t.works("company-b").len(), 1);
+    assert_eq!(t.works("self").len(), 2);
+
+    // Audit records event=routed with kind=drop; pulled_as never treats drop items as pull.
+    let log = cpt::audit::read(&t.root, None, None).unwrap();
+    assert!(log.iter().any(|l| l["event"] == "routed" && l["kind"] == "drop" && l["compartment"] == "company-b" && l["from"] == "self/inbox"), "{log:?}");
+    let h = cpt::audit::sha256_hex(msg_json.as_bytes());
+    let pulled = intake::pulled_as(&t.root, &cpt::CompartmentId::new("company-a").unwrap(), &[h.as_str()]).unwrap();
+    assert!(pulled.is_empty(), "{pulled:?}");
+}
+
+#[test]
+fn a_personal_drop_source_classifies_preserves_extensions_and_guards_keep_cleanup() {
+    struct Answer(&'static str);
+    impl cpt::handoff::Agent for Answer {
+        fn ask(&self, _dir: &Path, _role: &str, _resume: Option<&str>, _task: &str, _ext: &str) -> cpt::work::Handed {
+            cpt::work::Handed { llm: "codex".into(), answer: self.0.into(), run: Some("r-drop-1".into()), error: None, ..Default::default() }
+        }
+    }
+
+    let personal = r#"personal = true
+allow = ["codex"]
+[keep]
+inbox = "1d"
+[role.sorter]
+llms = ["codex"]
+write = []
+shell = false
+connections = []
+[intake.inbox]
+kind = "drop"
+classify = "sorter"
+[recipe.local]
+on = ["inbox"]
+goal = "Handle {path}"
+artifact = ["work/{sid}.md"]
+"#;
+    let recv_b = r#"[intake.from-me]
+kind = "routed"
+from = "self/inbox"
+about = "Company B operations"
+[recipe.work_b]
+on = ["from-me"]
+goal = "Read {path}"
+artifact = ["work/{sid}.md"]
+"#;
+    let t = tree(&[("self", personal), ("company-b", recv_b)]);
+    let self_id = cpt::CompartmentId::new("self").unwrap();
+    intake::put(&t.root, &t.state, &self_id, "inbox", "ops.md", "Need ops update", "program").unwrap();
+    let o = t.poll(1000, false, &Fake::new(json!({}))).into_iter().find(|o| o.compartment == "self" && o.source == "inbox").unwrap();
+    assert!(o.ok && o.to_classify == 1 && o.works.is_empty(), "{o:?}");
+
+    // Backdate ops.md past the 1d retention window so keep::apply genuinely evaluates it.
+    let ops_path = t.root.join("self/inbox/inbox/ops.md");
+    #[cfg(unix)]
+    {
+        let status = std::process::Command::new("touch").args(["-d", "2 days ago", ops_path.to_str().unwrap()]).stderr(Stdio::null()).status();
+        // BSD/macOS `touch` uses -t instead of -d.
+        if !status.is_ok_and(|s| s.success()) {
+            let two_days = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+            let secs = two_days.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+            let stamp = cpt::clock::rfc3339(secs as i64); // YYYY-MM-DDTHH:MM:SSZ
+            let t_arg = format!("{}{}{}{}{}", &stamp[0..4], &stamp[5..7], &stamp[8..10], &stamp[11..13], &stamp[14..16]);
+            let ok = std::process::Command::new("touch").env("TZ", "UTC").args(["-t", &t_arg, ops_path.to_str().unwrap()]).status().unwrap().success();
+            assert!(ok, "touch failed");
+        }
+        assert!(fs::metadata(&ops_path).unwrap().modified().unwrap().elapsed().unwrap().as_secs() >= 86_400);
+    }
+    let future = cpt::clock::now_unix() + 10 * 86_400;
+    let expired = cpt::keep::apply(&t.root, &t.state, future).unwrap();
+    assert!(expired.is_empty(), "{expired:?}");
+    assert!(ops_path.exists());
+
+    // Classify proposes company-b with triage; decide dispatches preserving .md extension.
+    let out =
+        cpt::classify::run(&t.root, &t.state, &Answer("company-b: ops\nKIND: action\nWHO: me\nTODO: review ops\n"), "program", 1001, &|_, _| None).unwrap();
+    assert_eq!((out.len(), out[0].outcome, out[0].to.as_deref()), (1, "proposed", Some("company-b")));
+    let waiting = cpt::classify::proposals(&t.root, &t.state).unwrap();
+    let item = waiting[0]["item"].as_str().unwrap().to_owned();
+    cpt::classify::decide(&t.root, &t.state, &item, cpt::classify::Decide::To(cpt::CompartmentId::new("company-b").unwrap()), "person:test").unwrap();
+
+    assert!(!t.root.join("self/inbox/inbox/ops.md").exists());
+    let b_files: Vec<String> =
+        fs::read_dir(t.root.join("company-b/inbox/from-me")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(b_files.len(), 1);
+    assert!(b_files[0].ends_with(".md"), "{b_files:?}");
+    assert_eq!(t.works("company-b").len(), 1);
+    assert!(t.works("self").is_empty());
+    let triage = cpt::triage::list(&t.root, &t.state, None, cpt::triage::Filter::Mine).unwrap();
+    assert_eq!(triage.len(), 1, "{triage:?}");
 }

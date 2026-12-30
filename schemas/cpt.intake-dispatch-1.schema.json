@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.intake-dispatch/1",
+  "title": "cpt intake dispatch result",
+  "description": "Pending dispatch items (wrapped as {schema, items}) or one dispatch decision ({schema, item, sent|kept}).",
+  "x-owner": "core",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema"
+  ],
+  "properties": {
+    "schema": {
+      "const": "cpt.intake-dispatch/1"
+    },
+    "items": {
+      "type": "array",
+      "items": { "type": "object", "additionalProperties": true }
+    },
+    "item": {
+      "type": "string"
+    },
+    "sent": {
+      "type": "string"
+    },
+    "kept": {
+      "type": "string"
+    }
+  }
+}
