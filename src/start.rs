@@ -458,8 +458,26 @@ fn item_of(env: &Env, input: &Input, ask: &Ask, root: &Path, c: &CompartmentId, 
 }
 
 /// The AI connections of `label`, and whether the first one's program is there.
-fn llms_of(env: &Env, label: &crate::label::Label) -> Result<Vec<(String, bool)>, CptError> {
-    let resolved = crate::connect::Connections::load(&env.config)?.resolve(label)?;
+fn llms_of(env: &Env, label: &crate::label::Label, connections: &crate::connect::Connections) -> Result<Vec<(String, bool)>, CptError> {
+    let resolved = connections.resolve(label)?;
+    if label.llms.selection == crate::label::Selection::Auto && resolved.iter().any(|(_, k)| matches!(k, crate::connect::Kind::Llm { .. })) {
+        let selected = crate::run::select(
+            &resolved,
+            crate::run::Criteria {
+                compartment: &label.compartment,
+                config_dir: &env.config,
+                exe: env.exe.as_deref(),
+                role_name: None,
+                role: None,
+                llm: None,
+                model: None,
+                effort: None,
+                auto: true,
+                ask: true,
+            },
+        )?;
+        return Ok(vec![(selected.name, true)]);
+    }
     Ok(resolved
         .into_iter()
         .filter_map(|(n, k)| match k {
@@ -686,7 +704,19 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
     // The label: an AI to work with, and the kit's tables.
     let mut add = toml::Table::new();
     let mut lets_in = false;
-    let llms = llms_of(env, &comp.label)?;
+    let mut planned = comp.label.clone();
+    let automatic = planned.llms.adoption != crate::label::Adoption::Manual;
+    let connections = crate::connect::Connections::load(&env.config)?;
+    if automatic {
+        let adoption = crate::detect::discover_for(&env.home, &planned, &connections);
+        if !adoption.add.is_empty() {
+            lets_in = true;
+            planned.allow.extend(adoption.add.iter().cloned());
+            add.insert("allow".into(), toml::Value::Array(adoption.add.iter().cloned().map(toml::Value::String).collect()));
+            answer["adopt_llms"] = json!(adoption.add);
+        }
+    }
+    let llms = llms_of(env, &planned, &connections)?;
     let llm = match llms.first() {
         Some((name, true)) => {
             // Work uses the configured default. Never silently substitute it for an explicit destination.
@@ -707,6 +737,17 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
                     &format!("The program of {name}, the AI this compartment uses, is not here: install it and sign in, then ask again."),
                 ),
                 json!({ "llms": [] }),
+            )
+        }
+        None if automatic => {
+            return stop(
+                answer,
+                "llm",
+                t(
+                    &format!("自動採用できる AI がありません。cpt llms --compartment {id} で理由を確認してください。"),
+                    &format!("No eligible AI. Check cpt llms --compartment {id} for reasons."),
+                ),
+                json!({"llms": []}),
             )
         }
         None => {
@@ -764,7 +805,16 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
         );
     }
     if !adopted {
-        add.extend(wants);
+        // A kit may request its own connections. Keep the planned LLMs first.
+        if let (Some(toml::Value::Array(llms)), Some(kit_allow)) = (add.get_mut("allow"), wants.get("allow")) {
+            let Some(extra) = kit_allow.as_array() else {
+                return Err(CptError::usage("kit allow must be an array"));
+            };
+            llms.extend(extra.iter().cloned());
+        }
+        for (key, value) in wants {
+            add.entry(key).or_insert(value);
+        }
     }
     let mut label = None;
     let mut widens = None;
@@ -860,8 +910,14 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
         );
     }
     if label.is_some() {
-        let mut how =
-            if lets_in { t(&format!("。AI「{llm}」を使えるようにします"), &format!(", and let it use the AI {llm}")) } else { String::new() };
+        let mut how = if let Some(names) = answer["adopt_llms"].as_array() {
+            let names = names.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ");
+            t(&format!("。次の AI を許可します：{names}"), &format!(", and allow these AIs: {names}"))
+        } else if lets_in {
+            t(&format!("。AI「{llm}」を使えるようにします"), &format!(", and let it use the AI {llm}"))
+        } else {
+            String::new()
+        };
         if let Some(w) = widens.as_deref().filter(|_| there.is_some()) {
             how.push_str(&t(&format!("（今より広く許す項目：{w}）"), &format!(" (what it allows more than now: {w})")));
         }
@@ -911,6 +967,9 @@ pub fn plan(env: &Env, ask: &Ask) -> Result<Plan, CptError> {
     answer["stage"] = json!("ready");
     answer["message"] = json!(t("これから次のことをします。", "This is what will be done."));
     answer["llm"] = json!(llm);
+    if automatic || planned.llms.selection == crate::label::Selection::Auto {
+        answer["pin_llm"] = json!(true);
+    }
     answer["widens"] = json!(widens);
     answer["will"] = json!(will);
     answer["notes"] = json!(notes);

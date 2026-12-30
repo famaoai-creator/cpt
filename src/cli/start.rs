@@ -225,6 +225,10 @@ pub(crate) fn do_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
     if plan.sha256() != Some(shown.as_str()) {
         return Err(CptError::refused("this is not the plan that was shown (something changed since): look at the new plan and say yes to that one"));
     }
+    let mut launcher = ask_agent();
+    if plan.answer["pin_llm"] == true {
+        launcher.planned_llm = plan.answer["llm"].as_str().map(str::to_owned);
+    }
     let task = plan.answer["task"].clone();
     let handoffs = plan.answer.get("handoffs").cloned().unwrap_or_else(|| json!([]));
     let chains = plan.answer.get("handoff_chains").cloned().unwrap_or_else(|| json!([]));
@@ -250,7 +254,7 @@ pub(crate) fn do_cmd(args: &[&str], cwd: &Path, env_session: Option<&str>) -> Re
             }
         );
         let these = cpt::handoff::Pick::These(&due, None);
-        ran = cpt::handoff::run(&placed.root, &env.state, Some(&placed.compartment), these, &ask_agent(), &caller())?;
+        ran = cpt::handoff::run(&placed.root, &env.state, Some(&placed.compartment), these, &launcher, &caller())?;
     }
     let mut shown = Vec::new();
     for id in &works {

@@ -72,6 +72,31 @@ env = { GMAIL_CREDENTIALS = "{secrets}/gmail.json" }
 
 何を調べ、見つけたら何を提案するかは adapter が決めます（`Adapter::detect` が返す `cpt_adapter::detect::Sign`：環境変数、ホームのファイルのプロファイル、localhost のサーバ、組み込みにないエージェントのプログラム）。中核は調べて、提案の雛形の `${名前}`・`${名前:-既定}` を見つけた値で埋めるだけです。埋める値は英数字、空白と `._:/@+-` だけの、256 文字までのものに限ります。それ以外の文字を含むモデル名やプロファイル名（ローカルのサーバが返すものなど）は、貼る定義に別の項目を書き込めるので、出しません。Claude Code の adapter が Anthropic のキー・Bedrock・Vertex・ローカルサーバを、API の adapter が他社のキーを示します。起動するエージェントに渡さない LLM のキーや設定の変数も、adapter が `Describe` の `credentials` で示します（Claude Code は `ANTHROPIC_`・`AWS_` など、Codex は `OPENAI_` など）。
 
+<a id="adoption"></a>
+
+### 検出した LLM を区画ごとに採用する
+
+既定では手動で許可し、役割が使える最初の LLM を選びます。自動化したい区画だけ、ラベルの末尾に次の表を追加します。
+
+```toml
+[llms]
+discovery = "auto"
+adoption = "all-eligible"
+selection = "auto"
+# names = ["claude", "codex"]
+```
+
+1. `cpt llms` で機械全体の候補を確認します。組み込みのサインインは区画専用です。定義が必要な接続は、提案を確認してから `connections.toml` に登録します。認証情報はコピーしません。
+2. `cpt llms --compartment company-a` で追加候補 `add` と見送り理由 `skipped`（名前と理由の組）を確認します。`needs_llm_definition` は定義不足、`definition_mismatch` は提案と既存の接続内容が違う場合、`ambiguous` は検出名の重複です。独自に変更した接続は手動で許可できます。
+3. `cpt llms --compartment company-a --apply <plan_sha256>` で追加します。ラベルや追加候補が変わったら再確認します。対象区画での `cpt do` も毎回検出し、追加先を計画に含めます。どちらも許可の拡大には本人または `label` の `what = ["widen"]` を委任した規則が必要です。これはラベル全般を広げられる強い委任です。
+4. 区画内で `cpt run --print` を使って起動先を確認します。検出や計画だけではログイン、課金枠、モデルの実際の利用可否は分かりません。
+
+`all-eligible` は一致する全候補、`local-only` はローカルサーバーが列挙したモデルに限って追加します。後者では CLI の検査やクラウドプロファイルの読み取りを省きます。`names` は追加できる名前をさらに絞り、空配列では追加しません。いずれも既存の許可を取り消しません。ローカルサーバーが外部に中継する場合もあるので、機密区画では既存の `allow`、サーバーと通信制御も確認してください。
+
+`selection = "auto"` では `run` と `ask`（通常の Work の委任を含む）が、役割の範囲内で起動プログラム、モデル、コンテキスト長、推論設定などの条件を満たす最初の接続を許可順に選びます。`--llm` の明示指定は置き換えません。`do` で示した送信先を役割が許可しない場合は停止します。送信後の失敗で別の提供元に再送しません。
+
+自動追加を止めるには `adoption = "manual"`、選択を元に戻すには `selection = "first"` にします。採用済みの接続を外すときは、再採用されないように条件を絞ってから、その接続を役割と `allow` から削除します。
+
 <a id="tools"></a>
 
 ## ツール：触れる先で判定する

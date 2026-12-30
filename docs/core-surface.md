@@ -42,6 +42,8 @@ which          work
 
 `cpt work handoff <work>:<criterion> <reader> <agreement> [--kit <kit> --format <format>] [--apply <plan_sha256>]` は送信元区画の運用者向けです。[cpt.work-handoff/1](../schemas/cpt.work-handoff-1.schema.json) の `planned` は引き渡し候補、`linked` は受け手の Work が存在する状態です。実行時には既存の share 判断を通ります。[運用手順](reference/work.md#handoff)を参照してください。
 
+`cpt llms --compartment <c> [--apply <plan_sha256>]` は区画の LLM 追加計画と適用結果を [cpt.llm-adoption/1](../schemas/cpt.llm-adoption-1.schema.json) で返します。
+
 `cpt guide [--compartment <c>] [--kit <name>]` はセッション外で使う読み取り専用の診断です。[cpt.guide/1](../schemas/cpt.guide-1.schema.json) の `stage` が確認箇所、`next` と `manual` は表示用の案内です。自動実行には使いません。接続先はラベルの順で、`program_found` はプログラムを確認できない方式では null です。認証、通信、実行の成功を保証しません。終了コード 0 は診断の完了を表します。管理下では `input_flow` にツリー全体の有効な区画の入力設定を最大64件返します。本人用、作業先、選択区画の順に優先します。`focus_until` は作業先の期限（Unix 秒）、`focus_receiver` は作業先で対応する受け取り設定の名前です。レシピは入力元ごとに最大16件です。`truncated` または `recipes_truncated` なら続きは `cpt intake status` で確認します。実際の到着や権限の確認は別途必要です。
 
 `cpt status [--json] [<dir>]` はセッション外で使う読み取り専用の診断です。[cpt.status/1](../schemas/cpt.status-1.schema.json) の `items` に、確認ごとの `ok`・`reason`（1 行）・`next`（悪いときに打つコマンド）を返します。1 つでも `ok` が偽なら終了コード 1 です。項目は名前で読みます（後の版で増えます）。監視に載せられます。
@@ -97,6 +99,7 @@ intake         --compartment --every --file --keep --name --no-run --now --text
 kit            --as --compartment --hash --publisher --to
 knowledge      --as
 label          --in
+llms           --apply --compartment
 matter         --reason
 memory         --about --file
 mcp            --client --destination --dry-run --force --hours --inline-token --install-skill --mode --profile --propose --role --server-name --token-storage --why

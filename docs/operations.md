@@ -16,7 +16,7 @@ If you already know what you want done, start with `cpt do` ([Start from what yo
 
 1. Review [managed tree layout and labels](reference/access.md#layout) and create one compartment per client or project.
 2. Add [one-way agreements](reference/access.md#agreement) only where sharing is required; verify both allowed and denied paths with `cpt check`.
-3. Restrict [`allow`](reference/network.md#allow) to needed connections, check [isolation limits](reference/agents.md#limits), and start work via [`cpt run`](reference/agents.md#run).
+3. Review [optional LLM adoption](reference/network.md#adoption). Restrict [`allow`](reference/network.md#allow) to needed connections, check [isolation limits](reference/agents.md#limits), and start work via [`cpt run`](reference/agents.md#run).
 4. Before delegating decisions, review [autonomy rules and controls](reference/autonomy.md#policy) and start in `shadow` mode.
 
 ## External work sessions

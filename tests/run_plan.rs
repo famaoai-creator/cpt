@@ -348,3 +348,53 @@ fn looking_for_compartments_outlives_a_vanishing_folder_but_not_an_unreadable_on
     assert!(readable || r.unwrap_err().contains("cannot list"));
     assert!(run::compartments(&root.join("gone")).unwrap_err().contains("cannot list"), "the place itself missing is an error");
 }
+
+#[test]
+fn auto_selection_respects_the_role_and_never_substitutes_an_explicit_llm() {
+    let (t, root) = tree();
+    t.label(
+        "b",
+        "company-b",
+        r#"allow=["first","second"]
+[llms]
+selection="auto"
+[role.writer]
+model="b"
+[role.limited]
+model="b"
+llms=["first"]
+"#,
+    );
+    let cwd = root.join("b");
+    tree::w(
+        &t.config.join("connections.toml"),
+        r#"
+[first]
+kind="llm"
+agent="api"
+model="a"
+models=["a"]
+settings={protocol="openai",url="http://localhost:1234/v1"}
+[second]
+kind="llm"
+agent="api"
+model="b"
+models=["b"]
+settings={protocol="openai",url="http://localhost:1234/v1"}
+"#,
+    );
+    let connections = connect::Connections::load(&t.config).unwrap();
+    let (name, _) = ask::agent_for(&cwd, &t.config, None, Some("writer")).unwrap();
+    assert_eq!(name, "second");
+    assert!(ask::agent_for(&cwd, &t.config, None, Some("limited")).is_err());
+    let mut i = input(&cwd, &root, &connections);
+    i.role = Some("writer");
+    let plan = run::plan(&i).unwrap();
+    assert_eq!(plan.llm, "second");
+    assert!(plan.notes.iter().any(|s| s.contains("skipped:") && s.contains("first")));
+    i.llm = Some("first");
+    assert!(run::plan(&i).is_err());
+    i.llm = None;
+    i.role = Some("limited");
+    assert!(run::plan(&i).is_err());
+}

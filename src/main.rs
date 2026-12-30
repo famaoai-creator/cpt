@@ -58,6 +58,7 @@ Start here:
                                            sandbox and the cpt MCP server (--print: show the plan)
   cpt sessions [<compartment>]             sessions and how they ended (running / ended / aborted)
   cpt sessions --ref <correlation-id>       scoped lookup of recorded starts
+  cpt llms --compartment <id> [--apply <plan_sha256>]  preview or adopt eligible LLMs
   cpt llms                                 LLMs this machine can reach, as connections.toml entries
   cpt connections [list] | check           the connections defined (LLMs: model, models, effort); check: whether
                                            a candidate connections.toml (JSON text on stdin) holds
@@ -1707,15 +1708,9 @@ fn refused_arg<'a>(r: &cpt::adapter::Refusals, extra: &[&'a str], from_ask: bool
     extra.iter().take_while(|a| **a != "--").find(|a| r.flags.iter().any(|f| refused(a, f))).copied()
 }
 
-/// The LLM a launch in `cwd` runs, and its adapter (see [`cpt::ask::agent_for`]).
-fn agent_for(cwd: &Path, llm: Option<&str>, role: Option<&str>) -> Result<(String, std::sync::Arc<dyn cpt::adapter::Adapter>), CptError> {
-    let config = config_folder()?;
-    cpt::ask::agent_for(cwd, &config, llm, role)
-}
-
 /// `cpt work run` hands works to `cpt ask` launches.
 fn ask_agent() -> cpt::ask::Launcher {
-    cpt::ask::Launcher { config: config_dir(), state: state_dir(), delegated_by: None }
+    cpt::ask::Launcher { planned_llm: None, config: config_dir(), state: state_dir(), delegated_by: None }
 }
 
 fn who_for<'a>(session: Option<&'a cpt::CompartmentId>, run: Option<&'a str>) -> hook::Who<'a> {
