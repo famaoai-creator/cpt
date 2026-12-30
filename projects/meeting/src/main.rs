@@ -73,10 +73,10 @@ fn one(client: &Cpt, cpt: &str, settings: &Settings, meeting: &Meeting, next: Op
     } else if now >= meeting.span.end {
         item["status"] = json!("ended");
     }
-    if let Some(voice) = settings.voice.as_ref().filter(|_| live && now >= window.start) {
-        match transcript::progress(client, cpt, voice, meeting, &settings.compartment) {
+    if let Some(transcripts) = settings.transcripts.as_ref().filter(|_| live && now >= window.start) {
+        match transcript::progress(client, cpt, transcripts, meeting, &settings.compartment) {
             Ok(done) => {
-                if done.complete && voice.publish {
+                if done.complete && transcripts.publish {
                     match transcript::publish(client, &settings.source, &done, meeting) {
                         Ok(put) => item["intake"] = put,
                         Err(e) => item["intake"] = json!({ "status": "not-published", "reason": e.message }),
@@ -98,6 +98,10 @@ fn tick(cpt: &str, live: bool) -> Result<Value> {
     base.require_operator("meeting orchestration")?;
     let settings = settings::read(&base)?;
     let client = base.in_dir(&settings.folder);
+    // A use the person requires and cannot be had stops the tick before anything is recorded.
+    if settings.transcripts.as_ref().is_some_and(|t| matches!(t.by, settings::By::Use)) {
+        client.uses("meeting", transcript::USE, &settings.compartment).missing()?;
+    }
     let now = cpt_client::now_unix();
     let meetings = calendar::read(&settings.snapshot, now, settings.max_age, &settings.events)?;
     let confirmed: Vec<i64> = meetings.iter().filter(|m| m.confirmed).map(|m| m.span.start).collect();

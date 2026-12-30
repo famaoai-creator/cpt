@@ -66,6 +66,7 @@ fn a_use_is_ready_or_says_which_one_reason_it_is_not() {
     t.accept();
     assert_eq!(state("company-a"), "absent");
     assert_eq!(t.resolve("other", "company-a")["state"], "not-declared");
+    assert_eq!(t.cpt(&["settings", "meeting"]).1["uses"], json!(["transcribe"]));
 
     // Installed is not accepted; and what is not a provider yet is named while it waits.
     t.ext("voice", "[cpt]\nscopes = [\"company-a\"]\n");

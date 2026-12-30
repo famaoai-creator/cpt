@@ -30,10 +30,18 @@ impl World {
 
     /// The cpt: `evidence` is the span it recorded of any event.
     fn cpt(&self, scopes: Value, session: bool, evidence: (i64, i64)) {
+        self.cpt_with(scopes, session, evidence, &json!({ "voice": { "command": self.path("voice"), "provider": "local" } }), &json!([]), &Value::Null);
+    }
+
+    /// The same, `more` in the settings, `uses` declared, and `resolved` what `cpt ext resolve` says.
+    fn cpt_with(&self, scopes: Value, session: bool, evidence: (i64, i64), more: &Value, uses: &Value, resolved: &Value) {
         let folder = self.dir.path().to_str().unwrap();
-        let settings = json!({ "schema": "cpt.settings/1", "ext": "meeting", "scopes": scopes, "settings": {
-            "folder": folder, "calendar_snapshot": self.path("calendar.json"), "events": ["granted"],
-            "voice": { "command": self.path("voice"), "provider": "local" } } });
+        let mut settings = json!({ "schema": "cpt.settings/1", "ext": "meeting", "scopes": scopes, "uses": uses, "settings": {
+            "folder": folder, "calendar_snapshot": self.path("calendar.json"), "events": ["granted"] } });
+        settings["settings"].as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let mut resolution = json!({ "schema": "cpt.ext-resolve/1", "ext": "meeting", "use": "transcribe", "compartment": "company-a" });
+        resolution.as_object_mut().unwrap().extend(resolved.as_object().cloned().unwrap_or_default());
+        let resolve_exit = i32::from(resolution["state"] != "ready");
         let evidence = json!({ "schema": "cpt.capture-audio/1", "event": "EVENT", "start_unix": evidence.0, "end_unix": evidence.1, "compartment": "company-a", "folder": folder });
         self.script(
             "cpt",
@@ -42,6 +50,7 @@ impl World {
 caller) echo '{}' ;;
 "settings meeting") echo '{settings}' ;;
 "which .") echo '{}' ;;
+"ext resolve meeting transcribe --compartment company-a") echo '{resolution}'; exit {resolve_exit} ;;
 "capture-audio capture refused"*) echo '{{"schema":"cpt.capture-audio/1","status":"no"}}'; exit 1 ;;
 "capture-audio capture "*) echo '{{"schema":"cpt.capture-audio/1","status":"recorded"}}' ;;
 "capture-audio evidence "*) echo '{evidence}' | sed "s/EVENT/$3/" ;;
@@ -147,6 +156,43 @@ fn a_tick_records_transcribes_and_puts_the_transcript_in() {
     assert_eq!(statuses(&report), [("granted", "recorded"), ("refused", "not-authorized")]);
     assert!(report["items"][0]["transcript"]["error"].as_str().unwrap().contains("does not match"), "{report}");
     assert!(w.log().contains(&format!("capture granted --window {now} {}", now + 600)) && w.log().lines().any(|l| l == "cpt capture-audio capture refused"));
+
+    // By whoever the person lets ([cpt.uses.transcribe]): the same transcript is put in.
+    let provider = |start: i64| {
+        let answer = json!({ "schema": "cpt.meeting-transcribe/1", "compartment": "company-a", "event": "m1", "start_unix": start, "status": "transcribed",
+            "complete": true, "files": { "ja": { "clean": "clean.md", "clean_sha256": cpt_client::sha256_hex("transcript") } } });
+        w.script("provider", &format!("cat > '{}'\necho '{answer}'", w.path("request").display()));
+        json!({ "state": "ready", "need": "optional", "provider": "voice", "contract": "cpt.meeting-transcribe/1",
+            "command": [w.path("provider"), "local"], "sha256": cpt_client::sha256_file(&w.path("provider")).unwrap() })
+    };
+    let used = |more: Value, resolved: &Value| {
+        w.cpt_with(json!(["company-a"]), false, (now - 10, now + 600), &more, &json!(["transcribe"]), resolved);
+        w.tick(true)
+    };
+    w.events(json!([event("m1", now, now + 600, true)]));
+    std::fs::remove_file(w.path("put")).unwrap();
+    let (_, report, err) = used(json!({ "transcript": { "prompt_file": "hint.txt" } }), &provider(now - 10));
+    let item = &report["items"][0];
+    assert_eq!((&item["transcript"]["status"], &item["intake"]["status"]), (&json!("transcribed"), &json!("published")), "{item}{err}");
+    assert_eq!(std::fs::read_to_string(w.path("put")).unwrap(), "transcript");
+    let request: Value = serde_json::from_slice(&std::fs::read(w.path("request")).unwrap()).unwrap();
+    assert_eq!(
+        request,
+        json!({ "schema": "cpt.meeting-transcribe/1", "compartment": "company-a", "event": "m1", "start_unix": now - 10, "end_unix": now + 600, "hint": "hint.txt" })
+    );
+    assert!(w.log().contains("provider local cpt.meeting-transcribe/1"), "{}", w.log());
+    let transcript = |t: (Option<i32>, Value, String)| t.1["items"][0]["transcript"].clone();
+    assert!(transcript(used(json!({}), &provider(now))).to_string().contains("another meeting or occurrence"));
+    // Without one, the meeting is recorded all the same, and what is the matter is said.
+    let v = transcript(used(json!({}), &json!({ "state": "absent", "need": "optional" })));
+    assert_eq!((&v["status"], &v["complete"]), (&json!("no-provider"), &json!(false)), "{v}");
+    let v = transcript(used(json!({}), &json!({ "state": "changed", "need": "optional", "provider": "voice" })));
+    assert!(v["status"] == "not-transcribed" && v["error"].as_str().unwrap().contains("changed"), "{v}");
+    // A required one that cannot be had stops the tick before anything is recorded; and so do both settings.
+    let (code, _, err) = used(json!({}), &json!({ "state": "absent", "need": "required" }));
+    assert!(code == Some(2) && err.contains("unavailable") && !w.log().contains("capture-audio"), "{err}");
+    let (code, _, err) = used(json!({ "voice": { "command": w.path("voice"), "provider": "local" } }), &provider(now - 10));
+    assert!(code == Some(2) && err.contains("remove [voice]") && !w.log().contains("capture-audio"), "{err}");
 
     // Not for a compartment the settings were not accepted for, and not inside a session.
     w.cpt(json!(["company-b"]), false, (now, now + 600));

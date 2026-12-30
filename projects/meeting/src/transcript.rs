@@ -1,23 +1,31 @@
-//! A meeting's transcript: Voice writes it as the segments close, and once it is complete it
-//! goes to the compartment's intake.
+//! A meeting's transcript: whoever transcribes (Voice) writes it as the segments close, and
+//! once it is complete it goes to the compartment's intake.
 
 use crate::calendar::Meeting;
-use crate::settings::Voice;
+use crate::settings::{By, Transcripts};
 use crate::{Result, SOON};
+use cpt_client::recording::Span;
+use cpt_client::uses::{Bounds, Called};
 use cpt_client::{files, run_bounded, Cpt, Limits};
 use serde_json::{json, Value};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
 /// What `cpt intake put` takes of one file.
 const MAX_TRANSCRIPT: u64 = 256 << 10;
-const VOICE: Limits = Limits { within: Some(Duration::from_secs(900)), stdout: 1 << 20, stderr: 512, own_group: false };
+/// The use the person declares (`[cpt.uses.transcribe]`), and the contract it is by.
+pub const USE: &str = "transcribe";
+const CONTRACT: &str = "cpt.meeting-transcribe/1";
+const BOUNDS: Bounds = Bounds { within: Duration::from_secs(900), answer: 1 << 20 };
+const VOICE: Limits = Limits { within: Some(BOUNDS.within), stdout: BOUNDS.answer, stderr: 512, own_group: false };
 
-/// How far Voice is.
+/// How far the transcript is.
 pub struct Progress {
     status: String,
+    /// Why nobody transcribed.
+    without: Option<String>,
     pub complete: bool,
     files: Value,
     compartment: String,
@@ -26,14 +34,18 @@ pub struct Progress {
 
 impl Progress {
     pub fn report(&self) -> Value {
-        json!({ "status": self.status, "complete": self.complete, "files": self.files,
-                "evidence_compartment": self.compartment, "evidence_folder": self.folder })
+        let mut report = json!({ "status": self.status, "complete": self.complete, "files": self.files,
+                "evidence_compartment": self.compartment, "evidence_folder": self.folder });
+        if let Some(why) = &self.without {
+            report["error"] = json!(why);
+        }
+        report
     }
 }
 
-/// Have Voice transcribe what closed since the last tick (it keeps what it did), in the folder
+/// Have what closed since the last tick transcribed (what was done is kept), in the folder
 /// cpt's evidence names, of this occurrence of the meeting only.
-pub fn progress(client: &Cpt, cpt: &str, voice: &Voice, meeting: &Meeting, compartment: &str) -> Result<Progress> {
+pub fn progress(client: &Cpt, cpt: &str, by: &Transcripts, meeting: &Meeting, compartment: &str) -> Result<Progress> {
     let evidence = client.recorded(&meeting.id, meeting.span, meeting.granted)?;
     if evidence.compartment != compartment {
         return Err("meeting evidence is for another compartment".into());
@@ -42,30 +54,60 @@ pub fn progress(client: &Cpt, cpt: &str, voice: &Voice, meeting: &Meeting, compa
     if !folder.is_dir() {
         return Err("meeting evidence does not name an existing recording folder".into());
     }
-    let mut command = Command::new(&voice.command);
-    command.current_dir(&folder).args(["--settings", cpt, "transcribe-progress", &meeting.id, &voice.provider]);
-    if let Some(prompt) = &voice.prompt_file {
-        command.args(["--prompt-file", prompt]);
-    }
-    command.args(["--window", &evidence.span.start.to_string(), &evidence.span.end.to_string()]);
-    let ran = run_bounded(&mut command, None, &VOICE).map_err(|e| format!("voice transcription did not finish: {e}"))?;
-    if !ran.status.success() {
-        return Err(format!("voice transcription failed: {}", String::from_utf8_lossy(&ran.stderr).replace(cpt_client::name::control, " ")).into());
-    }
-    let out: Value = serde_json::from_slice(&ran.stdout).map_err(|_| "voice transcription did not answer JSON")?;
-    if out["schema"] != "cpt.meeting-transcript-progress/1" || out["event"] != meeting.id.as_str() {
-        return Err("voice did not confirm this meeting's transcript".into());
-    }
-    if out["start_unix"] != evidence.span.start {
-        return Err("voice returned a transcript for another occurrence".into());
+    let hint = by.prompt_file.as_deref();
+    let out = match &by.by {
+        By::Use => {
+            let mut request = json!({ "event": meeting.id, "start_unix": evidence.span.start, "end_unix": evidence.span.end });
+            if let Some(hint) = hint {
+                request["hint"] = json!(hint);
+            }
+            match client.uses("meeting", USE, compartment).call(CONTRACT, &request, &BOUNDS)? {
+                Called::Answer(answer) => answer,
+                Called::Without(why) => {
+                    let status = if why.quiet { "no-provider" } else { "not-transcribed" };
+                    return Ok(Progress {
+                        status: status.into(),
+                        without: Some(why.to_string()),
+                        complete: false,
+                        files: json!({}),
+                        compartment: evidence.compartment,
+                        folder,
+                    });
+                }
+            }
+        }
+        By::Voice { command, provider } => voice(cpt, command, provider, hint, &folder, meeting, evidence.span)?,
+    };
+    if out["event"] != meeting.id.as_str() || out["start_unix"] != evidence.span.start {
+        return Err("the transcript returned is of another meeting or occurrence".into());
     }
     Ok(Progress {
         status: out["status"].as_str().unwrap_or("unknown").to_owned(),
+        without: None,
         complete: out["complete"] == true,
         files: out.get("files").cloned().unwrap_or_else(|| json!({})),
         compartment: evidence.compartment,
         folder,
     })
+}
+
+/// Ask Voice as `[voice]` says (the older setting).
+fn voice(cpt: &str, command: &Path, provider: &str, hint: Option<&str>, folder: &Path, meeting: &Meeting, span: Span) -> Result<Value> {
+    let mut command = Command::new(command);
+    command.current_dir(folder).args(["--settings", cpt, "transcribe-progress", &meeting.id, provider]);
+    if let Some(hint) = hint {
+        command.args(["--prompt-file", hint]);
+    }
+    command.args(["--window", &span.start.to_string(), &span.end.to_string()]);
+    let ran = run_bounded(&mut command, None, &VOICE).map_err(|e| format!("voice transcription did not finish: {e}"))?;
+    if !ran.status.success() {
+        return Err(format!("voice transcription failed: {}", String::from_utf8_lossy(&ran.stderr).replace(cpt_client::name::control, " ")).into());
+    }
+    let out: Value = serde_json::from_slice(&ran.stdout).map_err(|_| "voice transcription did not answer JSON")?;
+    if out["schema"] != "cpt.meeting-transcript-progress/1" {
+        return Err("voice did not confirm this meeting's transcript".into());
+    }
+    Ok(out)
 }
 
 /// The first language's clean transcript: its language, its plain file name and its hash.
@@ -138,7 +180,6 @@ pub fn publish(client: &Cpt, source: &str, done: &Progress, meeting: &Meeting) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cpt_client::recording::Span;
 
     #[test]
     fn only_the_bytes_voice_named_are_put_in() {
@@ -147,6 +188,7 @@ mod tests {
         let meeting = |id: &str| Meeting { id: id.into(), span: Span { start: 10, end: 20 }, confirmed: true, granted: false, join_url: Value::Null };
         let done = |file: &str, hash: Value| Progress {
             status: "added".into(),
+            without: None,
             complete: true,
             files: json!({ "en": { "clean": file, "clean_sha256": hash }, "ja": { "clean": "other.md" } }),
             compartment: "company-a".into(),

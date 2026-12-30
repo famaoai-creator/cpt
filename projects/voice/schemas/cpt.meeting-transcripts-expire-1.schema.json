@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "cpt.meeting-transcripts-expire/1",
+  "title": "Remove old meeting transcripts",
+  "description": "A contract between extensions ([cpt.provides] and [cpt.uses]): remove the transcripts cpt.meeting-transcribe/1 wrote for the compartment more than keep_days ago.",
+  "x-owner": "projects/voice",
+  "oneOf": [
+    {
+      "title": "Request",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "compartment",
+        "keep_days"
+      ],
+      "properties": {
+        "schema": {
+          "const": "cpt.meeting-transcripts-expire/1"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "keep_days": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    {
+      "title": "Answer",
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "schema",
+        "compartment",
+        "keep_days",
+        "removed"
+      ],
+      "properties": {
+        "schema": {
+          "const": "cpt.meeting-transcripts-expire/1"
+        },
+        "compartment": {
+          "type": "string"
+        },
+        "keep_days": {
+          "type": "integer"
+        },
+        "removed": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "plain file names"
+        }
+      }
+    }
+  ]
+}
