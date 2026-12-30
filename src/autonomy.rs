@@ -108,9 +108,9 @@ pub const DELEGABLE: &[&str] = &[
 ];
 /// record: the most a rule may start before an event's scheduled start, after it, and
 /// record past its scheduled end (minutes); the most events a day it may start.
-pub const RECORD_LEAD_MAX: u32 = 10;
+pub const RECORD_LEAD_MAX: u32 = cpt_core::recording::LEAD_MAX;
 pub const RECORD_GRACE_MAX: u32 = 15;
-pub const RECORD_OVERRUN_MAX: u32 = 30;
+pub const RECORD_OVERRUN_MAX: u32 = cpt_core::recording::OVERRUN_MAX;
 pub const RECORD_DAILY_MAX: u32 = 20;
 /// record: the longest ad hoc recording (minutes), the person's `adhoc_minutes` in
 /// media.toml and a rule's alike: what one recording grant may span.

@@ -141,6 +141,7 @@ pub mod pinned;
 pub mod platform;
 #[cfg(feature = "raster")]
 pub mod raster;
+pub mod recording;
 pub mod run;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
