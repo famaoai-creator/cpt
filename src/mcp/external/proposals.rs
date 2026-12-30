@@ -25,18 +25,22 @@ impl ExternalServer {
                 crate::name::text_check("why", why, 500)?;
                 crate::proposal::rules_scoped_to(rules, &live.grant.compartment)?;
                 let config = self.config_dir.as_deref().ok_or("missing config")?;
-                let p = crate::proposal::propose_policy(
-                    &live.grant.root,
-                    config,
-                    &self.state_dir,
-                    &live.grant.compartment,
-                    rules,
-                    why,
-                    &Self::actor(&live.grant),
-                    crate::clock::now_unix(),
-                )?;
-                crate::queue::sync(&live.grant.root, &self.state_dir, crate::clock::now_unix())?;
-                Ok(format!("proposed as {}: it waits in the person's queue for apply or reject; no rule is active until then", p.id))
+                let (g, by, now) = (&live.grant, Self::actor(&live.grant), crate::clock::now_unix());
+                let not_saved = match crate::proposal::save_shadow(&g.root, config, &self.state_dir, &g.compartment, &g.destination, rules, why, &by, now)? {
+                    Ok(ids) => {
+                        return Ok(format!(
+                            "saved in the shadow as {}: it decides nothing. What it would decide is recorded beside what the person decides; only the person makes it live (cpt autonomy mode <id> live, or the console)",
+                            ids.join(", ")
+                        ))
+                    }
+                    Err(why) => why,
+                };
+                let p = crate::proposal::propose_policy(&g.root, config, &self.state_dir, &g.compartment, rules, why, &by, now)?;
+                crate::queue::sync(&g.root, &self.state_dir, now)?;
+                Ok(format!(
+                    "proposed as {}: it waits in the person's queue for apply or reject; no rule is active until then (not saved in the shadow at once: {not_saved})",
+                    p.id
+                ))
             }
             "propose_label_change" => {
                 self.allow_proposal(live, "propose_label_change")?;

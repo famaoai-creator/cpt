@@ -116,6 +116,7 @@ An io error names what was tried and the file: `cannot read /work/company-a/.cpt
 | A loop's or the poll's log grew large | Nothing to do: past 8 MiB the log is moved to `<log>.1` at the start of a run, and three old files are kept. Each run is one JSON line with `at` (and for a loop `run.id`, the `loop_run` of its audit line) |
 | The console's page is blank or refused | `cpt-console`'s stderr has one line for each refused or failed request (status, method, path; never the key, the query or the body). `GET /api/health` with the console's key answers `{"ok":true}`, or `503` when the console must be restarted |
 | Need to revoke external AI MCP access | `cpt mcp revoke <id>`, `cpt mcp revoke --compartment <c>`, or `cpt mcp revoke --all` |
+| An external AI proposed shadow rules: which, and are they any good? | `cpt autonomy show` lists them, `cpt autonomy digest` how often each agreed with you; put one in effect with `cpt autonomy mode <id> live` (or in the console) |
 
 For historical changes, limits, signal exit codes (`130`), and upgrade steps, see [docs/changes/](changes/README.md) and [legacy migration notes](changes/legacy-migration-notes.md).
 

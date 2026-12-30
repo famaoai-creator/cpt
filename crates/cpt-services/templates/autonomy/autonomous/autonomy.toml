@@ -68,6 +68,17 @@ compartment = "*"
 mode = "live"
 keep_days = 400
 
+# A rule an external AI proposes for its own compartment is saved in the shadow at once: it
+# decides nothing until you make it live (cpt autonomy mode <id> live, or the console).
+# Not here, because they change other programs' settings on this machine: an external rule
+# for install-skill, replace-skill or uninstall.
+[[rule]]
+decision = "external"
+compartment = "*"
+mode = "live"
+what = ["save-shadow"]
+daily = 20
+
 [breaker]
 failures = 3
 disagreements = 1

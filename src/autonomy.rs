@@ -139,7 +139,15 @@ pub const OPT_IN: &[(&str, &str)] = &[
     ("act", crate::act::NOT_MADE),
     ("rework", crate::work::ROUNDS),
     ("external", "revoke"),
+    ("external", "install-skill"),
+    ("external", "replace-skill"),
+    ("external", "uninstall"),
+    ("external", SAVE_SHADOW),
 ];
+/// `external`: writing the shadow rules an external client proposes for its own compartment
+/// into the policy at once ([`crate::proposal::save_shadow`]). They decide nothing until the
+/// person makes them live.
+pub const SAVE_SHADOW: &str = "save-shadow";
 /// The decisions whose rules may name `what` (the operations, or for `filter` the kinds of
 /// findings, they take).
 pub const WITH_WHAT: &[&str] =

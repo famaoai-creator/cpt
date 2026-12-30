@@ -1220,11 +1220,16 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                     other => return Err(CptError::usage(format!("unexpected argument {other}"))),
                 }
             }
-            if dry_run {
+            let root = find_root(&cwd);
+            let subject = format!("external-skill:{}", target.filter(|_| !all).unwrap_or("all"));
+            let who = if dry_run {
                 outside_delegated_authority("cpt mcp install-skill --dry-run", env_session.as_deref())?;
+                None
             } else {
-                people_only("cpt mcp install-skill", env_session.as_deref())?;
-            }
+                // Writing over a copy someone edited is its own operation.
+                let op = if force { "replace-skill" } else { "install-skill" };
+                Some(external_by("cpt mcp install-skill", op, "*", &subject, None, env_session.as_deref(), root.as_deref())?.0)
+            };
             let host = cpt::external_setup::host_paths()?;
             let state = state_folder()?;
             let specs: Vec<_> = if all && target.is_none() {
@@ -1246,9 +1251,8 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             };
             let results = cpt::external_setup::install_skills_batch(&specs, &host, &state, force, dry_run);
             let failures: Vec<String> = results.iter().filter_map(|r| r.error.as_ref().map(|e| format!("{}: {e}", r.client))).collect();
-            if !dry_run {
-                if let Some(root) = find_root(&cwd) {
-                    let by = cpt::work::actor(true, None);
+            if let Some(by) = who {
+                if let Some(root) = root {
                     let entries: Vec<serde_json::Value> = results.iter().map(|r| json!({ "client": r.client, "status": r.status })).collect();
                     cpt::audit::append(
                         &root,
@@ -1270,7 +1274,6 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             Ok(ExitCode::SUCCESS)
         }
         ["mcp", "uninstall", client_id, rest @ ..] => {
-            people_only("cpt mcp uninstall", env_session.as_deref())?;
             let mut server_name = "cpt";
             let mut remove_skill_flag = false;
             let mut force = false;
@@ -1292,14 +1295,32 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             })?;
             let host = cpt::external_setup::host_paths()?;
             let state = state_folder()?;
-            let by = cpt::work::actor(true, None);
             let root = find_root(&cwd);
+            let path_env = std::env::var_os("PATH");
+            let place = cpt::external_setup::Place { spec, host: &host, state: &state, server_name, path_env: path_env.as_deref() };
+            // Taking the entry out ends its grant: decided as revoking that grant is, for its
+            // compartment and in its tree.
+            const WHAT: &str = "cpt mcp uninstall";
+            let is_person = person(env_session.as_deref()) && !cpt::external::has_env();
+            if !is_person && (cpt::external::has_env() || env_session.is_some() || under_a_session()) {
+                people_only(WHAT, env_session.as_deref())?;
+            }
+            let grant = if is_person { None } else { cpt::external_setup::installed_grant(&place)? };
+            let stored = grant.as_deref().and_then(|g| cpt::external::stored(&state, g));
+            if stored.as_ref().is_some_and(|g| root.as_ref().and_then(|r| r.canonicalize().ok()).as_ref() != Some(&g.root)) {
+                people_only("cpt mcp uninstall of a grant of another managed tree", env_session.as_deref())?;
+            }
+            let compartment = stored.as_ref().map_or("*", |g| g.compartment.as_str());
+            let subject = format!("external-client:{}/{server_name}", spec.id);
+            if remove_skill_flag && force {
+                external_by(WHAT, "replace-skill", "*", &format!("external-skill:{}", spec.id), None, env_session.as_deref(), root.as_deref())?;
+            }
+            let destination = stored.as_ref().map(|g| g.destination.as_str());
+            let (by, delegated) = external_by(WHAT, "uninstall", compartment, &subject, destination, env_session.as_deref(), root.as_deref())?;
             if remove_skill_flag {
                 cpt::external_setup::check_skill_target(spec, &host)?;
             }
-            let path_env = std::env::var_os("PATH");
-            let place = cpt::external_setup::Place { spec, host: &host, state: &state, server_name, path_env: path_env.as_deref() };
-            let gone = cpt::external_setup::uninstall_mcp(&place)?;
+            let gone = cpt::external_setup::uninstall_mcp(&place, delegated.then_some(&grant))?;
             // The entry is gone: what fails from here on is reported with what was done.
             let mut problems: Vec<String> = Vec::new();
             let mut revoked_grant = None;
@@ -1488,7 +1509,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
             let id = cpt::CompartmentId::new(c)?;
             let subject = format!("external-mcp-compartment:{id}");
             let root = find_root(&cwd);
-            let (by, delegated) = external_revoker("cpt mcp revoke --compartment", id.as_str(), &subject, None, env_session.as_deref(), root.as_deref())?;
+            let (by, delegated) = external_by("cpt mcp revoke --compartment", "revoke", id.as_str(), &subject, None, env_session.as_deref(), root.as_deref())?;
             let ids = if delegated {
                 cpt::external::revoke_compartment_in_tree(root.as_deref().ok_or("missing managed tree")?, &state, &id, &by)?
             } else {
@@ -1511,7 +1532,7 @@ fn run(args: &[String]) -> Result<ExitCode, CptError> {
                 people_only("cpt mcp revoke outside the grant's managed tree", env_session.as_deref())?;
                 cpt::work::actor(true, None)
             } else {
-                external_revoker("cpt mcp revoke", &compartment, &subject, destination.as_deref(), env_session.as_deref(), root.as_deref())?.0
+                external_by("cpt mcp revoke", "revoke", &compartment, &subject, destination.as_deref(), env_session.as_deref(), root.as_deref())?.0
             };
             let gone = cpt::external::revoke(root.as_deref(), &state, id, &by)?;
             print_json("cpt.mcp-revoke/1", &json!({ "grant": id, "revoked": gone }));
@@ -1739,11 +1760,12 @@ fn extensions_ok(cwd: &Path, env_session: Option<&str>) -> Result<(), CptError> 
     Ok(())
 }
 
-/// Who revokes external MCP grants: the person, or a program outside sessions under an
-/// `external` rule. A process carrying an external grant never uses one grant's authority
-/// to decide the fate of grants.
-fn external_revoker(
+/// Who revokes external MCP grants, takes a client's entry out or writes its skill: the
+/// person, or a program outside sessions under an `external` rule that names `op`. A process
+/// carrying an external grant never uses one grant's authority to decide the fate of grants.
+fn external_by(
     what: &str,
+    op: &str,
     compartment: &str,
     subject: &str,
     destination: Option<&str>,
@@ -1757,7 +1779,7 @@ fn external_revoker(
         people_only(what, env_session)?;
         return Ok((cpt::work::actor(true, None), false));
     };
-    let a = cpt::autonomy::Ask { decision: "external", compartment, subject, what: "revoke", to: destination, ..Default::default() };
+    let a = cpt::autonomy::Ask { decision: "external", compartment, subject, what: op, to: destination, ..Default::default() };
     person_or_rule(what, &a, env_session, root, None)
 }
 

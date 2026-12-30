@@ -163,7 +163,7 @@ fn label_file(root: &Path, id: &str) -> Result<std::path::PathBuf, crate::CptErr
 
 use cpt_services::proposal::shown_in_full;
 pub use cpt_services::proposal::{changes, MAX_SHOWN};
-pub use rules::{rule_text, rules_fit, write_rule};
+pub use rules::{rule_text, rules_fit, save_shadow, write_rule, MAX_SAVED, MAX_SHADOW_RULES};
 
 /// Add a proposal; reuse only a waiting proposal for the same audited version.
 #[allow(clippy::too_many_arguments)]
@@ -894,6 +894,12 @@ pub fn decide(root: &Path, state: &Path, config: &Path, id: &str, word: &str, by
             },
             _ => return Err("apply or reject".into()),
         };
+        // What a `save-shadow` rule in the shadow would have done is compared with this.
+        if p.what == What::Policy && by.starts_with("person:") {
+            let said = if word == "apply" { crate::autonomy::SAVE_SHADOW } else { "reject" };
+            // The change is made: a record that cannot be written does not undo it.
+            let _ = crate::autonomy::person_decided(state, &["external"], &rules::shadow_subject(&p.text), said, by);
+        }
         if let Some(x) = s.items.iter_mut().find(|x| x.id == id) {
             x.state = if word == "apply" { State::Applied } else { State::Rejected };
             x.decided_by = Some(by.into());

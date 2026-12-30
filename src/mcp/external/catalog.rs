@@ -153,7 +153,7 @@ impl ExternalServer {
                 ),
                 tool(
                     "propose_autonomy",
-                    "Propose additions to the person's autonomy rules for this grant's compartment (TOML [[rule]] text, every rule scoped to it). Nothing is delegated now: the exact rules wait in the person's queue and only the person applies or rejects them at a terminal or console. Prefer shadow mode, one decision, one compartment, explicit what/to/files, hours, daily and sample limits.",
+                    "Propose additions to the person's autonomy rules for this grant's compartment (TOML [[rule]] text, every rule scoped to it). Nothing is delegated now. Where the person let external clients save shadow rules (an external rule with what = [\"save-shadow\"]), rules in shadow mode are saved at once: they decide nothing, and only the person makes them live. Otherwise, and for a live rule, the exact rules wait in the person's queue and only the person applies or rejects them at a terminal or console. Prefer shadow mode, one decision, one compartment, explicit what/to/files, hours, daily and sample limits.",
                     json!({
                         "rules": { "type": "string", "description": "one or more [[rule]] tables" },
                         "why": { "type": "string", "maxLength": 500, "description": "one line" }

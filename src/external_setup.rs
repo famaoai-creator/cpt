@@ -688,8 +688,18 @@ pub fn undo_mcp(at: &Place, done: &Installed) -> Result<(), String> {
     Ok(())
 }
 
+/// The grant cpt's entry uses now (`None`: there is no entry, or none that names a grant).
+pub fn installed_grant(at: &Place) -> Result<Option<String>, String> {
+    let (target, path) = at.target()?;
+    let file = real_file(&path)?;
+    let Some(text) = read_config(&file)? else { return Ok(None) };
+    let entry = Config::parse(target.format, &file, &text)?.entry(target.key_path, at.server_name, &file)?;
+    Ok(entry.filter(is_cpts).and_then(|e| entry_grant(at.state, &e)))
+}
+
 /// Remove cpt's entry, keeping everything else in the config. The caller revokes its grant.
-pub fn uninstall_mcp(at: &Place) -> Result<Uninstalled, String> {
+/// `decided_on`: the grant a rule decided on; an entry that has another by now stays.
+pub fn uninstall_mcp(at: &Place, decided_on: Option<&Option<String>>) -> Result<Uninstalled, String> {
     let (target, path) = at.target()?;
     let file = real_file(&path)?;
     let owner = at.owner(&target);
@@ -703,6 +713,9 @@ pub fn uninstall_mcp(at: &Place) -> Result<Uninstalled, String> {
             return Err(format!("{}: '{}' is a server cpt did not write; it is left as it is", file.display(), at.server_name));
         }
         let gone = Uninstalled { path: file.clone(), removed: true, grant: entry_grant(at.state, &entry), method };
+        if decided_on.is_some_and(|g| *g != gone.grant) {
+            return Err(format!("{}: '{}' uses another grant than when it was decided; run it again", file.display(), at.server_name));
+        }
         if let Some((cli, bin)) = &owner {
             let what = format!("{} mcp remove", cli.bin());
             run_owner_cli(bin, &cli.remove_args(at.server_name), &what)?;

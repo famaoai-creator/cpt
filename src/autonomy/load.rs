@@ -219,8 +219,19 @@ pub fn load(config_dir: &Path) -> Result<Policy, String> {
             ));
         }
         if d == "external" {
-            if r.what != ["revoke"] {
-                return Err(format!("{}: an external rule names what = [\"revoke\"] (external grants are revoked, never issued, by a rule)", path.display()));
+            let known = |w: &String| OPT_IN.contains(&(d, w.as_str()));
+            let once = r.what.iter().enumerate().all(|(i, w)| !r.what[..i].contains(w));
+            if r.what.is_empty() || !once || !r.what.iter().all(known) {
+                let ops: Vec<&str> = OPT_IN.iter().filter(|(x, _)| *x == d).map(|(_, w)| *w).collect();
+                return Err(format!(
+                    "{}: an external rule names each operation it takes once, e.g. what = [\"revoke\"] (of {}; external grants are revoked, never issued, by a rule)",
+                    path.display(),
+                    ops.join(", ")
+                ));
+            }
+            // A client's skills are read in every compartment it is used in.
+            if r.compartment != "*" && r.what.iter().any(|w| w.ends_with("-skill")) {
+                return Err(format!("{}: an external rule for install-skill or replace-skill is for the whole machine (compartment = \"*\")", path.display()));
             }
             for destination in &r.to {
                 if !crate::external::valid_destination(destination) {

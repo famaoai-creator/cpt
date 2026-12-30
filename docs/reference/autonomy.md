@@ -25,7 +25,7 @@ cpt autonomy init --owner "山田太郎" --tz America/New_York   # 時刻帯：�
 
 | ひな形 | 中身 | 向いている使い方 |
 |---|---|---|
-| `autonomous`（既定） | 日々の判断を live の規則で任せます：レビュー役が ok と言った作業の受理、差し戻し、振り分け、送信、OS への登録、予定、契約終了後の破棄、監査ログの整理。決めたうち一部を抜き取り、失敗や不同意が続けばブレーカーが止めます | ふつうの使い方 |
+| `autonomous`（既定） | 日々の判断を live の規則で任せます：レビュー役が ok と言った作業の受理、差し戻し、振り分け、送信、OS への登録、予定、契約終了後の破棄、監査ログの整理、外部 AI の規則案を影モードで保存すること。決めたうち一部を抜き取り、失敗や不同意が続けばブレーカーが止めます | ふつうの使い方 |
 | `by-hand` | 規則なし。すべて人が決めます。影の規則を一つずつ足し、一致したものから `cpt autonomy mode` で任せます | 少しずつ任せたいとき。console の「任せる」タブの既定 |
 | `fsa` | `autonomous` の規則に、統制パック `fsa` を重ねます：規則は影モードで人と20件続けて一致してから live、営業時間内だけ、開示は鍵2つ、抜き取り10%、1日30件、ログは長く残す | 金融庁の文書（AI ディスカッションペーパー、サイバーセキュリティガイドライン）に沿った統制が要る組織 |
 | `nist` | `autonomous` の規則に、統制パック `nist` を重ねます：影モードから live、抜き取り10%、厳しいブレーカー、ログの保存期間 | NIST AI RMF と SP 800-53 に沿った統制が要る組織 |
@@ -178,7 +178,7 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   | move | `cpt matter move <c>/<id> --to <状態>` | `what`（行き先の状態）。宣言の人の辺（`cause = { person = true }`）だけ |
   | decisions | `cpt decisions decide/confirm/reopen/withdraw/correct` | `what`（記録の種類：`decided`、`confirmed`、`reopened`、`withdrawn`、`corrected`） |
   | console | `cpt console revoke <id>` | `what = ["revoke"]`。許可を与える `cpt console grant` は人だけ |
-  | external | `cpt mcp revoke <id>`、`cpt mcp revoke --compartment <c>` | `what = ["revoke"]`（必須）。委任した取り消しは現在の管理ツリーの grant に限ります。別ツリーで同名の区画が状態ディレクトリを共用していても対象に含めません。`to` に外部送信先（destination）を書くと、その宛先の grant だけ。発行（`cpt mcp grant`）と `revoke --all` は人だけ。Cedar の permit には書けません（TOML に書きます。Cedar の forbid は使えます） |
+  | external | `cpt mcp revoke <id>`、`cpt mcp revoke --compartment <c>`、`cpt mcp uninstall`、`cpt mcp install-skill`、外部 AI の `propose_autonomy` を影モードで保存すること | `what` で操作を名指しします（必須）。`revoke`：許可の取り消し。`uninstall`：クライアントの接続設定を消し、その grant を取り消す（grant のコンパートメントの規則が決めます）。`install-skill`：同梱の skill を入れる・更新する。`replace-skill`：人が直した skill を上書き・削除する（`--force`）。`install-skill` と `replace-skill` は機械全体に効くので `compartment = "*"` だけです。`save-shadow`：[下の項](#save-shadow)。委任した取り消しは現在の管理ツリーの grant に限ります。別ツリーで同名の区画が状態ディレクトリを共用していても対象に含めません。`to` に外部送信先（destination）を書くと、その宛先の grant だけ。発行（`cpt mcp grant`）と `revoke --all` は人だけ。Cedar の permit には書けません（TOML に書きます。Cedar の forbid は使えます） |
   | publish | `cpt kit publish <dir> --to <索引>` | `what`（必須。公開してよい索引）。公開は取り返せない開示なので、索引を名指ししない規則は決めません。`compartment` は `"*"`。この版では鍵は使えません（成果物は機械の置き場にあり、鍵の読むコンパートメントの中に無いため。鍵を名指す規則は委任できず、人が決めます） |
   | update | `cpt update run <名>`、`cpt kit upgrade <名>` | `what`（必須。入れてよい更新の名前、または更新してよいキットの名前）。`decision` だけの規則は何も委任しません。キットの更新では、判断は何も運ばれる前に、索引の答えたハッシュを名指して行われます |
 
@@ -219,6 +219,20 @@ disagreements = 1          # 抜き取りで人が不同意なら、その規則
   - 案は作るときに検査します（ラベルが読めること、規則を足した方針を cpt が読み込めること）。案は `cpt queue` にその種類の判断として並び、変わる設定（`-`/`+`、表の中の設定は `[role.writer] shell = false` のように表の名前つき）、誰の案か、理由を見せます。ラベルを広げる案には、何を広げるか（`WIDENS allow` など）を見出しに出します。
   - 人に見せきれない大きな案（変わる設定や足す規則が40行を超えるもの）は作れません。分けて出します。見せていない変更を適用しないためです。
   - 人は `cpt queue answer <q> apply` か `reject` の一語で答えます（端末、コンソール、方針が許すチャンネル）。ただし方針の規則、ラベルを広げる案、拡張の許可、外部 MCP の設定は、チャンネルでは適用しません（そのチャンネルに書ける誰もが答えられるため）。端末かコンソールで答えます。cpt が人の名前で変更し、監査ログに `label-changed` や `policy-changed` を残します。
+<a id="save-shadow"></a>
+
+  - **外部 AI の規則案は、影モードなら人を待たずに保存できます。** `external` で `what = ["save-shadow"]` と書いた live の規則が1つあると、外部 MCP の `propose_autonomy` は、自分のコンパートメントの影モードの規則をその場で `autonomy.toml` に足します。影の規則は何も決めません。決めたはずのことを、人の判断と並べて記録するだけです。人は一致の記録を見て、有効にするかどうかだけを決めます（コンソールの「任せる」か `cpt autonomy mode <id> live`）。この最初の規則も、AI が `propose_autonomy` で案を出し、人が `apply` と答えるだけで足せます。ひな形 `autonomous` には入っています。
+
+    ```toml
+    [[rule]]
+    decision = "external"
+    compartment = "company-b"
+    what = ["save-shadow"]
+    mode = "live"
+    daily = 10
+    ```
+
+    次のものは保存せず、今までどおり人の列に出します（理由も AI に返します）：live の規則、鍵の記録を取る規則（`key_record`。影でも AI を起動するため）、後ろにある live の規則を止めてしまう規則（先に一致した規則が答えるため）、一度に6件以上、そのコンパートメントの影の規則が20件あるとき、方針のほかの案が人の答えを待っているとき。規則の上には、だれの案かと理由をコメントで残し、監査ログには `policy-changed` と `proposed_by` を残します。セッションの中の `propose_autonomy` は、今までどおり人の列に出します。
   - 規則、エージェント、プログラムの答えでは適用しません。案を書いたあとにラベルや方針が変わっていたら適用せず、案の出し直しを求めます。
   - 外部 MCP の設定案は、クライアントの設定を書く場合（`--client`）だけ作れます。人の答えを待つものは1つのコンパートメントにつき3件までです。案には token を入れず、検査したコンパートメントのラベル、クライアント設定、skill、パス、環境のスナップショットを持ちます。適用するときにもう一度全部検査し、どれかが変わっていれば断ります。`cpt queue answer <q> apply` で初めて grant を発行し、クライアント設定と skill を書きます。チャンネルや規則では適用できません。適用に失敗した案は開いたままなので、直せる失敗は直して再度答え、変わった案は見送って出し直します。
   - 案は状態フォルダ（`proposals.json`）に置きます。セッションからは読み書きできません。
