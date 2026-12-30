@@ -22,8 +22,10 @@
 //! `compartment`. cpt is asked anew by every call (`cpt ext resolve`), so what the person
 //! withdrew is not used again; nobody is handed the provider's command to keep.
 
-use crate::{clip, err, error_line, kept_env, name, pinned, run_bounded, Cpt, Error, Limits, Stopped, BASICS, FOLDERS};
+use crate::{clip, err, error_line, files, kept_env, known, name, pinned, run_bounded, Cpt, Error, Limits, Stopped, BASICS, FOLDERS};
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+use std::io::Read;
 use std::process::Command;
 use std::time::Duration;
 
@@ -41,6 +43,49 @@ const MAX_SHOWN: usize = 500;
 pub struct Bounds {
     pub within: Duration,
     pub answer: u64,
+}
+
+/// The other side of [`Uses::call`]: a provider's program answers the one request on `input`
+/// (at most `max` bytes). `keep` gets the compartment it is for, checked to be a name only
+/// (whether it is the one meant is the provider's to ask cpt), and the contract's own fields,
+/// and gives the fields of the answer; `schema` and `compartment` are read and set here.
+pub fn provide<T: DeserializeOwned, E: Into<Box<dyn std::error::Error>>>(
+    contract: &str,
+    input: impl Read,
+    max: u64,
+    keep: impl FnOnce(&str, T) -> Result<Value, E>,
+) -> Result<Value, Error> {
+    let not_one = |why: String| err("usage", format!("not a {contract} request: {why}"));
+    let bytes = files::read_at_most(input, max).map_err(|e| not_one(e.to_string()))?;
+    let mut request: Value = serde_json::from_slice(&bytes).map_err(|e| not_one(e.to_string()))?;
+    let fields = request.as_object_mut().ok_or_else(|| not_one("it is not an object".into()))?;
+    if fields.remove("schema").as_ref().and_then(Value::as_str) != Some(contract) {
+        return Err(not_one("its schema is not the contract".into()));
+    }
+    let compartment = fields.remove("compartment");
+    let compartment = compartment.as_ref().and_then(Value::as_str).ok_or_else(|| not_one("it names no compartment".into()))?;
+    name::check("compartment", compartment).map_err(not_one)?;
+    let asked = serde_json::from_value(request).map_err(|e| not_one(e.to_string()))?;
+    let mut answer = keep(compartment, asked).map_err(|e| known(e.into()))?;
+    let fields = answer.as_object_mut().ok_or_else(|| err("protocol", format!("the answer to {contract} is not an object")))?;
+    fields.insert("schema".into(), json!(contract));
+    fields.insert("compartment".into(), json!(compartment));
+    Ok(answer)
+}
+
+/// End a provider's program with its answer on standard output, or the `cpt.error/1` alone on
+/// standard error, whose kind the caller is told.
+pub fn end(answered: Result<Value, Error>) -> ! {
+    match answered {
+        Ok(answer) => {
+            println!("{answer}");
+            std::process::exit(0)
+        }
+        Err(e) => {
+            eprintln!("{}", e.to_json());
+            std::process::exit(e.exit_code().into())
+        }
+    }
 }
 
 /// Whether the person declared use `name` in the registration `settings` answers for (a
@@ -292,5 +337,26 @@ mod tests {
         let vars = cpt.provider_env();
         let given: Vec<&str> = vars.iter().map(|(k, _)| k.as_str()).filter(|k| !BASICS.contains(k)).collect();
         assert_eq!(given, [crate::env::CONFIG_DIR]);
+    }
+
+    #[test]
+    fn a_provider_reads_one_request_of_its_contract_and_says_whose_the_answer_is() {
+        const CONTRACT: &str = "another.echo/1";
+        let ask = |request: &str| provide(CONTRACT, request.as_bytes(), 100, |c, said: Value| if c == "b" { Err(err("refused", "no")) } else { Ok(said) });
+        let v = ask(r#"{"schema":"another.echo/1","compartment":"a","x":1}"#).unwrap();
+        assert_eq!(v, json!({ "schema": CONTRACT, "compartment": "a", "x": 1 }));
+        assert_eq!(ask(r#"{"schema":"another.echo/1","compartment":"b"}"#).unwrap_err().kind, "refused", "its own error keeps its kind");
+        for bad in [
+            "",
+            "[]",
+            "{}",
+            r#"{"schema":"another.echo/2","compartment":"a"}"#,
+            r#"{"schema":"another.echo/1"}"#,
+            r#"{"schema":"another.echo/1","compartment":"../a"}"#,
+        ] {
+            assert_eq!(ask(bad).unwrap_err().kind, "usage", "{bad}");
+        }
+        let long = json!({ "schema": CONTRACT, "compartment": "a", "x": "x".repeat(100) }).to_string();
+        assert_eq!(ask(&long).unwrap_err().kind, "usage", "too large");
     }
 }

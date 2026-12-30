@@ -105,6 +105,11 @@ impl Error {
     }
 }
 
+/// The error as cpt says its own: one of this crate's keeps its kind.
+fn known(e: Box<dyn std::error::Error>) -> Error {
+    e.downcast::<Error>().map_or_else(|other| err("error", other.to_string()), |e| *e)
+}
+
 /// How a program built on cpt ends: its `main` returns `finish("cpt-ops", run())`. A failure
 /// is said as cpt says its own: the message on standard error, the `cpt.error/1` line after
 /// it when standard error is not a terminal (or `CPT_OUTPUT=json`), and cpt's exit code for
@@ -115,10 +120,7 @@ pub fn finish<E: Into<Box<dyn std::error::Error>>>(program: &str, result: Result
         Ok(code) => return code,
         Err(e) => e.into(),
     };
-    let e = match e.downcast::<Error>() {
-        Ok(known) => *known,
-        Err(other) => err("error", other.to_string()),
-    };
+    let e = known(e);
     eprintln!("{program}: {}", e.message);
     if diag::json_wanted() {
         eprintln!("{}", e.to_json());

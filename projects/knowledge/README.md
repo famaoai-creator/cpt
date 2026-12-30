@@ -14,6 +14,25 @@ CPT の `knowledge snapshot` が、選択されたコンパートメントと共
 
 `resolve` は CPT に指定したノートだけを再照会し、現行版のハッシュが一致した場合に本文を返します。取得記録は呼出元の参照、由来、版を含みます。業務で実際に使用したかは、受理済み成果物に対する利用記録で扱います。検索は毎回現在のノートをストリーミングし、別コンパートメントと共有する索引や永続キャッシュを持ちません。実行者は取得した本文を同じ情報境界で扱う運用者プロセスです。
 
+### ほかのプログラムに提供する（`provide`）
+
+Voice の会議メモや Workflow の `--knowledge` は、`cpt-knowledge` の場所を知らずに、約束の名前で頼めます（[ほかの拡張の機能を使う](../../docs/extending.md)）。`ext/knowledge.toml` に、提供するものを書きます。
+
+```toml
+[cpt]
+scopes = ["company-a"]
+
+[cpt.provides."cpt.knowledge-find/1"]      # 探す（search と同じ処理）
+command = ["/opt/cpt/cpt-knowledge", "/opt/cpt/cpt", ".", "provide"]
+sha256 = "…"                               # shasum -a 256 /opt/cpt/cpt-knowledge
+
+[cpt.provides."cpt.knowledge-read/1"]      # 版を指定して読む（resolve と同じ処理）
+command = ["/opt/cpt/cpt-knowledge", "/opt/cpt/cpt", ".", "provide"]
+sha256 = "…"
+```
+
+`command` の `.` は、頼んだプログラムがいるコンパートメントのフォルダーです。そこがどのコンパートメントかは cpt に尋ね、頼まれたものと違えば断ります。1つの登録で、`scopes` のどのコンパートメントにも使えます。
+
 ## 受理済み成果物での利用記録
 
 実際に使われたノートの版を人が確認したときは、端末から記録できます。

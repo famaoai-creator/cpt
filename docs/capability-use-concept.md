@@ -276,7 +276,8 @@ Playground の `[meeting_tick.transcribe]` の `command`・`provider` も同じ�
 | 2. 呼び出し（**実装済み**） | `cpt_client` の `uses(…).call`、適合テスト用の小さな提供プログラム | 差し替え、時間切れ、大きすぎる答え、違う `schema` を断る |
 | 3. Voice（**実装済み**） | `cpt-voice … provide`、`cpt.meeting-transcribe/1`、`cpt.meeting-transcripts-expire/1`、`cpt-meeting` と Playground の移行 | 2つの使う側が同じ関数を呼び、`ext/voice.toml` の1か所を直すだけで両方の相手が替わる |
 | 4a. 一言の文字起こし（**実装済み**） | `cpt.voice-dictate/1`（Console・Companion の「押して話す」） | 段階3と同じ通し試験で、`ext/voice.toml` の1か所を直すと両方の相手が替わる |
-| 4. 広げる（残り） | Knowledge の `resolve`（Workflow・Voice）、キットの `[uses]`（`cpt.kit/3`）、提供者の順番、その場での選択（`choices`） | 3で使いにくい所が無かったときだけ進む |
+| 4b. 知識の参照（**実装済み**） | `cpt.knowledge-find/1`、`cpt.knowledge-read/1`（Voice の会議メモ、Workflow の `--knowledge`） | 同じ通し試験で、両方がノートを読める |
+| 4. 広げる（残り） | キットの `[uses]`（`cpt.kit/3`）、提供者の順番、その場での選択（`choices`） | 3で使いにくい所が無かったときだけ進む |
 
 段階1のモデル（[capability_use.py](formal/boundaries/capability_use.py)）で確かめたこと。最後の1つは呼び出しの性質なので、段階2の [capability_call.py](formal/projects/capability_call.py) で確かめました：
 

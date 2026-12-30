@@ -1,4 +1,5 @@
 use super::{transcribe_recording_as, Cpt, Recording, Result, MAX_RESPONSE, MAX_SECONDS, SAMPLE_RATE};
+use cpt_client::uses::{Bounds, Called};
 use hound::WavReader;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -229,6 +230,50 @@ fn knowledge(executable: &str, cpt: &str, folder: &Path, args: &[&str], schema: 
     })
 }
 
+/// The person's records a memo refers to: whoever the person lets (`[cpt.uses.find-notes]` and
+/// `[cpt.uses.read-note]` of ext/voice.toml), or the cpt-knowledge `knowledge` names.
+enum Records<'a> {
+    Use,
+    Program(&'a str),
+}
+
+impl<'a> Records<'a> {
+    const FIND: (&'static str, &'static str) = ("find-notes", "cpt.knowledge-find/1");
+    const READ: (&'static str, &'static str) = ("read-note", "cpt.knowledge-read/1");
+
+    fn of(settings: &'a Value, registered: &Value) -> Result<Records<'a>> {
+        let declared = |name| cpt_client::uses::declared(registered, name);
+        match (declared(Self::FIND.0), declared(Self::READ.0), settings.get("knowledge")) {
+            (false, false, _) => Ok(Records::Program(Cpt::path_setting(settings, "knowledge")?)),
+            (true, true, None) => Ok(Records::Use),
+            (true, true, Some(_)) => Err("ext/voice.toml has both knowledge and [cpt.uses.find-notes]: remove knowledge".into()),
+            _ => Err("ext/voice.toml: a memo needs both [cpt.uses.find-notes] and [cpt.uses.read-note]".into()),
+        }
+    }
+
+    fn ask(cpt: &Cpt, scope: &str, (name, contract): (&str, &str), request: Value) -> Result<Value> {
+        let bounds = Bounds { within: std::time::Duration::from_secs(30), answer: MAX_RESPONSE as u64 };
+        match cpt.uses("voice", name, scope).call(contract, &request, &bounds)? {
+            Called::Answer(answer) => Ok(answer),
+            Called::Without(why) => Err(format!("a memo refers to past records: {why}").into()),
+        }
+    }
+
+    fn find(&self, cpt: &Cpt, exe: &str, folder: &Path, scope: &str, query: &str) -> Result<Value> {
+        match self {
+            Records::Use => Self::ask(cpt, scope, Self::FIND, json!({ "query": query })),
+            Records::Program(program) => knowledge(program, exe, folder, &["search", query], "cpt.knowledge-search/1"),
+        }
+    }
+
+    fn read(&self, cpt: &Cpt, exe: &str, folder: &Path, scope: &str, [note, hash, reference]: [&str; 3]) -> Result<Value> {
+        match self {
+            Records::Use => Self::ask(cpt, scope, Self::READ, json!({ "owner": scope, "note": note, "sha256": hash, "ref": reference })),
+            Records::Program(program) => knowledge(program, exe, folder, &["resolve", scope, note, hash, reference], "cpt.knowledge-retrieval/1"),
+        }
+    }
+}
+
 pub(super) fn memo_text(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -245,8 +290,8 @@ pub(super) fn memo(exe: &str, settings: &Value, folder: &Path, id: &str, provide
     if query.trim().is_empty() || query.len() > 1024 {
         return Err("meeting history query must contain 1–1024 bytes".into());
     }
-    let executable = Cpt::path_setting(settings, "knowledge")?;
     let cpt = Cpt::new(exe).in_dir(folder);
+    let records = Records::of(settings, &cpt.extension("voice")?)?;
     let evidence = event_evidence(&cpt, folder, id)?;
     if let Some((start, end)) = expected_window {
         if evidence["start_unix"] != start || evidence["end_unix"] != end {
@@ -258,7 +303,7 @@ pub(super) fn memo(exe: &str, settings: &Value, folder: &Path, id: &str, provide
     let scope = evidence["compartment"].as_str().ok_or("missing meeting compartment")?;
     let start = evidence["start_unix"].as_u64().ok_or("missing meeting start")?;
     let reference = format!("meeting:{id}:{start}");
-    let history = knowledge(executable, exe, folder, &["search", query], "cpt.knowledge-search/1")?;
+    let history = records.find(&cpt, exe, folder, scope, query)?;
     if history["compartment"] != scope {
         return Err("history search returned another compartment".into());
     }
@@ -267,7 +312,7 @@ pub(super) fn memo(exe: &str, settings: &Value, folder: &Path, id: &str, provide
     for hit in history["matches"].as_array().ok_or("history matches missing")?.iter().filter(|hit| hit["compartment"] == scope).take(3) {
         let note = hit["note"].as_str().ok_or("history note missing")?;
         let hash = hit["sha256"].as_str().ok_or("history hash missing")?;
-        let record = knowledge(executable, exe, folder, &["resolve", scope, note, hash, &reference], "cpt.knowledge-retrieval/1")?;
+        let record = records.read(&cpt, exe, folder, scope, [note, hash, &reference])?;
         if record["compartment"] != scope || record["source"]["compartment"] != scope || record["source"]["note"] != note || record["source"]["sha256"] != hash
         {
             return Err("history revision changed or belongs to another compartment".into());
