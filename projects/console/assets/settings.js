@@ -6,7 +6,7 @@
 //
 // The page's helpers come in `E` (from app.js): nothing here is global.
 
-import { compartmentTables, entryless, fillEntry, followScopes, formRoles, missing, programOf, quickValues, scopedChoices, isSet, setupSteps, unfinished, usedCompartments } from "/setup.js";
+import { compartmentTables, entryless, fillEntry, followScopes, formRoles, missing, programOf, quickValues, scopedChoices, isSet, setupSteps, unfinished, usedCompartments } from "./setup.js";
 
 const W = {
   ja: {
