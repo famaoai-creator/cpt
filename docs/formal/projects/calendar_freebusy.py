@@ -4,6 +4,7 @@ Code: projects/calendar/bin/cpt-calendar-freebusy.py `project_freebusy`,
   projects/calendar/bin/cpt-calendar-mcp.py `advertised_tools`, `fixture_events`
 Property: Only open event items (and optional add/change event proposals) block time with zero metadata leakage;
   merged, buffered, and rounded busy blocks cover every source busy point;
+  availability requires a covered calendar and buffered window for agenda-freebusy;
   CALENDAR_MODE=freebusy exposes only find_free and CALENDAR_MAX_AGE_SECONDS fails closed on stale or future fixtures
 Result: holds for all checked interval combinations, mode/write pairs, freshness offsets, and known-bad mutants
 """
@@ -164,13 +165,36 @@ def check_mode_and_freshness(mcp):
                     assert not should_pass, f"{label} unexpectedly failed"
 
 
+def check_projection_window(mcp):
+    # Even a projection with no events cannot establish availability elsewhere.
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "projection.json"
+        path.write_text(json.dumps({"provider": "agenda-freebusy", "calendar_id": "primary",
+                                    "from_unix": 100, "to_unix": 200, "events": []}), encoding="utf-8")
+        with unittest.mock.patch.multiple(mcp, FIXTURE=str(path), MAX_AGE_SECONDS="", TRANSPORT="fixture"):
+            for calendar in ("primary", "other"):
+                for start in (99, 100, 101):
+                    for end in (199, 200, 201):
+                        covered = calendar == "primary" and start >= 100 and end <= 200
+                        try:
+                            mcp.raw_events(calendar, start, end, 10, whole=True)
+                        except ValueError:
+                            assert not covered, (calendar, start, end)
+                        else:
+                            assert covered, (calendar, start, end)
+
+
 def main():
     fb = load_module("calendar_freebusy_model", "cpt-calendar-freebusy.py")
     mcp = load_module("calendar_mcp_model", "cpt-calendar-mcp.py")
     check_filtering_and_zero_leakage(fb)
     check_coverage_soundness(fb)
     check_known_bad_merge_counterexample()
-    check_mode_and_freshness(mcp)
+    # Freeze the clock across fixture writes, including exact freshness limits.
+    with unittest.mock.patch.object(mcp.dt, "datetime") as clock, unittest.mock.patch.object(time, "time", return_value=1700000000):
+        clock.now.return_value.timestamp.return_value = time.time()
+        check_mode_and_freshness(mcp)
+    check_projection_window(mcp)
     print("calendar_freebusy: all checks passed")
     return 0
 

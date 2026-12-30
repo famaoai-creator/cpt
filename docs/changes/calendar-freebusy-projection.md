@@ -20,4 +20,4 @@
 
 ## Migration
 
-None. When `CALENDAR_MODE` and `CALENDAR_MAX_AGE_SECONDS` are unset, `cpt-calendar-mcp.py` behaves identically to prior versions.
+Regenerate any preview `agenda-freebusy` fixtures with the updated projector. Earlier snapshots lacked the calendar ID and time range needed to distinguish free time from missing coverage. The connector now rejects availability requests outside that calendar or range, including meeting buffers. Other fixture providers keep their existing behavior.

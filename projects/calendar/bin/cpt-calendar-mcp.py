@@ -288,7 +288,7 @@ def parse_max_age(raw):
         raise ValueError("CALENDAR_MAX_AGE_SECONDS must be 1\u201386400")
     return value
 
-def fixture_events():
+def fixture_events(window=None):
     if not FIXTURE:
         raise ValueError("CALENDAR_FIXTURE is not configured")
     if os.path.islink(FIXTURE):
@@ -297,6 +297,16 @@ def fixture_events():
     with open(FIXTURE, "rb") as stream:
         data = bounded_read(stream)
     value = json.loads(data.decode("utf-8"))
+    if window is not None and isinstance(value, dict) and value.get("provider") == "agenda-freebusy":
+        # The absence of a busy block only means free inside this projection.
+        calendar_id, start, end = window
+        if value.get("calendar_id") != calendar_id:
+            raise ValueError("calendar is outside the Free/Busy projection")
+        if not unix_arg(value, "from_unix") <= start < end <= unix_arg(value, "to_unix"):
+            raise ValueError("requested time including buffer is outside the Free/Busy projection")
+        events = value.get("events")
+        if not isinstance(events, list) or any(not isinstance(e, dict) or e.get("calendar_id") != calendar_id for e in events):
+            raise ValueError("inconsistent Free/Busy projection")
     if max_age is not None:
         if not isinstance(value, dict) or not isinstance(value.get("events"), list):
             raise ValueError("the fixture is a JSON object with an events array and generated_at_unix")
@@ -315,7 +325,7 @@ def fixture_events():
 
 def raw_events(calendar_id, time_min, time_max, limit, whole=False):
     if TRANSPORT == "fixture":
-        return fixture_events()
+        return fixture_events((calendar_id, time_min, time_max) if whole else None)
     if TRANSPORT == "google":
         return google_events(calendar_id, time_min, time_max, limit, whole)
     if TRANSPORT == "microsoft":

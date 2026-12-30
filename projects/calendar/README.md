@@ -117,6 +117,8 @@ Run manually or periodically from `<config>/loops.toml`:
 python3 projects/calendar/bin/cpt-calendar-freebusy.py /absolute/bin/cpt /absolute/tree
 ```
 
+The projection records the calendar ID and time range even when no events are busy. `find_free` rejects other calendars and requests that extend beyond that range, including the requested buffer. Regenerate older Free/Busy projections before using them.
+
 Expose the generated fixture through `connections.toml` using `CALENDAR_MODE = "freebusy"` (exposes `find_free` only; blocks `list_events`, `get_event`, and `create_event` even if `CALENDAR_WRITE = "create"`) and `CALENDAR_MAX_AGE_SECONDS = "900"` (fails closed if the snapshot is stale or future-dated):
 
 ```toml

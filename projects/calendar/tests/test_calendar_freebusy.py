@@ -305,6 +305,9 @@ else:
             fixture_path.write_text(json.dumps({
                 "schema": "cpt.calendar-events/1",
                 "provider": "agenda-freebusy",
+                "calendar_id": "primary",
+                "from_unix": t0 - 900,
+                "to_unix": t_end + 900,
                 "generated_at_unix": int(time.time()),
                 "events": projected["events"],
             }), encoding="utf-8")
@@ -378,18 +381,18 @@ else:
                 ("company-a", "ALPHA_SECRET_BOARD", f"{day_str}T10:30+09:00", f"{day_str}T12:00+09:00"),
                 ("company-b", "BETA_SECRET_SYNC", f"{day_str}T14:00+09:00", f"{day_str}T15:00+09:00"),
             ]:
-                proc = subprocess.run(
-                    [str(cpt_bin), "agenda", "add", "--compartment", comp, "--kind", "event", "--title", title, "--at", start, "--end", end],
-                    cwd=tree, env=env, capture_output=True, text=True, timeout=30,
+                # Agenda setup is an operator action. The projection below
+                # runs without a terminal, as it would in a scheduled job.
+                terminal_run(
+                    [cpt_bin, "agenda", "add", "--compartment", comp, "--kind", "event", "--title", title, "--at", start, "--end", end],
+                    tree, env,
                 )
-                self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
 
             # A due item should NOT block meeting slots.
-            proc = subprocess.run(
-                [str(cpt_bin), "agenda", "add", "--compartment", "company-a", "--kind", "due", "--title", "ALPHA_DUE_SKIP", "--at", f"{day_str}T12:30+09:00"],
-                cwd=tree, env=env, capture_output=True, text=True, timeout=30,
+            terminal_run(
+                [cpt_bin, "agenda", "add", "--compartment", "company-a", "--kind", "due", "--title", "ALPHA_DUE_SKIP", "--at", f"{day_str}T12:30+09:00"],
+                tree, env,
             )
-            self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
 
             (config / "ext" / "calendar-freebusy.toml").write_text(
                 f'cpt.scopes = ["*"]\n\noutput = "{out_file}"\ncalendar_id = "primary"\nseconds_before = 3600\nseconds_after = 1209600\n',
@@ -399,7 +402,7 @@ else:
 
             run_proc = subprocess.run(
                 [sys.executable, "-B", str(BIN / "cpt-calendar-freebusy.py"), str(cpt_bin), str(tree)],
-                cwd=tree, env=env, capture_output=True, text=True, timeout=30,
+                cwd=tree, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
             )
             self.assertEqual(run_proc.returncode, 0, run_proc.stderr + run_proc.stdout)
             summary = json.loads(run_proc.stdout)

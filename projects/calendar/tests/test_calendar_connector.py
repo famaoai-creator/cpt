@@ -38,6 +38,25 @@ class CalendarConnectorTest(unittest.TestCase):
         self.addCleanup(setattr, self.mod, "TRANSPORT", old_transport)
         self.addCleanup(setattr, self.mod, "FIXTURE", old_fixture)
 
+    def test_freebusy_projection_requires_covered_calendar_and_buffered_window(self):
+        self.fixture([])
+        self.mod.MODE = "freebusy"
+        start = self.tokyo("2026-10-13T09:00")
+        end = self.tokyo("2026-10-20T00:00")
+        data = {"provider": "agenda-freebusy", "calendar_id": "primary",
+                "from_unix": start - 900, "to_unix": end + 900, "events": []}
+        path = Path(self.mod.FIXTURE)
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertTrue(self.free())
+        for args in ({"calendar_id": "other"}, {"time_min": start - 1},
+                     {"time_max": end + 1}, {"buffer_minutes": 16}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.free(**args)
+        del data["from_unix"]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.free()
+
     def test_fixture_normalizes_google_shape_and_windows(self):
         start = 1765962000  # 2025-12-17T09:00:00Z
         end = 1765965600    # 2025-12-17T10:00:00Z

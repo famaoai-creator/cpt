@@ -449,6 +449,9 @@ def run_freebusy(exe, target_dir):
     fixture = {
         "schema": EVENTS_SCHEMA,
         "provider": "agenda-freebusy",
+        "calendar_id": settings["calendar_id"],
+        "from_unix": from_unix,
+        "to_unix": to_unix,
         "generated_at_unix": now,
         "events": projected["events"],
     }
