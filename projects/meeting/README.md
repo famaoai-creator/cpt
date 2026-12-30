@@ -50,8 +50,9 @@ It only opens the page: you join, as yourself. No bot enters the meeting, and no
 ## Run
 
 ```sh
-python3 projects/meeting/bin/cpt-meeting.py /absolute/bin/cpt tick          # dry report
-python3 projects/meeting/bin/cpt-meeting.py /absolute/bin/cpt tick --live   # record/transcribe/publish
+cargo install --locked --path projects/meeting
+cpt-meeting /absolute/bin/cpt tick          # dry report
+cpt-meeting /absolute/bin/cpt tick --live   # record/transcribe/publish
 ```
 
 Use an operator timer (cron, launchd, systemd timer) for the tick and regenerate the calendar snapshot first (normally with `projects/calendar/bin/cpt-calendar-snapshot.py`, which reaches the connector through `cpt act read`). `--live` is deliberately explicit: without it the tick only validates configuration and reports what the calendar contains. In a dry run, `capture-due` means the schedule window is open. CPT checks recording authorization at capture time.
@@ -61,3 +62,5 @@ The output is `cpt.meeting-orchestration-tick/1`. Per event it includes capture 
 ## Relationship to Playground
 
 `projects/playground` remains the experimental harness. This project is the narrower production path: no ad hoc transcription expiry, screenshots, memos or agenda-source discovery yet. Those should be added as stable, tested features here rather than by depending on Playground internals.
+
+The two share one rule, not each other: how far a recording may reach around its event, where an overrun stops, how old a schedule may be, and whether cpt's evidence is of the event are `cpt_client::recording`, over `cpt_core::recording`, which cpt itself decides with. What only a meeting has (its link, Voice, the transcript) stays in the projects.
